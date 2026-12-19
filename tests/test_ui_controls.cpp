@@ -23,8 +23,6 @@
 #include <utility>
 #include <vector>
 
-// Check boxes, check buttons and sliders, and the theme icons they draw. The sizes and events
-// expected here follow the default theme.
 
 namespace asset = slash::asset;
 namespace command = slash::command;
@@ -73,7 +71,6 @@ std::string compact(const json::Value& value) {
     return json::write(value, json::Style::Compact);
 }
 
-// A number as JSON writes it, whole numbers without ".0".
 std::string number(double value) {
     if (value == std::floor(value) && std::abs(value) < 1e15) {
         return std::to_string(static_cast<std::int64_t>(value));
@@ -88,7 +85,6 @@ std::string numbers(std::initializer_list<double> values) {
     return out + "]";
 }
 
-// A PNG of one size, white.
 std::string png(std::uint32_t width, std::uint32_t height) {
     render::Image image{.width = width, .height = height, .pixels = {}};
     image.pixels.assign(std::size_t{width} * height * 4, 255);
@@ -97,7 +93,6 @@ std::string png(std::uint32_t width, std::uint32_t height) {
     return encoded.value();
 }
 
-// Mouse events at a point, as input.inject takes them.
 std::string motion(int x, int y) {
     return R"({"type": "mouse_motion", "position": [)" + std::to_string(x) + ", " +
            std::to_string(y) + "]}";
@@ -112,7 +107,6 @@ std::string key(std::string_view name, bool pressed) {
            "\", \"pressed\": " + (pressed ? "true" : "false") + "}";
 }
 
-// A world with the built-in components, ui and input, in a 400 x 300 viewport.
 struct Gui {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -140,7 +134,6 @@ struct Gui {
         }
     }
 
-    // A control at [x, y] with no size of its own, so it takes its minimum size.
     entt::entity at(std::string_view id, int x, int y, std::string_view type,
                     std::string_view fields = "", std::string_view control = "") {
         std::string components_json = R"({"Widget": {"offset_left": )" + std::to_string(x) +
@@ -160,7 +153,6 @@ struct Gui {
         input::push(world, std::move(parsed).value());
     }
 
-    // Queues events, steps one tick and returns that tick's UI events.
     std::string send(std::initializer_list<std::string_view> events) {
         for (const std::string_view event : events) {
             push(event);
@@ -175,7 +167,6 @@ struct Gui {
         return events();
     }
 
-    // This tick's UI events, with a slider's value and whether a drag changed it.
     [[nodiscard]] std::string events() const {
         std::string out;
         for (const ui::UiEvent& event : ui::events(world)) {
@@ -201,7 +192,6 @@ struct Gui {
         return world.ecs().get<world::Slider>(world.find(id)).value;
     }
 
-    // A control's rect as [x, y, w, h].
     std::string rect(std::string_view id) {
         const ui::Layout placed = layout();
         for (const ui::Placed& each : placed.controls) {
@@ -213,8 +203,6 @@ struct Gui {
         return "none";
     }
 
-    // The textures a control draws, each with its rect in the control: "path [x, y, w, h]",
-    // flipped ones marked; flat style boxes as "flat [x, y, w, h]".
     std::string boxes(std::string_view id) {
         const ui::Layout placed = layout();
         const auto found = placed.boxes.find(world.find(id));
@@ -251,7 +239,6 @@ std::vector<std::string> problem_lines(const std::vector<ui::Problem>& problems)
     return lines;
 }
 
-// A session over a scene, for the commands.
 struct Session {
     world::ComponentRegistry components;
     command::Registry commands;
@@ -272,7 +259,7 @@ struct Session {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("CheckBox and ToggleSwitch are toggle buttons with Button's fields") {
     world::ComponentRegistry components;
@@ -280,12 +267,10 @@ TEST_CASE("CheckBox and ToggleSwitch are toggle buttons with Button's fields") {
     for (const std::string_view name : {"CheckBox", "ToggleSwitch"}) {
         const world::ComponentType* type = components.find(name);
         REQUIRE(type != nullptr);
-        // A CheckBox and a ToggleSwitch set toggle_mode and align their text left.
         CHECK(compact(*type->defaults().find("toggles")) == "true");
         CHECK(compact(*type->defaults().find("alignment")) == "\"left\"");
         CHECK(type->defaults().size() == components.find("Button")->defaults().size());
     }
-    // Saved, a check box leaves out what its own defaults say.
     world::World world{components};
     const entt::entity box = world.create("box").value();
     std::string path;
@@ -304,7 +289,6 @@ TEST_CASE("a check box draws its box before its text, and a click toggles it") {
     const json::Value label = parse(gui.rect("label"));
     const float text_width = static_cast<float>(label.as_array()[2].as_double());
     const float text_height = static_cast<float>(label.as_array()[3].as_double());
-    // Margins of 4, the 16-pixel box, 4 between it and the text.
     const float width = 4 + 16 + 4 + text_width + 4;
     const float height = std::max(text_height, 16.0F) + 8;
     CHECK(gui.rect("sound") == numbers({0, 0, width, height}));
@@ -318,7 +302,6 @@ TEST_CASE("a check box draws its box before its text, and a click toggles it") {
     CHECK(gui.boxes("sound") == "builtin:checked " + numbers({4, y, 16, 16}));
     CHECK(ui::draw_mode_name(ui::draw_mode(gui.world, gui.world.find("sound"))) == "hover_pressed");
 
-    // Disabled, it draws the disabled box; right to left, the box ends the button.
     gui.set("sound", R"({"CheckBox": {"disabled": true}, "Widget": {"layout_direction": "rtl"}})");
     CHECK(gui.boxes("sound") == "builtin:checked_disabled " + numbers({width - 4 - 16, y, 16, 16}));
 }
@@ -333,7 +316,6 @@ TEST_CASE("check boxes in a button group draw as radio buttons, and one stays on
     CHECK(gui.send({click(5, 10, true), click(5, 10, false)}) ==
           "mouse_entered low, focus_entered low, button_down low, toggled high off, toggled low "
           "on, pressed low, button_up low");
-    // Pressed again, the one that is on stays on.
     CHECK(gui.send({click(5, 10, true), click(5, 10, false)}) ==
           "button_down low, toggled low on, pressed low, button_up low");
     CHECK(gui.boxes("low").starts_with("builtin:radio_checked "));
@@ -347,11 +329,9 @@ TEST_CASE("a check button draws its switch after its text, mirrored right to lef
     const json::Value label = parse(gui.rect("label"));
     const float text_width = static_cast<float>(label.as_array()[2].as_double());
     const float text_height = static_cast<float>(label.as_array()[3].as_double());
-    // Margins of 6 and 4, the 32 x 16 switch, 4 between it and the text.
     const float width = 6 + text_width + 4 + 32 + 6;
     const float height = std::max(text_height, 16.0F) + 8;
     CHECK(gui.rect("vsync") == numbers({0, 0, width, height}));
-    // ToggleSwitch doesn't round the switch's y down, as CheckBox does.
     const float y = (height - 16) / 2;
     CHECK(gui.boxes("vsync") == "builtin:toggle_on " + numbers({width - 6 - 32, y, 32, 16}));
     gui.set("vsync", R"({"ToggleSwitch": {"button_pressed": false}})");
@@ -374,10 +354,8 @@ TEST_CASE("theme icons come from overrides, then themes, then the built-in ones"
                "radio_unchecked": "", "checked_disabled": "", "unchecked_disabled": "",
                "radio_checked_disabled": "", "radio_unchecked_disabled": ""})");
     CHECK(gui.boxes("a").starts_with("ui/dot.png "));
-    // The icon size is the largest of a check box's icons: 20 wide, 16 high.
     CHECK(gui.boxes("b").starts_with("ui/box.png [4,"));
     CHECK(gui.boxes("b").ends_with(",20,12]"));
-    // With no icons, it is a button with its text at the left.
     CHECK(gui.boxes("c").empty());
     std::map<std::string, std::string> icons;
     for (const ui::ThemeItem& item : ui::theme_items(gui.world, gui.fonts(), gui.world.find("b"))) {
@@ -389,8 +367,6 @@ TEST_CASE("theme icons come from overrides, then themes, then the built-in ones"
     CHECK(icons["checked"] == R"("builtin:checked" from default)");
     CHECK(icons.size() == 8);
 
-    // Mistakes: a name the type doesn't have, a built-in icon that doesn't exist, a file that
-    // isn't there.
     gui.at("d", 0, 180, "CheckBox", "",
            R"("theme_override_icons": {"chekced": "builtin:checked", "checked": "builtin:chekced",
                "unchecked": "ui/missing.png"})");
@@ -425,18 +401,14 @@ TEST_CASE("the built-in icons are drawn in code, the same on every machine") {
         return compact(json::Array{image.pixels[at], image.pixels[at + 1], image.pixels[at + 2],
                                    image.pixels[at + 3]});
     };
-    // A corner outside the rounded box is clear, the box is white at 0.75 and the check mark
-    // dark.
     CHECK(pixel(checked, 0, 0) == "[0,0,0,0]");
     CHECK(pixel(checked, 3, 3) == "[255,255,255,191]");
     CHECK(pixel(checked, 6, 10) == "[26,26,26,255]");
     const render::Image& toggle = *ui::builtin_icon("builtin:toggle_on");
     CHECK(toggle.width == 32);
     CHECK(toggle.height == 16);
-    // The knob is at the end that is on.
     CHECK(pixel(toggle, 24, 8) == "[26,26,26,255]");
     CHECK(pixel(*ui::builtin_icon("builtin:toggle_on_mirrored"), 8, 8) == "[26,26,26,255]");
-    // CodeEditor's: a red dot at half opacity, a bookmark notched at the bottom and an arrow.
     const render::Image& breakpoint = *ui::builtin_icon("builtin:breakpoint");
     CHECK(pixel(breakpoint, 8, 8) == "[255,93,93,128]");
     CHECK(pixel(breakpoint, 0, 0) == "[0,0,0,0]");
@@ -452,16 +424,13 @@ TEST_CASE("a slider places its grabber by its value, with ticks under it") {
     Gui gui;
     gui.create("volume", R"({"Widget": {"offset_right": 216, "offset_bottom": 16},
         "Slider": {"value": 25, "tick_count": 3, "ticks_on_borders": true}})");
-    // The grabber moves over the width less its own: 200 pixels, a quarter of the way.
     CHECK(gui.boxes("volume") == "flat [0,4,216,8], flat [0,4,58,8], builtin:hslider_tick "
                                  "[6,12,4,8], builtin:hslider_tick [106,12,4,8], "
                                  "builtin:hslider_tick [206,12,4,8], builtin:slider_grabber "
                                  "[50,0,16,16]");
-    // Right to left, it fills from the right.
     gui.set("volume", R"({"Widget": {"layout_direction": "rtl"}})");
     CHECK(gui.boxes("volume").ends_with("builtin:slider_grabber [150,0,16,16]"));
 
-    // Vertical, the minimum is at the bottom; ticks on both sides flip on the left.
     gui.create("level", R"({"Widget": {"offset_left": 300, "offset_right": 316,
         "offset_bottom": 116}, "Slider": {"vertical": true, "max_value": 1, "step": 0.1,
         "value": 0.3, "tick_count": 2, "ticks_on_borders": true, "ticks_position": "both"}})");
@@ -470,7 +439,6 @@ TEST_CASE("a slider places its grabber by its value, with ticks under it") {
                                 "builtin:vslider_tick [12,106,8,4], builtin:vslider_tick "
                                 "[-4,106,8,4] flip_h, builtin:slider_grabber [0,70,16,16]");
 
-    // Its minimum size is the grabber's height and the track's width.
     gui.at("small", 0, 200, "Slider");
     CHECK(gui.rect("small") == "[0,200,8,16]");
     const ui::Layout placed = gui.layout();
@@ -494,9 +462,7 @@ TEST_CASE("a slider's value snaps to its step and stays in range") {
     CHECK(set(R"({"allow_lesser": true, "value": 3})") == "3");
     CHECK(set(R"({"step": 0, "value": 12.34})") == "12.34");
     CHECK(set(R"({"rounded": true, "value": 12.5})") == "13");
-    // A page makes the largest value less by the page, as a scroll bar's.
     CHECK(set(R"({"rounded": false, "allow_greater": false, "page": 4, "value": 19})") == "16");
-    // Steps of 0.1 come out clean.
     CHECK(set(R"({"page": 0, "min_value": 0, "max_value": 1, "step": 0.1, "value": 0.7})") ==
           "0.7");
 }
@@ -505,26 +471,20 @@ TEST_CASE("a click moves a slider's grabber there, and dragging moves it with th
     Gui gui;
     gui.create("volume", R"({"Widget": {"offset_left": 100, "offset_top": 100,
         "offset_right": 316, "offset_bottom": 116}, "Slider": {"value": 50}})");
-    // A click 58 pixels in puts the grabber's middle there: (58 - 8) / 200 is a quarter.
     CHECK(gui.send({motion(158, 108), click(158, 108, true)}) ==
           "mouse_entered volume, focus_entered volume, drag_started volume, value_changed volume "
           "25");
     CHECK(gui.value("volume") == 25.0);
     CHECK(gui.layout().sliders.at(gui.world.find("volume")).highlighted);
-    // Dragging 100 pixels right is half the way.
     CHECK(gui.send(motion(258, 108)) == "value_changed volume 75");
-    // Past the end it stops at the maximum, and the pointer leaves it while it drags.
     CHECK(gui.send(motion(400, 108)) == "mouse_exited volume, value_changed volume 100");
     CHECK(gui.send(motion(400, 108)).empty());
     CHECK(gui.send(click(400, 108, false)) == "drag_ended volume changed");
-    // A click that leaves it where it was still says so, and the drag ends unchanged.
     CHECK(gui.send({motion(308, 108), click(308, 108, true)}) ==
           "mouse_entered volume, drag_started volume, value_changed volume 100");
     CHECK(gui.send(click(308, 108, false)) == "drag_ended volume unchanged");
-    // The wheel steps it.
     CHECK(gui.send(click(308, 108, true, "wheel_down")) == "value_changed volume 99");
     CHECK(gui.send(click(308, 108, true, "wheel_up")) == "value_changed volume 100");
-    // Not editable, it ignores the pointer.
     gui.set("volume", R"({"Slider": {"editable": false}})");
     CHECK(gui.send({click(158, 108, true), click(158, 108, false)}).empty());
     CHECK(gui.boxes("volume").ends_with("builtin:slider_grabber_disabled [200,0,16,16]"));
@@ -543,13 +503,11 @@ TEST_CASE("arrow keys step a slider with focus, and Home and End go to the ends"
     CHECK(gui.tap("end") == "value_changed volume 100");
     CHECK(gui.tap("right").empty());
     CHECK(gui.tap("home") == "value_changed volume 0");
-    // Up and down aren't for a horizontal slider: they move focus.
     CHECK(gui.tap("down").empty());
     CHECK(ui::grab_focus(gui.world, gui.world.find("level")));
     gui.step();
     CHECK(gui.tap("up") == "value_changed level 60");
     CHECK(gui.tap("down") == "value_changed level 50");
-    // Right to left, left steps up.
     gui.set("volume", R"({"Widget": {"layout_direction": "rtl"}})");
     REQUIRE(ui::grab_focus(gui.world, gui.world.find("volume")));
     gui.step();
@@ -564,7 +522,6 @@ TEST_CASE("a gamepad held on a slider steps it again after half a second, 20 tim
     gui.step();
     CHECK(gui.send(R"({"type": "joypad_button", "button": "dpad_right", "pressed": true})") ==
           "value_changed volume 51");
-    // Half a second waits, then it steps every 3 ticks: 10 more steps by 59 ticks.
     int steps = 0;
     for (int tick = 0; tick < 59; ++tick) {
         steps += gui.step().empty() ? 0 : 1;
@@ -581,7 +538,6 @@ TEST_CASE("a value changed from outside the gui emits value_changed once") {
     gui.create("volume", R"({"Slider": {"value": 50, "step": 5}})");
     CHECK(gui.step().empty());
     gui.world.ecs().get<world::Slider>(gui.world.find("volume")).value = 72;
-    // Snapped to its step, as Range::set_value would.
     CHECK(gui.step() == "value_changed volume 70");
     CHECK(gui.value("volume") == 70.0);
     CHECK(gui.step().empty());

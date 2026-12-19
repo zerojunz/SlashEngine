@@ -91,7 +91,7 @@ Reply subtitles_check(Session& session, const json::Value& params) {
     return Reply::success(std::move(out));
 }
 
-Reply subtitles_get(Session& session, const json::Value& /*params*/) {
+Reply subtitles_get(Session& session, const json::Value& ) {
     json::Array lines;
     for (const audio::ShownSubtitle& shown : audio::shown_subtitles(session.world())) {
         json::Value item = cue_json(shown.line);
@@ -105,7 +105,7 @@ Reply subtitles_get(Session& session, const json::Value& /*params*/) {
     return Reply::success(std::move(out));
 }
 
-} // namespace
+}
 
 void register_subtitle_commands(Registry& registry) {
     using enum Capability;
@@ -139,4 +139,4 @@ void register_subtitle_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

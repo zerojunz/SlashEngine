@@ -39,7 +39,6 @@ constexpr std::array<std::string_view, 11> kBlendModes{
     "darken", "lighten", "difference", "soft_light", "divide"};
 constexpr std::array<std::string_view, 5> kCombine{"multiply", "add", "subtract", "max", "min"};
 constexpr std::array<std::string_view, 3> kAxes{"x", "y", "z"};
-// The maps that are gray images baked from the model (or stand-ins on a sprite).
 constexpr std::array<std::string_view, 5> kGrayMaps{"ao", "curvature", "thickness", "sky",
                                                     "height"};
 
@@ -52,7 +51,6 @@ bool is_color_channel(std::string_view channel) {
     return channel == "albedo" || channel == "normal" || channel == "emission";
 }
 
-// ---- Schema ----
 
 template <std::size_t N>
 json::Value names_field(const std::array<std::string_view, N>& names,
@@ -68,7 +66,6 @@ json::Value names_field(const std::array<std::string_view, N>& names,
     return field;
 }
 
-// A setting the stack's graph works out: a number, "$name" or an "=" expression.
 json::Value setting_field(std::string_view description) {
     json::Value field;
     field["type"] = json::Array{"number", "string"};
@@ -296,15 +293,12 @@ json::Value layer_schema() {
     return schema;
 }
 
-// ---- Smart materials ----
 
 struct Builtin {
     std::string_view name;
     std::string_view text;
 };
 
-// Masks read maps every model has (curvature, ambient occlusion, the world normal, noise), so
-// each fits whatever it is dropped on; on a sprite ao reads 1.
 constexpr std::array<Builtin, 5> kBuiltins{{
     {"worn_painted_metal", R"({
   "format": 1, "type": "paint",
@@ -379,7 +373,6 @@ constexpr std::array<Builtin, 5> kBuiltins{{
 })"},
 }};
 
-// ---- Validation ----
 
 void check_names(const json::Value& doc, std::vector<json::ValidationError>& errors) {
     const json::Value* layers = doc.find("layers");
@@ -400,7 +393,6 @@ void check_names(const json::Value& doc, std::vector<json::ValidationError>& err
     }
 }
 
-// What only models or only sprites take, and points of the right size.
 void check_kind(const json::Value& doc, std::vector<json::ValidationError>& errors) {
     const bool model = doc.find("model") != nullptr;
     const bool sprite = doc.find("sprite") != nullptr;
@@ -425,7 +417,7 @@ void check_kind(const json::Value& doc, std::vector<json::ValidationError>& erro
         errors.push_back({"/size", "a sprite's stack paints at the sprite's size"});
     }
     if (!model && !sprite) {
-        return; // a smart material: either
+        return;
     }
     const std::size_t dims = model ? 3 : 2;
     const char* what = model ? "a point on the model is [x, y, z]" : "a sprite's pixel is [x, y]";
@@ -481,7 +473,6 @@ void check_kind(const json::Value& doc, std::vector<json::ValidationError>& erro
     }
 }
 
-// A base value: a number, a color, a parameter, or a map's name.
 void check_base(const json::Value& doc, std::vector<json::ValidationError>& errors) {
     const json::Value* base = doc.find("base");
     if (base == nullptr || !base->is_object()) {
@@ -507,8 +498,6 @@ void check_base(const json::Value& doc, std::vector<json::ValidationError>& erro
     }
 }
 
-// Decals of an image or text, weather layers that paint only weather, and variants' ranges
-// over parameters there are.
 void check_flavours(const json::Value& doc, std::vector<json::ValidationError>& errors) {
     if (const json::Value* layers = doc.find("layers"); layers != nullptr) {
         for (std::size_t i = 0; i < layers->as_array().size(); ++i) {
@@ -555,7 +544,7 @@ void check_flavours(const json::Value& doc, std::vector<json::ValidationError>& 
         }
     }
     if (doc.find("extends") != nullptr) {
-        return; // what it extends may hold the parameters
+        return;
     }
     const json::Value* parameters = doc.find("parameters");
     std::vector<std::string> names;
@@ -599,7 +588,6 @@ void check_flavours(const json::Value& doc, std::vector<json::ValidationError>& 
     }
 }
 
-// ---- Resolving ----
 
 Result<std::string> read_text(const GraphReader& reader, std::string_view path) {
     if (const std::optional<std::string_view> builtin = builtin_paint(path)) {
@@ -622,7 +610,6 @@ Result<std::string> read_text(const GraphReader& reader, std::string_view path) 
     return reader.text(path);
 }
 
-// The layer named name in a list, or none.
 json::Value* layer_named(json::Array& layers, std::string_view name) {
     for (json::Value& layer : layers) {
         const json::Value* got = layer.find("name");
@@ -633,7 +620,6 @@ json::Value* layer_named(json::Array& layers, std::string_view name) {
     return nullptr;
 }
 
-// ---- Compiling ----
 
 float clamp01(float v) {
     return std::clamp(v, 0.0F, 1.0F);
@@ -682,7 +668,6 @@ Vec point_of(const json::Value& value) {
             items.size() > 2 ? static_cast<float>(items[2].as_double()) : 0.0F};
 }
 
-// An RGBA8 image's color at UV, bilinearly, clamped (wrapped when repeating) at its edges.
 std::array<float, 4> sample(const render::Image& image, float u, float v, bool wrap) {
     const auto w = static_cast<int>(image.width);
     const auto h = static_cast<int>(image.height);
@@ -732,11 +717,8 @@ std::array<float, 2> repeat_of(const json::Value* value) {
             static_cast<float>(value->as_array()[1].as_double())};
 }
 
-// What a layer's graph made, at the stack's size: each output's RGBA floats.
 using Baked = std::vector<std::pair<std::string, std::vector<float>>>;
 
-// A setting as text inside an expression: a number, a parameter's name, or an expression in
-// brackets.
 std::string expression_of(const json::Value& value) {
     if (value.is_number()) {
         return std::to_string(value.as_double());
@@ -755,9 +737,6 @@ json::Array vector_of(const Vec& v) {
     return json::Array{v.x, v.y, v.z};
 }
 
-// A weather layer as the layers it stands for, bottom to top: rain streaks, rust, dust and
-// moss, each a fill under a mask grown by its amount times the age, inside the layer's own mask.
-// At age 0 none of them shows.
 std::vector<json::Value> weather_layers(const json::Value& layer) {
     const json::Value& weather = *layer.find("weather");
     const std::string& name = layer.find("name")->as_string();
@@ -779,7 +758,6 @@ std::vector<json::Value> weather_layers(const json::Value& layer) {
     const json::Value* opacity = layer.find("opacity");
 
     std::vector<json::Value> out;
-    // amount * age as an expression, or nothing when the amount is 0.
     const auto grown = [&](std::string_view key, double fallback) -> std::optional<std::string> {
         const json::Value amount = setting(key, fallback);
         if (amount.is_number() && amount.as_double() <= 0.0) {
@@ -889,8 +867,6 @@ std::vector<json::Value> weather_layers(const json::Value& layer) {
     return out;
 }
 
-// Parameters that are colors of three numbers gain an alpha of 1, since the graph's color
-// settings take four.
 json::Object with_alpha(json::Object parameters) {
     for (auto& [name, value] : parameters) {
         if (value.is_array() && value.as_array().size() == 3 &&
@@ -978,7 +954,6 @@ public:
     }
 
 private:
-    // ---- The graph's nodes ----
 
     std::string add(json::Value node, const std::string& origin) {
         std::string name = "n" + std::to_string(next_++);
@@ -987,7 +962,6 @@ private:
         return name;
     }
 
-    // An error message with the graph's node pointers turned back into the stack's.
     [[nodiscard]] std::string pointed(const std::string& message) const {
         constexpr std::string_view kNodes = "/nodes/";
         if (!message.starts_with(kNodes)) {
@@ -1014,7 +988,6 @@ private:
         return add(std::move(node), origin);
     }
 
-    // A gray constant: a number or a setting in every color channel.
     std::string gray(const json::Value& value, const std::string& origin) {
         return constant(json::Array{value, value, value, 1}, origin);
     }
@@ -1034,9 +1007,7 @@ private:
         return add(std::move(node), origin);
     }
 
-    // ---- Images the graph reads ----
 
-    // A gray source worked out on the CPU, packed four to an image; the node reading it.
     std::string source(const std::string& key, const std::function<std::vector<float>()>& make,
                        const std::string& origin) {
         auto found = source_of_.find(key);
@@ -1066,7 +1037,6 @@ private:
         return reader;
     }
 
-    // An RGBA image the graph reads whole; the node reading it.
     std::string color_image(std::vector<float> texels, const std::string& origin) {
         images_.push_back(std::move(texels));
         json::Value node;
@@ -1102,7 +1072,6 @@ private:
         return std::nullopt;
     }
 
-    // ---- Surface facts ----
 
     [[nodiscard]] bool painted(std::size_t at) const { return surface_.covered[at] != 0; }
 
@@ -1116,14 +1085,11 @@ private:
                 surface_.normal[(at * 3) + 2]};
     }
 
-    // A gray map's texels: the model's, or a sprite's stand-in.
     Result<std::vector<float>> gray_map(std::string_view name, const std::string& at) const {
         if (const auto found = surface_.maps.find(name); found != surface_.maps.end()) {
             return found->second;
         }
         if (surface_.sprite || name == "height") {
-            // A sprite has no occlusion, sky or depth to measure; a model with no high mesh
-            // is flat. Smart materials made for models still apply.
             const float value = name == "height" ? 0.5F : 1.0F;
             return std::vector<float>(texels_, value);
         }
@@ -1174,7 +1140,6 @@ private:
         return out;
     }
 
-    // ---- Graphs a layer or mask reads ----
 
     Result<const Baked*> bake_graph(const json::Value& layer, const json::Value& graph,
                                     const std::string& at) {
@@ -1271,9 +1236,7 @@ private:
         return &baked_.emplace(key, std::move(out)).first->second;
     }
 
-    // ---- Masks ----
 
-    // A term, or terms joined in order and clamped: the node holding the mask.
     Result<std::string> mask_of(const json::Value& given, const std::string& at) {
         const bool many = given.is_array();
         const std::size_t count = many ? given.as_array().size() : 1;
@@ -1308,8 +1271,6 @@ private:
         return mask;
     }
 
-    // A direction a term gives, unit length, in the surface's space: on a sprite, whose rows
-    // run down, y up the screen.
     [[nodiscard]] Vec direction_of(const json::Value& t, Vec fallback) const {
         Vec d = fallback;
         if (const json::Value* given = t.find("direction"); given != nullptr) {
@@ -1322,7 +1283,6 @@ private:
         return n > 0.0F ? d * (1.0F / n) : Vec{0.0F, surface_.sprite ? 1.0F : -1.0F, 0.0F};
     }
 
-    // How much each texel faces a way: 1 toward it, 0.5 side on, 0 away.
     [[nodiscard]] std::vector<float> facing(Vec d) const {
         std::vector<float> out(texels_, 0.0F);
         for (std::size_t i = 0; i < texels_; ++i) {
@@ -1333,8 +1293,6 @@ private:
         return out;
     }
 
-    // Streaks running along d: noise stretched length times along it, strongest on faces side
-    // on to it (walls under rain), none on faces along it.
     [[nodiscard]] std::vector<float> streaks(Vec d, float scale, float stretch, int seed,
                                              int octaves) const {
         NoiseSettings settings;
@@ -1366,7 +1324,6 @@ private:
         return out;
     }
 
-    // 1 at a point, falling smoothly to 0 at radius.
     Result<std::string> point_term(const json::Value& t, const std::string& at) {
         const json::Value& given = *t.find("point");
         Vec center;
@@ -1514,7 +1471,7 @@ private:
                         std::to_string(stretch) + ":" + std::to_string(seed) + ":" +
                         std::to_string(octaves),
                     [&] { return streaks(d, scale, stretch, seed, octaves); }, at);
-            } else { // noise
+            } else {
                 float scale = 8.0F;
                 int seed = 0;
                 int octaves = 4;
@@ -1642,7 +1599,6 @@ private:
             const std::string n = source(
                 "noise:" + std::to_string(scale) + ":" + std::to_string(seed + 101) + ":4",
                 [&] { return noise(scale, seed + 101, 4); }, at + "/breakup");
-            // value + (noise - 0.5) * 2 * amount
             const std::string centered =
                 math(n, "subtract", std::nullopt, json::Value(0.5), at + "/breakup");
             const json::Value& amount = *breakup->find("amount");
@@ -1686,7 +1642,6 @@ private:
         return value;
     }
 
-    // The CPU's strokes for a layer: what they paint and what they erase, 0 to 1 a texel.
     [[nodiscard]] std::pair<std::vector<float>, std::vector<float>>
     strokes(const json::Value& list) const {
         std::vector<float> paint(texels_, 0.0F);
@@ -1734,7 +1689,6 @@ private:
         return {std::move(paint), std::move(erase)};
     }
 
-    // A layer's decals composited on the CPU: RGBA floats, alpha where they cover.
     Result<std::vector<float>> decals(const json::Value& list, const std::string& at) {
         std::vector<float> out(texels_ * 4, 0.0F);
         for (std::size_t d = 0; d < list.as_array().size(); ++d) {
@@ -1794,7 +1748,6 @@ private:
                 float turns = 0.0F;
                 detail::read(decal, "rotation", turns);
                 const float angle = turns * 6.2831853F;
-                // Rows run down a sprite, so clockwise on screen turns right toward +y.
                 right = {std::cos(angle), std::sin(angle), 0.0F};
                 up = {std::sin(angle), -std::cos(angle), 0.0F};
             } else {
@@ -1830,7 +1783,6 @@ private:
                     if (std::abs(dot(offset, forward)) > depth * 0.5F) {
                         continue;
                     }
-                    // Faces turned from the projection get none of it, those side on fade.
                     facing = clamp01((-dot(normal(i), forward) - 0.1F) / 0.2F);
                     if (facing <= 0.0F) {
                         continue;
@@ -1845,7 +1797,6 @@ private:
                 px[3] = a + (px[3] * (1.0F - a));
             }
         }
-        // Colors where the decals are faint come from where they are strong: un-premultiplied.
         for (std::size_t i = 0; i < texels_; ++i) {
             float* px = &out[i * 4];
             if (px[3] > 0.0F) {
@@ -1857,9 +1808,7 @@ private:
         return out;
     }
 
-    // ---- Layers ----
 
-    // The bases every channel starts from.
     void build_bases() {
         const json::Value* base = stack_.find("base");
         const bool high = stack_.find("high") != nullptr;
@@ -1880,11 +1829,10 @@ private:
             } else if (channel == "metallic") {
                 value = 0.0;
             } else if (channel == "ao") {
-                // A model's own ambient occlusion, as its baked map, under everything painted.
                 value = !surface_.sprite && surface_.maps.contains("ao") ? json::Value("ao")
                                                                          : json::Value(1.0);
             } else {
-                value = 0.5; // roughness and height
+                value = 0.5;
             }
             acc_[std::string(channel)] = value_node(channel, value, at);
             if (given != nullptr && channel == "emission") {
@@ -1893,7 +1841,6 @@ private:
         }
     }
 
-    // A node holding a channel's value: a number, a color, a setting or a map.
     std::string value_node(std::string_view channel, const json::Value& value,
                            const std::string& at) {
         if (value.is_string() && !value.as_string().starts_with('$') &&
@@ -1934,7 +1881,7 @@ private:
                 }
                 return constant(json::Value(std::move(color)), at);
             }
-            return constant(value, at); // "$tint": a color parameter
+            return constant(value, at);
         }
         return gray(value, at);
     }
@@ -1944,7 +1891,6 @@ private:
         const std::string& name = layer.find("name")->as_string();
         std::map<std::string, std::string> content;
 
-        // A graph's outputs by channel name.
         if (const json::Value* graph = layer.find("graph"); graph != nullptr) {
             auto baked = bake_graph(layer, *graph, at);
             if (!baked) {
@@ -1989,7 +1935,6 @@ private:
             }
         }
 
-        // Decals: their colors paint albedo and their alpha masks the layer.
         std::optional<std::string> decal_alpha;
         if (const json::Value* list = layer.find("decals");
             list != nullptr && !list->as_array().empty()) {
@@ -2006,7 +1951,6 @@ private:
                 source("decals:" + name, [&] { return std::move(alpha); }, at + "/decals");
         }
 
-        // Flat values win over the graph's and the decals'.
         if (const json::Value* fill = layer.find("fill"); fill != nullptr) {
             for (const auto& [channel, value] : fill->as_object()) {
                 std::string where = at + "/fill/";
@@ -2020,7 +1964,6 @@ private:
                                    "decals");
         }
 
-        // The mask: its terms, the decals' alpha, then strokes.
         std::optional<std::string> mask;
         if (const json::Value* given = layer.find("mask"); given != nullptr) {
             auto made = mask_of(*given, at + "/mask");
@@ -2057,7 +2000,6 @@ private:
             }
         }
 
-        // Only the channels asked for, each blended over what is below.
         std::vector<std::string> channels;
         if (const json::Value* only = layer.find("channels"); only != nullptr) {
             for (const json::Value& channel : only->as_array()) {
@@ -2119,7 +2061,6 @@ private:
             if (!surface_.sprite) {
                 names.emplace_back("orm");
             }
-            // A sprite with no normal map gets one only when a layer bends it.
             if (!surface_.sprite || !surface_.normal_map.empty() || touched.contains("normal") ||
                 touched.contains("height")) {
                 names.emplace_back("normal");
@@ -2131,7 +2072,6 @@ private:
                 names.emplace_back("emission");
             }
         }
-        // The height's slopes join the normal, as overlay joins two normal maps.
         float strength = 2.0F;
         detail::read(stack_, "height_normal", strength);
         std::string normal = acc_["normal"];
@@ -2153,7 +2093,6 @@ private:
             json::Value output;
             output["name"] = name;
             if (name == "albedo") {
-                // The albedo's alpha is the sprite's, or 1.
                 json::Value merged;
                 merged["op"] = "merge";
                 merged["red"] = json::Object{{"node", acc_["albedo"]}, {"channel", "r"}};
@@ -2229,7 +2168,7 @@ void add_need(std::vector<std::string>& needs, const std::string& map) {
     }
 }
 
-} // namespace
+}
 
 bool is_paint_stack(const json::Value& doc) {
     const json::Value* type = doc.is_object() ? doc.find("type") : nullptr;
@@ -2446,7 +2385,6 @@ Result<json::Value> resolve_paint(const json::Value& doc, const GraphReader& rea
         }
         chain.push_back(std::move(parsed).value());
     }
-    // From the deepest up: each over the one it extends.
     json::Value out = chain.back();
     out.as_object().erase("extends");
     for (std::size_t i = chain.size() - 1; i-- > 0;) {
@@ -2491,11 +2429,9 @@ std::vector<std::string> paint_needs(const json::Value& resolved) {
             wants(value);
         }
     }
-    // A model's ambient occlusion starts from its baked map.
     if (resolved.find("model") != nullptr && (base == nullptr || base->find("ao") == nullptr)) {
         add_need(needs, "ao");
     }
-    // With a high model the normal starts from its baked normal map.
     if (resolved.find("high") != nullptr && (base == nullptr || base->find("normal") == nullptr)) {
         add_need(needs, "normal");
     }
@@ -2554,7 +2490,6 @@ json::Value paint_variant(const json::Value& resolved, int n) {
         detail::read(*variants, "seed", seed);
     }
     detail::read(resolved, "seed", noise_seed);
-    // A draw from 0 to 1 for a parameter: splitmix64 over the seed, n and the name's FNV-1a.
     const auto draw = [&](std::string_view name) {
         constexpr std::uint64_t kGolden = 0x9E3779B97F4A7C15U;
         constexpr std::uint64_t kMixA = 0xBF58476D1CE4E5B9U;
@@ -2658,7 +2593,6 @@ Result<PaintSurface> paint_sprite_surface(const render::Image& sprite,
             }
         }
     }
-    // The outline's edge: how near each opaque pixel is to a clear one (or the sprite's edge).
     const auto reach = static_cast<int>(std::ceil(edge_width));
     const auto w = static_cast<int>(sprite.width);
     const auto h = static_cast<int>(sprite.height);
@@ -2750,4 +2684,4 @@ json::Value measure_paint(const render::Image& image, const PaintSurface& surfac
     return out;
 }
 
-} // namespace slash::procedural
+}

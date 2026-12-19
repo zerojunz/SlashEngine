@@ -29,7 +29,6 @@ namespace fs = std::filesystem;
 
 namespace {
 
-// Sets an environment variable, or unsets it for an empty value, and puts it back on scope exit.
 class Variable {
 public:
     Variable(std::string name, const std::string& value) : name_(std::move(name)) {
@@ -66,8 +65,6 @@ std::string error_of(const slash::Result<T>& result) {
     return result.ok() ? "(succeeded)" : result.error().message;
 }
 
-// A stand-in .blend file, which Blender's stand-in (tests/fake_blender.cpp) exports as the glTF
-// it holds: a quad with one material.
 std::string stand_in(std::string_view material) {
     slash::test::Gltf model = slash::test::quad(0);
     json::Value brick;
@@ -87,7 +84,6 @@ void write(const fs::path& path, std::string_view text) {
     REQUIRE(slash::platform::write_file(path.string(), text).ok());
 }
 
-// The files in a folder, by name.
 std::vector<std::string> files_in(const fs::path& folder) {
     auto files = slash::platform::list_files(folder.string());
     REQUIRE(files.ok());
@@ -102,7 +98,7 @@ std::size_t lines_in(const fs::path& path) {
     return lines;
 }
 
-} // namespace
+}
 
 TEST_CASE("Blender is found on the usual paths, and must be 3.0 or later") {
     Variable version("FAKE_BLENDER_VERSION", "");
@@ -131,7 +127,6 @@ TEST_CASE("Blender is found on the usual paths, and must be 3.0 or later") {
     REQUIRE_FALSE(blender.ok());
     CHECK(contains(blender.error().message, "Blender \"no/such/blender\" can't be used"));
 
-    // With no program given, SLASH_BLENDER_PATH names it.
     Variable path("SLASH_BLENDER_PATH", SLASH_FAKE_BLENDER);
     blender = scene3d::find_blender();
     REQUIRE_MESSAGE(blender.ok(), error_of(blender));
@@ -156,7 +151,6 @@ TEST_CASE("the export script uses the import options for the Blender it runs on"
     CHECK_FALSE(contains(script, "export_colors"));
     CHECK(contains(script, "bpy.ops.wm.open_mainfile(filepath=source)\n"));
     CHECK(contains(script, "bpy.ops.export_scene.gltf(**opts['gltf_options'])\n"));
-    // Before 4.2, vertex colors had another option, and before 3.6 animations did.
     script = scene3d::blend_export_script({.program = "blender", .major = 3, .minor = 6}, "a.blend",
                                           "a.glb");
     CHECK(contains(script, "'export_colors': False"));
@@ -166,7 +160,6 @@ TEST_CASE("the export script uses the import options for the Blender it runs on"
     CHECK(contains(script, "'export_colors': False"));
     CHECK(contains(script, "'export_nla_strips': True"));
     CHECK_FALSE(contains(script, "export_animation_mode"));
-    // Paths are Python strings.
     script = scene3d::blend_export_script(blender42, "models/it's\\here.blend", "a.glb");
     CHECK(contains(script, R"('path': 'models/it\'s\\here.blend')"));
 }
@@ -205,7 +198,6 @@ TEST_CASE(".blend files convert once with Blender, and again when they change") 
     CHECK(model.value().materials[0].name == "Brick");
     CHECK(scene3d::check_model(converted.value(), "models/house.blend", model_reader).empty());
 
-    // It is kept in .slash/imported/, named after the file and a hash of it, with Blender's log.
     const std::string kept = scene3d::blend_import_path("models/house.blend", bytes);
     CHECK(kept.starts_with(".slash/imported/models/house.blend-"));
     CHECK(kept.ends_with(".glb"));
@@ -214,7 +206,6 @@ TEST_CASE(".blend files convert once with Blender, and again when they change") 
     CHECK(contains(read(root / (stem + ".log")), "Finished glTF 2.0 export"));
     CHECK(files_in(root / ".slash/imported/models").size() == 2);
 
-    // Until the file changes, the kept one is used, even where Blender can't run.
     converted = scene3d::convert_blend("models/house.blend", bytes, options);
     REQUIRE_MESSAGE(converted.ok(), error_of(converted));
     CHECK(lines_in(runs) == 1);
@@ -222,13 +213,11 @@ TEST_CASE(".blend files convert once with Blender, and again when they change") 
     no_blender.run_blender = false;
     no_blender.why_not = "games don't run Blender";
     CHECK(scene3d::convert_blend("models/house.blend", bytes, no_blender).ok());
-    // Bytes that are already glTF, as an export ships, are used as they are.
     const std::string glb = converted.value();
     converted = scene3d::convert_blend("models/house.blend", glb, no_blender);
     REQUIRE_MESSAGE(converted.ok(), error_of(converted));
     CHECK(converted.value() == glb);
 
-    // An edited file converts again, and what was made of it before is removed.
     write(root / "models/house.blend", stand_in("Stone"));
     bytes = read(root / "models/house.blend");
     converted = scene3d::convert_blend("models/house.blend", bytes, no_blender);
@@ -270,7 +259,6 @@ TEST_CASE(".blend files Blender can't convert give its last lines and its log") 
     CHECK(message.starts_with("Blender couldn't convert it (exit code 1): "));
     CHECK(contains(message, "RuntimeError: Error: Cannot read file, not a blend file"));
     CHECK(contains(message, "; its log is .slash/imported/models/broken.blend-"));
-    // Only the log is left.
     const std::vector<std::string> left = files_in(root / ".slash/imported/models");
     REQUIRE(left.size() == 1);
     CHECK(left[0].ends_with(".log"));
@@ -302,14 +290,12 @@ TEST_CASE("a script builds a model in Blender, exported as .blend files are") {
     CHECK(contains(script, R"('script': 'import bpy\nbpy.ops.mesh.primitive_cube_add()\n')"));
     CHECK(contains(script, R"('params': '{"width": 2}')"));
     CHECK(contains(script, "'seed': 7"));
-    // The same export options as an imported .blend file, from an empty scene.
     CHECK(contains(script, "'filepath': 'build.part.glb'"));
     CHECK(contains(script, "'export_apply': True"));
     CHECK(contains(script, "bpy.ops.wm.read_factory_settings(use_empty=True)\n"));
     CHECK(contains(script, "'params': json.loads(opts['params']), 'seed': opts['seed']}"));
     CHECK(contains(script, "bpy.ops.export_scene.gltf(**opts['gltf_options'])\n"));
 
-    // Blender's stand-in builds a box as the params say.
     const fs::path folder = fs::absolute("blend_build_folder");
     fs::remove_all(folder);
     Variable fail("FAKE_BLENDER_FAIL", "");
@@ -329,7 +315,6 @@ TEST_CASE("a script builds a model in Blender, exported as .blend files are") {
     CHECK(summary.bounds.max.y == doctest::Approx(0.5));
     REQUIRE(summary.parts.size() == 1);
     CHECK(summary.parts[0].name == "Slab");
-    // Only the log is left.
     std::vector<std::string> left = files_in(folder);
     REQUIRE(left.size() == 1);
     CHECK(left[0] == "build.log");
@@ -374,7 +359,6 @@ TEST_CASE("sessions read .blend files as glTF, running Blender only with the bui
     const json::Value* materials = reply.value.find("materials");
     REQUIRE(materials != nullptr);
     CHECK(materials->as_array()[0].find("name")->as_string() == "Brick");
-    // Once converted, every session reads it.
     reply = inspect({command::Capability::Read});
     CHECK_MESSAGE(reply.ok, reply.message);
     fs::remove_all(root);
@@ -467,7 +451,6 @@ TEST_CASE("USD and Alembic files import into an empty scene in Blender and read 
         CHECK(model.value().materials[0].name == material);
     }
 
-    // Read through with_blender, as sessions and exports read them.
     const scene3d::FileRead read_file = scene3d::with_blender(model_reader, options);
     auto through = read_file("models/kitchen.usda");
     REQUIRE_MESSAGE(through.ok(), error_of(through));

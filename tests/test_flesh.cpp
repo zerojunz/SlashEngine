@@ -1,7 +1,3 @@
-// Flesh: a character's anatomy (its bones and muscles on its body's frames, in 3D and 2D), the
-// muscles' flesh stepped from the bones that move it, skin bound to it, the "::skeleton" and
-// "::muscles" model forms, and the flesh_3d and flesh_2d systems behind character.place's flesh
-// and flesh.get.
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
 #include "slash/command/session.hpp"
@@ -95,7 +91,6 @@ real_t length_of(Vec3 v) {
     return std::sqrt(dot(v, v));
 }
 
-// A turn of angle radians about axis (a unit vector) through pivot.
 world::Affine3D turn_about(Vec3 axis, real_t angle, Vec3 pivot) {
     const real_t c = std::cos(angle);
     const real_t s = std::sin(angle);
@@ -110,7 +105,6 @@ world::Affine3D turn_about(Vec3 axis, real_t angle, Vec3 pivot) {
     return out;
 }
 
-// A body's flesh and a way to step it.
 struct Body {
     world::Anatomy anatomy;
     world::FleshBody flesh;
@@ -135,7 +129,6 @@ struct Body {
         }
     }
 
-    // The farthest any free point is from where its bones alone carry it.
     [[nodiscard]] real_t farthest_from_skinned() const {
         real_t most = 0.0F;
         for (std::size_t i = 0; i < flesh.points.size(); ++i) {
@@ -154,7 +147,6 @@ struct Body {
         return most;
     }
 
-    // Bends the left elbow by angle radians, the forearm toward the front.
     void bend_left_elbow(real_t angle) {
         const world::PartFrame* lower =
             world::body_frames_3d(world::character_measures(recipe_of(kAthlete)))
@@ -218,7 +210,7 @@ struct Project {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("flesh: a body's muscle and fat are read, and grow its muscles") {
     const world::CharacterRecipe athlete = recipe_of(kAthlete);
@@ -265,8 +257,6 @@ TEST_CASE("flesh: a 3D anatomy has every bone and muscle on both sides, on the r
         CHECK_MESSAGE(muscle.rings.size() == 7, muscle.name);
         CHECK_MESSAGE(muscle.rings[3].ru > 0.0F, muscle.name);
     }
-    // The biceps runs down the front of the upper arm, from the shoulder to the forearm, and its
-    // left one is on the body's left (+x, as the humanoid faces +z).
     const world::AnatomyMuscle* biceps = muscle_named(anatomy, "biceps_left");
     REQUIRE(biceps != nullptr);
     CHECK(biceps->origin_bone == "LeftUpperArm");
@@ -277,7 +267,6 @@ TEST_CASE("flesh: a 3D anatomy has every bone and muscle on both sides, on the r
     const world::AnatomyMuscle* right = muscle_named(anatomy, "biceps_right");
     REQUIRE(right != nullptr);
     CHECK(right->rings[3].center.x == doctest::Approx(-biceps->rings[3].center.x));
-    // A muscle stays outside the bone it rests on.
     for (const world::AnatomyMuscle& muscle : anatomy.muscles) {
         const Vec3 span = muscle.bone_b - muscle.bone_a;
         const real_t span2 = std::max<real_t>(dot(span, span), 1e-9F);
@@ -337,8 +326,6 @@ TEST_CASE("flesh: bending the elbow shortens the biceps, which bulges, and works
     CHECK(left->activation > 0.2F);
     CHECK(right->length == doctest::Approx(1.0).epsilon(0.01));
     CHECK(left->bulge > right->bulge + 0.04F);
-    // The flesh followed the forearm: no free point is torn far from the shape its muscle takes
-    // between its moved ends.
     real_t torn = 0.0F;
     for (std::size_t i = 0; i < body.flesh.points.size(); ++i) {
         torn = std::max(torn, length_of(body.state.positions[i] - body.state.targets[i]));
@@ -357,7 +344,6 @@ TEST_CASE("flesh: a muscle flexed by hand bulges without moving a bone") {
     CHECK(report_named(reports, "biceps_left")->activation == doctest::Approx(1.0));
     CHECK(report_named(reports, "biceps_left")->bulge > before + 0.05F);
     CHECK(report_named(reports, "triceps_left")->activation == doctest::Approx(0.0));
-    // A group flexes every muscle in it.
     const std::map<std::string, float> core{{"core", 0.5F}};
     body.step(1, {.muscles = &core});
     CHECK(report_named(world::muscle_reports(body.flesh, body.state), "external_oblique_right")
@@ -390,7 +376,6 @@ TEST_CASE("flesh: skin follows the muscles under its part, less under fat") {
     const world::AnatomyMuscle* biceps = muscle_named(body.anatomy, "biceps_left");
     REQUIRE(biceps != nullptr);
     const world::MuscleRing& middle = biceps->rings[3];
-    // A point of skin over the biceps' belly, one on the other arm and one on the head.
     const Vec3 over = middle.center + (middle.u * (middle.ru * 1.5F));
     const std::vector<world::SkinPoint> skin{
         {.rest = over, .part = {.part = world::BodyPart::UpperArm, .side = 0}},
@@ -473,7 +458,6 @@ TEST_CASE("flesh: character.place adds flesh, which flesh.get reads as it steps"
         return bone.find("name")->as_string() == "humerus_left" &&
                bone.find("bone")->as_string() == "LeftUpperArm";
     }));
-    // Flexing by hand shows in what it reads.
     project.ok("component.set", R"({"id": "athlete", "components": {"Flesh3D": {
         "muscles": {"biceps": 1}}}})");
     project.ok("step", R"({"ticks": 30})");
@@ -481,7 +465,6 @@ TEST_CASE("flesh: character.place adds flesh, which flesh.get reads as it steps"
     CHECK(got.find("muscles")->as_array()[0].find("activation")->as_double() ==
           doctest::Approx(1.0));
     CHECK(got.find("muscles")->as_array()[0].find("bulge")->as_double() > 0.05);
-    // Its skin moves by it as it is drawn.
     CHECK(scene3d::flesh_pose(project.session->world(), project.session->world().find("athlete")) !=
           nullptr);
     json::Value frame = project.ok("frame.capture", R"({"points": [[0, 0]]})");
@@ -531,15 +514,12 @@ TEST_CASE("flesh: a Character2D's flesh moves its parts and shows its anatomy") 
 
 namespace {
 
-// A written ragdoll profile's bones.
 json::Value profile_bones(const std::string& root, const json::Value& made) {
     auto text = slash::platform::read_file(root + "/" + made.find("out")->as_string());
     REQUIRE(text.ok());
     return *parse(text.value()).find("bones");
 }
 
-// How many of the bones fitted to the anatomy are thinner or thicker than the same bones fitted to
-// the skin, and whether every bone weighs the same both ways.
 struct Fitted {
     int thinner = 0;
     int thicker = 0;
@@ -565,7 +545,7 @@ Fitted compare_fits(const json::Value& anatomy, const json::Value& skin) {
     return out;
 }
 
-} // namespace
+}
 
 TEST_CASE("flesh: ragdoll.generate fits a character's ragdoll to its anatomy's bones") {
     Project project("flesh_ragdoll_project");
@@ -581,15 +561,12 @@ TEST_CASE("flesh: ragdoll.generate fits a character's ragdoll to its anatomy's b
     CHECK(skin.find("fit")->as_string() == "skin");
     const Fitted fitted =
         compare_fits(profile_bones(project.root, bones), profile_bones(project.root, skin));
-    // The limbs' long bones are thinner than the flesh round them, nothing reaches out past the
-    // skin, and the masses stay the skin's.
     CHECK(fitted.compared >= 8);
     CHECK(fitted.thinner >= 4);
     CHECK(fitted.thicker == 0);
     CHECK(fitted.same_masses);
     project.ok("step", R"({"ticks": 2})");
 
-    // In 2D, a Character2D's cut-out.
     project.ok("character.place",
                R"({"recipe": "characters/baker.character.json", "id": "baker", "at": [200, 300]})");
     project.ok("step", R"({"ticks": 1})");
@@ -608,7 +585,6 @@ TEST_CASE("flesh: ragdoll.generate fits a character's ragdoll to its anatomy's b
     CHECK(project.session->world().ecs().all_of<world::Ragdoll2D>(
         project.session->world().find("baker")));
 
-    // Anatomy asked of what is no character.
     project.ok("entity.create",
                R"({"id": "tree_top", "components": {"Transform2D": {"position": [0, -40]},
                    "Polygon2D": {"polygon": [[0, 0], [10, 0], [0, -30]]}}})");

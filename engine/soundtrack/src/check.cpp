@@ -1,4 +1,3 @@
-// soundtrack.check: what keeps a game's music from playing as planned, found without listening.
 #include "internal.hpp"
 
 #include "slash/asset/assets.hpp"
@@ -31,25 +30,17 @@ using command::Reply;
 using command::Session;
 using storyboard::FileError;
 
-// How far a sound's length may be from its beats, in seconds.
 constexpr double kBeatTolerance = 0.02;
-// How sure a measure must be before it counts against what a file says.
 constexpr double kTempoConfidence = 0.7;
 constexpr double kKeyConfidence = 0.6;
-// Keys this many steps apart round the circle of fifths clash when one cuts to the other.
 constexpr int kKeyClashSteps = 3;
-// A loudness target's tolerance when it gives none, in LU.
 constexpr double kDefaultTolerance = 2.0;
-// Pieces are measured by playing them at this rate, for their beats or length, at most
-// kMostMeasured seconds, or kUnknownLength when the stream doesn't know its length.
 constexpr int kMeasureRate = 44100;
 constexpr double kMostMeasured = 120.0;
 constexpr double kUnknownLength = 30.0;
 constexpr int kMixBlock = 4096;
-// Pairs a problem names before "and N more".
 constexpr std::size_t kPairsNamed = 3;
 
-// Whether a link names the path, or a folder the path is in.
 bool covers(std::string_view link, std::string_view path) {
     while (link.ends_with('/')) {
         link.remove_suffix(1);
@@ -83,7 +74,6 @@ std::optional<double> number_of(const json::Value& entry, std::string_view field
                                                   : std::nullopt;
 }
 
-// "a to b, c to d and 3 more".
 std::string pairs_text(const std::vector<std::string>& pairs) {
     std::string out;
     const std::size_t named = std::min(pairs.size(), kPairsNamed);
@@ -99,7 +89,6 @@ std::string pairs_text(const std::vector<std::string>& pairs) {
     return out;
 }
 
-// Where a .audio.json file of a kind lists its streams, as a JSON Pointer's start.
 std::string list_member(audio::StreamFile::Kind kind) {
     if (kind == audio::StreamFile::Kind::Playlist) {
         return "/playlist/";
@@ -107,14 +96,13 @@ std::string list_member(audio::StreamFile::Kind kind) {
     return kind == audio::StreamFile::Kind::Synchronized ? "/synchronized/" : "/streams/";
 }
 
-// What playing a piece measured.
 struct Measured {
     audio::Analysis analysis;
     bool ok = false;
 };
 
 struct NamedKey {
-    std::string name; // as written, e.g. "E minor"
+    std::string name;
     Key key;
 };
 
@@ -184,7 +172,6 @@ private:
             {.file = std::move(file), .path = std::move(path), .message = std::move(message)});
     }
 
-    // A .audio.json file's settings, loaded once; nullptr, with an error, if it doesn't load.
     const audio::StreamFile* stream_file(const std::string& path) {
         if (const auto found = files_.find(path); found != files_.end()) {
             return found->second;
@@ -202,8 +189,6 @@ private:
         return files_.emplace(path, handles_.back().get()).first->second;
     }
 
-    // The music: interactive, playlist and synchronized .audio.json files, sounds with beats,
-    // and the streams cues play, then every .audio.json file those play.
     void collect(const std::vector<std::string>& files) {
         std::vector<std::string> roots;
         for (const std::string& path : files) {
@@ -212,7 +197,7 @@ private:
             }
             auto read = session_.assets().load<audio::StreamFile>(path);
             if (!read) {
-                continue; // not music, or validate's to report
+                continue;
             }
             const audio::StreamFile& file = *read.value();
             const bool music = file.kind == audio::StreamFile::Kind::Interactive ||
@@ -240,7 +225,6 @@ private:
         for (const std::string& root : roots) {
             walk(root);
         }
-        // Pieces play whole: clips, playlist entries and music nothing else plays.
         for (const std::string& root : roots) {
             if (!referenced_.contains(root) &&
                 (!files_.contains(root) ||
@@ -250,8 +234,6 @@ private:
         }
     }
 
-    // A music file and what it plays. A file it names that doesn't exist is reported where it
-    // is named.
     void walk(const std::string& path) {
         if (!path.ends_with(audio::kStreamSuffix) || !walked_.insert(path).second) {
             return;
@@ -291,7 +273,6 @@ private:
         }
     }
 
-    // Records that file names stream at pointer: whether stream exists, with an error if not.
     bool named(const std::string& file, const std::string& pointer, const std::string& stream) {
         referenced_.insert(stream);
         if (exists(stream)) {
@@ -302,7 +283,6 @@ private:
         return false;
     }
 
-    // Cues whose music can't play: soundtrack.arrange's problems.
     void cues() {
         const Arranged arranged =
             arrange(entries_, {}, [this](std::string_view path) { return exists(path); });
@@ -326,7 +306,6 @@ private:
         }
     }
 
-    // A sound's beats against its length and its measured tempo, and whether its loop clicks.
     void sound(const std::string& path, const audio::StreamFile& file) {
         auto loaded = session_.assets().load<audio::Sound>(file.source);
         if (!loaded) {
@@ -382,7 +361,6 @@ private:
         }
     }
 
-    // Interactive music: switches the beats can't time, switches off the bar and keys that clash.
     void interactive(const std::string& path, const audio::StreamFile& file) {
         const int count = static_cast<int>(file.clips.size());
         std::vector<std::shared_ptr<const audio::Stream>> streams(file.clips.size());
@@ -431,7 +409,6 @@ private:
                 waits = waits || chosen.from_time == audio::TransitionFrom::NextBeat ||
                         chosen.from_time == audio::TransitionFrom::NextBar;
                 const std::string pair = clip_name(from) + " to " + clip_name(to);
-                // A clip that goes on by itself is a sting, which may come in on any beat.
                 if (bpm(from) > 0 && bpm(to) > 0 && advance == audio::AutoAdvance::Disabled &&
                     chosen.to_time != audio::TransitionTo::SamePosition &&
                     (chosen.from_time == audio::TransitionFrom::Immediate ||
@@ -493,8 +470,6 @@ private:
         }
     }
 
-    // A stream's key: its score's (the score it was rendered from, or whose stems it is), its
-    // layers', or failing those, the key it measures in.
     std::optional<NamedKey> key_of(const std::string& path) {
         if (const auto found = keys_.find(path); found != keys_.end()) {
             return found->second;
@@ -546,7 +521,6 @@ private:
         return out;
     }
 
-    // A piece played for its beats or its length, and measured.
     const Measured& measure(const std::string& path) {
         if (const auto found = measured_.find(path); found != measured_.end()) {
             return found->second;
@@ -583,7 +557,6 @@ private:
         return out;
     }
 
-    // Each piece against the storyboard's loudness targets that cover it.
     void loudness() {
         for (const auto& [id, entry] : entries_) {
             if (!id.starts_with("loudness/")) {
@@ -643,7 +616,7 @@ private:
     std::vector<FileError> warnings_;
 };
 
-} // namespace
+}
 
 Reply soundtrack_check(Session& session, const json::Value& params) {
     json::Object entries;
@@ -659,4 +632,4 @@ Reply soundtrack_check(Session& session, const json::Value& params) {
     return Checker(session, std::move(entries), std::move(paths)).run();
 }
 
-} // namespace slash::soundtrack
+}

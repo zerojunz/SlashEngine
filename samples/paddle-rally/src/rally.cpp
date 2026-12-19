@@ -1,7 +1,3 @@
-// Paddle Rally: two paddles and a ball. A player moves a paddle with its up and down actions, or
-// the computer moves it after the ball; the ball bounces off the top and bottom of the court and
-// off the paddles, a little faster each hit and angled by where it hits, and a ball past a
-// paddle scores for the other side. The first to points_to_win wins the match.
 
 #include "slash/input/input.hpp"
 #include "slash/world/components.hpp"
@@ -21,34 +17,32 @@ namespace world = slash::world;
 constexpr real_t kCourtWidth = 640.0F;
 constexpr real_t kCourtHeight = 360.0F;
 constexpr real_t kServeSpeed = 260.0F;
-constexpr real_t kSpin = 160.0F; // extra up or down speed when the ball hits a paddle's end
+constexpr real_t kSpin = 160.0F;
 
-// A paddle: a player's, moved by its actions, or the computer's.
 struct Paddle {
     std::string up_action;
     std::string down_action;
     bool computer = false;
-    float speed = 300.0F; // pixels a second
+    float speed = 300.0F;
     float half_height = 30.0F;
     float half_width = 6.0F;
-    float skill = 0.85F; // the computer's share of the paddle's speed
+    float skill = 0.85F;
 };
 SLASH_COMPONENT(Paddle, up_action, down_action, computer, speed, half_height, half_width, skill)
 
 struct Ball {
-    Vec2 velocity{kServeSpeed, 90.0F}; // pixels a second
+    Vec2 velocity{kServeSpeed, 90.0F};
     float radius = 6.0F;
-    float speed_up = 1.05F; // each paddle hit
+    float speed_up = 1.05F;
     float max_speed = 720.0F;
 };
 SLASH_COMPONENT(Ball, velocity, radius, speed_up, max_speed)
 
-// The match's score, shown by the entity's Label.
 struct Rally {
     int left = 0;
     int right = 0;
     int points_to_win = 5;
-    std::string winner; // "left" or "right" once the match is won
+    std::string winner;
     int serves = 0;
 };
 SLASH_COMPONENT(Rally, left, right, points_to_win, winner, serves)
@@ -57,7 +51,6 @@ real_t length(Vec2 v) {
     return std::sqrt((v.x * v.x) + (v.y * v.y));
 }
 
-// Moves each paddle: by its actions, or toward the ball when the computer plays it.
 void move_paddles(world::World& game_world, real_t seconds, Vec2 ball_at, Vec2 ball_velocity) {
     auto paddles = game_world.ecs().view<Paddle, world::Transform2D>();
     for (const entt::entity entity : paddles) {
@@ -78,7 +71,6 @@ void move_paddles(world::World& game_world, real_t seconds, Vec2 ball_at, Vec2 b
     }
 }
 
-// Puts the ball back in the middle, heading toward the side that just lost the point.
 void serve(Ball& ball, world::Transform2D& place, Rally& rally, real_t toward) {
     ++rally.serves;
     place.position = {kCourtWidth / 2, kCourtHeight / 2};
@@ -121,7 +113,6 @@ void play(world::World& game_world, double tick_seconds) {
 
     Vec2& at = ball_place.position;
     at = at + (ball.velocity * seconds);
-    // The top and bottom of the court.
     if (at.y < ball.radius && ball.velocity.y < 0) {
         at.y = ball.radius;
         ball.velocity.y = -ball.velocity.y;
@@ -129,7 +120,6 @@ void play(world::World& game_world, double tick_seconds) {
         at.y = kCourtHeight - ball.radius;
         ball.velocity.y = -ball.velocity.y;
     }
-    // The paddles, from the side facing the court.
     auto paddles = ecs.view<Paddle, world::Transform2D>();
     for (const entt::entity entity : paddles) {
         const Paddle& paddle = paddles.get<Paddle>(entity);
@@ -148,7 +138,6 @@ void play(world::World& game_world, double tick_seconds) {
         heading = heading * (1.0F / length(heading));
         ball.velocity = heading * speed;
     }
-    // Past a paddle: a point for the other side.
     if (at.x < -ball.radius || at.x > kCourtWidth + ball.radius) {
         const bool right_scored = at.x < 0;
         int& points = right_scored ? rally.right : rally.left;
@@ -164,7 +153,7 @@ void play(world::World& game_world, double tick_seconds) {
     }
 }
 
-} // namespace
+}
 
 SLASH_GAME_MODULE(game) {
     game.add_component<Paddle>()

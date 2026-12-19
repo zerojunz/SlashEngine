@@ -12,7 +12,6 @@
 
 namespace slash::importer::unity {
 
-// --- Nodes -------------------------------------------------------------------------------------
 
 const Node* Node::get(std::string_view key) const {
     if (kind != Kind::Map) {
@@ -73,8 +72,6 @@ std::optional<std::int64_t> Node::integer() const {
     if (error == std::errc() && end == text.data() + text.size()) {
         return value;
     }
-    // Unsigned values past the signed range, such as layer masks of 4294967295 written as
-    // 64-bit numbers, keep their bits.
     std::uint64_t bits = 0;
     const auto [unsigned_end, unsigned_error] =
         std::from_chars(text.data(), text.data() + text.size(), bits);
@@ -146,12 +143,11 @@ std::optional<ObjectRef> object_ref_at(const Node& node, std::string_view dotted
 
 namespace {
 
-// --- Lines -------------------------------------------------------------------------------------
 
 struct Line {
     int indent = 0;
-    std::string_view content; // after the indentation, without trailing white space
-    int number = 0;           // 1-based
+    std::string_view content;
+    int number = 0;
 };
 
 bool is_space(char c) {
@@ -183,7 +179,6 @@ bool is_seq_line(const Line& line) {
     return line.content == "-" || line.content.starts_with("- ");
 }
 
-// Where a "key: value" line's key ends, or npos when the line isn't one.
 std::size_t key_end(std::string_view content) {
     if (content.empty() || content.front() == '{' || content.front() == '[' ||
         content.front() == '\'' || content.front() == '"' || content == "-" ||
@@ -198,7 +193,6 @@ std::size_t key_end(std::string_view content) {
     return std::string_view::npos;
 }
 
-// --- Flow collections --------------------------------------------------------------------------
 
 std::string utf8(std::uint32_t code) {
     std::string out;
@@ -220,8 +214,6 @@ std::string utf8(std::uint32_t code) {
     return out;
 }
 
-// The text a double-quoted string's escape stands for, with i at its backslash; i ends at the last
-// character the escape used.
 std::string unescape(std::string_view line, std::size_t& i) {
     const char c = line[++i];
     const auto hex = [&](std::size_t digits) {
@@ -336,7 +328,7 @@ private:
         Node node;
         node.kind = Node::Kind::Map;
         node.line = line_;
-        ++at_; // '{'
+        ++at_;
         while (true) {
             skip();
             if (at_ >= text_.size()) {
@@ -375,7 +367,7 @@ private:
         Node node;
         node.kind = Node::Kind::Seq;
         node.line = line_;
-        ++at_; // '['
+        ++at_;
         while (true) {
             skip();
             if (at_ >= text_.size()) {
@@ -404,7 +396,6 @@ private:
     std::size_t at_ = 0;
 };
 
-// Whether a flow collection's text closes every bracket it opens, outside quotes.
 bool balanced(std::string_view text) {
     int depth = 0;
     char quote = 0;
@@ -433,7 +424,6 @@ bool balanced(std::string_view text) {
     return depth <= 0 && quote == 0;
 }
 
-// --- Block structure ---------------------------------------------------------------------------
 
 class BlockParser {
 public:
@@ -462,7 +452,6 @@ private:
         }
     }
 
-    // The node starting at the current line, at the line's indentation.
     Result<Node> parse_node(int indent) {
         skip_blank();
         if (at_ >= lines_.size() || lines_[at_].indent < indent) {
@@ -510,7 +499,7 @@ private:
                     value = parse_node(lines_[at_].indent);
                 } else if (at_ < lines_.size() && lines_[at_].indent == indent &&
                            is_seq_line(lines_[at_])) {
-                    value = parse_seq(indent); // Unity's "key:" then "- item" at its indent
+                    value = parse_seq(indent);
                 } else {
                     Node empty;
                     empty.line = line.number;
@@ -555,8 +544,6 @@ private:
                 }
             } else if (rest == "-" || rest.starts_with("- ") ||
                        key_end(rest) != std::string_view::npos) {
-                // The item is a mapping or a sequence that starts on this line: read the line
-                // as if the item's first entry stood alone at its column.
                 line.indent = indent + static_cast<int>(offset);
                 line.content = rest;
                 item = parse_node(line.indent);
@@ -572,8 +559,6 @@ private:
         }
     }
 
-    // A value written after "key: " or "- ": a flow collection, a quoted or plain scalar, which
-    // may go on over the lines after it, indented past owner.
     Result<Node> parse_inline(std::string_view rest, int owner, int number) {
         const char first = rest.front();
         if (first == '{' || first == '[') {
@@ -617,14 +602,12 @@ private:
         return node;
     }
 
-    // A quoted scalar that may go on over the following lines: a line break folds to a space,
-    // and each blank line in it to a newline.
     Result<std::string> quoted_scalar(std::string_view first, int number) {
         const char quote = first.front();
         std::string out;
         std::string_view line = first.substr(1);
         while (true) {
-            bool escaped_break = false; // a '\\' ending the line joins it to the next
+            bool escaped_break = false;
             for (std::size_t i = 0; i < line.size(); ++i) {
                 const char c = line[i];
                 if (c == quote) {
@@ -668,7 +651,6 @@ private:
         }
     }
 
-    // A literal (|) or folded (>) block scalar: the lines after it indented past owner.
     std::string block_scalar(int owner, bool literal) {
         std::string out;
         int indent = -1;
@@ -711,7 +693,6 @@ std::vector<Line> split_lines(std::string_view text, int first_number) {
     return lines;
 }
 
-// Reads "--- !u!<class> &<id>" and an optional "stripped".
 std::optional<Object> document_header(std::string_view line, int number) {
     Object object;
     object.line = number;
@@ -740,7 +721,7 @@ std::optional<Object> document_header(std::string_view line, int number) {
     return object;
 }
 
-} // namespace
+}
 
 Result<std::vector<Object>> parse_file(std::string_view text) {
     if (text.starts_with("\xEF\xBB\xBF")) {
@@ -809,4 +790,4 @@ Result<Node> parse_document(std::string_view text) {
     return BlockParser(std::move(lines)).parse();
 }
 
-} // namespace slash::importer::unity
+}

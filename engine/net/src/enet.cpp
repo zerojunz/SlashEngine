@@ -1,6 +1,3 @@
-// The ENet multiplayer peer and the parts of ENetConnection and ENetPacketPeer it uses. This is
-// upstream ENet, so it is IPv4 only.
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/net/enet.hpp"
 
 #if SLASH_NET_ENET
@@ -23,7 +20,6 @@ bool enet_supported() {
 
 namespace {
 
-// The first ENet channels, which carry transfer channel 0 (ENetMultiplayerPeer's SYSCH_*).
 constexpr int kChannelReliable = 0;
 constexpr int kChannelUnreliable = 1;
 constexpr int kSystemChannels = 2;
@@ -43,7 +39,7 @@ void destroy_unused(ENetPacket* packet) {
     }
 }
 
-} // namespace
+}
 
 struct ENetPeer::State {
     enum class Mode : std::uint8_t { None, Server, Client };
@@ -61,8 +57,8 @@ struct ENetPeer::State {
     ConnectionStatus status = ConnectionStatus::Disconnected;
     ENetHost* host = nullptr;
     ENetAddress bind{ENET_HOST_ANY, 0};
-    std::map<int, ::ENetPeer*> peers;         // by ID
-    std::unordered_map<::ENetPeer*, int> ids; // the accepted peers' IDs
+    std::map<int, ::ENetPeer*> peers;
+    std::unordered_map<::ENetPeer*, int> ids;
     std::deque<Packet> incoming;
     Packet current;
 
@@ -194,7 +190,6 @@ Result<void> ENetPeer::create_client(std::string_view address, int port, int cha
     remote.port = static_cast<enet_uint16>(port);
 
     s.unique_id = generate_unique_id();
-    // The client picks its ID and sends it with the connection.
     ::ENetPeer* server = enet_host_connect(
         s.host, &remote,
         channel_count > 0 ? static_cast<std::size_t>(channel_count + kSystemChannels)
@@ -207,7 +202,6 @@ Result<void> ENetPeer::create_client(std::string_view address, int port, int cha
         return make_error(ErrorCode::PlatformFailure, "couldn't connect to the ENet server");
     }
 
-    // Connected at the connect event.
     s.status = ConnectionStatus::Connecting;
     s.mode = State::Mode::Client;
     s.peers[kTargetPeerServer] = server;
@@ -277,7 +271,7 @@ int ENetPeer::packet_channel() const {
         return 1;
     }
     const int channel = s.incoming.front().channel;
-    if (channel >= kSystemChannels) { // the first two are channel 0's
+    if (channel >= kSystemChannels) {
         return channel - kSystemChannels + 1;
     }
     return 0;
@@ -290,7 +284,7 @@ void ENetPeer::disconnect_peer(int peer, bool force) {
         return;
     }
     if (found->second != nullptr) {
-        enet_peer_disconnect(found->second, 0); // removed at its disconnect event
+        enet_peer_disconnect(found->second, 0);
     }
     s.flush();
     if (force) {
@@ -326,7 +320,7 @@ void ENetPeer::poll() {
     int ret = enet_host_service(s.host, &event, 0);
     while (s.host != nullptr) {
         if (ret < 0) {
-            close(); // an error
+            close();
             return;
         }
         if (ret > 0) {
@@ -336,7 +330,6 @@ void ENetPeer::poll() {
                     peer_connected(kTargetPeerServer);
                 } else if (event.type == ENET_EVENT_TYPE_DISCONNECT) {
                     if (s.status == ConnectionStatus::Connected) {
-                        // The client just left the server.
                         peer_disconnected(kTargetPeerServer);
                     }
                     close();
@@ -347,10 +340,7 @@ void ENetPeer::poll() {
             } else if (event.type == ENET_EVENT_TYPE_CONNECT) {
                 const auto id = static_cast<int>(event.data);
                 if (is_refusing_new_connections() ||
-                    // A client joined with an invalid ID, probably trying to exploit us.
                     event.data < 2 || event.data > 0x7FFFFFFFU || s.peers.contains(id)) {
-                    // Resetting the peer wouldn't tell the client in upstream ENet;
-                    // disconnecting it does, so it stops waiting at once.
                     enet_peer_disconnect_now(event.peer, 0);
                 } else {
                     s.peers[id] = event.peer;
@@ -359,7 +349,7 @@ void ENetPeer::poll() {
                 }
             } else if (event.type == ENET_EVENT_TYPE_DISCONNECT) {
                 const auto found = s.ids.find(event.peer);
-                if (found != s.ids.end()) { // else it never fully connected
+                if (found != s.ids.end()) {
                     const int id = found->second;
                     s.ids.erase(found);
                     const auto entry = s.peers.find(id);
@@ -470,7 +460,6 @@ Result<void> ENetPeer::put_packet(std::span<const std::uint8_t> packet) {
     if (transfer_channel() > 0) {
         channel = kSystemChannels + transfer_channel() - 1;
     }
-    // The channels the server allows: a host's limit, or what a peer agreed to.
     std::size_t channels = s.host->channelLimit;
     if (!is_server()) {
         channels = s.peers[kTargetPeerServer]->channelCount;
@@ -492,7 +481,6 @@ Result<void> ENetPeer::put_packet(std::span<const std::uint8_t> packet) {
         if (s.target_peer == 0) {
             enet_host_broadcast(s.host, static_cast<enet_uint8>(channel), message);
         } else if (s.target_peer < 0) {
-            // Everyone but one.
             const int exclude = -s.target_peer;
             for (const auto& [id, peer] : s.peers) {
                 if (id != exclude && peer != nullptr) {
@@ -504,14 +492,14 @@ Result<void> ENetPeer::put_packet(std::span<const std::uint8_t> packet) {
             State::send(s.peers[s.target_peer], channel, message);
         }
     } else {
-        State::send(s.peers[kTargetPeerServer], channel, message); // the server relays
+        State::send(s.peers[kTargetPeerServer], channel, message);
     }
     s.flush();
     return {};
 }
 
 int ENetPeer::max_packet_size() const {
-    return 1 << 24; // anything is good
+    return 1 << 24;
 }
 
 #else
@@ -529,7 +517,7 @@ namespace {
 Error unsupported() {
     return make_error(ErrorCode::PlatformFailure, "ENet isn't available on this platform");
 }
-} // namespace
+}
 
 Result<void> ENetPeer::create_server(int, int, int, int, int) {
     return unsupported();
@@ -586,4 +574,4 @@ int ENetPeer::max_packet_size() const {
 
 #endif
 
-} // namespace slash::net
+}

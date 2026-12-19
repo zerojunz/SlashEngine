@@ -22,10 +22,9 @@ int FixedStep::advance(double elapsed_seconds) {
         ++ticks;
     }
     if (accumulator_ >= tick_seconds_) {
-        // Over the catch-up cap: drop the backlog but keep the partial tick.
         accumulator_ = std::fmod(accumulator_, tick_seconds_);
     }
     return ticks;
 }
 
-} // namespace slash
+}

@@ -17,8 +17,6 @@
 #include <utility>
 #include <vector>
 
-// The web's screen reader backend: the controls' tree as WAI-ARIA elements in the page, the
-// changes that keep them up to date, and the clicks and focus a screen reader gives them.
 
 namespace accessibility = slash::accessibility;
 namespace command = slash::command;
@@ -65,7 +63,6 @@ struct Session {
     std::string text_id(std::string_view control) { return std::to_string(id(control)); }
 };
 
-// A sign-up box: a title, a name field, a check box, a slider the title labels and a toggle.
 void make_form(Session& s) {
     s.ok("batch", R"({"commands": [
         {"command": "entity.create", "params": {"id": "title", "components": {
@@ -110,7 +107,7 @@ std::vector<std::string> ids_set(const json::Value& changes) {
     return out;
 }
 
-} // namespace
+}
 
 TEST_CASE("Nodes become ARIA elements: roles, names, states, numbers and relations") {
     Session s;
@@ -128,7 +125,6 @@ TEST_CASE("Nodes become ARIA elements: roles, names, states, numbers and relatio
     CHECK(window.role == "application");
     CHECK(window.attributes == Attributes{{"aria-label", "Sign up"}});
 
-    // A label is its text; a container is a generic element that announces changes politely.
     const accessibility::DomElement title = element(s.id("title"));
     CHECK(title.role.empty());
     CHECK(title.text == "Sign up");
@@ -159,7 +155,6 @@ TEST_CASE("Nodes become ARIA elements: roles, names, states, numbers and relatio
                                           {"aria-valuenow", "50"},
                                           {"data-actions", "focus"}});
 
-    // A toggle button is pressed or not.
     const accessibility::DomElement mute = element(s.id("mute"));
     CHECK(mute.role == "button");
     CHECK(mute.attributes == Attributes{{"aria-description", "Silences the game"},
@@ -175,11 +170,9 @@ TEST_CASE("The page gets every element once, then only what changed") {
     const json::Value all = accessibility::dom_changes({}, first);
     CHECK(all.find("remove") == nullptr);
     CHECK(ids_set(all).size() == first.nodes.size());
-    // The window's element first, holding the form, over the whole viewport.
     const json::Value window = set_of(all, "1");
     CHECK(window.find("role")->as_string() == "application");
     CHECK(*window.find("children") == parse("[\"" + s.text_id("form") + "\"]"));
-    // Its bounds are the canvas's, which the page knows.
     CHECK(window.find("bounds")->size() == 0);
     CHECK(*set_of(all, s.text_id("title")).find("bounds") == parse("[0, 0, 120, 22]"));
     const json::Value form = set_of(all, s.text_id("form"));
@@ -187,12 +180,10 @@ TEST_CASE("The page gets every element once, then only what changed") {
           parse("[\"" + s.text_id("title") + "\", \"" + s.text_id("name") + "\", \"" +
                 s.text_id("news") + "\", \"" + s.text_id("volume") + "\", \"" + s.text_id("mute") +
                 "\"]"));
-    // Nothing has focus: the window's element does.
     CHECK(all.find("focus")->as_string() == "1");
 
     CHECK(accessibility::dom_changes(first, first) == json::Value(json::Object{}));
 
-    // A step of the slider changes its element alone; focus moving says where to.
     s.ok("ui.accessibility_action", R"({"id": "volume", "action": "increment"})");
     s.ok("ui.accessibility_action", R"({"id": "news", "action": "focus"})");
     const accessibility::Snapshot stepped = accessibility::snapshot(s.world(), "Sign up");
@@ -203,7 +194,6 @@ TEST_CASE("The page gets every element once, then only what changed") {
         "55");
     CHECK(step.find("focus")->as_string() == s.text_id("news"));
 
-    // A control that goes is removed, and its parent's children change.
     const std::string mute = s.text_id("mute");
     s.ok("batch", R"({"commands": [
         {"command": "entity.destroy", "params": {"id": "mute"}}
@@ -220,7 +210,6 @@ TEST_CASE("Clicks and focus the page queued run on the controls they name") {
     const json::Value queued =
         parse("[{\"node\": \"" + s.text_id("news") + "\", \"action\": \"click\"}, " +
               "{\"node\": \"" + s.text_id("volume") + "\", \"action\": \"focus\"}, " +
-              // The window takes nothing, the page sends no other actions, and IDs are strings.
               "{\"node\": \"1\", \"action\": \"click\"}, " + "{\"node\": \"" + s.text_id("volume") +
               "\", \"action\": \"increment\"}, " + "{\"node\": " + s.text_id("news") +
               ", \"action\": \"click\"}, " + "{\"node\": \"12x\", \"action\": \"click\"}]");
@@ -235,7 +224,6 @@ TEST_CASE("Clicks and focus the page queued run on the controls they name") {
     for (const accessibility::Request& request : requests) {
         REQUIRE(accessibility::perform(s.world(), request));
     }
-    // The check box presses at the next tick, as ui::press does; focus moves now.
     s.ok("step", R"({"ticks": 1})");
     const accessibility::Snapshot after = accessibility::snapshot(s.world(), "Sign up");
     CHECK(after.focus == s.id("volume"));

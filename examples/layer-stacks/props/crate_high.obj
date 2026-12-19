@@ -1,4 +1,3 @@
-# A crate's high mesh: planks inset 1.5 cm under twelve iron beams along its edges
 mtllib crate.mtl
 o planks
 usemtl wood

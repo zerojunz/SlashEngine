@@ -73,15 +73,12 @@ using godot::Value;
 constexpr std::string_view kReportFile = "import/godot.json";
 constexpr std::string_view kFramesSuffix = ".frames.json";
 constexpr int kMaxInstanceDepth = 16;
-// A tile set's most animation frames per tile.
 constexpr std::int64_t kMaxAnimationFrames = 256;
-// HTerrain's Classic4 shader's textures, and its cast_shadow values (GeometryInstance3D's).
 constexpr std::size_t kTerrainTextures = 4;
 constexpr std::array<std::string_view, 4> kCastShadows{"off", "on", "double_sided", "shadows_only"};
 constexpr std::string_view kNoDetailLayers =
     "grass and other detail layers (HTerrainDetailLayer) don't convert yet";
 
-// --- Paths and names ---------------------------------------------------------------------------
 
 std::string strip_res(std::string_view path) {
     constexpr std::string_view kRes = "res://";
@@ -95,14 +92,11 @@ bool is_script_file(std::string_view extension) {
     return extension == ".gd" || extension == ".cs";
 }
 
-// Resources Godot saves in its binary format by default, read as .tres files are: mesh libraries,
-// meshes, materials and any resource saved as .res.
 bool is_binary_resource(std::string_view extension) {
     return extension == ".res" || extension == ".meshlib" || extension == ".mesh" ||
            extension == ".material";
 }
 
-// Why a file Godot uses can't come along, by extension, or "".
 std::string unsupported_file(std::string_view extension) {
     if (extension == ".gdshader" || extension == ".gdshaderinc") {
         return "a game's own shaders are on the roadmap; canvas materials are .material.json "
@@ -111,17 +105,12 @@ std::string unsupported_file(std::string_view extension) {
     return unsupported_asset(extension);
 }
 
-// A Node3D's place, as Node3D keeps it beside its transform.
 struct Placement3D {
     std::array<double, 3> position{};
     std::array<double, 3> rotation{};
     std::array<double, 3> scale{1.0, 1.0, 1.0};
 };
 
-// A Transform3D's twelve numbers (its basis by rows, then its origin) as position, rotation and
-// scale, as Node3D::_update_rotation_and_scale finds them: the scale is the basis's column
-// lengths signed by its determinant (Basis::get_scale), and the rotation the YXZ Euler angles of
-// the basis orthonormalized (Basis::get_euler_normalized and get_euler).
 std::optional<Placement3D> decompose_transform(const std::vector<double>& numbers) {
     constexpr std::size_t kNumbers = 12;
     if (numbers.size() != kNumbers) {
@@ -151,7 +140,7 @@ std::optional<Placement3D> decompose_transform(const std::vector<double>& number
     Placement3D out;
     out.position = {numbers[9], numbers[10], numbers[11]};
     const double det = determinant(rows);
-    double sign = 0.0; // SIGN(0) is 0 in Godot
+    double sign = 0.0;
     if (det > 0.0) {
         sign = 1.0;
     } else if (det < 0.0) {
@@ -160,8 +149,6 @@ std::optional<Placement3D> decompose_transform(const std::vector<double>& number
     for (std::size_t i = 0; i < 3; ++i) {
         out.scale.at(i) = tidy_number(sign * std::sqrt(dot(columns.at(i), columns.at(i))));
     }
-    // Gram-Schmidt, as Basis::orthonormalize; a zero column stays zero, as Vector3::normalize
-    // leaves it.
     const auto normalize = [&](Vec& v) {
         const double length = std::sqrt(dot(v, v));
         for (double& component : v) {
@@ -206,7 +193,6 @@ double quaternion_dot(const Quaternion& a, const Quaternion& b) {
     return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]) + (a[3] * b[3]);
 }
 
-// weight of the way from a to b, the shorter way round, as Godot's Quaternion::slerp.
 Quaternion slerp(const Quaternion& a, Quaternion b, double weight) {
     double cosom = quaternion_dot(a, b);
     if (cosom < 0.0) {
@@ -217,7 +203,7 @@ Quaternion slerp(const Quaternion& a, Quaternion b, double weight) {
     }
     double from = 1.0 - weight;
     double to = weight;
-    constexpr double kEpsilon = 0.00001; // CMP_EPSILON
+    constexpr double kEpsilon = 0.00001;
     if (1.0 - cosom > kEpsilon) {
         const double omega = std::acos(cosom);
         const double sinom = std::sin(omega);
@@ -231,14 +217,12 @@ Quaternion slerp(const Quaternion& a, Quaternion b, double weight) {
     return out;
 }
 
-// The angle between two rotations, in radians.
 double rotation_between(const Quaternion& a, const Quaternion& b) {
     const double length = std::sqrt(quaternion_dot(a, a) * quaternion_dot(b, b));
     const double cosine = length > 0.0 ? std::abs(quaternion_dot(a, b)) / length : 1.0;
     return 2.0 * std::acos(std::min(cosine, 1.0));
 }
 
-// Godot's ease curve, as Math::ease: the weight x, from 0 to 1, shaped by c.
 double ease(double x, double c) {
     x = std::clamp(x, 0.0, 1.0);
     if (c > 0.0) {
@@ -253,18 +237,12 @@ double ease(double x, double c) {
     return 0.0;
 }
 
-// A key of a Transform3D/rotation value track: its time, Euler angles and transition.
 struct EulerKey {
     double time = 0.0;
     std::array<double, 3> angles{};
     double transition = 1.0;
 };
 
-// Keys from time a to time b (b's own left out) of a track that turns as truth says, which
-// gives the rotation at each fraction of the way: one at a, carrying transition, if turning
-// each Euler angle the shorter way round (linear_angle interpolation) stays within a twentieth
-// of a degree of it, else as many as that takes, up to 64. False if 64 aren't enough, as can
-// happen turning through straight up or down.
 bool euler_keys(double a, double b, const std::function<Quaternion(double)>& truth,
                 double transition, std::vector<EulerKey>& out) {
     if (b <= a) {
@@ -317,9 +295,7 @@ bool euler_keys(double a, double b, const std::function<Quaternion(double)>& tru
     return close;
 }
 
-// --- Tile data ---------------------------------------------------------------------------------
 
-// A cell as Godot stores it: where it is and which tile of which source fills it.
 struct GodotCell {
     int x = 0;
     int y = 0;
@@ -339,9 +315,6 @@ std::uint32_t read_u32(std::string_view bytes, std::size_t at) {
            (static_cast<std::uint32_t>(read_u16(bytes, at + 2)) << 16U);
 }
 
-// Cells of 12 bytes each, little-endian: x and y as signed 16-bit numbers, then the source ID,
-// the atlas column and row and the alternative tile, as tile_map_layer.cpp and tile_map.cpp
-// write them.
 std::optional<std::vector<GodotCell>> decode_godot_cells(std::string_view bytes) {
     constexpr std::size_t kCellSize = 12;
     if (bytes.size() % kCellSize != 0) {
@@ -360,7 +333,6 @@ std::optional<std::vector<GodotCell>> decode_godot_cells(std::string_view bytes)
     return cells;
 }
 
-// A PackedByteArray's bytes: base64 text since Godot 4.3, numbers before it.
 std::optional<std::string> byte_array(const Value& value) {
     if (!value.is_call("PackedByteArray")) {
         return std::nullopt;
@@ -381,7 +353,6 @@ std::optional<std::string> byte_array(const Value& value) {
     return bytes;
 }
 
-// A TileMapLayer's tile_map_data: a 16-bit format number, then its cells.
 std::optional<std::vector<GodotCell>> layer_cells(const Value& value) {
     const auto bytes = byte_array(value);
     if (!bytes) {
@@ -396,8 +367,6 @@ std::optional<std::vector<GodotCell>> layer_cells(const Value& value) {
     return decode_godot_cells(std::string_view(*bytes).substr(2));
 }
 
-// A TileMap layer's tile_data, in the format TileMap saves as format = 2: three 32-bit
-// numbers per cell, holding the same 12 bytes.
 std::optional<std::vector<GodotCell>> tile_map_cells(const Value& value) {
     const auto numbers = value.numbers();
     if (!numbers) {
@@ -413,10 +382,8 @@ std::optional<std::vector<GodotCell>> tile_map_cells(const Value& value) {
     return decode_godot_cells(bytes);
 }
 
-// A Godot terrain peering bit as the direction it faces in a tile set of this shape.
 std::optional<canvas::Neighbor> peering_direction(std::string_view godot,
                                                   const canvas::TileSet& shape) {
-    // Godot's CellNeighbor, in order.
     constexpr std::array<std::string_view, 16> kBits{
         "right_side",  "right_corner",  "bottom_right_side", "bottom_right_corner",
         "bottom_side", "bottom_corner", "bottom_left_side",  "bottom_left_corner",
@@ -426,8 +393,6 @@ std::optional<canvas::Neighbor> peering_direction(std::string_view godot,
     return canvas::godot_neighbor(shape.shape, shape.offset_axis, static_cast<int>(bit));
 }
 
-// Whether a terrain set's mode connects tiles by a direction, as canvas's terrain painting does:
-// Godot's modes match corners and sides (0), corners (1) or sides (2).
 bool connects(std::int64_t mode, const canvas::TileSet& shape, canvas::Neighbor direction) {
     const canvas::PeeringKind kind = canvas::peering_kind(shape, direction);
     return kind != canvas::PeeringKind::None &&
@@ -435,7 +400,6 @@ bool connects(std::int64_t mode, const canvas::TileSet& shape, canvas::Neighbor 
                       : mode != 2 || kind == canvas::PeeringKind::Side);
 }
 
-// A Godot custom data layer's Variant::Type as the type a tile set's layer holds, if it has one.
 std::optional<canvas::CustomDataType> custom_data_type(std::int64_t variant) {
     switch (variant) {
     case 1:
@@ -444,8 +408,8 @@ std::optional<canvas::CustomDataType> custom_data_type(std::int64_t variant) {
         return canvas::CustomDataType::Int;
     case 3:
         return canvas::CustomDataType::Float;
-    case 4:  // String
-    case 21: // StringName
+    case 4:
+    case 21:
         return canvas::CustomDataType::String;
     case 5:
         return canvas::CustomDataType::Vector2;
@@ -458,7 +422,6 @@ std::optional<canvas::CustomDataType> custom_data_type(std::int64_t variant) {
     }
 }
 
-// Godot's name for a Variant::Type, for the report.
 std::string variant_type_name(std::int64_t variant) {
     constexpr std::array<std::string_view, 39> kNames{"Any",
                                                       "bool",
@@ -504,9 +467,6 @@ std::string variant_type_name(std::int64_t variant) {
                : std::to_string(variant);
 }
 
-// A tile's custom data value as a layer of this type holds it, with numbers converted as Godot's
-// Variant::construct converts them (truncated to whole numbers); nullopt when Godot couldn't
-// convert it either. null is the type's default.
 std::optional<json::Value> custom_data_value(const Value& value, canvas::CustomDataType type) {
     if (value.kind == Value::Kind::Nil) {
         return canvas::custom_data_default(type);
@@ -516,7 +476,6 @@ std::optional<json::Value> custom_data_value(const Value& value, canvas::CustomD
     if (value.kind == Value::Kind::Bool) {
         real = value.boolean ? 1.0 : 0.0;
     }
-    // A float as a whole number, kept in range.
     const auto whole = [](double number) {
         constexpr double kLimit = 9.0e18;
         return static_cast<std::int64_t>(std::clamp(number, -kLimit, kLimit));
@@ -556,53 +515,46 @@ std::optional<json::Value> custom_data_value(const Value& value, canvas::CustomD
     return std::nullopt;
 }
 
-// --- Godot files -------------------------------------------------------------------------------
 
 struct ExtResource {
     std::string type;
-    std::string path; // res-relative, through the project's UIDs
+    std::string path;
 };
 
-// A parsed .tscn or .tres file.
 struct TextFile {
-    std::string path; // res-relative
-    std::string type; // a .tres file's resource type
+    std::string path;
+    std::string type;
     std::vector<Section> sections;
     std::map<std::string, ExtResource, std::less<>> ext;
     std::map<std::string, const Section*, std::less<>> sub;
-    const Section* resource = nullptr; // a .tres file's [resource]
+    const Section* resource = nullptr;
 };
 
 struct Property {
     std::string name;
     const Value* value = nullptr;
-    const TextFile* file = nullptr; // where the value's ExtResource and SubResource IDs point
+    const TextFile* file = nullptr;
 };
 
-// What a scene sets on a node inside a model an instance draws, such as its Skeleton3D's bone
-// poses: the node's path in the model's scene and the properties, later ones winning.
 struct ModelOverride {
-    std::string node; // "Armature/Skeleton3D"
+    std::string node;
     std::string declared;
     std::vector<Property> properties;
 };
 
-// A node of a scene with the scenes it instances flattened into it.
 struct Node {
-    std::string path; // from the scene's root: "." or "Player/Sprite2D"
+    std::string path;
     std::string name;
     std::string type;
-    std::string declared;             // the file and node path that declared it, for reports
-    std::vector<Property> properties; // later ones win
+    std::string declared;
+    std::vector<Property> properties;
     std::vector<std::string> groups;
     int parent = -1;
-    int instance_root = -1;              // the root of the instanced scene it came with
-    const TextFile* instanced = nullptr; // for an instance's root, the scene it instances
-    std::string model;                   // for an instance of a model file, its path
-    // For a skeleton modifier or bone attachment a scene adds under a node of a model an instance
-    // draws (its parent), that node's path in the model's scene: "Armature/Skeleton3D".
+    int instance_root = -1;
+    const TextFile* instanced = nullptr;
+    std::string model;
     std::string in_model;
-    std::vector<ModelOverride> model_overrides; // for an instance of a model file
+    std::vector<ModelOverride> model_overrides;
     std::vector<int> children;
     std::string id;
 
@@ -621,13 +573,11 @@ enum class Family : std::uint8_t { Plain, Node2D, Control, Node3D };
 struct NodeType {
     std::string_view godot;
     Family family;
-    std::string_view first; // components besides Transform2D, Control or Transform3D
+    std::string_view first;
     std::string_view second;
-    bool vertical = false; // VBoxContainer, VSlider and the like
+    bool vertical = false;
 };
 
-// The node types that convert, with the components they become. AnimatedSprite2D's own
-// component comes first so its frame and speed_scale win over Sprite2D's.
 constexpr std::array kNodeTypes{
     NodeType{"Node", Family::Plain, "", ""},
     NodeType{"CanvasLayer", Family::Plain, "CanvasLayer", ""},
@@ -697,7 +647,6 @@ constexpr std::array kNodeTypes{
     NodeType{"Node3D", Family::Node3D, "", ""},
     NodeType{"Marker3D", Family::Node3D, "", ""},
     NodeType{"MeshInstance3D", Family::Node3D, "MeshInstance3D", ""},
-    // Godot's SoftBody3D is a MeshInstance3D that physics moves.
     NodeType{"SoftBody3D", Family::Node3D, "MeshInstance3D", "SoftBody3D"},
     NodeType{"CPUParticles3D", Family::Node3D, "CPUParticles3D", ""},
     NodeType{"GPUParticles3D", Family::Node3D, "GPUParticles3D", ""},
@@ -763,8 +712,6 @@ constexpr std::array kNodeTypes{
     NodeType{"NavigationRegion2D", Family::Node2D, "NavigationRegion2D", ""},
     NodeType{"NavigationLink2D", Family::Node2D, "NavigationLink2D", ""},
     NodeType{"NavigationObstacle2D", Family::Node2D, "NavigationObstacle2D", ""},
-    // Godot's agents are plain nodes that move with their parent; here they are entities at
-    // their parent's origin.
     NodeType{"NavigationAgent2D", Family::Node2D, "NavigationAgent2D", ""},
     NodeType{"NavigationRegion3D", Family::Node3D, "NavigationRegion3D", ""},
     NodeType{"NavigationLink3D", Family::Node3D, "NavigationLink3D", ""},
@@ -772,8 +719,6 @@ constexpr std::array kNodeTypes{
     NodeType{"NavigationAgent3D", Family::Node3D, "NavigationAgent3D", ""},
 };
 
-// The nodes a scene can add under the Skeleton3D of a model it instances: its skeleton modifiers
-// and bone attachments, and physical bones as Godot 4.2's scenes put them.
 constexpr std::array<std::string_view, 7> kSkeletonChildTypes{
     "TwoBoneIK3D",    "FABRIK3D",        "CCDIK3D", "JacobianIK3D", "PhysicalBoneSimulator3D",
     "PhysicalBone3D", "BoneAttachment3D"};
@@ -787,7 +732,6 @@ const NodeType* find_node_type(std::string_view godot) {
     return nullptr;
 }
 
-// The family of a node type that doesn't convert, by its name and the properties it sets.
 Family guess_family(const Node& node) {
     const std::string_view type = node.type;
     for (const Property& property : node.properties) {
@@ -822,13 +766,11 @@ Family guess_family(const Node& node) {
     return Family::Plain;
 }
 
-// A node's bool property, false when it doesn't set one.
 bool node_bool(const Node& node, std::string_view property) {
     const Property* found = node.find(property);
     return found != nullptr && found->value->kind == Value::Kind::Bool && found->value->boolean;
 }
 
-// A node's Vector2 property, or fallback when it doesn't set one.
 std::array<double, 2> node_vector(const Node& node, std::string_view property,
                                   std::array<double, 2> fallback) {
     if (const Property* found = node.find(property); found != nullptr) {
@@ -839,15 +781,10 @@ std::array<double, 2> node_vector(const Node& node, std::string_view property,
     return fallback;
 }
 
-// ParallaxBackground's own default layer, behind the world.
 constexpr std::int64_t kParallaxBackgroundLayer = -100;
 
-// A VehicleBody3D's mass when its scene doesn't set one: Godot's VehicleBody3D sets its own.
 constexpr double kVehicleMass = 40.0;
 
-// A ParallaxLayer's Parallax2D, from it and the ParallaxBackground above it, as Godot's
-// ParallaxBackgroundEditorPlugin::convert_to_parallax2d makes it. Only fields that differ from
-// Parallax2D's defaults are set.
 void convert_parallax_layer(const std::vector<Node>& nodes, const Node& layer,
                             json::Value& parallax) {
     const Node* background = nullptr;
@@ -868,7 +805,6 @@ void convert_parallax_layer(const std::vector<Node>& nodes, const Node& layer,
     const std::array<double, 2> motion_offset = node_vector(layer, "motion_offset", kZero);
     const std::array<double, 2> mirroring = node_vector(layer, "motion_mirroring", kZero);
     const std::array<double, 2> position = node_vector(layer, "position", kZero);
-    // Parallax2D's limits when there are none.
     constexpr double kNoLimit = 10000000.0;
     std::array<double, 2> offset{};
     std::array<double, 2> scale{};
@@ -904,9 +840,6 @@ void convert_parallax_layer(const std::vector<Node>& nodes, const Node& layer,
     }
 }
 
-// A 3D joint's Godot property as the field it sets here ("linear_x/limit_upper" for a part of a
-// Generic6DOFJoint3D axis), "" for one Godot's Jolt module ignores, or nullopt for another
-// property.
 std::optional<std::string> joint_field(std::string_view type, std::string_view name) {
     if (!type.ends_with("Joint3D")) {
         return std::nullopt;
@@ -938,20 +871,17 @@ std::optional<std::string> joint_field(std::string_view type, std::string_view n
     if (const auto it = kFields.find(key); it != kFields.end()) {
         return it->second;
     }
-    // The slider's other limits, motion and ortho settings, and its angular ones: Jolt's slider
-    // never turns.
     if (type == "SliderJoint3D" && (name.starts_with("linear_") || name.starts_with("angular_"))) {
         return "";
     }
     if (type != "Generic6DOFJoint3D") {
         return std::nullopt;
     }
-    // "linear_limit_x/upper_distance" is linear_x's limit_upper.
     const std::size_t slash = name.find('/');
     if (slash == std::string_view::npos || slash < 3 || name[slash - 2] != '_') {
         return std::nullopt;
     }
-    const std::string_view group = name.substr(0, slash - 2); // "linear_limit"
+    const std::string_view group = name.substr(0, slash - 2);
     const char axis = name[slash - 1];
     const std::string_view param = name.substr(slash + 1);
     if (axis != 'x' && axis != 'y' && axis != 'z') {
@@ -961,7 +891,7 @@ std::optional<std::string> joint_field(std::string_view type, std::string_view n
     if (!linear && !group.starts_with("angular_")) {
         return std::nullopt;
     }
-    const std::string_view kind = group.substr(linear ? 7 : 8); // "limit", "motor" or "spring"
+    const std::string_view kind = group.substr(linear ? 7 : 8);
     std::string field;
     if (kind == "limit") {
         if (param == "enabled") {
@@ -971,7 +901,7 @@ std::optional<std::string> joint_field(std::string_view type, std::string_view n
         } else if (param == (linear ? "lower_distance" : "lower_angle")) {
             field = "limit_lower";
         } else {
-            return ""; // softness, restitution, damping, force_limit and erp
+            return "";
         }
     } else if (kind == "motor" &&
                (param == "enabled" || param == "target_velocity" || param == "force_limit")) {
@@ -985,7 +915,6 @@ std::optional<std::string> joint_field(std::string_view type, std::string_view n
     return std::string(linear ? "linear_" : "angular_") + axis + "/" + field;
 }
 
-// Why a node type doesn't convert.
 std::string unsupported_node(std::string_view type) {
     if (type == "Timer") {
         return "timers are gameplay code: count the ticks in a C++ system";
@@ -993,7 +922,6 @@ std::string unsupported_node(std::string_view type) {
     return "no SlashEngine component for it yet";
 }
 
-// Properties that change nothing a SlashEngine game shows or runs, or that Godot's editor keeps.
 bool ignored_property(std::string_view name) {
     constexpr std::array kIgnored{
         std::string_view{"editor_description"},
@@ -1012,8 +940,6 @@ bool ignored_property(std::string_view name) {
         std::string_view{"cell_quadrant_size"},
         std::string_view{"collision_visibility_mode"},
         std::string_view{"navigation_visibility_mode"},
-        // A navigation agent's: Godot has one pathfinding algorithm, and the metadata only
-        // describes the path.
         std::string_view{"pathfinding_algorithm"},
         std::string_view{"path_metadata_flags"},
     };
@@ -1022,8 +948,6 @@ bool ignored_property(std::string_view name) {
            contains(kIgnored, name);
 }
 
-// Godot's built-in properties of CanvasItem, Node2D and Control, which a script's exported
-// variables can't be.
 bool built_in_property(std::string_view name) {
     constexpr std::array kBuiltIn{
         std::string_view{"position"},
@@ -1055,11 +979,7 @@ bool built_in_property(std::string_view name) {
            name.starts_with("focus_") || contains(kBuiltIn, name);
 }
 
-// --- Godot's enums -----------------------------------------------------------------------------
 
-// Godot's enum values for fields whose choices aren't in Godot's order, by "Component.field" or
-// "*.field"; "" marks a value with no SlashEngine equivalent. Other enums index the field's
-// choices.
 const std::vector<std::string_view>* enum_names(std::string_view component,
                                                 std::string_view field) {
     static const std::map<std::string, std::vector<std::string_view>, std::less<>> kNames{
@@ -1094,7 +1014,6 @@ const std::vector<std::string_view>* enum_names(std::string_view component,
     return nullptr;
 }
 
-// Control's size flags, a bitmask in Godot: fill 1, expand 2, shrink center 4, shrink end 8.
 std::string size_flags(std::int64_t flags) {
     const bool expand = (flags & 2) != 0;
     if ((flags & 1) != 0) {
@@ -1109,10 +1028,7 @@ std::string size_flags(std::int64_t flags) {
     return expand ? "expand" : "shrink_begin";
 }
 
-// --- Input -------------------------------------------------------------------------------------
 
-// Godot's key names for its keycodes (core/os/keyboard.h and keyboard.cpp), as project.json takes
-// them.
 std::string key_name(std::int64_t code) {
     constexpr std::int64_t kSpecial = std::int64_t{1} << 22;
     if ((code >= 'A' && code <= 'Z') || (code >= '0' && code <= '9')) {
@@ -1153,16 +1069,15 @@ std::string key_name(std::int64_t code) {
     if (const auto it = kSpecialNames.find(special); it != kSpecialNames.end()) {
         return std::string(it->second);
     }
-    if (special >= 0x1C && special <= 0x33) { // F1 to F24
+    if (special >= 0x1C && special <= 0x33) {
         return "F" + std::to_string(special - 0x1C + 1);
     }
-    if (special >= 0x86 && special <= 0x8F) { // Kp 0 to Kp 9
+    if (special >= 0x86 && special <= 0x8F) {
         return "Kp " + std::to_string(special - 0x86);
     }
     return {};
 }
 
-// One of Godot's InputEvent objects as a project.json binding, or null with why.
 json::Value input_binding(const Value& event, std::string& why) {
     const std::string type = event.items.empty() ? "" : event.items.front().text;
     const auto integer = [&](std::string_view name) {
@@ -1266,10 +1181,7 @@ json::Value input_binding(const Value& event, std::string& why) {
     return nullptr;
 }
 
-// --- Scripts -----------------------------------------------------------------------------------
 
-// What a GDScript file declares, from its lines: what it extends, its class name, signals,
-// functions and exported variables.
 struct ScriptOutline {
     std::string extends;
     std::string class_name;
@@ -1295,7 +1207,7 @@ ScriptOutline outline_script(std::string_view text) {
         std::string_view line = text.substr(start, end - start);
         start = end + 1;
         if (line.empty() || line.front() == ' ' || line.front() == '\t') {
-            continue; // only declarations at the top level
+            continue;
         }
         if (const auto comment = line.find('#'); comment != std::string_view::npos) {
             line = line.substr(0, comment);
@@ -1324,7 +1236,6 @@ ScriptOutline outline_script(std::string_view text) {
     return outline;
 }
 
-// A scene's use of a script: the entity and the values its node set.
 struct ScriptUse {
     std::string scene;
     std::string entity;
@@ -1333,10 +1244,9 @@ struct ScriptUse {
 
 struct ScriptRecord {
     std::vector<ScriptUse> uses;
-    json::Array connections; // signal connections whose method is in the script
+    json::Array connections;
 };
 
-// --- Sounds ------------------------------------------------------------------------------------
 
 constexpr std::array<std::string_view, 3> kWavLoopModes{"forward", "pingpong", "backward"};
 constexpr std::array<std::string_view, 3> kPlaybackModes{"random_no_repeats", "random",
@@ -1347,8 +1257,6 @@ constexpr std::array<std::string_view, 3> kTransitionToTimes{"same_position", "s
                                                              "previous_position"};
 constexpr std::array<std::string_view, 5> kFadeModes{"disabled", "in", "out", "cross", "automatic"};
 
-// A WAV file's loop, as Godot's importer reads it from a "smpl" chunk when a sound's
-// edit/loop_mode is "Detect From WAV".
 struct WavLoop {
     std::string_view mode;
     std::int64_t begin = 0;
@@ -1374,8 +1282,6 @@ std::optional<WavLoop> wav_smpl_loop(std::string_view bytes) {
         if (size > bytes.size() - data) {
             break;
         }
-        // Godot skips ten words, the chunk's header and the first loop's cue point, then reads
-        // that loop's type (0 forward, 1 ping-pong, 2 backward), start and end.
         if (bytes.substr(at, 4) == "smpl" && size >= 52) {
             const std::uint32_t type = u32(data + 40);
             if (type >= kWavLoopModes.size()) {
@@ -1389,7 +1295,6 @@ std::optional<WavLoop> wav_smpl_loop(std::string_view bytes) {
     return std::nullopt;
 }
 
-// --- The importer ------------------------------------------------------------------------------
 
 class GodotImporter {
 public:
@@ -1444,7 +1349,6 @@ public:
                 resources_seen_[type].push_back(path);
             }
         }
-        // A resource file nothing converted used, of a type nothing converted.
         for (const auto& [type, paths] : resources_seen_) {
             if (resources_used_.contains(type)) {
                 continue;
@@ -1462,9 +1366,7 @@ public:
     }
 
 private:
-    // --- Files ---
 
-    // A file of the source project, from its folder or the game it was unpacked from.
     [[nodiscard]] Result<std::string> read(const std::string& file) const {
         if (unpacked_ != nullptr) {
             const auto it = unpacked_->find(file);
@@ -1476,7 +1378,6 @@ private:
         return platform::read_file(source_ + file);
     }
 
-    // Every file of the source project, sorted, but those in its build/ and addons/ folders.
     [[nodiscard]] Result<std::vector<std::string>> list() const {
         const auto descend = [](std::string_view folder) {
             return folder != "build/" && folder != "addons/";
@@ -1515,8 +1416,6 @@ private:
         return prefix_ + strip_res(res);
     }
 
-    // The parsed .tres or .tscn file a res:// or uid:// path names, with its [resource], or
-    // nullptr.
     const TextFile* res_file(const std::string& reference) {
         std::string path = strip_res(reference);
         if (path.starts_with("uid://") && uids_.contains(path)) {
@@ -1527,7 +1426,6 @@ private:
                                                                           : nullptr;
     }
 
-    // Parses every .tscn and .tres file and learns the UIDs Godot refers to files by.
     void load_text_files() {
         for (const std::string& file : files_) {
             const std::string extension = extension_of(file);
@@ -1581,7 +1479,6 @@ private:
         }
     }
 
-    // A .uid file holds "uid://...", and an .import file a uid="uid://..." line.
     void learn_uid(std::string_view text, const std::string& file) {
         const std::size_t at = text.find("uid://");
         if (at == std::string_view::npos) {
@@ -1594,10 +1491,6 @@ private:
         uids_[std::string(text.substr(at, end - at))] = file;
     }
 
-    // Keeps a sound's import settings, its .import file's [params], and reports a model's
-    // that change how it draws.
-    // A CSV file imported as translations: the .translation files Godot compiled it into, which
-    // project.godot lists, stand for it.
     void learn_csv_translation(std::string_view text, const std::string& file,
                                const std::string& csv) {
         auto sections = godot::parse_project_settings(text);
@@ -1651,7 +1544,6 @@ private:
             return;
         }
         if (texture) {
-            // An image imported as a Texture3D: how many slices it's cut into.
             bool three_d = false;
             for (const Section& section : sections.value()) {
                 const Value* importer = section.property("importer");
@@ -1707,7 +1599,6 @@ private:
         }
     }
 
-    // The files a .gltf file names beside it, by project path: its buffers and images.
     static std::vector<std::string> gltf_files(const std::string& file, std::string_view text) {
         std::vector<std::string> out;
         auto parsed = json::parse(text);
@@ -1731,7 +1622,6 @@ private:
         return out;
     }
 
-    // Copies a model file, an OBJ file's material library, and a .gltf file's buffers.
     void take_model(const std::string& file, const std::string& extension) {
         if (extension != ".mtl") {
             ++assets_;
@@ -1747,7 +1637,7 @@ private:
         if (extension == ".gltf") {
             for (const std::string& companion : gltf_files(file, bytes.value())) {
                 if (is_texture_file(extension_of(companion))) {
-                    continue; // copied as a texture
+                    continue;
                 }
                 if (!std::ranges::binary_search(files_, companion)) {
                     problems_.add("missing file", file, companion);
@@ -1765,7 +1655,6 @@ private:
         }
     }
 
-    // Copies an asset, or notes one that can't come along.
     void take_file(const std::string& file) {
         const std::string extension = extension_of(file);
         if (is_model_file(extension) || extension == ".mtl") {
@@ -1802,7 +1691,6 @@ private:
         return "no SlashEngine equivalent yet";
     }
 
-    // --- Project settings and input ---
 
     void convert_project(const std::vector<Section>& settings,
                          const std::optional<std::string>& existing) {
@@ -1824,7 +1712,6 @@ private:
             main_scene_ =
                 destination(without_extension(strip_res(scene)) + std::string(world::kSceneSuffix));
         }
-        // A project needs a main scene, which a Godot project may leave out.
         for (std::size_t i = 0; main_scene_.empty() && !existing && i < files_.size(); ++i) {
             if (extension_of(files_[i]) == ".tscn") {
                 main_scene_ =
@@ -1865,7 +1752,6 @@ private:
                 project["window"]["vsync_mode"] = kModes.at(static_cast<std::size_t>(mode));
             }
         }
-        // Godot's "default" and "x11" try X11 first, as SlashEngine does unless told otherwise.
         if (const Value* driver = setting("display", "display_server/driver.linuxbsd");
             driver != nullptr && driver->is_string() && driver->text == "wayland") {
             project["window"]["linux_display_driver"] = "wayland";
@@ -1885,13 +1771,10 @@ private:
         }
         if (const Value* filter =
                 number("rendering", "textures/canvas_textures/default_texture_filter")) {
-            // Godot's enum: 0 nearest, 1 linear, 2 linear with mipmaps, 3 nearest with mipmaps.
             const auto mode = static_cast<std::int64_t>(filter->number());
             project["rendering"]["texture_filter"] =
                 (mode == 0 || mode == 3) ? "nearest" : "linear";
         }
-        // Godot's Compatibility renderer is the OpenGL device lighting as Compatibility does, and
-        // its fallback setting is the same.
         if (const Value* method = setting("rendering", "renderer/rendering_method");
             method != nullptr && method->is_string() && method->text == "gl_compatibility") {
             const Value* driver = setting("rendering", "gl_compatibility/driver");
@@ -1904,7 +1787,6 @@ private:
             fallback != nullptr && fallback->kind == Value::Kind::Bool) {
             project["rendering"]["fallback_to_opengl"] = fallback->boolean;
         }
-        // Depth of field's blur, whose enums count as Godot's do.
         const auto choice = [&](std::string_view key, const auto& names) {
             if (const Value* value = number("rendering", key)) {
                 const auto index = static_cast<std::int64_t>(value->number());
@@ -1923,7 +1805,6 @@ private:
             project["rendering"]["camera"]["depth_of_field"]["depth_of_field_use_jitter"] =
                 jitter->boolean;
         }
-        // SSAO's quality and cost, named as Godot names them.
         json::Value ssao;
         if (const Value* quality = number("rendering", "environment/ssao/quality")) {
             const auto index = static_cast<std::int64_t>(quality->number());
@@ -1953,7 +1834,6 @@ private:
             project["rendering"]["environment"]["screen_space_reflection"]["half_size"] =
                 half->boolean;
         }
-        // Volumetric fog's froxels; Godot's use_filter is 0 (disabled) or 1 (enabled).
         json::Value fog;
         for (const char* key : {"volume_size", "volume_depth"}) {
             if (const Value* value =
@@ -1968,7 +1848,6 @@ private:
         if (!fog.is_null()) {
             project["rendering"]["environment"]["volumetric_fog"] = std::move(fog);
         }
-        // Subsurface scattering's quality, whose enum counts as Godot's does, and its widths.
         json::Value subsurface;
         if (const Value* quality = number(
                 "rendering", "environment/subsurface_scattering/subsurface_scattering_quality")) {
@@ -1990,7 +1869,6 @@ private:
         if (!subsurface.is_null()) {
             project["rendering"]["environment"]["subsurface_scattering"] = std::move(subsurface);
         }
-        // Reflection probes' cubes, which take sizes in powers of two here.
         if (const Value* size =
                 number("rendering", "reflections/reflection_atlas/reflection_size")) {
             const auto texels = static_cast<std::int64_t>(size->number());
@@ -2011,7 +1889,6 @@ private:
                     probes;
             }
         }
-        // The sky's radiance samples and bakes' rays, which keep Godot's names and ranges.
         if (const Value* ggx = number("rendering", "reflections/sky_reflections/ggx_samples")) {
             project["rendering"]["reflections"]["sky_reflections"]["ggx_samples"] =
                 std::clamp<std::int64_t>(static_cast<std::int64_t>(ggx->number()), 1, 32);
@@ -2037,12 +1914,10 @@ private:
                 }
             }
         }
-        // VoxelGIs' cones: Godot's "Low (4 Cones)" and "High (6 Cones)".
         if (const Value* quality = number("rendering", "global_illumination/voxel_gi/quality")) {
             project["rendering"]["global_illumination"]["voxel_gi"]["quality"] =
                 quality->number() >= 1.0 ? "high" : "low";
         }
-        // SDFGI's settings, which Godot keeps as indices into RenderingServer's enums.
         const auto sdfgi = [&](std::string_view sdfgi_key, std::span<const std::int64_t> choices) {
             const Value* index =
                 number("rendering", "global_illumination/sdfgi/" + std::string(sdfgi_key));
@@ -2061,7 +1936,6 @@ private:
         sdfgi("probe_ray_count", kSdfgiRays);
         sdfgi("frames_to_converge", kSdfgiConverge);
         sdfgi("frames_to_update_lights", kSdfgiUpdate);
-        // Decals' filter, by Godot's DecalFilter.
         if (const Value* filter = number("rendering", "textures/decals/filter")) {
             const auto index = static_cast<std::int64_t>(filter->number());
             if (index >= 0 && index < static_cast<std::int64_t>(render::kDecalFilterNames.size())) {
@@ -2089,7 +1963,6 @@ private:
             project["rendering"]["occlusion_culling"]["occlusion_rays_per_thread"] =
                 static_cast<std::int64_t>(rays->number());
         }
-        // The 3D world's scaling, by Godot's Scaling3DMode numbers.
         if (const Value* mode = number("rendering", "scaling_3d/mode")) {
             constexpr std::array<std::string_view, 5> kModes{render::kBilinear, render::kFsr,
                                                              render::kFsr2, render::kMetalFxSpatial,
@@ -2138,8 +2011,6 @@ private:
         if (const Value* damp = number("physics", "3d/default_angular_damp")) {
             project["physics_3d"]["angular_damp"] = damp->number();
         }
-        // Godot's physics/jolt_physics_3d settings keep their names; angles are radians in
-        // project.godot, as in project.json.
         static constexpr std::pair<std::string_view, std::string_view> kJoltSettings[] = {
             {"simulation/areas_detect_static_bodies", "areas_detect_static_bodies"},
             {"simulation/velocity_steps", "velocity_steps"},
@@ -2206,7 +2077,6 @@ private:
                 project["gui"]["theme"] = path;
             }
         }
-        // gui/timers/*, which time tooltips, typing and shortcut flashes.
         if (const Value* delay = number("gui", "timers/tooltip_delay_sec")) {
             project["gui"]["tooltip_delay_sec"] = std::max(delay->number(), 0.0);
         }
@@ -2229,7 +2099,6 @@ private:
             problems_.add("setting gui/theme/custom_font", "project.godot",
                           "set default_font in the project's theme instead");
         }
-        // Godot uses res://default_bus_layout.tres when the setting names no other file.
         const Value* layout = setting("audio", "buses/default_bus_layout");
         const TextFile* buses = res_file(layout != nullptr && layout->is_string()
                                              ? layout->text
@@ -2263,7 +2132,6 @@ private:
             input != nullptr && input->kind == Value::Kind::Bool && input->boolean) {
             project["audio"]["enable_input"] = true;
         }
-        // XR, as Godot's xr/openxr and xr/shaders settings.
         const auto flag = [&](std::string_view xr_setting, json::Value& out) {
             if (const Value* value = setting("xr", xr_setting);
                 value != nullptr && value->kind == Value::Kind::Bool) {
@@ -2322,7 +2190,6 @@ private:
             }
         }
 
-        // The scripts' C++ skeletons are the game's code.
         if (skeletons_ && !skeletons_->empty()) {
             json::Value& gameplay = project["gameplay"];
             json::Value* sources = gameplay.is_object() ? gameplay.find("sources") : nullptr;
@@ -2334,9 +2201,7 @@ private:
             }
         }
 
-        // Settings converted to their old places go to their current ones.
         world::upgrade_settings(project);
-        // Keep only what validates, so a bad setting can't stop the rest.
         for (int pass = 0; pass < 32; ++pass) {
             const auto errors = runtime::validate_project(project);
             if (errors.empty()) {
@@ -2358,8 +2223,6 @@ private:
         add_file("project.json", json::write(project) + "\n");
     }
 
-    // project.godot's [internationalization], which project.json's keeps by the same names. A
-    // CSV file's compiled .translation files stand for it, so the CSV file is listed once.
     void convert_internationalization(const std::vector<Section>& settings, json::Value& project) {
         const auto setting = [&](std::string_view key) {
             return find_setting(settings, "internationalization", key);
@@ -2377,7 +2240,6 @@ private:
                         found != translation_sources_.end()) {
                         path = found->second;
                     } else {
-                        // name.<locale>.translation, compiled from name.csv
                         const std::string csv = without_extension(without_extension(path)) + ".csv";
                         if (!contains(files_, csv)) {
                             problems_.add("compiled translation", item.text,
@@ -2419,8 +2281,6 @@ private:
                 out["pseudolocalization"][key] = value->text;
             }
         }
-        // Godot's enum: based on the application's locale, left to right, right to left, based on
-        // the system's locale.
         if (const Value* direction = setting("rendering/root_node_layout_direction");
             direction != nullptr && direction->is_number()) {
             static constexpr std::array<std::string_view, 4> kDirections{
@@ -2473,8 +2333,6 @@ private:
         }
     }
 
-    // Adds the nodes of file to nodes, under prefix (a node path, "." for the scene's root),
-    // instancing the scenes it instances. Returns the index of its root, or -1.
     int flatten(const TextFile& file, const std::string& prefix, std::vector<Node>& nodes,
                 std::map<std::string, int>& by_path, std::vector<std::string>& stack) {
         if (contains(stack, file.path) || static_cast<int>(stack.size()) > kMaxInstanceDepth) {
@@ -2509,7 +2367,7 @@ private:
             const auto ext = file.ext.find(
                 instance != nullptr ? instance->string_argument().value_or("") : std::string());
             if (const auto found = by_path.find(full); found != by_path.end()) {
-                index = found->second; // an override of a node an instanced scene added
+                index = found->second;
             } else if (parent_field != nullptr &&
                        inside_model(nodes, by_path, join_path(prefix, parent_local),
                                     instance != nullptr || section.field("type") != nullptr)) {
@@ -2517,8 +2375,6 @@ private:
                     model_owner(nodes, by_path, join_path(prefix, parent_local));
                 const std::string type = section.field_string("type");
                 if (owner >= 0 && instance == nullptr && section.field("type") == nullptr) {
-                    // What the scene sets on one of the model's nodes, such as its Skeleton3D's
-                    // bone poses, converted with the instance.
                     std::string path = under;
                     if (!path.empty()) {
                         path += '/';
@@ -2544,8 +2400,6 @@ private:
                                   "its entity");
                     continue;
                 }
-                // A skeleton modifier or bone attachment under the model's Skeleton3D: a child
-                // of the entity that draws the model.
                 Node node;
                 node.path = full;
                 node.name = name;
@@ -2559,7 +2413,6 @@ private:
                 nodes[static_cast<std::size_t>(owner)].children.push_back(index);
             } else if (instance != nullptr && ext != file.ext.end() &&
                        is_model_file(extension_of(ext->second.path))) {
-                // A model file Godot imports as a scene: one entity that draws it.
                 if (!std::ranges::binary_search(files_, ext->second.path)) {
                     problems_.add("missing model", file.path + ": " + local, ext->second.path);
                     continue;
@@ -2642,8 +2495,6 @@ private:
         return root;
     }
 
-    // The instance of a model file that a path inside it is under, and the rest of the path:
-    // the path of a node in the model's scene ("" for the instance itself).
     static std::pair<int, std::string> model_owner(const std::vector<Node>& nodes,
                                                    const std::map<std::string, int>& by_path,
                                                    const std::string& path) {
@@ -2658,7 +2509,6 @@ private:
             }
             const std::size_t slash = head.rfind('/');
             if (slash == std::string::npos) {
-                // The scene's root, when it is the model's instance.
                 if (const auto root = by_path.find(".");
                     root != by_path.end() &&
                     !nodes[static_cast<std::size_t>(root->second)].model.empty()) {
@@ -2670,9 +2520,6 @@ private:
         }
     }
 
-    // Whether a node a scene declares under parent is inside a model file an instance draws: an
-    // override of one of the model's own nodes, or a node added under one. A node added right
-    // under the instance (typed, or an instance itself) is the instance's child instead.
     static bool inside_model(const std::vector<Node>& nodes,
                              const std::map<std::string, int>& by_path, std::string parent,
                              bool typed) {
@@ -2683,7 +2530,6 @@ private:
             }
             const std::size_t slash = parent.rfind('/');
             if (slash == std::string::npos) {
-                // Under the scene's root, which may be the model's instance itself.
                 const auto root = by_path.find(".");
                 return parent != "." && root != by_path.end() &&
                        !nodes[static_cast<std::size_t>(root->second)].model.empty();
@@ -2711,7 +2557,6 @@ private:
         for (Node& node : nodes) {
             const std::string base = snake_case(node.name);
             if (node.instance_root >= 0) {
-                // The instance's ID, '/' and the node's ID in the scene it instances.
                 const Node& owner = nodes[static_cast<std::size_t>(node.instance_root)];
                 const std::string relative =
                     owner.path == "." ? node.path : node.path.substr(owner.path.size() + 1);
@@ -2736,15 +2581,12 @@ private:
         }
     }
 
-    // The entity a node path names, relative to a node, or "".
     static std::string resolve_node_path(const std::vector<Node>& nodes, const Node& from,
                                          std::string_view path) {
         const Node* found = find_node(nodes, from, path);
         return found != nullptr ? found->id : std::string();
     }
 
-    // The node a path relative to another names, or null; a property path's node for one such as
-    // "Sprite2D:modulate".
     static const Node* find_node(const std::vector<Node>& nodes, const Node& from,
                                  std::string_view path) {
         if (path.empty() || path.front() == '/') {
@@ -2771,7 +2613,7 @@ private:
                 parts.pop_back();
             } else if (!part.empty() && part != ".") {
                 if (const auto colon = part.find(':'); colon != std::string_view::npos) {
-                    parts.emplace_back(part.substr(0, colon)); // a property path's node
+                    parts.emplace_back(part.substr(0, colon));
                 } else {
                     parts.emplace_back(part);
                 }
@@ -2789,11 +2631,10 @@ private:
     struct SceneContext {
         const std::vector<Node>* nodes = nullptr;
         const Node* node = nullptr;
-        std::string scene; // the converted scene's path
-        std::string stem;  // the converted scene's path without its suffix, for files it makes
+        std::string scene;
+        std::string stem;
     };
 
-    // A value with no field to say its type: numbers, strings, vectors and colors as JSON.
     std::optional<json::Value> guess(const Value& value, const TextFile& file, std::string& why) {
         switch (value.kind) {
         case Value::Kind::Bool:
@@ -2875,7 +2716,6 @@ private:
         return json::Value(std::move(out));
     }
 
-    // The project path a resource reference becomes, or "" with why.
     std::string resource_path(const Value& reference, const TextFile& file, std::string& why) {
         const std::string id = reference.string_argument().value_or("");
         if (reference.is_call("ExtResource")) {
@@ -2926,9 +2766,6 @@ private:
         return {};
     }
 
-    // The file a resource converts to, written once: sprite frames, a tile set or a theme. A
-    // .tres file's becomes a file beside it, a scene's own one "<scene>_<id>". "" with why for
-    // other types.
     std::string converted_resource(const Section& section, const TextFile& file, std::string& why) {
         const std::string type = resource_type(section, file);
         const std::string base = resource_base(section, file);
@@ -2969,20 +2806,17 @@ private:
         return {};
     }
 
-    // The path a resource's converted file is named after, without its suffix.
     static std::string resource_base(const Section& section, const TextFile& file) {
         return section.tag == "resource"
                    ? without_extension(file.path)
                    : without_extension(file.path) + "_" + snake_case(section.field_string("id"));
     }
 
-    // Where a resource is declared, for reports.
     static std::string resource_where(const Section& section, const TextFile& file) {
         return section.tag == "resource" ? file.path
                                          : file.path + ": " + section.field_string("id");
     }
 
-    // Keeps only what validates, reporting the rest, so one bad value can't stop a file.
     template <typename Validate>
     void keep_valid(json::Value& doc, const std::string& path, Validate validate) {
         world::upgrade_scene(doc);
@@ -3000,7 +2834,6 @@ private:
         }
     }
 
-    // --- Sounds and music ---
 
     static bool is_audio_stream_type(std::string_view type) {
         return type == "AudioStreamRandomizer" || type == "AudioStreamPlaylist" ||
@@ -3009,8 +2842,6 @@ private:
                type == "AudioStreamMicrophone";
     }
 
-    // The path a sound becomes: the file itself, or a .audio.json file beside it with the loop
-    // and beats Godot imports it with, written once.
     std::string sound_path(const std::string& path) {
         if (const auto done = sounds_written_.find(path); done != sounds_written_.end()) {
             return done->second;
@@ -3034,10 +2865,8 @@ private:
         return written;
     }
 
-    // A WAV file's loop, from its import settings or, as Godot detects it by default, its own
-    // "smpl" chunk; null for none.
     json::Value wav_settings(const std::string& path, const Section* settings) {
-        std::int64_t mode = 0; // Detect From WAV
+        std::int64_t mode = 0;
         std::int64_t begin = 0;
         std::int64_t end = -1;
         if (settings != nullptr) {
@@ -3067,9 +2896,8 @@ private:
             return out;
         }
         if (mode < 2 || mode > 4) {
-            return out; // disabled
+            return out;
         }
-        // Godot counts a negative frame back from the end, so -1 is the last frame.
         if (begin < 0 || end < 0) {
             const auto bytes = read(path);
             if (!bytes) {
@@ -3094,7 +2922,6 @@ private:
         return out;
     }
 
-    // An Ogg Vorbis or MP3 file's loop and beats from its import settings; null for none.
     static json::Value compressed_sound_settings(const Section* settings) {
         json::Value out;
         if (settings == nullptr) {
@@ -3115,7 +2942,6 @@ private:
         return out;
     }
 
-    // A property of a music resource, as Godot's default when it's missing or of another type.
     static double number_of(const Section& resource, const std::string& name, double fallback) {
         const Value* value = resource.property(name);
         return value != nullptr && value->is_number() ? value->number() : fallback;
@@ -3130,20 +2956,15 @@ private:
         return value != nullptr && value->kind == Value::Kind::Bool ? value->boolean : fallback;
     }
 
-    // An AudioStreamRandomizer, AudioStreamPlaylist, AudioStreamSynchronized,
-    // AudioStreamInteractive, AudioStreamGenerator, AudioStreamPolyphonic or
-    // AudioStreamMicrophone as a .audio.json file, written once; "" if it has streams and none of
-    // them convert.
     std::string audio_stream_file(const TextFile& file, const Section& resource,
                                   const std::string& type, const std::string& base) {
         const std::string key = file.path + "#" + base;
         if (const auto done = streams_written_.find(key); done != streams_written_.end()) {
             return done->second;
         }
-        streams_written_[key] = ""; // until it converts
+        streams_written_[key] = "";
         resources_used_.insert(type);
         const std::string where = resource_where(resource, file);
-        // The file a stream property names, or "" after reporting why not.
         const auto stream = [&](const std::string& name) -> std::string {
             const Value* value = resource.property(name);
             if (value == nullptr || value->kind == Value::Kind::Nil) {
@@ -3160,7 +2981,6 @@ private:
         out["format"] = 1;
         std::size_t streams = 0;
         if (type == "AudioStreamGenerator") {
-            // Godot's MIX_RATE_OUTPUT, MIX_RATE_INPUT and MIX_RATE_CUSTOM, the default.
             json::Value generator = json::Object{};
             if (const std::int64_t mode = integer_of(resource, "mix_rate_mode", 2); mode == 0) {
                 generator["mix_rate_mode"] = "output";
@@ -3174,7 +2994,7 @@ private:
                 generator["buffer_length"] = length;
             }
             out["generator"] = std::move(generator);
-            streams = 1; // it needs none
+            streams = 1;
         } else if (type == "AudioStreamPolyphonic") {
             json::Value polyphonic = json::Object{};
             if (const std::int64_t polyphony = integer_of(resource, "polyphony", 32);
@@ -3189,7 +3009,6 @@ private:
         } else if (type == "AudioStreamInteractive") {
             streams = interactive_music(resource, where, stream, out);
         } else {
-            // Godot's randomizer counts "streams_count", the others "stream_count".
             const bool randomizer = type == "AudioStreamRandomizer";
             const bool playlist = type == "AudioStreamPlaylist";
             const std::int64_t count =
@@ -3257,15 +3076,12 @@ private:
         return path;
     }
 
-    // An AudioStreamInteractive's clips, initial clip and transitions, naming clips by name;
-    // returns how many clips have a stream that converts.
     template <typename StreamOf>
     std::size_t interactive_music(const Section& resource, const std::string& where,
                                   const StreamOf& stream, json::Value& out) {
-        constexpr std::int64_t kMaxClips = 63; // Godot's MAX_CLIPS
+        constexpr std::int64_t kMaxClips = 63;
         const std::int64_t count =
             std::clamp<std::int64_t>(integer_of(resource, "clip_count", 0), 0, kMaxClips);
-        // Godot lets clips share a name, or have none; switch_to_clip needs one each.
         std::vector<std::string> names;
         std::set<std::string> taken;
         for (std::int64_t i = 0; i < count; ++i) {
@@ -3298,7 +3114,6 @@ private:
                 clip["stream"] = std::move(found);
                 ++playable;
             }
-            // Godot ignores an enabled auto advance to the clip itself or to no clip.
             const std::int64_t advance = integer_of(resource, prefix + "auto_advance", 0);
             const std::int64_t next = integer_of(resource, prefix + "next_clip", 0);
             if (advance == 1 && next != i && clip_name(next) != nullptr) {
@@ -3318,7 +3133,6 @@ private:
         if (map == nullptr || map->kind != Value::Kind::Dictionary) {
             return playable;
         }
-        // Each entry is keyed by Vector2i(from, to), -1 for any clip.
         json::Array transitions;
         for (const Value::Entry& entry : map->entries) {
             const auto ends = entry.key.numbers();
@@ -3348,7 +3162,6 @@ private:
                 const Value* value = entry.value.get(name);
                 return value != nullptr && value->kind == Value::Kind::Int ? value->integer : -1;
             };
-            // An enum by name, left out at Godot's default.
             const auto named = [&](const std::string& field, std::span<const std::string_view> of,
                                    std::int64_t fallback) {
                 const std::int64_t value = setting(field);
@@ -3382,25 +3195,19 @@ private:
         return playable;
     }
 
-    // --- Tile sets and tile maps ---
 
-    // A tile set as converted: its file, its sources' names by Godot's source IDs, and what it
-    // holds, for writing cells.
     struct TileSetFile {
         std::string path;
         std::map<std::int64_t, std::string> sources;
         std::optional<canvas::TileSet> set;
     };
 
-    // What a tile set's tiles may refer to: how many occlusion and navigation layers it has, and
-    // its custom data layers that carry over, by Godot's index.
     struct TileLayers {
         std::size_t occlusion = 0;
         std::size_t navigation = 0;
         std::map<std::int64_t, canvas::CustomDataLayer> data;
     };
 
-    // Writes a TileSet resource as a .tileset.json file once.
     TileSetFile& tile_set_file(const TextFile& file, const Section& resource,
                                const std::string& base) {
         const std::string key = file.path + "#" + base;
@@ -3414,15 +3221,13 @@ private:
         json::Value doc;
         doc["format"] = 1;
         std::array<std::int64_t, 2> tile_size{16, 16};
-        canvas::TileSet shape; // its shape, layout and offset axis
-        // Terrain sets by index: their modes and their terrains' names by index.
+        canvas::TileSet shape;
         std::map<std::int64_t, std::int64_t> modes;
         std::map<std::pair<std::int64_t, std::int64_t>, std::string> terrains;
-        std::map<std::int64_t, json::Value> physics;     // physics layers by index
-        std::map<std::int64_t, std::int64_t> occlusion;  // occlusion layers' light masks by index
-        std::set<std::int64_t> sdf_collision;            // occlusion layers particles collide with
-        std::map<std::int64_t, std::int64_t> navigation; // navigation layers' layers by index
-        // Custom data layers' names and Variant types by index.
+        std::map<std::int64_t, json::Value> physics;
+        std::map<std::int64_t, std::int64_t> occlusion;
+        std::set<std::int64_t> sdf_collision;
+        std::map<std::int64_t, std::int64_t> navigation;
         std::map<std::int64_t, std::pair<std::string, std::int64_t>> data;
         std::vector<std::pair<std::int64_t, const Value*>> sources;
         for (const auto& [name, value] : resource.properties) {
@@ -3437,7 +3242,6 @@ private:
                 }
             } else if (name == "tile_shape" || name == "tile_layout" ||
                        name == "tile_offset_axis") {
-                // Enums, stored as numbers in Godot's order; 0, the default, is left out.
                 const auto whole = static_cast<std::int64_t>(value.number());
                 if (whole == 0) {
                     continue;
@@ -3503,7 +3307,6 @@ private:
                     parse_int(parts[0].substr(std::string_view("occlusion_layer_").size()));
                 const std::string_view field = parts.size() == 2 ? parts[1] : "";
                 if (index && *index >= 0 && field == "light_mask") {
-                    // Godot's int, as the bits it holds.
                     occlusion[*index] = static_cast<std::uint32_t>(
                         static_cast<std::int64_t>(value.number()) & 0xFFFFFFFF);
                 } else if (index && *index >= 0 && field == "sdf_collision") {
@@ -3581,7 +3384,6 @@ private:
             layers.navigation = out_layers.size();
             doc["navigation_layers"] = std::move(out_layers);
         }
-        // Custom data layers of the types a tile set holds; Godot's names are unique already.
         std::set<std::string> data_names;
         for (const auto& [index, layer] : data) {
             const auto type = custom_data_type(layer.second);
@@ -3607,7 +3409,6 @@ private:
             doc["custom_data_layers"].push_back(std::move(out_layer));
             layers.data[index] = {.name = std::move(layer_name), .type = *type};
         }
-        // Terrain names must be unique in the file; Godot's need only be unique in their set.
         std::set<std::string> taken;
         for (auto& [index, name] : terrains) {
             if (name.empty()) {
@@ -3666,7 +3467,6 @@ private:
         return out;
     }
 
-    // One of a tile set's atlas sources, or null if its texture can't come along.
     json::Value
     atlas_source(const Section& section, const TextFile& file,
                  const std::array<std::int64_t, 2>& tile_size, const canvas::TileSet& shape,
@@ -3678,7 +3478,6 @@ private:
         const Value* texture = section.property("texture");
         std::string texture_path;
         if (texture != nullptr && canvas_texture(*texture, file, source, where)) {
-            // Its normal and specular maps light the tiles, as in Godot.
             if (const json::Value* diffuse = source.find("texture"); diffuse != nullptr) {
                 texture_path = diffuse->as_string();
             }
@@ -3690,8 +3489,7 @@ private:
             return nullptr;
         }
         source["texture"] = texture_path;
-        std::array<std::int64_t, 2> region{16, 16}; // Godot's default, whatever the tile size
-        // A collision polygon by physics layer and polygon number.
+        std::array<std::int64_t, 2> region{16, 16};
         using Polygons = std::map<std::pair<std::int64_t, std::int64_t>, json::Value>;
         struct Tile {
             json::Value json;
@@ -3699,17 +3497,15 @@ private:
             std::int64_t terrain = -1;
             std::map<canvas::Neighbor, std::int64_t> bits;
             Polygons polygons;
-            Polygons occluders;  // by occlusion layer and polygon number
-            Polygons navigation; // by navigation layer and outline number
+            Polygons occluders;
+            Polygons navigation;
             std::map<std::int64_t, json::Value> alternatives;
             std::map<std::int64_t, Polygons> alternative_polygons;
             std::map<std::int64_t, Polygons> alternative_occluders;
             std::map<std::int64_t, Polygons> alternative_navigation;
-            std::int64_t frames = 1;                  // animation_frames_count, if given
-            std::map<std::int64_t, double> durations; // animation_frame_N/duration
+            std::int64_t frames = 1;
+            std::map<std::int64_t, double> durations;
         };
-        // A tile's "physics_layer_N/..." property: polygons go into polygons, and constant
-        // velocities other than zero are reported. False if it is another property.
         const auto physics_property = [&](std::span<const std::string_view> path,
                                           const Value& value, Polygons& polygons) {
             if (path.size() == 2 && path[0].starts_with("physics_layer_")) {
@@ -3753,10 +3549,6 @@ private:
             }
             return true;
         };
-        // A tile's "occlusion_layer_N/polygon" (before Godot 4.4) or
-        // "occlusion_layer_N/polygon_M/polygon": its OccluderPolygon2D goes into occluders. Godot
-        // drops polygons on layers the tile set lacks, and so does this. False if it is another
-        // property.
         const auto occlusion_property = [&](std::span<const std::string_view> path,
                                             const Value& value, Polygons& occluders) {
             if (path.empty() || !path[0].starts_with("occlusion_layer_")) {
@@ -3779,7 +3571,7 @@ private:
             }
             const auto [occluder, owner] = resource_section(value, file);
             if (occluder == nullptr || resource_type(*occluder, *owner) != "OccluderPolygon2D") {
-                return true; // no polygon
+                return true;
             }
             json::Value out;
             json::Array points;
@@ -3792,7 +3584,6 @@ private:
             const Value* closed = occluder->property("closed");
             const bool open =
                 closed != nullptr && closed->kind == Value::Kind::Bool && !closed->boolean;
-            // Godot draws no shadow from a closed polygon of fewer than three points.
             if (points.size() < (open ? 2U : 3U)) {
                 return true;
             }
@@ -3812,11 +3603,6 @@ private:
             occluders[{*layer, *polygon}] = std::move(out);
             return true;
         };
-        // A tile's "navigation_layer_N/polygon": its NavigationPolygon's outlines go into
-        // navigation, as the tile set editor drew them, or its polygons when it has no outlines
-        // (they cover the same area). Godot drops polygons on layers the tile set lacks, and so
-        // does this; outlines with no area are left out and reported. False if it is another
-        // property.
         const auto navigation_property = [&](std::span<const std::string_view> path,
                                              const Value& value, Polygons& outlines) {
             if (path.size() != 2 || !path[0].starts_with("navigation_layer_") ||
@@ -3830,7 +3616,7 @@ private:
             }
             const auto [polygon, owner] = resource_section(value, file);
             if (polygon == nullptr || resource_type(*polygon, *owner) != "NavigationPolygon") {
-                return true; // no polygon
+                return true;
             }
             std::vector<std::vector<Vec2>> found;
             const auto points_of = [](const Value& points) {
@@ -3886,10 +3672,6 @@ private:
             }
             return true;
         };
-        // A tile's or an alternative's "custom_data_N", into its custom_data by the layer's name,
-        // converted to the layer's type as Godot converts it. Values equal to the type's default
-        // are left out, as are layers the tile set lacks or that didn't carry over. False if it is
-        // another property.
         const auto custom_data_property = [&](std::span<const std::string_view> path,
                                               const Value& value, json::Value& out) {
             if (path.size() != 1 || !path[0].starts_with("custom_data_")) {
@@ -3918,7 +3700,6 @@ private:
             }
             return true;
         };
-        // A tile's or an alternative's texture origin, a Vector2i, kept unless it is (0, 0).
         const auto texture_origin = [](const Value& value, json::Value& out) {
             constexpr double kLimit = 16384.0;
             if (const auto xy = value.numbers();
@@ -3928,7 +3709,6 @@ private:
                                 std::llround(std::clamp(xy->at(1), -kLimit, kLimit))};
             }
         };
-        // Polygons as a collision array, in Godot's order; those with no points are left out.
         const auto collision = [](const Polygons& polygons) {
             json::Array out;
             for (const auto& [index, polygon] : polygons) {
@@ -3938,7 +3718,7 @@ private:
             }
             return out;
         };
-        std::map<std::pair<std::int64_t, std::int64_t>, Tile> tiles; // by row, then column
+        std::map<std::pair<std::int64_t, std::int64_t>, Tile> tiles;
         for (const auto& [name, value] : section.properties) {
             if (name == "texture" || name == "use_texture_padding" || name == "resource_name" ||
                 name == "resource_local_to_scene") {
@@ -3958,7 +3738,6 @@ private:
                 }
                 continue;
             }
-            // "column:row/0/terrain" and the like.
             const std::size_t colon = name.find(':');
             const std::size_t slash = name.find('/');
             const auto column = parse_int(std::string_view(name).substr(0, colon));
@@ -3977,7 +3756,6 @@ private:
                 (rest == "size_in_atlas" || rest.starts_with("animation_"))) {
                 tile.json = json::Object{};
             }
-            // Cell counts, kept to what a tile set takes.
             const auto cells = [](double number, double least) {
                 return std::llround(std::clamp(number, least, 16384.0));
             };
@@ -4021,7 +3799,6 @@ private:
             } else if (rest == "next_alternative_id") {
                 continue;
             } else if (parts[0] != "0") {
-                // An alternative tile: "column:row/1 = 1" makes it, then its own properties.
                 const auto alternative = parse_int(parts[0]);
                 if (!alternative || *alternative < 1 || *alternative > 4095) {
                     problems_.add("TileSetAtlasSource." + name, where);
@@ -4069,7 +3846,6 @@ private:
                 tile.json["probability"] = value.number();
             } else if (parts.size() == 2 &&
                        (parts[1] == "texture_origin" || parts[1] == "texture_offset")) {
-                // texture_offset is its old name, which Godot still reads.
                 if (tile.json.is_null()) {
                     tile.json = json::Object{};
                 }
@@ -4103,7 +3879,7 @@ private:
                     const auto bit = tile.bits.find(direction);
                     const std::int64_t terrain = bit != tile.bits.end() ? bit->second : -1;
                     if (terrain == tile.terrain) {
-                        continue; // left out: the tile's own terrain
+                        continue;
                     }
                     const auto other = terrains.find({tile.set, terrain});
                     peering[canvas::kNeighborNames.at(d)] =
@@ -4137,7 +3913,6 @@ private:
                 }
                 tile.json["alternatives"][std::to_string(number)] = std::move(alternative);
             }
-            // Godot stores each frame's duration once there are two frames or more.
             std::int64_t frames = tile.frames;
             if (!tile.durations.empty()) {
                 frames = std::max(frames, tile.durations.rbegin()->first + 1);
@@ -4146,20 +3921,18 @@ private:
                 json::Array durations;
                 for (std::int64_t frame = 0; frame < frames; ++frame) {
                     const auto given = tile.durations.find(frame);
-                    // Godot refuses durations of 0 or less; such a frame keeps the default.
                     durations.emplace_back(
                         given != tile.durations.end() && given->second > 0.0 ? given->second : 1.0);
                 }
                 tile.json["animation_frames"] = std::move(durations);
             } else if (tile.json.is_object()) {
-                // One frame: where the others would go doesn't matter.
                 for (const std::string_view key : {"animation_columns", "animation_separation",
                                                    "animation_speed", "animation_mode"}) {
                     tile.json.as_object().erase(std::string(key));
                 }
             }
             if (tile.json.is_null()) {
-                tile.json = json::Object{}; // a plain tile
+                tile.json = json::Object{};
             }
             source["tiles"][std::to_string(coords.second) + "," + std::to_string(coords.first)] =
                 std::move(tile.json);
@@ -4167,7 +3940,6 @@ private:
         return source;
     }
 
-    // Godot's cells as a TileMapLayer's origin, legend and rows, through the tile set they use.
     void write_cells(const std::vector<GodotCell>& cells, const TileSetFile& tiles,
                      json::Value& layer, const std::string& where) {
         if (!tiles.set) {
@@ -4177,8 +3949,6 @@ private:
         canvas::Cells converted;
         for (const GodotCell& cell : cells) {
             const auto source = tiles.sources.find(cell.source);
-            // Godot keeps a cell's flips above its alternative's number: TRANSFORM_FLIP_H
-            // (bit 12), TRANSFORM_FLIP_V and TRANSFORM_TRANSPOSE.
             canvas::TileRef tile{.source =
                                      source != tiles.sources.end() ? source->second : std::string(),
                                  .atlas = {cell.atlas_x, cell.atlas_y},
@@ -4212,7 +3982,6 @@ private:
         layer["rows"] = std::move(rows);
     }
 
-    // The tile set a node's tile_set property names, or nullptr.
     const TileSetFile* node_tile_set(const Node& node) {
         const Property* property = node.find("tile_set");
         if (property == nullptr) {
@@ -4221,16 +3990,12 @@ private:
         }
         const auto [section, owner] = resource_section(*property->value, *property->file);
         if (section == nullptr || resource_type(*section, *owner) != "TileSet") {
-            return nullptr; // reported with the tile_set property
+            return nullptr;
         }
         const TileSetFile& tiles = tile_set_file(*owner, *section, resource_base(*section, *owner));
         return tiles.path.empty() ? nullptr : &tiles;
     }
 
-    // A TileMap's layers. Each is an entity in the node's Transform2D children, drawn before
-    // them as Godot draws its layers, with the node's tile set and its own settings; a layer
-    // with no settings of its own that would reach the node's children goes on the node itself.
-    // layer_id gives a layer's entity ID from its index and name.
     void convert_tile_map(const Node& node, json::Object& components,
                           std::vector<std::pair<std::string, json::Value>>& extra,
                           const std::function<std::string(std::int64_t, std::string)>& layer_id) {
@@ -4317,9 +4082,7 @@ private:
         }
     }
 
-    // --- Themes and bus layouts ---
 
-    // Writes a Theme resource as a .theme.json file once and returns its path.
     std::string theme_file(const TextFile& file, const Section& resource, const std::string& base) {
         const std::string key = file.path + "#" + base;
         if (const auto done = themes_written_.find(key); done != themes_written_.end()) {
@@ -4380,7 +4143,6 @@ private:
         return path;
     }
 
-    // Writes an AudioBusLayout resource as a .bus_layout.json file once and returns its path.
     std::string bus_layout_file(const TextFile& file) {
         const std::string path =
             destination(without_extension(file.path) + std::string(audio::kBusLayoutSuffix));
@@ -4393,7 +4155,7 @@ private:
             const Value* effect = nullptr;
             bool enabled = true;
         };
-        std::map<std::int64_t, std::map<std::int64_t, Slot>> effects; // by bus, then slot
+        std::map<std::int64_t, std::map<std::int64_t, Slot>> effects;
         for (const auto& [name, value] : file.resource->properties) {
             const std::vector<std::string_view> parts = split_path(name);
             const auto index =
@@ -4431,7 +4193,7 @@ private:
             }
         }
         json::Array list;
-        buses[0]; // Master, which Godot always has
+        buses[0];
         for (auto& [index, bus] : buses) {
             if (bus.find("name") == nullptr) {
                 bus["name"] = index == 0 ? std::string("Master") : "Bus " + std::to_string(index);
@@ -4466,7 +4228,6 @@ private:
         return path;
     }
 
-    // One of Godot's audio effects as a bus layout's effect, or nullopt with why.
     std::optional<json::Value> audio_effect(const Value& reference, const TextFile& file,
                                             std::string& why) {
         const auto [section, owner] = resource_section(reference, file);
@@ -4516,13 +4277,13 @@ private:
                 continue;
             }
             if (name == "db" && value.kind == Value::Kind::Int) {
-                effect["db"] = (value.integer + 1) * 6; // Godot's FilterDB counts stages from 0
+                effect["db"] = (value.integer + 1) * 6;
             } else if (name == "mode" && type == "AudioEffectDistortion" &&
                        value.kind == Value::Kind::Int && value.integer >= 0 && value.integer < 5) {
                 effect["mode"] = kDistortion.at(static_cast<std::size_t>(value.integer));
             } else if (name == "fft_size" && value.kind == Value::Kind::Int && value.integer >= 0 &&
                        value.integer < 5) {
-                effect["fft_size"] = std::int64_t{256} << value.integer; // FFT_SIZE_256 is 0
+                effect["fft_size"] = std::int64_t{256} << value.integer;
             } else if (name == "format" && type == "AudioEffectRecord" &&
                        value.kind == Value::Kind::Int) {
                 if (value.integer == 0 || value.integer == 1) {
@@ -4536,7 +4297,7 @@ private:
             } else if (parts.size() == 2 && parts[0] == "band_db") {
                 effect["band_db"][std::string(parts[1])] = value.number();
             } else if (parts.size() == 3 && parts[0] == "voice") {
-                const std::int64_t voice = parse_int(parts[1]).value_or(0); // from 1 to 4
+                const std::int64_t voice = parse_int(parts[1]).value_or(0);
                 if (voice < 1 || voice > 4) {
                     continue;
                 }
@@ -4563,8 +4324,6 @@ private:
         return effect;
     }
 
-    // The section a resource reference names: a sub-resource, or an external .tres file's
-    // [resource], with the file its own references point into.
     std::pair<const Section*, const TextFile*> resource_section(const Value& reference,
                                                                 const TextFile& file) {
         const std::string id = reference.string_argument().value_or("");
@@ -4589,9 +4348,6 @@ private:
         return section.tag == "resource" ? file.type : section.field_string("type");
     }
 
-    // A CanvasTexture, as the fields Sprite2D and tile set sources share: its diffuse texture
-    // as texture, its normal and specular textures, and its specular color and shininess. False,
-    // writing nothing, if the reference is to anything else.
     bool canvas_texture(const Value& reference, const TextFile& file, json::Value& into,
                         const std::string& where) {
         const auto [section, owner] = resource_section(reference, file);
@@ -4631,7 +4387,6 @@ private:
         return true;
     }
 
-    // Writes a SpriteFrames resource as a .frames.json file once and returns its path.
     std::string frames_file(const TextFile& file, const Section& resource,
                             const std::string& base) {
         const std::string key = file.path + "#" + base;
@@ -4671,7 +4426,6 @@ private:
         return path;
     }
 
-    // An animation's frames: whole textures, or regions of one sheet laid out as a grid.
     bool frames_of(const Value& animation, const TextFile& file, json::Value& out,
                    std::string& why) {
         const Value* frames = animation.get("frames");
@@ -4738,7 +4492,6 @@ private:
             out["frames"] = std::move(paths);
             return true;
         }
-        // Regions of one size on a grid from the sheet's corner become frame numbers.
         const double width = regions.front()[2];
         const double height = regions.front()[3];
         const std::string sheet_file = strip_res(atlas.substr(prefix_.size()));
@@ -4772,7 +4525,6 @@ private:
         return true;
     }
 
-    // A Curve resource as [offset, value] points.
     std::optional<json::Value> curve_points(const Value& reference, const TextFile& file,
                                             std::string& why) {
         const auto [section, owner] = resource_section(reference, file);
@@ -4782,7 +4534,6 @@ private:
         }
         const Value* data = section->property("_data");
         json::Array points;
-        // Each point is Vector2(offset, value), left and right tangents and their modes.
         for (const Value& item : data != nullptr ? data->items : std::vector<Value>{}) {
             if (item.is_call("Vector2")) {
                 if (const auto xy = item.numbers(); xy.has_value() && xy->size() >= 2) {
@@ -4793,8 +4544,6 @@ private:
         return json::Value(std::move(points));
     }
 
-    // A Gradient's offsets and colors (four numbers a point), Godot's black to white by default.
-    // False, with why set, when they don't pair up.
     static bool gradient_arrays(const Section& section, std::vector<double>& offsets,
                                 std::vector<double>& colors, std::string& why) {
         offsets = {0.0, 1.0};
@@ -4812,10 +4561,8 @@ private:
         return true;
     }
 
-    // A Gradient resource as procedural::Gradient, Godot's: black to white when there is none.
     std::optional<procedural::Gradient>
     procedural_gradient(const Value& reference, const TextFile& file, std::string& why) {
-        // Named, not bound, since the lambdas below capture section.
         const auto found = resource_section(reference, file);
         const Section* section = found.first;
         const TextFile* owner = found.second;
@@ -4837,7 +4584,6 @@ private:
                                                  static_cast<float>(colors[(i * 4) + 2]),
                                                  static_cast<float>(colors[(i * 4) + 3])}});
         }
-        // Godot keeps its points sorted by offset.
         std::ranges::stable_sort(gradient.points, {}, &procedural::GradientStop::offset);
         const auto choice = [&](std::string_view name, int count) {
             const Value* value = section->property(name);
@@ -4853,11 +4599,8 @@ private:
         return gradient;
     }
 
-    // A FastNoiseLite resource's settings. Its enums count as Godot's do, in the order
-    // procedural's enums list them.
     std::optional<procedural::NoiseSettings>
     procedural_noise(const Value& reference, const TextFile& file, std::string& why) {
-        // Named, not bound, since the lambdas below capture section.
         const auto found = resource_section(reference, file);
         const Section* section = found.first;
         const TextFile* owner = found.second;
@@ -4939,8 +4682,6 @@ private:
         return noise;
     }
 
-    // A NoiseTexture2D, GradientTexture1D or GradientTexture2D as a .texture.json file, made
-    // into the same pixels as it loads. "" with why when its noise or gradient doesn't convert.
     std::string procedural_texture_file(const TextFile& file, const Section& section,
                                         const std::string& base, const std::string& type,
                                         std::string& why) {
@@ -5045,7 +4786,6 @@ private:
             }
         }
         if (type == "NoiseTexture2D" && section.property("noise") == nullptr) {
-            // Godot draws nothing without a noise; the file's default noise stands in.
             problems_.add(type + ".noise", where, "a NoiseTexture2D with no noise");
         }
         const std::string path = destination(base + std::string(procedural::kTextureSuffix));
@@ -5058,7 +4798,6 @@ private:
         return path;
     }
 
-    // A Gradient resource as GradientPoint values.
     std::optional<json::Value> gradient_points(const Value& reference, const TextFile& file,
                                                std::string& why) {
         const auto [section, owner] = resource_section(reference, file);
@@ -5082,10 +4821,6 @@ private:
         return json::Value(std::move(points));
     }
 
-    // A ParticleProcessMaterial as a .particles.json file, its CurveTextures,
-    // CurveXYZTextures and GradientTextures as their curves and gradients: for a GPUParticles2D
-    // its 3D vectors cut to 2D, for a GPUParticles3D (three_d) as they are. A material both use
-    // is written twice, the 3D one with "_3d" after its name.
     std::string process_material_file(const TextFile& file, const Section& material,
                                       const std::string& base, bool three_d = false) {
         const std::string key = file.path + "#" + base + (three_d ? "#3d" : "");
@@ -5126,7 +4861,6 @@ private:
             "inherit_velocity_ratio",        "lifetime_randomness",
             "turbulence_noise_strength",     "turbulence_noise_scale",
             "turbulence_noise_speed_random", "sub_emitter_frequency"};
-        // What a 2D game can't see, or what particles do without.
         static constexpr std::array<std::string_view, 8> kIgnored{"resource_local_to_scene",
                                                                   "resource_name",
                                                                   "particle_flag_disable_z",
@@ -5150,7 +4884,6 @@ private:
             }
             return section->property(property);
         };
-        // A CurveXYZTexture's three curves, as {"x", "y", "z"} points.
         const auto curves_xyz = [&](const Value& value,
                                     std::string& why) -> std::optional<json::Value> {
             const auto [section, owner] = resource_section(value, file);
@@ -5177,7 +4910,6 @@ private:
             std::string why;
             const auto vector = value.numbers();
             if (three_d) {
-                // What only 3D particles read.
                 if (name == "resource_local_to_scene" || name == "resource_name") {
                     continue;
                 }
@@ -5208,7 +4940,6 @@ private:
                     out[name] = json::Array{vector->at(0), vector->at(1), vector->at(2)};
                     continue;
                 }
-                // Three curves where Godot's 3D particles read them.
                 if (name == "scale_curve" || name == "orbit_velocity_curve" ||
                     name == "directional_velocity_curve" || name == "scale_over_velocity_curve") {
                     if (auto axes = curves_xyz(value, why); axes) {
@@ -5322,8 +5053,6 @@ private:
                 problems_.add("ParticleProcessMaterial." + name, where);
             }
         }
-        // Godot makes a material with the 3D default gravity a 2D one with 98 pixels a second
-        // squared down, unless it was already 2D.
         if (out.find("gravity") == nullptr) {
             if (three_d) {
                 out["gravity"] = json::Array{0.0, -9.8, 0.0};
@@ -5339,7 +5068,6 @@ private:
         return path;
     }
 
-    // A CPUParticles2D's or GPUParticles2D's CanvasItemMaterial: its particle animation's frames.
     void particle_material(const Value& reference, const TextFile& file, json::Value& emitter,
                            const Node& node) {
         const auto [section, owner] = resource_section(reference, file);
@@ -5369,7 +5097,6 @@ private:
         }
     }
 
-    // A style box resource in a theme's form: {"type": "flat", ...Godot's properties}.
     std::optional<json::Value> style_box(const Value& reference, const TextFile& file,
                                          std::string& why) {
         const auto [section, owner] = resource_section(reference, file);
@@ -5407,12 +5134,10 @@ private:
                 problems_.add("style box property " + name, owner->path, field_why);
             }
         }
-        // Godot's property names, as SlashEngine's style boxes name them.
         ui::upgrade_style_box(style);
         return style;
     }
 
-    // A value for a component field, given its default to say its type.
     std::optional<json::Value> field_value(std::string_view component, std::string_view field,
                                            const json::Value& fallback, const Value& value,
                                            const TextFile& file, const SceneContext& scene,
@@ -5471,7 +5196,7 @@ private:
             why = "not a string or a resource";
             return std::nullopt;
         }
-        if (fallback.is_null()) { // an entity
+        if (fallback.is_null()) {
             std::string path;
             if (value.is_call("NodePath")) {
                 path = value.string_argument().value_or("");
@@ -5524,12 +5249,11 @@ private:
         return std::nullopt;
     }
 
-    // Sets one Godot property on the entity's components; false if none takes it.
     bool set_property(const Property& property, json::Object& components,
                       const std::vector<std::string>& order, const SceneContext& scene,
                       std::string& why) {
         std::string field = property.name;
-        std::string key; // for "theme_override_colors/font_color": the map's key
+        std::string key;
         if (const auto slash = field.find('/'); slash != std::string::npos) {
             key = field.substr(slash + 1);
             field.resize(slash);
@@ -5539,8 +5263,6 @@ private:
             if (type == nullptr || field == "children") {
                 continue;
             }
-            // Godot's property names are the fields' old names, which the scene keeps until
-            // world::upgrade_scene makes them current as it is written.
             const json::Value* fallback =
                 type->defaults().find(world::current_field_name(type->name(), field));
             if (fallback == nullptr) {
@@ -5557,7 +5279,7 @@ private:
                     converted = guess(*property.value, *property.file, why);
                 }
                 if (!converted) {
-                    return true; // taken, but not convertible: reported by the caller
+                    return true;
                 }
                 components[component][field][key] = std::move(*converted);
                 return true;
@@ -5572,8 +5294,6 @@ private:
         return false;
     }
 
-    // A PopupMenu's, OptionButton's or MenuButton's items: item_count, then item_<n>/text, icon,
-    // checkable, checked, id, disabled and separator, under "popup/" on a button.
     bool item_property(const Node& node, const Property& property, json::Object& components) {
         const char* owner = nullptr;
         for (const char* each : {"PopupMenu", "OptionButton", "MenuButton"}) {
@@ -5624,7 +5344,6 @@ private:
         const std::string_view field = name.substr(slash + 1);
         grow(index + 1);
         json::Value& item = items.as_array()[index];
-        // Reported once for every item.
         const std::string where = node.type + "." + std::string(prefix) + "*/" + std::string(field);
         const bool option = kind == "OptionButton";
         if (field == "text" && value.is_string()) {
@@ -5641,7 +5360,6 @@ private:
             static constexpr std::array<std::string_view, 3> kCheckable{"none", "check", "radio"};
             item["checkable"] = kCheckable.at(static_cast<std::size_t>(value.integer));
         } else if (field == "id" && value.kind == Value::Kind::Int) {
-            // Godot gives an item its index as its ID; -1 says the same here.
             if (value.integer != static_cast<std::int64_t>(index)) {
                 item["id"] = value.integer;
             }
@@ -5655,7 +5373,6 @@ private:
         return true;
     }
 
-    // Godot properties that don't match a field one to one.
     bool special_property(const Node& node, const Property& property, json::Object& components) {
         const std::string& name = property.name;
         const Value& value = *property.value;
@@ -5669,7 +5386,6 @@ private:
                 place_3d(value, components["Transform3D"], node);
                 return true;
             }
-            // How Godot's inspector shows the rotation; the transform holds it.
             if (name == "rotation_edit_mode" || name == "rotation_order") {
                 return true;
             }
@@ -5700,7 +5416,6 @@ private:
             return true;
         }
         if (components.contains("LightmapGI")) {
-            // Its exposure, as camera attributes on its own entity.
             if (name == "camera_attributes") {
                 convert_camera_attributes(value, file, components, node, "LightmapGI." + name);
                 if (components.contains("CameraAttributesPractical")) {
@@ -5708,7 +5423,6 @@ private:
                 }
                 return true;
             }
-            // Godot's bake is in its own formats; lightmap.bake makes the lightmap again.
             if (name == "light_data") {
                 problems_.add("LightmapGI.light_data", node.declared,
                               "Godot's baked lightmaps aren't read; bake again with lightmap.bake");
@@ -5719,7 +5433,6 @@ private:
             convert_occluder(value, file, components, node);
             return true;
         }
-        // Godot 4.0's Decal and FogVolume took half their size.
         for (const char* halved : {"Decal", "FogVolume"}) {
             if (name == "extents" && components.contains(halved)) {
                 if (const auto extents = value.numbers(); extents && extents->size() == 3) {
@@ -5779,7 +5492,6 @@ private:
                 return true;
             }
         }
-        // An OptionButton shows its selected option's text and icon.
         if (components.contains("OptionButton") && (name == "text" || name == "icon")) {
             return true;
         }
@@ -5833,7 +5545,6 @@ private:
             }
             return true;
         }
-        // Read by convert_tree, or with no effect on what plays.
         if (node.type == "AnimationTree") {
             constexpr std::array kTaken{
                 std::string_view{"tree_root"},
@@ -5882,7 +5593,6 @@ private:
                 }
                 return true;
             }
-            // Read by convert_player, or with no effect on what plays.
             constexpr std::array kTaken{
                 std::string_view{"libraries"},
                 std::string_view{"root_node"},
@@ -5935,7 +5645,6 @@ private:
             return true;
         }
         if (particles != nullptr && std::string_view(particles) == "GPUParticles2D") {
-            // visibility_rect only culls.
             if (name == "visibility_rect") {
                 return true;
             }
@@ -5970,9 +5679,8 @@ private:
             }
         }
         if (node.type == "TileMap" && (name == "format" || name.starts_with("layer_"))) {
-            return true; // convert_tile_map reads them
+            return true;
         }
-        // CanvasLayer saves its offset, rotation and scale as a transform too.
         if (components.contains("CanvasLayer") && name == "transform") {
             return true;
         }
@@ -5986,7 +5694,6 @@ private:
             }
             return true;
         }
-        // Read by convert_parallax_layer; the camera sets a ParallaxBackground's scroll_offset.
         if ((node.type == "ParallaxBackground" && name.starts_with("scroll_")) ||
             (node.type == "ParallaxLayer" && (name.starts_with("motion_") || name == "position"))) {
             return true;
@@ -5998,8 +5705,6 @@ private:
             tinted = "TileMapLayer";
         }
         if (name == "self_modulate" && tinted != nullptr) {
-            // Sprite2D and TileMapLayer have one tint; Godot multiplies the two for the node
-            // itself.
             const auto color = value.numbers();
             if (color && color->size() == 4) {
                 json::Value& sprite = components[tinted];
@@ -6017,9 +5722,7 @@ private:
         return false;
     }
 
-    // --- 3D ---
 
-    // A Node3D's transform as its Transform3D's position, rotation and scale.
     void place_3d(const Value& value, json::Value& transform, const Node& node) {
         const auto numbers = value.is_call("Transform3D") ? value.numbers() : std::nullopt;
         const auto placement = numbers ? decompose_transform(*numbers) : std::nullopt;
@@ -6035,8 +5738,6 @@ private:
         transform["scale"] = triple(placement->scale);
     }
 
-    // Sets a component's fields from a resource's properties of the same names, reporting each
-    // it has no field for as "<resource type>.<property>". The caller reads those in skip.
     void resource_fields(const Section& section, const TextFile& owner,
                          const std::string& component, json::Value& out, const Node& node,
                          std::initializer_list<std::string_view> skip = {}) {
@@ -6068,15 +5769,10 @@ private:
         }
     }
 
-    // The primitive meshes SlashEngine has components for, by Godot's names.
     static constexpr std::array<std::string_view, 8> kPrimitiveMeshes{
         "BoxMesh",   "SphereMesh", "CylinderMesh", "CapsuleMesh",
         "PlaneMesh", "QuadMesh",   "PrismMesh",    "TorusMesh"};
 
-    // MeshInstance3D's mesh and materials: a primitive mesh as its component, a model file
-    // Godot imported as a mesh (an .obj file) as its mesh, and the material that wins
-    // (material_override, then surface 0's override, then the mesh's own) as the entity's
-    // StandardMaterial3D.
     bool mesh_property(const Node& node, const Property& property, json::Object& components) {
         const std::string& name = property.name;
         const Value& value = *property.value;
@@ -6102,7 +5798,6 @@ private:
             }
             return true;
         }
-        // A blend shape's value, as Godot's blend_shapes/<name> properties.
         if (name.starts_with("blend_shapes/") && node.type == "MeshInstance3D") {
             if (value.is_number()) {
                 components["MeshInstance3D"]["blend_shapes"][name.substr(13)] = value.number();
@@ -6126,15 +5821,11 @@ private:
         return true;
     }
 
-    // CPUParticles3D's mesh and material: a primitive mesh as its component or a model file as
-    // its mesh, and material_override, else the mesh's own material, as its StandardMaterial3D,
-    // as MeshInstance3D's.
     bool particles_3d_property(const Node& node, const Property& property,
                                json::Object& components) {
         const std::string& name = property.name;
         const Value& value = *property.value;
         const TextFile& file = *property.file;
-        // visibility_aabb only culls.
         if (name == "visibility_aabb") {
             return true;
         }
@@ -6159,9 +5850,6 @@ private:
         return true;
     }
 
-    // GPUParticles3D's process material (as a 3D .particles.json file), its visibility
-    // box, its draw passes' meshes (draw_pass_1 as a CPUParticles3D's mesh, the others as model
-    // files), material_override, else the first pass's own material, and its seed.
     bool gpu_particles_3d_property(const Node& node, const Property& property,
                                    json::Object& components) {
         const std::string& name = property.name;
@@ -6222,7 +5910,6 @@ private:
                               own != nullptr && own->value->kind != Value::Kind::Nil);
             return true;
         }
-        // Later passes draw model files; the entity has one primitive mesh, the first pass's.
         if (value.is_call("ExtResource")) {
             json::Object ignored;
             if (convert_mesh(value, file, node, what, model, ignored, material, false) &&
@@ -6238,9 +5925,6 @@ private:
         return true;
     }
 
-    // GPUParticles3D's attractors' and colliders' textures and resolutions: a vector field's
-    // texture with the slices its .import file cuts it into, an SDF's baked texture left for
-    // particles.bake_sdf, and a height field's resolution, at most 1024 texels.
     bool particle_field_property(const Node& node, const Property& property,
                                  json::Value& component) {
         const std::string& name = property.name;
@@ -6281,7 +5965,6 @@ private:
             return true;
         }
         component["texture"] = destination(ext->second.path);
-        // Godot's Texture3D importer cuts it as its .import file says, 1 by 1 by default.
         int horizontal = 1;
         int vertical = 1;
         if (const auto found = texture_3d_settings_.find(ext->second.path);
@@ -6303,8 +5986,6 @@ private:
         return true;
     }
 
-    // A CSG shape's material and CSGMesh3D's mesh. The mesh's own material colors it unless the
-    // shape's material is set, as in Godot.
     bool csg_property(const Node& node, const Property& property, json::Object& components) {
         const std::string& name = property.name;
         const Value& value = *property.value;
@@ -6320,7 +6001,6 @@ private:
             }
             return true;
         }
-        // Godot's Manifold CSG no longer snaps, and neither does SlashEngine's.
         if (name == "snap") {
             return true;
         }
@@ -6333,7 +6013,6 @@ private:
         return true;
     }
 
-    // A GPU particles node's seed, which Godot picks at random unless use_fixed_seed.
     static void convert_seed(const Node& node, const Value& value, json::Value& emitter) {
         const Property* fixed = node.find("use_fixed_seed");
         if (fixed != nullptr && fixed->value->boolean && value.kind == Value::Kind::Int) {
@@ -6341,16 +6020,11 @@ private:
         }
     }
 
-    // A primitive mesh's own material, and the file its reference is in.
     struct MeshMaterial {
         const Value* value = nullptr;
         const TextFile* file = nullptr;
     };
 
-    // A Mesh resource: a model file Godot imported as a mesh (an .obj file) as its path in model,
-    // or a primitive mesh as the component of its name in primitives, with the primitive's own
-    // material in material. closed takes only primitives that enclose a volume, as CSG needs.
-    // False, reporting why as `what`, for any other mesh.
     bool convert_mesh(const Value& value, const TextFile& file, const Node& node,
                       const std::string& what, std::string& model, json::Object& primitives,
                       MeshMaterial& material, bool closed) {
@@ -6394,8 +6068,6 @@ private:
         return true;
     }
 
-    // A mesh property: the mesh as `field` of `component`, and its own material as the
-    // entity's unless material_set says another property gives one.
     void convert_mesh_into(const Node& node, const Value& value, const TextFile& file,
                            const std::string& what, const char* component, const std::string& field,
                            json::Object& components, bool closed, bool material_set) {
@@ -6410,8 +6082,6 @@ private:
         }
     }
 
-    // A material as the entity's StandardMaterial3D, from BaseMaterial3D's properties of the
-    // same names.
     void convert_material(const Value& reference, const TextFile& file, json::Object& components,
                           const Node& node) {
         if (reference.kind == Value::Kind::Nil) {
@@ -6433,7 +6103,6 @@ private:
                         {"transparency", "orm_texture", "next_pass", "render_priority"});
         if (const Value* transparency = section->property("transparency");
             transparency != nullptr && transparency->kind == Value::Kind::Int) {
-            // Depth pre-pass sorts: the nearest mode blends.
             static constexpr std::array<std::string_view, 5> kModes{
                 "disabled", "alpha", "alpha_scissor", "alpha_hash", "alpha"};
             const std::int64_t mode = transparency->integer;
@@ -6449,7 +6118,6 @@ private:
             orm != nullptr && orm->kind != Value::Kind::Nil) {
             std::string why;
             if (std::string path = resource_path(*orm, *owner, why); !path.empty()) {
-                // ORM packs occlusion, roughness and metallic in red, green and blue.
                 material["roughness_texture"] = path;
                 material["roughness_texture_channel"] = "green";
                 material["metallic_texture"] = std::move(path);
@@ -6465,8 +6133,6 @@ private:
         components["StandardMaterial3D"] = std::move(material);
     }
 
-    // A WorldEnvironment's Environment as its fields, and its Sky's material as the sky
-    // component of the same name on its entity.
     void convert_environment(const Value& reference, const TextFile& file, json::Object& components,
                              const Node& node) {
         if (reference.kind == Value::Kind::Nil) {
@@ -6483,7 +6149,6 @@ private:
         resource_fields(*section, *owner, "WorldEnvironment", environment, node,
                         {"sky", "glow_levels/1", "glow_levels/2", "glow_levels/3", "glow_levels/4",
                          "glow_levels/5", "glow_levels/6", "glow_levels/7"});
-        // Godot's glow_levels/1 to /7 are one array, from Godot's defaults.
         std::array<double, render::kMaxGlowLevels> levels{0.0, 0.8, 0.4, 0.1, 0.0, 0.0, 0.0};
         bool leveled = false;
         for (std::size_t i = 0; i < levels.size(); ++i) {
@@ -6537,15 +6202,11 @@ private:
                 }
             } else if (name != "process_mode" && name != "resource_name" &&
                        name != "resource_local_to_scene") {
-                // process_mode says how often Godot redraws the sky's light; SlashEngine redraws
-                // it when it changes.
                 problems_.add("Sky." + name, node.declared);
             }
         }
     }
 
-    // A WorldEnvironment's or Camera3D's CameraAttributesPractical as the component of the same
-    // name on its entity.
     void convert_camera_attributes(const Value& reference, const TextFile& file,
                                    json::Object& components, const Node& node,
                                    const std::string& property) {
@@ -6567,8 +6228,6 @@ private:
         resource_fields(*section, *owner, type, out, node);
     }
 
-    // A FogVolume's FogMaterial as the component of that name on its entity. Godot's fog
-    // shaders aren't read; with none, the volume fills as Godot's default material does.
     void convert_fog_material(const Value& reference, const TextFile& file,
                               json::Object& components, const Node& node) {
         if (reference.kind == Value::Kind::Nil) {
@@ -6588,9 +6247,6 @@ private:
         resource_fields(*section, *owner, type, out, node);
     }
 
-    // An OccluderInstance3D's Occluder3D as its shape: a QuadOccluder3D's size (a Vector2), and
-    // the other kinds' fields as they are. A baked ArrayOccluder3D saved in Godot's binary .occ
-    // file can't be read: occluder.bake bakes it again.
     void convert_occluder(const Value& reference, const TextFile& file, json::Object& components,
                           const Node& node) {
         if (reference.kind == Value::Kind::Nil) {
@@ -6623,7 +6279,6 @@ private:
         resources_used_.insert(type);
         out["shape"] = std::string(shape);
         if (shape == "quad") {
-            // QuadOccluder3D's size is a Vector2, and its default 1 by 1.
             json::Array size{1.0, 1.0, 1.0};
             if (const Value* given = section->property("size")) {
                 if (const auto numbers = given->numbers(); numbers && numbers->size() == 2) {
@@ -6636,11 +6291,7 @@ private:
         resource_fields(*section, *owner, "OccluderInstance3D", out, node);
     }
 
-    // --- VoxelGI ---
 
-    // The exposure a VoxelGI bakes its emission at, as Godot's
-    // VoxelGI::_get_camera_exposure_normalization: its camera attributes' exposure_multiplier, or
-    // 1.
     float bake_exposure(const Node& node) {
         const Property* attributes = node.find("camera_attributes");
         if (attributes == nullptr) {
@@ -6656,8 +6307,6 @@ private:
                    : 1.0F;
     }
 
-    // A VoxelGI's data: the VoxelGIData's settings on the VoxelGI and its baked cells as a
-    // .voxellight.json file.
     void convert_voxel_gi_data(const Value& reference, const TextFile& file,
                                json::Object& components, const Node& node) {
         if (reference.kind == Value::Kind::Nil) {
@@ -6677,11 +6326,6 @@ private:
         }
     }
 
-    // A VoxelGIData's cells as a .voxellight.json file, written once: the bounds, octree size,
-    // level counts and data cells Godot's VoxelGIData::_get_data keeps, whose layout is the file's,
-    // and the exposure their emission was baked at. Godot's octree and distance field are left out,
-    // since they follow from the cells. "" and a report when there are none or they don't make a
-    // VoxelGI's cells.
     std::string voxel_gi_file(const TextFile& file, const Section& section, float exposure,
                               const std::string& where) {
         const std::string base = resource_base(section, file);
@@ -6738,7 +6382,6 @@ private:
         return written;
     }
 
-    // A Shape3D as a CollisionShape3D's shape and the fields it sets.
     void convert_shape_3d(const Value& reference, const TextFile& file, json::Value& shape,
                           const Node& node) {
         if (reference.kind == Value::Kind::Nil) {
@@ -6769,7 +6412,6 @@ private:
         }
         resources_used_.insert(type);
         shape["shape"] = found->second;
-        // custom_solver_bias tunes Godot Physics' solver, which Jolt has no use for.
         resource_fields(*section, *owner, "CollisionShape3D", shape, node,
                         {"data", "custom_solver_bias"});
         if (const Value* data = section->property("data"); data != nullptr) {
@@ -6782,8 +6424,6 @@ private:
         }
     }
 
-    // A Transform3D value as an object of the position, rotation and scale that differ from
-    // none, or nullopt with why.
     std::optional<json::Value> placement_object(const Value& value) {
         const auto numbers = value.is_call("Transform3D") ? value.numbers() : std::nullopt;
         const auto placement = numbers ? decompose_transform(*numbers) : std::nullopt;
@@ -6802,8 +6442,6 @@ private:
         return out;
     }
 
-    // A Path3D's Curve3D or a Path2D's Curve2D: its points, kept in _data as each one's in, out
-    // and position (and in "tilts" for 3D), and the curve's settings.
     void convert_curve(const Value& reference, const TextFile& file, json::Value& path,
                        const Node& node, bool three_d) {
         if (reference.kind == Value::Kind::Nil) {
@@ -6865,9 +6503,6 @@ private:
         }
     }
 
-    // A GridMap's data: Godot's cells as three numbers each (the cell's x and y as the two
-    // halves of the first, its z in the second, its item and orientation in the third), written
-    // as the GridMap's legend and floors with its mesh library's item names.
     void grid_cells(const Node& node, const Value& data, json::Value& grid) {
         const Value* given = data.get("cells");
         const auto numbers = given != nullptr ? given->numbers() : std::nullopt;
@@ -6942,9 +6577,6 @@ private:
         grid["floors"] = std::move(floors);
     }
 
-    // A MeshLibrary as a .blocks.json file: each "item/<id>/" property set as an item named
-    // after its name, unique and without ':' (its ID when it has none), so GridMaps' cells can
-    // name it.
     std::string mesh_library_file(const TextFile& file, const Section& library,
                                   const std::string& base) {
         const std::string key = file.path + "#" + base;
@@ -7004,7 +6636,7 @@ private:
             for (const auto& [property, value] : properties) {
                 std::string why;
                 if (property == "name" || property == "preview") {
-                    continue; // previews are the editor's
+                    continue;
                 }
                 if (property == "mesh") {
                     std::string model;
@@ -7051,7 +6683,6 @@ private:
                         }
                     }
                 } else if (property == "shapes" && value->kind == Value::Kind::Array) {
-                    // Each shape, then the transform placing it in the cell.
                     json::Array shapes;
                     for (std::size_t i = 0; i + 1 < value->items.size(); i += 2) {
                         json::Value shape = json::Object{};
@@ -7093,8 +6724,6 @@ private:
         return path;
     }
 
-    // A NavigationMesh as a .navmesh.json file, or a NavigationPolygon as a .navmesh2d.json file:
-    // its polygons and the settings that bake them, with Godot's names.
     std::string navigation_file(const TextFile& file, const Section& section,
                                 const std::string& base, bool three_d) {
         const std::string key = file.path + "#" + base;
@@ -7156,7 +6785,6 @@ private:
         };
         json::Value doc;
         doc["format"] = 1;
-        // Godot's NavigationMesh bakes only meshes unless told otherwise.
         if (three_d) {
             doc["geometry_parsed_geometry_type"] = "mesh_instances";
         }
@@ -7296,7 +6924,6 @@ private:
         }
     }
 
-    // LabelSettings as the label's theme overrides.
     void convert_label_settings(const Value& reference, const TextFile& file, json::Value& control,
                                 const Node& node) {
         const auto [section, owner] = resource_section(reference, file);
@@ -7344,12 +6971,10 @@ private:
         }
     }
 
-    // The .scene.json file a .tscn file converts to.
     [[nodiscard]] std::string scene_destination(const TextFile& file) const {
         return destination(without_extension(file.path) + std::string(world::kSceneSuffix));
     }
 
-    // Reads the files this import has written so far, for checking scenes that instance them.
     [[nodiscard]] world::FileReader planned_files() const {
         return [this](std::string_view path) -> Result<std::string> {
             for (const auto& [planned, contents] : plan_.files) {
@@ -7361,21 +6986,14 @@ private:
         };
     }
 
-    // --- Animations ---
 
-    // An animation library as converted: its file, and the node paths its tracks name from the
-    // player's root node.
     struct LibraryFile {
         std::string path;
         std::set<std::string> targets;
-        // The node path, from the root node, of the instanced model whose nodes its node tracks
-        // move, or "" if none do.
         std::string model;
-        // "<target>:Transform3D/scale" for each scale_3d track, which Godot starts at one.
         std::set<std::string> scales;
     };
 
-    // One track of a Godot Animation: its "tracks/<n>/..." properties by name.
     struct GodotTrack {
         std::map<std::string, const Value*, std::less<>> fields;
 
@@ -7405,7 +7023,6 @@ private:
         return tracks;
     }
 
-    // A path value's text: NodePath("a:b") or a plain string.
     static std::string path_text(const Value& value) {
         if (value.is_string()) {
             return value.text;
@@ -7415,9 +7032,6 @@ private:
 
     using OrderOf = std::function<std::vector<std::string>(const Node&)>;
 
-    // Fills an AnimationPlayer from its node: its animation libraries as one .anim.json file, and
-    // the entity each node path its tracks name stands for, from the player's root node. A
-    // player whose libraries move an instanced model's nodes goes on the entity that draws it.
     void convert_player(const std::vector<Node>& nodes, const Node& node, const OrderOf& order_of,
                         const SceneContext& scene, json::Object& entities) {
         json::Value& player = entities[node.id]["components"]["AnimationPlayer"];
@@ -7465,7 +7079,6 @@ private:
                           ", the entity that draws the model whose nodes its tracks move");
     }
 
-    // The entity each node path a library's tracks name stands for, from the root node.
     json::Object library_targets(const std::vector<Node>& nodes, const Node& node, const Node& root,
                                  const std::set<std::string>& paths) {
         json::Object targets;
@@ -7482,9 +7095,6 @@ private:
         return targets;
     }
 
-    // Writes the animations of a player's libraries as one .anim.json file once: a library's
-    // own beside it, or several libraries' together after the player. Animations of a library
-    // with a name are "<library>/<animation>", as Godot names them.
     const LibraryFile* library_file(const std::vector<Node>& nodes, const Node& node,
                                     const Property& libraries, const Node& root,
                                     const OrderOf& order_of, const SceneContext& scene) {
@@ -7560,7 +7170,7 @@ private:
                                   LibraryFile& library) {
         const std::string where = resource_where(section, file);
         json::Value out;
-        double length = 1.0; // Godot's default
+        double length = 1.0;
         if (const Value* value = section.property("length");
             value != nullptr && value->is_number()) {
             length = value->number();
@@ -7572,7 +7182,6 @@ private:
             out["loop"] = loop->integer == 1 ? "linear" : "pingpong";
         }
         if (const Value* names = section.property("marker_names"); names != nullptr) {
-            // Godot keeps markers as names and times side by side.
             const Value* times = section.property("marker_times");
             const auto seconds =
                 times != nullptr ? times->numbers() : std::optional<std::vector<double>>{};
@@ -7611,7 +7220,6 @@ private:
         return out;
     }
 
-    // Whether a track is turned off, which Godot doesn't play, reporting it if so.
     bool disabled(const GodotTrack& track, const std::string& where) {
         const Value* enabled = track.get("enabled");
         if (enabled != nullptr && enabled->kind == Value::Kind::Bool && !enabled->boolean) {
@@ -7621,9 +7229,6 @@ private:
         return false;
     }
 
-    // Adds a Godot position_3d, rotation_3d or scale_3d track's equivalent to tracks: for a node
-    // or bone of an instanced model, a node track, which the player plays on the entity that
-    // draws the model; for a 3D node of the scene, a Transform3D value track.
     void convert_transform_track(const GodotTrack& track, const std::string& type,
                                  const std::string& where, double length, bool loops,
                                  const std::vector<Node>& nodes, const Node& root,
@@ -7651,7 +7256,7 @@ private:
                           "compression in Godot");
             return;
         }
-        const std::string property = type.substr(0, type.size() - 3); // without "_3d"
+        const std::string property = type.substr(0, type.size() - 3);
         const bool rotation = property == "rotation";
         const std::size_t stride = rotation ? 6 : 5;
         const Value* keys = track.get("keys");
@@ -7666,10 +7271,10 @@ private:
         struct Key {
             double time = 0.0;
             double transition = 1.0;
-            Quaternion value{}; // a position or scale's x, y and z, or a rotation
+            Quaternion value{};
         };
         std::vector<Key> read;
-        constexpr double kPastEnd = 1.0e-9; // keys past the end never play
+        constexpr double kPastEnd = 1.0e-9;
         for (std::size_t i = 0; i < numbers->size(); i += stride) {
             const std::span<const double> key(numbers->data() + i, stride);
             if (key[0] <= length + kPastEnd) {
@@ -7679,7 +7284,7 @@ private:
         if (read.empty()) {
             return;
         }
-        std::int64_t interpolation = 1; // Godot's default, linear
+        std::int64_t interpolation = 1;
         if (const Value* value = track.get("interp");
             value != nullptr && value->kind == Value::Kind::Int) {
             interpolation = value->integer;
@@ -7689,7 +7294,6 @@ private:
             wrap != nullptr && wrap->kind == Value::Kind::Bool) {
             loop_wrap = wrap->boolean;
         }
-        // Godot's angle interpolations turn 3D values as its others do.
         const bool nearest = interpolation == 0;
         const bool cubic = interpolation == 2 || interpolation == 4;
         const auto value_of = [rotation](const Quaternion& value) {
@@ -7703,7 +7307,6 @@ private:
         json::Array out_keys;
 
         if (!rest.empty()) {
-            // A node or bone of an instanced model: a node track.
             const std::vector<std::string_view> parts = split_path(rest);
             const std::string name = bone.empty() ? std::string(parts.back()) : bone;
             const std::vector<std::string>* model = model_nodes(target->model);
@@ -7773,7 +7376,6 @@ private:
             return;
         }
 
-        // A node of the scene: a Transform3D value track.
         if (!bone.empty()) {
             problems_.add(what, where,
                           "bones of a Skeleton3D in a scene don't convert yet; a model's do");
@@ -7788,8 +7390,6 @@ private:
         if (nearest) {
             out["interpolation"] = "nearest";
         } else if (rotation) {
-            // Godot slerps from key to key; turning each Euler angle the shorter way round
-            // comes close, with keys in between where it would stray.
             out["interpolation"] = "linear_angle";
             if (cubic) {
                 problems_.add(what, where, "its rotations interpolate linearly, as slerps");
@@ -7815,10 +7415,9 @@ private:
             }
             const Key& first = read.front();
             const Key& last = read.back();
-            const double before = length - last.time; // of the turn from the last key to the first
+            const double before = length - last.time;
             const double gap = before + first.time;
             if (loops && loop_wrap && read.size() > 1 && gap > 0.0) {
-                // Keys at the start and the end, so the turn round the loop slerps too.
                 const auto round = [&](double s) {
                     return slerp(last.value, first.value, ease(s, last.transition));
                 };
@@ -7876,28 +7475,22 @@ private:
         }
     }
 
-    // What the importer needs of a model a scene instances: its nodes, which of them its own
-    // animations move, and the Skeleton3D nodes Godot's importer makes of its skins.
     struct ModelInfo {
         std::vector<scene3d::ModelNode> nodes;
-        std::vector<std::string> names; // the nodes' names
-        std::vector<bool> animated;     // by node
+        std::vector<std::string> names;
+        std::vector<bool> animated;
         std::vector<scene3d::ModelSkeleton> skeletons;
 
-        // The skeleton at a node path in the model's Godot scene, or null.
         [[nodiscard]] const scene3d::ModelSkeleton* skeleton(std::string_view path) const {
             const auto found = std::ranges::find(skeletons, path, &scene3d::ModelSkeleton::path);
             return found != skeletons.end() ? &*found : nullptr;
         }
-        // A node's index by its name, or -1.
         [[nodiscard]] int index_of(std::string_view name) const {
             const auto found = std::ranges::find(names, name);
             return found != names.end() ? static_cast<int>(found - names.begin()) : -1;
         }
     };
 
-    // A model a scene instances, by its path in the Godot project, read once; null if it can't be
-    // read.
     const ModelInfo* model_info(const std::string& model) {
         const std::string path = destination(model);
         if (const auto done = models_.find(path); done != models_.end()) {
@@ -7930,26 +7523,19 @@ private:
         return &*info;
     }
 
-    // The nodes of a model a scene instances; null if it can't be read.
     const std::vector<std::string>* model_nodes(const std::string& model) {
         const ModelInfo* info = model_info(model);
         return info != nullptr ? &info->names : nullptr;
     }
 
-    // ---- Skeletons: what a scene sets on the Skeleton3D of a model it instances, and the
-    // skeleton modifiers, physical bones and bone attachments it adds under it. Each becomes an
-    // entity in the Transform3D children of the entity that draws the model, in Godot's order.
 
-    // The model a skeleton modifier, physical bone or bone attachment works on.
     struct BoneSource {
-        const Node* owner = nullptr;     // the model's instance
-        const ModelInfo* info = nullptr; // null if the model can't be read
+        const Node* owner = nullptr;
+        const ModelInfo* info = nullptr;
         const scene3d::ModelSkeleton* skeleton = nullptr;
-        std::string under; // the model's node it is under: "Armature/Skeleton3D"
+        std::string under;
     };
 
-    // The model a node is under, through the node it is under that a scene added inside it; no
-    // owner for a node in no model.
     BoneSource bone_source(const std::vector<Node>& nodes, const Node& node) {
         const Node* at = &node;
         while (at->in_model.empty()) {
@@ -7968,9 +7554,6 @@ private:
         return out;
     }
 
-    // The model's node a Godot bone name or index names, as the skeleton's bones are: by name
-    // first, as Godot's modifiers find a bone, or by index first, as a BoneAttachment3D does. ""
-    // with why when neither names one.
     static std::string bone_named(const BoneSource& source, const std::string& name,
                                   std::int64_t index, bool index_first, std::string& why) {
         const ModelInfo& info = *source.info;
@@ -8007,8 +7590,6 @@ private:
         return {};
     }
 
-    // A node's properties under a prefix such as "settings/0/", by the rest of their names;
-    // later ones win.
     static std::map<std::string, const Property*, std::less<>>
     properties_under(const Node& node, std::string_view prefix) {
         std::map<std::string, const Property*, std::less<>> out;
@@ -8020,8 +7601,6 @@ private:
         return out;
     }
 
-    // The numbered entries under a prefix such as "settings/": how many there are, by Godot's
-    // count property or else the highest number used.
     static std::int64_t entry_count(const Node& node, std::string_view prefix,
                                     std::string_view count_property) {
         if (const Property* count = node.find(count_property);
@@ -8040,8 +7619,6 @@ private:
         return out;
     }
 
-    // A "<number>/<what>" key's number and the rest after its slash. False when the number
-    // doesn't parse.
     static bool split_indexed(std::string_view rest, std::size_t& index, std::string_view& what) {
         const std::size_t slash = std::min(rest.find('/'), rest.size());
         const auto parsed = std::from_chars(rest.data(), rest.data() + slash, index);
@@ -8049,8 +7626,6 @@ private:
         return parsed.ec == std::errc();
     }
 
-    // The bone a setting names by its name property or its index: text and number, which is -1
-    // for none. False when it names none.
     static bool bone_reference(const std::map<std::string, const Property*, std::less<>>& given,
                                const std::string& name_key, const std::string& index_key,
                                std::string& text, std::int64_t& number) {
@@ -8064,7 +7639,6 @@ private:
         return !text.empty() || number >= 0;
     }
 
-    // The name of a Godot enum value, by index; "" for one out of range.
     template <std::size_t N>
     static std::string_view enum_value(const Value& value,
                                        const std::array<std::string_view, N>& names) {
@@ -8075,14 +7649,12 @@ private:
         return names.at(static_cast<std::size_t>(value.integer));
     }
 
-    // Godot's SkeletonModifier3D::BoneDirection, SecondaryDirection and RotationAxis.
     static constexpr std::array<std::string_view, 7> kBoneDirections{
         "plus_x", "minus_x", "plus_y", "minus_y", "plus_z", "minus_z", "from_parent"};
     static constexpr std::array<std::string_view, 8> kSecondaryDirections{
         "none", "plus_x", "minus_x", "plus_y", "minus_y", "plus_z", "minus_z", "custom"};
     static constexpr std::array<std::string_view, 5> kRotationAxes{"x", "y", "z", "all", "custom"};
 
-    // A Vector3 value as an [x, y, z] array, or null.
     static std::optional<json::Value> vector3(const Value& value) {
         const auto numbers = value.numbers();
         if (!numbers || numbers->size() != 3) {
@@ -8091,7 +7663,6 @@ private:
         return json::Value(json::Array{numbers->at(0), numbers->at(1), numbers->at(2)});
     }
 
-    // A Quaternion value as Transform3D's rotation, or null.
     static std::optional<json::Value> quaternion_rotation(const Value& value) {
         const auto numbers = value.numbers();
         if (!numbers || numbers->size() != 4) {
@@ -8102,8 +7673,6 @@ private:
         return json::Value(json::Array{euler[0], euler[1], euler[2]});
     }
 
-    // Whether a property of a skeleton modifier, physical bone or bone attachment converts with
-    // the node as a whole (convert_bone_node), rather than as one field.
     static bool bone_node_property(const Node& node, std::string_view name) {
         if (node.type == "PhysicalBone3D") {
             return name == "bone_name" || name == "body_offset" || name == "joint_offset" ||
@@ -8118,15 +7687,11 @@ private:
         return ik && (name == "setting_count" || name.starts_with("settings/"));
     }
 
-    // Whether a property of a SoftBody3D is one of its pinned points, which convert together
-    // (convert_soft_body_pins).
     static bool soft_body_pin_property(const Node& node, std::string_view name) {
         return node.type == "SoftBody3D" &&
                (name == "pinned_points" || name.starts_with("attachments/"));
     }
 
-    // A SoftBody3D's pinned points, as Godot's SoftBody3D::_set takes them: pinned_points the
-    // vertices, and attachments/<i>/spatial_attachment_path and offset the i-th one's attachment.
     void convert_soft_body_pins(const std::vector<Node>& nodes, const Node& node,
                                 json::Value& out) {
         const Property* pinned = node.find("pinned_points");
@@ -8164,8 +7729,6 @@ private:
         out["pinned_points"] = std::move(pins);
     }
 
-    // Converts what a skeleton modifier, physical bone or bone attachment sets as a whole: the
-    // bones it names, its settings and its joint.
     void convert_bone_node(const std::vector<Node>& nodes, const Node& node,
                            json::Object& components) {
         const BoneSource source = bone_source(nodes, node);
@@ -8263,15 +7826,12 @@ private:
             const auto numbers = property != nullptr ? property->value->numbers() : std::nullopt;
             return numbers ? decompose_transform(*numbers) : std::nullopt;
         };
-        // Godot orthonormalizes the body's transform, so a scale here does nothing.
         if (const auto body = placement(node.find("body_offset"))) {
             out["body_offset_position"] =
                 json::Array{body->position[0], body->position[1], body->position[2]};
             out["body_offset_rotation"] =
                 json::Array{body->rotation[0], body->rotation[1], body->rotation[2]};
         }
-        // Godot puts the joint at the bone's origin whatever joint_offset's origin is
-        // (_fix_joint_offset), and joint_rotation is its basis's rotation.
         if (node.find("joint_rotation") == nullptr) {
             if (const auto joint = placement(node.find("joint_offset"))) {
                 out["joint_rotation"] =
@@ -8283,12 +7843,10 @@ private:
             given != nullptr && given->value->kind == Value::Kind::Int) {
             joint_type = given->value->integer;
         }
-        // Godot's joint parameters by joint type: the field each sets, whether Godot keeps it
-        // in degrees, and, for those Godot's Jolt module ignores, Godot's default.
         struct Constraint {
             std::int64_t joint;
             std::string_view godot;
-            std::string_view field; // "" for one Jolt ignores
+            std::string_view field;
             bool degrees = false;
             double fallback = 0.0;
         };
@@ -8341,7 +7899,7 @@ private:
         };
         for (const auto& [rest, property] : properties_under(node, "joint_constraints/")) {
             std::string_view name = rest;
-            std::string axis; // a 6DOF joint's "x", "y" or "z"
+            std::string axis;
             if (joint_type == 5 && name.size() > 2 && name[1] == '/') {
                 axis = std::string(name.substr(0, 1));
                 name.remove_prefix(2);
@@ -8380,7 +7938,6 @@ private:
         }
     }
 
-    // The target or pole node a setting names, as an entity ID, or "" with a problem reported.
     std::string setting_node(const std::vector<Node>& nodes, const Node& node, const Value& value,
                              const std::string& where) {
         const std::string path = value.string_argument().value_or(value.text);
@@ -8457,8 +8014,6 @@ private:
         out["settings"] = std::move(settings);
     }
 
-    // The bones from root down to end, as Godot's ChainIK3D::_update_joints finds them; none if
-    // end isn't root or under it.
     static std::vector<std::size_t> bone_chain(const ModelInfo& info, const std::string& root,
                                                const std::string& end) {
         const int first = info.index_of(root);
@@ -8486,7 +8041,7 @@ private:
             at += '.';
             at += prefix;
             json::Value setting = json::Object{};
-            std::array<std::string, 2> ends; // the root and end bones
+            std::array<std::string, 2> ends;
             for (std::size_t part = 0; part < ends.size(); ++part) {
                 const std::string base = part == 0 ? "root_bone" : "end_bone";
                 const std::string name_key = part == 0 ? "root_bone_name" : "end_bone_name";
@@ -8547,8 +8102,6 @@ private:
         out["settings"] = std::move(settings);
     }
 
-    // Leaves out of a setting's joints what Godot saves of each though it is as a joint is by
-    // default (ChainIKJoint's defaults, which are Godot's), then joints left with nothing.
     static void drop_default_joints(json::Value& setting) {
         json::Value* joints = setting.find("joints");
         if (joints == nullptr) {
@@ -8577,8 +8130,6 @@ private:
         }
     }
 
-    // One property of a chain's joint, "joints/<n>/<what>", on the joint of the chain's nth
-    // bone, by its name.
     void convert_chain_joint(const Node& node, const std::string& key, const Property& property,
                              const std::vector<std::size_t>& chain, const ModelInfo& info,
                              const std::string& where, json::Value& setting) {
@@ -8592,7 +8143,7 @@ private:
             return;
         }
         if (what == "bone_name" || what == "bone") {
-            return; // the chain's bones, which Godot works out itself
+            return;
         }
         const Value& value = *property.value;
         if (index >= chain.size()) {
@@ -8640,8 +8191,6 @@ private:
         }
     }
 
-    // What a scene sets on the nodes of a model it instances: its Skeleton3D's bone poses
-    // become the entity's Skeleton3D, as Godot's poses them before animations play.
     void convert_model_overrides(const Node& node, json::Object& components) {
         const ModelInfo* info = model_info(node.model);
         for (const ModelOverride& set : node.model_overrides) {
@@ -8667,7 +8216,6 @@ private:
         }
     }
 
-    // One property a scene sets on a model's Skeleton3D, or a problem.
     void skeleton_property(const ModelInfo& info, const scene3d::ModelSkeleton& skeleton,
                            const Property& property, const std::string& declared,
                            json::Object& components) {
@@ -8708,7 +8256,7 @@ private:
             if (std::abs(numbers->at(0) - was.x) < kSame &&
                 std::abs(numbers->at(1) - was.y) < kSame &&
                 std::abs(numbers->at(2) - was.z) < kSame) {
-                return; // as the model has it
+                return;
             }
             if (info.animated[bone]) {
                 problems_.add(kind, declared, animated_bone(bone_name));
@@ -8752,8 +8300,6 @@ private:
                       "pose would hold it still; pose it in the animations instead";
     }
 
-    // Whether a scene puts physical bones right under a model's Skeleton3D, as Godot 4.2 did
-    // before PhysicalBoneSimulator3D: Godot 4.3 and later add a simulator for them.
     static bool has_loose_physical_bones(const std::vector<Node>& nodes, const Node& owner) {
         return std::ranges::any_of(owner.children, [&](int child) {
             const Node& node = nodes[static_cast<std::size_t>(child)];
@@ -8761,7 +8307,6 @@ private:
         });
     }
 
-    // --- HTerrain, the heightmap terrain plugin for Godot (zylann.hterrain) ---
 
     static bool is_hterrain_script(std::string_view script) {
         return script.ends_with("zylann.hterrain/hterrain.gd");
@@ -8771,8 +8316,6 @@ private:
         return script.ends_with("zylann.hterrain/hterrain_detail_layer.gd");
     }
 
-    // Whether a property is one of an HTerrain node's own, which convert with the node as a
-    // whole (convert_hterrain) rather than as one field each.
     static bool hterrain_property(std::string_view name) {
         constexpr std::array kNames{
             std::string_view{"_terrain_data"},    std::string_view{"data_directory"},
@@ -8789,8 +8332,6 @@ private:
                name.starts_with("ground/");
     }
 
-    // An HTerrain node's properties as the HTerrain component: its data's maps, its texture set
-    // and the Classic4 shader's parameters, as hterrain.gd and simple4.gdshader use them.
     void convert_hterrain(const Node& node, json::Object& components) {
         json::Value& terrain = components["HTerrain"];
         terrain = json::Object{};
@@ -8801,7 +8342,6 @@ private:
             problems_.add("HTerrain._terrain_data", node.declared,
                           "the terrain's data wasn't saved, so it is flat ground");
         }
-        // The texture set first: the shader's parameters set each texture's fields.
         std::vector<json::Value> textures;
         const auto texture = [&](std::size_t slot) -> json::Value& {
             while (textures.size() <= slot) {
@@ -8817,7 +8357,6 @@ private:
             if (property.name == "texture_set") {
                 convert_texture_set(node, property, texture);
             } else if (property.name.starts_with("ground/")) {
-                // The plugin's version 1.4 named its textures on the node: ground/albedo_bump_0.
                 const std::string rest = property.name.substr(7);
                 const std::size_t underscore = rest.rfind('_');
                 const std::string kind = rest.substr(0, underscore);
@@ -8825,7 +8364,6 @@ private:
                                               ? -1
                                               : parse_int(rest.substr(underscore + 1)).value_or(-1);
                 std::string why;
-                // Version 1.4 had at most 16 textures.
                 const std::string path = slot < 0 || slot >= 16
                                              ? std::string()
                                              : resource_path(*property.value, *property.file, why);
@@ -8863,7 +8401,6 @@ private:
             const Value& value = *property.value;
             const std::string& name = property.name;
             const std::string where = "HTerrain." + name;
-            // The node's other properties convert with it as a Node3D's.
             if (!hterrain_property(name) || name == "_terrain_data" || name == "data_directory" ||
                 name == "texture_set" || name.starts_with("ground/") ||
                 name.starts_with("shader_params/")) {
@@ -8902,7 +8439,6 @@ private:
                     problems_.add(where, node.declared, std::string(kNoDetailLayers));
                 }
             } else {
-                // custom_shader and custom_globalmap_shader, or a value of the wrong type.
                 problems_.add(where, node.declared,
                               name == "custom_shader" || name == "custom_globalmap_shader"
                                   ? "SlashEngine's HTerrain shades as Classic4"
@@ -8911,8 +8447,6 @@ private:
         }
     }
 
-    // The textures of a texture set (hterrain_texture_set.gd): textures[0] the albedo and bump
-    // of each slot, textures[1] its normal and roughness.
     void convert_texture_set(const Node& node, const Property& property,
                              const std::function<json::Value&(std::size_t)>& texture) {
         const auto [section, file] = resource_section(*property.value, *property.file);
@@ -8937,7 +8471,7 @@ private:
             for (std::size_t slot = 0; slot < list.items.size(); ++slot) {
                 const Value& item = list.items[slot];
                 if (item.kind == Value::Kind::Nil) {
-                    (void)texture(slot); // the slot is there, its texture plain
+                    (void)texture(slot);
                     continue;
                 }
                 std::string why;
@@ -8950,7 +8484,6 @@ private:
         }
     }
 
-    // One of the Classic4 shader's parameters (simple4.gdshader and simple4_lite.gdshader).
     void convert_terrain_shader_param(const Node& node, const Property& property,
                                       json::Value& terrain,
                                       const std::vector<json::Value>& textures,
@@ -8959,7 +8492,6 @@ private:
         const Value& value = *property.value;
         const std::string where = "HTerrain." + property.name;
         const auto numbers = value.numbers();
-        // A parameter for each texture: per texture in Classic4, one for all in Classic4Lite.
         const auto per_texture = [&](std::string_view field) {
             const std::size_t slots = std::max<std::size_t>(textures.size(), kTerrainTextures);
             for (std::size_t slot = 0; slot < slots && numbers && slot < numbers->size(); ++slot) {
@@ -8998,7 +8530,6 @@ private:
         }
     }
 
-    // A PhysicsMaterial's friction and bounce, as the terrain's collider takes them.
     void convert_terrain_physics_material(const Node& node, const Property& property,
                                           json::Value& terrain) {
         const auto [section, file] = resource_section(*property.value, *property.file);
@@ -9017,8 +8548,6 @@ private:
         }
     }
 
-    // The maps of the HTerrainData an HTerrain node names: its heights become a .height.png
-    // file beside data.hterrain, and its first splat and color maps are used as they are.
     void convert_terrain_data(const Node& node, const Property& property, json::Value& terrain) {
         const Value& value = *property.value;
         const auto ext = value.is_call("ExtResource")
@@ -9039,7 +8568,6 @@ private:
         }
     }
 
-    // What an HTerrainData folder gives the HTerrain component, read and written once.
     json::Value terrain_data_fields(const std::string& path, const std::string& where) {
         json::Value out = json::Object{};
         if (!std::ranges::binary_search(files_, path)) {
@@ -9058,7 +8586,6 @@ private:
         const auto maps = [&](godot::TerrainMap type) -> const std::vector<int>& {
             return metadata.value().maps.at(static_cast<std::size_t>(type));
         };
-        // The file of a map type's first map, if it was saved.
         const auto first_file = [&](godot::TerrainMap type) -> std::string {
             if (maps(type).empty()) {
                 return {};
@@ -9074,7 +8601,6 @@ private:
                 low = std::min(low, h);
                 high = std::max(high, h);
             }
-            // Whole meters that hold every height, as the terrain commands widen the range.
             Vec2 range{std::floor(low), std::ceil(high)};
             if (range.y <= range.x) {
                 range.y = range.x + 1.0F;
@@ -9125,8 +8651,6 @@ private:
         return out;
     }
 
-    // The heights of a terrain's height map: height.res, or the height.png of 8-bit channels
-    // the plugin's first Godot 4 versions saved.
     std::optional<godot::TerrainHeights> terrain_heights(const std::string& folder,
                                                          const std::vector<int>& ids,
                                                          const std::string& path) {
@@ -9171,7 +8695,6 @@ private:
                std::has_single_bit(static_cast<unsigned>(resolution - 1));
     }
 
-    // Why a kind of Godot track doesn't convert.
     static std::string track_why(std::string_view type) {
         if (type == "blend_shape") {
             return "SlashEngine models have no blend shapes yet";
@@ -9179,8 +8702,6 @@ private:
         return "no SlashEngine track of this kind";
     }
 
-    // Adds a Godot track's equivalent to tracks: a value or bezier track for one of those, an
-    // event track for each method a method track calls, and an animation track for one.
     void convert_track(const GodotTrack& track, const std::string& where, double length,
                        const TextFile& file, const std::vector<Node>& nodes, const Node& root,
                        const OrderOf& order_of, const SceneContext& scene, json::Array& tracks,
@@ -9216,13 +8737,11 @@ private:
         if (!times || times->empty()) {
             return;
         }
-        // Keys past the end never play.
         constexpr double kPastEnd = 1.0e-9;
         const auto playable = [&](std::size_t i) { return times->at(i) <= length + kPastEnd; };
         const Value* values = keys->get("values");
 
         if (type == "animation") {
-            // Plays the animations of the AnimationPlayer node it names, as the clip of each key.
             if (target->type != "AnimationPlayer") {
                 problems_.add("animation animation track", where,
                               "node path " + node_path + " names a " + target->type +
@@ -9255,7 +8774,6 @@ private:
         }
 
         if (type == "audio") {
-            // Plays each key's stream on the audio player node it names.
             if (target->type != "AudioStreamPlayer" && target->type != "AudioStreamPlayer2D" &&
                 target->type != "AudioStreamPlayer3D") {
                 problems_.add("animation audio track", where,
@@ -9307,7 +8825,7 @@ private:
         }
 
         if (type == "method") {
-            std::vector<json::Value> events; // one per method, in the order first called
+            std::vector<json::Value> events;
             for (std::size_t i = 0; i < times->size(); ++i) {
                 const Value* call =
                     values != nullptr && i < values->items.size() ? &values->items[i] : nullptr;
@@ -9390,12 +8908,10 @@ private:
             problems_.add(what, where, resolved.error().message);
             return;
         }
-        std::optional<std::vector<double>> points; // a bezier track's: value and handles per key
+        std::optional<std::vector<double>> points;
         if (const Value* list = keys->get("points"); type == "bezier" && list != nullptr) {
             points = list->numbers();
         }
-        // A bezier track sets one number; one on another kind of field plays as cubic
-        // interpolation through its keys.
         const json::Value* schema_type = resolved.value().schema.find("type");
         const bool bezier = type == "bezier" && schema_type != nullptr &&
                             schema_type->is_string() && schema_type->as_string() == "number";
@@ -9420,7 +8936,6 @@ private:
                     return;
                 }
                 key["value"] = points->at(i * kPoint);
-                // Handles, [time, value] each, as Godot's in_handle and out_handle.
                 for (const auto& [name, offset] :
                      {std::pair{"in", std::size_t{1}}, std::pair{"out", std::size_t{3}}}) {
                     const double handle_time = points->at((i * kPoint) + offset);
@@ -9473,7 +8988,7 @@ private:
         }
         out["target"] = node_path;
         out["path"] = field_path;
-        std::int64_t interpolation = 1; // Godot's default, linear
+        std::int64_t interpolation = 1;
         if (const Value* value = track.get("interp");
             value != nullptr && value->kind == Value::Kind::Int) {
             interpolation = value->integer;
@@ -9488,7 +9003,7 @@ private:
         if (interpolation >= 0 && interpolation < 5 && interpolation != 1) {
             out["interpolation"] = kInterpolations.at(static_cast<std::size_t>(interpolation));
         }
-        std::int64_t update = 0; // continuous
+        std::int64_t update = 0;
         if (const Value* value = keys->get("update");
             value != nullptr && value->kind == Value::Kind::Int) {
             update = value->integer;
@@ -9511,9 +9026,7 @@ private:
         targets.insert(node_path);
     }
 
-    // --- Animation trees ---
 
-    // The converted files, then the Godot project's own files where they are used in place.
     [[nodiscard]] world::FileReader asset_files() const {
         return [this](std::string_view path) -> Result<std::string> {
             auto planned = planned_files()(path);
@@ -9524,9 +9037,6 @@ private:
         };
     }
 
-    // A model animation's name as Godot's scene importer renames it: without the "-loop",
-    // "_loop", "-cycle" or "_cycle" at its end, or a "$loop" in it, that make it loop
-    // (ResourceImporterScene's _teststr and _fixstr).
     static std::string godot_animation_name(std::string name) {
         for (const std::string_view hint : {"loop_mode", "loop", "cycle"}) {
             std::string what = name;
@@ -9557,22 +9067,18 @@ private:
         return name;
     }
 
-    // What an AnimationTree's animations come from: a model file's own, or a converted .anim.json
-    // library whose tracks name nodes from root. Its names say what the tree's filters, root
-    // motion track and Animation nodes can name.
     struct TreeSource {
-        std::string library; // project path of the .anim.json file or model
+        std::string library;
         bool model = false;
-        bool checked = false;         // the names below were read from the library
-        const Node* root = nullptr;   // for an .anim.json library
-        std::set<std::string> tracks; // track names filters can list
+        bool checked = false;
+        const Node* root = nullptr;
+        std::set<std::string> tracks;
         std::set<std::string> animations;
-        std::map<std::string, std::string> renamed; // Godot's name for a model animation, to its
-        std::set<std::string> moved;                // model nodes animations move
-        std::vector<std::string> nodes;             // the model's nodes
+        std::map<std::string, std::string> renamed;
+        std::set<std::string> moved;
+        std::vector<std::string> nodes;
     };
 
-    // Reads the names of the animations and tracks a tree can name from its library.
     void read_tree_source(TreeSource& source, const std::string& where) {
         const world::FileReader reader = asset_files();
         auto bytes = reader(source.library);
@@ -9611,7 +9117,7 @@ private:
         auto library = doc ? animation::parse_animation_library(doc.value())
                            : Result<animation::AnimationLibrary>(doc.error());
         if (!library) {
-            return; // reported where the library was written
+            return;
         }
         for (const auto& [name, animation] : library.value().animations) {
             source.animations.insert(name);
@@ -9628,9 +9134,6 @@ private:
         source.checked = true;
     }
 
-    // A deterministic tree starts each value track from its key in the library's RESET
-    // animation, or from zero, as Godot's does; SlashEngine asks for the RESET key, so a library
-    // without one for a track gets one, at zero.
     void add_reset_keys(const std::string& library, const std::string& where) {
         for (auto& [path, contents] : plan_.files) {
             if (path != library) {
@@ -9653,7 +9156,6 @@ private:
                     }
                 }
             }
-            // Godot starts a 3D scale at one.
             std::set<std::string> scales;
             for (const auto& [base, written] : libraries_written_) {
                 if (written.path == library) {
@@ -9698,7 +9200,7 @@ private:
             }
             json::Value& reset = animations["RESET"];
             if (reset.find("length") == nullptr) {
-                reset["length"] = 0.001; // the length Godot gives a RESET animation
+                reset["length"] = 0.001;
             }
             for (json::Value& track : added) {
                 reset["tracks"].push_back(std::move(track));
@@ -9712,8 +9214,6 @@ private:
         }
     }
 
-    // A value as zero, as a deterministic tree starts a track: 0 for numbers, false for
-    // booleans, an array of them for an array; null for anything else.
     static json::Value zero_of(const json::Value& value) {
         if (value.is_int()) {
             return std::int64_t{0};
@@ -9734,9 +9234,6 @@ private:
         return {};
     }
 
-    // A model's node for a bone or node name in a Godot path. Godot's importer keeps the '.',
-    // '@', '"' and '%' of a file's bone names ("UpperArm.L"), where a model's nodes have '_' as
-    // Godot's other node names do.
     static std::string model_node_name(const std::vector<std::string>& nodes,
                                        const std::string& name) {
         if (contains(nodes, name)) {
@@ -9751,8 +9248,6 @@ private:
         return contains(nodes, valid) ? valid : name;
     }
 
-    // The track names a Godot filter path stands for: a model node's name, or a converted
-    // track's target and path.
     [[nodiscard]] std::vector<std::string> filter_names(const std::string& path,
                                                         const TreeSource& source,
                                                         const std::vector<Node>& nodes,
@@ -9772,7 +9267,6 @@ private:
             node_path = ".";
         }
         if (source.root != nullptr) {
-            // A node or bone of the model the library's node tracks move.
             const auto [model, rest] = find_in_model(nodes, *source.root, node_path);
             if (model != nullptr && !rest.empty()) {
                 const std::string name = colon != std::string::npos
@@ -9783,8 +9277,6 @@ private:
             }
         }
         if (colon == std::string::npos) {
-            // A node's method tracks, as event tracks, and the Transform3D tracks its 3D tracks
-            // became.
             std::vector<std::string> out;
             const std::string prefix = node_path + ":@";
             for (const std::string& track : source.tracks) {
@@ -9823,8 +9315,6 @@ private:
         return {name};
     }
 
-    // A Godot AnimationNode resource as a node of a .animtree.json file: its class without the
-    // "AnimationNode" prefix, with its properties under their own names.
     std::optional<json::Value> tree_node(const Value& reference, const TextFile& file,
                                          const std::string& what, const TreeSource& source,
                                          const std::vector<Node>& nodes, const OrderOf& order_of) {
@@ -9973,7 +9463,6 @@ private:
             } else if (key == "input_count" && value.kind == Value::Kind::Int) {
                 input_count = value.integer;
             } else if (key.starts_with("nodes/") || key.starts_with("states/")) {
-                // nodes/<name>/node and states/<name>/node or /position
                 const std::size_t first = key.find('/');
                 const std::size_t last = key.rfind('/');
                 if (last > first) {
@@ -9981,7 +9470,6 @@ private:
                         std::string(key.substr(last + 1)), &value);
                 }
             } else if (key.starts_with("blend_point_") || key.starts_with("input_")) {
-                // blend_point_<i>/node and /pos, input_<i>/name and its options
                 const std::size_t underscore = key.rfind('_', key.find('/'));
                 const std::size_t slash = key.find('/');
                 const auto index =
@@ -9999,8 +9487,6 @@ private:
         }
 
         if (name == "Animation") {
-            // Godot's plays nothing for an animation its libraries lack; SlashEngine's tree
-            // refuses one, so the node goes, as if nothing were connected in its place.
             const json::Value* animation = out.find("animation");
             const std::string animation_name =
                 animation != nullptr ? animation->as_string() : std::string();
@@ -10051,9 +9537,6 @@ private:
                 }
                 connect_input(*target, input, from, where);
             }
-            // Godot's tree reports a node with nothing connected to one of its inputs as invalid
-            // and gets nothing from that input; SlashEngine's needs each input connected, so such
-            // a node goes, and with it those it fed, until what is left is whole.
             json::Object& converted_nodes = out["nodes"].as_object();
             for (bool removed = true; removed;) {
                 removed = false;
@@ -10078,7 +9561,7 @@ private:
             }
         } else if (name == "BlendSpace1D" || name == "BlendSpace2D") {
             json::Array points;
-            std::map<std::int64_t, std::int64_t> kept; // Godot's index for a point, to its own
+            std::map<std::int64_t, std::int64_t> kept;
             for (const auto& [index, fields] : numbered) {
                 const auto node = fields.find("node");
                 const auto position = fields.find("pos");
@@ -10107,7 +9590,6 @@ private:
             }
             out["points"] = std::move(points);
             if (two_d && !auto_triangles) {
-                // Triangles keep the points that converted, under their new indices.
                 json::Array list;
                 for (std::size_t i = 0; i + 2 < triangles.size(); i += 3) {
                     json::Array corners;
@@ -10130,7 +9612,7 @@ private:
             json::Array inputs;
             for (std::int64_t i = 0; i < input_count; ++i) {
                 json::Value input;
-                input["name"] = "state_" + std::to_string(i); // Godot's default
+                input["name"] = "state_" + std::to_string(i);
                 if (const auto found = numbered.find(i); found != numbered.end()) {
                     for (const auto& [field, value] : found->second) {
                         if (field == "name" && value->is_string()) {
@@ -10195,8 +9677,6 @@ private:
         return out;
     }
 
-    // The SlashEngine node type of a Godot AnimationNode class without its prefix.
-    // a, then separator, then b, without the temporary strings a chain of + makes.
     static std::string joined(std::string_view a, char separator, std::string_view b) {
         std::string out;
         out.reserve(a.size() + 1 + b.size());
@@ -10216,7 +9696,6 @@ private:
         return std::nullopt;
     }
 
-    // The inputs of a blend tree node type with fixed ones, by Godot's index for them.
     static std::vector<std::string> fixed_inputs(std::string_view type) {
         const std::optional<animation::TreeNodeType> found = tree_node_type(type);
         if (!found || *found == animation::TreeNodeType::Transition) {
@@ -10227,7 +9706,6 @@ private:
         return animation::tree_node_input_names(node);
     }
 
-    // The name of a blend tree node's first input with no node of nodes connected to it, or "".
     static std::string missing_input(const json::Value& node, const json::Object& nodes) {
         const json::Value* inputs = node.find("inputs");
         const std::string type = node.find("type")->as_string();
@@ -10250,7 +9728,6 @@ private:
         return {};
     }
 
-    // Connects a blend tree node's input, by Godot's index for it, to the node from.
     void connect_input(json::Value& node, std::int64_t input, const std::string& from,
                        const std::string& where) {
         const std::string type = node.find("type")->as_string();
@@ -10271,7 +9748,6 @@ private:
         node["inputs"][names[static_cast<std::size_t>(input)]] = from;
     }
 
-    // A Curve property of a tree node as [offset, value] points joined by straight lines.
     void curve_property(json::Value& out, const std::string& property, const Value& value,
                         const TextFile& file, const std::string& type, const std::string& where) {
         if (value.kind == Value::Kind::Nil) {
@@ -10290,7 +9766,6 @@ private:
         }
     }
 
-    // A Godot AnimationNodeStateMachineTransition as a .animtree.json transition.
     json::Value machine_transition(const Value& reference, const TextFile& file,
                                    const std::string& from, const std::string& to) {
         json::Value out;
@@ -10335,7 +9810,6 @@ private:
                 if (value.text.empty()) {
                     continue;
                 }
-                // The names Godot reads from the base node become the tree's variables.
                 auto parsed = Expression::parse(value.text);
                 if (!parsed) {
                     problems_.add("StateMachine transition advance_expression", where,
@@ -10355,7 +9829,6 @@ private:
         return out;
     }
 
-    // Writes a tree's root node as a .animtree.json file once.
     std::string tree_file(const Value& reference, const TextFile& file, const Node& node,
                           const TreeSource& source, const std::vector<Node>& nodes,
                           const OrderOf& order_of, const SceneContext& scene) {
@@ -10403,10 +9876,6 @@ private:
         return path;
     }
 
-    // Fills an AnimationTree from its node: its tree_root as a .animtree.json file, and its
-    // animations from the AnimationPlayer anim_player names, whose libraries and root node
-    // Godot's AnimationTree takes, or from its own libraries. A tree that plays a model's own
-    // animations goes on the entity that draws the model, whose nodes it poses.
     void convert_tree(const std::vector<Node>& nodes, const Node& node, const OrderOf& order_of,
                       const SceneContext& scene, json::Object& entities) {
         TreeSource source;
@@ -10425,7 +9894,6 @@ private:
                 return;
             }
             if (!rest.empty()) {
-                // The AnimationPlayer Godot's importer gives a model with animations.
                 source.library = destination(found->model);
                 source.model = true;
                 host = found->id;
@@ -10439,8 +9907,6 @@ private:
                                   ", not an AnimationPlayer");
                 return;
             } else {
-                // A player whose node tracks move a model plays on the entity that draws it, and
-                // the tree, which poses the same nodes, goes there too.
                 std::string player_entity = found->id;
                 if (const auto moved = moved_players_.find(found->id);
                     moved != moved_players_.end()) {
@@ -10530,7 +9996,7 @@ private:
         if (targets.is_object() && targets.size() > 0) {
             tree["targets"] = std::move(targets);
         }
-        bool deterministic = true; // Godot's default
+        bool deterministic = true;
         for (const Property& property : node.properties) {
             const Value& value = *property.value;
             if (property.name == "active" && value.kind == Value::Kind::Bool && !value.boolean) {
@@ -10577,8 +10043,6 @@ private:
         components["AnimationTree"] = std::move(tree);
     }
 
-    // The input parameters a tree's node sets, "parameters/" and all, by their names in the
-    // tree; what the tree keeps as it plays is left for it.
     void tree_parameters_of(const Node& node, const std::string& tree_path, json::Value& tree) {
         std::optional<animation::AnimationTreeResource> resource;
         for (const auto& [path, contents] : plan_.files) {
@@ -10595,7 +10059,6 @@ private:
         }
         const std::vector<animation::TreeParameter> parameters =
             animation::tree_parameters(*resource);
-        // What Godot's tree keeps as it plays, which SlashEngine's keeps in state.
         static constexpr std::array kKept{
             std::string_view{"playback"},        std::string_view{"time"},
             std::string_view{"current_state"},   std::string_view{"current_index"},
@@ -10653,8 +10116,6 @@ private:
         }
     }
 
-    // The node a path names from a node, or, for a path that goes on into an instanced model,
-    // the model's node and the rest of the path.
     static std::pair<const Node*, std::string>
     find_in_model(const std::vector<Node>& nodes, const Node& from, std::string_view path) {
         if (const Node* found = find_node(nodes, from, path); found != nullptr) {
@@ -10687,8 +10148,6 @@ private:
         return {nullptr, {}};
     }
 
-    // What a Godot property of a node with these components becomes: a component's field and
-    // its default.
     struct FieldOf {
         std::string component;
         std::string field;
@@ -10718,7 +10177,6 @@ private:
         if (auto found = find(property, {}); found) {
             return found;
         }
-        // Sprite2D and TileMapLayer have one tint; a sprite's region is its region_rect.
         if (property == "self_modulate") {
             return find("modulate", {"Sprite2D", "TileMapLayer"});
         }
@@ -10728,9 +10186,6 @@ private:
         return std::nullopt;
     }
 
-    // The components a node becomes, in the order its properties look for a field: Transform2D
-    // or Transform3D first, so a node's position goes there rather than to a field of the same
-    // name, such as CollisionShape2D's.
     static std::vector<std::string> component_order(const Node& node, Family family,
                                                     bool transform) {
         std::vector<std::string> order;
@@ -10743,7 +10198,6 @@ private:
         if (!node.model.empty()) {
             order.emplace_back("MeshInstance3D");
         }
-        // A ParallaxBackground in the world is a Node2D, as Godot's converter makes it.
         const bool background_in_world =
             node.type == "ParallaxBackground" && family == Family::Node2D;
         if (const NodeType* type = find_node_type(node.type);
@@ -10760,9 +10214,6 @@ private:
         return order;
     }
 
-    // The ID of an entity a node adds beside its own, such as a TileMap's layer, by a key
-    // unique in the node: for a node an instance brings, the ID the scene it instances gave it,
-    // under the instance's; else wanted, made unique in the scene.
     std::string added_id(const std::vector<Node>& nodes, const Node& node, const std::string& key,
                          std::string wanted, std::set<std::string>& taken,
                          const std::string& scene) {
@@ -10800,7 +10251,6 @@ private:
         if (!scenes_started_.insert(file.path).second) {
             return;
         }
-        // The scenes it instances first, so it can extend their converted files.
         for (const Section& section : file.sections) {
             const Value* instance = section.tag == "node" ? section.field("instance") : nullptr;
             if (instance == nullptr) {
@@ -10831,9 +10281,6 @@ private:
                            .scene = scene_path,
                            .stem = without_extension(file.path)};
 
-        // The family of each node, and whether a plain node holds its children in place: the
-        // root, and plain nodes under it, keep Godot's drawing order that way.
-        // A canvas layer holds its children in place as the root does.
         std::vector<Family> families(nodes.size(), Family::Plain);
         std::vector<bool> has_transform(nodes.size(), false);
         std::vector<bool> layers(nodes.size(), false);
@@ -10853,15 +10300,12 @@ private:
                 }
                 problems_.add("node type " + nodes[i].type, nodes[i].declared, why);
             }
-            // A ParallaxBackground that follows the camera's zoom is drawn with the world, as
-            // Godot's converter turns it into a Node2D.
             if (nodes[i].type == "ParallaxBackground" &&
                 !node_bool(nodes[i], "scroll_ignore_camera_zoom")) {
                 families[i] = Family::Node2D;
             }
             layers[i] =
                 families[i] == Family::Plain && type != nullptr && type->first == "CanvasLayer";
-            // An instance's root is placed as the root of the scene it instances is.
             const int parent = nodes[i].instanced != nullptr ? -1 : nodes[i].parent;
             has_transform[i] =
                 families[i] == Family::Node2D ||
@@ -10879,7 +10323,7 @@ private:
         for (const Node& node : nodes) {
             taken.insert(node.id);
         }
-        std::vector<std::pair<std::string, json::Value>> added; // entities beyond the nodes'
+        std::vector<std::pair<std::string, json::Value>> added;
         for (std::size_t i = 0; i < nodes.size(); ++i) {
             const Node& node = nodes[i];
             scene.node = &node;
@@ -10897,7 +10341,6 @@ private:
                 components["MeshInstance3D"]["mesh"] = destination(node.model);
             }
             if (components.contains("AnimatedSprite2D")) {
-                // Godot's plays only with autoplay or when code calls play().
                 components["AnimatedSprite2D"]["playing"] = false;
             }
             if (node.type == "ParallaxBackground" && components.contains("CanvasLayer")) {
@@ -10909,8 +10352,8 @@ private:
             if (node.type == "VehicleBody3D") {
                 components["RigidBody3D"]["mass"] = kVehicleMass;
             }
-            json::Value values = json::Object{};  // a script's exported variables
-            json::Value unknown = json::Object{}; // what a node type that doesn't convert set
+            json::Value values = json::Object{};
+            json::Value unknown = json::Object{};
             std::string script;
             if (const Property* property = node.find("script"); property != nullptr) {
                 if (const auto ext =
@@ -10919,8 +10362,6 @@ private:
                     script = ext->second.path;
                 }
             }
-            // The HTerrain plugin's nodes are its scripts on Node3D nodes; they convert to
-            // components, not to gameplay code.
             const bool terrain = is_hterrain_script(script);
             const bool detail_layer = is_hterrain_detail_script(script);
             if (terrain || detail_layer) {
@@ -10935,14 +10376,14 @@ private:
                     continue;
                 }
                 if (node.find(given.name) != &given) {
-                    continue; // a later value overrides it
+                    continue;
                 }
                 if (bone_node_property(node, given.name) ||
                     soft_body_pin_property(node, given.name)) {
-                    continue; // converted with the node, below
+                    continue;
                 }
                 if (terrain && hterrain_property(given.name)) {
-                    continue; // converted with the node, below
+                    continue;
                 }
                 Property property = given;
                 if (auto field = joint_field(node.type, given.name); field) {
@@ -10965,7 +10406,7 @@ private:
                     continue;
                 }
                 if (detail_layer) {
-                    continue; // reported with the node
+                    continue;
                 }
                 if (!script.empty() && !built_in_property(property.name)) {
                     std::string ignored;
@@ -11012,7 +10453,6 @@ private:
                     kept["values"] = std::move(unknown);
                 }
             }
-            // Formatting leaves out of an instance what the scene it instances gives it.
             if (const Skeleton* skeleton = skeletons().find(script);
                 skeleton != nullptr && skeleton->script.node) {
                 components[skeleton->script.component] =
@@ -11028,7 +10468,6 @@ private:
             record["entities"][node.path] = node.id;
             json::Value entity;
             entity["components"] = std::move(components);
-            // An instance extends its scene's file; saving leaves out what matches it.
             if (node.instanced != nullptr) {
                 entity["extends"] = scene_destination(*node.instanced);
             }
@@ -11038,9 +10477,6 @@ private:
             entities.emplace(id, std::move(entity));
         }
 
-        // Children: Node2D under Node2D through Transform2D, Control under Control through
-        // Control, Node3D under Node3D through Transform3D. Anything else stays where Godot
-        // would draw it, at the top of its canvas or in the world.
         std::vector<bool> linked(nodes.size(), false);
         for (std::size_t i = 0; i < nodes.size(); ++i) {
             for (const int child : nodes[i].children) {
@@ -11064,7 +10500,6 @@ private:
                 }
             }
         }
-        // What draws at the top of a canvas layer's canvas is in its children, in Godot's order.
         for (std::size_t c = 0; c < nodes.size(); ++c) {
             const bool draws = has_transform[c] || families[c] == Family::Control;
             if (linked[c] || layers[c] || !draws) {
@@ -11081,7 +10516,6 @@ private:
             }
         }
 
-        // AnimationPlayers, whose tracks name nodes from their root node.
         const auto order_of = [&](const Node& target) {
             const auto t = static_cast<std::size_t>(&target - nodes.data());
             return component_order(target, families[t], has_transform[t]);
@@ -11091,8 +10525,6 @@ private:
                 convert_player(nodes, node, order_of, scene, entities);
             }
         }
-        // An animation track names the AnimationPlayer it plays, which may have moved onto the
-        // entity that draws its model.
         for (auto& [id, entity] : entities) {
             json::Value* components = entity.find("components");
             json::Value* player =
@@ -11111,14 +10543,12 @@ private:
                 }
             }
         }
-        // AnimationTrees, which play the libraries of those players or of models.
         for (const Node& node : nodes) {
             if (node.type == "AnimationTree") {
                 convert_tree(nodes, node, order_of, scene, entities);
             }
         }
 
-        // Connections, by entity.
         json::Array connections;
         for (const Section& section : file.sections) {
             if (section.tag != "connection") {
@@ -11159,12 +10589,9 @@ private:
         converted["root"] = nodes[static_cast<std::size_t>(root)].id;
         world::upgrade_scene(converted);
         const world::FileReader reader = planned_files();
-        // Leave out what doesn't validate, so one bad value can't stop the scene.
         for (int pass = 0; pass < 64; ++pass) {
             auto errors = world::validate_scene(components_, converted, reader);
             if (errors.empty()) {
-                // A layer whose cells don't fit its tile set loses the whole component, not a
-                // row, which would move the rows after it.
                 errors = canvas::check_tile_layers(converted, reader);
                 for (json::ValidationError& error : errors) {
                     constexpr std::string_view kLayer = "/components/TileMapLayer";
@@ -11196,10 +10623,7 @@ private:
         ++scenes_;
     }
 
-    // --- Scripts as C++ ---
 
-    // The project path a res:// or uid:// path in a script's preload() names, as the import
-    // writes it: a scene's .scene.json file for a .tscn file.
     [[nodiscard]] std::string script_resource(std::string_view reference) const {
         std::string path = strip_res(reference);
         if (const auto uid = uids_.find(path); uid != uids_.end()) {
@@ -11211,14 +10635,11 @@ private:
         return destination(path);
     }
 
-    // The scripts' skeletons, made once the project's files are listed.
     Skeletons& skeletons() {
         SLASH_ASSERT(skeletons_.has_value(), "the skeletons are made before they are used");
         return *skeletons_;
     }
 
-    // Reads each script into the C++ skeleton the import writes for it, so scenes can give
-    // entities its component.
     void read_scripts(const Existing& existing) {
         skeletons_.emplace(existing);
         GdscriptOptions options;
@@ -11241,8 +10662,6 @@ private:
         }
     }
 
-    // A script's component on a node's entity: the values the node gave its exported
-    // variables, node paths as the IDs of the entities they name.
     static json::Value script_component(const Script& script, const json::Value& values,
                                         const std::vector<Node>& nodes, const Node& node) {
         json::Value component = json::Object{};
@@ -11280,8 +10699,6 @@ private:
         return component;
     }
 
-    // Writes each script's skeleton but those the destination has, the file registering them
-    // all and, when the game's code has none, a game module calling it.
     void write_skeletons() {
         for (auto& [script, entry] : skeletons().all()) {
             Script& code = entry.script;
@@ -11312,7 +10729,6 @@ private:
             problems_);
     }
 
-    // --- Tasks and the report ---
 
     void write_tasks(const std::optional<std::string>& existing) {
         std::vector<PortTask> tasks;
@@ -11478,44 +10894,42 @@ private:
     std::string prefix_;
     bool copy_assets_ = false;
     world::ComponentRegistry components_;
-    std::vector<std::string> files_; // sorted, relative to source_
+    std::vector<std::string> files_;
     std::map<std::string, std::unique_ptr<TextFile>> text_files_;
     std::map<std::string, std::string> uids_;
-    std::map<std::string, std::vector<std::string>> resources_seen_; // .tres files by type
+    std::map<std::string, std::vector<std::string>> resources_seen_;
     std::set<std::string> resources_used_;
-    std::set<std::string> resources_read_; // .tres files a converted value read
+    std::set<std::string> resources_read_;
     std::map<std::string, std::string> frames_written_;
     std::map<std::string, std::string> process_written_;
     std::map<std::string, std::string> mesh_libraries_written_;
     std::map<std::string, std::string> navigation_written_;
     std::map<std::string, std::string> textures_written_;
-    std::map<std::string, std::string> voxel_gis_written_; // by file and resource, its file or ""
-    // Each converted mesh library's item names by Godot's item IDs, by the library's path.
+    std::map<std::string, std::string> voxel_gis_written_;
     std::map<std::string, std::map<std::int64_t, std::string>> mesh_library_items_;
-    std::map<std::string, std::string> translation_sources_; // .translation -> its CSV file
-    std::map<std::string, Section> sound_settings_;          // .import [params], by sound
-    std::map<std::string, Section> texture_3d_settings_;     // .import [params], by Texture3D image
-    std::map<std::string, std::string> sounds_written_;      // by sound
-    std::map<std::string, std::string> streams_written_;     // by file and resource
+    std::map<std::string, std::string> translation_sources_;
+    std::map<std::string, Section> sound_settings_;
+    std::map<std::string, Section> texture_3d_settings_;
+    std::map<std::string, std::string> sounds_written_;
+    std::map<std::string, std::string> streams_written_;
     std::map<std::string, TileSetFile> tile_sets_;
     std::map<std::string, std::string> themes_written_;
     std::set<std::string> bus_layouts_written_;
-    std::map<std::string, LibraryFile> libraries_written_;   // by file name, without its suffix
-    std::map<std::string, std::string> moved_players_;       // AnimationPlayer node to its model's
-    std::map<std::string, std::optional<ModelInfo>> models_; // by path
-    std::map<std::string, json::Value> terrain_data_;        // HTerrain fields, by data.hterrain
-    std::map<std::string, std::string> trees_written_;       // by resource, its file or ""
-    std::set<std::string> tree_variables_; // the names the tree being written's expressions read
-    std::map<std::string, ScriptRecord> scripts_; // by res path
-    std::optional<Skeletons> skeletons_;          // by res path
-    std::string module_;                          // the game module written, or ""
+    std::map<std::string, LibraryFile> libraries_written_;
+    std::map<std::string, std::string> moved_players_;
+    std::map<std::string, std::optional<ModelInfo>> models_;
+    std::map<std::string, json::Value> terrain_data_;
+    std::map<std::string, std::string> trees_written_;
+    std::set<std::string> tree_variables_;
+    std::map<std::string, ScriptRecord> scripts_;
+    std::optional<Skeletons> skeletons_;
+    std::string module_;
     std::map<std::string, std::string> task_of_;
     std::map<std::string, std::string> autoloads_;
     std::map<std::string, std::vector<std::string>> groups_;
     std::map<std::string, json::Value> report_scenes_;
     std::set<std::string> scenes_started_;
-    std::set<std::string> copied_; // .gltf files' buffers, copied once
-    // Each converted scene's entity IDs, by node path from its root.
+    std::set<std::string> copied_;
     std::map<std::string, std::map<std::string, std::string>> scene_ids_;
     Problems problems_;
     ImportPlan plan_;
@@ -11537,7 +10951,7 @@ private:
     int assets_ = 0;
 };
 
-} // namespace
+}
 
 Result<ImportPlan> plan_godot(const std::string& source, const GodotFiles* unpacked,
                               const std::string& prefix, bool copy_assets,
@@ -11546,4 +10960,4 @@ Result<ImportPlan> plan_godot(const std::string& source, const GodotFiles* unpac
     return importer.run(existing);
 }
 
-} // namespace slash::importer
+}

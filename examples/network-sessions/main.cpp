@@ -1,9 +1,3 @@
-// A game played on three sessions at once, each driven only by commands as three agents would
-// drive three copies of a game: the server hosts with net.host, two players join with net.join,
-// and every session steps. A chat call travels with net.rpc, a bullet the server places under
-// its spawner appears on both players and follows the server's moves, restoring a snapshot on
-// the server keeps it spawned, and destroying it despawns it everywhere. IDs and ports change every
-// run, so the output names peers by role.
 #include "slash/command/builtin.hpp"
 #include "slash/command/session.hpp"
 #include "slash/net/multiplayer.hpp"
@@ -24,10 +18,9 @@ using namespace slash;
 
 namespace {
 
-std::map<std::int64_t, std::string> names; // peer ID to role
-int heard = 0;                             // calls of "say" that ran
+std::map<std::int64_t, std::string> names;
+int heard = 0;
 
-// One machine's session over the game, with the game's "say" procedure.
 struct Player {
     std::string name;
     command::Registry commands;
@@ -40,7 +33,6 @@ struct Player {
         options.capture_logs = false;
         session = std::make_unique<command::Session>(components, commands, std::move(options));
         (void)call("scene.open", R"({"path": "arena.scene.json"})");
-        // The game's code registers its procedures on every peer.
         net::multiplayer(session->world())
             .add_rpc("say", {.mode = net::RpcMode::AnyPeer, .call_local = true},
                      [this](world::World& world, entt::entity, const json::Value& args) {
@@ -55,7 +47,6 @@ struct Player {
         return session->call(command, json::parse(params).value());
     }
 
-    // Calls a command and returns its result, printing the error if it failed.
     [[nodiscard]] json::Value ok(std::string_view command, std::string_view params = "{}") const {
         command::Reply reply = call(command, params);
         if (!reply.ok) {
@@ -66,7 +57,6 @@ struct Player {
         return std::move(reply.value);
     }
 
-    // net.state, with peers named by role and the port left out.
     void print_state() const {
         json::Value state = ok("net.state");
         if (state.find("transport")->as_string() == "offline") {
@@ -77,7 +67,7 @@ struct Player {
         for (const json::Value& id : state.find("peers")->as_array()) {
             roles.push_back(names[id.as_int()]);
         }
-        std::ranges::sort(roles); // IDs are random, so not by ID
+        std::ranges::sort(roles);
         std::string peers;
         for (const std::string& role : roles) {
             peers += (peers.empty() ? "" : ", ") + role;
@@ -88,7 +78,6 @@ struct Player {
             names[state.find("id")->as_int()].c_str(), peers.empty() ? "none" : peers.c_str());
     }
 
-    // Where the bullet is in this session, or that it isn't.
     void print_bullet() const {
         const command::Reply reply =
             call("entity.get", R"({"id": "bullet", "components": ["Transform2D"]})");
@@ -103,7 +92,6 @@ struct Player {
     }
 };
 
-// Steps every session a tick at a time until done says so, for up to five seconds.
 bool step_until(const std::vector<Player*>& players, const std::function<bool()>& done) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (std::chrono::steady_clock::now() < deadline) {
@@ -128,7 +116,7 @@ std::string bullet_position(const Player& player) {
                        json::Style::Compact);
 }
 
-} // namespace
+}
 
 int main() {
     world::ComponentRegistry components;

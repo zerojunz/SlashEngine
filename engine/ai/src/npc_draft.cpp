@@ -1,8 +1,3 @@
-// npc.draft: a model from providers.json writes or revises an NPC's .npc.json brain from a brief
-// and the storyboard, and each draft is checked as scene validate checks one (the schema, fact
-// names, go_to targets the scene has, emit events the game answers and goals no plan reaches).
-// A draft with problems goes back to the model with them, up to attempts times; only a brain
-// that checks is written.
 
 #include "commands_internal.hpp"
 
@@ -61,7 +56,6 @@ std::vector<std::string> strings_of(const json::Value* list) {
     return out;
 }
 
-// The entities a go_to may walk to by default: the open scene's with a place, in ID order.
 std::vector<std::string> scene_targets(world::World& world) {
     std::vector<std::string> out;
     for (const std::string_view id : world.ids()) {
@@ -78,8 +72,6 @@ std::vector<std::string> scene_targets(world::World& world) {
     return out;
 }
 
-// The draft's problems: what validate_brain finds, go_to targets and emit events it may not
-// use, and goals no chain of actions reaches. Unused actions are only warnings.
 std::vector<json::ValidationError> problems_of(const json::Value& draft,
                                                const std::vector<std::string>& targets,
                                                const std::vector<std::string>& events,
@@ -128,7 +120,6 @@ json::Value names_of(const json::Value& draft, std::string_view list) {
     return out;
 }
 
-// The go_to targets or emit events the draft uses, sorted.
 json::Value uses_of(const json::Value& draft, std::string_view kind) {
     std::set<std::string, std::less<>> used;
     for (const json::Value& action : draft.find("actions")->as_array()) {
@@ -160,7 +151,6 @@ Reply npc_draft(Session& session, const json::Value& params) {
                                                  : scene_targets(session.world());
     const std::vector<std::string> events = strings_of(params.find("events"));
 
-    // The storyboard entries named, whole.
     json::Object story;
     if (auto failed = story_entries(session, params.find("story"), story)) {
         return std::move(*failed);
@@ -237,7 +227,6 @@ Reply npc_draft(Session& session, const json::Value& params) {
         if (problems.empty()) {
             break;
         }
-        // Back to the model with what is wrong.
         request.messages.push_back(std::move(response.value().message));
         request.messages.push_back(
             {.role = Role::User,
@@ -282,7 +271,7 @@ Reply npc_draft(Session& session, const json::Value& params) {
     return Reply::success(std::move(out));
 }
 
-} // namespace
+}
 
 void register_npc_draft(command::Registry& registry) {
     json::Value path = property("string", "The .npc.json file to write; one that exists is "
@@ -337,4 +326,4 @@ void register_npc_draft(command::Registry& registry) {
     });
 }
 
-} // namespace slash::ai::detail
+}

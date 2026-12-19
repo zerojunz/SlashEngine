@@ -1,7 +1,3 @@
-// Aseprite files, from the format's public specification (aseprite/docs/ase-file-specs.md): a
-// 128-byte header, then each frame's header and its chunks, little-endian. Read here: layers
-// (0x2004), cels (0x2005: raw, linked and zlib-compressed), tags (0x2018), palettes (0x2019 and
-// the old 0x0004 and 0x0011) and slices (0x2022). Tilemap layers and their tilesets are left out.
 #include "slash/canvas/aseprite.hpp"
 
 #include <algorithm>
@@ -34,7 +30,6 @@ enum Chunk : std::uint16_t {
     kSlice = 0x2022,
 };
 
-// Reads little-endian values from bytes, remembering whether it ran past their end.
 class Reader {
 public:
     explicit Reader(std::string_view bytes) : bytes_(bytes) {}
@@ -105,7 +100,6 @@ struct Palette {
     }
 };
 
-// A cel's pixels in the file's color depth, made RGBA.
 Result<std::vector<std::uint8_t>> to_rgba(std::string_view pixels, int width, int height, int depth,
                                           const Palette& palette, int transparent,
                                           bool background) {
@@ -141,7 +135,6 @@ Result<std::vector<std::uint8_t>> to_rgba(std::string_view pixels, int width, in
     return out;
 }
 
-// Draws src over dst (straight alpha), src scaled by opacity (0 to 255).
 void blend(std::uint8_t* dst, const std::uint8_t* src, unsigned opacity) {
     const unsigned src_alpha = (src[3] * opacity + 127) / 255;
     if (src_alpha == 0) {
@@ -157,7 +150,6 @@ void blend(std::uint8_t* dst, const std::uint8_t* src, unsigned opacity) {
     dst[3] = static_cast<std::uint8_t>(out_alpha);
 }
 
-// Whether a layer draws: it and every group it is in are visible.
 bool shown(const AsepriteFile& file, int layer) {
     for (int at = layer; at >= 0; at = file.layers[static_cast<std::size_t>(at)].parent) {
         if (!file.layers[static_cast<std::size_t>(at)].visible) {
@@ -167,7 +159,6 @@ bool shown(const AsepriteFile& file, int layer) {
     return true;
 }
 
-// Whether layer is ancestor or inside it.
 bool within(const AsepriteFile& file, int layer, int ancestor) {
     for (int at = layer; at >= 0; at = file.layers[static_cast<std::size_t>(at)].parent) {
         if (at == ancestor) {
@@ -177,7 +168,6 @@ bool within(const AsepriteFile& file, int layer, int ancestor) {
     return false;
 }
 
-// A tag's frames in the order it plays them once.
 std::vector<int> tag_frames(const AsepriteTag& tag) {
     std::vector<int> forward;
     for (int i = tag.from; i <= tag.to; ++i) {
@@ -185,7 +175,6 @@ std::vector<int> tag_frames(const AsepriteTag& tag) {
     }
     std::vector<int> backward(forward.rbegin(), forward.rend());
     const auto bounce = [](std::vector<int> first, const std::vector<int>& then) {
-        // There and back, without repeating either end.
         for (std::size_t i = 1; i + 1 < then.size(); ++i) {
             first.push_back(then[i]);
         }
@@ -203,7 +192,6 @@ std::vector<int> tag_frames(const AsepriteTag& tag) {
     return forward;
 }
 
-// The duration most frames have, in milliseconds: the animations' frame rate.
 int common_duration(const AsepriteFile& file) {
     std::vector<int> durations;
     durations.reserve(file.frames.size());
@@ -227,11 +215,11 @@ int common_duration(const AsepriteFile& file) {
     return std::max(best, 1);
 }
 
-} // namespace
+}
 
 Result<AsepriteFile> parse_aseprite(std::string_view bytes) {
     Reader in(bytes);
-    in.dword(); // the file's size
+    in.dword();
     if (in.word() != kFileMagic) {
         return broken("its header has no Aseprite magic number");
     }
@@ -241,10 +229,10 @@ Result<AsepriteFile> parse_aseprite(std::string_view bytes) {
     file.height = in.word();
     file.color_depth = in.word();
     const std::uint32_t flags = in.dword();
-    in.skip(2 + 4 + 4); // speed, then two reserved
+    in.skip(2 + 4 + 4);
     const int transparent = in.byte();
     in.skip(3);
-    in.skip(2 + 1 + 1 + 2 + 2 + 2 + 2 + 84); // colors, pixel ratio, grid, reserved
+    in.skip(2 + 1 + 1 + 2 + 2 + 2 + 2 + 84);
     if (in.failed()) {
         return broken("its header is cut short");
     }
@@ -261,15 +249,13 @@ Result<AsepriteFile> parse_aseprite(std::string_view bytes) {
     const bool layer_opacity = (flags & 1U) != 0;
     Palette palette;
     bool new_palette = false;
-    std::vector<int> group_at_level; // the last group seen at each level
-    // Linked cels, resolved once every frame is read: (frame, cel index, frame it links to).
+    std::vector<int> group_at_level;
     struct Link {
         std::size_t frame;
         std::size_t cel;
         int to;
     };
     std::vector<Link> links;
-    // Indexed cels keep their raw pixels until the palette (which may come later) is known.
     struct Indexed {
         std::size_t frame;
         std::size_t cel;
@@ -304,7 +290,7 @@ Result<AsepriteFile> parse_aseprite(std::string_view bytes) {
                 const std::uint16_t layer_flags = chunk.word();
                 const std::uint16_t layer_type = chunk.word();
                 layer.level = chunk.word();
-                chunk.skip(4); // default size
+                chunk.skip(4);
                 layer.blend_mode = chunk.word();
                 layer.opacity = chunk.byte();
                 chunk.skip(3);
@@ -323,7 +309,7 @@ Result<AsepriteFile> parse_aseprite(std::string_view bytes) {
                 group_at_level.resize(static_cast<std::size_t>(layer.level) + 1, -1);
                 group_at_level[static_cast<std::size_t>(layer.level)] = layer.group ? index : -1;
                 if (layer_type == 2) {
-                    layer.visible = false; // tilemaps aren't read
+                    layer.visible = false;
                     if (!told_tilemap) {
                         file.notes.emplace_back("tilemap layers are left out");
                         told_tilemap = true;
@@ -343,7 +329,7 @@ Result<AsepriteFile> parse_aseprite(std::string_view bytes) {
                 cel.y = chunk.short_int();
                 cel.opacity = chunk.byte();
                 const std::uint16_t cel_type = chunk.word();
-                chunk.skip(2 + 5); // z-index, reserved
+                chunk.skip(2 + 5);
                 if (cel_type == 1) {
                     links.push_back({.frame = static_cast<std::size_t>(f),
                                      .cel = frame.cels.size(),
@@ -352,7 +338,7 @@ Result<AsepriteFile> parse_aseprite(std::string_view bytes) {
                     break;
                 }
                 if (cel_type != 0 && cel_type != 2) {
-                    break; // a tilemap's
+                    break;
                 }
                 cel.width = chunk.word();
                 cel.height = chunk.word();
@@ -413,7 +399,7 @@ Result<AsepriteFile> parse_aseprite(std::string_view bytes) {
             }
             case kPalette: {
                 new_palette = true;
-                chunk.dword(); // the palette's new size
+                chunk.dword();
                 const std::uint32_t first = chunk.dword();
                 const std::uint32_t last = chunk.dword();
                 chunk.skip(8);
@@ -486,7 +472,7 @@ Result<AsepriteFile> parse_aseprite(std::string_view bytes) {
                 break;
             }
             default:
-                break; // color profiles, user data, tilesets and the rest
+                break;
             }
             if (chunk.failed()) {
                 return broken("a chunk (type " + std::to_string(type) + ") in frame " +
@@ -541,7 +527,6 @@ Result<std::vector<bool>> aseprite_layers(const AsepriteFile& file, std::string_
         if (file.layers[i].name != form) {
             continue;
         }
-        // The layer, or the group's layers that are visible within it.
         const int named = static_cast<int>(i);
         for (std::size_t j = 0; j < file.layers.size(); ++j) {
             const int layer = static_cast<int>(j);
@@ -574,7 +559,6 @@ render::Image aseprite_frame(const AsepriteFile& file, int frame, const std::vec
     if (frame < 0 || static_cast<std::size_t>(frame) >= file.frames.size()) {
         return image;
     }
-    // Cels in layer order, bottom first.
     std::vector<const AsepriteCel*> cels;
     for (const AsepriteCel& cel : file.frames[static_cast<std::size_t>(frame)].cels) {
         const auto layer = static_cast<std::size_t>(cel.layer);
@@ -809,4 +793,4 @@ json::Value aseprite_info(const AsepriteFile& file) {
     return out;
 }
 
-} // namespace slash::canvas
+}

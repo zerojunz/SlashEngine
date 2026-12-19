@@ -21,7 +21,6 @@
 namespace slash::world {
 namespace {
 
-// Definition names that cannot clash with a C++ type name.
 constexpr std::string_view kEntityDefinition = "scene.entity";
 
 std::string entity_path(std::string_view id) {
@@ -33,7 +32,6 @@ Error located(std::string_view path, const Error& error) {
                                       ": " + error.message);
 }
 
-// The object under key, or nullptr if value is not an object or has no such object.
 const json::Value* object_at(const json::Value* value, std::string_view key) {
     if (value == nullptr || !value->is_object()) {
         return nullptr;
@@ -47,8 +45,6 @@ std::string extends_of(const json::Value& entry) {
     return extends != nullptr && extends->is_string() ? extends->as_string() : std::string();
 }
 
-// An entry's components over its prefab's: the prefab's components, with the entry's fields over
-// them and its null components removing them. base may be nullptr.
 json::Value effective_components(const json::Value* base, const json::Value* components) {
     json::Value out = base != nullptr && base->is_object() ? *base : json::Value(json::Object{});
     if (components == nullptr || !components->is_object()) {
@@ -70,8 +66,6 @@ json::Value effective_components(const json::Value* base, const json::Value* com
     return out;
 }
 
-// Null components remove one the prefab has, so each must name one. Returns the first that
-// doesn't, or "".
 std::string stray_null(const json::Value* base, const json::Value* components) {
     if (components == nullptr || !components->is_object()) {
         return {};
@@ -95,12 +89,10 @@ bool is_scene_file(std::string_view path) {
     return path.ends_with(kSceneSuffix);
 }
 
-// Whether an ID names an entity an instanced scene brought, as "hero/sprite" does.
 bool is_part_id(std::string_view id) {
     return id.find('/') != std::string_view::npos;
 }
 
-// The ID of the entity local of an instanced scene brings to instance.
 std::string part_id(std::string_view instance, std::string_view local) {
     std::string id(instance);
     id += '/';
@@ -108,9 +100,6 @@ std::string part_id(std::string_view instance, std::string_view local) {
     return id;
 }
 
-// An instanced scene's IDs as the instance's: its root is the instance, and its other entities
-// are the instance's ID, '/' and theirs. Other IDs name entities outside it and stay as they
-// are. tmpl is a resolved scene (see PrefabLink) and must outlive the result.
 EntityRename instance_rename(const json::Value& tmpl, const std::string& instance) {
     const std::string& root = tmpl.find("root")->as_string();
     const json::Value& entities = *tmpl.find("entities");
@@ -122,7 +111,6 @@ EntityRename instance_rename(const json::Value& tmpl, const std::string& instanc
     };
 }
 
-// Components with their entity references renamed.
 json::Value renamed(const ComponentRegistry& registry, json::Value components,
                     const EntityRename& rename) {
     if (!components.is_object()) {
@@ -136,21 +124,17 @@ json::Value renamed(const ComponentRegistry& registry, json::Value components,
     return components;
 }
 
-// What an entry extends: the resolved prefab or scene at a path, for the entry with an ID.
 using Resolver = std::function<Result<std::shared_ptr<const json::Value>>(const std::string& id,
                                                                           const std::string& path)>;
 
-// One entity a scene's entries make: a plain entity, an instance of a prefab or a scene, or an
-// entity an instanced scene brings (a part).
 struct Made {
     std::string id;
-    json::Value components;                  // with prefabs applied, in the scene's IDs
-    std::string extends;                     // the file the entry extends, or ""
-    std::shared_ptr<const json::Value> base; // what that file resolved to
-    std::string scene;                       // for a part, the scene its instance extends
+    json::Value components;
+    std::string extends;
+    std::shared_ptr<const json::Value> base;
+    std::string scene;
 };
 
-// Whether an entry's Transform2D lists an ID among its children.
 bool lists_child(const json::Value& entry, std::string_view id) {
     const json::Value* components = entry.is_object() ? entry.find("components") : nullptr;
     const json::Value* transform = components != nullptr && components->is_object()
@@ -164,11 +148,6 @@ bool lists_child(const json::Value& entry, std::string_view id) {
            });
 }
 
-// Whether an ID no instanced scene brings names a bone of a cut-out. The character_2d system
-// makes each Character2D's and Creature2D's bones entities named after it, "<owner>_<bone>",
-// which scenes save whole; under an owner an instance brings, those are entities no scene has.
-// A saved bone is a child of its owner or of another of its bones, so an entry no children list
-// names is a misspelled ID, as before.
 bool is_cutout_part(const std::map<std::string, Made, std::less<>>& parts,
                     const json::Object& entries, std::string_view id) {
     static constexpr std::array<std::string_view, 2> kOwners{"Character2D", "Creature2D"};
@@ -185,7 +164,6 @@ bool is_cutout_part(const std::map<std::string, Made, std::less<>>& parts,
                                       ? entry->second.find("components")
                                       : nullptr;
         const bool draws_cutout = std::ranges::any_of(kOwners, [&](std::string_view name) {
-            // The entry's own value, a null included, replaces what the instance brings.
             if (over != nullptr && over->is_object()) {
                 if (const json::Value* found = over->find(name)) {
                     return !found->is_null();
@@ -198,7 +176,6 @@ bool is_cutout_part(const std::map<std::string, Made, std::less<>>& parts,
         if (!draws_cutout) {
             continue;
         }
-        // The owner's entry and its bones' sort together, from the owner's ID on.
         for (auto parent = entries.lower_bound(owner);
              parent != entries.end() && parent->first.starts_with(owner); ++parent) {
             if ((parent->first == owner || under_owner(parent->first)) &&
@@ -210,10 +187,6 @@ bool is_cutout_part(const std::map<std::string, Made, std::less<>>& parts,
     return false;
 }
 
-// The entities a scene's entries make, sorted by ID: each entry's entity, and for an entry
-// that extends a scene, the scene's other entities under the entry's ID, changed or left out by
-// the entries for them. On failure path names the value at fault. A lenient expansion, for
-// comparing saved scenes, skips what doesn't fit instead of failing.
 Result<std::vector<Made>> expand(const ComponentRegistry& registry, const json::Object& entries,
                                  const Resolver& resolver, std::string& path,
                                  bool lenient = false) {
@@ -266,7 +239,6 @@ Result<std::vector<Made>> expand(const ComponentRegistry& registry, const json::
         }
         made.push_back({id, effective_components(start, components), extends, std::move(base), ""});
     }
-    // Entries for the entities instances bring change them or leave them out.
     for (const auto& [id, entry] : entries) {
         if (!is_part_id(id)) {
             continue;
@@ -326,7 +298,6 @@ Result<std::vector<Made>> expand(const ComponentRegistry& registry, const json::
 Result<std::shared_ptr<const json::Value>> resolve(World& world, std::string_view path,
                                                    std::vector<std::string>& chain);
 
-// A scene other scenes instance, as PrefabLink describes it.
 Result<std::shared_ptr<const json::Value>> resolve_scene(World& world, const std::string& name,
                                                          const json::Value& scene,
                                                          std::vector<std::string>& chain) {
@@ -350,7 +321,7 @@ Result<std::shared_ptr<const json::Value>> resolve_scene(World& world, const std
     std::string at;
     auto made = expand(
         world.components(), entries,
-        [&](const std::string& /*id*/, const std::string& extends) {
+        [&](const std::string& , const std::string& extends) {
             return resolve(world, extends, chain);
         },
         at);
@@ -448,8 +419,6 @@ Result<std::shared_ptr<const json::Value>> resolve(World& world, std::string_vie
     return base;
 }
 
-// Assigns an entity's components: its prefab's, with its own over them. path names the value
-// at fault on failure.
 Result<void> assign_components(World& world, entt::entity entity, const json::Value* base,
                                std::string_view prefab, const json::Value* components,
                                const std::string& prefix, std::string& path) {
@@ -471,9 +440,6 @@ Result<void> assign_components(World& world, entt::entity entity, const json::Va
     return {};
 }
 
-// Assigns what still fits of a component saved with an older version of its type, as a game's
-// reloaded code may leave one: each field the assignment fails on is left at its default. False
-// if nothing could be assigned.
 bool assign_what_fits(World& world, entt::entity entity, const ComponentType& type,
                       json::Value fields, const std::string& prefix, std::string& path) {
     while (fields.is_object()) {
@@ -490,9 +456,6 @@ bool assign_what_fits(World& world, entt::entity entity, const ComponentType& ty
     return false;
 }
 
-// Loads an already schema-valid scene. On failure path names the offending value and every
-// entity created so far is destroyed again. A lenient load, for copies saved from a world whose
-// component types have changed since, leaves out components and fields the types no longer take.
 Result<std::size_t> load_valid(World& world, const json::Value& scene, const PrefabLinks& links,
                                std::string& path, bool lenient = false) {
     const json::Object& entries = scene.find("entities")->as_object();
@@ -510,7 +473,7 @@ Result<std::size_t> load_valid(World& world, const json::Value& scene, const Pre
         return expanded.error();
     }
     const std::vector<Made>& made = expanded.value();
-    std::size_t dropped = 0; // components a lenient load left out in part or whole
+    std::size_t dropped = 0;
     std::vector<entt::entity> created;
     created.reserve(made.size());
     const auto fail = [&](const Error& error) {
@@ -520,7 +483,6 @@ Result<std::size_t> load_valid(World& world, const json::Value& scene, const Pre
         return error;
     };
 
-    // Create every entity first so components can refer to any of them.
     for (const Made& entity : made) {
         path = entity_path(entity.id);
         auto added = is_part_id(entity.id) ? world.create_part(entity.id) : world.create(entity.id);
@@ -568,9 +530,6 @@ Result<std::size_t> load_valid(World& world, const json::Value& scene, const Pre
     return created.size();
 }
 
-// What an entity starts from before its own fields, in the world's IDs: its prefab's components,
-// its scene's root, or for a part, what its scene gives it. Null for an entity that starts from
-// nothing.
 json::Value starting_components(const World& world, entt::entity entity) {
     const std::string id(world.id_of(entity));
     if (is_part_id(id)) {
@@ -596,8 +555,6 @@ json::Value starting_components(const World& world, entt::entity entity) {
     return renamed(world.components(), root, instance_rename(*link->base, id));
 }
 
-// An entity's components as a scene saves them. For an entity that extends a prefab, only the
-// fields that differ from the prefab's, plus null for a prefab component it lacks.
 json::Value saved_components(const World& world, entt::entity entity, const json::Value* base) {
     json::Value components = json::Object{};
     for (const auto& type : world.components().types()) {
@@ -630,7 +587,6 @@ json::Value saved_components(const World& world, entt::entity entity, const json
     return components;
 }
 
-// One entity's entry in a scene or prefab file.
 json::Value saved_entry(const World& world, entt::entity entity) {
     json::Value entry = json::Object{};
     const PrefabLink* link = world.prefab_of(entity);
@@ -645,8 +601,6 @@ json::Value saved_entry(const World& world, entt::entity entity) {
     return entry;
 }
 
-// Updates an entity's components to target (with prefabs applied), removing those it leaves out.
-// Returns whether anything changed; a component that can't be set is reported under path.
 bool update_components(World& world, entt::entity entity, const json::Value& target,
                        const std::string& path, std::vector<json::ValidationError>& errors) {
     bool changed = false;
@@ -659,7 +613,6 @@ bool update_components(World& world, entt::entity entity, const json::Value& tar
             }
             continue;
         }
-        // Every field, so ones the prefab no longer sets go back to their defaults.
         json::Value values = type->defaults();
         for (const auto& [field, value] : fields->as_object()) {
             values[field] = value;
@@ -677,9 +630,6 @@ bool update_components(World& world, entt::entity entity, const json::Value& tar
     return changed;
 }
 
-// Brings an instance of a scene up to date with the scene's new contents, keeping what the
-// instance changed: its own fields, and the parts it left out. Parts the scene no longer has go,
-// and new ones come.
 void reload_instance(World& world, entt::entity entity, const json::Value& before,
                      const json::Value& after, const std::string& path, PrefabReload& reload) {
     const std::string id(world.id_of(entity));
@@ -733,7 +683,6 @@ void reload_instance(World& world, entt::entity entity, const json::Value& befor
         }
         targets.push_back({part, made.value(), renamed(registry, fields, new_rename), true});
     }
-    // Once every part exists, so references to new ones resolve.
     for (const Target& target : targets) {
         if (update_components(world, target.entity, target.components, path, reload.errors) ||
             target.created) {
@@ -742,7 +691,6 @@ void reload_instance(World& world, entt::entity entity, const json::Value& befor
     }
 }
 
-// A field's value in saved fields, which leave out fields equal to their defaults.
 json::Value field_value(const json::Value* fields, const json::Value& defaults,
                         const std::string& field) {
     if (const json::Value* value = fields != nullptr ? fields->find(field) : nullptr) {
@@ -754,7 +702,6 @@ json::Value field_value(const json::Value* fields, const json::Value& defaults,
     return {};
 }
 
-// The fields of after whose values differ from before, with their new values.
 json::Value changed_fields(const json::Value& defaults, const json::Value* before,
                            const json::Value& after) {
     std::vector<std::string> fields;
@@ -779,8 +726,6 @@ json::Value changed_fields(const json::Value& defaults, const json::Value* befor
     return changed;
 }
 
-// The components an entity gained, lost or changed, as diff_scenes describes, from its
-// components before and after (prefabs applied). before is nullptr for an added entity.
 json::Value changed_components(const ComponentRegistry& components, const json::Value* before,
                                const json::Value& after) {
     json::Value changes = json::Object{};
@@ -803,7 +748,7 @@ json::Value changed_components(const ComponentRegistry& components, const json::
     return changes;
 }
 
-} // namespace
+}
 
 namespace {
 
@@ -849,7 +794,6 @@ json::Value format_schema(std::string_view what) {
     return format;
 }
 
-// Maps errors from loading a prefab as the one entity of a scene back to the prefab file.
 std::vector<json::ValidationError> prefab_errors(std::vector<json::ValidationError> errors) {
     constexpr std::string_view kPrefix = "/entities/prefab";
     for (json::ValidationError& error : errors) {
@@ -860,7 +804,6 @@ std::vector<json::ValidationError> prefab_errors(std::vector<json::ValidationErr
     return errors;
 }
 
-// A prefab file as a scene with one entity named "prefab", so scene loading checks it.
 json::Value prefab_as_scene(const json::Value& prefab) {
     json::Value entry = json::Object{};
     for (const std::string_view key : {"components", "extends"}) {
@@ -874,7 +817,7 @@ json::Value prefab_as_scene(const json::Value& prefab) {
     return scene;
 }
 
-} // namespace
+}
 
 json::Value scene_schema(const ComponentRegistry& components) {
     SchemaBuilder builder;
@@ -951,7 +894,6 @@ std::vector<json::ValidationError> validate_scene(const ComponentRegistry& compo
     if (!errors.empty()) {
         return errors;
     }
-    // The validator skips "pattern", so entity IDs are checked here.
     const json::Object& entries = scene.find("entities")->as_object();
     for (const auto& [id, unused] : entries) {
         if (is_part_id(id) ? !World::is_valid_part_id(id) : !World::is_valid_id(id)) {
@@ -975,7 +917,6 @@ std::vector<json::ValidationError> validate_scene(const ComponentRegistry& compo
         errors.push_back({path, loaded.error().message});
         return errors;
     }
-    // Each child has one parent, a Transform2D, and isn't its own ancestor.
     for (TreeProblem& problem : check_tree(scratch)) {
         errors.push_back({std::move(problem.path), std::move(problem.message)});
     }
@@ -1019,7 +960,7 @@ Result<std::size_t> restore_scene(World& world, const json::Value& given,
     json::Value copy;
     const json::Value& saved = current_names(given, copy);
     std::string path;
-    auto loaded = load_valid(world, saved, links, path, /*lenient=*/true);
+    auto loaded = load_valid(world, saved, links, path, true);
     if (!loaded) {
         return located(path, loaded.error());
     }
@@ -1031,13 +972,11 @@ json::Value save_scene(const World& world) {
     for (const std::string_view id : world.ids()) {
         const entt::entity entity = world.find(id);
         json::Value entry = saved_entry(world, entity);
-        // A part its scene gives everything it has needs no entry.
         if (is_part_id(id) && entry.size() == 0 && !starting_components(world, entity).is_null()) {
             continue;
         }
         entities[id] = std::move(entry);
     }
-    // Parts an instance left out.
     for (const auto [entity, link] : world.ecs().view<const PrefabLink>().each()) {
         const std::string_view id = world.id_of(entity);
         if (id.empty() || link.base == nullptr || !is_scene_file(link.path)) {
@@ -1081,7 +1020,6 @@ Result<void> instantiate_prefab(World& world, entt::entity entity, std::string_v
         world.ecs().emplace_or_replace<PrefabLink>(entity, std::string(path), base.value());
         return {};
     }
-    // A scene: the entity becomes its root, and its other entities come too.
     const std::string id(world.id_of(entity));
     if (id.empty() || is_part_id(id)) {
         return make_error(ErrorCode::InvalidArgument,
@@ -1180,8 +1118,6 @@ json::Value save_prefab(const World& world, entt::entity entity) {
 json::Value diff_scenes(const ComponentRegistry& components, const json::Value& before,
                         const json::Value& after, const PrefabLinks& before_links,
                         const PrefabLinks& after_links) {
-    // Each entity a scene makes, with what it extends applied, taking prefabs and scenes from the
-    // links of the world it was saved from.
     const auto made = [&](const json::Value& scene, const PrefabLinks& links) {
         std::map<std::string, json::Value, std::less<>> entities;
         const json::Value* entries = object_at(&scene, "entities");
@@ -1273,4 +1209,4 @@ Result<std::string> format_prefab(const ComponentRegistry& components, std::stri
     return json::write(save_prefab(world, world.find("prefab"))) + "\n";
 }
 
-} // namespace slash::world
+}

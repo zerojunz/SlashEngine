@@ -46,13 +46,10 @@ using world::StaticBody3D;
 using world::Transform3D;
 using world::Zone3D;
 
-// The broad phase is optimized before a query once this many bodies were added since.
 constexpr int kOptimizeAfter = 128;
 
-// What Jolt has allocated, for every space in the process, with each block's size kept before
-// it. Aligned blocks keep the malloc'd pointer too.
 std::atomic<std::uint64_t> g_jolt_bytes{0};
-constexpr std::size_t kHeader = 16; // keeps malloc's alignment for what follows
+constexpr std::size_t kHeader = 16;
 
 void* jolt_allocate(std::size_t size) {
     auto* raw = static_cast<unsigned char*>(std::malloc(size + kHeader)); // NOLINT
@@ -112,7 +109,6 @@ void jolt_aligned_free(void* block) {
     std::free(raw); // NOLINT(cppcoreguidelines-no-malloc)
 }
 
-// Jolt's messages go to the log.
 void jolt_trace(const char* format, ...) {
     std::array<char, 512> text{};
     va_list args;
@@ -122,18 +118,16 @@ void jolt_trace(const char* format, ...) {
     log::warn("Jolt Physics", {{"message", std::string(text.data())}});
 }
 
-// The rules for two bodies' materials: the smaller friction, the sum of bounces up to 1.
-float combine_friction(const JPH::Body& a, const JPH::SubShapeID& /*a_part*/, const JPH::Body& b,
-                       const JPH::SubShapeID& /*b_part*/) {
+float combine_friction(const JPH::Body& a, const JPH::SubShapeID& , const JPH::Body& b,
+                       const JPH::SubShapeID& ) {
     return std::abs(std::min(a.GetFriction(), b.GetFriction()));
 }
 
-float combine_bounce(const JPH::Body& a, const JPH::SubShapeID& /*a_part*/, const JPH::Body& b,
-                     const JPH::SubShapeID& /*b_part*/) {
+float combine_bounce(const JPH::Body& a, const JPH::SubShapeID& , const JPH::Body& b,
+                     const JPH::SubShapeID& ) {
     return std::clamp(a.GetRestitution() + b.GetRestitution(), 0.0F, 1.0F);
 }
 
-// The kind of body an entity is, by the component it has; the first wins if it has two.
 std::optional<Kind> kind_of(const entt::registry& registry, entt::entity entity) {
     if (registry.all_of<RigidBody3D>(entity)) {
         return Kind::Rigid;
@@ -168,7 +162,7 @@ struct Fields {
     float bounce = 0.0F;
     Vec3 constant_linear_velocity;
     Vec3 constant_angular_velocity;
-    std::string_view material; // physics_material_override
+    std::string_view material;
 };
 
 Fields fields_of(const entt::registry& registry, entt::entity entity, Kind kind) {
@@ -207,14 +201,11 @@ Fields fields_of(const entt::registry& registry, entt::entity entity, Kind kind)
     return {};
 }
 
-// Whether an area changes the gravity or damping of the bodies in it.
 bool overrides_space(const Zone3D& area) {
     return area.gravity_mode != "disabled" || area.linear_damp_mode != "disabled" ||
            area.angular_damp_mode != "disabled";
 }
 
-// The scale an entity is drawn at: its own and its parents' Transform3D scales. Read from the
-// components rather than the basis, so a body that turns keeps exactly the same scale.
 Vec3 scale_of(const entt::registry& registry, const world::Tree3D& tree, entt::entity entity) {
     Vec3 scale{1.0F, 1.0F, 1.0F};
     for (std::size_t steps = 0; entity != entt::null && steps < 4096; ++steps) {
@@ -239,7 +230,6 @@ world::Affine3D shape_transform(const Collider3D& shape) {
 ShapeKey shape_key_of(const entt::registry& registry, const world::Tree3D& tree,
                       entt::entity entity) {
     ShapeKey key;
-    // A custom center of mass, which is put in with an offset shape.
     if (const auto* rigid = registry.try_get<RigidBody3D>(entity);
         rigid != nullptr && rigid->center_of_mass_mode == "custom") {
         key.center_of_mass = rigid->center_of_mass;
@@ -247,8 +237,6 @@ ShapeKey shape_key_of(const entt::registry& registry, const world::Tree3D& tree,
     if (const auto* shape = registry.try_get<Collider3D>(entity); shape != nullptr) {
         key.parts.push_back({.entity = entity, .shape = *shape, .local = shape_transform(*shape)});
     }
-    // An entity takes the shapes of its Collider3D children: child
-    // entities with shapes and no body of their own, placed by their own transforms.
     if (const auto* transform = registry.try_get<Transform3D>(entity); transform != nullptr) {
         for (const entt::entity child : transform->children) {
             const auto* shape =
@@ -267,8 +255,6 @@ ShapeKey shape_key_of(const entt::registry& registry, const world::Tree3D& tree,
     return key;
 }
 
-// As a body takes its children's CollisionShape3Ds, the collision of the models it and its
-// children with no body of their own draw.
 void add_model_shapes(const world::World& world, const world::Tree3D& tree, entt::entity entity,
                       ShapeKey& key) {
     const entt::registry& registry = world.ecs();
@@ -296,7 +282,6 @@ JPH::EAllowedDOFs dofs_of(const RigidBody3D& rigid, JPH::EMotionType motion) {
     if (motion == JPH::EMotionType::Static) {
         return EAllowedDOFs::All;
     }
-    // Jolt's flags as bits, since most of their combinations name no enumerator.
     auto dofs = static_cast<std::uint8_t>(EAllowedDOFs::All);
     const auto lock = [&dofs](bool locked, EAllowedDOFs axis) {
         if (locked) {
@@ -309,7 +294,6 @@ JPH::EAllowedDOFs dofs_of(const RigidBody3D& rigid, JPH::EMotionType motion) {
     lock(rigid.axis_lock_angular_x || rigid.lock_rotation, EAllowedDOFs::RotationX);
     lock(rigid.axis_lock_angular_y || rigid.lock_rotation, EAllowedDOFs::RotationY);
     lock(rigid.axis_lock_angular_z || rigid.lock_rotation, EAllowedDOFs::RotationZ);
-    // Jolt can't lock every axis; all are unlocked, and the body should be frozen instead.
     if (dofs == 0) {
         return EAllowedDOFs::All;
     }
@@ -330,8 +314,6 @@ RigidKey rigid_key_of(const RigidBody3D& rigid) {
             .can_sleep = rigid.can_sleep};
 }
 
-// A physical bone's body: rigid while it simulates,
-// kinematic while it follows its bone and static otherwise, with no inertia of its own.
 RigidKey bone_key_of(const SimulatedBone3D& bone, world::PhysicalBoneMode mode) {
     JPH::EMotionType motion = JPH::EMotionType::Static;
     if (mode == world::PhysicalBoneMode::Simulate) {
@@ -374,8 +356,6 @@ void warn_shape(const world::World& world, entt::entity entity, std::string_view
               {{"entity", std::string(world.id_of(entity))}, {"problem", std::string(problem)}});
 }
 
-// The integrate rule for an area's space override: whether the value is done, so later areas
-// and the project's settings don't add to it.
 template <typename T, typename Get>
 bool integrate(T& value, const std::string& mode, Get get) {
     if (mode == "combine") {
@@ -394,11 +374,9 @@ bool integrate(T& value, const std::string& mode, Get get) {
         value = get();
         return false;
     }
-    return false; // disabled
+    return false;
 }
 
-// What an area's query looks in: moving bodies, other areas and, when the project says so,
-// static bodies.
 class AreaBroadFilter final : public JPH::BroadPhaseLayerFilter {
 public:
     explicit AreaBroadFilter(bool statics) : statics_(statics) {}
@@ -411,7 +389,6 @@ private:
     bool statics_;
 };
 
-// Objects whose collision layer is in a mask.
 class MaskFilter final : public JPH::ObjectLayerFilter {
 public:
     MaskFilter(const Layers& layers, std::uint32_t mask) : layers_(&layers), mask_(mask) {}
@@ -424,7 +401,6 @@ private:
     std::uint32_t mask_;
 };
 
-// Everything but the area itself and areas that can't be seen.
 class AreaBodyFilter final : public JPH::BodyFilter {
 public:
     AreaBodyFilter(const world::World& world, JPH::BodyID self) : world_(&world), self_(self) {}
@@ -446,7 +422,7 @@ private:
     JPH::BodyID self_;
 };
 
-} // namespace
+}
 
 float with_own(float total, std::string_view mode, float own) {
     return mode == "replace" ? own : total + own;
@@ -477,7 +453,6 @@ std::optional<OwnForces> own_forces(const entt::registry& registry, entt::entity
     return std::nullopt;
 }
 
-// ---- Layers
 
 Layers::Layers() {
     collisions_.push_back(0);
@@ -528,7 +503,6 @@ const char* Layers::GetBroadPhaseLayerName(JPH::BroadPhaseLayer layer) const {
 #endif
 
 bool Layers::ShouldCollide(JPH::ObjectLayer layer, JPH::BroadPhaseLayer broad_phase_layer) const {
-    // Static bodies meet moving ones, moving ones everything but areas; areas take no part.
     const JPH::BroadPhaseLayer own = GetBroadPhaseLayer(layer);
     if (own == broad::kStatic) {
         return broad_phase_layer == broad::kMoving;
@@ -545,11 +519,10 @@ bool Layers::ShouldCollide(JPH::ObjectLayer a, JPH::ObjectLayer b) const {
     return (mask_a & layer_b) != 0 || (mask_b & layer_a) != 0;
 }
 
-// ---- Contacts
 
 JPH::ValidateResult ContactListener::OnContactValidate(const JPH::Body& a, const JPH::Body& b,
-                                                       JPH::RVec3Arg /*base_offset*/,
-                                                       const JPH::CollideShapeResult& /*result*/) {
+                                                       JPH::RVec3Arg ,
+                                                       const JPH::CollideShapeResult& ) {
     const Body* first = Space::body_of(a);
     const Body* second = Space::body_of(b);
     if (first != nullptr && second != nullptr && space_->excepted(first->entity, second->entity)) {
@@ -568,14 +541,10 @@ void ContactListener::OnContactAdded(const JPH::Body& a, const JPH::Body& b,
     contact(a, b, settings);
     space_->note_debug_contact(a, b, manifold);
     if (space_->note_impact(a, b, manifold)) {
-        // What breaks it goes on into its pieces, which take its place after the step.
         settings.mIsSensor = true;
     }
 }
 
-// An impact's impulse: the two bodies' reduced mass times how fast they meet along the contact's
-// normal, which is the impulse that stops them meeting, as an inelastic collision's. True when it
-// breaks one of them.
 bool Space::note_impact(const JPH::Body& a, const JPH::Body& b,
                         const JPH::ContactManifold& manifold) {
     if (breakable_.empty() || a.IsSensor() || b.IsSensor() ||
@@ -606,7 +575,6 @@ bool Space::note_impact(const JPH::Body& a, const JPH::Body& b,
         return false;
     }
     const JPH::RVec3 point = manifold.GetWorldSpaceContactPointOn1(0);
-    // The normal points from the first body to the second.
     const float speed =
         (a.GetPointVelocity(point) - b.GetPointVelocity(point)).Dot(manifold.mWorldSpaceNormal);
     if (speed <= 0.0F) {
@@ -642,8 +610,6 @@ void ContactListener::contact(const JPH::Body& a, const JPH::Body& b,
     if (first == nullptr || second == nullptr || a.IsSensor() || b.IsSensor()) {
         return;
     }
-    // When only one of the two has the other's layer
-    // in its mask, the other one isn't pushed.
     if (a.IsDynamic() || b.IsDynamic()) {
         const bool first_sees = (first->mask & second->layer) != 0;
         const bool second_sees = (second->mask & first->layer) != 0;
@@ -655,8 +621,6 @@ void ContactListener::contact(const JPH::Body& a, const JPH::Body& b,
             settings.mInvInertiaScale1 = 0.0F;
         }
     }
-    // A static or kinematic body's constant velocities
-    // carry what touches it.
     const bool surface_a = !a.IsDynamic();
     const bool surface_b = !b.IsDynamic();
     if (surface_a != surface_b) {
@@ -690,7 +654,6 @@ void Space::note_contact(Body& a, Body& b) {
     }
 }
 
-// ---- Set up
 
 void set_up_jolt() {
     static std::once_flag once;
@@ -701,7 +664,6 @@ void set_up_jolt() {
         JPH::AlignedAllocate = jolt_aligned_allocate;
         JPH::AlignedFree = jolt_aligned_free;
         JPH::Trace = jolt_trace;
-        // For the process's life.
         JPH::Factory::sInstance = new JPH::Factory(); // NOLINT(cppcoreguidelines-owning-memory)
         JPH::RegisterTypes();
     });
@@ -772,7 +734,6 @@ void Space::reset() {
 
 namespace {
 
-// Jolt's simulation settings from the project's.
 JPH::PhysicsSettings physics_settings(const Settings& settings) {
     JPH::PhysicsSettings physics;
     physics.mBaumgarte = settings.baumgarte_stabilization_factor;
@@ -782,7 +743,6 @@ JPH::PhysicsSettings physics_settings(const Settings& settings) {
     physics.mLinearCastMaxPenetration = settings.continuous_cd_max_penetration;
     physics.mBodyPairCacheMaxDeltaPositionSq = settings.body_pair_contact_cache_distance_threshold *
                                                settings.body_pair_contact_cache_distance_threshold;
-    // Jolt takes the cosine of half the angle.
     physics.mBodyPairCacheCosMaxDeltaRotationDiv2 =
         slash::cos_sin(settings.body_pair_contact_cache_angle_threshold / 2.0F).x;
     physics.mNumVelocitySteps = static_cast<JPH::uint>(std::max(settings.velocity_steps, 2));
@@ -795,14 +755,11 @@ JPH::PhysicsSettings physics_settings(const Settings& settings) {
     return physics;
 }
 
-// A velocity no faster than max, as Jolt clamps one, so a body made with what its component
-// keeps stays within the space's limits.
 JPH::Vec3 capped(JPH::Vec3 velocity, float max) {
     const float length_squared = velocity.LengthSq();
     return length_squared > max * max ? velocity * (max / std::sqrt(length_squared)) : velocity;
 }
 
-// Whether two settings solve steps alike.
 bool same_solver(const Settings& a, const Settings& b) {
     return a.velocity_steps == b.velocity_steps && a.position_steps == b.position_steps &&
            a.baumgarte_stabilization_factor == b.baumgarte_stabilization_factor &&
@@ -820,8 +777,6 @@ bool same_solver(const Settings& a, const Settings& b) {
            a.sleep_time_threshold == b.sleep_time_threshold;
 }
 
-// Whether two settings make the same bodies and shapes: what changes only how a step solves
-// can be set on a running system, the rest makes the space again.
 bool same_bodies(const Settings& a, const Settings& b) {
     return a.max_bodies == b.max_bodies && a.max_body_pairs == b.max_body_pairs &&
            a.max_contact_constraints == b.max_contact_constraints &&
@@ -835,7 +790,7 @@ bool same_bodies(const Settings& a, const Settings& b) {
            a.world_boundary_shape_size == b.world_boundary_shape_size;
 }
 
-} // namespace
+}
 
 void Space::set_settings(const Settings& settings) {
     const bool gravity_changed = settings.gravity != settings_.gravity ||
@@ -847,7 +802,6 @@ void Space::set_settings(const Settings& settings) {
         return;
     }
     if (remake) {
-        // Bodies, shapes and limits are made again from the components at the next step.
         reset();
         return;
     }
@@ -889,14 +843,11 @@ void Space::create_system() {
     temp_ = std::make_unique<JPH::TempAllocatorImplWithMallocFallback>(megabytes * 1024U * 1024U);
     jobs_ = std::make_unique<JPH::JobSystemSingleThreaded>(JPH::cMaxPhysicsJobs);
     system_ = std::make_unique<JPH::PhysicsSystem>();
-    // The project's limits and simulation settings.
     system_->Init(static_cast<JPH::uint>(std::max(settings_.max_bodies, 1)), 0,
                   static_cast<JPH::uint>(std::max(settings_.max_body_pairs, 8)),
                   static_cast<JPH::uint>(std::max(settings_.max_contact_constraints, 8)), layers_,
                   layers_, layers_);
     system_->SetPhysicsSettings(physics_settings(settings_));
-    // Gravity and damping are the space's own, from the areas each body is in; Jolt's gravity
-    // is the default gravity, which only soft bodies feel.
     system_->SetGravity(to_jolt(settings_.gravity_vector * settings_.gravity));
     system_->SetContactListener(&listener_);
     system_->SetSoftBodyContactListener(&listener_);
@@ -966,7 +917,6 @@ void Space::build_shape(const world::World& world, Body& body, const ShapeKey& k
         single_transform = local.transform;
         ++built;
     }
-    // A CSG root's triangles as a concave polygon shape, in the root's space.
     if (key.csg != nullptr && !key.csg->empty()) {
         world::Collider3D faces;
         faces.shape = "concave_polygon";
@@ -981,8 +931,6 @@ void Space::build_shape(const world::World& world, Body& body, const ShapeKey& k
             ++built;
         }
     }
-    // A BlockMap3D's cells' shapes, each added to its octant's body: cells of
-    // the same item share each built shape.
     if (key.grid != nullptr) {
         std::vector<std::pair<const world::Collider3D*, JPH::RefConst<JPH::Shape>>> shapes;
         for (std::size_t i = 0; i < key.grid->size(); ++i) {
@@ -1013,8 +961,6 @@ void Space::build_shape(const world::World& world, Body& body, const ShapeKey& k
             ++built;
         }
     }
-    // Models' collision, as the shapes of a static body, placed where
-    // the entities drawing them are.
     for (const ShapeKey::Model& model : key.models) {
         for (const world::Collider3D& part : *model.shapes) {
             const BuiltShape made = detail::build_shape(part, settings_);
@@ -1033,7 +979,6 @@ void Space::build_shape(const world::World& world, Body& body, const ShapeKey& k
             ++built;
         }
     }
-    // An Terrain3D's heights, as a height field.
     if (key.terrain != nullptr) {
         const BuiltShape made = detail::build_terrain_shape(*key.terrain, key.terrain_scale,
                                                             key.terrain_centered, settings_);
@@ -1096,10 +1041,8 @@ void Space::create_body(Body& body, const world::Affine3D& global, const world::
     settings.mUserData = reinterpret_cast<std::uint64_t>(&body); // NOLINT
     settings.mFriction = body.friction;
     settings.mRestitution = body.bounce;
-    // Damping is the space's, before each step.
     settings.mLinearDamping = 0.0F;
     settings.mAngularDamping = 0.0F;
-    // So is gravity: Jolt's applies to soft bodies only.
     settings.mGravityFactor = 0.0F;
     settings.mMaxLinearVelocity = settings_.max_linear_velocity;
     settings.mMaxAngularVelocity = settings_.max_angular_velocity;
@@ -1108,7 +1051,6 @@ void Space::create_body(Body& body, const world::Affine3D& global, const world::
     if (body.kind == Kind::Area) {
         settings.mIsSensor = true;
     } else if (body.kind != Kind::Static) {
-        // Rigid bodies freeze and thaw, so every moving body keeps what a dynamic one needs.
         settings.mAllowDynamicOrKinematic = true;
         settings.mOverrideMassProperties = JPH::EOverrideMassProperties::MassAndInertiaProvided;
         float mass = 1.0F;
@@ -1163,7 +1105,6 @@ void Space::sync_body(world::World& world, const world::Tree3D& tree, entt::enti
                                                    {},
                                                    {}}
                                           : fields_of(registry, entity, kind);
-    // A physics material overrides the body's own friction and bounce.
     float density = 0.0F;
     float strength = 0.0F;
     std::string surface;
@@ -1181,8 +1122,6 @@ void Space::sync_body(world::World& world, const world::Tree3D& tree, entt::enti
     if (kind == Kind::Bone) {
         const auto link = bone_links_.find(entity);
         bone_mode = link != bone_links_.end() ? link->second.mode : world::PhysicalBoneMode::Static;
-        // A bone its simulator leaves out is
-        // in no layer and sees none.
         if (bone_mode == world::PhysicalBoneMode::Off) {
             fields.layer = 0;
             fields.mask = 0;
@@ -1261,7 +1200,6 @@ void Space::sync_body(world::World& world, const world::Tree3D& tree, entt::enti
             box.Encapsulate(jolt->GetWorldSpaceBounds());
             wake_in(box);
         }
-        // The mass follows the shape.
         body.rigid_key.mass = -1.0F;
     }
 
@@ -1286,12 +1224,9 @@ void Space::sync_body(world::World& world, const world::Tree3D& tree, entt::enti
     body.constant_linear_velocity = fields.constant_linear_velocity;
     body.constant_angular_velocity = fields.constant_angular_velocity;
 
-    // Rigid bodies and physical bones: how Jolt moves them, and the velocities and sleep an
-    // edit gives them.
     const auto update_motion = [&](const RigidKey& key, Vec3 linear_velocity, Vec3 angular_velocity,
                                    bool asleep) {
         if (key != body.rigid_key) {
-            // An anchor field holds a dynamic body as a kinematic one until it lets go.
             const JPH::EMotionType motion = body.anchored && key.motion == JPH::EMotionType::Dynamic
                                                 ? JPH::EMotionType::Kinematic
                                                 : key.motion;
@@ -1359,11 +1294,9 @@ void Space::sync_body(world::World& world, const world::Tree3D& tree, entt::enti
     body.placed = global;
     if ((kind == Kind::Animatable && registry.get<MovingBody3D>(entity).sync_to_physics) ||
         (kind == Kind::Bone && bone_mode == world::PhysicalBoneMode::Follow)) {
-        // Moved during the step, so it pushes what is in its way.
         body.target = placed.transform;
         return;
     }
-    // Anything else jumps there, as an edit puts it.
     const JPH::AABox before = jolt->GetWorldSpaceBounds();
     const bool dynamic = jolt->IsDynamic();
     interface.SetPositionAndRotation(
@@ -1384,8 +1317,6 @@ void Space::sync(world::World& world) {
 
 void Space::sync(world::World& world, const world::Tree3D& tree) {
     entt::registry& registry = world.ecs();
-    // CSG roots with use_collision and GridMaps with shapes, unless the entity is a body of its
-    // own; a BlockMap3D that is a CSG root too is left to the CSG.
     std::vector<scene3d::CsgBody> csg = scene3d::csg_bodies(world, tree);
     std::erase_if(csg, [&](const scene3d::CsgBody& body) {
         return kind_of(registry, body.entity).has_value();
@@ -1396,7 +1327,6 @@ void Space::sync(world::World& world, const world::Tree3D& tree) {
                std::ranges::any_of(
                    csg, [&](const scene3d::CsgBody& root) { return root.entity == body.entity; });
     });
-    // Foliage3Ds whose instances block, as GridMaps' cells do.
     for (scene3d::GridBody& body : scene3d::foliage_bodies(world)) {
         if (!kind_of(registry, body.entity).has_value() &&
             std::ranges::none_of(
@@ -1413,8 +1343,6 @@ void Space::sync(world::World& world, const world::Tree3D& tree) {
                    return grid.entity == body.entity;
                });
     });
-    // MeshInstance3Ds whose models have collision, unless they are bodies or a body's children
-    // that it takes them from, or scene3d makes a body of them otherwise.
     std::vector<scene3d::ModelBody> models = scene3d::model_bodies(world);
     std::erase_if(models, [&](const scene3d::ModelBody& body) {
         const entt::entity parent = tree.transform_parent(body.entity);
@@ -1453,9 +1381,6 @@ void Space::sync(world::World& world, const world::Tree3D& tree) {
         made.push_back(body.entity);
     }
     remove_stale(world, made);
-    // New bodies are made in the same order on every machine: by kind, then in each
-    // component's storage order, then CSG roots in tree order, then GridMaps and HTerrains in
-    // the order they were made, then models in Model3D's storage order.
     const auto each = [&]<typename Component>(Kind kind) {
         for (const entt::entity entity : registry.view<Component>()) {
             if (kind_of(registry, entity) == kind) {
@@ -1469,7 +1394,6 @@ void Space::sync(world::World& world, const world::Tree3D& tree) {
     each.template operator()<StaticBody3D>(Kind::Static);
     each.template operator()<Zone3D>(Kind::Area);
     each.template operator()<SimulatedBone3D>(Kind::Bone);
-    // A CSG root collides as a static body with no physics material: friction 1, no bounce.
     for (scene3d::CsgBody& body : csg) {
         const MadeShape shape{.layer = body.layer,
                               .mask = body.mask,
@@ -1496,7 +1420,6 @@ void Space::sync(world::World& world, const world::Tree3D& tree) {
                               .model = nullptr};
         sync_body(world, tree, body.entity, Kind::Static, &shape);
     }
-    // An Terrain3D collides as a static body of its heights, as HTerrainCollider's.
     for (scene3d::TerrainBody& body : terrains) {
         const MadeShape shape{.layer = body.layer,
                               .mask = body.mask,
@@ -1510,8 +1433,6 @@ void Space::sync(world::World& world, const world::Tree3D& tree) {
                               .model = nullptr};
         sync_body(world, tree, body.entity, Kind::Static, &shape);
     }
-    // A model's collision makes a static body with these defaults: layer and mask 1, friction 1,
-    // no bounce.
     for (scene3d::ModelBody& body : models) {
         const MadeShape shape{.layer = 1,
                               .mask = 1,
@@ -1609,7 +1530,6 @@ void Space::pre_step(const world::World& world, float seconds) {
     const JPH::BodyLockInterfaceNoLock& locks = system_->GetBodyLockInterfaceNoLock();
     pre_step_joints(seconds);
 
-    // Impulses queued since the last step; each is applied when it's called.
     for (const Impulse& impulse : impulses_) {
         const Body* target = body(impulse.entity);
         const JPH::Body* jolt =
@@ -1665,12 +1585,11 @@ void Space::pre_step(const world::World& world, float seconds) {
         }
         if (!jolt->IsActive()) {
             if (own->constant_force == Vec3{} && own->constant_torque == Vec3{}) {
-                continue; // asleep: it keeps its contacts, as Jolt reports none for it
+                continue;
             }
             interface.ActivateBody(body->id);
         }
         body->contacts.clear();
-        // Damping first, then gravity, then the constant forces.
         const AreaForces forces = this->forces(world, *body, from_jolt_place(jolt->GetPosition()));
         body->gravity = forces.gravity * own->gravity_scale;
         body->total_linear_damp =
@@ -1705,7 +1624,6 @@ void Space::read_back(world::World& world, const world::Tree3D& tree) {
         }
         moved.push_back(body.get());
     }
-    // Parents first, so a body inside another is placed in its parent's new space.
     const auto depth = [&](const Body* body) {
         std::size_t count = 0;
         for (entt::entity up = tree.transform_parent(body->entity);
@@ -1724,7 +1642,6 @@ void Space::read_back(world::World& world, const world::Tree3D& tree) {
             transform.position = global.origin;
             transform.rotation = world::euler(global);
         } else {
-            // The body's own transform puts it there.
             const Vec3 scale = body->shape_key.scale;
             world::Affine3D scaled_global = global;
             scaled_global.x = global.x * scale.x;
@@ -1747,8 +1664,6 @@ void Space::read_back(world::World& world, const world::Tree3D& tree) {
             bone.linear_velocity = body->linear_velocity;
             bone.angular_velocity = body->angular_velocity;
         }
-        // The body keeps the transform the components give, rounding and all, so the next sync
-        // doesn't take the rounding for a move.
         body->placed = tree.global(body->entity);
     }
 }
@@ -1773,7 +1688,6 @@ void Space::move_characters(world::World& world, const world::Tree3D& tree, floa
                                      : tree.global(parent).inverse().apply(global.origin);
             character_body.placed = tree.global(entity);
         }
-        // Its Jolt body follows during the next step, pushing what is in its way.
         character_body.target = unscale(character_body.placed).transform;
     }
 }
@@ -1849,7 +1763,6 @@ void Space::step(world::World& world, float seconds) {
                                                  .health = 0.0F,
                                                  .breaks = true});
         } else if (const Body* made = body(entity); made != nullptr && made->strength > 0.0F) {
-            // Its material's strength, when it sets no threshold of its own.
             breakable_.emplace(entity, Breakable{.threshold = made->strength,
                                                  .damage = 1.0F,
                                                  .health = 0.0F,
@@ -1900,7 +1813,6 @@ void Space::step(world::World& world, float seconds) {
             }
         }
     }
-    // What kill fields reached goes, as Chaos's kill fields remove particles.
     for (const entt::entity entity : std::exchange(doomed_, {})) {
         if (world.valid(entity)) {
             world.emit("field_killed", world.id_of(entity));
@@ -1947,7 +1859,6 @@ void Space::emit_events(world::World& world) {
         return back(id) || back(other);
     };
     for (const auto& pair : touching_) {
-        // Nothing reports for an entity that is gone.
         if (!now.contains(pair) && !replaced(pair) && world.find(std::get<0>(pair)) != entt::null) {
             emit(pair, false);
         }
@@ -1979,7 +1890,6 @@ world::MemoryPart Space::memory() const {
                    {"joints", joints_.size()},
                    {"soft_bodies", soft_bodies_.size()}};
     if (system_ != nullptr) {
-        // What Jolt allocated for every space in the process; a session or game has one.
         part.bytes = g_jolt_bytes.load();
         part.counts["active"] = system_->GetNumActiveBodies(JPH::EBodyType::RigidBody);
     }
@@ -2004,8 +1914,6 @@ Contacts Space::contacts(const world::World& world, entt::entity entity) const {
         }
     } else {
         if (target->kind == Kind::Character) {
-            // What its last move slid along, and the floor (or wall) it found, which a resting
-            // character finds by snapping rather than by moving.
             out.bodies = target->touching;
             if (target->platform != entt::null) {
                 out.bodies.push_back(target->platform);
@@ -2034,4 +1942,4 @@ Contacts Space::contacts(const world::World& world, entt::entity entity) const {
     return out;
 }
 
-} // namespace slash::physics3d::detail
+}

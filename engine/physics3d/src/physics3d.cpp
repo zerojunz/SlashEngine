@@ -46,7 +46,6 @@ json::Value number_property(std::string_view description, double fallback) {
     return property;
 }
 
-// The Jolt settings: numbers with their range, whole numbers and switches.
 struct NumberSetting {
     const char* name;
     float Settings::*field;
@@ -136,8 +135,6 @@ constexpr SwitchSetting kSwitchSettings[] = {
      "shapes."},
 };
 
-// What a query sees: bodies, areas or both, on the mask's layers,
-// less the excluded entities.
 class QueryFilters final : public JPH::BroadPhaseLayerFilter,
                            public JPH::ObjectLayerFilter,
                            public JPH::BodyFilter {
@@ -167,7 +164,6 @@ private:
     const QueryFilter* filter_;
 };
 
-// The space with its Jolt system up to date, or nullptr if it has no bodies.
 Space* synced(world::World& world) {
     Space* space = find_space(world);
     if (space == nullptr) {
@@ -177,7 +173,6 @@ Space* synced(world::World& world) {
     return space->system() != nullptr ? space : nullptr;
 }
 
-// Entities by ID, each once, at most max of them.
 std::vector<entt::entity> sorted(const world::World& world, std::vector<entt::entity> entities,
                                  std::size_t max) {
     std::sort(entities.begin(), entities.end(),
@@ -189,7 +184,6 @@ std::vector<entt::entity> sorted(const world::World& world, std::vector<entt::en
     return entities;
 }
 
-// The entities of the bodies hit, in the order Jolt found them.
 template <typename Hits>
 std::vector<entt::entity> entities_of(const Space& space, const Hits& hits) {
     std::vector<entt::entity> out;
@@ -204,7 +198,7 @@ std::vector<entt::entity> entities_of(const Space& space, const Hits& hits) {
     return out;
 }
 
-} // namespace
+}
 
 json::Value settings_schema() {
     const Settings defaults;
@@ -338,27 +332,22 @@ void install(world::World& world, const Settings& settings) {
     }
     auto space = std::make_shared<Space>(settings);
     world.ecs().ctx().emplace<std::shared_ptr<Space>>(space);
-    world.add_reset([space](world::World& /*world*/) { space->reset(); });
-    // Soft bodies feel the wind, whose gusts keep time.
+    world.add_reset([space](world::World& ) { space->reset(); });
     world::add_wind_system(world);
-    // Soft bodies' meshes draw where their points are.
     scene3d::set_soft_body_source(world,
-                                  [space](const world::World& /*world*/, entt::entity entity)
+                                  [space](const world::World& , entt::entity entity)
                                       -> std::shared_ptr<const scene3d::SoftBodyPose> {
                                       const detail::SoftBody* soft = space->soft_body(entity);
                                       return soft != nullptr ? soft->pose : nullptr;
                                   });
-    // Hair draws where its guides are.
     world::install_hair(world);
-    world::set_hair_source_3d(world, [space](const world::World& /*world*/, entt::entity entity) {
+    world::set_hair_source_3d(world, [space](const world::World& , entt::entity entity) {
         return space->hair_strands(entity);
     });
-    // Fluids pour round and push its bodies.
     world::set_fluid_host_3d(world, detail::fluid_host(space));
-    // Water measures its shores against what doesn't move.
     world::set_water_host_3d(world, detail::water_host(world));
     world.add_memory_source("physics3d",
-                            [space](const world::World& /*world*/) { return space->memory(); });
+                            [space](const world::World& ) { return space->memory(); });
     world.add_system(
         "physics3d",
         [space](world::World& w, double tick_seconds) {
@@ -418,7 +407,6 @@ std::vector<entt::entity> overlap_shape(world::World& world, const world::Collid
     if (built.shape == nullptr) {
         return {};
     }
-    // The shape at its transform, from its center of mass.
     const auto affine = [](Vec3 at, Vec3 turn) {
         world::Transform3D transform;
         transform.position = at;
@@ -450,7 +438,6 @@ std::optional<Vec3> closest_point(world::World& world, entt::entity entity, Vec3
     if (body == nullptr) {
         return std::nullopt;
     }
-    // GJK from the point to each convex shape, at most 32 of them.
     class Shapes final : public JPH::TransformedShapeCollector {
     public:
         void AddHit(const JPH::TransformedShape& shape) override {
@@ -461,7 +448,6 @@ std::optional<Vec3> closest_point(world::World& world, entt::entity entity, Vec3
         }
         std::vector<JPH::TransformedShape> hits;
     };
-    // Read before the shapes are collected: clang-analyzer can't tell the body keeps its shape.
     const JPH::RVec3 position = body->GetPosition();
     const JPH::TransformedShape body_shape = body->GetTransformedShape();
     Shapes shapes;
@@ -573,7 +559,6 @@ std::optional<RayHit> Space::cast_ray(Vec3 from, Vec3 to, const QueryFilter& fil
     if (system_ == nullptr || from == to) {
         return std::nullopt;
     }
-    // The ray does not hit from inside.
     const QueryFilters filters(*this, filter);
     const JPH::RRayCast ray(to_jolt_place(from), to_jolt(to - from));
     JPH::RayCastSettings settings;
@@ -594,7 +579,6 @@ std::optional<RayHit> Space::cast_ray(Vec3 from, Vec3 to, const QueryFilter& fil
     }
     const JPH::RVec3 position = ray.GetPointOnRay(hit.mFraction);
     JPH::Vec3 normal = body->GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, position);
-    // If we got a back-face normal we need to flip it.
     if (normal.Dot(ray.mDirection) > 0.0F) {
         normal = -normal;
     }
@@ -610,8 +594,6 @@ std::optional<Vec3i> Space::grid_cell(const Body& body, const JPH::SubShapeID& i
     if (!body.generated || body.shape_key.grid == nullptr) {
         return std::nullopt;
     }
-    // Scaling and placing a shape keep its sub-shape IDs, so the compound under them names the
-    // part, as its user data.
     const JPH::Shape* shape = body.shape.GetPtr();
     while (shape->GetType() == JPH::EShapeType::Decorated) {
         shape = static_cast<const JPH::DecoratedShape*>(shape)->GetInnerShape();
@@ -628,6 +610,6 @@ std::optional<Vec3i> Space::grid_cell(const Body& body, const JPH::SubShapeID& i
     return (*body.shape_key.grid)[*part].cell;
 }
 
-} // namespace detail
+}
 
-} // namespace slash::physics3d
+}

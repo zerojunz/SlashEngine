@@ -1,6 +1,3 @@
-// vfx.play, vfx.state, vfx.check and vfx.preview, over .vfx.json recipes
-// (slash/world/vfx.hpp): play one where it is wanted, read what is playing, check recipes
-// against their budgets and run one on a stage of its own, sampled as numbers.
 #include "slash/world/vfx.hpp"
 
 #include "procedural.hpp"
@@ -49,7 +46,6 @@ json::Value cost_value(const world::VfxCost& cost) {
     return out;
 }
 
-// The file's name without its folder and suffix: "fx/explosion.vfx.json" is "explosion".
 std::string stem_of(std::string_view path) {
     if (const std::size_t slash = path.rfind('/'); slash != std::string_view::npos) {
         path.remove_prefix(slash + 1);
@@ -66,7 +62,6 @@ std::string stem_of(std::string_view path) {
     return out.empty() ? "vfx" : out;
 }
 
-// The recipe at a path, or the reply to fail with.
 Result<std::shared_ptr<const world::VfxRecipe>> recipe_at(Session& session,
                                                           const std::string& path) {
     auto text = session.read_project_file(path);
@@ -79,7 +74,6 @@ Result<std::shared_ptr<const world::VfxRecipe>> recipe_at(Session& session,
     return world::load_vfx(session.world(), path);
 }
 
-// ---- vfx.play ----
 
 Reply vfx_play(Session& session, const json::Value& params) {
     world::World& world = session.world();
@@ -201,7 +195,6 @@ Reply vfx_play(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- vfx.state ----
 
 struct EffectView {
     std::string recipe;
@@ -223,7 +216,6 @@ json::Value effect_state(const world::World& world, entt::entity entity, const E
     }
     const world::VfxRecipe& recipe = *loaded.value();
     out["finished"] = !recipe.loop && view.time >= recipe.duration;
-    // The detail it plays at, as the system works it out from the current camera.
     float distance = 0.0F;
     if (view.flat) {
         const world::Tree2D tree(world);
@@ -317,9 +309,7 @@ Reply vfx_state(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- vfx.check ----
 
-// What a recipe's layers name that the world doesn't know, and what can never play.
 std::vector<std::string> recipe_warnings(const world::World& world, const world::VfxRecipe& recipe,
                                          const json::Value& parameters) {
     std::vector<std::string> warnings;
@@ -461,7 +451,6 @@ Reply vfx_check(Session& session, const json::Value& params) {
         }
         paths.push_back(given->as_string());
     }
-    // The world's effects: those whose recipe is missing, broken or of the other dimension.
     json::Array problems;
     const auto check_effect = [&](entt::entity entity, const std::string& recipe, bool flat) {
         if (params.find("recipe") == nullptr && std::ranges::find(paths, recipe) == paths.end() &&
@@ -501,9 +490,7 @@ Reply vfx_check(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- vfx.preview ----
 
-// What a stage shows at one moment, summed over the effect's parts.
 json::Value sample_of(const world::World& world, entt::entity effect, bool flat, double t) {
     const auto& ecs = world.ecs();
     const std::string_view id = world.id_of(effect);
@@ -585,7 +572,6 @@ Reply vfx_preview(Session& session, const json::Value& params) {
     const float distance = params.find("distance") != nullptr
                                ? static_cast<float>(params.find("distance")->as_double())
                                : 0.0F;
-    // When to look: each layer's start and the effect's end, unless times are given.
     std::vector<double> times;
     if (const json::Value* given = params.find("times"); given != nullptr) {
         for (const json::Value& t : given->as_array()) {
@@ -659,7 +645,6 @@ Reply vfx_preview(Session& session, const json::Value& params) {
         v.parameters = own;
         ecs.emplace<world::VisualEffect3D>(effect, std::move(v));
         world::Transform3D place;
-        // Back along z and a little up, looking at the effect.
         const real_t back = std::max<real_t>(static_cast<real_t>(distance), 4.0F);
         place.position = {0.0F, back * 0.25F, back};
         place.rotation = {-0.245F, 0.0F, 0.0F};
@@ -680,7 +665,6 @@ Reply vfx_preview(Session& session, const json::Value& params) {
     bool captured_done = capture == nullptr;
     json::Value captured_size;
     const auto record_events = [&]() {
-        // What this step emitted, which the world hands systems on the next.
         for (const world::Event& event : world.event_queues().next) {
             if (event.kind == "vfx_started" || event.kind == "vfx_finished" ||
                 event.kind == "vfx_failed") {
@@ -699,7 +683,6 @@ Reply vfx_preview(Session& session, const json::Value& params) {
         world.step(kTick);
         t = static_cast<double>(tick + 1) * kTick;
         record_events();
-        // The step that ends at or just past each time is when it is looked at.
         while (next < times.size() && times[next] <= t + 1e-9) {
             samples.emplace_back(sample_of(world, effect, flat, times[next]));
             ++next;
@@ -747,7 +730,7 @@ Reply vfx_preview(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-} // namespace
+}
 
 void register_vfx_commands(Registry& registry) {
     {
@@ -852,4 +835,4 @@ void register_vfx_commands(Registry& registry) {
     }
 }
 
-} // namespace slash::command
+}

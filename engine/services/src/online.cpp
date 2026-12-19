@@ -26,7 +26,6 @@ constexpr std::array<std::string_view, 4> kStatuses{"logged_out", "logging_in", 
                                                     "failed"};
 constexpr std::array<std::string_view, 2> kAccess{"public", "invite_only"};
 
-// The game's view of the online service.
 struct OnlineState {
     OnlineStatus status = OnlineStatus::LoggedOut;
     std::string player_id;
@@ -39,7 +38,6 @@ struct OnlineState {
     OnlineTestSettings test_settings;
 };
 
-// Reports made with no backend, given at the next tick.
 struct OnlineHolder {
     std::unique_ptr<OnlineBackend> backend;
     std::shared_ptr<OnlineReports> reports = std::make_shared<OnlineReports>();
@@ -53,7 +51,6 @@ const OnlineState* state_of(const world::World& world) {
     return world.ecs().ctx().find<OnlineState>();
 }
 
-// The test backend: an in-memory lobby service, ticked by poll.
 class TestOnline final : public OnlineBackend {
 public:
     explicit TestOnline(OnlineTestSettings settings) : settings_(std::move(settings)) {
@@ -79,7 +76,6 @@ public:
 
     [[nodiscard]] std::string_view name() const override { return "test"; }
 
-    // The test service logs the player in at once (use_test_online), so start reports nothing.
     void start(const std::shared_ptr<OnlineReports>& reports) override { reports_ = reports; }
 
     void poll() override {
@@ -109,7 +105,6 @@ public:
             lobby.members.push_back(me());
             store_.push_back(lobby);
             reports_->lobby_joined(lobby);
-            // Made-up players join one by one.
             int wait = 0;
             for (const std::string& joiner : settings_.joiners) {
                 wait += std::max(settings_.join_ticks, 1);
@@ -170,7 +165,6 @@ public:
             std::erase_if(lobby->members,
                           [](const LobbyMember& each) { return each.id == kTestPlayer; });
             if (lobby->owner == kTestPlayer) {
-                // The owner leaving closes a lobby the test service made for them.
                 std::erase_if(store_, [&](const Lobby& each) { return each.id == id; });
             }
             reports_->lobby_left(id, "left");
@@ -237,8 +231,6 @@ public:
                 reports_->lobby_failed(id, "no lobby has that ID");
                 return;
             }
-            // Muting someone is the local player's own choice: the lobby the service keeps
-            // doesn't change, only the copies reported to them.
             muted_[id + "/" + player] = muted;
             reports_->lobby_updated(seen(*lobby));
         });
@@ -263,7 +255,6 @@ private:
         return member;
     }
 
-    // A lobby as the local player sees it, with the members they muted.
     [[nodiscard]] Lobby seen(const Lobby& lobby) const {
         Lobby out = lobby;
         for (LobbyMember& member : out.members) {
@@ -300,7 +291,6 @@ private:
         reports_->lobby_updated(seen(*lobby));
     }
 
-    // A made-up player joins a lobby the player made, if there is room.
     void arrive(const std::string& id, const std::string& name) {
         Lobby* lobby = find(id);
         if (lobby == nullptr || !has_me(*lobby) ||
@@ -315,7 +305,6 @@ private:
         talk(*lobby);
     }
 
-    // Talkers in a voice lobby with the player start talking a tick later.
     void talk(const Lobby& lobby) {
         if (!lobby.voice) {
             return;
@@ -379,7 +368,6 @@ const LobbyMember* member_of(const Lobby& lobby, std::string_view id) {
     return it != lobby.members.end() ? &*it : nullptr;
 }
 
-// Announces who joined and left between two views of a lobby.
 void diff_members(world::World& world, OnlineState& state, const Lobby& before,
                   const Lobby& after) {
     for (const LobbyMember& member : after.members) {
@@ -444,7 +432,6 @@ void apply(world::World& world, OnlineState& state, OnlineReport& report) {
         const Lobby before = *known;
         *known = std::move(report.lobby);
         if (member_of(*known, state.player_id) == nullptr && !state.player_id.empty()) {
-            // The owner removed the player.
             const std::string id = known->id;
             std::erase_if(state.lobbies, [&](const Lobby& each) { return each.id == id; });
             json::Value data;
@@ -537,8 +524,6 @@ void begin(world::World& world, OnlineState& state, std::unique_ptr<OnlineBacken
     }
 }
 
-// Runs the test service, with the player logged in at once (or refused), so sessions see no
-// login events.
 void begin_test(world::World& world, OnlineState& state) {
     begin(world, state, std::make_unique<TestOnline>(state.test_settings));
     if (state.test_settings.accept_login) {
@@ -551,7 +536,6 @@ void begin_test(world::World& world, OnlineState& state) {
     }
 }
 
-// The backend to send a request to, once the player is logged in.
 Result<OnlineBackend*> ready(world::World& world) {
     const OnlineState* state = state_of(world);
     if (state == nullptr) {
@@ -589,7 +573,6 @@ Result<void> check_value(std::string_view key, const json::Value& value, bool al
     return {};
 }
 
-// The joined lobby a request is about, or why there is none.
 Result<const Lobby*> in_lobby(const world::World& world, std::string_view id) {
     const OnlineState* state = state_of(world);
     const auto it = std::ranges::find(state->lobbies, id, &Lobby::id);
@@ -600,10 +583,8 @@ Result<const Lobby*> in_lobby(const world::World& world, std::string_view id) {
     return &*it;
 }
 
-} // namespace
+}
 
-// ---------------------------------------------------------------------------------------------
-// Reports
 
 void OnlineReports::add(OnlineReport report) {
     const std::scoped_lock lock(mutex_);
@@ -618,7 +599,7 @@ OnlineReport report_of(OnlineReport::Kind kind) {
     return report;
 }
 
-} // namespace
+}
 
 void OnlineReports::logged_in(std::string_view player_id, std::string_view name) {
     OnlineReport report = report_of(OnlineReport::Kind::LoggedIn);
@@ -684,8 +665,6 @@ std::vector<OnlineReport> OnlineReports::take() {
     return std::exchange(queue_, {});
 }
 
-// ---------------------------------------------------------------------------------------------
-// Names
 
 std::string_view online_status_name(OnlineStatus status) {
     return kStatuses[static_cast<std::size_t>(status)];
@@ -704,8 +683,6 @@ std::optional<LobbyAccess> parse_access(std::string_view name) {
     return std::nullopt;
 }
 
-// ---------------------------------------------------------------------------------------------
-// Worlds
 
 namespace detail {
 
@@ -720,14 +697,13 @@ void install_online(world::World& world) {
         if (state == nullptr) {
             return;
         }
-        // A test service starts over; a real one keeps its login and lobbies.
         if (state->test) {
             begin_test(in_world, *state);
         }
         state->events.clear();
     });
     world.add_system(
-        "online", [](world::World& in_world, double /*tick_seconds*/) { run(in_world); },
+        "online", [](world::World& in_world, double ) { run(in_world); },
         {.doc = "Hands what the online backend reported about the player's login, lobbies and "
                 "voice rooms to the game as events.",
          .priority = -799});
@@ -746,7 +722,7 @@ void set_online_backend(world::World& world, std::unique_ptr<OnlineBackend> back
     }
 }
 
-} // namespace detail
+}
 
 void use_test_online(world::World& world, OnlineTestSettings settings) {
     OnlineState* state = state_of(world);
@@ -1029,4 +1005,4 @@ json::Value online_state_json(const world::World& world) {
     return out;
 }
 
-} // namespace slash::services
+}

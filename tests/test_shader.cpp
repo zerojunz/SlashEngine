@@ -12,7 +12,6 @@
 #include <doctest/doctest.h>
 
 #if defined(_WIN32)
-// Windows' HLSL compiler, which the Direct3D 12 device compiles a game's shaders with.
 #include "../engine/render/src/hlsl_compiler.hpp"
 #endif
 
@@ -62,7 +61,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// Each error in a material document, as "path: message".
 std::vector<std::string> errors(std::string_view text) {
     std::vector<std::string> out;
     for (const json::ValidationError& error : canvas::validate_material(parse(text))) {
@@ -82,7 +80,6 @@ canvas::CanvasMaterial material(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// Reads files from a map, as a project folder would.
 slash::world::FileReader reader(const std::map<std::string, std::string, std::less<>>& files) {
     return [&files](std::string_view path) -> slash::Result<std::string> {
         const auto it = files.find(path);
@@ -103,8 +100,6 @@ bool near(const Color& a, const Color& b) {
     return true;
 }
 
-// The lowercase names canvas.hlsl declares where a shader's code can see them: its globals,
-// functions and uniform buffers' fields.
 std::vector<std::string> canvas_globals() {
     auto text = slash::platform::read_file(std::string(SLASH_TEST_DATA_DIR) +
                                            "/../../engine/render/shaders/canvas.hlsl");
@@ -112,7 +107,7 @@ std::vector<std::string> canvas_globals() {
     const std::regex declaration(
         R"(^\s*(?:static const )?[A-Za-z_][A-Za-z0-9_<>]*\s+([a-z_][a-z0-9_]*)\s*[\[;:=(])");
     std::vector<std::string> names;
-    std::vector<char> blocks; // 'c' a uniform buffer, 's' a struct, 'f' anything else
+    std::vector<char> blocks;
     std::istringstream lines(text.value());
     std::string line;
     while (std::getline(lines, line)) {
@@ -139,8 +134,6 @@ std::vector<std::string> canvas_globals() {
     return names;
 }
 
-// "" when every pixel of got is within 3 of want in each channel, but for a few along edges,
-// where the devices' positions can differ in the last bits; else the first that differ.
 std::string images_match(const render::Image& got, const render::Image& want) {
     REQUIRE(got.width == want.width);
     REQUIRE(got.height == want.height);
@@ -174,9 +167,8 @@ std::string images_match(const render::Image& got, const render::Image& want) {
     return differ <= kEdgePixels ? "" : std::to_string(differ) + " pixels differ; " + first;
 }
 
-} // namespace
+}
 
-// ---- Compiling ----
 
 TEST_CASE("a game's shader compiles for every backend and the CPU") {
     const render::ShaderSource source{.path = "shaders/sway.hlsl",
@@ -195,21 +187,18 @@ void fragment() {
     const render::CompiledShader shader = compiled(source);
     CHECK_FALSE(shader.spirv_vertex.empty());
     CHECK_FALSE(shader.spirv_fragment.empty());
-    CHECK(shader.spirv_vertex.front() == 0x07230203U); // SPIR-V's magic number
+    CHECK(shader.spirv_vertex.front() == 0x07230203U);
     CHECK(shader.msl_vertex.find("vs_main") != std::string::npos);
     CHECK(shader.msl_fragment.find("fs_main") != std::string::npos);
     CHECK(shader.glsl_vertex.starts_with("#version 300 es"));
     CHECK(shader.glsl_fragment.find("precision highp float;") != std::string::npos);
-    // The GL device binds textures and varyings by these names.
     CHECK(shader.glsl_fragment.find("texture1") != std::string::npos);
     CHECK(shader.glsl_vertex.find("v_uv") != std::string::npos);
-    // WebGPU's WGSL keeps SDL's bind groups, with each sampler 8 bindings after its texture.
     CHECK(shader.wgsl_vertex.find("@vertex") != std::string::npos);
     CHECK(shader.wgsl_vertex.find("@group(1u) @binding(1u)") != std::string::npos);
     CHECK(shader.wgsl_fragment.find("@fragment") != std::string::npos);
     CHECK(shader.wgsl_fragment.find("@group(2u) @binding(1u) var") != std::string::npos);
     CHECK(shader.wgsl_fragment.find("@group(2u) @binding(9u) var") != std::string::npos);
-    // Direct3D 12's HLSL names the game's file in its line directives.
     CHECK(shader.hlsl.find("#line 1 \"shaders/sway.hlsl\"") != std::string::npos);
     CHECK_FALSE(shader.cpu_vertex.empty());
     CHECK_FALSE(shader.cpu_fragment.empty());
@@ -218,8 +207,6 @@ void fragment() {
     CHECK_FALSE(shader.normal_map_used);
     CHECK_FALSE(shader.specular_used);
 
-    // With no vertex(), the CPU has no vertex module; NORMAL_MAP or SPECULAR_SHININESS anywhere
-    // makes lights use them.
     const render::CompiledShader lit =
         compiled({.path = "lit.hlsl",
                   .code = "void fragment() {\n    NORMAL_MAP = float3(1.0, 0.5, 0.5);\n"
@@ -228,8 +215,6 @@ void fragment() {
     CHECK(lit.cpu_vertex.empty());
     CHECK(lit.normal_map_used);
     CHECK(lit.specular_used);
-    // Neither function draws the texture times the vertex color; comments and strings don't
-    // count.
     const render::CompiledShader plain = compiled(
         {.path = "plain.hlsl", .code = "// void fragment() { NORMAL_MAP = 1.0; }\n", .params = {}});
     CHECK(plain.cpu_vertex.empty());
@@ -240,12 +225,10 @@ TEST_CASE("shader errors name the game's file and line") {
     CHECK(error_of({.path = "shaders/bad.hlsl",
                     .code = "void fragment() {\n    COLOR = colr;\n}\n",
                     .params = {}}) == "shaders/bad.hlsl:2: 'colr' : unknown variable");
-    // A function that doesn't fit the code around it says so.
     const std::string wrong = error_of(
         {.path = "shaders/bad.hlsl", .code = "void fragment(float4 c) {\n}\n", .params = {}});
     CHECK(wrong.starts_with("shaders/bad.hlsl: "));
     CHECK(wrong.find("fragment() and vertex() take nothing and return void") != std::string::npos);
-    // A param the code uses wrongly.
     CHECK(error_of({.path = "a.hlsl",
                     .code = "void fragment() {\n\n    COLOR = amount.xyzw;\n}\n",
                     .params = {{.name = "amount", .components = 1, .slot = 0}}})
@@ -286,8 +269,6 @@ TEST_CASE("param names the code around a shader takes are reserved, and the rest
         CHECK_FALSE(render::shader_name_reserved(name));
     }
 
-    // Every other lowercase name in the code around a shader compiles as a param. Params go 31
-    // to a shader, the most it takes.
     const shader_compiler::Wrapped wrapped =
         shader_compiler::wrap({.path = "probe.hlsl", .code = "", .params = {}});
     std::set<std::string> free;
@@ -325,7 +306,6 @@ TEST_CASE("param names the code around a shader takes are reserved, and the rest
     }
 }
 
-// A shader that takes a derivative after discarding some pixels, as HLSL allows.
 render::CompiledShader sway() {
     return compiled({.path = "shaders/sway.hlsl",
                      .code = "void vertex() {\n    VERTEX.x += offset;\n}\n"
@@ -336,8 +316,6 @@ render::CompiledShader sway() {
 }
 
 TEST_CASE("WGSL takes derivatives where HLSL does") {
-    // WGSL refuses derivatives in control flow that can differ between pixels, such as after a
-    // discard, unless the check is off.
     const render::CompiledShader shader = sway();
     CHECK(shader.wgsl_fragment.find("diagnostic(off, derivative_uniformity)") != std::string::npos);
     CHECK(shader.wgsl_fragment.find("dpdx") != std::string::npos);
@@ -353,7 +331,6 @@ TEST_CASE("a game's shader compiles with Windows' HLSL compiler") {
 }
 #endif
 
-// ---- Materials ----
 
 TEST_CASE("a shader material gives its params slots in name order and the time the last constant") {
     const canvas::CanvasMaterial dissolve = material(R"({
@@ -396,7 +373,6 @@ TEST_CASE("a shader material gives its params slots in name order and the time t
     CHECK(source.params[3] ==
           render::ShaderSource::Param{.name = "offset", .components = 2, .slot = 2});
 
-    // A sprite's params and the time go in their constants, and its textures in their slots.
     auto instance = canvas::instantiate(dissolve, {{"amount", json::Value(0.75)}}, 2.5);
     REQUIRE(instance.ok());
     CHECK(instance.value().shader == "shaders/dissolve.hlsl");
@@ -421,7 +397,6 @@ TEST_CASE("shader material mistakes point at the bad value") {
     CHECK(first_error(R"({"format": 1, "params": {"length": {"type": "float"}}, )" + shader +
                       "}") == "/params/length: \"length\" is taken in shaders, by HLSL or the "
                               "code around the shader; name the param something else");
-    // A texture's sampler is named after it.
     CHECK(first_error(R"({"format": 1, "params": {"normal": {"type": "texture"}}, )" + shader + "}")
               .starts_with("/params/normal: \"normal\" is taken"));
     CHECK(first_error(R"({"format": 1, "params": {"normal": {"type": "float"}}, )" + shader +
@@ -463,7 +438,6 @@ TEST_CASE("check_material_shader compiles a material's shader and reports each e
           std::vector<std::string>{"/shader: shaders/bad.hlsl:2: 'tnt' : unknown variable"});
     CHECK(check("shaders/gone.hlsl") ==
           std::vector<std::string>{"/shader: no file shaders/gone.hlsl"});
-    // Graph materials have no shader to check.
     CHECK(canvas::check_material_shader(parse(R"({"format": 1})"), reader(files)).empty());
 }
 
@@ -479,13 +453,11 @@ TEST_CASE("compiled shaders go into material files with the backends asked for, 
     const canvas::CanvasMaterial everything = material(json::write(doc));
     REQUIRE(everything.compiled != nullptr);
     CHECK(*everything.compiled == shader);
-    // The file's code is used as it is: there is nothing to read or compile.
     const std::map<std::string, std::string, std::less<>> none;
     auto found = canvas::compile_material_shader(everything, reader(none));
     REQUIRE(found.ok());
     CHECK(found.value() == everything.compiled);
 
-    // Metal only: the CPU's modules are always kept.
     doc["compiled"] = canvas::compiled_shader_json(
         shader, {.spirv = false, .msl = true, .glsl = false, .hlsl = false});
     CHECK(doc.find("compiled")->find("spirv_fragment") == nullptr);
@@ -524,7 +496,6 @@ void fragment() {
     })");
     auto instance = canvas::instantiate(cut, {}, 2.0);
     REQUIRE(instance.ok());
-    // A shader that isn't compiled can't run.
     const std::array<std::array<float, 2>, 3> uvs{{{0.1F, 0.5F}, {0.6F, 0.5F}, {0.9F, 0.5F}}};
     const render::Image ramp{.width = 2, .height = 1, .pixels = {255, 255, 0, 255, 0, 255, 0, 255}};
     const render::Image sprite{
@@ -546,11 +517,9 @@ void fragment() {
                                    uvs, images);
     REQUIRE_MESSAGE(colors.ok(), (colors.ok() ? "" : colors.error().message));
     REQUIRE(colors.value().size() == 3);
-    // Yellow, then green, from the ramp; the time is 2 and the sprite 4 wide.
     CHECK(near(colors.value()[0], {1.0F, 0.5F, 0.45F, 0.5F}));
     CHECK(near(colors.value()[1], {0.0F, 0.5F, 0.45F, 0.5F}));
     CHECK(colors.value()[2] == Color{});
-    // A sprite's param moves the cut.
     auto wide = canvas::instantiate(cut, {{"cut", json::Value(1.0)}}, 2.0);
     REQUIRE(wide.ok());
     wide.value().compiled = shader.value();
@@ -560,7 +529,6 @@ void fragment() {
     CHECK(near(colors.value()[2], {0.0F, 0.5F, 0.45F, 0.5F}));
 }
 
-// ---- Devices ----
 
 TEST_CASE("every device draws a game's shader as the software device does") {
     const render::CompiledShader shader =
@@ -591,7 +559,6 @@ void fragment() {
                       {.name = "offset", .components = 1, .slot = 2},
                       {.name = "ramp", .components = 0, .slot = 1},
                   }});
-    // A checker of two grays, and a ramp from dark to light that repeats.
     std::vector<std::uint8_t> checker;
     for (std::uint32_t y = 0; y < 4; ++y) {
         for (std::uint32_t x = 0; x < 4; ++x) {
@@ -620,9 +587,9 @@ void fragment() {
         render::Material material;
         material.shader = made.value();
         material.program.constants.assign(render::cpu_shader::kConstants, {});
-        material.program.constants[0] = {0.8F, 0.8F, 0.8F, 0.8F};     // cut
-        material.program.constants[1] = {1.2F, 1.0F, 0.9F, 1.0F};     // gain
-        material.program.constants[2] = {6.25F, 6.25F, 6.25F, 6.25F}; // offset
+        material.program.constants[0] = {0.8F, 0.8F, 0.8F, 0.8F};
+        material.program.constants[1] = {1.2F, 1.0F, 0.9F, 1.0F};
+        material.program.constants[2] = {6.25F, 6.25F, 6.25F, 6.25F};
         material.program.constants[render::kShaderTimeConstant] = {1.5F, 0.0F, 0.0F, 0.0F};
         material.textures[0] = {.texture = ramp_texture.value(), .repeat = true};
         const std::array<std::uint8_t, 4> tint{255, 200, 220, 255};
@@ -644,8 +611,6 @@ void fragment() {
         REQUIRE(image.ok());
         if (!software) {
             software = image.value();
-            // The software device drew it: the top left is the checker times the tint, the
-            // ramp and the gain, plus the time; the bottom leans right, and the right is cut.
             const auto at = [&](std::uint32_t x, std::uint32_t y) {
                 const std::size_t i = ((std::size_t{y} * 32) + x) * 4;
                 return Rgba{software->pixels[i], software->pixels[i + 1], software->pixels[i + 2],
@@ -653,14 +618,13 @@ void fragment() {
             };
             CHECK(at(1, 1) == Rgba{0, 0, 0, 255});
             CHECK(at(4, 4) != Rgba{0, 0, 0, 255});
-            CHECK(at(4, 28) == Rgba{0, 0, 0, 255});  // leaned away
-            CHECK(at(24, 28) != Rgba{0, 0, 0, 255}); // leaned in
-            CHECK(at(21, 4) == Rgba{0, 0, 0, 255});  // cut
+            CHECK(at(4, 28) == Rgba{0, 0, 0, 255});
+            CHECK(at(24, 28) != Rgba{0, 0, 0, 255});
+            CHECK(at(21, 4) == Rgba{0, 0, 0, 255});
         } else {
             CHECK_MESSAGE(images_match(image.value(), *software).empty(),
                           images_match(image.value(), *software));
         }
-        // A shader no longer made can't draw.
         device->destroy_shader(made.value());
         REQUIRE(device->begin_frame({.target = target.value(), .clear = {}, .view = {}}).ok());
         CHECK_FALSE(device->draw(texture.value(), quad, material).ok());

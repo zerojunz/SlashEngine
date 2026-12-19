@@ -21,7 +21,6 @@
 namespace slash::importer::godot {
 namespace {
 
-// --- The pack (core/io/file_access_pack.cpp) ---------------------------------------------------
 
 constexpr std::string_view kPackMagic = "GDPC";
 constexpr std::uint32_t kPackDirEncrypted = 1U << 0U;
@@ -32,15 +31,15 @@ constexpr std::uint32_t kFileRemoval = 1U << 1U;
 constexpr std::uint32_t kFileDelta = 1U << 2U;
 
 struct PackFile {
-    std::string path; // without "res://"
+    std::string path;
     std::string_view data;
     std::uint32_t flags = 0;
 };
 
 struct Pack {
     std::uint32_t format = 0;
-    std::string version; // the Godot version that exported it, "4.5.0"
-    int tab_size = 4;    // the columns its GDScript tokens count a tab as
+    std::string version;
+    int tab_size = 4;
     bool embedded = false;
     std::vector<PackFile> files;
 };
@@ -52,8 +51,6 @@ std::string strip_res(std::string_view path) {
     return std::string(path);
 }
 
-// Whether a pack header starts at `at`: the magic, then a pack format and a Godot version that
-// make sense, so the magic's bytes inside an executable's code aren't taken for one.
 bool header_at(std::string_view bytes, std::size_t at) {
     if (at + 20 > bytes.size() || bytes.substr(at, 4) != kPackMagic) {
         return false;
@@ -67,9 +64,6 @@ bool header_at(std::string_view bytes, std::size_t at) {
     return format >= 1 && format <= 16 && major >= 2 && major <= 16 && minor < 100 && patch < 100;
 }
 
-// Where the pack starts, as Godot looks for it: at the start of a .pck file, at the end of an
-// executable (its size and the magic are the last 12 bytes), or in the executable's "pck"
-// section, found by its header.
 std::optional<std::size_t> find_pack(std::string_view bytes, bool& embedded) {
     embedded = false;
     if (header_at(bytes, 0)) {
@@ -117,7 +111,6 @@ Result<Pack> read_pack(std::string_view bytes) {
                           "a game made with Godot " + pack.version +
                               ": only games made with Godot 4 can be unpacked");
     }
-    // Godot 4.7 stopped counting a tab as four columns.
     pack.tab_size = major == 4 && minor <= 6 ? 4 : 1;
     if (pack.format > 4) {
         return make_error(ErrorCode::InvalidArgument, "pack format " + std::to_string(pack.format) +
@@ -142,17 +135,17 @@ Result<Pack> read_pack(std::string_view bytes) {
     if (pack.format >= 3) {
         reader.seek(static_cast<std::size_t>(reader.u64() + *start));
     } else {
-        reader.skip(std::size_t{16} * 4); // reserved
+        reader.skip(std::size_t{16} * 4);
     }
     const std::uint32_t count = reader.u32();
     for (std::uint32_t i = 0; i < count && reader.ok(); ++i) {
         std::string_view path = reader.bytes(reader.u32());
         if (const std::size_t end = path.find('\0'); end != std::string_view::npos) {
-            path = path.substr(0, end); // paths are padded with zeros
+            path = path.substr(0, end);
         }
         const std::uint64_t offset = reader.u64() + file_base;
         const std::uint64_t size = reader.u64();
-        reader.skip(16); // MD5
+        reader.skip(16);
         const std::uint32_t file_flags = reader.u32();
         if ((file_flags & kFileRemoval) != 0) {
             continue;
@@ -172,11 +165,9 @@ Result<Pack> read_pack(std::string_view bytes) {
     return pack;
 }
 
-// --- Textures (scene/resources/compressed_texture.cpp, core/io/image.cpp) ----------------------
 
 enum class DataFormat : std::uint8_t { Image, Png, Webp, BasisUniversal };
 
-// Image::Format values a texture is read from, which the file stores in 32 bits.
 // NOLINTNEXTLINE(performance-enum-size)
 enum ImageFormat : std::uint32_t {
     kL8 = 0,
@@ -202,8 +193,6 @@ std::array<std::uint8_t, 3> rgb565(std::uint16_t color) {
             expand(color & 0x1FU, 5)};
 }
 
-// One 4x4 block of BC1 colors, as RGBA into `out` (16 pixels). BC2 and BC3 blocks always use
-// four colors.
 void decode_bc1(const std::uint8_t* block, bool four_colors, std::uint8_t* out) {
     const auto c0 = static_cast<std::uint16_t>(block[0] | (block[1] << 8U));
     const auto c1 = static_cast<std::uint16_t>(block[2] | (block[3] << 8U));
@@ -236,7 +225,6 @@ void decode_bc1(const std::uint8_t* block, bool four_colors, std::uint8_t* out) 
     }
 }
 
-// A BC3 block's alpha, into `out`'s alpha bytes.
 void decode_bc3_alpha(const std::uint8_t* block, std::uint8_t* out) {
     std::array<int, 8> alphas{};
     alphas[0] = block[0];
@@ -304,7 +292,6 @@ Result<render::Image> block_pixels(std::string_view data, std::uint32_t width, s
     return image;
 }
 
-// Raw pixels of the first mipmap in one of Godot's formats, as RGBA.
 Result<render::Image> raw_pixels(std::string_view data, std::uint32_t width, std::uint32_t height,
                                  std::uint32_t format) {
     std::size_t pixel_size = 0;
@@ -398,20 +385,19 @@ Result<render::Image> decode_webp(std::string_view data) {
     return image;
 }
 
-// A CompressedTexture2D file (.ctex) as a PNG file.
 Result<std::string> texture_png(std::string_view bytes) {
     ByteReader reader(bytes);
     if (reader.bytes(4) != "GST2") {
         return make_error(ErrorCode::InvalidArgument, "not a compressed texture (GST2)");
     }
-    reader.skip(4); // version
+    reader.skip(4);
     const std::uint32_t width = reader.u32();
     const std::uint32_t height = reader.u32();
-    reader.skip(std::size_t{4} * 5); // data format bits, mipmap limit, reserved
+    reader.skip(std::size_t{4} * 5);
     const std::uint32_t data_format = reader.u32();
     const std::uint32_t image_width = reader.u16();
     const std::uint32_t image_height = reader.u16();
-    reader.skip(4); // mipmaps
+    reader.skip(4);
     const std::uint32_t format = reader.u32();
     if (!reader.ok()) {
         return make_error(ErrorCode::InvalidArgument, "the texture is cut short");
@@ -427,7 +413,7 @@ Result<std::string> texture_png(std::string_view bytes) {
             image = decode_webp(data);
         } else {
             if (data.starts_with("PNG ")) {
-                data.remove_prefix(4); // Godot's own prefix
+                data.remove_prefix(4);
             }
             image = render::decode_image(data);
         }
@@ -440,7 +426,6 @@ Result<std::string> texture_png(std::string_view bytes) {
     if (!image) {
         return image.error();
     }
-    // Block-compressed images are padded to whole blocks; the texture keeps its own size.
     render::Image& pixels = image.value();
     if (width > 0 && height > 0 && width <= pixels.width && height <= pixels.height &&
         (width < pixels.width || height < pixels.height)) {
@@ -456,7 +441,6 @@ Result<std::string> texture_png(std::string_view bytes) {
     return render::encode_png(pixels);
 }
 
-// --- Sounds (scene/resources/audio/audio_stream_wav.cpp, modules/vorbis, modules/minimp3) ------
 
 void put_u16(std::string& out, std::uint32_t value) {
     out += static_cast<char>(value & 0xFFU);
@@ -468,19 +452,17 @@ void put_u32(std::string& out, std::uint32_t value) {
     put_u16(out, value >> 16U);
 }
 
-// A loop, as AudioStreamWAV's loop_mode (1 forward, 2 ping-pong, 3 backward) and its frames.
 struct WavLoop {
     int mode = 0;
     std::uint32_t begin = 0;
     std::uint32_t end = 0;
 };
 
-// A PCM WAV file. A loop goes in a "smpl" chunk, which Godot's importer reads back.
 std::string wav_file(std::uint32_t channels, std::uint32_t rate, std::uint32_t bits,
                      std::string_view samples, const WavLoop& loop) {
     std::string chunks = "fmt ";
     put_u32(chunks, 16);
-    put_u16(chunks, 1); // PCM
+    put_u16(chunks, 1);
     put_u16(chunks, channels);
     put_u32(chunks, rate);
     put_u32(chunks, rate * channels * bits / 8);
@@ -496,16 +478,16 @@ std::string wav_file(std::uint32_t channels, std::uint32_t rate, std::uint32_t b
         chunks += "smpl";
         put_u32(chunks, 36 + 24);
         for (int i = 0; i < 7; ++i) {
-            put_u32(chunks, 0); // manufacturer, product, period, note, pitch, SMPTE
+            put_u32(chunks, 0);
         }
-        put_u32(chunks, 1);                                         // loops
-        put_u32(chunks, 0);                                         // sampler data
-        put_u32(chunks, 0);                                         // cue point
-        put_u32(chunks, static_cast<std::uint32_t>(loop.mode - 1)); // forward, ping-pong, back
+        put_u32(chunks, 1);
+        put_u32(chunks, 0);
+        put_u32(chunks, 0);
+        put_u32(chunks, static_cast<std::uint32_t>(loop.mode - 1));
         put_u32(chunks, loop.begin);
         put_u32(chunks, loop.end);
-        put_u32(chunks, 0); // fraction
-        put_u32(chunks, 0); // play count: forever
+        put_u32(chunks, 0);
+        put_u32(chunks, 0);
     }
     std::string out = "RIFF";
     put_u32(out, static_cast<std::uint32_t>(chunks.size() + 4));
@@ -514,8 +496,6 @@ std::string wav_file(std::uint32_t channels, std::uint32_t rate, std::uint32_t b
     return out;
 }
 
-// IMA-ADPCM nibbles as AudioStreamWAV packs them (low nibble first, channels interleaved by
-// byte), as 16-bit samples.
 std::string decode_ima_adpcm(std::string_view data, std::uint32_t channels) {
     static constexpr std::array<int, 89> kSteps = {
         7,     8,     9,     10,    11,    12,    13,    14,    16,    17,    19,   21,    23,
@@ -563,12 +543,9 @@ std::string decode_ima_adpcm(std::string_view data, std::uint32_t channels) {
 struct Pcm {
     std::uint32_t channels = 0;
     std::uint32_t rate = 0;
-    std::string samples; // 16-bit
+    std::string samples;
 };
 
-// A QOA ("Quite OK Audio") file, as AudioStreamWAV's QOA format holds it, as 16-bit samples.
-// Each 64-bit slice holds a scale factor and 20 residuals of 3 bits; a sign-sign LMS filter
-// predicts each sample from the four before it.
 Result<Pcm> decode_qoa(std::string_view data) {
     ByteReader reader(data);
     reader.set_big_endian(true);
@@ -576,8 +553,6 @@ Result<Pcm> decode_qoa(std::string_view data) {
         return make_error(ErrorCode::InvalidArgument, "not a QOA sound");
     }
     const std::uint32_t total = reader.u32();
-    // Scale factor s is round((s + 1) ^ 2.75); residual q is the factor times one of these
-    // quarters, rounded away from zero.
     static constexpr std::array<int, 16> kScales = {1,   7,   21,  45,  84,   138,  211,  304,
                                                     421, 562, 731, 928, 1157, 1419, 1715, 2048};
     static constexpr std::array<int, 8> kQuarters = {3, -3, 10, -10, 18, -18, 28, -28};
@@ -588,7 +563,7 @@ Result<Pcm> decode_qoa(std::string_view data) {
         const std::uint32_t high = reader.u8();
         const std::uint32_t rate = (high << 16U) | reader.u16();
         const std::uint32_t samples = reader.u16();
-        reader.skip(2); // frame size
+        reader.skip(2);
         if (channels == 0 || (pcm.channels != 0 && channels != pcm.channels)) {
             return make_error(ErrorCode::InvalidArgument, "a QOA sound whose channels change");
         }
@@ -647,7 +622,6 @@ std::int64_t integer(const Section& section, std::string_view name, std::int64_t
                                                   : fallback;
 }
 
-// A PackedByteArray value's bytes.
 std::string bytes_of(const Value* value) {
     if (value == nullptr || !value->is_call("PackedByteArray") || value->items.empty()) {
         return {};
@@ -655,7 +629,6 @@ std::string bytes_of(const Value* value) {
     return base64_decode(value->items.front().text).value_or(std::string());
 }
 
-// An AudioStreamWAV resource (.sample) as a WAV file.
 Result<std::string> sample_wav(std::string_view bytes) {
     auto properties = read_binary_properties(bytes);
     if (!properties) {
@@ -671,7 +644,7 @@ Result<std::string> sample_wav(std::string_view bytes) {
                        .begin = static_cast<std::uint32_t>(integer(sample, "loop_begin", 0)),
                        .end = static_cast<std::uint32_t>(integer(sample, "loop_end", 0))};
     switch (format) {
-    case 0: // 8-bit, signed in Godot and unsigned in WAV files
+    case 0:
         for (char& byte : data) {
             byte = static_cast<char>(static_cast<std::uint8_t>(byte) ^ 0x80U);
         }
@@ -693,7 +666,6 @@ Result<std::string> sample_wav(std::string_view bytes) {
     }
 }
 
-// Ogg's CRC-32: polynomial 0x04C11DB7, not reflected, starting at 0.
 std::uint32_t ogg_crc(std::string_view bytes) {
     static const std::array<std::uint32_t, 256> kTable = [] {
         std::array<std::uint32_t, 256> table{};
@@ -713,12 +685,9 @@ std::uint32_t ogg_crc(std::string_view bytes) {
     return crc;
 }
 
-// An Ogg Vorbis file rebuilt from an OggPacketSequence: its pages' packets and each page's
-// granule position, as Godot's importer took them from the file. A page whose packets need more
-// than 255 lacing values is split, the packet that crosses continuing on the next.
 std::string ogg_file(const std::vector<std::vector<std::string>>& pages,
                      const std::vector<std::int64_t>& granules) {
-    constexpr std::uint32_t kSerial = 0x534C4153; // any number names the one stream
+    constexpr std::uint32_t kSerial = 0x534C4153;
     std::string out;
     std::uint32_t sequence = 0;
     const auto write_page = [&](const std::string& segments, const std::string& body,
@@ -731,7 +700,7 @@ std::string ogg_file(const std::vector<std::vector<std::string>>& pages,
         }
         put_u32(page, kSerial);
         put_u32(page, sequence++);
-        put_u32(page, 0); // the CRC, filled below
+        put_u32(page, 0);
         page += static_cast<char>(segments.size());
         page += segments;
         page += body;
@@ -744,7 +713,7 @@ std::string ogg_file(const std::vector<std::vector<std::string>>& pages,
     for (std::size_t p = 0; p < pages.size(); ++p) {
         std::string segments;
         std::string body;
-        bool continued = false; // the page starts inside a packet
+        bool continued = false;
         bool first = p == 0;
         for (std::size_t k = 0; k < pages[p].size(); ++k) {
             std::string_view packet = pages[p][k];
@@ -776,7 +745,6 @@ std::string ogg_file(const std::vector<std::vector<std::string>>& pages,
     return out;
 }
 
-// An AudioStreamOggVorbis resource (.oggvorbisstr) as an Ogg Vorbis file.
 Result<std::string> ogg_vorbis_file(std::string_view bytes) {
     auto resource = read_binary_resource(bytes);
     if (!resource) {
@@ -814,8 +782,6 @@ Result<std::string> ogg_vorbis_file(std::string_view bytes) {
     return ogg_file(pages, granules);
 }
 
-// A resource that holds its source file's bytes in `data`: AudioStreamMP3 (.mp3str) and
-// FontFile (.fontdata).
 Result<std::string> data_file(std::string_view bytes) {
     auto properties = read_binary_properties(bytes);
     if (!properties) {
@@ -828,13 +794,11 @@ Result<std::string> data_file(std::string_view bytes) {
     return data;
 }
 
-// --- The project -------------------------------------------------------------------------------
 
 bool is_binary_resource(std::string_view bytes) {
     return bytes.starts_with("RSRC") || bytes.starts_with("RSCC");
 }
 
-// The [remap] section of a .remap or .import file.
 std::optional<Section> remap_section(std::string_view text) {
     auto sections = parse_project_settings(text);
     if (!sections) {
@@ -897,8 +861,6 @@ public:
     }
 
 private:
-    // A file Godot replaced with another on export: a text scene or resource with its binary
-    // form, a script with its tokens.
     void remapped(const std::string& original, std::string_view remap) {
         const auto section = remap_section(remap);
         const std::string target = section ? strip_res(section->field_string("path")) : "";
@@ -938,7 +900,6 @@ private:
         ++scripts_from_tokens_;
     }
 
-    // A binary scene or resource as the text one it was, renaming a .scn or .res file.
     void text_resource(const std::string& original, std::string_view bytes) {
         auto resource = read_binary_resource(bytes);
         if (!resource) {
@@ -955,7 +916,6 @@ private:
         ++(scene ? scenes_ : resources_);
     }
 
-    // An asset Godot imported: its imported form turned back into a file.
     void imported(const std::string& source, std::string_view import_text) {
         const auto section = remap_section(import_text);
         if (!section) {
@@ -965,10 +925,9 @@ private:
         const std::string type = section->field_string("type");
         const std::string importer = section->field_string("importer");
         if (importer == "keep" || importer == "skip") {
-            return; // the file is in the pack as it is, or not at all
+            return;
         }
         const std::string what = type.empty() ? importer : type;
-        // A VRAM-compressed texture has one file per format (path.s3tc, path.etc2...).
         std::string target;
         for (const char* key : {"path", "path.s3tc", "path.bptc", "path.etc2", "path.astc"}) {
             const std::string path = strip_res(section->field_string(key));
@@ -1031,8 +990,6 @@ private:
             path = rename(source, path);
         }
         add(path, std::move(file.value()));
-        // The .import file keeps the UID scenes refer to the asset by. Export ends it with a
-        // zero byte, which a text file shouldn't have.
         while (import_text.ends_with('\0')) {
             import_text.remove_suffix(1);
         }
@@ -1063,8 +1020,6 @@ private:
         }
     }
 
-    // Any other file: a binary scene or resource as text, a script's tokens as source, and the
-    // rest as they are.
     void plain(const std::string& path, std::string_view data) {
         const std::string extension = extension_of(path);
         if ((extension == ".scn" || extension == ".res") && is_binary_resource(data)) {
@@ -1083,9 +1038,6 @@ private:
         }
     }
 
-    // Puts the cache's UIDs back where the project kept them: in a scene's or resource's header
-    // (export saves those under a path with no UID), and in a .uid file for scripts and other
-    // files that keep none of their own, as Godot writes.
     void write_uid_files() {
         for (const auto& [uid, original] : uids_) {
             const std::string path = renamed(original);
@@ -1106,7 +1058,6 @@ private:
         }
     }
 
-    // Points text files at the files renamed on the way out.
     void rewrite_references() {
         for (auto& [path, contents] : files_) {
             const std::string extension = extension_of(path);
@@ -1186,7 +1137,7 @@ private:
     int fonts_ = 0;
 };
 
-} // namespace
+}
 
 Result<UnpackedGame> unpack_game(std::string_view bytes) {
     auto pack = read_pack(bytes);
@@ -1196,4 +1147,4 @@ Result<UnpackedGame> unpack_game(std::string_view bytes) {
     return Unpacker(std::move(pack.value())).run();
 }
 
-} // namespace slash::importer::godot
+}

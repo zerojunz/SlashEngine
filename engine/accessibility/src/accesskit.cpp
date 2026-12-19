@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/accessibility/accesskit.hpp"
 
 #include "internal.hpp"
@@ -24,7 +23,6 @@
 namespace slash::accessibility {
 namespace {
 
-// The role map, by ui::AccessElement's names.
 accesskit_role role_of(std::string_view role) {
     static const std::unordered_map<std::string_view, accesskit_role> roles{
         {"container", ACCESSKIT_ROLE_GENERIC_CONTAINER},
@@ -51,7 +49,6 @@ accesskit_role role_of(std::string_view role) {
     return found != roles.end() ? found->second : ACCESSKIT_ROLE_UNKNOWN;
 }
 
-// The actions the controls take, by ui::accessibility_action's names.
 constexpr std::array<std::pair<std::string_view, accesskit_action>, 14> kActions{{
     {"click", ACCESSKIT_ACTION_CLICK},
     {"focus", ACCESSKIT_ACTION_FOCUS},
@@ -73,17 +70,14 @@ std::uint8_t channel(float value) {
     return static_cast<std::uint8_t>(std::lround(std::clamp(value, 0.0F, 1.0F) * 255.0F));
 }
 
-// What an adapter's handlers share with the backend: they may run on another thread.
 struct Shared {
     std::string name;
     std::mutex mutex;
-    std::vector<Request> requests;    // under mutex
-    std::atomic<bool> resend{true};   // the next update sends every node
-    std::atomic<bool> reading{false}; // activated and not deactivated
+    std::vector<Request> requests;
+    std::atomic<bool> resend{true};
+    std::atomic<bool> reading{false};
 };
 
-// The tree an adapter starts with when an assistive technology first asks: the window, busy until
-// the first update.
 accesskit_tree_update* initial_tree(void* userdata) {
     auto* shared = static_cast<Shared*>(userdata);
     shared->resend = true;
@@ -103,7 +97,6 @@ void deactivated(void* userdata) {
 }
 #endif
 
-// Queued for the next update: each action's callable is deferred.
 void action_requested(accesskit_action_request* request, void* userdata) {
     auto* shared = static_cast<Shared*>(userdata);
     if (std::optional<Request> ours = request_of(*request); ours) {
@@ -113,7 +106,6 @@ void action_requested(accesskit_action_request* request, void* userdata) {
     accesskit_action_request_free(request);
 }
 
-// What an update's factory needs: AccessKit calls it inside update_if_active.
 struct Pending {
     const world::World* world = nullptr;
     Shared* shared = nullptr;
@@ -142,7 +134,6 @@ using Adapter = accesskit_macos_subclassing_adapter;
 #elif defined(__linux__)
 using Adapter = accesskit_unix_adapter;
 #else
-// No adapter here: CMake builds AccessKit for Windows, macOS and Linux only.
 using Adapter = void;
 #endif
 
@@ -163,7 +154,6 @@ public:
         void* ns_window =
             SDL_GetPointerProperty(properties, SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr);
         if (ns_window != nullptr) {
-            // SDL gives the window, not its content view, the keyboard focus.
             static std::once_flag forwarder;
             std::call_once(forwarder, [] {
                 accesskit_macos_add_focus_forwarder_to_window_class("SDL3Window");
@@ -252,7 +242,6 @@ public:
 #elif defined(__linux__)
             accesskit_unix_adapter_update_window_focus_state(adapter_, focused);
 #else
-            // Windows' subclassing adapter follows the window's focus itself.
             (void)focused;
 #endif
         } else if (event.type == SDL_EVENT_WINDOW_MOVED || event.type == SDL_EVENT_WINDOW_RESIZED) {
@@ -263,8 +252,6 @@ public:
     [[nodiscard]] bool active() const override { return shared_->reading; }
 
 private:
-    // The viewport's units in the pixels AccessKit measures in: physical pixels on Windows and
-    // Linux, points on macOS, as the window's controls are laid out in points.
     [[nodiscard]] double window_scale() const {
 #ifdef __APPLE__
         return 1.0;
@@ -274,8 +261,6 @@ private:
 #endif
     }
 
-    // AT-SPI places the tree in the window's bounds on the screen, which X11 gives and Wayland
-    // doesn't.
     void place_window() {
 #if defined(__linux__)
         int x = 0;
@@ -303,7 +288,6 @@ private:
 #endif
     }
 
-    // Whether the system's screen reader runs; on Linux, whether AT-SPI reads.
     [[nodiscard]] bool screen_reader_running() const {
 #ifdef _WIN32
         BOOL running = FALSE;
@@ -316,13 +300,13 @@ private:
 #endif
     }
 
-    [[maybe_unused]] SDL_Window* window_ = nullptr; // unread on macOS
+    [[maybe_unused]] SDL_Window* window_ = nullptr;
     Adapter* adapter_ = nullptr;
     std::unique_ptr<Shared> shared_;
     Snapshot sent_;
 };
 
-} // namespace
+}
 
 bool available() {
     return true;
@@ -471,7 +455,6 @@ std::optional<Request> request_of(const accesskit_action_request& request) {
             out.data = json::Value(data.numeric_value);
             break;
         case ACCESSKIT_ACTION_DATA_SCROLL_UNIT:
-            // A page is what the scroll actions do with no data.
             if (data.scroll_unit == ACCESSKIT_SCROLL_UNIT_ITEM) {
                 out.data = json::Value("item");
             }
@@ -499,4 +482,4 @@ std::unique_ptr<Backend> Backend::attach(SDL_Window* window, std::string name) {
     return backend;
 }
 
-} // namespace slash::accessibility
+}

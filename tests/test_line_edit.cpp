@@ -24,9 +24,6 @@
 #include <utility>
 #include <vector>
 
-// TextField: the events, carets, selections and undo steps expected here follow it. Text is
-// drawn in a box font, every character 12 pixels wide at 20 pixels and a space 5, so where
-// clicks land is easy to work out.
 
 namespace asset = slash::asset;
 namespace command = slash::command;
@@ -40,7 +37,6 @@ using slash::Vec2;
 namespace {
 
 constexpr double kTick = 1.0 / 60.0;
-// Where a field's text starts: the default style's 4-pixel margin.
 constexpr float kLeft = 4.0F;
 constexpr float kBox = 12.0F;
 
@@ -89,7 +85,6 @@ std::string click(float x, float y, bool pressed, std::string_view extra = "") {
     }
     return out + "}";
 }
-// Mouse motion; the buttons held come from the input state.
 std::string drag(float x, float y) {
     return R"({"type": "mouse_motion", "position": [)" + number(x) + ", " + number(y) + "]}";
 }
@@ -116,8 +111,6 @@ constexpr std::string_view kCtrl = R"("ctrl": true)";
 constexpr std::string_view kShift = R"("shift": true)";
 constexpr std::string_view kCtrlShift = R"("ctrl": true, "shift": true)";
 
-// A world with the built-in components, ui and input with a PC keyboard's shortcuts, in a 400
-// x 300 viewport, and a box font.
 struct Fields {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -142,7 +135,6 @@ struct Fields {
         }
     }
 
-    // A TextField at [x, y, w, h] drawn in the box font at 20 pixels.
     entt::entity field(std::string_view id, std::array<int, 4> rect,
                        std::string_view line_edit_fields = "") {
         const entt::entity entity = world.create(id).value();
@@ -164,7 +156,6 @@ struct Fields {
         }
     }
 
-    // Queues events, steps one tick and returns that tick's UI events.
     std::string send(std::initializer_list<std::string_view> events) {
         for (const std::string_view event : events) {
             push(event);
@@ -220,7 +211,7 @@ struct Fields {
 
 using Selection = std::optional<std::pair<int, int>>;
 
-} // namespace
+}
 
 TEST_CASE("a click starts editing a TextField, and typing emits text_changed once a tick") {
     Fields f;
@@ -230,7 +221,6 @@ TEST_CASE("a click starts editing a TextField, and typing emits text_changed onc
           "mouse_entered name, focus_entered name, editing_toggled name on");
     CHECK(f.editing("name"));
     CHECK(f.send(click(40, 40, false)).empty());
-    // The platform is asked for text input and the on-screen keyboard, next to the field.
     const input::TextInput request = ui::text_input(f.world);
     CHECK(request.active);
     CHECK(request.show_keyboard);
@@ -239,21 +229,16 @@ TEST_CASE("a click starts editing a TextField, and typing emits text_changed onc
     CHECK(request.size == Vec2{300.0F, 40.0F});
     CHECK(request.caret == static_cast<int>(kLeft));
 
-    // Typed characters go in at the caret; one text_changed for the tick.
     CHECK(f.send(typed("Mira")) == R"(text_changed name "Mira")");
     CHECK(f.text("name") == "Mira");
     CHECK(f.caret("name") == 4);
     CHECK(f.view("name").caret_x == kLeft + (4.0F * kBox));
     CHECK(f.send(typed(" K")) == R"(text_changed name "Mira K")");
-    // A key with no character and no action does nothing.
     CHECK(f.tap("F5").empty());
     CHECK(f.text("name") == "Mira K");
-    // A character typed with Ctrl isn't typed: shortcuts go first, and then it is, as
-    // unhandled_key_input does.
     CHECK(f.send(R"({"type": "key", "key": "Q", "unicode": "q", "ctrl": true, "pressed": true})") ==
           R"(text_changed name "Mira Kq")");
 
-    // Clicked away, it stops editing.
     CHECK(f.send({click(380, 280, true), click(380, 280, false)}) == "mouse_exited name");
     CHECK(f.editing("name"));
     ui::release_focus(f.world);
@@ -268,7 +253,6 @@ TEST_CASE("keys move the caret, select with shift and delete characters and word
     ui::grab_focus(f.world, f.world.find("line"));
     CHECK(f.step() == "focus_entered line, editing_toggled line on");
     CHECK(f.editing("line"));
-    // The caret starts where the component has it: 0.
     CHECK(f.caret("line") == 0);
     f.tap("End");
     CHECK(f.caret("line") == 15);
@@ -279,13 +263,11 @@ TEST_CASE("keys move the caret, select with shift and delete characters and word
     CHECK(f.selection("line") == Selection{{6, 10}});
     f.tap("Right", kShift);
     CHECK(f.selection("line") == Selection{{7, 10}});
-    // Left without shift goes to the selection's start and drops it.
     f.tap("Left");
     CHECK(f.caret("line") == 7);
     CHECK(f.selection("line") == Selection{});
     f.tap("Home", kShift);
     CHECK(f.selection("line") == Selection{{0, 7}});
-    // Typing replaces the selection.
     CHECK(f.send(typed("a ")) == R"(text_changed line "a ig world")");
     CHECK(f.caret("line") == 2);
 
@@ -295,11 +277,9 @@ TEST_CASE("keys move the caret, select with shift and delete characters and word
     CHECK(f.tap("Backspace", kCtrl) == R"(text_changed line "ag ")");
     f.tap("Home");
     CHECK(f.tap("Delete", kCtrl) == R"(text_changed line " ")");
-    // Nothing left of the caret: nothing to delete.
     CHECK(f.tap("Backspace").empty());
     CHECK(f.send(typed("x")) == R"(text_changed line "x ")");
 
-    // Ctrl+A selects all; Up and Down go to the start and the end.
     f.tap("A", kCtrl);
     CHECK(f.selection("line") == Selection{{0, 2}});
     f.tap("Down");
@@ -311,7 +291,6 @@ TEST_CASE("keys move the caret, select with shift and delete characters and word
 
 TEST_CASE("characters made of several code points are one step for the caret") {
     Fields f;
-    // e and a combining acute accent; a flag of two regional indicators.
     f.field("word", {20, 20, 360, 40}, "\"text\": \"e\\u0301x\\ud83c\\uddef\\ud83c\\uddf5\"");
     ui::grab_focus(f.world, f.world.find("word"));
     f.step();
@@ -321,7 +300,6 @@ TEST_CASE("characters made of several code points are one step for the caret") {
     CHECK(f.caret("word") == 5);
     f.tap("Left");
     CHECK(f.caret("word") == 3);
-    // Backspace deletes one code point, unless backspace_deletes_composite_character_enabled.
     f.tap("End");
     f.tap("Backspace");
     CHECK(slash::to_utf32(f.text("word")).size() == 4);
@@ -341,17 +319,14 @@ TEST_CASE("undo and redo step through what each tick typed") {
     CHECK(f.tap("Z", kCtrl) == R"(text_changed line "ab")");
     CHECK(f.caret("line") == 2);
     CHECK(f.tap("Z", kCtrl) == R"(text_changed line "")");
-    // Nothing more to undo.
     CHECK(f.tap("Z", kCtrl).empty());
     CHECK(f.tap("Y", kCtrl) == R"(text_changed line "ab")");
     CHECK(f.tap("Z", kCtrlShift) == R"(text_changed line "abcd")");
     CHECK(f.tap("Z", kCtrl) == R"(text_changed line "ab")");
-    // Typing drops what could be redone.
     f.send(typed("x"));
     CHECK(f.tap("Y", kCtrl).empty());
     CHECK(f.tap("Z", kCtrl) == R"(text_changed line "ab")");
 
-    // Text set from outside starts the history again, from the text it had.
     f.set("line", R"({"TextField": {"text": "fresh", "caret_column": 5}})");
     f.tap("A", kCtrl);
     CHECK(f.selection("line") == Selection{{0, 5}});
@@ -375,11 +350,9 @@ TEST_CASE("copy, cut and paste use the clipboard, and secret fields don't copy")
     CHECK(ui::clipboard(f.world) == "two");
     f.tap("Home");
     CHECK(f.tap("V", kCtrl) == R"(text_changed line "twoone ")");
-    // Line breaks and tabs are left out of what is pasted.
     ui::set_clipboard(f.world, "a\tb\nc");
     CHECK(f.tap("V", kCtrl) == R"(text_changed line "twoabcone ")");
 
-    // A backend shares the system's clipboard.
     std::string system = "from the system";
     ui::set_clipboard_backend(f.world, {.get = [&] { return system; },
                                         .set = [&](const std::string& value) { system = value; }});
@@ -396,7 +369,6 @@ TEST_CASE("copy, cut and paste use the clipboard, and secret fields don't copy")
     CHECK(f.selection("pin") == Selection{{0, 4}});
     f.tap("C", kCtrl);
     CHECK(ui::clipboard(f.world) == "twoabcone ");
-    // Secret text shows as dots.
     const ui::Layout placed = f.layout();
     CHECK(placed.label(f.world.find("pin"))->source == "••••");
 }
@@ -423,7 +395,6 @@ TEST_CASE("Enter submits and stops editing, Escape stops editing, Enter starts a
     CHECK(f.tap("Enter") == R"(text_submitted chat "hi", editing_toggled chat off)");
     CHECK_FALSE(f.editing("chat"));
     CHECK(ui::focus_owner(f.world) == f.world.find("chat"));
-    // Not editing, typing does nothing; Enter starts editing again.
     CHECK(f.send(typed("x")).empty());
     CHECK(f.tap("Enter") == "editing_toggled chat on");
     CHECK(f.tap("Escape") == "editing_toggled chat off");
@@ -432,7 +403,6 @@ TEST_CASE("Enter submits and stops editing, Escape stops editing, Enter starts a
     f.set("chat", R"({"TextField": {"keep_editing_on_text_submit": true}})");
     CHECK(f.tap("Enter") == R"(text_submitted chat "hi")");
     CHECK(f.editing("chat"));
-    // Made read only, it stops editing.
     f.set("chat", R"({"TextField": {"editable": false}})");
     CHECK(f.step() == "editing_toggled chat off");
     CHECK(f.tap("Enter").empty());
@@ -444,17 +414,14 @@ TEST_CASE("Tab starts editing the TextField it focuses; arrow keys only focus it
     f.set("ok", R"({"Widget": {"offset_left": 20, "offset_top": 80, "offset_right": 120,
                                 "offset_bottom": 120}, "Button": {"text": "OK"}})");
     f.field("name", {20, 20, 300, 40});
-    // Focus moves between the controls of one tree.
     REQUIRE(f.world.create("form"));
     f.set("form", R"({"Widget": {"children": ["name", "ok"]}})");
     ui::grab_focus(f.world, f.world.find("ok"));
     f.step();
     CHECK(f.tap("Up") == "focus_exited ok, focus_entered name");
     CHECK_FALSE(f.editing("name"));
-    // Not editing, Down moves focus on.
     CHECK(f.tap("Down") == "focus_exited name, focus_entered ok");
     CHECK(f.tap("Tab") == "focus_exited ok, focus_entered name, editing_toggled name on");
-    // Editing, Up and Down move the caret, and Tab moves focus on.
     CHECK(f.tap("Down").empty());
     CHECK(f.tap("Tab") == "focus_exited name, editing_toggled name off, focus_entered ok");
 }
@@ -467,23 +434,17 @@ TEST_CASE("an input method's text shows at the caret until it commits") {
     f.tap("End");
     f.tap("Left", kShift);
     CHECK(f.selection("name") == Selection{{1, 2}});
-    // Composition replaces the selection and shows at the caret, underlined.
     CHECK(f.send(ime("かな", "[0, 2]")) == R"(text_changed name "a")");
     CHECK(ui::ime_text(f.world, f.world.find("name")) == "かな");
     CHECK(f.text("name") == "a");
     const ui::Layout placed = f.layout();
     CHECK(placed.label(f.world.find("name"))->source == "aかな");
-    // No caret while part of it is being converted: a thin underline under the composition and
-    // a thick one under that part.
     CHECK(placed.overlays.at(f.world.find("name")).size() == 2);
-    // Keys belong to the input method while it composes.
     CHECK(f.tap("Left").empty());
     CHECK(f.caret("name") == 1);
-    // It commits: the composition ends and the text comes as typed characters.
     CHECK(f.send({ime(""), typed("仮名")}) == R"(text_changed name "a仮名")");
     CHECK(ui::ime_text(f.world, f.world.find("name")).empty());
     CHECK(f.caret("name") == 3);
-    // Focus lost while composing commits what was composed.
     f.send(ime("か"));
     ui::release_focus(f.world);
     CHECK(f.step() ==
@@ -493,27 +454,20 @@ TEST_CASE("an input method's text shows at the caret until it commits") {
 TEST_CASE("clicks place the caret; double clicks select words and triple clicks all") {
     Fields f;
     f.field("line", {20, 20, 360, 40}, R"("text": "hello world")");
-    // "hello world": a box of 12 pixels a letter, 5 for the space; a click goes to the nearer
-    // side of the character it hits.
     const auto at = [](float x) { return 20.0F + kLeft + x; };
     f.send({click(at(2.0F * kBox + 2.0F), 40, true), click(at(2.0F * kBox + 2.0F), 40, false)});
     CHECK(f.caret("line") == 2);
     f.send({click(at(2.0F * kBox + 8.0F), 40, true), click(at(2.0F * kBox + 8.0F), 40, false)});
     CHECK(f.caret("line") == 3);
-    // Past the end, the end.
     f.send({click(370, 40, true), click(370, 40, false)});
     CHECK(f.caret("line") == 11);
-    // Shift-click selects from the caret.
     f.send({click(at(1.0F), 40, true, kShift), click(at(1.0F), 40, false, kShift)});
     CHECK(f.selection("line") == Selection{{0, 11}});
-    // A click drops it; a drag selects. (A press on the selection and a drag would drag its
-    // text instead, as test_ui_drag.cpp checks.)
     f.send({click(at(1.0F), 40, true), click(at(1.0F), 40, false)});
     CHECK(f.selection("line") == Selection{});
     f.send(
         {click(at(1.0F), 40, true), drag(at(3.0F * kBox), 40), click(at(3.0F * kBox), 40, false)});
     CHECK(f.selection("line") == Selection{{0, 3}});
-    // A double click selects the word, a third click everything.
     const float second = at((5.0F * kBox) + 5.0F + (2.0F * kBox) + 1.0F);
     f.send({click(second, 40, true), click(second, 40, false)});
     f.send({click(second, 40, true, R"("double_click": true)"), click(second, 40, false)});
@@ -521,7 +475,6 @@ TEST_CASE("clicks place the caret; double clicks select words and triple clicks 
     CHECK(f.caret("line") == 11);
     f.send({click(second, 40, true), click(second, 40, false)});
     CHECK(f.selection("line") == Selection{{0, 11}});
-    // Long after a double click, a click is a click.
     f.send({click(second, 40, true, R"("double_click": true)"), click(second, 40, false)});
     for (int i = 0; i < 40; ++i) {
         f.step();
@@ -538,7 +491,6 @@ TEST_CASE("select_all_on_focus selects when the click is let go; the clear butto
     CHECK(f.selection("search") == Selection{});
     f.send(click(40, 40, false));
     CHECK(f.selection("search") == Selection{{0, 5}});
-    // The clear button is a 16-pixel icon at the right, inside the margin.
     const float button = 20.0F + 360.0F - 4.0F - 8.0F;
     CHECK(f.send(click(button, 40, true)).empty());
     CHECK(f.send(click(button, 40, false)) == R"(text_changed search "")");
@@ -548,7 +500,6 @@ TEST_CASE("select_all_on_focus selects when the click is let go; the clear butto
 
 TEST_CASE("long text scrolls to keep the caret in view") {
     Fields f;
-    // Room for 10 boxes between the margins.
     f.field("long", {20, 20, 128, 40}, R"("text": "abcdefghijklmnopqrstuvwxyz")");
     ui::grab_focus(f.world, f.world.find("long"));
     f.step();
@@ -562,7 +513,6 @@ TEST_CASE("long text scrolls to keep the caret in view") {
     CHECK(view.visible_start == 16);
     CHECK(view.visible_end == 26);
     CHECK(view.caret_x == kLeft + 120.0F);
-    // The caret stays where it is, and the text with it, until it would leave.
     f.tap("Left");
     CHECK(f.view("long").scroll_offset == view.scroll_offset);
     f.tap("Home");
@@ -582,27 +532,23 @@ TEST_CASE("a TextField draws its box, focus, selection, text, caret and blinking
     f.step();
     f.tap("A", kCtrl);
     placed = f.layout();
-    // The style box, the focus box and the selection; then the caret over the text.
     CHECK(placed.boxes.at(line).size() == 3);
     CHECK(placed.overlays.at(line).size() == 1);
     const ui::LabelText& label = *placed.label(line);
     CHECK(label.selected_start == 0);
     CHECK(label.selected_end == 5);
     CHECK(placed.label(line)->pens.front() == Vec2{kLeft, 10.0F + 16.0F});
-    // The caret blinks every 0.65 seconds, 39 ticks from when editing started.
     for (int i = 0; i < 36; ++i) {
         f.step();
     }
     CHECK(f.layout().overlays.contains(line));
     f.step();
     CHECK_FALSE(f.layout().overlays.contains(line));
-    // Moving it shows it again; dropping the selection doesn't.
     f.tap("Right");
     CHECK_FALSE(f.layout().overlays.contains(line));
     f.tap("Left");
     CHECK(f.layout().overlays.contains(line));
 
-    // Empty, it shows its placeholder in its color; read only, its text greyed.
     f.set("line", R"({"TextField": {"text": "", "placeholder_text": "Name"}})");
     placed = f.layout();
     CHECK(placed.label(line)->source == "Name");
@@ -672,7 +618,7 @@ struct Session {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("input.inject types into a TextField, and ui.layout and ui.clipboard report it") {
     Session s;

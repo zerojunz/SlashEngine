@@ -56,7 +56,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// A world with physics, the npc and perception systems, and the events it emits.
 struct Scene {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -82,7 +81,6 @@ struct Scene {
         return entity;
     }
 
-    // The perception events about an entity, as "kind source".
     std::vector<std::string> heard_of(std::string_view entity) {
         std::vector<std::string> out;
         for (const world::Event& event : events) {
@@ -114,11 +112,10 @@ struct Scene {
 
 using Names = std::vector<std::string>;
 
-} // namespace
+}
 
 TEST_CASE("a perceiver sees sources in front of it, near enough, with nothing in the way") {
     Scene scene;
-    // A guard at the origin looking along -z, and a player 10 meters in front of it.
     const entt::entity guard =
         scene.create("guard", R"({"Transform3D": {}, "Perceiver": {"sight_angle": 45}})");
     const entt::entity player = scene.create(
@@ -130,11 +127,9 @@ TEST_CASE("a perceiver sees sources in front of it, near enough, with nothing in
     CHECK(scene.senses(guard).known[0].sense == "sight");
     CHECK(scene.senses(guard).known[0].age == 0.0F);
     CHECK(npc::check_sight(scene.world, guard, player).sees);
-    // Still seen: no new event.
     scene.world.step(kTick);
     CHECK(scene.heard_of("guard").empty());
 
-    // Out to the side, past 45 degrees: lost, then remembered for memory seconds.
     scene.move(player, {9.0F, 0.0F, -5.0F});
     scene.world.step(kTick);
     CHECK(scene.heard_of("guard") == Names{"perception_lost player"});
@@ -144,7 +139,6 @@ TEST_CASE("a perceiver sees sources in front of it, near enough, with nothing in
     scene.run(5.1);
     CHECK(scene.senses(guard).known.empty());
 
-    // Too far to notice at 16 meters, but once noticed kept in sight out to 18.
     scene.move(player, {0.0F, 0.0F, -16.0F});
     scene.world.step(kTick);
     CHECK(scene.heard_of("guard").empty());
@@ -155,7 +149,6 @@ TEST_CASE("a perceiver sees sources in front of it, near enough, with nothing in
     scene.world.step(kTick);
     CHECK(scene.heard_of("guard") == Names{"perception_seen player"});
 
-    // A wall in between hides it.
     scene.move(player, {0.0F, 0.0F, -10.0F});
     scene.create("wall", R"({"Transform3D": {"position": [0, 1.5, -5]}, "StaticBody3D": {},
                              "Collider3D": {"shape": "box", "size": [4, 3, 0.5]}})");
@@ -168,7 +161,6 @@ TEST_CASE("a perceiver sees sources in front of it, near enough, with nothing in
     scene.world.step(kTick);
     CHECK(scene.heard_of("guard") == Names{"perception_seen player"});
 
-    // Groups it doesn't notice, and invisible sources, aren't seen.
     scene.senses(guard).groups = {"intruder"};
     scene.world.step(kTick);
     CHECK(scene.heard_of("guard") == Names{"perception_lost player"});
@@ -187,7 +179,6 @@ TEST_CASE("a perceiver hears noises within its hearing range times their loudnes
     const entt::entity thief =
         scene.create("thief", R"({"Transform3D": {"position": [0, 0, 15]}, "PerceptionSource":
                      {"group": "intruder", "visible": false}})");
-    // Behind it and 15 meters off: too far for a noise of loudness 1, near enough for 2.
     npc::make_noise(scene.world, {.position = {0.0F, 0.0F, 15.0F}, .maker = thief});
     scene.world.step(kTick);
     CHECK(scene.heard_of("guard").empty());
@@ -200,7 +191,6 @@ TEST_CASE("a perceiver hears noises within its hearing range times their loudnes
     CHECK(heard->group == "intruder");
     CHECK(heard->strength == 2.0F);
     CHECK(heard->position.z == doctest::Approx(15.0));
-    // Its own noises it doesn't hear, nor 2D ones.
     npc::make_noise(scene.world, {.position = {}, .maker = guard});
     npc::make_noise(scene.world, {.position = {1.0F, 0.0F, 0.0F}, .flat = true});
     scene.world.step(kTick);
@@ -226,14 +216,12 @@ TEST_CASE("an NPC's brain gets what it senses as facts and walks to it") {
     const entt::entity player = scene.create(
         "player", R"({"Transform3D": {"position": [0, 0, -8]}, "PerceptionSource": {}})");
     scene.world.ecs().get<world::PerceptionSource>(player).visible = false;
-    // A noise to its right: it walks there.
     npc::make_noise(scene.world, {.position = {6.0F, 0.0F, 0.0F}});
     scene.run(0.2);
     CHECK(scene.world.ecs().get<world::NpcAgent>(guard).goal == "search");
     scene.run(3.5);
     CHECK(scene.world.ecs().get<world::Transform3D>(guard).position.x ==
           doctest::Approx(6.0).epsilon(0.1));
-    // The player shows itself ahead: it runs at it.
     scene.world.ecs().get<world::Transform3D>(guard).position = {};
     scene.world.ecs().get<world::PerceptionSource>(player).visible = true;
     scene.run(0.2);
@@ -251,7 +239,6 @@ TEST_CASE("2D perceivers see along +x, turned with the entity") {
         "player", R"({"Transform2D": {"position": [100, 0]}, "PerceptionSource": {}})");
     scene.world.step(kTick);
     CHECK(scene.heard_of("guard") == Names{"perception_seen player"});
-    // Turned a quarter, it looks along +y and no longer sees it.
     scene.world.ecs().get<world::Transform2D>(guard).rotation = 1.5707964F;
     scene.world.step(kTick);
     CHECK(scene.heard_of("guard") == Names{"perception_lost player"});

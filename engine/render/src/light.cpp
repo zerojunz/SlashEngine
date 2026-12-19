@@ -1,11 +1,9 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/render/light.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <numbers>
 
-// Keep in step with the lighting in shaders/material.hlsl.
 namespace slash::render {
 namespace {
 
@@ -29,7 +27,6 @@ Float3 normalize3(const Float3& a) {
     return {a[0] / size, a[1] / size, a[2] / size};
 }
 
-// 2D normal lighting: Lambert, plus Blinn-Phong with a specular map.
 Float3 light_normal(const Float3& light_vec, const Float3& normal, const Float4& base,
                     const Float4& light_color, const std::optional<Float4>& specular) {
     const float n_dot_l = std::max(0.0F, dot3(normal, light_vec));
@@ -55,7 +52,6 @@ Float3 light_normal(const Float3& light_vec, const Float3& normal, const Float4&
     return out;
 }
 
-// From 0 to 1: how much of the filter's samples an occluder hides the position from.
 float shadow_amount(const Light& light, std::array<float, 2> position, const ShadowTexel& texel) {
     const ShadowCoord coord = shadow_coord(light, position);
     const bool wrap = light.kind == LightKind::Point;
@@ -86,7 +82,7 @@ float shadow_amount(const Light& light, std::array<float, 2> position, const Sha
     return hidden / static_cast<float>((2 * taps) + 1);
 }
 
-} // namespace
+}
 
 std::string_view light_mode_name(LightMode mode) {
     return kLightModes.at(static_cast<std::size_t>(mode));
@@ -238,4 +234,4 @@ std::array<float, 4> shade(std::span<const Light> lights, const std::array<float
     return color;
 }
 
-} // namespace slash::render
+}

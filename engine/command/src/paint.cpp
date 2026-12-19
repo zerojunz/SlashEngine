@@ -1,6 +1,3 @@
-// paint.edit, paint.bake and paint.preview: paint stacks (.paint.json, slash/procedural/paint.hpp)
-// changed, baked into a material's textures and drawn, as text and numbers; and texture.check's
-// checks of them.
 
 #include "slash/procedural/paint.hpp"
 
@@ -44,7 +41,6 @@ double rounded(double v) {
     return std::round(v * 1000.0) / 1000.0;
 }
 
-// A stack's file, read from the project (staged text first).
 struct StackFile {
     std::optional<std::string> text;
     json::Value doc;
@@ -81,12 +77,10 @@ std::optional<Reply> read_stack(Session& session, const std::string& path, std::
     return std::nullopt;
 }
 
-// Where a stack's textures and material go: beside it, named after it.
 std::string stem_of(std::string_view path) {
     return std::string(path.substr(0, path.size() - procedural::kPaintSuffix.size()));
 }
 
-// A stack ready to compile: what it extends merged in, and what it paints on.
 struct Prepared {
     json::Value resolved;
     procedural::PaintSurface surface;
@@ -108,8 +102,6 @@ Result<render::Image> read_image(Session& session, const std::string& path) {
     return procedural::decode_texture(path, *text);
 }
 
-// What a stack paints on. write lets the model's mesh maps bake into their folder, as
-// model.bake_maps writes them; without it a bake the folder doesn't hold stays in memory.
 Result<Prepared> prepare(Session& session, const json::Value& doc, bool write) {
     Prepared out;
     auto resolved = procedural::resolve_paint(doc, graph_reader(session), &out.files);
@@ -214,7 +206,6 @@ Result<Prepared> prepare(Session& session, const json::Value& doc, bool write) {
     p.part_names = low.part_names;
     p.material_names = low.material_names;
     out.texel_density = s.texel_density;
-    // Points masks reach by name: each part's middle, then each node's origin.
     std::vector<std::array<float, 6>> boxes(
         low.part_names.size(),
         {std::numeric_limits<float>::max(), std::numeric_limits<float>::max(),
@@ -249,14 +240,12 @@ Result<Prepared> prepare(Session& session, const json::Value& doc, bool write) {
         }
     }
 
-    // The mesh maps its masks read, baked as model.bake_maps bakes every map, so a bake of the
-    // model at this size serves both.
     const std::vector<std::string> needs = procedural::paint_needs(stack);
     const json::Value* high = stack.find("high");
     std::vector<std::string> wanted;
     for (const std::string& map : needs) {
         if ((map == "height" || map == "normal") && high == nullptr) {
-            continue; // flat without a high model
+            continue;
         }
         wanted.push_back(map);
     }
@@ -308,7 +297,6 @@ Result<Prepared> prepare(Session& session, const json::Value& doc, bool write) {
     return out;
 }
 
-// A stack baked: its compiled form and each output's image (textures, then masks).
 struct Baked {
     procedural::CompiledPaint compiled;
     std::vector<render::Image> images;
@@ -329,7 +317,6 @@ Result<Baked> bake(Session& session, const Prepared& prepared, const json::Objec
     return Baked{std::move(compiled).value(), std::move(images).value()};
 }
 
-// The numbers a bake returns: each texture's measures and each mask's coverage.
 void summarize(const Baked& baked, const Prepared& prepared, json::Value& result) {
     json::Value outputs = json::Object{};
     for (std::size_t i = 0; i < baked.compiled.outputs.size(); ++i) {
@@ -358,7 +345,6 @@ json::Object overrides_of(const json::Value& params) {
     return {};
 }
 
-// Reads a stack file and checks it against the paint schema.
 std::optional<Reply> read_valid_stack(Session& session, const std::string& path, StackFile& read) {
     if (auto failed = read_stack(session, path, "/path", false, read)) {
         return failed;
@@ -372,15 +358,12 @@ std::optional<Reply> read_valid_stack(Session& session, const std::string& path,
     return std::nullopt;
 }
 
-// A failure from a stack's errors: the pointer into it, or the param.
 Reply stack_error(const std::string& file, std::string_view at, const Error& error) {
     return param_error(
         error.code == ErrorCode::NotFound ? code::kNotFound : code::kInvalidArgument, at,
         quoted(file) + (error.message.starts_with('/') ? " at " : ": ") + error.message);
 }
 
-// Writes a bake's textures beside the stack (stem_<output>.png) and, for a model, points its
-// material at them; adds what it wrote to result.
 Result<void> write_bake(Session& session, const Prepared& p, const Baked& baked,
                         const std::string& stem, const std::string& suffix, json::Value& result,
                         bool& changed) {
@@ -404,7 +387,6 @@ Result<void> write_bake(Session& session, const Prepared& p, const Baked& baked,
     }
     result["textures"] = textures;
 
-    // A model's material points at the textures, keeping its other fields.
     if (!p.model.empty()) {
         std::string material = stem + ".standard_material.json";
         if (const json::Value* given = p.resolved.find("material"); given != nullptr) {
@@ -466,8 +448,6 @@ Result<void> write_bake(Session& session, const Prepared& p, const Baked& baked,
     return {};
 }
 
-// Wear from damage: the stack baked at each damage state's value of its parameter, beside it as
-// <stem>_d<n>, and the looks written into the profile's states (keeping what else they hold).
 Result<void> bake_damage(Session& session, const Prepared& p, const json::Object& overrides,
                          const std::string& stem, json::Value& result, bool& changed) {
     const json::Value& damage = *p.resolved.find("damage");
@@ -526,7 +506,6 @@ Result<void> bake_damage(Session& session, const Prepared& p, const json::Object
         if (const json::Value* material = one.find("material")) {
             entry["material"] = *material;
         } else {
-            // 2D: a damage state's mesh is the texture it draws.
             entry["mesh"] = *one.find("textures")->find("albedo");
         }
         written.push_back(std::move(entry));
@@ -563,7 +542,6 @@ Reply paint_bake(Session& session, const json::Value& params) {
     result["size"] = json::Array{prepared.value().surface.width, prepared.value().surface.height};
     bool changed = false;
 
-    // Variants: one by number, or all of them, each beside the stack as <stem>_v<n>.
     const json::Value* variant = params.find("variant");
     if (variant != nullptr) {
         const int count = procedural::paint_variant_count(prepared.value().resolved);
@@ -629,7 +607,6 @@ Reply paint_bake(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// What changed between two stacks: top-level fields by pointer, layers by name.
 json::Array changes(const json::Value& before, const json::Value& after) {
     json::Array out;
     std::set<std::string> keys;
@@ -680,7 +657,7 @@ json::Array changes(const json::Value& before, const json::Value& after) {
             any = true;
         }
         if (!any) {
-            out.emplace_back("/layers"); // the same layers in another order
+            out.emplace_back("/layers");
         }
     }
     return out;
@@ -709,7 +686,6 @@ Reply paint_edit(Session& session, const json::Value& params) {
                            R"(a paint stack's type stays "paint")");
     }
 
-    // Layers by name: a merge patch each, null removing one, new ones on top unless placed.
     if (const json::Value* edits = params.find("layers"); edits != nullptr) {
         json::Array layers;
         if (const json::Value* had = doc.find("layers"); had != nullptr && had->is_array()) {
@@ -753,7 +729,7 @@ Reply paint_edit(Session& session, const json::Value& params) {
                                    "expected a merge patch over the layer, or null");
             }
             json::Value patch = edit;
-            std::optional<std::pair<bool, std::string>> place; // above?, the layer named
+            std::optional<std::pair<bool, std::string>> place;
             for (const std::string_view key : {"above", "below"}) {
                 if (const json::Value* where = patch.find(key); where != nullptr) {
                     if (!where->is_string()) {
@@ -830,7 +806,6 @@ Reply paint_edit(Session& session, const json::Value& params) {
     }
     result["layers"] = std::move(names);
 
-    // Measured when it paints something: what it extends and reads must be there and compile.
     const json::Value* measure = params.find("measure");
     const bool paints = doc.find("model") != nullptr || doc.find("sprite") != nullptr ||
                         doc.find("extends") != nullptr;
@@ -861,7 +836,6 @@ Reply paint_edit(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- Preview ----
 
 Vec3 looking(Vec3 from, Vec3 to) {
     const Vec3 d{to.x - from.x, to.y - from.y, to.z - from.z};
@@ -874,7 +848,6 @@ json::Value vec3(Vec3 v) {
                        static_cast<double>(v.z)};
 }
 
-// The model with its painted textures, from views round it: each frame side by side.
 Result<render::Image> draw_model(Session& host, const Prepared& prepared, const Baked& baked,
                                  int views, std::array<std::uint32_t, 2> size) {
     SessionOptions options = host.options();
@@ -950,7 +923,6 @@ Result<render::Image> draw_model(Session& host, const Prepared& prepared, const 
     sheet.pixels.assign(std::size_t{sheet.width} * sheet.height * 4, 0);
     const float reach = std::max(0.01F, radius) * 1.8F;
     for (int v = 0; v < views; ++v) {
-        // Three quarters from the front, then round the model.
         const float angle =
             0.737F + (6.2831853F * static_cast<float>(v) / static_cast<float>(views));
         const Vec3 eye{center.x + (std::sin(angle) * 0.89F * reach), center.y + (0.45F * reach),
@@ -984,7 +956,6 @@ Result<render::Image> draw_model(Session& host, const Prepared& prepared, const 
     return sheet;
 }
 
-// A painted sprite over the stage's gray.
 render::Image draw_sprite(const render::Image& albedo) {
     render::Image out = albedo;
     for (std::size_t i = 0; i + 3 < out.pixels.size(); i += 4) {
@@ -1043,10 +1014,9 @@ Reply paint_preview(Session& session, const json::Value& params) {
         }
         picture = std::move(drawn).value();
     }
-    // Each view's look in numbers.
     json::Array measured;
     const std::uint32_t view_width = picture.width / static_cast<std::uint32_t>(views);
-    const procedural::PaintSurface all; // no texels marked: every pixel counts
+    const procedural::PaintSurface all;
     for (int v = 0; v < views; ++v) {
         render::Image frame;
         frame.width = view_width;
@@ -1092,7 +1062,7 @@ void add_error(const std::string& file, const Error& error, json::Array& errors)
                              pointed ? message.substr(colon + 2) : message));
 }
 
-} // namespace
+}
 
 bool check_paint_file(Session& session, const std::string& file, json::Array& errors) {
     StackFile read;
@@ -1107,7 +1077,6 @@ bool check_paint_file(Session& session, const std::string& file, json::Array& er
         return true;
     }
     if (read.doc.find("model") == nullptr && read.doc.find("sprite") == nullptr) {
-        // A smart material: what it extends must be there, and itself valid.
         if (auto resolved = procedural::resolve_paint(read.doc, graph_reader(session)); !resolved) {
             add_error(file, resolved.error(), errors);
         }
@@ -1298,4 +1267,4 @@ void register_paint_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

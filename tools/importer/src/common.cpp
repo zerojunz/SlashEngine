@@ -22,7 +22,6 @@ bool is_digit(char c) {
     return c >= '0' && c <= '9';
 }
 
-// An array index in a JSON Pointer, or nullopt.
 std::optional<std::size_t> pointer_index(std::string_view part) {
     std::size_t index = 0;
     const auto [end, error] = std::from_chars(part.data(), part.data() + part.size(), index);
@@ -32,9 +31,8 @@ std::optional<std::size_t> pointer_index(std::string_view part) {
     return index;
 }
 
-} // namespace
+}
 
-// --- Paths and names ---
 
 std::string lowercase(std::string_view text) {
     std::string out(text);
@@ -242,7 +240,6 @@ bool remove_pointer(json::Value& root, std::string_view pointer) {
     return false;
 }
 
-// --- The destination ---
 
 double tidy_number(double value) {
     const double rounded = std::round(value * 1e6) / 1e6;
@@ -250,7 +247,7 @@ double tidy_number(double value) {
 }
 
 std::array<double, 3> basis_euler(const std::array<std::array<double, 3>, 3>& m) {
-    constexpr double kEpsilon = 0.00001; // CMP_EPSILON
+    constexpr double kEpsilon = 0.00001;
     constexpr double kHalfPi = std::numbers::pi / 2.0;
     const double m12 = m[1][2];
     if (m12 >= 1.0 - kEpsilon) {
@@ -260,7 +257,6 @@ std::array<double, 3> basis_euler(const std::array<std::array<double, 3>, 3>& m)
         return {kHalfPi, std::atan2(m[0][1], m[0][0]), 0.0};
     }
     if (m[1][0] == 0.0 && m[0][1] == 0.0 && m[0][2] == 0.0 && m[2][0] == 0.0 && m[0][0] == 1.0) {
-        // A turn about x alone, in its simplest form.
         return {std::atan2(-m12, m[1][1]), 0.0, 0.0};
     }
     return {std::asin(-m12), std::atan2(m[0][2], m[2][2]), std::atan2(m[1][0], m[1][1])};
@@ -327,7 +323,6 @@ std::string gameplay_folder(const std::optional<std::string>& project) {
     return "src";
 }
 
-// --- Reports ---
 
 void Problems::add(const std::string& what, const std::string& where, const std::string& why) {
     Entry& entry = entries_[what];
@@ -369,7 +364,6 @@ json::Array Problems::to_json() const {
     return out;
 }
 
-// --- Storyboard tasks ---
 
 PortTasks write_port_tasks(const std::optional<std::string>& existing,
                            const std::vector<PortTask>& tasks) {
@@ -394,7 +388,7 @@ PortTasks write_port_tasks(const std::optional<std::string>& existing,
             if (links != nullptr && links->is_array() && !links->as_array().empty() &&
                 links->as_array().front().is_string() &&
                 links->as_array().front().as_string() == port.link) {
-                id = existing_id; // imported before: update it, keeping its status
+                id = existing_id;
             }
         }
         if (id.empty()) {
@@ -430,4 +424,4 @@ PortTasks write_port_tasks(const std::optional<std::string>& existing,
     return out;
 }
 
-} // namespace slash::importer
+}

@@ -19,7 +19,6 @@
 namespace slash::history {
 namespace {
 
-// A value with object references resolved; `missing` is the first missing object's hash.
 struct Loaded {
     json::Value value;
     std::optional<std::string> missing;
@@ -88,7 +87,7 @@ struct ParsedEntry {
     const json::Value* added = nullptr;
     const json::Value* removed = nullptr;
     const json::Value* files = nullptr;
-    bool restores = false; // a history.restore: its scene file edits may be more than saves
+    bool restores = false;
 };
 
 const json::Value* object_member(const json::Value* object, std::string_view key) {
@@ -176,7 +175,6 @@ bool edits_world_of(const ParsedEntry& entry) {
            (entry.removed != nullptr && !entry.removed->as_object().empty());
 }
 
-// Whether the entity (and, for a field below it, the object holding the field) exists now.
 bool holder_exists(const json::Value& root, std::string_view entity_base, std::string_view pointer,
                    std::string_view target_pointer) {
     const json::Value* entity = detail::value_at(root, entity_base);
@@ -251,7 +249,7 @@ struct CachedFile {
     std::optional<std::string> bytes;
 };
 
-} // namespace
+}
 
 std::vector<const Entry*> ordered_entries(const std::vector<Change>& changes) {
     std::map<std::string, std::vector<const Entry*>, std::less<>> sequences;
@@ -642,17 +640,10 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
                 }
             }
 
-            // Whether this entry's own world edits all reverted.
             const bool world_applied = (has_changed || has_added || has_removed) &&
                                        plan.conflicts.size() == conflicts_before;
             if (entry.files != nullptr) {
                 for (const auto& [path, pair] : entry.files->as_object()) {
-                    // A restore's write of a scene file whose world the revert changes is a save
-                    // of that world when the world edits cover it, and more than a save when it
-                    // put the file back apart from the world: then reverting puts back both, but
-                    // only while the file, as this revert has planned it so far (the newer
-                    // entries first), is still what the restore wrote (a later save took it over)
-                    // and the restore's own world edits revert.
                     bool restores_file = false;
                     if (entry.restores && world_applied && entry.scene == path && pair.is_array() &&
                         pair.as_array().size() == 2) {
@@ -669,8 +660,6 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
                         }
                     }
                     if (world_edited_scenes.contains(path) && !restores_file) {
-                        // A session's write of the scene is a save of its world, which the world
-                        // edits revert; an outside edit of it can't be reverted with them.
                         if (entry.client == "outside") {
                             RevertConflict conflict;
                             conflict.kind = "scene";
@@ -710,7 +699,6 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
                     ensure_file(path);
                     FileState& file = files[path];
                     if (file.failed) {
-                        // Later entries can't help a file that can't be read, so none is named.
                         RevertConflict conflict;
                         conflict.kind = "file";
                         conflict.entry = entry.id;
@@ -820,4 +808,4 @@ Result<RevertPlan> plan_revert(const Store& store, const std::vector<Change>& ch
     }
 }
 
-} // namespace slash::history
+}

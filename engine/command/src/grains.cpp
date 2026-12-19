@@ -1,6 +1,3 @@
-// grains.place, grains.state, grains.check and grains.preview, over .grains.json recipes
-// (slash/world/grains.hpp): put a body of grains in a scene, read what its grains are doing, and
-// check recipes by dropping a block of them on a stage of their own.
 #include "slash/world/grains.hpp"
 
 #include "procedural.hpp"
@@ -34,7 +31,6 @@ namespace {
 
 constexpr double kTick = 1.0 / 60.0;
 
-// The file's name without its folder and suffix: "debris/sand.grains.json" is "sand".
 std::string stem_of(std::string_view path) {
     if (const std::size_t slash = path.rfind('/'); slash != std::string_view::npos) {
         path.remove_prefix(slash + 1);
@@ -66,7 +62,6 @@ recipe_at(Session& session, const std::string& path, const json::Value& override
     return world::load_grains(session.world(), path, overrides);
 }
 
-// Reads [x, y] or [x, y, z] at a param into out, or returns the reply to fail with.
 std::optional<Reply> read_point(const json::Value* given, bool flat, const std::string& path,
                                 Vec3& out) {
     if (given == nullptr) {
@@ -83,7 +78,6 @@ std::optional<Reply> read_point(const json::Value* given, bool flat, const std::
     return std::nullopt;
 }
 
-// ---- grains.place ----
 
 Reply grains_place(Session& session, const json::Value& params) {
     world::World& world = session.world();
@@ -148,7 +142,6 @@ Reply grains_place(Session& session, const json::Value& params) {
                                "an outline takes 3 points or more");
         }
     }
-    // How many grains the fill makes, laid out as the system lays them.
     world::Grains preview;
     if (shape == "model") {
         auto volume = world::read_grains_model(world, model->as_string());
@@ -246,7 +239,6 @@ Reply grains_place(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- grains.state ----
 
 json::Value grains_summary(const world::World& world, entt::entity entity, bool flat,
                            const std::string& recipe_path, std::size_t points) {
@@ -287,7 +279,6 @@ json::Value grains_summary(const world::World& world, entt::entity entity, bool 
     out["contacts"] = grains->contacts;
     out["work"] = grains->work;
     if (points > 0) {
-        // Evenly through the grains, so the sample covers the whole body.
         json::Array sample;
         const std::size_t taken = std::min(points, n);
         for (std::size_t k = 0; k < taken; ++k) {
@@ -340,10 +331,7 @@ Reply grains_state(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- grains.check and grains.preview ----
 
-// Drops a block of a recipe's grains, sixteen radii a side and loose (whatever it starts as),
-// into a box 48 radii wide and 64 high on a stage of its own. Returns the body's entity.
 entt::entity build_stage(world::World& world, const std::string& path,
                          const world::GrainsRecipe& recipe, json::Value overrides) {
     auto& ecs = world.ecs();
@@ -370,8 +358,6 @@ entt::entity build_stage(world::World& world, const std::string& path,
     return body;
 }
 
-// How high a body stands over the stage's floor, 32 radii below the middle (down the screen in
-// 2D, so the floor is at +32 radii there).
 double standing(const world::Grains& grains, const world::GrainsRecipe& recipe) {
     float top = recipe.flat ? 3.0e38F : -3.0e38F;
     for (const Vec3f& p : grains.position) {
@@ -381,7 +367,6 @@ double standing(const world::Grains& grains, const world::GrainsRecipe& recipe) 
     return std::abs(floor - top) + recipe.radius;
 }
 
-// Runs a recipe alone for seconds on its stage and says what came of it.
 json::Value stage_run(Session& session, const std::string& path, const world::GrainsRecipe& recipe,
                       double seconds) {
     Session stage(session.components(), session.commands(), stage_options(session));
@@ -410,13 +395,11 @@ json::Value stage_run(Session& session, const std::string& path, const world::Gr
     out["most_work"] = most_work;
     if (const world::Grains* grains = world::grains_of(world, body);
         grains != nullptr && grains->size() > 0) {
-        // How much of the block's height it kept: 1 stands as dropped, near 0 spreads flat.
         out["height"] = rounded(standing(*grains, recipe) / (16.0 * recipe.radius));
         out["held"] =
             links == 0
                 ? 0.0
                 : rounded(static_cast<double>(grains->intact_links()) / static_cast<double>(links));
-        // Settled: slower than a grain's width a tenth of a second.
         const json::Value* fastest = out.find("fastest");
         out["settled"] = fastest != nullptr && fastest->as_double() < 20.0 * recipe.radius;
     }
@@ -491,7 +474,6 @@ Reply grains_check(Session& session, const json::Value& params) {
         }
         paths.push_back(given->as_string());
     }
-    // The world's bodies and activators: what can't run or names nothing.
     json::Array problems;
     std::vector<std::pair<std::string, bool>> bodies;
     const auto problem = [&](std::string_view id, std::string message) {
@@ -591,8 +573,6 @@ Reply grains_check(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// A camera on a recipe's stage: the box from in front and a little above in 3D, lit by a sun;
-// in 2D, the box in the middle of the view.
 void grains_camera(world::World& world, const world::GrainsRecipe& recipe, Vec2 view) {
     auto& ecs = world.ecs();
     const float r = recipe.radius;
@@ -602,7 +582,6 @@ void grains_camera(world::World& world, const world::GrainsRecipe& recipe, Vec2 
         place.position = {0.0F, 16.0F * r};
         ecs.emplace<world::Transform2D>(camera, place);
         world::Camera2D lens;
-        // The stage's 64 radii across fill most of the view.
         const float zoom = std::max(static_cast<float>(view.y) / (64.0F * r), 0.01F);
         lens.zoom = {zoom, zoom};
         lens.limit_enabled = false;
@@ -708,7 +687,7 @@ Reply grains_preview(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-} // namespace
+}
 
 void register_grains_commands(Registry& registry) {
     {
@@ -824,4 +803,4 @@ void register_grains_commands(Registry& registry) {
     }
 }
 
-} // namespace slash::command
+}

@@ -1,6 +1,3 @@
-// fluid.place, fluid.pour, fluid.state, fluid.check and fluid.preview, over .fluid.json recipes
-// (slash/world/fluid.hpp): put a body of liquid or gas in a scene, pour into it, read what its
-// particles are doing, and check recipes on a stage of their own.
 #include "slash/world/fluid.hpp"
 
 #include "procedural.hpp"
@@ -33,7 +30,6 @@ namespace {
 
 constexpr double kTick = 1.0 / 60.0;
 
-// The file's name without its folder and suffix: "liquids/water.fluid.json" is "water".
 std::string stem_of(std::string_view path) {
     if (const std::size_t slash = path.rfind('/'); slash != std::string_view::npos) {
         path.remove_prefix(slash + 1);
@@ -65,7 +61,6 @@ recipe_at(Session& session, const std::string& path, const json::Value& override
     return world::load_fluid(session.world(), path, overrides);
 }
 
-// Reads [x, y] or [x, y, z] at a param into out, or returns the reply to fail with.
 std::optional<Reply> read_point(const json::Value* given, bool flat, const std::string& path,
                                 Vec3& out) {
     if (given == nullptr) {
@@ -82,7 +77,6 @@ std::optional<Reply> read_point(const json::Value* given, bool flat, const std::
     return std::nullopt;
 }
 
-// ---- fluid.place ----
 
 Reply fluid_place(Session& session, const json::Value& params) {
     world::World& world = session.world();
@@ -141,7 +135,6 @@ Reply fluid_place(Session& session, const json::Value& params) {
         return param_error(code::kInvalidParams, "/id", made.error().message);
     }
     const entt::entity entity = made.value();
-    // How many particles the fill makes, as the system lays them out.
     const real_t spacing = 2.0F * recipe.radius;
     const auto along = [&](real_t extent) {
         return extent > 0.0F ? static_cast<std::size_t>(std::floor(extent / spacing)) : 0U;
@@ -186,7 +179,6 @@ Reply fluid_place(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- fluid.pour ----
 
 Reply fluid_pour(Session& session, const json::Value& params) {
     world::World& world = session.world();
@@ -259,7 +251,6 @@ Reply fluid_pour(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- fluid.state ----
 
 json::Value fluid_summary(const world::World& world, entt::entity entity, bool flat,
                           const std::string& recipe_path, const json::Value& overrides,
@@ -324,7 +315,6 @@ json::Value fluid_summary(const world::World& world, entt::entity entity, bool f
     out["contacts"] = particles->contacts;
     out["work"] = particles->work;
     if (points > 0) {
-        // Evenly through the particles, so the sample covers the whole body.
         json::Array sample;
         const std::size_t taken = std::min(points, n);
         for (std::size_t k = 0; k < taken; ++k) {
@@ -377,16 +367,12 @@ Reply fluid_state(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- fluid.check and fluid.preview ----
 
-// Sets a recipe alone on a stage: a liquid in a tank from a block, a gas pouring from a vent.
-// Returns the fluid's entity.
 entt::entity build_stage(world::World& world, const std::string& path,
                          const world::FluidRecipe& recipe) {
     auto& ecs = world.ecs();
     const bool flat = recipe.flat;
     const float r = recipe.radius;
-    // A tank twelve particles wide, a block eight high in it; a gas pours for the whole run.
     const float wide = 24.0F * r;
     const entt::entity tank = world.create("stage_fluid").value();
     const entt::entity vent = recipe.gas ? world.create("stage_vent").value() : entt::null;
@@ -434,7 +420,6 @@ entt::entity build_stage(world::World& world, const std::string& path,
     return tank;
 }
 
-// Runs a recipe alone for seconds on its stage and says what came of it.
 json::Value stage_run(Session& session, const std::string& path, const world::FluidRecipe& recipe,
                       double seconds) {
     Session stage(session.components(), session.commands(), stage_options(session));
@@ -468,7 +453,6 @@ json::Value stage_run(Session& session, const std::string& path, const world::Fl
             start == 0 ? 1.0
                        : rounded(static_cast<double>(world::fluid_particles(world, tank)->size()) /
                                  static_cast<double>(start));
-        // Settled: slower than a particle's width a tenth of a second.
         const json::Value* fastest = out.find("fastest");
         out["settled"] = fastest != nullptr && fastest->as_double() < 20.0 * r;
     }
@@ -542,7 +526,6 @@ Reply fluid_check(Session& session, const json::Value& params) {
         }
         paths.push_back(given->as_string());
     }
-    // The world's fluids, emitters and sinks: what can't run or names nothing.
     json::Array problems;
     std::vector<std::pair<std::string, bool>> fluids;
     const auto problem = [&](std::string_view id, std::string message) {
@@ -633,21 +616,17 @@ Reply fluid_check(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-} // namespace
+}
 
-// A camera on a recipe's stage: a liquid's tank from in front and above, a gas's plume from
-// in front; in 2D, the tank or the plume in the middle of the view.
 void stage_camera(world::World& world, const world::FluidRecipe& recipe, Vec2 view) {
     auto& ecs = world.ecs();
     const float r = recipe.radius;
     const entt::entity camera = world.create("stage_camera").value();
     if (recipe.flat) {
         world::Transform2D place;
-        // A liquid lies on its tank's floor, 32 radii down; a gas rises from the vent.
         place.position = recipe.gas ? Vec2{0.0F, -24.0F * r} : Vec2{0.0F, 20.0F * r};
         ecs.emplace<world::Transform2D>(camera, place);
         world::Camera2D lens;
-        // The stage's 48 radii across fill most of the view.
         const float zoom = std::max(static_cast<float>(view.y) / (48.0F * r), 0.01F);
         lens.zoom = {zoom, zoom};
         lens.limit_enabled = false;
@@ -894,4 +873,4 @@ void register_fluid_commands(Registry& registry) {
     }
 }
 
-} // namespace slash::command
+}

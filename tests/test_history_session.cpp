@@ -32,7 +32,6 @@ using namespace history_fixture;
 
 TEST_CASE("a session publishes the scene it has open") {
     HistorySession run("open_scene");
-    // A new session with a recorder publishes its unsaved world.
     std::vector<history::OpenScene> scenes = history::open_scenes(run.root);
     REQUIRE(scenes.size() == 1);
     CHECK(scenes[0].session == run.writer.session);
@@ -50,13 +49,11 @@ TEST_CASE("a session publishes the scene it has open") {
     CHECK(scenes[0].session == run.writer.session);
     CHECK(scenes[0].scene == "main.scene.json");
 
-    // A failed scene.open leaves the published scene as it was.
     CHECK_FALSE(run.call("scene.open", R"({"path": "missing.scene.json"})").ok);
     scenes = history::open_scenes(run.root);
     REQUIRE(scenes.size() == 1);
     CHECK(scenes[0].scene == "main.scene.json");
 
-    // A failed batch that changed the path restores and republishes the old one.
     CHECK_FALSE(run.call("batch", R"({"commands": [
             {"command": "scene.new", "params": {"path": "other.scene.json"}},
             {"command": "entity.create", "params": {"id": "crate"}},
@@ -66,8 +63,6 @@ TEST_CASE("a session publishes the scene it has open") {
     REQUIRE(scenes.size() == 1);
     CHECK(scenes[0].scene == "main.scene.json");
 
-    // An MCP client naming itself after the session started is published too, and an editor
-    // borrowing the session leaves it named.
     run.session->set_client("claude-code");
     scenes = history::open_scenes(run.root);
     REQUIRE(scenes.size() == 1);
@@ -297,7 +292,6 @@ TEST_CASE("a batch that opens a scene records the files it writes") {
     CHECK(files->find("levels/cave.scene.json") != nullptr);
     CHECK(files->find("storyboard/world.json") != nullptr);
 
-    // The next command's look for outside edits finds them recorded already.
     *run.now += 2000;
     REQUIRE(run.call("entity.create", R"({"id": "rock"})").ok);
     entries = run.entries();
@@ -414,7 +408,6 @@ TEST_CASE("undoing a file edit reverses its file pair") {
 
 namespace {
 
-// Adds test.remove, which removes notes.txt (holding "hi") with undo.
 void add_remove_notes(command::Registry& commands) {
     commands.add({
         .name = "test.remove",
@@ -423,7 +416,7 @@ void add_remove_notes(command::Registry& commands) {
         .effect = command::Effect::Edit,
         .params = parse(R"({"type": "object", "additionalProperties": false})"),
         .handler =
-            [](command::Session& session, const json::Value& /*params*/) {
+            [](command::Session& session, const json::Value& ) {
                 if (auto removed = session.stage_remove("notes.txt"); !removed) {
                     return command::Reply::failure(removed.error());
                 }
@@ -433,7 +426,7 @@ void add_remove_notes(command::Registry& commands) {
     });
 }
 
-} // namespace
+}
 
 TEST_CASE("a command's history extra rides on its entry") {
     HistorySession run("history_extra");
@@ -463,7 +456,6 @@ TEST_CASE("a command's history extra rides on its entry") {
     CHECK(listed(entries[0], "reverts") == std::vector<std::string>{"abc"});
     CHECK(entries[0].find("world")->find("added")->find("crate") != nullptr);
 
-    // A nested call through batch adds to the same outer entry.
     REQUIRE(
         run.call("batch", R"({"commands": [{"command": "test.extra", "params": {"id": "box"}}]})")
             .ok);
@@ -472,7 +464,6 @@ TEST_CASE("a command's history extra rides on its entry") {
     CHECK(entries[1].find("command")->as_string() == "batch");
     CHECK(listed(entries[1], "reverts") == std::vector<std::string>{"abc"});
 
-    // The next outermost command starts with nothing extra.
     REQUIRE(run.call("entity.create", R"({"id": "lid"})").ok);
     entries = run.entries();
     REQUIRE(entries.size() == 3);
@@ -574,7 +565,6 @@ TEST_CASE("a history extra rides on a files-only entry, joins a batch's, and lea
     REQUIRE(entries.size() == 2);
     CHECK(entries[1].find("reverts") == nullptr);
 
-    // Two calls in a batch name both entries, each once.
     REQUIRE(run.call("batch", R"({"commands": [
         {"command": "test.note", "params": {"text": "d", "id": "e4"}},
         {"command": "test.note", "params": {"text": "e", "id": "e5"}},
@@ -627,7 +617,6 @@ TEST_CASE("a batch's edits after it saves or opens a scene stay unsaved") {
     REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
     REQUIRE_FALSE(run.session->unsaved());
 
-    // Edit, then save: nothing is left unsaved.
     REQUIRE(run.call("batch", R"({"commands": [
         {"command": "component.set", "params": {"id": "crate",
             "components": {"Transform2D": {"position": [6, 6]}}}},
@@ -635,7 +624,6 @@ TEST_CASE("a batch's edits after it saves or opens a scene stay unsaved") {
                 .ok);
     CHECK_FALSE(run.session->unsaved());
 
-    // Save, then edit: the edit is unsaved, and its entry is a draft.
     REQUIRE(run.call("batch", R"({"commands": [
         {"command": "scene.save", "params": {"path": "yard.scene.json"}},
         {"command": "component.set", "params": {"id": "crate",
@@ -647,7 +635,6 @@ TEST_CASE("a batch's edits after it saves or opens a scene stay unsaved") {
     REQUIRE(draft != nullptr);
     CHECK(draft->as_bool());
 
-    // Open, then edit: the edit is unsaved, so opening another scene keeps it as a dropped line.
     REQUIRE(run.call("batch", R"({"commands": [
         {"command": "scene.open", "params": {"path": "yard.scene.json"}},
         {"command": "component.set", "params": {"id": "crate",
@@ -667,7 +654,6 @@ TEST_CASE("a batch's edits after it saves or opens a scene stay unsaved") {
     REQUIRE(run.call("scene.new", "{}").ok);
     CHECK(dropped_lines() == dropped_before + 1);
 
-    // Open alone leaves nothing unsaved.
     REQUIRE(run.call("scene.open", R"({"path": "yard.scene.json"})").ok);
     CHECK_FALSE(run.session->unsaved());
 }
@@ -720,7 +706,6 @@ TEST_CASE("scene.save closes the change") {
     CHECK_FALSE(run.recorder->open_change().has_value());
     REQUIRE(run.call("entity.create", R"({"id": "lid"})").ok);
 
-    // The save's own entry holds its file and ends the change it joined.
     const std::vector<json::Value> entries = run.entries();
     REQUIRE(entries.size() == 3);
     CHECK(json::string_at(entries[1], "command") == "scene.save");
@@ -730,9 +715,6 @@ TEST_CASE("scene.save closes the change") {
 }
 
 TEST_CASE("recording costs under a millisecond a command on a 1,000-entity scene") {
-    // What a session adds for history after each command: the field diff of the entities the
-    // command touched, and the entry. The world's save and diff_scenes before it are the session's
-    // own, shared with the work journal every host keeps, so they aren't counted here.
     HistorySession recorded("speed");
     json::Object entities;
     for (int i = 0; i < 1000; ++i) {
@@ -778,7 +760,6 @@ TEST_CASE("a held prompt over two rounds is one labelled change, apart from an o
     h.recorder->hold(h.session->history_client());
     const std::uint64_t before = h.session->recorded_steps();
     REQUIRE(h.call("entity.create", R"({"id": "lamp"})").ok);
-    // The model takes its time; meanwhile a file changes outside, found before the next call.
     *h.now += 4000;
     REQUIRE(platform::write_file(h.root + "/notes.txt", "outside\n").ok());
     REQUIRE(h.call("entity.create", R"({"id": "crate"})").ok);
@@ -823,14 +804,12 @@ TEST_CASE("sessions a command runs on its own record nothing in the project's hi
     put("tests/main.test.json", R"({"scene": "main.scene.json", "tests": {"makes_a_probe": {
         "steps": [{"command": "entity.create", "params": {"id": "probe"}}]}}})");
 
-    // test.run plays each test in a session of its own over the host's options.
     const command::Reply ran = run.call("test.run", R"({"paths": ["tests/main.test.json"]})");
     REQUIRE_MESSAGE(ran.ok, ran.message);
     CHECK(ran.value.find("passed")->as_int() == 1);
     for (const json::Value& line : run.entries()) {
         CHECK(line.find("command")->as_string() != "entity.create");
     }
-    // The host's own edits are still recorded.
     REQUIRE(run.call("entity.create", R"({"id": "crate"})").ok);
     const std::vector<json::Value> entries = run.entries();
     REQUIRE_FALSE(entries.empty());
@@ -890,7 +869,7 @@ void add_write_notes(command::Registry& commands) {
     });
 }
 
-} // namespace
+}
 
 TEST_CASE("history.revert reverses a change on the open world as one undo step") {
     HistorySession run("revert_open");
@@ -928,13 +907,11 @@ TEST_CASE("history.revert reverses a change on the open world as one undo step")
     CHECK(scenes->as_array()[0].as_string().empty());
     CHECK(reverted.value.find("files")->as_array().empty());
 
-    // One new entry whose reverts lists both IDs, newest first.
     entries = run.entries();
     REQUIRE(entries.size() == 4);
     CHECK(entries.back().find("command")->as_string() == "history.revert");
     CHECK(listed(entries.back(), "reverts") == std::vector<std::string>{second_move, first_move});
 
-    // Undo puts the crate back where it was before the revert, and redo redoes it.
     const std::size_t undo_before = run.session->undo_labels().size();
     const command::Reply undone = run.call("undo");
     REQUIRE_MESSAGE(undone.ok, undone.message);
@@ -1090,7 +1067,6 @@ TEST_CASE("history.revert rewrites a CRLF scene file canonically") {
     *run.now += 4000;
     REQUIRE(run.call("scene.new", R"({"path": "lobby.scene.json"})").ok);
 
-    // The same scene rewritten on disk with CRLF line endings and pretty spacing.
     auto original = platform::read_file(run.root + "/yard.scene.json");
     REQUIRE(original.ok());
     const std::string pretty = json::write(parse(original.value()), json::Style::Pretty);
@@ -1300,7 +1276,6 @@ TEST_CASE("history.revert refuses paths under .slash") {
     CHECK_FALSE(platform::exists(run.root + "/.slash/notes.txt"));
     CHECK(run.entries().size() == 1);
 
-    // A scene under .slash/ is refused too.
     const json::Value scene = parse(
         R"({"entities": {"crate": {"components": {"Transform2D": {"position": [2, 2]}}}}, "format": 1})");
     const std::string scene_path = run.root + "/.slash/x.scene.json";
@@ -1431,7 +1406,6 @@ TEST_CASE("edits from a replaced unsaved world don't revert onto the new one") {
     CHECK(*after.value.find("scene") == world_before);
     CHECK(run.entries().size() == entries_before);
 
-    // A move made after scene.new reverts fine.
     REQUIRE(run.call("component.set",
                      R"({"id": "crate", "components": {"Transform2D": {"position": [7, 7]}}})")
                 .ok);
@@ -1541,7 +1515,6 @@ TEST_CASE("a closed-scene revert refuses while the open scene has unsaved edits"
     REQUIRE(run.session->unsaved());
     const std::size_t entries_before = run.entries().size();
     const std::size_t undo_before = run.session->undo_labels().size();
-    // The revert's change is still open (the edit above joined it), so name its entry alone.
     const command::Reply reply =
         run.session->call("history.revert", json::Object{{"id", revert_entry}, {"entry", true}});
     CHECK_FALSE(reply.ok);
@@ -1786,8 +1759,6 @@ TEST_CASE("history.revert writes a merged prefab edit canonically") {
 
 namespace {
 
-// A closed-scene revert of a move in yard.scene.json, then yard.scene.json opened: reverting that
-// revert rewrites the open scene's file (the mirror path). Returns the revert's entry ID.
 std::string mirror_setup(HistorySession& run) {
     REQUIRE(run.call("entity.create",
                      R"({"id": "crate", "components": {"Transform2D": {"position": [10, 20]}}})")
@@ -1810,7 +1781,7 @@ std::string mirror_setup(HistorySession& run) {
     return revert_entry;
 }
 
-} // namespace
+}
 
 TEST_CASE("history.revert can't follow a world replacement in the same batch") {
     HistorySession run("revert_batch_replaced");
@@ -1909,7 +1880,6 @@ TEST_CASE("reverting a revert that removed a prefab puts the prefab and its inst
 
 TEST_CASE("a revert formats a scene file against the prefab the same revert puts back") {
     HistorySession run("revert_scene_with_prefab");
-    // An outside tool adds a prefab and a scene that uses it, in one scan.
     REQUIRE(platform::write_file(
                 run.root + "/box.prefab.json",
                 R"({"components": {"Transform2D": {"position": [1.0, 2.0]}}, "format": 1})")
@@ -2125,7 +2095,6 @@ TEST_CASE("a reopened writer's earlier unsaved-world lines count as replaced") {
                 .ok);
     const std::string move = run.entries().back().find("id")->as_string();
 
-    // A second session of the same writer, as each `slash-cli call` is.
     OtherSession next(run, run.writer);
     const command::Reply reply =
         next.session->call("history.revert", json::Object{{"id", move}, {"entry", true}});

@@ -1,9 +1,3 @@
-// A stand-in for AssetRipper, for the Unity build tests and the unpack-unity example. It starts as
-// AssetRipper's headless web interface does, printing the URL it serves, answers the calls
-// SlashEngine makes, records them in the --log-path file, and "exports" the folder that
-// FAKE_ASSETRIPPER_PROJECT names, as AssetRipper writes the Unity project of a build it loaded.
-// --version prints a version as AssetRipper's does. FAKE_ASSETRIPPER_FAIL=start makes it stop
-// before it serves, and =export fail the export.
 
 #include <cstddef>
 #include <cstdio>
@@ -19,7 +13,6 @@ namespace {
 
 std::string environment(const char* name) {
 #if defined(_MSC_VER)
-    // MSVC deprecates getenv.
     char* value = nullptr;
     std::size_t size = 0;
     if (_dupenv_s(&value, &size, name) != 0 || value == nullptr) {
@@ -34,7 +27,7 @@ std::string environment(const char* name) {
 #endif
 }
 
-} // namespace
+}
 
 int main(int argc, char** argv) {
     std::string log_path;
@@ -54,7 +47,6 @@ int main(int argc, char** argv) {
         std::puts("Unhandled exception. System.IO.FileNotFoundException: no .NET runtime");
         return 3;
     }
-    // Binary, so the calls end in '\n' on Windows too.
     const auto record = [&log_path](const std::string& line) {
         std::ofstream(log_path, std::ios::app | std::ios::binary) << line << '\n';
     };
@@ -74,7 +66,6 @@ int main(int argc, char** argv) {
                         response.status = 500;
                         return;
                     }
-                    // AssetRipper empties the folder first.
                     fs::remove_all(out);
                     fs::create_directories(out / "ExportedProject");
                     if (!project.empty()) {

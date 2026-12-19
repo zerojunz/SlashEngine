@@ -63,17 +63,12 @@ struct ScopedVariable {
     ~ScopedVariable() { SDL_unsetenv_unsafe(name.c_str()); }
 };
 
-// The axes a glTF file is written in, from Unreal's: each of the file's axes is one of Unreal's
-// (0 = x, 1 = y, 2 = z), with a sign.
 struct FileAxes {
     std::array<int, 3> axis;
     std::array<float, 3> sign;
 };
-// Unreal's glTF exporter: x, z and y.
 constexpr FileAxes kGltfAxes{.axis = {0, 2, 1}, .sign = {1.0F, 1.0F, 1.0F}};
 
-// A box mesh, Unreal's bounds (centimeters) in a file's axes and meters, as the exporter writes a
-// static mesh.
 scene3d::Model box_model(std::array<float, 3> low, std::array<float, 3> high,
                          const FileAxes& axes) {
     std::array<float, 3> a{};
@@ -126,7 +121,6 @@ void write_box(const fs::path& path, std::array<float, 3> low, std::array<float,
     write_model(path, box_model(low, high, axes));
 }
 
-// A box drawn with one material, of a name and a color.
 scene3d::Model painted_box(std::array<float, 3> low, std::array<float, 3> high,
                            std::string_view material, std::array<float, 4> color) {
     scene3d::Model model = box_model(low, high, kGltfAxes);
@@ -137,9 +131,6 @@ scene3d::Model painted_box(std::array<float, 3> low, std::array<float, 3> high,
     return model;
 }
 
-// A small Unreal project, "Box Drop", with what its editor's export would write in FakeExport:
-// a level with a floor, a crate Unreal simulates, a lamp, a sun, a trigger box, a pawn the player
-// possesses with no camera, a Blueprint and a C++ class.
 void write_project(const fs::path& folder, const FileAxes& axes = kGltfAxes) {
     write(folder / "BoxDrop.uproject", R"({"FileVersion": 3, "EngineAssociation": "5.4",
         "Modules": [{"Name": "BoxDrop", "Type": "Runtime"}]})");
@@ -295,7 +286,7 @@ std::array<double, 3> triple(const json::Value& value) {
     return {items.at(0).as_double(), items.at(1).as_double(), items.at(2).as_double()};
 }
 
-} // namespace
+}
 
 TEST_CASE("Unreal config files read as Unreal applies their lines") {
     const unreal::Config config = unreal::parse_config(R"(; a comment
@@ -337,7 +328,6 @@ TEST_CASE("the Unreal Editor is the one given, then SLASH_UNREAL_EDITOR's") {
     CHECK(unreal::find_project(folder / "Game") == folder / "Game/Game.uproject");
     CHECK_FALSE(unreal::find_project(folder).has_value());
 
-    // An engine folder as the launcher installs it, given by its folder or its program.
 #if defined(_WIN32)
     const fs::path program = folder / "UE_5.3/Engine/Binaries/Win64/UnrealEditor-Cmd.exe";
 #elif defined(__APPLE__)
@@ -391,7 +381,6 @@ TEST_CASE("an Unreal project imports through its editor into scenes, settings an
     REQUIRE_MESSAGE(planned.ok(), (planned.ok() ? std::string() : planned.error().message));
     const importer::ImportPlan& plan = planned.value();
 
-    // The editor ran the export script on the project, headless.
     const std::string ran = slash::platform::read_file((project / "editor.log").string()).value();
     CHECK(ran.find("BoxDrop.uproject -run=pythonscript -script=") != std::string::npos);
     CHECK(ran.find("-unattended") != std::string::npos);
@@ -402,7 +391,6 @@ TEST_CASE("an Unreal project imports through its editor into scenes, settings an
     CHECK(report.find("main_scene")->as_string() == "unreal/Content/Maps/Drop.scene.json");
     CHECK(report.find("converted")->find("meshes")->as_int() == 2);
 
-    // Unreal's centimeters, z up, are the engine's meters, y up: x stays, Unreal's y is z.
     const json::Value scene = file_json(plan, "unreal/Content/Maps/Drop.scene.json");
     const json::Value& crate = component(scene, "crate", "Transform3D");
     CHECK(triple(*crate.find("position")) == std::array<double, 3>{2.0, 3.0, 1.0});
@@ -412,24 +400,19 @@ TEST_CASE("an Unreal project imports through its editor into scenes, settings an
           "unreal/Content/SM_Crate.glb");
     CHECK(component(scene, "floor", "Model3D").find("mesh")->as_string() ==
           "unreal/Content/SM_Floor.glb");
-    // 1000 lumens are 1000 / 4π candelas, Unreal's 8 cd being energy 1.
     const json::Value& lamp = component(scene, "lamp", "PointLight3D");
     CHECK(lamp.find("light_energy")->as_double() ==
           doctest::Approx(1000.0 / (4.0 * std::numbers::pi) / 8.0));
     CHECK(lamp.find("omni_range")->as_double() == doctest::Approx(15.0));
     CHECK(triple(*component(scene, "lamp", "Transform3D").find("position")) ==
           std::array<double, 3>{0.0, 4.0, -2.0});
-    // The sun points down Unreal's x, pitched 90 degrees: straight down.
     CHECK(component(scene, "sun", "SunLight3D").find("light_energy")->as_double() ==
           doctest::Approx(0.5));
     CHECK(triple(*component(scene, "sun", "Transform3D").find("rotation"))[0] ==
           doctest::Approx(-1.570796));
-    // A trigger box is an area, as big as Unreal's extent twice.
     CHECK(component(scene, "bin", "Zone3D").is_object());
     CHECK(triple(*component(scene, "bin", "Collider3D").find("size")) ==
           std::array<double, 3>{1.0, 1.0, 2.0});
-    // The player's pawn had no camera, so one is added where its eyes would be; its arrow
-    // shows only in Unreal's editor.
     CHECK(component(scene, "player_camera", "Camera3D").find("current")->as_bool());
     CHECK(scene.find("entities")->find("player_arrow") == nullptr);
     CHECK(scene.find("entities")->find("world_settings") == nullptr);
@@ -454,15 +437,12 @@ TEST_CASE("an Unreal project imports through its editor into scenes, settings an
     CHECK(level->find("camera_added")->as_string() == "player_camera");
     CHECK(level->find("actors")->find("bin")->find("tags")->as_array().at(0).as_string() == "bin");
 
-    // A task per Blueprint and C++ class.
     std::vector<std::string> tasks;
     for (const json::Value& task : report.find("tasks")->as_array()) {
         tasks.push_back(task.find("task")->as_string());
     }
     CHECK(tasks == std::vector<std::string>{"task/port-bp-player", "task/port-dropper"});
 
-    // The C++ class is a skeleton, as Unity's scripts are: its component on its actor's entity
-    // with the interval the level sets, and a system calling its functions.
     CHECK(component(scene, "dropper", "Dropper").find("interval")->as_double() == 3.5);
     const json::Value& made = report.find("classes")->as_array().at(0);
     CHECK(made.find("class")->as_string() == "ADropper");
@@ -483,8 +463,6 @@ TEST_CASE("an Unreal project imports through its editor into scenes, settings an
     CHECK(settings.find("gameplay")->find("sources")->as_array().at(0).as_string() == "src");
 }
 
-// A class of "Crate Run": properties levels set, a delegate it broadcasts, an enum, and the
-// functions Unreal calls, defined in its source file.
 constexpr std::string_view kCoinHeader = R"cpp(#pragma once
 
 #include "CoreMinimal.h"
@@ -613,7 +591,6 @@ TEST_CASE("an Unreal C++ class reads as a script's skeleton") {
     CHECK(script.node);
     CHECK(script.doc == "A coin that spins and gives points when the hero touches it.");
 
-    // Its properties: those levels set, and its state.
     std::map<std::string, const importer::ScriptField*> fields;
     for (const importer::ScriptField& field : script.fields) {
         fields[field.source_name] = &field;
@@ -629,13 +606,13 @@ TEST_CASE("an Unreal C++ class reads as a script's skeleton") {
     CHECK(fields.at("SpinSpeed")->init == " = 90.0F");
     CHECK(fields.at("Kind")->type == "int");
     CHECK(fields.at("Kind")->init == " = ECoinKind::kSilver");
-    CHECK(fields.at("Kind")->exported); // EditInstanceOnly
+    CHECK(fields.at("Kind")->exported);
     CHECK(fields.at("Target")->kind == importer::FieldKind::Entity);
     CHECK(fields.at("Friends")->kind == importer::FieldKind::Entities);
     CHECK(fields.at("PickupSound")->type == "std::string");
     CHECK(fields.at("Mesh")->type == "entt::entity");
-    CHECK_FALSE(fields.at("Mesh")->exported);            // VisibleAnywhere
-    CHECK(fields.at("Trigger")->type == "entt::entity"); // "class USphereComponent*"
+    CHECK_FALSE(fields.at("Mesh")->exported);
+    CHECK(fields.at("Trigger")->type == "entt::entity");
     CHECK(fields.at("bRespawns")->name == "respawns");
     CHECK(fields.at("bRespawns")->init == " = true");
     CHECK(fields.at("Bob")->type == "slash::Vec3");
@@ -651,7 +628,6 @@ TEST_CASE("an Unreal C++ class reads as a script's skeleton") {
     CHECK(script.constants[0].name == "kMaxSpin");
     CHECK(script.constants[0].value == "360.0F");
 
-    // Its functions, with the bodies its source file defines.
     std::map<std::string, const importer::ScriptFunction*> functions;
     for (const importer::ScriptFunction& function : script.functions) {
         functions[function.source_name] = &function;
@@ -660,13 +636,12 @@ TEST_CASE("an Unreal C++ class reads as a script's skeleton") {
     CHECK(functions.at("ACoinPickup")->body.at(0) == "PrimaryActorTick.bCanEverTick = true;");
     CHECK(functions.at("Tick")->body.at(1) ==
           "AddActorLocalRotation(FRotator(0, SpinSpeed * DeltaTime, 0)); // { not a brace");
-    CHECK(functions.at("NotifyHit")->params.size() == 1); // the other actor
+    CHECK(functions.at("NotifyHit")->params.size() == 1);
     CHECK(functions.at("NotifyHit")->params[0].name == "other");
     CHECK(functions.at("Collect")->returns == "int");
     CHECK(functions.at("Collect")->params.at(1).type == "const std::string&");
     CHECK(functions.at("GetDouble")->body.at(0) == "return Points * 2;");
 
-    // The system calls them as Unreal does.
     const std::string code = importer::skeleton(script);
     CHECK(code.find("from the Unreal class unreal/Source/CrateRun/CoinPickup.h") !=
           std::string::npos);
@@ -686,14 +661,11 @@ TEST_CASE("an Unreal import draws meshes' override materials and plays their ani
     fs::remove_all(project);
     const fs::path exported = project / "unreal/FakeExport";
     write_project(project / "unreal");
-    // The crate draws M_Wood, and a second crate draws it red.
     write_model(exported / "meshes/Game/SM_Crate.glb",
                 painted_box({-50, -30, 0}, {50, 30, 100}, "M_Wood", {0.6F, 0.4F, 0.2F, 1.0F}));
-    // The exporter names a material after its preview mesh; the import names it as Unreal does.
     write_model(
         exported / "materials/Game/M_Red.glb",
         painted_box({-50, -50, -50}, {50, 50, 50}, "M_Red_EditorSphere", {1.0F, 0.0F, 0.0F, 1.0F}));
-    // A figure and a sequence that turns it, exported on its skeleton.
     const scene3d::Model figure = box_model({-20, -20, 0}, {20, 20, 180}, kGltfAxes);
     write_model(exported / "meshes/Game/SK_Figure.glb", figure);
     scene3d::Model wave = figure;
@@ -726,7 +698,6 @@ TEST_CASE("an Unreal import draws meshes' override materials and plays their ani
         "file": "animations/Game/A_Wave.glb", "length": 1.0},
         "/Game/A_Idle": {"class": "AnimSequence", "file": "animations/Game/A_Idle.glb",
         "length": 1.0}})");
-    // The statue's Animation Blueprint plays both sequences.
     description["blueprints"].as_array().push_back(
         parse(R"({"path": "/Game/ABP_Figure", "kind": "AnimBlueprint",
         "parent": "/Script/Engine.AnimInstance", "native_parent": "/Script/Engine.AnimInstance",
@@ -780,7 +751,6 @@ TEST_CASE("an Unreal import draws meshes' override materials and plays their ani
     };
     const json::Value scene = file_json(plan, "unreal/Content/Maps/Drop.scene.json");
 
-    // The red crate draws a copy of the crate's mesh with M_Red in M_Wood's place.
     CHECK(component(scene, "crate", "Model3D").find("mesh")->as_string() ==
           "unreal/Content/SM_Crate.glb");
     CHECK(component(scene, "red_crate", "Model3D").find("mesh")->as_string() ==
@@ -795,10 +765,8 @@ TEST_CASE("an Unreal import draws meshes' override materials and plays their ani
     CHECK(red.value().materials[0].name == "M_Red");
     CHECK(red.value().materials[0].standard.albedo_color.x == doctest::Approx(1.0));
     CHECK(red.value().materials[0].standard.albedo_color.y == doctest::Approx(0.0));
-    // It still collides as the crate's mesh does.
     CHECK_FALSE(red.value().collision.empty());
 
-    // The figure plays its sequence from where Unreal left it, looping, at twice the speed.
     const json::Value& player = component(scene, "figure", "Animator");
     CHECK(player.find("library")->as_string() == "unreal/Content/A_Wave.anim.json");
     CHECK(player.find("animation")->as_string() == "Wave");
@@ -810,8 +778,6 @@ TEST_CASE("an Unreal import draws meshes' override materials and plays their ani
     CHECK(animation->find("from")->find("model")->as_string() == "unreal/Content/A_Wave.glb");
     CHECK(animation->find("loop")->as_string() == "linear");
     CHECK_FALSE(file("unreal/Content/A_Wave.glb").empty());
-    // An Animation Blueprint's sequences are an AnimationTree's states, starting at the idle, for
-    // its task to join.
     const json::Value& tree = component(scene, "statue", "AnimationGraph");
     CHECK(tree.find("root")->as_string() == "unreal/Content/ABP_Figure.animtree.json");
     CHECK(tree.find("libraries")->find("")->as_string() == "unreal/Content/ABP_Figure.anim.json");
@@ -840,8 +806,6 @@ TEST_CASE("an Unreal import draws meshes' override materials and plays their ani
 
 namespace {
 
-// A landscape of 5 by 3 vertices whose heights are a + 10b units over its own height at its
-// vertex (a, b), and a streaming proxy of it, in the project write_project made with axes.
 importer::ImportPlan landscape_import(const fs::path& project, const FileAxes& axes) {
     fs::remove_all(project);
     const fs::path exported = project / "unreal/FakeExport";
@@ -880,7 +844,6 @@ importer::ImportPlan landscape_import(const fs::path& project, const FileAxes& a
     return std::move(planned).value();
 }
 
-// The file a plan writes at path.
 std::string planned_file(const importer::ImportPlan& plan, std::string_view path) {
     for (const auto& [planned, contents] : plan.files) {
         if (planned == path) {
@@ -891,7 +854,6 @@ std::string planned_file(const importer::ImportPlan& plan, std::string_view path
     return {};
 }
 
-// The landscape's height values at an HTerrain's (column, row).
 std::uint16_t terrain_value(const slash::render::Gray16& heights, int column, int row) {
     return heights.values.at((static_cast<std::size_t>(row) * heights.width) +
                              static_cast<std::size_t>(column));
@@ -901,12 +863,12 @@ std::uint16_t landscape_value(int a, int b) {
     return static_cast<std::uint16_t>(32768 + (128 * (a + (10 * b))));
 }
 
-} // namespace
+}
 
 TEST_CASE("an Unreal landscape becomes an HTerrain") {
     const importer::ImportPlan plan = landscape_import(fs::absolute("import_unreal_land"), {});
     const json::Value scene = file_json(plan, "unreal/Content/Maps/Drop.scene.json");
-    CHECK(scene.find("entities")->find("hills_part") == nullptr); // in the landscape's heights
+    CHECK(scene.find("entities")->find("hills_part") == nullptr);
     const json::Value& terrain = component(scene, "hills", "Terrain3D");
     CHECK(terrain.find("heightmap")->as_string() == "unreal/Content/Maps/Drop_hills.height.png");
     CHECK(terrain.find("resolution")->as_int() == 65);
@@ -914,8 +876,6 @@ TEST_CASE("an Unreal landscape becomes an HTerrain") {
     CHECK(terrain.find("height_range")->as_array().at(1).as_double() ==
           doctest::Approx(32767.0 / 128.0));
     CHECK(terrain.find("collision_enabled") == nullptr);
-    // Its first vertex, two units along Unreal's -x, is where the HTerrain starts; the actor's
-    // scale makes a unit a meter across and half a meter up.
     const json::Value& transform = component(scene, "hills", "Transform3D");
     const auto at = triple(*transform.find("position"));
     CHECK(at[0] == doctest::Approx(8.0));
@@ -927,7 +887,6 @@ TEST_CASE("an Unreal landscape becomes an HTerrain") {
     CHECK(scale[1] == doctest::Approx(0.5));
     CHECK(scale[2] == doctest::Approx(1.0));
 
-    // Unreal's values as they are: columns along its x, rows along its y.
     auto heights = slash::render::decode_gray16(
         planned_file(plan, "unreal/Content/Maps/Drop_hills.height.png"));
     REQUIRE(heights.ok());
@@ -935,8 +894,7 @@ TEST_CASE("an Unreal landscape becomes an HTerrain") {
     CHECK(terrain_value(heights.value(), 0, 0) == landscape_value(0, 0));
     CHECK(terrain_value(heights.value(), 4, 0) == landscape_value(4, 0));
     CHECK(terrain_value(heights.value(), 1, 2) == landscape_value(1, 2));
-    CHECK(terrain_value(heights.value(), 9, 1) == landscape_value(4, 1)); // past it: its edge
-    // Past the landscape is a hole.
+    CHECK(terrain_value(heights.value(), 9, 1) == landscape_value(4, 1));
     auto color =
         slash::render::decode_image(planned_file(plan, "unreal/Content/Maps/Drop_hills.color.png"));
     REQUIRE(color.ok());
@@ -959,8 +917,6 @@ TEST_CASE("an Unreal landscape becomes an HTerrain") {
 }
 
 TEST_CASE("an Unreal landscape follows the world's axes") {
-    // Unreal's x is the world's z and its y the world's -x: the HTerrain's columns run along
-    // the landscape's -y, so its first is the landscape's last.
     const importer::ImportPlan plan = landscape_import(
         fs::absolute("import_unreal_land_axes"), {.axis = {1, 2, 0}, .sign = {-1.0F, 1.0F, 1.0F}});
     const json::Value scene = file_json(plan, "unreal/Content/Maps/Drop.scene.json");
@@ -978,7 +934,6 @@ TEST_CASE("an Unreal landscape follows the world's axes") {
 }
 
 TEST_CASE("an Unreal export's axes and scale come from its meshes") {
-    // A glTF exporter that writes Unreal's x as the file's z and its y as -x.
     const fs::path project = fs::absolute("import_unreal_axes");
     fs::remove_all(project);
     write_project(project / "unreal", {.axis = {1, 2, 0}, .sign = {-1.0F, 1.0F, 1.0F}});
@@ -990,7 +945,6 @@ TEST_CASE("an Unreal export's axes and scale come from its meshes") {
     REQUIRE_MESSAGE(planned.ok(), (planned.ok() ? std::string() : planned.error().message));
     const json::Value unreal_report = file_json(planned.value(), "import/unreal.json");
     CHECK(unreal_report.find("axes")->as_string() != "x = x, y = z, z = y");
-    // The world follows the meshes: the crate at Unreal's (200, 100, 300) is at (-1, 3, 2).
     const json::Value scene = file_json(planned.value(), "unreal/Content/Maps/Drop.scene.json");
     const auto at = triple(*component(scene, "crate", "Transform3D").find("position"));
     CHECK(at[0] == doctest::Approx(-1.0));
@@ -1014,12 +968,10 @@ TEST_CASE("an Unreal import reports what its editor got wrong") {
         CHECK(failed.error().message.find("RuntimeError: the level wouldn't open") !=
               std::string::npos);
     }
-    // An editor that never ran the script.
     fs::remove_all(project / "unreal/FakeExport");
     auto silent = importer::plan_import(options);
     REQUIRE_FALSE(silent.ok());
     CHECK(silent.error().message.find("PythonScriptPlugin is not enabled") != std::string::npos);
-    // No editor.
     auto none = importer::plan_import({.source = (project / "unreal").string(),
                                        .destination = project.string(),
                                        .unpack_to = {},
@@ -1038,7 +990,6 @@ TEST_CASE("project.import runs Unreal's editor only where it may") {
     command::Registry commands;
     command::register_builtin_commands(commands);
     importer::register_import_commands(commands);
-    // The game's code, which the import writes: until it is built, its components are stand-ins.
     slash::gameplay::Host code(components, slash::gameplay::library_path(project.string()));
     command::SessionOptions options;
     options.project_root = project.string();
@@ -1068,7 +1019,6 @@ TEST_CASE("project.import runs Unreal's editor only where it may") {
     const command::Reply opened =
         session.call("scene.open", parse(R"({"path": "unreal/Content/Maps/Drop.scene.json"})"));
     REQUIRE_MESSAGE(opened.ok, opened.message);
-    // The crate falls onto the floor and rests on it.
     REQUIRE(session.call("step", parse(R"({"ticks": 120})")).ok);
     const command::Reply crate =
         session.call("entity.get", parse(R"({"id": "crate", "components": ["Transform3D"]})"));
@@ -1084,8 +1034,6 @@ TEST_CASE("an Unreal import turns Niagara emitters into particles") {
     const fs::path exported = project / "unreal/FakeExport";
     json::Value description =
         parse(slash::platform::read_file((exported / "export.json").string()).value());
-    // NS_Sparks, as the importer reads a system from the text Unreal writes of it: inputs as the
-    // text Unreal writes of their values, a random range as its dynamic input chain.
     description["niagara_systems"] = parse(R"json({
       "/Game/FX/NS_Sparks": {
         "random_seed": 42, "determinism": true, "warmup_time": 0.5,
@@ -1191,12 +1139,9 @@ TEST_CASE("an Unreal import turns Niagara emitters into particles") {
     CHECK(plan.report.find("converted")->find("particle_systems")->as_int() == 1);
     const json::Value scene = file_json(plan, "unreal/Content/Maps/Drop.scene.json");
 
-    // Two enabled emitters: an entity each under the component's.
     CHECK(*component(scene, "sparks", "Transform3D").find("children") ==
           parse(R"(["sparks_burst", "sparks_smoke"])"));
 
-    // The GPU emitter: a one-shot burst of 40 with its system's seed, warmup and bounds, drawing
-    // camera-facing quads.
     const json::Value& burst = component(scene, "sparks_burst", "GpuEmitter3D");
     CHECK(burst.find("amount")->as_int() == 40);
     CHECK(burst.find("burst")->as_double() == 1.0);
@@ -1217,7 +1162,6 @@ TEST_CASE("an Unreal import turns Niagara emitters into particles") {
     CHECK(*process.find("color") == parse("[1.0, 0.5, 0.1, 1.0]"));
     CHECK(process.find("scale_min")->as_double() == doctest::Approx(0.08));
     CHECK(process.find("initial_velocity_max")->as_double() == doctest::Approx(5.0));
-    // Unreal's z is the world's y; the cone's 60 degrees spread 30 each side.
     CHECK(*process.find("direction") == parse("[0.0, 1.0, 0.0]"));
     CHECK(process.find("spread")->as_double() == 30.0);
     CHECK(*process.find("gravity") == parse("[0.0, -9.8, 0.0]"));
@@ -1225,8 +1169,6 @@ TEST_CASE("an Unreal import turns Niagara emitters into particles") {
     CHECK(process.find("emission_sphere_radius")->as_double() == doctest::Approx(0.2));
     CHECK(process.find("turbulence_enabled")->as_bool());
 
-    // The CPU emitter: a rate read from its user parameter, a random velocity as a cone, local
-    // space, a mesh and no gravity.
     const json::Value& smoke = component(scene, "sparks_smoke", "Emitter3D");
     CHECK(smoke.find("amount")->as_int() == 20);
     CHECK(smoke.find("lifetime")->as_double() == 2.0);
@@ -1240,7 +1182,6 @@ TEST_CASE("an Unreal import turns Niagara emitters into particles") {
     CHECK(smoke.find("seed")->as_int() == 42);
     CHECK(scene.find("entities")->find("sparks_off") == nullptr);
 
-    // A system an older editor couldn't read leaves its entity, and the export's report.
     CHECK(scene.find("entities")->find("embers")->find("components")->find("Emitter3D") == nullptr);
     const auto reported = [&](std::string_view what) {
         for (const json::Value& entry : plan.report.find("unsupported")->as_array()) {
@@ -1264,7 +1205,6 @@ TEST_CASE("an Unreal import turns Niagara emitters into particles") {
     fs::remove_all(project);
 }
 
-// A parameter store's bytes as Unreal writes them as text: each float's four bytes, low first.
 std::string float_bytes(std::initializer_list<float> values) {
     std::string out;
     for (const float value : values) {
@@ -1300,9 +1240,6 @@ TEST_CASE("an Unreal import reads Niagara systems from the text Unreal writes of
                         "scale": [1, 1, 1]}}]})"));
     write(exported / "export.json", json::write(description));
 
-    // NS_Fountain as Unreal writes it as text: one emitter whose stacks are a graph of function
-    // calls joined by their parameter maps, the inputs set in the stack held by override nodes
-    // and the scripts' rapid iteration parameters.
     const std::string system = "/Game/FX/NS_Fountain.NS_Fountain";
     const std::string emitter = system + ":Water_0";
     const std::string graph = emitter + ".NiagaraScriptSource_0.NiagaraGraph_0";
@@ -1358,7 +1295,6 @@ TEST_CASE("an Unreal import reads Niagara systems from the text Unreal writes of
         "GraphSource=\"/Script/NiagaraEditor.NiagaraScriptSource'NiagaraScriptSource_0'\")\n";
     text += begin("NiagaraEditor.NiagaraScriptSource", emitter + ".NiagaraScriptSource_0");
     text += begin("NiagaraEditor.NiagaraGraph", graph);
-    // The emitter update stack: Spawn Rate.
     text += node("NiagaraEditor.NiagaraNodeInput", "NiagaraNodeInput_0",
                  "Input=(Name=\"InputMap\")\n" + pin("I0", "Input", out));
     text += call("NiagaraNodeFunctionCall_0", "/Niagara/Modules/Emitter/SpawnRate.SpawnRate",
@@ -1367,8 +1303,6 @@ TEST_CASE("an Unreal import reads Niagara systems from the text Unreal writes of
                  "ScriptType=EmitterUpdateScript\n" +
                      pin("O0", "Out",
                          ",LinkedTo=(NiagaraNodeFunctionCall_0 NiagaraNodeFunctionCall_0_OUT,)"));
-    // The particle spawn stack: Initialize Particle, its color from a user parameter and its
-    // lifetime random, then Add Velocity from a random range, then a Set Parameters module.
     text += node("NiagaraEditor.NiagaraNodeInput", "NiagaraNodeInput_1",
                  "Input=(Name=\"InputMap\")\n" + pin("I1", "Input", out));
     text += node("NiagaraEditor.NiagaraNodeParameterMapGet", "NiagaraNodeParameterMapGet_0",
@@ -1406,7 +1340,6 @@ TEST_CASE("an Unreal import reads Niagara systems from the text Unreal writes of
     text += node("NiagaraEditor.NiagaraNodeOutput", "NiagaraNodeOutput_1",
                  "ScriptType=ParticleSpawnScript\n" +
                      pin("O1", "Out", ",LinkedTo=(NiagaraNodeParameterMapSet_2 U2,)"));
-    // The particle update stack: gravity, turned off in the stack.
     text += node("NiagaraEditor.NiagaraNodeInput", "NiagaraNodeInput_2",
                  "Input=(Name=\"InputMap\")\n" + pin("I2", "Input", out));
     text += call("NiagaraNodeFunctionCall_4",
@@ -1442,15 +1375,12 @@ TEST_CASE("an Unreal import reads Niagara systems from the text Unreal writes of
     const importer::ImportPlan& plan = planned.value();
     const json::Value scene = file_json(plan, "unreal/Content/Maps/Drop.scene.json");
     const json::Value& water = component(scene, "fountain", "Emitter3D");
-    // 25 a second living one to two seconds: the random lifetime, not the direct one.
     CHECK(water.find("lifetime")->as_double() == 2.0);
     CHECK(water.find("amount")->as_int() == 50);
     CHECK(*water.find("color") == parse("[0.2, 0.4, 0.8, 1.0]"));
-    // Up, Unreal's z, at 4 to 6 meters a second.
     CHECK(*water.find("direction") == parse("[0.0, 1.0, 0.0]"));
     CHECK(water.find("initial_velocity_min")->as_double() == doctest::Approx(4.031129));
     CHECK(water.find("initial_velocity_max")->as_double() == doctest::Approx(6.020797));
-    // The gravity module is off, and the sprite renderer too.
     CHECK(*water.find("gravity") == parse("[0.0, 0.0, 0.0]"));
     CHECK(water.find("mesh")->as_string() == "unreal/Content/SM_Crate.glb");
     const auto reported = [&](std::string_view what) {
@@ -1483,8 +1413,6 @@ TEST_CASE("an Unreal import keeps what a hidden component holds and black fog's 
         transform["scale"] = json::Array{1.0, 1.0, 1.0};
         return transform;
     };
-    // A character's capsule is hidden in game, but its mesh shows; a hidden mesh with nothing
-    // under it stays hidden.
     json::Value hero = parse(R"({"name": "Hero_0", "label": "Hero", "class": "Character",
         "class_path": "/Script/Engine.Character", "root": "CollisionCylinder", "components": [
         {"name": "CollisionCylinder", "class": "CapsuleComponent", "visible": false,
@@ -1499,7 +1427,6 @@ TEST_CASE("an Unreal import keeps what a hidden component holds and black fog's 
         comp["transform"] = at(0, 0, 0);
     }
     actors.push_back(std::move(hero));
-    // Fog whose own color is black takes the sky atmosphere's.
     json::Value fog = parse(R"({"name": "Fog_0", "label": "Fog", "class": "ExponentialHeightFog",
         "class_path": "/Script/Engine.ExponentialHeightFog", "root": "HeightFogComponent0",
         "components": [{"name": "HeightFogComponent0", "class": "ExponentialHeightFogComponent",
@@ -1555,7 +1482,6 @@ r.DefaultFeature.AutoExposure.Bias=2.0
     json::Value document = parse(slash::platform::read_file(exported.string()).value());
     json::Array& actors =
         document.find("levels")->as_array()[0].as_object().at("actors").as_array();
-    // An atmosphere with redder air than Unreal's and twice its haze.
     json::Value sky = parse(R"({"name": "SkyAtmosphere_0", "label": "Sky",
         "class": "SkyAtmosphere", "class_path": "/Script/Engine.SkyAtmosphere",
         "root": "SkyAtmosphereComponent",
@@ -1585,7 +1511,6 @@ r.DefaultFeature.AutoExposure.Bias=2.0
     CHECK(environment.find("tonemap_mode")->as_string() == "aces");
     CHECK(environment.find("background_mode")->as_string() == "sky");
 
-    // Unreal's air, made linear and as bright as the default blue, and twice the haze.
     const json::Value& physical = component(scene, "environment", "SkyScattering");
     INFO(json::write(physical));
     const json::Array& rayleigh = physical.find("rayleigh_color")->as_array();
@@ -1595,12 +1520,10 @@ r.DefaultFeature.AutoExposure.Bias=2.0
     CHECK(physical.find("rayleigh_coefficient") == nullptr);
     CHECK(physical.find("mie_coefficient")->as_double() == doctest::Approx(0.01));
     CHECK(physical.find("mie_eccentricity") == nullptr);
-    // The sun of 5 lux (energy 0.5) makes the zenith a sixth as bright as what it lights.
     const double multiplier = physical.find("energy_multiplier")->as_double();
     CHECK(multiplier > 1.0);
     CHECK(multiplier < 10.0);
 
-    // Auto exposure over the extended range, two stops over the default scale's one.
     const json::Value& exposure = component(scene, "environment", "CameraLens");
     CHECK(exposure.find("auto_exposure_enabled")->as_bool());
     CHECK(exposure.find("auto_exposure_scale")->as_double() == doctest::Approx(0.8));
@@ -1612,7 +1535,6 @@ r.DefaultFeature.AutoExposure.Bias=2.0
 
     bool aligned = false;
     for (const json::Value& problem : planned.value().report.find("unsupported")->as_array()) {
-        // Each is named: the first as where, the others in also.
         aligned = aligned || (problem.find("what")->as_string() == "world-aligned material" &&
                               problem.find("where")->as_string() == "/Game/M_Grid" &&
                               problem.find("also") != nullptr &&

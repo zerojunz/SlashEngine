@@ -1,6 +1,3 @@
-// Blender shader node trees (as scene3d::blend_nodes_script writes them) turned into texture
-// graphs: each node a material's Principled BSDF reads is followed back and written as the
-// graph's ops, Blender's colors (scene-linear) as sRGB.
 
 #include "slash/procedural/blender_nodes.hpp"
 
@@ -26,7 +23,6 @@ namespace {
 
 constexpr double kGray = 0.5;
 
-// A scene-linear channel as sRGB.
 double to_srgb(double linear) {
     const double c = std::clamp(linear, 0.0, 1.0);
     return c <= 0.0031308 ? c * 12.92 : (1.055 * std::pow(c, 1.0 / 2.4)) - 0.055;
@@ -45,7 +41,6 @@ json::Value color_of(const json::Array& linear) {
     return out;
 }
 
-// Blender's names for a mix's blend types, as the graph's blend modes.
 constexpr std::array<std::pair<std::string_view, std::string_view>, 11> kBlendTypes{{
     {"MIX", "mix"},
     {"ADD", "add"},
@@ -60,7 +55,6 @@ constexpr std::array<std::pair<std::string_view, std::string_view>, 11> kBlendTy
     {"DIVIDE", "divide"},
 }};
 
-// Blender's math operations, as the graph's.
 constexpr std::array<std::pair<std::string_view, std::string_view>, 9> kMathOperations{{
     {"ADD", "add"},
     {"SUBTRACT", "subtract"},
@@ -171,8 +165,6 @@ private:
         return type != nullptr && type->is_string() ? type->as_string() : std::string();
     }
 
-    // The node the graph follows from: the material output's surface, if a BSDF, else the
-    // first Principled BSDF.
     [[nodiscard]] std::string principled() const {
         const auto bsdf = [&](std::string_view name) {
             const std::string type = type_of(name);
@@ -232,7 +224,6 @@ private:
         return value != nullptr && value->is_string() ? value->as_string() : std::string();
     }
 
-    // A new node's name: the Blender node's, as lowercase letters, digits and underscores.
     std::string fresh(std::string_view base) {
         std::string name;
         for (const char c : base) {
@@ -277,8 +268,6 @@ private:
         return constant(json::Array{v, v, v, 1.0});
     }
 
-    // The node an input reads: what is linked to the first of sockets the node has, else its
-    // value as a constant.
     std::string input(std::string_view name, const std::vector<std::string_view>& sockets,
                       Kind kind) {
         for (const std::string_view socket : sockets) {
@@ -302,7 +291,6 @@ private:
         return gray(kGray);
     }
 
-    // An input as a number where it isn't linked (for a setting), else nothing.
     [[nodiscard]] std::optional<double> unlinked(std::string_view name, std::string_view socket,
                                                  double fallback) const {
         if (linked(name, socket) != nullptr) {
@@ -319,7 +307,6 @@ private:
         if (nodes_.find(name) == nullptr) {
             return gray(kGray);
         }
-        // A placeholder against loops; Blender's node trees have none.
         done_.emplace(key, gray(kGray));
         std::string made = translate(name, socket);
         done_[key] = made;
@@ -687,7 +674,7 @@ private:
     }
 };
 
-} // namespace
+}
 
 std::vector<std::string> blender_materials(const json::Value& dump) {
     std::vector<std::string> out;
@@ -742,4 +729,4 @@ Result<BlenderGraph> texture_graph_from_blender(const json::Value& dump, std::st
         .graph = std::move(graph).value(), .material = chosen, .warnings = converter.warnings()};
 }
 
-} // namespace slash::procedural
+}

@@ -6,7 +6,6 @@ compile_commands.json
 .vscode/
 .idea/
 node_modules/
-# Folders tests make in the folder they run from
 /import_godot_*/
 /import_unity_*/
 /bench_live_*/
@@ -16,8 +15,6 @@ node_modules/
 /process_test.log
 __pycache__/
 
-# Credentials and signing material: never commit these. Read secrets from environment variables
-# (CI secrets) instead; scripts/check-secrets.sh fails a commit that adds one.
 .env
 .env.*
 !.env.example
@@ -44,7 +41,6 @@ credentials.json
 service-account*.json
 google-services.json
 GoogleService-Info.plist
-# steamcmd's login cache and sentry files, butler's saved login
 config.vdf
 ssfn*
 steamcmd/

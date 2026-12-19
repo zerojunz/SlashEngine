@@ -27,7 +27,6 @@ bool is_hex(std::string_view text) {
         text, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
 }
 
-// Bytes and their record as a library server's put request carries them.
 Result<Record> describe_upload(std::string_view data, const Record& sent, const Library& library) {
     Record record = sent;
     record.id.clear();
@@ -36,20 +35,17 @@ Result<Record> describe_upload(std::string_view data, const Record& sent, const 
                           "the library keeps .png, .bmp, .wav, .ogg and .mp3 files, not \"" +
                               record.format + "\"");
     }
-    // A recipe's model parts are put in first, so they are here to build it with.
     if (auto described =
             describe_file(data, "upload." + record.format, record, part_reader(library));
         !described) {
         return described.error();
     }
-    // A sound sent as music stays music.
     if (holds(sent.type, "." + record.format)) {
         record.type = sent.type;
     }
     return record;
 }
 
-// The team library in a folder: a library like the machine's, which every teammate writes to.
 class FolderTeam final : public Team {
 public:
     explicit FolderTeam(std::string dir) : library_(std::move(dir)) {}
@@ -148,7 +144,6 @@ private:
     Library library_;
 };
 
-// The team library a library server serves, over HTTP.
 class ServerTeam final : public Team {
 public:
     explicit ServerTeam(ServerTeamOptions options) : options_(std::move(options)) {
@@ -316,7 +311,6 @@ private:
     ServerTeamOptions options_;
 };
 
-// The path with its "." and "folder/.." parts taken out, as replies show it.
 std::string normalized(std::string path) {
     std::ranges::replace(path, '\\', '/');
     const bool absolute = path.starts_with('/');
@@ -328,7 +322,6 @@ std::string normalized(std::string path) {
         if (part == ".." && !parts.empty() && parts.back() != "..") {
             parts.pop_back();
         } else if (part == ".." && absolute) {
-            // Nothing is above the root.
         } else if (!part.empty() && part != ".") {
             parts.push_back(std::move(part));
         }
@@ -343,7 +336,7 @@ std::string normalized(std::string path) {
 
 bool is_absolute(std::string_view path) {
     return path.starts_with('/') || path.starts_with('\\') ||
-           (path.size() > 1 && path[1] == ':'); // C:/ on Windows
+           (path.size() > 1 && path[1] == ':');
 }
 
 TeamAnswer answer(int status, json::Object body) {
@@ -374,7 +367,7 @@ TeamAnswer record_answer(Result<std::optional<Record>> found) {
     return answer(200, std::move(body));
 }
 
-} // namespace
+}
 
 Result<std::unique_ptr<Team>> folder_team(std::string dir) {
     while (dir.size() > 1 && (dir.ends_with('/') || dir.ends_with('\\'))) {
@@ -574,4 +567,4 @@ TeamAnswer answer_team_request(const Library& library, std::string_view op,
                            "\"; there are search, get, read, request, put, feedback and missing");
 }
 
-} // namespace slash::library
+}

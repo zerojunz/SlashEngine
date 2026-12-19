@@ -1,6 +1,3 @@
-// GPU skinning (create_skin and skin_mesh, shaders/skin.hlsl): the words the shader reads, and
-// every device that skins on the GPU drawing what scene3d's CPU twins (blend_vertices and
-// skin_vertices) make of the same skin.
 
 #include "../engine/render/src/skin_gpu.hpp"
 #include "devices.hpp"
@@ -44,7 +41,6 @@ std::uint32_t word(float value) {
     return slash::bit_cast<std::uint32_t>(value);
 }
 
-// A strip two vertices wide and five tall from y -1 to 1, facing +z, as a bending arm's skin.
 std::vector<Vertex3D> strip() {
     std::vector<Vertex3D> out;
     for (int row = 0; row < 5; ++row) {
@@ -70,8 +66,6 @@ std::vector<std::uint32_t> strip_indices() {
     return out;
 }
 
-// Each vertex weighed between joint 0 at the bottom and joint 1 at the top, a third joint
-// taking no part.
 std::vector<render::SkinWeights> strip_weights(std::span<const Vertex3D> vertices) {
     std::vector<render::SkinWeights> out;
     for (const Vertex3D& v : vertices) {
@@ -84,7 +78,6 @@ std::vector<render::SkinWeights> strip_weights(std::span<const Vertex3D> vertice
     return out;
 }
 
-// A blend shape that leans the strip toward the camera and turns its normals sideways.
 render::SkinShape lean(std::span<const Vertex3D> vertices) {
     render::SkinShape shape;
     for (const Vertex3D& v : vertices) {
@@ -95,7 +88,6 @@ render::SkinShape lean(std::span<const Vertex3D> vertices) {
     return shape;
 }
 
-// Joint 0 where it rests, joint 1 turned degrees about z around (0, 0, 0) and lifted.
 std::vector<render::SkinJoint> pose(float degrees) {
     const slash::Vec2 turn = slash::cos_sin(degrees * 3.14159265F / 180.0F);
     const auto c = static_cast<float>(turn.x);
@@ -114,9 +106,6 @@ Float3 unit(const Float3& v) {
     return length == 0.0F ? v : Float3{v[0] / length, v[1] / length, v[2] / length};
 }
 
-// What scene3d's blend_vertices and skin_vertices make of a skin (the test after this one holds
-// the two to each other), written over render's types so the web build, which has no scene3d,
-// checks WebGPU against it too.
 std::vector<Vertex3D> moved_on_cpu(std::span<const Vertex3D> vertices,
                                    std::span<const render::SkinWeights> weights,
                                    std::span<const render::SkinShape> shapes,
@@ -211,7 +200,6 @@ Box bounds_of(std::span<const Vertex3D> vertices) {
     return box;
 }
 
-// The mesh drawn lit from the front, both its sides.
 Image draw(RenderDevice& device, MeshId mesh) {
     auto target = device.create_texture({.width = 64, .height = 64, .render_target = true});
     REQUIRE(target.ok());
@@ -238,7 +226,6 @@ Image draw(RenderDevice& device, MeshId mesh) {
     return image.value();
 }
 
-// How many pixels of a and b differ by more than 2 in a channel.
 int differing(const Image& a, const Image& b) {
     REQUIRE(a.pixels.size() == b.pixels.size());
     int count = 0;
@@ -253,12 +240,11 @@ int differing(const Image& a, const Image& b) {
     return count;
 }
 
-} // namespace
+}
 
 TEST_CASE("a skin's words are its rest vertices, weights two joints a word and shapes' offsets") {
     const std::vector<Vertex3D> vertices = strip();
     const std::vector<render::SkinWeights> device = strip_weights(vertices);
-    // A shape that moves only positions, and one that turns normals.
     render::SkinShape still;
     still.positions.assign(vertices.size(), {1.0F, 2.0F, 3.0F});
     const render::SkinShape turning = lean(vertices);
@@ -270,8 +256,8 @@ TEST_CASE("a skin's words are its rest vertices, weights two joints a word and s
     CHECK(w.vertex_count == 10);
     CHECK(w.shape_count == 2);
     CHECK(w.rest.size() == 10 * 15);
-    CHECK(w.rest.at(15 + 1) == word(-1.0F)); // vertex 1's y
-    CHECK(w.rest.at(9) == word(-1.0F));      // the tangent's sign
+    CHECK(w.rest.at(15 + 1) == word(-1.0F));
+    CHECK(w.rest.at(9) == word(-1.0F));
     REQUIRE(w.weights.size() == 10 * render::detail::kSkinWeightWords);
     CHECK(w.weights.at(0) == (0U | (1U << 16U)));
     CHECK(w.weights.at(1) == 2U);
@@ -279,11 +265,10 @@ TEST_CASE("a skin's words are its rest vertices, weights two joints a word and s
     CHECK(w.weights.at(5) == word(0.0F));
     REQUIRE(w.shapes.size() == 2 * 10 * render::detail::kSkinShapeWords);
     CHECK(w.shapes.at(2) == word(3.0F));
-    CHECK(w.shapes.at(3) == word(0.0F)); // the still shape's normal offset
+    CHECK(w.shapes.at(3) == word(0.0F));
     CHECK(w.shapes.at((10 * 9) + 3) == word(0.4F));
     CHECK(w.turns == std::vector<bool>{false, true});
 
-    // Weights for some vertices only, and a shape's offsets for some, are refused.
     const std::span<const render::SkinWeights> some(device.data(), 4);
     CHECK_FALSE(render::detail::skin_words({.vertices = vertices, .weights = some}).ok());
     render::SkinShape short_shape;
@@ -309,10 +294,9 @@ TEST_CASE("a pose appends joints and shape weights, turning normals only for wei
     CHECK(first.counts == std::array<std::uint32_t, 4>{10, 2, 2, 0});
     CHECK(first.at == std::array<std::uint32_t, 4>{3, 3 + 24, 0, 0});
     REQUIRE(poses.size() == 3 + 24 + 2);
-    CHECK(poses.at(3 + 12 + 9) == word(0.1F)); // joint 1's origin
+    CHECK(poses.at(3 + 12 + 9) == word(0.1F));
     CHECK(poses.at(3 + 24) == word(0.5F));
 
-    // The turning shape at a weight, and fewer weights than shapes (the rest are 0).
     const std::array<float, 2> both{0.0F, 0.25F};
     CHECK(render::detail::skin_pose(words.value(), {}, both, poses).counts[3] == 1);
     const std::array<float, 1> one{0.25F};
@@ -321,7 +305,6 @@ TEST_CASE("a pose appends joints and shape weights, turning normals only for wei
     CHECK(fewer.counts[3] == 0);
     CHECK(poses.back() == word(0.0F));
 
-    // The shader reads a word even when there is nothing to read.
     auto plain = render::detail::skin_words({.vertices = vertices});
     REQUIRE(plain.ok());
     std::vector<std::uint32_t> empty;
@@ -348,7 +331,6 @@ TEST_CASE("devices that skin on the GPU check skins and the meshes they move") {
     for (auto& device : devices) {
         CAPTURE(render::backend_name(device->backend()));
         if (!device->gpu_skinning()) {
-            // These skin on the CPU, and scene3d calls update_mesh.
             CHECK_FALSE(device->create_skin({.vertices = vertices, .weights = device_w}).ok());
             CHECK_FALSE(device->skin_mesh(MeshId{1}, SkinId{1}, joints, {}, {}, {}).ok());
             continue;
@@ -374,7 +356,6 @@ TEST_CASE("devices that skin on the GPU check skins and the meshes they move") {
         REQUIRE(device->end_frame().ok());
 
         CHECK(device->skin_mesh(mesh.value(), skin.value(), joints, {}, {}, {}).ok());
-        // A mesh destroyed with its skinning waiting, and a skin destroyed after it.
         device->destroy_mesh(mesh.value());
         device->destroy_skin(skin.value());
         REQUIRE(device->begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}}).ok());
@@ -454,8 +435,6 @@ TEST_CASE("GPU skinning draws what scene3d's CPU twins make of the skin") {
         REQUIRE(cpu.ok());
         const Image rest = draw(*device, cpu.value());
 
-        // Three poses in turn, each through the vertices the one before wrote, the last with no
-        // shape at its weight.
         for (const auto& [degrees, weight] :
              std::vector<std::pair<float, float>>{{40.0F, 0.6F}, {-25.0F, 1.0F}, {70.0F, 0.0F}}) {
             CAPTURE(degrees);
@@ -474,7 +453,6 @@ TEST_CASE("GPU skinning draws what scene3d's CPU twins make of the skin") {
             CHECK(differing(image, expected) <= 6);
         }
 
-        // update_mesh after skin_mesh wins, as the later call.
         const std::vector<Vertex3D> moved = on_cpu(0.3F, pose(15.0F));
         const std::array<float, 1> some{0.8F};
         REQUIRE(
@@ -485,7 +463,6 @@ TEST_CASE("GPU skinning draws what scene3d's CPU twins make of the skin") {
         REQUIRE(device->update_mesh(cpu.value(), moved).ok());
         CHECK(differing(draw(*device, gpu.value()), draw(*device, cpu.value())) == 0);
 
-        // A skin of blend shapes only.
         auto shaped = device->create_skin({.vertices = vertices, .shapes = shapes});
         REQUIRE(shaped.ok());
         const std::array<float, 1> full{1.0F};

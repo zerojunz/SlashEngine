@@ -39,13 +39,12 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// An analytics backend an SDK package's glue code could register, counting flushes.
 int analytics_flushes = 0;
 
 class CountingAnalytics final : public slash::services::AnalyticsBackend {
 public:
     [[nodiscard]] std::string_view name() const override { return "counting"; }
-    void log_event(std::string_view /*name*/, const json::Value& /*params*/) override {}
+    void log_event(std::string_view , const json::Value& ) override {}
     void flush() override { ++analytics_flushes; }
 };
 
@@ -61,7 +60,7 @@ std::vector<std::string> error_paths(std::string_view project) {
     return paths;
 }
 
-} // namespace
+}
 
 TEST_CASE("a minimal project gets the defaults") {
     auto project = runtime::parse_project(
@@ -165,10 +164,8 @@ TEST_CASE("game arguments") {
     CHECK(options.value().max_ticks == 30);
     CHECK(options.value().data_dir == "game");
 
-    // Launchers add their own single-dash arguments; those are ignored.
     CHECK(runtime::parse_game_args({"-NSDocumentRevisionsDebugMode", "YES"}).ok());
     CHECK_FALSE(runtime::parse_game_args({"--headless"}).ok());
-    // A server runs until stopped, so it needs no --ticks.
     auto server = runtime::parse_game_args({"--server"});
     REQUIRE(server.ok());
     CHECK(server.value().server);
@@ -194,9 +191,8 @@ TEST_CASE("a game loads its main scene and runs headless") {
     CHECK(summary.find("ticks")->as_int() == 25);
     CHECK(summary.find("entities")->as_int() == 3);
     CHECK(summary.find("scene")->as_string() == "scenes/main.scene.json");
-    CHECK(summary.find("renderer")->as_string() == "null"); // headless
+    CHECK(summary.find("renderer")->as_string() == "null");
     CHECK(game.value()->renderer().stats().frames == 0);
-    // spawn_point extends prefabs/marker.prefab.json.
     const auto& world = game.value()->world();
     CHECK(world.ecs().get<slash::world::Transform2D>(world.find("spawn_point")).position.y ==
           100.0F);
@@ -218,14 +214,12 @@ TEST_CASE("a dedicated server runs headless in real time, draws nothing and says
         const auto started = std::chrono::steady_clock::now();
         while (game.value()->frame()) {
         }
-        // Six ticks at the project's 50 a second take a tenth of a second or more, by the clock.
         CHECK(std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(80));
         const json::Value summary = game.value()->summary();
         CHECK(summary.find("ticks")->as_int() == 6);
         CHECK(summary.find("server")->as_bool());
         CHECK(summary.find("sprites")->as_int() == 0);
     }
-    // A game that isn't one says so.
     auto player = runtime::Game::start(
         {.data_dir = SLASH_TEST_DATA_DIR "/game", .headless = true, .max_ticks = 1});
     REQUIRE_MESSAGE(player.ok(), (player.ok() ? std::string() : player.error().message));
@@ -275,9 +269,7 @@ TEST_CASE("a headless game plays animations and counts the sprites it would draw
     REQUIRE_MESSAGE(game.ok(), (game.ok() ? std::string() : game.error().message));
     while (game.value()->frame()) {
     }
-    // The hero and the rock; the ghost's texture is missing, so it is left out with a warning.
     CHECK(game.value()->summary().find("sprites")->as_int() == 2);
-    // Three ticks of 1/60 s at 30 frames per second: frame 1, halfway through.
     const auto& world = game.value()->world();
     const entt::entity hero = world.find("hero");
     CHECK(world.ecs().get<slash::world::Flipbook2D>(hero).frame == 1);
@@ -298,7 +290,6 @@ TEST_CASE("a game reads SDL's events as the project's input actions") {
     REQUIRE_MESSAGE(game.ok(), (game.ok() ? std::string() : game.error().message));
     const auto& world = game.value()->world();
 
-    // Events SDL hands to the app's event callback...
     SDL_Event key{};
     key.type = SDL_EVENT_KEY_DOWN;
     key.key.key = SDLK_SPACE;
@@ -309,7 +300,6 @@ TEST_CASE("a game reads SDL's events as the project's input actions") {
     CHECK(slash::input::is_action_just_pressed(world, "jump"));
     CHECK(slash::input::is_action_pressed(world, "ui_accept"));
 
-    // ...and those the loop drains itself.
     key.type = SDL_EVENT_KEY_UP;
     key.key.down = false;
     REQUIRE(SDL_PushEvent(&key));
@@ -334,9 +324,7 @@ TEST_CASE("a game registers its SDK packages' backends and flushes analytics whe
         game.value()->handle_event(background);
         CHECK(analytics_flushes == 1);
     }
-    // And when it quits.
     CHECK(analytics_flushes == 2);
-    // A game with no backends leaves the services out of its summary.
     auto plain = runtime::Game::start(
         {.data_dir = SLASH_TEST_DATA_DIR "/game", .headless = true, .max_ticks = 2});
     REQUIRE(plain.ok());
@@ -392,7 +380,6 @@ TEST_CASE("processes run with their output logged") {
     CHECK(result.value().exit_code == 0);
     CHECK(result.value().tail == "one");
 
-    // The environment reaches the child, and nonzero exits are results, not errors.
     result =
         platform::run_process({SLASH_TEST_CMAKE, "-P", SLASH_TEST_DATA_DIR "/fail.cmake"}, options);
     REQUIRE(result.ok());
@@ -408,7 +395,6 @@ TEST_CASE("processes run with their output logged") {
 }
 
 TEST_CASE("process tails trim long lines unless asked to keep them whole") {
-    // A game's summary is one line of JSON that can run past the trimmed length.
     const std::string line(400, 'x');
     auto result = platform::run_process({SLASH_TEST_CMAKE, "-E", "echo", line});
     REQUIRE(result.ok());
@@ -425,8 +411,6 @@ TEST_CASE("processes read the input they are given to its end") {
     platform::ProcessOptions options;
     options.input = "b\na\n";
 #ifdef _WIN32
-    // findstr numbers every line. (sort guesses whether input this short is UTF-16, and "b\na\n"
-    // reads as two Gurmukhi letters.)
     auto result = platform::run_process({"findstr", "/n", "^"}, options);
     REQUIRE(result.ok());
     INFO("output: ", result.value().tail);
@@ -434,7 +418,6 @@ TEST_CASE("processes read the input they are given to its end") {
     CHECK(result.value().tail.find("1:b") != std::string::npos);
     CHECK(result.value().tail.find("2:a") != std::string::npos);
 #else
-    // The second read sees the end of the input, so the child doesn't wait for more.
     auto result = platform::run_process(
         {"sh", "-c", "read first; read second; read third || echo \"got $first $second\""},
         options);
@@ -456,8 +439,6 @@ TEST_CASE("processes start in the folder they are given, through a shell where s
     const std::string expected = std::filesystem::canonical(folder).string();
     CHECK(result.value().tail == expected);
 
-    // What glibc before 2.29 runs: a shell that changes folder, then runs the program in its
-    // place, with arguments that would mean something to a shell passed as they are.
     result = platform::run_process(platform::detail::in_folder(
         {"sh", "-c", "pwd -P; echo \"$1\"", "sh", "$HOME; 'x'"}, folder.string()));
     REQUIRE(result.ok());
@@ -470,8 +451,6 @@ TEST_CASE("processes start in the folder they are given, through a shell where s
 }
 
 TEST_CASE("a process ends when it exits, though a program it started keeps its output open") {
-    // The background sleep holds the pipe open long after the shell exits, as the trace server
-    // Unreal Editor starts does.
     const auto start = std::chrono::steady_clock::now();
     auto result = platform::run_process({"sh", "-c", "sleep 20 & echo started; echo done"});
     REQUIRE(result.ok());
@@ -493,8 +472,6 @@ TEST_CASE("a program started beside this one prints as it goes and stops when as
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     CHECK(echo.value()->output().starts_with("hello"));
-    // Once it has ended on its own, stopping it returns its exit code. Its output can come in
-    // before it ends, and stopping it then would kill it.
     while (echo.value()->running() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
@@ -504,7 +481,6 @@ TEST_CASE("a program started beside this one prints as it goes and stops when as
     REQUIRE(logged.ok());
     CHECK(logged.value().find("hello") != std::string::npos);
 
-    // One that would run for a minute is killed.
     auto sleeper = platform::start_process({SLASH_TEST_CMAKE, "-E", "sleep", "60"});
     REQUIRE(sleeper.ok());
     CHECK(sleeper.value()->running());
@@ -527,27 +503,26 @@ TEST_CASE("environment variables are read") {
 
 namespace {
 
-// A games backend alone, as an SDK package for Game Center or Play Games registers.
 class StubGames final : public slash::services::GamesBackend {
 public:
     [[nodiscard]] std::string_view name() const override { return "stub_games"; }
-    void sign_in(bool /*interactive*/) override {}
-    void load_achievements(std::span<const slash::services::AchievementUnit> /*units*/) override {}
-    void unlock(const slash::services::AchievementUnit& /*unit*/) override {}
-    void set_steps(const slash::services::AchievementUnit& /*unit*/, int /*steps*/) override {}
-    void submit_score(const slash::services::LeaderboardUnit& /*unit*/,
-                      std::int64_t /*score*/) override {}
-    void load_scores(const slash::services::LeaderboardUnit& /*unit*/,
-                     const slash::services::ScoreQuery& /*query*/) override {}
+    void sign_in(bool ) override {}
+    void load_achievements(std::span<const slash::services::AchievementUnit> ) override {}
+    void unlock(const slash::services::AchievementUnit& ) override {}
+    void set_steps(const slash::services::AchievementUnit& , int ) override {}
+    void submit_score(const slash::services::LeaderboardUnit& ,
+                      std::int64_t ) override {}
+    void load_scores(const slash::services::LeaderboardUnit& ,
+                     const slash::services::ScoreQuery& ) override {}
     void show_achievements() override {}
-    void show_leaderboards(const slash::services::LeaderboardUnit* /*unit*/) override {}
+    void show_leaderboards(const slash::services::LeaderboardUnit* ) override {}
 };
 
 void register_games_only(slash::services::Backends& backends) {
     backends.games = std::make_unique<StubGames>();
 }
 
-} // namespace
+}
 
 TEST_CASE("a game's summary lists the services when only a games backend runs") {
     auto game = runtime::Game::start({.data_dir = SLASH_TEST_DATA_DIR "/game",

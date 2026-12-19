@@ -32,7 +32,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// A folder of tasks, made fresh for a test.
 struct TaskFolder {
     std::string path;
 
@@ -87,15 +86,14 @@ constexpr std::string_view kSpawn = R"({
   ]
 })";
 
-// A model that replies from a script, one reply per request, and keeps what it was asked.
 class ScriptedModel final : public ai::Provider {
 public:
     explicit ScriptedModel(std::vector<ai::Message> replies) : replies_(std::move(replies)) {}
 
     const ai::Capabilities& capabilities() const override { return capabilities_; }
 
-    slash::Result<ai::Response> complete(const ai::Request& request, const ai::StreamSink& /*sink*/,
-                                         const ai::CancelFlag* /*cancel*/) override {
+    slash::Result<ai::Response> complete(const ai::Request& request, const ai::StreamSink& ,
+                                         const ai::CancelFlag* ) override {
         requests.push_back(request);
         if (next_ >= replies_.size()) {
             return slash::make_error(slash::ErrorCode::PlatformFailure, "the script ran out");
@@ -124,18 +122,18 @@ ai::ToolCall tool_call(std::string id, std::string name, std::string_view argume
 
 constexpr std::string_view kLevel = R"({"entities": {"floor": {}}, "format": 1})";
 
-} // namespace
+}
 
 TEST_CASE("estimate_tokens counts words, numbers, punctuation and lines as tokenizers do") {
     CHECK(bench::estimate_tokens("") == 0);
     CHECK(bench::estimate_tokens("hello") == 1);
     CHECK(bench::estimate_tokens("hello world") == 2);
-    CHECK(bench::estimate_tokens("Transform2D") == 3); // "Transform", "2", "D"
-    CHECK(bench::estimate_tokens("abcdefghijk") == 2); // eleven letters
-    CHECK(bench::estimate_tokens("12345") == 2);       // digits go three at a time
-    CHECK(bench::estimate_tokens(R"({"a":1})") == 5);  // {" a ": 1 }
-    CHECK(bench::estimate_tokens("a\n    b") == 3);    // a break and its indent are one
-    CHECK(bench::estimate_tokens("\xE6\x97\xA5\xE6\x9C\xAC") == 2); // two characters beyond ASCII
+    CHECK(bench::estimate_tokens("Transform2D") == 3);
+    CHECK(bench::estimate_tokens("abcdefghijk") == 2);
+    CHECK(bench::estimate_tokens("12345") == 2);
+    CHECK(bench::estimate_tokens(R"({"a":1})") == 5);
+    CHECK(bench::estimate_tokens("a\n    b") == 3);
+    CHECK(bench::estimate_tokens("\xE6\x97\xA5\xE6\x9C\xAC") == 2);
     CHECK(bench::estimate_tokens("    ") == 0);
 }
 
@@ -212,7 +210,6 @@ TEST_CASE("run plays a task's solution through MCP, counts it and runs its check
     CHECK(spawn.find("tokens")->as_int() ==
           spawn.find("written")->as_int() + spawn.find("read")->as_int());
     CHECK(value.find("total")->find("tokens")->as_int() == spawn.find("tokens")->as_int());
-    // The task's own folder is left as it was; the copy was saved.
     CHECK(slash::platform::read_file(folder.path + "/spawn/project/scenes/level.scene.json")
               .value() == kLevel);
     CHECK(slash::platform::read_file("bench_run_work/spawn/scenes/level.scene.json")
@@ -318,8 +315,6 @@ TEST_CASE("run_live has a model do each task from its prompt with the MCP tools"
     CHECK(spawn.find("output_tokens")->as_int() == 30);
     CHECK(spawn.find("tokens")->as_int() == 3030);
 
-    // The model read what an agent over MCP reads: the instructions, the prompt and the tools,
-    // then each tool's reply.
     REQUIRE(model->requests.size() == 3);
     const ai::Request& first = model->requests[0];
     REQUIRE(first.messages.size() == 2);
@@ -351,8 +346,6 @@ TEST_CASE("run_live fails a task the model leaves undone, wrong or unfinished") 
     options.work = "bench_live_failing_work";
     options.with_session = builtin_session();
 
-    // "count" (first by name): answers wrongly. "spawn": stops without saving, after a call
-    // that fails.
     auto model = std::make_shared<ScriptedModel>(std::vector<ai::Message>{
         {.text = "There are 2."},
         {.tool_calls = {tool_call("1", "entity_destroy", R"({"id": "rat"})")}},
@@ -370,7 +363,6 @@ TEST_CASE("run_live fails a task the model leaves undone, wrong or unfinished") 
     REQUIRE(model->requests.size() == 3);
     CHECK(model->requests[2].messages.back().is_error);
 
-    // A model that keeps calling tools runs out of turns.
     auto busy = std::make_shared<ScriptedModel>(
         std::vector<ai::Message>{{.tool_calls = {tool_call("1", "world_query", "{}")}},
                                  {.tool_calls = {tool_call("2", "world_query", "{}")}}});

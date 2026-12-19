@@ -1,6 +1,3 @@
-// The activity of every Android export: SDL's activity, loading the game's libmain.so and passing
-// it the launch arguments. `adb shell am start -n <package>/org.slashengine.GameActivity --esa
-// args --headless,--ticks,60` runs a game headless, which slash-cli export --test does.
 package org.slashengine;
 
 import android.os.Bundle;
@@ -15,9 +12,6 @@ public class GameActivity extends SDLActivity {
         preferHighestRefreshRate();
     }
 
-    // Android runs apps at 60 Hz unless they ask for more, so ask for the display's fastest mode
-    // at its current resolution: 90 or 120 Hz on phones that have it. V-Sync and the frame cap
-    // in project.json still decide how often the game draws.
     private void preferHighestRefreshRate() {
         Display display = getDisplay();
         if (display == null) {
@@ -39,7 +33,6 @@ public class GameActivity extends SDLActivity {
 
     @Override
     protected String[] getLibraries() {
-        // SDL and the engine are linked into the game's library.
         return new String[] {"main"};
     }
 

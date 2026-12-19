@@ -38,7 +38,6 @@ extern char** environ; // NOLINT(readability-redundant-declaration): macOS doesn
 namespace slash::platform {
 namespace {
 
-// Keeps the last lines of a stream without holding all of it.
 class Tail {
 public:
     explicit Tail(int lines, std::size_t max_line = 300)
@@ -65,8 +64,6 @@ public:
                 break;
             }
         }
-        // Minified scripts and compiler commands make very long lines; keep the start of each,
-        // unless the caller reads the lines as data.
         std::string out;
         while (start < end) {
             std::size_t line_end = text_.find('\n', start);
@@ -93,8 +90,6 @@ private:
     std::string text_;
 };
 
-// Writes a process's input and closes it, so the process reads to its end. A write can fall short
-// while the process hasn't read yet, so it waits for room; one that fails stops early.
 void write_input(SDL_Process* process, std::string_view input) {
     SDL_IOStream* stream = SDL_GetProcessInput(process);
     if (stream == nullptr) {
@@ -115,20 +110,15 @@ void write_input(SDL_Process* process, std::string_view input) {
             SDL_Delay(1);
         }
     }
-    SDL_CloseIO(stream); // also clears it from the process's properties
+    SDL_CloseIO(stream);
 }
 
-// glibc added posix_spawn_file_actions_addchdir_np in 2.29, and SDL built against an older one
-// (the Linux tools are, to run on glibc 2.28) can't start a program in another folder, so a
-// shell changes to it first.
 #if defined(__GLIBC__) && (__GLIBC__ < 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ < 29))
 constexpr bool kSpawnSetsFolder = false;
 #else
 constexpr bool kSpawnSetsFolder = true;
 #endif
 
-// Starts a program with its stdout and stderr in one pipe this process reads, and its stdin
-// given the options' input, if any.
 Result<SDL_Process*> create_process(const std::vector<std::string>& given,
                                     const ProcessOptions& options, bool background = false) {
     if (given.empty()) {
@@ -163,7 +153,6 @@ Result<SDL_Process*> create_process(const std::vector<std::string>& given,
                               options.working_directory.c_str());
     }
     if (background) {
-        // Its own: no pipes to this process, and it outlives it.
         SDL_SetBooleanProperty(props, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);
     } else {
         SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER,
@@ -185,9 +174,6 @@ Result<SDL_Process*> create_process(const std::vector<std::string>& given,
     return process;
 }
 
-// Reads a process's output until it ends, or until it has exited and what it wrote is read,
-// handing each piece to sink. A program it left running may hold the pipe open (Unreal Editor's
-// trace server does), so the end of the output can come long after the process does.
 template <typename Sink>
 void read_output(SDL_Process* process, Sink&& sink) {
     SDL_IOStream* output = SDL_GetProcessOutput(process);
@@ -200,9 +186,8 @@ void read_output(SDL_Process* process, Sink&& sink) {
             continue;
         }
         if (SDL_GetIOStatus(output) != SDL_IO_STATUS_NOT_READY || exited) {
-            break; // the end of the output, an error, or all it wrote before it exited
+            break;
         }
-        // Whatever it wrote before exiting is in the pipe, so one more pass reads it.
         exited = SDL_WaitProcess(process, false, nullptr);
         if (!exited) {
             SDL_Delay(1);
@@ -210,12 +195,10 @@ void read_output(SDL_Process* process, Sink&& sink) {
     }
 }
 
-} // namespace
+}
 
 std::vector<std::string> detail::in_folder(const std::vector<std::string>& args,
                                            const std::string& folder) {
-    // The shell's $0 is the folder and "$@" the program and its arguments, so none of them is
-    // ever read as shell code.
     std::vector<std::string> wrapped = {"/bin/sh", "-c", R"(cd -- "$0" && exec "$@")", folder};
     wrapped.insert(wrapped.end(), args.begin(), args.end());
     return wrapped;
@@ -227,7 +210,6 @@ std::string environment_variable(const std::string& name) {
 }
 
 std::string slash_home() {
-    // A folder as given, with '/' separators and no trailing one.
     const auto tidy = [](std::string folder) {
         std::ranges::replace(folder, '\\', '/');
         while (folder.size() > 1 && folder.back() == '/') {
@@ -286,7 +268,7 @@ struct ChildProcess::Impl {
     std::thread reader;
     std::atomic<bool> ended{false};
     mutable std::mutex mutex;
-    std::string start; // the first kStartBytes of its output
+    std::string start;
     Tail tail{40};
     int exit_code = 0;
     bool stopped = false;
@@ -387,7 +369,6 @@ bool process_running(std::int64_t id) {
 #if defined(_WIN32)
     HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(id));
     if (process == nullptr) {
-        // A process this one may not open is still running.
         return GetLastError() == ERROR_ACCESS_DENIED;
     }
     DWORD code = 0;
@@ -397,7 +378,6 @@ bool process_running(std::int64_t id) {
 #elif defined(__EMSCRIPTEN__)
     return false;
 #else
-    // Signal 0 checks the process exists; EPERM means it does, under another user.
     return kill(static_cast<pid_t>(id), 0) == 0 || errno == EPERM;
 #endif
 }
@@ -412,7 +392,6 @@ Result<std::int64_t> start_detached(const std::vector<std::string>& args,
     SDL_Process* process = created.value();
     const std::int64_t id =
         SDL_GetNumberProperty(SDL_GetProcessProperties(process), SDL_PROP_PROCESS_PID_NUMBER, 0);
-    // Forgets it, which leaves it running.
     SDL_DestroyProcess(process);
     return id;
 #elif defined(__EMSCRIPTEN__)
@@ -420,9 +399,6 @@ Result<std::int64_t> start_detached(const std::vector<std::string>& args,
     (void)options;
     return make_error(ErrorCode::PlatformFailure, "the web has no processes to start");
 #else
-    // SDL's background processes don't report their ID on macOS (it forks, and the ID is set
-    // in the child), so this forks itself: the child starts a session of its own, starts the
-    // program and sends its ID back through a pipe, then exits, leaving the program to init.
     if (args.empty()) {
         return make_error(ErrorCode::InvalidArgument, "a process needs a program to run");
     }
@@ -462,7 +438,7 @@ Result<std::int64_t> start_detached(const std::vector<std::string>& args,
                           "could not make a pipe to start \"" + args[0] + "\"");
     }
     for (const int end : pipe_ends) {
-        (void)fcntl(end, F_SETFD, FD_CLOEXEC); // the program keeps neither end
+        (void)fcntl(end, F_SETFD, FD_CLOEXEC);
     }
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
@@ -478,7 +454,6 @@ Result<std::int64_t> start_detached(const std::vector<std::string>& args,
                 started = -1;
             }
         }
-        // GCC warns on a (void) cast of write, so the result is kept and dropped.
         const ssize_t sent = write(pipe_ends[1], &started, sizeof(started));
         (void)sent;
         _exit(0);
@@ -525,4 +500,4 @@ std::string engine_program(std::string_view name) {
     return file;
 }
 
-} // namespace slash::platform
+}

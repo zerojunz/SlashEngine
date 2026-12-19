@@ -1,24 +1,7 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
-// Runs steps on a particle system, a thread a particle: the particles shader and the code
-// ParticleProcessMaterial generates for 2D. Its CPU twin is process_particle_chain in
-// src/particles.cpp, which this follows line for line; a change to one goes in the other. The
-// process material and steps are words laid out as src/particle_layout.hpp says.
-//
-// In a chain of sub-emitters it runs one step of one system: what the particles start in the
-// next system goes to target, and a sub-emitter takes what the system before started from
-// source, after particles_emit.hlsl has numbered it.
-//
-// A system with trails keeps its trails' copies after its particles; the thread that runs a
-// particle runs its copies after it, each step, each running the step its place in the trail
-// puts it behind. The steps start with history steps the particles ran already.
-//
-// A process material's particle graphs run as the material shader runs its programs
-// (material_ops.hlsl): the start graph after start(), the process graph in process().
 
 #include "particles.hlsl"
 #include "material_ops.hlsl"
 
-// Two buffers read and two written, so Metal's indexes follow on from the uniforms'.
 #ifdef SLASH_MSL
 #define READ_ONLY_DATA register(t1)
 #define READ_ONLY_SOURCE register(t2)
@@ -33,21 +16,20 @@
 
 cbuffer Params : UNIFORMS {
     uint amount;
-    uint material_offset; // in words
+    uint material_offset;
     uint steps_offset;
     uint step_count;
-    uint reset;   // clears every particle first
-    uint chain;   // kChainTakes and kChainEmits
-    uint trail;   // particles a trail
-    uint history; // steps before the first to run
-    float phase_step; // 1 / amount, divided on the CPU: Metal's fast division rounds otherwise
+    uint reset;
+    uint chain;
+    uint trail;
+    uint history;
+    float phase_step;
     uint pad0;
     uint pad1;
     uint pad2;
 };
 
 StructuredBuffer<uint4> data : READ_ONLY_DATA;
-// The emissions of the system before, for a sub-emitter, and of this system, for the next.
 StructuredBuffer<uint4> source : READ_ONLY_SOURCE;
 RWStructuredBuffer<Particle> particles : READ_WRITE_PARTICLES;
 RWStructuredBuffer<uint4> target : READ_WRITE_TARGET;
@@ -55,7 +37,6 @@ RWStructuredBuffer<uint4> target : READ_WRITE_TARGET;
 static const float kPi = 3.14159;
 static const float kDegreesToRadians = kPi / 180.0;
 
-// Where the process material's parts are, in words (src/particle_layout.hpp).
 static const uint kCurveWords = 16u;
 static const uint kCollisionAt = 23u;
 static const uint kSubEmitterAt = 24u;
@@ -63,16 +44,12 @@ static const uint kCurvesAt = 25u;
 static const uint kGradientsAt = 313u;
 static const uint kGradientWords = 40u;
 static const uint kPointsAt = 393u;
-// The words before a process material's graphs' programs.
 static const uint kGraphHeaderWords = 2u;
-// A step's words.
 static const uint kStepWords = 9u;
-// Curves after the parameters'.
 static const uint kVelocityLimitCurve = 15u;
 static const uint kAlphaCurve = 16u;
 static const uint kEmissionCurve = 17u;
 
-// EmissionShape and ParticleParam.
 static const uint kShapePoint = 0u;
 static const uint kShapeSphere = 1u;
 static const uint kShapeSphereSurface = 2u;
@@ -95,25 +72,19 @@ static const uint kAnimOffset = 11u;
 static const uint kRadialVelocity = 12u;
 static const uint kTurbulenceInfluence = 13u;
 static const uint kTurbulenceDisplacement = 14u;
-// ParticleCollision.
 static const uint kCollisionRigid = 1u;
 static const uint kCollisionHideOnContact = 2u;
-// SubEmitterMode.
 static const uint kSubEmitterConstant = 1u;
 static const uint kSubEmitterAtEnd = 2u;
 static const uint kSubEmitterAtCollision = 3u;
 static const uint kSubEmitterAtStart = 4u;
-// What a chain's step does: a sub-emitter takes from source, a system before another emits to
-// target. An emission buffer is a header {base, count, odd, particles}, then three words a
-// particle of the system that wrote it: {count, offset, keep_velocity, 0}, {origin, velocity}
-// and its basis (src/particle_layout.hpp).
 static const uint kChainTakes = 1u;
 static const uint kChainEmits = 2u;
 static const uint kEmissionWords = 3u;
 
 struct Step {
-    float4 emission_a; // emission[0..3]
-    float2 emission_b; // emission[4..5]
+    float4 emission_a;
+    float2 emission_b;
     float2 emitter_velocity;
     float system_phase;
     float prev_system_phase;
@@ -124,11 +95,11 @@ struct Step {
     float amount_ratio;
     float interp_to_end;
     float time;
-    uint shapes; // where its first shape's words are
+    uint shapes;
     uint shape_count;
     float collision_size;
-    float4 to_shapes_a; // to_shapes[0..3]
-    float2 to_shapes_b; // to_shapes[4..5]
+    float4 to_shapes_a;
+    float2 to_shapes_b;
     float4 from_shapes;
     uint cycle;
     uint seed;
@@ -164,7 +135,6 @@ struct Physical {
     float damping;
 };
 
-// ParticleContact.
 struct Contact {
     bool collided;
     float2 normal;
@@ -191,7 +161,6 @@ float mix(float a, float b, float t) {
     return (a * (1.0 - t)) + (b * t);
 }
 
-// GLSL's mod: x - y * floor(x / y).
 float mod(float x, float y) {
     return x - (y * floor(x / y));
 }
@@ -208,7 +177,6 @@ float4 mix(float4 a, float4 b, float t) {
     return (a * (1.0 - t)) + (b * t);
 }
 
-// v made a unit vector, or zero for zero.
 float2 safe_normalize(float2 v) {
     float l = sqrt(dot(v, v));
     return l > 0.0 ? v / l : float2(0.0, 0.0);
@@ -254,9 +222,7 @@ float rand_m1_p1(inout uint seed) {
     return (rand_from_seed(seed) * 2.0) - 1.0;
 }
 
-// ---- Particle graphs.
 
-// The parts of a particle a graph changes (ParticleProgram::outputs).
 static const uint kOutPosition = 1u;
 static const uint kOutVelocity = 2u;
 static const uint kOutColor = 4u;
@@ -267,17 +233,14 @@ static const uint kOutActive = 64u;
 
 static float4 graph_registers[32];
 
-// Where the graphs are, in words from the process material's start; 0 for none.
 uint graphs_at() {
     return word_uint(2u, 3u);
 }
 
-// The start graph's outputs (lane 0) and the process graph's (lane 1).
 uint graph_outputs(uint lane) {
     return graphs_at() == 0u ? 0u : word_uint(graphs_at() + 1u, lane);
 }
 
-// The four random numbers the CPU twin's graph_random makes.
 float4 graph_random(uint number, uint seed) {
     uint base = hash(number + 1u + seed) ^ 0x68E31DA4u;
     return float4(float(hash(base) >> 8u), float(hash(base + 1u) >> 8u),
@@ -291,7 +254,6 @@ void fill_graph(Step step, uint index, uint number) {
     graph_registers[6] = float4(step.emission_b, step.emitter_velocity);
 }
 
-// An operand: a register, or a constant of the graph whose constants start at the word constants.
 float4 graph_fetch(uint operand, uint constants) {
     uint index = operand & 0xFFu;
     float4 value;
@@ -305,8 +267,6 @@ float4 graph_fetch(uint operand, uint constants) {
                   value[(pick >> 6u) & 3u]);
 }
 
-// Runs the graph whose count instructions are at the word code, its constants after them, on
-// registers 0 to 7, leaving what it changes in the three after.
 void run_graph(uint code, uint count) {
     graph_registers[8] = graph_registers[0];
     graph_registers[9] = graph_registers[1];
@@ -322,19 +282,15 @@ void run_graph(uint code, uint count) {
     }
 }
 
-// ---- Turbulence: the noise ParticleProcessMaterial generates for it. The CPU twin says how its
-// gradients are made.
 
 bool turbulence_enabled() {
     return word_uint(21u, 3u) != 0u;
 }
 
-// 16 bits as a number from -1 to 1, exactly on every device.
 float unit_of(uint bits) {
     return (float(bits & 0xFFFFu) * (1.0 / 32768.0)) - 1.0;
 }
 
-// The gradient, from the lattice point's integer coordinates.
 float4 grad(int4 cell, uint channel) {
     uint h = hash(uint(cell.x) + (channel * 0x632BE59Bu) + 0x9E3779B9u);
     h = hash(h + uint(cell.y));
@@ -344,8 +300,6 @@ float4 grad(int4 cell, uint channel) {
     return float4(unit_of(h), unit_of(h >> 16u), unit_of(g), unit_of(g >> 16u));
 }
 
-// 4D gradient noise, its domain turned to improve the look of slices. The corners go in a loop, so
-// the hash isn't copied sixteen times over.
 float noise(float4 coord, uint channel) {
     float shift = dot(coord, float4(-0.1666667, -0.1666667, -0.1666667, -0.5));
     coord = float4(coord.xyz + shift, dot(coord, float4(0.5, 0.5, 0.5, 0.5)));
@@ -363,8 +317,6 @@ float noise(float4 coord, uint channel) {
     return result;
 }
 
-// The curl of three noises, from differences epsilon either side, the terms as the CPU twin takes
-// them.
 float3 curl_3d(float4 p, float c) {
     float epsilon = 0.001 + c;
     float3 curl = float3(0.0, 0.0, 0.0);
@@ -383,13 +335,10 @@ float3 curl_3d(float4 p, float c) {
     return safe_normalize(curl);
 }
 
-// The noise direction, at a point on the screen.
 float3 noise_direction(Step step, float2 pos) {
-    float4 turbulence = word(21u); // strength, frequency, speed_random
+    float4 turbulence = word(21u);
     float4 speed = word(22u);
     float contrast = max(turbulence.x - 1.0, 0.0) * 70.0;
-    // precise: no fused multiply-adds, so the place is the CPU's to the bit and the close
-    // differences the curl takes don't magnify a rounding.
     precise float4 at = float4((pos.x * turbulence.y) + (step.time * speed.x),
                        (pos.y * turbulence.y) + (step.time * speed.y),
                        (0.0 * turbulence.y) + (step.time * speed.z),
@@ -432,9 +381,6 @@ float2 curve_point(uint curve, uint i) {
     return (i % 2u) == 0u ? pair.xy : pair.zw;
 }
 
-// The first point after offset, past the first: count when there is none. The loop runs to its
-// end and the samplers interpolate after it: with returns inside the loop, FXC's code for
-// Direct3D 12 gave some particles NaN colors.
 uint curve_segment(uint curve, uint count, float offset) {
     uint found = count;
     for (uint i = count - 1u; i > 0u; --i) {
@@ -483,7 +429,6 @@ float4 sample_gradient(uint gradient, float offset) {
     if (count == 0u) {
         return float4(1.0, 1.0, 1.0, 1.0);
     }
-    // The first stop after offset, past the first, as curve_segment finds a curve's.
     uint next = count;
     for (uint i = count - 1u; i > 0u; --i) {
         if (offset < gradient_offset(gradient, i)) {
@@ -536,7 +481,7 @@ void initial_params(inout uint seed, out Display display, out Dynamics dynamics,
     dynamics.angle = random_param(kAngle, seed);
     dynamics.angular_velocity = random_param(kAngularVelocity, seed);
     dynamics.initial_velocity = random_param(kInitialVelocity, seed);
-    rand_from_seed(seed); // directional velocity, which 2D doesn't use
+    rand_from_seed(seed);
     dynamics.radial_velocity = random_param(kRadialVelocity, seed);
     dynamics.orbit_velocity = random_param(kOrbitVelocity, seed);
     dynamics.turbulence_influence = 0.0;
@@ -588,7 +533,7 @@ float2 initial_position(Display display, inout uint seed) {
     } else if (kind == kShapeBox) {
         float x = (rand_from_seed(seed) * 2.0) - 1.0;
         float y = (rand_from_seed(seed) * 2.0) - 1.0;
-        rand_from_seed(seed); // z
+        rand_from_seed(seed);
         float4 box = word(2u);
         pos = float2(x * box.x, y * box.y);
     } else if (kind == kShapePoints || kind == kShapeDirectedPoints) {
@@ -598,7 +543,7 @@ float2 initial_position(Display display, inout uint seed) {
     } else if (kind == kShapeRing) {
         float radius = max(0.001, word(0u).z);
         float inner = word(0u).w;
-        rand_from_seed(seed); // the height on the ring, which 2D drops
+        rand_from_seed(seed);
         float angle = rand_from_seed(seed) * 2.0 * kPi;
         float r = sqrt((rand_from_seed(seed) * ((radius * radius) - (inner * inner))) +
                        (inner * inner));
@@ -609,8 +554,6 @@ float2 initial_position(Display display, inout uint seed) {
                   (pos.y * offset_scale.w) + offset_scale.y);
 }
 
-// A sub-emitter's particle starts where the particle that started it is, whose words in source
-// start at from.
 void start(inout Particle particle, Step step, uint index, uint number, bool taken, uint from,
            inout bool active) {
     uint seed = hash(number + 1u + step.seed);
@@ -717,20 +660,18 @@ float2 radial_displacement(Dynamics dynamics, float life, inout uint seed, Parti
     return result;
 }
 
-// ---- Collision: particle_contact against the step's shapes.
 
 uint collision_mode() {
     return word_uint(kCollisionAt, 0u);
 }
 
-// A shape's point: a header word, then two points a word.
 float2 shape_point(uint at, uint i) {
     float4 pair = asfloat(data[at + 1u + (i >> 1u)]);
     return (i & 1u) != 0u ? pair.zw : pair.xy;
 }
 
 Contact particle_contact(float2 p, float size, Step step) {
-    float nearest_squared = asfloat(0x7f7fffffu); // the largest float
+    float nearest_squared = asfloat(0x7f7fffffu);
     float2 from_nearest = float2(0.0, 0.0);
     float2 along = float2(0.0, 0.0);
     bool inside = false;
@@ -788,7 +729,6 @@ Contact particle_contact(float2 p, float size, Step step) {
     return contact;
 }
 
-// shape_contact in the CPU twin.
 Contact shape_contact(float2 origin, float size, Step step) {
     float2 at = float2((step.to_shapes_a.x * origin.x) + (step.to_shapes_a.z * origin.y) +
                            step.to_shapes_b.x,
@@ -805,7 +745,6 @@ Contact shape_contact(float2 origin, float size, Step step) {
     return contact;
 }
 
-// collision_size in the CPU twin.
 float collision_size(Particle particle, Step step, bool started) {
     if (word_uint(kCollisionAt, 3u) == 0u) {
         return step.collision_size;
@@ -816,8 +755,6 @@ float collision_size(Particle particle, Step step, bool started) {
     return step.collision_size * ((x + y + z) * 0.33333333333);
 }
 
-// How many particles a particle starts in the next system of a chain in a step, as the code
-// generated for each sub_emitter_mode, with its age before the step and after.
 uint emission_count(Step step, float delta, float before, Particle particle, bool collided) {
     uint4 sub = data[material_offset + kSubEmitterAt];
     if (sub.x == kSubEmitterConstant) {
@@ -889,7 +826,6 @@ void process(inout Particle particle, Step step, uint index, uint number, float 
         built = v < 0.0 ? float3(0.0, 0.0, 0.0) : safe_normalize(built) * v;
     }
 
-    // A rigid particle is pushed out of the shape, loses its speed into it and bounces back.
     float4 collision = word(kCollisionAt);
     bool collided = contact.collided && collision_mode() != 0u;
     if (collided && collision_mode() == kCollisionRigid) {
@@ -905,7 +841,6 @@ void process(inout Particle particle, Step step, uint index, uint number, float 
         active = false;
     }
 
-    // Turbulence before limiting, but not for a particle bouncing off a shape.
     float3 controlled3 = float3(controlled, 0.0);
     if (turbulence_enabled() && !(collided && collision_mode() == kCollisionRigid)) {
         float influence = sample_curve(kTurbulenceInfluence, life, 1.0);
@@ -944,7 +879,6 @@ void process(inout Particle particle, Step step, uint index, uint number, float 
     }
     particle.custom.z = display.animation_offset + (life * display.animation_speed);
 
-    // The graph sees the step worked out, and the particle where it was.
     uint outputs = graph_outputs(1u);
     bool placed = false;
     if (outputs != 0u) {
@@ -961,7 +895,6 @@ void process(inout Particle particle, Step step, uint index, uint number, float 
         float4 motion = graph_registers[8];
         float4 look = graph_registers[10];
         if ((outputs & kOutVelocity) != 0u) {
-            // The forces carry the change on.
             particle.userdata.xy = particle.userdata.xy + (motion.zw - velocity);
             velocity = motion.zw;
         }
@@ -1023,8 +956,6 @@ Particle empty_particle() {
     return particle;
 }
 
-// The particle of the system before whose emissions include the one numbered rank: the last whose
-// first is at or before it.
 uint emitter_of(uint rank) {
     uint low = 0u;
     uint high = source[0].w;
@@ -1073,14 +1004,8 @@ Step read_step(uint at) {
     return step;
 }
 
-// One step of the particle (j 0), or of copy j of its trail after the particle (head) ran the
-// step at: step_particle and step_copy in the CPU twin. They share one body so the shader holds
-// one copy of process(), which compilers inline at every call: with two, Direct3D 12 lost its
-// device running it on CI.
 void step_unit(inout Particle unit, Particle head, uint j, uint index, uint at, Step step) {
     if (step.clear) {
-        // The count a sub-emitter keeps in a particle's spare words stays: it was set for this
-        // step.
         uint3 spare = unit.flags.yzw;
         unit = empty_particle();
         if (j == 0u) {
@@ -1097,8 +1022,6 @@ void step_unit(inout Particle unit, Particle head, uint j, uint index, uint at, 
         bool taken = false;
         uint from = 0u;
         if ((chain & kChainTakes) != 0u) {
-            // The emission numbered as this slot is in the cycle's order, taken even by a live
-            // one.
             uint4 header = source[0];
             uint turn = header.z != 0u ? amount - 1u - index : index;
             uint rank = (turn + amount - header.x) % amount;
@@ -1110,8 +1033,6 @@ void step_unit(inout Particle unit, Particle head, uint j, uint index, uint at, 
                     kParticleActive | kParticleStarted | (step.cycle << kParticleCycleShift);
             }
         } else if (step.emitting) {
-            // A product, and precise: Metal's fast math divides and fuses operations off the
-            // CPU twin's rounding, which moves a particle that starts at a step's edge.
             precise float restart_phase = float(index) * phase_step;
             if (step.randomness > 0.0) {
                 uint seed = step.cycle;
@@ -1196,7 +1117,6 @@ void step_unit(inout Particle unit, Particle head, uint j, uint index, uint at, 
         unit.flags.x |= kParticleActive;
     }
     if (j == 0u && (chain & kChainEmits) != 0u) {
-        // emit_subparticle(TRANSFORM, VELOCITY, ...) with the emission flags.
         uint target_at = 1u + (index * kEmissionWords);
         target[target_at] = uint4(emitted, 0u, data[material_offset + kSubEmitterAt].w, 0u);
         target[target_at + 1u] = asuint(unit.origin_velocity);
@@ -1221,7 +1141,6 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
     for (uint i = 0u; i < step_count; ++i) {
         uint at = history + i;
         Step step = read_step(steps_offset + (at * kStepWords));
-        // The particle, then its trail's copies, which take it up where it starts.
         for (uint j = 0u; j < trail; ++j) {
             Particle unit = particle;
             if (j > 0u) {

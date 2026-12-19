@@ -38,16 +38,13 @@ std::optional<std::int64_t> HttpProvider::max_tokens(const Request& request) con
 
 struct HttpProvider::Exchange {
     const HttpProvider* provider = nullptr;
-    // Keeps the provider alive while start() waits on the transport.
     std::shared_ptr<const Provider> owner;
-    Request request; // fitted to the model
+    Request request;
     StreamSink sink;
     bool stream = false;
     HttpRequest http;
     int attempt = 0;
 
-    // The attempt being made: its stream, and the body as it came until the first event, for
-    // servers that answer a streamed request with the whole reply.
     std::unique_ptr<StreamState> state;
     SseParser parser;
     std::optional<Error> stream_error;
@@ -55,7 +52,6 @@ struct HttpProvider::Exchange {
     bool evented = false;
     std::string whole;
 
-    // What an attempt came to: the outcome, or how long to wait before the next one.
     struct Outcome {
         std::optional<Result<Response>> result;
         std::chrono::milliseconds retry_after{0};
@@ -249,7 +245,7 @@ std::int64_t int_or_zero(const json::Value& value, std::string_view key) {
     return member != nullptr && member->is_integral() ? member->as_int() : 0;
 }
 
-} // namespace detail
+}
 
 std::string_view default_url(std::string_view type) noexcept {
     if (type == "anthropic") {
@@ -282,4 +278,4 @@ Result<std::shared_ptr<Provider>> make_adapter(std::string_view type, AdapterOpt
                       message + " (anthropic, gemini, openai or openai-responses)");
 }
 
-} // namespace slash::ai
+}

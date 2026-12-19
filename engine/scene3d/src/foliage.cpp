@@ -25,8 +25,6 @@ struct FoliageCollisionCache {
 
 using CacheHolder = std::shared_ptr<FoliageCollisionCache>;
 
-// A type's collision as a shape in an instance's space: a capsule or cylinder standing up, a
-// sphere or a box, its middle at offset.
 std::optional<world::Collider3D> shape_of(const world::FoliageCollision& collision) {
     world::Collider3D shape;
     if (collision.shape == "capsule" || collision.shape == "cylinder" ||
@@ -78,7 +76,7 @@ make_shapes(const world::Foliage3D& foliage,
     return shapes;
 }
 
-} // namespace
+}
 
 void install_foliage_collision(world::World& world) {
     if (world.ecs().ctx().find<CacheHolder>() != nullptr) {
@@ -134,4 +132,4 @@ std::vector<GridBody> foliage_bodies(const world::World& world) {
     return bodies;
 }
 
-} // namespace slash::scene3d
+}

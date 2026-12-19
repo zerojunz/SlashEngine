@@ -38,8 +38,6 @@ std::string random_id() {
     return id;
 }
 
-// Milliseconds since 1970 as ISO 8601 in UTC, "2026-10-30T04:50:00.123Z": Howard Hinnant's
-// civil_from_days.
 std::string iso8601(std::int64_t ms) {
     std::int64_t days = ms >= 0 ? ms / 86'400'000 : ((ms + 1) / 86'400'000) - 1;
     const std::int64_t in_day = ms - (days * 86'400'000);
@@ -54,7 +52,6 @@ std::string iso8601(std::int64_t ms) {
     const std::int64_t day = day_of_year - (((153 * month_index) + 2) / 5) + 1;
     const std::int64_t month = month_index < 10 ? month_index + 3 : month_index - 9;
     const std::int64_t year = year_of_era + (era * 400) + (month <= 2 ? 1 : 0);
-    // Room for any 64-bit fields, so GCC's format-truncation check holds at -O2.
     std::array<char, 72> text{};
     std::snprintf(
         text.data(), text.size(), "%04lld-%02lld-%02lldT%02lld:%02lld:%02lld.%03lldZ",
@@ -68,8 +65,6 @@ bool retryable(int status) {
     return status == 0 || status == 408 || status == 429 || status >= 500;
 }
 
-// What a sent batch's answer fills in, kept alive by the poster's callback too, so the backend
-// can go first.
 struct Answer {
     std::mutex mutex;
     std::optional<int> status;
@@ -94,7 +89,7 @@ public:
 
     [[nodiscard]] std::string_view name() const override { return kName; }
 
-    void start(const std::shared_ptr<Reports>& /*reports*/) override {
+    void start(const std::shared_ptr<Reports>& ) override {
         load();
         if (device_.empty()) {
             device_ = options_.new_id();
@@ -105,7 +100,6 @@ public:
 
     void set_consent(const ConsentState& consent) override {
         if (consent.analytics == Consent::Denied && !queue_.empty()) {
-            // What waits was logged with consent the player took back.
             const std::size_t kept = in_flight_;
             dropped_ += queue_.size() - kept;
             queue_.resize(kept);
@@ -192,7 +186,6 @@ private:
             event["user_properties"] = std::move(properties);
         }
         queue_.push_back(std::move(event));
-        // The oldest go first, but never those being sent.
         while (queue_.size() > static_cast<std::size_t>(endpoint_.max_queued) &&
                queue_.size() > in_flight_) {
             queue_.erase(queue_.begin() + static_cast<std::ptrdiff_t>(in_flight_));
@@ -200,7 +193,6 @@ private:
         }
     }
 
-    // The batch's body in the endpoint's format.
     [[nodiscard]] std::string body(std::size_t count) const {
         json::Value out;
         if (endpoint_.format == AnalyticsEndpoint::Format::PostHog) {
@@ -264,7 +256,6 @@ private:
         take_answer();
     }
 
-    // Takes in the sent batch's answer once there is one.
     void take_answer() {
         if (!answer_) {
             return;
@@ -302,7 +293,6 @@ private:
         }
     }
 
-    // Whether a stored event has the fields, of the types, that sending it reads.
     [[nodiscard]] static bool stored_event(const json::Value& event) {
         if (!event.is_object()) {
             return false;
@@ -357,7 +347,6 @@ private:
         stored["seq"] = static_cast<std::int64_t>(sequence_);
         json::Array events(queue_.begin(), queue_.end());
         stored["events"] = std::move(events);
-        // Written whole, then moved over the last, so a game stopped mid-write keeps one.
         const std::string temporary = options_.store_path + ".tmp";
         if (!platform::write_file(temporary, json::write(stored, json::Style::Compact)) ||
             !platform::rename_file(temporary, options_.store_path)) {
@@ -367,7 +356,7 @@ private:
 
     AnalyticsEndpoint endpoint_;
     EndpointOptions options_;
-    std::deque<json::Value> queue_; // oldest first; the first in_flight are being sent
+    std::deque<json::Value> queue_;
     std::shared_ptr<Answer> answer_;
     std::map<std::string, std::string> user_properties_;
     std::string user_id_;
@@ -376,19 +365,19 @@ private:
     std::uint64_t sequence_ = 0;
     std::string device_;
     std::string session_;
-    std::size_t in_flight_ = 0; // the first events of the queue, being sent
+    std::size_t in_flight_ = 0;
     std::uint64_t sent_ = 0;
-    std::uint64_t dropped_ = 0; // refused, over max_queued, or taken back with consent
+    std::uint64_t dropped_ = 0;
     int last_status_ = 0;
     int attempts_ = 0;
     bool first_open_ = false;
 };
 
-} // namespace
+}
 
 std::unique_ptr<AnalyticsBackend> make_endpoint_analytics(AnalyticsEndpoint endpoint,
                                                           EndpointOptions options) {
     return std::make_unique<EndpointAnalytics>(std::move(endpoint), std::move(options));
 }
 
-} // namespace slash::services
+}

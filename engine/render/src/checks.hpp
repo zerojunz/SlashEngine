@@ -11,47 +11,30 @@
 #include <span>
 #include <string>
 
-// Checks both devices make, so the null device fails exactly where a GPU device would.
 namespace slash::render::detail {
 
 using render::kMaxTextureSize;
-// The most vertices one frame can draw: 1.4 million triangles.
 inline constexpr std::size_t kMaxFrameVertices = std::size_t{1} << 22;
 
-// A size every GPU takes, and for a compressed format whole blocks and no render target.
 [[nodiscard]] Result<void> check_texture_desc(const TextureDesc& desc);
-// texels must be exactly texture_bytes(desc), or empty for an RGBA8 texture when allow_empty.
 [[nodiscard]] Result<void> check_pixels(const TextureDesc& desc,
                                         std::span<const std::uint8_t> texels, bool allow_empty);
-// in_frame is how many vertices the frame has drawn so far.
 [[nodiscard]] Result<void> check_vertices(std::span<const Vertex2D> vertices, std::size_t in_frame);
 [[nodiscard]] Error unknown_texture(TextureId texture);
 [[nodiscard]] Error unknown_shader(ShaderId shader);
-// That a compiled shader has code for the backend.
 [[nodiscard]] Result<void> check_compiled_shader(const CompiledShader& shader, Backend backend);
 [[nodiscard]] Error unknown_particles(ParticlesId particles);
-// A system's amount and trail (RenderDevice::create_particles).
 [[nodiscard]] Result<void> check_particle_amount(std::uint32_t amount, std::uint32_t trail);
-// That a process material's curves, gradients and points fit, and its steps' numbers are sound.
 [[nodiscard]] Result<void> check_particle_process(const ParticleProcess& process,
                                                   std::span<const ParticleStep> steps,
                                                   std::span<const ParticleShape> shapes);
-// A 3D system's amount (RenderDevice::create_particles_3d).
 [[nodiscard]] Result<void> check_particle_amount_3d(std::uint32_t amount);
-// That a 3D process material's curves, gradients and points fit, as the GPU devices take them,
-// and its steps' numbers are sound; every device checks the same.
 [[nodiscard]] Result<void> check_particle_process_3d(const ParticleProcess3D& process,
                                                      std::span<const ParticleStep3D> steps);
-// That a mesh of mesh_vertices takes a draw pass of corners vertices at each of amount particles
-// (RenderDevice::fill_particle_mesh).
 [[nodiscard]] Result<void> check_particle_mesh(std::size_t amount, std::size_t corners,
                                                std::size_t mesh_vertices);
-// That a chain names known and different systems (known says which are), from 1 to
-// kMaxParticleChain of them with as many steps each, and each run is sound.
 [[nodiscard]] Result<void> check_particle_chain(std::span<const ParticleRun> chain,
                                                 const std::function<bool(ParticlesId)>& known);
-// Each particle draws six vertices, or a ribbon of them with trails of trail particles, which
-// count towards the frame's; in_frame is how many vertices the frame has drawn so far.
 [[nodiscard]] Result<void> check_particle_draw(const ParticleDraw& look, std::uint32_t amount,
                                                std::uint32_t trail, std::size_t in_frame);
 [[nodiscard]] Error not_a_render_target(TextureId texture);
@@ -60,7 +43,6 @@ inline constexpr std::size_t kMaxFrameVertices = std::size_t{1} << 22;
 [[nodiscard]] Error frame_in_progress(std::string_view call);
 [[nodiscard]] std::array<std::uint8_t, 4> to_rgba8(const Color& color);
 
-// That a texture, if any, exists (known says whether one does) and isn't the frame's target.
 template <typename Known>
 [[nodiscard]] Result<void> check_texture_use(TextureId texture, TextureId target,
                                              const Known& known) {
@@ -76,8 +58,6 @@ template <typename Known>
     return {};
 }
 
-// The material's program or shader (known_shader says whether one exists), and that its textures
-// exist (known says whether one does) and aren't the frame's target.
 template <typename Known, typename KnownShader>
 [[nodiscard]] Result<void> check_material(const Material& material, TextureId target,
                                           const Known& known, const KnownShader& known_shader) {
@@ -121,7 +101,6 @@ template <typename Known, typename KnownShader>
     return check_texture_use(material.shading.specular_map, target, known);
 }
 
-// That the frame's lighting textures still exist when a draw needs them.
 template <typename Known>
 [[nodiscard]] Result<void> check_lighting_textures(const Lighting& lighting, const Known& known) {
     for (const TextureId texture : {lighting.atlas, lighting.shadow_map}) {
@@ -132,8 +111,6 @@ template <typename Known>
     return {};
 }
 
-// The frame's lights, and that their textures exist and aren't the frame's target. size gives a
-// known texture's width and height.
 template <typename Known, typename Size>
 [[nodiscard]] Result<void> check_lighting(const Lighting& lighting, TextureId target,
                                           const Known& known, const Size& size) {
@@ -184,4 +161,4 @@ template <typename Known, typename Size>
     return {};
 }
 
-} // namespace slash::render::detail
+}

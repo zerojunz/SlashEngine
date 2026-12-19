@@ -1,8 +1,3 @@
-// style.mark and style.check: the storyboard's memory of a game's look. A style reference keeps
-// how its frame was captured, what made it (lights, environment, cameras, materials and the
-// project's rendering settings) and a fingerprint measured from the frame
-// (slash/storyboard/fingerprint.hpp), so weeks of autonomous work can be held to one look by
-// numbers, and by a vision model's words through storyboard.review where one is configured.
 #include "slash/command/style.hpp"
 
 #include "params.hpp"
@@ -49,18 +44,13 @@ constexpr std::string_view kKind = "style/";
 constexpr std::string_view kFrames = "storyboard/style/";
 constexpr std::string_view kStyleJournal = "storyboard/style_journal.jsonl";
 constexpr std::string_view kReviewFrames = ".slash/style/";
-// Scene frames are captured at most this wide, keeping the window's shape; models and materials
-// are drawn on a stage this size.
 constexpr double kMaxWidth = 320.0;
 constexpr std::uint32_t kStageSize = 160;
 constexpr std::size_t kMaxTargets = 32;
 constexpr std::size_t kMaxChanged = 12;
 constexpr std::size_t kMaxLookEntities = 32;
-// A measure creeps when its drift grew in each of the last this many checks journaled, and again
-// now, though no single check passed its tolerance.
 constexpr std::size_t kCreep = 3;
 
-// The components whose fields make a frame's look, kept as a reference's settings.
 constexpr std::array<std::string_view, 15> kLookComponents = {
     "Environment3D",   "CameraLens",      "SunLight3D",      "PointLight3D", "SpotLight3D",
     "PointLight2D",    "SunLight2D",      "AmbientTint2D",   "Camera3D",     "Camera2D",
@@ -71,7 +61,6 @@ bool is_material_path(std::string_view path) {
            path.ends_with(scene3d::kStandardMaterialSuffix);
 }
 
-// What a file is, as style references capture it, or "" for a file they can't.
 std::string what_of(std::string_view path) {
     if (path.ends_with(world::kSceneSuffix)) {
         return "scene";
@@ -88,8 +77,6 @@ std::string what_of(std::string_view path) {
     return "";
 }
 
-// How a frame is captured: what, from which file, through which camera, how big and after how
-// many ticks. A reference keeps it so style.check can capture again the same way.
 struct Plan {
     std::string what;
     std::string path;
@@ -130,16 +117,12 @@ Plan plan_of(const json::Value& capture) {
     return plan;
 }
 
-// A captured frame and what made it.
 struct Shot {
     render::Image image;
     json::Value settings;
     std::optional<double> texel_density;
 };
 
-// What makes the world's look: the look components' fields and the transforms of the entities
-// that have them, the material files drawn and their params, and the project's rendering
-// settings.
 json::Value look_of(Session& session, const world::World& world) {
     json::Value out = json::Object{};
     const json::Value saved = world::save_scene(world);
@@ -204,7 +187,6 @@ json::Value look_of(Session& session, const world::World& world) {
     return out;
 }
 
-// Captures a world through its current camera: at size, or at most kMaxWidth wide.
 Result<render::Image> capture_world(world::World& world, asset::Assets& assets,
                                     const std::optional<std::array<std::uint32_t, 2>>& size,
                                     bool stage) {
@@ -226,7 +208,6 @@ Result<render::Image> capture_world(world::World& world, asset::Assets& assets,
     return std::move(captured.value().image);
 }
 
-// Euler angles (YXZ, radians) that turn a camera at from to look at to.
 Vec3 looking(Vec3 from, Vec3 to) {
     const Vec3 d{to.x - from.x, to.y - from.y, to.z - from.z};
     const float across = std::sqrt((d.x * d.x) + (d.z * d.z));
@@ -238,11 +219,7 @@ json::Value vec3(Vec3 v) {
                        static_cast<double>(v.z)};
 }
 
-// A stage for a model or a material: a gray background, a key light and a camera at three
-// quarters, the model framed by its bounds or the material on a sphere.
 Result<void> build_stage(Session& stage, const Plan& plan, Vec3 center, double radius) {
-    // Along (0.6, 0.45, 0.66), near enough for the subject's bounding sphere to fill most of
-    // Camera3D's default 75 degree view.
     const auto reach = static_cast<float>(std::max(0.01, radius) * 1.8);
     const Vec3 eye{center.x + (0.6F * reach), center.y + (0.45F * reach),
                    center.z + (0.66F * reach)};
@@ -289,7 +266,6 @@ Result<std::string> read_file(Session& session, std::string_view path) {
     return make_error(ErrorCode::NotFound, quoted(path) + " doesn't exist");
 }
 
-// A canvas material, which draws on a sprite rather than a sphere.
 bool is_canvas_material(Session& session, std::string_view path) {
     if (!path.ends_with(canvas::kMaterialSuffix)) {
         return false;
@@ -352,7 +328,6 @@ Result<Shot> shoot(Session& host, const Plan& plan) {
         return shot;
     }
     if (plan.what == "material" && is_canvas_material(host, plan.path)) {
-        // A canvas material draws on a white sprite filling the stage.
         render::Image white;
         white.width = 64;
         white.height = 64;
@@ -374,7 +349,6 @@ Result<Shot> shoot(Session& host, const Plan& plan) {
             return made.error();
         }
     } else {
-        // A material's sphere is SphereGeometry's default, half a meter round.
         Vec3 center;
         double radius = 0.5;
         if (plan.what == "model") {
@@ -405,7 +379,6 @@ Result<Shot> shoot(Session& host, const Plan& plan) {
     }
     shot.image = std::move(image.value());
     shot.settings = look_of(host, stage.world());
-    // The stage's own camera, light and environment are the same for every model.
     shot.settings.as_object().erase("entities");
     return shot;
 }
@@ -432,7 +405,6 @@ Result<json::Object> load_entries(Session& session) {
     return std::move(loaded.value().entries);
 }
 
-// ---- style.mark ----
 
 Reply style_mark(Session& session, const json::Value& params) {
     const std::string name = string_at(params, "name");
@@ -472,7 +444,6 @@ Reply style_mark(Session& session, const json::Value& params) {
 
     Shot shot;
     if (plan.what.empty()) {
-        // The open world, as it looks now; style.check opens its scene again at this tick.
         if (!plan.camera.empty()) {
             return param_error(code::kInvalidParams, "/camera",
                                "the open world is seen through its current camera; give "
@@ -503,7 +474,6 @@ Reply style_mark(Session& session, const json::Value& params) {
     }
     const storyboard::Fingerprint fingerprint = measure(shot);
 
-    // The frame, kept beside the storyboard so a vision model can compare against it later.
     const std::string frame = std::string(kFrames) + name + ".png";
     auto png = render::encode_png(shot.image);
     if (!png) {
@@ -541,7 +511,6 @@ Reply style_mark(Session& session, const json::Value& params) {
                          (plan.path.empty() ? std::string("the open world") : quoted(plan.path)) +
                          ".";
     }
-    // What it governs: its own file and the paths given.
     json::Array links;
     if (!plan.path.empty()) {
         links.emplace_back(plan.path);
@@ -578,9 +547,7 @@ Reply style_mark(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- style.check ----
 
-// Every leaf of a settings object by its JSON Pointer, arrays whole.
 void flatten(const json::Value& value, const std::string& at,
              std::map<std::string, std::string>& out) {
     if (value.is_object()) {
@@ -592,7 +559,6 @@ void flatten(const json::Value& value, const std::string& at,
     out[at] = json::write(value, json::Style::Compact);
 }
 
-// The entity a settings pointer is under ("/entities/<id>/..."), or "".
 std::string_view entity_of(std::string_view pointer) {
     constexpr std::string_view kEntities = "/entities/";
     if (!pointer.starts_with(kEntities)) {
@@ -602,8 +568,6 @@ std::string_view entity_of(std::string_view pointer) {
     return pointer.substr(0, pointer.find('/'));
 }
 
-// The settings that differ between a reference and now, by JSON Pointer. A file other than the
-// reference's own has entities of its own, so only those both have are compared.
 json::Array changed_settings(const json::Value& reference, const json::Value& now, bool same_file) {
     std::map<std::string, std::string> was;
     std::map<std::string, std::string> is;
@@ -667,7 +631,6 @@ double tolerance_of(const Reference& reference, std::string_view measure) {
     return storyboard::default_tolerance(measure);
 }
 
-// The journaled fingerprints of a reference's target, oldest first.
 std::vector<storyboard::Fingerprint> journaled(const std::string& journal, const std::string& id,
                                                const std::string& target) {
     std::vector<storyboard::Fingerprint> out;
@@ -692,7 +655,6 @@ std::vector<storyboard::Fingerprint> journaled(const std::string& journal, const
     return out;
 }
 
-// Measures whose drift rose in each of the last kCreep journaled checks and again now.
 json::Value creeping(const Reference& reference, const std::vector<storyboard::Fingerprint>& past,
                      const json::Object& now) {
     json::Value out = json::Object{};
@@ -753,7 +715,6 @@ Reply style_check(Session& session, const json::Value& params) {
     }
     const json::Object& entries = loaded.value();
 
-    // The references to check against.
     std::vector<Reference> references;
     const json::Value* ids = params.find("references");
     const auto add_reference = [&](const std::string& id, const json::Value& entry) {
@@ -789,8 +750,6 @@ Reply style_check(Session& session, const json::Value& params) {
         }
     }
 
-    // What each reference governs: the paths given, or its own file and the files of its kind
-    // its links cover.
     std::vector<std::string> files;
     const json::Value* given = params.find("paths");
     if (given == nullptr && !references.empty()) {
@@ -872,7 +831,6 @@ Reply style_check(Session& session, const json::Value& params) {
             plan.camera.clear();
             plan.ticks = 0;
         }
-        // A scene checked against a world's reference opens at the tick the world was marked at.
         auto shot = shoot(session, plan);
         if (!shot) {
             item["error"] = shot.error().message;
@@ -910,7 +868,6 @@ Reply style_check(Session& session, const json::Value& params) {
             item["creeping"] = std::move(creep);
         }
         if (review) {
-            // The model sees the reference's frame, then the target's, against the entry.
             const std::string frame = std::string(kReviewFrames) +
                                       reference.id.substr(kKind.size()) + "/" + file_name(target) +
                                       ".png";
@@ -929,7 +886,6 @@ Reply style_check(Session& session, const json::Value& params) {
                 }
                 paths.emplace_back(frame);
                 ask["paths"] = std::move(paths);
-                // Naming the entry makes it one of the facts the model reads.
                 const json::Value* named = reference.entry->find("name");
                 ask["text"] =
                     "The last image is " + target + " now; the first is the style " + "reference " +
@@ -967,7 +923,7 @@ Reply style_check(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-} // namespace
+}
 
 void register_style_commands(Registry& registry) {
     json::Value size = property("array", "The frame's [width, height] in pixels. Default: the "
@@ -1045,4 +1001,4 @@ void register_style_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

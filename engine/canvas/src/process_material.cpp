@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "graph.hpp"
 
 #include "slash/canvas/gpu_particles.hpp"
@@ -41,14 +40,13 @@ constexpr std::array<std::pair<std::string_view, render::SubEmitterMode>, 5> kSu
     {"at_start", render::SubEmitterMode::AtStart},
 }};
 
-// The names of the parameters, by ParticleParam, with what each is and its range.
 struct ParamInfo {
     std::string_view name;
     std::string_view what;
     std::optional<double> min;
     std::optional<double> max;
     bool curve = true;
-    std::string_view curve_name; // its curve's name, when not name + "_curve"
+    std::string_view curve_name;
 };
 constexpr std::array<ParamInfo, render::kParticleParams> kParams{{
     {"initial_velocity", "Starting speed in pixels per second along the spread direction",
@@ -104,7 +102,6 @@ json::Value numbers(std::size_t count, std::optional<double> minimum = std::null
     return schema;
 }
 
-// A vector as [x, y], or [x, y, z]: 2D reads x and y, 3D takes z as 0 when it is left out.
 json::Value vector(std::string_view description, Vec3f fallback,
                    std::optional<double> minimum = std::nullopt) {
     json::Value schema = numbers(3, minimum);
@@ -139,7 +136,6 @@ json::Value curve_schema(std::string_view description) {
     return schema;
 }
 
-// A curve for each of x, y and z, or one curve for all three.
 json::Value curve3_schema(std::string_view description) {
     json::Value axes;
     axes["type"] = "object";
@@ -195,20 +191,17 @@ std::string curve_name(std::size_t param) {
     return info.curve_name.empty() ? param_name(param, "_curve") : std::string(info.curve_name);
 }
 
-// Whether a param's curve may be a curve per axis.
 bool xyz_curve(std::size_t param) {
     return param == static_cast<std::size_t>(ParticleParam::Scale) ||
            param == static_cast<std::size_t>(ParticleParam::OrbitVelocity);
 }
 
-// Adds a curve's points as a document gives them.
 void read_points(const json::Value& points, render::ParticleCurve& curve) {
     for (const json::Value& point : points.as_array()) {
         curve.push_back(vec2(point));
     }
 }
 
-// A curve as a document gives it: one curve, or {x, y, z} of them. 2D takes x's.
 render::ParticleCurve3 read_curve3(const json::Value& value) {
     render::ParticleCurve3 out;
     if (value.is_array()) {
@@ -250,7 +243,6 @@ void read_gradient(const json::Value& doc, std::string_view key, render::Particl
     }
 }
 
-// Sets out to the table's value for the text the key holds, if it names one.
 template <class E, std::size_t N>
 void read_choice(const json::Value& doc, std::string_view key,
                  const std::array<std::pair<std::string_view, E>, N>& table, E& out) {
@@ -271,11 +263,9 @@ void read_colors(const json::Value& doc, std::vector<Vec4>& colors) {
     }
 }
 
-// The schema; list_ops lists the graphs' ops, which validation leaves to the compiler, so it can
-// say "did you mean".
 json::Value schema(bool list_ops);
 
-} // namespace
+}
 
 json::Value process_material_schema() {
     return schema(true);
@@ -496,7 +486,7 @@ json::Value schema(bool list_ops) {
     return schema;
 }
 
-} // namespace
+}
 
 std::vector<json::ValidationError> validate_process_material(const json::Value& doc) {
     if (auto error = detail::check_particle_graph_size(doc)) {
@@ -506,7 +496,6 @@ std::vector<json::ValidationError> validate_process_material(const json::Value& 
     if (!errors.empty()) {
         return errors;
     }
-    // Curves and gradients go along their offsets.
     for (const auto& [name, value] : doc.as_object()) {
         const bool curve = name.ends_with("_curve") || name == "turbulence_influence_over_life";
         const bool gradient = name == "color_ramp" || name == "color_initial_ramp";
@@ -644,7 +633,6 @@ Result<render::ParticleProcess> parse_process_material(const json::Value& doc) {
         }
     }
     read_flag(doc, "sub_emitter_keep_velocity", out.sub_emitter_keep_velocity);
-    // Validated above, so the graphs compile.
     (void)detail::compile_particle_graphs(doc, &out.start_program, &out.process_program);
     return out;
 }
@@ -657,7 +645,6 @@ Result<render::ParticleProcess3D> parse_process_material_3d(const json::Value& d
                               first.message);
     }
     render::ParticleProcess3D out;
-    // A vector given as [x, y] keeps the 3D default's z.
     const auto triple = [&](std::string_view key, Vec3f& field) {
         if (const json::Value* value = doc.find(key); value != nullptr) {
             const float z = field.z;
@@ -752,4 +739,4 @@ Result<ProcessMaterial> parse_process_material_both(const json::Value& doc) {
     return ProcessMaterial{.flat = std::move(flat).value(), .space = std::move(space).value()};
 }
 
-} // namespace slash::canvas
+}

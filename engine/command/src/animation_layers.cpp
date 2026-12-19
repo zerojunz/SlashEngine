@@ -23,27 +23,19 @@
 #include <utility>
 #include <vector>
 
-// Tuning any model's animations as an agent would by hand in an animation editor: a .anim.json
-// animation that comes from a model's animation takes a speed and layers over it
-// (animation::AnimationLayer), which animation.edit writes and animation.preview and
-// animation.tune measure, the gait from a humanoid's feet by forward kinematics. Built with
-// -ffp-contract=off, so measures are the same everywhere.
 namespace slash::command::detail {
 namespace {
 
 double rounded(double value, double places = 1000.0) {
-    // Adding zero turns a rounded -0 into 0.
     return (std::round(value * places) / places) + 0.0;
 }
 
-// An error with the param it is about.
 struct Problem {
     std::string path;
     std::string message;
     int code = code::kInvalidParams;
 };
 
-// A library file as it is: its text, or none yet.
 struct LibraryFile {
     std::string path;
     std::optional<std::string> text;
@@ -86,7 +78,6 @@ const json::Value* animation_entry(const json::Value& doc, std::string_view name
     return animations != nullptr && animations->is_object() ? animations->find(name) : nullptr;
 }
 
-// The library with an edit's set, layer and remove_layer applied to one animation.
 Result<json::Value> apply_edit(json::Value doc, const std::string& name, const json::Value& params,
                                Problem& problem) {
     const json::Value* found = animation_entry(doc, name);
@@ -165,7 +156,6 @@ Result<json::Value> apply_edit(json::Value doc, const std::string& name, const j
     return doc;
 }
 
-// A library's animation ready to play: parsed, its model loaded and its layers baked.
 struct Played {
     animation::Animation animation;
     asset::Handle<scene3d::Model> model;
@@ -225,14 +215,10 @@ Result<Played> resolve(Session& session, const json::Value& doc, const std::stri
     return out;
 }
 
-// How a library's animation moves its model, sampled through its length.
 struct Measure {
     double length = 0.0;
     bool loop = false;
-    // Each moved bone's turn from rest about pitch, yaw and roll: least and most, in radians.
     std::map<std::string, std::array<std::array<float, 2>, 3>, std::less<>> ranges;
-    // A humanoid's gait (LeftFoot and RightFoot): how far its feet sweep fore and aft (+z), how
-    // fast they sweep back, and how fast its body moves.
     bool feet = false;
     double stride = 0.0;
     double foot_speed = 0.0;
@@ -316,7 +302,6 @@ Measure measure(const Played& played, int samples, std::optional<double> move_sp
             if (i + 1 == foot_z.size() && !out.loop) {
                 break;
             }
-            // It faces +z, so a planted foot moves toward -z under the body.
             const double dz = foot_z[(i + 1) % foot_z.size()].at(leg) - foot_z[i].at(leg);
             if (dz < 0.0) {
                 back -= dz;
@@ -384,7 +369,6 @@ Reply problem_reply(const Problem& problem, const Error& error) {
     return param_error(problem.code, problem.path, error.message);
 }
 
-// Writes a library's new text, with undo; nothing when it is the same.
 Result<void> write_library(Session& session, const LibraryFile& file, const json::Value& doc) {
     std::string written = json::write(doc);
     if (file.text && written == *file.text) {
@@ -398,7 +382,6 @@ Result<void> write_library(Session& session, const LibraryFile& file, const json
     return {};
 }
 
-// The leg bones of a humanoid, which slide "swing" scales.
 bool is_leg(std::string_view bone) {
     return bone.ends_with("UpperLeg") || bone.ends_with("LowerLeg") || bone.ends_with("Foot") ||
            bone.ends_with("Toes");
@@ -421,7 +404,6 @@ Reply edit(Session& session, const json::Value& params) {
     const json::Value* entry = animation_entry(doc.value(), name);
     if (entry != nullptr) {
         auto played = resolve(session, doc.value(), name, problem);
-        // A value track's or marker's animation needs no model; one from a model must play.
         if (!played && entry->find("from") != nullptr) {
             return problem_reply(problem, played.error());
         }
@@ -443,7 +425,7 @@ Reply edit(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-} // namespace
+}
 
 Reply library_preview(Session& session, const json::Value& params) {
     for (const std::string_view other : {"creature", "recipe", "motion", "filmstrip"}) {
@@ -510,7 +492,6 @@ Reply library_tune(Session& session, const json::Value& params) {
     if (!played) {
         return problem_reply(problem, played.error());
     }
-    // Goals go into a layer of their own: the one layer names, else "tune".
     std::string layer_name = "tune";
     if (const json::Value* layer = params.find("layer"); layer != nullptr) {
         layer_name = layer->find("name")->as_string();
@@ -564,7 +545,6 @@ Reply library_tune(Session& session, const json::Value& params) {
                                    message);
             }
         }
-        // A few rounds, as turns about several axes don't scale evenly.
         for (int round = 0; round < 4; ++round) {
             auto now = remeasure();
             if (!now) {
@@ -573,7 +553,7 @@ Reply library_tune(Session& session, const json::Value& params) {
             for (const auto& [bone, want] : ranges->as_object()) {
                 const float swing = swing_of(now.value(), bone);
                 if (swing <= 1e-5F) {
-                    continue; // it doesn't turn; add a wave with layer instead
+                    continue;
                 }
                 const double scale =
                     std::clamp(scale_of(bone) * want.as_double() / swing, 0.0, 4.0);
@@ -614,7 +594,6 @@ Reply library_tune(Session& session, const json::Value& params) {
             }
         }
     }
-    // A goal layer left with nothing in it is left out.
     if (json::Value* layers = entry.find("layers"); layers != nullptr) {
         std::erase_if(layers->as_array(),
                       [](const json::Value& each) { return each.as_object().size() == 1; });
@@ -670,4 +649,4 @@ void register_animation_edit(Registry& registry) {
     });
 }
 
-} // namespace slash::command::detail
+}

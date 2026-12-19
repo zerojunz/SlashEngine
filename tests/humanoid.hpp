@@ -1,7 +1,5 @@
 #pragma once
 
-// Humanoid models made in code for retargeting tests: a skeleton laid out from its bones' heads,
-// skinned by one mesh with a vertex at each head and one halfway to each bone's tail.
 
 #include "slash/core/math.hpp"
 #include "slash/scene3d/model.hpp"
@@ -23,13 +21,11 @@ using slash::Vec3;
 
 struct Bone {
     std::string name;
-    std::string parent; // "" for the root bone
-    Vec3 head;          // in the armature's space
-    std::string tail;   // the bone it points at, or ""
+    std::string parent;
+    Vec3 head;
+    std::string tail;
 };
 
-// The shortest turn from one direction to another, for bones that point along their y axis as
-// Blender's do.
 inline Quat turn(Vec3 from, Vec3 to) {
     const auto norm = [](Vec3 v) {
         const float l = std::sqrt((v.x * v.x) + (v.y * v.y) + (v.z * v.z));
@@ -48,8 +44,8 @@ inline Quat turn(Vec3 from, Vec3 to) {
 }
 
 struct Options {
-    bool along_bones = false; // rests turned to point along each bone, as Blender's
-    std::string armature;     // a node above the skeleton, or ""
+    bool along_bones = false;
+    std::string armature;
     float armature_scale = 1.0F;
     Quat armature_rotation;
 };
@@ -75,7 +71,6 @@ inline slash::scene3d::Model make(const std::vector<Bone>& bones, const Options&
         model.nodes.push_back(node);
         armature = 0;
     }
-    // Each bone's transform in the armature's space.
     std::vector<world::Affine3D> armature_space;
     std::vector<std::size_t> joints;
     for (const Bone& bone : bones) {
@@ -164,8 +159,6 @@ inline slash::scene3d::Model make(const std::vector<Bone>& bones, const Options&
     return model;
 }
 
-// A Mixamo character, its bones named as the engine names Mixamo's ("mixamorig:Hips" becomes
-// "mixamorig_Hips"), standing in a T-pose with every rest unturned, its hips a meter up.
 inline std::vector<Bone> mixamo() {
     const auto m = [](const char* name) { return std::string("mixamorig_") + name; };
     std::vector<Bone> bones = {
@@ -213,8 +206,6 @@ inline std::vector<Bone> mixamo() {
     return bones;
 }
 
-// A smaller character named as Blender's metarig names it ("thigh.L" turns into "thigh_L"),
-// its heads given in centimeters, for an armature scaled by 0.01.
 inline std::vector<Bone> blender() {
     std::vector<Bone> bones = {
         {"hips", "", {0.0F, 80.0F, 0.0F}, "spine"},
@@ -226,7 +217,6 @@ inline std::vector<Bone> blender() {
     for (const float side : {1.0F, -1.0F}) {
         const std::string s = side > 0.0F ? "_L" : "_R";
         bones.push_back({"shoulder" + s, "chest", {3.0F * side, 116.0F, 1.0F}, "upper_arm" + s});
-        // An A-pose: the arms hang 45 degrees down.
         bones.push_back(
             {"upper_arm" + s, "shoulder" + s, {14.0F * side, 116.0F, 0.0F}, "forearm" + s});
         bones.push_back({"forearm" + s, "upper_arm" + s, {30.0F * side, 100.0F, 0.0F}, "hand" + s});
@@ -239,7 +229,6 @@ inline std::vector<Bone> blender() {
     return bones;
 }
 
-// Adds a box to a surface, its faces wound clockwise from outside, the front faces.
 inline void add_box(slash::scene3d::ModelSurface& surface, Vec3 low, Vec3 high) {
     const std::array<Vec3, 8> corner{{{low.x, low.y, low.z},
                                       {high.x, low.y, low.z},
@@ -249,7 +238,6 @@ inline void add_box(slash::scene3d::ModelSurface& surface, Vec3 low, Vec3 high) 
                                       {high.x, low.y, high.z},
                                       {high.x, high.y, high.z},
                                       {low.x, high.y, high.z}}};
-    // Each face's corners counterclockwise seen from outside, and its normal.
     const std::array<std::pair<std::array<int, 4>, Vec3>, 6> faces{{
         {{0, 3, 2, 1}, {0.0F, 0.0F, -1.0F}},
         {{4, 5, 6, 7}, {0.0F, 0.0F, 1.0F}},
@@ -275,8 +263,6 @@ inline void add_box(slash::scene3d::ModelSurface& surface, Vec3 low, Vec3 high) 
     }
 }
 
-// An unrigged figure 1.8 meters tall, facing +z, of boxes: legs, a body, a head and arms held
-// out level (a T-pose) or hanging at its sides, with a helmet as a second part one node places.
 inline slash::scene3d::Model figure(bool t_pose) {
     namespace scene3d = slash::scene3d;
     scene3d::Model model;
@@ -318,4 +304,4 @@ inline slash::scene3d::Model figure(bool t_pose) {
     return model;
 }
 
-} // namespace test_humanoid
+}

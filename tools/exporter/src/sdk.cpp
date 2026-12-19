@@ -34,9 +34,7 @@ using detail::object_schema;
 using detail::tail_of;
 
 constexpr std::size_t kMaxName = 64;
-// Written last into a fetched download's folder, so a half-unpacked one never counts.
 constexpr std::string_view kMarker = ".slash-sdk-download.json";
-// Characters of the SHA-256 that name a download's folder.
 constexpr std::size_t kFolderHash = 16;
 
 bool lower_letter(char c) {
@@ -60,7 +58,6 @@ bool valid_name(std::string_view name) {
     });
 }
 
-// Placeholders a target's paths can't use as download names.
 constexpr std::array<std::string_view, 3> kReserved{"sdk", "build", "arch"};
 
 bool valid_download_id(std::string_view id) {
@@ -105,7 +102,6 @@ json::Value string_list(std::string_view description) {
     return schema;
 }
 
-// The fields of a platform's section, as SdkTarget has them.
 json::Value target_schema() {
     json::Object properties;
     properties["include"] = string_list("Header folders the game's code is compiled with.");
@@ -177,7 +173,6 @@ json::Value target_schema() {
                          "and contain {arch}.");
 }
 
-// Every name between `open` and "}" in text.
 std::vector<std::string> names_between(std::string_view text, std::string_view open) {
     std::vector<std::string> out;
     std::size_t at = 0;
@@ -193,12 +188,10 @@ std::vector<std::string> names_between(std::string_view text, std::string_view o
     return out;
 }
 
-// Every "${NAME}" in text.
 std::vector<std::string> keys_in(std::string_view text) {
     return names_between(text, "${");
 }
 
-// Every "{name}" in a path.
 std::vector<std::string> placeholders_in(std::string_view text) {
     return names_between(text, "{");
 }
@@ -212,7 +205,6 @@ std::string replace_all(std::string text, std::string_view from, std::string_vie
     return text;
 }
 
-// text with each ${KEY} replaced by its value, XML-escaped if escape.
 std::string with_keys(std::string_view text, const std::map<std::string, std::string>& keys,
                       bool escape) {
     std::string out;
@@ -260,7 +252,6 @@ json::Value value_with_keys(const json::Value& value,
     return value;
 }
 
-// Every string in a plist or entitlements value, with its JSON Pointer.
 void strings_in(const json::Value& value, const std::string& path,
                 std::vector<std::pair<std::string, std::string>>& out) {
     if (value.is_string()) {
@@ -306,7 +297,6 @@ const json::Value& object_or_empty(const json::Value* value) {
     return value != nullptr ? *value : kEmpty;
 }
 
-// Which fields only some platforms have.
 constexpr std::array<std::string_view, 4> kAppleFields{"frameworks", "system_frameworks", "plist",
                                                        "entitlements"};
 constexpr std::array<std::string_view, 8> kAndroidFields{
@@ -315,7 +305,6 @@ constexpr std::array<std::string_view, 8> kAndroidFields{
 constexpr std::array<std::string_view, 8> kPathFields{"include", "libraries", "frameworks", "files",
                                                       "jars",    "aars",      "sources",    "java"};
 
-// The extension of a path's last part, such as ".mm"; "" for none, as for a folder.
 std::string_view extension_of(std::string_view path) {
     const std::size_t slash = path.find_last_of('/');
     const std::string_view name = slash == std::string_view::npos ? path : path.substr(slash + 1);
@@ -328,7 +317,6 @@ bool source_extension(std::string_view extension, bool apple) {
            (apple && (extension == ".m" || extension == ".mm"));
 }
 
-// A Java class's name: identifiers separated by '.', as "com.example.hello.HelloAds".
 bool valid_java_class(std::string_view name) {
     std::size_t start = 0;
     while (true) {
@@ -347,7 +335,6 @@ bool valid_java_class(std::string_view name) {
     }
 }
 
-// A C++ function's name, maybe in namespaces: "hello::register_backends".
 bool valid_function_name(std::string_view name) {
     std::size_t start = 0;
     while (true) {
@@ -530,8 +517,6 @@ void check_target(const std::string& platform, const json::Value& target,
     }
 }
 
-// A download's local path with each ${VARIABLE} from the environment; missing names the first
-// variable that isn't set.
 std::string expand_environment(std::string_view text, std::string& missing) {
     std::string out;
     std::size_t at = 0;
@@ -554,7 +539,6 @@ std::string expand_environment(std::string_view text, std::string& missing) {
     return out;
 }
 
-// The file name at the end of a URL.
 std::string url_file_name(std::string_view url) {
     url = url.substr(0, url.find_first_of("?#"));
     const std::size_t slash = url.rfind('/');
@@ -565,7 +549,6 @@ std::string url_file_name(std::string_view url) {
     return name;
 }
 
-// Whether the URL names an archive to unpack: zip and the tar formats CMake reads.
 bool archive_url(std::string_view url) {
     url = url.substr(0, url.find_first_of("?#"));
     constexpr std::array<std::string_view, 9> kSuffixes = {
@@ -670,7 +653,6 @@ Sdk parse_sdk(const json::Value& value, const fs::path& folder) {
     return sdk;
 }
 
-// Reads and checks <folder>/sdk.json, adding a problem for each error.
 std::optional<Sdk> read_sdk(const fs::path& folder, const std::string& location,
                             std::vector<SdkProblem>& problems) {
     const fs::path file = folder / kSdkFile;
@@ -702,10 +684,9 @@ std::optional<Sdk> read_sdk(const fs::path& folder, const std::string& location,
     return sdk;
 }
 
-// The slice of an .xcframework for platform and arch, read from its Info.plist with plutil.
 struct Slice {
-    fs::path path;    // a .framework, or a library
-    fs::path headers; // the library's headers; empty for a framework
+    fs::path path;
+    fs::path headers;
 };
 
 std::optional<Slice> xcframework_slice(const fs::path& xcframework, std::string_view platform,
@@ -755,7 +736,6 @@ std::optional<Slice> xcframework_slice(const fs::path& xcframework, std::string_
     return std::nullopt;
 }
 
-// Bytes at the start of a file.
 std::string file_start(const fs::path& path, std::size_t offset, std::size_t count) {
     std::ifstream file(path, std::ios::binary);
     if (!file) {
@@ -777,7 +757,6 @@ std::uint32_t read_u32(std::string_view bytes, std::size_t at, bool big_endian) 
     return value;
 }
 
-// Whether the bytes at offset in a file start a shared library.
 bool shared_at(const fs::path& path, std::size_t offset, int depth) {
     constexpr std::size_t kHeader = 32;
     const std::string bytes = file_start(path, offset, kHeader);
@@ -790,18 +769,18 @@ bool shared_at(const fs::path& path, std::size_t offset, int depth) {
     if (bytes.starts_with("\x7f"
                           "ELF") &&
         bytes.size() >= 18) {
-        constexpr unsigned kSharedObject = 3; // ET_DYN
+        constexpr unsigned kSharedObject = 3;
         const bool big = byte(5) == 2;
         const unsigned type = big ? (byte(16) << 8U) | byte(17) : byte(16) | (byte(17) << 8U);
         return type == kSharedObject;
     }
     if (bytes.starts_with("MZ")) {
-        return true; // a PE file: DLLs; import libraries are archives
+        return true;
     }
     const std::uint32_t magic_le = read_u32(bytes, 0, false);
     constexpr std::uint32_t kMachO32 = 0xfeedface;
     constexpr std::uint32_t kMachO64 = 0xfeedfacf;
-    constexpr std::uint32_t kDylib = 6; // MH_DYLIB
+    constexpr std::uint32_t kDylib = 6;
     if ((magic_le == kMachO32 || magic_le == kMachO64) && bytes.size() >= 16) {
         return read_u32(bytes, 12, false) == kDylib;
     }
@@ -809,8 +788,6 @@ bool shared_at(const fs::path& path, std::size_t offset, int depth) {
     constexpr std::uint32_t kFat64 = 0xcafebabf;
     const std::uint32_t magic_be = read_u32(bytes, 0, true);
     if ((magic_be == kFat || magic_be == kFat64) && depth == 0 && bytes.size() >= 32) {
-        // The first architecture's offset: fat_arch is cputype, cpusubtype, offset, ...;
-        // fat_arch_64 has 64-bit offsets.
         const std::size_t first =
             magic_be == kFat ? read_u32(bytes, 16, true) : read_u32(bytes, 20, true);
         return shared_at(path, first, depth + 1);
@@ -823,7 +800,6 @@ void add_problem(std::vector<SdkProblem>& problems, const Sdk& sdk, std::string 
     problems.push_back({sdk.location, std::move(path), std::move(message)});
 }
 
-// A CMake bracket argument holding text, with enough '='s that nothing in it closes it early.
 std::string bracket(std::string_view text) {
     const std::string closed = std::string(text) + "]";
     std::string equals;
@@ -867,7 +843,7 @@ void plist_value(const json::Value& value, int indent, std::string& out) {
     }
 }
 
-} // namespace
+}
 
 std::string Sdk::define() const {
     std::string out = "SLASH_SDK_";
@@ -1195,8 +1171,6 @@ Result<fs::path> fetch_download(const SdkDownload& download, const fs::path& sdk
         }
         return location;
     }
-    // A unique staging folder next to the target, so the final rename stays on one disk and two
-    // fetches at once don't collide.
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
     const fs::path staging =
         fs::absolute(dir / (".staging-" + download.id + "-" + std::to_string(stamp)), error);
@@ -1292,7 +1266,6 @@ ResolvedSdk resolve_sdk(const Sdk& sdk, std::string_view platform, std::string_v
     out.platform = std::string(platform);
     out.arch = std::string(arch);
     std::error_code error;
-    // A path with its placeholders filled in; nullopt when it can't be known yet.
     const auto expand = [&](const std::string& text) -> std::optional<fs::path> {
         std::string path = text;
         if (path.find("{build}") != std::string::npos) {
@@ -1318,7 +1291,6 @@ ResolvedSdk resolve_sdk(const Sdk& sdk, std::string_view platform, std::string_v
         return result.is_absolute() ? result.lexically_normal()
                                     : (sdk.folder / result).lexically_normal();
     };
-    // The paths of one field that exist (or can't be checked yet), with a problem for the rest.
     const auto paths = [&](const std::string& pointer, const std::vector<std::string>& in) {
         std::vector<fs::path> found;
         for (std::size_t i = 0; i < in.size(); ++i) {
@@ -1422,7 +1394,6 @@ ResolvedSdk resolve_sdk(const Sdk& sdk, std::string_view platform, std::string_v
             out.sources.push_back(source.generic_string());
             continue;
         }
-        // A folder's source files, in a stable order.
         std::vector<std::string> found;
         for (auto it = fs::recursive_directory_iterator(source, error);
              !error && it != fs::recursive_directory_iterator(); it.increment(error)) {
@@ -1548,7 +1519,6 @@ std::string sdk_cmake(const std::vector<ResolvedSdk>& sdks, const json::Value& p
 
 std::string sdk_register_source(const std::vector<ResolvedSdk>& sdks,
                                 std::vector<SdkProblem>& problems) {
-    // A service runs on one backend, so two packages can't both name one.
     std::map<std::string, const ResolvedSdk*, std::less<>> owners;
     const auto claim = [&](const ResolvedSdk& sdk, std::string_view service,
                            const std::string& name) {
@@ -1575,7 +1545,6 @@ std::string sdk_register_source(const std::vector<ResolvedSdk>& sdks,
     for (const ResolvedSdk& sdk : sdks) {
         const std::string source = sdk.sdk->name;
         if (!sdk.register_function.empty()) {
-            // Declared in its namespaces: "hello::register_backends".
             const std::string& name = sdk.register_function;
             const std::size_t last = name.rfind("::");
             const std::string function =
@@ -1681,8 +1650,6 @@ std::string plist_document(const json::Value& entries) {
 
 namespace {
 
-// The {arch}es exports for platform build: those of the project's presets for it, or else the
-// platform's defaults.
 std::vector<std::string> archs_for(std::string_view platform, const Presets& presets) {
     std::vector<std::string> out;
     for (const auto& [name, preset] : presets) {
@@ -1740,7 +1707,6 @@ bool is_git(std::string_view source) {
            source.substr(0, source.find_first_of("?#")).ends_with(".git");
 }
 
-// The folder of an unpacked archive with sdk.json: its root, or its only folder.
 std::optional<fs::path> package_root(const fs::path& unpacked) {
     std::error_code error;
     if (fs::is_regular_file(unpacked / kSdkFile, error)) {
@@ -1761,7 +1727,7 @@ std::optional<fs::path> package_root(const fs::path& unpacked) {
     return std::nullopt;
 }
 
-} // namespace
+}
 
 json::Value check_sdks(const fs::path& project, std::string_view platform, bool fetch, bool keys,
                        const std::string& log_path) {
@@ -2175,8 +2141,6 @@ bool is_shared_library(const fs::path& path) {
         if (path.extension() != ".framework") {
             return false;
         }
-        // macOS frameworks keep their binary under Versions/ with a link at the top; iOS ones are
-        // flat.
         const fs::path binary = path / path.stem();
         return fs::exists(binary, error) && shared_at(binary, 0, 0);
     }
@@ -2188,4 +2152,4 @@ bool is_shared_library(const fs::path& path) {
            name.ends_with(".dylib") || name.ends_with(".dll");
 }
 
-} // namespace slash::exporter
+}

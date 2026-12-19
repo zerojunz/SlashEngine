@@ -1,9 +1,5 @@
 #pragma once
 
-// What character and creature models share (src/character.cpp, src/creature.cpp): placing
-// primitive meshes by transforms that turn and stretch them, and a builder that gathers
-// them into one skinned mesh with a surface per material, each corner moved by one joint or by
-// several, blended.
 
 #include "slash/core/math.hpp"
 #include "slash/scene3d/model.hpp"
@@ -46,7 +42,6 @@ inline Vec3 lerp(Vec3 a, Vec3 b, real_t t) {
     return a + ((b - a) * t);
 }
 
-// A turn that takes +y to d, keeping x level where it can.
 inline Affine3D facing(Vec3 d) {
     const Vec3 up = normalized(d);
     const Vec3 reference = std::abs(up.z) < 0.9F ? Vec3{0.0F, 0.0F, 1.0F} : Vec3{1.0F, 0.0F, 0.0F};
@@ -57,7 +52,6 @@ inline Affine3D facing(Vec3 d) {
     return out;
 }
 
-// A turn, then a stretch along its axes, then a move.
 inline Affine3D placed(const Affine3D& turn, Vec3 stretch, Vec3 at) {
     Affine3D out;
     out.x = turn.x * stretch.x;
@@ -80,7 +74,6 @@ inline Affine3D moved(Vec3 at) {
 inline MeshData unit_sphere(bool hemisphere = false) {
     world::SphereGeometry sphere;
     sphere.radius = 1.0F;
-    // A hemisphere is height tall, a sphere height across.
     sphere.height = hemisphere ? 1.0F : 2.0F;
     sphere.radial_segments = 16;
     sphere.rings = 8;
@@ -88,7 +81,6 @@ inline MeshData unit_sphere(bool hemisphere = false) {
     return sphere_mesh(sphere);
 }
 
-// A tube that is radius wide with a round end each side, length long between their centers.
 inline MeshData capsule(float radius, float length) {
     world::CapsuleGeometry capsule;
     capsule.radius = radius;
@@ -98,7 +90,6 @@ inline MeshData capsule(float radius, float length) {
     return capsule_mesh(capsule);
 }
 
-// A tube 1 high and 1 across at its top, bottom times as wide at its bottom, with no ends.
 inline MeshData open_tube(float bottom = 1.0F) {
     world::CylinderGeometry cylinder;
     cylinder.top_radius = 1.0F;
@@ -121,9 +112,6 @@ inline MeshData disc_cylinder(float bottom = 1.0F) {
     return cylinder_mesh(cylinder);
 }
 
-// A bone of the skeleton: the humanoid profile's name, its parent (before it), where its
-// head is in the model's space at rest, how it is turned there (its global rest's basis;
-// creatures' bones aren't turned) and where it points (its head, for one that points nowhere).
 struct Bone {
     std::string name;
     int parent = -1;
@@ -132,12 +120,9 @@ struct Bone {
     Vec3 tail{};
 };
 
-// Which joints move a corner, and how much: up to eight, their weights summing to 1.
 using Weigh = std::function<VertexWeights(Vec3)>;
-// The same for a mesh's corner by its index, for corners that share a place but not joints.
 using WeighEach = std::function<VertexWeights(std::size_t, Vec3)>;
 
-// The weights of one joint, or of two blended weight of the way from a to b.
 inline VertexWeights one_joint(std::size_t joint) {
     VertexWeights out;
     out.joints[0] = static_cast<std::uint16_t>(joint);
@@ -160,8 +145,6 @@ inline VertexWeights blend_joints(std::size_t a, std::size_t b, float weight) {
     return out;
 }
 
-// Weights mixed: a's scaled by 1 - weight and b's by weight, a joint in both summed, the eight
-// heaviest kept and made to sum to 1.
 inline VertexWeights mix_weights(const VertexWeights& a, const VertexWeights& b, float weight) {
     if (weight <= 0.0F) {
         return a;
@@ -192,7 +175,6 @@ inline VertexWeights mix_weights(const VertexWeights& a, const VertexWeights& b,
     for (std::size_t i = 0; i < b.joints.size(); ++i) {
         put(b.joints[i], b.weights[i] * weight);
     }
-    // Heaviest first, ties to the lower joint, so the order is the same everywhere.
     for (std::size_t i = 1; i < count; ++i) {
         for (std::size_t j = i;
              j > 0 && (amounts[j] > amounts[j - 1] ||
@@ -218,7 +200,7 @@ inline VertexWeights mix_weights(const VertexWeights& a, const VertexWeights& b,
 struct Builder {
     Model model;
     ModelMesh body;
-    std::vector<int> surface_of; // a material's surface in body, or -1
+    std::vector<int> surface_of;
 
     int material(const std::string& name, Vec4 color, float roughness, float metallic,
                  bool two_sided = false) {
@@ -240,14 +222,11 @@ struct Builder {
         return static_cast<int>(model.materials.size()) - 1;
     }
 
-    // Names the body's blend shapes, which add_shaped's offsets follow; each starts at 0.
     void set_blend_shapes(const std::vector<std::string_view>& names) {
         body.blend_shapes.assign(names.begin(), names.end());
         body.blend_weights.assign(names.size(), 0.0F);
     }
 
-    // As add, with each blend shape's offset for each of the mesh's corners (offset(shape,
-    // corner)), in the model's space.
     template <typename Offset>
     void add_shaped(const MeshData& mesh, const Affine3D& place, int material, const Weigh& weigh,
                     Offset offset) {
@@ -275,7 +254,6 @@ struct Builder {
         }
     }
 
-    // Each shaped surface's offsets padded with zeros to all its corners, once the body is built.
     void finish_blend_shapes() {
         for (ModelSurface& surface : body.surfaces) {
             for (SurfaceBlendShape& shape : surface.blend_shapes) {
@@ -284,21 +262,18 @@ struct Builder {
         }
     }
 
-    // The mesh's corners placed by place, drawn with material and moved by one joint.
     void add(const MeshData& mesh, const Affine3D& place, int material, std::size_t joint) {
         const VertexWeights weights = one_joint(joint);
         add(mesh, place, material, [&](Vec3) { return weights; });
     }
 
-    // The same, each corner moved by the joints weigh gives for its place at rest.
     void add(const MeshData& mesh, const Affine3D& place, int material, const Weigh& weigh) {
         add(mesh, place, material, WeighEach([&weigh](std::size_t, Vec3 p) { return weigh(p); }));
     }
 
-    // The same, each corner moved by the joints weigh gives for its index and place at rest.
     void add(const MeshData& mesh, const Affine3D& place, int material, const WeighEach& weigh) {
         if (mesh.vertices.empty()) {
-            return; // nothing to draw, such as a low poly head too coarse for lips
+            return;
         }
         if (surface_of.size() < model.materials.size()) {
             surface_of.resize(model.materials.size(), -1);
@@ -317,7 +292,6 @@ struct Builder {
             const Vec3 p =
                 place.apply({vertex.position[0], vertex.position[1], vertex.position[2]});
             const Vec3 n{vertex.normal[0], vertex.normal[1], vertex.normal[2]};
-            // Normals turn by the inverse transpose, so stretched shapes keep them square.
             const Vec3 normal =
                 normalized({dot(inverse.x, n), dot(inverse.y, n), dot(inverse.z, n)});
             const Vec3 tangent =
@@ -337,4 +311,4 @@ struct Builder {
     }
 };
 
-} // namespace slash::scene3d::rig
+}

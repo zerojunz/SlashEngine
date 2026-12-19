@@ -1,7 +1,5 @@
 #pragma once
 
-// Properties: "Component/field[/part...]" on an entity, read and written through reflection, for
-// synchronizers (multiplayer.cpp) and prediction (prediction.cpp).
 
 #include "slash/core/json.hpp"
 #include "slash/core/result.hpp"
@@ -49,7 +47,6 @@ namespace slash::net::detail {
     return index;
 }
 
-// The value a path's parts after the first two name inside a field's value.
 [[nodiscard]] inline json::Value* inside(json::Value& value,
                                          std::span<const std::string_view> parts) {
     json::Value* at = &value;
@@ -80,7 +77,6 @@ inline Result<json::Value> get_property(const world::World& world, entt::entity 
         return make_error(ErrorCode::NotFound,
                           "no component for property \"" + std::string(path) + "\"");
     }
-    // A property may name its field by its old name.
     if (parts.size() > 1) {
         parts[1] = world::current_field_name(type->name(), parts[1]);
     }
@@ -118,4 +114,4 @@ inline Result<void> set_property(world::World& world, entt::entity entity, std::
     return type->assign(world, entity, json::Object{{std::string(parts[1]), *field}}, at);
 }
 
-} // namespace slash::net::detail
+}

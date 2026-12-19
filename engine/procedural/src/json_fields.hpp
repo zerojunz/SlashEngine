@@ -1,7 +1,5 @@
 #pragma once
 
-// Schema fields and readers the procedural files share: each field optional with a default,
-// enums as snake_case names.
 
 #include "slash/core/json.hpp"
 #include "slash/core/json_schema.hpp"
@@ -89,12 +87,10 @@ template <typename E, std::size_t N>
     return field;
 }
 
-// A string property.
 [[nodiscard]] inline json::Value text_field(std::string_view description) {
     return json::property("string", description);
 }
 
-// An array of strings.
 [[nodiscard]] inline json::Value names_field(std::string_view description) {
     json::Value field;
     field["type"] = "array";
@@ -103,7 +99,6 @@ template <typename E, std::size_t N>
     return field;
 }
 
-// A [min, max] pair of numbers with a default.
 [[nodiscard]] inline json::Value range_field(Vec2 fallback, std::string_view description) {
     json::Value field;
     field["type"] = "array";
@@ -115,7 +110,6 @@ template <typename E, std::size_t N>
     return field;
 }
 
-// Readers for documents the schema passed: each leaves the value alone when the key is missing.
 inline void read(const json::Value& doc, std::string_view key, float& out) {
     if (const json::Value* value = doc.find(key); value != nullptr) {
         out = static_cast<float>(value->as_double());
@@ -146,7 +140,6 @@ void read(const json::Value& doc, std::string_view key, const std::array<EnumNam
     }
 }
 
-// Writers that leave out values at their defaults.
 template <typename T>
 void write(json::Value& out, std::string_view key, T value, T fallback) {
     if (value != fallback) {
@@ -162,4 +155,4 @@ void write(json::Value& out, std::string_view key, const std::array<EnumName<E>,
     }
 }
 
-} // namespace slash::procedural::detail
+}

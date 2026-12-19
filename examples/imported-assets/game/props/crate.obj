@@ -1,4 +1,3 @@
-# A crate from a CAD tool: centimeters, z up
 mtllib crate.mtl
 v -50 -50 0
 v 50 -50 0

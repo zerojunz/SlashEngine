@@ -21,7 +21,7 @@ slash::Result<void> check(bool good) {
     return {};
 }
 
-} // namespace
+}
 
 TEST_CASE("Result holds a value or an error") {
     const auto good = parse_positive(3);

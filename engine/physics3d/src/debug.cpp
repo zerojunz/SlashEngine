@@ -1,6 +1,3 @@
-// The visual debugger's record of a 3D step, as Chaos's Visual Debugger keeps one: the contacts
-// the step solved, how hard each joint pulled and how far it stretched, and how many bodies were
-// awake. The fields' share is recorded where they act (fields.cpp).
 
 #include "space.hpp"
 
@@ -23,7 +20,6 @@ namespace slash::physics3d::detail {
 
 namespace {
 
-// The impulse a constraint's position part took in its last collision step, as Jolt keeps it.
 float position_lambda(const JPH::Constraint& constraint) {
     switch (constraint.GetSubType()) {
     case JPH::EConstraintSubType::Fixed:
@@ -75,7 +71,7 @@ std::string joint_kind(const JointKey& key) {
         key);
 }
 
-} // namespace
+}
 
 void Space::note_debug_contact(const JPH::Body& a, const JPH::Body& b,
                                const JPH::ContactManifold& manifold) {
@@ -88,7 +84,6 @@ void Space::note_debug_contact(const JPH::Body& a, const JPH::Body& b,
     if (first == nullptr || second == nullptr) {
         return;
     }
-    // The normal points from the first body toward the second; the record names them in order.
     const bool swap = second->name < first->name;
     JPH::RVec3 middle = JPH::RVec3::sZero();
     const std::size_t count = manifold.mRelativeContactPointsOn1.size();
@@ -133,7 +128,6 @@ void Space::finish_debug(const world::World& world, float seconds) {
         }
     }
     const float substep = seconds / static_cast<float>(std::max(settings_.substeps, 1));
-    // Where a joint's frame is in the world, by one of its bodies' places.
     const auto anchor = [&](entt::entity on, const world::Affine3D& local) {
         const Body* made = on != entt::null ? body(on) : nullptr;
         return made != nullptr ? (made->placed * local).origin : local.origin;
@@ -165,4 +159,4 @@ void Space::finish_debug(const world::World& world, float seconds) {
     });
 }
 
-} // namespace slash::physics3d::detail
+}

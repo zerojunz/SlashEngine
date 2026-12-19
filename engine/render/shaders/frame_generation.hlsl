@@ -20,8 +20,6 @@
 // DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-// SDL takes a compute shader's uniforms in space 2, what it reads in space 0 and writes in space
-// 1. Metal has one list of buffers, uniforms first.
 #ifdef SLASH_MSL
 #define UNIFORMS register(b0)
 #define WORDS register(u1)
@@ -33,27 +31,23 @@
 #endif
 
 cbuffer Params : UNIFORMS {
-    uint4 step;        // the pass, its level, and two numbers it takes
-    int4 sizes;        // the render size, then the display size
-    int4 flow_sizes;   // GetOpticalFlowSize2, then the optical flow's vectors at level 0
-    float4 view_depth; // deviceToViewDepth
-    float4 camera;     // 1 when orthogonal, unused, 1 over the display size
+    uint4 step;
+    int4 sizes;
+    int4 flow_sizes;
+    float4 view_depth;
+    float4 camera;
     float4 reprojection[4];
-    uint4 sections[8]; // where each part of the two buffers starts (FrameGenerationSection)
+    uint4 sections[8];
 };
 
-// The frame (the pack pass) or the prepass's depth (the prepare pass), and its motion vectors.
 Texture2D<float4> source_texture : register(t0, space0);
 SamplerState source_sampler : register(s0, space0);
 Texture2D<float4> motion_texture : register(t1, space0);
 SamplerState motion_sampler : register(s1, space0);
 
-// Everything kept and worked out, as uints (floats by their bits), and what the passes write by
-// atomic max or add.
 RWStructuredBuffer<uint> words : WORDS;
 RWStructuredBuffer<uint> atoms : ATOMS;
 
-// The passes (FrameGenerationPass).
 static const uint kClearWords = 0u;
 static const uint kClearAtoms = 1u;
 static const uint kCopyWords = 2u;
@@ -76,7 +70,6 @@ static const uint kInterpolate = 18u;
 static const uint kInpaintPyramid = 19u;
 static const uint kInpaint = 20u;
 
-// The sections (FrameGenerationSection).
 static const uint kPrevRgba = 0u;
 static const uint kCurRgba = 1u;
 static const uint kPrevLuma = 2u;
@@ -99,7 +92,6 @@ static const uint kGameField = 18u;
 static const uint kFlowFieldAtoms = 19u;
 static const uint kHistograms = 20u;
 
-// The state's words.
 static const uint kSceneHistory = 0u;
 static const uint kFrameIndex = 1u;
 static const uint kFrames = 2u;
@@ -129,7 +121,6 @@ int2 display_size() {
     return sizes.zw;
 }
 
-// HLSL's saturate, max(0, x) and uint(x), with NaN as 0, as the CPU twin has them.
 float sat(float x) {
     return x > 0.0 ? min(x, 1.0) : 0.0;
 }
@@ -148,12 +139,9 @@ int to_int(float x) {
     }
     return (int)clamp(x, -2147483648.0, 2147483520.0);
 }
-// ffxPow for x of 0 or more: 0 to any power is 0. Below 0 it is NaN, which the callers stand in
-// for themselves, since Tint keeps no NaN constants.
 float power_of(float x, float y) {
     return x > 0.0 ? exp(y * log(x)) : 0.0;
 }
-// HLSL's round, which AMD's code means as halves to even, as the CPU twin's nearbyint.
 float round_even(float x) {
     float r = floor(x + 0.5);
     if (r - x == 0.5 && frac(r * 0.5) != 0.0) {
@@ -187,7 +175,6 @@ uint index_of(int2 pos, int2 size) {
     return (uint)pos.y * (uint)size.x + (uint)pos.x;
 }
 
-// GetBilinearSamplingData.
 struct Bilinear {
     int2 base;
     float4 weights;
@@ -204,7 +191,6 @@ Bilinear bilinear(float2 uv, int2 size) {
     return b;
 }
 
-// ffxLinearFromSrgb, then RawRGBToLuminance.
 float linear_from_srgb(float value) {
     if (value < 0.04045) {
         return value * (1.0 / 12.92);
@@ -239,7 +225,6 @@ float3 unpack_rgb(uint packed) {
 float3 color_of(uint image, int2 pos) {
     return unpack_rgb(words[section(image) + index_of(pos, display_size())]);
 }
-// A linear sample with clamped addressing, filtered in code: two lerps across, then one down.
 float3 sample_frame_linear(uint image, float2 uv) {
     int2 size = display_size();
     float px = uv.x * (float)size.x - 0.5;
@@ -257,7 +242,6 @@ float3 sample_frame_linear(uint image, float2 uv) {
     return lerp(top, bottom, fy);
 }
 
-// --- Optical flow ------------------------------------------------------------------------------
 
 int2 luma_size(uint level) {
     return int2(display_size().x >> level, display_size().y >> level);
@@ -270,7 +254,6 @@ uint luma_offset(uint image, uint level) {
     }
     return offset;
 }
-// r_optical_flow_input[pos]: 0 outside; LoadOpticalFlowInput: at least 1.
 uint luma_raw(uint base, int2 size, int x, int y) {
     if (x < 0 || y < 0 || x >= size.x || y >= size.y) {
         return 0u;
@@ -280,7 +263,6 @@ uint luma_raw(uint base, int2 size, int x, int y) {
 uint luma_load(uint base, int2 size, int x, int y) {
     return max(1u, luma_raw(base, size, x, y));
 }
-// GetPackedLuma: four pixels from x, a byte each, those past the edges repeating the edge's.
 uint luma_packed(uint base, int2 size, int x, int y) {
     int ax = max(0, min(size.x - 4, x));
     int ay = max(0, min(size.y - 1, y));
@@ -314,7 +296,6 @@ uint sad(uint a, uint b) {
     return sum;
 }
 
-// PrepareLuma (transfer function 0) at level 0, the frame's colors kept beside it.
 void pack(int2 pos) {
     if (!on_screen(pos, display_size())) {
         return;
@@ -327,7 +308,6 @@ void pack(int2 pos) {
     words[section(kCurLuma) + at] = min(to_uint(y * 255.0), 255u);
 }
 
-// A level of the luma pyramid: the average of the level 0 pixels under each, rounded down.
 void luma_level(int2 pos, uint level) {
     int2 size = luma_size(level);
     if (!on_screen(pos, size)) {
@@ -345,7 +325,6 @@ void luma_level(int2 pos, uint level) {
     words[luma_offset(kCurLuma, level) + index_of(pos, size)] = sum >> (2u * level);
 }
 
-// GenerateSceneChangeDetectionHistogram: a thread's column of one region, four pixels across.
 void histogram(uint3 id) {
     uint width = (uint)display_size().x;
     uint height = (uint)display_size().y;
@@ -368,7 +347,6 @@ void histogram(uint3 id) {
     }
 }
 
-// The reductions in ComputeSCDHistogramsDivergence: halves added in until one is left.
 float tree_sum(float values[256]) {
     for (uint stride = 128u; stride >= 1u; stride /= 2u) {
         for (uint i = 0u; i < stride; ++i) {
@@ -378,8 +356,6 @@ float tree_sum(float values[256]) {
     return values[0];
 }
 
-// ComputeSCDHistogramsDivergence, by one thread: each region's histogram smoothed, shifted a bin
-// each way and not, and compared with the frame before's. A reset starts the history again.
 void scene_change(bool reset) {
     static const float kKernel[6] = {0.0088122291, 0.027143577, 0.065114059,
                                      0.12164907,   0.17699835,  0.20056541};
@@ -398,7 +374,6 @@ void scene_change(bool reset) {
     float filtered[256];
     float forward[256];
     float backward[256];
-    // The unshifted histograms go last, kept for the next frame once each region is compared.
     for (uint pass_ = 0u; pass_ < 3u; ++pass_) {
         uint shift = pass_ == 0u ? 0u : (pass_ == 1u ? 2u : 1u);
         for (uint region = 0u; region < kHistogramRegions; ++region) {
@@ -467,12 +442,10 @@ bool scene_changed() {
     return words[section(kState) + kSceneChanged] != 0u;
 }
 
-// EncodeSearchCoord with the fix for the top left's bias: ties go to the smallest move.
 uint encode_search(uint x, uint y) {
     return ((uint)abs((int)y - 8) << 12u) | ((uint)abs((int)x - 8) << 8u) | (y << 4u) | x;
 }
 
-// ComputeOpticalFlowAdvanced at a level, a thread a block of 8 x 8.
 void search(int2 block_pos, uint level) {
     int2 size = flow_size(level);
     if (!on_screen(block_pos, size)) {
@@ -532,7 +505,6 @@ void search(int2 block_pos, uint level) {
     store_vector(kSearched, size, block_pos, moved);
 }
 
-// FilterOpticalFlow: each vector replaced by the one of its 3 x 3 neighbors closest to the rest.
 void filter_vectors(int2 pos, uint level) {
     int2 size = flow_size(level);
     if (!on_screen(pos, size)) {
@@ -559,8 +531,6 @@ void filter_vectors(int2 pos, uint level) {
     store_vector(kVectors, size, pos, near_[best & 0xFu]);
 }
 
-// ScaleOpticalFlowAdvanced from level to the next finer: of the four coarser vectors nearest a
-// block, the one that matches its pixels best, doubled.
 void scale_vectors(int2 pos, uint level) {
     int2 size = flow_size(level);
     int2 next = flow_size(level - 1u);
@@ -595,7 +565,6 @@ void scale_vectors(int2 pos, uint level) {
     store_vector(kPrediction, next, pos, best);
 }
 
-// --- Frame interpolation -----------------------------------------------------------------------
 
 float view_space_depth(float device_depth) {
     if (camera.x != 0.0) {
@@ -603,7 +572,6 @@ float view_space_depth(float device_depth) {
     }
     return view_depth.y / (device_depth - view_depth.x);
 }
-// GetViewSpacePosition.
 float3 view_space_position(int2 pos, int2 size, float device_depth) {
     float z = view_space_depth(device_depth);
     float2 ndc = float2(((float)pos.x / (float)size.x) * 2.0 + -1.0,
@@ -648,7 +616,6 @@ uint2 load_field(uint which, int2 pos, int2 size) {
     uint at = section(which) + index_of(pos, size) * 2u;
     return uint2(atoms[at], atoms[at + 1u]);
 }
-// UpdateGameMotionVectorFieldEx: the larger of what the two held.
 uint update_field(uint which, int2 pos, int2 size, uint2 packed) {
     uint at = section(which) + index_of(pos, size) * 2u;
     uint x;
@@ -671,9 +638,6 @@ float2 dilated_motion(int2 pos) {
     return float2(load_float(at), load_float(at + 1u));
 }
 
-// The prepare pass (ReconstructAndDilate): each pixel's nearest depth among its neighbors and the
-// motion vector there, and the depth pushed back to where it was in the frame before.
-// A still frame (step.z) has no prepass: nothing near, moved as its camera turned.
 float input_depth(int2 pos) {
     if (step.z != 0u || !on_screen(pos, render_size())) {
         return 0.0;
@@ -731,8 +695,6 @@ void prepare(int2 pos) {
     }
 }
 
-// ReconstructPrevDepth of reconstructPreviousDepth: each pixel's depth pushed halfway back along
-// its motion, the nearest kept.
 void reconstruct(int2 pos) {
     int2 size = render_size();
     float2 motion = dilated_motion(pos) * 0.5;
@@ -747,17 +709,15 @@ void reconstruct(int2 pos) {
     }
 }
 
-// getPriorityFactorFromViewSpaceDepth.
 uint depth_priority(float view_depth_) {
     if (!(view_depth_ >= 0.0)) {
-        return 1u; // NaN's priority
+        return 1u;
     }
     float scaled = power_of(view_depth_, 0.33);
     uint priority = to_uint((1.0 - scaled * (1.0 / (1.0 + scaled))) * (float)kPriorityHighMax);
     return max(1u, priority);
 }
 
-// computeGameFieldMvs: the primary vectors in one pass, then the secondary ones.
 void game_field(int2 pos, bool secondary) {
     int2 size = render_size();
     float2 fsize = (float2)size;
@@ -830,7 +790,6 @@ float4 load_pyramid(uint which, uint level, int2 pos, bool game) {
     return float4(load_float(at), load_float(at + 1u), load_float(at + 2u), load_float(at + 3u));
 }
 
-// A level of the game's vector field's inpainting pyramid, its first from the field.
 void game_pyramid(int2 pos, uint level) {
     int2 size = game_level_size(level);
     if (!on_screen(pos, size)) {
@@ -858,7 +817,6 @@ void game_pyramid(int2 pos, uint level) {
     }
 }
 
-// ComputeMvInpaintingLevel.
 float4 game_pyramid_level(float2 uv, uint level, int2 size) {
     Bilinear b = bilinear(uv, size);
     float sum = 0.0;
@@ -875,7 +833,6 @@ float4 game_pyramid_level(float2 uv, uint level, int2 size) {
     return color / (sum > 0.0 ? sum : 1.0);
 }
 
-// LoadInpaintedGameFieldMv.
 Entry game_vector(float2 uv) {
     int2 pos = int2(to_int(uv.x * (float)render_size().x), to_int(uv.y * (float)render_size().y));
     Entry e = unpack_entry(load_field(kGameField, pos, render_size()));
@@ -906,7 +863,6 @@ float2 flow_vector(int2 pos) {
     return (float2)v * camera.zw;
 }
 
-// computeOpticalFlowVectorField and computeOpticalFlowFieldMvs.
 void flow_field(int2 pos) {
     int2 flow = flow_sizes.xy;
     float2 rect = (float2)display_size();
@@ -961,7 +917,6 @@ void flow_field(int2 pos) {
     }
 }
 
-// SampleOpticalFlowMotionVectorField.
 Entry flow_entry(float2 uv) {
     int2 flow = flow_sizes.xy;
     Bilinear b = bilinear(uv, flow);
@@ -993,7 +948,6 @@ Entry flow_entry(float2 uv) {
     return e;
 }
 
-// ComputeDepthClip.
 float depth_clip(int which, float2 uv, float depth) {
     int2 size = render_size();
     float current_view = view_space_depth(depth);
@@ -1030,7 +984,6 @@ float depth_clip(int which, float2 uv, float depth) {
     return weights > 0.0 ? sat(1.0 - covered / weights) : 0.0;
 }
 
-// computeDisocclusionMask.
 void disocclusion(int2 pos) {
     int2 size = render_size();
     if (!on_screen(pos, size)) {
@@ -1053,7 +1006,6 @@ void disocclusion(int2 pos) {
     store_float(at + 1u, mask.y);
 }
 
-// SampleTextureBilinear.
 float4 sample_frame(uint image, float2 uv) {
     int2 display = display_size();
     Bilinear b = bilinear(uv, display);
@@ -1095,7 +1047,6 @@ float2 disocclusion_at(float2 uv) {
     return lerp(top, bottom, fy);
 }
 
-// computeInterpolatedColor.
 void interpolated_color(int2 pos, out float3 color, out float in_painting) {
     int2 display = display_size();
     float2 uv = ((float2)pos + 0.5) / (float2)display;
@@ -1160,7 +1111,6 @@ void interpolate(int2 pos) {
     words[section(kMask) + at] = to_byte(in_painting);
 }
 
-// A level of the inpainting pyramid, its first from the interpolated frame.
 void inpaint_pyramid(int2 pos, uint level) {
     int2 size = inpaint_level_size(level);
     if (!on_screen(pos, size)) {
@@ -1192,7 +1142,6 @@ void inpaint_pyramid(int2 pos, uint level) {
     }
 }
 
-// ComputeInpainting.
 void inpaint(int2 pos) {
     int2 display = display_size();
     if (!on_screen(pos, display)) {
@@ -1234,7 +1183,6 @@ void inpaint(int2 pos) {
     words[section(kOutRgba) + at] = pack_rgba(filled);
 }
 
-// setupFrameinterpolationResources: frames since the last reset or scene change.
 void setup(bool reset) {
     uint state = section(kState);
     if (reset || (words[state + kSceneHistory] & 0xFu) != 0u) {
@@ -1244,7 +1192,6 @@ void setup(bool reset) {
     }
 }
 
-// A thread's place in a run of count words: 64 a group, 1024 groups a row.
 uint linear_index(uint3 group, uint local) {
     return (group.y * 1024u + group.x) * 64u + local;
 }

@@ -1,5 +1,3 @@
-// The game's own code: wallets that earn their income and the bank's interest every tick.
-// main.cpp makes mistakes in this file and checks it with build.check.
 
 #include "bank.hpp"
 
@@ -9,16 +7,16 @@ namespace {
 
 struct Wallet {
     int coins = 0;
-    int income = 1; // coins a tick
+    int income = 1;
 };
 SLASH_COMPONENT(Wallet, coins, income)
 
-void earn(slash::world::World& world, double /*tick_seconds*/) {
+void earn(slash::world::World& world, double ) {
     world.ecs().view<Wallet>().each(
         [](Wallet& wallet) { wallet.coins += wallet.income + bank::interest(wallet.coins); });
 }
 
-} // namespace
+}
 
 SLASH_GAME_MODULE(game) {
     game.add_component<Wallet>()

@@ -1,6 +1,3 @@
-// Ragdolls: .ragdoll.json profiles, profiles generated from skeletons and 2D trees, and
-// Ragdoll3D's and Ragdoll2D's bodies, muscles, hits, falls and getting back up, through the
-// commands an agent calls.
 
 #include "humanoid.hpp"
 
@@ -79,14 +76,12 @@ struct Engine {
         return session->world().ecs().get<const world::Ragdoll3D>(find("hero"));
     }
 
-    // Where a ragdoll bone's body is in the world.
     [[nodiscard]] Vec3 body(std::string_view bone) const {
         const world::Tree3D tree(session->world());
         return tree.global(find("hero_mixamorig_" + std::string(bone))).origin;
     }
 };
 
-// A project with a Mixamo hero standing on a floor.
 struct Project {
     std::string root;
     std::unique_ptr<Engine> engine;
@@ -125,7 +120,7 @@ struct Project {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("Ragdoll profiles merge defaults and overrides into each bone") {
     const json::Value file = parse(R"({"format": 1,
@@ -146,7 +141,6 @@ TEST_CASE("Ragdoll profiles merge defaults and overrides into each bone") {
     CHECK(profile.value().hit.knockdown == doctest::Approx(6.0F));
     CHECK_FALSE(profile.value().self_collision);
 
-    // An instance's overrides win, and null takes one out.
     auto tuned = world::parse_ragdoll(
         file, parse(R"({"bones": {"Spine": {"stiffness": 50}}, "hit": {"knockdown": null}})"));
     REQUIRE(tuned.ok());
@@ -154,7 +148,6 @@ TEST_CASE("Ragdoll profiles merge defaults and overrides into each bone") {
     CHECK(tuned.value().bones.at("Hips").stiffness == doctest::Approx(300.0F));
     CHECK(tuned.value().hit.knockdown == doctest::Approx(0.0F));
 
-    // Errors name the bad value.
     auto bad = world::parse_ragdoll(file, parse(R"({"bones": {"Spine": {"joint": "ball"}}})"));
     REQUIRE_FALSE(bad.ok());
     CHECK(bad.error().message.find("/bones/Spine/joint") != std::string::npos);
@@ -171,7 +164,6 @@ TEST_CASE("generate_ragdoll fits bodies to a humanoid's main bones") {
     auto profile = world::parse_ragdoll(file);
     REQUIRE_MESSAGE(profile.ok(), profile.error().message);
     const auto& bones = profile.value().bones;
-    // The main bones only: no shoulders, neck, toes or ends.
     CHECK(bones.contains("mixamorig_Hips"));
     CHECK(bones.contains("mixamorig_Head"));
     CHECK(bones.contains("mixamorig_LeftForeArm"));
@@ -184,7 +176,6 @@ TEST_CASE("generate_ragdoll fits bodies to a humanoid's main bones") {
     CHECK(bones.at("mixamorig_LeftForeArm").joint == "hinge");
     CHECK(bones.at("mixamorig_LeftLeg").joint == "hinge");
     CHECK(bones.at("mixamorig_LeftArm").joint == "cone");
-    // A capsule spans its bone: the thigh runs from the hip to the knee, 0.42 meters.
     const world::RagdollBone& thigh = bones.at("mixamorig_LeftUpLeg");
     CHECK(thigh.shape == "capsule");
     CHECK(thigh.height - (2.0F * thigh.radius) == doctest::Approx(0.42F).epsilon(0.01));
@@ -206,14 +197,12 @@ TEST_CASE("A Ragdoll3D's bodies follow its animation until a hit knocks it down"
     CHECK(std::filesystem::exists(project.root + "/characters/hero.ragdoll.json"));
     engine.steps(2);
 
-    // A body for each profile bone, following the bone while the ragdoll is animated.
     REQUIRE((engine.find("hero_mixamorig_Hips") != entt::null));
     REQUIRE((engine.find("hero_mixamorig_LeftForeArm") != entt::null));
     CHECK(engine.ragdoll().state == "animated");
     CHECK(engine.body("LeftForeArm").x == doctest::Approx(0.575F).epsilon(0.02));
     CHECK(engine.body("LeftForeArm").y == doctest::Approx(1.44F).epsilon(0.02));
 
-    // A hard hit to the chest knocks it down; it falls and lies on the floor.
     engine.ok("ragdoll.tune", R"({"id": "hero", "overrides": {"hit": {"knockdown": 20}}})");
     const json::Value hit = engine.ok(
         "ragdoll.hit", R"({"id": "hero", "bone": "mixamorig_Spine2", "impulse": [0, 0, -30]})");
@@ -225,7 +214,6 @@ TEST_CASE("A Ragdoll3D's bodies follow its animation until a hit knocks it down"
     CHECK(engine.body("Head").y < 0.6F);
     CHECK(engine.body("Head").z < -0.2F);
 
-    // Once it lies still it gets up where it lies, and the animation takes over again.
     for (int i = 0; i < 600 && engine.ragdoll().state == "limp"; ++i) {
         engine.steps(1);
     }
@@ -247,7 +235,6 @@ TEST_CASE("Active ragdolls hold their pose with their muscles; limp ones fall") 
               R"({"id": "hero", "components": {"Ragdoll3D": {"state": "active"}}})");
     engine.steps(60);
     CHECK(engine.ragdoll().state == "active");
-    // It stands as the pose has it, within a few centimeters: arms out, hips and head up.
     CHECK(engine.body("Hips").y > 1.2F);
     CHECK(engine.body("LeftForeArm").y > 1.35F);
     CHECK(engine.body("Head").y > 1.55F);
@@ -276,7 +263,6 @@ TEST_CASE("A hit on an animated ragdoll weakens the bone and those under it, the
     CHECK(engine.ragdoll().state == "animated");
     CHECK(engine.ragdoll().weakness.empty());
 
-    // Wrong names are caught with a suggestion.
     const command::Reply wrong = engine.fails(
         "ragdoll.hit", R"({"id": "hero", "bone": "mixamorig_LeftArn", "impulse": [0, 1, 0]})",
         command::code::kNotFound);
@@ -307,7 +293,6 @@ TEST_CASE("ragdoll.tune merges overrides and reports the bones it touched") {
         R"({"id": "hero", "overrides": {"bones": {"mixamorig_Head": {"shape": "cube"}}}})",
         command::code::kInvalidParams);
     CHECK(bad.message.find("/bones/mixamorig_Head/shape") != std::string::npos);
-    // Undo takes the tunes back one at a time.
     engine.ok("undo");
     const json::Value* head = engine.ragdoll().overrides.find("bones") != nullptr
                                   ? engine.ragdoll().overrides.find("bones")->find("mixamorig_Head")
@@ -321,8 +306,6 @@ TEST_CASE("ragdoll.tune merges overrides and reports the bones it touched") {
 
 namespace {
 
-// A cut-out kid standing on a floor: pelvis, chest, head, an arm with a hand and a leg with a
-// foot, as entities under "kid", whose origin is at its feet.
 struct Project2D {
     std::string root;
     std::unique_ptr<Engine> engine;
@@ -374,7 +357,7 @@ struct Project2D {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("ragdoll.generate makes a 2D profile of a cut-out's tree and a Ragdoll2D") {
     Project2D project("ragdoll_2d_generate_project");
@@ -401,7 +384,6 @@ TEST_CASE("ragdoll.generate makes a 2D profile of a cut-out's tree and a Ragdoll
     }
     CHECK(mass == doctest::Approx(70.0F).epsilon(0.01));
 
-    // Its bodies, shapes and joints, frozen on the pose while it is animated.
     engine.steps(30);
     const auto& ecs = engine.session->world().ecs();
     REQUIRE(ecs.all_of<world::RigidBody2D, world::Collider2D>(engine.find("arm")));
@@ -413,7 +395,6 @@ TEST_CASE("ragdoll.generate makes a 2D profile of a cut-out's tree and a Ragdoll
     CHECK(project.at("hand").x == doctest::Approx(210.0F));
     CHECK(project.at("hand").y == doctest::Approx(230.0F));
 
-    // A scene with a bone the tree lacks fails validation, with a suggestion.
     const auto problems =
         slash::physics2d::check_ragdoll(engine.session->world(), engine.find("kid"));
     CHECK(problems.empty());
@@ -436,14 +417,12 @@ TEST_CASE("A Ragdoll2D holds its pose when active, falls when knocked down and g
     CHECK(std::abs(static_cast<float>(project.at("head").y - head.y)) < 12.0F);
     CHECK(std::abs(static_cast<float>(project.at("head").x - head.x)) < 12.0F);
 
-    // A hit weakens the arm and, half as much, the hand under it.
     const json::Value hit =
         engine.ok("ragdoll.hit", R"({"id": "kid", "bone": "arm", "impulse": [0, 2]})");
     CHECK(hit.find("weakness")->find("arm")->as_double() == doctest::Approx(1.0));
     CHECK(hit.find("weakness")->find("hand")->as_double() == doctest::Approx(0.5));
     CHECK(hit.find("weakness")->find("head") == nullptr);
 
-    // A hard one knocks it down; it lies on the floor, then gets up where it lies.
     engine.ok("ragdoll.tune", R"({"id": "kid", "overrides": {"hit": {"knockdown": 500}}})");
     const json::Value down =
         engine.ok("ragdoll.hit", R"({"id": "kid", "bone": "chest", "impulse": [-3000, 0]})");

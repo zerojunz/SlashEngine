@@ -1,5 +1,3 @@
-// The steamworks package's games backend (export/sdks/steamworks/src/steamworks.cpp), compiled
-// against tests/fake_steamworks, a stand-in for Valve's SDK that plays Steam.
 
 #include "slash/services/services.hpp"
 
@@ -12,7 +10,7 @@
 
 namespace slash_steamworks {
 void register_backends(slash::services::Backends& backends);
-} // namespace slash_steamworks
+}
 
 namespace services = slash::services;
 using Kind = services::Report::Kind;
@@ -22,7 +20,6 @@ namespace {
 constexpr std::uint64_t kRival = 76561197960287931ULL;
 constexpr std::uint64_t kStranger = 76561197960287932ULL;
 
-// The package's backend as a game starts it, with the reports of each tick.
 struct Steam {
     std::shared_ptr<services::Reports> reports = std::make_shared<services::Reports>();
     services::Backends backends;
@@ -47,7 +44,7 @@ void play_steam() {
     state.players[kStranger] = {kStranger, "Stranger", false};
 }
 
-} // namespace
+}
 
 TEST_CASE("steamworks: the Steam player, achievements and the overlay") {
     play_steam();
@@ -63,7 +60,6 @@ TEST_CASE("steamworks: the Steam player, achievements and the overlay") {
         CHECK(reports[0].kind == Kind::SignedIn);
         CHECK(reports[0].player == services::Player{"76561197960287930", "Player"});
 
-        // Achievements go by their names, which are their Steam API names.
         const std::vector<services::AchievementUnit> units{
             {"FIRST_LAP", "", 0}, {"TEN_LAPS", "", 10}, {"NO_SUCH", "", 0}};
         steam.games().load_achievements(units);
@@ -76,7 +72,6 @@ TEST_CASE("steamworks: the Steam player, achievements and the overlay") {
         CHECK(reports[1].achievements ==
               std::vector<services::AchievementProgress>{{"FIRST_LAP", 0, true}});
 
-        // Steps show as progress until they reach the achievement's, which unlocks it.
         steam.games().set_steps(units[1], 4);
         steam.games().set_steps(units[1], 10);
         CHECK(state.stored == std::vector<std::string>{"TEN_LAPS 4/10", "TEN_LAPS"});
@@ -86,7 +81,6 @@ TEST_CASE("steamworks: the Steam player, achievements and the overlay") {
         REQUIRE(reports.size() == 1);
         CHECK(reports[0].kind == Kind::AchievementFailed);
 
-        // The overlay's screens close when the player closes the overlay.
         steam.games().show_achievements();
         steam.games().show_leaderboards(nullptr);
         reports = steam.tick();
@@ -96,7 +90,6 @@ TEST_CASE("steamworks: the Steam player, achievements and the overlay") {
     }
     CHECK_FALSE(state.initialized);
 
-    // Without Steam, every call fails, saying why.
     state.running = false;
     const Steam offline;
     offline.games().sign_in(true);
@@ -115,7 +108,6 @@ TEST_CASE("steamworks: leaderboards submit and load through Steam's calls") {
     const Steam steam;
     const services::LeaderboardUnit best{"best_lap", "", services::SortOrder::HighToLow};
 
-    // Finding the leaderboard and uploading finish a tick later, in Steam's call results.
     steam.games().submit_score(best, 850);
     std::vector<services::Report> reports = steam.tick();
     REQUIRE(reports.size() == 1);
@@ -135,7 +127,6 @@ TEST_CASE("steamworks: leaderboards submit and load through Steam's calls") {
     CHECK(top.player->rank == 2);
     CHECK(top.total == 3);
 
-    // The player's own score comes with the best, even when it isn't among them.
     steam.games().load_scores(best, {services::TimeSpan::AllTime, services::Collection::Global, 1});
     reports = steam.tick();
     REQUIRE(reports.size() == 1);
@@ -153,7 +144,6 @@ TEST_CASE("steamworks: leaderboards submit and load through Steam's calls") {
     }
     CHECK(names == std::vector<std::string>{"Player 2", "Rival 3"});
 
-    // What Steam can't do.
     steam.games().load_scores(best, {services::TimeSpan::Week, services::Collection::Global, 10});
     steam.games().submit_score(best, std::int64_t{1} << 40);
     steam.games().submit_score({"no_such", "", services::SortOrder::HighToLow}, 1);

@@ -1,8 +1,3 @@
-// Reads a C++ file's declarations from its tokens, keeping track only of what encloses them:
-// namespaces, classes, enums, function bodies and other braces. A statement outside functions
-// that ends in ";" may declare a function or an alias; one that ends in "{" opens a namespace, a
-// class, an enum, a function body or an initializer. Calls are followed everywhere, so each
-// string literal knows the call it is passed to.
 #include "slash/command/cpp_outline.hpp"
 
 #include <algorithm>
@@ -18,25 +13,23 @@ namespace slash::command {
 namespace {
 
 constexpr std::size_t kNone = static_cast<std::size_t>(-1);
-constexpr std::size_t kMaxText = 240; // characters of a signature or an argument
+constexpr std::size_t kMaxText = 240;
 
 enum class TokenKind : std::uint8_t { Identifier, Number, String, Char, Punct };
 
 struct Token {
     TokenKind kind = TokenKind::Punct;
-    std::string_view text; // as written
-    std::string value;     // a string literal's characters
+    std::string_view text;
+    std::string value;
     int line = 1;
-    bool space_before = false; // whitespace or a comment before it
+    bool space_before = false;
 };
 
-// A comment on lines of its own, by the line it ends on.
 struct Comment {
     int first = 0;
     std::string text;
 };
 
-// A #define, which the parser gives its doc.
 struct Define {
     std::string name;
     std::string params;
@@ -46,7 +39,7 @@ struct Define {
 struct Lexed {
     std::vector<Token> tokens;
     std::map<int, Comment> comments;
-    std::map<int, std::string> trailing; // "// text" after code, by line
+    std::map<int, std::string> trailing;
     std::vector<std::string> includes;
     std::vector<Define> defines;
     int lines = 0;
@@ -74,7 +67,6 @@ std::string trimmed(std::string_view text) {
     return std::string(text.substr(begin, end - begin + 1));
 }
 
-// A comment's words: "// text", "/// text", or each line of a block comment without its "*".
 std::string comment_text(std::string_view body, bool block) {
     if (!block) {
         while (!body.empty() && (body.front() == '/' || body.front() == '!')) {
@@ -106,7 +98,6 @@ std::string comment_text(std::string_view body, bool block) {
     return out;
 }
 
-// A quoted literal's characters, with the common escapes turned into what they stand for.
 std::string unescaped(std::string_view body) {
     std::string out;
     out.reserve(body.size());
@@ -190,7 +181,6 @@ private:
         line_has_token_ = false;
     }
 
-    // Counts the line breaks in text_[from, to).
     void lines_in(std::size_t from, std::size_t to) {
         for (std::size_t k = from; k < to; ++k) {
             if (text_[k] == '\n') {
@@ -237,16 +227,12 @@ private:
     }
 
     void add_comment(int first, int last, std::string text) {
-        // A comment of only punctuation, such as a line of dashes, separates code; it says
-        // nothing about what follows.
         if (std::ranges::none_of(text, [](char c) { return identifier_char(c); })) {
             return;
         }
         out_.comments[last] = {first, std::move(text)};
     }
 
-    // A preprocessor line, with its continuations. Only #include "file" and the names #define
-    // defines are kept.
     void directive() {
         std::size_t end = i_;
         for (;;) {
@@ -283,7 +269,6 @@ private:
         space_ = true;
     }
 
-    // What follows "#define": a name, then a function-like macro's parameters.
     void define(std::string_view rest) {
         const std::size_t begin = rest.find_first_not_of(" \t");
         if (begin == std::string_view::npos || begin == 0 || !identifier_start(rest[begin])) {
@@ -302,7 +287,6 @@ private:
         out_.defines.push_back(std::move(define));
     }
 
-    // A string or character literal whose quote is at text_[quote], its prefix from begin.
     void quoted(std::size_t begin, std::size_t quote, char mark) {
         const int line = line_;
         std::size_t k = quote + 1;
@@ -317,7 +301,6 @@ private:
         i_ = end;
     }
 
-    // R"delimiter( ... )delimiter", its prefix from begin.
     void raw(std::size_t begin, std::size_t quote) {
         const int line = line_;
         const std::size_t open = text_.find('(', quote);
@@ -445,7 +428,6 @@ bool is_macro_name(const Token& token) {
     return letter;
 }
 
-// Tokens joined as written, each run of spaces, line breaks and comments one space.
 class TextBuilder {
 public:
     explicit TextBuilder(std::size_t limit = kMaxText) : limit_(limit) {}
@@ -484,24 +466,23 @@ enum class ScopeKind : std::uint8_t { Namespace, Class, Enum, Function, Block, I
 
 struct Scope {
     ScopeKind kind = ScopeKind::Namespace;
-    std::string name;                               // a namespace's or class's
-    std::size_t symbol = kNone;                     // a function's
-    std::string function;                           // a function's name, for the strings in it
-    std::set<std::string, std::less<>> identifiers; // a function body's
-    std::vector<std::size_t> statement;             // a namespace's or class's statement so far
-    std::string access;                             // a class's, where the statement is
-    std::size_t open = kNone;                       // the token of its "{"
-    int parens = 0;                                 // open in that statement
-    std::size_t calls = 0;                          // calls open when it began
+    std::string name;
+    std::size_t symbol = kNone;
+    std::string function;
+    std::set<std::string, std::less<>> identifiers;
+    std::vector<std::size_t> statement;
+    std::string access;
+    std::size_t open = kNone;
+    int parens = 0;
+    std::size_t calls = 0;
 };
 
-// A call whose arguments are being read.
 struct Call {
     std::string callee;
     std::vector<std::string> args;
     TextBuilder current;
-    std::vector<std::size_t> strings; // into CppOutline::strings
-    int nesting = 0;                  // braces and brackets open inside it
+    std::vector<std::size_t> strings;
+    int nesting = 0;
 };
 
 class Parser {
@@ -535,7 +516,6 @@ private:
         return kind == ScopeKind::Namespace || kind == ScopeKind::Class;
     }
 
-    // The innermost function the tokens are in, or nullptr.
     Scope* function_scope() {
         for (Scope& scope : std::views::reverse(scopes_)) {
             if (scope.kind == ScopeKind::Function) {
@@ -613,7 +593,6 @@ private:
                 return;
             }
             if (token.text == ":" && statement_scope()) {
-                // "public:" and the like begin no declaration.
                 std::vector<std::size_t>& statement = scopes_.back().statement;
                 if (statement.size() == 1 &&
                     (is(tokens_[statement[0]], "public") || is(tokens_[statement[0]], "private") ||
@@ -628,7 +607,6 @@ private:
         add_to_statement(t);
     }
 
-    // An enum's value: a name after the enum's "{" or a "," between its values.
     void enumerator(std::size_t t) {
         const Scope& scope = scopes_.back();
         if (scope.kind != ScopeKind::Enum || scope.symbol == kNone || t == 0 ||
@@ -636,7 +614,6 @@ private:
             return;
         }
         const Token& token = tokens_[t];
-        // Only a value on a line of its own has a comment of its own.
         bool alone = tokens_[t - 1].line < token.line;
         for (std::size_t k = t + 1;
              alone && k + 1 < tokens_.size() && tokens_[k].line == token.line; ++k) {
@@ -673,7 +650,6 @@ private:
         }
     }
 
-    // The function a "(" calls: the name before it, or before its template arguments.
     [[nodiscard]] std::string callee_before(std::size_t t) const {
         if (t == 0) {
             return {};
@@ -719,7 +695,6 @@ private:
 
     void string_literal(std::size_t t, const Scope* function) {
         const Token& token = tokens_[t];
-        // "a" "b" is one literal.
         if (t > 0 && tokens_[t - 1].kind == TokenKind::String && !out_.strings.empty()) {
             out_.strings.back().value += token.value;
             return;
@@ -739,8 +714,6 @@ private:
         out_.strings.push_back(std::move(literal));
     }
 
-    // The name a string literal is compared with by == or !=: the last part of "event.kind" in
-    // event.kind == "hit" or "hit" != event.kind.
     [[nodiscard]] std::string compared_with(std::size_t t) const {
         const auto equality = [this](std::size_t first) {
             return first + 1 < tokens_.size() &&
@@ -767,8 +740,6 @@ private:
         return {};
     }
 
-    // Takes the macros a statement starts with out of it, and returns its remaining tokens
-    // without attributes ([[nodiscard]]) and a template<...> prefix.
     std::vector<std::size_t> declaration(std::vector<std::size_t>& statement,
                                          std::string* last_macro) {
         while (statement.size() >= 2 && is_macro_name(tokens_[statement[0]]) &&
@@ -833,7 +804,6 @@ private:
         return out;
     }
 
-    // Where the declaration proper starts: past "template <...>" prefixes.
     [[nodiscard]] std::size_t past_templates(const std::vector<std::size_t>& tokens) const {
         std::size_t k = 0;
         while (k + 1 < tokens.size() && is(tokens_[tokens[k]], "template") &&
@@ -851,7 +821,6 @@ private:
         return k;
     }
 
-    // The index of the parameters' "(" from begin, outside template arguments, or kNone.
     [[nodiscard]] std::size_t parameters(const std::vector<std::size_t>& tokens,
                                          std::size_t begin) const {
         int angles = 0;
@@ -880,7 +849,6 @@ private:
         return kNone;
     }
 
-    // The name a function's parameters follow, with the classes it is qualified by, or "".
     [[nodiscard]] std::string function_name(const std::vector<std::size_t>& tokens,
                                             std::size_t begin, std::size_t paren) const {
         std::size_t operator_at = kNone;
@@ -891,7 +859,7 @@ private:
             }
         }
         std::string name;
-        std::size_t k = 0; // the token before the name
+        std::size_t k = 0;
         if (operator_at != kNone) {
             for (std::size_t j = operator_at; j < paren; ++j) {
                 const Token& token = tokens_[tokens[j]];
@@ -979,7 +947,6 @@ private:
         return doc;
     }
 
-    // A function's declaration as written, up to a constructor's member initializers.
     [[nodiscard]] std::string signature(const std::vector<std::size_t>& tokens,
                                         std::size_t paren) const {
         TextBuilder text;
@@ -1039,8 +1006,6 @@ private:
         return text.text();
     }
 
-    // A class's or enum's name: the last identifier from begin outside template arguments and
-    // parentheses, before a base clause or "final".
     [[nodiscard]] std::pair<std::string, int> type_name(const std::vector<std::size_t>& tokens,
                                                         std::size_t begin) const {
         std::pair<std::string, int> found;
@@ -1061,8 +1026,6 @@ private:
         return found;
     }
 
-    // The first token of the declaration from begin with one of the class keywords, before
-    // any "(" or "=", or kNone.
     [[nodiscard]] std::size_t keyword_at(const std::vector<std::size_t>& tokens, std::size_t begin,
                                          std::initializer_list<std::string_view> words) const {
         for (std::size_t k = begin; k < tokens.size(); ++k) {
@@ -1099,7 +1062,6 @@ private:
         }
         Scope& scope = scopes_.back();
         if (scope.parens > 0) {
-            // A brace inside parentheses, such as a default argument's "{}".
             scope.statement.push_back(t);
             next.kind = ScopeKind::Init;
             scopes_.push_back(std::move(next));
@@ -1121,7 +1083,7 @@ private:
             }
         } else if (is(tokens_[tokens[0]], "extern") && tokens.size() == 2 &&
                    tokens_[tokens[1]].kind == TokenKind::String) {
-            next.kind = ScopeKind::Namespace; // extern "C" { ... }
+            next.kind = ScopeKind::Namespace;
         } else {
             const std::size_t paren = parameters(tokens, begin);
             const std::string name =
@@ -1175,7 +1137,6 @@ private:
         }
         Scope& scope = scopes_.back();
         if (closed.kind == ScopeKind::Init) {
-            // The statement goes on: "int values[] = {1, 2};".
             scope.statement.push_back(closing_brace_index());
         } else {
             scope.statement.clear();
@@ -1183,7 +1144,6 @@ private:
         }
     }
 
-    // The "}" just read, which step is handling.
     [[nodiscard]] std::size_t closing_brace_index() const { return current_; }
 
     void end_statement() {
@@ -1219,7 +1179,6 @@ private:
             }
             return;
         }
-        // An explicit instantiation ("template class Box<int>;") declares nothing new.
         if (is(first, "friend") || is(first, "static_assert") || is(first, "extern") ||
             (is(first, "template") && (tokens.size() < 2 || !is(tokens_[tokens[1]], "<")))) {
             return;
@@ -1230,13 +1189,12 @@ private:
         if (name.empty() ||
             (!name.starts_with("operator") && name.find("::operator") == std::string::npos &&
              assigns_before(tokens, begin, paren))) {
-            add_field(tokens, begin); // a variable, or a class declared ahead
+            add_field(tokens, begin);
             return;
         }
         add_function(tokens, paren, std::move(name), false);
     }
 
-    // A class's data member: a declaration in it that isn't a function, a type or a friend.
     void add_field(const std::vector<std::size_t>& tokens, std::size_t begin) {
         const Scope& scope = scopes_.back();
         if (scope.kind != ScopeKind::Class || scope.symbol == kNone || begin >= tokens.size() ||
@@ -1255,7 +1213,6 @@ private:
     }
 
     // The comment after the code on a line, or "". One that only tells clang-tidy to pass the
-    // line says nothing about it.
     [[nodiscard]] std::string trailing(int line) const {
         const auto found = lexed_.trailing.find(line);
         return found == lexed_.trailing.end() || found->second.starts_with("NOLINT")
@@ -1263,8 +1220,6 @@ private:
                    : found->second;
     }
 
-    // The source from one token to another, on one line: an initializer in braces is kept,
-    // though its tokens are not in the statement.
     [[nodiscard]] static std::string source_text(const Token& first, const Token& last) {
         const char* begin = first.text.data();
         const char* end = last.text.data() + last.text.size();
@@ -1321,15 +1276,15 @@ private:
     std::vector<Scope> scopes_;
     std::vector<Call> calls_;
     std::set<std::string, std::less<>> identifiers_;
-    std::size_t current_ = 0; // the token step is at
+    std::size_t current_ = 0;
     CppOutline out_;
 };
 
-} // namespace
+}
 
 CppOutline outline_cpp(std::string_view text) {
     Parser parser(Lexer(text).run());
     return parser.run();
 }
 
-} // namespace slash::command
+}

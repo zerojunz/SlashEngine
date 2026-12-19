@@ -108,7 +108,6 @@ bool is_project_path(std::string_view path) {
 }
 
 std::optional<double> parse_decimal(std::string_view text) {
-    // Rewritten in JSON's grammar, which yyjson reads correctly rounded whatever the locale.
     std::string json;
     json.reserve(text.size() + 1);
     std::size_t i = 0;
@@ -232,4 +231,4 @@ std::string quoted(std::string_view text) {
     return "\"" + std::string(text) + "\"";
 }
 
-} // namespace slash
+}

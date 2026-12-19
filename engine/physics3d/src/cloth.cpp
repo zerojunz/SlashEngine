@@ -1,8 +1,3 @@
-// Character cloth, as Unreal's Chaos Cloth on a skeletal mesh: a Cloth3D's
-// model section as a Jolt soft body whose skinned constraints carry its points along with the
-// model's skin, each free up to its max distance and kept out of its backstop sphere, with long
-// range attachments to the skinned points (Jolt's SoftBodySharedSettings::Skinned and LRA, the
-// same ideas as Chaos's max distance, backstop and long range attachment constraints).
 #include "space.hpp"
 
 #include "slash/core/log.hpp"
@@ -44,7 +39,6 @@ Vec3 scale_of(const world::Affine3D& m) {
     return {length(m.x), length(m.y), length(m.z)};
 }
 
-// Whether two components make the same body: everything but what a sync changes in place.
 bool same_shape(world::Cloth3D a, world::Cloth3D b) {
     for (world::Cloth3D* cloth : {&a, &b}) {
         cloth->total_mass = 0.0F;
@@ -67,7 +61,6 @@ std::vector<int> sorted(std::vector<int> numbers) {
     return numbers;
 }
 
-// Each point's group: points joined by faces share one, numbered from 0 by their lowest point.
 std::vector<std::size_t> joined(std::size_t count,
                                 const JPH::Array<JPH::SoftBodySharedSettings::Face>& faces) {
     std::vector<std::size_t> parent(count);
@@ -94,13 +87,11 @@ std::vector<std::size_t> joined(std::size_t count,
     return parent;
 }
 
-// The soft body stiffness mapping (see create_soft_body), as a compliance.
 float compliance(float coefficient) {
     const float clamped = std::clamp(coefficient, 0.0F, 1.0F);
     return 1.0F / std::max(clamped * clamped * clamped * 100000.0F, 0.000001F);
 }
 
-// Each free point's inverse mass from the total mass; skinned points keep 0.
 void set_masses(JPH::Array<JPH::SoftBodyVertex>& points, const std::vector<bool>& free,
                 float total_mass) {
     const auto count = static_cast<float>(std::ranges::count(free, true));
@@ -111,7 +102,6 @@ void set_masses(JPH::Array<JPH::SoftBodyVertex>& points, const std::vector<bool>
     }
 }
 
-// The joints where the skin puts them now, in the world, relative to the body's center of mass.
 std::vector<JPH::Mat44> joint_matrices(const std::vector<world::Affine3D>& skin,
                                        JPH::RMat44Arg center) {
     const JPH::Mat44 offset = center.InversedRotationTranslation().ToMat44();
@@ -123,7 +113,6 @@ std::vector<JPH::Mat44> joint_matrices(const std::vector<world::Affine3D>& skin,
     return out;
 }
 
-// Cloth3D's tear_stretch, as a SoftBody3D's: edges stretched past it tear the faces they bound.
 void tear_stretched(world::World& world, const SoftBody& soft,
                     const JPH::SoftBodyMotionProperties& motion) {
     auto* component = world.ecs().try_get<world::Cloth3D>(soft.entity);
@@ -170,17 +159,14 @@ void tear_stretched(world::World& world, const SoftBody& soft,
     world.emit("torn", soft.name, std::move(data));
 }
 
-} // namespace
+}
 
 void Space::create_cloth(SoftBody& soft, const world::Cloth3D& cloth, const world::Affine3D& place,
                          const std::vector<world::Affine3D>& joints) {
     const scene3d::ClothSection& section = *soft.section;
-    // The creation settings own the shared settings alone, so they go when it does.
     JPH::SoftBodyCreationSettings settings;
     auto* shared = new JPH::SoftBodySharedSettings();
     settings.mSettings = shared;
-    // Vertices at one place at rest are one point, as a SoftBody3D welds them; each point keeps
-    // its first vertex's skin.
     soft.mesh_to_physics.assign(section.positions.size(), -1);
     soft.torn = sorted(cloth.torn);
     soft.face_triangles.clear();
@@ -207,20 +193,17 @@ void Space::create_cloth(SoftBody& soft, const world::Cloth3D& cloth, const worl
         const auto triangle = static_cast<int>(i / 3);
         if (face[0] == face[1] || face[0] == face[2] || face[1] == face[2] ||
             std::ranges::binary_search(soft.torn, triangle)) {
-            continue; // torn out: its points stay, but nothing joins them here
+            continue;
         }
         std::array<std::uint32_t, 3> key{static_cast<std::uint32_t>(face[0]),
                                          static_cast<std::uint32_t>(face[1]),
                                          static_cast<std::uint32_t>(face[2])};
         std::ranges::sort(key);
         soft.face_triangles.try_emplace(key, triangle);
-        // Jolt winds faces the other way.
         shared->mFaces.emplace_back(static_cast<JPH::uint32>(face[2]),
                                     static_cast<JPH::uint32>(face[1]),
                                     static_cast<JPH::uint32>(face[0]));
     }
-    // A point's max distance is its smallest vertex's share of the component's: a vertex with
-    // none skins it exactly.
     const std::vector<float> shares = scene3d::cloth_shares(cloth, section);
     std::vector<float> reach(first_vertex.size(), FLT_MAX);
     for (std::size_t v = 0; v < soft.mesh_to_physics.size(); ++v) {
@@ -230,8 +213,6 @@ void Space::create_cloth(SoftBody& soft, const world::Cloth3D& cloth, const worl
                           std::max(cloth.max_distance, 0.0F) * std::clamp(shares[v], 0.0F, 1.0F));
         }
     }
-    // Points no face holds any more ride the skin unseen. A piece torn off every point the skin
-    // holds still is no longer held to the skin at all: it falls free.
     std::vector<bool> faced(first_vertex.size(), false);
     for (const JPH::SoftBodySharedSettings::Face& face : shared->mFaces) {
         for (const JPH::uint32 point : face.mVertex) {
@@ -262,8 +243,6 @@ void Space::create_cloth(SoftBody& soft, const world::Cloth3D& cloth, const worl
                               ? JPH::SoftBodySharedSettings::ELRAType::GeodesicDistance
                               : JPH::SoftBodySharedSettings::ELRAType::None;
     shared->CreateConstraints(&attributes, 1, JPH::SoftBodySharedSettings::EBendType::Dihedral);
-    // Jolt skins a point's place at rest (its first position) by each joint's inverse bind: from
-    // the world when it was made back to the model at rest, then by the joint's rest transform.
     for (std::size_t j = 0; j < section.rest.size(); ++j) {
         shared->mInvBindMatrices.emplace_back(static_cast<JPH::uint32>(j),
                                               matrix_of((place * section.rest[j]).inverse()));
@@ -312,7 +291,6 @@ void Space::create_cloth(SoftBody& soft, const world::Cloth3D& cloth, const worl
     }
     soft.id = created->GetID();
     set_masses(motion_of(*created).GetVertices(), free, soft.total_mass);
-    // Every point starts where the skin puts it now.
     soft.skin.clear();
     for (const world::Affine3D& joint : joints) {
         soft.skin.push_back(place * joint);
@@ -350,7 +328,6 @@ void Space::sync_cloths(world::World& world, const world::Tree3D& tree) {
                 soft->scale != scale_of(place)) {
                 destroy(*soft);
             } else if (!soft->id.IsInvalid() && soft->torn != sorted(cloth.torn)) {
-                // A tear makes it again without the torn faces, its points kept where they are.
                 const std::vector<std::optional<KeptPoint>> kept = keep_points(*soft);
                 destroy(*soft);
                 soft->cloth = cloth;
@@ -370,14 +347,14 @@ void Space::sync_cloths(world::World& world, const world::Tree3D& tree) {
         }
         if (soft->id.IsInvalid()) {
             if (soft->mesh_key == key && soft->cloth == cloth && soft->scale == scale_of(place)) {
-                continue; // it couldn't be made, and nothing changed since
+                continue;
             }
             soft->mesh_key = std::move(key);
             soft->cloth = cloth;
             soft->scale = scale_of(place);
             auto section = scene3d::cloth_section(world, entity);
             if (!section) {
-                continue; // scene validate reports it
+                continue;
             }
             soft->section = std::move(section).value();
             create_cloth(*soft, cloth, place,
@@ -444,7 +421,6 @@ void Space::pre_step_cloths(const world::World& world, const world::Tree3D& tree
             continue;
         }
         JPH::Body& body = lock.GetBody();
-        // The skinned points go where the skin is, and the free points' constraints with them.
         const std::vector<JPH::Mat44> matrices =
             joint_matrices(soft->skin, body.GetCenterOfMassTransform());
         motion_of(body).SkinVertices(body.GetCenterOfMassTransform(), matrices.data(),
@@ -470,7 +446,6 @@ void Space::read_cloths(world::World& world, const world::Tree3D& tree) {
         const JPH::SoftBodyMotionProperties& motion = motion_of(body);
         const JPH::Array<JPH::SoftBodyVertex>& points = motion.GetVertices();
         const JPH::RVec3 center = body.GetCenterOfMassPosition();
-        // In the model's space, where its surfaces draw.
         const world::Affine3D model = tree.global(entity).inverse();
         std::vector<Vec3> positions(points.size());
         for (std::size_t i = 0; i < points.size(); ++i) {
@@ -493,7 +468,6 @@ void Space::read_cloths(world::World& world, const world::Tree3D& tree) {
             }
         }
         auto pose = std::make_shared<scene3d::SoftBodyPose>();
-        // Its points in the world, for physics.soft_body.
         pose->positions.reserve(points.size());
         for (const JPH::SoftBodyVertex& point : points) {
             pose->positions.push_back(from_jolt_place(center + point.mPosition));
@@ -528,7 +502,7 @@ void Space::read_cloths(world::World& world, const world::Tree3D& tree) {
     }
 }
 
-} // namespace slash::physics3d::detail
+}
 
 namespace slash::physics3d {
 
@@ -542,7 +516,6 @@ std::vector<int> tear_cloth(world::World& world, entt::entity entity, Vec3 cente
         return {};
     }
     const scene3d::ClothSection& cut = *section.value();
-    // Each vertex in the model's space: where physics put it, else at rest.
     std::vector<Vec3> positions = cut.positions;
     if (const auto pose = scene3d::soft_body_pose(world, entity);
         pose != nullptr && pose->surfaces.size() == cut.pieces.size()) {
@@ -585,4 +558,4 @@ std::vector<int> tear_cloth(world::World& world, entt::entity entity, Vec3 cente
     return tore;
 }
 
-} // namespace slash::physics3d
+}

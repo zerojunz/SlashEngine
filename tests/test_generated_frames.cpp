@@ -1,5 +1,3 @@
-// Frame generation in the canvas renderer, project.json and the display commands: a frame made
-// between each two drawn ones (RenderDevice::generate_frame) shown first, the UI over both.
 
 #include "slash/asset/assets.hpp"
 #include "slash/canvas/canvas.hpp"
@@ -47,7 +45,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// Files in memory, for a world's assets.
 struct MemoryFiles {
     std::map<std::string, std::string, std::less<>> files;
 
@@ -71,8 +68,6 @@ struct MemoryFiles {
     }
 };
 
-// A gray picture of 4 x 4 pixel cells from an integer hash, so every block of 8 x 8 pixels looks
-// unlike its neighbors and the optical flow can find it.
 std::string pattern_png(std::uint32_t size) {
     render::Image image{.width = size, .height = size, .pixels = {}};
     for (std::uint32_t y = 0; y < size; ++y) {
@@ -88,7 +83,6 @@ std::string pattern_png(std::uint32_t size) {
     return render::encode_png(image).value();
 }
 
-// How many channels of a and b differ by more than by.
 std::size_t differing(const render::Image& a, const render::Image& b, int by) {
     std::size_t count = 0;
     for (std::size_t i = 0; i < a.pixels.size(); ++i) {
@@ -97,7 +91,6 @@ std::size_t differing(const render::Image& a, const render::Image& b, int by) {
     return count;
 }
 
-// Whether the pixels from (x0, y0) up to (x1, y1) are all red.
 bool red(const render::Image& image, std::uint32_t x0, std::uint32_t y0, std::uint32_t x1,
          std::uint32_t y1) {
     for (std::uint32_t y = y0; y < y1; ++y) {
@@ -111,8 +104,6 @@ bool red(const render::Image& image, std::uint32_t x0, std::uint32_t y0, std::ui
     return true;
 }
 
-// A 64x64 screen: the pattern as a sprite 64 pixels across, which the test slides right, under
-// a red control from (40, 4) to (60, 12).
 struct Scene {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -154,7 +145,7 @@ struct Scene {
     void move_to(float x) { world.ecs().get<world::Transform2D>(picture).position = {x, 0.0F}; }
 };
 
-} // namespace
+}
 
 TEST_CASE("A generated frame shows before each drawn one, the controls drawn over both") {
     const std::unique_ptr<render::RenderDevice> device = render::create_software_device();
@@ -166,13 +157,11 @@ TEST_CASE("A generated frame shows before each drawn one, the controls drawn ove
     std::vector<render::Image> generated;
     canvas::CanvasOptions options{.target = target.value(), .width = 64.0F, .height = 64.0F};
     options.generate = true;
-    options.between_frames = [&](std::uint32_t /*frames*/) {
+    options.between_frames = [&](std::uint32_t ) {
         auto shown = device->read_texture(target.value());
         REQUIRE(shown.ok());
         generated.push_back(std::move(shown).value());
     };
-    // The picture moves 4 pixels right a frame. With nothing in 3D, the optical flow carries
-    // it, once ten frames have passed since its first, which count as scene changes.
     constexpr int kFrames = 24;
     const auto x_of = [](int frame) { return static_cast<float>(frame * 4) - 96.0F; };
     for (int frame = 0; frame < kFrames; ++frame) {
@@ -185,7 +174,6 @@ TEST_CASE("A generated frame shows before each drawn one, the controls drawn ove
     auto drawn = device->read_texture(target.value());
     REQUIRE(drawn.ok());
 
-    // The same frames drawn without frame generation, by another renderer.
     canvas::CanvasRenderer plain(*device, scene.assets);
     const auto plain_target = device->create_texture(
         {.width = 64, .height = 64, .filter = render::Filter::Nearest, .render_target = true});
@@ -201,12 +189,8 @@ TEST_CASE("A generated frame shows before each drawn one, the controls drawn ove
         REQUIRE(image.ok());
         return std::move(image).value();
     };
-    // Each drawn frame is the frame as drawn without it.
     CHECK(drawn.value().pixels == draw_plain(x_of(kFrames - 1)).pixels);
-    // A first frame has nothing to generate from: it shows twice.
     CHECK(generated.front().pixels == draw_plain(x_of(0)).pixels);
-    // The last generated frame has the picture halfway between the last two places, under the
-    // control, which the frame doesn't move.
     const render::Image& last = generated.back();
     const render::Image halfway = draw_plain(x_of(kFrames - 1) - 2.0F);
     const std::size_t off = differing(last, halfway, 40);
@@ -299,7 +283,6 @@ TEST_CASE("display.set turns frame generation on and off, and display.list shows
         CHECK(*ok("display.list", "{}").find("frame_generation") ==
               parse(R"({"enabled": true, "in_effect": false, "frames": 0})"));
 
-        // The game draws two frames, each after a generated one.
         const render::TextureId target = device
                                              ->create_texture({.width = 16,
                                                                .height = 8,
@@ -313,7 +296,6 @@ TEST_CASE("display.set turns frame generation on and off, and display.list shows
         CHECK(*ok("perf.stats", "{}").find("frame_generation") ==
               parse(R"({"enabled": true, "in_effect": true, "frames": 2})"));
 
-        // Turned off, frames draw once.
         CHECK(*ok("display.set", R"({"frame_generation": false})").find("frame_generation") ==
               parse(R"({"enabled": false, "in_effect": true, "frames": 2})"));
         REQUIRE(renderer.draw(session.world(), frame).ok());

@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/procedural/scatter.hpp"
 
 #include "json_fields.hpp"
@@ -20,13 +19,12 @@
 namespace slash::procedural {
 namespace {
 
-constexpr int kTriesPerPlace = 30;     // tries for each place wanted before giving up
-constexpr int kMaxPlaces = 10000;      // places a layer makes at most
-constexpr float kMinArea = 1.0e-6F;    // triangles smaller than this are left out
-constexpr float kSlopeSlack = 1.0e-5F; // so a flat floor is within [0, 0] degrees
+constexpr int kTriesPerPlace = 30;
+constexpr int kMaxPlaces = 10000;
+constexpr float kMinArea = 1.0e-6F;
+constexpr float kSlopeSlack = 1.0e-5F;
 constexpr float kPi = std::numbers::pi_v<float>;
 
-// PCG32 (O'Neill, pcg-random.org, Apache 2.0): the same numbers on every machine.
 class Random {
 public:
     Random(std::uint64_t seed, std::uint64_t stream) : increment_((stream << 1U) | 1U) {
@@ -41,9 +39,7 @@ public:
         const auto rotation = static_cast<std::uint32_t>(old >> 59U);
         return (shifted >> rotation) | (shifted << ((32U - rotation) & 31U));
     }
-    // From 0 up to 1, in steps of 2^-24.
     float unit() { return static_cast<float>(next() >> 8U) * (1.0F / 16777216.0F); }
-    // A random value between from and to.
     float range(float from, float to) { return (unit() * (to - from)) + from; }
 
 private:
@@ -68,7 +64,6 @@ Vec3 normalized(Vec3 v) {
     return l > 0.0F ? v * (1.0F / l) : Vec3{};
 }
 
-// A rotation basis by rows.
 struct Basis {
     std::array<Vec3, 3> rows{Vec3{1.0F, 0.0F, 0.0F}, Vec3{0.0F, 1.0F, 0.0F},
                              Vec3{0.0F, 0.0F, 1.0F}};
@@ -92,7 +87,6 @@ struct Basis {
     }
 };
 
-// A turn of angle radians about a unit axis.
 Basis axis_angle(Vec3 axis, float angle) {
     const Vec3 sq{axis.x * axis.x, axis.y * axis.y, axis.z * axis.z};
     const Vec2 cs = cos_sin(angle);
@@ -118,7 +112,6 @@ Basis axis_angle(Vec3 axis, float angle) {
     return b;
 }
 
-// A basis whose y axis is up and whose x and z lie across it, the identity for straight up.
 Basis standing_on(Vec3 up) {
     const Vec3 forward = std::abs(up.z) < 0.9F ? Vec3{0.0F, 0.0F, 1.0F} : Vec3{1.0F, 0.0F, 0.0F};
     const Vec3 x = normalized(cross(up, forward));
@@ -128,7 +121,6 @@ Basis standing_on(Vec3 up) {
     return b;
 }
 
-// The normal of the plane through three points, turned to face up.
 Vec3 up_normal(const ScatterTriangle& t) {
     Vec3 n = normalized(cross(t.a - t.c, t.a - t.b));
     if (n.y < 0.0F) {
@@ -137,22 +129,17 @@ Vec3 up_normal(const ScatterTriangle& t) {
     return n;
 }
 
-// The triangle's area: half its edges' cross product.
 float area_of(const ScatterTriangle& t) {
     return 0.5F * length(cross(t.b - t.a, t.c - t.a));
 }
 
-// Across the ground: x and z in 3D, x and y in 2D.
 Vec2 across(Vec3 p, bool flat) {
     return flat ? Vec2{p.x, p.y} : Vec2{p.x, p.z};
 }
 
-// The parts of a triangle inside the area, as triangles: the polygon clipped against each side
-// (Sutherland-Hodgman), then fanned. Points stay on the triangle's plane.
 void clip(const ScatterTriangle& t, const std::array<float, 4>& area, bool flat,
           std::vector<ScatterTriangle>& out) {
     std::vector<Vec3> polygon{t.a, t.b, t.c};
-    // Each side as (axis across the ground, limit, whether inside is above it).
     const std::array<std::tuple<int, float, bool>, 4> sides{
         std::tuple{0, area[0], true}, std::tuple{1, area[1], true}, std::tuple{0, area[2], false},
         std::tuple{1, area[3], false}};
@@ -187,7 +174,6 @@ void clip(const ScatterTriangle& t, const std::array<float, 4>& area, bool flat,
     }
 }
 
-// Places already made, in cells as wide as the spacing, so a new one checks a few neighbors.
 class Spacing {
 public:
     explicit Spacing(float distance) : distance_(distance) {}
@@ -229,7 +215,6 @@ private:
     std::map<std::pair<std::int64_t, std::int64_t>, std::vector<Vec2>> cells_;
 };
 
-// ---- the file format ----
 
 json::Value number(float fallback, std::string_view description) {
     return detail::number_field(fallback, description);
@@ -319,7 +304,7 @@ std::vector<std::string> read_names(const json::Value& doc, std::string_view key
     return out;
 }
 
-} // namespace
+}
 
 json::Value scatter_schema() {
     json::Value schema;
@@ -472,7 +457,6 @@ Result<ScatterRules> parse_scatter(const json::Value& doc) {
 ScatterResult scatter(const ScatterLayer& layer, std::size_t index, std::uint32_t seed, bool flat,
                       std::span<const ScatterTriangle> ground, std::span<const Vec3> avoid) {
     ScatterResult result;
-    // The ground within the area, and each triangle's share of it.
     std::vector<ScatterTriangle> triangles;
     for (const ScatterTriangle& t : ground) {
         if (layer.area) {
@@ -509,7 +493,7 @@ ScatterResult scatter(const ScatterLayer& layer, std::size_t index, std::uint32_
     if (layer.noise) {
         noise.emplace(*layer.noise);
     }
-    float slope_min = 1.0F; // the cosines bounding the normal's height
+    float slope_min = 1.0F;
     float slope_max = -1.0F;
     if (!flat) {
         constexpr float kDegrees = kPi / 180.0F;
@@ -521,7 +505,6 @@ ScatterResult scatter(const ScatterLayer& layer, std::size_t index, std::uint32_
     const int max_tries = result.wanted * kTriesPerPlace;
     while (std::cmp_less(result.places.size(), result.wanted) && result.tries < max_tries) {
         ++result.tries;
-        // A triangle by area, then a point inside it.
         const float at = random.range(0.0F, result.ground_area);
         const auto it = std::ranges::upper_bound(cumulative, at);
         const std::size_t slot =
@@ -562,7 +545,6 @@ ScatterResult scatter(const ScatterLayer& layer, std::size_t index, std::uint32_
         }
         spacing.add(ground_point);
 
-        // Turned and scaled.
         ScatterPlace place;
         const float heading = -random.range(-layer.rotate_random, layer.rotate_random) * kPi;
         const float tilt_z = -random.range(-layer.tilt_random, layer.tilt_random) * kPi;
@@ -591,4 +573,4 @@ ScatterResult scatter(const ScatterLayer& layer, std::size_t index, std::uint32_
     return result;
 }
 
-} // namespace slash::procedural
+}

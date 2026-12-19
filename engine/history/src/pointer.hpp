@@ -10,11 +10,8 @@
 #include <utility>
 #include <vector>
 
-// JSON Pointer reads and edits over slash::json::Value, for the revert planner's scene changes.
 namespace slash::history::detail {
 
-// The index a JSON Pointer array segment names, or nullopt when it is not a canonical non-negative
-// integer.
 inline std::optional<std::size_t> array_index(std::string_view text) {
     if (text.empty() || (text.size() > 1 && text.front() == '0')) {
         return std::nullopt;
@@ -33,7 +30,6 @@ inline std::optional<std::size_t> array_index(std::string_view text) {
     return value;
 }
 
-// The unescaped segments of `pointer`; empty when `pointer` is "" or not a valid pointer.
 inline std::vector<std::string> split_pointer(std::string_view pointer) {
     std::vector<std::string> segments;
     if (pointer.empty() || pointer.front() != '/') {
@@ -54,7 +50,6 @@ inline std::vector<std::string> split_pointer(std::string_view pointer) {
     return segments;
 }
 
-// The value `pointer` names in `root`, or nullptr when it names nothing (or `pointer` is invalid).
 inline const json::Value* value_at(const json::Value& root, std::string_view pointer) {
     if (pointer.empty()) {
         return &root;
@@ -92,8 +87,6 @@ inline const json::Value* value_at(const json::Value& root, std::string_view poi
     return current;
 }
 
-// Sets `value` at `pointer` in `root`, making objects on the way; "" replaces `root`.
-// An array index that is not a number or is past the end changes nothing and returns false.
 [[nodiscard]] inline bool set_at(json::Value& root, std::string_view pointer, json::Value value) {
     if (pointer.empty()) {
         root = std::move(value);
@@ -159,7 +152,6 @@ inline const json::Value* value_at(const json::Value& root, std::string_view poi
     return true;
 }
 
-// Removes whatever `pointer` names in `root`, if anything; "" leaves `root` null.
 inline void remove_at(json::Value& root, std::string_view pointer) {
     if (pointer.empty()) {
         root = json::Value();
@@ -200,4 +192,4 @@ inline void remove_at(json::Value& root, std::string_view pointer) {
     }
 }
 
-} // namespace slash::history::detail
+}

@@ -17,8 +17,6 @@
 #include <string>
 #include <utility>
 
-// ragdoll.generate, ragdoll.hit and ragdoll.tune, over slash/scene3d/ragdoll.hpp (Ragdoll3D) and
-// slash/physics2d/ragdoll.hpp (Ragdoll2D).
 namespace slash::command {
 namespace {
 
@@ -30,7 +28,6 @@ json::Value vec(Vec3 v) {
     return json::Array{rounded(v.x), rounded(v.y), rounded(v.z)};
 }
 
-// The entity an "id" names, or a reply saying why there is none.
 Result<entt::entity> entity_of(Session& session, const json::Value& params) {
     const std::string& id = params.find("id")->as_string();
     const entt::entity entity = session.world().find(id);
@@ -44,7 +41,6 @@ Result<entt::entity> entity_of(Session& session, const json::Value& params) {
     return entity;
 }
 
-// A bone's settings as a profile has them, after defaults and overrides.
 json::Value bone_value(const world::RagdollBone& bone) {
     json::Value out;
     out["shape"] = bone.shape;
@@ -74,7 +70,6 @@ json::Value bone_value(const world::RagdollBone& bone) {
     return out;
 }
 
-// Writes a generated profile where params' out says (or default_out) and stages its undo.
 Reply write_profile(Session& session, const json::Value& params, const json::Value& file,
                     const std::string& default_out, json::Value& result, std::string& out) {
     out = default_out;
@@ -122,7 +117,6 @@ Options options_of(const json::Value& params) {
     return options;
 }
 
-// What ragdoll.generate fits its bodies to: "auto" (the default), "anatomy" or "skin".
 std::string fit_of(const json::Value& params) {
     const json::Value* fit = params.find("fit");
     return fit != nullptr ? fit->as_string() : "auto";
@@ -134,7 +128,6 @@ Reply no_anatomy(std::string_view why) {
                            R"(; give "skin" or "auto")");
 }
 
-// A 2D profile from the Transform2D tree under an entity, set as its Ragdoll2D's.
 Reply ragdoll_generate_2d(Session& session, const json::Value& params, entt::entity entity) {
     world::World& world = session.world();
     auto options = options_of<physics2d::RagdollOptions>(params);
@@ -345,7 +338,6 @@ Reply ragdoll_tune(Session& session, const json::Value& params) {
     }
     json::Value result;
     result["overrides"] = overrides;
-    // The bones the patch touched, as they now are.
     json::Object bones;
     const json::Value* touched = patch->find("bones");
     const bool all = patch->find("defaults") != nullptr;
@@ -366,7 +358,7 @@ json::Value positive(std::string_view description) {
     return out;
 }
 
-} // namespace
+}
 
 void register_ragdoll_commands(Registry& registry) {
     using enum Capability;
@@ -448,4 +440,4 @@ void register_ragdoll_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/canvas/particles.hpp"
 
 #include "slash/canvas/gpu_particles.hpp"
@@ -34,7 +33,6 @@ constexpr float kTau = 2.0F * std::numbers::pi_v<float>;
 constexpr float kRadiansPerDegree = std::numbers::pi_v<float> / 180.0F;
 constexpr int kMaxAmount = 65536;
 
-// The random values each particle takes when it is emitted.
 enum Value : std::uint8_t {
     kLifetime,
     kPhase,
@@ -58,7 +56,6 @@ enum Value : std::uint8_t {
     kValueCount
 };
 
-// A random number from 0 up to 1: the same for the same seed, cycle, slot and value.
 float random(std::uint32_t seed, std::uint32_t cycle, std::uint32_t slot, Value value) {
     const std::uint32_t h = lowbias32(seed ^ lowbias32(cycle + 0x9e3779b9U));
     const std::uint32_t r = lowbias32(h ^ lowbias32((slot * 0x85ebca6bU) + value));
@@ -78,23 +75,19 @@ Vec2 normalized(Vec2 v) {
     return l > 0.0F ? Vec2{v.x / l, v.y / l} : Vec2{};
 }
 
-// The angle of a vector in radians, from -pi to pi, as std::atan2 but computed the same way on
-// every platform: a reduction to at most tan(pi/12), then a series, in double.
 float angle_of(Vec2 v) {
     const double x = std::abs(static_cast<double>(v.x));
     const double y = std::abs(static_cast<double>(v.y));
     if (x == 0.0 && y == 0.0) {
         return 0.0F;
     }
-    double a = std::min(x, y) / std::max(x, y); // 0 to 1
+    double a = std::min(x, y) / std::max(x, y);
     double base = 0.0;
     constexpr double kTanPiOver12 = 0.2679491924311227;
     if (a > kTanPiOver12) {
-        // atan(a) = pi/6 + atan((a * sqrt(3) - 1) / (a + sqrt(3)))
         a = ((a * std::numbers::sqrt3) - 1.0) / (a + std::numbers::sqrt3);
         base = std::numbers::pi / 6.0;
     }
-    // atan(a) = a - a^3/3 + a^5/5 - ..., to a^21: good to 1e-14 for |a| <= tan(pi/12).
     const double a2 = a * a;
     double sum = 0.0;
     for (int n = 21; n >= 1; n -= 2) {
@@ -110,18 +103,14 @@ float angle_of(Vec2 v) {
     return static_cast<float>(v.y < 0.0F ? -angle : angle);
 }
 
-// v turned by the angle whose {cos, sin} is turn.
 Vec2 rotate(Vec2 v, Vec2 turn) {
     return {(v.x * turn.x) - (v.y * turn.y), (v.x * turn.y) + (v.y * turn.x)};
 }
 
-// A point or vector from the entity's space into the world's: scaled, skewed, turned, then
-// moved.
 Vec2 to_world(const world::Transform2D& transform, Vec2 local, bool is_point) {
     Vec2 out = rotate({local.x * transform.scale.x, local.y * transform.scale.y},
                       cos_sin(transform.rotation));
     if (transform.skew != 0.0F) {
-        // The y axis leans by the skew: x along the rotation, y along rotation + skew.
         const Vec2 turn = cos_sin(transform.rotation);
         const Vec2 lean = cos_sin(transform.rotation + transform.skew);
         const float x = local.x * transform.scale.x;
@@ -131,7 +120,6 @@ Vec2 to_world(const world::Transform2D& transform, Vec2 local, bool is_point) {
     return is_point ? out + transform.position : out;
 }
 
-// A curve's points, sorted by offset.
 std::vector<Vec2> sorted_curve(const std::vector<Vec2>& curve) {
     std::vector<Vec2> out = curve;
     std::ranges::stable_sort(out, [](Vec2 a, Vec2 b) { return a.x < b.x; });
@@ -145,8 +133,6 @@ std::vector<GradientPoint> sorted_gradient(const std::vector<GradientPoint>& gra
     return out;
 }
 
-// A curve's value at t: its points joined by straight lines and level past its ends, or 1 if it
-// has none.
 float sample(std::span<const Vec2> curve, float t) {
     if (curve.empty()) {
         return 1.0F;
@@ -187,7 +173,6 @@ Vec4 multiply(Vec4 a, Vec4 b) {
     return {a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w};
 }
 
-// Turns a color's hue by an angle in radians: a rotation about the gray axis in YIQ space.
 Vec4 turn_hue(Vec4 color, float radians) {
     if (radians == 0.0F) {
         return color;
@@ -211,7 +196,6 @@ Vec4 turn_hue(Vec4 color, float radians) {
     return {out[0], out[1], out[2], color.w};
 }
 
-// A Emitter2D's settings readied for a tick: curves and gradients sorted.
 struct Settings {
     explicit Settings(const Emitter2D& s)
         : component(&s), angular_velocity(sorted_curve(s.angular_velocity_curve)),
@@ -256,9 +240,7 @@ struct Slot {
     Particle particle;
     bool alive = false;
     std::array<float, kValueCount> random{};
-    Vec4 tint{1.0F, 1.0F, 1.0F, 1.0F}; // its pick of color_initial_ramp times its point's color
-    // What a ParticleSimulation2D keeps: its attributes, and where it was, whether it was alive
-    // and how old at the last tick's stages, which tell starts and deaths.
+    Vec4 tint{1.0F, 1.0F, 1.0F, 1.0F};
     std::array<float, world::kMaxParticleAttributes> attributes{};
     Vec2 last_position;
     Vec2 last_velocity;
@@ -266,25 +248,20 @@ struct Slot {
     bool was_alive = false;
 };
 
-// One Emitter2D's particles and where its cycle is.
 struct Emitter {
     std::vector<Slot> slots;
-    double time = 0.0; // seconds into the current cycle
+    double time = 0.0;
     std::uint32_t cycle = 0;
-    bool started = false; // preprocess has run
+    bool started = false;
     bool was_emitting = false;
-    bool done = false;    // a one_shot's cycle ended; it emits again once restarted
-    bool running = false; // a one_shot emitted and hasn't reported finished
-    // Particles simulations' events started, beyond the emission cycle, and how many have been.
+    bool done = false;
+    bool running = false;
     std::vector<Slot> extra;
     std::uint32_t spawned = 0;
 };
 
-// The most particles events start in an emitter at once, beyond its amount.
 constexpr std::size_t kMaxExtra = 4096;
 
-// The second each slot emits at in a cycle: evenly over the cycle, moved later at random by up to a
-// slot's share times randomness, and squeezed toward the cycle's start by explosiveness.
 double emit_time(const Settings& settings, std::uint32_t seed, std::uint32_t cycle,
                  std::uint32_t slot) {
     const Emitter2D& s = *settings.component;
@@ -306,15 +283,12 @@ public:
           fields_(fields != nullptr && !fields->empty() ? fields : nullptr),
           place_(world::affine(transform)), to_local_(place_.inverse()), time_(time) {}
 
-    // Moves the emitter on by seconds of game time. Returns whether a one_shot's cycle ended.
     bool step(Emitter& e, float seconds) const {
         if (e.slots.size() != settings_.amount) {
-            // A new amount starts over.
             e.slots.assign(settings_.amount, Slot{});
             e.time = 0.0;
         }
         if (s_.emitting && !e.was_emitting && s_.one_shot) {
-            // Emitting again starts a one_shot's cycle over, with new random values.
             e.time = 0.0;
             e.done = false;
             ++e.cycle;
@@ -329,7 +303,6 @@ public:
         if (delta <= 0.0) {
             return false;
         }
-        // Started particles that died a tick ago go; the rest move on as the slots' do.
         std::erase_if(e.extra, [](const Slot& slot) { return !slot.alive; });
         for (Slot& slot : e.extra) {
             slot.particle.previous = slot.particle.position;
@@ -354,8 +327,6 @@ public:
         for (std::size_t i = 0; i < e.slots.size(); ++i) {
             Slot& slot = e.slots[i];
             const auto index = static_cast<std::uint32_t>(i);
-            // When this slot emits during the step, if it does: how long ago, and in which cycle. A
-            // step covers from its start up to, but not including, its end.
             std::optional<std::pair<double, std::uint32_t>> emitted;
             if (emitting) {
                 const double at = emit_time(settings_, seed_, old_cycle, index);
@@ -386,9 +357,6 @@ public:
         return false;
     }
 
-    // Starts a particle at position with velocity, both in the particles' space, beyond the
-    // emission cycle, as a simulation's event does; with the emission's random values for a slot
-    // of its own.
     void spawn(Emitter& e, Vec2 position, Vec2 velocity) const {
         if (e.extra.size() >= kMaxExtra) {
             return;
@@ -400,13 +368,11 @@ public:
         slot.particle.position = position;
         slot.particle.previous = position;
         slot.particle.velocity = velocity;
-        // Its look as at its start, as the slots' are once moved.
         advance(slot, 0.0F);
         e.extra.push_back(slot);
     }
 
 private:
-    // Starts a slot's particle where the emission shape says, with its random values.
     void emit(Slot& slot, std::uint32_t index, std::uint32_t cycle) const {
         for (std::size_t v = 0; v < kValueCount; ++v) {
             slot.random.at(v) = random(seed_, cycle, index, static_cast<Value>(v));
@@ -443,7 +409,6 @@ private:
                 count - 1, static_cast<std::size_t>(r(kPoint) * static_cast<float>(count)));
             position = s_.emission_points[at];
             if (shape == "directed_points" && at < s_.emission_normals.size()) {
-                // The normal is the velocity's x axis.
                 const Vec2 normal = normalized(s_.emission_normals[at]);
                 velocity = (normal * velocity.x) + (Vec2{normal.y, -normal.x} * velocity.y);
             }
@@ -462,20 +427,15 @@ private:
         slot.alive = true;
     }
 
-    // Moves a particle on by seconds and works out its look at its new age: forces change its
-    // velocity, orbiting turns it about the emitter, damping slows it, then it moves by its
-    // velocity.
     void advance(Slot& slot, float seconds) const {
         Particle& p = slot.particle;
         p.age += seconds;
         const float t = std::clamp(p.age / p.lifetime, 0.0F, 1.0F);
-        // A parameter's value for this particle at its age.
         const auto value = [&](float min, float max, Value which, std::span<const Vec2> curve) {
             return lerp(min, max, slot.random.at(which)) * sample(curve, t);
         };
         Vec2 force = s_.gravity + wind_;
         if (fields_ != nullptr) {
-            // Physics fields with particles on push each particle where it is, as a kilogram.
             const Vec2 push = fields_->particle_force(
                 s_.local_space ? place_.apply(p.position) : p.position, seed_, time_);
             force = force + (s_.local_space ? to_local_.apply(push) - to_local_.apply({}) : push);
@@ -511,7 +471,6 @@ private:
                               (p.age * value(s_.angular_velocity_min, s_.angular_velocity_max,
                                              kAngularVelocity, settings_.angular_velocity));
         if (s_.particle_flag_align_y) {
-            // Its y axis along its velocity; standing still, it keeps the way it faced.
             const Vec2 y_axis =
                 p.velocity == Vec2{} ? Vec2{-p.axis.y, p.axis.x} : normalized(p.velocity);
             p.axis = {y_axis.y, -y_axis.x};
@@ -534,12 +493,12 @@ private:
     const Emitter2D& s_;
     world::Transform2D transform_;
     std::uint32_t seed_;
-    Vec2 origin_; // what radial and tangential acceleration and orbits go round
-    Vec2 wind_;   // the wind's push, in the particles' space
-    const world::PhysicsFields2D* fields_; // fields that push particles, or nullptr
-    world::Affine2D place_;                // the emitter's place, for local particles
-    world::Affine2D to_local_;             // its inverse
-    double time_;                          // seconds of game time, for noise fields
+    Vec2 origin_;
+    Vec2 wind_;
+    const world::PhysicsFields2D* fields_;
+    world::Affine2D place_;
+    world::Affine2D to_local_;
+    double time_;
 };
 
 bool alive(const Emitter& emitter) {
@@ -547,13 +506,10 @@ bool alive(const Emitter& emitter) {
            std::ranges::any_of(emitter.extra, [](const Slot& slot) { return slot.alive; });
 }
 
-// Ticks of tick_seconds that cover seconds.
 std::int64_t ticks_in(double seconds, double tick_seconds) {
     return static_cast<std::int64_t>(std::ceil((std::max(seconds, 0.0) / tick_seconds) - 1e-9));
 }
 
-// Runs preprocess, the first time, and then ticks steps. Returns whether a one_shot's cycle
-// ended.
 bool run(Emitter& emitter, const Emitter2D& component, const world::Transform2D& transform,
          std::uint32_t seed, double tick_seconds, std::int64_t ticks, Vec2 wind = {},
          const world::PhysicsFields2D* fields = nullptr, double time = 0.0) {
@@ -583,21 +539,17 @@ std::vector<Particle> live(const Emitter& emitter, std::string_view draw_order) 
         }
     }
     if (draw_order == "lifetime") {
-        // The oldest first, so the youngest draw on top.
         std::ranges::stable_sort(
             out, [](const Particle& a, const Particle& b) { return a.age > b.age; });
     }
     return out;
 }
 
-// What an entity's emitter is kept under: its ID, which outlives the entity handles that
-// restoring a copy of the world (a failed command, a dry run, undo) hands out anew.
 std::string key_of(const world::World& world, entt::entity entity) {
     const std::string_view id = world.id_of(entity);
     return id.empty() ? "#" + std::to_string(entt::to_integral(entity)) : std::string(id);
 }
 
-// Every emitter's particles, kept with the world it runs in.
 struct ParticleSystem {
     std::map<std::string, Emitter, std::less<>> emitters;
 
@@ -624,7 +576,6 @@ struct ParticleSystem {
             const std::string key = key_of(world, entity);
             seen.insert(key);
             const world::Transform2D transform = tree.global(entity);
-            // The wind where the emitter is pushes its particles, in their space.
             Vec2 wind;
             if (component.wind_influence > 0.0F && !field.empty()) {
                 wind = field.at(transform.position, wind_time) * component.wind_influence;
@@ -633,7 +584,6 @@ struct ParticleSystem {
                     wind = back.apply(wind) - back.apply({});
                 }
             }
-            // Emitted from where it is after its parents.
             runs.push_back({.entity = entity,
                             .component = &component,
                             .emitter = &emitters[key],
@@ -641,7 +591,6 @@ struct ParticleSystem {
                             .seed = particle_seed(world.id_of(entity), component.seed),
                             .wind = wind});
         }
-        // Each emitter steps alone, so they share out over the job system's threads.
         if (tick_seconds > 0.0) {
             world.pool().parallel_for(runs.size(), [&](std::size_t i) {
                 Run& each = runs[i];
@@ -651,7 +600,6 @@ struct ParticleSystem {
         }
         for (const Run& each : runs) {
             if (each.ended) {
-                // A one_shot stops emitting when its cycle ends.
                 each.component->emitting = false;
                 each.emitter->was_emitting = false;
             }
@@ -663,11 +611,8 @@ struct ParticleSystem {
         std::erase_if(emitters, [&](const auto& entry) { return !seen.contains(entry.first); });
     }
 
-    // Errors already logged, so each is logged once.
     std::set<std::string, std::less<>> warned;
 
-    // Runs every ParticleSimulation2D's stages over its Emitter2D, after the emitters
-    // moved; then starts the particles their events start and emits their world events.
     void simulate(world::World& world, double tick_seconds) {
         auto& ecs = world.ecs();
         if (tick_seconds <= 0.0) {
@@ -781,7 +726,6 @@ struct ParticleSystem {
         }
     }
 
-    // One emitter's stages: its live particles in, the changes back, and its deaths.
     static void stage(const world::ParticleStages& stages, Emitter& e,
                       const world::SimInputs& inputs, std::vector<world::SimEvent>& events,
                       std::string& failed) {
@@ -800,7 +744,6 @@ struct ParticleSystem {
                 const Particle& p = slot.particle;
                 if (!slot.alive) {
                     if (slot.was_alive) {
-                        // Died in its emitter's step: its end is where it was.
                         dead_at(p.position, p.velocity, p.index);
                         slot.was_alive = false;
                     }
@@ -817,7 +760,6 @@ struct ParticleSystem {
                 sim.index = p.index;
                 sim.born = !slot.was_alive || p.age < slot.last_age;
                 if (sim.born && slot.was_alive) {
-                    // Its slot started again in the same step its last particle died in.
                     dead_at(slot.last_position, slot.last_velocity, p.index);
                 }
                 sim.attributes = slot.attributes;
@@ -848,8 +790,6 @@ struct ParticleSystem {
         }
     }
 
-    // What an emitter's events do: start particles in the emitters they name and emit world
-    // events, at most kMaxWorldEvents an emitter a tick.
     void answer(world::World& world, const world::Tree2D& tree, entt::entity entity,
                 const Emitter2D& component, const world::Affine2D& place, std::uint32_t seed,
                 const world::ParticleStages& stages, const std::vector<world::SimEvent>& events) {
@@ -926,14 +866,13 @@ struct ParticleSystem {
     }
 };
 
-} // namespace
+}
 
 Vec2 world_position(const Emitter2D& settings, const world::Transform2D& transform, Vec2 position) {
     return settings.local_space ? to_world(transform, position, true) : position;
 }
 
 std::uint32_t particle_seed(std::string_view id, int seed) {
-    // FNV-1a over the ID's bytes.
     std::uint32_t h = 2166136261U;
     for (const char c : id) {
         h = (h ^ static_cast<unsigned char>(c)) * 16777619U;
@@ -947,9 +886,9 @@ void add_particles_system(world::World& world) {
     }
     auto system = std::make_shared<ParticleSystem>();
     world.ecs().ctx().emplace<std::shared_ptr<ParticleSystem>>(system);
-    world.add_reset([system](world::World& /*world*/) { system->emitters.clear(); });
+    world.add_reset([system](world::World& ) { system->emitters.clear(); });
     world.add_memory_source("cpu_particles_2d",
-                            [system](const world::World& /*world*/) { return system->memory(); });
+                            [system](const world::World& ) { return system->memory(); });
     world.add_system(
         "cpu_particles_2d",
         [system](world::World& w, double tick_seconds) { system->run_all(w, tick_seconds); },
@@ -984,7 +923,6 @@ std::vector<Particle> simulate(const Emitter2D& settings, const world::Transform
     }
     Emitter2D copy = settings;
     Emitter emitter;
-    // Tick 0 runs only preprocess.
     for (std::int64_t i = 0, ticks = ticks_in(seconds, tick_seconds); i <= ticks; ++i) {
         if (run(emitter, copy, transform, seed, tick_seconds, i == 0 ? 0 : 1)) {
             copy.emitting = false;
@@ -994,4 +932,4 @@ std::vector<Particle> simulate(const Emitter2D& settings, const world::Transform
     return live(emitter, copy.draw_order);
 }
 
-} // namespace slash::canvas
+}

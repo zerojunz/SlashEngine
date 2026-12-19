@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "forward_post.hpp"
 
 #include "vector_math.hpp"
@@ -21,7 +20,6 @@ namespace slash::render::detail {
 
 namespace {
 
-// x to the power y for x of 0 or more, the same bits on every platform.
 float power(float x, float y) {
     if (!(x > 0.0F)) {
         return 0.0F;
@@ -34,8 +32,6 @@ float smoothstep(float low, float high, float x) {
     return t * t * (3.0F - (2.0F * t));
 }
 
-// The white point for a texture of half floats: at least 1, and 2 for AgX; linear colors have no
-// white but 1.
 float forward_white(const PostProcess& post) {
     switch (post.tonemapper) {
     case Tonemapper::Linear:
@@ -50,7 +46,6 @@ float forward_white(const PostProcess& post) {
     return std::max(1.0F, post.white);
 }
 
-// What each tonemapper needs of white, worked out once for the frame.
 Float4 tonemapper_parameters(const PostProcess& post, float white) {
     switch (post.tonemapper) {
     case Tonemapper::Linear:
@@ -83,7 +78,6 @@ Float4 tonemapper_parameters(const PostProcess& post, float white) {
         break;
     }
     // allenwp's curve (https://allenwp.com/blog/2025/05/29/allenwp-tonemapping-curve/): a toe that
-    // meets the shoulder at 18% gray with the same slope, and a shoulder that reaches 1 at white.
     constexpr float kCrossover = 0.18F;
     constexpr float kShoulderMax = 1.0F - kCrossover;
     const float contrast = post.agx_contrast;
@@ -190,7 +184,6 @@ Float3 apply_tonemapping(const Float3& color, Tonemapper tonemapper, const Float
     return tonemap_agx(positive, parameters);
 }
 
-// The exact sRGB curves.
 float linear_to_srgb_exact(float c) {
     if (c < 0.0031308F) {
         return 12.92F * c;
@@ -205,8 +198,6 @@ float srgb_to_linear_exact(float c) {
     return power((c + 0.055F) * (1.0F / 1.055F), 2.4F);
 }
 
-// A half-float texture sampled bilinearly with its edges clamped, its texel centers at half-texel
-// coordinates, as on the GPU.
 Float4 sample_hdr(const HdrImage& image, float u, float v) {
     const auto texel = [&](float x, float y) {
         const auto column =
@@ -236,10 +227,7 @@ Float4 sample_hdr(const HdrImage& image, float u, float v) {
     return color;
 }
 
-// --- Glow, as copy.glsl's MODE_GAUSSIAN_GLOW ---
 
-// Where along one axis glow samples the source for the target's pixel n, in pixels of the target,
-// which has size pixels: as glow_place in forward_post.hlsl.
 float glow_place(int n, float size) {
     const bool odd = (n & 1) != 0;
     const auto even = static_cast<float>(odd ? n - 1 : n);
@@ -249,7 +237,6 @@ float glow_place(int n, float size) {
 constexpr std::array<float, 5> kGlowKernel{0.2024F, 0.1790F, 0.1240F, 0.0672F, 0.0285F};
 constexpr std::array<int, 9> kGlowTaps{0, 1, 2, 3, -1, -2, -3, 4, -4};
 constexpr int kGlowReach = 4;
-// The side of the blocks each luminance pass averages, as luminance_reduce.glsl's BLOCK_SIZE.
 constexpr std::uint32_t kLuminanceBlock = 8;
 
 float glow_kernel(int offset) {
@@ -266,7 +253,6 @@ void add4(Float4& a, const Float4& b, float weight) {
     }
 }
 
-// --- The tonemap pass, as tonemap.glsl ---
 
 float w0(float a) {
     return (1.0F / 6.0F) * ((a * ((a * (-a + 3.0F)) - 3.0F)) + 1.0F);
@@ -293,7 +279,6 @@ float h1(float a) {
     return 1.0F + (w3(a) / (w2(a) + w3(a)));
 }
 
-// A level sampled bicubically, in four bilinear taps, as tonemap.glsl's texture2D_bicubic.
 Float3 bicubic(const HdrImage& image, float u, float v) {
     const auto width = static_cast<float>(image.width);
     const auto height = static_cast<float>(image.height);
@@ -391,12 +376,6 @@ Float3 lut_3d(const Image& lut, float size, const Float3& color) {
             lerp(low[2], high[2], blend)};
 }
 
-// The pixels of a luminance pass's target, each the average of its 8 x 8 block of the source,
-// whose texels value gives (the world's brightest channel, or the luminance before), summed in
-// luminance_reduce.glsl's order: each of the first half of the block's 64 values adds the one
-// half a block on, then the first quarter the one a quarter on, down to one. Texels past the
-// source's edge count 0 and the sum is divided by those inside. The last pass moves from
-// previous by the adjust uniform and keeps it from the least to the most.
 template <typename Value>
 void reduce_luminance(const ForwardPostUniforms& uniforms, float previous, LuminanceImage& target,
                       const Value& value) {
@@ -440,10 +419,7 @@ void reduce_luminance(const ForwardPostUniforms& uniforms, float previous, Lumin
     }
 }
 
-// --- Depth of field, as bokeh_dof.glsl ---
 
-// The samples a side of a box's or hexagon's blur, and how far a circle's steps go, for each
-// BokehQuality.
 constexpr std::array<std::uint32_t, 4> kDofSamples{6, 12, 12, 24};
 constexpr std::array<float, 4> kDofCircleScale{8.0F, 4.0F, 1.0F, 0.5F};
 constexpr float kGoldenAngle = 2.39996323F;
@@ -453,7 +429,6 @@ float fract(float x) {
     return x - std::floor(x);
 }
 
-// bokeh_dof_inc.glsl's hash12n: a number from 0 up to 1 for a place.
 float hash12n(float x, float y) {
     float px = fract(x * 5.3987F);
     float py = fract(y * 5.4421F);
@@ -463,14 +438,11 @@ float hash12n(float x, float y) {
     return fract(px * py * 95.4307F);
 }
 
-// The distance from the camera along its view of a depth buffer value.
 float dof_distance(const ForwardPostUniforms& uniforms, float depth) {
     return (uniforms.dof_depth[2] - (depth * uniforms.dof_depth[3])) /
            (uniforms.dof_depth[0] - (depth * uniforms.dof_depth[1]));
 }
 
-// The depth buffer's value for one of the frame's pixels, as the shader's dof_depth_pixel: the
-// same pixel's, or the one under its center where the depth buffer is smaller.
 std::size_t dof_depth_index(const ForwardPostUniforms& uniforms, std::uint32_t frame_width,
                             std::uint32_t x, std::uint32_t y) {
     if (uniforms.dof_jitter[2] == 0.0F) {
@@ -491,7 +463,6 @@ float dof_depth(const ForwardPostUniforms& uniforms, std::span<const float> dept
     return depth[dof_depth_index(uniforms, target.width, x, y)];
 }
 
-// A pixel's blur size at distance from the camera, as get_blur_size: negative for near blur.
 float dof_blur_size(const ForwardPostUniforms& uniforms, float distance) {
     const std::uint32_t flags = uniforms.dof_options[1];
     const float far_begin = uniforms.dof[0];
@@ -515,8 +486,6 @@ float dof_blur_size(const ForwardPostUniforms& uniforms, float distance) {
     return 0.0F;
 }
 
-// weighted_filter_dir: source blurred along dir, in pixels of the pass, from (u, v). Each sample
-// counts as far as the smaller of its and the pixel's blur sizes reaches it.
 Float4 weighted_filter_dir(const ForwardPostUniforms& uniforms, const HdrImage& source, float dx,
                            float dy, float u, float v) {
     dx *= uniforms.target[2];
@@ -546,8 +515,6 @@ Float4 weighted_filter_dir(const ForwardPostUniforms& uniforms, const HdrImage& 
     return scale4(accum, 1.0F / total);
 }
 
-// Where depth of field's blur reads from for the pass's pixel (x, y): the centers of its pixels,
-// or the full-size source's, for a first pass at half size.
 std::array<float, 2> dof_place(const ForwardPostUniforms& uniforms, std::uint32_t x,
                                std::uint32_t y) {
     const std::uint32_t flags = uniforms.dof_options[1];
@@ -582,7 +549,7 @@ std::uint8_t to_byte(float value) {
     return static_cast<std::uint8_t>(std::lround(std::clamp(value, 0.0F, 1.0F) * 255.0F));
 }
 
-} // namespace
+}
 
 float round_half(float value) {
     if (std::isnan(value)) {
@@ -591,20 +558,15 @@ float round_half(float value) {
     const auto bits = slash::bit_cast<std::uint32_t>(value);
     const std::uint32_t sign = bits & 0x80000000U;
     const std::uint32_t magnitude = bits & 0x7FFFFFFFU;
-    // At least 65520 rounds up past half's largest value, 65504.
     if (magnitude >= 0x477FF000U) {
         return slash::bit_cast<float>(sign | 0x7F800000U);
     }
     const auto exponent = static_cast<int>(magnitude >> 23U) - 127;
-    // Below 2^-25, half the smallest half, everything rounds to 0.
     if (exponent < -25) {
         return slash::bit_cast<float>(sign);
     }
-    // Halves keep 10 bits after the point, and from 2^-14 down a step of 2^-24. Rounds to a
-    // multiple of the step by adding and taking away a number whose last bit is worth one step,
-    // as float addition rounds ties to even.
     const float step = std::ldexp(1.0F, std::max(exponent, -14) - 10);
-    const float big = step * 8388608.0F; // 2^23 steps: its last bit is worth one step
+    const float big = step * 8388608.0F;
     const float rounded = (slash::bit_cast<float>(magnitude) + big) - big;
     return slash::bit_cast<float>(sign | slash::bit_cast<std::uint32_t>(rounded));
 }
@@ -616,7 +578,6 @@ Float4 forward_clear(const Color& clear) {
 
 GlowPlan forward_glow_plan(const PostProcess& post, std::uint32_t width, std::uint32_t height) {
     GlowPlan plan;
-    // The mipmap count: halvings to 1 x 1.
     int mipmaps = 0;
     for (std::uint32_t size = std::max(width, height); size > 1; size >>= 1U) {
         ++mipmaps;
@@ -738,7 +699,6 @@ bool uses_dof(const PostProcess& post) {
 }
 
 std::vector<DofStep> dof_plan(const PostProcess& post, std::uint32_t width, std::uint32_t height) {
-    // No post effects under 8 x 8 pixels.
     if (!uses_dof(post) || width < 8 || height < 8) {
         return {};
     }
@@ -887,7 +847,6 @@ void run_dof_blur_pass(const ForwardPostUniforms& uniforms, const HdrImage& sour
                     color[3] = (color[3] + other[3]) * 0.5F;
                 }
             } else {
-                // MODE_BOKEH_CIRCULAR: samples on a spiral, in pixels of the full size
                 const float pixel_x = uniforms.target[2] * 0.5F;
                 const float pixel_y = uniforms.target[3] * 0.5F;
                 color = sample_hdr(source, u, v);
@@ -948,12 +907,10 @@ void run_motion_blur_pass(const ForwardPostUniforms& uniforms, const HdrImage& w
                           HdrImage& target) {
     resize_target(uniforms, target);
     const bool has_motion = uniforms.motion[3] == 0.0F && !motion.empty();
-    // dof_depth_pixel's texel of the depth buffer and motion vectors.
     const auto depth_at = [&](std::uint32_t x, std::uint32_t y) -> std::size_t {
         return dof_depth_index(uniforms, target.width, x, y);
     };
     const auto& r = uniforms.reprojection;
-    // blur_motion: the prepass's motion vector where a mesh drew, else the camera's move.
     const auto moved_at = [&](std::uint32_t x, std::uint32_t y) -> std::array<float, 2> {
         if (has_motion) {
             const std::size_t at = depth_at(x, y);
@@ -976,7 +933,6 @@ void run_motion_blur_pass(const ForwardPostUniforms& uniforms, const HdrImage& w
         const float py = previous[1] / previous[3];
         return {(0.5F + (px * 0.5F)) - u, (0.5F - (py * 0.5F)) - v};
     };
-    // blur_vector: in pixels, times motion_blur and at most motion_blur_max long.
     const auto blur_at = [&](std::uint32_t x, std::uint32_t y) -> std::array<float, 2> {
         const std::array<float, 2> moved = moved_at(x, y);
         float mx = moved[0] * uniforms.motion[0] * uniforms.target[0];
@@ -1023,7 +979,7 @@ void run_motion_blur_pass(const ForwardPostUniforms& uniforms, const HdrImage& w
                             std::floor((static_cast<float>(y) + 0.5F) + (direction[1] * reach)));
                         const float other_depth = has_motion ? depth[depth_at(ax, ay)] : 0.0F;
                         if (other_depth < own_depth) {
-                            continue; // behind the pixel
+                            continue;
                         }
                         const std::array<float, 2> other = blur_at(ax, ay);
                         const float other_squared = (other[0] * other[0]) + (other[1] * other[1]);
@@ -1071,8 +1027,6 @@ void run_forward_glow_pass(const ForwardPostUniforms& uniforms, const HdrImage& 
         return (color[0] * weights[0]) + (color[1] * weights[1]) + (color[2] * weights[2]);
     };
 
-    // Every sample the pixels' taps take, from kGlowReach before the first pixel to kGlowReach
-    // after the last, then the taps of each row summed across, in forward_post.hlsl's order.
     const int across = width + (2 * kGlowReach);
     const int down = height + (2 * kGlowReach);
     std::vector<Float4> samples(static_cast<std::size_t>(across) * static_cast<std::size_t>(down));
@@ -1145,7 +1099,6 @@ void run_forward_glow_pass(const ForwardPostUniforms& uniforms, const HdrImage& 
 
 namespace {
 
-// A 32-bit hash, as forward_post.hlsl's grain_hash.
 std::uint32_t grain_hash(std::uint32_t x) {
     x ^= x >> 16U;
     x *= 0x7FEB352DU;
@@ -1155,13 +1108,11 @@ std::uint32_t grain_hash(std::uint32_t x) {
     return x;
 }
 
-// A pixel's film grain from 0 up to 1, the same on every device.
 float grain_noise(std::uint32_t x, std::uint32_t y, std::uint32_t seed) {
     return static_cast<float>(grain_hash(x + grain_hash(y + grain_hash(seed))) >> 8U) *
            (1.0F / 16777216.0F);
 }
 
-// How much of a lens flare's sample at (u, v) shows: 1 in the middle, fading to 0 at the corners.
 float flare_fade(float u, float v, float exponent) {
     const float du = 0.5F - u;
     const float dv = 0.5F - v;
@@ -1170,7 +1121,6 @@ float flare_fade(float u, float v, float exponent) {
     return power(fade, exponent);
 }
 
-// Lens flares at (u, v): glow mirrored through the middle as ghosts, and a halo.
 Float3 lens_flare(const ForwardPostUniforms& uniforms, std::span<const HdrImage> levels, float u,
                   float v) {
     Float3 out{};
@@ -1205,7 +1155,7 @@ Float3 lens_flare(const ForwardPostUniforms& uniforms, std::span<const HdrImage>
     return out;
 }
 
-} // namespace
+}
 
 void run_forward_tonemap_pass(const ForwardPostUniforms& uniforms, const HdrImage& world,
                               std::span<const HdrImage> levels, const Image& lut, Image& target,
@@ -1228,7 +1178,6 @@ void run_forward_tonemap_pass(const ForwardPostUniforms& uniforms, const HdrImag
             const std::size_t texel = ((std::size_t{y} * world.width) + x) * 4;
             Float3 rgb{world.pixels[texel], world.pixels[texel + 1], world.pixels[texel + 2]};
             if (uniforms.lens[0] > 0.0F) {
-                // Red from farther out, blue from nearer the middle.
                 const float shift_x = (u - 0.5F) * uniforms.lens[0] * uniforms.target[0];
                 const float shift_y = (v - 0.5F) * uniforms.lens[0] * uniforms.target[1];
                 const auto load = [&](float dx, float dy, std::size_t channel) {
@@ -1327,7 +1276,7 @@ void run_forward_tonemap_pass(const ForwardPostUniforms& uniforms, const HdrImag
     }
 }
 
-} // namespace slash::render::detail
+}
 
 namespace slash::render {
 
@@ -1353,4 +1302,4 @@ DepthOfFieldSettings depth_of_field_settings_from_json(const json::Value& value)
     return out;
 }
 
-} // namespace slash::render
+}

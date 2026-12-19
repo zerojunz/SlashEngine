@@ -1,13 +1,3 @@
-// Palette and budget checks: storyboard.check holds a game's textures to the style its storyboard
-// records. A palette entry's colors are the only ones the textures in its links may use, and a
-// budget's texture_size limits the textures it covers, every texture when it links nothing.
-//
-// "Moss Keep" is a pixel-art game drawn in the PICO-8 colors. main.cpp draws its textures in code,
-// so the repository holds no binary files: a hero on the palette, a crate another agent drew in
-// colors close to the palette but not on it, and a title screen wider than the budget. Then it
-// makes the calls an agent would: records the palette and the budget, briefs before touching the
-// crate, checks, snaps the crate's colors to the nearest palette colors, redraws the title smaller
-// and checks again.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -37,14 +27,13 @@ namespace world = slash::world;
 
 using Rgb = std::array<std::uint8_t, 3>;
 
-// The PICO-8 colors the game uses.
 constexpr std::array<Rgb, 6> kPalette = {{
-    {0x00, 0x00, 0x00}, // black
-    {0x1d, 0x2b, 0x53}, // dark_blue
-    {0x00, 0x87, 0x51}, // dark_green
-    {0xab, 0x52, 0x36}, // brown
-    {0xff, 0xec, 0x27}, // yellow
-    {0xff, 0xf1, 0xe8}, // white
+    {0x00, 0x00, 0x00},
+    {0x1d, 0x2b, 0x53},
+    {0x00, 0x87, 0x51},
+    {0xab, 0x52, 0x36},
+    {0xff, 0xec, 0x27},
+    {0xff, 0xf1, 0xe8},
 }};
 
 [[noreturn]] void fail(const std::string& message) {
@@ -52,7 +41,6 @@ constexpr std::array<Rgb, 6> kPalette = {{
     std::exit(1);
 }
 
-// An image drawn by a function from (x, y) to a color, or to nothing for a clear pixel.
 template <typename Draw>
 render::Image draw(std::uint32_t width, std::uint32_t height, Draw&& color_at) {
     render::Image image{.width = width, .height = height, .pixels = {}};
@@ -86,7 +74,6 @@ struct Agent {
         session = std::make_unique<command::Session>(components, commands, options);
     }
 
-    // Prints the call as an agent would make it, then the reply.
     void call(std::string_view name, std::string_view params) const {
         const json::Value value = json::parse(params).value();
         std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -97,13 +84,12 @@ struct Agent {
     }
 };
 
-} // namespace
+}
 
 int main() {
     if (!platform::create_directories("art/sprites").ok()) {
         fail("can't make art/sprites");
     }
-    // The hero, 8 by 8: a yellow face in a dark blue hood, on a clear background.
     save("art/sprites/hero.png", draw(8, 8, [](std::uint32_t x, std::uint32_t y) {
              const bool hood = y < 7 && x > 0 && x < 7;
              const bool face = y > 1 && y < 6 && x > 1 && x < 6;
@@ -116,19 +102,15 @@ int main() {
              }
              return hood ? std::optional(kPalette[1]) : std::nullopt;
          }));
-    // The crate another agent drew: brown planks edged in near-black, close to the palette but off
-    // it.
     save("art/sprites/crate.png", draw(8, 8, [](std::uint32_t x, std::uint32_t y) {
              const bool edge = x == 0 || y == 0 || x == 7 || y == 7 || x == y;
              return std::optional(edge ? Rgb{0x2a, 0x1a, 0x10} : Rgb{0xb0, 0x55, 0x30});
          }));
-    // The title screen, 320 by 64: wider than the budget allows.
-    save("art/title.png", draw(320, 64, [](std::uint32_t /*x*/, std::uint32_t y) {
+    save("art/title.png", draw(320, 64, [](std::uint32_t , std::uint32_t y) {
              return std::optional(y < 32 ? kPalette[1] : kPalette[2]);
          }));
 
     const Agent agent;
-    // The style, recorded once: the palette for the sprites, and a budget for every texture.
     agent.call("storyboard.edit", R"({"why": "Record the art style", "by": "art-director",
         "edits": [
         {"id": "palette/pico", "version": null, "set": {"name": "PICO-8",
@@ -137,12 +119,9 @@ int main() {
                     "brown": "#ab5236", "yellow": "#ffec27", "white": "#fff1e8"}}},
         {"id": "budget/textures", "version": null, "set": {"name": "Textures",
          "summary": "No texture over 256 pixels a side.", "texture_size": 256}}]})");
-    // Before touching the crate, the brief brings the palette, since it links the crate's folder,
-    // and the budget, which covers everything.
     agent.call("storyboard.brief", R"({"files": ["art/sprites/crate.png"]})");
     agent.call("storyboard.check", "{}");
 
-    // The fix: each of the crate's pixels snapped to the nearest palette color.
     auto crate = render::decode_image(platform::read_file("art/sprites/crate.png").value());
     if (!crate) {
         fail(crate.error().message);
@@ -167,8 +146,7 @@ int main() {
         pixel[2] = (*nearest)[2];
     }
     save("art/sprites/crate.png", crate.value());
-    // The title, redrawn at 256 by 64.
-    save("art/title.png", draw(256, 64, [](std::uint32_t /*x*/, std::uint32_t y) {
+    save("art/title.png", draw(256, 64, [](std::uint32_t , std::uint32_t y) {
              return std::optional(y < 32 ? kPalette[1] : kPalette[2]);
          }));
     agent.call("storyboard.check", "{}");

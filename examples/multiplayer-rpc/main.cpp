@@ -1,7 +1,3 @@
-// Three worlds in one program play one game over ENet: a server and two clients that hear about
-// each other through the server, a chat call any peer may make, each player's position sent
-// unreliably by the client it belongs to, a door only its authority may open, raw packets and a
-// client leaving. IDs change every run, so the output names peers by role.
 #include "slash/net/enet.hpp"
 #include "slash/net/multiplayer.hpp"
 #include "slash/world/component_registry.hpp"
@@ -23,14 +19,13 @@ using namespace slash;
 
 namespace {
 
-std::map<int, std::string> names; // peer ID to role
+std::map<int, std::string> names;
 
 std::string name_of(int peer) {
     const auto found = names.find(peer);
     return found != names.end() ? found->second : "?";
 }
 
-// One machine: its world, with a player for each client and a door, and what happened in it.
 struct Machine {
     std::string name;
     world::ComponentRegistry components;
@@ -56,14 +51,11 @@ struct Machine {
         net::install(*world);
         net::Multiplayer& mp = multiplayer();
 
-        // Any peer may chat; the server and every client run it.
         mp.add_rpc("chat", {.mode = net::RpcMode::AnyPeer, .call_local = true},
                    [this](world::World&, entt::entity, const json::Value& args) {
                        log.push_back(name_of(multiplayer().remote_sender_id()) + " says \"" +
                                      args.find("text")->as_string() + "\"");
                    });
-        // A player's position, from the client it belongs to (its authority), unreliably on
-        // channel 1, as positions are sent many times a second.
         mp.add_rpc("move",
                    {.transfer_mode = net::TransferMode::UnreliableOrdered,
                     .channel = 1,
@@ -76,7 +68,6 @@ struct Machine {
                        log.push_back(std::string(w.id_of(entity)) + " moved to " +
                                      json::write(args, json::Style::Compact));
                    });
-        // The door opens for whoever is its authority.
         mp.add_rpc(
             "open", {.call_local = true}, [this](world::World&, entt::entity, const json::Value&) {
                 log.push_back("the door opens for " + name_of(multiplayer().remote_sender_id()));
@@ -94,7 +85,6 @@ struct Machine {
     }
 };
 
-// Steps every world, a tick each, until done says so (up to five seconds).
 void step_until(std::initializer_list<Machine*> machines, const std::function<bool()>& done) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (!done() && std::chrono::steady_clock::now() < deadline) {
@@ -110,7 +100,7 @@ void step_for(std::initializer_list<Machine*> machines, int milliseconds) {
     step_until(machines, [&] { return std::chrono::steady_clock::now() >= until; });
 }
 
-} // namespace
+}
 
 int main() {
     if (!net::enet_supported()) {

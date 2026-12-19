@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "unreal_import.hpp"
 
 #include "common.hpp"
@@ -49,11 +48,10 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr std::string_view kReportFile = "import/unreal.json";
-// Instances an instanced static mesh (foliage, say) brings as entities of their own, at most.
 constexpr std::size_t kMaxInstances = 2048;
 
 using V3 = std::array<double, 3>;
-using M3 = std::array<V3, 3>; // rows
+using M3 = std::array<V3, 3>;
 
 constexpr M3 kIdentity{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}};
 
@@ -93,7 +91,6 @@ double determinant(const M3& m) {
            (m[0][2] * ((m[1][0] * m[2][1]) - (m[1][1] * m[2][0])));
 }
 
-// A unit quaternion's rotation, acting on column vectors, as FQuat::RotateVector turns them.
 M3 quaternion_matrix(const V3& xyz, double w) {
     const double x = xyz[0];
     const double y = xyz[1];
@@ -109,7 +106,6 @@ json::Array triple(const V3& v) {
     return json::Array{tidy_number(v[0]), tidy_number(v[1]), tidy_number(v[2])};
 }
 
-// --- JSON reading ---
 
 const json::Value* member(const json::Value& value, std::string_view key) {
     return value.is_object() ? value.find(key) : nullptr;
@@ -143,7 +139,6 @@ V3 vec(const json::Value& value, std::string_view key, V3 fallback = {}) {
     return out;
 }
 
-// A transform's "rotation" quaternion as its x, y, z and its w; none turns nothing.
 std::pair<V3, double> rotation_of(const json::Value& transform) {
     const json::Value* rotation = member(transform, "rotation");
     if (rotation == nullptr || !rotation->is_array() || rotation->as_array().size() != 4) {
@@ -159,12 +154,10 @@ const json::Array& items(const json::Value& value, std::string_view key) {
     return found != nullptr && found->is_array() ? found->as_array() : kNone;
 }
 
-// --- Unreal's text values ---
 
 using unreal_text::text_tree;
 using unreal_text::trimmed;
 
-// A name's letters and digits, lowercased: "Spawn Rate", "SpawnRate" and "spawn_rate" alike.
 std::string plain_name(std::string_view name) {
     std::string out;
     for (const char c : name) {
@@ -175,7 +168,6 @@ std::string plain_name(std::string_view name) {
     return out;
 }
 
-// Keys that name or describe a value rather than hold it.
 bool describing_key(std::string_view key) {
     static constexpr std::array<std::string_view, 14> kKeys{
         "name",  "type",       "typedef", "typedefinition", "mode", "kind", "script",
@@ -194,7 +186,6 @@ std::optional<double> number_text(const json::Value& value) {
     return parse_decimal(text);
 }
 
-// The first number in a tree, depth first, past keys that only describe it.
 std::optional<double> number_in(const json::Value& tree) {
     if (const auto found = number_text(tree)) {
         return found;
@@ -219,7 +210,6 @@ std::optional<double> number_in(const json::Value& tree) {
     return std::nullopt;
 }
 
-// The fields of a struct in a tree whose keys are all of names (X, Y, Z, say), as numbers.
 std::optional<std::vector<double>> fields_in(const json::Value& tree,
                                              std::initializer_list<std::string_view> names,
                                              std::size_t needed) {
@@ -257,7 +247,6 @@ std::optional<std::vector<double>> fields_in(const json::Value& tree,
     return std::nullopt;
 }
 
-// Every word a tree holds, depth first.
 void words_in(const json::Value& tree, std::vector<std::string>& out) {
     if (tree.is_string()) {
         out.push_back(tree.as_string());
@@ -272,7 +261,6 @@ void words_in(const json::Value& tree, std::vector<std::string>& out) {
     }
 }
 
-// The node of a tree whose name, a "Name" field, is one of names (as plain names).
 const json::Value* named_node(const json::Value& tree,
                               std::initializer_list<std::string_view> names) {
     if (tree.is_object()) {
@@ -298,7 +286,6 @@ const json::Value* named_node(const json::Value& tree,
     return nullptr;
 }
 
-// A node's own value: its "Value" field where it has one.
 const json::Value& value_field(const json::Value& node) {
     if (node.is_object()) {
         for (const auto& [key, item] : node.as_object()) {
@@ -310,11 +297,7 @@ const json::Value& value_field(const json::Value& node) {
     return node;
 }
 
-// --- Axes ---
 
-// Where Unreal's axes go in the converted world: axis i of the world is sign[i] times Unreal's
-// axis[i], and lengths are multiplied by scale. Epic's glTF exporter writes meshes so, and the
-// world follows its meshes, so they need no turn of their own.
 struct Axes {
     std::array<std::size_t, 3> axis{0, 2, 1};
     V3 sign{1, 1, 1};
@@ -339,7 +322,6 @@ struct Axes {
     }
 };
 
-// Every way of mapping Unreal's left-handed axes to right-handed ones, the default first.
 std::vector<Axes> candidate_axes() {
     std::vector<Axes> out{Axes{}};
     std::array<std::size_t, 3> order{0, 1, 2};
@@ -359,7 +341,6 @@ std::vector<Axes> candidate_axes() {
     return out;
 }
 
-// --- Input ---
 
 struct KeyName {
     std::string_view unreal;
@@ -467,8 +448,6 @@ json::Value key_event(std::string_view key) {
     return binding;
 }
 
-// What an Unreal key gives an input action: each way it can push, as Unreal's value (x for a key
-// or a one-axis stick, x and y for a two-axis one, y up), and the binding that pushes that way.
 struct Push {
     V3 value;
     json::Value binding;
@@ -505,7 +484,6 @@ std::vector<Push> pushes_of(std::string_view key) {
             return out;
         }
     }
-    // Triggers press as far as they are pulled.
     if (key == "Gamepad_LeftTrigger" || key == "Gamepad_LeftTriggerAxis") {
         press(pad_motion("trigger_left", 1));
         return out;
@@ -514,7 +492,6 @@ std::vector<Push> pushes_of(std::string_view key) {
         press(pad_motion("trigger_right", 1));
         return out;
     }
-    // A stick pushed one way, as a button; the engine's sticks have y down.
     for (const std::string_view side : {std::string_view("Left"), std::string_view("Right")}) {
         const std::string prefix = "Gamepad_" + std::string(side) + "Stick_";
         if (!key.starts_with(prefix)) {
@@ -534,7 +511,6 @@ std::vector<Push> pushes_of(std::string_view key) {
         }
         return out;
     }
-    // Sticks as axes: x as Unreal's x, y flipped (the engine's y is down).
     const auto stick = [&](std::string_view x_axis, std::string_view y_axis, bool two) {
         out.push_back({.value = {1, 0, 0}, .binding = pad_motion(x_axis, 1)});
         out.push_back({.value = {-1, 0, 0}, .binding = pad_motion(x_axis, -1)});
@@ -561,22 +537,18 @@ std::vector<Push> pushes_of(std::string_view key) {
     return out;
 }
 
-// --- C++ classes ---
 
 struct NativeClass {
-    std::string name;   // as declared: "AMyCharacter"
-    std::string parent; // "ACharacter"
-    std::string header; // its path in the Unreal project: "Source/MyGame/MyCharacter.h"
-    std::string module; // "MyGame"
+    std::string name;
+    std::string parent;
+    std::string header;
+    std::string module;
     std::vector<std::string> properties;
     std::vector<std::string> functions;
-    std::string source; // the source file defining its functions, or ""
+    std::string source;
 };
 
-// The identifier the declaration after a UPROPERTY or UFUNCTION macro names: the last word before
-// its ';', '=', '{' or '('.
 std::string declared_name(std::string_view source, std::size_t from, bool function) {
-    // Skip the macro's own parentheses.
     std::size_t at = source.find('(', from);
     int depth = 0;
     for (; at < source.size(); ++at) {
@@ -602,7 +574,6 @@ std::string declared_name(std::string_view source, std::size_t from, bool functi
     return std::string(source.substr(first, last - first));
 }
 
-// The UCLASSes a header declares, read as text.
 std::vector<NativeClass> native_classes(std::string_view source, const std::string& header,
                                         const std::string& module) {
     std::vector<NativeClass> out;
@@ -613,7 +584,6 @@ std::vector<NativeClass> native_classes(std::string_view source, const std::stri
         if (keyword == std::string_view::npos || body == std::string_view::npos) {
             break;
         }
-        // "class MYGAME_API AMyCharacter : public ACharacter"
         std::vector<std::string> words;
         std::string word;
         for (std::size_t i = keyword + 6; i <= body; ++i) {
@@ -645,7 +615,6 @@ std::vector<NativeClass> native_classes(std::string_view source, const std::stri
                 break;
             }
         }
-        // Its members up to the next UCLASS.
         const std::size_t next = source.find("UCLASS(", body);
         const std::string_view members = source.substr(
             body, next == std::string_view::npos ? std::string_view::npos : next - body);
@@ -668,7 +637,6 @@ std::vector<NativeClass> native_classes(std::string_view source, const std::stri
     return out;
 }
 
-// "/Script/MyGame.MyCharacter" for AMyCharacter in MyGame, as Unreal names classes it reflects.
 std::string script_path(const NativeClass& cls) {
     std::string name = cls.name;
     if (name.size() > 1 && (name[0] == 'A' || name[0] == 'U') && name[1] >= 'A' && name[1] <= 'Z') {
@@ -677,9 +645,7 @@ std::string script_path(const NativeClass& cls) {
     return "/Script/" + cls.module + "." + name;
 }
 
-// --- The importer ---
 
-// Actors that hold no game content: the level's settings, the editor's and navigation's own.
 constexpr std::array<std::string_view, 16> kSkippedActors{"WorldSettings",
                                                           "DefaultPhysicsVolume",
                                                           "GameplayDebuggerPlayerManager",
@@ -701,21 +667,20 @@ constexpr std::array<std::string_view, 6> kTriggerProfiles{
     "Trigger", "OverlapAll", "OverlapAllDynamic", "OverlapOnlyPawn", "UI", "Spectator"};
 
 struct MeshOut {
-    std::string path; // the .glb file in the destination
+    std::string path;
     bool skeletal = false;
-    bool collides = false;  // a component that blocks draws it
-    bool simulated = false; // a component that simulates physics draws it
+    bool collides = false;
+    bool simulated = false;
     std::optional<scene3d::Model> model;
     std::string bytes;
 };
 
 struct AnimationOut {
-    std::string library; // the .glb file in the destination
-    std::string name;    // its animation's name in that file
+    std::string library;
+    std::string name;
     double length = 0.0;
 };
 
-// The last part of an Unreal package's path: /Game/Props/M_Wood is M_Wood.
 [[nodiscard]] std::string package_stem(std::string_view package) {
     const std::size_t slash = package.rfind('/');
     return std::string(slash == std::string_view::npos ? package : package.substr(slash + 1));
@@ -769,8 +734,6 @@ public:
     }
 
 private:
-    // Niagara systems the export wrote as text (T3D) rather than reading them through
-    // NiagaraExternalEditUtilities: their emitters and user parameters, read from the text.
     void read_niagara_text() {
         json::Value* systems = export_.find("niagara_systems");
         if (systems == nullptr || !systems->is_object()) {
@@ -796,14 +759,11 @@ private:
         }
     }
 
-    // --- Paths ---
 
     void add_file(std::string path, std::string contents) {
         plan_.files.emplace_back(std::move(path), std::move(contents));
     }
 
-    // The project path of an Unreal package, with extension: /Game/X to Content/X, /Engine/X to
-    // Engine/Content/X, and a plugin's /<Plugin>/X to Plugins/<Plugin>/Content/X.
     [[nodiscard]] std::string content_path(std::string_view package,
                                            std::string_view extension) const {
         std::string_view rest = package;
@@ -829,7 +789,6 @@ private:
         return content_path(level, world::kSceneSuffix);
     }
 
-    // --- Settings ---
 
     void read_configs() {
         const auto read = [&](std::string_view name) {
@@ -841,7 +800,6 @@ private:
         input_ini_ = read("DefaultInput.ini");
     }
 
-    // --- Meshes ---
 
     void read_meshes() {
         const json::Value* meshes = member(export_, "meshes");
@@ -853,7 +811,7 @@ private:
             out.skeletal = flag(entry, "skeletal");
             const std::string file = text(entry, "file");
             if (file.empty()) {
-                continue; // reported by the export
+                continue;
             }
             out.path = content_path(package, ".glb");
             auto bytes = platform::read_file((work_ / file).string());
@@ -879,8 +837,6 @@ private:
         };
     }
 
-    // Finds where the glTF exporter put Unreal's axes, by matching each mesh's bounds in its file
-    // against the bounds Unreal gave for it; the default unless the meshes say otherwise.
     void detect_axes() {
         const std::vector<Axes> candidates = candidate_axes();
         std::vector<int> votes(candidates.size(), 0);
@@ -928,7 +884,6 @@ private:
         if (!scales.empty()) {
             std::ranges::sort(scales);
             axes_.scale = scales[scales.size() / 2];
-            // Round to what an export scale is written as, so 0.0099998 is 0.01.
             const double digits = std::pow(10.0, std::floor(std::log10(axes_.scale)) - 3.0);
             axes_.scale = std::round(axes_.scale / digits) * digits;
         }
@@ -958,8 +913,6 @@ private:
         }
     }
 
-    // How Unreal collides with a mesh, as the shapes generate_collision makes: its triangles when
-    // it uses its complex collision as simple, else hulls standing for its simple shapes.
     std::string collision_kind(const std::string& package, const MeshOut& mesh) {
         const json::Value* meshes = member(export_, "meshes");
         const json::Value* entry = meshes != nullptr ? meshes->find(package) : nullptr;
@@ -1006,10 +959,7 @@ private:
         }
     }
 
-    // --- Materials ---
 
-    // The materials components draw meshes with in place of the meshes' own: each was exported on
-    // a mesh of its own, and its file's first material is it.
     void read_materials() {
         for (const json::Value& package : items(export_, "world_aligned_materials")) {
             if (package.is_string()) {
@@ -1026,7 +976,7 @@ private:
         for (const auto& [package, entry] : materials->as_object()) {
             const std::string file = text(entry, "file");
             if (file.empty()) {
-                continue; // reported by the export
+                continue;
             }
             auto bytes = platform::read_file((work_ / file).string());
             if (!bytes) {
@@ -1046,14 +996,11 @@ private:
                               "it holds no material");
                 continue;
             }
-            // Named as Unreal names it, not after the exporter's preview mesh.
             model.value().materials.front().name = package_stem(package);
             materials_[package] = std::move(model.value());
         }
     }
 
-    // The model material a mesh's material slot draws with: the one named as the slot's material,
-    // else, when the file has one material a slot, the slot's own; -1 for none.
     [[nodiscard]] static int slot_material(const scene3d::Model& model,
                                            const std::vector<std::string>& slots,
                                            std::size_t slot) {
@@ -1086,7 +1033,6 @@ private:
         model.materials[static_cast<std::size_t>(target)] = std::move(material);
     }
 
-    // FNV-1a, for names that must be short and the same on every run.
     [[nodiscard]] static std::string short_hash(std::string_view text) {
         std::uint64_t hash = 14695981039346656037ULL;
         for (const char c : text) {
@@ -1100,9 +1046,6 @@ private:
         return out;
     }
 
-    // The mesh a component draws, with its override materials in place of the mesh's own in a
-    // .glb file of its own beside the mesh's (a Model3D has no surface overrides in a scene file);
-    // the mesh's own file when none applies.
     std::string mesh_with_overrides(const std::string& package, const MeshOut& mesh,
                                     const json::Value& comp, const std::string& where) {
         const json::Value* overrides = member(comp, "override_materials");
@@ -1125,7 +1068,7 @@ private:
             const std::string material = list[slot].is_string() ? list[slot].as_string() : "";
             const auto found = materials_.find(material);
             if (material.empty() || found == materials_.end()) {
-                continue; // the slot keeps its own, or the export reported why
+                continue;
             }
             const int target = slot_material(model, slots, slot);
             if (target < 0) {
@@ -1143,7 +1086,7 @@ private:
         if (const auto known = variants_.find(key); known != variants_.end()) {
             return known->second;
         }
-        const std::string base = mesh.path.substr(0, mesh.path.size() - 4); // less ".glb"
+        const std::string base = mesh.path.substr(0, mesh.path.size() - 4);
         std::string path = base + "_" + join(names, "_") + ".glb";
         if (path.size() - base.size() > 64 || variant_paths_.contains(path)) {
             path = base + "_" + short_hash(key) + ".glb";
@@ -1161,10 +1104,7 @@ private:
         return path;
     }
 
-    // --- Animations ---
 
-    // Animation sequences, each exported on its skeleton, written where Unreal keeps them so an
-    // AnimationPlayer plays them on a skeletal mesh by its bones' names.
     void write_animations() {
         const json::Value* animations = member(export_, "animations");
         if (animations == nullptr || !animations->is_object()) {
@@ -1173,7 +1113,7 @@ private:
         for (const auto& [package, entry] : animations->as_object()) {
             const std::string file = text(entry, "file");
             if (file.empty()) {
-                continue; // reported by the export
+                continue;
             }
             auto bytes = platform::read_file((work_ / file).string());
             if (!bytes) {
@@ -1202,7 +1142,6 @@ private:
         }
     }
 
-    // --- Sounds ---
 
     void write_sounds() {
         const json::Value* sounds = member(export_, "sounds");
@@ -1233,10 +1172,7 @@ private:
         }
     }
 
-    // --- Transforms ---
 
-    // The turn a camera or light needs: Unreal's look down their +x with +z up, the engine's down
-    // their -z with +y up.
     [[nodiscard]] M3 facing() const {
         const M3& m = axes_matrix_;
         M3 out{};
@@ -1246,8 +1182,6 @@ private:
         return out;
     }
 
-    // An Unreal transform ({location, rotation, scale}) as a Transform3D, under a parent turned
-    // by parent_turn (a turn of its own made for a camera or light) and itself turned by turn.
     [[nodiscard]] json::Value transform_3d(const json::Value& transform, const M3& parent_turn,
                                            const M3& turn, V3 offset = {}) const {
         const M3& m = axes_matrix_;
@@ -1271,7 +1205,6 @@ private:
             }
         }
         const M3 basis = multiply(multiply(unturn, multiply(multiply(m, scaled), mt)), turn);
-        // Columns' lengths are the scale; the rest is the turn.
         V3 out_scale{};
         M3 turned = basis;
         for (std::size_t j = 0; j < 3; ++j) {
@@ -1304,7 +1237,6 @@ private:
         return out;
     }
 
-    // A size along Unreal's axes (an extent, say) as one along the world's.
     [[nodiscard]] V3 size_of(const V3& size) const {
         V3 out{};
         for (std::size_t i = 0; i < 3; ++i) {
@@ -1313,7 +1245,6 @@ private:
         return out;
     }
 
-    // --- Levels ---
 
     struct Entity {
         json::Object components;
@@ -1323,12 +1254,11 @@ private:
     };
 
     struct Level {
-        std::string path;  // the level's package
-        std::string scene; // its scene file
+        std::string path;
+        std::string scene;
         std::set<std::string> used;
         std::map<std::string, Entity> entities;
         std::vector<std::string> roots;
-        // Where each actor's components went: actor name, then component name, to entity.
         std::map<std::string, std::map<std::string, std::string>> placed;
         std::map<std::string, std::string> actor_ids;
         json::Value record;
@@ -1337,13 +1267,11 @@ private:
         bool camera = false;
         bool current_camera = false;
         std::string player_start;
-        std::string possessed; // the first pawn a player possesses as the level starts
+        std::string possessed;
         double sky_light = -1.0;
         json::Array sky_color;
-        json::Value sky_atmosphere; // the SkyAtmosphere component's settings
-        double sun_energy = -1.0;   // the first directional light's, which lights the sky
-        // Entities left out when nothing but a transform is left of them: editor-only
-        // components, and actors the environment took in.
+        json::Value sky_atmosphere;
+        double sun_energy = -1.0;
         std::set<std::string> droppable;
     };
 
@@ -1369,7 +1297,6 @@ private:
         Level level;
         level.path = text(data, "path");
         level.scene = scene_path(level.path);
-        // Names first, so attachments to later actors resolve.
         for (const json::Value& actor : items(data, "actors")) {
             const std::string cls = text(actor, "class");
             if (skipped(actor, level)) {
@@ -1383,7 +1310,7 @@ private:
             const std::string root = text(actor, "root");
             for (const json::Value& comp : items(actor, "components")) {
                 if (member(comp, "transform") == nullptr) {
-                    continue; // not a scene component
+                    continue;
                 }
                 const std::string name = text(comp, "name");
                 placed[name] =
@@ -1407,7 +1334,6 @@ private:
         write_scene(level, data);
     }
 
-    // Whether an actor stays out of the scene: reported when it has content that doesn't convert.
     bool skipped(const json::Value& actor, Level& level) {
         const std::string cls = text(actor, "class");
         const std::string where = level.path + ": " + text(actor, "label");
@@ -1415,7 +1341,6 @@ private:
             return true;
         }
         if (cls == "Brush") {
-            // The level's builder brush is the editor's; any other is BSP geometry.
             if (text(actor, "label") != "Brush" && !text(actor, "name").starts_with("Brush")) {
                 problems_.add("BSP brush geometry", where,
                               "convert it to a static mesh in Unreal (Create Static Mesh) first");
@@ -1430,7 +1355,7 @@ private:
             return true;
         }
         if (cls == "LandscapeStreamingProxy") {
-            return true; // its heights are in its landscape's
+            return true;
         }
         if (cls.starts_with("Landscape")) {
             problems_.add(cls, where, "it doesn't convert");
@@ -1467,7 +1392,6 @@ private:
             convert_landscape(actor, *landscape, level, id, where);
             return;
         }
-        // The actor's own entity: its root component, or an empty one.
         const std::string root = text(actor, "root");
         std::map<std::string, const json::Value*> components;
         std::vector<const json::Value*> others;
@@ -1486,7 +1410,6 @@ private:
                 transform_3d(*member(actor, "transform"), kIdentity, kIdentity);
             level.roots.push_back(id);
         }
-        // Each scene component, parents first.
         std::set<std::string> done;
         const std::function<void(const std::string&)> place = [&](const std::string& comp_name) {
             if (done.contains(comp_name)) {
@@ -1500,8 +1423,6 @@ private:
                 place(parent);
             }
             const std::string& entity_id = entity_of(level, name, comp_name);
-            // Where it hangs: an attached actor's root under its parent's component, others under
-            // their parent component, or the actor's root.
             std::string parent_entity;
             const json::Value* transform = member(comp, "transform");
             if (is_root) {
@@ -1528,7 +1449,6 @@ private:
             }
             const M3 parent_turn =
                 parent_entity.empty() ? kIdentity : level.entities[parent_entity].turn;
-            // A spring arm holds what hangs from it at the end of its arm.
             V3 offset{};
             if (!is_root && components.contains(parent)) {
                 if (const json::Value* arm = member(*components[parent], "spring_arm")) {
@@ -1540,9 +1460,6 @@ private:
                 }
             }
             json::Value placed = transform_3d(*transform, parent_turn, entity.turn, offset);
-            // A hidden actor hides all of it, but a hidden component hides only itself in
-            // Unreal, where a Transform3D's visible hides its children too: a hidden component
-            // with children (a character's capsule) stays shown.
             if (is_root && !flag(actor, "visible", true)) {
                 placed["visible"] = false;
             } else if (!flag(comp, "visible", true)) {
@@ -1578,24 +1495,15 @@ private:
             level.droppable.insert(id);
         }
         if (cls == "PlayerStart") {
-            // Its capsule only shows where a player fits.
             level.entities[id].components.erase("CollisionShape3D");
             level.entities[id].components.erase("StaticBody3D");
         }
     }
 
-    // --- Landscapes ---
 
-    // Unreal's heights: 16-bit numbers, 32768 at the landscape's own height and 128 a unit of its
-    // space, which its scale makes centimeters. An HTerrain over this range keeps them exactly.
     static constexpr double kLandscapeLow = -256.0;
     static constexpr double kLandscapeHigh = 32767.0 / 128.0;
 
-    // A landscape as an HTerrain, as HTerrain is the terrain SlashEngine has: its heights, from
-    // the .r16 file the export wrote, laid out in the world's axes in a square a power of two plus
-    // one across, what lies past the landscape in it a hole; its transform the actor's, moved to
-    // the HTerrain's first corner. A landscape over 4097 vertices across keeps every second one
-    // until it fits.
     void convert_landscape(const json::Value& actor, const json::Value& landscape, Level& level,
                            const std::string& id, const std::string& where) {
         level.roots.push_back(id);
@@ -1635,7 +1543,6 @@ private:
                 static_cast<std::uint16_t>(static_cast<unsigned char>(raw[at])) |
                 static_cast<std::uint16_t>(static_cast<unsigned char>(raw[at + 1]) << 8U));
         };
-        // The world's x and z run along Unreal's axis[0] and axis[2], one of its x and y each.
         const std::array<std::int64_t, 2> along{count[axis[0]], count[axis[2]]};
         int step = 1;
         while (((std::max(along[0], along[1]) - 1) / step) + 1 > 4097) {
@@ -1652,8 +1559,6 @@ private:
         while (resolution < std::max(cells[0], cells[1])) {
             resolution = (resolution * 2) - 1;
         }
-        // The landscape's vertex at the HTerrain's (c, r): the world's x is sign[0] times its
-        // axis[0], so with a negative sign the first column is the landscape's last.
         const auto vertex = [&](std::int64_t c, std::int64_t r) {
             std::array<std::int64_t, 2> uv{};
             const std::array<std::int64_t, 2> along_axis{c * step, r * step};
@@ -1674,7 +1579,6 @@ private:
         bool holes = false;
         for (std::int64_t r = 0; r < resolution; ++r) {
             for (std::int64_t c = 0; c < resolution; ++c) {
-                // Past the landscape: a hole at the nearest edge's height.
                 holes = holes || c >= cells[0] || r >= cells[1];
                 const auto [i, j] = vertex(std::min(c, cells[0] - 1), std::min(r, cells[1] - 1));
                 heights
@@ -1693,8 +1597,6 @@ private:
         add_file(stem + std::string(scene3d::kHeightmapSuffix), std::move(png).value());
         hterrain["resolution"] = resolution;
         hterrain["height_range"] = json::Array{kLandscapeLow, kLandscapeHigh};
-        // A vertex is a unit of the landscape's space across, which its scale makes
-        // centimeters: the HTerrain's map scale, its transform left unscaled.
         const json::Value& placed = *member(actor, "transform");
         const V3 scale = vec(placed, "scale", {1, 1, 1});
         hterrain["map_scale"] = json::Array{tidy_number(scale[axis[0]] * axes_.scale * step),
@@ -1738,7 +1640,6 @@ private:
                           "their weights don't convert; an HTerrain's splat map mixes its "
                           "textures");
         }
-        // The HTerrain starts at its (0, 0), the landscape's vertex there, in the actor's space.
         const auto [i0, j0] = vertex(0, 0);
         const V3 local{static_cast<double>(i0), static_cast<double>(j0), 0.0};
         const auto [q, w] = rotation_of(placed);
@@ -1793,8 +1694,6 @@ private:
         }
     }
 
-    // The body a shape or a mesh's collision joins: the nearest entity at or above it in the same
-    // actor with one.
     [[nodiscard]] static bool body_above(Level& level, const std::string& actor_id,
                                          const std::string& entity_id) {
         if (level.entities[entity_id].has_body) {
@@ -1820,10 +1719,6 @@ private:
         entity.has_body = true;
     }
 
-    // A skeletal mesh component's animation, as an Animator playing it on the entity
-    // that draws the mesh: a sequence played on its own node (Unreal's "Use Animation Asset")
-    // plays from where the component left it, looping through an .anim.json library that takes it
-    // from the sequence's file; an Animation Blueprint is left for its task.
     void convert_animation(const json::Value& comp, Entity& entity, const std::string& where) {
         const json::Value* animation = member(comp, "animation");
         if (animation == nullptr) {
@@ -1854,7 +1749,7 @@ private:
         }
         const auto found = animations_.find(text(*animation, "animation"));
         if (found == animations_.end()) {
-            return; // none set, or the export reported why
+            return;
         }
         const AnimationOut& out = found->second;
         json::Value player;
@@ -1888,18 +1783,12 @@ private:
         entity.components["AnimationPlayer"] = std::move(player);
     }
 
-    // What an Animation Blueprint becomes: a library of the sequences it plays, each looping as
-    // a state machine's sequence players loop, and a state machine with a state per sequence,
-    // starting at the first named idle (else the first) and with no transitions, for its task to
-    // join as the Blueprint's state machines do.
     struct AnimTree {
-        std::string tree;    // the .animtree.json file
-        std::string library; // the .anim.json file
-        std::string start;   // the state it starts at
+        std::string tree;
+        std::string library;
+        std::string start;
     };
 
-    // The AnimationTree an Animation Blueprint's sequences make, written once, or nullptr when
-    // the export found none of them.
     const AnimTree* anim_tree(const std::string& package) {
         if (const auto found = anim_trees_.find(package); found != anim_trees_.end()) {
             const std::optional<AnimTree>& known = found->second;
@@ -1928,7 +1817,7 @@ private:
         for (const json::Value& sequence : items(*blueprint, "animations")) {
             const auto found = animations_.find(sequence.is_string() ? sequence.as_string() : "");
             if (found == animations_.end()) {
-                continue; // reported when exported
+                continue;
             }
             std::string name = found->second.name;
             for (int n = 2; contains(names, name); ++n) {
@@ -1981,7 +1870,7 @@ private:
         if (const std::string mesh = text(comp, "mesh"); !mesh.empty()) {
             const auto found = meshes_.find(mesh);
             if (found == meshes_.end()) {
-                return; // reported when exported
+                return;
             }
             json::Value instance;
             instance["mesh"] =
@@ -2011,7 +1900,6 @@ private:
             }
             if (found->second.collides && blocks(comp) && !flag(comp, "simulate") &&
                 text(comp, "mobility") == "movable" && !body_above(level, actor_id, id)) {
-                // A static body that moves becomes a moving body.
                 entity.components["AnimatableBody3D"] = json::Object{};
                 entity.has_body = true;
             }
@@ -2024,7 +1912,7 @@ private:
         if (const json::Value* camera = member(comp, "camera")) {
             json::Value out;
             out["fov"] = tidy_number(number(*camera, "fov", 90.0));
-            out["keep_aspect"] = "width"; // Unreal's field of view is across
+            out["keep_aspect"] = "width";
             if (text(*camera, "projection") == "orthographic") {
                 out["projection"] = "orthogonal";
                 out["size"] = tidy_number(number(*camera, "ortho_width", 512.0) * axes_.scale);
@@ -2058,8 +1946,6 @@ private:
             const V3 color = vec(*fog, "color", {0.447, 0.638, 1.0});
             const V3 sky = vec(*fog, "sky_contribution", {1.0, 1.0, 1.0});
             if (color[0] + color[1] + color[2] <= 0.0 && sky[0] + sky[1] + sky[2] > 0.0) {
-                // Black fog takes its color from the sky atmosphere, with all of the sky's
-                // aerial perspective.
                 level.environment["fog_aerial_perspective"] = 1.0;
             } else {
                 level.environment["fog_light_color"] = json::Array{
@@ -2083,40 +1969,33 @@ private:
         }
         if (cls == "ArrowComponent" || cls == "BillboardComponent" ||
             cls == "DrawFrustumComponent" || cls.ends_with("SpriteComponent")) {
-            level.droppable.insert(id); // shows only in the editor
+            level.droppable.insert(id);
             return;
         }
         if (member(comp, "spring_arm") != nullptr || cls == "SceneComponent") {
-            return; // places things
+            return;
         }
         problems_.add("component " + cls, where, "it has no counterpart yet");
     }
 
-    // --- Niagara ---
 
-    // A module input as the export read it: its value, and the chain of dynamic inputs that
-    // makes it where one does, each as a tree of the text Unreal writes of it.
     struct NiagaraInput {
         json::Value value;
         json::Value chain;
     };
 
     struct NiagaraModule {
-        std::string kind;   // its script's name, else its own, as a plain name
-        std::string label;  // as Unreal shows it
-        std::string script; // the stack it runs in: ParticleSpawnScript, say
-        std::map<std::string, NiagaraInput> inputs; // by plain name
+        std::string kind;
+        std::string label;
+        std::string script;
+        std::map<std::string, NiagaraInput> inputs;
     };
 
-    // The emitter being converted: its system's user parameters by plain name ("userrate" for
-    // User.Rate), and where it is, for the report.
     struct NiagaraEmitter {
         std::map<std::string, json::Value> user;
         std::string where;
     };
 
-    // What a module's input holds: its own value's tree, or that of the user parameter it reads;
-    // null, reported, for one linked to anything else.
     const json::Value* niagara_tree(const NiagaraEmitter& emitter, const NiagaraModule& module,
                                     const NiagaraInput& input, std::string_view name) {
         std::vector<std::string> words;
@@ -2145,8 +2024,6 @@ private:
         return found == module.inputs.end() ? nullptr : &found->second;
     }
 
-    // An input's two ends, by the fields read of each: the same twice for a value, a random range
-    // dynamic input's Minimum and Maximum. Nullopt, reported, for what can't be read.
     template <typename T, typename Read>
     std::optional<std::pair<T, T>> niagara_ends(const NiagaraEmitter& emitter,
                                                 const NiagaraModule& module, std::string_view name,
@@ -2203,7 +2080,6 @@ private:
                                 });
     }
 
-    // A two-number input (a sprite's size), as x and y.
     std::optional<std::pair<double, double>> niagara_pair(const NiagaraEmitter& emitter,
                                                           const NiagaraModule& module,
                                                           std::string_view name) {
@@ -2223,8 +2099,6 @@ private:
                                                        std::string_view name) {
         const auto ends =
             niagara_ends<std::vector<double>>(emitter, module, name, [](const json::Value& tree) {
-                // A four-float value read from a parameter store, whose bytes don't say it is a
-                // color, comes as (X=..,Y=..,Z=..,W=..).
                 auto found = fields_in(tree, {"r", "g", "b", "a"}, 3);
                 return found ? found : fields_in(tree, {"x", "y", "z", "w"}, 4);
             });
@@ -2242,7 +2116,6 @@ private:
         return out;
     }
 
-    // The plain words an input holds, an enum's among them.
     std::vector<std::string> niagara_words(const NiagaraEmitter& emitter,
                                            const NiagaraModule& module, std::string_view name) {
         std::vector<std::string> out;
@@ -2265,7 +2138,6 @@ private:
             words, [&](const std::string& w) { return w.find(word) != std::string::npos; });
     }
 
-    // A direction or offset in Unreal's axes as one in the world's, in meters when it is a length.
     [[nodiscard]] json::Array niagara_vector(const V3& v, bool length) const {
         V3 out = transform_point(axes_matrix_, v);
         if (length) {
@@ -2276,9 +2148,6 @@ private:
         return triple(out);
     }
 
-    // A Niagara system as particles: each enabled emitter becomes an Emitter3D, or a
-    // GpuEmitter3D with a .particles.json file when Unreal simulates it on the GPU, on
-    // the component's entity, or on an entity of its own under it when there are several.
     void convert_niagara(const json::Value& niagara, Level& level, const std::string& id,
                          const std::string& where) {
         const std::string package = text(niagara, "system");
@@ -2290,13 +2159,12 @@ private:
             return;
         }
         if (member(*system, "emitters") == nullptr) {
-            return; // the export reported why
+            return;
         }
         NiagaraEmitter context;
         for (const json::Value& variable : items(*system, "user_variables")) {
             const json::Value tree =
                 variable.is_string() ? text_tree(variable.as_string()) : variable;
-            // Its name is its "Name" field.
             if (tree.is_object()) {
                 for (const auto& [key, item] : tree.as_object()) {
                     if (plain_name(key) == "name" && item.is_string()) {
@@ -2338,13 +2206,10 @@ private:
         ++converted_particle_systems_;
     }
 
-    // Niagara's modules that need nothing of their own here: they move, age and kill particles
-    // as particles do anyway.
     static constexpr std::array<std::string_view, 6> kQuietModules{
         "solveforcesandvelocity", "particlestate",          "systemstate",
         "emitterlifecycle",       "emitterspawnshapeburst", "updatemeshorientation"};
 
-    // Over-life modules, which change particles by curves the export doesn't read yet.
     static constexpr std::array<std::string_view, 8> kCurveModules{
         "scalecolor",    "colorfromcurve", "scalespritesize",           "scalespritesizebyspeed",
         "scalemeshsize", "subuvanimation", "dynamicmaterialparameters", "colorbyspeed"};
@@ -2390,7 +2255,6 @@ private:
             }
         }
 
-        // Niagara's particles have no gravity, spread or speed but what modules give them.
         json::Object settings;
         settings["gravity"] = json::Array{0.0, 0.0, 0.0};
         settings["spread"] = 0.0;
@@ -2439,8 +2303,6 @@ private:
                 continue;
             }
             if (kind == "initializeparticle") {
-                // Its modes are static switches: Direct Set or Random lifetimes, and Uniform,
-                // Random Uniform, Non-Uniform or Random Non-Uniform sizes.
                 const bool random_lifetime =
                     has_word(niagara_words(context, module, "Lifetime Mode"), "random");
                 const std::vector<std::string> size_mode =
@@ -2520,7 +2382,6 @@ private:
                     settings["initial_velocity_max"] =
                         tidy_number(std::max(low, high) * axes_.scale);
                     if (found->first != found->second && speed > 0.0) {
-                        // A box of velocities as a cone through its corners.
                         const double reach =
                             length({found->second[0] - middle[0], found->second[1] - middle[1],
                                     found->second[2] - middle[2]});
@@ -2620,11 +2481,9 @@ private:
                 particles["use_fixed_seed"] = true;
             }
         }
-        // The emitter's own settings, as the schema's JSON names them.
         if (const json::Value* data = member(emitter, "data");
             data != nullptr && data->is_object()) {
             for (const auto& [key, value] : data->as_object()) {
-                // Unreal's JSON names a bool bLocalSpace, as its C++ does.
                 const std::string name =
                     key.size() > 1 && key[0] == 'b' &&
                             std::isupper(static_cast<unsigned char>(key[1])) != 0
@@ -2674,8 +2533,6 @@ private:
                           "only GPU particles have turbulence; simulate the emitter on the "
                           "GPU in Unreal first");
         }
-        // Emitter3D keeps the particle rules' settings itself, its scale as
-        // scale_amount.
         for (auto& [key, value] : settings) {
             if (key == "scale_min" || key == "scale_max") {
                 particles["scale_amount_" + key.substr(6)] = std::move(value);
@@ -2686,7 +2543,6 @@ private:
         entity.components["CPUParticles3D"] = std::move(particles);
     }
 
-    // Where a shape location module starts particles: an emission shape.
     void convert_niagara_shape(const NiagaraEmitter& context, const NiagaraModule& module,
                                const std::string& shape, json::Object& settings) {
         const std::string& where = context.where;
@@ -2732,8 +2588,6 @@ private:
                       "the engine has no such emission shape; particles start at the emitter");
     }
 
-    // An emitter's first renderer: a sprite renderer draws a quad facing the camera, a mesh
-    // renderer its first mesh. Others, and every renderer after the first, are reported.
     void convert_niagara_renderers(const json::Value& emitter, const NiagaraEmitter& context,
                                    Entity& entity, json::Object& particles, bool gpu) {
         const std::string& where = context.where;
@@ -2857,7 +2711,6 @@ private:
                           "report");
             return;
         }
-        // Components that only Unreal's editor or engine runs.
         static constexpr std::array<std::string_view, 6> kQuiet{
             "InputComponent",
             "PawnNoiseEmitterComponent",
@@ -2890,12 +2743,11 @@ private:
         double energy = 1.0;
         if (type == "directional") {
             kind = "DirectionalLight3D";
-            energy = intensity / 10.0; // Unreal's lux; its default sun of 10 lux is energy 1
+            energy = intensity / 10.0;
             if (const double angle = number(light, "light_source_angle"); angle > 0.0) {
                 out["light_angular_distance"] = tidy_number(angle);
             }
         } else {
-            // Candelas: Unreal's default local light of 8 cd is energy 1.
             const std::string units = text(light, "units");
             double candelas = intensity;
             if (units == "unitless") {
@@ -2979,12 +2831,9 @@ private:
                           "falloff's end");
             return;
         }
-        // Without attenuation Unreal plays a sound everywhere at once.
         entity.components["AudioStreamPlayer"] = std::move(out);
     }
 
-    // A level without a camera views from the eyes of the pawn the player possesses, or of the
-    // one the game mode spawns at the player start: a camera 64 cm up, Unreal's BaseEyeHeight.
     void add_camera(Level& level) {
         const std::string& viewer = level.possessed.empty() ? level.player_start : level.possessed;
         if (level.camera || viewer.empty() || !level.entities.contains(viewer)) {
@@ -3021,7 +2870,6 @@ private:
                 level.environment["reflected_light_source"] = "sky";
             }
         }
-        // Unreal tonemaps with its filmic curve, ACES's, always.
         level.environment["tonemap_mode"] = "aces";
         level.environment["tonemap_white"] = 6.0;
         const std::string id = take(level.used, "environment");
@@ -3036,11 +2884,6 @@ private:
         level.roots.push_back(id);
     }
 
-    // Unreal's sky atmosphere scatters sunlight as a SkyScattering does. Its defaults
-    // are Unreal's air in its color space (Unreal's Rayleigh scattering of 0.175, 0.41 and 1 is
-    // the default's 0.3, 0.405 and 0.6 made linear, nearly), so only what an atmosphere changes is
-    // written. The sky is far dimmer for a sun: energy_multiplier makes its zenith, with the
-    // sun 45 degrees up, a sixth as bright as a white surface facing the sun, as a clear sky is.
     [[nodiscard]] json::Value physical_sky(const Level& level) const {
         json::Value out = json::Object{};
         const json::Value& sky = level.sky_atmosphere;
@@ -3054,7 +2897,6 @@ private:
                 same = std::abs((color[i] / most) - standard[i]) < 0.01;
             }
             if (!same && most > 0.0) {
-                // Linear, as Unreal's, at the default's brightness, then as it is kept.
                 out["rayleigh_color"] =
                     json::Array{tidy_number(linear_to_srgb(color[0] / most * kSkyBlue)),
                                 tidy_number(linear_to_srgb(color[1] / most * kSkyBlue)),
@@ -3081,10 +2923,7 @@ private:
         return out;
     }
 
-    // The default sky's blue, 0.6 made linear.
     static constexpr double kSkyBlue = 0.318547; // NOLINT(modernize-use-std-numbers): not 1/pi
-    // A clear sky's zenith over a white surface facing the sun: about 0.055 candelas a square
-    // meter a lux of sunlight, times pi.
     static constexpr double kClearSky = 0.17;
 
     static double srgb_to_linear(double c) {
@@ -3095,9 +2934,6 @@ private:
         return c <= 0.0031308 ? c * 12.92 : (1.055 * std::pow(c, 1.0 / 2.4)) - 0.055;
     }
 
-    // The luminance of a SkyScattering sky straight up with the sun 45 degrees above the
-    // horizon, as the clustered renderer draws it: its shader, with its colors made linear and
-    // before energy_multiplier.
     static double physical_sky_zenith(const json::Value& sky, double sun_energy) {
         const auto field = [&](const char* name, double fallback) {
             return number(sky, name, fallback);
@@ -3106,7 +2942,7 @@ private:
             const V3 c = vec(sky, name, fallback);
             return V3{srgb_to_linear(c[0]), srgb_to_linear(c[1]), srgb_to_linear(c[2])};
         };
-        const double up = std::sqrt(0.5); // the sun's height, and the cosine to it from the zenith
+        const double up = std::sqrt(0.5);
         const double energy = std::max(0.0, 0.757 * up) * sun_energy;
         const double sun_fade = 1.0 - std::clamp(1.0 - std::exp(up), 0.0, 1.0);
         const double rayleigh_coefficient = field("rayleigh_coefficient", 2.0) - (1.0 - sun_fade);
@@ -3137,12 +2973,6 @@ private:
         return luminance;
     }
 
-    // Unreal's auto exposure, on by default (r.DefaultFeature.AutoExposure): its
-    // exposure compensation (Bias, 1 by default) scales the default scale, and its range,
-    // EV100 from -10 to 20 with the extended luminance range or 0.03 to 8 candelas a square
-    // meter without, becomes ISO sensitivities over the import's light units (a sun of 10 lux is
-    // energy 1, so a white surface it lights is 1 where Unreal's is 10 / pi). It meters in log
-    // space, as Unreal's histogram does, so a few bright pools don't darken the rest.
     [[nodiscard]] json::Value auto_exposure() const {
         static constexpr std::string_view kSection = "/Script/Engine.RendererSettings";
         const auto on = [&](std::string_view key, bool fallback) {
@@ -3155,7 +2985,6 @@ private:
         const double bias =
             parse_double(engine_ini_.value(kSection, "r.DefaultFeature.AutoExposure.Bias"))
                 .value_or(1.0);
-        // From Unreal's luminance in candelas a square meter to the engine's sensitivity in ISO.
         const auto sensitivity = [](double luminance) {
             return luminance * (std::numbers::pi / 10.0) * 100.0 / 0.125;
         };
@@ -3174,7 +3003,6 @@ private:
         return out;
     }
 
-    // Leaves out the droppable entities that hold nothing but a transform.
     static void drop_empty(Level& level) {
         for (const std::string& id : level.droppable) {
             const auto found = level.entities.find(id);
@@ -3264,7 +3092,6 @@ private:
         };
     }
 
-    // --- The project ---
 
     json::Value convert_project(const std::optional<std::string>& existing) {
         constexpr std::string_view kGeneral = "/Script/EngineSettings.GeneralProjectSettings";
@@ -3396,8 +3223,6 @@ private:
         }
     }
 
-    // Enhanced Input's mappings: each action by its asset's name, split by the way each key
-    // pushes it once its modifiers have turned the key's value.
     void convert_enhanced_input(json::Value& project) {
         const json::Value* actions = member(export_, "input_actions");
         const json::Value* contexts = member(export_, "input_contexts");
@@ -3462,7 +3287,6 @@ private:
         } else if (cls.ends_with("SwizzleAxis")) {
             const std::string order =
                 text(modifier, "order").empty() ? "yxz" : text(modifier, "order");
-            // Order "yxz" puts x where y was: each letter names the axis that lands there.
             V3 out{};
             for (std::size_t i = 0; i < 3 && i < order.size(); ++i) {
                 const auto from = static_cast<std::size_t>(order[i] - 'x');
@@ -3478,7 +3302,6 @@ private:
     }
 
     void write_project(json::Value project) {
-        // The classes' C++ skeletons are the game's code.
         if (!skeletons().empty()) {
             json::Value& gameplay = project["gameplay"];
             json::Value* sources = gameplay.is_object() ? gameplay.find("sources") : nullptr;
@@ -3489,7 +3312,6 @@ private:
                 sources->as_array().emplace_back(skeletons().folder());
             }
         }
-        // Settings converted to their old places go to their current ones.
         world::upgrade_settings(project);
         for (int pass = 0; pass < 32; ++pass) {
             const auto errors = runtime::validate_project(project);
@@ -3512,7 +3334,6 @@ private:
         add_file("project.json", json::write(project) + "\n");
     }
 
-    // --- C++ skeletons ---
 
     Skeletons& skeletons() {
         SLASH_ASSERT(skeletons_.has_value(), "the skeletons are made before they are used");
@@ -3523,8 +3344,6 @@ private:
         return prefix_ + cls.header + ":" + cls.name;
     }
 
-    // Each class's C++ skeleton, as Unity's scripts get theirs: read from its header and the
-    // source file defining its functions (the one named as the header, else the first).
     void read_skeletons() {
         std::map<std::string, std::string> texts;
         const auto text_of = [&](const std::string& file) -> const std::string& {
@@ -3557,8 +3376,6 @@ private:
         }
     }
 
-    // The properties the export reads of each actor and component of the classes: those levels
-    // set.
     [[nodiscard]] json::Value property_request() {
         json::Value classes = json::Object{};
         for (const NativeClass& cls : native_) {
@@ -3579,21 +3396,18 @@ private:
         return request;
     }
 
-    // The skeleton of an actor's or a component's class: the class the export says it is of,
-    // else its own class, or the C++ class a Blueprint actor's derives from.
     [[nodiscard]] Skeleton* skeleton_of(const json::Value& object, bool actor) {
         std::string path;
         if (const json::Value* properties = member(object, "properties")) {
             path = text(*properties, "class");
         } else if (!actor) {
-            path = text(object, "class"); // its name: "HealthComponent"
+            path = text(object, "class");
         } else {
             path = text(object, "class_path");
             for (const json::Value& blueprint : items(export_, "blueprints")) {
                 if (!path.starts_with(text(blueprint, "path") + ".")) {
                     continue;
                 }
-                // "/Script/CoreUObject.Class'/Script/MyGame.MyCharacter'", or the path alone.
                 std::string parent = text(blueprint, "native_parent");
                 if (const std::size_t start = parent.find("/Script/", 1);
                     start != std::string::npos) {
@@ -3607,8 +3421,6 @@ private:
         return skeleton != nullptr && skeleton->script.node ? skeleton : nullptr;
     }
 
-    // Gives an actor's or a component's entity its class's component, with the values the
-    // level sets; false when its class has no skeleton.
     bool add_class_component(const json::Value& object, bool actor, Level& level,
                              const std::string& entity_id) {
         Skeleton* skeleton = skeleton_of(object, actor);
@@ -3635,9 +3447,6 @@ private:
         return true;
     }
 
-    // A property's value in a level as the JSON of the skeleton's field: actors and components
-    // as their entities' IDs, assets as their paths, FColors from 0 to 1 and the rest as Unreal
-    // keeps it.
     json::Value property_value(const std::string& type, const std::string& comment,
                                const json::Value& value, Level& level) {
         if (value.is_null()) {
@@ -3693,7 +3502,6 @@ private:
         return value;
     }
 
-    // Where an asset a property names went: the file it became, else its .uasset.
     [[nodiscard]] std::string asset_path(const std::string& package) const {
         if (const auto mesh = meshes_.find(package); mesh != meshes_.end()) {
             return mesh->second.path;
@@ -3715,9 +3523,7 @@ private:
             problems_);
     }
 
-    // --- Port tasks ---
 
-    // The actors of each level whose class is a class path or comes from a package.
     [[nodiscard]] std::vector<std::string> users_of(std::string_view class_path,
                                                     bool package) const {
         std::vector<std::string> out;
@@ -3885,7 +3691,6 @@ private:
         return out;
     }
 
-    // --- The report ---
 
     void write_report() {
         json::Value report;
@@ -3988,22 +3793,22 @@ private:
     Axes axes_;
     M3 axes_matrix_ = Axes{}.matrix();
     std::map<std::string, MeshOut> meshes_;
-    std::map<std::string, std::string> sounds_;       // package -> the stream players play
-    std::map<std::string, scene3d::Model> materials_; // package -> a model drawing it
-    std::map<std::string, std::string> variants_;     // mesh and overrides -> the .glb file
+    std::map<std::string, std::string> sounds_;
+    std::map<std::string, scene3d::Model> materials_;
+    std::map<std::string, std::string> variants_;
     std::set<std::string> variant_paths_;
-    std::map<std::string, AnimationOut> animations_;            // package -> its file
-    std::map<std::string, std::optional<AnimTree>> anim_trees_; // Animation Blueprint -> its tree
+    std::map<std::string, AnimationOut> animations_;
+    std::map<std::string, std::optional<AnimTree>> anim_trees_;
     int converted_anim_trees_ = 0;
-    std::set<std::string> looped_; // .anim.json files written
+    std::set<std::string> looped_;
     std::map<std::string, json::Value> levels_;
     std::vector<std::string> scenes_;
     std::vector<std::string> classes_;
     std::vector<NativeClass> native_;
-    std::vector<std::string> sources_; // the project's .cpp files
+    std::vector<std::string> sources_;
     std::optional<Skeletons> skeletons_;
-    std::map<std::string, std::string> class_keys_; // class path or name -> skeleton key
-    std::map<std::string, std::vector<std::string>> class_users_; // skeleton -> entities
+    std::map<std::string, std::string> class_keys_;
+    std::map<std::string, std::vector<std::string>> class_users_;
     std::string module_;
     json::Array task_list_;
     std::string project_name_;
@@ -4014,14 +3819,14 @@ private:
     int converted_variants_ = 0;
     int converted_landscapes_ = 0;
     int converted_particle_systems_ = 0;
-    std::set<std::string> niagara_files_; // process materials written once per emitter
+    std::set<std::string> niagara_files_;
     int input_actions_ = 0;
     int blueprints_ = 0;
     Problems problems_;
     ImportPlan plan_;
 };
 
-} // namespace
+}
 
 Result<ImportPlan> plan_unreal(const fs::path& project, const std::string& prefix, bool copy_assets,
                                const Existing& existing, const fs::path& work,
@@ -4030,4 +3835,4 @@ Result<ImportPlan> plan_unreal(const fs::path& project, const std::string& prefi
     return importer.run(existing);
 }
 
-} // namespace slash::importer
+}

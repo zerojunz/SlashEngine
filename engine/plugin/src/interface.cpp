@@ -1,6 +1,3 @@
-// The functions of slash_plugin.h, which plugins get by name through get_proc. Each checks what
-// it is given, since a plugin's mistakes must not crash the engine where a check can catch them,
-// and none throws or lets a C++ type cross the interface.
 
 #include "internal.hpp"
 
@@ -38,7 +35,6 @@ std::string_view text(const char* chars) {
     return chars != nullptr ? std::string_view(chars) : std::string_view();
 }
 
-// Writes text into a caller's buffer as snprintf does; returns its length.
 std::int64_t put(std::string_view value, char* buffer, std::size_t capacity) {
     if (buffer != nullptr && capacity > 0) {
         const std::size_t count = std::min(value.size(), capacity - 1);
@@ -78,7 +74,6 @@ bool valid_field_name(std::string_view name) {
         name, [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'; });
 }
 
-// A field type's bytes in the struct and the alignment it needs, or 0 for a type that isn't one.
 std::pair<std::uint32_t, std::uint32_t> field_bytes(std::uint32_t type, std::uint32_t size) {
     switch (type) {
     case SLASH_FIELD_BOOL:
@@ -103,7 +98,6 @@ std::pair<std::uint32_t, std::uint32_t> field_bytes(std::uint32_t type, std::uin
     }
 }
 
-// What is wrong with a component's info, or "".
 std::string check_component(const SlashComponentInfo& info) {
     const std::string_view name = text(info.name);
     if (!valid_component_name(name)) {
@@ -190,13 +184,11 @@ SlashComponent register_component(SlashPlugin* plugin, const SlashComponentInfo*
              .min = field.has_min != 0 ? std::optional(field.min) : std::nullopt,
              .max = field.has_max != 0 ? std::optional(field.max) : std::nullopt});
     }
-    // A string field's default must end within it.
     for (const Field& field : layout.fields) {
         if (field.type == SLASH_FIELD_STRING) {
             layout.defaults[field.offset + field.size - 1] = std::byte{0};
         }
     }
-    // Without a defaults struct an entity field starts as none, not as the entity at index 0.
     if (info->defaults == nullptr) {
         for (const Field& field : layout.fields) {
             if (field.type == SLASH_FIELD_ENTITY) {
@@ -269,7 +261,7 @@ void log_line(int level, const char* message, const char* fields_json) {
     }
 }
 
-SlashComponent component_find(SlashWorld* /*world*/, const char* name) {
+SlashComponent component_find(SlashWorld* , const char* name) {
     const Layout* layout = name != nullptr ? layout_by_name(name) : nullptr;
     return layout != nullptr ? layout->id : 0;
 }
@@ -393,7 +385,6 @@ void world_each(SlashWorld* world, const SlashComponent* components, std::uint32
         }
         layouts.push_back(layout);
     }
-    // The smallest storage leads, as EnTT's views iterate.
     std::vector<entt::sparse_set*> sets;
     sets.reserve(layouts.size());
     for (const Layout* layout : layouts) {
@@ -401,7 +392,6 @@ void world_each(SlashWorld* world, const SlashComponent* components, std::uint32
     }
     const entt::sparse_set* lead = *std::ranges::min_element(
         sets, {}, [](const entt::sparse_set* set) { return set->size(); });
-    // A copy of the entities, so a visit that changes other storages can't break the walk.
     const std::vector<entt::entity> entities(lead->begin(), lead->end());
     std::array<void*, 32> found{};
     for (const entt::entity entity : entities) {
@@ -444,7 +434,6 @@ void world_events(SlashWorld* world,
         return;
     }
     const world::World& into = *world_of(world);
-    // A copy, so events the visits emit wait for the next tick.
     const std::vector<world::Event> events(into.events().begin(), into.events().end());
     for (const world::Event& event : events) {
         const std::string data =
@@ -483,7 +472,7 @@ SlashProc as_proc(F function) {
     return reinterpret_cast<SlashProc>(function);
 }
 
-} // namespace
+}
 
 SlashProc proc(const char* name) {
     static const std::array<std::pair<std::string_view, SlashProc>, 22> kProcs{{
@@ -519,4 +508,4 @@ SlashProc proc(const char* name) {
     return nullptr;
 }
 
-} // namespace slash::plugin::detail
+}

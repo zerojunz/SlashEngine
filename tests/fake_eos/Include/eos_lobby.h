@@ -1,8 +1,5 @@
 #pragma once
 
-// Part of the fake EOS SDK (see eos_sdk.h): the Lobby interface, with the names and shapes Epic's
-// public documentation gives. Lobbies live in fake_eos::lobbies; the tests add other players'
-// lobbies there, make members join, leave and speak, and read back what the glue did.
 
 #include "eos_sdk.h"
 
@@ -314,7 +311,7 @@ namespace fake_eos {
 using Value = std::variant<bool, std::int64_t, double, std::string>;
 
 struct LobbyMember {
-    std::string user; // product user id
+    std::string user;
     std::map<std::string, Value> attributes;
 };
 
@@ -329,20 +326,19 @@ struct Lobby {
     std::vector<LobbyMember> members;
 };
 
-// What the fake Lobby interface holds, beside fake_eos::state.
 struct Lobbies {
     std::vector<Lobby> lobbies;
     int next = 1;
-    std::vector<std::string> calls;  // what the glue asked, in order, as "call detail"
-    std::vector<std::string> search; // the last search's parameters, as "key=value"
-    std::vector<Lobby> found;        // the last search's results
+    std::vector<std::string> calls;
+    std::vector<std::string> search;
+    std::vector<Lobby> found;
     std::uint64_t next_notification = 1;
     std::map<std::uint64_t, std::pair<void*, EOS_Lobby_OnLobbyUpdateReceivedCallback>> updates;
     std::map<std::uint64_t, std::pair<void*, EOS_Lobby_OnLobbyMemberUpdateReceivedCallback>>
         member_updates;
     std::map<std::uint64_t, std::pair<void*, EOS_Lobby_OnLobbyMemberStatusReceivedCallback>>
         statuses;
-    std::deque<std::string> strings; // kept alive for ids handed out
+    std::deque<std::string> strings;
 };
 
 inline Lobbies lobbies;
@@ -390,7 +386,6 @@ inline std::string text_of(const Value& value) {
     return std::get<std::string>(value);
 }
 
-// Tells the glue a lobby changed, at the next tick, as EOS does.
 inline void notify_update(const std::string& id) {
     for (const auto& [handle, entry] : lobbies.updates) {
         EOS_Lobby_LobbyUpdateReceivedCallbackInfo info{};
@@ -410,7 +405,6 @@ inline void notify_status(const std::string& id, const std::string& user,
     }
 }
 
-// Another player joins or leaves a lobby, as the tests make them.
 inline void join(const std::string& id, const std::string& user, const std::string& name) {
     Lobby* lobby = find_lobby(id);
     LobbyMember member;
@@ -426,7 +420,6 @@ inline void leave(const std::string& id, const std::string& user) {
     notify_status(id, user, EOS_LMS_LEFT);
 }
 
-// The handles the glue holds.
 struct Modification {
     std::string lobby;
     std::string user;
@@ -439,7 +432,7 @@ struct Search {
     std::vector<Lobby> results;
 };
 
-} // namespace fake_eos
+}
 
 struct EOS_LobbyModificationHandle {
     fake_eos::Modification modification;
@@ -452,16 +445,15 @@ struct EOS_LobbyDetailsHandle {
     std::vector<std::unique_ptr<std::string>> strings;
 };
 
-inline EOS_HLobby EOS_Platform_GetLobbyInterface(EOS_HPlatform /*platform*/) {
+inline EOS_HLobby EOS_Platform_GetLobbyInterface(EOS_HPlatform ) {
     return &fake_eos::lobby_handle;
 }
 
 template <typename Callback>
-void EOS_Lobby_CreateLobby(EOS_HLobby /*lobby*/, const EOS_Lobby_CreateLobbyOptions* options,
+void EOS_Lobby_CreateLobby(EOS_HLobby , const EOS_Lobby_CreateLobbyOptions* options,
                            void* client, Callback callback) {
     auto& lobbies = fake_eos::lobbies;
     if (options->bEnableRTCRoom == EOS_TRUE && !fake_eos::state.rtc) {
-        // Voice rooms need a platform made with RTCOptions.
         EOS_Lobby_CreateLobbyCallbackInfo failed{};
         failed.ResultCode = EOS_InvalidParameters;
         fake_eos::later(failed, client, callback);
@@ -486,7 +478,7 @@ void EOS_Lobby_CreateLobby(EOS_HLobby /*lobby*/, const EOS_Lobby_CreateLobbyOpti
 }
 
 inline EOS_EResult
-EOS_Lobby_UpdateLobbyModification(EOS_HLobby /*lobby*/,
+EOS_Lobby_UpdateLobbyModification(EOS_HLobby ,
                                   const EOS_Lobby_UpdateLobbyModificationOptions* options,
                                   EOS_HLobbyModification* out) {
     if (fake_eos::find_lobby(options->LobbyId) == nullptr) {
@@ -530,7 +522,7 @@ inline void EOS_LobbyModification_Release(EOS_HLobbyModification handle) {
 }
 
 template <typename Callback>
-void EOS_Lobby_UpdateLobby(EOS_HLobby /*lobby*/, const EOS_Lobby_UpdateLobbyOptions* options,
+void EOS_Lobby_UpdateLobby(EOS_HLobby , const EOS_Lobby_UpdateLobbyOptions* options,
                            void* client, Callback callback) {
     const fake_eos::Modification& change = options->LobbyModificationHandle->modification;
     fake_eos::Lobby* lobby = fake_eos::find_lobby(change.lobby);
@@ -538,7 +530,7 @@ void EOS_Lobby_UpdateLobby(EOS_HLobby /*lobby*/, const EOS_Lobby_UpdateLobbyOpti
     info.LobbyId = fake_eos::keep(change.lobby);
     info.ResultCode = EOS_Success;
     if (!change.attributes.empty() && lobby->owner != change.user) {
-        info.ResultCode = EOS_Lobby_NotOwner; // only the owner changes the lobby's attributes
+        info.ResultCode = EOS_Lobby_NotOwner;
     } else {
         for (const auto& [key, value] : change.attributes) {
             fake_eos::lobbies.calls.push_back("set " + key + "=" +
@@ -567,7 +559,7 @@ void EOS_Lobby_UpdateLobby(EOS_HLobby /*lobby*/, const EOS_Lobby_UpdateLobbyOpti
     fake_eos::later(info, client, callback);
 }
 
-inline EOS_EResult EOS_Lobby_CreateLobbySearch(EOS_HLobby /*lobby*/,
+inline EOS_EResult EOS_Lobby_CreateLobbySearch(EOS_HLobby ,
                                                const EOS_Lobby_CreateLobbySearchOptions* options,
                                                EOS_HLobbySearch* out) {
     *out = new EOS_LobbySearchHandle{};
@@ -586,7 +578,7 @@ EOS_LobbySearch_SetParameter(EOS_HLobbySearch search,
 }
 
 template <typename Callback>
-void EOS_LobbySearch_Find(EOS_HLobbySearch search, const EOS_LobbySearch_FindOptions* /*options*/,
+void EOS_LobbySearch_Find(EOS_HLobbySearch search, const EOS_LobbySearch_FindOptions* ,
                           void* client, Callback callback) {
     auto& lobbies = fake_eos::lobbies;
     lobbies.search.clear();
@@ -619,7 +611,7 @@ void EOS_LobbySearch_Find(EOS_HLobbySearch search, const EOS_LobbySearch_FindOpt
 
 inline std::uint32_t
 EOS_LobbySearch_GetSearchResultCount(EOS_HLobbySearch search,
-                                     const EOS_LobbySearch_GetSearchResultCountOptions* /*opts*/) {
+                                     const EOS_LobbySearch_GetSearchResultCountOptions* ) {
     return static_cast<std::uint32_t>(search->search.results.size());
 }
 
@@ -638,7 +630,7 @@ inline void EOS_LobbySearch_Release(EOS_HLobbySearch search) {
 }
 
 inline EOS_EResult
-EOS_Lobby_CopyLobbyDetailsHandle(EOS_HLobby /*lobby*/,
+EOS_Lobby_CopyLobbyDetailsHandle(EOS_HLobby ,
                                  const EOS_Lobby_CopyLobbyDetailsHandleOptions* options,
                                  EOS_HLobbyDetails* out) {
     const fake_eos::Lobby* lobby = fake_eos::find_lobby(options->LobbyId);
@@ -650,7 +642,7 @@ EOS_Lobby_CopyLobbyDetailsHandle(EOS_HLobby /*lobby*/,
 }
 
 inline EOS_EResult EOS_LobbyDetails_CopyInfo(EOS_HLobbyDetails details,
-                                             const EOS_LobbyDetails_CopyInfoOptions* /*options*/,
+                                             const EOS_LobbyDetails_CopyInfoOptions* ,
                                              EOS_LobbyDetails_Info** out) {
     const fake_eos::Lobby& lobby = details->lobby;
     auto* info = new EOS_LobbyDetails_Info{};
@@ -699,11 +691,11 @@ inline const LobbyMember* member_of(const Lobby& lobby, EOS_ProductUserId user) 
     return nullptr;
 }
 
-} // namespace fake_eos
+}
 
 inline std::uint32_t
 EOS_LobbyDetails_GetAttributeCount(EOS_HLobbyDetails details,
-                                   const EOS_LobbyDetails_GetAttributeCountOptions* /*options*/) {
+                                   const EOS_LobbyDetails_GetAttributeCountOptions* ) {
     return static_cast<std::uint32_t>(details->lobby.attributes.size());
 }
 
@@ -727,7 +719,7 @@ inline void EOS_Lobby_Attribute_Release(EOS_Lobby_Attribute* attribute) {
 
 inline std::uint32_t
 EOS_LobbyDetails_GetMemberCount(EOS_HLobbyDetails details,
-                                const EOS_LobbyDetails_GetMemberCountOptions* /*options*/) {
+                                const EOS_LobbyDetails_GetMemberCountOptions* ) {
     return static_cast<std::uint32_t>(details->lobby.members.size());
 }
 
@@ -786,24 +778,24 @@ void join_lobby(const std::string& id, EOS_ProductUserId user, void* client, Cal
     later(info, client, callback);
 }
 
-} // namespace fake_eos
+}
 
 template <typename Callback>
-void EOS_Lobby_JoinLobby(EOS_HLobby /*lobby*/, const EOS_Lobby_JoinLobbyOptions* options,
+void EOS_Lobby_JoinLobby(EOS_HLobby , const EOS_Lobby_JoinLobbyOptions* options,
                          void* client, Callback callback) {
     fake_eos::join_lobby<EOS_Lobby_JoinLobbyCallbackInfo>(options->LobbyDetailsHandle->lobby.id,
                                                           options->LocalUserId, client, callback);
 }
 
 template <typename Callback>
-void EOS_Lobby_JoinLobbyById(EOS_HLobby /*lobby*/, const EOS_Lobby_JoinLobbyByIdOptions* options,
+void EOS_Lobby_JoinLobbyById(EOS_HLobby , const EOS_Lobby_JoinLobbyByIdOptions* options,
                              void* client, Callback callback) {
     fake_eos::join_lobby<EOS_Lobby_JoinLobbyByIdCallbackInfo>(
         options->LobbyId, options->LocalUserId, client, callback);
 }
 
 template <typename Callback>
-void EOS_Lobby_LeaveLobby(EOS_HLobby /*lobby*/, const EOS_Lobby_LeaveLobbyOptions* options,
+void EOS_Lobby_LeaveLobby(EOS_HLobby , const EOS_Lobby_LeaveLobbyOptions* options,
                           void* client, Callback callback) {
     EOS_Lobby_LeaveLobbyCallbackInfo info{};
     info.LobbyId = fake_eos::keep(options->LobbyId);
@@ -814,7 +806,6 @@ void EOS_Lobby_LeaveLobby(EOS_HLobby /*lobby*/, const EOS_Lobby_LeaveLobbyOption
         std::erase_if(lobby->members,
                       [&](const fake_eos::LobbyMember& each) { return each.user == user; });
         if (lobby->owner == user) {
-            // The owner leaving with no host migration closes it.
             const std::string id = lobby->id;
             std::erase_if(fake_eos::lobbies.lobbies,
                           [&](const fake_eos::Lobby& each) { return each.id == id; });
@@ -824,7 +815,7 @@ void EOS_Lobby_LeaveLobby(EOS_HLobby /*lobby*/, const EOS_Lobby_LeaveLobbyOption
 }
 
 template <typename Callback>
-void EOS_Lobby_KickMember(EOS_HLobby /*lobby*/, const EOS_Lobby_KickMemberOptions* options,
+void EOS_Lobby_KickMember(EOS_HLobby , const EOS_Lobby_KickMemberOptions* options,
                           void* client, Callback callback) {
     EOS_Lobby_KickMemberCallbackInfo info{};
     info.LobbyId = fake_eos::keep(options->LobbyId);
@@ -842,7 +833,7 @@ void EOS_Lobby_KickMember(EOS_HLobby /*lobby*/, const EOS_Lobby_KickMemberOption
     fake_eos::later(info, client, callback);
 }
 
-inline EOS_EResult EOS_Lobby_GetRTCRoomName(EOS_HLobby /*lobby*/,
+inline EOS_EResult EOS_Lobby_GetRTCRoomName(EOS_HLobby ,
                                             const EOS_Lobby_GetRTCRoomNameOptions* options,
                                             char* out, std::uint32_t* size) {
     const fake_eos::Lobby* lobby = fake_eos::find_lobby(options->LobbyId);
@@ -860,35 +851,35 @@ inline EOS_EResult EOS_Lobby_GetRTCRoomName(EOS_HLobby /*lobby*/,
 }
 
 inline std::uint64_t
-EOS_Lobby_AddNotifyLobbyUpdateReceived(EOS_HLobby /*lobby*/,
-                                       const EOS_Lobby_AddNotifyLobbyUpdateReceivedOptions* /*o*/,
+EOS_Lobby_AddNotifyLobbyUpdateReceived(EOS_HLobby ,
+                                       const EOS_Lobby_AddNotifyLobbyUpdateReceivedOptions* ,
                                        void* client, EOS_Lobby_OnLobbyUpdateReceivedCallback call) {
     const std::uint64_t id = fake_eos::lobbies.next_notification++;
     fake_eos::lobbies.updates[id] = {client, call};
     return id;
 }
-inline void EOS_Lobby_RemoveNotifyLobbyUpdateReceived(EOS_HLobby /*lobby*/, std::uint64_t id) {
+inline void EOS_Lobby_RemoveNotifyLobbyUpdateReceived(EOS_HLobby , std::uint64_t id) {
     fake_eos::lobbies.updates.erase(id);
 }
 inline std::uint64_t EOS_Lobby_AddNotifyLobbyMemberUpdateReceived(
-    EOS_HLobby /*lobby*/, const EOS_Lobby_AddNotifyLobbyMemberUpdateReceivedOptions* /*o*/,
+    EOS_HLobby , const EOS_Lobby_AddNotifyLobbyMemberUpdateReceivedOptions* ,
     void* client, EOS_Lobby_OnLobbyMemberUpdateReceivedCallback call) {
     const std::uint64_t id = fake_eos::lobbies.next_notification++;
     fake_eos::lobbies.member_updates[id] = {client, call};
     return id;
 }
-inline void EOS_Lobby_RemoveNotifyLobbyMemberUpdateReceived(EOS_HLobby /*lobby*/,
+inline void EOS_Lobby_RemoveNotifyLobbyMemberUpdateReceived(EOS_HLobby ,
                                                             std::uint64_t id) {
     fake_eos::lobbies.member_updates.erase(id);
 }
 inline std::uint64_t EOS_Lobby_AddNotifyLobbyMemberStatusReceived(
-    EOS_HLobby /*lobby*/, const EOS_Lobby_AddNotifyLobbyMemberStatusReceivedOptions* /*o*/,
+    EOS_HLobby , const EOS_Lobby_AddNotifyLobbyMemberStatusReceivedOptions* ,
     void* client, EOS_Lobby_OnLobbyMemberStatusReceivedCallback call) {
     const std::uint64_t id = fake_eos::lobbies.next_notification++;
     fake_eos::lobbies.statuses[id] = {client, call};
     return id;
 }
-inline void EOS_Lobby_RemoveNotifyLobbyMemberStatusReceived(EOS_HLobby /*lobby*/,
+inline void EOS_Lobby_RemoveNotifyLobbyMemberStatusReceived(EOS_HLobby ,
                                                             std::uint64_t id) {
     fake_eos::lobbies.statuses.erase(id);
 }

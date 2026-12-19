@@ -36,14 +36,11 @@
 
 #include "fsr3.hlsl"
 
-// The prepare inputs pass's depths and motion vectors.
 Texture2D<float4> dilated_depth : register(t0, space0);
 Texture2D<float4> dilated_motion : register(t1, space0);
 SamplerState dilated_depth_sampler : register(s0, space0);
 SamplerState dilated_motion_sampler : register(s1, space0);
 
-// The depths as bits, a row of the render size after another: reversed depths are 0 or more, so
-// the larger bits are the nearer depth.
 RWStructuredBuffer<uint> reconstructed : RECONSTRUCTED;
 
 void StoreReconstructedDepth(int2 iPxSample, float fDepth) {
@@ -55,7 +52,6 @@ void StoreReconstructedDepth(int2 iPxSample, float fDepth) {
 void ReconstructPrevDepth(int2 iPxPos, float fDepth, float2 fMotionVector) {
     float fNearestDepthInMeters = min(GetViewSpaceDepthInMeters(fDepth), FSR3UPSCALER_FP16_MAX);
     float fReconstructedDeptMvThreshold = ReconstructedDepthMvPxThreshold(fNearestDepthInMeters);
-    // Discard small motion vectors.
     fMotionVector *= float(Get4KVelocity(fMotionVector) > fReconstructedDeptMvThreshold);
     float2 fUv = (float2(iPxPos) + 0.5) / float2(RenderSize());
     float2 fReprojectedUv = fUv + fMotionVector;

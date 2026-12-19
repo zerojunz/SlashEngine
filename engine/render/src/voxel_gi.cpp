@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "mesh_shading.hpp"
 
 #include "slash/render/image.hpp"
@@ -10,8 +9,6 @@
 #include <cstdint>
 #include <numbers>
 
-// trace_voxel_gis, the CPU twin of trace_voxel_gis in shaders/mesh.hlsl: the cone traces over a
-// VoxelLighting3D's 3D texture laid out as tiles of a 2D atlas (VoxelGIShading).
 namespace slash::render::detail {
 
 namespace {
@@ -49,16 +46,13 @@ Float4 lerp(const Float4& a, const Float4& b, float t) {
     return out;
 }
 
-// What a VoxelLighting3D's cone traces read.
 struct Volume {
     const Image& atlas;
     const MeshVoxelGIUniforms& gi;
-    Float3 cell_size{}; // 1 over the texels along each axis at level 0
+    Float3 cell_size{};
     float max_distance = 0.0F;
 };
 
-// The texture's level at uvw, as a linear sampler that clamps reads one level of a 3D texture:
-// bilinear in the two slices around uvw, each read inside its own tile, then between them.
 Float4 sample_level(const Volume& volume, std::uint32_t level, const Float3& uvw) {
     const MeshVoxelGIUniforms& gi = volume.gi;
     const auto divisor = static_cast<float>(1U << level);
@@ -83,7 +77,6 @@ Float4 sample_level(const Volume& volume, std::uint32_t level, const Float3& uvw
     return lerp(slice(z0), slice(std::min(z0 + 1.0F, sz - 1.0F)), z - z0);
 }
 
-// textureLod with a linear sampler with mipmaps: between the two levels around lod.
 Float4 sample_lod(const Volume& volume, const Float3& uvw, float lod) {
     lod = std::clamp(lod, 0.0F, volume.gi.size[3] - 1.0F);
     const float low = std::floor(lod);
@@ -94,7 +87,6 @@ Float4 sample_lod(const Volume& volume, const Float3& uvw, float lod) {
     return lerp(out, sample_level(volume, static_cast<std::uint32_t>(low) + 1, uvw), lod - low);
 }
 
-// Whether uvw is farther outside the texture than radius cells.
 bool outside(const Volume& volume, const Float3& uvw, float radius) {
     for (std::size_t i = 0; i < 3; ++i) {
         if (std::abs(uvw.at(i) - 0.5F) > 0.5F + (radius * volume.cell_size.at(i))) {
@@ -109,8 +101,6 @@ Float3 cells(const Volume& volume, const Float3& pos, const Float3& direction, f
     return {at[0] * volume.cell_size[0], at[1] * volume.cell_size[1], at[2] * volume.cell_size[2]};
 }
 
-// voxel_cone_trace: a cone from pos (in cells) along direction, its diameter growing by
-// 2 tan_half_angle a cell, stepping half its diameter, until it is opaque or leaves the texture.
 Float4 cone_trace(const Volume& volume, const Float3& pos, const Float3& direction,
                   float tan_half_angle, float bias) {
     float dist = bias;
@@ -132,8 +122,6 @@ Float4 cone_trace(const Volume& volume, const Float3& pos, const Float3& directi
     return color;
 }
 
-// voxel_cone_trace_45_degrees: a cone of 45 degrees each side, each step as far as its radius and
-// a level coarser.
 Float4 cone_trace_45_degrees(const Volume& volume, const Float3& pos, const Float3& direction,
                              float bias) {
     float dist = bias;
@@ -157,7 +145,6 @@ Float4 cone_trace_45_degrees(const Volume& volume, const Float3& pos, const Floa
     return color;
 }
 
-// gi.glsl's cone directions about +z, with their weights.
 constexpr std::array<Float3, 6> kHighQualityCones{{{0.0F, 0.0F, 1.0F},
                                                    {0.866025F, 0.0F, 0.5F},
                                                    {0.267617F, 0.823639F, 0.5F},
@@ -173,15 +160,12 @@ constexpr std::array<Float3, 4> kCones{{{0.707107F, 0.0F, 0.707107F},
                                         {0.0F, -0.707107F, 0.707107F}}};
 constexpr float kConeWeight = 0.25F;
 
-// What voxel_gi_compute adds up over a pixel's VoxelGIs.
 struct Accumulated {
     Float4 ambient{};
     Float4 reflection{};
     float blend = 0.0F;
 };
 
-// voxel_gi_compute: one VoxelLighting3D's cones from a point, weighed by how far inside its box it
-// is.
 void compute(const Image& atlas, const MeshVoxelGIUniforms& gi, bool high_quality,
              const Float3& world, const Float3& normal, const Float3& reflection,
              const std::array<Float3, 3>& normal_mat, float roughness, Accumulated& out) {
@@ -208,7 +192,6 @@ void compute(const Image& atlas, const MeshVoxelGIUniforms& gi, bool high_qualit
                         .gi = gi,
                         .cell_size = {1.0F / bounds[0], 1.0F / bounds[1], 1.0F / bounds[2]},
                         .max_distance = std::sqrt(dot(bounds, bounds))};
-    // A cone about +z turned to about the normal (normal_mat), then into the cells' space.
     const auto cone = [&](const Float3& c) {
         return normalize(direction(add(add(scale(normal_mat[0], c[0]), scale(normal_mat[1], c[1])),
                                        scale(normal_mat[2], c[2]))));
@@ -248,12 +231,11 @@ void compute(const Image& atlas, const MeshVoxelGIUniforms& gi, bool high_qualit
     out.blend += blend;
 }
 
-} // namespace
+}
 
 VoxelGILight trace_voxel_gis(const MeshSurfaceUniforms& surface, bool high_quality,
                              const Image& atlas, const Float3& world, const Float3& normal,
                              const Float3& view, float roughness) {
-    // process_gi: the reflection of the view, the roughness squared, and a frame about the normal.
     const Float3 reflection =
         normalize(add(scale(normal, 2.0F * dot(normal, view)), scale(view, -1.0F)));
     roughness *= roughness;
@@ -304,4 +286,4 @@ Float3 fog_voxel_gi_light(const MeshVoxelGIUniforms& gi, const Image& atlas, con
     return scale(xyz(light), gi.params[0]);
 }
 
-} // namespace slash::render::detail
+}

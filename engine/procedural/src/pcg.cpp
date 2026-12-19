@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/procedural/pcg.hpp"
 
 #include "json_fields.hpp"
@@ -21,7 +20,6 @@
 namespace slash::procedural {
 namespace {
 
-// A JSON Pointer to key under path.
 std::string child(const std::string& path, std::string_view key) {
     std::string out = path;
     out += '/';
@@ -29,16 +27,15 @@ std::string child(const std::string& path, std::string_view key) {
     return out;
 }
 
-constexpr int kMaxPoints = 100000;     // points a node holds at most
-constexpr float kSlopeSlack = 1.0e-5F; // so a flat floor is within [0, 0] degrees
+constexpr int kMaxPoints = 100000;
+constexpr float kSlopeSlack = 1.0e-5F;
 constexpr float kPi = std::numbers::pi_v<float>;
 constexpr float kDegrees = kPi / 180.0F;
 
-// ---- the ops ----
 
 struct OpInfo {
     std::string_view name;
-    std::string_view kind; // "sampler", "modifier" or "spawner"
+    std::string_view kind;
     std::vector<std::string_view> fields;
 };
 
@@ -81,7 +78,6 @@ const OpInfo* op_info(std::string_view op) {
     return nullptr;
 }
 
-// ---- small vector math ----
 
 float dot(Vec3 a, Vec3 b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
@@ -96,7 +92,6 @@ Vec3 normalized(Vec3 v) {
     return l > 0.0F ? v * (1.0F / l) : Vec3{};
 }
 
-// Where a point lies across the ground: (x, z) in 3D, (x, y) in 2D.
 Vec2 across(Vec3 p, bool flat) {
     return flat ? Vec2{p.x, p.y} : Vec2{p.x, p.z};
 }
@@ -107,13 +102,11 @@ float distance_squared(Vec2 a, Vec2 b) {
     return (dx * dx) + (dy * dy);
 }
 
-// A basis as a transform's columns: a turn of angle radians about a unit axis.
 world::Affine3D axis_angle(Vec3 axis, float angle) {
     const Vec2 cs = cos_sin(angle);
     const float c = cs.x;
     const float s = cs.y;
     const float t = 1.0F - c;
-    // Rows of the basis, then put as columns.
     const Vec3 r0{(axis.x * axis.x * t) + c, (axis.x * axis.y * t) - (axis.z * s),
                   (axis.x * axis.z * t) + (axis.y * s)};
     const Vec3 r1{(axis.x * axis.y * t) + (axis.z * s), (axis.y * axis.y * t) + c,
@@ -127,7 +120,6 @@ world::Affine3D axis_angle(Vec3 axis, float angle) {
     return out;
 }
 
-// A rotation whose y axis is up and whose x and z lie across it, none for straight up.
 world::Affine3D standing_on(Vec3 up) {
     const Vec3 forward = std::abs(up.z) < 0.9F ? Vec3{0.0F, 0.0F, 1.0F} : Vec3{1.0F, 0.0F, 0.0F};
     const Vec3 x = normalized(cross(up, forward));
@@ -144,12 +136,10 @@ world::Affine3D rotation_of(Vec3 euler_angles) {
     return world::affine(t);
 }
 
-// A grid of points by cell, for spacing and nearest tests.
 class Cells {
 public:
     explicit Cells(float size) : size_(std::max(size, 1.0e-4F)) {}
     void add(Vec2 p) { cells_[cell_of(p)].push_back(p); }
-    // Whether no point added is closer than limit (limit at most the cell size).
     [[nodiscard]] bool clear(Vec2 p, float limit) const {
         const auto [cx, cy] = cell_of(p);
         const float limit2 = limit * limit;
@@ -167,7 +157,6 @@ public:
         }
         return true;
     }
-    // The distance to the nearest point added within the cell size, else infinity.
     [[nodiscard]] float nearest(Vec2 p) const {
         const auto [cx, cy] = cell_of(p);
         float best = std::numeric_limits<float>::infinity();
@@ -194,7 +183,6 @@ private:
     std::map<std::pair<std::int64_t, std::int64_t>, std::vector<Vec2>> cells_;
 };
 
-// ---- the file format ----
 
 json::Value number(std::string_view description) {
     json::Value field;
@@ -257,7 +245,6 @@ json::Value node_schema() {
     expect["properties"]["reachable"]["description"] =
         "Every point can be walked to from pcg.check's reach_from, by the navigation map.";
 
-    // Samplers.
     p["on"] = detail::names_field(
         "surface, grid: IDs of the entities whose ground to sample, with those under "
         "them: in 3D their meshes, CSG, terrains, grid maps and static bodies' "
@@ -301,7 +288,6 @@ json::Value node_schema() {
         "entities, difference, near: entities whose StoryRef names one of these "
         "storyboard entries, such as \"place/harbor\".");
 
-    // Modifiers.
     p["noise"] = noise_schema();
     p["noise"]["description"] = "filter, density: noise sampled at (x, z) in 3D or (x, y) in 2D.";
     p["noise_range"] = numbers(2, "filter: keep where the noise is within [min, max]; density: "
@@ -343,7 +329,6 @@ json::Value node_schema() {
     p["align_to_normal"] = detail::boolean_field(false, "transform (3D): stand each point along "
                                                         "the ground's normal first.");
 
-    // Spawners.
     p["prefab"] =
         detail::text_field("spawn: project path of the .prefab.json each entity extends.");
     p["components"]["type"] = "object";
@@ -389,7 +374,7 @@ bool has(const json::Value& node, std::string_view key) {
     return node.find(key) != nullptr;
 }
 
-} // namespace
+}
 
 bool pcg_is_sampler(std::string_view op) {
     const OpInfo* info = op_info(op);
@@ -461,7 +446,6 @@ std::vector<json::ValidationError> validate_pcg(const json::Value& doc, const st
                                                       "\" isn't a name: up to 32 letters, "
                                                       "digits, \"_\" and \"-\""});
             }
-            // Fields the op doesn't take.
             for (const auto& entry : node.as_object()) {
                 const std::string& key = entry.first;
                 static constexpr std::array<std::string_view, 5> kCommon{"name", "op", "from",
@@ -484,7 +468,6 @@ std::vector<json::ValidationError> validate_pcg(const json::Value& doc, const st
                     errors.push_back({child(path, key), std::move(message)});
                 }
             }
-            // from: none for samplers, earlier nodes for the rest.
             const std::vector<std::string> from = read_names(node, "from");
             if (info.kind == "sampler" && has(node, "from")) {
                 errors.push_back({path + "/from", op + " makes its own points: leave out from"});
@@ -504,7 +487,6 @@ std::vector<json::ValidationError> validate_pcg(const json::Value& doc, const st
             check_names("from", from);
             check_names("to", read_names(node, "to"));
 
-            // What each op needs.
             const auto need = [&](std::string_view key, std::string_view why) {
                 if (!has(node, key)) {
                     errors.push_back(
@@ -556,7 +538,6 @@ std::vector<json::ValidationError> validate_pcg(const json::Value& doc, const st
                 need("params", "the command's params");
             }
 
-            // Values.
             if (flat) {
                 for (const std::string_view key : {"slope", "tilt_random", "align_to_normal"}) {
                     if (has(node, key)) {
@@ -669,10 +650,8 @@ Result<PcgGraph> parse_pcg(const json::Value& doc) {
     return graph;
 }
 
-// ---- randomness ----
 
 std::uint32_t pcg_hash(std::uint32_t a, std::uint32_t b, std::uint32_t c) {
-    // Chris Wellons' lowbias32 finalizer, folded over each value.
     const auto mix = [](std::uint32_t h) {
         h ^= h >> 16U;
         h *= 0x7FEB352DU;
@@ -690,7 +669,6 @@ float pcg_unit(std::uint32_t seed, std::uint32_t salt) {
     return static_cast<float>(pcg_hash(seed, salt) >> 8U) * (1.0F / 16777216.0F);
 }
 
-// ---- the point steps ----
 
 std::vector<PcgPoint> pcg_grid(const std::array<float, 4>& area, float spacing, float jitter,
                                std::uint32_t seed, bool flat) {
@@ -731,7 +709,7 @@ std::vector<PcgPoint> pcg_filter(std::span<const PcgPoint> points, const PcgFilt
     if (filter.noise) {
         noise.emplace(*filter.noise);
     }
-    float slope_min = 1.0F; // the cosines bounding the normal's height
+    float slope_min = 1.0F;
     float slope_max = -1.0F;
     if (filter.slope && !flat) {
         slope_min = cos_sin(filter.slope->x * kDegrees).x + kSlopeSlack;
@@ -836,7 +814,6 @@ std::vector<PcgPoint> pcg_near(std::span<const PcgPoint> points, std::span<const
     if (targets.empty()) {
         return out;
     }
-    // Cells as large as the farthest kept, so the nearest within reach is in the 3 by 3 around.
     Cells cells(std::max(to_float(range.y), 1.0e-3F));
     for (const Vec3 target : targets) {
         cells.add(across(target, flat));
@@ -853,7 +830,6 @@ std::vector<PcgPoint> pcg_near(std::span<const PcgPoint> points, std::span<const
 void pcg_transform(std::vector<PcgPoint>& points, const PcgTransform& transform, std::uint32_t salt,
                    bool flat) {
     for (PcgPoint& point : points) {
-        // Each random value from its own draw, in a fixed order.
         const float heading_unit = pcg_unit(point.seed, salt);
         const float tilt_z_unit = pcg_unit(point.seed, salt + 1U);
         const float tilt_x_unit = pcg_unit(point.seed, salt + 2U);
@@ -866,7 +842,6 @@ void pcg_transform(std::vector<PcgPoint>& points, const PcgTransform& transform,
         if (flat) {
             point.rotation.z += transform.rotation.z + heading;
             const Vec2 cs = cos_sin(point.rotation.z);
-            // A 2D point's up is its -y: y grows down the screen.
             point.position = point.position + (Vec3{cs.y, -cs.x, 0.0F} * transform.offset_up);
             continue;
         }
@@ -930,4 +905,4 @@ std::array<float, 4> pcg_bounds(std::span<const PcgPoint> points, bool flat) {
     return out;
 }
 
-} // namespace slash::procedural
+}

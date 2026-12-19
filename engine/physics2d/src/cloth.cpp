@@ -1,7 +1,3 @@
-// 2D cloth, as Unreal's Chaos Cloth on a cut-out (Box2D has none): a Cloth2D's sheet of points
-// carried by its entity's transform, the skinned ones exactly and the rest up to their max
-// distance, held together by edges, bends and long range attachments and pushed out of Box2D's
-// shapes, solved with small steps of position based dynamics.
 #include "space.hpp"
 
 #include "slash/core/hash.hpp"
@@ -24,15 +20,12 @@ namespace slash::physics2d::detail {
 
 namespace {
 
-// How fast a point takes up the wind's speed at a drag coefficient of 1, per second.
 constexpr float kWindRate = 4.0F;
 
 real_t length(Vec2 v) {
     return std::sqrt((v.x * v.x) + (v.y * v.y));
 }
 
-// The share of a constraint's error one of n small steps puts right, so that n steps together
-// put right stiffness of it.
 float per_step(float stiffness, int steps) {
     const float s = std::clamp(stiffness, 0.0F, 1.0F);
     if (s >= 1.0F) {
@@ -44,7 +37,6 @@ float per_step(float stiffness, int steps) {
     return 1.0F - slash::exp(slash::ln(1.0F - s) / static_cast<float>(steps));
 }
 
-// Moves two points toward a length, each by its share.
 void hold(Vec2& a, Vec2& b, bool a_free, bool b_free, real_t length_at_rest, float stiffness) {
     const real_t w = (a_free ? 1.0F : 0.0F) + (b_free ? 1.0F : 0.0F);
     const Vec2 d = b - a;
@@ -61,7 +53,6 @@ void hold(Vec2& a, Vec2& b, bool a_free, bool b_free, real_t length_at_rest, flo
     }
 }
 
-// Keeps a point within reach of a place.
 void within(Vec2& point, Vec2 place, real_t reach) {
     const Vec2 d = point - place;
     const real_t at = length(d);
@@ -103,11 +94,11 @@ bool collect_solid(b2ShapeId shape, void* context) {
     return true;
 }
 
-} // namespace
+}
 
 void Space::step_cloths(world::World& world, const world::Tree2D& tree, float seconds) {
     const entt::registry& registry = world.ecs();
-    cloths_.erase_if([&](entt::entity entity, const std::unique_ptr<Cloth2DBody>& /*cloth*/) {
+    cloths_.erase_if([&](entt::entity entity, const std::unique_ptr<Cloth2DBody>& ) {
         return !world.valid(entity) || !registry.all_of<world::Cloth2D>(entity);
     });
     const auto view = registry.view<const world::Cloth2D>();
@@ -135,7 +126,6 @@ void Space::step_cloths(world::World& world, const world::Tree2D& tree, float se
             made->name = std::string(world.id_of(entity));
             body = cloths_.emplace(entity, std::move(made)).get();
         }
-        // A new sheet, or one cut into other points, starts where its transform puts it.
         const world::ClothGrid2D grid = world::cloth_grid_2d(cloth);
         if (body->columns != columns || body->rows != rows ||
             body->points.current.size() != count) {
@@ -145,8 +135,6 @@ void Space::step_cloths(world::World& world, const world::Tree2D& tree, float se
             body->points.previous = targets;
             body->targets = targets;
             body->velocity.assign(count, Vec2{});
-            // Each point's neighbors across and down, and diagonally and two along for bending,
-            // with the edges each bend spans, so a tear between its points lets it go.
             body->edges = grid.edges;
             body->bends.clear();
             body->bend_sides.clear();
@@ -159,8 +147,6 @@ void Space::step_cloths(world::World& world, const world::Tree2D& tree, float se
             };
             for (int r = 0; r < rows; ++r) {
                 for (int c = 0; c < columns; ++c) {
-                    // Diagonals keep it from shearing as hard as bends keep it flat: a
-                    // sheet held along its top swings sideways only by shearing.
                     if (r + 1 < rows && c + 1 < columns) {
                         const std::array<int, 4> cell{across(r, c), down(r, c), down(r, c + 1),
                                                       across(r + 1, c)};
@@ -180,8 +166,6 @@ void Space::step_cloths(world::World& world, const world::Tree2D& tree, float se
                 }
             }
         }
-        // Torn edges hold nothing, nor do the bends across them; a part torn off every held
-        // point falls free of its max distance and tethers.
         const std::vector<bool>& torn = grid.torn;
         const auto is_torn = [&](int edge) {
             return edge >= 0 && torn[static_cast<std::size_t>(edge)];
@@ -205,8 +189,6 @@ void Space::step_cloths(world::World& world, const world::Tree2D& tree, float se
                 part[static_cast<std::size_t>(std::max(a, b))] = std::min(a, b);
             }
         }
-        // Each point's reach from where the transform puts it, and the skinned point nearest
-        // across the sheet at rest that tethers it.
         const std::vector<float> shares = world::cloth_shares_2d(cloth);
         std::vector<real_t> reach(count);
         std::vector<bool> free(count);
@@ -243,7 +225,6 @@ void Space::step_cloths(world::World& world, const world::Tree2D& tree, float se
         const auto free_count = static_cast<float>(std::ranges::count(free, true));
         const float inverse_mass =
             cloth.total_mass > 0.0F && free_count > 0.0F ? free_count / cloth.total_mass : 1.0F;
-        // The outline fluids collide with: the drawn triangles' sides that only one of them has.
         {
             const std::vector<bool> drawn = world::cloth_triangles_2d(grid);
             body->triangles.clear();
@@ -299,8 +280,6 @@ void Space::step_cloths(world::World& world, const world::Tree2D& tree, float se
             for (std::size_t i = 0; i < count; ++i) {
                 place[i] = body->targets[i] + ((targets[i] - body->targets[i]) * f);
             }
-            // Gravity, fields and the wind move the free points; the skinned ones go where the
-            // transform takes them.
             for (std::size_t i = 0; i < count; ++i) {
                 start[i] = x[i];
                 if (!free[i]) {
@@ -361,7 +340,6 @@ void Space::step_cloths(world::World& world, const world::Tree2D& tree, float se
                     within(x[i], place[i], reach[i]);
                 }
                 if (solids && radius > 0.0F) {
-                    // Through a shape on the way: back out at its surface.
                     if (const Vec2 moved = x[i] - start[i]; moved != Vec2{}) {
                         RayHit ray{.mask = cloth.collision_mask};
                         b2World_CastRay(world_, to_b2(start[i]), to_b2(moved),
@@ -371,7 +349,6 @@ void Space::step_cloths(world::World& world, const world::Tree2D& tree, float se
                             x[i] = from_b2(b2MulAdd(ray.point, radius, ray.normal));
                         }
                     }
-                    // Near a shape: out to the point's radius from it.
                     Near near{.mask = cloth.collision_mask, .shapes = {}};
                     const b2AABB box{.lowerBound = to_b2(x[i] - Vec2{radius, radius}),
                                      .upperBound = to_b2(x[i] + Vec2{radius, radius})};
@@ -395,7 +372,6 @@ void Space::step_cloths(world::World& world, const world::Tree2D& tree, float se
             }
         }
         body->targets = targets;
-        // Edges stretched past tear_stretch times their length at rest tear.
         if (cloth.tear_stretch > 0.0F) {
             std::vector<int> tore;
             for (std::size_t e = 0; e < body->edges.size(); ++e) {
@@ -434,4 +410,4 @@ const world::ClothPoints2D* Space::cloth_points(entt::entity entity) const {
     return found != nullptr ? &(*found)->points : nullptr;
 }
 
-} // namespace slash::physics2d::detail
+}

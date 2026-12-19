@@ -1,11 +1,3 @@
-// Frame summaries: what a player would see, as data an agent reads instead of a screenshot.
-//
-// The scene is a level in a 320x180 window: a row of ground tiles, a player beside a bush, a coin
-// past the right edge, a ghost faded out, sparks, a sign whose texture is missing, and a HUD
-// with the score, a health bar and a pause button. The agent reads the frame, asks for a text
-// map of it, then walks the player behind the bush and off the screen. Games ship PNG files
-// made in an image editor; this example draws its textures in code, so the repository holds no
-// images.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -33,7 +25,6 @@ namespace json = slash::json;
 namespace render = slash::render;
 namespace world = slash::world;
 
-// Writes a texture whose pixels are opaque where inside says, in one color, and clear elsewhere.
 void write_texture(const std::string& path, std::uint32_t width, std::uint32_t height,
                    std::array<std::uint8_t, 3> color,
                    const std::function<bool(int x, int y)>& inside) {
@@ -68,7 +59,6 @@ struct Agent {
         session = std::make_unique<command::Session>(components, commands, options);
     }
 
-    // Prints the call as an agent would make it, then the reply, and returns the reply.
     [[nodiscard]] json::Value call(std::string_view name, std::string_view params) const {
         const json::Value value = json::parse(params).value();
         std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -79,7 +69,6 @@ struct Agent {
         return out;
     }
 
-    // A call whose reply has a map, with the map's rows printed one to a line.
     void map(std::string_view params) const {
         const json::Value reply = call("frame.summary", params);
         for (const json::Value& row : reply.find("map")->find("rows")->as_array()) {
@@ -88,10 +77,9 @@ struct Agent {
     }
 };
 
-} // namespace
+}
 
 int main() {
-    // A player 16x24 (a head over a body), a bush 48x32 (a dome), a coin and a grass tile.
     write_texture("player.png", 16, 24, {230, 90, 60},
                   [](int x, int y) { return y < 8 ? x >= 4 && x < 12 : x >= 2 && x < 14; });
     write_texture("bush.png", 48, 32, {40, 140, 60}, [](int x, int y) {
@@ -104,7 +92,7 @@ int main() {
         const int dy = (2 * y) + 1 - 8;
         return (dx * dx) + (dy * dy) <= 64;
     });
-    write_texture("ground.png", 16, 16, {110, 80, 50}, [](int /*x*/, int /*y*/) { return true; });
+    write_texture("ground.png", 16, 16, {110, 80, 50}, [](int , int ) { return true; });
 
     const Agent agent;
     (void)agent.call("scene.open", R"({"path": "main.scene.json"})");

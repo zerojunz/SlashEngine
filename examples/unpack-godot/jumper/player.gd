@@ -1,6 +1,5 @@
 extends CharacterBody2D
 
-## Pixels per second.
 @export var speed := 90.0
 @export var jump_velocity := -260.0
 

@@ -40,4 +40,4 @@ std::optional<history::SnapshotFrame> draw_thumbnail(Session& session) {
     return frame;
 }
 
-} // namespace slash::command
+}

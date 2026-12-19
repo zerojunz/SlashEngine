@@ -1,7 +1,3 @@
-// What OpenXR needs of the platform before an instance: on
-// Android the loader and the instance are given the app's Java VM and activity. Elsewhere there
-// is nothing to do.
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "openxr_graphics.hpp"
 
 #if defined(__ANDROID__)
@@ -19,7 +15,7 @@ namespace {
 
 struct Android {
     JavaVM* vm = nullptr;
-    jobject activity = nullptr; // a global reference, kept for the process's life
+    jobject activity = nullptr;
     bool loader_initialized = false;
     XrInstanceCreateInfoAndroidKHR instance_info{};
 };
@@ -29,7 +25,6 @@ Android& android() {
     return state;
 }
 
-// The VM and a global reference to SDL's activity, once.
 Result<void> find_activity() {
     Android& state = android();
     if (state.activity != nullptr) {
@@ -46,9 +41,8 @@ Result<void> find_activity() {
     return {};
 }
 
-} // namespace
+}
 
-// OpenXRAndroidExtension::on_before_instance_created.
 Result<void> initialize_platform_loader() {
     Android& state = android();
     if (state.loader_initialized) {
@@ -82,7 +76,6 @@ std::string_view platform_instance_extension() {
     return XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME;
 }
 
-// OpenXRAndroidExtension::set_instance_create_info_and_get_next_pointer.
 const void* platform_instance_info(const void* next) {
     Android& state = android();
     state.instance_info = {};
@@ -106,4 +99,4 @@ const void* platform_instance_info(const void* next) {
 }
 #endif
 
-} // namespace slash::xr::detail
+}

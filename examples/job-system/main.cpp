@@ -1,10 +1,3 @@
-// Systems on the job system's threads.
-//
-// A meadow: plants grow and drop seeds, grazers get hungry, wander and eat. grow and hunger are
-// threaded systems whose reads and writes don't clash, so they run at the same time; wander writes
-// the transforms grow reads, so it runs after them; graze is an ordinary system. grow shares its
-// plants out over the pool with parallel_for and makes seedlings through World::defer. The same
-// ticks run with no worker threads and with four, and come out the same.
 
 #include "slash/core/jobs.hpp"
 #include "slash/core/json.hpp"
@@ -35,7 +28,7 @@ struct Grazer {
 };
 SLASH_COMPONENT(Grazer, hunger, rate, velocity)
 
-} // namespace meadow
+}
 
 namespace {
 
@@ -55,10 +48,9 @@ float wrap(float x) {
 
 void add_systems(World& world) {
     world.add_system("grow",
-                     [](World& w, double /*tick_seconds*/) {
+                     [](World& w, double ) {
                          auto view = w.ecs().view<meadow::Plant, Transform2D>();
                          const std::vector<entt::entity> plants(view.begin(), view.end());
-                         // Each plant grows alone, so they share out over the pool's threads.
                          std::vector<char> ripe(plants.size(), 0);
                          w.pool().parallel_for(plants.size(), [&](std::size_t i) {
                              auto& plant = w.ecs().get<meadow::Plant>(plants[i]);
@@ -68,7 +60,6 @@ void add_systems(World& world) {
                                  ripe[i] = 1;
                              }
                          });
-                         // A ripe plant drops a seed beside it, made once the stage is done.
                          std::size_t count = plants.size();
                          for (std::size_t i = 0; i < plants.size() && count < kMaxPlants; ++i) {
                              if (ripe[i] == 0) {
@@ -95,7 +86,7 @@ void add_systems(World& world) {
 
     world.add_system(
         "hunger",
-        [](World& w, double /*tick_seconds*/) {
+        [](World& w, double ) {
             for (auto [entity, grazer] : w.ecs().view<meadow::Grazer>().each()) {
                 const bool was_hungry = grazer.hunger >= 1.0F;
                 grazer.hunger += grazer.rate;
@@ -121,10 +112,8 @@ void add_systems(World& world) {
                       .reads = {"Grazer"},
                       .writes = {"Transform2D"}});
 
-    // An ordinary system: it runs alone on the thread stepping the world, and destroys plants
-    // as it goes.
     world.add_system("graze",
-                     [](World& w, double /*tick_seconds*/) {
+                     [](World& w, double ) {
                          auto& ecs = w.ecs();
                          for (auto [grazer_entity, grazer, at] :
                               ecs.view<meadow::Grazer, const Transform2D>().each()) {
@@ -167,7 +156,6 @@ Meadow run(int threads) {
     slash::world::register_builtin_components(components);
     components.add<meadow::Plant>().set_doc("Grows to 1, then drops a seed.");
     components.add<meadow::Grazer>().set_doc("Wanders, and eats when hungry.");
-    // The pool outlives the world that runs on it.
     slash::jobs::Pool pool(threads);
     World world(components);
     world.set_pool(pool);
@@ -207,10 +195,9 @@ void print(const char* label, const Meadow& meadow) {
                 meadow.grazers, meadow.hungry, meadow.meals);
 }
 
-} // namespace
+}
 
 int main() {
-    // Which systems run together: threaded neighbours that don't clash share a stage.
     {
         const slash::world::ComponentRegistry components;
         World world(components);
@@ -228,7 +215,6 @@ int main() {
         }
     }
 
-    // Ten seconds of the meadow, on no worker threads and on four.
     const Meadow alone = run(0);
     const Meadow four = run(4);
     print("no worker threads", alone);

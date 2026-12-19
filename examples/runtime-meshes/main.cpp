@@ -1,11 +1,3 @@
-// Ground and a minimap made by gameplay code while the game runs.
-//
-// A game's own Ground component says which seed of noise to raise hills from. Its system, each time
-// the seed changes, samples procedural::Noise over a grid, builds the hills with
-// scene3d::SurfaceTool (vertices colored by height, smooth normals) and makes them a mesh at
-// "made:ground", which the entity's Model3D draws, and paints the same heights into a texture at
-// "made:minimap", which a Sprite2D shows in the corner. An agent then looks at both through the
-// usual commands: asset.list, model.inspect, texture.generate and frame.capture.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -32,14 +24,13 @@
 
 namespace hills {
 
-// Hills of noise: which seed, and what was last built.
 struct Ground {
     int seed = 0;
     int built = -1;
 };
 SLASH_COMPONENT(Ground, seed, built)
 
-} // namespace hills
+}
 
 namespace {
 
@@ -50,11 +41,10 @@ namespace scene3d = slash::scene3d;
 using slash::Vec4;
 using slash::world::World;
 
-constexpr int kCells = 16;      // cells along each side
-constexpr float kSize = 8.0F;   // meters across
-constexpr float kHeight = 1.5F; // meters from the lowest hill to the highest
+constexpr int kCells = 16;
+constexpr float kSize = 8.0F;
+constexpr float kHeight = 1.5F;
 
-// The height at each grid point, kCells + 1 a side, from 0 to 1.
 std::vector<float> heights(int seed) {
     procedural::NoiseSettings settings;
     settings.seed = seed;
@@ -71,7 +61,6 @@ std::vector<float> heights(int seed) {
     return out;
 }
 
-// Green low down, brown up high.
 Vec4 color_at(float height) {
     return {0.25F + (0.35F * height), 0.6F - (0.25F * height), 0.15F, 1.0F};
 }
@@ -90,7 +79,6 @@ scene3d::Model build_hills(const std::vector<float>& height) {
                              (static_cast<float>(z) * step) - (kSize / 2.0F)});
         }
     }
-    // Two triangles a cell, clockwise from above.
     for (int z = 0; z < kCells; ++z) {
         for (int x = 0; x < kCells; ++x) {
             const auto corner = [](int cx, int cz) {
@@ -128,8 +116,7 @@ slash::render::Image paint_minimap(const std::vector<float>& height) {
     return image;
 }
 
-// Gameplay code: builds the hills and the minimap again whenever a Ground's seed changes.
-void grow_hills(World& world, double /*tick_seconds*/) {
+void grow_hills(World& world, double ) {
     for (const auto [entity, ground] : world.ecs().view<hills::Ground>().each()) {
         if (ground.built == ground.seed) {
             continue;
@@ -159,7 +146,7 @@ void print(std::string_view what, const json::Value& value) {
                 json::write(value, json::Style::Compact).c_str());
 }
 
-} // namespace
+}
 
 int main() {
     slash::world::ComponentRegistry components;
@@ -188,7 +175,6 @@ int main() {
             "Sprite2D": {"centered": false, "texture": "made:minimap"},
             "Transform2D": {"position": [4, 4], "scale": [2, 2]}}}}]})");
 
-    // Before the first tick nothing has made them, so nothing draws.
     print("before", call(session, "frame.capture", R"({"points": [[640, 400], [10, 10]]})"));
 
     call(session, "step", "{}");
@@ -209,7 +195,6 @@ int main() {
     print("seed 1",
           call(session, "frame.capture", R"({"points": [[640, 400], [400, 500], [10, 10]]})"));
 
-    // A new seed: the system builds both again in place, and every handle sees them.
     call(session, "component.set", R"({"id": "hills", "components": {"Ground": {"seed": 2}}})");
     call(session, "step", "{}");
     print("minimap", call(session, "texture.generate", R"({"path": "made:minimap"})"));

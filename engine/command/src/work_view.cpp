@@ -18,19 +18,13 @@
 #include <utility>
 #include <vector>
 
-// Remote viewing: what a person far from the machine sees of a session through an agent they ask,
-// with no server opened to the internet. work.view is the moment, work.timeline the way there and
-// work.report a page of it all an agent can hand on. work.pause and work.note reach another
-// session through the forwarder (forward_elsewhere), as slash-mcp --watch does for every tool.
 namespace slash::command::work {
 namespace {
 
 constexpr std::uint32_t kViewWidth = 640;
 constexpr std::int64_t kViewLines = 8;
-// Frames a report holds; the latest ones.
 constexpr std::size_t kReportFrames = 48;
 constexpr std::uint32_t kReportFrameWidth = 480;
-// Feed lines a report holds; the latest ones.
 constexpr std::size_t kReportLines = 400;
 constexpr std::uint32_t kTileGap = 4;
 constexpr std::uint8_t kSheetGray = 40;
@@ -78,7 +72,6 @@ Reply session_error(std::string message) {
     return Reply::failure(code::kNotFound, "/session: " + std::move(message), std::move(data));
 }
 
-// The session params name, or this session's, or the newest.
 Result<std::string> pick(Session& session, const json::Value& params) {
     if (session.options().journal != nullptr) {
         session.options().journal->flush();
@@ -96,7 +89,6 @@ Result<std::string> pick(Session& session, const json::Value& params) {
     return id;
 }
 
-// The last plan line in a journal's lines, or null.
 json::Value last_plan(const std::vector<json::Value>& lines) {
     json::Value plan;
     for (const json::Value& line : lines) {
@@ -107,7 +99,6 @@ json::Value last_plan(const std::vector<json::Value>& lines) {
     return plan;
 }
 
-// Whether the journal's lines leave the session paused, and why.
 json::Value last_pause(const std::vector<json::Value>& lines) {
     json::Value paused;
     for (const json::Value& line : lines) {
@@ -130,7 +121,6 @@ json::Array recent(const std::vector<json::Value>& lines, std::int64_t count) {
     return out;
 }
 
-// An image fitted into width by height, centered, over the sheet's gray.
 void place(render::Image& sheet, const render::Image& frame, std::uint32_t x, std::uint32_t y,
            std::uint32_t width, std::uint32_t height) {
     if (frame.width == 0 || frame.height == 0) {
@@ -203,7 +193,6 @@ std::string join_ids(const json::Value& ids) {
     return out;
 }
 
-// What changed since the checkpoint before, as list items.
 std::string changes_html(const json::Value& compared) {
     std::string items;
     const auto item = [&items](std::string_view what, const std::string& list) {
@@ -231,7 +220,6 @@ std::string changes_html(const json::Value& compared) {
     const json::Value& entities = at(compared, "entities");
     item("Entities added", join_ids(at(entities, "added")));
     item("Entities removed", join_ids(at(entities, "removed")));
-    // Entities added show their fields as changes too; name them once.
     std::string changed_entities;
     const json::Value& added = at(entities, "added");
     if (at(entities, "changed").is_object()) {
@@ -274,7 +262,6 @@ pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 
   SFMono-Regular, Menlo, monospace; }
 )CSS";
 
-// Uses forward_elsewhere's rules for work.view, which falls back to the journal's files.
 json::Value view_from_files(std::string_view root, const std::string& id, bool image,
                             std::int64_t lines) {
     json::Value result;
@@ -290,7 +277,6 @@ json::Value view_from_files(std::string_view root, const std::string& id, bool i
         }
         result["recent"] = recent(journal.value(), lines);
     }
-    // A status is a glance: a store that can't be read leaves out its frame.
     const auto kept = read_checkpoints(root, id);
     const std::vector<Checkpoint> none;
     const std::vector<Checkpoint>& checkpoints = kept ? kept.value().list : none;
@@ -324,7 +310,7 @@ void add_results(std::string_view root, const std::string& id, json::Value& resu
     }
 }
 
-} // namespace
+}
 
 void set_forwarder(Forwarder forwarder) {
     the_forwarder() = std::move(forwarder);
@@ -471,9 +457,6 @@ Result<std::string> write_report(std::string_view project_root, std::string_view
     }
     html += "</ul></section>";
 
-    // Checkpoints in the stretch, the latest kReportFrames, each with what changed since the one
-    // before it.
-    // A report is best effort: a store that can't be read leaves out the checkpoints.
     std::vector<Checkpoint> checkpoints;
     const auto kept = read_checkpoints(project_root, id);
     if (kept) {
@@ -538,7 +521,6 @@ Result<std::string> write_report(std::string_view project_root, std::string_view
         html += "</section>";
     }
 
-    // The feed, the latest kReportLines lines.
     std::vector<std::string> feed;
     for (const json::Value& line : lines.value()) {
         if (const auto time = line_time(line); !time || *time >= since) {
@@ -608,7 +590,6 @@ void register_view_commands(Registry& registry) {
                 const std::int64_t lines =
                     params.find("lines") != nullptr ? at(params, "lines").as_int() : kViewLines;
                 if (named != nullptr && named->as_string() != own_id(session)) {
-                    // Another session: its own world while it runs, else its files.
                     if (const std::optional<SessionEntry> entry =
                             live_entry(root, named->as_string());
                         entry && !entry->url.empty()) {
@@ -630,7 +611,6 @@ void register_view_commands(Registry& registry) {
                     add_results(root, id.value(), result);
                     return Reply::success(std::move(result));
                 }
-                // This session: its world as it is now.
                 json::Value result;
                 const std::string id = own_id(session);
                 if (!id.empty()) {
@@ -823,4 +803,4 @@ void register_view_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command::work
+}

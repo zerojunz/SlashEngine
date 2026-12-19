@@ -59,12 +59,9 @@ namespace slash::scene3d {
 
 namespace {
 
-constexpr float kPi = std::numbers::pi_v<float>; // as lm_compute.glsl's PI
+constexpr float kPi = std::numbers::pi_v<float>;
 
-// The default of rendering/lightmapping/bake_performance/max_transparency_rays, which the GPU's
-// bake shares.
 constexpr std::uint32_t kTransparencyRays = 8;
-// Texel samples a light's shadow is traced from.
 constexpr std::uint32_t kAaSamples = 16;
 
 using bake::Bvh;
@@ -89,7 +86,6 @@ Vec3 mul(Vec3 a, Vec3 b) {
     return {a.x * b.x, a.y * b.y, a.z * b.z};
 }
 
-// GLSL's mix: a toward b by t.
 Vec3 mix(Vec3 a, Vec3 b, float t) {
     return (a * (1.0F - t)) + (b * t);
 }
@@ -102,7 +98,6 @@ float power(float base, float exponent) {
     return base > 0.0F ? slash::exp(exponent * slash::ln(base)) : 0.0F;
 }
 
-// An edge of one mesh's lightmap whose two sides lie in different places in it.
 struct Seam {
     std::array<std::uint32_t, 2> a{};
     std::array<std::uint32_t, 2> b{};
@@ -125,11 +120,9 @@ struct Light {
     bool static_bake = false;
 };
 
-// ---- Textures
 
 using Rgba = std::array<float, 4>;
 
-// Slices of width by height texels, as a texture2DArray.
 template <typename T>
 struct Layers {
     int width = 0;
@@ -155,7 +148,6 @@ struct Layers {
                static_cast<std::size_t>(x);
     }
     T& operator()(int slice, int x, int y) { return texels[at(slice, x, y)]; }
-    // texelFetch: zero outside, as robust access returns.
     [[nodiscard]] T fetch(int slice, int x, int y) const {
         return inside(x, y) ? texels[at(slice, x, y)] : T{};
     }
@@ -171,7 +163,6 @@ int wrap(int i, int size) {
     return m < 0 ? m + size : m;
 }
 
-// textureLod with the lightmapper's linear sampler, which repeats.
 Rgba sample(const Layers<Rgba>& layers, int slice, float u, float v) {
     const float x = (u * static_cast<float>(layers.width)) - 0.5F;
     const float y = (v * static_cast<float>(layers.height)) - 0.5F;
@@ -197,23 +188,19 @@ Vec3 rgb(const Rgba& c) {
 constexpr std::array<Vec3, 3> kCorners{Vec3{1.0F, 0.0F, 0.0F}, Vec3{0.0F, 1.0F, 0.0F},
                                        Vec3{0.0F, 0.0F, 1.0F}};
 
-// ---- One mesh
 
 struct MeshInstance {
     const LightmapMesh* source = nullptr;
     const LightmapUnwrap* unwrap = nullptr;
-    int width = 0; // its lightmap's texels
+    int width = 0;
     int height = 0;
-    int offset_x = 0; // where they are in the atlas
+    int offset_x = 0;
     int offset_y = 0;
     int slice = 0;
-    std::vector<Vec3> positions; // the unwrap's vertices in the world
+    std::vector<Vec3> positions;
     std::vector<Vec3> normals;
 };
 
-// Draws a mesh's material into its lightmap's texels: its triangles
-// in UV2 space, after their edges at the nine places a texel around for texels the triangles
-// leave out, so albedo reaches past the charts' edges.
 void bake_material(const MeshInstance& mesh, Layers<Rgba>& albedo, Layers<Rgba>& emission) {
     const LightmapMesh& source = *mesh.source;
     const LightmapUnwrap& unwrap = *mesh.unwrap;
@@ -274,7 +261,6 @@ void bake_material(const MeshInstance& mesh, Layers<Rgba>& albedo, Layers<Rgba>&
             if (!c.set) {
                 continue;
             }
-            // The surface the triangle is in.
             const std::uint32_t first_index = c.triangle * 3;
             const LightmapMesh::Surface* surface = nullptr;
             for (const LightmapMesh::Surface& s : source.surfaces) {
@@ -311,7 +297,6 @@ void bake_material(const MeshInstance& mesh, Layers<Rgba>& albedo, Layers<Rgba>&
     }
 }
 
-// The smallest power of two at least n.
 int power_of_two(int n) {
     int p = 1;
     while (p < n) {
@@ -320,7 +305,6 @@ int power_of_two(int n) {
     return p;
 }
 
-// Where stb_rect_pack puts each size in one atlas, and whether it fit.
 std::vector<std::array<int, 3>> pack(const std::vector<std::array<int, 2>>& sizes, int width,
                                      int height) {
     std::vector<stbrp_node> nodes(static_cast<std::size_t>(width));
@@ -341,7 +325,6 @@ std::vector<std::array<int, 3>> pack(const std::vector<std::array<int, 2>>& size
     return out;
 }
 
-// Whether floats are approximately equal.
 bool equal_approx(float a, float b) {
     if (a == b) {
         return true;
@@ -383,8 +366,6 @@ using EdgeKeyHash = BitsKeyHash<12>;
 using VertexKey = BitsKey<8>;
 using VertexKeyHash = BitsKeyHash<8>;
 
-// A point's float bits (rounded to floats in a double-precision engine, as the lightmapper's
-// geometry is).
 void put_bits(std::uint32_t* out, Vec3 point) {
     const Vec3f v = to_float(point);
     out[0] = slash::bit_cast<std::uint32_t>(v.x);
@@ -392,7 +373,6 @@ void put_bits(std::uint32_t* out, Vec3 point) {
     out[2] = slash::bit_cast<std::uint32_t>(v.z);
 }
 
-// ---- The baker
 
 class Baker {
 public:
@@ -441,8 +421,6 @@ public:
     }
 
 private:
-    // Unwraps each mesh (meshes of one hash once) and works out its lightmap's size, as
-    // LightmapGI::bake from the unwrap's size hint.
     Result<void> unwrap(const std::vector<LightmapMesh>& meshes, LightmapBake& out) {
         for (const LightmapMesh& mesh : meshes) {
             std::string hash = lightmap_mesh_hash(mesh.vertices, mesh.indices);
@@ -469,7 +447,6 @@ private:
                                       "\"'s lightmap is too small: raise its "
                                       "lightmap_texel_scale or the texel_scale");
             }
-            // Normals turn by the inverse transpose of the basis.
             const world::Affine3D inverse = mesh.transform.inverse();
             for (const std::uint32_t source : found->second.xref) {
                 const render::Vertex3D& v = mesh.vertices[source];
@@ -489,8 +466,6 @@ private:
         return {};
     }
 
-    // LightmapperRD::_blit_meshes_into_atlas: the atlas size and slices that hold every
-    // lightmap, with room for the denoiser between them, in the least memory.
     Result<void> pack_atlas() {
         const int padding = static_cast<int>(
             static_cast<float>(std::max(2, static_cast<int>(settings_.denoiser_range))) *
@@ -532,7 +507,6 @@ private:
                 std::vector<std::size_t> left_indices;
                 for (std::size_t i = 0; i < placed.size(); ++i) {
                     if (placed[i][2] > 0) {
-                        // Centered in the room it took.
                         offsets[source_indices[i]] = {placed[i][0] + 1, placed[i][1] + 1, slices};
                     } else {
                         left_sizes.push_back(source_sizes[i]);
@@ -585,7 +559,6 @@ private:
             l.static_bake = from.static_bake;
             lights_.push_back(l);
         }
-        // Directional lights first, then omni, then spot.
         std::stable_sort(lights_.begin(), lights_.end(), [](const Light& a, const Light& b) {
             return static_cast<int>(a.type) < static_cast<int>(b.type);
         });
@@ -593,7 +566,6 @@ private:
 
     void set_environment(const render::HdrImage& environment) {
         if (environment.width == 0 || environment.height == 0) {
-            // An 8x8 black panorama.
             environment_.resize(8, 8, 1, Rgba{0.0F, 0.0F, 0.0F, 1.0F});
             return;
         }
@@ -605,9 +577,6 @@ private:
         }
     }
 
-    // LightmapperRD::_create_acceleration_structures: the triangles in the atlas, sorted by
-    // slice, their vertices shared where they are the same, the seams where a mesh's lightmap is
-    // cut, and the world's bounds.
     void build_scene() {
         std::unordered_map<VertexKey, std::uint32_t, VertexKeyHash> vertex_map;
         bool first = true;
@@ -659,7 +628,6 @@ private:
                     }
                     t.indices[k] = it->second;
                 }
-                // The seams that need blending later.
                 for (std::size_t k = 0; k < 3; ++k) {
                     const std::size_t m = (k + 1) % 3;
                     Vec3 a = p[k];
@@ -669,7 +637,7 @@ private:
                     std::array<float, 4> edge_uv{uv[k][0], uv[k][1], uv[m][0], uv[m][1]};
                     std::array<std::uint32_t, 2> indices{t.indices[k], t.indices[m]};
                     if (a == b) {
-                        continue; // degenerate
+                        continue;
                     }
                     if (before(b, a)) {
                         std::swap(a, b);
@@ -693,7 +661,7 @@ private:
                         same = same && equal_approx(other.uv[c], edge_uv[c]);
                     }
                     if (same || other.seam_found) {
-                        continue; // shared in the lightmap too, or bad geometry
+                        continue;
                     }
                     seams_.push_back({.a = indices, .b = other.indices, .slice = t.slice});
                     other.seam_found = true;
@@ -716,14 +684,12 @@ private:
                 triangles_.push_back(t);
             }
         }
-        // The light probes count too.
         for (const std::array<float, 3>& point : probes_->points) {
             lo = {std::min<real_t>(lo.x, point[0]), std::min<real_t>(lo.y, point[1]),
                   std::min<real_t>(lo.z, point[2])};
             hi = {std::max<real_t>(hi.x, point[0]), std::max<real_t>(hi.y, point[1]),
                   std::max<real_t>(hi.z, point[2])};
         }
-        // Grown a little against rounding.
         lo = lo - Vec3{0.1F, 0.1F, 0.1F};
         hi = hi + Vec3{0.1F, 0.1F, 0.1F};
         world_size_ = length(hi - lo);
@@ -734,16 +700,12 @@ private:
         bvh_ = std::make_unique<Bvh>(vertices_, triangles_);
     }
 
-    // The texel offset the raster gives every triangle, so edges don't fall on texel
-    // centers: half a texel up and left.
     [[nodiscard]] Point2 raster_texel(std::uint32_t vertex) const {
         const std::array<float, 2>& uv = vertices_[vertex].uv;
         return {(uv[0] * static_cast<float>(albedo_.width)) - 0.5F,
                 (uv[1] * static_cast<float>(albedo_.height)) - 0.5F};
     }
 
-    // LightmapperRD::_raster_geometry with lm_raster.glsl: each slice's triangles, then their
-    // edges as lines for texels the triangles miss, each texel taking the first that covers it.
     void raster() {
         position_.resize(albedo_.width, albedo_.height, albedo_.slices, Rgba{});
         normal_.resize(albedo_.width, albedo_.height, albedo_.slices, Vec3{});
@@ -771,9 +733,7 @@ private:
                 dot(b.normal, c.normal) < kFlatThreshold) {
                 vertex_pos = smoothed(a, b, c, vertex_interp, barycentric, face_normal);
             }
-            // The unocclusion technique of
             // https://ndotl.wordpress.com/2018/08/29/baking-artifact-free-lightmaps/: how far
-            // a texel spans in the world, at worst.
             const float texel_size = texel_span(t) * std::numbers::sqrt2_v<float>;
             position_.texels[at] = {static_cast<float>(vertex_pos.x),
                                     static_cast<float>(vertex_pos.y),
@@ -812,8 +772,6 @@ private:
         }
     }
 
-    // lm_raster.glsl's FA_SMOOTHEN_POSITION: the position projected onto the three corners'
-    // normal planes and blended, where that is further out than the flat triangle.
     static Vec3 smoothed(const Vertex& a, const Vertex& b, const Vertex& c, Vec3 vertex_pos,
                          Vec3 barycentric, Vec3 face_normal) {
         const Vec3 center = (a.position + b.position + c.position) * 0.3333333F;
@@ -823,7 +781,7 @@ private:
             const Vec3 dir = normalize(pos[i] - center);
             const float d = dot(dir, norm[i]);
             if (d < 0.0F) {
-                norm[i] = normalize(norm[i] - (dir * d)); // pointing inwards
+                norm[i] = normalize(norm[i] - (dir * d));
             }
         }
         Vec3 smooth;
@@ -838,8 +796,6 @@ private:
         return dot(face_normal, smooth) > dot(face_normal, vertex_pos) ? smooth : vertex_pos;
     }
 
-    // max(abs(dFdx(vertex_interp)), abs(dFdy(vertex_interp))) for a triangle: the most its
-    // position changes across a texel either way.
     [[nodiscard]] float texel_span(const Triangle& t) const {
         const Point2 s0 = raster_texel(t.indices[0]);
         const Point2 s1 = raster_texel(t.indices[1]);
@@ -859,7 +815,6 @@ private:
                          std::abs(ddy.y), std::abs(ddy.z)});
     }
 
-    // Runs task(slice, x, y) over every texel, a row at a time on the pool.
     template <typename F>
     void each_texel(F&& task) {
         const int rows = albedo_.slices * albedo_.height;
@@ -880,8 +835,6 @@ private:
         return settings_.use_denoiser ? static_cast<float>(settings_.denoiser_range) : 1.0F;
     }
 
-    // lm_compute.glsl's MODE_UNOCCLUDE: a texel inside a wall nearby, as where a wall meets the
-    // floor, moves out to the wall's front face, and is marked so the denoiser leaves it out.
     void unocclude() {
         const float range = denoiser_range();
         each_texel([&](int slice, int x, int y) {
@@ -908,7 +861,6 @@ private:
                 if (hit.hit == Hit::Back) {
                     mask = 1.0F;
                     if (hit.distance <= texel_size && hit.distance < min_d) {
-                        // Further out than the bias, so rays leaving it don't go back through.
                         vertex_pos = base_pos + (ray * hit.distance) +
                                      (hit.normal * (settings_.bias * 10.0F));
                         min_d = hit.distance;
@@ -927,7 +879,6 @@ private:
         Vec3 position;
     };
 
-    // trace_ray_closest_hit_triangle_albedo_alpha.
     [[nodiscard]] AlbedoHit trace_albedo(Vec3 from, Vec3 to) const {
         AlbedoHit out;
         const Bvh::Result hit = trace(from, to);
@@ -946,13 +897,12 @@ private:
         return out;
     }
 
-    // The omni light attenuation.
     static float omni_attenuation(float distance, float inv_range, float decay) {
         float nd = distance * inv_range;
         nd *= nd;
-        nd *= nd; // nd^4
+        nd *= nd;
         nd = std::max(1.0F - nd, 0.0F);
-        nd *= nd; // nd^2
+        nd *= nd;
         return nd * power(std::max(distance, 0.0001F), -decay);
     }
 
@@ -969,8 +919,6 @@ private:
         Vec3 color;
     };
 
-    // One shadow ray's light, through surfaces that let some through, as trace_direct_light's
-    // loops: from from to to, then on from each surface it passes.
     Penumbra shadow_ray(Vec3 from, Vec3 to, Vec3 light_dir, Vec3 light_color,
                         std::uint32_t* hits) const {
         constexpr float kEpsilon = 0.00001F;
@@ -1008,8 +956,6 @@ private:
         return out;
     }
 
-    // lm_compute.glsl's trace_direct_light: a light's light reaching a point, shadowed, and the
-    // direction to the light. Soft shadowing samples the texel and the light's disk.
     Vec3 direct_light(Vec3 position, Vec3 normal, const Light& light, bool soft_shadowing,
                       std::uint32_t& noise, float texel_size) const {
         Vec3 light_dir_out;
@@ -1053,17 +999,13 @@ private:
         if (soft_shadowing) {
             const bool use_soft_shadows = light.size > 0.0F;
             const std::uint32_t ray_count = kAaSamples;
-            // Each of the AA samples takes a distinct place in the Vogel disk, so at least that
-            // many.
             const std::uint32_t total_ray_count =
                 use_soft_shadows ? std::max(settings_.rays, ray_count) : ray_count;
             const std::uint32_t shadowing_ray_count = std::max(1U, settings_.rays / ray_count);
             const float shadowing_ray_count_sqrt = std::sqrt(static_cast<float>(total_ray_count));
-            // Samples over the texel...
             const Vec3 aux = normal.y < 0.777F ? Vec3{0.0F, 1.0F, 0.0F} : Vec3{1.0F, 0.0F, 0.0F};
             const Vec3 tangent = normalize(cross(normal, aux));
             const Vec3 bitan = normalize(cross(normal, tangent));
-            // ...and over the light's disk, turned toward the point.
             const Vec3 light_to_point = r_light_dir * -1.0F;
             const Vec3 light_aux =
                 light_to_point.y < 0.777F ? Vec3{0.0F, 1.0F, 0.0F} : Vec3{1.0F, 0.0F, 0.0F};
@@ -1084,15 +1026,12 @@ private:
                 if (use_soft_shadows) {
                     std::uint32_t soft_shadow_hits = 0;
                     for (std::uint32_t j = 0; j < shadowing_ray_count; ++j) {
-                        // Once enough rays are traced, all hits or all misses mean the point
-                        // isn't in the penumbra, and the rest would agree.
                         if (j > 0 && j == shadowing_ray_count / 2) {
                             if (soft_shadow_hits == j || soft_shadow_hits == 0) {
                                 break;
                             }
                         }
                         const float a = randomize(noise) * 2.0F * kPi;
-                        // The outer points first.
                         const auto vogel_index = static_cast<float>(
                             total_ray_count - 1 - ((i * shadowing_ray_count) + j));
                         const Point2 d = vogel_disk(vogel_index, a, shadowing_ray_count_sqrt);
@@ -1101,7 +1040,6 @@ private:
                         const Vec3 light_disk_to_point =
                             normalize(light_to_point + (light_to_point_tan * light_disk.x) +
                                       (light_to_point_bitan * light_disk.y));
-                        // The ray's origin moved for the texel, its end for the light's disk.
                         const Penumbra sample = shadow_ray(
                             origin - (light_disk_to_point * (settings_.bias + disk_length)),
                             position - (light_disk_to_point * dist), r_light_dir, light.color,
@@ -1134,15 +1072,11 @@ private:
         return penumbra_color * (light.energy * attenuation * penumbra);
     }
 
-    // The world-space size of a texel: the distance to its neighbor's position.
     [[nodiscard]] Vec3 position_at(int slice, int x, int y) const {
         const Rgba p = position_.fetch(slice, x, y);
         return {p[0], p[1], p[2]};
     }
 
-    // The direct light, bounces and light probes traced on settings_.device's GPU, which ports
-    // the three passes below (render/shaders/lightmap_light.comp); false where there is none, or
-    // it can't, and they are traced on the CPU.
     bool trace_on_device(LightmapBake& out) {
         if (settings_.device == nullptr || !settings_.device->ray_tracing()) {
             return false;
@@ -1234,15 +1168,13 @@ private:
         return true;
     }
 
-    // MODE_DIRECT_LIGHT: each texel's light from the lights, those that bake whole into the
-    // lightmap and all of them, times their indirect energy, for bounces.
     void direct_light() {
         light_source_.resize(albedo_.width, albedo_.height, albedo_.slices, Rgba{});
         accum_.resize(albedo_.width, albedo_.height, albedo_.slices, Rgba{});
         each_texel([&](int slice, int x, int y) {
             const Vec3 normal = normal_.fetch(slice, x, y);
             if (length(normal) < 0.5F) {
-                return; // empty
+                return;
             }
             const Vec3 position = position_at(slice, x, y);
             Rgba neighbor = position_.fetch(slice, x + 1, y);
@@ -1275,20 +1207,17 @@ private:
         });
     }
 
-    // trace_environment_color.
     [[nodiscard]] Vec3 environment_color(Vec3 ray_dir) const {
         const Vec3 sky_dir = normalize(ray_dir);
         float s = slash::atan2(sky_dir.x, sky_dir.z);
         const float y = std::clamp<real_t>(sky_dir.y, -1.0F, 1.0F);
-        const float t = slash::atan2(std::sqrt((1.0F - y) * (1.0F + y)), y); // acos(y)
+        const float t = slash::atan2(std::sqrt((1.0F - y) * (1.0F + y)), y);
         if (s < 0.0F) {
             s += kPi * 2.0F;
         }
         return rgb(sample(environment_, 0, s / (kPi * 2.0F), t / kPi));
     }
 
-    // The direct light reaching a point a bounce hits: from the lightmap's light for bounces,
-    // or traced from the lights.
     [[nodiscard]] Vec3 bounce_direct(const Triangle& t, float u, float v, Vec3 position,
                                      Vec3 normal, std::uint32_t& noise, float texel_size) const {
         if (settings_.use_texture_for_bounces) {
@@ -1302,7 +1231,6 @@ private:
         return direct * settings_.exposure;
     }
 
-    // lm_compute.glsl's trace_indirect_light: the light a path brings back from a direction.
     Vec3 indirect_light(Vec3 start, Vec3 start_dir, std::uint32_t& noise, float texel_size) const {
         Vec3 position = start;
         Vec3 ray_dir = start_dir;
@@ -1314,7 +1242,6 @@ private:
             const Bvh::Result hit =
                 trace(position + (ray_dir * settings_.bias), position + (ray_dir * world_size_));
             if (hit.hit == Hit::Miss) {
-                // The environment's color, and no more bounces.
                 light = light + mul(throughput, environment_color(ray_dir));
                 break;
             }
@@ -1344,14 +1271,12 @@ private:
                     if (transparency_rays_left <= 0) {
                         break;
                     }
-                    // Through the surface, or off it.
                     const float pa = alpha * alpha;
                     if (randomize(noise) > pa) {
                         normal = prev_normal;
                     }
                     position = position + (normal * settings_.bias);
                 }
-                // Russian roulette ends paths early, by how much light they still carry.
                 const float p = max3(throughput);
                 if (randomize(noise) > p) {
                     break;
@@ -1360,7 +1285,6 @@ private:
                 ray_dir = ray_dir_from_normal(normal, noise);
                 continue;
             }
-            // A back face: only light through it, and its own glow.
             --transparency_rays_left;
             --depth;
             if (transparency_rays_left <= 0) {
@@ -1378,7 +1302,6 @@ private:
         return light;
     }
 
-    // MODE_BOUNCE_LIGHT, in passes of rays_per_pass rays, each seeded afresh.
     void bounce_light() {
         const std::uint32_t ray_count = settings_.rays;
         const std::uint32_t per_pass = std::max(settings_.rays_per_pass, 1U);
@@ -1409,9 +1332,6 @@ private:
         });
     }
 
-    // MODE_LIGHT_PROBES: each probe's light as spherical harmonics, from rays in every direction,
-    // in passes of rays_per_probe_pass seeded afresh. The rays leave in the probes'
-    // space, turned into the world's, so the harmonics are kept in the probes' space.
     std::vector<LightmapSh> light_probes() {
         const std::vector<std::array<float, 3>>& points = probes_->points;
         std::vector<LightmapSh> out(points.size());
@@ -1457,9 +1377,6 @@ private:
         return out;
     }
 
-    // MODE_DENOISE: a joint non-local means filter, each texel a weighted mean of those
-    // within denoiser_range whose neighborhoods, albedo and normals look like its own. The
-    // patches' distances are box sums here, each offset's over the whole slice at once.
     void denoise() {
         constexpr int kHalfPatch = 3;
         constexpr int kPatch = (kHalfPatch * 2) + 1;
@@ -1490,7 +1407,6 @@ private:
             const auto light = [&](int x, int y) { return rgb(accum_.fetch(slice, x, y)); };
             for (int sy = -half_search; sy <= half_search; ++sy) {
                 for (int sx = -half_search; sx <= half_search; ++sx) {
-                    // Each texel's light against the one at the offset, less the noise expected.
                     for_each(pool_, static_cast<std::size_t>(ph), [&](std::size_t row) {
                         const int y = static_cast<int>(row) - kHalfPatch;
                         for (int i = 0; i < pw; ++i) {
@@ -1553,7 +1469,7 @@ private:
             for (int y = 0; y < h; ++y) {
                 for (int x = 0; x < w; ++x) {
                     if (length(normal_.fetch(slice, x, y)) <= kEpsilon) {
-                        continue; // left as it is
+                        continue;
                     }
                     const std::size_t at =
                         (static_cast<std::size_t>(y) * static_cast<std::size_t>(w)) +
@@ -1570,8 +1486,6 @@ private:
         accum_ = std::move(out);
     }
 
-    // MODE_DILATE: an empty texel takes the nearest lit one's light, up to 4 texels away (times
-    // the supersampling), the sides before the corners at each distance.
     void dilate() {
         const int max_radius = static_cast<int>(4.0F * settings_.supersampling);
         static constexpr std::array<std::array<int, 2>, 8> kDirections{
@@ -1599,8 +1513,6 @@ private:
         accum_ = std::move(out);
     }
 
-    // lm_blendseams.glsl: across each seam, each side's texels are blended half with the other
-    // side's light, first along the seam, then in the empty texels around it, each texel once.
     void blend_seams() {
         const Layers<Rgba> source = accum_;
         static constexpr std::array<std::array<float, 2>, 9> kOffsets{{{0.0F, 0.0F},
@@ -1637,7 +1549,6 @@ private:
             const auto lines = [&](const std::array<float, 2>& offset) {
                 for (std::size_t i = seam_begin; i < seam_end; ++i) {
                     const Seam& seam = seams_[i];
-                    // Each side drawn over the other: b's light on a's texels, then a's on b's.
                     const std::array<std::array<std::uint32_t, 2>, 2> src{seam.b, seam.a};
                     const std::array<std::array<std::uint32_t, 2>, 2> dst{seam.a, seam.b};
                     for (std::size_t side = 0; side < 2; ++side) {
@@ -1669,13 +1580,12 @@ private:
                 }
             };
             lines(kOffsets[0]);
-            // The triangles mask their insides, which the lines around the seams leave alone.
             for (std::size_t i = triangle_begin; i < triangle_end; ++i) {
                 const Triangle& t = triangles_[i];
                 const std::array<Point2, 3> s{raster_texel(t.indices[0]),
                                               raster_texel(t.indices[1]),
                                               raster_texel(t.indices[2])};
-                fill_triangle(s, accum_.width, accum_.height, [&](int x, int y, Vec3 /*w*/) {
+                fill_triangle(s, accum_.width, accum_.height, [&](int x, int y, Vec3 ) {
                     drawn[(static_cast<std::size_t>(y) * static_cast<std::size_t>(accum_.width)) +
                           static_cast<std::size_t>(x)] = true;
                 });
@@ -1688,8 +1598,6 @@ private:
         }
     }
 
-    // The texels as the .hdr file holds them, shrunk by the supersampling,
-    // and each mesh's place.
     void finish(LightmapBake& out) {
         const int w = accum_.width;
         const int h = accum_.height;
@@ -1704,7 +1612,6 @@ private:
                               0.0F);
         for (int slice = 0; slice < accum_.slices; ++slice) {
             for (int y = 0; y < th; ++y) {
-                // The source texels whose centers fall in this one.
                 const int y0 = (y * h) / th;
                 const int y1 = std::max(y0 + 1, ((y + 1) * h) / th);
                 for (int x = 0; x < tw; ++x) {
@@ -1780,7 +1687,7 @@ private:
     Layers<Rgba> accum_;
 };
 
-} // namespace
+}
 
 Result<LightmapBake> bake_lightmap(const std::vector<LightmapMesh>& meshes,
                                    const std::vector<LightmapLight>& lights,
@@ -1791,4 +1698,4 @@ Result<LightmapBake> bake_lightmap(const std::vector<LightmapMesh>& meshes,
     return baker.bake(meshes, lights, environment, probes);
 }
 
-} // namespace slash::scene3d
+}

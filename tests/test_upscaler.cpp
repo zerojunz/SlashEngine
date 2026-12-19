@@ -40,7 +40,6 @@ std::vector<Vertex2D> rect(float width, float height) {
     return {top_left, top_right, bottom_left, top_right, bottom_right, bottom_left};
 }
 
-// An 8x8 picture with a diagonal edge between dark and light, and one green texel.
 constexpr std::uint32_t kSize = 8;
 std::vector<std::uint8_t> picture() {
     std::vector<std::uint8_t> pixels;
@@ -61,7 +60,6 @@ std::vector<std::uint8_t> picture() {
 
 using Rgb = std::array<float, 3>;
 
-// AMD's FsrEasuF and FsrRcasF (ffx_fsr1.h, 32-bit) on the CPU, to check the shaders against.
 struct Reference {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
@@ -204,7 +202,6 @@ Rgb rcas(const Reference& in, int x, int y, float sharpness) {
         const float mx4 = std::max({b[ch], d[ch], f[ch], h[ch]});
         const float hit_min = std::min(mn4, e[ch]) / (4.0F * mx4);
         const float hit_max = (1.0F - std::max(mx4, e[ch])) / (4.0F * mn4 - 4.0F);
-        // A GPU's max leaves out the NaN 0/0 makes, as the shader does.
         float channel = std::max(-hit_min, hit_max);
         if (std::isnan(hit_min)) {
             channel = hit_max;
@@ -226,8 +223,6 @@ float to_unorm(float value) {
     return std::round(std::clamp(value, 0.0F, 1.0F) * 255.0F) / 255.0F;
 }
 
-// The picture scaled to out_size by EASU, stored in 8 bits as the device's texture is, then
-// sharpened by RCAS.
 Reference fsr_reference(std::uint32_t out_size, float sharpness_stops) {
     Reference in{.width = kSize, .height = kSize, .pixels = {}};
     const std::vector<std::uint8_t> pixels = picture();
@@ -256,8 +251,6 @@ Reference fsr_reference(std::uint32_t out_size, float sharpness_stops) {
     return out;
 }
 
-// The picture drawn into an upscaler's input at 8x8, scaled to out_size and drawn over a target
-// of that size.
 Image upscale(RenderDevice& device, std::string_view name, std::uint32_t out_size,
               const Scaling& scaling) {
     auto upscaler = slash::render::find_upscaler(name);
@@ -299,7 +292,6 @@ Image upscale(RenderDevice& device, std::string_view name, std::uint32_t out_siz
     return std::move(image).value();
 }
 
-// The largest difference, in 8-bit steps, between an image's colors and the reference's.
 int largest_difference(const Image& image, const Reference& reference) {
     int largest = 0;
     for (std::uint32_t y = 0; y < image.height; ++y) {
@@ -315,7 +307,7 @@ int largest_difference(const Image& image, const Reference& reference) {
     return largest;
 }
 
-} // namespace
+}
 
 TEST_CASE("upscalers are built in or added by name, and temporal ones are refused for now") {
     slash::render::clear_added_upscalers();
@@ -325,16 +317,16 @@ TEST_CASE("upscalers are built in or added by name, and temporal ones are refuse
     CHECK_FALSE(slash::render::find_upscaler("dlss").has_value());
 
     struct Copy final : slash::render::Upscaler {
-        slash::Result<TextureId> input(RenderDevice& /*device*/,
-                                       const UpscaleSize& /*size*/) override {
+        slash::Result<TextureId> input(RenderDevice& ,
+                                       const UpscaleSize& ) override {
             return TextureId::None;
         }
-        slash::Result<slash::render::UpscaleDraw> upscale(RenderDevice& /*device*/,
-                                                          const UpscaleSize& /*size*/,
-                                                          const Scaling& /*scaling*/) override {
+        slash::Result<slash::render::UpscaleDraw> upscale(RenderDevice& ,
+                                                          const UpscaleSize& ,
+                                                          const Scaling& ) override {
             return slash::render::UpscaleDraw{};
         }
-        void release(RenderDevice& /*device*/) override {}
+        void release(RenderDevice& ) override {}
     };
     const auto make = [] {
         return std::unique_ptr<slash::render::Upscaler>(std::make_unique<Copy>());
@@ -354,7 +346,6 @@ TEST_CASE("upscalers are built in or added by name, and temporal ones are refuse
                                              .make = make,
                                              .make_temporal = {}})
                     .ok());
-    // Only on the null device, standing in for a vendor's GPUs.
     REQUIRE(slash::render::add_upscaler({.name = "vendor",
                                          .temporal = false,
                                          .supports =
@@ -368,8 +359,6 @@ TEST_CASE("upscalers are built in or added by name, and temporal ones are refuse
     CHECK(slash::render::upscaler_names() ==
           std::vector<std::string>{"bilinear", "fsr", "metalfx_spatial", "vendor"});
 
-    // The choices: nothing scales at 1 with bilinear, FSR doesn't scale down, and a game's
-    // own upscaler is used where it runs.
     const auto null = slash::render::create_null_device();
     const auto software = slash::render::create_software_device();
     const auto choose = [&](const Scaling& scaling, const RenderDevice& device) {
@@ -400,8 +389,6 @@ TEST_CASE("upscalers are built in or added by name, and temporal ones are refuse
           "unknown scaling mode fsr1; expected bilinear, fsr, fsr2, fsr3, metalfx_spatial or "
           "metalfx_temporal (did you mean fsr?)");
 
-    // FSR 2 upscales a clustered-renderer frame's 3D in the device, at a scale under 1; bilinear
-    // scaling stands in for it otherwise.
     const Scaling fsr2{.mode = "fsr2", .scale = 0.5F, .fsr_sharpness = 0.2F, .upscaler = {}};
     using slash::render::RenderMethod;
     CHECK(slash::render::uses_fsr2(fsr2, RenderMethod::ForwardPlus, *software));
@@ -420,8 +407,6 @@ TEST_CASE("upscalers are built in or added by name, and temporal ones are refuse
 
 namespace {
 
-// A null device on Metal that says it has MetalFX's scalers, as an Apple GPU's does, so the
-// fallbacks can be seen without one.
 class MetalFxDevice final : public RenderDevice {
 public:
     explicit MetalFxDevice(slash::render::MetalFxSupport support)
@@ -512,7 +497,7 @@ private:
     slash::render::MetalFxSupport support_;
 };
 
-} // namespace
+}
 
 TEST_CASE("MetalFX's modes run where Metal has its scalers and fall back elsewhere") {
     using slash::render::RenderMethod;
@@ -524,14 +509,12 @@ TEST_CASE("MetalFX's modes run where Metal has its scalers and fall back elsewhe
     const MetalFxDevice both(
         {.spatial = true, .temporal = true, .min_scale = 0.5F, .max_scale = 1.0F});
 
-    // Without MetalFX, the spatial mode is FSR 1 and the temporal one FSR 2.
     CHECK(slash::render::scaling_mode_on(scaling("metalfx_spatial", 0.5F), *none) == "fsr");
     CHECK(slash::render::scaling_mode_on(scaling("metalfx_temporal", 0.5F), *none) == "fsr2");
     CHECK(slash::render::choose_upscaler(scaling("metalfx_spatial", 0.5F), *none) == "fsr");
     CHECK(slash::render::uses_fsr2(scaling("metalfx_temporal", 0.5F), RenderMethod::ForwardPlus,
                                    *none));
 
-    // With only the spatial scaler, both modes scale the world with it.
     CHECK(slash::render::scaling_mode_on(scaling("metalfx_temporal", 0.5F), spatial) ==
           "metalfx_spatial");
     CHECK(slash::render::choose_upscaler(scaling("metalfx_spatial", 0.5F), spatial) ==
@@ -540,11 +523,8 @@ TEST_CASE("MetalFX's modes run where Metal has its scalers and fall back elsewhe
           "metalfx_spatial");
     CHECK_FALSE(slash::render::uses_fsr2(scaling("metalfx_temporal", 0.5F),
                                          RenderMethod::ForwardPlus, spatial));
-    // MetalFX doesn't scale down, as FSR doesn't.
     CHECK(slash::render::choose_upscaler(scaling("metalfx_spatial", 1.5F), spatial) == "bilinear");
 
-    // The temporal scaler rebuilds the 3D world at the scales it takes, and FSR 2 does outside
-    // them.
     CHECK(slash::render::scaling_mode_on(scaling("metalfx_temporal", 0.5F), both) ==
           "metalfx_temporal");
     CHECK(slash::render::uses_fsr2(scaling("metalfx_temporal", 0.5F), RenderMethod::ForwardPlus,
@@ -554,7 +534,6 @@ TEST_CASE("MetalFX's modes run where Metal has its scalers and fall back elsewhe
                                          RenderMethod::Compatibility, both));
     CHECK(slash::render::choose_upscaler(scaling("metalfx_temporal", 0.5F), both) == "bilinear");
 
-    // The spatial scaler is an upscaler only where the device has it.
     const std::optional<slash::render::UpscalerInfo> info =
         slash::render::find_upscaler("metalfx_spatial");
     REQUIRE(info.has_value());
@@ -564,12 +543,8 @@ TEST_CASE("MetalFX's modes run where Metal has its scalers and fall back elsewhe
     }
 }
 
-// The web build of the tests (tests/web) has no shader tools.
 #ifndef __EMSCRIPTEN__
 TEST_CASE("the FSR shaders committed in engine/render/src match their HLSL") {
-    // Run "cmake --build --preset dev --target shaders" to make them again. MSL and GLSL ES are
-    // left out: SPIRV-Cross writes the same SPIR-V's numbers differently on some platforms. Tint
-    // writes WGSL the same everywhere.
     const std::string root = std::string(SLASH_TEST_DATA_DIR) + "/../..";
     const auto compile = [&](const std::string& path,
                              std::vector<slash::render::ShaderSource::Param> params) {
@@ -610,11 +585,8 @@ TEST_CASE("FSR scales up as AMD's EASU and RCAS do, on the software and GPU devi
             CAPTURE(slash::render::backend_name(device->backend()));
             const Image image = upscale(*device, "fsr", 16, scaling);
             REQUIRE(image.width == 16);
-            // The software device runs the shaders' SPIR-V on the CPU; GPUs round a little
-            // differently.
             const bool software = device->backend() == slash::render::Backend::Software;
             CHECK(largest_difference(image, reference) <= (software ? 1 : 2));
-            // Flat corners stay their color, and the alpha passes through.
             CHECK(image.pixels[0] == 30);
             CHECK(image.pixels[3] == 255);
         }
@@ -625,8 +597,6 @@ TEST_CASE("bilinear scaling stretches the render, filtered") {
     for (const auto& device : slash::test::drawing_devices()) {
         CAPTURE(slash::render::backend_name(device->backend()));
         const Image image = upscale(*device, "bilinear", 16, {});
-        // Each pixel mixes the four texels around its center: (13, 3) is 9/16 of the green
-        // texel and 7/16 of the light ones beside and below it.
         const std::size_t at = ((std::size_t{3} * 16) + 13) * 4;
         CHECK(std::abs(image.pixels[at] - 96) <= 1);
         CHECK(std::abs(image.pixels[at + 1] - 231) <= 1);

@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "slash/animation/animation.hpp"
 
@@ -178,7 +177,6 @@ json::Value schema() {
         property("number", "Plays its model's animation this many times as fast. Default 1.");
     animation["properties"]["speed"]["exclusiveMinimum"] = 0;
     animation["properties"]["speed"]["maximum"] = 10;
-    // A layer takes the fields of a creature recipe's motion entry that change bones.
     const json::Value& motion = *world::creature_motion_schema().find("additionalProperties");
     json::Value layer;
     layer["type"] = "object";
@@ -241,7 +239,6 @@ std::string number_text(double value) {
     return json::write(json::Value(value), json::Style::Compact);
 }
 
-// A JSON type name, as errors say it.
 std::string kind_of(const json::Value& value) {
     if (value.is_array()) {
         return "an array";
@@ -249,7 +246,6 @@ std::string kind_of(const json::Value& value) {
     return "a " + std::string(json::to_string(value.type()));
 }
 
-// The definition a {"$ref": "#/$defs/Name"} schema points to, or the schema itself.
 const json::Value& dereference(const json::Value& schema, const json::Object& definitions) {
     const json::Value* ref = schema.find("$ref");
     if (ref == nullptr || !ref->is_string()) {
@@ -293,19 +289,16 @@ double wrap_angle(double angle) {
     return std::fmod(std::fmod(angle + std::numbers::pi, kTau) + kTau, kTau) - std::numbers::pi;
 }
 
-// x to the power y for x of 0 or more, through slash::exp and ln so it is the same on every
-// platform.
 double pow_of(double x, double y) {
     return x <= 0.0 ? 0.0
                     : static_cast<double>(
                           slash::exp(static_cast<float>(y * slash::ln(static_cast<float>(x)))));
 }
 
-// An ease curve: the weight x, from 0 to 1, shaped by c.
 double ease(double x, double c) {
     x = std::clamp(x, 0.0, 1.0);
     if (c == 1.0) {
-        return x; // a linear key's weight is exact
+        return x;
     }
     if (c > 0.0) {
         return c < 1.0 ? 1.0 - pow_of(1.0 - x, 1.0 / c) : pow_of(x, c);
@@ -323,8 +316,6 @@ double lerp(double a, double b, double t) {
     return a + ((b - a) * t);
 }
 
-// A Catmull-Rom curve through pre, from, to and post at times pre_t, 0, to_t and post_t, found
-// with the Barry-Goldman pyramid, so uneven gaps between keys keep the speed smooth.
 double cubic(double pre, double from, double to, double post, double weight, double to_t,
              double pre_t, double post_t) {
     const double t = to_t * weight;
@@ -336,8 +327,6 @@ double cubic(double pre, double from, double to, double post, double weight, dou
     return lerp(b1, b2, to_t == 0.0 ? 0.5 : t / to_t);
 }
 
-// One coordinate of a bezier interpolation: the point at t on the cubic curve from
-// start to end with controls a and b.
 double bezier_point(double start, double a, double b, double end, double t) {
     const double omt = 1.0 - t;
     const double omt2 = omt * omt;
@@ -347,9 +336,6 @@ double bezier_point(double start, double a, double b, double end, double t) {
     return (start * omt3) + (a * omt2 * t * 3.0) + (b * omt * t2 * 3.0) + (end * t3);
 }
 
-// A bezier track's value at a time: the curve
-// from the key at or before it toward the next, its out handle and the next key's in handle as
-// controls, found at the time by ten halvings of the curve's parameter.
 json::Value bezier_value(const std::vector<Key>& keys, double time) {
     const auto value_at = [&](std::size_t i) {
         return keys[i].value.is_number() ? keys[i].value.as_double() : 0.0;
@@ -357,7 +343,6 @@ json::Value bezier_value(const std::vector<Key>& keys, double time) {
     if (keys.size() == 1) {
         return value_at(0);
     }
-    // The key at the time, else the last before it.
     std::size_t idx = keys.size();
     for (std::size_t i = 0; i < keys.size(); ++i) {
         if (detail::is_equal_approx(time, keys[i].time)) {
@@ -402,7 +387,6 @@ json::Value bezier_value(const std::vector<Key>& keys, double time) {
     return low_pos[1] + ((high_pos[1] - low_pos[1]) * c);
 }
 
-// The numbers in a numeric value: one, or an array's.
 std::vector<double> numbers_of(const json::Value& value) {
     if (value.is_number()) {
         return {value.as_double()};
@@ -427,7 +411,6 @@ json::Value value_of(const std::vector<double>& numbers, bool array) {
     return out;
 }
 
-// Checks a document the schema accepted, collecting every error.
 class Checker {
 public:
     Checker(const json::Value& doc, const world::ComponentRegistry* components)
@@ -486,8 +469,6 @@ private:
         if (tracks == nullptr) {
             return;
         }
-        // Keys past an animation's length are wrong, but a model animation's length isn't known
-        // until its file is read.
         const double end =
             length != nullptr ? length->as_double() : std::numeric_limits<double>::infinity();
         if (const json::Value* markers = animation.find("markers"); markers != nullptr) {
@@ -726,7 +707,6 @@ private:
         }
     }
 
-    // Whether a path has the form of a value track's, failing it if not.
     bool check_path_form(const std::string& path, const std::string& at) {
         const std::size_t slash = path.find('/');
         if (slash == std::string::npos || slash == 0 || slash + 1 == path.size() ||
@@ -739,7 +719,6 @@ private:
         return true;
     }
 
-    // Whether no other track sets a path on the same entity, failing it if one does.
     void check_unique_path(const json::Value& track, const std::string& path, const std::string& at,
                            std::set<std::string, std::less<>>& paths) {
         const json::Value* on = track.find("target");
@@ -838,13 +817,11 @@ private:
                     fail(key_at + error.path, std::move(error.message));
                 }
             }
-            // A value the field doesn't take says enough.
             values_ok = values_ok && errors_.size() == before;
         }
         if (!values_ok) {
             return;
         }
-        // Values that change smoothly must be numbers, or arrays of numbers of one length.
         const json::Value* update = track.find("update");
         const std::string mode = update != nullptr ? update->as_string() : "auto";
         const json::Value* interpolation = track.find("interpolation");
@@ -884,7 +861,6 @@ Interpolation parse_interpolation(std::string_view name) {
     return static_cast<Interpolation>(index_of(kInterpolations, name));
 }
 
-// A node track as a model animation's track of a node.
 scene3d::NodeTrack node_track(const Track& track, std::size_t node) {
     scene3d::NodeTrack out;
     out.node = node;
@@ -914,7 +890,7 @@ scene3d::NodeTrack node_track(const Track& track, std::size_t node) {
     return out;
 }
 
-} // namespace
+}
 
 std::string_view loop_mode_name(LoopMode mode) {
     return kLoopModes.at(static_cast<std::size_t>(mode));
@@ -1010,11 +986,9 @@ AnimationLibrary model_library(const scene3d::Model& model, std::string_view pat
 
 namespace {
 
-// Keys a second a layered animation is baked at, and the most it gets.
 constexpr double kLayerKeysPerSecond = 60.0;
 constexpr std::size_t kMaxLayerKeys = 2400;
 
-// A unit quaternion's turn times s: the same axis, s times the angle (the shorter way round).
 Quat scale_turn(Quat q, float s) {
     if (q.w < 0.0F) {
         q = {-q.x, -q.y, -q.z, -q.w};
@@ -1045,8 +1019,6 @@ std::string no_bone(const scene3d::Model& model, const ModelClip& from, std::str
     return message;
 }
 
-// Bakes an animation's speed and layers over its model's animation into Animation::layered: each
-// node the animation or a layer moves keyed kLayerKeysPerSecond times a second.
 Result<void> bake_layers(Animation& animation, const scene3d::Model& model,
                          const scene3d::ModelAnimation& clip) {
     animation.layered = nullptr;
@@ -1109,8 +1081,6 @@ Result<void> bake_layers(Animation& animation, const scene3d::Model& model,
                 tracks.at(static_cast<std::size_t>(track.property)) = &track;
             }
         }
-        // How the layers change this bone: its turns and moves scaled, cycles later, and turns
-        // held or waved after.
         float scale = 1.0F;
         float shift = 0.0F;
         for (const AnimationLayer& layer : animation.layers) {
@@ -1128,7 +1098,6 @@ Result<void> bake_layers(Animation& animation, const scene3d::Model& model,
         scene3d::NodeTrack rotation;
         rotation.node = n;
         rotation.property = scene3d::NodeProperty::Rotation;
-        // Keys every 60th of a second, and where its own keys fall, so no turn is cut short.
         std::vector<double> key_times;
         for (std::size_t k = 0; k <= keys; ++k) {
             key_times.push_back(length * static_cast<double>(k) / static_cast<double>(keys));
@@ -1158,7 +1127,6 @@ Result<void> bake_layers(Animation& animation, const scene3d::Model& model,
         const auto close = [](double a, double b) { return b - a < 1e-6; };
         key_times.erase(std::unique(key_times.begin(), key_times.end(), close), key_times.end());
         for (const double time : key_times) {
-            // Cycles of its model's animation played by now, and where this bone is in them.
             const double played = base > 0.0 ? time * animation.speed / base : 0.0;
             double cycle = played + shift;
             cycle = clip.loop ? cycle - std::floor(cycle) : std::clamp(cycle, 0.0, 1.0);
@@ -1226,7 +1194,7 @@ Result<void> bake_layers(Animation& animation, const scene3d::Model& model,
     return {};
 }
 
-} // namespace
+}
 
 Result<void> resolve_clip(Animation& animation, const scene3d::Model& model) {
     const auto found = std::ranges::find(model.animations, animation.from.animation,
@@ -1277,7 +1245,6 @@ Vec3 axis_named(std::string_view name) {
     return {1.0F, 0.0F, 0.0F};
 }
 
-// A layer as the schema has checked it.
 AnimationLayer read_layer(const json::Value& doc) {
     AnimationLayer layer;
     layer.name = doc.find("name")->as_string();
@@ -1305,7 +1272,7 @@ AnimationLayer read_layer(const json::Value& doc) {
     return layer;
 }
 
-} // namespace
+}
 
 Result<AnimationLibrary> parse_animation_library(const json::Value& doc) {
     const std::vector<json::ValidationError> errors = validate_animation_library(doc);
@@ -1433,7 +1400,6 @@ std::vector<json::ValidationError> check_players(const json::Value& as_written,
         return errors;
     }
     detail::CheckedFiles files(reader);
-    // Node tracks move the nodes of the model the entity draws.
     const auto check_nodes = [&](const json::Value& components, const AnimationLibrary& library,
                                  const std::string& path, const std::string& at, bool extends) {
         std::set<std::string, std::less<>> moved;
@@ -1459,7 +1425,7 @@ std::vector<json::ValidationError> check_players(const json::Value& as_written,
         }
         const Result<scene3d::Model>& model = files.model(mesh->as_string());
         if (!model) {
-            return; // the Model3D's own check says why
+            return;
         }
         std::vector<std::string_view> names;
         names.reserve(model.value().nodes.size());
@@ -1485,7 +1451,6 @@ std::vector<json::ValidationError> check_players(const json::Value& as_written,
         if (player == nullptr || !player->is_object()) {
             return;
         }
-        // A player whose library comes from a prefab or an instanced scene is checked there.
         const json::Value* library_path = player->find("library");
         if (library_path == nullptr || !library_path->is_string() ||
             library_path->as_string().empty()) {
@@ -1580,7 +1545,6 @@ Result<Target> resolve_target(std::string_view path, const world::ComponentRegis
         }
         return make_error(ErrorCode::NotFound, std::move(message));
     }
-    // A path may name the component and its field by their old names.
     parts[0] = std::string(target.component->name());
     parts[1] = std::string(world::current_field_name(parts[0], parts[1]));
     const auto fields = target.component->fields();
@@ -1633,7 +1597,6 @@ Result<Target> resolve_target(std::string_view path, const world::ComponentRegis
             next = properties.find(part)->second;
         } else if (type == "object" && current.find("additionalProperties") != nullptr &&
                    current.find("additionalProperties")->is_object()) {
-            // A map's value by its key, as Model3D/blend_shapes/smile.
             target.part.push_back(part);
             next = *current.find("additionalProperties");
         } else {
@@ -1668,7 +1631,6 @@ json::Value sample(const Animation& animation, const Track& track, double time, 
     time = std::clamp(time, 0.0, length);
     const bool wrap = animation.loop != LoopMode::None && track.loop_wrap && keys.size() > 1;
     const std::size_t count = keys.size();
-    // The keys at or before the time.
     const auto before =
         static_cast<std::size_t>(std::ranges::upper_bound(keys, time, std::less<>{},
                                                           [](const Key& key) { return key.time; }) -
@@ -1679,9 +1641,6 @@ json::Value sample(const Animation& animation, const Track& track, double time, 
         }
         return keys[before - 1].value;
     }
-    // The keys either side of the time, a and b, and their times on the same clock: before the
-    // first key of a wrapping track, a is the last key a loop earlier; after its last key, b is
-    // the first key a loop later.
     std::size_t a = before - 1;
     std::size_t b = before;
     double a_time = 0.0;
@@ -1734,8 +1693,6 @@ json::Value sample(const Animation& animation, const Track& track, double time, 
         }
         return value_of(out, from.value.is_array());
     }
-    // The keys before a and after b, round the loop for a wrapping track. At the ends of one
-    // that doesn't wrap, a and b stand in for them, so the curve flattens there.
     const double a_shift = a_time - keys[a].time;
     const double b_shift = b_time - keys[b].time;
     std::vector<double> pre = start;
@@ -1828,4 +1785,4 @@ void make_current_camera(world::World& world, entt::entity camera) {
     }
 }
 
-} // namespace slash::animation
+}

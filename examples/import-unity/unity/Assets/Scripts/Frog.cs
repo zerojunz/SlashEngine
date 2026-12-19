@@ -1,6 +1,5 @@
 using UnityEngine;
 
-// The player: walks, hops onto lily pads and croaks when it jumps.
 [RequireComponent(typeof(Rigidbody2D))]
 public class Frog : MonoBehaviour
 {

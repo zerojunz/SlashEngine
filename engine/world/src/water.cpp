@@ -128,7 +128,6 @@ struct WaterCache {
 };
 using WaterCacheHolder = std::shared_ptr<WaterCache>;
 
-// What one body of water keeps between ticks, by entity ID.
 struct WaterState {
     std::vector<WaterRipple> ripples;
     std::string ground_key;
@@ -136,8 +135,8 @@ struct WaterState {
     int ground_columns = 0;
     int ground_rows = 0;
     float ground_cell = 0.0F;
-    std::map<std::string, bool, std::less<>> under;  // bodies by ID: whether under the surface
-    std::map<std::string, double, std::less<>> wake; // when each last left a wake
+    std::map<std::string, bool, std::less<>> under;
+    std::map<std::string, double, std::less<>> wake;
 };
 
 struct WaterStore {
@@ -168,7 +167,6 @@ Vec4 color_of(const json::Value* value, Vec4 fallback) {
     return {at(0, fallback.x), at(1, fallback.y), at(2, fallback.z), at(3, 1.0F)};
 }
 
-// A direction from [x, z] (or [x]), made unit; fallback where it has no length.
 Vec2f direction_of(const json::Value* value, Vec2f fallback, bool flat) {
     if (value == nullptr || !value->is_array() || value->as_array().empty()) {
         return fallback;
@@ -180,9 +178,6 @@ Vec2f direction_of(const json::Value* value, Vec2f fallback, bool flat) {
     return n > 1e-6F ? Vec2f{x / n, z / n} : fallback;
 }
 
-// The waves a wind raises: a Pierson-Moskowitz sea's peak (omega_p = 0.877 g / U) and
-// significant height (Hs = 0.21 U^2 / g), shared out over count waves round the peak, longer
-// ones taller, each turned from the wind by up to spread.
 void raise_waves(WaterRecipe& out, const json::Value& wind) {
     const float g = water_gravity(out);
     const float speed = number(wind.find("speed"), out.flat ? 300.0F : 6.0F);
@@ -210,7 +205,6 @@ void raise_waves(WaterRecipe& out, const json::Value& wind) {
         weights.push_back(factor * factor);
         total += factor * factor;
     }
-    // Hs = 4 sqrt(m0) and m0 = sum(a^2) / 2, so the amplitudes' squares sum to Hs^2 / 8.
     const float energy = significant * significant / 8.0F;
     for (std::size_t i = 0; i < count && out.waves.size() < kMaxWaterWaves; ++i) {
         const auto salt = static_cast<std::uint32_t>(i) * 0x85EBCA77U;
@@ -263,12 +257,11 @@ void warn_once(World& world, std::string_view id, const std::string& message) {
     }
 }
 
-// The rest level, the area's local place and the river's direction at a world point.
 struct Spot {
     bool inside = false;
-    Vec2f local;       // in the area's space (x, z; x in 2D)
-    float rest = 0.0F; // the surface's height at rest: world y (y down in 2D)
-    Vec3f flow;        // the river's or current's velocity there
+    Vec2f local;
+    float rest = 0.0F;
+    Vec3f flow;
     float depth = std::numeric_limits<float>::infinity();
 };
 
@@ -303,7 +296,6 @@ float ground_at(const WaterBody& body, Vec2f local) {
             weight += weights.at(c);
         }
     }
-    // Ground under only some corners is ground's edge; under none is none.
     return weight > 1e-4F ? sum / weight : std::numeric_limits<float>::quiet_NaN();
 }
 
@@ -327,7 +319,6 @@ Spot spot_of(const WaterBody& body, Vec3f point) {
     const Vec3 local = body.inverse.apply(Vec3{point.x, point.y, point.z});
     out.local = {to_float(local.x), to_float(local.z)};
     if (recipe.kind == WaterRecipe::Kind::River) {
-        // The nearest bit of the river's middle.
         float best = std::numeric_limits<float>::infinity();
         Vec3f middle;
         Vec2f along_dir;
@@ -351,7 +342,6 @@ Spot spot_of(const WaterBody& body, Vec3f point) {
                 const float len = std::sqrt(len2);
                 along_dir = len > 1e-6F ? Vec2f{dx / len, dz / len} : Vec2f{1.0F, 0.0F};
                 lateral = std::sqrt(d2);
-                // Past either end of the river is out of it.
                 within = (i != 0 || raw >= 0.0F) && (i + 2 != body.river.size() || raw <= 1.0F);
             }
         }
@@ -378,16 +368,15 @@ Spot spot_of(const WaterBody& body, Vec3f point) {
     return out;
 }
 
-// The waves' sums at a point at rest, in the area's space (x, z; x in 2D).
 struct WaveSums {
-    Vec2f shift; // sideways displacement
+    Vec2f shift;
     float height = 0.0F;
     float sxx = 0.0F;
     float szz = 0.0F;
     float sxz = 0.0F;
     float gx = 0.0F;
     float gz = 0.0F;
-    Vec3f velocity; // x, up, z
+    Vec3f velocity;
 };
 
 WaveSums wave_sums(const WaterRecipe& recipe, Vec2f at, float depth, double time,
@@ -397,13 +386,11 @@ WaveSums wave_sums(const WaterRecipe& recipe, Vec2f at, float depth, double time
     for (const WaterWave& wave : recipe.waves) {
         const float k = kTau / wave.wavelength;
         const float omega = water_wave_frequency(recipe, wave);
-        // Waves shrink as the water shoals under them.
         const float shoal =
             std::isfinite(depth) ? std::clamp(depth / (0.3F * wave.wavelength), 0.1F, 1.0F) : 1.0F;
         const float a = wave.amplitude * shoal;
         const float h = wave.steepness * std::min(a, 1.0F / (k * count));
         const Vec2f d = wave.direction;
-        // The phase in whole cycles kept small, so float holds it far from the start.
         const double cycles = static_cast<double>(omega) * time / static_cast<double>(kTau);
         const auto turned = static_cast<float>(cycles - std::floor(cycles)) * kTau;
         const float theta = (k * ((d.x * at.x) + (d.y * at.y))) - turned + wave.phase;
@@ -425,7 +412,6 @@ WaveSums wave_sums(const WaterRecipe& recipe, Vec2f at, float depth, double time
     return out;
 }
 
-// The rest place under a point: x0 with x0 + shift(x0) = x, by fixed-point iteration.
 Vec2f invert(const WaterRecipe& recipe, Vec2f at, float depth, double time) {
     Vec2f x0 = at;
     for (int i = 0; i < 5; ++i) {
@@ -435,8 +421,6 @@ Vec2f invert(const WaterRecipe& recipe, Vec2f at, float depth, double time) {
     return x0;
 }
 
-// The ripples' height at a world point (x, z; x in 2D), with its slope and the foam steep rings
-// make.
 struct RippleSum {
     float height = 0.0F;
     float dx = 0.0F;
@@ -468,7 +452,6 @@ RippleSum ripples_at(const WaterBody& body, Vec2f at, double time) {
         if (std::abs(u) > 3.0F) {
             continue;
         }
-        // A ring spreads its height round itself as it grows; a 2D one runs both ways as is.
         const float spread = body.flat ? 1.0F : 1.0F / (1.0F + (radius / lambda));
         const float bell = slash::exp(-(u * u));
         const float amp = envelope * spread * bell;
@@ -489,8 +472,6 @@ Vec3f normalize(Vec3f v) {
     return n > 1e-9F ? v * (1.0F / n) : Vec3f{0.0F, 1.0F, 0.0F};
 }
 
-// The point in the waves' space: the area's for lakes and oceans, carried back by the current,
-// the world's x and z for rivers (their current carries the water, not the waves' pattern).
 Vec2f wave_space(const WaterBody& body, const Spot& spot, Vec3f point, double time) {
     const WaterRecipe& recipe = *body.recipe;
     if (!body.flat && recipe.kind == WaterRecipe::Kind::River) {
@@ -523,20 +504,17 @@ std::string body_key(const WaterBody& body, int columns, int rows, float cell) {
     return key;
 }
 
-// Measures the ground under a body's area, or takes what was measured for the same placing.
 void fill_ground(const World& world, World* writable, WaterBody& body, bool measure) {
     const WaterRecipe& recipe = *body.recipe;
     if (body.half.x <= 0.0F || (!body.flat && body.half.y <= 0.0F)) {
         return;
     }
-    // Cells of the drawn spacing, at most 128 along a side.
     const float longest = std::max(body.half.x, body.flat ? 0.0F : body.half.y) * 2.0F;
     const float cell = std::max(recipe.spacing, longest / 128.0F);
     const int columns = static_cast<int>(std::ceil(body.half.x * 2.0F / cell)) + 1;
     const int rows = body.flat ? 1 : static_cast<int>(std::ceil(body.half.y * 2.0F / cell)) + 1;
     const std::string key = body_key(body, columns, rows, cell);
     if (writable == nullptr || !measure) {
-        // Only what was measured for this placing.
         const WaterStore* store = find_store(world);
         if (store == nullptr) {
             return;
@@ -563,7 +541,6 @@ void fill_ground(const World& world, World* writable, WaterBody& body, bool meas
         state.ground_columns = columns;
         state.ground_rows = rows;
         state.ground_cell = cell;
-        // From a little over the surface, as deep as the water could be seen to be.
         const float lift = body.flat ? 4.0F : 0.5F;
         const float reach =
             body.flat ? body.half.y + (2.0F * lift) : std::max(recipe.clarity * 4.0F, 20.0F);
@@ -679,7 +656,6 @@ std::optional<WaterBody> make_body(const World& world, World* writable, entt::en
             }
             return std::nullopt;
         }
-        // The area is the river's bounds, in the world's axes round their middle.
         Vec3f low = body.river.front();
         Vec3f high = low;
         for (const Vec3f& p : body.river) {
@@ -702,7 +678,6 @@ std::optional<WaterBody> make_body(const World& world, World* writable, entt::en
     return body;
 }
 
-// Leaves a ring, adding to one started close by just before.
 void ring(WaterState& state, const WaterRecipe& recipe, Vec2f at, double time, float strength) {
     if (strength <= 0.0F) {
         return;
@@ -734,14 +709,12 @@ void run_body(World& world, WaterBody& body, const std::vector<Mover>& movers, d
     WaterState& state = store.waters[body.id];
     const WaterRecipe& recipe = *body.recipe;
     const float unit_length = body.flat ? 100.0F : 1.0F;
-    // Rings die away.
     const float lambda = recipe.ripple_wavelength;
     std::erase_if(state.ripples, [&](const WaterRipple& ripple) {
         const auto age = static_cast<float>(time - ripple.born);
         return ripple.strength * slash::exp(-recipe.ripple_decay * age) < 1e-4F * lambda ||
                age > 60.0F;
     });
-    // Bodies ring where they go in and come out, and leave wakes as they move through it.
     for (const Mover& mover : movers) {
         const WaterSample sample = sample_water(body, mover.at, time, false);
         if (!sample.inside) {
@@ -749,9 +722,6 @@ void run_body(World& world, WaterBody& body, const std::vector<Mover>& movers, d
             continue;
         }
         const float up = body.flat ? sample.height - mover.at.y : mover.at.y - sample.height;
-        // Above the surface is positive. A body goes in when its middle goes under, and comes out
-        // when it is a quarter of a meter (25 px) clear, so one floating with its middle just over
-        // the surface, or bobbing, doesn't go in and out each wave.
         const auto known = state.under.find(mover.id);
         const bool was = known != state.under.end() && known->second;
         const bool under = was ? up < 0.25F * unit_length : up < 0.0F;
@@ -766,7 +736,6 @@ void run_body(World& world, WaterBody& body, const std::vector<Mover>& movers, d
                  recipe.splash * std::min(vertical * 0.04F, 0.4F * unit_length));
         }
         state.under[mover.id] = under;
-        // Wakes: rings every eighth of a second behind what moves along the surface.
         const float sideways = std::sqrt((mover.velocity.x * mover.velocity.x) +
                                          (body.flat ? 0.0F : mover.velocity.z * mover.velocity.z));
         const float band = unit_length;
@@ -779,7 +748,6 @@ void run_body(World& world, WaterBody& body, const std::vector<Mover>& movers, d
             }
         }
     }
-    // Liquid falling into it becomes it, ringing where it lands.
     const auto take = [&](entt::entity fluid) {
         FluidParticles* particles = fluid_particles_mut(world, fluid);
         if (particles == nullptr || particles->size() == 0) {
@@ -875,7 +843,7 @@ void run(World& world, double tick_seconds) {
     std::erase_if(store.waters, [&](const auto& entry) { return !live.contains(entry.first); });
 }
 
-} // namespace
+}
 
 bool is_water_path(std::string_view path) {
     return path.ends_with(kWaterSuffix);
@@ -1066,8 +1034,6 @@ Result<std::shared_ptr<const WaterRecipe>> load_water(const World& world, std::s
 
 namespace {
 
-// The sample of a bit of water whose waves' sums are sums, at the place it has moved to: local
-// in the area's space, at in the world (x, z; x in 2D).
 WaterSample finish(const WaterBody& body, const Spot& spot, const WaveSums& sums, Vec2f local,
                    Vec3f at, double time, bool with_ripples = true) {
     const WaterRecipe& recipe = *body.recipe;
@@ -1090,7 +1056,6 @@ WaterSample finish(const WaterBody& body, const Spot& spot, const WaveSums& sums
     }
     out.foam = foam;
     if (body.flat) {
-        // Up is -y in 2D.
         out.height = spot.rest - sums.height - ripples.height;
         out.position = {at.x, out.height, 0.0F};
         const Vec3f up = normalize(Vec3f{-(sums.gx + ripples.dx), 1.0F - sums.sxx, 0.0F});
@@ -1110,7 +1075,6 @@ WaterSample finish(const WaterBody& body, const Spot& spot, const WaveSums& sums
         out.velocity = sums.velocity + spot.flow;
         return out;
     }
-    // The waves are in the area's space; the place turns them into the world's.
     out.position = to_float(body.place.apply(Vec3{local.x, sums.height, local.y}));
     out.position.y += ripples.height;
     out.height = out.position.y;
@@ -1123,7 +1087,7 @@ WaterSample finish(const WaterBody& body, const Spot& spot, const WaveSums& sums
     return out;
 }
 
-} // namespace
+}
 
 WaterSample sample_water(const WaterBody& body, Vec3f point, double time, bool ripples) {
     if (body.recipe == nullptr) {
@@ -1164,7 +1128,6 @@ Vec4 water_color(const WaterRecipe& recipe, float depth, float foam) {
         return Vec4{a.x + ((b.x - a.x) * t), a.y + ((b.y - a.y) * t), a.z + ((b.z - a.z) * t),
                     a.w + ((b.w - a.w) * t)};
     };
-    // Shallow water fades out at the shore's edge.
     Vec4 color = mix_of(recipe.shallow, recipe.deep, share);
     if (std::isfinite(depth)) {
         color.w *= std::clamp(depth / std::max(recipe.shore_foam * 0.25F, 1e-3F), 0.0F, 1.0F);
@@ -1191,7 +1154,6 @@ std::vector<WaterBody> bodies_of(const World& world, World* writable, bool flat,
             entities.push_back(entity);
         }
     }
-    // In the order entities were made, as the registry stores them.
     std::ranges::reverse(entities);
     for (const entt::entity entity : entities) {
         if (world.id_of(entity).empty()) {
@@ -1204,7 +1166,7 @@ std::vector<WaterBody> bodies_of(const World& world, World* writable, bool flat,
     return out;
 }
 
-} // namespace
+}
 
 std::vector<WaterBody> water_bodies(World& world, bool flat, bool measure) {
     return bodies_of(world, &world, flat, measure);
@@ -1288,4 +1250,4 @@ void install_water(World& world) {
                       .priority = 959});
 }
 
-} // namespace slash::world
+}

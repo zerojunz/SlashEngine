@@ -35,7 +35,6 @@ namespace {
 
 constexpr double kTick = 1.0 / 60.0;
 
-// Files in memory; editing one gives it a new stamp, so poll() reloads it.
 struct MemoryFiles {
     std::map<std::string, std::string, std::less<>> files;
     std::map<std::string, std::int64_t, std::less<>> edits;
@@ -72,7 +71,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// A world with the built-in components and the navigation system, and the events it emits.
 struct Scene {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -107,8 +105,6 @@ struct Scene {
     }
 };
 
-// Four squares of side 4 in the x-z plane, an L from (0, 0) to (8, 8) with the corner at (8, 0):
-// a at x 0-4, b at x 4-8 and c above b at z 4-8.
 constexpr std::string_view kL = R"({"format": 1,
     "vertices": [[0, 0, 0], [4, 0, 0], [8, 0, 0], [8, 0, 4], [4, 0, 4], [0, 0, 4],
                  [8, 0, 8], [4, 0, 8]],
@@ -137,7 +133,7 @@ std::string text_of(const std::vector<V>& points) {
     return out;
 }
 
-} // namespace
+}
 
 TEST_CASE("navigation files are validated with the JSON Pointer of each error") {
     CHECK(navigation::validate_mesh(parse(kL)).empty());
@@ -162,7 +158,6 @@ TEST_CASE("navigation files are validated with the JSON Pointer of each error") 
     CHECK(flat[0].path == "/polygons/0");
     CHECK(flat[0].message == "the polygon has no area");
 
-    // Either way round is fine.
     CHECK(navigation::validate_polygon(parse(R"({"format": 1,
         "vertices": [[0, 0], [4, 0], [4, 4]], "polygons": [[0, 1, 2], [2, 1, 0]]})"))
               .empty());
@@ -194,17 +189,14 @@ TEST_CASE("paths over a navigation mesh are shaped by three postprocessings") {
         options.postprocessing = postprocessing;
         return navigation::query_path(scene.world, Vec3{1, 0, 1}, Vec3{6, 0, 7}, options);
     };
-    // The funnel pulls the path tight round the L's inner corner.
     const auto funnel = path_with(navigation::Postprocessing::CorridorFunnel);
     CHECK(text_of(funnel.points) == "(1, 0, 1) (4, 0, 4) (6, 0, 7)");
     CHECK(funnel.length == doctest::Approx(std::sqrt(18.0) + std::sqrt(13.0)));
     REQUIRE(funnel.owners.size() == 3);
     CHECK(funnel.owners[1] == floor);
     CHECK(funnel.types[1] == navigation::Segment::Region);
-    // Through the middle of each edge it crosses.
     CHECK(text_of(path_with(navigation::Postprocessing::EdgeCentered).points) ==
           "(1, 0, 1) (4, 0, 2) (6, 0, 4) (6, 0, 7)");
-    // Where it first touches each edge.
     CHECK(text_of(path_with(navigation::Postprocessing::None).points) ==
           "(1, 0, 1) (4, 0, 1) (4, 0, 4) (6, 0, 7)");
 
@@ -227,7 +219,6 @@ TEST_CASE("paths from off the map start and end at its closest points") {
     const auto closest = navigation::closest_point(scene.world, Vec3{-3, 2, 1});
     CHECK(text_of(closest.point) == "(0, 0, 1)");
     CHECK(closest.owner == floor);
-    // The cross of the polygon's first two edges, not normalized.
     CHECK(text_of(closest.normal) == "(0, 16, 0)");
     const auto above = navigation::closest_point(scene.world, Vec3{6, 3, 6});
     CHECK(text_of(above.point) == "(6, 0, 6)");
@@ -248,7 +239,6 @@ TEST_CASE("random points repeat from a seed and land on the map") {
             CHECK(text_of(point) ==
                   text_of(navigation::random_point_3d(scene.world, 1, uniformly, seed)));
             CHECK(point.y == 0.0F);
-            // In the L: x 0-8, z 0-4, or x 4-8 above that.
             const bool in_bottom = point.x >= 0 && point.x <= 8 && point.z >= 0 && point.z <= 4;
             const bool in_top = point.x >= 4 && point.x <= 8 && point.z >= 4 && point.z <= 8;
             CHECK((in_bottom || in_top));
@@ -256,7 +246,6 @@ TEST_CASE("random points repeat from a seed and land on the map") {
     }
     CHECK(text_of(navigation::random_point_3d(scene.world, 1, false, 1)) !=
           text_of(navigation::random_point_3d(scene.world, 1, false, 2)));
-    // No region on layer 2.
     CHECK(text_of(navigation::random_point_3d(scene.world, 2, true, 1)) == "(0, 0, 0)");
 }
 
@@ -270,27 +259,23 @@ TEST_CASE("regions join where edges meet or come within the edge connection marg
         "NavArea3D": {"navigation_mesh": "a.navmesh.json"}})");
     auto info = navigation::map_info(scene.world, navigation::Map::ThreeD);
     CHECK(info.regions == 2);
-    // The shared edge joins them; the path has a point where it crosses it.
     CHECK(info.edge_connections == 1);
     CHECK(info.free_edges == 6);
     CHECK(text_of(navigation::query_path(scene.world, Vec3{1, 0, 1}, Vec3{7, 0, 3}).points) ==
           "(1, 0, 1) (4, 0, 2) (7, 0, 3)");
 
-    // A gap narrower than the margin (0.25 by default) is joined by an edge connection.
     scene.world.ecs().get<world::Transform3D>(b).position = {4.2F, 0, 0};
     info = navigation::map_info(scene.world, navigation::Map::ThreeD);
     CHECK(info.edge_connections == 2);
     const auto across = navigation::query_path(scene.world, Vec3{1, 0, 1}, Vec3{7, 0, 3});
     CHECK(across.points.back().x == doctest::Approx(7));
 
-    // A wider one isn't: the path ends as close as it can get.
     scene.world.ecs().get<world::Transform3D>(b).position = {5, 0, 0};
     info = navigation::map_info(scene.world, navigation::Map::ThreeD);
     CHECK(info.edge_connections == 0);
     CHECK(text_of(navigation::query_path(scene.world, Vec3{1, 0, 1}, Vec3{7, 0, 3}).points) ==
           "(1, 0, 1) (4, 0, 3)");
 
-    // Unless the map's margin is wider, or a region turns edge connections off.
     navigation::Settings wide;
     wide.map_3d.edge_connection_margin = 1.5F;
     navigation::set_settings(scene.world, wide);
@@ -301,7 +286,6 @@ TEST_CASE("regions join where edges meet or come within the edge connection marg
 
 TEST_CASE("links carry paths between regions, and travel costs steer them") {
     Scene scene;
-    // Two rooms joined the long way round by a corridor, and a link straight across.
     scene.files.write("u.navmesh.json", R"({"format": 1,
         "vertices": [[0, 0, 0], [0, 0, 4], [4, 0, 4], [4, 0, 0], [0, 0, 8], [4, 0, 8],
                      [8, 0, 0], [8, 0, 4], [12, 0, 4], [12, 0, 0], [8, 0, 8], [12, 0, 8],
@@ -320,17 +304,14 @@ TEST_CASE("links carry paths between regions, and travel costs steer them") {
     REQUIRE(through.types.size() == 4);
     CHECK(through.types[1] == navigation::Segment::Link);
     CHECK(through.owners[1] == link);
-    // The point it leaves the link at is on the room it leads to.
     CHECK(through.types[2] == navigation::Segment::Region);
 
-    // Going through the link costs ten times its length: the corridor is cheaper.
     scene.world.ecs().get<world::NavLink3D>(link).travel_cost = 10;
     const auto round = navigation::query_path(scene.world, Vec3{2, 0, 2}, Vec3{10, 0, 2});
     CHECK(round.length > 20);
     CHECK(std::ranges::find(round.owners, link) == round.owners.end());
     scene.world.ecs().get<world::NavLink3D>(link).travel_cost = 1;
 
-    // A one-way link only goes from start to end.
     scene.world.ecs().get<world::NavLink3D>(link).bidirectional = false;
     CHECK(navigation::query_path(scene.world, Vec3{2, 0, 2}, Vec3{10, 0, 2}).length ==
           doctest::Approx(8));
@@ -363,7 +344,6 @@ TEST_CASE("navigation layers and region filters keep paths off regions") {
               navigation::query_path(scene.world, Vec3{1, 0, 1}, Vec3{7, 0, 1}, options).points) ==
           "(4, 0, 1) (7, 0, 1)");
 
-    // A disabled region is off the map.
     options.included_regions.clear();
     scene.world.ecs().get<world::NavArea3D>(b).enabled = false;
     CHECK(text_of(
@@ -391,7 +371,6 @@ TEST_CASE("the map is rebuilt only when what it is made of changes") {
     CHECK(navigation::map_info(scene.world, navigation::Map::ThreeD).iteration_id == first + 1);
     CHECK(text_of(navigation::closest_point(scene.world, Vec3{0, 0, 2}).point) == "(1, 0, 2)");
 
-    // Editing the file rebuilds the map once it reloads.
     scene.files.write("a.navmesh.json", R"({"format": 1,
         "vertices": [[0, 0, 0], [0, 0, 8], [8, 0, 8], [8, 0, 0]], "polygons": [[0, 1, 2, 3]]})");
     scene.assets.poll();
@@ -399,7 +378,6 @@ TEST_CASE("the map is rebuilt only when what it is made of changes") {
     CHECK(navigation::map_info(scene.world, navigation::Map::ThreeD).iteration_id == first + 2);
     CHECK(text_of(navigation::closest_point(scene.world, Vec3{20, 0, 2}).point) == "(9, 0, 2)");
 
-    // Files that don't load are left out and reported.
     scene.create("bad", R"({"Transform3D": {}, "NavArea3D":
         {"navigation_mesh": "missing.navmesh.json"}})");
     scene.create("wrong", R"({"Transform3D": {}, "NavArea3D":
@@ -437,7 +415,6 @@ TEST_CASE("the 2D map is in pixels and follows Transform2D") {
     CHECK(random.y >= 50);
     CHECK(random.y <= 114);
 
-    // A link on the 2D map, in the link's space.
     scene.create("jump", R"({"Transform2D": {"position": [100, 50]}, "NavLink2D":
         {"start_position": [10, 10], "end_position": [10, 300]}})");
     scene.create("roof", R"({"Transform2D": {"position": [100, 340]},
@@ -458,7 +435,6 @@ TEST_CASE("an agent follows its path and emits its signals as events") {
     CHECK(navigation::is_target_reachable(scene.world, walker));
     CHECK(text_of(navigation::final_position_3d(scene.world, walker)) == "(6, 0, 7)");
     CHECK(navigation::distance_to_target(scene.world, walker) == doctest::Approx(std::sqrt(61.0)));
-    // The first point of the path is where it stands, so it heads for the corner.
     CHECK(text_of(navigation::next_path_position_3d(scene.world, walker)) == "(4, 0, 4)");
     navigation::AgentInfo info = navigation::agent_info(scene.world, walker);
     CHECK(info.target_submitted);
@@ -490,7 +466,6 @@ TEST_CASE("an agent follows its path and emits its signals as events") {
     }
     CHECK(waypoints[1] == R"({"owner":"floor","position":[4.0,0.0,4.0],"type":"region"})");
 
-    // A new target starts it again.
     scene.events.clear();
     navigation::set_target_position(scene.world, walker, Vec3{1, 0, 3});
     CHECK(!navigation::is_navigation_finished(scene.world, walker));
@@ -592,12 +567,9 @@ TEST_CASE("navigation settings come from project.json's navigation_2d and naviga
                .empty());
 }
 
-// ---- Baking
 
 namespace {
 
-// A 10 by 10 static floor whose top is at y 0, and a 1 by 3 by 1 pillar mesh standing on it at
-// (2, 2), both under a region.
 entt::entity floor_and_pillar(Scene& scene) {
     scene.create("floor", R"({"Transform3D": {"position": [0, -0.5, 0]}, "StaticBody3D": {},
                               "Collider3D": {"size": [10, 1, 10]}})");
@@ -629,7 +601,6 @@ T highest(const std::vector<V>& points, T V::*axis) {
     return out;
 }
 
-// The area a 2D bake's polygons cover.
 double area(const navigation::NavigationPolygon& polygon) {
     double out = 0.0;
     for (const std::vector<int>& indices : polygon.polygons) {
@@ -651,7 +622,7 @@ navigation::NavigationPolygon square_outline(float size) {
     return settings;
 }
 
-} // namespace
+}
 
 TEST_CASE("a 3D bake finds the walkable floor around what stands on it") {
     Scene scene;
@@ -661,26 +632,22 @@ TEST_CASE("a 3D bake finds the walkable floor around what stands on it") {
     const navigation::SourceGeometry3D geometry =
         navigation::parse_source_geometry(scene.world, scene.assets, level, settings, &warnings);
     CHECK(warnings.empty());
-    CHECK(triangles(geometry) == 24); // the floor's box and the pillar's mesh, 12 each
+    CHECK(triangles(geometry) == 24);
 
     auto baked = navigation::bake(settings, geometry, &warnings);
     REQUIRE(baked.ok());
     CHECK(warnings.empty());
     const navigation::NavigationMesh& mesh = baked.value();
     CHECK(mesh.polygons.size() == 11);
-    // The floor's top, raised a cell as Recast's detail mesh raises it and to the top of the
-    // cell it rasterizes into, shrunk by agent_radius: 4.5 from the middle.
     CHECK(lowest(mesh.vertices, &Vec3::y) == 0.5F);
     CHECK(highest(mesh.vertices, &Vec3::y) == 0.5F);
     CHECK(lowest(mesh.vertices, &Vec3::x) == -4.5F);
     CHECK(highest(mesh.vertices, &Vec3::x) == 4.5F);
     CHECK(lowest(mesh.vertices, &Vec3::z) == -4.5F);
     CHECK(highest(mesh.vertices, &Vec3::z) == 4.5F);
-    // Nothing within agent_radius of the pillar, which spans 1.5 to 2.5.
     for (const Vec3 vertex : mesh.vertices) {
         CHECK_FALSE((vertex.x > 1.0F && vertex.x < 3.0F && vertex.z > 1.0F && vertex.z < 3.0F));
     }
-    // The file it makes loads, and paths go round the pillar.
     const json::Value doc = navigation::with_polygons(nullptr, mesh);
     CHECK(navigation::validate_mesh(doc).empty());
     scene.files.write("level.navmesh.json", json::write(doc));
@@ -688,7 +655,6 @@ TEST_CASE("a 3D bake finds the walkable floor around what stands on it") {
         {"navigation_mesh": "level.navmesh.json"}})");
     const auto path =
         navigation::query_path(scene.world, Vec3{-4.0F, 0.0F, -4.0F}, Vec3{4.0F, 0.0F, 4.0F});
-    // To about six digits, as near as single- and double-precision builds agree.
     const std::vector<Vec3> want{{-4.0F, 0.5F, -4.0F},   {1.71212F, 0.5F, 0.0800866F},
                                  {3.0F, 0.5F, 1.0F},     {3.47727F, 0.5F, 2.43182F},
                                  {3.875F, 0.5F, 3.625F}, {4.0F, 0.5F, 4.0F}};
@@ -712,10 +678,8 @@ TEST_CASE("what a 3D bake takes follows the parsed geometry type and the collisi
     };
     CHECK(parsed(R"({"format": 1, "geometry_parsed_geometry_type": "mesh_instances"})") == 12);
     CHECK(parsed(R"({"format": 1, "geometry_parsed_geometry_type": "static_colliders"})") == 12);
-    CHECK(parsed(R"({"format": 1, "geometry_collision_mask": 2})") == 12); // the pillar alone
+    CHECK(parsed(R"({"format": 1, "geometry_collision_mask": 2})") == 12);
 
-    // A rigid body's shape is left out, and so is a child shape with a body of its own; a
-    // shape on a child with no body of its own is the static body's.
     scene.create("crate", R"({"Transform3D": {}, "RigidBody3D": {}, "Collider3D": {}})");
     scene.create("trigger", R"({"Transform3D": {}, "Zone3D": {}, "Collider3D": {}})");
     scene.create("rail", R"({"Transform3D": {}, "Collider3D": {"shape": "sphere"}})");
@@ -729,7 +693,6 @@ TEST_CASE("what a 3D bake takes follows the parsed geometry type and the collisi
     REQUIRE(sphere.ok());
     CHECK(triangles(geometry) == sphere.value().indices.size() / 3);
 
-    // Geometry is in the region's space, wherever the region is.
     scene.create("ground", R"({"Transform3D": {"position": [0, 3, 0], "top_level": true},
         "StaticBody3D": {}, "Collider3D": {"size": [2, 2, 2]}})");
     const entt::entity high = scene.create("high", R"({"Transform3D": {
@@ -765,7 +728,6 @@ TEST_CASE("3D bakes warn of settings that don't fit whole cells and refuse too m
     REQUIRE_FALSE(refused.ok());
     CHECK(refused.error().message.find("too many to bake") != std::string::npos);
 
-    // Only what is in filter_baking_aabb bakes: here the floor's quarter at x and z below 0.
     settings = {};
     settings.filter_baking_aabb_position = {-5.0F, -1.0F, -5.0F};
     settings.filter_baking_aabb_size = {5.0F, 2.0F, 5.0F};
@@ -775,7 +737,6 @@ TEST_CASE("3D bakes warn of settings that don't fit whole cells and refuse too m
     CHECK(highest(quarter.value().vertices, &Vec3::x) <= 0.0F);
     CHECK(highest(quarter.value().vertices, &Vec3::z) <= 0.0F);
 
-    // No geometry bakes no polygons.
     auto empty = navigation::bake(navigation::NavigationMesh{}, navigation::SourceGeometry3D{});
     REQUIRE(empty.ok());
     CHECK(empty.value().polygons.empty());
@@ -791,7 +752,7 @@ TEST_CASE("a 2D bake merges outlines, cuts out obstructions and shrinks by the a
     const navigation::SourceGeometry2D geometry =
         navigation::parse_source_geometry(scene.world, scene.assets, yard, settings);
     REQUIRE(geometry.obstruction_outlines.size() == 1);
-    CHECK(geometry.obstruction_outlines[0].size() == 12); // a circle has 12 sides
+    CHECK(geometry.obstruction_outlines[0].size() == 12);
 
     auto baked = navigation::bake(settings, geometry);
     REQUIRE(baked.ok());
@@ -800,14 +761,12 @@ TEST_CASE("a 2D bake merges outlines, cuts out obstructions and shrinks by the a
     CHECK(polygon.vertices.size() == 16);
     CHECK(lowest(polygon.vertices, &Vec2::x) == 10.0F);
     CHECK(highest(polygon.vertices, &Vec2::x) == 190.0F);
-    // The rock's 12 sides moved out by the agent's radius, the corners mitered.
     for (const Vec2 vertex : polygon.vertices) {
         CHECK(std::hypot(vertex.x - 100.0F, vertex.y - 100.0F) >= 30.0F - 0.01F);
     }
     const json::Value doc = navigation::with_polygons(nullptr, polygon);
     CHECK(navigation::validate_polygon(doc).empty());
 
-    // Triangulated instead, every polygon is a triangle over the same area.
     navigation::NavigationPolygon triangulate = settings;
     triangulate.sample_partition_type = navigation::Partition2D::Triangulate;
     auto triangles_2d = navigation::bake(triangulate, geometry);
@@ -817,7 +776,6 @@ TEST_CASE("a 2D bake merges outlines, cuts out obstructions and shrinks by the a
     }
     CHECK(area(triangles_2d.value()) == doctest::Approx(area(polygon)).epsilon(0.0001));
 
-    // Overlapping outlines merge, and with no agent radius nothing shrinks.
     navigation::NavigationPolygon two = square_outline(100.0F);
     two.outlines.push_back({{50.0F, 50.0F}, {150.0F, 50.0F}, {150.0F, 150.0F}, {50.0F, 150.0F}});
     two.agent_radius = 0.0F;
@@ -825,7 +783,6 @@ TEST_CASE("a 2D bake merges outlines, cuts out obstructions and shrinks by the a
     REQUIRE(merged.ok());
     CHECK(area(merged.value()) == doctest::Approx(17500.0));
 
-    // baking_rect clips what bakes, and border_size keeps it off the rect's edges.
     navigation::NavigationPolygon clipped = square_outline(200.0F);
     clipped.agent_radius = 0.0F;
     clipped.baking_rect_size = {100.0F, 200.0F};
@@ -835,7 +792,6 @@ TEST_CASE("a 2D bake merges outlines, cuts out obstructions and shrinks by the a
     CHECK(highest(half.value().vertices, &Vec2::x) == 95.0F);
     CHECK(area(half.value()) == doctest::Approx(90.0 * 190.0));
 
-    // A rigid body is no obstruction, nor a static body off parsed_collision_mask.
     scene.create("ball", R"({"Transform2D": {}, "RigidBody2D": {}, "Collider2D": {}})");
     scene.create("wall", R"({"Transform2D": {}, "StaticBody2D": {"collision_layer": 2},
         "PolygonCollider2D": {"polygon": [[0, 0], [10, 0], [10, 10]]}})");
@@ -864,12 +820,10 @@ TEST_CASE("baked polygons replace a file's own, keeping its settings") {
                     "outlines": [[[0, 0], [64, 0], [64, 64], [0, 64]]],
                     "vertices": [[60.0, 60.0], [4.0, 60.0], [4.0, 4.0], [60.0, 4.0]],
                     "polygons": [[0, 1, 2, 3]]})"));
-    // A new file is the format and the polygons.
     CHECK(navigation::with_polygons(nullptr, baked.value()) == parse(R"({"format": 1,
                     "vertices": [[60.0, 60.0], [4.0, 60.0], [4.0, 4.0], [60.0, 4.0]],
                     "polygons": [[0, 1, 2, 3]]})"));
 
-    // Bake settings are checked as every field is.
     const auto errors = navigation::validate_mesh(parse(R"({"format": 1,
         "sample_partition_type": "watershad", "agent_max_slope": 120})"));
     REQUIRE(errors.size() == 2);
@@ -882,7 +836,6 @@ TEST_CASE("baked polygons replace a file's own, keeping its settings") {
 
 namespace {
 
-// A 2D map of one square region, 1000 pixels a side.
 void open_field(Scene& scene) {
     scene.files.write("field.navmesh2d.json", R"({"format": 1,
         "vertices": [[0, 0], [1000, 0], [1000, 1000], [0, 1000]], "polygons": [[0, 1, 2, 3]]})");
@@ -890,7 +843,6 @@ void open_field(Scene& scene) {
         {"navigation_polygon": "field.navmesh2d.json"}})");
 }
 
-// A 3D map of one square region, 100 meters a side.
 void open_ground(Scene& scene) {
     scene.files.write("ground.navmesh.json", R"({"format": 1, "vertices": [[-50, 0, -50],
         [-50, 0, 50], [50, 0, 50], [50, 0, -50]], "polygons": [[0, 1, 2, 3]]})");
@@ -902,8 +854,6 @@ float distance(Vec2 a, Vec2 b) {
     return std::hypot(a.x - b.x, a.y - b.y);
 }
 
-// Moves 2D agents as gameplay code does: before each tick each asks to go at speed toward its
-// next path position, and after it moves at its safe velocity. Returns the closest any two came.
 float drive(Scene& scene, const std::vector<entt::entity>& agents, float speed, int ticks) {
     float closest = std::numeric_limits<float>::max();
     for (int tick = 0; tick < ticks; ++tick) {
@@ -937,7 +887,7 @@ Vec2 position_of(Scene& scene, entt::entity entity) {
     return scene.world.ecs().get<world::Transform2D>(entity).position;
 }
 
-} // namespace
+}
 
 TEST_CASE("agents with avoidance_enabled steer round each other by RVO2 avoidance") {
     const auto meet = [](bool avoid) {
@@ -956,7 +906,7 @@ TEST_CASE("agents with avoidance_enabled steer round each other by RVO2 avoidanc
         return std::pair{closest, scene.kinds("a")};
     };
     const auto [apart, kinds] = meet(true);
-    CHECK(apart >= 19.0F); // two radii of 10, less what one tick's step lets them overlap
+    CHECK(apart >= 19.0F);
     CHECK(std::count(kinds.begin(), kinds.end(), "velocity_computed") == 400);
     const auto [through, quiet] = meet(false);
     CHECK(through < 5.0F);
@@ -964,7 +914,6 @@ TEST_CASE("agents with avoidance_enabled steer round each other by RVO2 avoidanc
 }
 
 TEST_CASE("avoidance layers, masks and priorities pick whom an agent makes way for") {
-    // Whether a and b, heading at each other, each moved at anything but what it asked for.
     const auto gives_way = [](std::string_view a_fields, std::string_view b_fields) {
         Scene scene;
         open_field(scene);
@@ -989,7 +938,6 @@ TEST_CASE("avoidance layers, masks and priorities pick whom an agent makes way f
             for (const entt::entity agent : {a, b}) {
                 const Vec2 asked = scene.world.ecs().get<world::NavAgent2D>(agent).velocity;
                 const Vec2 safe = navigation::safe_velocity_2d(scene.world, agent);
-                // The tick it finishes, it stops.
                 if (!navigation::is_navigation_finished(scene.world, agent)) {
                     (agent == a ? out.first : out.second) |= distance(asked, safe) > 0.01F;
                 }
@@ -1000,17 +948,13 @@ TEST_CASE("avoidance layers, masks and priorities pick whom an agent makes way f
         return out;
     };
     CHECK(gives_way("", "") == std::pair{true, true});
-    // a looks only at layer 2 and b is on layer 1, so a goes straight and b makes way.
     CHECK(gives_way(R"(, "avoidance_mask": 2)", "") == std::pair{false, true});
     CHECK(gives_way("", R"(, "avoidance_layers": 2)") == std::pair{false, true});
-    // An agent of higher priority makes way for none of lower priority.
     CHECK(gives_way(R"(, "avoidance_priority": 0.5)", "") == std::pair{true, false});
     CHECK(gives_way("", R"(, "avoidance_priority": 0.5)") == std::pair{false, true});
 }
 
 TEST_CASE("agents keep out of obstacles' circles and outlines") {
-    // How close an agent heading along y from x 100 to 500 came to the box 280-320 by 480-520
-    // (or a circle of 20 at its middle), and where it ended.
     const auto pass = [](std::string_view obstacle, bool box, float y) {
         Scene scene;
         open_field(scene);
@@ -1034,27 +978,21 @@ TEST_CASE("agents keep out of obstacles' circles and outlines") {
         return std::pair{closest, position_of(scene, walker)};
     };
     const auto [round, round_end] = pass(R"({"radius": 20})", false, 502.0F);
-    CHECK(round >= 29.5F); // the obstacle's radius and the agent's
+    CHECK(round >= 29.5F);
     CHECK(round_end.x > 490.0F);
 
-    // Listed counterclockwise in x and y, which is clockwise on screen with y down, an outline
-    // keeps agents out: one that would clip its corner slides past it.
     constexpr std::string_view kOut =
         R"({"vertices": [[-20, -20], [20, -20], [20, 20], [-20, 20]]})";
     const auto [slid, slid_end] = pass(kOut, true, 525.0F);
     CHECK(slid >= 9.5F);
     CHECK(slid_end.x > 490.0F);
-    // Avoidance finds no way round, though: one heading straight at it stops at its edge. Bake
-    // obstacles into the navigation mesh (affect_navigation_mesh) for paths to go round them.
     const auto [stopped, stopped_end] = pass(kOut, true, 502.0F);
     CHECK(stopped >= 9.5F);
     CHECK(stopped_end.x < 271.0F);
-    // The other way round it keeps them in: one outside walks in and stays there.
     const auto [held, held_end] =
         pass(R"({"vertices": [[-20, -20], [-20, 20], [20, 20], [20, -20]]})", true, 502.0F);
     CHECK(held == 0.0F);
     CHECK(std::abs(held_end.x - 300.0F) < 20.0F);
-    // Off its layers, or with avoidance off, an obstacle is in no one's way.
     CHECK(pass(R"({"radius": 20, "avoidance_layers": 2})", false, 502.0F).first < 3.0F);
     CHECK(pass(R"({"radius": 20, "avoidance_enabled": false})", false, 502.0F).first < 3.0F);
 }
@@ -1062,14 +1000,11 @@ TEST_CASE("agents keep out of obstacles' circles and outlines") {
 namespace {
 
 struct Crossing {
-    float closest = std::numeric_limits<float>::max(); // the closest a and b came
-    bool ground_closest = true;                        // measured on the ground, else in 3D
-    std::vector<float> safe_y;                         // a's safe velocities' y, each tick
+    float closest = std::numeric_limits<float>::max();
+    bool ground_closest = true;
+    std::vector<float> safe_y;
 };
 
-// Moves 3D agents across the ground as gameplay code does, asking for speed toward each one's
-// next path position on the ground plus y_velocity, then moving at the safe velocity on the
-// ground, so they keep their height.
 Crossing cross(Scene& scene, entt::entity a, entt::entity b, float speed, float y_velocity,
                int ticks, bool ground) {
     Crossing out;
@@ -1104,8 +1039,6 @@ Crossing cross(Scene& scene, entt::entity a, entt::entity b, float speed, float 
     return out;
 }
 
-// Two 3D agents heading at each other along x, b at height b_y over the ground (its path raised
-// to it by path_height_offset), with fields added to both.
 Crossing head_on_3d(float b_y, std::string_view fields, float y_velocity = 0.0F,
                     bool ground = true) {
     Scene scene;
@@ -1122,17 +1055,14 @@ Crossing head_on_3d(float b_y, std::string_view fields, float y_velocity = 0.0F,
     return cross(scene, a, b, 2.0F, y_velocity, 360, ground);
 }
 
-} // namespace
+}
 
 TEST_CASE("3D agents avoid on the ground by elevation and height, or in 3D") {
-    // On the ground, as 3D agents avoid by default: those whose heights overlap.
-    CHECK(head_on_3d(0.0F, "").closest >= 0.95F); // two radii of 0.5
+    CHECK(head_on_3d(0.0F, "").closest >= 0.95F);
     CHECK(head_on_3d(0.5F, "").closest >= 0.95F);
-    CHECK(head_on_3d(3.0F, "").closest < 0.2F); // b is above a's height of 1
+    CHECK(head_on_3d(3.0F, "").closest < 0.2F);
     CHECK(head_on_3d(3.0F, R"(, "height": 4)").closest >= 0.95F);
 
-    // y velocity is left out of avoidance and put back after, as keep_y_velocity does (for
-    // gravity, say), or dropped.
     const Crossing kept = head_on_3d(0.0F, "", -2.0F);
     CHECK(kept.closest >= 0.95F);
     CHECK(std::all_of(kept.safe_y.begin(), kept.safe_y.end(), [](float y) { return y == -2.0F; }));
@@ -1140,7 +1070,6 @@ TEST_CASE("3D agents avoid on the ground by elevation and height, or in 3D") {
     CHECK(std::all_of(dropped.safe_y.begin(), dropped.safe_y.end(),
                       [](float y) { return y == 0.0F; }));
 
-    // With use_3d_avoidance they avoid as spheres in every direction, y included.
     const Crossing above = head_on_3d(3.0F, R"(, "use_3d_avoidance": true)", 0.0F, false);
     CHECK(above.closest >= 2.9F);
     const Crossing spheres = head_on_3d(0.5F, R"(, "use_3d_avoidance": true)", 0.0F, false);
@@ -1150,7 +1079,6 @@ TEST_CASE("3D agents avoid on the ground by elevation and height, or in 3D") {
 }
 
 TEST_CASE("avoidance velocities stop at the target, can be forced, and are saved with the world") {
-    // a and b heading at each other; positions and the safe velocities of both, each tick.
     struct Run {
         Scene scene;
         entt::entity a = entt::null;
@@ -1174,7 +1102,6 @@ TEST_CASE("avoidance velocities stop at the target, can be forced, and are saved
     };
     const auto bits = [](const std::vector<Vec2>& points) { return text_of(points); };
 
-    // The same every run.
     Run first;
     Run second;
     const std::vector<Vec2> once = first.ticks(150);
@@ -1182,7 +1109,6 @@ TEST_CASE("avoidance velocities stop at the target, can be forced, and are saved
     CHECK(text_of(navigation::agent_info(first.scene.world, first.a).safe_velocity) ==
           text_of(Vec3{once[once.size() - 2].x, once[once.size() - 2].y, 0.0F}));
 
-    // Saved and put back, avoidance carries on as it would have.
     const navigation::Snapshot saved = navigation::save(first.scene.world);
     const Vec2 at_a = position_of(first.scene, first.a);
     const Vec2 at_b = position_of(first.scene, first.b);
@@ -1192,8 +1118,6 @@ TEST_CASE("avoidance velocities stop at the target, can be forced, and are saved
     first.scene.world.ecs().get<world::Transform2D>(first.b).position = at_b;
     CHECK(bits(first.ticks(30)) == bits(on));
 
-    // A forced velocity replaces the one avoidance starts the next tick from, here as they
-    // close in on each other.
     Run unforced;
     Run forced;
     unforced.ticks(90);
@@ -1201,13 +1125,11 @@ TEST_CASE("avoidance velocities stop at the target, can be forced, and are saved
     navigation::set_velocity_forced(forced.scene.world, forced.a, Vec2{0.0F, 0.0F});
     CHECK(bits(forced.ticks(1)) != bits(unforced.ticks(1)));
 
-    // Once an agent finishes, it asks avoidance for nothing, whatever its velocity says.
     first.ticks(300);
     REQUIRE(navigation::is_navigation_finished(first.scene.world, first.a));
     first.scene.world.ecs().get<world::NavAgent2D>(first.a).velocity = {100.0F, 0.0F};
     first.scene.world.step(kTick);
     CHECK(text_of(navigation::safe_velocity_2d(first.scene.world, first.a)) == "(0, 0)");
-    // Without avoidance, its velocity is its safe velocity.
     first.scene.world.ecs().get<world::NavAgent2D>(first.a).avoidance_enabled = false;
     CHECK(text_of(navigation::safe_velocity_2d(first.scene.world, first.a)) == "(100, 0)");
 }
@@ -1233,13 +1155,10 @@ TEST_CASE("obstacles that affect the navigation mesh are cut out of 2D bakes") {
     CHECK(text_of(geometry.projected_obstructions[0].vertices) ==
           "(80, 80) (120, 80) (120, 120) (80, 120)");
     CHECK(geometry.obstruction_outlines.empty());
-    // Grown by the agent's radius, 10, as obstructions are: 180 squared less 60 squared.
     CHECK(baked_area() == doctest::Approx(28800.0));
-    // Carving, it cuts out its own shape only.
     auto& obstacle = scene.world.ecs().get<world::NavObstacle2D>(crate);
     obstacle.carve_navigation_mesh = true;
     CHECK(baked_area() == doctest::Approx(32400.0 - 1600.0));
-    // A circle is 12 sides, turned with the obstacle and scaled by its largest scale.
     obstacle.vertices.clear();
     obstacle.radius = 10.0F;
     scene.world.ecs().get<world::Transform2D>(crate).scale = {2.0F, 1.0F};
@@ -1249,7 +1168,6 @@ TEST_CASE("obstacles that affect the navigation mesh are cut out of 2D bakes") {
     CHECK(round.projected_obstructions[0].vertices.size() == 12);
     CHECK(text_of(round.projected_obstructions[0].vertices[0]) == "(120, 100)");
     CHECK(text_of(round.projected_obstructions[0].vertices[3]) == "(100, 120)");
-    // Not affecting the mesh, it is left out.
     obstacle.affect_navigation_mesh = false;
     CHECK(navigation::parse_source_geometry(scene.world, scene.assets, yard, settings)
               .projected_obstructions.empty());
@@ -1286,16 +1204,13 @@ TEST_CASE("obstacles that affect the navigation mesh are cut out of 3D bakes") {
     CHECK(geometry.projected_obstructions[0].elevation == 0.0F);
     CHECK(geometry.projected_obstructions[0].height == 2.0F);
 
-    // Marked before the walkable area shrinks by agent_radius, so it grows by it too.
     const navigation::NavigationMesh grown = bake();
     CHECK(inside(grown, 0.5F + settings.agent_radius) == 0);
-    // Carving, it is marked after, so only its own shape goes.
     scene.world.ecs().get<world::NavObstacle3D>(crate).carve_navigation_mesh = true;
     const navigation::NavigationMesh carved = bake();
     CHECK(inside(carved, 0.5F + settings.agent_radius) > 0);
     CHECK(inside(carved, 0.4F) == 0);
     CHECK(lowest(carved.vertices, &Vec3::x) == -4.5F);
-    // Above the floor's walkable top, it cuts nothing, as with affect_navigation_mesh off.
     scene.world.ecs().get<world::Transform3D>(crate).position.y = 3.0F;
     const navigation::NavigationMesh above = bake();
     scene.world.ecs().get<world::NavObstacle3D>(crate).affect_navigation_mesh = false;
@@ -1306,8 +1221,6 @@ TEST_CASE("obstacles that affect the navigation mesh are cut out of 3D bakes") {
 
 namespace {
 
-// Tiles of 32 pixels: floor walks everywhere, a wall is solid, a ledge walks on its top half and
-// water is in the second navigation layer, whose regions are in navigation layer 2.
 constexpr std::string_view kTiles = R"({"format": 1, "tile_size": [32, 32],
     "navigation_layers": [{}, {"layers": 2}], "physics_layers": [{}, {"collision_layer": 4}],
     "sources": {"t": {"texture": "t.png", "tiles": {
@@ -1321,7 +1234,7 @@ constexpr std::string_view kTiles = R"({"format": 1, "tile_size": [32, 32],
         "3,0": {"name": "water", "navigation": [{"layer": 1,
                 "points": [[-16, -16], [16, -16], [16, 16], [-16, 16]]}]}}}}})";
 
-} // namespace
+}
 
 TEST_CASE("a tile map layer's cells are regions of their tiles' navigation polygons") {
     Scene scene;
@@ -1333,41 +1246,34 @@ TEST_CASE("a tile map layer's cells are regions of their tiles' navigation polyg
             "rows": ["fff", "fwa", "fla"]}})");
     auto info = navigation::map_info(scene.world, navigation::Map::TwoD);
     CHECK(info.errors.empty());
-    CHECK(info.regions == 8); // five floors and a ledge in layer 1, two waters in layer 2
+    CHECK(info.regions == 8);
     const std::uint64_t first = info.iteration_id;
 
-    // Round the wall to the ledge's top half, cell to cell. the funnel gives the corner where
-    // the path turns into the next cell twice.
     const auto around = navigation::query_path(scene.world, Vec2{148, 16}, Vec2{148, 90});
     CHECK(text_of(around.points) == "(148, 16) (132, 32) (132, 32) (132, 64) (148, 80)");
     CHECK(around.owners.front() == ground);
     CHECK(text_of(navigation::closest_point(scene.world, Vec2{148, 48}).point) == "(148, 32)");
 
-    // Water is only on paths that ask for navigation layer 2.
     navigation::PathOptions swim;
     swim.navigation_layers = 2;
     const auto water = navigation::query_path(scene.world, Vec2{180, 40}, Vec2{180, 90}, swim);
-    CHECK(text_of(water.points) == "(180, 40) (180, 64) (180, 90)"); // crossing a cell's edge
+    CHECK(text_of(water.points) == "(180, 40) (180, 64) (180, 90)");
     const auto walk = navigation::query_path(scene.world, Vec2{180, 40}, Vec2{180, 90});
     CHECK(text_of(walk.points.front()) == "(180, 32)");
     CHECK(text_of(walk.points.back()) == "(164, 80)");
 
-    // A turned tile turns its polygon: the ledge flipped upside down walks on its bottom half.
     auto& layer = scene.world.ecs().get<world::TileLayer2D>(ground);
     layer.legend["l"] = "ledge:v";
     scene.world.step(kTick);
     CHECK(navigation::map_info(scene.world, navigation::Map::TwoD).iteration_id == first + 1);
     CHECK(text_of(navigation::closest_point(scene.world, Vec2{148, 70}).point) == "(148, 80)");
 
-    // Nothing changes, nothing is rebuilt; moving the layer moves its regions.
     scene.world.step(kTick);
     CHECK(navigation::map_info(scene.world, navigation::Map::TwoD).iteration_id == first + 1);
     scene.world.ecs().get<world::Transform2D>(ground).position = {0, 0};
     scene.world.step(kTick);
     CHECK(text_of(navigation::closest_point(scene.world, Vec2{-50, 16}).point) == "(0, 16)");
 
-    // Editing the tile set rebuilds the map once it reloads: floors in navigation layer 4 are off
-    // the paths that don't ask for it.
     const std::uint64_t moved =
         navigation::map_info(scene.world, navigation::Map::TwoD).iteration_id;
     std::string four(kTiles);
@@ -1377,7 +1283,6 @@ TEST_CASE("a tile map layer's cells are regions of their tiles' navigation polyg
     CHECK(navigation::map_info(scene.world, navigation::Map::TwoD).iteration_id == moved + 1);
     CHECK(navigation::query_path(scene.world, Vec2{10, 16}, Vec2{40, 80}).points.empty());
 
-    // A tile set with no navigation layers makes no regions.
     scene.files.write("plain.tileset.json", R"({"format": 1, "tile_size": [32, 32],
         "sources": {"t": {"texture": "t.png", "tiles": {"0,0": {"name": "floor"},
             "1,0": {"name": "wall"}, "2,0": {"name": "ledge"}, "3,0": {"name": "water"}}}}})");
@@ -1386,7 +1291,6 @@ TEST_CASE("a tile map layer's cells are regions of their tiles' navigation polyg
     CHECK(navigation::map_info(scene.world, navigation::Map::TwoD).regions == 0);
     layer_now.tile_set = "tiles.tileset.json";
 
-    // navigation_enabled off leaves a layer out; a tile set that doesn't load is reported.
     scene.files.write("tiles.tileset.json", std::string(kTiles));
     scene.assets.poll();
     CHECK(navigation::map_info(scene.world, navigation::Map::TwoD).regions == 8);
@@ -1418,18 +1322,14 @@ TEST_CASE("2D bakes take tile map layers' navigation outlines and collision poly
     const navigation::SourceGeometry2D geometry =
         navigation::parse_source_geometry(scene.world, scene.assets, yard, settings, &warnings);
     CHECK(warnings.empty());
-    // Eight floors, a ledge and a water; the wall's two polygons in both physics layers.
     CHECK(geometry.traversable_outlines.size() == 10);
     CHECK(geometry.obstruction_outlines.size() == 2);
-    // In the region's space, where the layer is 32 to the right.
     CHECK(text_of(geometry.traversable_outlines[0]) == "(32, 0) (64, 0) (64, 32) (32, 32)");
 
     auto baked = navigation::bake(settings, geometry);
     REQUIRE(baked.ok());
-    // 4 by 3 cells less the wall, the empty cell and half the ledge.
     CHECK(area(baked.value()) == doctest::Approx(32.0 * 32.0 * 9.5));
 
-    // parsed_collision_mask picks physics layers; meshes alone take no collision polygons.
     navigation::NavigationPolygon second = settings;
     second.parsed_collision_mask = 4;
     CHECK(navigation::parse_source_geometry(scene.world, scene.assets, yard, second)
@@ -1441,7 +1341,6 @@ TEST_CASE("2D bakes take tile map layers' navigation outlines and collision poly
     CHECK(outlines_only.traversable_outlines.size() == 10);
     CHECK(outlines_only.obstruction_outlines.empty());
 
-    // A tile set that doesn't load is a warning.
     scene.world.ecs().get<world::TileLayer2D>(scene.world.find("ground")).tile_set =
         "gone.tileset.json";
     warnings.clear();

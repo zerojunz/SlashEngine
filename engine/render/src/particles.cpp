@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/render/particles.hpp"
 
 #include "particle_layout.hpp"
@@ -14,9 +13,6 @@
 #include <optional>
 #include <vector>
 
-// The particles shader and the code generated for 2D, step for step, on the CPU. The GPU runs the
-// same in shaders/particles_process.hlsl and particles_draw.hlsl; a change to one goes in the
-// other.
 namespace slash::render {
 namespace {
 
@@ -49,13 +45,11 @@ float length(Vec2f v) {
     return std::sqrt(dot(v, v));
 }
 
-// v made a unit vector, or zero for zero (GLSL's normalize gives NaN there).
 Vec2f normalize(Vec2f v) {
     const float l = length(v);
     return l > 0.0F ? v / l : Vec2f{};
 }
 
-// A 2D affine transform as ParticleStep::emission holds one, applied to a point or a vector.
 Vec2f transform_point(const std::array<float, 6>& t, Vec2f p) {
     return {(t[0] * p.x) + (t[2] * p.y) + t[4], (t[1] * p.x) + (t[3] * p.y) + t[5]};
 }
@@ -64,10 +58,7 @@ Vec2f transform_vector(const std::array<float, 6>& t, Vec2f v) {
     return {(t[0] * v.x) + (t[2] * v.y), (t[1] * v.x) + (t[3] * v.y)};
 }
 
-// ---- Particle graphs.
 
-// A particle graph's four random numbers, from 0 to 1 and the same for the whole of a particle's
-// life: 24 bits of a hash each, so exact on every device.
 Vec4 graph_random(std::uint32_t number, std::uint32_t seed) {
     const std::uint32_t base = hash(number + 1U + seed) ^ 0x68E31DA4U;
     const auto unit = [&](std::uint32_t i) {
@@ -80,7 +71,6 @@ std::array<float, 4> lanes(Vec4 v) {
     return {v.x, v.y, v.z, v.w};
 }
 
-// The registers a graph reads that start() and process() fill alike.
 void fill_graph(Registers& registers, const ParticleStep& step, std::uint32_t index,
                 std::uint32_t number) {
     registers.at(kParticleNumberRegister) = {step.time, static_cast<float>(index),
@@ -90,7 +80,6 @@ void fill_graph(Registers& registers, const ParticleStep& step, std::uint32_t in
                                               step.emitter_velocity.x, step.emitter_velocity.y};
 }
 
-// Runs a graph on registers 0 to 7, which leaves what it changes in the three after.
 void run_graph(const ParticleProgram& graph, Registers& registers) {
     for (std::uint32_t r = 0; r < 3; ++r) {
         registers.at(kParticleOutRegister + r) = registers.at(r);
@@ -98,13 +87,11 @@ void run_graph(const ParticleProgram& graph, Registers& registers) {
     run_instructions(graph.program, registers, nullptr, true);
 }
 
-// A particle a graph says is active stays so.
 bool graph_active(const ParticleProgram& graph, const Registers& registers) {
     return (graph.outputs & kParticleOutActive) == 0 ||
            registers.at(kParticleOutRegister + 2)[3] >= 0.5F;
 }
 
-// The noise direction at a point on the screen.
 Vec3f noise_direction(const ParticleProcess& p, const ParticleStep& step, Vec2f pos) {
     const float contrast = std::max(p.turbulence_noise_strength - 1.0F, 0.0F) * 70.0F;
     const float frequency = turbulence_frequency(p.turbulence_noise_scale);
@@ -132,7 +119,6 @@ const ParticleCurve& curve(const ParticleProcess& p, ParticleParam param) {
     return p.param_curve[static_cast<std::size_t>(param)];
 }
 
-// The display, dynamics and physical parameters.
 struct Display {
     float scale = 1.0F;
     float hue_rotation = 0.0F;
@@ -140,7 +126,7 @@ struct Display {
     float animation_offset = 0.0F;
     float lifetime = 1.0F;
     Vec4 color;
-    float emission_position = 0.0F; // where in emission_points, from 0 to 1
+    float emission_position = 0.0F;
 };
 
 struct Dynamics {
@@ -159,7 +145,6 @@ struct Physical {
     float damping = 0.0F;
 };
 
-// The emission point a display's emission_position picks.
 std::size_t emission_point(const ParticleProcess& p, const Display& display) {
     const auto count = static_cast<int>(p.emission_points.size());
     return static_cast<std::size_t>(
@@ -174,8 +159,6 @@ bool from_points(const ParticleProcess& p) {
            !p.emission_points.empty();
 }
 
-// calculate_initial_display_params, calculate_initial_dynamics_params and
-// calculate_initial_physical_params, in that order, from the particle's seed.
 void initial_params(const ParticleProcess& p, std::uint32_t& seed, Display& display,
                     Dynamics& dynamics, Physical& physical) {
     display.scale = random_param(p, ParticleParam::Scale, seed);
@@ -203,7 +186,7 @@ void initial_params(const ParticleProcess& p, std::uint32_t& seed, Display& disp
     dynamics.angle = random_param(p, ParticleParam::Angle, seed);
     dynamics.angular_velocity = random_param(p, ParticleParam::AngularVelocity, seed);
     dynamics.initial_velocity = random_param(p, ParticleParam::InitialVelocity, seed);
-    (void)rand_from_seed(seed); // directional velocity, which 2D doesn't use
+    (void)rand_from_seed(seed);
     dynamics.radial_velocity = random_param(p, ParticleParam::RadialVelocity, seed);
     dynamics.orbit_velocity = random_param(p, ParticleParam::OrbitVelocity, seed);
     if (p.turbulence_enabled) {
@@ -216,7 +199,6 @@ void initial_params(const ParticleProcess& p, std::uint32_t& seed, Display& disp
     physical.damping = random_param(p, ParticleParam::Damping, seed);
 }
 
-// process_display_param: the display parameters at a point in the particle's life.
 void display_at(const ParticleProcess& p, Display& display, float life) {
     display.scale *= sample_curve(curve(p, ParticleParam::Scale), life, 1.0F);
     display.hue_rotation *= sample_curve(curve(p, ParticleParam::HueVariation), life, 1.0F);
@@ -234,7 +216,6 @@ void display_at(const ParticleProcess& p, Display& display, float life) {
     }
 }
 
-// get_random_direction_from_spread for 2D.
 Vec2f random_direction(const ParticleProcess& p, std::uint32_t& seed, float spread) {
     float angle = rand_m1_p1(seed) * (spread * kDegreesToRadians);
     angle += p.direction.x != 0.0F ? atan2(p.direction.y, p.direction.x)
@@ -242,7 +223,6 @@ Vec2f random_direction(const ParticleProcess& p, std::uint32_t& seed, float spre
     return cos_sin(angle);
 }
 
-// calculate_initial_position for 2D.
 Vec2f initial_position(const ParticleProcess& p, const Display& display, std::uint32_t& seed) {
     Vec2f pos;
     switch (p.emission_shape) {
@@ -264,7 +244,7 @@ Vec2f initial_position(const ParticleProcess& p, const Display& display, std::ui
     case EmissionShape::Box: {
         const float x = (rand_from_seed(seed) * 2.0F) - 1.0F;
         const float y = (rand_from_seed(seed) * 2.0F) - 1.0F;
-        (void)rand_from_seed(seed); // z
+        (void)rand_from_seed(seed);
         pos = {x * p.emission_box_extents.x, y * p.emission_box_extents.y};
         break;
     }
@@ -275,10 +255,9 @@ Vec2f initial_position(const ParticleProcess& p, const Display& display, std::ui
         }
         break;
     case EmissionShape::Ring: {
-        // A ring about the z axis, one pixel high and its cone square, as 2D leaves it.
         const float radius = std::max(0.001F, p.emission_ring_radius);
         const float inner = p.emission_ring_inner_radius;
-        (void)rand_from_seed(seed); // the height on the ring, which 2D drops
+        (void)rand_from_seed(seed);
         const float angle = rand_from_seed(seed) * 2.0F * kPi;
         const float r = std::sqrt((rand_from_seed(seed) * ((radius * radius) - (inner * inner))) +
                                   (inner * inner));
@@ -291,8 +270,6 @@ Vec2f initial_position(const ParticleProcess& p, const Display& display, std::ui
             (pos.y * p.emission_shape_scale.y) + p.emission_shape_offset.y};
 }
 
-// What a particle starts in the next system of a chain in a step: count particles where it is,
-// turned and scaled as it is, and moving as it moves when kept.
 struct Emitted {
     std::uint32_t count = 0;
     bool keep_velocity = false;
@@ -301,9 +278,6 @@ struct Emitted {
     Vec4 basis;
 };
 
-// What a sub-emitter takes in a step from the particles the link before started: count of them,
-// the first of each particle's at its offset, numbered on from base, where its emission cycle's
-// count stood. An even cycle takes its slots from the first and an odd one from the last.
 struct Intake {
     std::span<const Emitted> emitted;
     std::span<const std::uint32_t> offsets;
@@ -311,25 +285,17 @@ struct Intake {
     std::uint32_t base = 0;
     bool odd = false;
 
-    // The emission a slot of a system of total takes, if any: the one numbered as the slot is
-    // in the cycle's order, which is new particles' turn. A slot whose particle still lives
-    // takes it all the same, so a particle depends only on the steps since it started.
     [[nodiscard]] const Emitted* take(std::uint32_t index, std::uint32_t total) const {
         const std::uint32_t turn = odd ? total - 1U - index : index;
         const std::uint32_t rank = (turn + total - base) % total;
         if (rank >= count) {
             return nullptr;
         }
-        // The last particle whose first emission is at or before it.
         const auto found = std::upper_bound(offsets.begin(), offsets.end(), rank);
         return &emitted[static_cast<std::size_t>(found - offsets.begin()) - 1];
     }
 };
 
-// The particles a sub-emitter takes in a step, as particles_emit.hlsl works them out: each
-// particle's first emission's place, adding at most the system's size each and stopping there,
-// and the count its first particle keeps of those its emission cycle took, which starts over
-// with each cycle.
 Intake take_emissions(std::span<const Emitted> emitted, std::vector<std::uint32_t>& offsets,
                       std::span<Particle> particles, const ParticleStep& step) {
     const auto size = static_cast<std::uint32_t>(particles.size());
@@ -351,9 +317,6 @@ Intake take_emissions(std::span<const Emitted> emitted, std::vector<std::uint32_
             .odd = (step.cycle % 2U) != 0U};
 }
 
-// The generated start(): a particle's place, velocity, color and life at its restart; for a
-// sub-emitter's, where the particle that started it is (without the restart position, rotation and
-// scale flags), and moving as it moves (without the restart velocity flag).
 void start(Particle& particle, const ParticleProcess& p, const ParticleStep& step,
            std::uint32_t index, std::uint32_t number, const Emitted* from, bool& active) {
     std::uint32_t seed = hash(number + 1U + step.seed);
@@ -378,7 +341,6 @@ void start(Particle& particle, const ParticleProcess& p, const ParticleStep& ste
             const Vec3f direction = noise_direction(p, step, particle.origin);
             particle.origin = particle.origin + (Vec2f{direction.x, direction.y} * displacement);
         }
-        // TRANSFORM = EMISSION_TRANSFORM * TRANSFORM, from an identity basis.
         particle.basis = {step.emission[0], step.emission[1], step.emission[2], step.emission[3]};
         particle.origin = transform_point(step.emission, particle.origin);
     }
@@ -389,7 +351,6 @@ void start(Particle& particle, const ParticleProcess& p, const ParticleStep& ste
         velocity = random_direction(p, seed, p.spread) * dynamics.initial_velocity;
         if (p.emission_shape == EmissionShape::DirectedPoints && from_points(p)) {
             const std::size_t point = emission_point(p, display);
-            // Like a black default texture, a point with no normal doesn't move.
             const Vec2f normal =
                 point < p.emission_normals.size() ? p.emission_normals[point] : Vec2f{};
             velocity = {(velocity.x * normal.x) + (velocity.y * normal.y),
@@ -427,7 +388,6 @@ void start(Particle& particle, const ParticleProcess& p, const ParticleStep& ste
     }
 }
 
-// process_orbit_displacement for 2D.
 Vec2f orbit_displacement(const ParticleProcess& p, const Dynamics& dynamics, float life,
                          const Particle& particle, const ParticleStep& step, float delta) {
     if (std::abs(dynamics.orbit_velocity) < 0.01F || delta < 0.001F) {
@@ -446,7 +406,6 @@ Vec2f orbit_displacement(const ParticleProcess& p, const Dynamics& dynamics, flo
     return transform_vector(step.emission, displacement / delta);
 }
 
-// process_radial_displacement.
 Vec2f radial_displacement(const ParticleProcess& p, const Dynamics& dynamics, float life,
                           std::uint32_t& seed, const Particle& particle, const ParticleStep& step,
                           float delta) {
@@ -463,29 +422,22 @@ Vec2f radial_displacement(const ParticleProcess& p, const Dynamics& dynamics, fl
         out = random_direction(p, seed, 360.0F) * dynamics.radial_velocity;
     }
     if (multiplier * dynamics.radial_velocity < 0.0F) {
-        // Inward speed stops at the pivot instead of flickering past it.
         out = normalize(out) *
               std::min(std::abs(multiplier * dynamics.radial_velocity), length(away) / delta);
     }
     return out;
 }
 
-// The seconds between a Constant sub-emitter's emissions.
 float sub_emitter_interval(const ParticleProcess& p) {
     return static_cast<float>(1.0 / static_cast<double>(p.sub_emitter_frequency));
 }
 
-// How many particles a particle starts in the next system of a chain in a step, for each
-// sub_emitter_mode, with its age (CUSTOM.y) before the step and after.
 std::uint32_t emission_count(const ParticleProcess& p, const ParticleStep& step, float delta,
                              float before, const Particle& particle, bool collided) {
     switch (p.sub_emitter_mode) {
     case SubEmitterMode::Disabled:
         break;
     case SubEmitterMode::Constant: {
-        // CUSTOM.y * LIFETIME - DELTA, its age before the step in seconds, taken from the age kept
-        // when nothing ends the step early: the same in exact arithmetic, and exactly 0 in a
-        // particle's first step.
         const float interval = sub_emitter_interval(p);
         const float from = step.interp_to_end == 0.0F ? before * step.lifetime
                                                       : (particle.custom.y * step.lifetime) - delta;
@@ -504,8 +456,6 @@ std::uint32_t emission_count(const ParticleProcess& p, const ParticleStep& step,
     return 0U;
 }
 
-// The generated process(): one step of a live particle's life, after it touched a shape or not,
-// noting in out what it starts in the next system of a chain.
 void process(Particle& particle, const ParticleProcess& p, const ParticleStep& step,
              std::uint32_t index, std::uint32_t number, float delta, const ParticleContact& contact,
              Emitted* out, bool& active) {
@@ -551,13 +501,11 @@ void process(Particle& particle, const ParticleProcess& p, const ParticleStep& s
         if (!p.damping_as_friction) {
             v -= physical.damping * delta;
         } else if (v > 0.001F) {
-            // Friction, for a particle of 0.05 kg.
             v -= v * v * physical.damping * 0.05F * delta;
         }
         built = v < 0.0F ? Vec3f{} : normalize(built) * v;
     }
 
-    // A rigid particle is pushed out of the shape, loses its speed into it and bounces back.
     const bool collided = contact.collided && p.collision_mode != ParticleCollision::Disabled;
     if (collided && p.collision_mode == ParticleCollision::Rigid) {
         const Vec3f normal{contact.normal.x, contact.normal.y, 0.0F};
@@ -573,7 +521,6 @@ void process(Particle& particle, const ParticleProcess& p, const ParticleStep& s
         active = false;
     }
 
-    // Turbulence before limiting, but not for a particle bouncing off a shape.
     Vec3f controlled3{controlled.x, controlled.y, 0.0F};
     const bool bounced = collided && p.collision_mode == ParticleCollision::Rigid;
     if (p.turbulence_enabled && !bounced) {
@@ -616,7 +563,6 @@ void process(Particle& particle, const ParticleProcess& p, const ParticleStep& s
     }
     particle.custom.z = display.animation_offset + (life * display.animation_speed);
 
-    // The graph sees the step worked out, and the particle where it was.
     const ParticleProgram& graph = p.process_program;
     bool placed = false;
     if (graph.outputs != 0) {
@@ -634,7 +580,6 @@ void process(Particle& particle, const ParticleProcess& p, const ParticleStep& s
         const std::array<float, 4>& motion = registers.at(kParticleOutRegister);
         const std::array<float, 4>& look = registers.at(kParticleOutRegister + 2);
         if ((graph.outputs & kParticleOutVelocity) != 0) {
-            // The forces carry the change on.
             const Vec2f changed{motion[2], motion[3]};
             particle.userdata.x = particle.userdata.x + (changed.x - velocity.x);
             particle.userdata.y = particle.userdata.y + (changed.y - velocity.y);
@@ -682,7 +627,6 @@ void process(Particle& particle, const ParticleProcess& p, const ParticleStep& s
     }
     particle.basis = {x_axis.x * scale, x_axis.y * scale, y_axis.x * scale, y_axis.y * scale};
     if (out != nullptr) {
-        // emit_subparticle(TRANSFORM, VELOCITY, ...) with the emission flags.
         out->count = emission_count(p, step, delta, before, particle, collided);
         out->keep_velocity = p.sub_emitter_keep_velocity;
         out->origin = particle.origin;
@@ -694,9 +638,6 @@ void process(Particle& particle, const ParticleProcess& p, const ParticleStep& s
     }
 }
 
-// How near a particle comes to a shape before it touches: collision_size, times the average of its
-// axes' lengths with collision_use_scale. Its z axis is 1 when it has just started and as long as
-// the others after.
 float collision_size(const Particle& particle, const ParticleProcess& p, const ParticleStep& step,
                      bool started) {
     if (!p.collision_use_scale) {
@@ -708,8 +649,6 @@ float collision_size(const Particle& particle, const ParticleProcess& p, const P
     return step.collision_size * ((x + y + z) * 0.33333333333F);
 }
 
-// The 2D collision: the particle and its size taken to the shapes, and the way out and the depth
-// brought back.
 ParticleContact shape_contact(Vec2f origin, float size, const ParticleStep& step,
                               std::span<const ParticleShape> shapes) {
     const std::array<float, 6>& to = step.to_shapes;
@@ -727,13 +666,10 @@ ParticleContact shape_contact(Vec2f origin, float size, const ParticleStep& step
     return contact;
 }
 
-// One step of a particle: a sub-emitter's takes what intake gives its slot, others restart in
-// their turn while emitting; out notes what it starts in the next system of a chain.
 void step_particle(Particle& particle, std::uint32_t index, std::uint32_t total,
                    const ParticleProcess& p, const ParticleStep& step,
                    std::span<const ParticleShape> shapes, const Intake* intake, Emitted* out) {
     if (step.clear) {
-        // The count a sub-emitter keeps in its spare words stays: it was set for this step.
         const std::array<std::uint32_t, 3> spare = particle.spare;
         particle = Particle{};
         particle.spare = spare;
@@ -746,7 +682,6 @@ void step_particle(Particle& particle, std::uint32_t index, std::uint32_t total,
     bool restart = false;
     const Emitted* from = nullptr;
     if (intake != nullptr) {
-        // The sub_emitter_mode, which takes the place of emitting; no fractional delta.
         from = intake->take(index, total);
         if (from != nullptr) {
             restart = true;
@@ -768,7 +703,6 @@ void step_particle(Particle& particle, std::uint32_t index, std::uint32_t total,
         }
         restart_phase *= 1.0F - step.explosiveness;
         if (step.system_phase > step.prev_system_phase) {
-            // >= the previous phase, so particles emit in the first step that runs them.
             if (restart_phase >= step.prev_system_phase && restart_phase < step.system_phase) {
                 restart = true;
                 if (step.fractional_delta) {
@@ -798,7 +732,6 @@ void step_particle(Particle& particle, std::uint32_t index, std::uint32_t total,
     if (restart && active) {
         start(particle, p, step, index, number, from, active);
     }
-    // Where it is against the step's shapes before it moves.
     ParticleContact contact;
     if (active && p.collision_mode != ParticleCollision::Disabled && step.shape_count > 0 &&
         static_cast<std::size_t>(step.shape_first) + step.shape_count <= shapes.size()) {
@@ -814,9 +747,6 @@ void step_particle(Particle& particle, std::uint32_t index, std::uint32_t total,
     }
 }
 
-// One step of a trail's copy j of trail, after its particle (head) ran steps[at]: the trail pass.
-// When the particle starts, the copy takes its place and waits lag steps, then follows, running
-// each step lag behind with the particle's number; it goes when the particle does.
 void step_copy(Particle& copy, const Particle& head, std::uint32_t j, std::uint32_t trail,
                std::uint32_t index, std::uint32_t total, const ParticleProcess& p,
                std::span<const ParticleStep> steps, std::size_t at,
@@ -834,7 +764,6 @@ void step_copy(Particle& copy, const Particle& head, std::uint32_t j, std::uint3
         copy.spare = {lag, 0, 0};
         copied = true;
     }
-    // A copy waits out its lag, then runs on, after its particle has gone too.
     if ((copy.flags & kParticleTrailed) != 0) {
         if (!copied && copy.spare[0] > 0) {
             --copy.spare[0];
@@ -844,7 +773,6 @@ void step_copy(Particle& copy, const Particle& head, std::uint32_t j, std::uint3
         }
         return;
     }
-    // A copy whose step behind was not given stays where it is.
     if (!copy.active() || lag > at) {
         return;
     }
@@ -868,10 +796,9 @@ std::uint8_t to_byte(float channel) {
     return static_cast<std::uint8_t>(std::floor((std::clamp(channel, 0.0F, 1.0F) * 255.0F) + 0.5F));
 }
 
-} // namespace
+}
 
 float turbulence_frequency(float noise_scale) {
-    // The slider runs from 0 to 10: a frequency of -4 at 0, 0 at 10.
     constexpr float kAtZero = 4.0F;
     const float rescale = kAtZero / std::sqrt(std::sqrt(10.0F));
     return (std::sqrt(std::sqrt(std::max(noise_scale, 0.0F))) * rescale) - kAtZero;
@@ -930,12 +857,9 @@ void process_particle_chain(std::span<const ParticleChainLink> links) {
     for (const ParticleChainLink& link : links) {
         steps = std::min(steps, link.steps.size() - std::min(link.history, link.steps.size()));
     }
-    // A link's particles, its copies after them.
     const auto heads = [](const ParticleChainLink& link) {
         return link.particles.first(link.particles.size() / std::max(link.trail, 1U));
     };
-    // What each link's particles start in the next, one record a particle, as the GPU keeps it
-    // in the link's emission buffer.
     std::vector<std::vector<Emitted>> emitted(links.size() - 1);
     for (std::size_t k = 0; k + 1 < links.size(); ++k) {
         emitted[k].resize(heads(links[k]).size());
@@ -970,16 +894,13 @@ void process_particle_chain(std::span<const ParticleChainLink> links) {
 }
 
 ParticleContact particle_contact(Vec2f point, float size, std::span<const ParticleShape> shapes) {
-    // The nearest point on any edge, and whether the point is inside a closed shape by the even-odd
-    // rule. The distance is worked out exactly so every device gets the same.
     float nearest_squared = std::numeric_limits<float>::max();
-    Vec2f from_nearest; // the way from the nearest point on an edge to the point
+    Vec2f from_nearest;
     Vec2f along;
     bool inside = false;
     for (const ParticleShape& shape : shapes) {
         const std::size_t count = shape.points.size();
         const bool solid = shape.closed && count > 2;
-        // A closed outline's last point joins its first; a line's doesn't.
         std::size_t edges = count;
         if (!solid) {
             edges = count > 0 ? count - 1 : 0;
@@ -992,8 +913,6 @@ ParticleContact particle_contact(Vec2f point, float size, std::span<const Partic
             const Vec2f ap = point - a;
             const float length_squared = dot(ab, ab);
             const float t = length_squared > 0.0F ? dot(ap, ab) / length_squared : 0.0F;
-            // Past an end, the way from it; beside the edge, straight out from it, worked out
-            // from the cross product so a point a hair from a long edge still gets its normal.
             Vec2f away = ap;
             if (t >= 1.0F) {
                 away = point - b;
@@ -1028,7 +947,6 @@ ParticleContact particle_contact(Vec2f point, float size, std::span<const Partic
     if (distance > 0.0F) {
         contact.normal = (inside ? from_nearest * -1.0F : from_nearest) / distance;
     } else {
-        // On an edge: out across it, to the left of the way it runs.
         contact.normal =
             length(along) > 0.0F ? normalize(Vec2f{along.y, -along.x}) : Vec2f{0.0F, -1.0F};
     }
@@ -1105,23 +1023,17 @@ void particle_vertices(std::span<const Particle> particles, const ParticleDraw& 
                        {top_left, top_right, bottom_left, top_right, bottom_right, bottom_left});
             continue;
         }
-        // The trail ribbon: rings of two vertices down the trail, each blending two copies (bones),
-        // the particle itself first. A segment draws while the bones it bends with are live, so the
-        // copies' part goes on after the particle has gone.
         const std::uint32_t sections = trail - 1;
         const std::uint32_t subdivisions = std::max(draw.trail_subdivisions, 1U);
         const std::uint32_t segments = sections * subdivisions;
         const auto bone = [&](std::uint32_t b) -> const Particle& {
             return b == 0 ? particle : particles[amount + (std::size_t{index} * sections) + b - 1];
         };
-        // The bones a ring blends: the first, and the last (the same when it takes only one).
         const auto ring_bones = [&](std::uint32_t r) {
             const std::uint32_t b = r / subdivisions;
             return std::array<std::uint32_t, 2>{b, r % subdivisions != 0 ? std::min(sections, b + 1)
                                                                          : b};
         };
-        // Where a bone draws its side of the ribbon: on by remainder and back by the part of a
-        // step its place in the trail rounded off.
         const auto place = [&](std::uint32_t b, float side) {
             const Particle& c = bone(b);
             const float behind = static_cast<float>((b * draw.trail_steps) % trail) /
@@ -1165,4 +1077,4 @@ void particle_vertices(std::span<const Particle> particles, const ParticleDraw& 
     }
 }
 
-} // namespace slash::render
+}

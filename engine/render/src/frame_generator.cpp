@@ -85,4 +85,4 @@ FrameGeneratorChoice choose_frame_generator(std::string_view name, std::uint32_t
     return {.name = std::string(name), .frames = std::clamp(frames, 1U, info->max_frames)};
 }
 
-} // namespace slash::render
+}

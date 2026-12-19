@@ -25,7 +25,6 @@ json::Value number_property(std::string_view description, double fallback, doubl
     return out;
 }
 
-// A setting of zero or more.
 json::Value amount_property(std::string_view description, double fallback) {
     json::Value out;
     out["type"] = "number";
@@ -71,7 +70,6 @@ json::Value point_schema(bool three_d) {
     return point;
 }
 
-// A box or rect as {"position": ..., "size": ...}.
 json::Value area_property(bool three_d, std::string_view description) {
     json::Value out;
     out["type"] = "object";
@@ -209,7 +207,6 @@ json::Value file_schema(bool three_d) {
     return out;
 }
 
-// A document's array, or an empty one when it leaves it out.
 const json::Array& array_of(const json::Value& doc, std::string_view key) {
     static const json::Array kNone;
     const json::Value* value = doc.find(key);
@@ -223,13 +220,10 @@ Vec3 point_of(const json::Value& value, bool three_d) {
                 static_cast<float>(xyz.at(1).as_double()),
                 static_cast<float>(xyz.at(2).as_double())};
     }
-    // A 2D point is on the plane y = 0, as the 2D map holds it.
     return {static_cast<float>(xyz.at(0).as_double()), 0.0F,
             static_cast<float>(xyz.at(1).as_double())};
 }
 
-// The errors past the schema: indices out of range or used twice, and polygons that turn both ways
-// round. Polygons can go either way round, but all their corners the same way.
 std::vector<json::ValidationError> check_polygons(const json::Value& doc, bool three_d) {
     std::vector<json::ValidationError> errors;
     std::vector<Vec3> vertices;
@@ -261,8 +255,6 @@ std::vector<json::ValidationError> check_polygons(const json::Value& doc, bool t
         if (bad) {
             continue;
         }
-        // Each corner's turn about the polygon's normal (Newell's) must have the same sign; a
-        // straight corner has none. Small turns are let through, as float noise.
         Vec3 normal;
         for (std::size_t i = 0; i < points.size(); ++i) {
             const Vec3 a = points[i];
@@ -333,8 +325,6 @@ std::uint32_t mask_of(const json::Value& doc, std::string_view key) {
     return value != nullptr ? static_cast<std::uint32_t>(value->as_int()) : 0xFFFFFFFFU;
 }
 
-// The value a name the schema let through stands for, by its index, or fallback when the
-// document leaves it out.
 template <typename Enum, std::size_t N>
 Enum enum_of(const json::Value& doc, std::string_view key,
              const std::array<std::string_view, N>& names, Enum fallback) {
@@ -378,7 +368,7 @@ json::Value base_document(json::Value doc) {
     return doc;
 }
 
-} // namespace
+}
 
 json::Value mesh_schema() {
     return file_schema(true);
@@ -503,7 +493,7 @@ void add_asset_types(asset::Assets& assets) {
     };
     assets.add_type<NavigationMesh>(
         "navmesh", {std::string(kMeshSuffix)},
-        [](std::string_view text, std::string_view /*path*/) -> Result<NavigationMesh> {
+        [](std::string_view text, std::string_view ) -> Result<NavigationMesh> {
             auto doc = json::parse(text);
             if (!doc) {
                 return doc.error();
@@ -516,7 +506,7 @@ void add_asset_types(asset::Assets& assets) {
         });
     assets.add_type<NavigationPolygon>(
         "navmesh2d", world::suffixes_of(kPolygonSuffix),
-        [](std::string_view text, std::string_view /*path*/) -> Result<NavigationPolygon> {
+        [](std::string_view text, std::string_view ) -> Result<NavigationPolygon> {
             auto doc = json::parse(text);
             if (!doc) {
                 return doc.error();
@@ -529,4 +519,4 @@ void add_asset_types(asset::Assets& assets) {
         });
 }
 
-} // namespace slash::navigation
+}

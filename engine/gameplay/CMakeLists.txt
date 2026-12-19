@@ -6,15 +6,12 @@ target_include_directories(slash_gameplay PUBLIC include)
 target_link_libraries(slash_gameplay PUBLIC slash::core slash::platform slash::world)
 slash_engine_target(slash_gameplay)
 
-# The engine libraries a game's code may call, which a program loading gameplay libraries links
-# in whole and exports.
 set(SLASH_GAMEPLAY_LIBRARIES slash_ai slash_animation slash_asset slash_audio slash_canvas slash_core
     slash_gameplay slash_input slash_l10n slash_net slash_npc slash_physics2d slash_platform slash_procedural
     slash_render slash_runtime slash_services slash_text slash_ui slash_video slash_world slash_xr
     CACHE INTERNAL "")
 set(SLASH_GAMEPLAY_DIR ${CMAKE_CURRENT_SOURCE_DIR} CACHE INTERNAL "")
 
-# Whether this build's tools load gameplay libraries: macOS, Linux, and Windows with MSVC.
 if(((APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND NOT IOS AND NOT ANDROID) OR
    (WIN32 AND MSVC))
     set(SLASH_GAMEPLAY_HOSTS ON CACHE INTERNAL "")
@@ -22,11 +19,6 @@ else()
     set(SLASH_GAMEPLAY_HOSTS OFF CACHE INTERNAL "")
 endif()
 
-# On Windows a program exports the engine's symbols through a module-definition file that
-# exports/write_def.cpp writes from the engine libraries, and gameplay libraries link against
-# slash-host.lib, an import library naming a program "slash-host.exe" that cmake/gameplay's
-# delay_load.cpp answers with the program that loads them (gameplay-sdk.cmake's
-# SLASH_SDK_HOST_LIBRARY). Made once, for every program.
 function(slash_gameplay_exports)
     if(TARGET slash_gameplay_exports)
         return()
@@ -54,10 +46,6 @@ function(slash_gameplay_exports)
     set(SLASH_GAMEPLAY_HOST_LIBRARY ${folder}/slash-host.lib CACHE INTERNAL "")
 endfunction()
 
-# Lets a program load gameplay libraries (slash/gameplay/host.hpp). They are linked with the
-# engine's functions left unresolved (on Windows, to slash-host.lib), so the program links every
-# engine library a game's code may call in whole and exports its symbols to them. Exports link a
-# game's code in instead.
 function(slash_gameplay_host target)
     if(NOT SLASH_GAMEPLAY_HOSTS)
         return()
@@ -78,8 +66,6 @@ function(slash_gameplay_host target)
         return()
     endif()
     set_property(TARGET ${target} PROPERTY ENABLE_EXPORTS ON)
-    # Each archive whole, once, ahead of the program's objects. The usual link line names them
-    # again later, but by then nothing in them is missing, so nothing is linked twice.
     set(archives "")
     foreach(library IN LISTS libraries)
         if(APPLE)
@@ -96,9 +82,6 @@ function(slash_gameplay_host target)
     endif()
 endfunction()
 
-# Builds a library of gameplay code as cmake/gameplay/CMakeLists.txt builds a game's, for tests:
-# the engine's headers, no exceptions or RTTI, and the engine's functions left for the program
-# that loads it.
 function(slash_gameplay_module target)
     set_target_properties(${target} PROPERTIES PREFIX "")
     target_include_directories(${target} PRIVATE

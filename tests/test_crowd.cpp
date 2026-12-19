@@ -66,7 +66,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// A world with navigation and the npc systems.
 struct Scene {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -104,7 +103,6 @@ float flat_distance(Vec3 a, Vec3 b) {
     return static_cast<float>(std::sqrt((x * x) + (z * z)));
 }
 
-// The smallest distance between two agents.
 float closest_pair(const std::vector<float>& agents) {
     const std::size_t n = agents.size() / npc::kCrowdAgentFloats;
     float best = 1e9F;
@@ -117,15 +115,13 @@ float closest_pair(const std::vector<float>& agents) {
     return best;
 }
 
-// A 20 by 20 floor from (-10, -10) to (10, 10), cut in two by a wall along x = 0 but for a door at
-// z 6 to 10.
 constexpr std::string_view kRooms = R"({"format": 1,
     "vertices": [[-10, 0, -10], [-1, 0, -10], [-1, 0, 6], [-10, 0, 6],
                  [1, 0, -10], [10, 0, -10], [10, 0, 6], [1, 0, 6],
                  [-10, 0, 10], [-1, 0, 10], [1, 0, 10], [10, 0, 10]],
     "polygons": [[0, 3, 2, 1], [4, 7, 6, 5], [3, 8, 9, 2], [2, 9, 10, 7], [7, 10, 11, 6]]})";
 
-} // namespace
+}
 
 TEST_CASE("a crowd walks to goals, keeps apart and draws one instance per agent") {
     Scene scene;
@@ -141,7 +137,6 @@ TEST_CASE("a crowd walks to goals, keeps apart and draws one instance per agent"
         CHECK(std::abs(agent.goal.x) <= 6.0F);
         CHECK(std::abs(agent.goal.z) <= 6.0F);
     }
-    // No viewer: every agent is near, moves each tick and is drawn.
     CHECK(scene.world.ecs().get<world::ModelInstances3D>(crowd).instances.size() == 40);
     scene.run(600);
     const npc::CrowdStats stats = npc::crowd_stats(scene.world, crowd);
@@ -152,7 +147,6 @@ TEST_CASE("a crowd walks to goals, keeps apart and draws one instance per agent"
     CHECK(stats.low.x >= -6.5F);
     CHECK(stats.high.x <= 6.5F);
     CHECK(closest_pair(scene.crowd(crowd).agents) > 0.15F);
-    // An instance faces the way its agent walks: models face -z.
     const npc::CrowdAgent first = npc::crowd_agent(scene.crowd(crowd).agents, 0);
     const world::MultiMeshInstance& drawn =
         scene.world.ecs().get<world::ModelInstances3D>(crowd).instances[0];
@@ -161,14 +155,12 @@ TEST_CASE("a crowd walks to goals, keeps apart and draws one instance per agent"
           doctest::Approx(std::atan2(-static_cast<float>(first.velocity.x),
                                      -static_cast<float>(first.velocity.z))));
 
-    // The same seed walks the same way.
     Scene again;
     const entt::entity twin = again.create("crowd", R"({"Transform3D": {},
         "Crowd3D": {"count": 40, "extents": [6, 0, 6], "use_navigation": false}})");
     again.run(601);
     CHECK(again.crowd(twin).agents == scene.crowd(crowd).agents);
 
-    // Fewer agents drop the last ones; disabled agents stand still.
     scene.crowd(crowd).count = 10;
     scene.crowd(crowd).enabled = false;
     const std::vector<float> before(scene.crowd(crowd).agents.begin(),
@@ -197,7 +189,6 @@ TEST_CASE("crowd agents far from the viewer move less often and past the cull di
     CHECK(scene.world.ecs().get<world::ModelInstances3D>(crowd).instances.size() ==
           static_cast<std::size_t>(200 - stats.lod[3]));
 
-    // Over 16 ticks a near agent moves 16 times, a middle one 4 and a far one once.
     std::vector<float> last = scene.crowd(crowd).agents;
     std::vector<int> moves(200, 0);
     for (int tick = 0; tick < 16; ++tick) {
@@ -224,7 +215,6 @@ TEST_CASE("crowd agents far from the viewer move less often and past the cull di
     const std::array<int, 4> expected{16, 4, 1, 1};
     int checked = 0;
     for (std::size_t i = 0; i < 200; ++i) {
-        // Agents that crossed a line in these ticks may have changed tier.
         const float away = flat_distance(npc::crowd_agent(last, i).position, Vec3{});
         if (std::abs(away - 20.0F) < 1.0F || std::abs(away - 50.0F) < 1.0F ||
             std::abs(away - 80.0F) < 1.0F) {
@@ -235,7 +225,6 @@ TEST_CASE("crowd agents far from the viewer move less often and past the cull di
     }
     CHECK(checked > 150);
 
-    // A viewer far away culls them all.
     scene.world.ecs().get<world::Transform3D>(viewer).position = {1000, 0, 1000};
     scene.run(1);
     CHECK(npc::crowd_stats(scene.world, crowd).lod[3] == 200);
@@ -252,11 +241,9 @@ TEST_CASE("crowd agents follow the navigation map's paths through doors") {
     scene.run(1);
     for (std::size_t i = 0; i < 30; ++i) {
         const npc::CrowdAgent agent = npc::crowd_agent(scene.crowd(crowd).agents, i);
-        // Placed on the map, not in the wall.
         CHECK_FALSE(
             (std::abs(static_cast<float>(agent.position.x)) < 0.99F && agent.position.z < 6.0F));
     }
-    // Walking for a minute, no agent goes through the wall.
     bool crossed_wall = false;
     int door_crossings = 0;
     std::vector<float> last = scene.crowd(crowd).agents;

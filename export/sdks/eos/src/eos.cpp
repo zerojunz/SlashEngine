@@ -1,7 +1,3 @@
-// The eos package's backends: the Epic player, achievements and leaderboards (the games
-// backend), and lobbies with voice rooms (the online backend), through Epic Online Services from
-// the developer's own copy of the EOS SDK. Calls finish in their callbacks, which
-// EOS_Platform_Tick runs each tick on the game's thread.
 
 #include "slash/services/services.hpp"
 
@@ -39,14 +35,11 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
-// windows.h first: shellapi.h needs its types.
 #include <shellapi.h>
 #elif defined(__APPLE__)
 #include <crt_externs.h>
 #endif
 
-// The game's ids, from the product's pages in the Epic Developer Portal, given to the export in
-// the environment (see the package's keys).
 #ifndef SLASH_EOS_PRODUCT_ID
 #define SLASH_EOS_PRODUCT_ID ""
 #endif
@@ -68,8 +61,6 @@
 
 namespace slash_eos {
 
-// The exchange code the Epic Games Launcher passes a game it starts ("-AUTH_PASSWORD=<code>" with
-// "-AUTH_TYPE=exchangecode"), or "" when the game wasn't started by the launcher.
 std::string exchange_code(std::span<const std::string> args) {
     constexpr std::string_view kPassword = "-AUTH_PASSWORD=";
     constexpr std::string_view kType = "-AUTH_TYPE=";
@@ -92,7 +83,6 @@ namespace {
 namespace json = slash::json;
 namespace services = slash::services;
 
-// This process's arguments, as the launcher gave them.
 std::vector<std::string> program_arguments() {
     std::vector<std::string> args;
 #if defined(_WIN32)
@@ -137,7 +127,6 @@ std::string id_text(EOS_ProductUserId id) {
                                                                       : std::string();
 }
 
-// A call's completion, carried through EOS as the call's ClientData.
 template <typename Info>
 struct Call {
     std::function<void(const Info&)> done;
@@ -148,21 +137,17 @@ void* call(std::function<void(const Info&)> done) {
     return new Call<Info>{std::move(done)}; // NOLINT(cppcoreguidelines-owning-memory): finish
 }
 
-// Every call's callback: runs its completion once EOS says the call is over, then frees it.
 template <typename Info>
 void EOS_CALL finish(const Info* info) {
     if (EOS_EResult_IsOperationComplete(info->ResultCode) == EOS_FALSE) {
-        return; // EOS retries and calls back again
+        return;
     }
     const std::unique_ptr<Call<Info>> pending(static_cast<Call<Info>*>(info->ClientData));
     pending->done(*info);
 }
 
-// The EOS platform and the player's login, which the package's games and online backends share.
-// The first backend to poll ticks the platform, so it ticks once a tick.
 class EpicSession {
 public:
-    // Told "" once the player is signed in, or why they aren't.
     using Done = std::function<void(const std::string& error)>;
 
     EpicSession() {
@@ -176,7 +161,6 @@ public:
             return;
         }
         initialized_ = initialized == EOS_Success;
-        // Lobbies' voice rooms need the RTC interface, which exists only with RTCOptions.
         EOS_Platform_RTCOptions rtc{};
         rtc.ApiVersion = EOS_PLATFORM_RTCOPTIONS_API_LATEST;
         rtc.BackgroundMode = EOS_RTCBM_LeaveRooms;
@@ -217,12 +201,10 @@ public:
         }
     }
 
-    // Calls signed_in each time the player signs in, whichever backend asked.
     void listen(const void* backend, std::function<void()> signed_in) {
         listeners_.emplace_back(backend, std::move(signed_in));
     }
 
-    // Drops what a backend that is going away asked for.
     void forget(const void* backend) {
         if (ticker_ == backend) {
             ticker_ = nullptr;
@@ -231,8 +213,6 @@ public:
         std::erase_if(listeners_, [&](const auto& each) { return each.first == backend; });
     }
 
-    // The launcher's exchange code when it started the game; else the login EOS kept from the
-    // last time, and when asked, Epic's account portal.
     void sign_in(const void* backend, bool interactive, Done done) {
         if (platform_ == nullptr) {
             done(std::string(kNotRunning));
@@ -244,7 +224,7 @@ public:
         }
         waiting_.emplace_back(backend, std::move(done));
         if (waiting_.size() > 1) {
-            portal_next_ = portal_next_ || interactive; // a login is under way
+            portal_next_ = portal_next_ || interactive;
             return;
         }
         const std::string code = exchange_code(program_arguments());
@@ -271,7 +251,6 @@ private:
         }
     }
 
-    // Logs the player in to their Epic account, then to the game's services with that account.
     void log_in(EOS_ELoginCredentialType type, const std::string& token) {
         EOS_Auth_Credentials credentials{};
         credentials.ApiVersion = EOS_AUTH_CREDENTIALS_API_LATEST;
@@ -296,8 +275,6 @@ private:
             finish<EOS_Auth_LoginCallbackInfo>);
     }
 
-    // Logs the game's services in with the Epic account's ID token, making the player's
-    // product user the first time.
     void connect(EOS_EpicAccountId account) {
         EOS_Auth_CopyIdTokenOptions copy{};
         copy.ApiVersion = EOS_AUTH_COPYIDTOKEN_API_LATEST;
@@ -399,7 +376,6 @@ public:
         });
     }
 
-    // Epic's achievements are named by their ids, which are the game's names.
     void load_achievements(std::span<const services::AchievementUnit> units) override {
         if (!ready("", &services::Reports::achievement_failed)) {
             return;
@@ -447,8 +423,6 @@ public:
             finish<EOS_Achievements_OnUnlockAchievementsCompleteCallbackInfo>);
     }
 
-    // Epic counts progress in a stat: the steps go to the stat named like the achievement, whose
-    // threshold in the Portal unlocks it; reaching the achievement's steps unlocks it here too.
     void set_steps(const services::AchievementUnit& unit, int steps) override {
         if (!ready(unit.achievement, &services::Reports::achievement_failed)) {
             return;
@@ -467,7 +441,6 @@ public:
         }
     }
 
-    // A score goes to the stat named like the leaderboard, which the leaderboard ranks.
     void submit_score(const services::LeaderboardUnit& unit, std::int64_t score) override {
         if (!ready(unit.leaderboard, &services::Reports::score_failed)) {
             return;
@@ -527,7 +500,6 @@ public:
             finish<EOS_Leaderboards_OnQueryLeaderboardRanksCompleteCallbackInfo>);
     }
 
-    // EOS has no achievements or leaderboards screens of its own: games draw theirs.
     void show_achievements() override { reports_->games_ui_closed(); }
 
     void show_leaderboards(const services::LeaderboardUnit* unit) override {
@@ -543,7 +515,6 @@ private:
         return EOS_Platform_GetLeaderboardsInterface(platform());
     }
 
-    // Whether calls can go to EOS; reports why not through failed, with name.
     bool ready(std::string_view name,
                void (services::Reports::*failed)(std::string_view, std::string_view)) {
         if (platform() == nullptr) {
@@ -563,7 +534,6 @@ private:
                result_text(info.ResultCode) + "); give it the game's name in the Portal";
     }
 
-    // The player's progress with each wanted achievement, once EOS has the definitions.
     void query_player(std::vector<services::AchievementUnit> wanted) {
         EOS_Achievements_QueryPlayerAchievementsOptions options{};
         options.ApiVersion = EOS_ACHIEVEMENTS_QUERYPLAYERACHIEVEMENTS_API_LATEST;
@@ -619,7 +589,6 @@ private:
         return progress;
     }
 
-    // Adds amount to the player's stat, then calls done with EOS's answer.
     void ingest(const std::string& stat, std::int32_t amount,
                 std::function<void(EOS_EResult)> done) {
         EOS_Stats_IngestData data{};
@@ -641,7 +610,6 @@ private:
             finish<EOS_Stats_IngestStatCompleteCallbackInfo>);
     }
 
-    // The best count of the ranks EOS loaded, with the player's own and how many there are.
     [[nodiscard]] services::Scores read_ranks(int count) const {
         services::Scores scores;
         EOS_Leaderboards_GetLeaderboardRecordCountOptions counting{};
@@ -689,12 +657,9 @@ private:
     std::shared_ptr<services::Reports> reports_;
 };
 
-// The bucket a lobby made with no bucket goes in: EOS lobbies always have one.
 constexpr std::string_view kDefaultBucket = "default";
-// The member attribute that carries each member's display name, which EOS lobbies don't show.
 constexpr std::string_view kNameAttribute = "name";
 
-// An attribute as EOS holds it; it points into key and value, which must outlive it.
 EOS_Lobby_AttributeData attribute_data(const std::string& key, const json::Value& value) {
     EOS_Lobby_AttributeData data{};
     data.ApiVersion = EOS_LOBBY_ATTRIBUTEDATA_API_LATEST;
@@ -729,8 +694,6 @@ json::Value attribute_value(const EOS_Lobby_AttributeData& data) {
     return nullptr;
 }
 
-// Lobbies and their voice rooms, through EOS's Lobby and RTC interfaces. Each member's name is
-// their "name" member attribute, which the player sets on entering a lobby.
 class EpicOnline final : public services::OnlineBackend {
 public:
     explicit EpicOnline(std::shared_ptr<EpicSession> session) : session_(std::move(session)) {}
@@ -752,8 +715,6 @@ public:
 
     [[nodiscard]] std::string_view name() const override { return "epic"; }
 
-    // Logs the player in quietly; when that fails, the games backend's sign-in (which can open
-    // Epic's account portal) logs the online service in too.
     void start(const std::shared_ptr<services::OnlineReports>& reports) override {
         reports_ = reports;
         if (platform() != nullptr) {
@@ -1022,7 +983,6 @@ public:
     }
 
 private:
-    // A lobby's voice room, while the player is in it.
     struct Room {
         std::string name;
         std::uint64_t notification = 0;
@@ -1042,7 +1002,6 @@ private:
         }
     }
 
-    // Whether calls can go to EOS; reports why not as the lobby's failure.
     bool ready(const std::string& lobby_id) {
         if (platform() == nullptr || user() == nullptr) {
             reports_->lobby_failed(lobby_id, platform() == nullptr ? kNotRunning : kSignedOut);
@@ -1051,7 +1010,6 @@ private:
         return true;
     }
 
-    // The voice room of a lobby the player is in, or "" after reporting why there is none.
     std::string room_of(const std::string& lobby_id) {
         const auto it = rooms_.find(lobby_id);
         if (it == rooms_.end()) {
@@ -1097,7 +1055,6 @@ private:
         return EOS_LobbyModification_AddMemberAttribute(change, &options);
     }
 
-    // Changes a lobby: change fills the modification, then done gets EOS's answer.
     void update(const std::string& lobby_id,
                 const std::function<EOS_EResult(EOS_HLobbyModification)>& change,
                 std::function<void(EOS_EResult)> done) {
@@ -1130,7 +1087,6 @@ private:
         EOS_LobbyModification_Release(modification);
     }
 
-    // Reports a lobby as it is now after a change, or the change's failure.
     void changed(const std::string& lobby_id, EOS_EResult result, std::string_view failure) {
         if (result != EOS_Success) {
             reports_->lobby_failed(lobby_id, std::string(failure) + result_text(result));
@@ -1139,8 +1095,6 @@ private:
         refresh(lobby_id);
     }
 
-    // The player created or joined a lobby: they show their name in it, the creator sets its
-    // attributes, and the player enters its voice room.
     void entered(const std::string& lobby_id,
                  const std::map<std::string, json::Value, std::less<>>& attributes) {
         const std::string name_key(kNameAttribute);
@@ -1185,7 +1139,7 @@ private:
         char text[256] = {};
         std::uint32_t size = sizeof(text);
         if (EOS_Lobby_GetRTCRoomName(lobbies(), &options, text, &size) != EOS_Success) {
-            return; // a lobby with no voice room
+            return;
         }
         Room room;
         room.name = text;
@@ -1198,7 +1152,6 @@ private:
         rooms_[lobby_id] = std::move(room);
     }
 
-    // The player is out of a lobby: why is "left", "kicked" or "closed".
     void left(const std::string& lobby_id, std::string_view why) {
         if (joined_.erase(lobby_id) == 0) {
             return;
@@ -1213,7 +1166,6 @@ private:
         reports_->lobby_left(lobby_id, why);
     }
 
-    // Reports a lobby the player is in as EOS has it now.
     void refresh(const std::string& lobby_id) {
         if (!joined_.contains(lobby_id)) {
             return;
@@ -1237,7 +1189,6 @@ private:
         return lobby;
     }
 
-    // The public lobbies a search found with room for the player.
     [[nodiscard]] std::vector<services::Lobby> found(EOS_HLobbySearch search) const {
         std::vector<services::Lobby> lobbies;
         EOS_LobbySearch_GetSearchResultCountOptions counting{};
@@ -1390,18 +1341,16 @@ private:
     std::uint64_t status_notification_ = 0;
     std::set<std::string, std::less<>> joined_;
     std::map<std::string, Room, std::less<>> rooms_;
-    std::map<std::string, bool, std::less<>> talking_; // by "lobby/player"
-    std::map<std::string, bool, std::less<>> muted_;   // by "lobby/player"
+    std::map<std::string, bool, std::less<>> talking_;
+    std::map<std::string, bool, std::less<>> muted_;
 };
 
-} // namespace
+}
 
-// The package's register function: Epic Online Services are the game's games and online
-// backends, sharing one platform and login.
 void register_backends(slash::services::Backends& backends) {
     auto session = std::make_shared<EpicSession>();
     backends.games = std::make_unique<EpicGames>(session);
     backends.online = std::make_unique<EpicOnline>(std::move(session));
 }
 
-} // namespace slash_eos
+}

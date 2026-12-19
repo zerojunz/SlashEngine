@@ -1,14 +1,3 @@
-// Dedicated server: the same game run as a player's copy and as a server.
-//
-// The game's code (the arena function, as SLASH_GAME_MODULE would register it) asks
-// world::is_dedicated_server once the world starts ticking: a server hosts the match on a
-// network peer, and a player's copy would join one. export_presets.json has a "linux-server"
-// preset with dedicated_server, which builds the game to always run as a server, with no window,
-// GPU or sound, and leaves hero.png out of its data; any game runs that way with --server.
-//
-// This program starts the project with runtime::Game, as an export's main() does: first as a
-// server for ten ticks, which take half a second at the project's 20 ticks a second, then as a
-// headless player for one, and prints what each did and the summary each prints when it stops.
 
 #include "slash/core/json.hpp"
 #include "slash/exporter/presets.hpp"
@@ -34,9 +23,8 @@ namespace world = slash::world;
 
 std::string role;
 
-// The game's code: a server hosts on a free port the first tick; a player would join one.
 void arena(world::GameModule& game) {
-    game.add_system("lobby", [](world::World& game_world, double /*tick_seconds*/) {
+    game.add_system("lobby", [](world::World& game_world, double ) {
         if (!role.empty()) {
             return;
         }
@@ -70,7 +58,6 @@ void play(runtime::GameOptions options) {
     const double seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     std::printf("%s\n", role.c_str());
-    // A server keeps to the clock; a headless test runs as fast as it can.
     std::printf("kept to real time: %s\n", seconds >= 0.4 ? "yes" : "no");
     json::Value summary = game.value()->summary();
     json::Value shown;
@@ -82,7 +69,7 @@ void play(runtime::GameOptions options) {
     std::printf("%s\n", json::write(shown, json::Style::Compact).c_str());
 }
 
-} // namespace
+}
 
 int main() {
     auto presets = exporter::load_presets(".");

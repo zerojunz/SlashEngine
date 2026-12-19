@@ -1,21 +1,9 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
-// Screen-space ambient occlusion for a frame's 3D world, in the clustered renderer, with Intel's
-// ASSAO: a prepass's depth is made linear and split into four slices of every other pixel at up to
-// four levels; each slice's occlusion is gathered from its depths and the prepass's normals,
-// blurred along its edges, and the slices are put back together at the frame's size for the meshes'
-// color pass. The passes draw one triangle over their target; they load texels and filter in code,
-// so every device draws the same values. Keep it in step with src/ssao.cpp, its CPU twin.
 
 float4 vs_main(uint id : SV_VertexID) : SV_Position {
     float2 corner = float2((float)((id << 1u) & 2u), (float)(id & 2u));
     return float4(corner * 2.0 - 1.0, 0.0, 1.0);
 }
 
-// A slice's depth at levels 0 to 3 (the prepass's depth buffer, for the depth pass), the
-// normal-roughness buffer, an adaptive gather's base pass, the importance map, the load counter
-// (its rows, for the sum pass) and four slices of occlusion. The depths and the load counter are
-// floats, which are only loaded, since WebGPU filters no floats; the rest are too, so that every
-// device filters them the same way.
 Texture2D<float4> depth0 : register(t0, space2);
 Texture2D<float4> depth1 : register(t1, space2);
 Texture2D<float4> depth2 : register(t2, space2);
@@ -41,7 +29,6 @@ SamplerState slice1_sampler : register(s9, space2);
 SamplerState slice2_sampler : register(s10, space2);
 SamplerState slice3_sampler : register(s11, space2);
 
-// The passes, as SsaoPass in src/ssao.hpp.
 static const uint kDepth = 0u;
 static const uint kGather = 1u;
 static const uint kGatherBase = 2u;
@@ -59,30 +46,22 @@ static const uint kInterleaveSmart = 13u;
 static const uint kInterleaveHalf = 14u;
 
 cbuffer Ssao : register(b0, space3) {
-    // The pass, the shader quality (one less than the setting, at least 0), the slice and the depth
-    // level.
     uint4 options;
-    uint4 frame;   // the frame's width and height, and the depth's at level 0
-    uint4 buffers; // the occlusion slices' width and height, and the importance map's
-    // The depth pass's step between source pixels, the gather's size multiplier, the interleave's
-    // size modifier, and the levels of depth made.
+    uint4 frame;
+    uint4 buffers;
     uint4 sizes;
-    float4 pixel;        // half_screen_pixel_size, and it times 0.75
-    float4 ndc;          // NDC_to_view_mul, then NDC_to_view_add
-    float4 shadow;       // radius, intensity, shadow_power, shadow_clamp
-    float4 fade;         // fade_out_mul, fade_out_add, horizon_angle_threshold,
-                         // inv_radius_near_limit
-    float4 adaptive;     // neg_inv_radius, load_counter_avg_div, adaptive_sample_limit,
-                         // detail_intensity
-    float4 pass_offset;  // pass_coord_offset, then pass_uv_offset
-    float4 depth_params; // z_near and z_far (or the multiplier and addend), orthogonal, radius_sq
-    float4 blur;         // edge_sharpness, then the blur's half_screen_pixel_size
-    float4 importance;   // the importance map's half_screen_pixel_size, intensity and power
+    float4 pixel;
+    float4 ndc;
+    float4 shadow;
+    float4 fade;
+    float4 adaptive;
+    float4 pass_offset;
+    float4 depth_params;
+    float4 blur;
+    float4 importance;
     float4 rotation_matrices[20];
 };
 
-// ssao.glsl's sample_pattern: each sample's offset in the disk, its weight, and log2 of its
-// distance from the center.
 static const float4 kSamplePattern[32] = {
     float4(0.78488064, 0.56661671, 1.500000, -0.126083),
     float4(0.26022232, -0.29575172, 1.500000, -1.064030),
@@ -124,12 +103,10 @@ static const float kHaloingReduction = 0.6;
 static const float kNormalEdgeThreshold = 0.5;
 static const float kMipOffset = -4.3;
 
-// x to the power y for x of 0 or more.
 float power(float x, float y) {
     return x > 0.0 ? pow(x, y) : 0.0;
 }
 
-// a / b rounded down, for b above 0.
 int floor_div(int a, int b) {
     int q = a / b;
     if (a % b != 0 && a < 0) {
@@ -138,8 +115,6 @@ int floor_div(int a, int b) {
     return q;
 }
 
-// A texel index mirrored at the texture's edges and repeating, as a MIRRORED_REPEAT sampler
-// addresses it.
 int mirror_index(int i, int size) {
     int period = 2 * size;
     int t = i % period;
@@ -157,7 +132,6 @@ float4 load_mirrored(Texture2D<float4> image, int2 p, int2 size) {
     return image.Load(int3(mirror_index(p.x, size.x), mirror_index(p.y, size.y), 0));
 }
 
-// A linearly filtered sample with clamped edges.
 float4 bilinear(Texture2D<float4> image, float2 uv, int2 size) {
     float2 p = uv * (float2)size - 0.5;
     float2 b = floor(p);
@@ -172,9 +146,7 @@ float4 bilinear(Texture2D<float4> image, float2 uv, int2 size) {
     return top + (bottom - top) * f.y;
 }
 
-// --- The depth, as ss_effects_downsample.glsl ---
 
-// screen_space_to_view_space_depth: a depth buffer value as the distance in front of the camera.
 float view_depth(float d) {
     if (depth_params.z != 0.0) {
         float n = d * 2.0 - 1.0;
@@ -183,7 +155,6 @@ float view_depth(float d) {
     return depth_params.x / (depth_params.y - d);
 }
 
-// mip_smart_average: four depths averaged, those far behind the nearest weighed less.
 float smart_average(float s00, float s01, float s10, float s11, float radius_sq) {
     float closest = min(min(s00, s01), min(s10, s11));
     float falloff_sq = -1.0 / radius_sq;
@@ -193,9 +164,6 @@ float smart_average(float s00, float s01, float s10, float s11, float radius_sq)
     return dot(weights, depths) / dot(weights, float4(1.0, 1.0, 1.0, 1.0));
 }
 
-// A slice's linear depth at a level: the level's 2^level x 2^level texels of level 0 averaged in
-// pairs of rows and columns, a level at a time, as the downsample's mipmaps are. Level 0's texels
-// are depth buffer pixels a step apart, kept inside the buffer.
 float depth_pass(int2 p) {
     uint slice = options.z;
     int n = 1 << options.w;
@@ -223,7 +191,6 @@ float depth_pass(int2 p) {
     return values[0];
 }
 
-// --- The gather, as ssao.glsl ---
 
 int2 level_size(int level) {
     return max((int2)(frame.zw >> (uint)level), int2(1, 1));
@@ -267,8 +234,6 @@ float pixel_obscurance(float3 normal, float3 delta, float falloff_sq) {
     return max(0.0, n_dot_d - fade.z) * falloff;
 }
 
-// The depth level a sample reads: the nearest mipmap to lod, as a sampler with nearest mipmaps
-// picks it, within the levels made.
 int sample_level(float lod) {
     if (!(lod > 0.0)) {
         return 0;
@@ -277,8 +242,6 @@ int sample_level(float lod) {
     return (int)min(level, (float)(sizes.w - 1u));
 }
 
-// The texel of a depth level a sample offset from pixel id reads: where its texture coordinate,
-// (id + offset + 0.75) * half_screen_pixel_size, falls in the level, in integers.
 int sample_texel(int id, int offset, uint multiplier, int size, uint frame_size) {
     int numerator = (4 * (id + offset) + 3) * (int)multiplier * size;
     return floor_div(numerator, 2 * (int)frame_size);
@@ -287,8 +250,8 @@ int sample_texel(int id, int offset, uint multiplier, int size, uint frame_size)
 struct Gather {
     int quality;
     int2 id;
-    float2 screen; // normalized_screen_pos
-    float3 center; // pix_center_pos
+    float2 screen;
+    float3 center;
     float3 normal;
     float falloff_sq;
     float obscurance_sum;
@@ -318,8 +281,6 @@ void tap_inner(inout Gather g, int2 offset, float mip, float weight_mod) {
 
 void tap(inout Gather g, int index, float4 rotation, float mip_offset, float weight_mod) {
     float4 pattern = kSamplePattern[index];
-    // A row vector times the matrix whose columns are (x, y) and (z, w), as GLSL's vec2 * mat2;
-    // offsets far off screen are kept within what an int holds.
     float fx = pattern.x * rotation.x + pattern.y * rotation.y;
     float fy = pattern.x * rotation.z + pattern.y * rotation.w;
     int2 offset = int2((int)clamp(round(fx), -32768.0, 32768.0),
@@ -347,8 +308,6 @@ float3 detail_delta(float3 center, float3 dir, float dx, float dy, float z) {
     return float3(dx + dir.x * along, dy + dir.y * along, dir.z * along);
 }
 
-// generate_SSAO_shadows_internal and main: the pixel's occlusion and packed edges, or for the
-// adaptive base pass its occlusion and weight.
 float2 gather_pass(int2 p, uint pass_kind) {
     bool base = pass_kind == kGatherBase;
     bool adaptive_pass = pass_kind == kGatherAdaptive;
@@ -373,7 +332,6 @@ float2 gather_pass(int2 p, uint pass_kind) {
     g.obscurance_sum = 0.0;
     g.weight_sum = 0.0;
 
-    // calculate_radius_parameters
     float center_length = sqrt(dot(g.center, g.center));
     float too_close = saturate(center_length * fade.w) * 0.8 + 0.2;
     float radius = shadow.x * too_close;
@@ -416,8 +374,6 @@ float2 gather_pass(int2 p, uint pass_kind) {
     }
     float mip_offset = quality < 2 ? 0.0 : log2(lookup_radius) + kMipOffset;
 
-    // The samples: the quality's, or the adaptive pass's after the base pass's five, as many more
-    // as the importance map asks for, each fading in over three.
     int first = 0;
     int last = quality == 0 ? 3 : (quality == 1 ? 5 : 12);
     if (base) {
@@ -473,7 +429,6 @@ float2 gather_pass(int2 p, uint pass_kind) {
     return float2(occlusion, pack_edges(edges));
 }
 
-// --- The importance map, as ssao_importance_map.glsl ---
 
 void importance_texels(Texture2D<float4> image, int2 p, inout float low, inout float high) {
     int2 size = (int2)buffers.xy;
@@ -504,7 +459,6 @@ float importance_blur(int2 p, bool second) {
     float hy = importance.y;
     float2 uv = ((float2)p + 0.5) * importance.xy * 2.0;
     int2 size = (int2)buffers.zw;
-    // The first pass's offsets turn around the pixel one way, the second's the other.
     float2 first_offsets[4] = {float2(-hx * 3.0, -hy), float2(hx, -hy * 3.0),
                                float2(hx * 3.0, hy), float2(-hx, hy * 3.0)};
     float2 second_offsets[4] = {float2(-hx, -hy * 3.0), float2(hx * 3.0, -hy),
@@ -517,8 +471,6 @@ float importance_blur(int2 p, bool second) {
     return dot(values, float4(0.25, 0.25, 0.25, 0.25));
 }
 
-// The load counter's row: the importance map's bytes at every third texel of every third row,
-// summed, as PROCESS_MAPB adds them up.
 float importance_row(int y) {
     float sum = 0.0;
     for (int x = 0; x < (int)buffers.z; x += 3) {
@@ -536,7 +488,6 @@ float importance_sum() {
     return sum;
 }
 
-// --- The blur, as ssao_blur.glsl ---
 
 float4 unpack_edges(float packed, float sharpness) {
     uint bits = (uint)(packed * 255.5);
@@ -590,7 +541,6 @@ float2 blur_pass(int2 p, uint pass_kind) {
     return float2(sum / sum_weight, packed);
 }
 
-// --- Putting the slices back together, as ssao_interleave.glsl ---
 
 float4 slice_load(int index, int2 p) {
     if (index == 0) {
@@ -605,7 +555,6 @@ float4 slice_load(int index, int2 p) {
     return slice3.Load(int3(p, 0));
 }
 
-// bilinear for a slice of occlusion picked by index.
 float slice_bilinear(int index, float2 uv) {
     int2 size = (int2)buffers.xy;
     float2 at = uv * (float2)size - 0.5;
@@ -625,7 +574,6 @@ float interleave_pass(int2 p, uint pass_kind) {
     float2 px = float2(1.0 / (float)frame.x, 1.0 / (float)frame.y);
     float2 uv = ((float2)p + 0.5) * px;
     if (pass_kind != kInterleaveSmart) {
-        // Very low's first and last slices, or all four, averaged.
         bool half_pass = pass_kind == kInterleaveHalf;
         float sum = 0.0;
         for (int index = 0; index < 4; ++index) {
@@ -648,8 +596,6 @@ float interleave_pass(int2 p, uint pass_kind) {
     float fmy = (float)my;
     float fmxe = edges.y - edges.x;
     float fmye = edges.w - edges.z;
-    // The other three slices, beside the pixel across, along and diagonally, nudged along the
-    // edges.
     int indices[3] = {horizontal_index, vertical_index, diagonal_index};
     float2 offsets[3] = {float2(fmx + fmxe - 0.5, 0.5 - fmy), float2(0.5 - fmx, fmy - 0.5 + fmye),
                          float2(fmx - 0.5 + fmxe, fmy - 0.5 + fmye)};
@@ -663,9 +609,6 @@ float interleave_pass(int2 p, uint pass_kind) {
     return dot(values, weights) / weight_sum;
 }
 
-// Direct3D 12 makes a shader for each group of passes, from SSAO_PASS_FIRST to SSAO_PASS_LAST, as
-// SSAO is a shader per pass (downsample, gather, importance map, blur, interleave): WARP loses the
-// device running one shader with every pass in it. The other backends take one shader for all.
 #ifndef SSAO_PASS_FIRST
 #define SSAO_PASS_FIRST 0
 #define SSAO_PASS_LAST 14
@@ -703,8 +646,6 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
 #endif
 #if SSAO_PASS_LAST >= 12
     if (pass_kind >= kInterleavePlain) {
-        // The occlusion as an 8-bit texture keeps it, though the mesh pass reads it from a 16-bit
-        // float layer of its screen array.
         result.x = floor(saturate(interleave_pass(p, pass_kind)) * 255.0 + 0.5) / 255.0;
     }
 #endif

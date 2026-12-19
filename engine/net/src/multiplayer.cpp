@@ -1,7 +1,3 @@
-// The multiplayer, cache, RPC and replication interfaces. Entities are named by their IDs; an
-// RPC's arguments, a spawn's argument and state and a sync's properties are JSON, sent as compact
-// JSON text.
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/net/multiplayer.hpp"
 
 #include "properties.hpp"
@@ -29,7 +25,6 @@ namespace slash::net {
 
 namespace {
 
-// SceneMultiplayer::NetworkCommands, in the low three bits of a packet's first byte.
 enum Command : std::uint8_t {
     kRemoteCall = 0,
     kSimplifyPath,
@@ -42,10 +37,8 @@ enum Command : std::uint8_t {
 };
 constexpr std::uint8_t kCommandMask = 7;
 
-constexpr int kSysCommandSize = 6; // command, sys command, peer ID
+constexpr int kSysCommandSize = 6;
 
-// SceneRPCInterface's meta byte: the command, then the node ID's and name ID's sizes and whether
-// there are no arguments.
 constexpr int kNodeIdCompressionShift = 4;
 constexpr int kNameIdCompressionShift = 6;
 constexpr int kNoArgsShift = 7;
@@ -56,7 +49,7 @@ constexpr std::uint8_t kNoArgsFlag = 1U << kNoArgsShift;
 enum NodeIdCompression : std::uint8_t { kNodeId8, kNodeId16, kNodeId32 };
 enum NameIdCompression : std::uint8_t { kNameId8, kNameId16 };
 
-constexpr int kMd5Length = 33; // 32 hex digits and the terminating zero
+constexpr int kMd5Length = 33;
 
 using Bytes = std::vector<std::uint8_t>;
 
@@ -92,7 +85,6 @@ std::uint32_t get_u32(const std::uint8_t* data) {
            (static_cast<std::uint32_t>(data[3]) << 24U);
 }
 
-// A zero-terminated string, or the rest of the bytes when there is no zero.
 std::string get_cstring(const std::uint8_t* data, int length) {
     const auto* end = std::find(data, data + length, std::uint8_t{0});
     return {reinterpret_cast<const char*>(data), reinterpret_cast<const char*>(end)};
@@ -108,7 +100,7 @@ json::Value peer_data(int peer) {
     return json::Object{{"peer", peer}};
 }
 
-} // namespace
+}
 
 struct Multiplayer::State {
     struct PendingPeer {
@@ -117,14 +109,13 @@ struct Multiplayer::State {
         std::uint64_t time = 0;
     };
 
-    // SceneCacheInterface's NodeCache and PeerInfo, by entity ID.
     struct NodeCache {
         int cache_id = 0;
-        std::map<int, int> recv_ids;         // peer, its cache ID
-        std::map<int, bool> confirmed_peers; // peer, confirmed
+        std::map<int, int> recv_ids;
+        std::map<int, bool> confirmed_peers;
     };
     struct PeerInfo {
-        std::map<int, std::string> recv_nodes; // its cache ID, entity ID
+        std::map<int, std::string> recv_nodes;
         std::set<std::string> sent_nodes;
     };
 
@@ -154,7 +145,6 @@ struct Multiplayer::State {
     std::map<int, PeerInfo> peers_info;
     int last_send_cache_id = 1;
 
-    // What it keeps outside components, for World::memory: caches, tracking and raw packets.
     [[nodiscard]] world::MemoryPart memory() const;
 
     void emit(std::string_view kind, json::Value data = {}) {
@@ -167,8 +157,6 @@ struct Multiplayer::State {
         return peer->put_packet(packet);
     }
 
-    // ------------------------------------------------------------------------------------------
-    // SceneMultiplayer
 
     void update_status() {
         const ConnectionStatus status = peer->connection_status();
@@ -199,9 +187,8 @@ struct Multiplayer::State {
 
     Result<void> send_command(int to, std::span<const std::uint8_t> packet) {
         if (server_relay && unique_id() != 1 && to != 1 && peer->is_server_relay_supported()) {
-            // Send a relay packet.
             Bytes relay{kSys, kSysRelay};
-            put_u32(relay, static_cast<std::uint32_t>(to)); // the destination
+            put_u32(relay, static_cast<std::uint32_t>(to));
             relay.insert(relay.end(), packet.begin(), packet.end());
             peer->set_target_peer(1);
             return send(relay);
@@ -238,7 +225,7 @@ struct Multiplayer::State {
             if (!relay || unique_id() == 1 || from != 1) {
                 return;
             }
-            admit_peer(target); // relayed peers are accepted
+            admit_peer(target);
             break;
         case kSysDelPeer:
             if (!relay || unique_id() == 1 || from != 1) {
@@ -253,13 +240,12 @@ struct Multiplayer::State {
             const std::uint8_t* inner = packet + kSysCommandSize;
             const int inner_length = length - kSysCommandSize;
             bool should_process = false;
-            if (unique_id() == 1) { // the server
-                // The target might have left while the packet was on its way.
+            if (unique_id() == 1) {
                 if (target > 0 && !connected_peers.contains(target)) {
                     return;
                 }
                 Bytes out{kSys, kSysRelay};
-                put_u32(out, static_cast<std::uint32_t>(from)); // the source
+                put_u32(out, static_cast<std::uint32_t>(from));
                 out.insert(out.end(), inner, inner + inner_length);
                 peer->set_transfer_mode(mode);
                 peer->set_transfer_channel(channel);
@@ -268,7 +254,6 @@ struct Multiplayer::State {
                     (void)send(out);
                 } else {
                     for (const int id : connected_peers) {
-                        // Not to the sender, nor the excluded.
                         if (id == from || id == -target) {
                             continue;
                         }
@@ -276,7 +261,6 @@ struct Multiplayer::State {
                         (void)send(out);
                     }
                     if (target != -1) {
-                        // The server is one of the targets.
                         should_process = true;
                         target = from;
                     }
@@ -362,7 +346,6 @@ struct Multiplayer::State {
 
     void admit_peer(int id) {
         if (server_relay && unique_id() == 1 && peer->is_server_relay_supported()) {
-            // Tell the others about the new peer, and the new peer about the others.
             peer->set_transfer_channel(0);
             peer->set_transfer_mode(TransferMode::Reliable);
             for (const int other : connected_peers) {
@@ -396,7 +379,6 @@ struct Multiplayer::State {
             return;
         }
         if (server_relay && unique_id() == 1 && peer->is_server_relay_supported()) {
-            // Tell the others.
             peer->set_transfer_channel(0);
             peer->set_transfer_mode(TransferMode::Reliable);
             Bytes message{kSys, kSysDelPeer};
@@ -438,7 +420,6 @@ struct Multiplayer::State {
         take_peer_events();
         update_status();
         if (last_status != ConnectionStatus::Connected) {
-            // Still connecting, or the poll disconnected.
             return;
         }
 
@@ -451,7 +432,6 @@ struct Multiplayer::State {
                 log::error("couldn't get a network packet", {{"error", got.error().message}});
                 return;
             }
-            // Copied: handling it may send packets, which may reuse the peer's buffer.
             const Bytes packet(got.value().begin(), got.value().end());
             const auto length = static_cast<int>(packet.size());
 
@@ -464,23 +444,20 @@ struct Multiplayer::State {
                         auth_callback(sender, std::span(packet).subspan(2));
                     }
                 } else {
-                    // The remote side finished.
                     pending->second.remote = true;
                     if (pending->second.local) {
                         pending_peers.erase(pending);
                         admit_peer(sender);
                     }
                 }
-                continue; // authentication in progress
+                continue;
             }
 
             if (!connected_peers.contains(sender)) {
                 continue;
             }
             if (length > 0 && (packet[0] & kCommandMask) == kSys) {
-                // System messages are handled apart, since they may handle packets themselves.
                 if (length > 1 && packet[1] == kSysAuth) {
-                    // The peer is admitted already; this confirms it.
                     continue;
                 }
                 process_sys(sender, packet.data(), length, mode, channel);
@@ -493,7 +470,6 @@ struct Multiplayer::State {
             take_peer_events();
             update_status();
             if (last_status != ConnectionStatus::Connected) {
-                // Handling a packet may have disconnected.
                 return;
             }
         }
@@ -513,13 +489,11 @@ struct Multiplayer::State {
         }
         update_status();
         if (last_status != ConnectionStatus::Connected) {
-            return; // signals may have disconnected
+            return;
         }
         network_process();
     }
 
-    // ------------------------------------------------------------------------------------------
-    // SceneCacheInterface
 
     void clear_cache() {
         peers_info.clear();
@@ -528,7 +502,6 @@ struct Multiplayer::State {
         last_send_cache_id = 1;
     }
 
-    // An entity that is gone leaves the cache.
     void forget_destroyed_entities() {
         for (const world::Event& event : world.events()) {
             if (event.kind == world::kEntityDestroyed) {
@@ -606,7 +579,6 @@ struct Multiplayer::State {
         info->second.recv_nodes[id] = entity;
         nodes_cache[entity].recv_ids[from] = id;
 
-        // Acknowledge.
         Bytes ack{kConfirmPath, static_cast<std::uint8_t>(valid_checksum ? 1 : 0)};
         put_u32(ack, static_cast<std::uint32_t>(id));
         peer->set_transfer_channel(0);
@@ -623,7 +595,7 @@ struct Multiplayer::State {
         const auto id = static_cast<int>(get_u32(&packet[2]));
         const auto assigned = assigned_ids.find(id);
         if (assigned == assigned_ids.end()) {
-            return; // it may have been destroyed
+            return;
         }
         if (!valid_checksum) {
             log::error("the entity's remote procedures differ between the peers; register the "
@@ -654,7 +626,6 @@ struct Multiplayer::State {
             if (auto sent = send_command(id, packet); !sent) {
                 return sent;
             }
-            // Recorded as sent but not yet confirmed.
             cache.confirmed_peers[id] = false;
             if (auto info = peers_info.find(id); info != peers_info.end()) {
                 info->second.sent_nodes.insert(entity);
@@ -672,7 +643,6 @@ struct Multiplayer::State {
         return confirmed != cache->second.confirmed_peers.end() && confirmed->second;
     }
 
-    // Whether every target peer has the entity's cache ID; sends it to those that lack it.
     bool send_object_cache(const std::string& entity, int to, int& cache_id) {
         NodeCache& cache = nodes_cache[entity];
         if (cache.cache_id == 0) {
@@ -711,7 +681,6 @@ struct Multiplayer::State {
         return has_all_peers;
     }
 
-    // The entity a peer's cache ID names, or entt::null.
     [[nodiscard]] entt::entity cached_entity(int from, std::uint32_t cache_id) const {
         const auto info = peers_info.find(from);
         if (info == peers_info.end()) {
@@ -726,8 +695,6 @@ struct Multiplayer::State {
         return world.find(found->second);
     }
 
-    // ------------------------------------------------------------------------------------------
-    // SceneRPCInterface
 
     [[nodiscard]] bool has_component(entt::entity entity, std::string_view component) const {
         if (component.empty()) {
@@ -737,7 +704,6 @@ struct Multiplayer::State {
         return type != nullptr && type->has(world, entity);
     }
 
-    // The remote procedures an entity has, in name order; an RPC's ID is its index.
     [[nodiscard]] std::vector<std::string_view> rpc_names(std::string_view entity_id) const {
         std::vector<std::string_view> names;
         const entt::entity entity = world.find(entity_id);
@@ -749,7 +715,6 @@ struct Multiplayer::State {
         return names;
     }
 
-    // What the RPC check compares: a hash of the entity's procedures' names, 32 digits.
     [[nodiscard]] std::string rpc_md5(std::string_view entity) const {
         std::string list;
         for (const std::string_view name : rpc_names(entity)) {
@@ -800,7 +765,6 @@ struct Multiplayer::State {
         entt::entity entity = entt::null;
         int packet_length = length;
         if ((node_target & 0x80000000U) != 0U) {
-            // The full ID, not cached yet, after the arguments.
             const auto offset = static_cast<int>(node_target & 0x7FFFFFFFU);
             if (offset < min_size || offset >= length) {
                 log::error("invalid network packet: shorter than it says", {{"peer", from}});
@@ -883,8 +847,6 @@ struct Multiplayer::State {
                               "remote call to unknown peer " + std::to_string(to));
         }
 
-        // See whether every peer has the entity's cache ID (then the call is short) while
-        // listing the targets.
         std::vector<int> targets;
         int cache_id = -1;
         bool has_all_peers = true;
@@ -900,10 +862,10 @@ struct Multiplayer::State {
             const bool restricted = !is_rpc_visible(entity, 0);
             for (const int id : connected_peers) {
                 if (to < 0 && id == -to) {
-                    continue; // the excluded peer
+                    continue;
                 }
                 if (restricted && !is_rpc_visible(entity, id)) {
-                    continue; // it can't see the entity
+                    continue;
                 }
                 targets.push_back(id);
                 has_all_peers = send_object_cache(entity, id, cache_id) && has_all_peers;
@@ -913,7 +875,7 @@ struct Multiplayer::State {
             return {};
         }
 
-        Bytes packet{0}; // the meta, set at the end
+        Bytes packet{0};
         std::uint8_t node_id_compression = kNodeId32;
         if (has_all_peers && cache_id >= 0 && cache_id <= 255) {
             node_id_compression = kNodeId8;
@@ -922,7 +884,6 @@ struct Multiplayer::State {
             node_id_compression = kNodeId16;
             put_u16(packet, static_cast<std::uint16_t>(cache_id));
         } else {
-            // Not every target knows it yet, so it takes 32 bits.
             put_u32(packet, static_cast<std::uint32_t>(cache_id));
         }
         std::uint8_t name_id_compression = kNameId8;
@@ -951,8 +912,6 @@ struct Multiplayer::State {
             }
             return {};
         }
-        // Not every target confirmed the ID: send the full ID after the arguments to those that
-        // didn't.
         const std::size_t offset = packet.size();
         Bytes with_id = packet;
         put_cstring(with_id, entity);
@@ -968,24 +927,19 @@ struct Multiplayer::State {
         return {};
     }
 
-    // ------------------------------------------------------------------------------------------
-    // SceneReplicationInterface, with NetSpawner's and NetSync's state.
-    // Each poll compares the world with what it tracked.
 
-    static constexpr std::uint8_t kInvalidSceneId = 0xFF; // a custom spawn
-    static constexpr unsigned kCmdFlag0Shift = 3;         // SceneMultiplayer::CMD_FLAG_0_SHIFT
+    static constexpr std::uint8_t kInvalidSceneId = 0xFF;
+    static constexpr unsigned kCmdFlag0Shift = 3;
     static constexpr std::uint32_t kPathNetIdFlag = 0x80000000U;
 
-    // A tracked entity, as TrackedNode.
     struct TrackedNode {
         entt::entity handle{entt::null};
         std::uint32_t net_id = 0;
         int remote_peer = 0;
-        std::string spawner;                 // the spawner that spawned it, or ""
-        std::set<std::string> synchronizers; // started on it, by ID
+        std::string spawner;
+        std::set<std::string> synchronizers;
     };
 
-    // What a spawner tracks of what it spawned, as SpawnInfo.
     struct SpawnInfo {
         json::Value args;
         int scene_id = kInvalidSceneId;
@@ -1001,10 +955,9 @@ struct Multiplayer::State {
         json::Value value;
         std::uint64_t last_change_usec = 0;
     };
-    // A started synchronizer's state, as NetSync's.
     struct SyncState {
         entt::entity handle{entt::null};
-        std::string root; // the entity it replicates
+        std::string root;
         int authority = 1;
         std::uint32_t net_id = 0;
         std::uint64_t last_sync_usec = 0;
@@ -1014,13 +967,11 @@ struct Multiplayer::State {
         std::vector<Watcher> watchers;
         bool public_visibility = true;
     };
-    // What code set on a synchronizer, kept while it stops and starts.
     struct SyncSettings {
         std::set<int> peer_visibility;
         std::vector<VisibilityFilter> filters;
     };
 
-    // SceneReplicationInterface's PeerInfo.
     struct ReplicationPeer {
         std::set<std::string> sync_nodes;
         std::set<std::string> spawn_nodes;
@@ -1039,10 +990,8 @@ struct Multiplayer::State {
     std::uint32_t last_net_id = 0;
     int sync_mtu = 1350;
     int delta_mtu = 65535;
-    // World time in microseconds, which replication intervals count; from 1, so 0 is never.
     std::uint64_t clock_usec = 1;
 
-    // The spawn being received, as pending_spawn and its buffer.
     std::string pending_spawn;
     int pending_spawn_remote = 0;
     json::Array pending_state;
@@ -1067,13 +1016,11 @@ struct Multiplayer::State {
         const std::uint32_t net_id = found->second.net_id;
         const int remote = found->second.remote_peer;
         tracked_nodes.erase(found);
-        // If a remote spawned it, it leaves the received entities.
         if (remote != 0) {
             if (auto info = rep_peers.find(remote); info != rep_peers.end()) {
                 info->second.recv_nodes.erase(net_id);
             }
         }
-        // If this peer spawned or synced it, it leaves every peer it was sent to.
         if (net_id != 0 || remote == 0) {
             for (auto& [peer_id, info] : rep_peers) {
                 info.spawn_nodes.erase(id);
@@ -1081,7 +1028,6 @@ struct Multiplayer::State {
         }
     }
 
-    // Destroys the entities a peer spawned here, as _free_remotes.
     void free_remotes(const ReplicationPeer& info) {
         std::vector<std::string> ids;
         for (const auto& [net_id, id] : info.recv_nodes) {
@@ -1094,7 +1040,6 @@ struct Multiplayer::State {
         }
     }
 
-    // Takes an entity out of its parent's children and destroys it, as queue_free.
     void destroy_spawned(std::string_view id) {
         const entt::entity entity = world.find(id);
         if (entity == entt::null) {
@@ -1136,7 +1081,6 @@ struct Multiplayer::State {
             free_remotes(info);
         }
         rep_peers.clear();
-        // Tracked entities stay; only their IDs are reset so they can be given again.
         for (auto& [id, node] : tracked_nodes) {
             node.net_id = 0;
             node.remote_peer = 0;
@@ -1156,10 +1100,7 @@ struct Multiplayer::State {
         sync.watchers.clear();
     }
 
-    // ------------------------------------------------------------------------------------------
-    // Properties: "Component/field[/part...]" on an entity (properties.hpp).
 
-    // As MultiplayerSynchronizer::get_state and set_state.
     Result<json::Array> get_state(const std::vector<std::string>& props,
                                   std::string_view root) const {
         const entt::entity entity = world.find(root);
@@ -1185,7 +1126,6 @@ struct Multiplayer::State {
         return {};
     }
 
-    // SceneReplicationConfig's lists, read from the component each time.
     enum class PropertyList : std::uint8_t { Spawn, Sync, Watch };
     [[nodiscard]] std::vector<std::string> properties(std::string_view sync_id,
                                                       PropertyList list) const {
@@ -1208,8 +1148,6 @@ struct Multiplayer::State {
         return out;
     }
 
-    // ------------------------------------------------------------------------------------------
-    // Visibility, as NetSync's.
 
     [[nodiscard]] bool is_visible_to(std::string_view sync_id, int peer_id) const {
         const auto settings = sync_settings.find(sync_id);
@@ -1229,7 +1167,6 @@ struct Multiplayer::State {
                 settings->second.peer_visibility.contains(peer_id));
     }
 
-    // As _visibility_changed.
     void visibility_changed(int peer_id, const std::string& sync_id) {
         const auto sync = sync_nodes.find(sync_id);
         if (sync == sync_nodes.end() || !has_authority(sync_id)) {
@@ -1244,14 +1181,14 @@ struct Multiplayer::State {
     [[nodiscard]] bool is_rpc_visible(std::string_view entity, int peer_id) const {
         const auto tracked = tracked_nodes.find(entity);
         if (tracked == tracked_nodes.end()) {
-            return true; // untracked entities are always visible to remote calls
+            return true;
         }
         const TrackedNode& node = tracked->second;
         if (node.synchronizers.empty()) {
-            return true; // no synchronizers, no restrictions
+            return true;
         }
         if (node.remote_peer != 0 && peer_id == node.remote_peer) {
-            return true; // calls on spawned entities are always visible to the spawner
+            return true;
         }
         if (spawned_nodes.contains(entity)) {
             if (peer_id != 0) {
@@ -1263,7 +1200,6 @@ struct Multiplayer::State {
                 return entry.second.spawn_nodes.contains(std::string(entity));
             });
         }
-        // Visible when any of its synchronizers is.
         return std::ranges::any_of(node.synchronizers, [&](const std::string& sync_id) {
             return is_visible_to(sync_id, peer_id);
         });
@@ -1287,7 +1223,6 @@ struct Multiplayer::State {
         };
         if (peer_id == 0) {
             for (auto& [id, info] : rep_peers) {
-                // It might be visible to this peer in particular.
                 apply(info, visible || is_visible_to(sync_id, id));
             }
             return;
@@ -1307,7 +1242,6 @@ struct Multiplayer::State {
             if (!has_authority(sync_id)) {
                 continue;
             }
-            // Spawn visibility is the OR of its synchronizers'.
             if (is_visible_to(sync_id, peer_id)) {
                 visible = true;
                 break;
@@ -1368,10 +1302,7 @@ struct Multiplayer::State {
         return send_command(to, packet);
     }
 
-    // ------------------------------------------------------------------------------------------
-    // Spawning
 
-    // The cache ID an entity has, made if it has none, without sending it.
     int make_object_cache(const std::string& entity) {
         NodeCache& cache = nodes_cache[entity];
         if (cache.cache_id == 0) {
@@ -1381,8 +1312,6 @@ struct Multiplayer::State {
         return cache.cache_id;
     }
 
-    // [command, scene ID, spawner's cache ID, net ID, synchronizers, name length, synchronizers'
-    // net IDs, ID, custom argument as size and JSON text, spawn state as one JSON array].
     Result<Bytes> make_spawn_packet(const std::string& id) {
         TrackedNode& node = tracked_nodes[id];
         if (node.net_id == 0) {
@@ -1394,7 +1323,6 @@ struct Multiplayer::State {
             info != spawner.tracked.end() ? info->second.scene_id : kInvalidSceneId;
         const bool custom = scene_id == kInvalidSceneId;
 
-        // The spawn state.
         json::Array state;
         std::vector<std::uint32_t> sync_ids;
         for (const std::string& sync_id : node.synchronizers) {
@@ -1449,7 +1377,6 @@ struct Multiplayer::State {
         return packet;
     }
 
-    // A spawner starts tracking an entity, as MultiplayerSpawner::_track then on_spawn.
     void on_spawn(const std::string& spawner_id, const std::string& id, json::Value args,
                   int scene_id) {
         SpawnerState& spawner = spawners[spawner_id];
@@ -1469,7 +1396,6 @@ struct Multiplayer::State {
         }
     }
 
-    // A spawner stops tracking an entity that went, as _node_exit then on_despawn.
     void on_despawn(const std::string& spawner_id, const std::string& id) {
         if (auto spawner = spawners.find(spawner_id); spawner != spawners.end()) {
             spawner->second.tracked.erase(id);
@@ -1478,7 +1404,6 @@ struct Multiplayer::State {
         if (node == tracked_nodes.end() || node->second.spawner != spawner_id) {
             return;
         }
-        // Despawn it on every peer that knows it.
         const Bytes packet = make_despawn_packet(id);
         for (const auto& [peer_id, info] : rep_peers) {
             if (info.spawn_nodes.contains(id)) {
@@ -1492,7 +1417,6 @@ struct Multiplayer::State {
         }
     }
 
-    // The children of a spawner's spawn_path, or null when it has none.
     [[nodiscard]] const std::vector<entt::entity>* spawn_children(entt::entity parent) const {
         if (parent == entt::null || !world.valid(parent)) {
             return nullptr;
@@ -1506,7 +1430,6 @@ struct Multiplayer::State {
         return nullptr;
     }
 
-    // Places an entity under a spawner's spawn_path, as add_child.
     void add_spawn_child(entt::entity parent, entt::entity child) {
         if (auto* transform = world.ecs().try_get<world::Transform2D>(parent)) {
             transform->children.push_back(child);
@@ -1566,7 +1489,6 @@ struct Multiplayer::State {
             return;
         }
 
-        // Check that it can spawn.
         const auto* siblings = spawn_children(spawner->spawn_path);
         if (siblings == nullptr) {
             log::error("a spawner's spawn_path names no entity with a transform",
@@ -1582,7 +1504,6 @@ struct Multiplayer::State {
         Result<entt::entity> made = make_error(ErrorCode::InvalidArgument, "");
         json::Value args;
         if (scene_id == kInvalidSceneId) {
-            // A custom spawn.
             if (length - offset < 4) {
                 log::error("invalid spawn packet", {{"peer", from}});
                 return;
@@ -1608,7 +1529,6 @@ struct Multiplayer::State {
             }
             made = state.spawn_function(world, id, args);
         } else {
-            // A scene-based spawn.
             if (scene_id >= spawner->spawnable_scenes.size()) {
                 log::error("a spawn named a scene the spawner doesn't have",
                            {{"spawner", spawner_id}, {"scene", int{scene_id}}});
@@ -1634,7 +1554,6 @@ struct Multiplayer::State {
         }
         const entt::entity entity = made.value();
 
-        // Add and track it.
         auto info = rep_peers.find(from);
         if (info == rep_peers.end() || info->second.recv_nodes.contains(net_id)) {
             log::error("a spawn's network ID is in use", {{"peer", from}});
@@ -1648,7 +1567,6 @@ struct Multiplayer::State {
         node.remote_peer = from;
         info->second.recv_nodes[net_id] = id;
 
-        // The spawn state applies as its synchronizers start, before anything else sees it.
         pending_spawn = id;
         pending_spawn_remote = from;
         pending_state.clear();
@@ -1665,7 +1583,6 @@ struct Multiplayer::State {
         }
         pending_sync_net_ids = std::move(sync_ids);
 
-        // Placed under the spawn path, as add_child.
         const entt::entity parent = spawner->spawn_path;
         add_spawn_child(parent, entity);
         if (state.enter_function) {
@@ -1716,17 +1633,13 @@ struct Multiplayer::State {
         world.emit("despawned", id, json::Object{{"spawner", spawner}});
     }
 
-    // ------------------------------------------------------------------------------------------
-    // Synchronizing
 
-    // As on_replication_start: a synchronizer begins replicating its root.
     void on_replication_start(const std::string& sync_id, SyncState& sync) {
         TrackedNode& node = track(sync.root);
         node.synchronizers.insert(sync_id);
         update_sync_visibility(0, sync_id);
 
         if (pending_spawn == sync.root && authority_of(sync_id) == pending_spawn_remote) {
-            // Take the synchronizer's network ID from the spawn.
             if (pending_sync_net_ids.empty()) {
                 log::error("a spawned entity's synchronizer has no network ID; change "
                            "synchronizers' authority only in the spawner's enter function",
@@ -1738,7 +1651,6 @@ struct Multiplayer::State {
             rep_peers[pending_spawn_remote].recv_sync_ids[net_id] = sync_id;
             sync.net_id = net_id;
 
-            // The spawn state, before anything else sees it.
             const std::vector<std::string> props = properties(sync_id, PropertyList::Spawn);
             if (!props.empty() && pending_state_used + props.size() <= pending_state.size()) {
                 if (auto set = set_state(props, sync.root, pending_state, pending_state_used);
@@ -1751,7 +1663,6 @@ struct Multiplayer::State {
         }
     }
 
-    // As on_replication_stop.
     void on_replication_stop(const std::string& sync_id, const SyncState& sync) {
         if (auto node = tracked_nodes.find(sync.root); node != tracked_nodes.end()) {
             node->second.synchronizers.erase(sync_id);
@@ -1765,8 +1676,6 @@ struct Multiplayer::State {
         }
     }
 
-    // Starts and stops synchronizers as they come, go, change root or change authority, as
-    // NetSync's _start and _stop.
     void start_synchronizers() {
         auto& registry = world.ecs();
         std::map<std::string, std::pair<entt::entity, std::string>> current;
@@ -1779,7 +1688,6 @@ struct Multiplayer::State {
             }
             current.emplace(std::string(id), std::pair{entity, std::string(root_id)});
         }
-        // Stop those gone or changed.
         for (auto it = sync_nodes.begin(); it != sync_nodes.end();) {
             const auto now = current.find(it->first);
             if (now == current.end() || now->second.first != it->second.handle ||
@@ -1791,7 +1699,6 @@ struct Multiplayer::State {
                 ++it;
             }
         }
-        // Start the new ones, in ID order on every peer.
         for (const auto& [id, entry] : current) {
             if (sync_nodes.contains(id)) {
                 continue;
@@ -1805,8 +1712,6 @@ struct Multiplayer::State {
         }
     }
 
-    // Spawners' authorities track the entities placed under their spawn paths, as
-    // MultiplayerSpawner::_node_added, and despawn those gone.
     void track_spawns() {
         auto& registry = world.ecs();
         for (auto [entity, spawner] : registry.view<const world::NetSpawner>().each()) {
@@ -1842,8 +1747,6 @@ struct Multiplayer::State {
         }
     }
 
-    // Entities, spawners and synchronizers that went since the last poll leave the tracking,
-    // despawning on the peers what a spawner spawned.
     void forget_gone() {
         for (auto& [spawner_id, state] : spawners) {
             const entt::entity spawner = world.find(spawner_id);
@@ -1881,7 +1784,6 @@ struct Multiplayer::State {
         }
     }
 
-    // Each synchronizer's public_visibility as the component holds it now.
     void watch_public_visibility() {
         for (auto& [id, sync] : sync_nodes) {
             const auto* component = world.ecs().try_get<world::NetSync>(sync.handle);
@@ -1892,7 +1794,6 @@ struct Multiplayer::State {
         }
     }
 
-    // Updates the visibility of synchronizers with filters whose visibility_update_mode is mode.
     void update_filtered_visibility(std::string_view mode) {
         for (const auto& [id, sync] : sync_nodes) {
             const auto settings = sync_settings.find(id);
@@ -1914,22 +1815,20 @@ struct Multiplayer::State {
         update_filtered_visibility("idle");
     }
 
-    // As update_outbound_sync_time.
     [[nodiscard]] bool update_outbound_sync_time(SyncState& sync, std::uint64_t usec) const {
         if (sync.last_sync_usec == usec) {
-            return true; // updated this poll already
+            return true;
         }
         const auto* component = world.ecs().try_get<world::NetSync>(sync.handle);
         const auto interval = static_cast<std::uint64_t>(
             (component != nullptr ? component->replication_interval : 0.0) * 1'000'000.0);
         if (usec < sync.last_sync_usec + interval) {
-            return false; // too soon
+            return false;
         }
         sync.last_sync_usec = usec;
         return true;
     }
 
-    // As update_inbound_sync_time.
     static bool update_inbound_sync_time(SyncState& sync, std::uint16_t network_time) {
         if (!sync.sync_started) {
             sync.sync_started = true;
@@ -1941,7 +1840,6 @@ struct Multiplayer::State {
         return true;
     }
 
-    // As _verify_synchronizer: synchronizers not spawned by a spawner are named by cache ID.
     bool verify_synchronizer(int to, const std::string& sync_id, SyncState& sync) {
         if (sync.net_id == 0 || (sync.net_id & kPathNetIdFlag) != 0U) {
             int path_id = 0;
@@ -1954,7 +1852,6 @@ struct Multiplayer::State {
         return true;
     }
 
-    // As _find_synchronizer.
     SyncState* find_synchronizer(int from, std::uint32_t net_id, std::string& id) {
         if ((net_id & kPathNetIdFlag) != 0U) {
             const entt::entity entity = cached_entity(from, net_id & ~kPathNetIdFlag);
@@ -1977,7 +1874,6 @@ struct Multiplayer::State {
         return sync != sync_nodes.end() ? &sync->second : nullptr;
     }
 
-    // As _watch_changes.
     void watch_changes(const std::string& sync_id, SyncState& sync, std::uint64_t usec) const {
         const std::vector<std::string> props = properties(sync_id, PropertyList::Watch);
         sync.watchers.resize(props.size());
@@ -1998,7 +1894,6 @@ struct Multiplayer::State {
         }
     }
 
-    // As get_delta_state.
     json::Array delta_state(const std::string& sync_id, SyncState& sync, std::uint64_t usec,
                             std::uint64_t last_usec, std::uint64_t& indexes) const {
         indexes = 0;
@@ -2008,7 +1903,7 @@ struct Multiplayer::State {
             const auto interval = static_cast<std::uint64_t>(
                 (component != nullptr ? component->delta_interval : 0.0) * 1'000'000.0);
             if (usec < last_usec + interval) {
-                return out; // too soon
+                return out;
             }
             watch_changes(sync_id, sync, usec);
             sync.last_watch_usec = usec;
@@ -2125,10 +2020,10 @@ struct Multiplayer::State {
             }
             SyncState& sync = found->second;
             if (!update_outbound_sync_time(sync, usec)) {
-                continue; // nothing to sync yet
+                continue;
             }
             if (!verify_synchronizer(to, sync_id, sync)) {
-                continue; // its cache ID isn't confirmed yet
+                continue;
             }
             const std::vector<std::string> props = properties(sync_id, PropertyList::Sync);
             if (props.empty()) {
@@ -2186,7 +2081,7 @@ struct Multiplayer::State {
             const std::string_view text(reinterpret_cast<const char*>(packet + offset), size);
             offset += static_cast<int>(size);
             if (sync == nullptr) {
-                continue; // not received yet
+                continue;
             }
             if (authority_of(sync_id) != from) {
                 log::error("sync data from a peer that isn't the synchronizer's authority",
@@ -2194,7 +2089,7 @@ struct Multiplayer::State {
                 continue;
             }
             if (!update_inbound_sync_time(*sync, time)) {
-                continue; // too old
+                continue;
             }
             const std::vector<std::string> props = properties(sync_id, PropertyList::Sync);
             auto values = json::parse(text);
@@ -2213,7 +2108,6 @@ struct Multiplayer::State {
         }
     }
 
-    // As on_network_process.
     void network_process() {
         for (auto& [peer_id, info] : rep_peers) {
             if (info.sync_nodes.empty()) {
@@ -2353,13 +2247,11 @@ Result<void> Multiplayer::complete_auth(int peer) {
         return make_error(ErrorCode::Conflict, "the authentication was already marked complete");
     }
     pending->second.local = true;
-    // Tell the other side.
     const Bytes done{kSys, kSysAuth};
     s.peer->set_target_peer(peer);
     s.peer->set_transfer_channel(0);
     s.peer->set_transfer_mode(TransferMode::Reliable);
     auto sent = s.send(done);
-    // The other side finished already, so admit it; after the confirmation, as admitting sends.
     if (pending->second.remote) {
         s.pending_peers.erase(pending);
         s.admit_peer(peer);
@@ -2410,14 +2302,12 @@ void Multiplayer::set_authority(std::string_view entity, int peer, bool recursiv
     if (!recursive) {
         return;
     }
-    // The entities its instanced scene brought.
     const std::string prefix = std::string(entity) + "/";
     for (const std::string_view id : s.world.ids()) {
         if (id.starts_with(prefix)) {
             s.authority[std::string(id)] = peer;
         }
     }
-    // The entities placed under it.
     const entt::entity found = s.world.find(entity);
     if (found == entt::null) {
         return;
@@ -2531,7 +2421,6 @@ Result<entt::entity> Multiplayer::spawn(std::string_view spawner_id, std::string
         return made;
     }
     const entt::entity entity = made.value();
-    // Placed under the spawn path, its synchronizers started, then spawned on the peers.
     const entt::entity parent = spawner->spawn_path;
     s.add_spawn_child(parent, entity);
     s.start_synchronizers();
@@ -2550,7 +2439,6 @@ void Multiplayer::set_enter_function(std::string_view spawner, EnterFunction fun
 void Multiplayer::set_visibility_for(std::string_view synchronizer, int peer, bool visible) {
     State& s = *state_;
     if (peer == 0) {
-        // Public visibility is the component's.
         const entt::entity entity = s.world.find(synchronizer);
         if (auto* sync =
                 entity != entt::null ? s.world.ecs().try_get<world::NetSync>(entity) : nullptr) {
@@ -2697,7 +2585,7 @@ struct Handle {
     std::unique_ptr<Multiplayer> multiplayer;
 };
 
-} // namespace
+}
 
 void install(world::World& world) {
     if (world.ecs().ctx().contains<Handle>()) {
@@ -2708,7 +2596,7 @@ void install(world::World& world) {
                                    .emplace<Handle>(Handle{std::make_unique<Multiplayer>(world)})
                                    .multiplayer.get();
     world.add_memory_source(
-        "multiplayer", [owned](const world::World& /*world*/) { return owned->state_->memory(); });
+        "multiplayer", [owned](const world::World& ) { return owned->state_->memory(); });
     world.add_system(
         "multiplayer",
         [](world::World& w, double tick_seconds) { multiplayer(w).poll(tick_seconds); },
@@ -2724,7 +2612,7 @@ void install(world::World& world) {
                              "control, interpolated.",
                       .priority = 1220});
     world.add_system("multiplayer_visibility",
-                     [](world::World& w, double /*tick_seconds*/) {
+                     [](world::World& w, double ) {
                          multiplayer(w).state_->update_filtered_visibility("physics");
                      },
                      {.doc = "Checks the visibility filters of synchronizers whose "
@@ -2736,4 +2624,4 @@ Multiplayer& multiplayer(world::World& world) {
     return *world.ecs().ctx().get<Handle>().multiplayer;
 }
 
-} // namespace slash::net
+}

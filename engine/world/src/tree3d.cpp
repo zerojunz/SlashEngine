@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/world/tree3d.hpp"
 
 #include "tree_parents.hpp"
@@ -25,7 +24,6 @@ float dot(Vec3 a, Vec3 b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
 }
 
-// q times r: r's rotation, then q's.
 Quat multiply(const Quat& q, const Quat& r) {
     return {.x = (q.w * r.x) + (q.x * r.w) + (q.y * r.z) - (q.z * r.y),
             .y = (q.w * r.y) + (q.y * r.w) + (q.z * r.x) - (q.x * r.z),
@@ -33,7 +31,7 @@ Quat multiply(const Quat& q, const Quat& r) {
             .w = (q.w * r.w) - (q.x * r.x) - (q.y * r.y) - (q.z * r.z)};
 }
 
-} // namespace
+}
 
 Vec3 Affine3D::basis(Vec3 v) const {
     return {(x.x * v.x) + (y.x * v.y) + (z.x * v.z), (x.y * v.x) + (y.y * v.y) + (z.y * v.z),
@@ -49,8 +47,6 @@ Affine3D Affine3D::operator*(const Affine3D& o) const {
 }
 
 Affine3D Affine3D::inverse() const {
-    // The inverse of the basis is its adjugate over its determinant: the rows are the cross
-    // products of pairs of its columns.
     const Vec3 r0 = cross(y, z);
     const Vec3 r1 = cross(z, x);
     const Vec3 r2 = cross(x, y);
@@ -80,7 +76,6 @@ std::array<float, 16> Affine3D::matrix() const {
 }
 
 Affine3D affine(const Transform3D& transform) {
-    // Basis::from_euler for YXZ: ymat * xmat * zmat, written out by columns.
     const Vec2 cx = cos_sin(transform.rotation.x);
     const Vec2 cy = cos_sin(transform.rotation.y);
     const Vec2 cz = cos_sin(transform.rotation.z);
@@ -100,7 +95,6 @@ Affine3D affine(const Transform3D& transform) {
 }
 
 Quat quaternion(Vec3 rotation) {
-    // The rotations about y, x and z of half each angle, multiplied in from_euler's order.
     const Vec2 hx = cos_sin(rotation.x * 0.5F);
     const Vec2 hy = cos_sin(rotation.y * 0.5F);
     const Vec2 hz = cos_sin(rotation.z * 0.5F);
@@ -135,9 +129,7 @@ Affine3D rotation_basis(const Quat& q) {
 }
 
 Vec3 euler(const Affine3D& rotation) {
-    // The Euler angles of a basis in YXZ order, where rows[r][c] is column c's row r. asin goes
-    // through atan2, which is the same everywhere.
-    constexpr float kEpsilon = 0.00001F; // The epsilon for approximate comparisons.
+    constexpr float kEpsilon = 0.00001F;
     constexpr float kHalfPi = 1.57079632679489661923F;
     const auto asin = [](float v) {
         return slash::atan2(v, std::sqrt(std::max(0.0F, 1.0F - (v * v))));
@@ -149,7 +141,6 @@ Vec3 euler(const Affine3D& rotation) {
     if (m12 <= -(1.0F - kEpsilon)) {
         return {kHalfPi, slash::atan2(rotation.y.x, rotation.x.x), 0.0F};
     }
-    // A turn about x alone comes back in its simplest form.
     if (rotation.x.y == 0.0F && rotation.y.x == 0.0F && rotation.z.x == 0.0F &&
         rotation.x.z == 0.0F && rotation.x.x == 1.0F) {
         return {slash::atan2(-m12, rotation.y.y), 0.0F, 0.0F};
@@ -264,13 +255,12 @@ Affine3D looking_at(Vec3 target, Vec3 up) {
         return l == 0.0F ? Vec3{} : scaled(v, 1.0F / std::sqrt(l));
     };
     const auto is_zero_approx = [](Vec3 v) {
-        constexpr float kEpsilon = 0.00001F; // The epsilon for approximate comparisons.
+        constexpr float kEpsilon = 0.00001F;
         return std::abs(v.x) < kEpsilon && std::abs(v.y) < kEpsilon && std::abs(v.z) < kEpsilon;
     };
     const Vec3 z = scaled(normalized(target), -1.0F);
     Vec3 x = cross(up, z);
     if (is_zero_approx(x)) {
-        // Vector3::get_any_perpendicular.
         const bool right = std::abs(up.x) <= std::abs(up.y) && std::abs(up.x) <= std::abs(up.z);
         x = normalized(cross(up, right ? Vec3{1.0F, 0.0F, 0.0F} : Vec3{0.0F, 1.0F, 0.0F}));
     }
@@ -309,4 +299,4 @@ entt::entity current_camera(const World& world, const Tree3D& tree) {
     return first;
 }
 
-} // namespace slash::world
+}

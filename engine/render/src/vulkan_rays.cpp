@@ -20,7 +20,6 @@
 #include <utility>
 #include <vulkan/vulkan_core.h>
 
-// What cmake/patches/sdl-native-handles.cmake and sdl-ray-tracing.cmake add to SDL3's GPU API.
 extern "C" {
 bool SDL_SlashGPUNativeDevice(SDL_GPUDevice* device, void** instance, void** physical_device,
                               void** logical_device, void** queue, Uint32* queue_family);
@@ -34,11 +33,8 @@ namespace slash::render::detail {
 
 namespace {
 
-// Frames whose rays can be in flight at once, each with its own descriptors, uniforms and
-// top-level structure; a frame waits for the GPU when all are busy.
 constexpr std::size_t kSlots = 4;
 
-// Vulkan's calls this needs, from the device SDL made.
 struct Calls {
     PFN_vkGetPhysicalDeviceMemoryProperties get_memory_properties = nullptr;
     PFN_vkGetPhysicalDeviceProperties2 get_properties2 = nullptr;
@@ -82,8 +78,6 @@ struct Calls {
     PFN_vkCmdSetEvent set_event = nullptr;
 };
 
-// Loads calls through SDL's Vulkan loader; false when one is missing, as on a device made
-// without ray queries.
 bool load_calls(VkInstance instance, VkDevice device, Calls& calls) {
     const auto instance_calls =
         reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_Vulkan_GetVkGetInstanceProcAddr());
@@ -149,8 +143,6 @@ bool load_calls(VkInstance instance, VkDevice device, Calls& calls) {
     return all;
 }
 
-// A Vulkan handle from SDL's pointer: a pointer for dispatchable handles, a 64-bit number for
-// the rest on 32-bit platforms.
 template <typename Handle>
 Handle handle_of(void* pointer) {
     if constexpr (std::is_pointer_v<Handle>) {
@@ -165,45 +157,40 @@ Error vulkan_error(const std::string& what, VkResult result) {
                  what + " failed (VkResult " + std::to_string(static_cast<int>(result)) + ")"};
 }
 
-// A buffer with memory of its own.
 struct Buffer {
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkDeviceSize size = 0;
     VkDeviceAddress address = 0;
-    void* mapped = nullptr; // host-visible buffers, mapped for good
+    void* mapped = nullptr;
 };
 
-// An acceleration structure and the buffer it lives in.
 struct Structure {
     VkAccelerationStructureKHR structure = VK_NULL_HANDLE;
     Buffer storage;
     VkDeviceAddress address = 0;
 };
 
-// A mesh's bottom-level structure, with the copies of its triangles it was built from.
 struct MeshStructure {
     std::uint64_t version = 0;
     Structure built;
     Buffer vertices;
     Buffer indices;
-    std::uint64_t used = 0; // the frame that last used it
+    std::uint64_t used = 0;
 };
 
-// What one frame's rays use that the next may not change while they run.
 struct Slot {
-    VkEvent done = VK_NULL_HANDLE; // set when its shader has run
+    VkEvent done = VK_NULL_HANDLE;
     bool recorded = false;
     VkDescriptorSet set = VK_NULL_HANDLE;
-    Buffer uniforms;  // host-visible
-    Buffer layers;    // host-visible, a uint a draw
-    Buffer instances; // host-visible, a VkAccelerationStructureInstanceKHR a draw
+    Buffer uniforms;
+    Buffer layers;
+    Buffer instances;
     Buffer scratch;
-    // The light's shader's.
     VkDescriptorSet light_set = VK_NULL_HANDLE;
-    Buffer light_frame;   // host-visible
-    Buffer draw_records;  // host-visible, a RayDrawRecord a draw
-    Buffer light_records; // host-visible, a RayLightRecord a light
+    Buffer light_frame;
+    Buffer draw_records;
+    Buffer light_records;
     Structure top;
     VkDeviceSize top_size = 0;
 };
@@ -295,9 +282,6 @@ public:
             std::max<VkDeviceSize>(1, structures.minAccelerationStructureScratchOffsetAlignment);
         max_storage_range_ = properties.properties.limits.maxStorageBufferRange;
 
-        // The prepass's texels, read whole; the draws' textures, filtered and wrapped as their
-        // draws sample them, at their first level as the software device's rays sample them;
-        // and the sky's radiance.
         if (auto made = make_sampler(VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
             made) {
             sampler_ = made.value();
@@ -320,7 +304,6 @@ public:
             return made.error();
         }
 
-        // By binding: shaders/ray_shadows.comp's, then shaders/ray_light.comp's.
         if (auto made =
                 make_pipeline({{VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1},
                                {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1},
@@ -411,15 +394,11 @@ public:
             return Error{ErrorCode::PlatformFailure,
                          "the frame's command buffer has no Vulkan command buffer"};
         }
-        // Whether rays from the camera's side are traced, which shade what they meet.
         const bool lit = (work.reflection || work.gi || work.paths) && work.lighting != nullptr;
         ++frame_;
         Slot& slot = free_slot();
         release_unused();
 
-        // Everything before (SDL's passes, which wrote the prepass and the meshes' buffers, and
-        // the frames before, which read the structures this rebuilds) is done before this
-        // copies, builds and traces.
         memory_barrier(native, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
                        VK_PIPELINE_STAGE_TRANSFER_BIT |
                            VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR |
@@ -429,8 +408,6 @@ public:
                            VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR |
                            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
 
-        // The meshes' structures: built again for meshes that are new or changed. Without
-        // rays from the camera's side only the draws that cast shadows take part.
         std::vector<const MeshStructure*> placed;
         placed.reserve(draws.size());
         bool copied = false;
@@ -450,10 +427,6 @@ public:
             if (found == meshes_.end()) {
                 auto copy = copy_mesh(native, draw);
                 if (!copy) {
-                    // A known gap, here and where build_meshes fails below: the structures this
-                    // frame added stay in meshes_ unbuilt, and the next frame takes them as
-                    // built. They can't be retired here, since the copies already recorded into
-                    // this frame's command buffer still run and no slot's event says when.
                     return copy.error();
                 }
                 found = meshes_.emplace(key, copy.value()).first;
@@ -473,11 +446,10 @@ public:
             return built;
         }
 
-        // The frame's instances, a draw each, and its top-level structure.
         std::vector<VkAccelerationStructureInstanceKHR> instances;
         std::vector<std::uint32_t> layers;
-        std::vector<std::size_t> instanced; // each instance's draw
-        bool every_layer = true;            // every draw that casts shadows does for every light
+        std::vector<std::size_t> instanced;
+        bool every_layer = true;
         for (std::size_t i = 0; i < draws.size(); ++i) {
             if (placed[i] == nullptr) {
                 continue;
@@ -514,7 +486,6 @@ public:
             return Error{ErrorCode::PlatformFailure,
                          "the prepass's textures have no Vulkan images"};
         }
-        // Pointers on 64-bit platforms and numbers on 32-bit ones, so not auto*.
         // NOLINTNEXTLINE(readability-qualified-auto)
         const auto depth = handle_of<VkImageView>(depth_view);
         // NOLINTNEXTLINE(readability-qualified-auto)
@@ -541,8 +512,6 @@ public:
 private:
     using MeshKey = std::tuple<std::uint64_t, std::uint32_t, std::uint32_t>;
 
-    // The visibilities of the lights with ray slots and the ambient occlusion, into targets'
-    // first three outputs.
     Result<void> trace_shadows(VkCommandBuffer native, Slot& slot, const RayWork& work,
                                const RayShadowFrame& frame, const RayTargets& targets,
                                VkImageView depth, VkImageView normals, bool every_layer) {
@@ -561,8 +530,6 @@ private:
         }
         write_descriptors(slot, depth, normals, outputs);
 
-        // The visibilities are written in the general layout, and go back to the one SDL keeps
-        // sampled textures in.
         image_barriers(native, output_images, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                        VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
@@ -580,9 +547,6 @@ private:
         return {};
     }
 
-    // The reflections and the ambient light, into targets' last three outputs: the draws each
-    // instance stands for as records the shader shades them by, their textures, the lights and
-    // the environment.
     Result<void> trace_light(VkCommandBuffer native, Slot& slot, std::span<const RayDraw> draws,
                              std::span<const MeshStructure* const> placed,
                              std::span<const std::size_t> instanced, const RayWork& work,
@@ -652,8 +616,6 @@ private:
             texture_infos.at(i).imageView = found.value().second;
             texture_infos.at(i).sampler = texture_samplers_.at(used[i].second);
         }
-        // A path-traced target's sums, kept from frame to frame, started over at zero when asked;
-        // other frames bind a buffer the shader leaves alone.
         Buffer* sums = &slot.draw_records;
         if (work.paths) {
             const VkDeviceSize bytes = VkDeviceSize{frame.width} * frame.height * 16;
@@ -706,7 +668,6 @@ private:
         }
         if (work.gi) {
             run(1);
-            // The smoothing reads what each pixel's neighbors traced.
             memory_barrier(native, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
             run(2);
@@ -741,7 +702,6 @@ private:
         }
         Bake bake(*this);
 
-        // The inputs, through staging buffers into the GPU's memory; the outputs, cleared.
         LightmapInputs given;
         lightmap_inputs(trace, given);
         const auto& inputs = given.inputs;
@@ -769,7 +729,6 @@ private:
             staging.at(i) = stage.value();
             std::memcpy(staging.at(i).mapped, inputs.at(i).data, inputs.at(i).bytes);
         }
-        // light_source, accum, probe sums.
         const std::array<VkDeviceSize, 3> output_bytes{texel_bytes, texel_bytes, probe_bytes};
         std::array<Buffer, 3> out{};
         for (std::size_t i = 0; i < out.size(); ++i) {
@@ -793,11 +752,10 @@ private:
         }
         const Buffer instance_buffer = instance_made.value();
 
-        // One bottom-level structure of every triangle, and a top-level one with it once.
         VkAccelerationStructureGeometryKHR geometry{};
         geometry.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
         geometry.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
-        geometry.flags = 0; // not opaque, so the shader tests each triangle as the CPU does
+        geometry.flags = 0;
         VkAccelerationStructureGeometryTrianglesDataKHR& data = geometry.geometry.triangles;
         data.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
         data.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
@@ -896,7 +854,6 @@ private:
                                                                             .transformOffset = 0};
                 const VkAccelerationStructureBuildRangeInfoKHR* bottom_ranges = &bottom_range;
                 calls_.build_structures(native, 1, &bottom, &bottom_ranges);
-                // The top level's build waits for the bottom's, and reuses its scratch.
                 memory_barrier(native, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
                                VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
                                VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
@@ -918,7 +875,6 @@ private:
             return set_up.error();
         }
 
-        // The descriptors: the structure, Params, the inputs and the outputs.
         const std::array<VkDescriptorPoolSize, 2> sizes{{
             {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1},
             {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 14},
@@ -946,7 +902,6 @@ private:
         structure.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
         structure.accelerationStructureCount = 1;
         structure.pAccelerationStructures = &top_structure.structure;
-        // Bindings 1 to 14.
         const std::array<VkBuffer, 14> bound{
             params_buffer.buffer, in[0].buffer,  in[1].buffer, in[2].buffer, in[3].buffer,
             in[4].buffer,         in[5].buffer,  in[6].buffer, in[7].buffer, in[8].buffer,
@@ -971,7 +926,6 @@ private:
         calls_.update_sets(device_, static_cast<std::uint32_t>(writes.size()), writes.data(), 0,
                            nullptr);
 
-        // One dispatch of a pass over count invocations, its Params set first.
         if (auto ran = run_lightmap_passes(
                 trace, given.lights.size(),
                 [&](std::size_t pass, std::uint32_t count,
@@ -997,7 +951,6 @@ private:
             return ran.error();
         }
 
-        // Back to the CPU.
         std::array<Buffer, 3> back{};
         for (std::size_t i = 0; i < back.size(); ++i) {
             auto made = bake.buffer(output_bytes.at(i), VK_BUFFER_USAGE_TRANSFER_DST_BIT, true);
@@ -1027,7 +980,6 @@ private:
         return lightmap_traced(trace, back[0].mapped, back[1].mapped, back[2].mapped);
     }
 
-    // An SDL texture's Vulkan image and view.
     Result<std::pair<VkImage, VkImageView>> native_texture(SDL_GPUTexture* texture) {
         void* view = nullptr;
         Uint32 format = 0;
@@ -1059,15 +1011,11 @@ private:
         return out;
     }
 
-    // Compute pipelines of a SPIR-V shader whose set 0 has a binding of each type, of count
-    // descriptors, in order: one for each of pipelines, its place there the shader's
-    // specialization constant 0.
     Result<void>
     make_pipeline(std::initializer_list<std::pair<VkDescriptorType, std::uint32_t>> types,
                   const unsigned char* spirv, std::size_t spirv_size,
                   VkDescriptorSetLayout& set_layout, VkPipelineLayout& pipeline_layout,
                   std::span<VkPipeline> pipelines, const std::string& what) {
-        // Lets go of what a failure leaves, so a later call starts clean.
         const auto discard = [&](std::size_t made_pipelines) {
             for (std::size_t i = 0; i < made_pipelines; ++i) {
                 if (pipelines[i] != VK_NULL_HANDLE) {
@@ -1152,7 +1100,6 @@ private:
         return {};
     }
 
-    // A slot the GPU is done with, waiting for it when every one is busy.
     Slot& free_slot() {
         for (int attempt = 0; attempt < 2; ++attempt) {
             for (std::size_t i = 0; i < kSlots; ++i) {
@@ -1166,7 +1113,6 @@ private:
             }
             SDL_WaitForGPUIdle(sdl_);
         }
-        // Recorded into a command buffer that was never submitted: nothing uses it.
         Slot& slot = slots_.at(next_slot_);
         next_slot_ = (next_slot_ + 1) % kSlots;
         slot.recorded = false;
@@ -1174,8 +1120,6 @@ private:
         return slot;
     }
 
-    // Lets go of meshes' structures no frame in flight can use: those replaced or unused for as
-    // many frames as there are slots.
     void release_unused() {
         for (auto it = meshes_.begin(); it != meshes_.end();) {
             if (it->second.used + (2 * kSlots) < frame_) {
@@ -1269,7 +1213,6 @@ private:
         return out;
     }
 
-    // buffer, made again larger when it holds less than size.
     Result<void> fit(Buffer& buffer, VkDeviceSize size, VkBufferUsageFlags usage, bool host) {
         if (buffer.buffer != VK_NULL_HANDLE && buffer.size >= size) {
             return {};
@@ -1309,9 +1252,7 @@ private:
         return out;
     }
 
-    // Copies a draw's vertices and the indices it draws out of SDL's buffers, for its structure.
     Result<MeshStructure> copy_mesh(VkCommandBuffer native, const RayDraw& draw) {
-        // A pointer on 64-bit platforms and a number on 32-bit ones, so not auto*.
         // NOLINTNEXTLINE(readability-qualified-auto)
         const auto vertices = handle_of<VkBuffer>(SDL_SlashGPUNativeBuffer(sdl_, draw.vertices));
         // NOLINTNEXTLINE(readability-qualified-auto)
@@ -1321,7 +1262,6 @@ private:
         }
         MeshStructure out;
         out.version = draw.version;
-        // Read by the structure's build, and by the light's shader at their addresses.
         constexpr VkBufferUsageFlags kInput =
             VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
             VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
@@ -1353,7 +1293,7 @@ private:
         VkAccelerationStructureGeometryKHR geometry{};
         geometry.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
         geometry.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
-        geometry.flags = 0; // not opaque, so rays can ask which draw casts for which light
+        geometry.flags = 0;
         VkAccelerationStructureGeometryTrianglesDataKHR& triangles = geometry.geometry.triangles;
         triangles.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
         triangles.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
@@ -1365,7 +1305,6 @@ private:
         return geometry;
     }
 
-    // Builds the bottom-level structures of meshes copied this frame.
     Result<void> build_meshes(VkCommandBuffer native,
                               std::span<const std::pair<MeshStructure*, const RayDraw*>> meshes) {
         if (meshes.empty()) {
@@ -1409,8 +1348,6 @@ private:
                               .firstVertex = 0,
                               .transformOffset = 0});
         }
-        // Frames recorded earlier may still build with the scratch, so a buffer that is too
-        // small is kept until every slot is idle.
         VkDeviceSize scratch_size = scratch + scratch_alignment_;
         if (mesh_scratch_.buffer != VK_NULL_HANDLE && mesh_scratch_.size < scratch_size) {
             scratch_size = std::max(scratch_size, mesh_scratch_.size * 2);
@@ -1437,7 +1374,6 @@ private:
         return {};
     }
 
-    // Builds slot's top-level structure over instances, and fills its draws' layers.
     Result<void> build_top(VkCommandBuffer native, Slot& slot,
                            std::span<const VkAccelerationStructureInstanceKHR> instances,
                            std::span<const std::uint32_t> layers) {
@@ -1697,7 +1633,6 @@ private:
         release(mesh.indices);
     }
 
-    // A bake's buffers, structures and descriptors, let go of when it ends.
     struct Bake {
         explicit Bake(VulkanRaysImpl& rays) : rays_(rays) {}
         Bake(const Bake&) = delete;
@@ -1717,7 +1652,6 @@ private:
             }
         }
 
-        // A buffer the bake keeps until it ends.
         Result<Buffer> buffer(VkDeviceSize size, VkBufferUsageFlags usage, bool host) {
             auto made = rays_.make_buffer(size, usage, host);
             if (made) {
@@ -1732,7 +1666,6 @@ private:
         VkDescriptorPool pool = VK_NULL_HANDLE;
     };
 
-    // Runs record on a command buffer of its own, submitted and waited for.
     template <typename F>
     Result<void> run_commands(F&& record) {
         SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(sdl_);
@@ -1748,7 +1681,6 @@ private:
                          "a bake's command buffer has no Vulkan command buffer"};
         }
         if (auto recorded = record(native); !recorded) {
-            // Commands recorded through Vulkan can't be taken back, so they run, harmlessly.
             if (SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(commands)) {
                 SDL_WaitForGPUFences(sdl_, true, &fence, 1);
                 SDL_ReleaseGPUFence(sdl_, fence);
@@ -1773,7 +1705,6 @@ private:
         if (bake_pipelines_[0] != VK_NULL_HANDLE) {
             return {};
         }
-        // By binding: the structure, then shaders/lightmap_light.comp's buffers.
         constexpr std::pair<VkDescriptorType, std::uint32_t> kStorage{
             VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1};
         return make_pipeline({{VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1},
@@ -1804,7 +1735,6 @@ private:
     VkDeviceSize scratch_alignment_ = 256;
     VkDeviceSize max_storage_range_ = 1U << 27U;
     VkSampler sampler_ = VK_NULL_HANDLE;
-    // Linear or (1) nearest, clamped or (2) repeating.
     std::array<VkSampler, 4> texture_samplers_{};
     VkSampler environment_sampler_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
@@ -1822,7 +1752,6 @@ private:
     std::uint64_t frame_ = 0;
     std::map<MeshKey, MeshStructure> meshes_;
     std::vector<MeshStructure> retired_;
-    // Path-traced targets' sums, by RayPaths::target, and buffers frames in flight may still use.
     struct PathSums {
         Buffer buffer;
         std::uint64_t used = 0;
@@ -1832,7 +1761,7 @@ private:
     Buffer mesh_scratch_;
 };
 
-} // namespace
+}
 
 struct VulkanRayOptions::Storage {
     VkPhysicalDeviceVulkan12Features vulkan12{};
@@ -1848,7 +1777,6 @@ VulkanRayOptions::VulkanRayOptions() : storage_(std::make_unique<Storage>()) {
     Storage& s = *storage_;
     s.vulkan12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
     s.vulkan12.bufferDeviceAddress = VK_TRUE;
-    // The light's shader picks each draw's textures from an array.
     s.vulkan12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
     s.vulkan12.pNext = &s.structures;
     s.structures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
@@ -1894,7 +1822,7 @@ std::unique_ptr<GpuRays> make_vulkan_rays(SDL_GPUDevice* device) {
     return rays;
 }
 
-} // namespace slash::render::detail
+}
 
 #else
 
@@ -1907,10 +1835,10 @@ void* VulkanRayOptions::options() const {
     return nullptr;
 }
 
-std::unique_ptr<GpuRays> make_vulkan_rays(SDL_GPUDevice* /*device*/) {
+std::unique_ptr<GpuRays> make_vulkan_rays(SDL_GPUDevice* ) {
     return nullptr;
 }
 
-} // namespace slash::render::detail
+}
 
 #endif

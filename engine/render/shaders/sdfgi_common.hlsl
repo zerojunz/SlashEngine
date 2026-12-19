@@ -1,19 +1,11 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
-// What SDFGI's compute shaders share: the cascades' words as src/sdfgi.hpp lays them out, and the
-// helpers of src/sdfgi.cpp, its CPU twin, line for line. A shader that includes this declares
-// cell_words, field_words, probe_words and items first (read-only or not), and Params.
-//
-// items holds, as words: kSdfgiItemCascade words a cascade (SdfgiCascadeItem in
-// src/sdfgi_gpu.hpp), then the lights from kSdfgiItemLights, kSdfgiItemLight words each, then each
-// cascade's probes' ray offsets where its item says.
 
 static const uint kProbeAxis = 17u;
-static const uint kProbeCount = 4913u; // kProbeAxis^3
+static const uint kProbeCount = 4913u;
 static const uint kShSize = 16u;
 static const uint kOctSize = 6u;
 static const uint kOctBorder = 8u;
-static const uint kProbeImageWidth = 2312u; // kOctBorder * kProbeAxis * kProbeAxis
-static const uint kProbeImageHeight = 136u; // kOctBorder * kProbeAxis
+static const uint kProbeImageWidth = 2312u;
+static const uint kProbeImageHeight = 136u;
 static const uint kProbeImageTexels = 314432u;
 static const uint kHistoryBits = 10u;
 static const uint kSolid = 0x80000000u;
@@ -24,17 +16,16 @@ static const uint kItemLights = 128u;
 static const uint kItemLight = 16u;
 static const float kPi = 3.14159265358979;
 
-// A cascade's place, as its item holds it.
 struct Cascade {
-    float3 offset;  // where its cell 0 starts, in the world with y scaled
+    float3 offset;
     float cell_size;
-    int3 position;  // its center, in cells
-    float to_cell;  // 1 / cell_size
-    uint cells;     // where its cells start in cell_words, then its occlusion after 2 a cell
-    uint fields;    // where its field starts in field_words, then its light after 2 a cell
-    uint probes;    // where its probes start in probe_words (SdfgiProbeSection)
-    uint offsets;   // where its probes' ray offsets start in items
-    uint history;   // where its probes' history starts in history_words
+    int3 position;
+    float to_cell;
+    uint cells;
+    uint fields;
+    uint probes;
+    uint offsets;
+    uint history;
 };
 
 Cascade cascade_at(uint c) {
@@ -69,8 +60,6 @@ bool inside_grid(int3 p) {
     return all(p >= int3(0, 0, 0)) && all(p < int3(n, n, n));
 }
 
-// Where the averages and the probe images of a cascade's probes start (the order of
-// SdfgiProbeSection); the history is a buffer of its own.
 uint probe_average_at(Cascade c) {
     return c.probes;
 }
@@ -81,12 +70,10 @@ uint probe_radiance_at(Cascade c) {
     return probe_irradiance_at(c) + kProbeImageTexels;
 }
 
-// 2 to a whole power from -126 to 127, exactly (exp2 needn't be exact on every GPU).
 float power_of_two(int e) {
     return asfloat(uint(e + 127) << 23u);
 }
 
-// sdfgi_rgbe_encode and sdfgi_rgbe_decode.
 uint rgbe_encode(float3 color) {
     const float kB = 15.0;
     const float kN = 9.0;
@@ -94,7 +81,6 @@ uint rgbe_encode(float3 color) {
     float c_max = max(rgb.r, max(rgb.g, rgb.b));
     float log2_floor = -kB - 1.0;
     if (c_max > 0.0) {
-        // frexp's exponent - 1: the float's own exponent.
         int e = int((asuint(c_max) >> 23u) & 0xFFu) - 127;
         if (((asuint(c_max) >> 23u) & 0xFFu) == 0u) {
             e = -127;
@@ -118,7 +104,6 @@ float3 rgbe_decode(uint rgbe) {
            unit;
 }
 
-// A solid cell's albedo (sdfgi_albedo) and the sides it faces (sdfgi_facing).
 float3 cell_albedo(uint word) {
     return float3(float(word & 0x1Fu), float((word >> 5u) & 0x1Fu),
                   float((word >> 10u) & 0x1Fu)) /
@@ -132,7 +117,6 @@ static const float3 kAnisoDir[6] = {float3(1.0, 0.0, 0.0),  float3(0.0, 1.0, 0.0
                                     float3(0.0, 0.0, 1.0),  float3(-1.0, 0.0, 0.0),
                                     float3(0.0, -1.0, 0.0), float3(0.0, 0.0, -1.0)};
 
-// A cascade's distance field byte, light and shares at a cell.
 float cell_sdf(Cascade c, uint cell) {
     return float((field_words[c.fields + cell * 2u + 1u] >> 16u) & 0xFFu);
 }
@@ -147,8 +131,6 @@ void cell_aniso(Cascade c, uint cell, out float3 low, out float3 high) {
     high = float3(float(w0 >> 24u), float(w1 & 0xFFu), float((w1 >> 8u) & 0xFFu)) / 255.0;
 }
 
-// sample3's corners and weights: a texture of the cells read linearly at p (in cells), clamped
-// to its edges.
 struct Taps {
     uint index[8];
     float weight[8];
@@ -203,7 +185,6 @@ void aniso_at(Cascade c, float3 p, out float3 low, out float3 high) {
     }
 }
 
-// The occlusion of a parity at a cell (sdfgi_occlusion).
 float cell_occlusion(Cascade c, uint cell, uint parity) {
     return float((cell_words[c.cells + cell_count() * 2u + cell] >> (parity * 4u)) & 0xFu) / 15.0;
 }
@@ -218,14 +199,12 @@ float occlusion_at(Cascade c, float3 p, uint parity) {
     return sum;
 }
 
-// probe_parity: which of the occlusion's eight parities a probe is.
 uint probe_parity(Cascade c, int3 probe) {
     int occ = int(grid_size() / 16u);
     int3 world = (c.position / occ) + probe;
     return uint(world.x & 1) | (uint(world.y & 1) << 1u) | (uint(world.z & 1) << 2u);
 }
 
-// The octahedral encoding (to 0 to 1) and its inverse.
 float2 octahedron_encode(float3 n) {
     n /= abs(n.x) + abs(n.y) + abs(n.z);
     float2 xy = n.xy;
@@ -244,7 +223,6 @@ float3 octahedron_decode(float2 f) {
     return normalize(n);
 }
 
-// A probe image (rgbe texels at base in probe_words, x fastest) read linearly at (x, y) in texels.
 float3 probe_image_at(uint base, float x, float y) {
     float tx = clamp(x - 0.5, 0.0, float(kProbeImageWidth - 1u));
     float ty = clamp(y - 0.5, 0.0, float(kProbeImageHeight - 1u));
@@ -260,7 +238,6 @@ float3 probe_image_at(uint base, float x, float y) {
     float3 d = rgbe_decode(probe_words[base + y1 * kProbeImageWidth + x1]);
     return lerp(lerp(a, b, fx), lerp(c, d, fx), fy);
 }
-// probe_texel: a probe's image along a direction.
 float3 probe_texel(uint base, int3 probe, float3 n) {
     float2 oct = octahedron_encode(n);
     float x = float((probe.x + probe.z * int(kProbeAxis)) * int(kOctBorder) + 1) +
@@ -269,8 +246,6 @@ float3 probe_texel(uint base, int3 probe, float3 n) {
     return probe_image_at(base, x, y);
 }
 
-// march: a ray through the cascades' distance fields from cascade first on. Returns whether it
-// met something; then hit_cascade and hit_at (in its cells) say where.
 bool march(uint first, float3 ray_pos, float3 ray_dir, float limit, float least,
            out uint hit_cascade, out float3 hit_at) {
     hit_cascade = 0u;

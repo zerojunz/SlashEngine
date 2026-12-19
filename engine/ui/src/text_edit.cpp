@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "text_edit.hpp"
 
 #include "syntax_highlighter.hpp"
@@ -19,10 +18,7 @@
 namespace slash::ui {
 namespace {
 
-// The tab size: a tab reaches the next multiple of four spaces.
 constexpr int kTabSize = 4;
-// The tab and space icons (text_edit_tab.svg and text_edit_space.svg): 8 by 8 pixels, #b2b2b2
-// at a quarter alpha, drawn modulated by the text's color.
 constexpr float kIconSize = 8.0F;
 constexpr Vec4 kIconColor{0.698F, 0.698F, 0.698F, 0.25F};
 
@@ -38,7 +34,6 @@ Vec4 times(Vec4 a, Vec4 b) {
     return {a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w};
 }
 
-// A color lightened or darkened by an amount.
 Vec4 lightened(Vec4 c, float amount) {
     return {c.x + ((1.0F - c.x) * amount), c.y + ((1.0F - c.y) * amount),
             c.z + ((1.0F - c.z) * amount), c.w};
@@ -48,8 +43,6 @@ Vec4 darkened(Vec4 c, float amount) {
     return {c.x * (1.0F - amount), c.y * (1.0F - amount), c.z * (1.0F - amount), c.w};
 }
 
-// An icon stretched over a rect, modulated, as Texture2D::draw_rect draws it. Icons drawn only
-// partly inside the TextArea's rect, which its text canvas item would cut, aren't drawn.
 void push_icon(std::vector<Box>& out, Vec2 size, const TextEditView& view, const std::string& icon,
                Vec2 position, Vec2 extent, Vec4 color) {
     const auto found = view.icon_sizes.find(icon);
@@ -74,7 +67,6 @@ const world::TextEditGutterLine* gutter_line(const world::TextEditGutter& gutter
     return found != gutter.lines.end() ? &*found : nullptr;
 }
 
-// A plain rect in one color, as canvas_item_add_rect draws.
 Box rect_box(Vec2 position, Vec2 size, Vec4 color) {
     Box box;
     box.style.bg_color = color;
@@ -84,7 +76,6 @@ Box rect_box(Vec2 position, Vec2 size, Vec4 color) {
     return box;
 }
 
-// Turns a rect with a negative extent into the same rect with a positive one.
 void normalize_rect(Vec2& position, Vec2& extent) {
     if (extent.x < 0.0F) {
         position.x += extent.x;
@@ -96,7 +87,6 @@ void normalize_rect(Vec2& position, Vec2& extent) {
     }
 }
 
-// Draws a rect cut to the TextArea's rect, as its text canvas item clips what it draws.
 void push_clipped(std::vector<Box>& out, Vec2 size, Vec2 position, Vec2 extent, Vec4 color) {
     normalize_rect(position, extent);
     const float x0 = std::max<real_t>(position.x, 0.0F);
@@ -109,7 +99,6 @@ void push_clipped(std::vector<Box>& out, Vec2 size, Vec2 position, Vec2 extent, 
     out.push_back(rect_box({x0, y0}, {x1 - x0, y1 - y0}, color));
 }
 
-// _draw_rect_unfilled: a rect's outline one pixel wide, centered on its edges.
 void push_unfilled(std::vector<Box>& out, Vec2 size, Vec2 position, Vec2 extent, Vec4 color) {
     normalize_rect(position, extent);
     if (extent.x <= 1.0F || extent.y <= 1.0F) {
@@ -123,9 +112,6 @@ void push_unfilled(std::vector<Box>& out, Vec2 size, Vec2 position, Vec2 extent,
     push_clipped(out, size, {at.x + extent.x, at.y + 1.0F}, {1.0F, extent.y - 1.0F}, color);
 }
 
-// What a TextArea shows for a character of its text: control characters hidden, and line and
-// paragraph separators as spaces so a line stays one line
-// until it wraps; the placeholder breaks at line breaks as a paragraph does.
 char32_t shown_character(char32_t c, bool placeholder) {
     if (c == U'\t' || (placeholder && (c == U'\n' || c == U'\r'))) {
         return c;
@@ -156,7 +142,6 @@ text::Autowrap autowrap_of(const world::TextArea& edit) {
     return text::Autowrap::WordSmart;
 }
 
-// A caret: a rect from the baseline, and its direction.
 struct CaretRect {
     bool found = false;
     Vec2 position;
@@ -169,9 +154,6 @@ struct CaretPair {
     CaretRect trailing;
 };
 
-// shaped_text_get_carets, with rects measured from the baseline: a trailing caret is as wide
-// as a character of the cluster after it (negative for right to left), a leading one as wide
-// as one of the cluster before it.
 CaretPair carets_of(const text::ShapedLine& row, int position, float ascent) {
     CaretPair out;
     const text::ShapedLine::Carets carets = row.carets(static_cast<std::uint32_t>(position));
@@ -205,9 +187,8 @@ CaretPair carets_of(const text::ShapedLine& row, int position, float ascent) {
     return out;
 }
 
-} // namespace
+}
 
-// ---- Lines ----
 
 std::vector<std::u32string> split_lines(std::string_view text) {
     std::vector<std::u32string> lines(1);
@@ -232,11 +213,9 @@ std::string join_lines(const std::vector<std::u32string>& lines) {
     return to_utf8(all);
 }
 
-// ---- Search ----
 
 namespace {
 
-// Text as String::findn and rfindn compare it: each character in upper case.
 std::u32string folded(std::u32string_view text) {
     std::u32string out(text);
     for (char32_t& c : out) {
@@ -245,7 +224,6 @@ std::u32string folded(std::u32string_view text) {
     return out;
 }
 
-// String::find: where key first occurs from a position on, or -1.
 int find_from(std::u32string_view line, std::u32string_view key, int from) {
     if (from < 0 || key.empty() || line.empty()) {
         return -1;
@@ -254,8 +232,6 @@ int find_from(std::u32string_view line, std::u32string_view key, int from) {
     return at == std::u32string_view::npos ? -1 : static_cast<int>(at);
 }
 
-// String::rfind: where key last occurs starting at or before a position, from the end when
-// it is negative or past the last place key fits, or -1.
 int rfind_from(std::u32string_view line, std::u32string_view key, int from) {
     const int limit = static_cast<int>(line.size()) - static_cast<int>(key.size());
     if (limit < 0 || key.empty() || line.empty()) {
@@ -268,8 +244,6 @@ int rfind_from(std::u32string_view line, std::u32string_view key, int from) {
     return at == std::u32string_view::npos ? -1 : static_cast<int>(at);
 }
 
-// Whole words: the match has a symbol, a space or the line's end on each side, unless key
-// itself starts or ends with a symbol there.
 bool whole_word_at(std::u32string_view line, std::u32string_view key, int column) {
     const auto length = static_cast<int>(key.size());
     if (!is_symbol(key.front()) && column > 0 &&
@@ -280,7 +254,7 @@ bool whole_word_at(std::u32string_view line, std::u32string_view key, int column
            is_symbol(line[static_cast<std::size_t>(column) + key.size()]);
 }
 
-} // namespace
+}
 
 std::uint32_t search_flags(const std::vector<std::string>& names) {
     std::uint32_t flags = 0;
@@ -338,12 +312,9 @@ std::pair<int, int> search_lines(const std::vector<std::u32string>& lines, std::
     const bool backwards = (flags & kSearchBackwards) != 0;
     const std::u32string key_folded = match_case ? std::u32string(key) : folded(key);
     const auto key_length = static_cast<int>(key.size());
-    // Every line from the one it starts on, round the end to the start, then the start of its
-    // own line again.
     int current_line = from_line;
     int current_column = from_column;
     if (backwards) {
-        // rfind needs a position where the key could still fit.
         current_column = std::min(
             current_column,
             static_cast<int>(lines[static_cast<std::size_t>(from_line)].size()) - key_length);
@@ -362,7 +333,6 @@ std::pair<int, int> search_lines(const std::vector<std::u32string>& lines, std::
                 return {current_column, current_line};
             }
             current_column += backwards ? -1 : 1;
-            // Starting again from the end here would never stop.
             if (current_column < 0) {
                 break;
             }
@@ -392,7 +362,7 @@ std::uint32_t flags_of(const SearchOptions& options) {
     return flags;
 }
 
-} // namespace
+}
 
 std::optional<std::array<int, 2>> text_edit_search(std::string_view text, std::string_view key,
                                                    const SearchOptions& options, int from_line,
@@ -411,7 +381,6 @@ std::vector<std::array<int, 2>> text_edit_search_all(std::string_view text, std:
     const std::u32string find = to_utf32(key);
     const std::uint32_t flags = flags_of(options) & ~kSearchBackwards;
     std::vector<std::array<int, 2>> found;
-    // Each search goes on from just after the last match, until it comes round to the start.
     int line = 0;
     int column = 0;
     while (true) {
@@ -444,17 +413,15 @@ SelectionRange selection_range(const TextEditState::Caret& caret) {
     return range;
 }
 
-// ---- EditArea ----
 
-// One line shaped as it shows, with its paragraph.
 struct EditArea::LineData {
-    std::string utf8; // what it shows
+    std::string utf8;
     text::TextLayout layout;
     std::vector<text::ShapedLine> rows;
-    std::vector<std::pair<int, int>> ranges; // each row's [start, end) columns
-    std::vector<std::uint32_t> breaks;       // the ends of its user-perceived characters
-    int width = 0;                           // its widest row, Line::width
-    int height = 0;                          // its tallest row, at least the font's, Line::height
+    std::vector<std::pair<int, int>> ranges;
+    std::vector<std::uint32_t> breaks;
+    int width = 0;
+    int height = 0;
 };
 
 void EditArea::Bar::set_value(double to) {
@@ -537,7 +504,6 @@ void EditArea::shape(LineData& data, std::u32string_view source, bool placeholde
     std::ranges::transform(shown, shown.begin(),
                            [placeholder](char32_t c) { return shown_character(c, placeholder); });
     data.utf8 = to_utf8(shown);
-    // Text::invalidate_cache: wrapped to the column when wrapping, tabs aligned to four spaces.
     const text::LayoutOptions options{
         .font = font_,
         .font_size = view_->font_size,
@@ -565,7 +531,6 @@ void EditArea::shape(LineData& data, std::u32string_view source, bool placeholde
         height = std::max(height, row.height());
     }
     if (!data.ranges.empty()) {
-        // The last row ends at the line's end.
         data.ranges.back().second = static_cast<int>(shown.size());
     }
     data.width = to_int(width);
@@ -624,8 +589,6 @@ std::pair<int, int> EditArea::insert(int line, int column, std::u32string_view i
     data_.insert(data_.begin() + after, std::make_move_iterator(fresh.begin()),
                  std::make_move_iterator(fresh.end()));
     origins_.insert(origins_.begin() + after, parts.size() - 1, -1);
-    // A new line at a line's start: the line goes on below it, as if the new line came at the
-    // end of the line before (Text::swap_additional_data).
     if (column == 0 && parts.size() == 2 && std::ranges::count(inserted, U'\n') == 1 &&
         std::ranges::all_of(inserted, [](char32_t c) { return c == U'\n' || c == U'\r'; })) {
         std::swap(origins_[static_cast<std::size_t>(line)],
@@ -725,7 +688,6 @@ bool EditArea::using_placeholder() const {
     return lines_.size() == 1 && lines_.front().empty() && ime_.front().empty();
 }
 
-// ---- Characters and words ----
 
 std::vector<int> EditArea::word_breaks(int line) const {
     std::vector<int> words;
@@ -735,7 +697,6 @@ std::vector<int> EditArea::word_breaks(int line) const {
         for (std::size_t i = 0; i + 1 < row.size(); i += 2) {
             const auto start = static_cast<int>(row[i]);
             const auto end = static_cast<int>(row[i + 1]);
-            // A word a wrap cut in two is one word.
             if (r > 0 && !words.empty() && words.back() == start && start == d.ranges[r].first) {
                 words.back() = end;
                 continue;
@@ -788,7 +749,6 @@ text::Direction EditArea::dominant_direction(int line, int from, int to) const {
     return ltr > rtl ? text::Direction::Ltr : text::Direction::Rtl;
 }
 
-// ---- Wrapping ----
 
 int EditArea::wrap_count(int line) const {
     if (line < 0 || line >= line_count()) {
@@ -859,14 +819,12 @@ bool EditArea::update_wrap_at_column() {
         invalidate(i);
     }
     placeholder_data_.reset();
-    // Keep the first visible line in view.
     const int first = first_visible_line();
     first_visible_wrap_ = std::min(first_visible_wrap_, wrap_count(first));
     set_line_as_first_visible(first, first_visible_wrap_);
     return true;
 }
 
-// ---- Viewport ----
 
 int EditArea::line_height() const {
     int height = 0;
@@ -899,8 +857,6 @@ double EditArea::v_scroll_offset() const {
 double EditArea::visible_lines_offset() const {
     double total = static_cast<double>(control_height()) / static_cast<double>(line_height());
     total -= std::floor(total);
-    // Whole rows filling the height exactly give 1, not 0.999, which would leave the last row a
-    // thousandth of a row short of fitting.
     if (total == 0.0) {
         return 1.0;
     }
@@ -977,8 +933,6 @@ void EditArea::refresh() {
     }
 }
 
-// _scroll_moved: the first visible line, its first visible row and the first visible column
-// from the scroll bars' values.
 void EditArea::scroll_moved() {
     first_visible_col_ = h_.visible ? to_int(h_.value) : 0;
     if (!v_.visible) {
@@ -1098,7 +1052,6 @@ void EditArea::set_line_as_last_visible(int line, int wrap_index) {
     const auto next =
         next_visible_line_index_offset_from(line, wrap_index, -visible_line_count() - 1);
     const int first = line - next.first + 1;
-    // Showing a bit of the line after it reads better; near the top, show line 0.
     if (visible_line_count_in_range(0, line) < visible_line_count() + 1) {
         set_v_scroll(0.0);
         return;
@@ -1120,7 +1073,6 @@ void EditArea::adjust_viewport_to_caret(const TextEditState& state, bool maximiz
         set_line_as_last_visible(cur_line, cur_wrap);
     }
 
-    // _adjust_viewport_to_caret_horizontally.
     if (wrapping_) {
         set_h_scroll(0.0);
         return;
@@ -1129,7 +1081,7 @@ void EditArea::adjust_viewport_to_caret(const TextEditState& state, bool maximiz
     if (v_.visible) {
         visible_width = to_int(static_cast<float>(visible_width) - v_scroll_min().x);
     }
-    visible_width -= 20; // a little more room
+    visible_width -= 20;
     if (visible_width <= 0) {
         return;
     }
@@ -1174,13 +1126,11 @@ void EditArea::adjust_viewport_to_caret(const TextEditState& state, bool maximiz
     set_h_scroll(col);
 }
 
-// ---- Gutters ----
 
 int EditArea::gutter_width(std::size_t gutter) const {
     const TextEditGutterView& g = view_->gutters.at(gutter);
     switch (g.kind) {
     case TextEditGutterView::Kind::Main: {
-        // _update_draw_main_gutter.
         if (!view_->code) {
             return 0;
         }
@@ -1190,8 +1140,6 @@ int EditArea::gutter_width(std::size_t gutter) const {
         return line_height() / (bookmark_only ? 2 : 1);
     }
     case TextEditGutterView::Kind::LineNumbers:
-        // _update_line_number_gutter_width: a '0' more than the digits, as there's no fold
-        // gutter.
         return to_int(static_cast<float>(line_number_digits() + 1) * zero_width_);
     case TextEditGutterView::Kind::String:
     case TextEditGutterView::Kind::Icon:
@@ -1246,7 +1194,6 @@ int EditArea::line_number_digits() const {
     return std::max(view_->code ? view_->code->line_numbers_min_digits : 1, digits);
 }
 
-// ---- Positions ----
 
 std::pair<int, int> EditArea::line_column_at(Vec2 point, bool clamp_line, bool clamp_column,
                                              bool mid_grapheme) const {
@@ -1345,10 +1292,7 @@ Vec2 EditArea::minimum_size() const {
     return size;
 }
 
-// ---- Drawing ----
 
-// Where _update_scrollbars puts one of its scroll bars: the vertical one down its right side
-// inside its style's top margin, the horizontal one along its bottom beside the vertical one.
 EditArea::BarPlace EditArea::bar_place(bool vertical) const {
     const Vec2 vmin = v_scroll_min();
     const Vec2 hmin = h_scroll_min();
@@ -1399,7 +1343,6 @@ void EditArea::draw(const world::TextArea& edit, const TextEditState& state, boo
     if (extras.code != nullptr && theme.code) {
         draw_guidelines(*extras.code, *theme.code, out.under);
     }
-    // Where each gutter is, for ui.layout.
     int gutter_x = to_int(std::ceil(st.margin(0)));
     for (std::size_t g = 0; g < view.gutters.size(); ++g) {
         TextEditGutterView& gutter = view.gutters[g];
@@ -1458,7 +1401,6 @@ void EditArea::draw(const world::TextArea& edit, const TextEditState& state, boo
     text.clip = true;
     text.text.font = font_;
     text.text.font_size = theme.font_size;
-    // The source holds each drawn line's text, so the selection is one range of its bytes.
     std::size_t selected_start = std::string::npos;
     std::size_t selected_end = std::string::npos;
     const auto byte_of = [](const std::string& utf8, int column) {
@@ -1469,9 +1411,6 @@ void EditArea::draw(const world::TextArea& edit, const TextEditState& state, boo
         return i;
     };
 
-    // The highlighter's colors for each line (_update_line_syntax_highlighting), from the color
-    // region the lines before it leave open; lines are asked for in order. Not editable, no color
-    // is more opaque than font_readonly_color.
     std::optional<CodeHighlight> highlight;
     if (extras.highlighter != nullptr && !placeholder) {
         highlight.emplace(*extras.highlighter, theme.font_color);
@@ -1491,8 +1430,6 @@ void EditArea::draw(const world::TextArea& edit, const TextEditState& state, boo
         }
         return map;
     };
-    // search_text, and the selected text when highlight_all_occurrences: unless it is nothing
-    // but whitespace, as strip_edges finds.
     const std::u32string search = to_utf32(edit.search_text);
     const std::uint32_t flags = search_flags(edit.search_flags);
     std::u32string highlighted;
@@ -1506,7 +1443,7 @@ void EditArea::draw(const world::TextArea& edit, const TextEditState& state, boo
     view.search_results.clear();
 
     view.caret_visible = false;
-    int first_drawn = -1; // the first and last lines with a row in view
+    int first_drawn = -1;
     int last_drawn = -1;
     int line = first_line;
     for (int i = 0; i < draw_amount; ++i) {
@@ -1518,7 +1455,6 @@ void EditArea::draw(const world::TextArea& edit, const TextEditState& state, boo
         const int wrap_amount = static_cast<int>(d.rows.size()) - 1;
         const std::size_t source_offset = text.source.size();
         text.source += d.utf8;
-        // Each line starts in the font's color.
         ColorMap colors;
         if (highlight) {
             colors = color_map_of(line);
@@ -1552,8 +1488,6 @@ void EditArea::draw(const world::TextArea& edit, const TextEditState& state, boo
             ofs_y += i * row_height;
             ofs_y -= first_visible_wrap_ * row_height;
             ofs_y -= static_cast<int>(std::round(v_scroll_offset() * row_height));
-            // A row above the top is passed over, and drawing stops below the bottom.
-            // Rows wholly in the margins aren't drawn, so the rows drawn are the rows in view.
             const bool clipped = ofs_y + row_height <= top_limit;
             if (ofs_y >= bottom_limit) {
                 i = draw_amount;
@@ -1595,7 +1529,6 @@ void EditArea::draw(const world::TextArea& edit, const TextEditState& state, boo
                 return true;
             };
 
-            // The selection, and past the end of a line it goes on from.
             if (!clipped && !placeholder && selecting && line >= selection.from_line &&
                 line <= selection.to_line) {
                 const int sel_from = line > selection.from_line ? static_cast<int>(shaped.start())
@@ -1621,8 +1554,6 @@ void EditArea::draw(const world::TextArea& edit, const TextEditState& state, boo
                 }
             }
 
-            // Where search_text occurs in the row, then the selected text: rects between the
-            // margins (cut on one side only).
             if (!clipped && !placeholder) {
                 const auto row_start = static_cast<int>(shaped.start());
                 const std::u32string_view str =
@@ -1630,7 +1561,6 @@ void EditArea::draw(const world::TextArea& edit, const TextEditState& state, boo
                         .substr(
                             static_cast<std::size_t>(row_start),
                             static_cast<std::size_t>(static_cast<int>(shaped.end()) - row_start));
-                // Calls rect for each rect where key occurs and found for each column.
                 const auto occurrences = [&](std::u32string_view key, std::uint32_t key_flags,
                                              auto&& rect, auto&& found) {
                     const auto key_length = static_cast<int>(key.size());
@@ -1674,7 +1604,7 @@ void EditArea::draw(const world::TextArea& edit, const TextEditState& state, boo
                         [&](Vec2 at, Vec2 extent) {
                             push_clipped(out.under, size, at, extent, theme.word_highlighted_color);
                         },
-                        [](int /*column*/) {});
+                        [](int ) {});
                 }
             }
 
@@ -1688,7 +1618,6 @@ void EditArea::draw(const world::TextArea& edit, const TextEditState& state, boo
                        ascent);
             const auto base = static_cast<float>(baseline);
 
-            // The glyphs that fit between the margins, and the tab and space marks.
             const text::Line& laid = d.layout.lines[static_cast<std::size_t>(wrap)];
             text::Line& drawn = text.text.lines.emplace_back();
             drawn.first = static_cast<std::uint32_t>(text.text.glyphs.size());
@@ -1705,7 +1634,6 @@ void EditArea::draw(const world::TextArea& edit, const TextEditState& state, boo
                     const char32_t c = at < d.utf8.size() ? next_utf8(d.utf8, at) : U'\0';
                     const int column =
                         static_cast<int>(text::character_index(d.utf8, glyph.cluster));
-                    // The glyph's color: the last of the line's colors starting at or before it.
                     Vec4 color = font_color;
                     for (const auto& [from, each] : colors) {
                         if (from > column) {
@@ -1742,7 +1670,6 @@ void EditArea::draw(const world::TextArea& edit, const TextEditState& state, boo
                     if (icon && inside) {
                         const Vec4 mark = times(kIconColor, color);
                         if (c == U'\t') {
-                            // A bar on the right and a chevron pointing at it.
                             out.under.push_back(
                                 rect_box(icon_at + Vec2{6.0F, 0.0F}, {2.0F, kIconSize}, mark));
                             constexpr float kHalf = std::numbers::sqrt2_v<float>;
@@ -1785,8 +1712,6 @@ void EditArea::draw(const world::TextArea& edit, const TextEditState& state, boo
             text.pens.push_back({margin + shaped.origin(), base});
             text.stretch.push_back(0.0F);
 
-            // The carets: the drag caret, where text dragged over it would drop, then the
-            // caret.
             const bool composing = !state.ime_text.empty();
             const auto draw_caret_at = [&](int column, bool main) {
                 if (composing && state.ime_selection_length != 0) {
@@ -1799,7 +1724,6 @@ void EditArea::draw(const world::TextArea& edit, const TextEditState& state, boo
                     carets = carets_of(
                         shaped, composing ? column + state.ime_selection_start : column, ascent);
                 } else {
-                    // No carets: one at the start.
                     carets.leading.found = true;
                     carets.leading.direction = rtl ? text::Direction::Rtl : text::Direction::Ltr;
                     carets.leading.position = {rtl ? row_width : char_ofs,
@@ -1825,7 +1749,6 @@ void EditArea::draw(const world::TextArea& edit, const TextEditState& state, boo
                     }
                     if (shown) {
                         if (edit.caret_type == "block" || state.overtype_mode) {
-                            // A box round the character after it, or a line under it.
                             if (t.found) {
                                 if (state.overtype_mode) {
                                     t.position.y = descent;
@@ -1843,7 +1766,6 @@ void EditArea::draw(const world::TextArea& edit, const TextEditState& state, boo
                                                   theme.caret_color);
                                 }
                                 if (l.found && l.direction != t.direction) {
-                                    // The leading half of a split caret, and its flag.
                                     l.position = l.position + Vec2{margin, base};
                                     l.size.x = cw;
                                     push_clipped(out.over, size, l.position, l.size,
@@ -1856,7 +1778,6 @@ void EditArea::draw(const world::TextArea& edit, const TextEditState& state, boo
                                         {3.0F * cw, cw}, theme.caret_color);
                                 }
                             } else {
-                                // At the end of the line.
                                 if (!row_empty) {
                                     if (state.overtype_mode) {
                                         l.position.y = descent;
@@ -1885,13 +1806,11 @@ void EditArea::draw(const world::TextArea& edit, const TextEditState& state, boo
                             }
                         } else {
                             if (l.found && l.direction == text::Direction::Auto) {
-                                // A marker over a caret inside a ligature.
                                 push_clipped(
                                     out.over, size,
                                     {margin + l.position.x - (2.5F * cw), base + l.position.y},
                                     {6.0F * cw, cw}, theme.caret_color);
                             } else if (l.found && t.found && l.direction != t.direction) {
-                                // Where directions meet, a flag on each half says which way.
                                 float flag = l.direction == text::Direction::Ltr ? 0.5F : -3.0F;
                                 push_clipped(out.over, size,
                                              {margin + l.position.x + (flag * cw),
@@ -1903,8 +1822,6 @@ void EditArea::draw(const world::TextArea& edit, const TextEditState& state, boo
                                     {margin + t.position.x + (flag * cw), base + t.position.y},
                                     {3.0F * cw, cw}, theme.caret_color);
                             }
-                            // The two halves of a caret between characters going the same way
-                            // make one line: drawn as one box.
                             if (l.found && t.found && l.direction == t.direction &&
                                 l.position.x == t.position.x) {
                                 const float top = std::min(l.position.y, t.position.y);
@@ -1935,7 +1852,6 @@ void EditArea::draw(const world::TextArea& edit, const TextEditState& state, boo
             view.caret_position.y = base + descent;
             draw_caret_at(caret.column, true);
             if (composing) {
-                // The composition underlined on the baseline, its selection thicker.
                 const auto underline = [&](int from, int to, float thickness) {
                     for (const auto& [left, right] :
                          shaped.selection(static_cast<std::uint32_t>(std::max(from, 0)),
@@ -1957,7 +1873,6 @@ void EditArea::draw(const world::TextArea& edit, const TextEditState& state, boo
             }
         }
     }
-    // The gutters' text, after the lines' so the selection's bytes stay one range.
     text.gutters_from = text.text.lines.size();
     for (const GutterText& each : gutter_texts) {
         const text::TextLayout& layout = each.layout;
@@ -1966,7 +1881,6 @@ void EditArea::draw(const world::TextArea& edit, const TextEditState& state, boo
         if (!text.colors.empty() || each.color != font_color) {
             text.colors.emplace_back(offset, each.color);
         }
-        // One line, as a TextLine shows it.
         const text::Line& laid_line = layout.lines.front();
         text::Line& drawn = text.text.lines.emplace_back();
         drawn.first = static_cast<std::uint32_t>(text.text.glyphs.size());
@@ -2036,7 +1950,6 @@ void EditArea::draw_guidelines(const world::CodeEditor& code, const CodeEditView
         if (i != 0) {
             color.w *= 0.6F;
         }
-        // A line one pixel wide down the whole rect.
         const float x =
             view_->rtl ? size_.x - static_cast<float>(xoffset) : static_cast<float>(xoffset);
         push_clipped(out, size_, {x, 0.0F}, {1.0F, size_.y}, color);
@@ -2048,7 +1961,7 @@ void EditArea::draw_gutters(const world::TextArea& edit, const TextEditState& st
                             std::vector<GutterText>& texts) const {
     using Kind = TextEditGutterView::Kind;
     const bool rtl = view_->rtl;
-    const std::size_t own = view_->code ? 2 : 0; // the TextArea's first gutter
+    const std::size_t own = view_->code ? 2 : 0;
     std::pair<int, int> hovered{-1, -1};
     if (extras.hovered) {
         hovered = gutter_at(state.mouse);
@@ -2067,7 +1980,6 @@ void EditArea::draw_gutters(const world::TextArea& edit, const TextEditState& st
         }
         switch (gutter.kind) {
         case Kind::String: {
-            // They keep to their column right to left too.
             const world::TextEditGutterLine* entry = gutter_line(edit.gutters.at(g - own), line);
             if (entry == nullptr || entry->text.empty()) {
                 break;
@@ -2091,7 +2003,6 @@ void EditArea::draw_gutters(const world::TextArea& edit, const TextEditState& st
                 icon->second.y <= 0.0F) {
                 break;
             }
-            // Inside a sixth of the gutter's width and height, keeping the icon's aspect.
             Vec2 position{static_cast<float>(gutter_offset), static_cast<float>(ofs_y)};
             Vec2 size = extent;
             const auto horizontal_padding = static_cast<float>(to_int(size.x / 6.0F));
@@ -2116,7 +2027,6 @@ void EditArea::draw_gutters(const world::TextArea& edit, const TextEditState& st
             break;
         }
         case Kind::Main: {
-            // CodeEdit::_main_gutter_draw_callback.
             if (extras.code == nullptr || !view_->code) {
                 break;
             }
@@ -2163,8 +2073,6 @@ void EditArea::draw_gutters(const world::TextArea& edit, const TextEditState& st
             break;
         }
         case Kind::LineNumbers: {
-            // CodeEdit::_line_number_draw_callback: the number padded to the digits, centered
-            // on the row, at the start of the gutter.
             if (!view_->code || at.y + extent.y <= 0.0F || at.y >= size_.y) {
                 break;
             }
@@ -2220,4 +2128,4 @@ const TextEditState& shown_state(const world::TextArea& edit, const TextEditStat
     return fallback;
 }
 
-} // namespace slash::ui
+}

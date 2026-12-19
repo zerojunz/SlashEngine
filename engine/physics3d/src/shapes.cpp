@@ -23,7 +23,6 @@ namespace slash::physics3d::detail {
 
 namespace {
 
-// The active edge threshold as its cosine: mesh edges sharper than it collide.
 float active_edge_cos(const Settings& settings) {
     return slash::cos_sin(settings.active_edge_threshold).x;
 }
@@ -41,7 +40,7 @@ BuiltShape made(const JPH::ShapeSettings& settings, const char* what) {
     return {result.Get(), {}};
 }
 
-} // namespace
+}
 
 float length(Vec3 v) {
     return std::sqrt(dot(v, v));
@@ -80,14 +79,12 @@ Unscaled unscale(const world::Affine3D& transform) {
     Vec3 z = transform.z;
     Unscaled out;
     out.scale = {length(x), length(y), length(z)};
-    // A mirrored basis: its scale is negative and its rotation the rest.
     if (dot(x, cross(y, z)) < 0.0F) {
         out.scale = out.scale * -1.0F;
         x = x * -1.0F;
         y = y * -1.0F;
         z = z * -1.0F;
     }
-    // The basis made orthonormal, by Gram-Schmidt.
     x = normalized(x);
     y = normalized(y - (x * dot(x, y)));
     z = normalized(z - (x * dot(x, z)) - (y * dot(y, z)));
@@ -117,7 +114,7 @@ JPH::Vec4 column(Vec3 v, float w) {
     return {static_cast<float>(v.x), static_cast<float>(v.y), static_cast<float>(v.z), w};
 }
 
-} // namespace
+}
 
 JPH::Mat44 matrix_of(const world::Affine3D& transform) {
     return {column(transform.x, 0.0F), column(transform.y, 0.0F), column(transform.z, 0.0F),
@@ -130,11 +127,8 @@ JPH::RMat44 place_matrix_of(const world::Affine3D& transform) {
 }
 
 BuiltShape build_shape(const world::Collider3D& shape, const Settings& settings) {
-    // The collision margin fraction: no more of a box, cylinder or hull than this fraction
-    // of its shortest half extent is rounded off.
     const float margin_fraction = std::max(settings.collision_margin_fraction, 0.0F);
     if (shape.shape == "box") {
-        // A box.
         const Vec3 half = column_scale(shape.size, 0.5F);
         const float margin =
             std::min<real_t>(shape.margin, std::min({half.x, half.y, half.z}) * margin_fraction);
@@ -201,13 +195,11 @@ BuiltShape build_shape(const world::Collider3D& shape, const Settings& settings)
         triangles.reserve(shape.backface_collision ? 2 * count : count);
         const auto float3 = [](Vec3 v) { return JPH::Float3(v.x, v.y, v.z); };
         for (std::size_t i = 0; i < shape.faces.size(); i += 3) {
-            // Jolt winds the other way round, so the triangles are swapped.
             const Vec3 a = shape.faces[i];
             const Vec3 b = shape.faces[i + 1];
             const Vec3 c = shape.faces[i + 2];
             triangles.emplace_back(float3(c), float3(b), float3(a), 0);
             if (shape.backface_collision) {
-                // Solid from behind too: each face again, facing the other way.
                 triangles.emplace_back(float3(a), float3(b), float3(c), 0);
             }
         }
@@ -221,7 +213,6 @@ BuiltShape build_shape(const world::Collider3D& shape, const Settings& settings)
         if (l == 0.0F) {
             return {nullptr, "a world boundary's plane normal must not be zero"};
         }
-        // A plane holds the points p where normal . p = d; Jolt's, normal . p + c = 0.
         const JPH::Plane plane(to_jolt(normal * (1.0F / l)), -shape.plane.w / l);
         return made(
             JPH::PlaneShapeSettings(plane, nullptr, settings.world_boundary_shape_size / 2.0F),
@@ -237,7 +228,6 @@ BuiltShape build_terrain_shape(const scene3d::TerrainData& data, Vec3 map_scale,
         return {};
     }
     const auto count = static_cast<std::size_t>(r);
-    // Rows reversed, to undo the mirroring that changes how Jolt splits quads.
     std::vector<float> rows(count * count);
     for (int z = 0; z < r; ++z) {
         const auto row = static_cast<std::size_t>(r - 1 - z);
@@ -248,8 +238,6 @@ BuiltShape build_terrain_shape(const scene3d::TerrainData& data, Vec3 map_scale,
         }
     }
     const float half = centered ? 0.5F * static_cast<float>(r - 1) : 0.0F;
-    // Sample (x, row) sits at offset + scale * (x, h, row); mirrored, row r - 1 - z lands at
-    // (z - half) * scale.z.
     const JPH::Vec3 offset(-half * map_scale.x, 0.0F,
                            map_scale.z * (half - static_cast<float>(r - 1)));
     JPH::HeightFieldShapeSettings settings(rows.data(), offset, to_jolt(map_scale),
@@ -283,13 +271,11 @@ JPH::MassProperties mass_properties(const JPH::Shape& shape, float mass, Vec3 in
     const bool calculate_inertia = inertia.x <= 0.0F || inertia.y <= 0.0F || inertia.z <= 0.0F;
     JPH::MassProperties out = shape.GetMassProperties();
     if (calculate_mass && calculate_inertia) {
-        // The shape's own.
     } else if (calculate_inertia) {
         out.ScaleToMass(mass);
     } else {
         out.mMass = mass;
     }
-    // Shapes without volume, such as meshes, have no mass of their own; Jolt needs one.
     if (out.mMass <= 0.0F) {
         out.mMass = 1.0F;
     }
@@ -319,7 +305,7 @@ JPH::MassProperties mass_properties(const JPH::Shape& shape, float mass, Vec3 in
     return out;
 }
 
-} // namespace slash::physics3d::detail
+}
 
 namespace slash::physics3d {
 
@@ -330,7 +316,6 @@ std::vector<Vec3> convex_hull_triangles(std::span<const Vec3> points) {
     for (const Vec3 point : points) {
         positions.emplace_back(point.x, point.y, point.z);
     }
-    // As ConvexHullShapeSettings builds its hull, with no cap on its corners.
     JPH::ConvexHullBuilder builder(positions);
     const char* error = nullptr;
     const JPH::ConvexHullBuilder::EResult result =
@@ -343,7 +328,6 @@ std::vector<Vec3> convex_hull_triangles(std::span<const Vec3> points) {
         if (face->mRemoved) {
             continue;
         }
-        // Jolt winds faces counterclockwise from outside; SlashEngine's go the other way.
         std::vector<int> corners;
         const JPH::ConvexHullBuilder::Edge* edge = face->mFirstEdge;
         do {
@@ -364,4 +348,4 @@ std::vector<Vec3> convex_hull_triangles(std::span<const Vec3> points) {
     return out;
 }
 
-} // namespace slash::physics3d
+}

@@ -1,51 +1,31 @@
 #version 460
 #extension GL_EXT_ray_query : require
 
-// Ray-traced shadows on a GPU that traces rays (RenderDevice::ray_tracing), after the clustered
-// renderer's prepass: the hardware twin of run_ray_shadows in src/ray_shadows.cpp, which the
-// software device runs and which holds the steps' reasons. Each pixel the prepass drew is put back
-// in the world from its depth, moved off its surface along its normal, and sends samples rays
-// toward each light with a ray slot, to points spread over the light's size, through the frame's
-// acceleration structure. The share of rays that nothing stops, through the light's shadow opacity,
-// is the light's visibility there: lights 0 to 3 in low's channels and 4 to 7 in high's, which the
-// mesh pass reads from the screen texture's layers 2 and 3 (add_light in mesh.hlsl). With
-// ray-traced ambient occlusion (options.y), each pixel also sends occlusion.z rays over the half of
-// the sphere its normal faces, up to occlusion.x; 1 less occlusion.w times the share something
-// stops, to the power occlusion.y, goes in occlusion_image's red, which the screen texture's layer
-// 0 takes as SSAO's (run_ray_occlusion).
-//
-// GLSL rather than HLSL, as glslang's HLSL has no ray queries; cmake/compile_ray_shaders.cmake
-// compiles it into ray_shadows_shaders.hpp.
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-// One instance a draw, its custom index the draw's place in layers: mask 2 for the draws that
-// cast shadows (1 is for those rays from the camera's side see, ray_light.comp's).
 layout(set = 0, binding = 0) uniform accelerationStructureEXT scene;
-layout(set = 0, binding = 1) uniform sampler2D depth_texture;   // the prepass's depth, reversed
-layout(set = 0, binding = 2) uniform sampler2D normal_texture;  // its view-space normals, 0 to 1
+layout(set = 0, binding = 1) uniform sampler2D depth_texture;
+layout(set = 0, binding = 2) uniform sampler2D normal_texture;
 layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D low;
 layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D high;
 layout(set = 0, binding = 7, rgba16f) uniform writeonly image2D occlusion_image;
 
-// RayShadowsUniforms in src/ray_shadows.hpp.
 struct Light {
-    vec4 place;  // xyz: an omni or spot light's position, or a directional light's way toward it;
-                 // w: its size (a radius, or the tangent of half its angle)
-    vec4 params; // x: shadow opacity, y: 1 for a directional light, z: its ray slot
-    uvec4 mask;  // x: its shadow caster mask
+    vec4 place;
+    vec4 params;
+    uvec4 mask;
 };
 layout(set = 0, binding = 5, std140) uniform Frame {
-    mat4 to_world;     // the prepass's clip space to the world
-    vec4 view_rows[3]; // the world to the camera's space, a row each
-    uvec4 size;        // width, height, samples a light, lights
-    uvec4 options;     // x: 1 when every draw is opaque to every light's rays, y: 1 when the
-                       // occlusion is traced
-    vec4 occlusion;    // x: how far occlusion rays go, y: its power, z: rays a pixel, w: intensity
+    mat4 to_world;
+    vec4 view_rows[3];
+    uvec4 size;
+    uvec4 options;
+    vec4 occlusion;
     Light lights[8];
 };
 layout(set = 0, binding = 6, std430) readonly buffer Draws {
-    uint draw_layers[]; // each draw's render layers
+    uint draw_layers[];
 };
 
 const float kOffsetShare = 0.003;
@@ -87,7 +67,6 @@ vec3 disk_point(vec3 n, float r, float u, float v) {
     return (t * (reach * cos(turn))) + (b * (reach * sin(turn)));
 }
 
-// Whether something casting the light's shadows stops the ray within distance.
 bool blocked(vec3 origin, vec3 direction, float distance, uint caster_mask) {
     rayQueryEXT query;
     uint flags = gl_RayFlagsTerminateOnFirstHitEXT;
@@ -114,7 +93,6 @@ void main() {
     float ao = 1.0;
     float depth = texelFetch(depth_texture, ivec2(pixel), 0).r;
     if (depth > 0.0) {
-        // Its place in the world, then its normal turned to face the camera.
         vec2 ndc = vec2(((float(pixel.x) + 0.5) / float(size.x) * 2.0) - 1.0,
                         1.0 - ((float(pixel.y) + 0.5) / float(size.y) * 2.0));
         vec4 clip = to_world * vec4(ndc, depth, 1.0);

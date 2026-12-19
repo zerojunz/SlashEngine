@@ -1,13 +1,6 @@
-// Numbers what a sub-emitter takes in a step from the particles the system before started, which
-// particles_process.hlsl wrote to the emission buffer: each particle's first emission's place,
-// adding at most the sub-emitter's size each and stopping there, then the header the
-// sub-emitter's step reads, with the count of the particles its emission cycle took, which its
-// first particle keeps. One group of threads, each adding up a run of particles. Its CPU twin is
-// take_emissions in src/particles.cpp; a change to one goes in the other.
 
 #include "particles.hlsl"
 
-// No buffer read, two written, so Metal's indexes follow on from the uniforms'.
 #ifdef SLASH_MSL
 #define READ_WRITE_EMISSIONS register(u1)
 #define READ_WRITE_PARTICLES register(u2)
@@ -17,10 +10,10 @@
 #endif
 
 cbuffer Params : UNIFORMS {
-    uint parents; // particles in the system before
-    uint size;    // particles in the sub-emitter
-    uint tag;     // the sub-emitter's step's emission cycle, plus 1
-    uint clear;   // the step starts the sub-emitter over
+    uint parents;
+    uint size;
+    uint tag;
+    uint clear;
 };
 
 RWStructuredBuffer<uint4> emissions : READ_WRITE_EMISSIONS;
@@ -45,7 +38,6 @@ void cs_main(uint3 id : SV_GroupThreadID) {
     sums[thread] = sum;
     GroupMemoryBarrierWithGroupSync();
     if (thread == 0u) {
-        // Where each run starts.
         uint running = 0u;
         for (uint t = 0u; t < kThreads; ++t) {
             uint added = sums[t];

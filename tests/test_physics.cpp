@@ -41,7 +41,6 @@ world::Collider2D circle(float radius) {
     return shape;
 }
 
-// A world with 2D physics and the events it emits.
 struct Physics {
     world::ComponentRegistry components;
     world::World world{components};
@@ -75,7 +74,6 @@ struct Physics {
         }
     }
 
-    // A static box from left, top to right, bottom.
     entt::entity box(std::string_view id, Vec2 top_left, Vec2 bottom_right) {
         const Vec2 size = bottom_right - top_left;
         const entt::entity entity = add(id, top_left + (size * 0.5F));
@@ -91,7 +89,6 @@ struct Physics {
         return entity;
     }
 
-    // A 20 by 40 character whose velocity gains gravity off the floor, as a template script does.
     entt::entity hero(std::string_view id, Vec2 position) {
         const entt::entity entity = add(id, position);
         world.ecs().emplace<world::CharacterMover2D>(entity);
@@ -128,7 +125,7 @@ struct Physics {
 
 using Ids = std::vector<std::string>;
 
-} // namespace
+}
 
 TEST_CASE("a rigid body falls and comes to rest on a static floor") {
     Physics physics;
@@ -157,14 +154,12 @@ TEST_CASE("Box2D steps on the job system's threads to the same bits as on one") 
         for (int row = 0; row < 15; ++row) {
             for (int column = 0; column < 20; ++column) {
                 ids.push_back("crate" + std::to_string(row) + "_" + std::to_string(column));
-                // Each row a little offset, so the pile tumbles.
                 physics.crate(ids.back(), {(static_cast<float>(column) * 22.0F) - 220.0F +
                                                static_cast<float>(row % 3),
                                            380.0F - (static_cast<float>(row) * 22.0F)});
             }
         }
         physics.step(120);
-        // As doubles, which hold a position whichever precision the engine has.
         std::vector<std::uint64_t> bits;
         for (const std::string& id : ids) {
             const auto& transform = physics.get<world::Transform2D>(id);
@@ -225,7 +220,6 @@ TEST_CASE("physics_2d takes Box2D's world settings") {
     CHECK_FALSE(parsed.enable_warm_starting);
     CHECK_FALSE(parsed.enable_speculative);
 
-    // Falling bodies stop speeding up at the cap, and a lower cap set later holds them to it.
     Physics physics(physics2d::Settings{.linear_damp = 0.0F, .max_linear_speed = 100.0F});
     physics.crate("crate", {0.0F, 0.0F});
     physics.step(60);
@@ -236,7 +230,6 @@ TEST_CASE("physics_2d takes Box2D's world settings") {
     CHECK(physics.get<world::RigidBody2D>("crate").linear_velocity.y ==
           doctest::Approx(50.0F).epsilon(0.001));
 
-    // A resting body sleeps only while the world lets bodies sleep.
     const auto rests_asleep = [](bool allow_sleep) {
         Physics resting(physics2d::Settings{.allow_sleep = allow_sleep});
         resting.box("floor", {-200.0F, 200.0F}, {200.0F, 220.0F});
@@ -263,8 +256,8 @@ TEST_CASE("bodies collide when either one's mask has the other's layer") {
         return physics.position("crate").y < 100.0F;
     };
     CHECK(lands(1, 1, 1, 1));
-    CHECK(lands(2, 0, 1, 2)); // the floor's mask has the crate's layer
-    CHECK(lands(2, 1, 1, 0)); // the crate's mask has the floor's layer
+    CHECK(lands(2, 0, 1, 2));
+    CHECK(lands(2, 1, 1, 0));
     CHECK_FALSE(lands(2, 0, 1, 0));
     CHECK_FALSE(lands(2, 4, 1, 1));
 }
@@ -277,13 +270,11 @@ TEST_CASE("a one-way platform holds what lands on it and lets what rises pass") 
     physics.crate("crate", {0.0F, 150.0F}, 10.0F);
     physics.get<world::RigidBody2D>("crate").linear_velocity = {0.0F, -600.0F};
 
-    // Up through the platform, over the top, then down onto it.
     physics.step(10);
     CHECK(physics.position("crate").y < 100.0F);
     physics.step(120);
     CHECK(physics.position("crate").y == doctest::Approx(95.0F).epsilon(0.002));
 
-    // Turned upside down, the platform lets the crate fall through it.
     physics.get<world::Transform2D>("platform").rotation = std::numbers::pi_v<float>;
     physics.step(60);
     CHECK(physics.position("crate").y > 110.0F);
@@ -304,7 +295,6 @@ TEST_CASE("an area reports bodies and areas entering and leaving") {
           Ids{R"(area_entered sensor {"area":"zone"})", R"(area_entered zone {"area":"sensor"})"});
     physics.events.clear();
 
-    // In and out as it falls; nothing collides with an area.
     std::vector<std::vector<std::string>> inside;
     physics.step(60, [&] {
         inside.push_back(physics.ids(physics2d::contacts(physics.world, zone).bodies));
@@ -314,7 +304,6 @@ TEST_CASE("an area reports bodies and areas entering and leaving") {
     CHECK(std::find(inside.begin(), inside.end(), Ids{"crate"}) != inside.end());
     CHECK(physics.position("crate").y > 200.0F);
 
-    // A body's contacts list the areas it is in.
     physics.get<world::Transform2D>("crate").position = {0.0F, 100.0F};
     physics.get<world::RigidBody2D>("crate").gravity_scale = 0.0F;
     physics.get<world::RigidBody2D>("crate").linear_velocity = {};
@@ -322,7 +311,6 @@ TEST_CASE("an area reports bodies and areas entering and leaving") {
     CHECK(physics.ids(physics2d::contacts(physics.world, physics.world.find("crate")).areas) ==
           Ids{"zone"});
 
-    // An area that isn't monitorable is not seen by others; one not monitoring sees nothing.
     physics.events.clear();
     physics.get<world::Zone2D>("sensor").detectable = false;
     physics.step();
@@ -359,7 +347,6 @@ TEST_CASE("a character lands, walks, stops at walls and stays put on slopes") {
     CHECK(hero.floor_normal == Vec2{0.0F, -1.0F});
     CHECK(hero.velocity == Vec2{});
 
-    // Walk right into the wall.
     physics.step(60, [&] {
         physics.fall("hero");
         physics.get<world::CharacterMover2D>("hero").velocity.x = 300.0F;
@@ -371,13 +358,11 @@ TEST_CASE("a character lands, walks, stops at walls and stays put on slopes") {
     CHECK(physics.position("hero").y == doctest::Approx(80.0F).epsilon(0.002));
     CHECK(physics2d::contacts(physics.world, physics.world.find("hero")).bodies.size() == 2);
 
-    // A jump leaves the floor.
     physics.get<world::CharacterMover2D>("hero").velocity = {0.0F, -400.0F};
     physics.step();
     CHECK_FALSE(hero.on_floor);
     CHECK(physics.position("hero").y < 80.0F);
 
-    // A 30 degree slope: standing still stays still, walking climbs it.
     Physics slope;
     const entt::entity ramp = slope.add("ramp", {});
     slope.world.ecs().emplace<world::StaticBody2D>(ramp);
@@ -399,7 +384,6 @@ TEST_CASE("a character lands, walks, stops at walls and stays put on slopes") {
         slope.get<world::CharacterMover2D>("hero").velocity.x = 100.0F;
     });
     CHECK(climber.on_floor);
-    // floor_constant_speed is off, so the slope slows it: 50 pixels becomes 37.
     CHECK(slope.position("hero").x > rest.x + 35.0F);
     CHECK(slope.position("hero").y < rest.y - 20.0F);
 }
@@ -409,7 +393,6 @@ TEST_CASE("a character jumps up through a one-way platform and lands on it") {
     physics.box("floor", {-300.0F, 200.0F}, {300.0F, 220.0F});
     physics.box("ledge", {-50.0F, 100.0F}, {50.0F, 110.0F});
     physics.get<world::Collider2D>("ledge").one_way_collision = true;
-    // A capsule this time.
     physics.hero("hero", {0.0F, 180.0F});
     auto& shape = physics.get<world::Collider2D>("hero");
     shape.shape = "capsule";
@@ -427,7 +410,6 @@ TEST_CASE("a character jumps up through a one-way platform and lands on it") {
     CHECK(physics.ids(physics2d::contacts(physics.world, physics.world.find("hero")).bodies) ==
           Ids{"ledge"});
 
-    // Under a solid ceiling a jump stops at it.
     physics.get<world::Collider2D>("ledge").one_way_collision = false;
     physics.get<world::Transform2D>("hero").position = {0.0F, 180.0F};
     physics.get<world::CharacterMover2D>("hero").velocity = {};
@@ -453,13 +435,11 @@ TEST_CASE("a floating character slides along walls and has no floor") {
     physics.step(30);
     const auto& character = physics.get<world::CharacterMover2D>("ship");
     CHECK(physics.position("ship").x == doctest::Approx(90.0F).epsilon(0.002));
-    // 18 ticks to reach the wall, then the rest along it at full speed.
     CHECK(physics.position("ship").y == doctest::Approx(100.6F).epsilon(0.01));
     CHECK(character.on_wall);
     CHECK_FALSE(character.on_floor);
-    CHECK(character.velocity == Vec2{300.0F, 120.0F}); // floating keeps its velocity
+    CHECK(character.velocity == Vec2{300.0F, 120.0F});
 
-    // Head-on, it stops rather than slides.
     physics.get<world::CharacterMover2D>("ship").velocity = {300.0F, 10.0F};
     const float y = physics.position("ship").y;
     physics.step(10);
@@ -476,7 +456,6 @@ TEST_CASE("a character rides a moving platform and keeps its velocity when it le
     REQUIRE(physics.get<world::CharacterMover2D>("hero").on_floor);
     const Vec2 start = physics.position("hero");
 
-    // The lift moves right 2 pixels a tick, and the hero with it.
     physics.step(30, [&] {
         physics.fall("hero");
         physics.get<world::Transform2D>("lift").position.x += 2.0F;
@@ -486,7 +465,6 @@ TEST_CASE("a character rides a moving platform and keeps its velocity when it le
     CHECK(physics.position("hero").x == doctest::Approx(start.x + 60.0F).epsilon(0.001));
     CHECK(hero.platform_velocity.x == doctest::Approx(120.0F).epsilon(0.01));
 
-    // Jumping off keeps the lift's velocity.
     physics.get<world::CharacterMover2D>("hero").velocity = {0.0F, -300.0F};
     physics.step(1, [&] { physics.get<world::Transform2D>("lift").position.x += 2.0F; });
     CHECK_FALSE(hero.on_floor);
@@ -495,7 +473,6 @@ TEST_CASE("a character rides a moving platform and keeps its velocity when it le
 
 TEST_CASE("concave polygons are split, and polygon segments are only edges") {
     Physics physics;
-    // A U: two arms and a base, with a notch between the arms.
     const entt::entity cup = physics.add("cup", {});
     physics.world.ecs().emplace<world::StaticBody2D>(cup);
     physics.world.ecs().emplace<world::PolygonCollider2D>(
@@ -511,12 +488,10 @@ TEST_CASE("concave polygons are split, and polygon segments are only edges") {
     CHECK(physics.ids(physics2d::overlap_point(physics.world, {50.0F, 90.0F})) == Ids{"cup"});
     CHECK(physics2d::overlap_point(physics.world, {50.0F, 40.0F}).empty());
 
-    // A crate dropped into the notch rests on the base.
     physics.crate("crate", {50.0F, -50.0F});
     physics.step(120);
     CHECK(physics.position("crate").y == doctest::Approx(70.0F).epsilon(0.002));
 
-    // As segments, the outline is hollow: a point inside the base hits nothing.
     physics.get<world::PolygonCollider2D>("cup").build_mode = "segments";
     CHECK(physics2d::overlap_point(physics.world, {50.0F, 90.0F}).empty());
     const auto hit = physics2d::raycast(physics.world, {50.0F, 200.0F}, {50.0F, 50.0F});
@@ -551,7 +526,6 @@ TEST_CASE("raycast finds the first hit and follows masks, areas and exclusions")
     CHECK(physics.world.id_of(past->entity) == "far");
     CHECK_FALSE(
         physics2d::raycast(physics.world, {0.0F, 0.0F}, {300.0F, 0.0F}, {.collision_mask = 4}));
-    // A ray that starts inside a shape doesn't hit it.
     const auto inside = physics2d::raycast(physics.world, {110.0F, 0.0F}, {300.0F, 0.0F});
     REQUIRE(inside);
     CHECK(physics.world.id_of(inside->entity) == "far");
@@ -567,7 +541,6 @@ TEST_CASE("overlap_shape finds what a shape would touch") {
           Ids{"a", "b"});
     CHECK(physics.ids(physics2d::overlap_shape(physics.world, wide, {30.0F, 10.0F}, 0.0F, {}, 1)) ==
           Ids{"a"});
-    // Turned upright it fits between them.
     CHECK(physics2d::overlap_shape(physics.world, wide, {30.0F, 10.0F},
                                    std::numbers::pi_v<float> / 2.0F)
               .empty());
@@ -584,18 +557,15 @@ TEST_CASE("overlap_shape finds what a shape would touch") {
 
 TEST_CASE("joints pin, spring and slide bodies") {
     Physics physics;
-    // A pendulum pinned to the world at (0, 0), its bob at (100, 0).
     physics.crate("bob", {100.0F, 0.0F}, 10.0F);
     const entt::entity pin = physics.add("pin", {0.0F, 0.0F});
     physics.world.ecs().emplace<world::PinJoint2D>(
         pin, world::PinJoint2D{.body_b = physics.world.find("bob")});
-    // A weight on a spring hanging from (300, 0), resting 50 pixels down at first.
     physics.crate("weight", {300.0F, 50.0F}, 10.0F);
     const entt::entity spring = physics.add("spring", {300.0F, 0.0F});
     physics.world.ecs().emplace<world::SpringJoint2D>(
         spring, world::SpringJoint2D{
                     .body_b = physics.world.find("weight"), .stiffness = 200.0F, .damping = 5.0F});
-    // A bead on a groove from (500, 0) 100 pixels down, tilted 45 degrees, 25 pixels along it.
     physics.crate("bead", {517.678F, 17.678F}, 10.0F);
     const entt::entity groove = physics.add("groove", {500.0F, 0.0F});
     physics.get<world::Transform2D>("groove").rotation = -std::numbers::pi_v<float> / 4.0F;
@@ -605,15 +575,12 @@ TEST_CASE("joints pin, spring and slide bodies") {
     physics.step(120);
     const auto distance = [](Vec2 a, Vec2 b) { return std::hypot(a.x - b.x, a.y - b.y); };
     CHECK(distance(physics.position("bob"), {0.0F, 0.0F}) == doctest::Approx(100.0F).epsilon(0.01));
-    CHECK(physics.position("bob").y > 50.0F); // it swung down
-    // Stretched below 50 by its weight: 980 / 200 = 4.9 pixels.
+    CHECK(physics.position("bob").y > 50.0F);
     CHECK(physics.position("weight").x == doctest::Approx(300.0F).epsilon(0.001));
     CHECK(physics.position("weight").y == doctest::Approx(54.9F).epsilon(0.02));
-    // At the groove's low end, (500 + 70.7, 70.7).
     CHECK(physics.position("bead").x == doctest::Approx(570.7F).epsilon(0.002));
     CHECK(physics.position("bead").y == doctest::Approx(70.7F).epsilon(0.002));
 
-    // Removing the pin lets the bob fall.
     physics.world.destroy(pin);
     physics.step(60);
     CHECK(physics.position("bob").y > 150.0F);
@@ -621,8 +588,6 @@ TEST_CASE("joints pin, spring and slide bodies") {
 
 TEST_CASE("a joint stays where it was made when a parent carries it") {
     Physics physics;
-    // A pendulum whose pin is the bob's own child, 100 pixels left of it at (0, 0), as
-    // scenes often keep a joint: the bob swinging away doesn't take the pin along.
     const entt::entity bob = physics.crate("bob", {100.0F, 0.0F}, 10.0F);
     const entt::entity pin = physics.add("pin", {-100.0F, 0.0F});
     physics.get<world::Transform2D>("bob").children.push_back(pin);
@@ -632,14 +597,11 @@ TEST_CASE("a joint stays where it was made when a parent carries it") {
     CHECK(distance(physics.position("bob"), {0.0F, 0.0F}) == doctest::Approx(100.0F).epsilon(0.01));
     CHECK(physics.position("bob").y > 50.0F);
 
-    // Moving the pin itself makes the joint again where it now is: 50 pixels from the bob.
     physics.get<world::Transform2D>("pin").position = {-50.0F, 0.0F};
     const Vec2 pivot = world::Tree2D(physics.world).global(pin).position;
     physics.step(120);
     CHECK(distance(physics.position("bob"), pivot) == doctest::Approx(50.0F).epsilon(0.02));
 
-    // A joint's lengths are in its own space: scaled twice, a 50 pixel groove from
-    // (500, 0) reaches 100 pixels down, and the bead starts 25 * 2 along it.
     physics.crate("bead", {500.0F, 50.0F}, 10.0F);
     const entt::entity groove = physics.add("groove", {500.0F, 0.0F});
     physics.get<world::Transform2D>("groove").scale = {2.0F, 2.0F};
@@ -698,7 +660,6 @@ TEST_CASE("impulses, forces, freezing and removing bodies") {
     CHECK(physics.get<world::RigidBody2D>("crate").linear_velocity.y ==
           doctest::Approx(100.0F).epsilon(0.01));
 
-    // Without its body component it stops moving and nothing finds it.
     physics.world.ecs().remove<world::RigidBody2D>(crate);
     const Vec2 left = physics.position("crate");
     physics.step(10);
@@ -735,8 +696,6 @@ TEST_CASE("the same scene simulates the same every time") {
 
 TEST_CASE("a body takes the shapes of child entities with no body of their own") {
     Physics physics;
-    // A wall with no shape of its own, built of two bricks: one beside it, one turned and
-    // doubled further along.
     const entt::entity wall = physics.add("wall", {100.0F, 100.0F});
     physics.world.ecs().emplace<world::StaticBody2D>(wall);
     const entt::entity near = physics.add("near", {0.0F, 0.0F});
@@ -748,7 +707,6 @@ TEST_CASE("a body takes the shapes of child entities with no body of their own")
     physics.get<world::Transform2D>("wall").children = {near, far};
     physics.step();
 
-    // Hits name the body. The far brick is a diamond 20 * sqrt(2) pixels across its corners.
     auto hit = physics2d::raycast(physics.world, {100.0F, 0.0F}, {100.0F, 200.0F});
     REQUIRE(hit.has_value());
     CHECK(hit->entity == wall);
@@ -759,7 +717,6 @@ TEST_CASE("a body takes the shapes of child entities with no body of their own")
     CHECK(hit->point.y == doctest::Approx(100.0F - (10.0F * std::numbers::sqrt2_v<float>)));
     CHECK_FALSE(physics2d::raycast(physics.world, {130.0F, 0.0F}, {130.0F, 200.0F}).has_value());
 
-    // Moving a brick moves its shape.
     physics.get<world::Transform2D>("near").position = {-40.0F, 0.0F};
     physics.step();
     CHECK_FALSE(physics2d::raycast(physics.world, {100.0F, 0.0F}, {100.0F, 200.0F}).has_value());
@@ -767,7 +724,6 @@ TEST_CASE("a body takes the shapes of child entities with no body of their own")
     REQUIRE(hit.has_value());
     CHECK(hit->entity == wall);
 
-    // A child that is a body keeps its shapes.
     physics.world.ecs().emplace<world::StaticBody2D>(near);
     physics.step();
     hit = physics2d::raycast(physics.world, {60.0F, 0.0F}, {60.0F, 200.0F});
@@ -777,7 +733,6 @@ TEST_CASE("a body takes the shapes of child entities with no body of their own")
 
 TEST_CASE("rigid bodies, characters and areas use their children's shapes") {
     Physics physics;
-    // A floor whose shape is a child's, and a crate whose shape is a child's, 10 pixels round.
     const entt::entity floor = physics.add("floor", {0.0F, 200.0F});
     physics.world.ecs().emplace<world::StaticBody2D>(floor);
     const entt::entity slab = physics.add("slab", {});
@@ -791,7 +746,6 @@ TEST_CASE("rigid bodies, characters and areas use their children's shapes") {
     physics.step(120);
     CHECK(physics.position("ball").y == doctest::Approx(180.0F).epsilon(0.002));
 
-    // A character stands on it on its child's shape.
     const entt::entity hero = physics.add("hero", {100.0F, 100.0F});
     physics.world.ecs().emplace<world::CharacterMover2D>(hero);
     const entt::entity feet = physics.add("feet", {0.0F, 10.0F});
@@ -801,7 +755,6 @@ TEST_CASE("rigid bodies, characters and areas use their children's shapes") {
     CHECK(physics.get<world::CharacterMover2D>("hero").on_floor);
     CHECK(physics.position("hero").y == doctest::Approx(170.0F).epsilon(0.002));
 
-    // An area's child shape reports what enters it.
     physics.events.clear();
     const entt::entity zone = physics.add("zone", {-100.0F, 0.0F});
     physics.world.ecs().emplace<world::Zone2D>(zone);
@@ -815,7 +768,6 @@ TEST_CASE("rigid bodies, characters and areas use their children's shapes") {
 
 TEST_CASE("an area's space overrides change gravity and damping, by priority") {
     Physics physics;
-    // A zone with no gravity from x 0 to 200. Overrides apply without monitoring.
     const entt::entity zone = physics.add("zone", {100.0F, 0.0F});
     auto& area = physics.world.ecs().emplace<world::Zone2D>(zone);
     area.detects = false;
@@ -829,7 +781,6 @@ TEST_CASE("an area's space overrides change gravity and damping, by priority") {
         return physics2d::gravity(physics.world, physics.world.find(id)).value();
     };
 
-    // The first step finds what is in the zone; from the next it floats.
     physics.step(30);
     CHECK(physics.position("floating").y < 10.0F);
     CHECK(physics.position("falling").y > 100.0F);
@@ -841,7 +792,6 @@ TEST_CASE("an area's space overrides change gravity and damping, by priority") {
     CHECK(gravity("falling").angular_damp == doctest::Approx(1.0F));
     CHECK_FALSE(physics2d::gravity(physics.world, zone).has_value());
 
-    // A point pulls toward its center, in the area's space: 50 pixels left of the crate.
     auto& crate = physics.get<world::RigidBody2D>("floating");
     physics.get<world::Transform2D>("floating").position = {150.0F, 0.0F};
     crate.linear_velocity = {};
@@ -852,11 +802,9 @@ TEST_CASE("an area's space overrides change gravity and damping, by priority") {
     CHECK(gravity("floating").gravity.x == doctest::Approx(-500.0F));
     CHECK(gravity("floating").gravity.y == doctest::Approx(0.0F));
     CHECK(crate.linear_velocity.x == doctest::Approx(-500.0F / 60.0F).epsilon(0.01));
-    // Past a unit distance it falls off with distance squared: 25 pixels is 500, 50 is 125.
     area.gravity_point_unit_distance = 25.0F;
     CHECK(gravity("floating").gravity.x == doctest::Approx(-125.0F).epsilon(0.02));
 
-    // A second zone over the first, of higher priority.
     const entt::entity upper = physics.add("upper", {100.0F, 0.0F});
     auto& second = physics.world.ecs().emplace<world::Zone2D>(upper);
     second.priority = 1;
@@ -872,15 +820,12 @@ TEST_CASE("an area's space overrides change gravity and damping, by priority") {
         physics.step();
         return gravity("floating");
     };
-    // "replace_combine" drops what came before it and lets lower areas and the project add.
     physics2d::Gravity found = modes("replace_combine", "combine");
     CHECK(found.gravity == Vec2{100.0F, 930.0F});
     CHECK(physics.ids(found.areas) == Ids{"upper", "zone"});
-    // "combine_replace" adds its own and stops there.
     found = modes("combine_replace", "combine");
     CHECK(found.gravity == Vec2{0.0F, -50.0F});
     CHECK(physics.ids(found.areas) == Ids{"upper"});
-    // "replace" ignores what higher areas gave too.
     found = modes("combine", "replace");
     CHECK(found.gravity == Vec2{100.0F, 0.0F});
     CHECK(physics.ids(found.areas) == Ids{"upper", "zone"});
@@ -889,7 +834,6 @@ TEST_CASE("an area's space overrides change gravity and damping, by priority") {
     CHECK(crate.linear_velocity.x == doctest::Approx(100.0F / 60.0F).epsilon(0.01));
     CHECK(crate.linear_velocity.y == doctest::Approx(0.0F));
 
-    // Damping overrides, then the body's own as its damp modes say; gravity_scale scales it.
     second.gravity_mode = "disabled";
     area.linear_damp_mode = "replace";
     area.linear_damp = 5.0F;
@@ -903,13 +847,11 @@ TEST_CASE("an area's space overrides change gravity and damping, by priority") {
     crate.linear_damp = 2.0F;
     CHECK(gravity("floating").linear_damp == doctest::Approx(2.0F));
 
-    // Only bodies in the area's mask.
     area.collision_mask = 2;
     physics.step(2);
     CHECK(gravity("floating").gravity == Vec2{0.0F, 1960.0F});
     CHECK(gravity("floating").areas.empty());
 
-    // Characters get the gravity too, for their own velocity.
     area.collision_mask = 1;
     physics.hero("hero", {50.0F, 0.0F});
     physics.step();
@@ -943,7 +885,6 @@ TEST_CASE("constant velocities carry what touches a body without moving it") {
     physics.hero("hero", {-200.0F, 70.0F});
     physics.step(60, [&] { physics.fall("hero"); });
 
-    // The crate rides at the belt's speed and the hero with it, as on a moving platform.
     const auto& crate = physics.get<world::RigidBody2D>("crate");
     CHECK(crate.linear_velocity.x == doctest::Approx(60.0F).epsilon(0.01));
     CHECK(physics.position("crate").x > 50.0F);
@@ -952,14 +893,12 @@ TEST_CASE("constant velocities carry what touches a body without moving it") {
     CHECK(hero.on_floor);
     CHECK(hero.platform_velocity.x == doctest::Approx(60.0F).epsilon(0.001));
     CHECK(physics.position("hero").x > -160.0F);
-    // The belt stays where it is.
     CHECK(physics.position("belt") == Vec2{0.0F, 110.0F});
     const auto hit = physics2d::raycast(physics.world, {250.0F, 0.0F}, {250.0F, 200.0F});
     REQUIRE(hit.has_value());
     CHECK(physics.world.id_of(hit->entity) == "belt");
     CHECK(hit->point.y == doctest::Approx(100.0F));
 
-    // Stopped, it holds what is on it by friction.
     belt.constant_linear_velocity = {};
     physics.step(30, [&] { physics.fall("hero"); });
     CHECK(std::abs(crate.linear_velocity.x) < 0.5F);
@@ -968,13 +907,11 @@ TEST_CASE("constant velocities carry what touches a body without moving it") {
     physics.step(10, [&] { physics.fall("hero"); });
     CHECK(physics.position("hero").x == doctest::Approx(x));
 
-    // A turning one carries what is on it round its center, here right across its top.
     belt.constant_angular_velocity = 1.0F;
     physics.step(30, [&] { physics.fall("hero"); });
     CHECK(crate.linear_velocity.x > 1.0F);
     CHECK(physics.get<world::Transform2D>("belt").rotation == 0.0F);
 
-    // An animatable body adds its constant velocity to how it moves.
     Physics lift_world;
     const entt::entity lift = lift_world.add("lift", {0.0F, 100.0F});
     lift_world.world.ecs().emplace<world::MovingBody2D>(lift).constant_linear_velocity = {60.0F,
@@ -991,7 +928,6 @@ TEST_CASE("constant velocities carry what touches a body without moving it") {
 }
 
 TEST_CASE("a character's floor and wall options work") {
-    // A 30 degree slope, as in the walking test.
     const auto ramp_world = [](Physics& physics) {
         const entt::entity ramp = physics.add("ramp", {});
         physics.world.ecs().emplace<world::StaticBody2D>(ramp);
@@ -1016,8 +952,6 @@ TEST_CASE("a character's floor and wall options work") {
         return physics.position("hero") - start;
     };
 
-    // floor_constant_speed: up and down a slope at the speed it walks on the flat, 50 pixels
-    // along it in half a second at 100 a second.
     const auto length = [](Vec2 v) { return std::sqrt((v.x * v.x) + (v.y * v.y)); };
     Physics constant;
     ramp_world(constant);
@@ -1028,13 +962,11 @@ TEST_CASE("a character's floor and wall options work") {
     const Vec2 down = walk(constant, -100.0F, 30);
     CHECK(length(down) == doctest::Approx(50.0F).epsilon(0.01));
     CHECK(down.y > 24.0F);
-    // Without it, the slope slows it going up and speeds it going down.
     Physics plain;
     ramp_world(plain);
     CHECK(length(walk(plain, 100.0F, 30)) < 45.0F);
     CHECK(length(walk(plain, -100.0F, 30)) > 55.0F);
 
-    // floor_block_on_wall: a slope too steep to be a floor stops it; without, it climbs.
     const auto steep = [&](bool block) {
         Physics physics;
         physics.box("floor", {-300.0F, 100.0F}, {300.0F, 120.0F});
@@ -1046,7 +978,6 @@ TEST_CASE("a character's floor and wall options work") {
         physics.hero("hero", {0.0F, 79.0F});
         physics.get<world::CharacterMover2D>("hero").floor_block_on_wall = block;
         physics.step(10, [&] { physics.fall("hero"); });
-        // How far it rose while walking into the slope.
         const float rest = physics.position("hero").y;
         float highest = rest;
         physics.step(30, [&] {
@@ -1060,7 +991,6 @@ TEST_CASE("a character's floor and wall options work") {
     CHECK(steep(true) == 0.0F);
     CHECK(steep(false) > 4.0F);
 
-    // wall_min_slide_angle: a floating character hitting a wall nearly head-on stops, unless 0.
     const auto skim = [](float angle) {
         Physics physics;
         physics.box("wall", {100.0F, -200.0F}, {120.0F, 200.0F});
@@ -1076,7 +1006,6 @@ TEST_CASE("a character's floor and wall options work") {
     CHECK(skim(0.261799F) < 3.0F);
     CHECK(skim(0.0F) > 30.0F);
 
-    // safe_margin: a wall within the margin counts as touching.
     const auto beside = [](float margin) {
         Physics physics;
         physics.box("wall", {100.0F, -200.0F}, {120.0F, 200.0F});
@@ -1092,7 +1021,6 @@ TEST_CASE("a character's floor and wall options work") {
     CHECK_FALSE(beside(0.08F));
     CHECK(beside(2.0F));
 
-    // platform_floor_layers: a moving floor in no layer it rides doesn't carry it.
     Physics riding;
     const entt::entity lift = riding.add("lift", {0.0F, 100.0F});
     riding.world.ecs().emplace<world::MovingBody2D>(lift);

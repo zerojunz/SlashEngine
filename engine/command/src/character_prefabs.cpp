@@ -12,17 +12,9 @@
 #include <string>
 #include <utility>
 
-// What character.sheet exports beside its sheets: the recipe's .glb, a scene of the character
-// placed in 3D for other scenes to instance, and prefabs of its 2D cut-out and of its sprites.
-// The .glb and the scene are made on stages of their own that read the text the command, or its
-// batch, has staged (stage_options_seeing), so a recipe written earlier in a batch is the one
-// exported, and nothing is loaded into the host's assets. Built with -ffp-contract=off, like the
-// sheet.
 namespace slash::command::character {
 namespace {
 
-// One entity of a scratch world as a prefab file's text, checked as it would load. A prefab that
-// wouldn't load is the command's own error, so it names the file.
 Result<std::string> prefab_text(const Session& session, const world::World& scratch,
                                 entt::entity entity, const std::string& file) {
     const json::Value prefab = world::save_prefab(scratch, entity);
@@ -35,14 +27,12 @@ Result<std::string> prefab_text(const Session& session, const world::World& scra
     return json::write(prefab) + "\n";
 }
 
-} // namespace
+}
 
 Result<BuiltGlb> character_glb(Session& host, const std::string& recipe_path,
                                const std::string& out, std::string& at) {
     at.clear();
     Session stage(host.components(), host.commands(), stage_options_seeing(host));
-    // The model is built first, so a recipe (or a file it names) that doesn't build is the
-    // recipe's error; build_glb then finds it loaded.
     if (auto loaded = stage.assets().load<scene3d::Model>(recipe_path); !loaded) {
         at = "/recipe";
         return loaded.error();
@@ -103,7 +93,6 @@ Result<std::string> sprite_prefab(const Session& session, const std::string& fra
     player.sprite_frames = frames;
     player.animation = animation;
     ecs.emplace<world::Flipbook2D>(made.value(), std::move(player));
-    // The flipbook sets the texture and frame each tick; the offset and filter stay.
     world::Sprite2D sprite;
     sprite.offset = sprite_offset(request);
     if (request.pixel_art) {
@@ -113,4 +102,4 @@ Result<std::string> sprite_prefab(const Session& session, const std::string& fra
     return prefab_text(session, scratch, made.value(), file);
 }
 
-} // namespace slash::command::character
+}

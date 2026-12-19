@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/procedural/gradient.hpp"
 
 #include "json_fields.hpp"
@@ -25,12 +24,10 @@ constexpr std::array<EnumName<GradientColorSpace>, 3> kSpaces{{
     {GradientColorSpace::Oklab, "oklab"},
 }};
 
-// x to the power y for x above 0, as powf but the same bits everywhere.
 float power(float x, float y) {
     return x <= 0.0F ? 0.0F : slash::exp(y * slash::ln(x));
 }
 
-// The cube root, as cbrtf but the same bits everywhere.
 float cube_root(float x) {
     if (x == 0.0F) {
         return 0.0F;
@@ -52,14 +49,12 @@ float component(const Vec4& color, int i) {
     }
 }
 
-// Cubic interpolation between two values, given the points before and after.
 float cubic(float from, float to, float pre, float post, float weight) {
     return 0.5F * ((from * 2.0F) + (-pre + to) * weight +
                    (2.0F * pre - 5.0F * from + 4.0F * to - post) * (weight * weight) +
                    (-pre + 3.0F * from - 3.0F * to + post) * (weight * weight * weight));
 }
 
-// Gradient::transform_color_space.
 Vec4 to_space(GradientColorSpace space, Vec4 color) {
     switch (space) {
     case GradientColorSpace::LinearSrgb:
@@ -72,7 +67,6 @@ Vec4 to_space(GradientColorSpace space, Vec4 color) {
     return color;
 }
 
-// Gradient::inv_transform_color_space.
 Vec4 from_space(GradientColorSpace space, Vec4 color) {
     switch (space) {
     case GradientColorSpace::LinearSrgb:
@@ -85,12 +79,11 @@ Vec4 from_space(GradientColorSpace space, Vec4 color) {
     return color;
 }
 
-// Linear interpolation.
 float lerp(float from, float to, float weight) {
     return from + (to - from) * weight;
 }
 
-} // namespace
+}
 
 Vec4 srgb_to_linear(Vec4 c) {
     const auto channel = [](float v) {
@@ -132,12 +125,10 @@ Vec4 oklab_to_linear(Vec4 c) {
             -0.0041960863F * l - 0.7034186147F * m + 1.7076147010F * s, c.w};
 }
 
-// The color at an offset.
 Vec4 Gradient::color_at(float offset) const {
     if (points.empty()) {
         return {0.0F, 0.0F, 0.0F, 1.0F};
     }
-    // Binary search.
     int low = 0;
     int high = static_cast<int>(points.size()) - 1;
     int middle = 0;
@@ -289,4 +280,4 @@ json::Value gradient_to_json(const Gradient& gradient) {
     return out;
 }
 
-} // namespace slash::procedural
+}

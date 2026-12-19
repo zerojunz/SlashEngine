@@ -21,12 +21,11 @@ using namespace slash;
 
 namespace {
 
-// One machine's game: a world with a player and a door, its multiplayer and what it heard.
 struct Game {
     world::ComponentRegistry components;
     std::unique_ptr<world::World> world;
     std::vector<world::Event> events;
-    std::vector<std::string> said; // "<entity>:<text> from <sender>"
+    std::vector<std::string> said;
 
     Game() {
         world::register_builtin_components(components);
@@ -44,7 +43,7 @@ struct Game {
                                       std::to_string(multiplayer().remote_sender_id()));
                    });
         mp.add_rpc("open", {.call_local = true},
-                   [this](world::World& w, entt::entity entity, const json::Value& /*args*/) {
+                   [this](world::World& w, entt::entity entity, const json::Value& ) {
                        said.push_back(std::string(w.id_of(entity)) + ":open from " +
                                       std::to_string(multiplayer().remote_sender_id()));
                    });
@@ -57,7 +56,6 @@ struct Game {
 
     [[nodiscard]] net::Multiplayer& multiplayer() const { return net::multiplayer(*world); }
 
-    // The kinds of the events heard since the last call, with their peers.
     std::vector<std::string> take(std::string_view prefix = "") {
         std::vector<std::string> kinds;
         for (const world::Event& event : events) {
@@ -75,7 +73,6 @@ struct Game {
     }
 };
 
-// Steps every world until done says so, for up to five seconds of wall time.
 bool step_until(std::initializer_list<Game*> games, const std::function<bool()>& done) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (std::chrono::steady_clock::now() < deadline) {
@@ -90,7 +87,6 @@ bool step_until(std::initializer_list<Game*> games, const std::function<bool()>&
     return false;
 }
 
-// Steps for a little while, for things that must not happen.
 void step_for(std::initializer_list<Game*> games, int milliseconds) {
     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
     step_until(games, [&] { return std::chrono::steady_clock::now() >= until; });
@@ -113,7 +109,7 @@ bool contains(const std::vector<std::string>& list, const std::string& item) {
     return std::find(list.begin(), list.end(), item) != list.end();
 }
 
-} // namespace
+}
 
 TEST_CASE("a world's multiplayer starts offline") {
     const Game game;
@@ -124,14 +120,12 @@ TEST_CASE("a world's multiplayer starts offline") {
     CHECK(mp.authority("door") == 1);
     CHECK(mp.is_authority("door"));
 
-    // Alone, a call runs only where it is local.
     REQUIRE(mp.rpc("door", "open").ok());
     REQUIRE(mp.rpc("door", "say", json::Object{{"text", "anyone?"}}).ok());
     CHECK(game.said == std::vector<std::string>{"door:open from 1"});
     CHECK(mp.rpc("door", "say", {}, 1).error().code == ErrorCode::InvalidArgument);
     CHECK(mp.rpc("door", "fly").error().code == ErrorCode::NotFound);
     CHECK(mp.rpc("nobody", "open").error().code == ErrorCode::NotFound);
-    // jump belongs to entities with a Transform2D.
     CHECK(mp.rpc("door", "jump").error().code == ErrorCode::NotFound);
     CHECK(mp.set_peer(std::make_shared<net::ENetPeer>()).error().code ==
           ErrorCode::InvalidArgument);
@@ -151,7 +145,6 @@ TEST_CASE("peers join through the server and call each other") {
     const int alice_id = alice.multiplayer().unique_id();
     const int bob_id = bob.multiplayer().unique_id();
 
-    // Each client hears the server and, through it, the other client.
     REQUIRE(step_until({&server, &alice, &bob}, [&] {
         return server.multiplayer().peer_ids().size() == 2 &&
                alice.multiplayer().peer_ids().size() == 2 &&
@@ -171,26 +164,23 @@ TEST_CASE("peers join through the server and call each other") {
         const std::string expected = "player:hi from " + std::to_string(alice_id);
         CHECK(server.said == std::vector<std::string>{expected});
         CHECK(bob.said == std::vector<std::string>{expected});
-        CHECK(alice.said.empty()); // not call_local
+        CHECK(alice.said.empty());
 
-        // Once the peers confirmed the entity, calls name it by a short ID; they still arrive.
         step_for({&server, &alice, &bob}, 50);
         REQUIRE(
             alice.multiplayer().rpc("player", "jump", json::Object{{"height", 2}}, bob_id).ok());
         REQUIRE(step_until({&server, &alice, &bob}, [&] { return bob.said.size() == 2; }));
         CHECK(bob.said[1] == "player:jump {\"height\":2}");
-        CHECK(server.said.size() == 1); // sent to bob alone
+        CHECK(server.said.size() == 1);
     }
 
     SUBCASE("only an entity's authority may call its authority calls") {
-        // The door answers to the server, so alice's call is refused where it arrives.
         REQUIRE(alice.multiplayer().rpc("door", "open").ok());
         CHECK(alice.said == std::vector<std::string>{"door:open from " + std::to_string(alice_id)});
         step_for({&server, &alice, &bob}, 100);
         CHECK(server.said.empty());
         CHECK(bob.said.empty());
 
-        // Once every peer gives the door to alice, her calls go through.
         for (Game* game : {&server, &alice, &bob}) {
             game->multiplayer().set_authority("door", alice_id);
         }
@@ -253,7 +243,7 @@ TEST_CASE("peers authenticate before they are admitted") {
             (void)server.multiplayer().complete_auth(peer);
         }
     });
-    client.multiplayer().set_auth_callback([&](int /*peer*/, std::span<const std::uint8_t>) {});
+    client.multiplayer().set_auth_callback([&](int , std::span<const std::uint8_t>) {});
     int port = 0;
     REQUIRE(server.multiplayer().set_peer(serve(port)).ok());
     REQUIRE(client.multiplayer().set_peer(join(port)).ok());
@@ -303,18 +293,13 @@ TEST_CASE("a remote call whose full entity ID starts inside its own header is re
                client.multiplayer().peer_ids().size() == 1;
     }));
 
-    // An entity named "h", the character the call's own first byte spells, which the client
-    // may call.
     (void)server.world->create("h");
     server.multiplayer().set_authority("h", client_id);
 
-    // A call with 32-bit node ID, 16-bit name ID and arguments, whose full ID is said to start at
-    // byte 0, inside the header.
     const std::vector<std::uint8_t> bad{0x68, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, '{', '}'};
     client.multiplayer().peer().set_target_peer(1);
     REQUIRE(client.multiplayer().peer().put_packet(bad).ok());
 
-    // Packets arrive in order, so once this call is heard the bad one has been read.
     REQUIRE(client.multiplayer().rpc("player", "say", json::Object{{"text", "after"}}).ok());
     REQUIRE(step_until({&server, &client}, [&] { return !server.said.empty(); }));
     CHECK(server.said ==

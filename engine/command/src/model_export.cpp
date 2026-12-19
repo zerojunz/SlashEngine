@@ -15,9 +15,6 @@
 namespace slash::command {
 namespace {
 
-// What a model file can't hold of what the model's entity would draw: "hair" for a character
-// recipe that names a groom, which a Hair3D grows strands for. A recipe's form ("::skeleton")
-// draws no hair.
 Result<std::vector<std::string>> left_out_of(Session& session, std::string_view path) {
     std::vector<std::string> left_out;
     const std::string_view file = asset::file_of(path);
@@ -43,7 +40,7 @@ Result<std::vector<std::string>> left_out_of(Session& session, std::string_view 
     return left_out;
 }
 
-} // namespace
+}
 
 scene3d::ModelReader project_files(Session& session) {
     return [&session](std::string_view file) -> Result<std::string> {
@@ -79,8 +76,6 @@ Result<void> check_export_out(Session& session, std::string_view path, const std
     if (!full) {
         return full.error();
     }
-    // The model's own file is not rewritten: write_glb's round trip renames loop clips and drops
-    // what a Model doesn't keep.
     auto source = session.resolve_path(asset::file_of(path));
     if (source && source.value() == full.value()) {
         return make_error(ErrorCode::InvalidArgument,
@@ -105,8 +100,6 @@ Result<BuiltGlb> build_glb(Session& session, std::string_view path, const std::s
     if (!glb) {
         return glb.error();
     }
-    // Described as the file holds it: the loop clips carry their "-loop" names, and animations
-    // with nothing to move are not in it.
     auto written = scene3d::load_model(glb.value(), out, read);
     if (!written) {
         return written.error();
@@ -134,16 +127,11 @@ Result<BuiltGlb> build_glb(Session& session, std::string_view path, const std::s
 Result<ExportedGlb> export_glb(Session& session, std::string_view path, const std::string& out,
                                std::string& at) {
     at.clear();
-    // Built on a stage that reads what the command, or the batch it is in, has staged, so a
-    // recipe an earlier command wrote is the one exported, and nothing is loaded into the
-    // session's assets. The stage runs Blender when the session may, as a .blend model needs.
     SessionOptions options = stage_options_seeing(session);
     if (session.allowed(Capability::Build)) {
         options.capabilities.push_back(Capability::Build);
     }
     Session stage(session.components(), session.commands(), std::move(options));
-    // The model is loaded first, so one that doesn't load (or a file it names) is the path's
-    // error; build_glb then finds it loaded.
     if (auto loaded = stage.assets().load<scene3d::Model>(std::string(path)); !loaded) {
         at = "/path";
         return loaded.error();
@@ -161,4 +149,4 @@ Result<ExportedGlb> export_glb(Session& session, std::string_view path, const st
     return exported;
 }
 
-} // namespace slash::command
+}

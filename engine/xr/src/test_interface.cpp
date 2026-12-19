@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "internal.hpp"
 
@@ -13,11 +12,8 @@ namespace slash::xr {
 namespace {
 
 constexpr float kStandingHeight = 1.6F;
-// Where the hands rest from the head: forward and down, a shoulder's width apart.
 constexpr Vec3 kLeftHand{-0.2F, -0.4F, -0.3F};
 constexpr Vec3 kRightHand{0.2F, -0.4F, -0.3F};
-// Each eye's field of view in degrees from its center, outward and inward, up and down, as a
-// headset's eyes see more to their own side.
 constexpr float kOuterDegrees = 50.0F;
 constexpr float kInnerDegrees = 40.0F;
 constexpr float kUpDegrees = 45.0F;
@@ -29,7 +25,6 @@ float tangent(float degrees) {
     return turn.y / turn.x;
 }
 
-// The poses the default action map gives each controller.
 constexpr std::array<std::string_view, 4> kHandPoses{"default", "aim", "grip", "palm"};
 
 world::Affine3D at(Vec3 position) {
@@ -50,7 +45,6 @@ TestTracker hand(Hand side, std::string_view description, Vec3 head, Vec3 offset
 }
 
 PlayArea play_area_of(std::string_view reference_space) {
-    // OpenXRInterface::get_play_area_mode
     if (reference_space == "local") {
         return PlayArea::Sitting;
     }
@@ -60,11 +54,9 @@ PlayArea play_area_of(std::string_view reference_space) {
     return PlayArea::Stage;
 }
 
-} // namespace
+}
 
 std::uint32_t TestInterface::capabilities() const {
-    // As OpenXRInterface: virtual reality in the view configuration the settings ask for, and
-    // augmented reality as it can blend with the room.
     return kVr | kAr | (state_.stereo ? kStereo : kMono);
 }
 
@@ -80,8 +72,6 @@ Result<void> TestInterface::initialize(world::World& world) {
     if (state_.trackers.empty()) {
         reset_trackers(world);
     }
-    // As OpenXRInterface::initialize: the trackers are there at once, their poses come with the
-    // first process.
     for (const auto& [name, tracker] : state_.trackers) {
         add_tracker(world, Tracker{.type = tracker.type,
                                    .name = name,
@@ -126,7 +116,6 @@ void TestInterface::reset(world::World& world) {
 
 void TestInterface::reset_trackers(const world::World& world) {
     const Settings& current = settings(world);
-    // A local space starts at the head; the others on the floor under it.
     const Vec3 head{0.0F, current.reference_space == "local" ? 0.0F : kStandingHeight, 0.0F};
     state_.trackers.clear();
     TestTracker hmd;
@@ -143,7 +132,6 @@ void TestInterface::process(world::World& world) {
     if (!state_.initialized) {
         return;
     }
-    // Trackers taken away go, new ones come.
     std::vector<std::string> published;
     for (const std::string& name : state_.published) {
         if (state_.trackers.contains(name)) {
@@ -179,7 +167,6 @@ void TestInterface::process(world::World& world) {
             set_input(world, name, input_name, value);
         }
         if (tracker.type == TrackerType::Face) {
-            // Blended shapes left out follow their parts, as an imported recording's do.
             std::array<float, kFaceShapeCount> weights{};
             std::array<bool, kFaceShapeCount> given{};
             for (const auto& [shape, weight] : tracker.blend_shapes) {
@@ -203,15 +190,12 @@ world::Affine3D TestInterface::camera_transform(const world::World& world) const
             head = pose->second.transform;
         }
     }
-    // scale our origin point of our transform
     head.origin = head.origin * world_scale(world);
     return reference_frame(world) * head;
 }
 
 world::Affine3D TestInterface::transform_for_view(const world::World& world, std::uint32_t view,
                                                   const world::Affine3D& cam_transform) const {
-    // As OpenXRInterface::get_transform_for_view: the view's pose, the head's with each eye half
-    // the distance between them to its side, its origin times the world scale.
     world::Affine3D t;
     if (const auto found = state_.trackers.find("head"); found != state_.trackers.end()) {
         if (const auto pose = found->second.poses.find("default");
@@ -247,7 +231,7 @@ bool TestInterface::supports_play_area_mode(PlayArea mode) const {
     return mode == PlayArea::Sitting || mode == PlayArea::Roomscale || mode == PlayArea::Stage;
 }
 
-bool TestInterface::set_play_area_mode(world::World& /*world*/, PlayArea mode) {
+bool TestInterface::set_play_area_mode(world::World& , PlayArea mode) {
     if (!supports_play_area_mode(mode)) {
         return false;
     }
@@ -256,7 +240,6 @@ bool TestInterface::set_play_area_mode(world::World& /*world*/, PlayArea mode) {
 }
 
 std::vector<Vec3> TestInterface::play_area(const world::World& world) const {
-    // OpenXRInterface::get_play_area
     constexpr std::array<Vec3, 4> kSides{{
         {-0.5F, 0.0F, -0.5F},
         {0.5F, 0.0F, -0.5F},
@@ -269,10 +252,8 @@ std::vector<Vec3> TestInterface::play_area(const world::World& world) const {
     }
     const world::Affine3D frame = reference_frame(world);
     for (Vec3 coord : kSides) {
-        // Scale it up.
         coord.x *= state_.play_area_size.x;
         coord.z *= state_.play_area_size.y;
-        // Now apply our reference.
         area.push_back(frame.apply(coord));
     }
     return area;
@@ -322,4 +303,4 @@ TestInterface* test_interface(const world::World& world) {
     return s != nullptr ? s->test : nullptr;
 }
 
-} // namespace slash::xr
+}

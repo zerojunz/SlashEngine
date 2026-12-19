@@ -35,13 +35,11 @@ bool is_platform(std::string_view name) {
     return std::ranges::find(kPlatforms, name) != kPlatforms.end();
 }
 
-// The last segment of a JSON Pointer, unescaped enough for the checks below.
 std::string_view last_segment(std::string_view pointer) {
     const std::size_t slash = pointer.find_last_of('/');
     return slash == std::string_view::npos ? pointer : pointer.substr(slash + 1);
 }
 
-// The value a JSON Pointer names inside objects, or nullptr.
 const json::Value* resolve(const json::Value& root, std::string_view pointer) {
     const json::Value* value = &root;
     std::size_t start = 1;
@@ -71,10 +69,9 @@ bool looks_secret(std::string_view key) {
         kWords, [&](std::string_view word) { return key.find(word) != std::string_view::npos; });
 }
 
-constexpr std::int64_t kMaxVersionCode = 2100000000; // Google Play's limit
+constexpr std::int64_t kMaxVersionCode = 2100000000;
 constexpr std::int64_t kMaxBuildNumber = 2147483647;
 
-// Java keywords and literals, which can't be parts of a package name.
 constexpr std::array<std::string_view, 53> kJavaKeywords{
     "abstract",  "assert",       "boolean",  "break",      "byte",    "case",       "catch",
     "char",      "class",        "const",    "continue",   "default", "do",         "double",
@@ -93,8 +90,6 @@ bool ascii_digit(char c) {
     return c >= '0' && c <= '9';
 }
 
-// Rewrites schema errors that deserve a better message: a misspelled platform gets a "did you
-// mean", and a field that looks like a secret says where secrets go instead.
 void improve(json::ValidationError& error, const json::Value& presets) {
     const std::string_view key = last_segment(error.path);
     if (error.message.starts_with("unknown property") && looks_secret(key)) {
@@ -115,7 +110,6 @@ void improve(json::ValidationError& error, const json::Value& presets) {
     }
 }
 
-// "#rrggbb".
 bool valid_color(std::string_view text) {
     constexpr std::size_t kLength = 7;
     return text.size() == kLength && text[0] == '#' &&
@@ -131,8 +125,6 @@ bool valid_team_id(std::string_view team) {
            });
 }
 
-// An error at the path when the field of parent, if there, isn't a project path; what is
-// "file" or "folder".
 void check_project_path(const json::Value& parent, std::string_view key, const std::string& at,
                         std::string_view what, std::vector<json::ValidationError>& errors) {
     const json::Value* value = parent.find(key);
@@ -221,7 +213,6 @@ void check_preset(const std::string& name, const json::Value& preset,
         }
     }
     if (const json::Value* ios = preset.find("ios"); ios != nullptr) {
-        // The schema's pattern says the same, for agents reading it.
         if (const json::Value* team = ios->find("team_id");
             team != nullptr && !valid_team_id(team->as_string())) {
             errors.push_back({path + "/ios/team_id",
@@ -251,7 +242,7 @@ void check_preset(const std::string& name, const json::Value& preset,
     }
 }
 
-} // namespace
+}
 
 json::Value presets_schema() {
     json::Value identity = property(
@@ -704,4 +695,4 @@ Result<Preset> find_preset(const Presets& presets, std::string_view target) {
     return make_error(ErrorCode::InvalidArgument, std::move(message));
 }
 
-} // namespace slash::exporter
+}

@@ -1,5 +1,3 @@
-// Virtualized geometry's cluster hierarchies (slash/scene3d/virtual_geometry.hpp), built with
-// meshoptimizer's cluster LOD builder and cut for a view as its demo/nanite.cpp cuts them.
 
 #include "slash/scene3d/virtual_geometry.hpp"
 
@@ -19,8 +17,6 @@ namespace slash::scene3d {
 
 namespace {
 
-// How much normals weigh in the simplification, against positions (in the surface's units, which
-// the simplifier scales to the mesh's size), as in meshoptimizer's demo.
 constexpr float kNormalWeight = 0.5F;
 
 ClusterBounds bounds_of(const clodBounds& bounds) {
@@ -29,8 +25,6 @@ ClusterBounds bounds_of(const clodBounds& bounds) {
             .error = bounds.error};
 }
 
-// Which corners lie on the surface's open edges (edges of one triangle, joining corners by
-// place), locked so the surface's rim stays where it is at every depth.
 std::vector<unsigned char> open_edge_locks(const ModelSurface& surface,
                                            const std::vector<float>& positions) {
     std::vector<unsigned int> remap(surface.vertices.size());
@@ -61,10 +55,6 @@ std::vector<unsigned char> open_edge_locks(const ModelSurface& surface,
     return locks;
 }
 
-// Takes out the pairs of triangles over the same three corners wound opposite ways that the
-// simplifier can leave on a jagged surface: a fold with no area, whose edges each such pair uses
-// once each way. Pairs are looked for among the clusters one simplification made (those of one
-// refined group), as they are drawn together.
 void drop_folds(ClusterHierarchy& hierarchy) {
     std::map<int, std::vector<std::uint32_t>> made_by;
     for (std::size_t c = 0; c < hierarchy.clusters.size(); ++c) {
@@ -73,14 +63,12 @@ void drop_folds(ClusterHierarchy& hierarchy) {
         }
     }
     for (const auto& [refined, clusters] : made_by) {
-        // Each triangle by its corners in order, with which way it winds.
         std::map<std::array<std::uint32_t, 3>, std::vector<std::pair<std::uint32_t, std::size_t>>>
             wound[2];
         for (const std::uint32_t c : clusters) {
             const std::vector<std::uint32_t>& indices = hierarchy.clusters[c].indices;
             for (std::size_t t = 0; t + 2 < indices.size(); t += 3) {
                 std::array<std::uint32_t, 3> corners{indices[t], indices[t + 1], indices[t + 2]};
-                // Rotate the smallest corner first; the winding is then whether the rest go up.
                 std::ranges::rotate(corners, std::ranges::min_element(corners));
                 const std::size_t way = corners[1] < corners[2] ? 0 : 1;
                 if (way == 1) {
@@ -120,7 +108,7 @@ void drop_folds(ClusterHierarchy& hierarchy) {
     }
 }
 
-} // namespace
+}
 
 ClusterHierarchy build_cluster_hierarchy(const ModelSurface& surface,
                                          const ClusterSettings& settings) {
@@ -132,8 +120,6 @@ ClusterHierarchy build_cluster_hierarchy(const ModelSurface& surface,
     const std::size_t max_triangles = std::clamp<std::size_t>(settings.max_triangles, 4, 256);
     clodConfig config = clodDefaultConfig(max_triangles);
     config.max_vertices = std::clamp<std::size_t>(settings.max_vertices, 3, 256);
-    // Only the simplifier's regular mode, which keeps the surface's topology: the permissive mode
-    // and the sloppy fallback may cross hard edges and leave holes, which a cut can't hide.
     config.simplify_permissive = false;
     config.simplify_fallback_sloppy = false;
 
@@ -181,9 +167,6 @@ ClusterHierarchy build_cluster_hierarchy(const ModelSurface& surface,
             return id;
         });
     drop_folds(hierarchy);
-    // Each cluster's own sphere (clodBuild gives clusters their group's, which LOD selection
-    // needs and culling doesn't) and cone of facing. Front faces wind clockwise, where
-    // meshoptimizer takes them counterclockwise, so it is given each triangle turned the other way.
     std::vector<unsigned int> turned;
     for (Cluster& cluster : hierarchy.clusters) {
         if (cluster.indices.size() < 3) {
@@ -253,7 +236,6 @@ bool cluster_culled(const Cluster& cluster, const ClusterView& view,
     if (!culling.back_faces || cluster.cone.cutoff >= 1.0F) {
         return false;
     }
-    // meshoptimizer's test: the camera seen from the cone's apex lies within the cone.
     const ClusterCone& cone = cluster.cone;
     const Vec3f from{cone.apex.x - view.camera.x, cone.apex.y - view.camera.y,
                      cone.apex.z - view.camera.z};
@@ -276,4 +258,4 @@ std::vector<std::uint32_t> cluster_indices(const ClusterHierarchy& hierarchy,
     return indices;
 }
 
-} // namespace slash::scene3d
+}

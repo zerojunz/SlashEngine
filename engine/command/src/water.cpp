@@ -1,5 +1,3 @@
-// water.place and water.sample, over .water.json recipes (slash/world/water.hpp): put a lake,
-// ocean or river in a scene, and read its surface where things float.
 #include "slash/world/water.hpp"
 
 #include "procedural.hpp"
@@ -62,7 +60,6 @@ std::string_view kind_name(world::WaterRecipe::Kind kind) {
     return "lake";
 }
 
-// ---- water.place ----
 
 Reply water_place(Session& session, const json::Value& params) {
     world::World& world = session.world();
@@ -184,7 +181,6 @@ Reply water_place(Session& session, const json::Value& params) {
             ecs.get<world::Transform3D>(parent).children.push_back(entity);
         }
     }
-    // What its waves do: the highest crest they can stack to, and the longest wave's period.
     float crest = 0.0F;
     float period = 0.0F;
     for (const world::WaterWave& wave : recipe.waves) {
@@ -204,7 +200,6 @@ Reply water_place(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- water.sample ----
 
 Reply water_sample(Session& session, const json::Value& params) {
     world::World& world = session.world();
@@ -283,7 +278,6 @@ Reply water_sample(Session& session, const json::Value& params) {
         if (std::isfinite(sample.depth)) {
             item["depth"] = rounded(sample.depth);
         }
-        // How far under the surface the point is: above water is below 0.
         const float under = *flat ? at.y - sample.height : sample.height - at.y;
         item["submerged"] = rounded(under);
         out.push_back(std::move(item));
@@ -294,7 +288,7 @@ Reply water_sample(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-} // namespace
+}
 
 void register_water_commands(Registry& registry) {
     {
@@ -351,4 +345,4 @@ void register_water_commands(Registry& registry) {
     }
 }
 
-} // namespace slash::command
+}

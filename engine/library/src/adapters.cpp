@@ -26,17 +26,12 @@
 namespace slash::library::detail {
 namespace {
 
-// Raw speech from OpenAI's API: 16-bit mono samples at 24 kHz, with no header.
 constexpr int kSpeechSampleRate = 24000;
-// Stable Diffusion draws badly below this, so smaller images are made larger, then fitted.
 constexpr int kDiffusionMinSide = 512;
 constexpr int kDiffusionMaxSide = 2048;
 constexpr double kDenoisingStrength = 0.6;
-// ElevenLabs makes sound effects from half a second to thirty.
 constexpr double kMinSoundSeconds = 0.5;
 constexpr double kMaxSoundSeconds = 30.0;
-// ElevenLabs makes music from 3 seconds to 10 minutes, Stable Audio 2 from 1 second to 190; it
-// makes 190 unless asked, so music services are asked for 30 when the request says nothing.
 constexpr double kMinMusicSeconds = 3.0;
 constexpr double kMaxElevenLabsMusicSeconds = 600.0;
 constexpr double kMaxStableAudioSeconds = 190.0;
@@ -61,24 +56,22 @@ std::string_view default_url(std::string_view type) noexcept {
     if (type == "fal-trellis") {
         return "https://fal.run";
     }
-    return "http://127.0.0.1:7860"; // automatic1111
+    return "http://127.0.0.1:7860";
 }
 
-// What a providers.json entry says about reaching its service.
 struct Service {
     std::string type;
-    std::string url; // without a trailing '/'
+    std::string url;
     std::string model;
     std::string api_key;
-    std::string missing_key; // the variable api_key_env names, if it is not set
+    std::string missing_key;
     std::vector<std::pair<std::string, std::string>> headers;
-    json::Value options; // an object, or null
+    json::Value options;
     int timeout_seconds = 600;
     int max_retries = 2;
     std::shared_ptr<ai::Transport> transport;
 };
 
-// The options merged into a request body: objects member by member, anything else replaced.
 void merge(json::Value& into, const json::Value& from) {
     if (!from.is_object()) {
         return;
@@ -103,8 +96,6 @@ struct Size {
     [[nodiscard]] bool empty() const noexcept { return width <= 0 || height <= 0; }
 };
 
-// The size to fit an image to: the request's (one side given makes a square), else a refined
-// image's, else none.
 Size wanted(const GenerateRequest& request) {
     Size size{request.width, request.height};
     if (size.width == 0 && size.height == 0 && request.parent != nullptr) {
@@ -119,7 +110,6 @@ Size wanted(const GenerateRequest& request) {
     return size;
 }
 
-// The parent's bytes as a PNG file, as every image API takes.
 Result<std::string> parent_png(const GenerateRequest& request) {
     if (request.parent != nullptr && request.parent->format == "png") {
         return request.parent_data;
@@ -131,7 +121,6 @@ Result<std::string> parent_png(const GenerateRequest& request) {
     return render::encode_png(image.value());
 }
 
-// A made image as a PNG file at the size asked for.
 Result<std::string> fitted_png(std::string bytes, const GenerateRequest& request,
                                std::string_view who) {
     auto image = render::decode_image(bytes);
@@ -162,7 +151,6 @@ void put_u32(std::string& out, std::uint32_t value) {
     put_u16(out, value >> 16U);
 }
 
-// 16-bit little-endian samples as a .wav file.
 std::string wav_file(std::string_view samples, int sample_rate, int channels) {
     const auto rate = static_cast<std::uint32_t>(sample_rate);
     const auto count = static_cast<std::uint32_t>(channels);
@@ -171,7 +159,7 @@ std::string wav_file(std::string_view samples, int sample_rate, int channels) {
     put_u32(out, 36 + data_bytes);
     out += "WAVEfmt ";
     put_u32(out, 16);
-    put_u16(out, 1); // PCM
+    put_u16(out, 1);
     put_u16(out, count);
     put_u32(out, rate);
     put_u32(out, rate * count * 2);
@@ -183,7 +171,6 @@ std::string wav_file(std::string_view samples, int sample_rate, int channels) {
     return out;
 }
 
-// "wav", "ogg" or "mp3" from a sound file's first bytes, or "" for none of them.
 std::string_view sound_format(std::string_view bytes) {
     if (bytes.size() >= 12 && bytes.starts_with("RIFF") && bytes.substr(8, 4) == "WAVE") {
         return "wav";
@@ -200,7 +187,6 @@ std::string_view sound_format(std::string_view bytes) {
     return "";
 }
 
-// "png", "jpeg" or "webp" by the file's first bytes, or "" for anything else.
 std::string_view image_format(std::string_view data) {
     if (data.starts_with("\x89PNG")) {
         return "png";
@@ -227,10 +213,8 @@ std::string text_or_empty(const json::Value& value, std::string_view key) {
     return member != nullptr && member->is_string() ? member->as_string() : std::string();
 }
 
-// A multipart/form-data body, for APIs that take files that way.
 class Multipart {
 public:
-    // The boundary hashes the file, so it never appears in it.
     explicit Multipart(std::string_view file)
         : boundary_("slash-" + sha256_hex(file).substr(0, 32)) {}
 
@@ -241,7 +225,6 @@ public:
         body_ += "\r\n";
     }
 
-    // One field per member of a JSON object; strings go as they are, other values as JSON.
     void fields(const json::Value& object) {
         for (const auto& [name, value] : object.as_object()) {
             field(name,
@@ -318,7 +301,6 @@ protected:
         return service_.url + std::string(path);
     }
 
-    // The body with the options merged in.
     [[nodiscard]] json::Value with_options(json::Value body) const {
         merge(body, service_.options);
         return body;
@@ -332,7 +314,6 @@ protected:
         return http;
     }
 
-    // An ElevenLabs request: the options merged into the body, and the output format in the URL.
     [[nodiscard]] ai::HttpRequest elevenlabs_request(std::string_view path, json::Value body,
                                                      std::string_view format) const {
         body = with_options(std::move(body));
@@ -357,8 +338,6 @@ private:
     std::string who_;
 };
 
-// OpenAI's Images API: generations, and edits for a refine. Servers that copy it, such as LocalAI,
-// take it too.
 class OpenAiImage final : public HttpGenerator {
 public:
     explicit OpenAiImage(Service service)
@@ -382,7 +361,6 @@ protected:
             fields["size"] = size;
         }
         fields = with_options(std::move(fields));
-        // The library keeps PNG files, whatever the options say.
         if (gpt_image) {
             fields["output_format"] = "png";
         } else {
@@ -435,7 +413,6 @@ protected:
     }
 
 private:
-    // The size the model makes closest to the shape asked for, or "" to let it choose.
     static std::string size_for(std::string_view model, Size size) {
         if (size.empty()) {
             return {};
@@ -458,8 +435,6 @@ private:
     }
 };
 
-// Gemini's image models through generateContent: the prompt, and the image to change for a
-// refine, in; images out.
 class GeminiImage final : public HttpGenerator {
 public:
     explicit GeminiImage(Service service)
@@ -570,8 +545,6 @@ protected:
     }
 
 private:
-    // The ratio Gemini takes closest to the size's: the one the size's differs from by the
-    // smallest factor.
     static std::string aspect_ratio(Size size) {
         static constexpr std::array<std::array<int, 2>, 10> kRatios = {
             {{1, 1}, {2, 3}, {3, 2}, {3, 4}, {4, 3}, {4, 5}, {5, 4}, {9, 16}, {16, 9}, {21, 9}}};
@@ -583,7 +556,6 @@ private:
             const std::int64_t b = std::int64_t{size.height} * ratio[0];
             const std::int64_t high = std::max(a, b);
             const std::int64_t low = std::min(a, b);
-            // high / low < best_high / best_low, without dividing.
             if (best_high == 0 || high * best_low < best_high * low) {
                 best = ratio;
                 best_high = high;
@@ -594,8 +566,6 @@ private:
     }
 };
 
-// A Stable Diffusion web UI's API (AUTOMATIC1111 and the forks that keep it): txt2img, and
-// img2img for a refine.
 class Automatic1111 final : public HttpGenerator {
 public:
     explicit Automatic1111(Service service)
@@ -632,7 +602,6 @@ protected:
         }
         ai::HttpRequest http = json_request(path, with_options(std::move(body)));
         if (!service().api_key.empty()) {
-            // The web UI's --api-auth takes user:password.
             http.headers.emplace_back("Authorization", "Basic " + base64_encode(service().api_key));
         }
         return http;
@@ -662,7 +631,6 @@ protected:
                       .format = "png",
                       .model = service().model,
                       .seed = request.seed};
-        // info is JSON in a string, with the seed it drew with and the checkpoint.
         if (auto info = json::parse(text_or_empty(body.value(), "info"));
             info && info.value().is_object()) {
             if (const json::Value* seed = info.value().find("seed");
@@ -678,8 +646,6 @@ protected:
     }
 
 private:
-    // The size to draw at: the shape asked for, doubled until its short side is at least 512 and
-    // halved until its long side is at most 2048, in multiples of 8.
     static Size drawn(Size size) {
         if (size.empty()) {
             return size;
@@ -699,8 +665,6 @@ private:
     }
 };
 
-// OpenAI's text to speech: the prompt is the line spoken; options choose the voice and say how
-// to speak it ("instructions").
 class OpenAiSpeech final : public HttpGenerator {
 public:
     explicit OpenAiSpeech(Service service)
@@ -723,12 +687,11 @@ protected:
         return http;
     }
 
-    [[nodiscard]] Result<Generated> read(const GenerateRequest& /*request*/,
+    [[nodiscard]] Result<Generated> read(const GenerateRequest& ,
                                          const ai::HttpResponse& reply) const override {
         Generated out{.data = {}, .format = {}, .model = service().model, .seed = std::nullopt};
         const json::Value* asked =
             service().options.is_object() ? service().options.find("response_format") : nullptr;
-        // Raw samples have no header, so only another format is known by its first bytes.
         if (asked != nullptr && !(asked->is_string() && asked->as_string() == "pcm")) {
             const std::string_view format = sound_format(reply.body);
             if (format.empty()) {
@@ -746,14 +709,11 @@ protected:
     }
 };
 
-// The output_format options name for ElevenLabs, which goes in the URL: mp3_44100_128 if none.
 std::string elevenlabs_format(const json::Value& options) {
     const json::Value* format = options.is_object() ? options.find("output_format") : nullptr;
     return format != nullptr && format->is_string() ? format->as_string() : "mp3_44100_128";
 }
 
-// The audio an ElevenLabs reply holds: raw pcm_ samples at the format's rate made a .wav file,
-// anything else kept as the file it is.
 Result<Generated> elevenlabs_audio(const ai::HttpResponse& reply, const std::string& format,
                                    int channels, const std::string& model, const std::string& who) {
     Generated out{.data = {}, .format = {}, .model = model, .seed = std::nullopt};
@@ -781,8 +741,6 @@ Result<Generated> elevenlabs_audio(const ai::HttpResponse& reply, const std::str
     return out;
 }
 
-// What a music request asks for beyond its prompt, said in words for services that take only a
-// prompt: its tempo, meter and key, and that it loops.
 std::string music_prompt(const GenerateRequest& request) {
     std::string prompt = request.prompt;
     std::string details;
@@ -811,8 +769,6 @@ std::string music_prompt(const GenerateRequest& request) {
     return prompt;
 }
 
-// ElevenLabs' sound effects. options' output_format (mp3_, wav_ or pcm_ formats) goes in the
-// URL; the rest in the body.
 class ElevenLabsSound final : public HttpGenerator {
 public:
     explicit ElevenLabsSound(Service service)
@@ -836,15 +792,13 @@ protected:
                                   elevenlabs_format(service().options));
     }
 
-    [[nodiscard]] Result<Generated> read(const GenerateRequest& /*request*/,
+    [[nodiscard]] Result<Generated> read(const GenerateRequest& ,
                                          const ai::HttpResponse& reply) const override {
         return elevenlabs_audio(reply, elevenlabs_format(service().options), 1, service().model,
                                 who());
     }
 };
 
-// ElevenLabs' music: the prompt with the tempo, key and loop asked for in words, instrumental
-// unless options say force_instrumental false. output_format goes in the URL, as for sounds.
 class ElevenLabsMusic final : public HttpGenerator {
 public:
     explicit ElevenLabsMusic(Service service)
@@ -868,16 +822,13 @@ protected:
                                   elevenlabs_format(service().options));
     }
 
-    [[nodiscard]] Result<Generated> read(const GenerateRequest& /*request*/,
+    [[nodiscard]] Result<Generated> read(const GenerateRequest& ,
                                          const ai::HttpResponse& reply) const override {
         return elevenlabs_audio(reply, elevenlabs_format(service().options), 2, service().model,
                                 who());
     }
 };
 
-// Stability AI's Stable Audio 2 and 2.5, which take a form and return the audio: the prompt with
-// the tempo, key and loop in words, the length and the seed. options (steps, cfg_scale,
-// output_format: mp3 or wav) go in the form too.
 class StabilityAudio final : public HttpGenerator {
 public:
     explicit StabilityAudio(Service service)
@@ -930,9 +881,6 @@ protected:
     }
 };
 
-// Stability AI's image to 3D: Stable Fast 3D (the default) or Stable Point Aware 3D, which take
-// the concept image as a form and answer with a .glb file. The prompt isn't sent: the image is
-// the request.
 class StabilityModel final : public HttpGenerator {
 public:
     explicit StabilityModel(Service service)
@@ -958,7 +906,6 @@ protected:
         }
         Multipart form(data);
         form.file("image", "concept." + std::string(format), "image/" + std::string(format), data);
-        // Stable Point Aware 3D takes a seed; Stable Fast 3D has none.
         if (request.seed && service().model == "stable-point-aware-3d") {
             form.field("seed", std::to_string(*request.seed));
         }
@@ -987,10 +934,8 @@ protected:
     }
 };
 
-// How often a task is asked how it is going.
 constexpr std::chrono::seconds kPollInterval{5};
 
-// The string at a path of keys in a reply, or "".
 std::string text_at(const json::Value& value, std::initializer_list<std::string_view> path) {
     const json::Value* at = &value;
     for (const std::string_view key : path) {
@@ -1002,9 +947,6 @@ std::string text_at(const json::Value& value, std::initializer_list<std::string_
     return at->is_string() ? at->as_string() : std::string();
 }
 
-// Meshy's rigging: the model goes up as a data URI with the figure's height, Meshy rigs it as a
-// task, which is asked how it is going until it is done, and the rigged .glb comes back from
-// the URL the task names. Meshy rigs textured humanoid figures facing +z, as the profile does.
 class MeshyRig final : public Generator {
 public:
     explicit MeshyRig(Service service)
@@ -1097,7 +1039,6 @@ private:
         return http;
     }
 
-    // The reply's JSON.
     [[nodiscard]] Result<json::Value> send(const ai::HttpRequest& http,
                                            const ai::CancelFlag* cancel) const {
         auto reply =
@@ -1113,7 +1054,6 @@ private:
         return parsed;
     }
 
-    // The rigged file, from where the task left it: a signed URL, so no key goes with it.
     [[nodiscard]] Result<Generated> fetch(const std::string& url,
                                           const ai::CancelFlag* cancel) const {
         ai::HttpRequest http;
@@ -1147,10 +1087,6 @@ private:
                                         .rigs = true};
 };
 
-// Microsoft's TRELLIS (MIT) as fal.ai runs it: the concept image goes up as a data URI with the
-// seed and the options, fal answers when the model is made with where its .glb is, and the file
-// is fetched from there (or read from a data URI, which fal answers with in sync_mode). fal's keys
-// go in an Authorization header of "Key <key>".
 class FalTrellis final : public Generator {
 public:
     explicit FalTrellis(Service service)
@@ -1217,7 +1153,6 @@ public:
             }
             glb = std::move(*decoded);
         } else {
-            // A file URL, signed or public: no key goes with it.
             ai::HttpRequest fetch;
             fetch.url = url;
             fetch.method = "GET";
@@ -1249,8 +1184,6 @@ private:
                                         .models = true};
 };
 
-// Per output pixel along one axis, the source pixels it covers and by how much, in units of
-// 1/to of a source pixel: output o spans [o * from, (o + 1) * from).
 std::vector<std::vector<std::pair<std::uint32_t, std::uint64_t>>>
 coverage(std::uint64_t from, std::uint64_t to, std::uint64_t offset) {
     std::vector<std::vector<std::pair<std::uint32_t, std::uint64_t>>> spans(to);
@@ -1267,7 +1200,7 @@ coverage(std::uint64_t from, std::uint64_t to, std::uint64_t offset) {
     return spans;
 }
 
-} // namespace
+}
 
 std::string_view default_model(std::string_view type) noexcept {
     if (type == "openai-image") {
@@ -1294,7 +1227,7 @@ std::string_view default_model(std::string_view type) noexcept {
     if (type == "fal-trellis") {
         return "fal-ai/trellis";
     }
-    return ""; // automatic1111 draws with the checkpoint it has loaded
+    return "";
 }
 
 render::Image fit_image(const render::Image& image, int width, int height) {
@@ -1305,7 +1238,6 @@ render::Image fit_image(const render::Image& image, int width, int height) {
     }
     const auto out_width = static_cast<std::uint64_t>(width);
     const auto out_height = static_cast<std::uint64_t>(height);
-    // The middle of the image at the size's aspect ratio.
     std::uint64_t crop_width = image.width;
     std::uint64_t crop_height = image.height;
     if (crop_width * out_height > crop_height * out_width) {
@@ -1404,4 +1336,4 @@ Result<std::shared_ptr<Generator>> make_http_generator(const ai::GeneratorConfig
     return make_error(ErrorCode::InvalidArgument, "no generator of type \"" + config.type + "\"");
 }
 
-} // namespace slash::library::detail
+}

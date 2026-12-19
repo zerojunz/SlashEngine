@@ -1,19 +1,13 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
-// Runs steps on a 3D particle system, a thread a particle: the particles shader and the code
-// ParticleProcessMaterial generates for 3D. Its CPU twin is process_particles_3d in
-// src/particles3d.cpp, which this follows line for line; a change to one goes in the other. The
-// process material and steps are words laid out as src/particle_layout_3d.hpp says. The noise,
-// random numbers and curves are particles_process.hlsl's, at this layout's places.
 
 #include "particles_3d.hlsl"
 
 cbuffer Params : UNIFORMS {
     uint amount;
-    uint material_offset; // in words
+    uint material_offset;
     uint steps_offset;
     uint step_count;
-    uint reset;       // clears every particle first
-    float phase_step; // 1 / amount, divided on the CPU: Metal's fast division rounds otherwise
+    uint reset;
+    float phase_step;
     uint pad0;
     uint pad1;
 };
@@ -24,7 +18,6 @@ RWStructuredBuffer<Particle3D> particles : READ_WRITE;
 static const float kPi = 3.14159;
 static const float kDegreesToRadians = kPi / 180.0;
 
-// Where the process material's parts are, in words (src/particle_layout_3d.hpp).
 static const uint kParamMinAt = 12u;
 static const uint kParamMaxAt = 16u;
 static const uint kCurveCountsAt = 20u;
@@ -35,10 +28,7 @@ static const uint kGradientsAt = 509u;
 static const uint kGradientWords = 40u;
 static const uint kPointsAt = 589u;
 static const uint kPointWords = 3u;
-// A step's words.
 static const uint kStepWords = 8u;
-// The curves after the parameters': the velocity limit, alpha and emission curves, then the x, y
-// and z of the scale, orbit velocity, directional velocity and scale over velocity curves.
 static const uint kVelocityLimitCurve = 15u;
 static const uint kAlphaCurve = 16u;
 static const uint kEmissionCurve = 17u;
@@ -46,7 +36,6 @@ static const uint kScaleCurve = 18u;
 static const uint kOrbitCurve = 21u;
 static const uint kDirectionalCurve = 24u;
 static const uint kScaleOverVelocityCurve = 27u;
-// The flags in word 4's w.
 static const uint kAlignY = 1u;
 static const uint kRotateY = 2u;
 static const uint kDisableZ = 4u;
@@ -57,19 +46,16 @@ static const uint kAttractors = 64u;
 static const uint kCollisionUseScale = 128u;
 static const uint kCollisionRigid = 256u;
 static const uint kCollisionHide = 512u;
-// The attractor count's place in a step's flags, an attractor's words and AttractorShape3D.
 static const uint kStepAttractorShift = 8u;
 static const uint kAttractorWords = 5u;
 static const uint kAttractorSphere = 0u;
 static const uint kAttractorBox = 1u;
-// The collider count's place in a step's flags, a collider's words and ColliderShape3D.
 static const uint kStepColliderShift = 16u;
 static const uint kColliderWords = 5u;
 static const uint kColliderSphere = 0u;
 static const uint kColliderBox = 1u;
 static const uint kColliderSdf = 2u;
 
-// EmissionShape and ParticleParam.
 static const uint kShapePoint = 0u;
 static const uint kShapeSphere = 1u;
 static const uint kShapeSphereSurface = 2u;
@@ -111,13 +97,12 @@ struct Step {
     bool fractional_delta;
     bool clear;
     uint attractor_count;
-    uint attractors_at; // in words
+    uint attractors_at;
     uint collider_count;
-    uint colliders_at; // in words
+    uint colliders_at;
     float collision_size;
 };
 
-// Where a particle touches the step's colliders: the way out of them and how deep it is.
 struct Contact {
     bool collided;
     float3 normal;
@@ -179,7 +164,6 @@ float3 mix(float3 a, float3 b, float t) {
     return (a * (1.0 - t)) + (b * t);
 }
 
-// v at length 1, or fallback for exactly zero.
 float3 unit_or_else(float3 v, float3 fallback) {
     return all(v == float3(0.0, 0.0, 0.0)) ? fallback : unit(v);
 }
@@ -213,9 +197,7 @@ float rand_m1_p1(inout uint seed) {
     return (rand_from_seed(seed) * 2.0) - 1.0;
 }
 
-// ---- Turbulence, as particles_process.hlsl makes it.
 
-// 16 bits as a number from -1 to 1, exactly on every device.
 float unit_of(uint bits) {
     return (float(bits & 0xFFFFu) * (1.0 / 32768.0)) - 1.0;
 }
@@ -265,9 +247,8 @@ float3 curl_3d(float4 p, float c) {
     return l > 0.0 ? curl / l : float3(0.0, 0.0, 0.0);
 }
 
-// The noise direction.
 float3 noise_direction(Step step, float3 pos) {
-    float4 turbulence = word(10u); // strength, frequency and speed_random after .x
+    float4 turbulence = word(10u);
     float4 speed = word(11u);
     float contrast = max(turbulence.y - 1.0, 0.0) * 70.0;
     precise float4 at = float4((pos.x * turbulence.z) + (step.time * speed.x),
@@ -291,7 +272,6 @@ float4 rotate_hue(float4 color, float angle) {
     return float4(rgb, color.a);
 }
 
-// ---- Parameters, curves and gradients.
 
 float param_min(uint param) {
     return word(kParamMinAt + (param / 4u))[param % 4u];
@@ -314,8 +294,6 @@ float2 curve_point(uint curve, uint i) {
     return (i % 2u) == 0u ? pair.xy : pair.zw;
 }
 
-// The first point after offset, past the first: count when there is none. The loop runs to its
-// end, as particles_process.hlsl's, for FXC.
 uint curve_segment(uint curve, uint count, float offset) {
     uint found = count;
     for (uint i = count - 1u; i > 0u; --i) {
@@ -345,7 +323,6 @@ float sample_curve(uint curve, float offset, float fallback) {
     return value;
 }
 
-// Whether one of the x, y and z curves from first has points.
 bool has_curve3(uint first) {
     return curve_count(first) + curve_count(first + 1u) + curve_count(first + 2u) > 0u;
 }
@@ -394,7 +371,6 @@ float4 sample_gradient(uint gradient, float offset) {
     return color;
 }
 
-// ---- The generated shader.
 
 bool point_shape() {
     return shape() == kShapePoints || shape() == kShapeDirectedPoints;
@@ -405,8 +381,6 @@ uint emission_point(Display display) {
     return uint(max(min(count - 1, int(display.emission_position * float(count))), 0));
 }
 
-// calculate_initial_display_params, calculate_initial_dynamics_params and
-// calculate_initial_physical_params.
 void initial_params(inout uint seed, out Display display, out Dynamics dynamics,
                     out Physical physical) {
     float scale = random_param(kScale, seed);
@@ -446,7 +420,6 @@ void initial_params(inout uint seed, out Display display, out Dynamics dynamics,
     physical.damping = random_param(kDamping, seed);
 }
 
-// process_display_param.
 void display_at(inout Display display, float life) {
     if (has_curve3(kScaleCurve)) {
         display.scale = display.scale * sample3(kScaleCurve, life, 0.0);
@@ -465,7 +438,6 @@ void display_at(inout Display display, float life) {
     }
 }
 
-// get_random_direction_from_spread.
 float3 random_direction(inout uint seed, float spread) {
     float3 direction = word(5u).xyz;
     float spread_rad = spread * kDegreesToRadians;
@@ -492,11 +464,10 @@ float3 random_direction(inout uint seed, float spread) {
                 (forward * spread_direction.z));
 }
 
-// calculate_initial_position.
 float3 initial_position(Display display, inout uint seed) {
     float3 pos = float3(0.0, 0.0, 0.0);
     uint kind = shape();
-    float4 radii = word(0u); // shape, sphere radius, ring radius, ring inner radius
+    float4 radii = word(0u);
     if (kind == kShapeSphere) {
         float s = (rand_from_seed(seed) * 2.0) - 1.0;
         float t = rand_from_seed(seed) * 2.0 * kPi;
@@ -521,7 +492,6 @@ float3 initial_position(Display display, inout uint seed) {
         float radius = max(0.001, radii.z);
         float inner = radii.w;
         float height = word(1u).w;
-        // The ring's top radius and skew, worked out on the CPU (particle_layout_3d.cpp).
         float4 ring = word(2u);
         float top = ring.w;
         float skew = word(9u).w;
@@ -531,7 +501,7 @@ float3 initial_position(Display display, inout uint seed) {
         float r = sqrt((rand_from_seed(seed) * ((radius * radius) - (inner * inner))) +
                        (inner * inner));
         r = mix(r, r * (top / radius), y_pos);
-        float3 axis = word(4u).xyz; // made a unit vector on the CPU
+        float3 axis = word(4u).xyz;
         float3 ortho = abs(axis.x) == 1.0 && axis.y == 0.0 && axis.z == 0.0
                            ? cross(axis, float3(0.0, 1.0, 0.0))
                            : cross(axis, float3(1.0, 0.0, 0.0));
@@ -551,7 +521,6 @@ float3 initial_position(Display display, inout uint seed) {
     return (pos * word(2u).xyz) + word(1u).xyz;
 }
 
-// The generated start().
 void start(inout Particle3D particle, Step step, uint number, inout bool active) {
     uint seed = hash(number + 1u + step.seed);
     Display display;
@@ -600,7 +569,6 @@ void start(inout Particle3D particle, Step step, uint number, inout bool active)
     particle.origin = float4(origin, 0.0);
 }
 
-// process_orbit_displacement: 2D's with disable_z, and in 3D only with a curve.
 float3 orbit_displacement(Dynamics dynamics, float life, float3 origin, Affine emission,
                           float delta) {
     bool curved = has_curve3(kOrbitCurve);
@@ -644,7 +612,6 @@ float3 orbit_displacement(Dynamics dynamics, float life, float3 origin, Affine e
     return basis(emission, displacement * (1.0 / delta));
 }
 
-// process_radial_displacement.
 float3 radial_displacement(Dynamics dynamics, float life, inout uint seed, float3 origin,
                            Affine emission, float delta) {
     if (delta < 0.001) {
@@ -666,17 +633,14 @@ float3 radial_displacement(Dynamics dynamics, float life, inout uint seed, float
     return out_;
 }
 
-// A scale of 0 keeps its sign as positive, at the smallest scale.
 float scaled(float s) {
     return (s < 0.0 ? -1.0 : 1.0) * max(abs(s), 0.001);
 }
 
-// The generated process(). Zero below a length of 0.001.
 float3 safe_normalize(float3 v) {
     return length_of(v) < 0.001 ? float3(0.0, 0.0, 0.0) : unit(v);
 }
 
-// GLSL's pow for a base of 0 or more, 0 for 0.
 float attractor_power(float base, float exponent) {
     return base <= 0.0 ? 0.0 : exp(exponent * log(base));
 }
@@ -685,8 +649,6 @@ float3 field_texel(uint field, uint3 size, uint x, uint y, uint z) {
     return asfloat(data[field + 1u + (((z * size.y) + y) * size.x) + x]).xyz;
 }
 
-// A vector field's texel at uvw, filtered as a linear sampler that clamps to the edge filters a
-// Texture3D's first level; the field is {width, height, depth, 0}, then a word a texel.
 float3 sample_field(uint field, float3 uvw) {
     uint3 size = data[field].xyz;
     float3 texel = clamp((uvw * float3(size)) - 0.5, float3(0.0, 0.0, 0.0), float3(size - 1u));
@@ -706,8 +668,6 @@ float3 sample_field(uint field, float3 uvw) {
     return mix(near, far, t.z);
 }
 
-// What a step's attractors push a particle at pos with, as particles.glsl's attractor loop (its
-// mass is 1). The loop runs to its end: FXC miscompiles returns and breaks inside loops.
 float3 attractor_force(Step step, float3 pos) {
     float3 force = float3(0.0, 0.0, 0.0);
     for (uint i = 0u; i < step.attractor_count; ++i) {
@@ -762,8 +722,6 @@ float3 attractor_force(Step step, float3 pos) {
     return force;
 }
 
-// An SDF's distance from a half float's bits, made into a float's bits; subnormal halves read
-// as 0, as on the CPU.
 float sdf_value(uint half_bits) {
     uint exponent = (half_bits >> 10u) & 0x1Fu;
     uint sign_bit = (half_bits & 0x8000u) << 16u;
@@ -775,15 +733,12 @@ float sdf_value(uint half_bits) {
                    mantissa);
 }
 
-// An SDF's cell: {width, height, depth, 0}, then eight half floats a word, each word's two halves
-// a lane, low bits first.
 float sdf_cell(uint sdf, uint3 size, uint x, uint y, uint z) {
     uint index = (((z * size.y) + y) * size.x) + x;
     uint lane = data[sdf + 1u + (index >> 3u)][(index >> 1u) & 3u];
     return sdf_value((index & 1u) == 0u ? (lane & 0xFFFFu) : (lane >> 16u));
 }
 
-// An SDF's distance at uvw, filtered as sample_field filters a field's texels.
 float sample_sdf(uint sdf, float3 uvw) {
     uint3 size = data[sdf].xyz;
     float3 texel = clamp((uvw * float3(size)) - 0.5, float3(0.0, 0.0, 0.0), float3(size - 1u));
@@ -803,13 +758,11 @@ float sample_sdf(uint sdf, float3 uvw) {
     return mix(near, far, t.z);
 }
 
-// A height field's height: {width, height, 0, 0}, then four floats a word.
 float height_texel(uint field, uint width, uint x, uint z) {
     uint index = (z * width) + x;
     return asfloat(data[field + 1u + (index >> 2u)][index & 3u]);
 }
 
-// A height field's height at uv, filtered as a linear sampler that clamps to the edge.
 float sample_heights(uint field, float2 uv) {
     uint2 size = data[field].xy;
     float2 texel = clamp((uv * float2(size)) - 0.5, float2(0.0, 0.0), float2(size - 1u));
@@ -823,15 +776,12 @@ float sample_heights(uint field, float2 uv) {
                t.y);
 }
 
-// GLSL's sign: 0 for 0.
 float3 sign_of(float3 v) {
     return float3(v.x > 0.0 ? 1.0 : (v.x < 0.0 ? -1.0 : 0.0),
                   v.y > 0.0 ? 1.0 : (v.y < 0.0 ? -1.0 : 0.0),
                   v.z > 0.0 ? 1.0 : (v.z < 0.0 ? -1.0 : 0.0));
 }
 
-// How near a particle comes to a collider before it touches: collision_size, times the average of
-// its axes' lengths with collision_use_scale.
 float collision_size(Particle3D particle, Step step) {
     if (!flag(kCollisionUseScale)) {
         return step.collision_size;
@@ -840,11 +790,7 @@ float collision_size(Particle3D particle, Step step) {
     return step.collision_size * (scale * 0.33333333333);
 }
 
-// particles.glsl's collider loop: each sphere, box, SDF and height field the particle at pos of
-// the given size touches, their ways out added up so it leaves them all. The loop runs to its end, as
-// attractor_force's.
 Contact collider_contact(Step step, float3 pos, float size) {
-    // Particles just touching a collider count as touching it.
     const float kEpsilon = 0.001;
     Contact contact;
     contact.collided = false;
@@ -880,7 +826,6 @@ Contact collider_contact(Step step, float3 pos, float size) {
             float3 abs_pos = abs(local);
             float extra = 0.0;
             if (abs_pos.x > ext.x || abs_pos.y > ext.y || abs_pos.z > ext.z) {
-                // Outside the box: as far again as its nearest point.
                 extra = length_of(abs_pos - min(abs_pos, ext));
             }
             if (!(extra > size) && e.x != 0u) {
@@ -900,7 +845,6 @@ Contact collider_contact(Step step, float3 pos, float size) {
                 }
             }
         } else if (d.w != kColliderBox) {
-            // A height field, whose normal and depth stay in its space, unturned.
             const float kDelta = 1.0 / 8192.0;
             float3 local = float3(dot(rel, place.x), dot(rel, place.y), dot(rel, place.z));
             float3 bottom = float3(local.x, local.y - size, local.z);
@@ -932,7 +876,6 @@ Contact collider_contact(Step step, float3 pos, float size) {
             float3 abs_pos = abs(local);
             float3 sgn = sign_of(local);
             if (abs_pos.x > ext.x || abs_pos.y > ext.y || abs_pos.z > ext.z) {
-                // Outside the box: from its nearest point.
                 float3 out_ = abs_pos - min(abs_pos, ext);
                 depth = length_of(out_) - size;
                 if (depth <= kEpsilon) {
@@ -941,7 +884,6 @@ Contact collider_contact(Step step, float3 pos, float size) {
                     depth = -depth;
                 }
             } else {
-                // Inside: out through the nearest face.
                 float3 axis_len = ext - abs_pos;
                 float3 axis = float3(0.0, 0.0, 1.0);
                 if (axis_len.x < axis_len.y && axis_len.x < axis_len.z) {
@@ -1017,7 +959,6 @@ void process(inout Particle3D particle, Step step, uint number, float delta, Con
             force += unit(float3(-diff.y, diff.x, 0.0)) * physical.tangent_accel;
         }
     } else {
-        // Normalizing a zero vector makes NaNs, which the length test then skips.
         float3 across = cross(unit(diff), unit(gravity));
         if (length_of(across) > 0.0) {
             force += unit(across) * physical.tangent_accel;
@@ -1054,7 +995,6 @@ void process(inout Particle3D particle, Step step, uint number, float delta, Con
         active = false;
     }
 
-    // Turbulence before limiting, but not in a bounce.
     if (flag(kTurbulence) && !bounced) {
         float influence = sample_curve(kTurbulenceInfluence, life, 1.0);
         float3 direction = unit(noise_direction(step, origin));
@@ -1124,7 +1064,7 @@ void process(inout Particle3D particle, Step step, uint number, float delta, Con
     }
     if (has_curve3(kScaleOverVelocityCurve)) {
         float speed = length_of(final_velocity);
-        float range = word(10u).x; // scale_over_velocity_max - scale_over_velocity_min
+        float range = word(10u).x;
         float at = speed > 0.001 ? clamp(speed / range, 0.0, 1.0) : 0.0;
         display.scale = display.scale * sample3(kScaleOverVelocityCurve, at, 0.0);
     }
@@ -1189,7 +1129,6 @@ Particle3D empty_particle() {
     return particle;
 }
 
-// One step of a particle: restarts it in its turn while emitting, then moves it.
 void step_particle(inout Particle3D particle, uint index, Step step) {
     if (step.clear) {
         particle = empty_particle();

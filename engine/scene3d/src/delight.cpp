@@ -1,6 +1,3 @@
-// Taking the light baked into a model's albedo textures out of them (cleanup.hpp's
-// delight_textures): each texel's place on the model and its ambient occlusion, a light of an
-// ambient and a directional part fitted to the texels' luminance, and the texels divided by it.
 
 #include "geometry.hpp"
 #include "model_internal.hpp"
@@ -25,22 +22,13 @@ namespace slash::scene3d {
 
 namespace {
 
-// The most cells a side of the grid the light is worked out on: baked light changes slowly
-// across a texture, and the rays it takes grow with the cells.
 constexpr std::uint32_t kGridSide = 256;
-// Rays cast from each place to measure its ambient occlusion.
 constexpr std::uint32_t kRays = 16;
-// The most places on the model one cell keeps, for a texture the model repeats.
 constexpr std::size_t kPlacesPerCell = 4;
-// How far a texel may be brightened or darkened.
 constexpr float kMinFactor = 0.25F;
 constexpr float kMaxFactor = 4.0F;
-// Passes spreading cells' factors into the cells no surface covers, so filtering across a
-// chart's edge finds its own.
 constexpr int kDilatePasses = 8;
 constexpr float kTwoPi = 6.28318530718F;
-// How much the surfaces' normals must vary along an axis, by variance, for a light along it to be
-// told apart from the ambient part.
 constexpr double kLeastTurn = 1e-3;
 
 using detail::cross;
@@ -51,8 +39,6 @@ Vec3 normalize(Vec3 v) {
     return length > 0.0F ? v * (1.0F / length) : Vec3{};
 }
 
-// sRGB codes to linear light, made with the engine's exp and ln so every machine makes the same
-// table.
 const std::array<float, 256>& srgb_table() {
     static const std::array<float, 256> table = [] {
         std::array<float, 256> out{};
@@ -66,7 +52,6 @@ const std::array<float, 256>& srgb_table() {
     return table;
 }
 
-// The sRGB code whose linear light is nearest, found in the table, so encoding needs no pow.
 std::uint8_t to_srgb(float linear) {
     const std::array<float, 256>& table = srgb_table();
     const auto* above = std::lower_bound(table.data(), table.data() + table.size(), linear);
@@ -85,7 +70,6 @@ float luminance(const std::array<float, 3>& rgb) {
     return (0.2126F * rgb[0]) + (0.7152F * rgb[1]) + (0.0722F * rgb[2]);
 }
 
-// A place on the model a cell of the grid covers.
 struct Place {
     Vec3 position;
     Vec3 normal;
@@ -93,8 +77,8 @@ struct Place {
 
 struct Cell {
     std::vector<Place> places;
-    float occlusion = 1.0F; // the share of rays that get away, averaged over its places
-    Vec3 normal;            // its places' normals, averaged
+    float occlusion = 1.0F;
+    Vec3 normal;
 };
 
 struct Grid {
@@ -117,7 +101,6 @@ void add_place(Cell& cell, const Place& place) {
     }
 }
 
-// A triangle's corners on the model and in the grid's cells.
 struct Corner {
     Vec3 position;
     Vec3 normal;
@@ -125,8 +108,6 @@ struct Corner {
     float y = 0.0F;
 };
 
-// Puts the places a triangle covers into the cells whose centers it covers, or, for a triangle
-// that covers no center, its middle into the cell it is in.
 void draw(Grid& grid, const std::array<Corner, 3>& c) {
     const float area =
         ((c[1].x - c[0].x) * (c[2].y - c[0].y)) - ((c[2].x - c[0].x) * (c[1].y - c[0].y));
@@ -136,7 +117,6 @@ void draw(Grid& grid, const std::array<Corner, 3>& c) {
         const float max_x = std::max({c[0].x, c[1].x, c[2].x});
         const float min_y = std::min({c[0].y, c[1].y, c[2].y});
         const float max_y = std::max({c[0].y, c[1].y, c[2].y});
-        // A triangle wider than the grid many times over repeats; it is drawn once round it.
         const auto x0 = static_cast<std::int64_t>(std::floor(min_x - 0.5F));
         const auto x1 = std::min(static_cast<std::int64_t>(std::ceil(max_x - 0.5F)),
                                  x0 + (4 * static_cast<std::int64_t>(grid.width)));
@@ -174,8 +154,6 @@ void draw(Grid& grid, const std::array<Corner, 3>& c) {
     }
 }
 
-// The share of kRays cosine-weighted rays from a place that leave the model within reach: a
-// Hammersley set turned round the normal, the same rays at every place.
 float occlusion_at(const OccluderScene& scene, const Place& place, float reach) {
     const Vec3 n = place.normal;
     if (dot(n, n) == 0.0F) {
@@ -187,7 +165,6 @@ float occlusion_at(const OccluderScene& scene, const Place& place, float reach) 
     const Vec3 origin = place.position + (n * (reach * 1e-3F));
     std::uint32_t free = 0;
     for (std::uint32_t i = 0; i < kRays; ++i) {
-        // Van der Corput's radical inverse in base 2 for the second coordinate.
         std::uint32_t bits = i;
         bits = (bits << 16U) | (bits >> 16U);
         bits = ((bits & 0x55555555U) << 1U) | ((bits & 0xAAAAAAAAU) >> 1U);
@@ -207,8 +184,6 @@ float occlusion_at(const OccluderScene& scene, const Place& place, float reach) 
     return static_cast<float>(free) / static_cast<float>(kRays);
 }
 
-// Solves the 4 by 4 system a x = b by Gaussian elimination with partial pivoting; nullopt when
-// it has no single answer.
 std::optional<std::array<double, 4>> solve(std::array<std::array<double, 5>, 4> m) {
     for (std::size_t col = 0; col < 4; ++col) {
         std::size_t pivot = col;
@@ -238,8 +213,6 @@ std::optional<std::array<double, 4>> solve(std::array<std::array<double, 5>, 4> 
     return x;
 }
 
-// A model's image's pixels: decoded already, or read from its file.
-// An error about an image's file, naming it unless it does already.
 Error image_error(const ModelImage& image, const Error& error) {
     if (error.message.find(image.path) != std::string::npos) {
         return error;
@@ -268,11 +241,10 @@ Result<render::Image> pixels_of(const ModelImage& image, const ModelReader& read
 
 struct Delit {
     render::Image image;
-    std::size_t cells = 0; // cells the model covers
+    std::size_t cells = 0;
     std::optional<Vec3> light;
 };
 
-// One albedo image with the light taken out, or nullopt when no surface samples it.
 std::optional<Delit> delight_image(const Model& model, int image_index, render::Image image,
                                    const OccluderScene& scene, float reach, float strength) {
     const float scale = std::min(1.0F, static_cast<float>(kGridSide) /
@@ -316,7 +288,6 @@ std::optional<Delit> delight_image(const Model& model, int image_index, render::
         return std::nullopt;
     }
 
-    // Each cell's occlusion and facing, and the texture's luminance over it.
     const std::array<float, 256>& table = srgb_table();
     std::vector<double> lum(grid.cells.size(), 0.0);
     std::vector<std::uint32_t> lum_count(grid.cells.size(), 0);
@@ -366,11 +337,9 @@ std::optional<Delit> delight_image(const Model& model, int image_index, render::
     if (covered == 0) {
         return std::nullopt;
     }
-    // The light along an axis the surfaces hardly turn along (a card's up, a tube's length) can't
-    // be told from the ambient part, so it is none.
     const double weight = normal_equations[0][0];
     if (weight <= 0.0) {
-        return std::nullopt; // shut in on every side, so nothing lit it
+        return std::nullopt;
     }
     for (std::size_t axis = 1; axis < 4; ++axis) {
         const double mean = normal_equations[0][axis] / weight;
@@ -392,7 +361,6 @@ std::optional<Delit> delight_image(const Model& model, int image_index, render::
         light[0] = normal_equations[0][4] / weight;
     }
 
-    // What the light gave each cell, against its average.
     std::vector<float> shading(grid.cells.size(), 0.0F);
     std::vector<bool> known(grid.cells.size(), false);
     double total = 0.0;
@@ -418,7 +386,6 @@ std::optional<Delit> delight_image(const Model& model, int image_index, render::
             factor[i] = 1.0F + (strength * (f - 1.0F));
         }
     }
-    // Into the cells around the charts, so filtering across an edge stays on the chart's side.
     for (int pass = 0; pass < kDilatePasses; ++pass) {
         std::vector<float> next = factor;
         std::vector<bool> next_known = known;
@@ -454,7 +421,6 @@ std::optional<Delit> delight_image(const Model& model, int image_index, render::
         known = std::move(next_known);
     }
 
-    // Each texel divided by the light, the factors filtered between the cells' centers.
     for (std::uint32_t y = 0; y < image.height; ++y) {
         const float fy =
             std::clamp(((static_cast<float>(y) + 0.5F) * static_cast<float>(grid.height) /
@@ -491,7 +457,6 @@ std::optional<Delit> delight_image(const Model& model, int image_index, render::
     Delit out{.image = std::move(image), .cells = covered, .light = std::nullopt};
     const Vec3 direction{static_cast<float>(light[1]), static_cast<float>(light[2]),
                          static_cast<float>(light[3])};
-    // A directional part under a twentieth of the ambient one is no light from a side.
     if (light[0] > 0.0 &&
         std::sqrt(dot(direction, direction)) > 0.05F * static_cast<float>(light[0])) {
         out.light = normalize(direction);
@@ -499,7 +464,7 @@ std::optional<Delit> delight_image(const Model& model, int image_index, render::
     return out;
 }
 
-} // namespace
+}
 
 Result<DelightReport> delight_textures(Model& model, const ModelReader& read, float strength) {
     DelightReport report;
@@ -507,7 +472,6 @@ Result<DelightReport> delight_textures(Model& model, const ModelReader& read, fl
     if (strength == 0.0F) {
         return report;
     }
-    // Every triangle the model draws, where rays may be blocked.
     std::vector<std::array<Vec3, 3>> triangles;
     Bounds bounds{.min = Vec3{std::numeric_limits<float>::max(), std::numeric_limits<float>::max(),
                               std::numeric_limits<float>::max()},
@@ -539,7 +503,6 @@ Result<DelightReport> delight_textures(Model& model, const ModelReader& read, fl
         return report;
     }
     const Vec3 size = bounds.max - bounds.min;
-    // Rays reach half across the model, so its far side doesn't shade everything.
     const float reach = std::max(1e-4F, 0.5F * std::sqrt(dot(size, size)));
     OccluderScene scene;
     scene.build(std::move(triangles));
@@ -561,7 +524,6 @@ Result<DelightReport> delight_textures(Model& model, const ModelReader& read, fl
         if (!delit) {
             continue;
         }
-        // In place, unless a material samples the image for something else, which keeps it.
         const bool shared = std::ranges::any_of(model.materials, [index](const ModelMaterial& m) {
             return m.metallic_image == index || m.roughness_image == index ||
                    m.normal_image == index || m.emission_image == index;
@@ -586,4 +548,4 @@ Result<DelightReport> delight_textures(Model& model, const ModelReader& read, fl
     return report;
 }
 
-} // namespace slash::scene3d
+}

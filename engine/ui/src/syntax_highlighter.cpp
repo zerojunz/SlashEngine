@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "syntax_highlighter.hpp"
 
 #include "slash/core/text.hpp"
@@ -10,7 +9,6 @@
 namespace slash::ui {
 namespace {
 
-// Opaque black, which a keyword's color can't be and colors start from.
 constexpr Vec4 kNoColor{0.0F, 0.0F, 0.0F, 1.0F};
 
 bool is_digit(char32_t c) {
@@ -25,7 +23,6 @@ bool is_ascii_alphabet_char(char32_t c) {
     return (c >= U'a' && c <= U'z') || (c >= U'A' && c <= U'Z');
 }
 
-// set_color_regions: "start end" split at spaces, as get_slicec(' ', 0) and (' ', 1).
 std::pair<std::u32string, std::u32string> split_key(const std::string& key) {
     const std::u32string all = to_utf32(key);
     const std::size_t space = all.find(U' ');
@@ -38,9 +35,7 @@ std::pair<std::u32string, std::u32string> split_key(const std::string& key) {
                        end == std::u32string::npos ? std::u32string::npos : end - space - 1)};
 }
 
-// Why add_color_region refuses keys, or "".
 std::string key_error(const std::u32string& start, const std::u32string& end) {
-    // An empty start key would start a region at every symbol.
     if (start.empty()) {
         return "a color region needs a start key";
     }
@@ -57,7 +52,7 @@ std::string key_error(const std::u32string& start, const std::u32string& end) {
     return {};
 }
 
-} // namespace
+}
 
 CodeHighlight::CodeHighlight(const world::SyntaxColors& highlighter, Vec4 font_color)
     : highlighter_(&highlighter), font_color_(font_color) {
@@ -97,7 +92,6 @@ Vec4 CodeHighlight::keyword(std::u32string_view str, int from, int to) const {
     if (found == highlighter_->member_keyword_colors.end()) {
         return kNoColor;
     }
-    // Member indexing isn't allowed: not after a '.'.
     for (int k = from - 1; k >= 0; --k) {
         if (str[static_cast<std::size_t>(k)] == U'.') {
             return kNoColor;
@@ -110,7 +104,6 @@ Vec4 CodeHighlight::keyword(std::u32string_view str, int from, int to) const {
 }
 
 ColorMap CodeHighlight::line(std::u32string_view str, int& region) const {
-    // The colors by column, whose keys go in as the columns grow.
     std::map<int, Vec4> color_map;
     bool prev_is_char = false;
     bool prev_is_number = false;
@@ -123,7 +116,6 @@ ColorMap CodeHighlight::line(std::u32string_view str, int& region) const {
     int in_region = region;
     region = -1;
     const auto line_length = static_cast<int>(str.size());
-    // A String reads its terminating zero at its length.
     const auto at = [&](int i) {
         return i >= 0 && i < line_length ? str[static_cast<std::size_t>(i)] : U'\0';
     };
@@ -143,7 +135,6 @@ ColorMap CodeHighlight::line(std::u32string_view str, int& region) const {
         bool is_a_symbol = is_symbol(at(j));
         bool is_number = is_digit(at(j));
 
-        // Color regions.
         if (is_a_symbol || in_region != -1) {
             int from = j;
             if (in_region == -1) {
@@ -156,7 +147,6 @@ ColorMap CodeHighlight::line(std::u32string_view str, int& region) const {
                 }
             }
             if (from != line_length) {
-                // Entering a region?
                 if (in_region == -1) {
                     for (std::size_t c = 0; c < regions_.size(); ++c) {
                         const Region& r = regions_[c];
@@ -169,9 +159,7 @@ ColorMap CodeHighlight::line(std::u32string_view str, int& region) const {
                         }
                         in_region = static_cast<int>(c);
                         from += start_length;
-                        // The whole line?
                         if (end_length == 0 || r.line_only || from + end_length > line_length) {
-                            // A string with a '\' left goes on, to color its escapes.
                             if (from + end_length > line_length &&
                                 (r.start_key == U"\"" || r.start_key == U"'") &&
                                 has_escape_from(from)) {
@@ -190,7 +178,6 @@ ColorMap CodeHighlight::line(std::u32string_view str, int& region) const {
                         continue;
                     }
                 }
-                // In one: find its end key.
                 if (in_region != -1) {
                     const Region& r = regions_[static_cast<std::size_t>(in_region)];
                     const bool is_string = r.start_key == U"\"" || r.start_key == U"'";
@@ -200,7 +187,6 @@ ColorMap CodeHighlight::line(std::u32string_view str, int& region) const {
                     const auto end_length = static_cast<int>(r.end_key.size());
                     for (; from < line_length; ++from) {
                         if (line_length - from < end_length) {
-                            // Not while a '\' is left, to color the escapes.
                             if (!is_string || !has_escape_from(from)) {
                                 break;
                             }
@@ -243,13 +229,11 @@ ColorMap CodeHighlight::line(std::u32string_view str, int& region) const {
         }
 
         const char32_t ch = at(j);
-        // Allow ABCDEF in hex notation.
         if (is_hex_notation && (is_hex_digit(ch) || is_number)) {
             is_number = true;
         } else {
             is_hex_notation = false;
         }
-        // A dot, an underscore, an 'x' for hex notation, an 'f' or an exponent's 'e' in a number.
         if ((ch == U'.' || ch == U'x' || ch == U'X' || ch == U'_' || ch == U'f' || ch == U'e' ||
              ch == U'E') &&
             !in_word && prev_is_number && !is_number) {
@@ -287,7 +271,6 @@ ColorMap CodeHighlight::line(std::u32string_view str, int& region) const {
             while (k < line_length && !is_symbol(at(k)) && at(k) != U'\t' && at(k) != U' ') {
                 ++k;
             }
-            // A space between the name and the bracket.
             while (k < line_length && (at(k) == U'\t' || at(k) == U' ')) {
                 ++k;
             }
@@ -346,4 +329,4 @@ std::string color_region_error(const world::SyntaxColors& highlighter, const std
     return {};
 }
 
-} // namespace slash::ui
+}

@@ -66,7 +66,6 @@ std::string error_of(const slash::Result<T>& result) {
     return result.ok() ? "(succeeded)" : result.error().message;
 }
 
-// Files in memory, by project path.
 struct MemoryFiles {
     std::map<std::string, std::string, std::less<>> files;
 
@@ -128,8 +127,6 @@ float dot(Vec3 a, Vec3 b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
 }
 
-// Whether every triangle winds clockwise seen from the side its corners' normals face, as front
-// faces do.
 bool clockwise(const scene3d::ModelSurface& surface) {
     for (std::size_t i = 0; i + 2 < surface.indices.size(); i += 3) {
         const render::Vertex3D& a = surface.vertices[surface.indices[i]];
@@ -143,7 +140,6 @@ bool clockwise(const scene3d::ModelSurface& surface) {
     return true;
 }
 
-// A 2x2 image: red and green over blue and white.
 render::Image checker() {
     return {.width = 2,
             .height = 2,
@@ -157,8 +153,6 @@ Rgba pixel(const render::Image& image, std::uint32_t x, std::uint32_t y) {
     return {image.pixels[at], image.pixels[at + 1], image.pixels[at + 2], image.pixels[at + 3]};
 }
 
-// A world with the built-in components and the canvas asset types, in a viewport of 64x64,
-// seeing the 3D world through a camera 3 units up +z over a blue background.
 struct Scene {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -189,7 +183,7 @@ struct Scene {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("glTF models load") {
     MemoryFiles files;
@@ -203,7 +197,6 @@ TEST_CASE("glTF models load") {
         {"name": "Glass", "doubleSided": true, "alphaMode": "BLEND", "emissiveFactor": [1, 0, 0],
          "pbrMetallicRoughness": {"baseColorFactor": [0.5, 0.2, 0, 0.5], "metallicFactor": 0.25}},
         {"alphaMode": "MASK", "alphaCutoff": 0.25, "extensions": {"KHR_materials_unlit": {}}}])");
-    // The quad's node is the child of one moved 2 along x and scaled 2.
     model.document["nodes"] = parse(R"([
         {"name": "Root", "translation": [2, 0, 0], "scale": [2, 2, 2], "children": [1]},
         {"name": "Quad", "mesh": 0, "translation": [0, 1, 0]}])");
@@ -217,21 +210,18 @@ TEST_CASE("glTF models load") {
     REQUIRE(m.meshes[0].surfaces.size() == 1);
     const scene3d::ModelSurface& surface = m.meshes[0].surfaces[0];
     CHECK(surface.material == 0);
-    // The corners stay four, each triangle's last two swapped for clockwise winding.
     REQUIRE(surface.vertices.size() == 4);
     CHECK(surface.indices == std::vector<std::uint32_t>{0, 2, 1, 0, 3, 2});
     CHECK(clockwise(surface));
     CHECK(near(surface.vertices[0].uv, {0.0F, 1.0F}));
     for (const render::Vertex3D& v : surface.vertices) {
         CHECK(near(v.normal, {0.0F, 0.0F, 1.0F}));
-        // MikkTSpace's tangent points along +u, as the surface tool makes it.
         CHECK(near(v.tangent, {1.0F, 0.0F, 0.0F, 1.0F}));
     }
 
     REQUIRE(m.materials.size() == 2);
     const world::Surface3D& glass = m.materials[0].standard;
     CHECK(m.materials[0].name == "Glass");
-    // glTF colors are linear; the engine's are sRGB.
     CHECK(near(glass.albedo_color.x, 0.735357F));
     CHECK(near(glass.albedo_color.y, 0.484529F));
     CHECK(near(glass.albedo_color.z, 0.0F));
@@ -248,7 +238,7 @@ TEST_CASE("glTF models load") {
     CHECK(cutout.shading == "unshaded");
     CHECK(cutout.transparency == "alpha_scissor");
     CHECK(near(cutout.alpha_scissor_threshold, 0.25F));
-    CHECK(near(cutout.metallic, 0.0F)); // no pbrMetallicRoughness: the defaults
+    CHECK(near(cutout.metallic, 0.0F));
     CHECK(cutout.cull_mode == "back");
 
     REQUIRE(m.parts.size() == 1);
@@ -264,9 +254,6 @@ TEST_CASE("glTF models load") {
 
 TEST_CASE("glTF instances from EXT_mesh_gpu_instancing become parts of their own") {
     MemoryFiles files;
-    // Three copies of the quad, as Blender's geometry nodes or Houdini export scattered things:
-    // where it is, four along x turned a quarter about z, and four up at twice the size, all
-    // under a node moved ten along z. The node itself draws nothing.
     Gltf model = quad();
     const std::int64_t at = model.floats({0, 0, 0, 4, 0, 0, 0, 4, 0}, "VEC3");
     const std::int64_t turn =
@@ -286,7 +273,6 @@ TEST_CASE("glTF instances from EXT_mesh_gpu_instancing become parts of their own
     auto loaded = load(files, "forest.gltf");
     REQUIRE_MESSAGE(loaded.ok(), error_of(loaded));
     const scene3d::Model& m = loaded.value();
-    // Each instance is a node under Trees drawing the mesh.
     REQUIRE(m.nodes.size() == 4);
     REQUIRE(m.parts.size() == 3);
     for (std::size_t i = 0; i < 3; ++i) {
@@ -304,7 +290,6 @@ TEST_CASE("glTF instances from EXT_mesh_gpu_instancing become parts of their own
     CHECK(near(box.min, {-2.0F, -1.0F, 10.0F}));
     CHECK(near(box.max, {5.0F, 6.0F, 10.0F}));
 
-    // Written out, the instances are nodes as any other, and load back where they were.
     auto glb = scene3d::write_glb(m, "forest.glb", files.reader());
     REQUIRE_MESSAGE(glb.ok(), error_of(glb));
     files.files["forest.glb"] = glb.value();
@@ -328,7 +313,7 @@ TEST_CASE("glTF primitives without normals get flat ones, and corner colors colo
         {1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 1.0F, 1.0F, 1.0F, 1.0F}, "VEC3");
     json::Value strip;
     strip["attributes"] = std::move(attributes);
-    strip["mode"] = 5; // a triangle strip
+    strip["mode"] = 5;
     model.document["meshes"].push_back(
         json::Value(json::Object{{"primitives", json::Array{strip}}}));
     model.document["nodes"] = parse(R"([{"mesh": 0}])");
@@ -338,21 +323,17 @@ TEST_CASE("glTF primitives without normals get flat ones, and corner colors colo
     REQUIRE_MESSAGE(loaded.ok(), error_of(loaded));
     const scene3d::Model& m = loaded.value();
     const scene3d::ModelSurface& surface = m.meshes.at(0).surfaces.at(0);
-    // Two triangles, each corner its own vertex for its face's normal.
     CHECK(surface.indices.size() == 6);
     CHECK(surface.vertices.size() == 6);
     CHECK(clockwise(surface));
     for (const render::Vertex3D& v : surface.vertices) {
         CHECK(near(v.normal, {0.0F, 0.0F, 1.0F}));
-        // With no texture coordinates, a stand-in tangent.
         CHECK(near(v.tangent, {0.0F, -1.0F, 0.0F, 1.0F}));
     }
     CHECK(surface.vertices[0].rgba == std::array<std::uint8_t, 4>{255, 0, 0, 255});
-    // A primitive with no material and corner colors gets one that uses them as albedo.
     REQUIRE(m.materials.size() == 1);
     CHECK(surface.material == 0);
     CHECK(m.materials[0].standard.vertex_color_use_as_albedo);
-    // With no scene, the nodes without parents are drawn; one without a name is named for its mesh.
     REQUIRE(m.parts.size() == 1);
     CHECK(m.parts[0].node == "Mesh");
 }
@@ -362,7 +343,6 @@ TEST_CASE("glTF files name buffers and images beside them, or carry them inside"
     const std::string png = render::encode_png(checker()).value();
     files.files["textures/checker.png"] = png;
 
-    // A .gltf whose buffer and texture are files, named relative to it.
     Gltf beside = quad(0);
     beside.document["images"] = parse(R"([{"uri": "../textures/checker.png"}])");
     beside.document["samplers"] = parse(R"([{"magFilter": 9728, "minFilter": 9728,
@@ -387,20 +367,18 @@ TEST_CASE("glTF files name buffers and images beside them, or carry them inside"
     CHECK(textured.normal_image == 0);
     CHECK(textured.emission_image == 0);
     CHECK(textured.standard.filter == "nearest");
-    CHECK_FALSE(textured.standard.repeat); // only both wraps repeating repeat
+    CHECK_FALSE(textured.standard.repeat);
     CHECK(near(textured.standard.uv_offset, {0.5F, 0.0F, 0.0F}));
     CHECK(near(textured.standard.uv_scale, {2.0F, 2.0F, 1.0F}));
     CHECK(textured.standard.metallic_texture_channel == "blue");
     CHECK(textured.standard.roughness_texture_channel == "green");
     CHECK(textured.standard.normal_enabled);
     CHECK(near(textured.standard.normal_scale, 0.5F));
-    // An emission texture adds to black, and emissiveFactor is left out.
     CHECK(textured.standard.emission_enabled);
     CHECK(near(textured.standard.emission.x, 0.0F));
     CHECK(scene3d::check_model(files.files["models/quad.gltf"], "models/quad.gltf", files.reader())
               .empty());
 
-    // A .glb carries its buffer and images inside: PNG, and JPEG, which SDL can't read.
     Gltf inside = quad(0);
     inside.image(png, "image/png");
     inside.image(slash::test::make_jpeg(checker()), "image/jpeg");
@@ -418,7 +396,6 @@ TEST_CASE("glTF files name buffers and images beside them, or carry them inside"
     CHECK(packed.value().materials.at(0).standard.filter == "linear_with_mipmaps");
     CHECK(packed.value().materials.at(0).standard.repeat);
 
-    // A data URI image.
     Gltf uri = quad();
     uri.document["images"].push_back(
         json::Value(json::Object{{"uri", "data:image/png;base64," + slash::base64_encode(png)}}));
@@ -459,7 +436,6 @@ TEST_CASE("models that can't load say why, and check_model reports their files")
           "image 0 (\"Paint\") is \"models/paint.gif\"; textures are .png, .bmp, .jpg, .jpeg or "
           ".ktx2 files");
 
-    // The file loads, but its texture is missing: check_model finds it.
     picture.document["images"] = parse(R"([{"uri": "paint.png"}])");
     files.files["models/paint.gltf"] = picture.gltf();
     const auto errors =
@@ -471,7 +447,6 @@ TEST_CASE("models that can't load say why, and check_model reports their files")
 
 TEST_CASE("Model3D draws a glTF model as it draws a primitive mesh") {
     Scene scene;
-    // An unlit red quad, and the same quad textured with the checker.
     Gltf red = quad(0);
     red.document["materials"] =
         parse(R"([{"pbrMetallicRoughness": {"baseColorFactor": [1, 0, 0, 1]},
@@ -500,7 +475,6 @@ TEST_CASE("Model3D draws a glTF model as it draws a primitive mesh") {
     REQUIRE_MESSAGE(captured.ok(), error_of(captured));
     const render::Image& image = captured.value().image;
     CHECK(captured.value().meshes == 3);
-    // The model and the QuadGeometry draw alike, either side of the middle.
     for (std::uint32_t y = 27; y < 38; y += 3) {
         for (std::uint32_t x = 10; x < 22; x += 3) {
             CAPTURE(x);
@@ -509,8 +483,7 @@ TEST_CASE("Model3D draws a glTF model as it draws a primitive mesh") {
         }
     }
     CHECK(pixel(image, 13, 32) == Rgba{255, 0, 0, 255});
-    CHECK(pixel(image, 32, 32) == Rgba{0, 0, 255, 255}); // the background between them
-    // The checker's texels, its top row at +y.
+    CHECK(pixel(image, 32, 32) == Rgba{0, 0, 255, 255});
     CHECK(pixel(image, 29, 13) == Rgba{255, 0, 0, 255});
     CHECK(pixel(image, 35, 13) == Rgba{0, 255, 0, 255});
     CHECK(pixel(image, 29, 19) == Rgba{0, 0, 255, 255});
@@ -543,7 +516,6 @@ TEST_CASE("Model3D draws a glTF model as it draws a primitive mesh") {
         device->destroy_texture(target.value());
     }
 
-    // Editing the file reloads the model, and a renderer that drew it draws the new version.
     const auto software = render::create_software_device();
     canvas::CanvasRenderer renderer(*software, scene.assets);
     auto target = software->create_texture(
@@ -570,7 +542,6 @@ TEST_CASE("Model3D draws a glTF model as it draws a primitive mesh") {
     CHECK(drawn_at(13, 32) == Rgba{255, 255, 0, 255});
     software->destroy_texture(target.value());
 
-    // A Surface3D on the entity takes the place of the model's materials.
     world::Surface3D override;
     override.shading = "unshaded";
     override.albedo_color = {0.0F, 1.0F, 0.0F, 1.0F};
@@ -597,7 +568,6 @@ TEST_CASE("models that can't draw are reported, in the world and in scene files"
           "code made (\"made:<name>\")");
     CHECK(problems[2].message == "\"models/gone.glb\" could not be read: no such file");
 
-    // Drawing reports them too, and draws nothing for them.
     const auto device = render::create_null_device();
     canvas::CanvasRenderer renderer(*device, scene.assets);
     canvas::FrameContents contents;
@@ -618,7 +588,6 @@ TEST_CASE("models that can't draw are reported, in the world and in scene files"
 
 namespace {
 
-// The normals of a surface's vertices at a position.
 std::vector<Vec3> normals_at(const scene3d::ModelSurface& surface, Vec3 at) {
     std::vector<Vec3> out;
     for (const render::Vertex3D& v : surface.vertices) {
@@ -638,7 +607,6 @@ bool has_normal(const std::vector<Vec3>& normals, Vec3 n) {
     return false;
 }
 
-// A quad facing +z, from (-1, -1) to (1, 1), its texture coordinates and normal.
 constexpr std::string_view kObjQuad = R"(v -1 -1 0
 v 1 -1 0
 v 1 1 0
@@ -650,7 +618,7 @@ vt 0 1
 vn 0 0 1
 )";
 
-} // namespace
+}
 
 TEST_CASE("OBJ models load as a scene") {
     MemoryFiles files;
@@ -667,7 +635,6 @@ f -5//1 -4//1 -3//1 -2//1 -1//1
     auto loaded = load(files, "models/shapes.obj");
     REQUIRE_MESSAGE(loaded.ok(), error_of(loaded));
     const scene3d::Model& m = loaded.value();
-    // Each object is a mesh, named by its "o" line, or "Mesh" before the first.
     REQUIRE(m.meshes.size() == 2);
     CHECK(m.meshes[0].name == "Mesh");
     CHECK(m.meshes[1].name == "Pentagon");
@@ -678,14 +645,12 @@ f -5//1 -4//1 -3//1 -2//1 -1//1
     CHECK(m.materials.empty());
     CHECK(m.images.empty());
 
-    // The quad: two triangles from the first corner, equal corners merged, clockwise.
     REQUIRE(m.meshes[0].surfaces.size() == 1);
     const scene3d::ModelSurface& quad = m.meshes[0].surfaces[0];
     CHECK(quad.material == -1);
     REQUIRE(quad.vertices.size() == 4);
     CHECK(quad.indices == std::vector<std::uint32_t>{0, 2, 1, 0, 3, 2});
     CHECK(clockwise(quad));
-    // OBJ's v runs up the texture, the engine's down it.
     CHECK(near(quad.vertices[0].uv, {0.0F, 1.0F}));
     for (const render::Vertex3D& v : quad.vertices) {
         CHECK(near(v.normal, {0.0F, 0.0F, 1.0F}));
@@ -693,13 +658,11 @@ f -5//1 -4//1 -3//1 -2//1 -1//1
         CHECK(v.rgba == std::array<std::uint8_t, 4>{255, 255, 255, 255});
     }
 
-    // The pentagon: three triangles, its corners named back from the latest vertex.
     const scene3d::ModelSurface& pentagon = m.meshes[1].surfaces.at(0);
     CHECK(pentagon.indices.size() == 9);
     REQUIRE(pentagon.vertices.size() == 5);
     CHECK(clockwise(pentagon));
     for (const render::Vertex3D& v : pentagon.vertices) {
-        // With no texture coordinates, a stand-in tangent for the normal.
         CHECK(near(v.tangent, {0.0F, -1.0F, 0.0F, 1.0F}));
     }
     CHECK(near(pentagon.vertices[0].position, {0.0F, 0.0F, 1.0F}));
@@ -718,7 +681,6 @@ TEST_CASE("models write as glTF files that load back as written") {
     MemoryFiles files;
     files.files["textures/wood grain.png"] = render::encode_png(checker()).value();
     scene3d::Model model;
-    // An image beside the model, in another folder, and one inside it.
     model.images.push_back({.path = "textures/wood grain.png", .image = {}});
     model.images.push_back({.path = "", .image = checker()});
 
@@ -749,7 +711,6 @@ TEST_CASE("models write as glTF files that load back as written") {
     glow.standard.shading = "unshaded";
     glow.standard.transparency = "alpha";
     glow.standard.vertex_color_use_as_albedo = true;
-    // A material naming its texture by path, as the importers make them.
     scene3d::ModelMaterial cutout;
     cutout.name = "Cutout";
     cutout.standard.albedo_texture = "textures/wood grain.png";
@@ -757,7 +718,6 @@ TEST_CASE("models write as glTF files that load back as written") {
     cutout.standard.alpha_scissor_threshold = 0.25F;
     model.materials = {wood, glow, cutout};
 
-    // A board of two triangles, and a gem: a colored triangle in the glow and one of the cutout.
     const auto vertex = [](float x, float y, float z) {
         render::Vertex3D v;
         v.position = {x, y, z};
@@ -779,7 +739,6 @@ TEST_CASE("models write as glTF files that load back as written") {
     scene3d::ModelSurface facet = gem;
     facet.material = 2;
     facet.vertices[1].rgba = {255, 255, 255, 255};
-    // A surface of more corners than 16-bit indices reach.
     scene3d::ModelSurface big;
     big.vertices.resize(70000, vertex(0, 0, 0));
     big.vertices.back() = vertex(2, 2, 2);
@@ -822,7 +781,6 @@ TEST_CASE("models write as glTF files that load back as written") {
     auto written = scene3d::write_gltf(model, "models/props/board.gltf");
     REQUIRE_MESSAGE(written.ok(), error_of(written));
     const json::Value document = parse(written.value());
-    // The value at a JSON Pointer of the file.
     const auto at = [&](std::string_view pointer) -> const json::Value& {
         const json::Value* value = &document;
         std::size_t start = 1;
@@ -837,12 +795,11 @@ TEST_CASE("models write as glTF files that load back as written") {
     };
     CHECK(at("/images/0/uri").as_string() == "../../textures/wood%20grain.png");
     CHECK(at("/images/1/uri").as_string().starts_with("data:image/png;base64,"));
-    CHECK(at("/images").size() == 2); // the cutout's path is the wood's image
+    CHECK(at("/images").size() == 2);
     CHECK(at("/extensionsUsed") ==
           parse(R"(["KHR_texture_transform", "KHR_materials_emissive_strength",
                     "KHR_materials_unlit"])"));
     CHECK(at("/buffers/0/uri").as_string().starts_with("data:application/octet-stream;base64,"));
-    // A node has one mesh, so the gem's second goes on a child; the empty mesh is left out.
     CHECK(at("/meshes").size() == 3);
     CHECK(at("/nodes").size() == 4);
     CHECK(at("/nodes/2/children") == parse("[3]"));
@@ -860,7 +817,6 @@ TEST_CASE("models write as glTF files that load back as written") {
     REQUIRE(m.materials.size() == 3);
     const auto same_material = [](const scene3d::ModelMaterial& read,
                                   const scene3d::ModelMaterial& wrote) {
-        // Colors go through linear and back.
         CHECK(near(read.standard.albedo_color.x, wrote.standard.albedo_color.x));
         CHECK(near(read.standard.albedo_color.y, wrote.standard.albedo_color.y));
         CHECK(near(read.standard.albedo_color.z, wrote.standard.albedo_color.z));
@@ -884,7 +840,6 @@ TEST_CASE("models write as glTF files that load back as written") {
     read_cutout.albedo_image = 0;
     same_material(m.materials[2], read_cutout);
 
-    // Every corner as written, and the triangles in their order again.
     const auto same_surface = [](const scene3d::ModelSurface& read,
                                  const scene3d::ModelSurface& wrote) {
         CHECK(read.indices == wrote.indices);
@@ -908,7 +863,6 @@ TEST_CASE("models write as glTF files that load back as written") {
     same_surface(m.meshes[1].surfaces.at(1), facet);
     same_surface(m.meshes[2].surfaces.at(0), big);
 
-    // The nodes, and the parts where they put them.
     REQUIRE(m.nodes.size() == 4);
     CHECK(m.nodes[0].name == "Root");
     CHECK(near(m.nodes[0].position, {1.0F, 2.0F, 3.0F}));
@@ -922,7 +876,6 @@ TEST_CASE("models write as glTF files that load back as written") {
     CHECK(m.parts[2].mesh == 2);
     CHECK(near(m.parts[2].transform.origin, globals[2].origin));
 
-    // A model without nodes, as an OBJ model: a node for each part.
     files.files["models/shapes.obj"] = std::string(kObjQuad) + R"(f 1/1/1 2/2/1 3/3/1 4/4/1
 o Pentagon
 v 0 0 1
@@ -948,7 +901,6 @@ f -5//1 -4//1 -3//1 -2//1 -1//1
 
 TEST_CASE("OBJ files without normals get smooth ones by their smoothing groups") {
     MemoryFiles files;
-    // Two faces at a right angle, sharing an edge: one facing +z, one -y.
     files.files["fold.obj"] = R"(v 0 0 0
 v 1 0 0
 v 0 1 0
@@ -965,13 +917,10 @@ f 1 2 4
     const scene3d::ModelSurface& surface = loaded.value().meshes.at(0).surfaces.at(0);
     CHECK(clockwise(surface));
     const float h = std::sqrt(0.5F);
-    // The first two faces are smooth: their shared corners take the sum of their normals.
     const std::vector<Vec3> origin = normals_at(surface, {0.0F, 0.0F, 0.0F});
     CHECK(origin.size() == 3);
     CHECK(has_normal(origin, {0.0F, -h, h}));
-    // After "s off", a face's corners take its own normal.
     CHECK(has_normal(origin, {0.0F, 0.0F, 1.0F}));
-    // "s" after "s off" starts a new group, smoothed apart from the first.
     CHECK(has_normal(origin, {0.0F, -1.0F, 0.0F}));
     const std::vector<Vec3> top = normals_at(surface, {0.0F, 1.0F, 0.0F});
     CHECK(top.size() == 1);
@@ -1023,7 +972,6 @@ map_Ks smoke.tga
     auto loaded = load(files, "models/crate.obj");
     REQUIRE_MESSAGE(loaded.ok(), error_of(loaded));
     const scene3d::Model& m = loaded.value();
-    // The materials the faces use, in the order they're first used.
     REQUIRE(m.materials.size() == 2);
     const scene3d::ModelMaterial& wood = m.materials[0];
     CHECK(wood.name == "Wood");
@@ -1031,12 +979,10 @@ map_Ks smoke.tga
     CHECK(near(wood.standard.albedo_color.y, 0.4F));
     CHECK(near(wood.standard.albedo_color.z, 0.2F));
     CHECK(near(wood.standard.albedo_color.w, 1.0F));
-    // The metallic is taken from the specular color, or the shininess after it.
     CHECK(near(wood.standard.metallic, 0.5F));
     CHECK(near(wood.standard.roughness, 1.0F));
     CHECK(wood.standard.normal_enabled);
     CHECK(wood.standard.transparency == "disabled");
-    // Textures are named from the library's folder, backslashes read as slashes.
     REQUIRE(m.images.size() == 4);
     CHECK(m.images[static_cast<std::size_t>(wood.albedo_image)].path ==
           "materials/textures/wood.png");
@@ -1052,8 +998,6 @@ map_Ks smoke.tga
     CHECK(glass.standard.transparency == "alpha");
     CHECK(glass.albedo_image == -1);
 
-    // Each usemtl starts a surface; a material the library lacks, and the faces of an object
-    // before its first usemtl, take the default material.
     REQUIRE(m.meshes.size() == 2);
     REQUIRE(m.meshes[0].surfaces.size() == 3);
     CHECK(m.meshes[0].surfaces[0].material == 0);
@@ -1064,7 +1008,6 @@ map_Ks smoke.tga
     CHECK(m.meshes[1].surfaces[0].material == -1);
     CHECK(m.meshes[1].surfaces[1].material == 0);
 
-    // The model loads, but check_model finds the textures that can't draw.
     const auto errors =
         scene3d::check_model(files.files["models/crate.obj"], "models/crate.obj", files.reader());
     REQUIRE(errors.size() == 5);
@@ -1105,7 +1048,6 @@ TEST_CASE("OBJ files that can't load say why, and libraries that can't are left 
     CHECK(error_for("v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nf 1/1 2 3\n") ==
           "line 5: its corners \"1/1\" and \"2\" don't have the same parts (v, v/vt, v/vt/vn "
           "or v//vn)");
-    // A line ending in a backslash goes on in the next.
     files.files["long.obj"] = "v 0 0 \\\n 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
     auto joined = load(files, "long.obj");
     REQUIRE_MESSAGE(joined.ok(), error_of(joined));
@@ -1114,7 +1056,6 @@ TEST_CASE("OBJ files that can't load say why, and libraries that can't are left 
           "line 5: its corners \"1/1\" and \"2\" don't have the same parts (v, v/vt, v/vt/vn or "
           "v//vn)");
 
-    // A library that can't be read or is broken leaves its materials out.
     const std::string face = "v 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl A\nf 1 2 3\n";
     files.files["models/broken.mtl"] = "Kd 1 0 0\nnewmtl A\n";
     files.files["models/libraries.obj"] =
@@ -1162,7 +1103,6 @@ TEST_CASE("Model3D draws an OBJ model as it draws the same glTF one") {
     const render::Image& b = gltf_drawn.value().image;
     REQUIRE(a.pixels.size() == b.pixels.size());
     CHECK(a.pixels == b.pixels);
-    // The checker's red and green texels, lit by the sun, top left and top right.
     const Rgba red = pixel(a, 22, 22);
     const Rgba green = pixel(a, 42, 22);
     CHECK(red[0] > green[0] + 40);
@@ -1171,9 +1111,6 @@ TEST_CASE("Model3D draws an OBJ model as it draws the same glTF one") {
 
 namespace {
 
-// A quad from (-1, -1) to (1, 1) in x and y, facing +z, as exporters write one: its corners
-// counter-clockwise seen from the front, with texture coordinates up the texture. Its node,
-// "Quad", is under the scene's root.
 Fbx fbx_quad(std::vector<std::int32_t> materials = {}) {
     Fbx out;
     out.geometry(10, "QuadGeometry",
@@ -1185,10 +1122,9 @@ Fbx fbx_quad(std::vector<std::int32_t> materials = {}) {
     return out;
 }
 
-} // namespace
+}
 
 TEST_CASE("FBX models load in meters with y up") {
-    // As Blender writes one: z up and centimeters, a mesh under an empty node.
     Fbx file;
     file.up_axis = 2;
     file.front_axis = 1;
@@ -1214,7 +1150,6 @@ TEST_CASE("FBX models load in meters with y up") {
         const scene3d::Model& m = loaded.value();
         REQUIRE(m.meshes.size() == 1);
         CHECK(m.meshes[0].name == "PanelMesh");
-        // Only nodes with a mesh are parts, placed by the nodes above them, turned to y up.
         REQUIRE(m.parts.size() == 1);
         CHECK(m.parts[0].node == "Panel");
         CHECK(m.parts[0].mesh == 0);
@@ -1226,7 +1161,6 @@ TEST_CASE("FBX models load in meters with y up") {
         REQUIRE(surface.vertices.size() == 4);
         CHECK(surface.indices.size() == 6);
         CHECK(clockwise(surface));
-        // Meters; normals made for a mesh without them; the texture's v runs down.
         CHECK(near(surface.vertices[0].position, {-1.0F, -1.0F, 0.0F}));
         CHECK(near(surface.vertices[0].uv, {0.0F, 1.0F}));
         for (const render::Vertex3D& v : surface.vertices) {
@@ -1237,7 +1171,6 @@ TEST_CASE("FBX models load in meters with y up") {
         CHECK(near(box.min, {0.0F, 0.5F, -1.0F}));
         CHECK(near(box.max, {2.0F, 0.5F, 1.0F}));
 
-        // A Lambert material: its diffuse color, from linear to sRGB, and corner colors shown.
         REQUIRE(m.materials.size() == 1);
         CHECK(m.materials[0].name == "Red");
         const world::Surface3D& standard = m.materials[0].standard;
@@ -1256,8 +1189,6 @@ TEST_CASE("FBX models load in meters with y up") {
 
 TEST_CASE("FBX meshes keep their normals, tangents, colors and a surface per material") {
     Fbx file;
-    // Two quads side by side, the second facing -z, each of its own material; the first's
-    // corners are colored. Normals and tangents are the file's own.
     file.geometry(10, "Pair", {-1.0, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0,
                                1.0,  -1.0, 0.0, 3.0, -1.0, 0.0, 3.0, 1.0, 0.0, 1.0,  1.0, 0.0},
                   {0, 1, 2, -4, 4, 7, 6, -6},
@@ -1289,7 +1220,6 @@ TEST_CASE("FBX meshes keep their normals, tangents, colors and a surface per mat
     for (const render::Vertex3D& v : front.vertices) {
         CHECK(near(v.normal, {0.0F, 0.0F, 1.0F}));
         CHECK(v.rgba == std::array<std::uint8_t, 4>{255, 0, 0, 255});
-        // No texture coordinates, so a stand-in tangent for the normal.
         CHECK(near(v.tangent, {0.0F, -1.0F, 0.0F, 1.0F}));
     }
     for (const render::Vertex3D& v : back.vertices) {
@@ -1301,13 +1231,11 @@ TEST_CASE("FBX meshes keep their normals, tangents, colors and a surface per mat
 
 TEST_CASE("FBX materials become StandardMaterial3Ds") {
     Fbx file = fbx_quad({0});
-    // Phong: the diffuse color times its factor, and emission.
     FbxNode& glow = file.material(30, "Glow", "phong");
     slash::test::fbx_property(glow, "DiffuseColor", "Color", {0.5, 0.25, 1.0});
     slash::test::fbx_property(glow, "DiffuseFactor", "Number", {0.5});
     slash::test::fbx_property(glow, "EmissiveColor", "Color", {1.0, 0.5, 0.0});
     slash::test::fbx_property(glow, "EmissiveFactor", "Number", {2.0});
-    // A diffuse texture, clamped in u, moved and scaled.
     FbxNode& wood = file.material(31, "Wood");
     slash::test::fbx_property(wood, "DiffuseFactor", "Number", {0.5});
     FbxNode& texture = file.texture(40, "WoodTexture", "C:/art/wood.png", "wood.png");
@@ -1315,7 +1243,6 @@ TEST_CASE("FBX materials become StandardMaterial3Ds") {
     slash::test::fbx_property(settings, "WrapModeU", "enum", {std::int64_t{1}});
     slash::test::fbx_property(settings, "Translation", "Vector", {0.25, 0.5, 0.0});
     slash::test::fbx_property(settings, "Scaling", "Vector", {2.0, 3.0, 1.0});
-    // 3ds Max's PBR material: metalness and roughness, a roughness texture and a normal map.
     FbxNode& metal = file.material(32, "Metal", "unknown");
     slash::test::fbx_property(metal, "3dsMax|ClassIDa", "int",
                               {std::int64_t{static_cast<std::int32_t>(0xd00f1e00U)}});
@@ -1336,7 +1263,6 @@ TEST_CASE("FBX materials become StandardMaterial3Ds") {
 
     MemoryFiles files;
     files.files["models/quad.fbx"] = file.ascii();
-    // The wood has see-through texels, and pixels only fully opaque or clear.
     render::Image cutout = checker();
     cutout.pixels[3] = 0;
     files.files["models/textures/wood.png"] = render::encode_png(cutout).value();
@@ -1358,8 +1284,6 @@ TEST_CASE("FBX materials become StandardMaterial3Ds") {
     CHECK(g.emission_energy_multiplier == 2.0F);
     CHECK(m.materials[0].albedo_image == -1);
 
-    // The texture, found in the textures folder beside the model. Its
-    // texels set the colors, times the factor (alpha too), and its clear ones a cutout.
     const scene3d::ModelMaterial& w = m.materials[1];
     REQUIRE(w.albedo_image >= 0);
     CHECK(m.images.at(static_cast<std::size_t>(w.albedo_image)).path == "models/textures/wood.png");
@@ -1370,8 +1294,6 @@ TEST_CASE("FBX materials become StandardMaterial3Ds") {
     CHECK(near(w.standard.uv_offset, {0.25F, 0.5F, 0.0F}));
     CHECK(near(w.standard.uv_scale, {2.0F, 3.0F, 1.0F}));
 
-    // PBR: metalness and roughness, the roughness from its texture's red channel, and the normal
-    // map. A four-part color takes its alpha from its third part.
     const scene3d::ModelMaterial& p = m.materials[2];
     CHECK(near(p.standard.albedo_color.x, 0.537099F));
     CHECK(near(p.standard.albedo_color.w, 0.75F));
@@ -1394,12 +1316,12 @@ TEST_CASE("FBX textures are found where the loader looks, and those that aren't 
     (void)material;
     file.connect(30, 20);
     const std::vector<std::pair<std::string, std::string>> textures{
-        {"carried.png", "carried.png"},           // inside the file
-        {"/home/art/up.png", "../shared/up.png"}, // relative to the model
-        {"C:\\art\\metal.png", ""},               // in Textures/ at the project's top
-        {"gone.png", "gone.png"},                 // nowhere
-        {"bark.tga", "bark.tga"},                 // not a texture SlashEngine reads
-        {"broken.png", "broken.png"},             // inside the file, and doesn't decode
+        {"carried.png", "carried.png"},
+        {"/home/art/up.png", "../shared/up.png"},
+        {"C:\\art\\metal.png", ""},
+        {"gone.png", "gone.png"},
+        {"bark.tga", "bark.tga"},
+        {"broken.png", "broken.png"},
     };
     const std::array<const char*, 6> slots{"DiffuseColor",     "NormalMap",     "EmissiveColor",
                                            "TransparentColor", "SpecularColor", "Bump"};
@@ -1448,10 +1370,8 @@ TEST_CASE("FBX files that can't load say why, and warnings are reported") {
     CHECK(error_for("") == "it doesn't read as FBX: Empty file");
     const std::string binary = fbx_quad().binary();
     CHECK(error_for(binary.substr(0, 100)) == "it doesn't read as FBX: Truncated file");
-    // OBJ text read as FBX, as a file named .fbx is.
     CHECK(error_for(std::string(kObjQuad)).starts_with("it doesn't read as FBX: "));
 
-    // A name that isn't UTF-8 loads, with the warning ufbx gives.
     Fbx file = fbx_quad({0});
     file.material(30, "Bad\xff");
     file.connect(30, 20);
@@ -1516,7 +1436,6 @@ TEST_CASE("glTF skins, bones and animations load") {
     REQUIRE_MESSAGE(loaded.ok(), error_of(loaded));
     const scene3d::Model& model = loaded.value();
 
-    // Every node, parents first.
     REQUIRE(model.nodes.size() == 4);
     std::vector<std::string> names;
     std::vector<int> parents;
@@ -1538,7 +1457,6 @@ TEST_CASE("glTF skins, bones and animations load") {
     CHECK(model.parts[0].skin == 0);
     CHECK(model.parts[0].node_index == 3);
 
-    // Each vertex's joints and weights; the middle row is half each bone's.
     const scene3d::ModelSurface& surface = model.meshes[0].surfaces[0];
     REQUIRE(surface.weights.size() == surface.vertices.size());
     for (std::size_t i = 0; i < surface.vertices.size(); ++i) {
@@ -1557,7 +1475,6 @@ TEST_CASE("glTF skins, bones and animations load") {
         }
     }
 
-    // Animations as long as their last key; a "-loop" name loops.
     REQUIRE(model.animations.size() == 2);
     CHECK(model.animations[0].name == "Bend");
     CHECK(model.animations[0].length == doctest::Approx(1.0));
@@ -1567,13 +1484,10 @@ TEST_CASE("glTF skins, bones and animations load") {
     CHECK(model.animations[0].tracks[0].property == scene3d::NodeProperty::Rotation);
     CHECK(model.animations[1].name == "Idle-loop");
     CHECK(model.animations[1].loop);
-    // The skinned mesh's bounds are where its vertices are at rest.
     const scene3d::Bounds box = scene3d::bounds(model);
     CHECK(near(box.min, {-0.5F, 0.0F, 0.0F}));
     CHECK(near(box.max, {0.5F, 2.0F, 0.0F}));
 
-    // Names that can't be in a node path are changed, and names
-    // made unique; nodes without names are named for what they are.
     slash::test::Gltf named = quad();
     named.document["nodes"] = parse(R"([{"name": "a.b:c", "children": [1, 2, 3]},
         {"name": "Arm"}, {"name": "Arm"}, {"mesh": 0}, {}])");
@@ -1597,7 +1511,6 @@ TEST_CASE("skins move vertices, posed by animations and bones") {
     const scene3d::ModelSurface& surface = model.meshes[0].surfaces[0];
     const scene3d::ModelAnimation& bend = model.animations[0];
 
-    // Where each vertex goes in a pose, by its position at rest.
     const auto skinned = [&](const std::vector<scene3d::NodePose>& pose) {
         const auto joints =
             scene3d::joint_transforms(model.skins[0], scene3d::node_globals(model, pose));
@@ -1612,13 +1525,11 @@ TEST_CASE("skins move vertices, posed by animations and bones") {
         return by_rest;
     };
 
-    // At rest, nothing moves.
     std::vector<scene3d::NodePose> pose = scene3d::rest_pose(model);
     for (const auto& [rest, at] : skinned(pose)) {
         CHECK(near(at, {rest.first, rest.second, 0.0F}));
     }
 
-    // Bent a quarter turn: the top row turns round Lower, and the middle row goes half way.
     scene3d::blend_animation(model, model, bend, 1.0, 1.0F, {}, pose);
     auto bent = skinned(pose);
     CHECK(near(bent[{0.5F, 2.0F}], {-1.0F, 1.5F, 0.0F}));
@@ -1626,7 +1537,6 @@ TEST_CASE("skins move vertices, posed by animations and bones") {
     CHECK(near(bent[{0.5F, 1.0F}], {0.25F, 1.25F, 0.0F}));
     CHECK(near(bent[{-0.5F, 1.0F}], {-0.25F, 0.75F, 0.0F}));
     CHECK(near(bent[{0.5F, 0.0F}], {0.5F, 0.0F, 0.0F}));
-    // Normals turn with their vertices: the strip still faces +z.
     {
         const auto joints =
             scene3d::joint_transforms(model.skins[0], scene3d::node_globals(model, pose));
@@ -1637,25 +1547,21 @@ TEST_CASE("skins move vertices, posed by animations and bones") {
         }
     }
 
-    // Half way through, an eighth of a turn, by slerp.
     pose = scene3d::rest_pose(model);
     scene3d::blend_animation(model, model, bend, 0.5, 1.0F, {}, pose);
     const float eighth = std::sqrt(0.5F);
     bent = skinned(pose);
     CHECK(near(bent[{0.5F, 2.0F}], {-0.5F * eighth, 1.0F + (1.5F * eighth), 0.0F}));
-    // The whole animation at half its weight turns as far.
     std::vector<scene3d::NodePose> half = scene3d::rest_pose(model);
     scene3d::blend_animation(model, model, bend, 1.0, 0.5F, {}, half);
     CHECK(near(half[2].rotation.z, pose[2].rotation.z));
     CHECK(near(half[2].rotation.w, pose[2].rotation.w));
 
-    // A Skeleton3D's bone rotation, in radians as Node3D's, poses the bone the same way.
     world::Skeleton3D skeleton;
     skeleton.bone_rotations["Lower"] = {0.0F, 0.0F, 1.5707963F};
     const auto posed = scene3d::pose_of(model, {}, &skeleton, {});
     bent = skinned(posed);
     CHECK(near(bent[{0.5F, 2.0F}], {-1.0F, 1.5F, 0.0F}));
-    // It wins over an animation, and show_rest_only shows the rest pose whatever plays.
     const scene3d::ModelLoader loader =
         [&](const std::string& path) -> slash::Result<std::shared_ptr<const scene3d::Model>> {
         auto found = load(files, path);
@@ -1675,15 +1581,12 @@ TEST_CASE("skins move vertices, posed by animations and bones") {
         CHECK(near(at, {rest.first, rest.second, 0.0F}));
     }
 
-    // A looping track goes round from its last key to its first; another holds its ends.
     const scene3d::NodeTrack& rise = model.animations[1].tracks[0];
     CHECK(near(scene3d::sample_track(rise, 0.25, 1.0, true)[1], 0.125F));
     CHECK(near(scene3d::sample_track(rise, 2.0, 1.0, false)[1], 0.0F));
-    // Two poses blend part of the way, as frames between ticks do.
     const auto between = scene3d::blend_poses(scene3d::rest_pose(model), raised, 0.5F);
     CHECK(near(between[1].position, {0.0F, 0.125F, 0.0F}));
 
-    // An animation from another model moves the nodes of the same names.
     slash::test::Gltf other = slash::test::arm();
     other.document["nodes"] = parse(R"([{"name": "Rig", "children": [1, 3]},
         {"name": "Upper", "children": [2]}, {"name": "Lower", "translation": [0, 1, 0]},
@@ -1704,7 +1607,6 @@ TEST_CASE("FBX skins and animation stacks load") {
     files.files["arm.gltf"] = slash::test::arm().gltf();
     const auto gltf = load(files, "arm.gltf");
     REQUIRE(gltf.ok());
-    // In meters and in centimeters, ASCII and binary.
     for (const auto& [units, binary] : {std::pair{1.0, false}, std::pair{1.0, true},
                                         std::pair{100.0, false}, std::pair{100.0, true}}) {
         CAPTURE(units);
@@ -1715,7 +1617,6 @@ TEST_CASE("FBX skins and animation stacks load") {
         REQUIRE_MESSAGE(loaded.ok(), error_of(loaded));
         const scene3d::Model& model = loaded.value();
 
-        // The file's tree, parents first, with each node where it is in its parent.
         REQUIRE(model.nodes.size() == 4);
         CHECK(model.nodes[0].name == "Armature");
         CHECK(model.nodes[0].parent == -1);
@@ -1727,7 +1628,6 @@ TEST_CASE("FBX skins and animation stacks load") {
         CHECK(model.nodes[3].name == "Arm");
         CHECK(model.nodes[3].parent == 0);
 
-        // The skin deformer: its clusters' bones and where they were bound.
         REQUIRE(model.skins.size() == 1);
         const scene3d::ModelSkin& skin = model.skins[0];
         CHECK(skin.name == "ArmSkin");
@@ -1738,7 +1638,6 @@ TEST_CASE("FBX skins and animation stacks load") {
         CHECK(model.parts[0].skin == 0);
         CHECK(model.parts[0].node_index == 3);
 
-        // Each vertex's weights, in four places as no vertex has more.
         const scene3d::ModelSurface& surface = model.meshes[0].surfaces.at(0);
         REQUIRE(surface.weights.size() == surface.vertices.size());
         for (std::size_t i = 0; i < surface.vertices.size(); ++i) {
@@ -1756,14 +1655,12 @@ TEST_CASE("FBX skins and animation stacks load") {
             CHECK(near(by_joint[1], lower));
         }
 
-        // The stacks, as long as they are, with only the tracks that move something: Bend turns
-        // Lower, and Idle-loop, which loops by its name, raises Upper.
         REQUIRE(model.animations.size() == 2);
         const scene3d::ModelAnimation& bend = model.animations[0];
         CHECK(bend.name == "Bend");
         CHECK_FALSE(bend.loop);
         CHECK(bend.length == doctest::Approx(1.0));
-        CHECK(bend.frame_rate == doctest::Approx(24.0)); // the file names no time mode
+        CHECK(bend.frame_rate == doctest::Approx(24.0));
         REQUIRE(bend.tracks.size() == 1);
         CHECK(bend.tracks[0].node == 2);
         CHECK(bend.tracks[0].property == scene3d::NodeProperty::Rotation);
@@ -1774,7 +1671,6 @@ TEST_CASE("FBX skins and animation stacks load") {
         CHECK(idle.tracks[0].node == 1);
         CHECK(idle.tracks[0].property == scene3d::NodeProperty::Position);
 
-        // Posed by either animation at any time, it moves as the same arm made as glTF does.
         const auto skinned = [](const scene3d::Model& m, const scene3d::ModelAnimation& clip,
                                 double time) {
             std::vector<scene3d::NodePose> pose = scene3d::rest_pose(m);
@@ -1811,7 +1707,6 @@ TEST_CASE("Animator plays a model's animations on the skinned mesh its entity dr
     Scene scene;
     slash::animation::install(scene.world, scene.assets);
     scene.files.files["models/arm.gltf"] = slash::test::arm().gltf();
-    // Unlit white, so pixels say where the arm is.
     world::Surface3D white;
     white.shading = "unshaded";
     const entt::entity arm = scene.create("arm", R"({"Transform3D": {"position": [0, -1, 0]},
@@ -1820,8 +1715,6 @@ TEST_CASE("Animator plays a model's animations on the skinned mesh its entity dr
     scene.world.ecs().emplace<world::Surface3D>(arm, white);
     CHECK(scene3d::check_meshes(scene.world).empty());
 
-    // Paused at the start, the arm stands straight up from the middle of the view; bent, its top
-    // lies to the left.
     constexpr std::array<std::uint8_t, 4> kBackground{0, 0, 255, 255};
     const auto at = [&](std::uint32_t x, std::uint32_t y) {
         const auto captured = canvas::capture(scene.world, scene.assets);
@@ -1840,12 +1733,11 @@ TEST_CASE("Animator plays a model's animations on the skinned mesh its entity dr
     }
     const auto& player = scene.world.ecs().get<world::Animator>(arm);
     CHECK(player.time == doctest::Approx(1.0));
-    CHECK_FALSE(player.playing); // Bend doesn't loop
+    CHECK_FALSE(player.playing);
     CHECK(scene3d::clips(scene.world, arm).at(0).time == doctest::Approx(1.0));
     CHECK(at(32, 21) == kBackground);
     CHECK(at(22, 32) != kBackground);
 
-    // Every device draws the skinned arm where the software device does, as its pose changes.
     const auto drawn_by = [&](render::RenderDevice& device, canvas::CanvasRenderer& renderer) {
         auto target = device.create_texture(
             {.width = 64, .height = 64, .filter = render::Filter::Linear, .render_target = true});
@@ -1867,15 +1759,12 @@ TEST_CASE("Animator plays a model's animations on the skinned mesh its entity dr
         const render::Image bent = drawn_by(*device, renderer);
         CHECK(pixel(bent, 22, 32) != kBackground);
         CHECK(pixel(bent, 32, 21) == kBackground);
-        // The same mesh, its vertices replaced.
         scene.world.ecs().get<world::Animator>(arm).time = 0.0;
         const render::Image straight = drawn_by(*device, renderer);
         CHECK(pixel(straight, 22, 32) == kBackground);
         CHECK(pixel(straight, 32, 21) != kBackground);
     }
 
-    // A Skeleton3D poses bones by name over the animation, and names the model hasn't are
-    // reported with the closest one.
     world::Skeleton3D skeleton;
     skeleton.bone_rotations["Lower"] = {0.0F, 0.0F, 0.0F};
     skeleton.bone_positions["Lowr"] = {0.0F, 2.0F, 0.0F};
@@ -1904,7 +1793,6 @@ TEST_CASE("glTF morph targets load as blend shapes") {
     CHECK(mesh.blend_shapes == std::vector<std::string>{"smile", "wide"});
     CHECK(mesh.blend_weights == std::vector<float>{0.0F, 0.0F});
     CHECK(scene3d::summarize(model).blend_shapes == std::vector<std::string>{"smile", "wide"});
-    // The offsets follow the vertices through the tangents.
     const scene3d::ModelSurface& surface = mesh.surfaces.at(0);
     REQUIRE(surface.blend_shapes.size() == 2);
     REQUIRE(surface.blend_shapes[0].positions.size() == surface.vertices.size());
@@ -1917,7 +1805,6 @@ TEST_CASE("glTF morph targets load as blend shapes") {
         CHECK(near(surface.blend_shapes[1].positions[i],
                    std::array<float, 3>{at[0] > 0.0F ? 1.0F : 0.0F, 0.0F, 0.0F}));
     }
-    // A weights channel becomes a track for each shape.
     REQUIRE(model.animations.size() == 1);
     const scene3d::ModelAnimation& talk = model.animations[0];
     CHECK(talk.name == "Talk");
@@ -1929,7 +1816,6 @@ TEST_CASE("glTF morph targets load as blend shapes") {
     CHECK(scene3d::sample_blend_track(talk.blend_tracks[1], 0.5, 1.0, false) ==
           doctest::Approx(0.25));
 
-    // Blended, its top corners rise and its right ones move right.
     std::vector<render::Vertex3D> moved;
     scene3d::blend_vertices(surface, std::vector<float>{1.0F, 0.5F}, moved);
     for (std::size_t i = 0; i < moved.size(); ++i) {
@@ -1938,7 +1824,6 @@ TEST_CASE("glTF morph targets load as blend shapes") {
         CHECK(moved[i].position[0] == doctest::Approx(at[0] > 0.0F ? 1.5F : -1.0F));
     }
 
-    // Weights: the mesh's, then the entity's, then each clip's share of the way to its track's.
     const std::map<std::string, float> set{{"smile", 0.2F}, {"nose", 1.0F}};
     auto weights = scene3d::blend_shape_weights(model, {}, set, {});
     CHECK(weights == std::map<std::string, float>{{"smile", 0.2F}, {"wide", 0.0F}});
@@ -1951,7 +1836,6 @@ TEST_CASE("glTF morph targets load as blend shapes") {
     CHECK(scene3d::mesh_weights(mesh, weights) ==
           std::vector<float>{weights.at("smile"), weights.at("wide")});
 
-    // Unnamed targets are named, and the mesh's weights kept.
     slash::test::Gltf plain = slash::test::face();
     json::Value& doc_mesh = plain.document["meshes"].as_array()[0];
     doc_mesh.as_object().erase("extras");
@@ -1962,7 +1846,6 @@ TEST_CASE("glTF morph targets load as blend shapes") {
     CHECK(unnamed.value().meshes[0].blend_shapes == std::vector<std::string>{"morph_0", "morph_1"});
     CHECK(unnamed.value().meshes[0].blend_weights == std::vector<float>{0.0F, 0.5F});
 
-    // Written back out, the shapes, weights and tracks load as they were.
     const auto written = scene3d::write_gltf(model, "copy.gltf");
     REQUIRE_MESSAGE(written.ok(), error_of(written));
     files.files["copy.gltf"] = written.value();
@@ -1987,8 +1870,6 @@ TEST_CASE("write_gltf gives morph targets with no offsets accessors with no data
     files.files["face.gltf"] = slash::test::face().gltf();
     const auto loaded = load(files, "face.gltf");
     REQUIRE_MESSAGE(loaded.ok(), error_of(loaded));
-    // A second surface of the mesh has none of the mesh's shapes, and a third has them with
-    // normal and tangent offsets that are all zero.
     scene3d::Model model = loaded.value();
     scene3d::ModelSurface bare = model.meshes.at(0).surfaces.at(0);
     bare.blend_shapes.clear();
@@ -2006,7 +1887,6 @@ TEST_CASE("write_gltf gives morph targets with no offsets accessors with no data
     REQUIRE_MESSAGE(written.ok(), error_of(written));
     const auto document = json::parse(written.value());
     REQUIRE(document.ok());
-    // What a key of an object holds (const values have no operator[]).
     const auto at = [](const json::Value& value, std::string_view key) -> const json::Value& {
         const json::Value* found = value.find(key);
         REQUIRE(found != nullptr);
@@ -2033,9 +1913,7 @@ TEST_CASE("write_gltf gives morph targets with no offsets accessors with no data
         CHECK(at(accessor, "min").as_array().size() == 3);
         CHECK(at(accessor, "max").as_array().size() == 3);
     }
-    // Both zero targets share one accessor.
     CHECK(at(empty[0], "POSITION").as_int() == at(empty[1], "POSITION").as_int());
-    // Zero normal and tangent offsets share one accessor with no data too.
     const json::Array& unturned = at(primitives[2], "targets").as_array();
     REQUIRE(unturned.size() == 2);
     const std::int64_t zero_offsets = at(unturned[0], "NORMAL").as_int();
@@ -2049,7 +1927,6 @@ TEST_CASE("write_gltf gives morph targets with no offsets accessors with no data
     CHECK(offsets.find("bufferView") == nullptr);
     CHECK(at(offsets, "count").as_int() == static_cast<std::int64_t>(still.vertices.size()));
 
-    // Read back, the shaped surface has its offsets and the other zeros.
     files.files["copy.gltf"] = written.value();
     const auto copy = load(files, "copy.gltf");
     REQUIRE_MESSAGE(copy.ok(), error_of(copy));
@@ -2067,7 +1944,6 @@ TEST_CASE("write_gltf gives morph targets with no offsets accessors with no data
         for (const std::array<float, 3>& offset : mesh.surfaces[1].blend_shapes[k].positions) {
             CHECK(near(offset, std::array<float, 3>{0.0F, 0.0F, 0.0F}));
         }
-        // The zero normal and tangent offsets read back as zeros, one a vertex.
         REQUIRE(mesh.surfaces[2].blend_shapes.size() == 2);
         const scene3d::SurfaceBlendShape& read = mesh.surfaces[2].blend_shapes[k];
         CHECK(read.normals.size() == mesh.surfaces[2].vertices.size());
@@ -2095,14 +1971,12 @@ TEST_CASE("Model3D's blend shapes and animations move the vertices of the model 
         REQUIRE_MESSAGE(captured.ok(), error_of(captured));
         return pixel(captured.value().image, x, y);
     };
-    // At rest the quad spans pixels 18 to 46; smiling, its top reaches past pixel 10.
     CHECK(at(32, 10) == kBackground);
     CHECK(at(50, 32) == kBackground);
     scene.world.ecs().get<world::Model3D>(face).blend_shapes["smile"] = 1.0F;
     CHECK(at(32, 10) != kBackground);
     CHECK(at(50, 32) == kBackground);
 
-    // The model's animation moves both, from the entity's weights.
     scene.world.ecs().get<world::Model3D>(face).blend_shapes.clear();
     world::Animator talk;
     talk.library = "models/face.gltf";
@@ -2115,7 +1989,6 @@ TEST_CASE("Model3D's blend shapes and animations move the vertices of the model 
     scene.world.ecs().get<world::Animator>(face).time = 0.0;
     CHECK(at(32, 10) == kBackground);
 
-    // An animation file's value track sets the entity's weight by name.
     scene.world.ecs().remove<world::Animator>(face);
     scene.files.files["anim/face.anim.json"] = R"({"format": 1, "animations": {
         "grin": {"length": 1, "tracks": [{"path": "Model3D/blend_shapes/smile",
@@ -2142,7 +2015,6 @@ TEST_CASE("animation files play a model's animations with tracks of their own") 
         }
     });
     scene.files.files["models/arm.gltf"] = slash::test::arm().gltf();
-    // Its length and loop come from the model's animation; its event is its own.
     scene.files.files["anim/arm.anim.json"] = R"({"format": 1, "animations": {
         "idle": {"from": {"model": "models/arm.gltf", "animation": "Idle-loop"},
                  "tracks": [{"event": "breath", "keys": [{"time": 0.5}]}]},
@@ -2155,7 +2027,7 @@ TEST_CASE("animation files play a model's animations with tracks of their own") 
         scene.world.step(1.0 / 60.0);
     }
     const auto& player = scene.world.ecs().get<world::Animator>(arm);
-    CHECK(player.playing); // it loops, as Idle-loop does
+    CHECK(player.playing);
     CHECK(player.time == doctest::Approx(0.5));
     CHECK(events == std::vector<std::string>{"breath", "breath"});
     const auto playing = scene3d::clips(scene.world, arm);
@@ -2164,7 +2036,6 @@ TEST_CASE("animation files play a model's animations with tracks of their own") 
     CHECK(playing[0].animation == "Idle-loop");
     CHECK(playing[0].time == doctest::Approx(0.5));
 
-    // Scenes are checked against the model's animations.
     const json::Value doc = parse(R"({"format": 1, "entities": {
         "a": {"components": {"Animator": {"library": "models/arm.gltf",
                                                  "animation": "Bnd"}}},
@@ -2191,8 +2062,6 @@ TEST_CASE("node tracks in animation files move the nodes of the model the entity
     Scene scene;
     slash::animation::install(scene.world, scene.assets);
     scene.files.files["models/arm.gltf"] = slash::test::arm().gltf();
-    // Lower turns a quarter turn about z over a second, as the model's Bend does, while Upper
-    // stands half a unit up, then drops back.
     scene.files.files["anim/arm.anim.json"] = R"({"format": 1, "animations": {
         "bend": {"length": 1, "tracks": [
             {"node": "Lower", "property": "rotation",
@@ -2235,7 +2104,7 @@ TEST_CASE("node tracks in animation files move the nodes of the model the entity
     const auto l = static_cast<std::size_t>(lower);
     CHECK(near(bent[l].rotation.z, bend[l].rotation.z));
     CHECK(near(bent[l].rotation.w, bend[l].rotation.w));
-    CHECK(near(bent[l].position, {0.0F, 1.0F, 0.0F})); // untouched, at rest
+    CHECK(near(bent[l].position, {0.0F, 1.0F, 0.0F}));
     CHECK(near(bent[u].position, {0.0F, 0.5F, 0.0F}));
     for (int tick = 0; tick < 30; ++tick) {
         scene.world.step(1.0 / 60.0);
@@ -2243,7 +2112,6 @@ TEST_CASE("node tracks in animation files move the nodes of the model the entity
     const auto later = pose_at(scene3d::clips(scene.world, arm));
     CHECK(near(later[u].position, {0.0F, 0.0F, 0.0F}));
 
-    // Scenes are checked against the model the entity draws.
     scene.files.files["anim/typo.anim.json"] = R"({"format": 1, "animations": {
         "wave": {"length": 1, "tracks": [{"node": "Lowr", "property": "scale",
                                           "keys": [{"time": 0, "value": [1, 1, 1]}]}]}}})";
@@ -2269,7 +2137,6 @@ TEST_CASE("node tracks in animation files move the nodes of the model the entity
 }
 
 TEST_CASE("cleanup_model stands a model up at its size and budget, and write_glb keeps it whole") {
-    // A lamp modeled with z up: a shade of some two thousand triangles on a post along z.
     MemoryFiles files;
     files.files["props/lamp.model.json"] = R"({"format": 1, "parts": [
         {"name": "shade", "shape": "sphere", "radius": 0.2, "rings": 24, "radial_segments": 48},
@@ -2287,11 +2154,9 @@ TEST_CASE("cleanup_model stands a model up at its size and budget, and write_glb
     CHECK(report.value().triangles_before > 2000);
     CHECK(report.value().triangles <= 300);
     CHECK(report.value().triangles > 100);
-    // Up along y, twice as large, standing on the ground at the origin.
     const scene3d::Bounds after = scene3d::bounds(model);
     CHECK(std::abs(after.min.y) < 1e-4F);
     CHECK(std::abs(after.max.y - 2.4F) < 1e-4F);
-    // The simplified shade is a little narrower than the sphere was.
     CHECK(std::abs(after.max.x - 0.4F) < 0.01F);
     CHECK(std::abs(after.min.x + 0.4F) < 0.01F);
     CHECK(std::abs(after.max.z + after.min.z) < 1e-4F);
@@ -2301,7 +2166,6 @@ TEST_CASE("cleanup_model stands a model up at its size and budget, and write_glb
         }
     }
 
-    // A .glb file reads back as the same model.
     auto glb = scene3d::write_glb(model, "props/lamp.glb", files.reader());
     REQUIRE_MESSAGE(glb.ok(), error_of(glb));
     CHECK(glb.value().starts_with("glTF"));
@@ -2313,8 +2177,6 @@ TEST_CASE("cleanup_model stands a model up at its size and budget, and write_glb
     CHECK(near(read.min, after.min));
     CHECK(near(read.max, after.max));
 
-    // A surface with one texture coordinate everywhere is unwrapped; up it doesn't know, a
-    // budget it can't reach and skinned models are refused.
     scene3d::Model plain;
     plain.meshes.push_back({.name = "Card", .surfaces = {}});
     scene3d::ModelSurface card;
@@ -2344,8 +2206,6 @@ TEST_CASE("cleanup_model stands a model up at its size and budget, and write_glb
 }
 
 TEST_CASE("collision import hints give a model collision, which write_glb keeps") {
-    // A yard: a floor that only collides, a crate that collides as its convex hull and a post
-    // that only draws.
     MemoryFiles files;
     files.files["yard.obj"] = R"(o Floor-colonly
 v -2 0 -2
@@ -2401,7 +2261,6 @@ f 13 14 15
         CHECK(crate.convex);
         CHECK(crate.points.size() == 8);
         CHECK(crate.indices.size() == 36);
-        // The hull's faces wind, clockwise seen from outside.
         for (std::size_t i = 0; i + 2 < crate.indices.size(); i += 3) {
             const Vec3 a = crate.points[crate.indices[i]];
             const Vec3 b = crate.points[crate.indices[i + 1]];
@@ -2426,8 +2285,6 @@ f 13 14 15
     REQUIRE_MESSAGE(loaded.ok(), error_of(loaded));
     check(loaded.value());
 
-    // Written out, the floor's node takes "-colonly" and the crate's "-convcol", so the model
-    // reads back the same.
     auto glb = scene3d::write_glb(loaded.value(), "yard.glb", files.reader());
     REQUIRE_MESSAGE(glb.ok(), error_of(glb));
     files.files["yard.glb"] = glb.value();
@@ -2436,7 +2293,6 @@ f 13 14 15
     check(back.value());
     CHECK(back.value().collision[0].node_index >= 0);
     CHECK(back.value().collision[1].node_index >= 0);
-    // Written again, the collision goes back on the nodes it came from.
     auto again = scene3d::write_glb(back.value(), "again.glb", files.reader());
     REQUIRE_MESSAGE(again.ok(), error_of(again));
     files.files["again.glb"] = again.value();
@@ -2445,7 +2301,6 @@ f 13 14 15
     check(twice.value());
     CHECK(twice.value().nodes.size() == back.value().nodes.size());
 
-    // Hints in any case, after Blender's numbers, with "$" anywhere, and on nodes.
     scene3d::Model hinted;
     hinted.meshes.push_back(loaded.value().meshes[0]);
     for (const std::string_view name :
@@ -2462,7 +2317,6 @@ f 13 14 15
 }
 
 TEST_CASE("generate_collision makes a model's trimesh, convex hull or convex decomposition") {
-    // Two crates a little apart, and a flat card.
     MemoryFiles files;
     files.files["crates.model.json"] = R"({"format": 1, "parts": [
         {"name": "left", "shape": "box", "size": [1, 1, 1]},
@@ -2478,8 +2332,6 @@ TEST_CASE("generate_collision makes a model's trimesh, convex hull or convex dec
     CHECK_FALSE(trimesh.collision[0].convex);
     CHECK(trimesh.collision[0].indices.size() / 3 == scene3d::summarize(trimesh).triangles);
 
-    // One hull round both crates: the four corners of the floor they stand on, and the top
-    // corners of the left crate and the taller right one.
     scene3d::Model convex = loaded.value();
     made = scene3d::generate_collision(convex, "convex");
     REQUIRE_MESSAGE(made.ok(), error_of(made));
@@ -2488,7 +2340,6 @@ TEST_CASE("generate_collision makes a model's trimesh, convex hull or convex dec
     CHECK(convex.collision[0].node == "collision");
     CHECK(convex.collision[0].points.size() == 10);
 
-    // V-HACD splits them apart, each hull small and inside the model, and the same every time.
     scene3d::Model split = loaded.value();
     made = scene3d::generate_collision(split, "decompose", {.max_hulls = 8});
     REQUIRE_MESSAGE(made.ok(), error_of(made));
@@ -2510,7 +2361,6 @@ TEST_CASE("generate_collision makes a model's trimesh, convex hull or convex dec
             low = std::min<slash::real_t>(low, point.x);
             high = std::max<slash::real_t>(high, point.x);
         }
-        // No hull spans the gap between the crates.
         CHECK((high < 1.0F || low > 2.0F));
         (high < 1.0F ? left : right) += 1.0F;
     }
@@ -2524,7 +2374,6 @@ TEST_CASE("generate_collision makes a model's trimesh, convex hull or convex dec
         CHECK(repeat.collision[i].indices == split.collision[i].indices);
     }
 
-    // cleanup_model makes it last, after sizing; collision it has moves with the model.
     scene3d::Model sized = convex;
     auto report = scene3d::cleanup_model(sized, {.scale = 2.0F});
     REQUIRE_MESSAGE(report.ok(), error_of(report));
@@ -2535,7 +2384,6 @@ TEST_CASE("generate_collision makes a model's trimesh, convex hull or convex dec
     CHECK(report.value().collision == 1);
     CHECK(near(scene3d::bounds(cleaned).max.y, box.max.y * 2.0F));
 
-    // A flat card has no hull, and kinds it doesn't know are refused.
     scene3d::Model card;
     card.meshes.push_back({.name = "Card", .surfaces = {}});
     scene3d::ModelSurface surface;
@@ -2556,9 +2404,6 @@ TEST_CASE("generate_collision makes a model's trimesh, convex hull or convex dec
 
 namespace {
 
-// A cube one meter across whose faces each sample a 32 by 32 cell of a 96 by 64 texture (three
-// cells across, two down), painted with a gray checkered albedo lit by light that came from
-// light_from: an ambient part and a directional one, as a scan or a generator bakes it in.
 struct LitCube {
     std::string obj;
     std::string mtl = "newmtl Paint\nKd 1 1 1\nmap_Kd paint.png\n";
@@ -2598,7 +2443,6 @@ LitCube lit_cube(std::array<float, 3> light_from) {
     obj = "mtllib cube.mtl\nusemtl Paint\n";
     for (std::size_t f = 0; f < kCubeFaces.size(); ++f) {
         const auto& n = kCubeFaces[f];
-        // Two axes across the face, so its corners go round it.
         std::array<float, 3> a{n[1] != 0 ? 1.0F : 0.0F, n[1] == 0 ? 1.0F : 0.0F, 0.0F};
         if (n[2] != 0) {
             a = {1.0F, 0.0F, 0.0F};
@@ -2612,7 +2456,6 @@ LitCube lit_cube(std::array<float, 3> light_from) {
             obj += "v " + std::to_string((n[0] + (a[0] * c[0]) + (b[0] * c[1])) * 0.5F) + " " +
                    std::to_string((n[1] + (a[1] * c[0]) + (b[1] * c[1])) * 0.5F) + " " +
                    std::to_string((n[2] + (a[2] * c[0]) + (b[2] * c[1])) * 0.5F) + "\n";
-            // OBJ's v runs up the image, so the texture's rows are turned over.
             obj += "vt " + std::to_string(u0 + ((c[0] + 1.0F) / 6.0F)) + " " +
                    std::to_string(1.0F - (v0 + ((c[1] + 1.0F) / 4.0F))) + "\n";
         }
@@ -2641,8 +2484,6 @@ LitCube lit_cube(std::array<float, 3> light_from) {
     return cube;
 }
 
-// The average linear value of a face's cell, away from its edges, and of its light and dark
-// checks there.
 struct FaceLight {
     float mean = 0.0F;
     float light = 0.0F;
@@ -2683,7 +2524,7 @@ float spread(const render::Image& image) {
     return most / least;
 }
 
-} // namespace
+}
 
 TEST_CASE("delight_textures takes the light baked into a model's albedo out of it") {
     const std::array<float, 3> from{0.3F, 1.0F, 0.2F};
@@ -2708,7 +2549,6 @@ TEST_CASE("delight_textures takes the light baked into a model's albedo out of i
     const float length = std::sqrt((from[0] * from[0]) + (from[1] * from[1]) + (from[2] * from[2]));
     const Vec3 light = *report.value().light;
     CHECK(((light.x * from[0]) + (light.y * from[1]) + (light.z * from[2])) / length > 0.99F);
-    // The image is inside the model now, its faces lit alike and its checks kept.
     const scene3d::ModelImage& image =
         delit.images[static_cast<std::size_t>(delit.materials[0].albedo_image)];
     CHECK(image.path.empty());
@@ -2717,7 +2557,6 @@ TEST_CASE("delight_textures takes the light baked into a model's albedo out of i
         const FaceLight face = face_light(image.image, f);
         CHECK(face.light / face.dark == doctest::Approx(0.55F / 0.45F).epsilon(0.03));
     }
-    // The light's average stays, so the albedo is as bright as it was overall.
     float before = 0.0F;
     float after = 0.0F;
     for (std::size_t f = 0; f < kCubeFaces.size(); ++f) {
@@ -2726,7 +2565,6 @@ TEST_CASE("delight_textures takes the light baked into a model's albedo out of i
     }
     CHECK(after == doctest::Approx(before).epsilon(0.05));
 
-    // Again, the same texels; at half strength, half the way.
     scene3d::Model again = model.value();
     REQUIRE(scene3d::delight_textures(again, files.reader()).ok());
     CHECK(again.images[static_cast<std::size_t>(again.materials[0].albedo_image)].image.pixels ==
@@ -2738,7 +2576,6 @@ TEST_CASE("delight_textures takes the light baked into a model's albedo out of i
     CHECK(half_spread > 1.1F);
     CHECK(half_spread < spread(cube.texture));
 
-    // Through cleanup_model, before the turn moves the light with the model.
     scene3d::Model cleaned = model.value();
     auto cleanup =
         scene3d::cleanup_model(cleaned, {.up = "z", .delight = 1.0F, .read = files.reader()});
@@ -2747,7 +2584,6 @@ TEST_CASE("delight_textures takes the light baked into a model's albedo out of i
     REQUIRE(cleanup.value().light.has_value());
     CHECK(cleanup.value().light->z < -0.9F);
 
-    // A texture it can't read is an error that names it.
     MemoryFiles missing = files;
     scene3d::Model unread = model.value();
     missing.files.erase("props/paint.png");
@@ -2757,7 +2593,6 @@ TEST_CASE("delight_textures takes the light baked into a model's albedo out of i
 }
 
 TEST_CASE("delight_textures leaves a texture lit evenly, or on surfaces facing one way, alone") {
-    // An evenly lit cube: no light from a side, and the same texels.
     const LitCube even = [] {
         LitCube cube = lit_cube({0.0F, 1.0F, 0.0F});
         for (std::size_t i = 0; i < cube.texture.pixels.size(); i += 4) {
@@ -2779,7 +2614,6 @@ TEST_CASE("delight_textures leaves a texture lit evenly, or on surfaces facing o
               .images[static_cast<std::size_t>(model.value().materials[0].albedo_image)]
               .image.pixels == even.texture.pixels);
 
-    // No textures, nothing to do; strength 0 does nothing either.
     MemoryFiles plain;
     plain.files["box.obj"] = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
     auto box = load(plain, "box.obj");
@@ -2790,8 +2624,6 @@ TEST_CASE("delight_textures leaves a texture lit evenly, or on surfaces facing o
 }
 
 TEST_CASE("delight_textures counts the shade of a model's own corners as baked light") {
-    // A floor and the wall at its edge, painted one gray: as if nothing shaded the corner, so
-    // taking the corner's occlusion out brightens the floor beside the wall.
     MemoryFiles files;
     files.files["corner.obj"] = R"(mtllib corner.mtl
 usemtl Paint
@@ -2835,12 +2667,10 @@ f 5/5/2 6/6/2 7/7/2 8/8/2
     const auto at = [&out](std::uint32_t x, std::uint32_t y) {
         return out.pixels[((static_cast<std::size_t>(y) * out.width) + x) * 4];
     };
-    // The floor is the image's left half, the wall at its left edge.
     CHECK(at(1, 16) > at(30, 16) + 10);
 }
 
 TEST_CASE("check_geometry finds holes, triangles with no area and texel density") {
-    // A cube a meter across, as quads over shared corners, and the same with its top left off.
     const std::string corners = "v -0.5 -0.5 -0.5\nv 0.5 -0.5 -0.5\nv 0.5 0.5 -0.5\n"
                                 "v -0.5 0.5 -0.5\nv -0.5 -0.5 0.5\nv 0.5 -0.5 0.5\n"
                                 "v 0.5 0.5 0.5\nv -0.5 0.5 0.5\n";
@@ -2848,7 +2678,6 @@ TEST_CASE("check_geometry finds holes, triangles with no area and texel density"
     MemoryFiles files;
     files.files["closed.obj"] = corners + sides + "f 4 8 7 3\n";
     files.files["open.obj"] = corners + sides;
-    // A face with a corner given twice draws nothing.
     files.files["flat.obj"] = corners + sides + "f 4 8 7 3\nf 1 1 2\n";
 
     auto closed = load(files, "closed.obj");
@@ -2874,8 +2703,6 @@ TEST_CASE("check_geometry finds holes, triangles with no area and texel density"
     CHECK(report.value().degenerate == 1);
     CHECK(report.value().holes == 0);
 
-    // Each face of the lit cube covers a sixth of a 96 by 64 texture: 1024 texels a square
-    // meter, 32 a meter, read from the file the model names.
     const LitCube cube = lit_cube({0.0F, 1.0F, 0.0F});
     files.files["props/cube.obj"] = cube.obj;
     files.files["props/cube.mtl"] = cube.mtl;
@@ -2886,7 +2713,6 @@ TEST_CASE("check_geometry finds holes, triangles with no area and texel density"
     REQUIRE(report.ok());
     REQUIRE(report.value().texel_density.has_value());
     CHECK(*report.value().texel_density == doctest::Approx(32.0F).epsilon(0.01));
-    // The lit cube's faces have corners of their own, but they meet at the same places.
     CHECK(report.value().holes == 0);
 
     files.files.erase("props/paint.png");
@@ -2900,13 +2726,11 @@ TEST_CASE("cubic spline animations with endless key times bake a bounded number 
     constexpr float kEndless = std::numeric_limits<float>::infinity();
     slash::test::Gltf gltf = slash::test::face();
 
-    // The morph target weights channel becomes a cubic spline whose last key is never reached.
     json::Value& weights = gltf.document["animations"].as_array()[0]["samplers"].as_array()[0];
     weights["interpolation"] = "CUBICSPLINE";
     weights["input"] = gltf.floats({0.0F, kEndless}, "SCALAR");
     weights["output"] = gltf.floats(std::vector<float>(12, 0.5F), "SCALAR");
 
-    // So does a translation channel of the node.
     json::Value sampler;
     sampler["interpolation"] = "CUBICSPLINE";
     sampler["input"] = gltf.floats({0.0F, 1.0e10F}, "SCALAR");
@@ -2947,7 +2771,6 @@ TEST_CASE(
     REQUIRE(model.meshes[0].surfaces.size() == 1);
     scene3d::ModelSurface& ball = model.meshes[0].surfaces[0];
     REQUIRE(ball.indices.size() / 3 > 1000);
-    // A blend shape whose offsets say which vertex they belong to.
     scene3d::SurfaceBlendShape shape;
     for (const render::Vertex3D& vertex : ball.vertices) {
         shape.positions.push_back(vertex.position);
@@ -2957,8 +2780,6 @@ TEST_CASE(
     ball.blend_shapes.push_back(std::move(shape));
     model.meshes[0].blend_shapes.push_back("shape");
     model.meshes[0].blend_weights.push_back(0.0F);
-    // Single triangles that can't get any smaller, so the first pass is left over the budget and
-    // the surfaces are simplified again.
     for (int i = 0; i < 40; ++i) {
         scene3d::ModelSurface triangle;
         for (const auto& [x, y] :

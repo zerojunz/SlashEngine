@@ -57,7 +57,7 @@ struct Follow {
 };
 SLASH_COMPONENT(Follow, target, mode)
 
-} // namespace cmdtest
+}
 
 namespace json = slash::json;
 namespace world = slash::world;
@@ -113,7 +113,7 @@ bool contains(std::string_view text, std::string_view part) {
     return text.find(part) != std::string_view::npos;
 }
 
-} // namespace
+}
 
 TEST_CASE("the registry keeps commands sorted by name") {
     Engine engine;
@@ -175,7 +175,6 @@ TEST_CASE("params are checked against the command's schema") {
         engine.fails("step", R"({"ticks": 0, "tick_seconds": -1})", command::code::kInvalidParams);
     CHECK(reply.data.find("errors")->size() == 2);
 
-    // Null params count as an empty object.
     CHECK(engine.session->call("history.get", json::Value()).ok);
 }
 
@@ -337,7 +336,6 @@ TEST_CASE("undo and redo walk the history") {
     engine.ok("entity.destroy", R"({"id": "player"})");
     CHECK(engine.session->redo_labels().empty());
 
-    // Reads leave no history.
     engine.ok("world.query");
     CHECK(engine.session->undo_labels().size() == 2);
 }
@@ -381,7 +379,6 @@ TEST_CASE("batch runs commands as one all-or-nothing step") {
     engine.ok("undo");
     CHECK(engine.session->world().size() == 0);
 
-    // Read-only batches leave no history.
     engine.ok("batch", R"({"commands": [{"command": "world.query"}]})");
     CHECK(engine.session->undo_labels().empty());
 
@@ -426,14 +423,12 @@ TEST_CASE("dry runs report what would change and change nothing") {
     CHECK(engine.scene() == before);
     CHECK(engine.session->undo_labels() == history);
 
-    // The next generated ID and the tick counter are as if the dry runs never happened.
     CHECK(engine.ok("entity.create").find("id")->as_string() == "entity_1");
     CHECK(engine.ok("step", R"({"ticks": 5, "dry_run": true})")
               .find("result")
               ->find("tick")
               ->as_int() == 5);
     CHECK(engine.ok("step").find("tick")->as_int() == 1);
-    // The tick's gameplay code saw the entities made for real, and nothing the dry runs did.
     std::vector<std::string> events;
     for (const slash::world::Event& event : engine.session->world().events()) {
         events.push_back(event.kind + " " + event.id);
@@ -444,19 +439,16 @@ TEST_CASE("dry runs report what would change and change nothing") {
     engine.ok("step");
     CHECK(engine.session->world().events().empty());
 
-    // Replacing the scene: everything would go, and the undo history stays.
     CHECK(*engine.ok("scene.new", R"({"dry_run": true})").find("changes") ==
           parse(R"({"removed": ["enemy", "entity_1", "player"]})"));
     CHECK(engine.scene().size() == 3);
     CHECK(engine.session->undo_labels().size() == history.size() + 3);
 
-    // Errors are reported as usual, and dry_run false is an ordinary call.
     engine.fails("entity.destroy", R"({"id": "nobody", "dry_run": true})",
                  command::code::kNotFound);
     engine.ok("entity.destroy", R"({"id": "enemy", "dry_run": false})");
     CHECK(engine.scene().find("enemy") == nullptr);
 
-    // dry_run goes on the batch, and only commands that change the world take it.
     const command::Reply nested = engine.fails(
         "batch", R"({"commands": [{"command": "entity.create", "params": {"dry_run": true}}]})",
         command::code::kInvalidParams);
@@ -495,7 +487,6 @@ TEST_CASE("world snapshots show what changed and restore it") {
     CHECK(typo.message == "/name: no snapshot is named \"moev\"; did you mean \"moved\"?");
     CHECK(typo.data.find("path")->as_string() == "/name");
 
-    // A dry run shows what restoring would change; restoring is one undo step.
     CHECK(*engine.ok("world.restore", R"({"dry_run": true})").find("changes") ==
           engine.ok("world.diff", R"({"from": "moved", "to": "default"})"));
     CHECK(engine.ok("world.restore") == parse(R"({"restored": "default", "entities": 1})"));
@@ -518,15 +509,13 @@ TEST_CASE("events.subscribe queues entity, command and game events") {
     engine.ok("entity.create", R"({"id": "coin", "components": {"Transform2D": {}}})");
     engine.ok("entity.create", R"({"id": "wall"})");
     engine.ok("component.set", R"({"id": "coin", "components": {"Transform2D": {"rotation": 1}}})");
-    // Gameplay code emits its own events.
-    engine.session->world().add_system("pickup", [](world::World& w, double /*seconds*/) {
+    engine.session->world().add_system("pickup", [](world::World& w, double ) {
         if (const entt::entity coin = w.find("coin"); coin != entt::null) {
             w.emit("coin_collected", "coin", parse(R"({"value": 5})"));
             w.destroy(coin);
         }
     });
     engine.ok("step");
-    // Failed commands and dry runs change nothing, so they queue nothing.
     engine.fails("entity.create", R"({"id": "wall"})", command::code::kInvalidArgument);
     engine.ok("entity.create", R"({"id": "ghost", "dry_run": true})");
 
@@ -545,14 +534,12 @@ TEST_CASE("events.subscribe queues entity, command and game events") {
         {"seq": 8, "tick": 1, "kind": "command", "command": "step",
          "changes": {"removed": ["coin"]}}
     ]})"));
-    // The filtered subscription saw only the coin coming and going.
     const json::Value coin = engine.ok("events.read", R"({"subscription": "events_2"})");
     REQUIRE(coin.find("events")->as_array().size() == 2);
     CHECK(coin.find("events")->as_array()[1] ==
           parse(R"({"seq": 7, "tick": 0, "kind": "entity.destroyed", "id": "coin"})"));
     CHECK(engine.ok("events.read", R"({"subscription": "events_1"})").find("events")->size() == 0);
 
-    // Undo reports what it put back; a new scene reports one change, not every entity.
     engine.ok("undo");
     engine.ok("scene.new");
     const json::Value later =
@@ -565,7 +552,6 @@ TEST_CASE("events.subscribe queues entity, command and game events") {
           parse(R"([{"seq": 10, "tick": 1, "kind": "command", "command": "scene.new",
               "changes": {"removed": ["coin", "wall"]}}])"));
 
-    // A full queue drops the oldest events and says how many.
     const std::string created = engine.ok("events.subscribe", R"({"kinds": ["entity.created"]})")
                                     .find("subscription")
                                     ->as_string();
@@ -623,7 +609,6 @@ TEST_CASE("paths stay inside the project folder") {
     }
     CHECK_FALSE(session.resolve_path("").ok());
     CHECK(session.resolve_path("a..b/c.scene.json").ok());
-    // Windows opens a device for these names, so no project uses them.
     CHECK(session.resolve_path("levels/aux.scene.json").error().code ==
           slash::ErrorCode::InvalidArgument);
     const command::Reply saved = engine.fails("scene.save", R"({"path": "levels/aux.scene.json"})",
@@ -673,7 +658,6 @@ TEST_CASE("scenes save to and open from the project folder") {
 
     engine.fails("scene.open", R"({"path": "missing.scene.json"})", command::code::kNotFound);
 
-    // --scene opens a file that exists, or starts a new scene that saves there.
     CHECK(command::open_or_new_scene(*engine.session, "levels/two.scene.json").ok);
     CHECK(command::open_or_new_scene(*engine.session, "levels/three.scene.json").ok);
     CHECK(engine.session->scene_path() == "levels/three.scene.json");
@@ -688,7 +672,6 @@ TEST_CASE("entities instance scenes, which bring their entities") {
     options.project_root = root;
     Engine engine(options);
 
-    // A player scene, saved with the entity its instances become.
     engine.ok("scene.new", R"({"path": "player.scene.json"})");
     engine.ok("entity.create", R"({"id": "sprite", "components": {
         "Transform2D": {"position": [0, -8]}}})");
@@ -713,7 +696,6 @@ TEST_CASE("entities instance scenes, which bring their entities") {
                  "components": {"Transform2D": {"position": [10.0, 0.0]}}},
         "hero/sprite": {"components": {"Transform2D": {"position": [0.0, -10.0]}}}})"));
 
-    // IDs with '/' belong to instances, and prefab files hold entities of a scene's own.
     engine.fails("entity.create", R"({"id": "hero/hat"})", command::code::kInvalidArgument);
     engine.fails("prefab.save", R"({"id": "hero", "path": "hero.prefab.json"})",
                  command::code::kInvalidArgument);
@@ -721,7 +703,6 @@ TEST_CASE("entities instance scenes, which bring their entities") {
                  command::code::kInvalidArgument);
     engine.fails("scene.save", R"({"root": "hero/sprite"})", command::code::kInvalidArgument);
 
-    // Editing the scene file updates the instance before the next command.
     REQUIRE(slash::platform::write_file(root + "/player.scene.json", R"({"format": 1,
         "root": "player", "entities": {
             "player": {"components": {"Transform2D": {"children": ["sprite", "shadow"]}}},
@@ -731,7 +712,6 @@ TEST_CASE("entities instance scenes, which bring their entities") {
     CHECK(*engine.ok("world.query", R"({"with": ["Transform2D"]})").find("entities") ==
           parse(R"(["hero", "hero/shadow", "hero/sprite"])"));
 
-    // Destroying the instance takes what it brought; undo puts it all back.
     const json::Value destroyed = engine.ok("entity.destroy", R"({"id": "hero"})");
     CHECK(destroyed ==
           parse(R"({"destroyed": "hero", "descendants": ["hero/sprite", "hero/shadow"]})"));
@@ -769,8 +749,6 @@ TEST_CASE("entities extend prefabs, and prefab.save writes them") {
     CHECK(*missing.data.find("path") == "/extends");
     CHECK((engine.session->world().find("x") == entt::null));
 
-    // Editing a prefab file updates its instances before the next command, keeping their
-    // overrides: grunt keeps its own current health and loses the Transform2D the prefab dropped.
     REQUIRE(slash::platform::write_file(root + "/prefabs/enemy.prefab.json",
                                         R"({"format": 1, "components": {
                                             "Health": {"current": 80, "max": 80}}})")
@@ -783,7 +761,6 @@ TEST_CASE("entities extend prefabs, and prefab.save writes them") {
     CHECK(engine.ok("entity.get", R"({"id": "grunt", "omit_defaults": true})") == reloaded);
     CHECK(engine.scene().find("grunt")->find("components")->size() == 1);
 
-    // Undo restores instances with the prefab they had, without reading the file.
     std::filesystem::remove(root + "/prefabs/enemy.prefab.json");
     engine.ok("entity.destroy", R"({"id": "grunt"})");
     engine.ok("undo");
@@ -794,7 +771,6 @@ TEST_CASE("entities extend prefabs, and prefab.save writes them") {
         "components": {"Health": {"max": 60}}})");
     CHECK(*dry.find("changes") == parse(R"({"changed": {"grunt": {"Health": {"max": 60.0}}}})"));
 
-    // prefab.save writes an entity as a prefab, and later commands read it.
     engine.ok("entity.create", R"({"id": "crate", "components": {"Health": {"max": 5}}})");
     CHECK(engine.ok("prefab.save", R"({"id": "crate", "path": "prefabs/crate.prefab.json"})") ==
           parse(R"({"path": "prefabs/crate.prefab.json", "components": ["Health"]})"));
@@ -811,8 +787,6 @@ TEST_CASE("entities extend prefabs, and prefab.save writes them") {
           parse(R"({"id": "crate_2", "extends": "prefabs/crate.prefab.json",
                     "components": {"Health": {"current": 100.0, "max": 9.0}}})"));
 
-    // In a dry run, file-writing commands write nothing, but the rest of the batch sees the
-    // prefab.
     const json::Value dry_batch = engine.ok("batch", R"({"dry_run": true, "commands": [
         {"command": "prefab.save", "params": {"id": "crate", "path": "prefabs/box.prefab.json"}},
         {"command": "entity.create", "params": {"id": "box", "extends": "prefabs/box.prefab.json"}},
@@ -822,7 +796,6 @@ TEST_CASE("entities extend prefabs, and prefab.save writes them") {
     CHECK_FALSE(std::filesystem::exists(root + "/prefabs/box.prefab.json"));
     CHECK_FALSE(std::filesystem::exists(root + "/dry.scene.json"));
 
-    // A prefab cannot extend itself.
     const auto loop =
         engine.fails("prefab.save", R"({"id": "crate_2", "path": "prefabs/crate.prefab.json"})",
                      command::code::kInvalidArgument);
@@ -832,7 +805,6 @@ TEST_CASE("entities extend prefabs, and prefab.save writes them") {
     engine.fails("prefab.save", R"({"id": "crate", "path": "../crate.prefab.json"})",
                  command::code::kPermissionDenied);
 
-    // Scenes save overrides only and open with their prefabs.
     engine.ok("entity.destroy", R"({"id": "grunt"})");
     engine.ok("entity.destroy", R"({"id": "fresh"})");
     engine.ok("scene.save", R"({"path": "main.scene.json"})");
@@ -860,7 +832,6 @@ TEST_CASE("changed files reload, and prefab instances update with their override
     options.project_root = root;
     Engine engine(options);
 
-    // Gameplay code loads assets through the session's asset store.
     auto tuning = engine.session->assets().load<json::Value>("data/tuning.json");
     REQUIRE(tuning.ok());
     engine.ok("entity.create", R"({"id": "grunt", "extends": "prefabs/enemy.prefab.json",
@@ -872,7 +843,6 @@ TEST_CASE("changed files reload, and prefab instances update with their override
                                             "Transform2D": {"rotation": 2}}})")
                 .ok());
     REQUIRE(slash::platform::write_file(root + "/data/tuning.json", R"({"speed": 70})").ok());
-    // A loaded asset says what it holds; the prefab, parsed by the entities, holds nothing.
     json::Value listed = engine.ok("asset.list");
     CHECK(listed.find("assets")->as_array().front().find("bytes")->as_int() > 0);
     listed.find("assets")->as_array().front().as_object().erase("bytes");
@@ -894,10 +864,8 @@ TEST_CASE("changed files reload, and prefab instances update with their override
          "changes": {"changed": {"grunt": {"Health": {"max": 90.0},
                                            "Transform2D": {"rotation": 2.0}}}}}
     ]})"));
-    // The reload is not an undo step: undo reverts the entity.create before it.
     CHECK(engine.session->undo_labels() == std::vector<std::string>{"entity.create"});
 
-    // A prefab that no longer loads leaves its instances as they are.
     REQUIRE(
         slash::platform::write_file(root + "/prefabs/enemy.prefab.json", "{\"format\": 1,").ok());
     const json::Value events = engine.ok("events.read", R"({"subscription": "events_1"})");
@@ -954,7 +922,6 @@ TEST_CASE("storyboard.edit writes entries, refuses stale versions and undoes") {
                      "fields": {"name": "Mira"}}]})"));
     engine.fails("storyboard.query", R"({"ids": ["character/mra"]})", command::code::kNotFound);
 
-    // Another agent's change makes a version stale; the error carries the entry as it is now.
     const auto stale = engine.fails("storyboard.edit", R"({"edits": [{"id": "character/mira",
         "version": "0000000a", "set": {"voice": "dry"}}]})",
                                     command::code::kConflict);
@@ -964,7 +931,6 @@ TEST_CASE("storyboard.edit writes entries, refuses stale versions and undoes") {
                      R"(", "set": {"home": "place/nowhere"}}]})",
                  command::code::kInvalidParams);
 
-    // A dry run, and a failed batch, write nothing.
     const std::string world_before = read("storyboard/world.json");
     const std::string journal_before = read("storyboard/journal.jsonl");
     const json::Value dry = engine.ok("storyboard.edit", R"({"dry_run": true, "edits": [
@@ -979,7 +945,6 @@ TEST_CASE("storyboard.edit writes entries, refuses stale versions and undoes") {
     CHECK(read("storyboard/world.json") == world_before);
     CHECK(read("storyboard/journal.jsonl") == journal_before);
 
-    // A batch that edits the world and the storyboard is one undo step.
     engine.ok("batch", R"({"commands": [
         {"command": "entity.create", "params": {"id": "courier"}},
         {"command": "storyboard.edit", "params": {"edits": [{"id": "place/docks",
@@ -994,7 +959,6 @@ TEST_CASE("storyboard.edit writes entries, refuses stale versions and undoes") {
     CHECK(contains(read("storyboard/world.json"), "place/docks"));
     engine.ok("undo");
 
-    // Undo of an edit that changed only files leaves the world alone, and is journaled.
     engine.ok("entity.create", R"({"id": "bystander"})");
     engine.session->clear_history();
     const json::Value voiced = engine.ok("storyboard.edit", R"({"edits": [{"id": "character/mira",
@@ -1007,7 +971,6 @@ TEST_CASE("storyboard.edit writes entries, refuses stale versions and undoes") {
     engine.ok("redo");
     CHECK(contains(read("storyboard/world.json"), R"("voice": "dry")"));
 
-    // Undo is refused, and changes nothing, once someone else changed the entry since.
     const std::string edited_elsewhere = R"({"format": 1, "entries": {
         "character/mira": {"name": "Mira", "voice": "warm", "faction": "faction/couriers"},
         "faction/couriers": {"name": "The Couriers"}}})";
@@ -1018,7 +981,6 @@ TEST_CASE("storyboard.edit writes entries, refuses stale versions and undoes") {
     CHECK(engine.session->undo_labels() == std::vector<std::string>{"storyboard.edit"});
     CHECK(voiced.find("changes")->size() == 1);
 
-    // An invalid storyboard file is reported, with every error, before any edit.
     REQUIRE(slash::platform::write_file(root + "/storyboard/story.json",
                                         R"({"format": 1, "entries": {"beat/x": {}}})")
                 .ok());
@@ -1044,7 +1006,6 @@ TEST_CASE("storyboard.brief gathers the facts a task needs and storyboard.check 
     write("scenes/roof.scene.json",
           R"({"entities": {"sign": {"components": {"StoryRef": {"ids": ["place/rooftop"]}}}},
               "format": 1})");
-    // Exports copy scenes into build/; check leaves them to the project's own copy.
     write("build/export/roof.scene.json",
           R"({"entities": {"x": {"components": {"StoryRef": {"ids": ["place/nowhere"]}}}}})");
     command::SessionOptions options;
@@ -1068,7 +1029,6 @@ TEST_CASE("storyboard.brief gathers the facts a task needs and storyboard.check 
         }
         return out;
     };
-    // A scene brings its entities' StoryRef entries and the prefabs they extend.
     const json::Value docks =
         engine.ok("storyboard.brief", R"({"scenes": ["scenes/docks.scene.json"]})");
     CHECK(ids(docks, "entries") ==
@@ -1077,7 +1037,6 @@ TEST_CASE("storyboard.brief gathers the facts a task needs and storyboard.check 
     CHECK(docks.find("seq")->as_int() == seq);
     CHECK(docks.find("changed") == nullptr);
 
-    // Entities in the open scene count the same way, and since lists what changed after a seq.
     engine.ok("scene.open", R"({"path": "scenes/docks.scene.json"})");
     const std::string rule = first.find("changes")->find("rule/one_hit")->as_string();
     engine.ok("storyboard.edit",
@@ -1100,8 +1059,6 @@ TEST_CASE("storyboard.brief gathers the facts a task needs and storyboard.check 
     CHECK(contains(unknown_errors.as_array()[1].find("message")->as_string(),
                    "did you mean \"mira\"?"));
 
-    // check reads every scene and prefab, and the open scene as it is now. Hand edits to the
-    // storyboard are checked too.
     engine.ok("component.set",
               R"({"id": "mira", "components": {"StoryRef": {"ids": ["character/mia"]}}})");
     write("storyboard/story.json", R"({"entries": {"beat/arrival": {"name": "Arrival",
@@ -1129,7 +1086,6 @@ TEST_CASE("storyboard.check holds textures to their palettes and budgets") {
     std::filesystem::remove_all(root);
     REQUIRE(slash::platform::create_directories(root + "/art/sprites").ok());
     REQUIRE(slash::platform::create_directories(root + "/build/export/art/sprites").ok());
-    // A sprite in one color, and a wide title; a copy in build/ is left to the project's own.
     const auto png = [&](const std::string& path, std::uint32_t width, std::uint32_t height,
                          std::array<std::uint8_t, 4> color) {
         render::Image image{.width = width, .height = height, .pixels = {}};
@@ -1171,7 +1127,6 @@ TEST_CASE("a file changed on disk while a command ran is not overwritten") {
     command::SessionOptions options;
     options.project_root = root;
     Engine engine(options);
-    // A command that reads a file, then finds another agent wrote it before it staged its own.
     engine.commands.add({
         .name = "test.race",
         .description = "Stages a file that changes on disk meanwhile.",
@@ -1179,7 +1134,7 @@ TEST_CASE("a file changed on disk while a command ran is not overwritten") {
         .effect = command::Effect::Edit,
         .params = parse(R"({"type": "object"})"),
         .handler =
-            [&](command::Session& session, const json::Value& /*params*/) {
+            [&](command::Session& session, const json::Value& ) {
                 REQUIRE(session.read_project_file("notes.txt").value() == "first");
                 REQUIRE(slash::platform::write_file(root + "/notes.txt", "theirs").ok());
                 REQUIRE(session.stage_file("notes.txt", "mine").ok());
@@ -1192,7 +1147,6 @@ TEST_CASE("a file changed on disk while a command ran is not overwritten") {
     CHECK(slash::platform::read_file(root + "/notes.txt").value() == "theirs");
     CHECK_FALSE(slash::platform::exists(root + "/log.txt"));
     CHECK(engine.session->undo_labels().empty());
-    // Read commands cannot stage files.
     CHECK_FALSE(engine.session->stage_file("notes.txt", "x").ok());
     std::filesystem::remove_all(root);
 }
@@ -1205,15 +1159,12 @@ TEST_CASE("a session reads the files it was given in place of the disk") {
     options.project_root = root;
     options.files = {{"a.txt", "given"}, {"b.txt", "given over the disk"}};
     Engine engine(options);
-    // Given, with no such file on the disk, and given over one that is.
     CHECK_FALSE(slash::platform::exists(root + "/a.txt"));
     CHECK(engine.session->read_project_file("a.txt").value() == "given");
     CHECK(engine.session->read_project_file("b.txt").value() == "given over the disk");
-    // A file not given comes from the disk as before, and one nowhere is absent.
     REQUIRE(slash::platform::write_file(root + "/c.txt", "disk").ok());
     CHECK(engine.session->read_project_file("c.txt").value() == "disk");
     CHECK_FALSE(engine.session->read_project_file("d.txt").value().has_value());
-    // A path outside the project is refused even where a file is given for it.
     CHECK_FALSE(engine.session->read_project_file("../a.txt").ok());
     std::filesystem::remove_all(root);
 }
@@ -1247,8 +1198,7 @@ TEST_CASE("run.until steps until entities match, or until none do") {
             "Transform2D": {}, "Health": {}}}},
         {"command": "entity.create", "params": {"id": "wall", "components": {
             "Transform2D": {"position": [0, -50]}}}}]})");
-    // The ball falls one pixel a tick and loses ten hit points a tick from tick 21 on.
-    engine.session->world().add_system("fall", [](world::World& w, double /*seconds*/) {
+    engine.session->world().add_system("fall", [](world::World& w, double ) {
         w.ecs().view<world::Transform2D, cmdtest::Health>().each(
             [&](world::Transform2D& transform, cmdtest::Health& health) {
                 transform.position.y += 1.0F;
@@ -1264,10 +1214,8 @@ TEST_CASE("run.until steps until entities match, or until none do") {
         "count": 1, "entities": ["ball"], "matched": true, "tick": 11, "ticks": 11,
         "truncated": false
     })"));
-    // A condition that already holds runs no ticks.
     CHECK(engine.ok("run.until", below_floor).find("ticks")->as_int() == 0);
 
-    // With include, the matching entities come with their components.
     CHECK(engine.ok("run.until", R"({"where": [{"component": "Health", "field": "current",
                                      "op": "<=", "value": 50}],
                                      "include": ["Health"]})") == parse(R"({
@@ -1275,19 +1223,15 @@ TEST_CASE("run.until steps until entities match, or until none do") {
         "entities": [{"id": "ball", "components": {"Health": {"current": 50.0, "max": 100.0}}}]
     })"));
 
-    // until "none" waits for the last match to go; the reply then lists no entities.
     CHECK(engine.ok("run.until", R"({"until": "none", "where": [{"component": "Health",
                                      "field": "current", "op": ">", "value": 0}]})") ==
           parse(R"({"count": 0, "entities": [], "matched": true, "tick": 30, "ticks": 5,
                     "truncated": false})"));
 
-    // The tick limit stops a condition that never holds; the reply says it did not match.
     CHECK(engine.ok("run.until", R"({"with": ["Follow"], "ticks": 7})") == parse(R"({
         "count": 0, "entities": [], "matched": false, "tick": 37, "ticks": 7, "truncated": false
     })"));
 
-    // A dry run reports where the world would be and leaves it; undo reverts a real run. The
-    // ball's hit points are below Health's minimum of 0 by now, and the world still restores.
     const json::Value dry = engine.ok("run.until", R"({"dry_run": true, "where": [
         {"component": "Transform2D", "field": "position.y", "op": ">=", "value": 40}]})");
     CHECK(dry.find("result")->find("ticks")->as_int() == 3);
@@ -1299,7 +1243,6 @@ TEST_CASE("run.until steps until entities match, or until none do") {
     engine.ok("undo");
     CHECK(engine.scene() == before);
 
-    // It needs something to wait for, and bad conditions point at the bad value.
     const command::Reply nothing =
         engine.fails("run.until", R"({"ticks": 5})", command::code::kInvalidParams);
     CHECK(contains(nothing.message, "give with, without or where"));
@@ -1316,16 +1259,9 @@ TEST_CASE("run.until steps until entities match, or until none do") {
 TEST_CASE("engine.describe lists systems in the order they run") {
     Engine engine;
     world::World& world = engine.session->world();
-    world.add_system("movement", [](world::World& /*w*/, double /*dt*/) {},
+    world.add_system("movement", [](world::World& , double ) {},
                      {.doc = "Moves things by their velocity."});
-    world.add_system("controls", [](world::World& /*w*/, double /*dt*/) {}, {.priority = -1});
-    // Every session applies input, network, HTTP replies, XR and service events first, streams the
-    // world in, counts the wind's seconds and plays animations, runs ragdolls, drives vehicles,
-    // steps 2D and 3D physics, checks synchronizers' visibility, steps navigation, runs NPCs, moves
-    // the camera and parallax, runs particles, hands over models' replies and plays sound with
-    // built-in systems that run late, subtitles last. The particle systems are threaded: the CPU
-    // ones and GpuEmitter2D's run at the same time, and GpuEmitter3D's, which loads vector fields'
-    // textures as GpuEmitter2D's loads its own, runs after them.
+    world.add_system("controls", [](world::World& , double ) {}, {.priority = -1});
     CHECK(
         *engine.ok("engine.describe").find("systems") ==
         parse(
@@ -1499,7 +1435,6 @@ TEST_CASE("engine.describe lists systems in the order they run") {
 
 TEST_CASE("play and pause set whether a running game ticks") {
     Engine plain;
-    // Sessions with no clock of their own have no play or pause; they use step.
     plain.fails("play", "{}", command::code::kMethodNotFound);
     CHECK(plain.ok("engine.describe").find("scene")->find("playing") == nullptr);
 
@@ -1524,7 +1459,6 @@ TEST_CASE("play and pause set whether a running game ticks") {
     reply = session.call("pause", json::Value());
     CHECK(reply.value == parse(R"({"playing": false, "tick": 2})"));
     CHECK_FALSE(session.playing());
-    // Neither changes the world, so there is nothing to undo.
     CHECK(session.undo_labels() == std::vector<std::string>{"step"});
 
     command::SessionOptions read_only;
@@ -1546,9 +1480,6 @@ TEST_CASE("a running game lists displays, changes V-Sync and the frame cap, and 
         engine.commands,
         {.platform = &platform.value(), .loop = &loop.value(), .renderer = renderer.get()});
 
-    // Headless runs have no displays.
-    // The render scale is project.json's rendering.scaling; see tests/test_render_scale.cpp, and
-    // frame generation tests/test_generated_frames.cpp.
     const std::string_view scaling =
         R"("frame_generation": {"enabled": false}, "scaling": {"sharpness": 0.2, "mode": "bilinear", "scale": 1.0})";
     CHECK(engine.ok("display.list") ==
@@ -1560,7 +1491,6 @@ TEST_CASE("a running game lists displays, changes V-Sync and the frame cap, and 
     CHECK(renderer->vsync() == slash::render::VsyncMode::Mailbox);
     CHECK(engine.ok("display.set", R"({"max_fps": 0})") ==
           parse(R"({"max_fps": 0, "vsync": "mailbox", )" + std::string(scaling) + "}"));
-    // The params' old names still work.
     CHECK(engine.ok("display.set",
                     R"({"vsync_mode": "enabled", "scaling": {"fsr_sharpness": 0.2}})") ==
           parse(R"({"max_fps": 0, "vsync": "enabled", )" + std::string(scaling) + "}"));
@@ -1574,7 +1504,6 @@ TEST_CASE("a running game lists displays, changes V-Sync and the frame cap, and 
     bad = engine.fails("display.set", R"({"vsync": "adaptiv"})", command::code::kInvalidParams);
     CHECK(contains(bad.message, "/vsync"));
     CHECK(loop.value().max_fps() == 0);
-    // Neither changes the world, so there is nothing to undo.
     CHECK(engine.session->undo_labels().empty());
 
     for (int i = 0; i < 3; ++i) {
@@ -1589,12 +1518,10 @@ TEST_CASE("a running game lists displays, changes V-Sync and the frame cap, and 
     CHECK(stats.find("vsync")->as_string() == "mailbox");
     CHECK(stats.find("frame_ms")->find("avg") != nullptr);
     CHECK(stats.find("fps") != nullptr);
-    // With the world's tick and system times, and their params.
     CHECK(stats.find("tick_ms")->find("max") != nullptr);
     CHECK(stats.find("systems")->is_array());
     CHECK(engine.ok("perf.stats", R"({"top": 0})").find("systems")->as_array().empty());
     CHECK(engine.commands.find("perf.stats")->description.starts_with("Frame pacing"));
-    // The renderer's textures, with the memory report.
     REQUIRE(renderer->create_texture({.width = 8, .height = 4, .filter = {}, .render_target = true})
                 .ok());
     const json::Value memory = *engine.ok("perf.stats", R"({"memory": true})").find("memory");
@@ -1645,12 +1572,10 @@ TEST_CASE("a running game path traces its frames while display.set's path_trace 
         engine.ok("display.set", R"({"path_trace": {"samples": 2, "bounces": 1}})");
     CHECK(*set.find("path_trace") == parse(R"({"samples": 2, "bounces": 1, "path_samples": 0})"));
     REQUIRE(path_trace == render::PathTrace3D{.samples = 2, .bounces = 1});
-    // Each frame adds its paths to the still while the world looks the same.
     draw();
     draw();
     CHECK(*engine.ok("display.list").find("path_trace") ==
           parse(R"({"samples": 2, "bounces": 1, "path_samples": 4})"));
-    // Fields left out stay as they were; null draws the world live again.
     engine.ok("display.set", R"({"path_trace": {"samples": 3}})");
     CHECK(path_trace == render::PathTrace3D{.samples = 3, .bounces = 1});
     engine.fails("display.set", R"({"path_trace": {"samples": 0}})", command::code::kInvalidParams);
@@ -1660,7 +1585,6 @@ TEST_CASE("a running game path traces its frames while display.set's path_trace 
     CHECK(renderer.path_samples() == 0);
     device->destroy_texture(target);
 
-    // A game whose frames can't be path traced says so.
     Engine other;
     command::register_live_commands(
         other.commands,
@@ -1673,12 +1597,11 @@ TEST_CASE("a running game path traces its frames while display.set's path_trace 
 
 TEST_CASE("perf.stats lists tick and system times in any session, the slowest systems first") {
     Engine engine;
-    engine.session->world().add_system("slow", [](world::World& /*w*/, double /*seconds*/) {
+    engine.session->world().add_system("slow", [](world::World& , double ) {
         const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(500);
         while (std::chrono::steady_clock::now() < until) {
         }
     });
-    // Before any tick, every time is zero.
     json::Value stats = engine.ok("perf.stats");
     CHECK(stats.find("tick_ms")->find("avg")->as_double() == 0.0);
 
@@ -1689,8 +1612,6 @@ TEST_CASE("perf.stats lists tick and system times in any session, the slowest sy
     for (std::size_t i = 1; i < systems.size(); ++i) {
         CHECK(systems[i].find("avg")->as_double() <= systems[i - 1].find("avg")->as_double());
     }
-    // Another system may be slower than "slow" on a loaded machine, so list every system and find
-    // it by name rather than expecting it first.
     const std::string all =
         R"({"top": )" + std::to_string(engine.session->world().systems().size()) + "}";
     const json::Value everything = engine.ok("perf.stats", all);
@@ -1709,7 +1630,6 @@ TEST_CASE("perf.stats lists tick and system times in any session, the slowest sy
     const json::Value& slowest = systems.front();
     CHECK(slowest.find("max")->as_double() >= slowest.find("avg")->as_double());
     CHECK(stats.find("tick_ms")->find("avg")->as_double() >= slowest.find("avg")->as_double());
-    // No frame pacing outside a running game.
     CHECK(stats.find("fps") == nullptr);
 
     CHECK(engine.ok("perf.stats", R"({"top": 1})").find("systems")->as_array().size() == 1);
@@ -1730,7 +1650,7 @@ const json::Value* memory_part(const json::Value& stats, std::string_view name) 
     return nullptr;
 }
 
-} // namespace
+}
 
 TEST_CASE("perf.stats reports what each part of the engine holds in memory") {
     const std::string root = "command_memory_project";
@@ -1742,7 +1662,6 @@ TEST_CASE("perf.stats reports what each part of the engine holds in memory") {
     command::SessionOptions options;
     options.project_root = root;
     Engine engine(options);
-    // Only when asked.
     CHECK(engine.ok("perf.stats").find("memory") == nullptr);
 
     auto tuning = engine.session->assets().load<json::Value>("data/tuning.json");
@@ -1760,7 +1679,6 @@ TEST_CASE("perf.stats reports what each part of the engine holds in memory") {
 #endif
     CHECK(memory.find("process")->find("peak")->as_int() >=
           memory.find("process")->find("resident")->as_int());
-    // Every part the session's modules add, the largest first.
     const json::Array& parts = memory.find("parts")->as_array();
     for (const std::string_view name : {"world", "components", "assets", "physics2d", "audio",
                                         "cpu_particles_2d", "gpu_particles_2d", "text"}) {
@@ -1784,7 +1702,6 @@ TEST_CASE("perf.stats reports what each part of the engine holds in memory") {
     const json::Value* particles = memory_part(stats, "cpu_particles_2d");
     CHECK(*particles->find("counts")->find("emitters") == json::Value(1));
     CHECK(particles->find("counts")->find("slots")->as_int() == 10);
-    // Sessions keep ten seconds of each bus for audio.capture.
     const std::int64_t mix_rate = engine.ok("audio.state").find("mix_rate")->as_int();
     const json::Value& history = memory_part(stats, "audio")->find("items")->as_array().front();
     CHECK(history.find("name")->as_string() == "history Master");
@@ -1794,10 +1711,8 @@ TEST_CASE("perf.stats reports what each part of the engine holds in memory") {
     CHECK(*assets->find("counts") == parse(R"({"assets": 1})"));
     CHECK(assets->find("items")->as_array().front().find("name")->as_string() == "json");
     CHECK(assets->find("bytes")->as_int() > 0);
-    // No GPU outside a running game.
     CHECK(memory.find("gpu") == nullptr);
 
-    // top limits each part's items, as it does the systems.
     const json::Value one = engine.ok("perf.stats", R"({"memory": true, "top": 1})");
     CHECK(memory_part(one, "components")->find("items")->as_array().size() == 1);
     const json::Value none = engine.ok("perf.stats", R"({"memory": true, "top": 0})");
@@ -1808,7 +1723,6 @@ TEST_CASE("perf.stats reports what each part of the engine holds in memory") {
         engine.fails("perf.stats", R"({"memory": 1})", command::code::kInvalidParams);
     CHECK(contains(bad.message, "/memory"));
 
-    // asset.list says what each loaded asset holds.
     const json::Value listed = engine.ok("asset.list");
     CHECK(listed.find("assets")->as_array().front().find("bytes")->as_int() ==
           assets->find("bytes")->as_int());
@@ -1824,7 +1738,6 @@ TEST_CASE("schema.get returns scene, component and command schemas") {
           "SlashEngine storyboard file");
     CHECK(engine.ok("schema.get", R"({"kind": "frames"})").find("title")->as_string() ==
           "SlashEngine sprite frames");
-    // An old kind names the same schema.
     CHECK(engine.ok("schema.get", R"({"kind": "process_material"})") ==
           engine.ok("schema.get", R"({"kind": "particles"})"));
     CHECK(engine.ok("schema.get", R"({"kind": "material"})").find("title")->as_string() ==
@@ -1880,17 +1793,13 @@ TEST_CASE("material.eval returns the colors a material draws, for a file or a sp
         "Sprite2D": {"texture": "red.png"}}})");
     engine.ok("entity.create", R"({"id": "empty", "components": {"Transform2D": {}}})");
 
-    // A sprite: its texture, params and modulate.
     CHECK(engine.ok("material.eval", R"({"id": "hero", "uv": [[0.5, 0.5]]})") ==
           parse(R"({"colors": [[1, 0.5, 0.5, 0.5]]})"));
-    // Params given here win over the sprite's.
     CHECK(engine.ok("material.eval", R"({"id": "hero", "uv": [[0.5, 0.5]],
                                          "params": {"flash": 1}, "color": [1, 1, 1, 1]})") ==
           parse(R"({"colors": [[1, 1, 1, 1]]})"));
-    // A sprite with no material draws its texture times its modulate.
     CHECK(engine.ok("material.eval", R"({"id": "plain", "uv": [[0, 0], [1, 1]]})") ==
           parse(R"({"colors": [[1, 0, 0, 1], [1, 0, 0, 1]]})"));
-    // A file on its own samples white, unless given a texture.
     CHECK(engine.ok("material.eval", R"({"path": "flash.material.json", "uv": [[0.5, 0.5]],
                                          "params": {"flash": 0.25,
                                                     "flash_color": [0, 0, 0]}})") ==
@@ -1955,7 +1864,6 @@ TEST_CASE("model.inspect returns a model's meshes, materials, images and parts")
     options.project_root = root;
     Engine engine(options);
 
-    // Only the material's fields that differ from Surface3D's defaults.
     const json::Value expected = parse(R"({
         "bounds": {"max": [1, 1, 0], "min": [-1, -1, 0]},
         "images": [{"path": "models/paint.png"}],
@@ -1967,7 +1875,6 @@ TEST_CASE("model.inspect returns a model's meshes, materials, images and parts")
     engine.ok("entity.create", R"({"id": "sign", "components": {"Transform3D": {},
         "Model3D": {"mesh": "models/sign.gltf"}}})");
     CHECK(engine.ok("model.inspect", R"({"id": "sign"})") == expected);
-    // The same sign as an OBJ file, its material in a library beside it.
     REQUIRE(slash::platform::write_file(root + "/models/sign.mtl",
                                         "newmtl Paint\nKd 1 1 1\nmap_Kd paint.png\n")
                 .ok());
@@ -1982,8 +1889,6 @@ TEST_CASE("model.inspect returns a model's meshes, materials, images and parts")
         "materials": [{"name": "Paint", "standard": {}, "textures": {"albedo": 0}}],
         "meshes": [{"materials": [0], "name": "Quad", "triangles": 2, "vertices": 4}],
         "parts": [{"mesh": 0, "node": "Quad"}]})"));
-    // And as an FBX file, whose materials always show vertex colors, as the importer makes
-    // them.
     slash::test::Fbx fbx;
     fbx.geometry(10, "Quad", {-1.0, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0},
                  {0, 1, 2, -4}, {}, {0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0}, {}, {0});
@@ -2003,8 +1908,6 @@ TEST_CASE("model.inspect returns a model's meshes, materials, images and parts")
         "meshes": [{"materials": [0], "name": "Quad", "triangles": 2, "vertices": 4}],
         "parts": [{"mesh": 0, "node": "Quad"}]})"));
 
-    // brief: a few numbers and names. The quad's empty child node is an attachment point,
-    // placed in the model's space.
     slash::test::Gltf marked = slash::test::quad(0);
     marked.document["materials"] = parse(R"([{"name": "Paint"}])");
     marked.document["nodes"] = parse(R"([
@@ -2061,7 +1964,6 @@ TEST_CASE("a recipe made of other model files reloads when one of them changes")
             *engine.ok("model.inspect", R"({"id": "shed", "brief": true})").find("size"));
     };
     CHECK(size() == "[2, 2, 2.1]");
-    // Widened past the walls, the door widens the shed the next command.
     door("3.5");
     CHECK(size() == "[3.5, 2, 2.1]");
     std::filesystem::remove_all(root);
@@ -2077,14 +1979,13 @@ TEST_CASE("solid.get returns the mesh a CSG root makes") {
             "SolidBox3D": {"size": [2, 2, 2]},
             "Surface3D": {"albedo_color": [1, 0, 0, 1]}}}}]})");
     const json::Value wall = engine.ok("solid.get", R"({"id": "wall"})");
-    CHECK(engine.ok("csg.get", R"({"id": "wall"})") == wall); // its old name
-    // In the root's space, with the hole cut through it.
+    CHECK(engine.ok("csg.get", R"({"id": "wall"})") == wall);
     CHECK(*wall.find("aabb") == parse(R"({"max": [1, 1, 1], "min": [-1, -1, -1]})"));
     CHECK(*wall.find("volume") == parse("6"));
     const json::Array& surfaces = wall.find("surfaces")->as_array();
     REQUIRE(surfaces.size() == 2);
     CHECK(*surfaces[0].find("material") == parse(R"({"albedo_color": [1, 0, 0, 1]})"));
-    CHECK(surfaces[1].find("material") == nullptr); // the door's faces: the default material
+    CHECK(surfaces[1].find("material") == nullptr);
     const std::int64_t triangles = wall.find("triangles")->as_int();
     CHECK(triangles ==
           surfaces[0].find("triangles")->as_int() + surfaces[1].find("triangles")->as_int());
@@ -2097,7 +1998,6 @@ TEST_CASE("solid.get returns the mesh a CSG root makes") {
     reply = engine.fails("solid.get", R"({"id": "lamp"})", command::code::kInvalidParams);
     CHECK(contains(reply.message, "has no CSG shape"));
 
-    // A shape that leaves nothing says so.
     engine.ok("component.set",
               R"({"id": "door", "components": {"SolidBox3D": {"size": [3, 3, 3]}}})");
     const json::Value empty = engine.ok("solid.get", R"({"id": "wall"})");
@@ -2120,7 +2020,6 @@ TEST_CASE("path.get samples a Spline2D's or Spline3D's curve and finds its neare
           parse(R"({"points": 2, "baked_points": 15, "length": 50,
                     "samples": [{"offset": 25, "position": [0, 25], "rotation": 1.5708}],
                     "closest": {"offset": 20, "position": [0, 20]}})"));
-    // In the world's space with global; offsets past the end stay on the curve.
     CHECK(engine.ok("path.get", R"({"id": "road", "offsets": [80], "closest_to": [130, 20],
                                     "global": true})") ==
           parse(R"({"points": 2, "baked_points": 15, "length": 50,
@@ -2166,8 +2065,6 @@ TEST_CASE("entity.place stands entities on what is below, apart and along a path
         return std::array<double, 3>{at[0].as_double(), at[1].as_double(), at[2].as_double()};
     };
 
-    // Onto the static body's top, a meter below the bottom of its box or more; the crate's
-    // position is kept in the turned cart's space.
     CHECK(engine.ok("entity.place", R"({"entities": [{"id": "crate", "at": [2, 5, 0]}]})") ==
           parse(R"({"placed": [{"id": "crate", "on": "floor", "position": [2, 0.5, 0]}]})"));
     const auto crate = position("crate");
@@ -2175,26 +2072,19 @@ TEST_CASE("entity.place stands entities on what is below, apart and along a path
     CHECK(crate[1] == doctest::Approx(0.5));
     CHECK(crate[2] == doctest::Approx(2.0).epsilon(1.0e-4));
 
-    // A mesh is stood on too, and a second box asked to go partly where the crate is moves aside
-    // to the nearest spot where it only touches, half a box a ring. (Asked to go right under the
-    // crate's middle, the crate's bottom and the floor's top would tie.) Asked to go higher, it
-    // would stand on the crate.
     CHECK(engine.ok("entity.place", R"({"entities": [{"id": "barrel", "at": [-3, 2, 0]}]})") ==
           parse(R"({"placed": [{"id": "barrel", "on": "step", "position": [-3, 1.5, 0]}]})"));
     CHECK(engine.ok("entity.place", R"({"entities": [{"id": "barrel", "at": [2.6, 0, 0]}]})") ==
           parse(R"({"placed": [{"id": "barrel", "moved": 0.5, "on": "floor",
                                 "position": [3.1, 0.5, 0]}]})"));
-    // Allowed to overlap, and kept at its height without the ground.
     CHECK(engine.ok("entity.place", R"({"entities": [{"id": "barrel", "at": [2, 3, 0]}],
                                        "ground": false, "apart": false})") ==
           parse(R"({"placed": [{"id": "barrel", "position": [2, 3, 0]}]})"));
-    // Only on what on names: the step is in the way instead.
     CHECK(engine.ok("entity.place", R"({"entities": [{"id": "barrel", "at": [-3, 3, 0]}],
                                        "on": ["floor"]})") ==
           parse(R"({"placed": [{"id": "barrel", "moved": 1.5, "on": "floor",
                                 "position": [-1.5, 0.5, 0]}]})"));
 
-    // Along a path, spread from end to end, turned to face along it.
     engine.ok("entity.create", R"({"id": "fence", "components": {"Transform3D": {},
         "Spline3D": {"points": [{"position": [4, 0, 4]}, {"position": [-4, 0, 4]}]}}})");
     CHECK(engine.ok("entity.place", R"({"entities": ["barrel", "crate"],
@@ -2203,7 +2093,6 @@ TEST_CASE("entity.place stands entities on what is below, apart and along a path
               {"id": "barrel", "on": "floor", "position": [4, 0.5, 4], "rotation": [0, 1.5708, 0]},
               {"id": "crate", "on": "floor", "position": [-4, 0.5, 4],
                "rotation": [0, 0, 0]}]})"));
-    // Past the end with spacing: left where it was and reported. Nothing below: reported.
     const json::Value past =
         engine.ok("entity.place",
                   R"({"entities": ["barrel", "crate"], "along": {"path": "fence", "spacing": 9}})");
@@ -2254,7 +2143,6 @@ TEST_CASE("gridmap commands set and read a BlockMap3D's cells, and rays name the
         "position": [0, -2, 0]}, "BlockMap3D": {"mesh_library": "blocks.blocks.json"}}})");
     engine.ok("entity.create", R"({"id": "empty", "components": {"Transform3D": {}}})");
 
-    // blockmap.set fills cells or a box with one item, turned or not, or erases them.
     CHECK(engine.ok("blockmap.set", R"({"id": "grid", "box": [-1, 0, 0, 3, 1, 2],
                                        "item": "block"})") ==
           parse(R"({"id": "grid", "changed": 6})"));
@@ -2269,14 +2157,12 @@ TEST_CASE("gridmap commands set and read a BlockMap3D's cells, and rays name the
                     "floors": [{"y": 0, "origin": [-1, 0], "rows": ["bbb", "bb"]},
                                {"y": 1, "origin": [0, 0], "rows": ["r"]}],
                     "items": ["block", "ramp"]})"));
-    // Given cells' items and centers, and the cells points are in, in the world's space.
     CHECK(engine.ok("blockmap.get", R"({"id": "grid", "cells": [[0, 1, 0], [9, 0, 0]],
                                        "points": [[-1.5, -1, 3]], "global": true})") ==
           parse(R"({"cells": [{"cell": [0, 1, 0], "item": "ramp", "orientation": 16,
                                "center": [1, 1, 1]},
                               {"cell": [9, 0, 0], "item": null, "center": [19, -1, 1]}],
                     "points": [{"cell": [-1, 0, 1], "item": "block"}]})"));
-    // Rays report the cell and its item.
     const json::Value hit =
         engine.ok("physics.raycast", R"({"from": [3, 9, 1], "to": [3, -9, 1]})");
     CHECK(*hit.find("hit")->find("id") == parse(R"("grid")"));
@@ -2284,7 +2170,6 @@ TEST_CASE("gridmap commands set and read a BlockMap3D's cells, and rays name the
     CHECK(*hit.find("hit")->find("item") == parse(R"("block")"));
     CHECK(*hit.find("hit")->find("point") == parse("[3, 0, 1]"));
 
-    // Each edit is one undo step, and a dry run changes nothing.
     engine.ok("undo");
     CHECK(*engine.ok("blockmap.get", R"({"id": "grid"})").find("cells") == parse("7"));
     engine.ok("blockmap.set", R"({"id": "grid", "box": [-1, 0, 0, 3, 2, 2], "item": null,
@@ -2352,16 +2237,12 @@ TEST_CASE("terrain commands make, paint and read an Terrain3D's maps") {
                     ->find("height_range");
     };
 
-    // Maps that don't exist yet read as flat ground at the bottom of height_range.
     CHECK(engine.ok("terrain.get", R"({"id": "land"})") ==
           parse(R"({"resolution": 65, "aabb": {"min": [0, 0, 0], "max": [128, 0, 128]}})"));
-    // Slope limits keep paint off ground flatter or steeper than they allow.
     CHECK(engine.ok("terrain.brush", R"({"id": "land", "mode": "splat", "points": [[64, 64]],
                                          "texture": 1, "slope": [45, 90]})") ==
           parse(R"({"id": "land", "changed": 0, "unchanged": true})"));
 
-    // terrain.generate writes the heightmap, widening height_range to whole meters that hold
-    // the heights.
     CHECK(engine.ok("terrain.generate", R"({"id": "land", "seed": 7, "base_height": -2,
                                             "height_range": 30, "scale": 20})") ==
           parse(R"({"id": "land", "files": ["terrain/land.height.png"],
@@ -2371,8 +2252,6 @@ TEST_CASE("terrain commands make, paint and read an Terrain3D's maps") {
     CHECK(engine.ok("terrain.get", R"({"id": "land"})") == parse(R"({"resolution": 65,
                     "aabb": {"min": [0, 3.4562, 0], "max": [128, 22.3409, 128]}})"));
 
-    // Points read the ground's height, normal and texture weights there, those off the map at
-    // its edge; with global, in the world's space.
     CHECK(engine.ok("terrain.get", R"({"id": "land", "points": [[20, 20], [-4, 300]]})") ==
           parse(R"({"points": [
               {"position": [20, 12.3207, 20], "normal": [-0.4988, 0.2985, 0.8137],
@@ -2383,8 +2262,6 @@ TEST_CASE("terrain commands make, paint and read an Terrain3D's maps") {
           parse(R"({"points": [{"position": [120, 12.3207, 20],
                                 "normal": [-0.4988, 0.2985, 0.8137], "splat": [1, 0, 0, 0]}]})"));
 
-    // A brush raises the ground by amount at its middle, its radius in the terrain's space; rays
-    // hit the new ground.
     CHECK(height_at("[64, 64]") == doctest::Approx(14.272).epsilon(1.0e-4));
     CHECK(engine.ok("physics.raycast", R"({"from": [164, 50, 64], "to": [164, -50, 64]})")
               .find("hit")
@@ -2397,8 +2274,6 @@ TEST_CASE("terrain commands make, paint and read an Terrain3D's maps") {
                                          "amount": 2})") ==
           parse(R"({"id": "land", "changed": 45, "files": ["terrain/land.height.png"],
                     "heights": [3.4562, 22.3409]})"));
-    // The new heightmap is the old one's size; written within one tick of the file system's
-    // clock, it would keep its stamp too, and the session still reloads it.
     std::filesystem::last_write_time(heightmap, generated);
     CHECK(height_at("[64, 64]") == doctest::Approx(16.272).epsilon(1.0e-4));
     const json::Value hit =
@@ -2407,7 +2282,6 @@ TEST_CASE("terrain commands make, paint and read an Terrain3D's maps") {
     CHECK(hit.find("hit")->find("point")->as_array()[1].as_double() ==
           doctest::Approx(16.272).epsilon(1.0e-3));
 
-    // Splat, color and hole brushes paint the other maps, which terrain.get then reads.
     CHECK(engine.ok("terrain.brush", R"({"id": "land", "mode": "splat", "points": [[20, 20]],
                                          "texture": 1, "radius": 6})") ==
           parse(R"({"id": "land", "changed": 25, "files": ["terrain/land.splat.png"]})"));
@@ -2423,12 +2297,9 @@ TEST_CASE("terrain commands make, paint and read an Terrain3D's maps") {
               {"position": [40, 11.0225, 40], "normal": [0.6411, 0.422, -0.641],
                "splat": [1, 0, 0, 0], "color": [1, 1, 1], "hole": true}]})"));
     CHECK(*engine.ok("terrain.get", R"({"id": "land"})").find("holes") == parse("9"));
-    // A brush that misses the map changes nothing.
     CHECK(engine.ok("terrain.brush", R"({"id": "land", "mode": "raise", "points": [[500, 9]]})") ==
           parse(R"({"id": "land", "changed": 0, "unchanged": true})"));
 
-    // Each command is one undo step: undo puts the files back as they were, removing maps it
-    // made, and redo writes them again.
     const std::string with_hole = file("terrain/land.color.png");
     engine.ok("undo");
     CHECK(engine.ok("terrain.get", R"({"id": "land"})").find("holes") == nullptr);
@@ -2441,7 +2312,6 @@ TEST_CASE("terrain commands make, paint and read an Terrain3D's maps") {
     engine.ok("redo");
     CHECK(file("terrain/land.color.png") == with_hole);
     CHECK(*engine.ok("terrain.get", R"({"id": "land"})").find("holes") == parse("9"));
-    // Heights added past height_range widen it, and undo narrows it again.
     const std::string heights = file("terrain/land.height.png");
     const json::Value added = engine.ok("terrain.generate", R"({"id": "land", "base_height": 20,
                                                                "height_range": 5,
@@ -2452,12 +2322,9 @@ TEST_CASE("terrain commands make, paint and read an Terrain3D's maps") {
     CHECK(height_range() == parse("[0.0, 23.0]"));
     CHECK(file("terrain/land.height.png") == heights);
 
-    // A dry run writes nothing.
     engine.ok("terrain.brush", R"({"id": "land", "mode": "lower", "points": [[64, 64]],
                                    "dry_run": true})");
     CHECK(file("terrain/land.height.png") == heights);
-    // In a batch, each brush paints what the one before it staged; global points are in the
-    // world's space.
     engine.ok("batch", R"({"commands": [
         {"command": "terrain.brush",
          "params": {"id": "land", "mode": "raise", "points": [[64, 64]], "amount": 1}},
@@ -2466,7 +2333,6 @@ TEST_CASE("terrain commands make, paint and read an Terrain3D's maps") {
                     "global": true}}]})");
     CHECK(height_at("[64, 64]") == doctest::Approx(18.272).epsilon(1.0e-4));
 
-    // Settings Terrain3D refuses come back as problems.
     engine.ok("component.set",
               R"({"id": "land", "components": {"Terrain3D": {"chunk_size": 20}}})");
     CHECK(*engine.ok("terrain.get", R"({"id": "land"})").find("problems") ==
@@ -2479,7 +2345,6 @@ TEST_CASE("terrain commands make, paint and read an Terrain3D's maps") {
     CHECK(reply.message == "/id: \"rock\" has no Terrain3D");
     engine.fails("terrain.brush", R"({"id": "land", "mode": "dig", "points": [[0, 0]]})",
                  command::code::kInvalidParams);
-    // The maps a command writes must be named, and be files of their kind.
     engine.ok("entity.create",
               R"({"id": "bare", "components": {"Terrain3D": {"resolution": 65}}})");
     reply = engine.fails("terrain.generate", R"({"id": "bare"})", command::code::kInvalidArgument);
@@ -2494,7 +2359,6 @@ TEST_CASE("terrain commands make, paint and read an Terrain3D's maps") {
     reply = engine.fails("terrain.generate", R"({"id": "bare"})", command::code::kInvalidArgument);
     CHECK(reply.message ==
           "/id: \"bare\"'s heightmap \"terrain/bare.png\" is not a .height.png file");
-    // Maps of another size than the resolution, and resolutions Terrain3D refuses.
     engine.ok("component.set", R"({"id": "bare", "components": {"Terrain3D": {
         "heightmap": "terrain/land.height.png", "resolution": 129}}})");
     reply = engine.fails("terrain.get", R"({"id": "bare"})", command::code::kInvalidArgument);
@@ -2517,7 +2381,6 @@ TEST_CASE("skeleton.get returns a model's bones, posed as its entity draws them"
     options.project_root = root;
     Engine engine(options);
 
-    // model.inspect lists a model's skins and animations, and which parts they deform.
     const json::Value inspected = engine.ok("model.inspect", R"({"path": "models/arm.gltf"})");
     CHECK(*inspected.find("parts") == parse(R"([{"mesh": 0, "node": "Arm", "skin": 0}])"));
     CHECK(*inspected.find("skins") == parse(R"([{"joints": 2, "name": "ArmSkin"}])"));
@@ -2532,14 +2395,12 @@ TEST_CASE("skeleton.get returns a model's bones, posed as its entity draws them"
         "clips": [{"animation": "Bend", "time": 1}],
         "bones": [{"name": "Armature"}, {"name": "Upper", "parent": "Armature"},
                   {"name": "Lower", "parent": "Upper"}, {"name": "Arm", "parent": "Armature"}]})"));
-    // Bones named get their pose: Lower bent a quarter turn, one up from where the arm stands.
     CHECK(engine.ok("skeleton.get", R"({"id": "arm", "bones": ["Lower"]})") == parse(R"({
         "model": "models/arm.gltf",
         "clips": [{"animation": "Bend", "time": 1}],
         "bones": [{"name": "Lower", "parent": "Upper", "position": [0, 1, 0],
                    "rotation": [0, 0, 1.5708], "scale": [1, 1, 1],
                    "world_position": [2, 1, 0]}]})"));
-    // A Skeleton3D's bones win over the animation.
     engine.ok("component.set", R"({"id": "arm", "components": {"Skeleton3D": {
         "bone_rotations": {"Lower": [0, 0, 0]}, "bone_positions": {"Upper": [0, 0.5, 0]}}}})");
     const json::Value posed = engine.ok("skeleton.get", R"({"id": "arm", "bones": ["Lower"]})");
@@ -2607,7 +2468,6 @@ TEST_CASE("navigation commands find paths, points and agents' progress") {
         "target_reached": false, "target_reachable": true, "distance_to_target": 7.8102,
         "path": [[1, 0, 1], [4, 0, 4], [6, 0, 7]], "path_index": 1})"));
 
-    // An agent that avoids others also gets the safe velocity avoidance gave it last tick.
     engine.ok("batch", R"({"commands": [
         {"command": "entity.create", "params": {"id": "runner", "components": {
             "Transform2D": {"position": [110, 60]}, "NavAgent2D": {
@@ -2629,7 +2489,6 @@ TEST_CASE("navigation commands find paths, points and agents' progress") {
     reply = engine.fails("navigation.agent", R"({"id": "floor"})", command::code::kInvalidParams);
     CHECK(reply.message == "/id: \"floor\" has no NavAgent2D or NavAgent3D");
 
-    // A region whose file is missing is left out, and navigation.map says why.
     engine.ok("entity.create", R"({"id": "lost", "components": {"Transform3D": {},
         "NavArea3D": {"navigation_mesh": "nav/gone.navmesh.json"}}})");
     const json::Value map = engine.ok("navigation.map", R"({"map": "3d"})");
@@ -2659,13 +2518,11 @@ TEST_CASE("npc.plan says what an NPC would choose and why") {
     engine.ok("entity.create", R"({"id": "cook", "components": {
         "NpcAgent": {"brain": "cook.npc.json", "facts": {"food": 0}}}})");
 
-    // From the file: cook, then eat. With check, stock_up is out of reach.
     CHECK(engine.ok("npc.plan", R"({"brain": "cook.npc.json", "check": true})") == parse(R"({
         "goal": "eat", "plan": ["cook", "eat"], "cost": 2, "searched": 3,
         "facts": {"food": 1, "has_food": 0, "hungry": 1},
         "warnings": [{"path": "/goals/1",
                       "message": "goal \"stock_up\" is out of reach from the facts' defaults"}]})"));
-    // The cook has no food, so no goal can be reached; npc.plan says why for each.
     CHECK(engine.ok("npc.plan", R"({"id": "cook"})") == parse(R"({"goal": null,
         "goals": {"eat": "no plan within search_limit", "stock_up": "no plan within search_limit"},
         "facts": {"food": 0, "has_food": 0, "hungry": 1}})"));
@@ -2721,27 +2578,22 @@ TEST_CASE("navigation.bake bakes a region's file from what is under it, and undo
         return slash::platform::read_file(root + "/" + path).value();
     };
 
-    // A dry run says what it would bake and writes nothing.
     CHECK(engine.ok("navigation.bake", R"({"id": "level", "dry_run": true})") ==
           parse(R"({"dry_run": true, "changes": {}, "result": {
               "file": "nav/level.navmesh.json", "vertices": 4, "polygons": 2}})"));
     CHECK_FALSE(read("nav/level.navmesh.json"));
 
-    // A file it makes has the format and the polygons; the map takes it at the next command.
     CHECK(engine.ok("navigation.bake", R"({"id": "level"})") ==
           parse(R"({"file": "nav/level.navmesh.json", "vertices": 4, "polygons": 2})"));
     const std::optional<std::string> level = read("nav/level.navmesh.json");
     REQUIRE(level);
-    // Clockwise seen from above, so their normals point down.
     CHECK(parse(*level) == parse(R"({"format": 1,
         "vertices": [[-4.5, 0.5, -4.5], [-4.5, 0.5, 4.5], [4.5, 0.5, 4.5], [4.5, 0.5, -4.5]],
         "polygons": [[3, 2, 0], [0, 2, 1]]})"));
     CHECK(engine.ok("navigation.closest", R"({"point": [0, 3, 0]})") ==
           parse(R"({"point": [0, 0.5, 0], "normal": [0, -81, 0], "owner": "level"})"));
-    // Baking again changes nothing.
     CHECK(*engine.ok("navigation.bake", R"({"id": "level"})").find("unchanged") == true);
 
-    // A 2D bake keeps the file's settings and outlines, and paths go round the rock.
     CHECK(engine.ok("navigation.bake", R"({"id": "yard"})") ==
           parse(R"({"file": "nav/yard.navmesh2d.json", "vertices": 8, "polygons": 4,
                     "obstructions": 1})"));
@@ -2751,21 +2603,18 @@ TEST_CASE("navigation.bake bakes a region's file from what is under it, and undo
     const json::Value path = engine.ok("navigation.path", R"({"from": [10, 50], "to": [90, 50]})");
     CHECK(*path.find("points") == parse("[[10, 50], [35, 65], [65, 65], [90, 50]]"));
 
-    // Undo puts each file back as it was, removing one the bake made, and redo bakes again.
     engine.ok("undo");
     CHECK(read("nav/yard.navmesh2d.json") == yard_file);
     engine.ok("undo");
     CHECK_FALSE(read("nav/level.navmesh.json"));
     engine.ok("redo");
     CHECK(read("nav/level.navmesh.json") == level);
-    // Neither runs over a file someone changed since.
     REQUIRE(slash::platform::write_file(root + "/nav/level.navmesh.json", "{}").ok());
     auto reply = engine.fails("undo", "{}", command::code::kConflict);
     CHECK(reply.message == "could not undo \"navigation.bake\": \"nav/level.navmesh.json\" "
                            "changed since; nothing was changed");
     CHECK(read("nav/level.navmesh.json") == "{}");
 
-    // Obstacles that affect the navigation mesh are cut out too, and counted apart.
     engine.ok("batch", R"({"commands": [
         {"command": "entity.create", "params": {"id": "cart", "components": {
             "Transform2D": {"position": [20, 80]}, "NavObstacle2D": {"radius": 5,
@@ -2820,15 +2669,12 @@ TEST_CASE(
     const json::Value baked = parse(R"({"file": "gi.lightmap.json", "texture": "gi.lightmap.hdr",
         "meshes": 1, "lights": 1, "size": [32, 32], "slices": 1, "probes": 162})");
 
-    // A dry run says what it would bake and writes nothing.
     const json::Value dry = engine.ok("lightmap.bake", R"({"id": "gi", "dry_run": true})");
     CHECK(*dry.find("result") == baked);
     CHECK(*dry.find("changes") ==
           parse(R"({"changed": {"gi": {"BakedLighting3D": {"light_data": "gi.lightmap.json"}}}})"));
     CHECK_FALSE(read("gi.lightmap.json"));
 
-    // An unsaved scene's BakedLighting3D bakes beside the project's root, named after itself, and
-    // keeps the file in light_data; the files load as a lightmap and its texels.
     CHECK(engine.ok("lightmap.bake", R"({"id": "gi"})") == baked);
     const std::optional<std::string> data = read("gi.lightmap.json");
     REQUIRE(data);
@@ -2843,16 +2689,13 @@ TEST_CASE(
         return world.ecs().get<world::BakedLighting3D>(world.find("gi")).light_data;
     };
     CHECK(light_data() == "gi.lightmap.json");
-    // Baking again changes nothing.
     CHECK(*engine.ok("lightmap.bake", R"({"id": "gi"})").find("unchanged") == true);
 
-    // Undo takes both files and light_data back.
     engine.ok("undo");
     CHECK_FALSE(read("gi.lightmap.json"));
     CHECK_FALSE(read("gi.lightmap.hdr"));
     CHECK(light_data().empty());
 
-    // file names another, which must be a .lightmap.json file.
     CHECK(*engine.ok("lightmap.bake", R"({"id": "gi", "file": "light/yard.lightmap.json"})")
                .find("texture") == "light/yard.lightmap.hdr");
     CHECK(read("light/yard.lightmap.hdr"));
@@ -2864,7 +2707,6 @@ TEST_CASE(
     reply = engine.fails("lightmap.bake", R"({"id": "g"})", command::code::kNotFound);
     CHECK(reply.message == "/id: no entity has the id \"g\"; did you mean \"gi\"?");
 
-    // device "gpu" traces on a GPU that traces rays where there is one, and says which did.
     bool rays = false;
     for (const char* driver : {"auto", "vulkan"}) {
         auto device = render::create_device({.window = nullptr, .driver = driver, .debug = false});
@@ -2901,19 +2743,16 @@ TEST_CASE("voxel_lighting.bake writes a VoxelLighting3D's cells, and undo takes 
         return slash::platform::read_file(root + "/" + path).value();
     };
 
-    // A dry run says what it would bake and writes nothing.
     const json::Value dry = engine.ok("voxel_lighting.bake", R"({"id": "gi", "dry_run": true})");
     const json::Value baked = *dry.find("result");
     CHECK(*baked.find("file") == "gi.voxellight.json");
-    CHECK(*baked.find("meshes") == 1); // the ball is dynamic
+    CHECK(*baked.find("meshes") == 1);
     CHECK(*baked.find("size") == parse("[64, 32, 64]"));
     CHECK(*baked.find("levels") == 7);
     CHECK(*dry.find("changes") ==
           parse(R"({"changed": {"gi": {"VoxelLighting3D": {"data": "gi.voxellight.json"}}}})"));
     CHECK_FALSE(read("gi.voxellight.json"));
 
-    // An unsaved scene's VoxelLighting3D bakes beside the project's root, named after itself, and
-    // keeps the file in data; the file loads as the cells.
     CHECK(engine.ok("voxel_lighting.bake", R"({"id": "gi"})") == baked);
     const std::optional<std::string> data = read("gi.voxellight.json");
     REQUIRE(data);
@@ -2925,16 +2764,12 @@ TEST_CASE("voxel_lighting.bake writes a VoxelLighting3D's cells, and undo takes 
         return world.ecs().get<world::VoxelLighting3D>(world.find("gi")).data;
     };
     CHECK(data_path() == "gi.voxellight.json");
-    // Baking again changes nothing.
     CHECK(*engine.ok("voxel_lighting.bake", R"({"id": "gi"})").find("unchanged") == true);
 
-    // Undo takes the file and data back.
     engine.ok("undo");
     CHECK_FALSE(read("gi.voxellight.json"));
     CHECK(data_path().empty());
 
-    // A saved scene's VoxelLighting3D bakes beside it, named after it and the entity; file names
-    // another, which must be a .voxellight.json file.
     engine.ok("scene.save", R"({"path": "levels/yard.scene.json"})");
     CHECK(*engine.ok("voxel_lighting.bake", R"({"id": "gi"})").find("file") ==
           "levels/yard.gi.voxellight.json");
@@ -2962,7 +2797,6 @@ TEST_CASE("occluder.bake sets an occluder's shape from the meshes around it, and
         {"command": "entity.create", "params": {"id": "occluder", "components": {
             "Transform3D": {"position": [0, 1, 0]},
             "Occluder3D": {"bake_simplification_distance": 0}}}}]})");
-    // A dry run says what it would bake and changes nothing.
     const json::Value dry = engine.ok("occluder.bake", R"({"id": "occluder", "dry_run": true})");
     CHECK(*dry.find("result") == parse(R"({"vertices": 8, "triangles": 12})"));
     const auto shape = [&] {
@@ -2978,7 +2812,6 @@ TEST_CASE("occluder.bake sets an occluder's shape from the meshes around it, and
     engine.ok("undo");
     CHECK(shape().shape == "quad");
     CHECK(shape().vertices.empty());
-    // With nothing to bake, it fails.
     engine.ok("component.set", R"({"id": "occluder", "components": {
         "Occluder3D": {"bake_mask": 2}}})");
     auto reply =
@@ -3008,7 +2841,6 @@ TEST_CASE("particles.bake_sdf writes a collider's distances, and undo takes them
         return slash::platform::read_file(root + "/" + path).value();
     };
 
-    // A dry run says what it would bake and writes nothing.
     const json::Value dry = engine.ok("particles.bake_sdf", R"({"id": "sdf", "dry_run": true})");
     const json::Value baked = *dry.find("result");
     CHECK(*baked.find("file") == "sdf.sdf.png");
@@ -3019,8 +2851,6 @@ TEST_CASE("particles.bake_sdf writes a collider's distances, and undo takes them
               "texture": "sdf.sdf.png", "slices_vertical": 16}}}})"));
     CHECK_FALSE(read("sdf.sdf.png"));
 
-    // The texture holds the cells' distances, less than 0 within a cell behind the sphere's faces
-    // (its thickness) and more than 0 elsewhere, deep inside too.
     CHECK(engine.ok("particles.bake_sdf", R"({"id": "sdf"})") == baked);
     const std::optional<std::string> png = read("sdf.sdf.png");
     REQUIRE(png);
@@ -3032,9 +2862,9 @@ TEST_CASE("particles.bake_sdf writes a collider's distances, and undo takes them
     const auto at = [&](std::uint32_t x, std::uint32_t y, std::uint32_t z) {
         return sdf.distances[x + (sdf.width * (y + (sdf.height * z)))];
     };
-    CHECK((at(11, 4, 8) & 0x8000U) != 0); // just inside the surface
-    CHECK((at(8, 4, 8) & 0x8000U) == 0);  // the middle
-    CHECK((at(0, 0, 0) & 0x8000U) == 0);  // a corner, outside
+    CHECK((at(11, 4, 8) & 0x8000U) != 0);
+    CHECK((at(8, 4, 8) & 0x8000U) == 0);
+    CHECK((at(0, 0, 0) & 0x8000U) == 0);
     const auto collider = [&] {
         world::World& world = engine.session->world();
         return world.ecs().get<world::ParticleColliderSdf3D>(world.find("sdf"));
@@ -3043,7 +2873,6 @@ TEST_CASE("particles.bake_sdf writes a collider's distances, and undo takes them
     CHECK(collider().slices_vertical == 16);
     CHECK(*engine.ok("particles.bake_sdf", R"({"id": "sdf"})").find("unchanged") == true);
 
-    // Undo takes the file and texture back.
     engine.ok("undo");
     CHECK_FALSE(read("sdf.sdf.png"));
     CHECK(collider().texture.empty());
@@ -3056,7 +2885,6 @@ TEST_CASE("particles.bake_sdf writes a collider's distances, and undo takes them
     CHECK(reply.message == "/file: \"cave.png\" is not a .sdf.png file");
     reply = engine.fails("particles.bake_sdf", R"({"id": "rock"})", command::code::kInvalidParams);
     CHECK(reply.message == "/id: \"rock\" has no ParticleColliderSdf3D");
-    // A box with nothing in it has nothing to bake.
     engine.ok("component.set", R"({"id": "sdf", "components": {
         "ParticleColliderSdf3D": {"bake_mask": 2}}})");
     reply = engine.fails("particles.bake_sdf", R"({"id": "sdf"})", command::code::kInvalidArgument);
@@ -3078,7 +2906,6 @@ TEST_CASE("physics commands find bodies by ray, point and shape, and what touche
             "Collider2D": {"shape": "circle", "radius": 8}}}}]})");
     engine.ok("events.subscribe", R"({"kinds": ["body_entered", "body_exited"]})");
 
-    // Before any step, queries see the bodies where the components put them.
     CHECK(engine.ok("physics.raycast", R"({"from": [0, 40], "to": [200, 40]})") ==
           parse(R"({"hit": {"id": "crate", "point": [88, 40], "normal": [-1, 0],
                             "fraction": 0.44}})"));
@@ -3109,15 +2936,12 @@ TEST_CASE("physics commands find bodies by ray, point and shape, and what touche
     CHECK(engine.ok("physics.overlap", R"({"shape": {"size": [300, 40]}, "position": [150, 160],
                                            "max_results": 1, "collision_mask": 1})") ==
           parse(R"({"ids": ["crate"]})"));
-    // It fell through the coin's area on the way down.
     CHECK(*engine.ok("events.read", R"({"subscription": "events_1"})").find("events") == parse(R"([
         {"seq": 1, "tick": 17, "kind": "body_entered", "id": "coin", "data": {"body": "crate"}},
         {"seq": 2, "tick": 24, "kind": "body_exited", "id": "coin", "data": {"body": "crate"}},
         {"seq": 3, "tick": 30, "kind": "body_entered", "id": "crate", "data": {"body": "floor"}}
     ])"));
 
-    // Undo puts the crate back in the air without a stray body_exited, and the same steps land
-    // it in the same place.
     engine.ok("undo");
     CHECK(engine.ok("physics.contacts", R"({"id": "crate"})") ==
           parse(R"({"bodies": [], "areas": []})"));
@@ -3188,7 +3012,6 @@ TEST_CASE("physics commands ask 3D physics for 3D points, shapes and bodies") {
             "Zone3D": {"gravity_space_override": "replace", "gravity": 2},
             "Collider3D": {"shape": "sphere", "radius": 1}}}}]})");
 
-    // Before any step, queries see the bodies where the components put them.
     CHECK(engine.ok("physics.raycast", R"({"from": [0, 2, 5], "to": [0, 2, -5]})") ==
           parse(R"({"hit": {"id": "crate", "point": [0, 2, 0.5], "normal": [0, 0, 1],
                             "fraction": 0.45}})"));
@@ -3310,7 +3133,6 @@ TEST_CASE("wind.sample returns the wind WindSource3Ds blow, with gusts and point
             "Transform3D": {"position": [100, 0, 0]},
             "WindSource3D": {"point_wind": true, "radius": 4, "strength": 2,
                              "min_gust_amount": 0, "max_gust_amount": 0}}}}]})");
-    // The breeze blows along its -z, from 1.1 to 1.4 times its strength as gusts come and go.
     const json::Value now = engine.ok("wind.sample", R"({"points": [[0, 0, 0]]})");
     CHECK(now.find("time")->as_double() == 0.0);
     CHECK(now.find("sources")->as_int() == 2);
@@ -3331,20 +3153,16 @@ TEST_CASE("wind.sample returns the wind WindSource3Ds blow, with gusts and point
     CHECK(low >= 5.5);
     CHECK(high <= 7.0);
     CHECK(high - low > 0.5);
-    // A gust that reaches the origin now reaches a point 5 m downwind a second later.
     const json::Value here = engine.ok("wind.sample", R"({"points": [[0, 0, 0]], "time": 3})");
     const json::Value there = engine.ok("wind.sample", R"({"points": [[0, 0, -5]], "time": 4})");
     CHECK(here.find("wind")->as_array()[0].as_array()[2].as_double() ==
           doctest::Approx(there.find("wind")->as_array()[0].as_array()[2].as_double()));
-    // The fan blows away from itself, weaker further out, and not at all past its radius.
     const json::Value fan =
         engine.ok("wind.sample", R"({"points": [[102, 0, 0], [99, 0, 0], [105, 0, 0]]})");
     const json::Array& near = fan.find("wind")->as_array();
     CHECK(near[0].as_array()[0].as_double() == doctest::Approx(1.0));
     CHECK(near[1].as_array()[0].as_double() == doctest::Approx(-1.5));
-    // Only the breeze reaches past the fan's radius.
     CHECK(near[2].as_array()[0].as_double() == 0.0);
-    // The wind clock runs with the world's ticks.
     engine.ok("step", R"({"ticks": 60})");
     CHECK(engine.ok("wind.sample", R"({"points": [[0, 0, 0]]})").find("time")->as_double() ==
           doctest::Approx(1.0));
@@ -3352,7 +3170,6 @@ TEST_CASE("wind.sample returns the wind WindSource3Ds blow, with gusts and point
         "WindSource3D": {"enabled": false}}})");
     CHECK(engine.ok("wind.sample", R"({"points": [[0, 0, 0]]})") ==
           parse(R"({"time": 1, "sources": 1, "wind": [[0, 0, 0]]})"));
-    // In a 2D world, WindSource2Ds blow along their x axis in pixels per second.
     engine.ok("entity.create", R"({"id": "draft", "components": {
         "Transform2D": {"rotation": 1.5707964},
         "WindSource2D": {"strength": 100, "min_gust_amount": 0, "max_gust_amount": 0,
@@ -3372,7 +3189,6 @@ TEST_CASE("wind.sample returns the wind WindSource3Ds blow, with gusts and point
 
 TEST_CASE("wind pushes soft bodies by their drag, Area3Ds blow them, and CPU "
           "particles drift") {
-    // A sheet held up by its corners, in wind blowing straight down through it.
     const auto sag = [](std::string_view extra) {
         Engine engine;
         engine.ok("batch", R"({"commands": [
@@ -3392,7 +3208,6 @@ TEST_CASE("wind pushes soft bodies by their drag, Area3Ds blow them, and CPU "
     const double blown = sag(R"(, {"command": "entity.create", "params": {"id": "gale",
         "components": {"Transform3D": {"rotation": [-1.5707964, 0, 0]},
                        "WindSource3D": {"strength": 30, "turbulence": 0}}}})");
-    // An Zone3D's wind, from a source above it blowing down its -z.
     const double area = sag(R"(, {"command": "entity.create", "params": {"id": "vent",
         "components": {"Transform3D": {"position": [0, 4, 0], "rotation": [-1.5707964, 0, 0]}}}},
         {"command": "entity.create", "params": {"id": "draft", "components": {
@@ -3414,11 +3229,9 @@ TEST_CASE("wind pushes soft bodies by their drag, Area3Ds blow them, and CPU "
     engine.ok("step", R"({"ticks": 60})");
     const json::Value seeds = engine.ok("particles.eval", R"({"id": "seeds", "list": true})");
     const json::Array& place = seeds.find("particles")->as_array()[0].find("position")->as_array();
-    // A second at 3 m/s^2 along +x moves it about 1.5 m.
     CHECK(place[0].as_double() == doctest::Approx(1.5).epsilon(0.05));
     CHECK(place[2].as_double() == doctest::Approx(0.0).epsilon(0.001));
 
-    // And 2D particles by WindSource2Ds.
     engine.ok("batch", R"({"commands": [
         {"command": "entity.create", "params": {"id": "petals", "components": {
             "Transform2D": {}, "Emitter2D": {"amount": 1, "lifetime": 10,
@@ -3431,7 +3244,6 @@ TEST_CASE("wind pushes soft bodies by their drag, Area3Ds blow them, and CPU "
     const json::Value petals = engine.ok("particles.eval", R"({"id": "petals", "list": true})");
     const json::Array& drifted =
         petals.find("particles")->as_array()[0].find("position")->as_array();
-    // A second at 100 px/s^2 along +x moves it about 50 px.
     CHECK(drifted[0].as_double() == doctest::Approx(50.0).epsilon(0.05));
     CHECK(drifted[1].as_double() == doctest::Approx(0.0).epsilon(0.001));
 }
@@ -3445,7 +3257,6 @@ TEST_CASE("particles.eval counts and lists particles, as they are or after a tim
     CHECK(engine.ok("particles.eval", R"({"id": "sparkler"})") ==
           parse(R"({"alive": 0, "bounds": null})"));
     engine.ok("step", R"({"ticks": 45})");
-    // Positions add up a float's rounding a tick at a time, which doubles leave out.
     const auto moved = [](std::string text) {
         if constexpr (std::is_same_v<slash::real_t, double>) {
             for (std::size_t at = text.find(".0001"); at != std::string::npos;
@@ -3461,10 +3272,8 @@ TEST_CASE("particles.eval counts and lists particles, as they are or after a tim
                "scale": 1},
               {"age": 0.65, "color": [1, 1, 1, 1], "position": [165.0001, 50], "rotation": 0,
                "scale": 1}]})"));
-    // A time runs the settings from the start, apart from the world, as stepping would.
     CHECK(engine.ok("particles.eval", R"({"id": "sparkler", "time": 0.75})") ==
           moved(R"({"alive": 8, "bounds": [105, 50, 70.0001, 0]})"));
-    // A failed command and a dry run put back a copy of the world; the particles stay.
     engine.fails("component.set",
                  R"({"id": "sparkler", "components": {"Emitter2D": {"amount": 0}}})",
                  command::code::kInvalidParams);
@@ -3472,7 +3281,6 @@ TEST_CASE("particles.eval counts and lists particles, as they are or after a tim
     CHECK(engine.ok("particles.eval", R"({"id": "sparkler"})") ==
           moved(R"({"alive": 8, "bounds": [105, 50, 70.0001, 0]})"));
 
-    // Particles in local coordinates are placed in the world by the entity's transform.
     engine.ok("component.set", R"({"id": "sparkler", "components": {
         "Transform2D": {"rotation": 1.5707964}, "Emitter2D": {"local_coords": true}}})");
     CHECK(engine.ok("particles.eval", R"({"id": "sparkler", "time": 0.25, "list": true,
@@ -3511,12 +3319,10 @@ TEST_CASE("particles.eval runs a GpuEmitter2D's steps on the CPU") {
     CHECK(engine.ok("particles.eval", R"({"id": "jet"})") ==
           parse(R"({"alive": 0, "bounds": null})"));
     engine.ok("step", R"({"ticks": 30})");
-    // White is the hue matrix's white, as its particles are.
     CHECK(engine.ok("particles.eval", R"({"id": "jet", "list": true, "max_results": 1})") ==
           parse(R"({"alive": 4, "bounds": [100, 20, 0, 0], "particles": [
               {"age": 0.5, "color": [0.999, 0.999, 1, 1], "position": [100, 20], "rotation": 0,
                "scale": 1}]})"));
-    // A time runs the settings from the start, apart from the world, as stepping would.
     CHECK(engine.ok("particles.eval", R"({"id": "jet", "time": 0.5})") ==
           parse(R"({"alive": 4, "bounds": [100, 20, 0, 0]})"));
     CHECK(*engine.ok("schema.get", R"({"kind": "process_material"})").find("title") ==
@@ -3554,7 +3360,6 @@ TEST_CASE("ui.layout returns where controls are and the lines labels show") {
             "Widget": {"offset_right": 100, "offset_bottom": 50, "children": ["title"],
                         "rotation": 1.5707964},
             "ColorFill": {}}}}]})");
-    // The project's window is the viewport; the panel turns a quarter, so its bounds do too.
     CHECK(engine.ok("ui.layout") == parse(R"({"viewport": [400, 300], "controls": [
         {"id": "hint", "rect": [20, 60, 60, 47], "visible": false,
          "lines": ["Press", "any key"]},
@@ -3565,7 +3370,6 @@ TEST_CASE("ui.layout returns where controls are and the lines labels show") {
               {"id": "hint", "rect": [20, 60, 60, 47], "visible": false,
                "lines": ["Press", "any key"]}]})"));
 
-    // Text that doesn't fit, a missing glyph and a font that doesn't load are reported.
     engine.ok("component.set", R"({"id": "hint", "components": {
         "Widget": {"visible": true, "theme_override_fonts": {"font": "missing.ttf"}},
         "Label": {"text": "Press any key \u4e00", "clip_text": true, "autowrap_mode": "off"}}})");
@@ -3574,13 +3378,11 @@ TEST_CASE("ui.layout returns where controls are and the lines labels show") {
         "lines": ["Press any key \u4e00"], "overflow": true, "missing_glyphs": 1,
         "font_error": "asset \"missing.ttf\" could not be read: no such file"})"));
 
-    // A child listed twice is a problem, with its JSON Pointer.
     engine.ok("component.set", R"({"id": "hint", "components": {"Widget": {
         "children": ["title"]}}})");
     CHECK(engine.ok("ui.layout", R"({"ids": ["panel"]})")["problems"] == parse(R"([
         {"id": "panel", "path": "/components/Widget/children/0",
          "message": "\"title\" is already a child of \"hint\""}])"));
-    // So is a theme override its type doesn't have.
     engine.ok("component.set", R"({"id": "title", "components": {"Widget": {
         "theme_override_colors": {"font_colour": [1, 0, 0, 1]}}}})");
     CHECK(engine.ok("ui.layout", R"({"ids": ["title"]})")["problems"] == parse(R"([
@@ -3607,9 +3409,6 @@ TEST_CASE("a session applies project.json's settings again when the file changes
         "Transform2D": {}, "RigidBody2D": {}, "Collider2D": {}}})");
     engine.fails("input.actions", R"({"names": ["jump"]})", command::code::kInvalidParams);
 
-    // A project.json written after the session started, as project.import writes one, takes
-    // effect at the next command: its window is the viewport, its actions bind and its gravity
-    // pulls.
     REQUIRE(slash::platform::write_file(root + "/project.json",
                                         R"({"format": 1, "name": "Late", "version": "0.1.0",
                                             "main_scene": "main.scene.json",
@@ -3685,8 +3484,6 @@ TEST_CASE("text.measure returns text's size and lines in a font") {
                                         "width": 60, "font_size": 16})")["lines"] ==
           parse(R"(["Hello", "world", "again"])"));
     {
-        // Characters no font has are counted, unless the machine has a font for them and the
-        // project lets text use it.
         const std::string root = "measure_test_project";
         std::filesystem::remove_all(root);
         REQUIRE(slash::platform::create_directories(root).ok());
@@ -3703,7 +3500,6 @@ TEST_CASE("text.measure returns text's size and lines in a font") {
         const bool counted =
             any.find("missing_glyphs") != nullptr || any.find("system_glyphs") != nullptr;
         CHECK(counted);
-        // Lines that go right to left are named: a Hebrew paragraph, or any text made to.
         json::Value hebrew =
             strict.ok("text.measure", R"({"text": "abc\n\u05e9\u05dc\u05d5\u05dd"})");
         CHECK(hebrew["rtl"] == parse("[false, true]"));
@@ -3743,12 +3539,10 @@ TEST_CASE("light.sample returns how lit points are, and which lights reach them"
     options.project_root = root;
     Engine engine(options);
 
-    // No lights and no AmbientTint2D: draws are unshaded.
     CHECK(engine.ok("light.sample", R"({"points": [[0, 0]]})") ==
           parse(R"({"lit": false, "ambient": [1, 1, 1],
                     "points": [{"color": [1, 1, 1], "lights": []}]})"));
 
-    // A 200-pixel square lamp with shadows, and a wall to its right.
     engine.ok("batch", R"({"commands": [
         {"command": "entity.create", "params": {"id": "dark", "components": {
             "AmbientTint2D": {"color": [0.2, 0.2, 0.2, 1]}}}},
@@ -3769,11 +3563,9 @@ TEST_CASE("light.sample returns how lit points are, and which lights reach them"
               {"color": [0.2, 0.2, 0.2],
                "lights": [{"id": "lamp", "color": [0, 0, 0], "shadow": 1}]},
               {"color": [0.2, 0.2, 0.2], "lights": []}]})"));
-    // The lamp's range_item_cull_mask is 1, so draws on light mask 2 stay dark.
     const json::Value dark = parse(R"({"lit": true, "ambient": [0.2, 0.2, 0.2],
                                        "points": [{"color": [0.2, 0.2, 0.2], "lights": []}]})");
     CHECK(engine.ok("light.sample", R"({"points": [[0, 30]], "light_mask": 2})") == dark);
-    // An entity: its position and its sprite's light mask, unless given.
     CHECK(engine.ok("light.sample", R"({"id": "hero"})") == dark);
     CHECK(engine.ok("light.sample", R"({"id": "hero", "light_mask": 1})")
               .find("points")
@@ -3781,10 +3573,8 @@ TEST_CASE("light.sample returns how lit points are, and which lights reach them"
               .find("color")
               ->as_array()[0]
               .as_double() == 2.2);
-    // z ranges: the lamp lights z indexes from -1024 to 1024.
     CHECK(engine.ok("light.sample", R"({"points": [[0, 30]], "z_index": 2000})") == dark);
 
-    // A light that can't shine is left out with a warning.
     engine.ok("entity.create", R"({"id": "broken", "components": {"Transform2D": {},
         "PointLight2D": {"texture": "gone.png"}}})");
     auto result = engine.ok("light.sample", R"({"points": [[150, 0]]})");
@@ -3819,7 +3609,6 @@ TEST_CASE("lighting.check measures a 3D frame's exposure and what each light lig
     options.project_root = root;
     Engine engine(options);
 
-    // Nothing 3D to look at.
     CHECK(engine.fails("lighting.check", "{}", command::code::kInvalidParams).message ==
           "the frame draws no 3D meshes and has no 2D lights; lighting.check looks at a 3D world "
           "through its current Camera3D or a 2D one's lights");
@@ -3846,11 +3635,8 @@ TEST_CASE("lighting.check measures a 3D frame's exposure and what each light lig
         kinds.push_back(found["kind"].as_string() +
                         (found.find("id") != nullptr ? ":" + found["id"].as_string() : ""));
     }
-    // The blaze and the sun together clip the ground under the blaze, so taking either away
-    // brings it back.
     CHECK(kinds ==
           std::vector<std::string>{"overexposed", "clips:blaze", "unlit:far", "clips:sun"});
-    // The lights in ID order, each measured without the others taken away.
     json::Array lights = checked["lights"].as_array();
     REQUIRE(lights.size() == 3);
     CHECK(lights[0]["id"] == "blaze");
@@ -3858,7 +3644,6 @@ TEST_CASE("lighting.check measures a 3D frame's exposure and what each light lig
     CHECK(lights[1]["lit"].as_double() == 0.0);
     CHECK(lights[2]["id"] == "sun");
     CHECK(lights[2]["lit"].as_double() > 0.3);
-    // The check puts the lights back and changes nothing to undo.
     CHECK(engine.ok(
               "entity.get",
               R"({"id": "blaze", "components": ["PointLight3D"]})")["components"]["PointLight3D"]
@@ -3875,7 +3660,6 @@ TEST_CASE("lighting.check measures a 3D frame's exposure and what each light lig
             "Model3D": {}, "PlaneGeometry": {"size": [20, 20]}, "Transform3D": {}}}},
         {"command": "entity.create", "params": {"id": "sun", "components": {
             "SunLight3D": {}, "Transform3D": {"rotation": [-0.9, 0.3, 0]}}}}]})");
-    // Exposure alone draws once, and a misspelled light gets a "did you mean".
     json::Value alone = engine.ok("lighting.check", R"({"lights": false, "scale": 0.5})");
     CHECK(alone.find("lights") == nullptr);
     CHECK(alone["size"] == parse("[32, 18]"));
@@ -3903,11 +3687,9 @@ TEST_CASE("frame.capture draws the window on the CPU and returns pixels, a PNG o
     options.project_root = root;
     Engine engine(options);
 
-    // An empty world is the project's clear color.
     CHECK(engine.ok("frame.capture", R"({"points": [[0, 0]]})") ==
           parse(R"({"width": 160, "height": 90, "drawn": {}, "colors": [[0, 0, 0.502, 1]]})"));
 
-    // A red 40-pixel square around (40, 30), and a label's background.
     engine.ok("batch", R"({"commands": [
         {"command": "entity.create", "params": {"id": "box", "components": {
             "Transform2D": {"position": [40, 30], "scale": [10, 10]},
@@ -3922,18 +3704,15 @@ TEST_CASE("frame.capture draws the window on the CPU and returns pixels, a PNG o
                     "colors": [[1, 0, 0, 1], [1, 0, 0, 1], [1, 0, 0, 1], [0, 0, 0.502, 1],
                                [0, 0.502, 0.251, 1]]})"));
 
-    // A region crops, and scale sizes the image; points stay window pixels.
     CHECK(engine.ok("frame.capture", R"({"region": [20, 10, 50, 40], "scale": 0.5,
                                          "points": [[65, 45]]})") ==
           parse(R"({"width": 25, "height": 20, "drawn": {"sprites": 1, "controls": 1},
                     "colors": [[0, 0, 0.502, 1]]})"));
 
-    // "image" returns the PNG as base64; MCP clients get it as an image.
     const json::Value image =
         engine.ok("frame.capture", R"({"image": true, "region": [20, 10, 40, 40]})");
     CHECK(image.find("png")->as_string().starts_with("iVBORw0KGgo"));
 
-    // "path" writes the PNG.
     CHECK(
         *engine.ok("frame.capture", R"({"path": "shots/frame.png", "scale": 0.25})").find("path") ==
         parse(R"("shots/frame.png")"));
@@ -3951,7 +3730,6 @@ TEST_CASE("frame.capture draws the window on the CPU and returns pixels, a PNG o
                  command::code::kInvalidArgument);
     engine.fails("frame.capture", R"({"path": "frame.jpg"})", command::code::kInvalidArgument);
     engine.fails("frame.capture", R"({"scale": 8})", command::code::kInvalidParams);
-    // Path tracing is for the 3D world; a frame with none has no paths to add up.
     CHECK(engine.ok("frame.capture", R"({"points": [[0, 0]], "path_trace": {"samples": 4}})")
               .find("path_samples")
               ->as_int() == 0);
@@ -3960,7 +3738,6 @@ TEST_CASE("frame.capture draws the window on the CPU and returns pixels, a PNG o
     engine.fails("frame.capture", R"({"path_trace": {"bounces": 33}})",
                  command::code::kInvalidParams);
 
-    // Writing a capture needs the filesystem capability.
     options.capabilities = {Capability::Read};
     Engine reader(options);
     reader.fails("frame.capture", R"({"path": "x.png"})", command::code::kPermissionDenied);
@@ -3994,16 +3771,13 @@ TEST_CASE("animation.eval returns the values an animation's tracks set, and step
         "Animator": {"library": "hero.anim.json", "animation": "bob"}}})");
     engine.ok("entity.create", R"({"id": "empty", "components": {"Transform2D": {}}})");
 
-    // An entity's player: its library and animation. Values are rounded to four decimals.
     CHECK(engine.ok("animation.eval", R"({"id": "hero", "times": [0, 0.125, 0.25, 0.5]})") ==
           parse(R"({"length": 1, "loop": "linear", "tracks": {
                       "Sprite2D/frame": [0, 0, 0, 1],
                       "Transform2D/position/y": [0, -1.25, -4, -8]}})"));
-    // Another animation from its library, and only some tracks.
     CHECK(engine.ok("animation.eval", R"({"id": "hero", "animation": "fade", "times": [0.125],
                                           "tracks": ["Sprite2D/modulate/a"]})") ==
           parse(R"({"length": 0.5, "loop": "none", "tracks": {"Sprite2D/modulate/a": [0.75]}})"));
-    // A track with a target is named after it as "Node:property".
     CHECK(engine.ok("animation.eval", R"({"path": "hero.anim.json", "animation": "fade",
                                           "times": [0.5]})") ==
           parse(R"({"length": 0.5, "loop": "none",
@@ -4014,7 +3788,6 @@ TEST_CASE("animation.eval returns the values an animation's tracks set, and step
           parse(R"({"length": 0.5, "loop": "none",
                     "tracks": {"shadow:Sprite2D/modulate/a": [0.25]}})"));
 
-    // Node tracks come back under nodes, by node and what they move: rotations as Euler angles.
     REQUIRE(slash::platform::write_file(root + "/arm.anim.json", R"({"format": 1, "animations": {
         "wave": {"length": 1, "tracks": [
           {"node": "Lower", "property": "rotation",
@@ -4032,7 +3805,6 @@ TEST_CASE("animation.eval returns the values an animation's tracks set, and step
           parse(R"({"length": 1, "loop": "none", "tracks": {},
                     "nodes": {"Lower": {"position": [[0, 1, 0]], "rotation": [[0, 0, 0.25]]}}})"));
 
-    // step plays it: the frame jumps at its key and the event fires as playback passes it.
     engine.ok("events.subscribe");
     CHECK(engine.ok("step", R"({"ticks": 31})").find("tick")->as_int() == 31);
     const json::Value hero = engine.ok("entity.get", R"({"id": "hero"})");
@@ -4108,14 +3880,12 @@ TEST_CASE("animation.seek moves a cinematic to a time or marker and sets its sho
         const json::Value entity = engine.ok("entity.get", R"({"id": ")" + std::string(id) + "\"}");
         return *entity.find("components")->find(component)->find(name);
     };
-    // The cut to the close camera, the dolly's end and the door a second into opening.
     CHECK(field("close", "Camera3D", "current").as_bool());
     CHECK_FALSE(field("wide", "Camera3D", "current").as_bool());
     CHECK(field("wide", "Camera3D", "fov").as_double() == doctest::Approx(50.0));
     CHECK(field("door", "Animator", "time").as_double() == 1.0);
     CHECK(field("door", "Transform3D", "rotation").as_array()[1].as_double() ==
           doctest::Approx(0.75));
-    // Undo takes it all back.
     engine.ok("undo");
     CHECK(field("wide", "Camera3D", "current").as_bool());
 
@@ -4162,7 +3932,6 @@ TEST_CASE("animation.tree lists a tree's parameters and animation.set_parameters
         "AnimationGraph": {"tree_root": "hero.animtree.json", "libraries": {"": "hero.anim.json"}}}})");
     engine.ok("entity.create", R"({"id": "empty", "components": {"Transform2D": {}}})");
 
-    // A file's parameters: what callers set, with defaults and docs.
     const json::Value file = engine.ok("animation.tree", R"({"path": "hero.animtree.json"})");
     CHECK(*file.find("parameters") == parse(R"({
         "shot/request": {"default": "none",
@@ -4171,7 +3940,6 @@ TEST_CASE("animation.tree lists a tree's parameters and animation.set_parameters
             "doc": "How fast its input plays; negative plays backward."}})"));
     CHECK(file.find("state") == nullptr);
 
-    // An entity's: their values, the state the tree keeps and what plays.
     CHECK(engine.ok("animation.set_parameters", R"({"id": "hero", "parameters": {
               "speed/scale": 2}})") == parse(R"({"id": "hero", "changed": {"speed/scale": 2}})"));
     engine.ok("step", R"({"ticks": 2})");
@@ -4181,7 +3949,6 @@ TEST_CASE("animation.tree lists a tree's parameters and animation.set_parameters
           parse(R"([{"animation": "walk", "time": 0.0333, "weight": 1}])"));
     CHECK_FALSE(tree.find("state")->find("shot/active")->as_bool());
     CHECK(tree.find("invalid") == nullptr);
-    // The tree acts on a request and sets it back.
     engine.ok("animation.set_parameters",
               R"({"id": "hero", "parameters": {"shot/request": "fire"}})");
     engine.ok("step");
@@ -4190,7 +3957,6 @@ TEST_CASE("animation.tree lists a tree's parameters and animation.set_parameters
     CHECK(tree.find("state")->find("shot/active")->as_bool());
     CHECK(*tree.find("playing") == parse(R"([{"animation": "walk", "time": 0.0333, "weight": 0},
                                              {"animation": "wave", "time": 0, "weight": 1}])"));
-    // Setting a value it already has changes nothing; null resets one to its default.
     CHECK(
         *engine
              .ok("animation.set_parameters", R"({"id": "hero", "parameters": {"speed/scale": 2}})")
@@ -4212,7 +3978,6 @@ TEST_CASE("animation.tree lists a tree's parameters and animation.set_parameters
                      command::code::kInvalidParams);
     CHECK(reply.message ==
           R"(/parameters/shot~1request: expected "none", "fire", "abort" or "fade_out")");
-    // A bad value changes nothing, the good ones included.
     CHECK(engine.ok("animation.tree", R"({"id": "hero"})")
               .find("parameters")
               ->find("speed/scale")
@@ -4235,8 +4000,6 @@ TEST_CASE("animation.tree lists a tree's parameters and animation.set_parameters
 
 namespace {
 
-// A tile set whose grass tiles match by side: water at 0,0, and grass at column 1 + the sides
-// facing water (1 n, 2 e, 4 s, 8 w), named for them, as "grass_ns".
 std::string sides_tileset() {
     std::string tiles = R"("0,0": {"name": "water", "terrain": "water"})";
     for (int mask = 0; mask < 16; ++mask) {
@@ -4258,7 +4021,7 @@ std::string sides_tileset() {
            tiles + "}}}}";
 }
 
-} // namespace
+}
 
 TEST_CASE("tilemap commands set, paint and read a TileLayer2D's cells") {
     const std::string root = "tilemap_test_project";
@@ -4272,25 +4035,21 @@ TEST_CASE("tilemap commands set, paint and read a TileLayer2D's cells") {
         "TileLayer2D": {"tile_set": "ground.tileset.json"}}})");
     engine.ok("entity.create", R"({"id": "empty", "components": {"Transform2D": {}}})");
 
-    // Painting grass in empty space draws its edges, as if water were all around.
     CHECK(
         engine.ok("tilemap.paint", R"({"id": "map", "rect": [0, 0, 3, 1], "terrain": "grass"})") ==
         parse(R"({"id": "map", "changed": 3})"));
     CHECK(engine.ok("tilemap.get", R"({"id": "map"})") ==
           parse(R"({"origin": [0, 0], "legend": {"G": "grass_ns", "a": "grass_nes",
                     "g": "grass_nsw"}, "rows": ["gGa"]})"));
-    // Water below joins up: the grass keeps its edges, now facing water.
     CHECK(engine.ok("tilemap.paint", R"({"id": "map", "cells": [[0, 1], [1, 1], [2, 1]],
                                          "terrain": "water"})") ==
           parse(R"({"id": "map", "changed": 3})"));
-    // Grass over the middle water cell turns its neighbors.
     CHECK(engine.ok("tilemap.paint", R"({"id": "map", "cells": [[1, 1]], "terrain": "grass"})") ==
           parse(R"({"id": "map", "changed": 2})"));
     CHECK(engine.ok("tilemap.get", R"({"id": "map"})") ==
           parse(R"({"origin": [0, 0], "legend": {"G": "grass_n", "a": "grass_nes",
                     "b": "grass_esw", "g": "grass_nsw", "w": "water"}, "rows": ["gGa", "wbw"]})"));
 
-    // tilemap.set places one tile, by name or source and grid cell, or erases with null.
     CHECK(engine.ok("tilemap.set", R"({"id": "map", "cells": [[4, -1]], "tile": "ground:1,0"})") ==
           parse(R"({"id": "map", "changed": 1})"));
     CHECK(engine.ok("tilemap.set", R"({"id": "map", "rect": [0, 1, 3, 1], "tile": null})") ==
@@ -4298,12 +4057,10 @@ TEST_CASE("tilemap commands set, paint and read a TileLayer2D's cells") {
     CHECK(engine.ok("tilemap.get", R"({"id": "map"})") ==
           parse(R"({"origin": [0, -1], "legend": {"G": "grass_n", "a": "grass_nes",
                     "c": "grass", "g": "grass_nsw"}, "rows": ["....c", "gGa"]})"));
-    // A window of the layer, in the layer's own keys.
     CHECK(engine.ok("tilemap.get", R"({"id": "map", "rect": [1, -1, 4, 3]})") ==
           parse(R"({"origin": [1, -1], "legend": {"G": "grass_n", "a": "grass_nes",
                     "c": "grass"}, "rows": ["...c", "Ga", ""]})"));
 
-    // Each edit is one undo step, and a dry run changes nothing.
     engine.ok("undo");
     CHECK(engine.ok("tilemap.get", R"({"id": "map", "rect": [0, 1, 3, 1]})")
               .find("rows")
@@ -4379,7 +4136,6 @@ TEST_CASE("tilemap.generate fills a TileLayer2D from noise by bands") {
         return water;
     };
 
-    // Each cell takes the band its noise is in; terrains are painted so edges connect.
     const json::Value filled = engine.ok("tilemap.generate", R"({"id": "map", "rect": [0, 0, 8, 8],
         "noise": {"frequency": 0.2}, "bands": [{"below": 0.5, "terrain": "water"},
                                                {"terrain": "grass"}]})");
@@ -4392,14 +4148,11 @@ TEST_CASE("tilemap.generate fills a TileLayer2D from noise by bands") {
     CHECK(water + counts[1].as_int() == 64);
     const std::vector<std::string> first = water_cells();
     CHECK(static_cast<std::int64_t>(first.size()) == water);
-    // The same noise gives the same cells.
     CHECK(*engine
                .ok("tilemap.generate", R"({"id": "map", "rect": [0, 0, 8, 8],
         "noise": {"frequency": 0.2}, "bands": [{"below": 0.5, "terrain": "water"},
                                                {"terrain": "grass"}]})")
                .find("changed") == parse("0"));
-    // A noise texture's file brings its noise and inverts it as it says, so water and land
-    // swap but for the cells right at the middle.
     engine.ok("tilemap.generate", R"({"id": "map", "rect": [0, 0, 8, 8],
         "noise": "islands.texture.json", "bands": [{"below": 0.5, "terrain": "water"},
                                                    {"terrain": "grass"}]})");
@@ -4410,7 +4163,6 @@ TEST_CASE("tilemap.generate fills a TileLayer2D from noise by bands") {
     }
     CHECK(both <= 1);
     CHECK(inverted.size() + first.size() >= 63);
-    // Tile bands set a tile or erase; cells over every band's below keep what they have.
     const json::Value erased = engine.ok("tilemap.generate", R"({"id": "map", "rect": [0, 0, 8, 8],
         "noise": {"frequency": 0.2}, "bands": [{"below": 0.5, "tile": null}]})");
     CHECK(erased.find("bands")->as_array()[0].as_int() == water);
@@ -4471,16 +4223,13 @@ TEST_CASE("terrain.generate makes heights from a FastNoiseLite of one's own") {
         return got.find("points")->as_array()[0].find("position")->as_array()[1].as_double();
     };
 
-    // Normalized noise fills base_height to base_height + height_range exactly.
     const json::Value made = engine.ok("terrain.generate", R"({"id": "land", "base_height": 0,
         "height_range": 10, "noise": {"frequency": 0.05}})");
     CHECK(*made.find("heights") == parse("[0, 10]"));
     const double at = height_at("[5, 7]");
-    // The file's noise is the same but inverted, so heights turn upside down.
     engine.ok("terrain.generate", R"({"id": "land", "base_height": 0, "height_range": 10,
                                       "noise": "hills.texture.json"})");
     CHECK(height_at("[5, 7]") == doctest::Approx(10.0 - at).epsilon(2.0e-3));
-    // seed replaces the noise's seed; the island and curve shape it as they shape Terrain3D's.
     engine.ok("terrain.generate", R"({"id": "land", "base_height": 0, "height_range": 10,
                                       "noise": {"frequency": 0.05}, "seed": 3})");
     CHECK(height_at("[5, 7]") != doctest::Approx(at).epsilon(1.0e-3));
@@ -4503,7 +4252,6 @@ TEST_CASE("terrain.import reads heightmaps and maps other tools export") {
     const std::string root = "terrain_import_test_project";
     std::filesystem::remove_all(root);
     REQUIRE(slash::platform::create_directories(root).ok());
-    // A 16-bit PNG 100 by 80 rising to the east; a 65 by 65 red color map the terrain has.
     render::Gray16 ramp{.width = 100, .height = 80, .values = {}};
     for (std::uint32_t y = 0; y < 80; ++y) {
         for (std::uint32_t x = 0; x < 100; ++x) {
@@ -4532,8 +4280,6 @@ TEST_CASE("terrain.import reads heightmaps and maps other tools export") {
         return got.find("points")->as_array()[0].find("position")->as_array()[1].as_double();
     };
 
-    // The terrain grows to 129, the smaller side's next power of two plus one, and the PNG's
-    // values go from min_height to max_height; past the file its last column repeats.
     const json::Value png = engine.ok("terrain.import", R"({"id": "land", "heightmap": "ramp.png",
                                                             "min_height": -10, "max_height": 30})");
     CHECK(png.find("resolution")->as_int() == 129);
@@ -4542,7 +4288,6 @@ TEST_CASE("terrain.import reads heightmaps and maps other tools export") {
     CHECK(*png.find("files") == parse(R"(["land.color.png", "land.height.png"])"));
     CHECK(height_at("[10, 5]") == doctest::Approx(-10.0 + (40.0 * 6000.0 / 65535.0)).epsilon(1e-3));
     CHECK(height_at("[120, 100]") == height_at("[99, 79]"));
-    // The color map it had is stretched to the new size.
     const auto color =
         render::decode_image(slash::platform::read_file(root + "/land.color.png").value());
     REQUIRE(color.ok());
@@ -4550,7 +4295,6 @@ TEST_CASE("terrain.import reads heightmaps and maps other tools export") {
     CHECK(color.value().pixels[(64 * 129 + 64) * 4] == 255);
     CHECK(color.value().pixels[((64 * 129 + 64) * 4) + 1] == 0);
 
-    // A big-endian .r16 file of 65 by 65 values shrinks it back.
     std::string r16;
     for (int y = 0; y < 65; ++y) {
         for (int x = 0; x < 65; ++x) {
@@ -4566,7 +4310,6 @@ TEST_CASE("terrain.import reads heightmaps and maps other tools export") {
     CHECK(height_at("[3, 4]") == doctest::Approx(100.0 * 7.0 * 256.0 / 65535.0).epsilon(1e-3));
 
 #if SLASH_HAS_TINYEXR
-    // EXR heights are meters as they are, and height_range widens to whole meters around them.
     std::vector<float> meters;
     for (int y = 0; y < 65; ++y) {
         for (int x = 0; x < 65; ++x) {
@@ -4581,7 +4324,6 @@ TEST_CASE("terrain.import reads heightmaps and maps other tools export") {
     CHECK(height_at("[10, 30]") == doctest::Approx(3.5).epsilon(1e-3));
 #endif
 
-    // Splat maps come in at the terrain's size; undo puts each import back.
     render::Image splat{.width = 65, .height = 65, .pixels = {}};
     splat.pixels.resize(65 * 65 * 4, 0);
     for (std::size_t i = 1; i < splat.pixels.size(); i += 4) {
@@ -4632,10 +4374,8 @@ TEST_CASE("tilemap.convert finds where cells are and which cell a point is in") 
     Engine engine(options);
     engine.ok("entity.create", R"({"id": "map", "components": {"Transform2D":
         {"position": [100, 50]}, "TileLayer2D": {"tile_set": "iso.tileset.json"}}})");
-    // Odd rows of diamonds sit half a cell over and half a cell down.
     CHECK(engine.ok("tilemap.convert", R"({"id": "map", "cells": [[0, 0], [0, 1]]})") ==
           parse(R"({"points": [[132, 66], [164, 82]]})"));
-    // The corner of cell 0,0's box is in the diamond up and to the left of it.
     CHECK(engine.ok("tilemap.convert", R"({"id": "map", "points": [[164, 82], [102, 52]]})") ==
           parse(R"({"cells": [[0, 1], [-1, -1]]})"));
     CHECK(contains(
@@ -4675,7 +4415,6 @@ TEST_CASE("tilemap.get reads cells' custom data, and light.sample sees tiles' sh
             "PointLight2D": {"texture": "white.png", "texture_scale": 20,
                              "shadow_enabled": true}}}}]})");
 
-    // Each cell's tile and its value in every custom data layer, or the layer's default.
     CHECK(engine.ok("tilemap.get", R"({"id": "map", "cells": [[0, 0], [3, 0], [1, 0]]})") ==
           parse(R"({"cells": [
               {"cell": [0, 0], "tile": "lava", "data": {"damage": 5, "kind": "lava"}},
@@ -4688,13 +4427,11 @@ TEST_CASE("tilemap.get reads cells' custom data, and light.sample sees tiles' sh
                        .message,
                    "give cells"));
 
-    // The wall at cell (3, 0), x 48 to 64, shadows the lamp's light beyond it.
     const json::Value lit = engine.ok("light.sample", R"({"points": [[40, 8], [80, 8]]})");
     CHECK(*lit.find("points")->as_array()[0].find("lights") ==
           parse(R"([{"id": "lamp", "color": [1, 1, 1], "shadow": 0}])"));
     CHECK(*lit.find("points")->as_array()[1].find("lights") ==
           parse(R"([{"id": "lamp", "color": [0, 0, 0], "shadow": 1}])"));
-    // With the layer's occlusion off, nothing shadows the lamp.
     engine.ok("component.set",
               R"({"id": "map", "components": {"TileLayer2D": {"occlusion_enabled": false}}})");
     CHECK(*engine.ok("light.sample", R"({"points": [[80, 8]]})")
@@ -4733,11 +4470,9 @@ TEST_CASE("audio.play plays streams on a polyphonic player, and audio.state repo
     REQUIRE(players.size() == 2);
     CHECK(*players[0].find("polyphonic") == parse(R"({"playing": 2, "polyphony": 8})"));
     CHECK(players[0].find("voices")->as_int() == 1);
-    // Nothing pushes frames to the generator, so every mix runs out.
     CHECK(players[1].find("generator")->find("frames_available")->as_int() == 8191);
     CHECK(players[1].find("generator")->find("skips")->as_int() > 0);
 
-    // A failed batch takes a play back, as it does play().
     engine.call("batch", R"({"commands": [
         {"command": "audio.play", "params": {"id": "sfx", "stream": "hit.wav"}},
         {"command": "entity.destroy", "params": {"id": "nobody"}}]})");
@@ -4764,7 +4499,6 @@ TEST_CASE("step, run.until and playtest.run report the music's clips: a music ti
     const std::string root = "command_music_timeline_project";
     std::filesystem::remove_all(root);
     REQUIRE(slash::platform::create_directories(root).ok());
-    // An intro of a quarter of a second, then a loop that plays on.
     const auto write_wav = [&](const std::string& path, int frames, float level) {
         const std::vector<slash::audio::Frame> sound(static_cast<std::size_t>(frames),
                                                      slash::audio::Frame{level, level});
@@ -4788,20 +4522,15 @@ TEST_CASE("step, run.until and playtest.run report the music's clips: a music ti
     engine.ok("entity.create", R"({"id": "music", "components": {"SoundPlayer":
         {"stream": "score.audio.json", "autoplay": true}}})");
 
-    // The intro starts with the music, and the loop follows at its end by itself.
     CHECK(engine.ok("step", R"({"ticks": 30})") == parse(R"({"ticks": 30, "tick": 30, "music": [
         {"tick": 0, "id": "music", "clip": "intro"},
         {"tick": 13, "id": "music", "clip": "loop", "from": "intro", "transition": 0,
          "automatic": true, "waited": 0.235}]})"));
-    // Ticks with no change say nothing about the music.
     CHECK(engine.ok("run.until", R"({"with": ["Health"], "ticks": 30})").find("music") == nullptr);
-    // Music that stops says so.
     engine.ok("audio.stop", R"({"id": "music"})");
     CHECK(*engine.ok("run.until", R"({"with": ["Health"], "ticks": 1})").find("music") ==
           parse(R"([{"tick": 60, "id": "music", "clip": "", "from": "loop"}])"));
 
-    // A playtest sums it up over runs: how many heard each clip and how soon, and how often
-    // each transition came.
     const json::Value summary = engine.ok("playtest.run", R"({"runs": 2, "ticks": 30})");
     CHECK(*summary.find("results")->as_array()[0].find("music") == parse(R"({"music": {
         "clips": {"intro": {"runs": 2, "first_tick": {"min": 0, "mean": 0, "max": 0}},
@@ -4822,7 +4551,6 @@ TEST_CASE("audio.input plays a sound into the microphone input, and audio.state 
     REQUIRE(
         slash::platform::write_file(root + "/sfx.audio.json", R"({"format": 1, "polyphonic": {}})")
             .ok());
-    // Without audio.input_enabled, nothing records.
     {
         command::SessionOptions options;
         options.project_root = root;
@@ -4848,7 +4576,6 @@ TEST_CASE("audio.input plays a sound into the microphone input, and audio.state 
     CHECK(*engine.ok("audio.state", R"({"ids": []})").find("input") ==
           parse(R"({"active": true, "source": "", "peak_db": null})"));
 
-    // A failed batch takes the sound back.
     engine.call("batch", R"({"commands": [
         {"command": "audio.input", "params": {"stream": "voice.wav"}},
         {"command": "entity.destroy", "params": {"id": "nobody"}}]})");
@@ -4859,7 +4586,6 @@ TEST_CASE("audio.input plays a sound into the microphone input, and audio.state 
     const json::Value state = engine.ok("audio.state");
     CHECK(*state.find("input") ==
           parse(R"({"active": true, "source": "voice.wav", "peak_db": -12.0})"));
-    // The microphone player plays it, 50 ms late.
     const json::Value heard = engine.ok("audio.capture", R"({"seconds": 0.05, "slices": 0})");
     CHECK(heard.find("peak_db")->as_double() == -12.0);
 
@@ -4874,7 +4600,7 @@ TEST_CASE("audio.input plays a sound into the microphone input, and audio.state 
 }
 
 TEST_CASE("log.tail returns recent log lines as objects") {
-    Engine engine({}, /*capture_logs=*/true);
+    Engine engine({}, true);
     slash::log::info("first", {{"n", 1}});
     slash::log::warn("second");
     slash::log::error("third");
@@ -4916,7 +4642,6 @@ TEST_CASE("audio commands play players, report buses and capture what was heard"
     CHECK(*player.find("volume") == parse("[1, 1]"));
     CHECK(engine.ok("audio.state", R"({"ids": ["other"]})").find("players")->size() == 0);
 
-    // Peak and RMS in dB to a tenth, and the peak of each slice of the time asked for.
     CHECK(engine.ok("audio.capture", R"({"seconds": 0.02, "slices": 2})") ==
           parse(R"({"seconds": 0.02, "peak_db": -6, "rms_db": -6, "slices": [-6, -6]})"));
     engine.fails("audio.capture", R"({"bus": "Mastr"})", command::code::kNotFound);
@@ -4930,7 +4655,6 @@ TEST_CASE("audio commands play players, report buses and capture what was heard"
     CHECK(heard.value().channels == 2);
     CHECK(heard.value().frames > 2000);
 
-    // Bus changes last until the layout is loaded again; a failed batch puts them back.
     CHECK(engine.ok("audio.set_bus", R"({"bus": "Master", "volume_db": -12, "mute": true})") ==
           parse(R"({"name": "Master", "volume_db": -12, "peak_db": -6, "mute": true})"));
     const auto typo =
@@ -4954,7 +4678,6 @@ TEST_CASE("audio commands play players, report buses and capture what was heard"
     CHECK(contains(rock.message, "has no SoundPlayer, SoundPlayer2D or SoundPlayer3D"));
     engine.fails("audio.play", R"({"id": "musik"})", command::code::kNotFound);
 
-    // A 3D player says how high it plays and how much its highs are cut.
     engine.ok("entity.create", R"({"id": "ears", "components": {"Listener3D": {},
         "Transform3D": {}}})");
     engine.ok("entity.create", R"({"id": "buzz", "components": {"SoundPlayer3D":
@@ -4966,8 +4689,6 @@ TEST_CASE("audio commands play players, report buses and capture what was heard"
     CHECK(buzz.find("kind")->as_string() == "SoundPlayer3D");
     CHECK(buzz.find("voices")->as_int() == 1);
     CHECK(buzz.find("pitch_scale")->as_double() == 1.0);
-    // Half way to max_distance and at twice unit_size: a quarter as loud, so three quarters of
-    // attenuation_filter_db's -24.
     CHECK(buzz.find("filter_db")->as_double() == -18.0);
     CHECK(buzz.find("sends") == nullptr);
 
@@ -4976,7 +4697,6 @@ TEST_CASE("audio commands play players, report buses and capture what was heard"
     CHECK(engine.ok("schema.get", R"({"kind": "audio"})").find("title")->as_string() ==
           "SlashEngine audio stream");
 
-    // Writing a capture needs the filesystem capability.
     options.capabilities = {Capability::Read, Capability::Run};
     Engine reader(options);
     reader.fails("audio.capture", R"({"path": "x.wav"})", command::code::kPermissionDenied);
@@ -5012,13 +4732,11 @@ TEST_CASE("in surround, audio.state and audio.capture report each speaker") {
     CHECK(voice.find("id")->as_string() == "voice");
     CHECK(*voice.find("volume") == parse("[0, 0]"));
     CHECK(*voice.find("speakers") == parse(R"({"center": 1, "lfe": 1, "rear": [0, 0]})"));
-    // Straight ahead, Spcap puts most of it on the center and front speakers.
     const json::Value& buzz = state.find("players")->as_array().at(0);
     CHECK(buzz.find("id")->as_string() == "buzz");
     CHECK(*buzz.find("volume") == parse("[0.5467, 0.5467]"));
     CHECK(*buzz.find("speakers") ==
           parse(R"({"center": 0.6092, "lfe": 1, "rear": [0.1247, 0.1247]})"));
-    // The bus's peak is its loudest speaker's: both LFEs add up to full scale.
     CHECK(state.find("buses")->as_array().at(0).find("peak_db")->as_double() == 0.0);
 
     const json::Value heard = engine.ok("audio.capture", R"({"seconds": 0.02, "slices": 0})");
@@ -5029,12 +4747,10 @@ TEST_CASE("in surround, audio.state and audio.capture report each speaker") {
     CHECK(written.find("path")->as_string() == "surround.wav");
     const auto wav = slash::platform::read_file(root + "/surround.wav");
     REQUIRE(wav.ok());
-    CHECK(static_cast<unsigned char>(wav.value().at(22)) == 6); // channels
-    // audio.analyze measures it folded to stereo.
+    CHECK(static_cast<unsigned char>(wav.value().at(22)) == 6);
     const json::Value analyzed = engine.ok("audio.analyze", R"({"bus": "Master", "seconds": 0.1})");
     CHECK(analyzed.find("peak_db") != nullptr);
 
-    // In stereo, audio.state leaves the speakers out.
     command::SessionOptions plain;
     plain.project_root = "command_audio_project";
     REQUIRE(slash::platform::create_directories(plain.project_root).ok());
@@ -5055,7 +4771,6 @@ TEST_CASE("audio.spectrum reads a bus's analyzer and audio.record drives its rec
                                        {"type": "capture"}]},
         {"name": "Music"}]})")
                 .ok());
-    // A steady 0.5 is all in the lowest bin.
     const std::vector<slash::audio::Frame> hum(44100, slash::audio::Frame{0.5F, 0.5F});
     REQUIRE(
         slash::platform::write_file(root + "/hum.wav", slash::audio::encode_wav(hum, 44100)).ok());
@@ -5066,12 +4781,10 @@ TEST_CASE("audio.spectrum reads a bus's analyzer and audio.record drives its rec
         {"stream": "hum.wav", "autoplay": true}}})");
     engine.ok("step", R"({"ticks": 6})");
 
-    // Ten octave bands by default, returned with the levels; ranges given come back as levels.
     const json::Value bands = engine.ok("audio.spectrum");
     CHECK(bands.find("ranges")->size() == 10);
     CHECK(bands.find("ranges")->as_array()[0] == parse("[22, 44]"));
     REQUIRE(bands.find("db")->size() == 10);
-    // The Hann window spreads the steady sound into the next bin, 21.5 Hz, and no further.
     CHECK(bands.find("db")->as_array()[0] == json::Value(-12));
     CHECK(bands.find("db")->as_array()[1].is_null());
     CHECK(engine.ok("audio.spectrum", R"({"ranges": [[0, 10]], "mode": "average"})") ==
@@ -5089,7 +4802,6 @@ TEST_CASE("audio.spectrum reads a bus's analyzer and audio.record drives its rec
     engine.fails("audio.spectrum", R"({"bus": "Musik"})", command::code::kNotFound);
     engine.fails("audio.spectrum", R"({"ranges": [[1]]})", command::code::kInvalidParams);
 
-    // Nothing recorded yet: there is nothing to write.
     CHECK(engine.ok("audio.record") == parse(R"({"recording": false, "seconds": 0})"));
     CHECK(engine.fails("audio.record", R"({"path": "take.wav"})", command::code::kInvalidArgument)
               .message == "/path: nothing has been recorded");
@@ -5099,8 +4811,6 @@ TEST_CASE("audio.spectrum reads a bus's analyzer and audio.record drives its rec
           parse(R"({"type": "record", "recording": true})"));
     engine.fails("audio.record", R"({"recording": true, "path": "take.wav"})",
                  command::code::kInvalidArgument);
-    // A start waits for the next tick, as audio.play does, so a failed batch takes it back with
-    // the recording it would have dropped.
     engine.ok("step", R"({"ticks": 2})");
     CHECK(engine.ok("audio.record") == parse(R"({"recording": true, "seconds": 0.0348})"));
     engine.fails("batch",
@@ -5113,8 +4823,6 @@ TEST_CASE("audio.spectrum reads a bus's analyzer and audio.record drives its rec
           parse(R"({"type": "record", "seconds": 0.0348})"));
     CHECK(engine.ok("audio.record", R"({"recording": true})") ==
           parse(R"({"recording": true, "seconds": 0})"));
-    // The mixer runs a step of 512 frames whenever it needs more: ten ticks of 735 frames start
-    // 14 steps here, each recorded whole.
     engine.ok("step", R"({"ticks": 10})");
     CHECK(engine.ok("audio.record") == parse(R"({"recording": true, "seconds": 0.1625})"));
     CHECK(engine.ok("audio.record", R"({"recording": false, "path": "takes/one.wav"})") ==
@@ -5127,8 +4835,6 @@ TEST_CASE("audio.spectrum reads a bus's analyzer and audio.record drives its rec
     CHECK(take.value().samples[100] == doctest::Approx(0.5F).epsilon(0.001));
     engine.fails("audio.record", R"({"path": "take.ogg"})", command::code::kInvalidArgument);
     engine.fails("audio.record", R"({"bus": "Music"})", command::code::kInvalidArgument);
-    // Stopped, the recording stays; the capture beside it holds what it could and shows what
-    // it discarded.
     engine.ok("step", R"({"ticks": 5})");
     const json::Value effects =
         *engine.ok("audio.state").find("buses")->as_array()[0].find("effects");
@@ -5136,7 +4842,6 @@ TEST_CASE("audio.spectrum reads a bus's analyzer and audio.record drives its rec
     CHECK(effects.as_array()[2].find("frames_available")->as_int() == 15 * 512);
     CHECK(effects.as_array()[2].find("discarded_frames")->as_int() > 0);
 
-    // Writing a recording needs the filesystem capability.
     options.capabilities = {Capability::Read, Capability::Run};
     Engine reader(options);
     reader.fails("audio.record", R"({"path": "x.wav"})", command::code::kPermissionDenied);
@@ -5154,7 +4859,6 @@ TEST_CASE("the call listener hears each command that ran, with the tick it start
     engine.ok("entity.create", R"({"id": "a"})");
     engine.ok("step", R"({"ticks": 3})");
     engine.ok("entity.get", R"({"id": "a"})");
-    // Not failures, dry runs or the commands inside a batch.
     engine.fails("entity.get", R"({"id": "b"})", command::code::kNotFound);
     engine.ok("entity.create", R"({"id": "b", "dry_run": true})");
     engine.ok("batch", R"({"commands": [{"command": "entity.destroy", "params": {"id": "a"}}]})");
@@ -5175,8 +4879,6 @@ TEST_CASE("the session's revision counts the calls that may change the world") {
     engine.ok("entity.get", R"({"id": "a"})");
     engine.ok("world.query", R"({"with": ["Transform2D"]})");
     CHECK(engine.session->revision() == start + 1);
-    // Failures, dry runs and undo count too, as they may have stepped or changed state outside
-    // the components; the commands inside a batch count as the batch.
     engine.fails("entity.destroy", R"({"id": "b"})", command::code::kNotFound);
     engine.ok("entity.create", R"({"id": "b", "dry_run": true})");
     engine.ok("undo");
@@ -5213,12 +4915,10 @@ TEST_CASE("model.cleanup writes a model game-ready as a .glb file, under its sto
     CHECK(made.find("size")->as_array()[1].as_double() == doctest::Approx(1.2));
     CHECK(*made.find("pivot") == parse("[0.5, 0, 0.5]"));
     CHECK(std::filesystem::exists(root + "/props/lamp.glb"));
-    // The file it wrote is a model like any other, and keeps to the budget.
     const json::Value inspected = engine.ok("model.inspect", R"({"path": "props/lamp.glb"})");
     CHECK(inspected.find("meshes")->size() == 2);
     const json::Value checked = engine.ok("storyboard.check");
     CHECK(checked.find("errors") == nullptr);
-    // The same call again changes nothing, and undo takes the file away.
     CHECK(engine
               .ok("model.cleanup", R"({"path": "source/lamp.model.json",
         "out": "props/lamp.glb", "up": "z", "height": 1.2, "pivot": [0.5, 0, 0.5]})")
@@ -5227,7 +4927,6 @@ TEST_CASE("model.cleanup writes a model game-ready as a .glb file, under its sto
     engine.ok("undo");
     CHECK_FALSE(std::filesystem::exists(root + "/props/lamp.glb"));
 
-    // Errors point at the value.
     const command::Reply budget =
         engine.fails("model.cleanup", R"({"path": "source/lamp.model.json", "triangles": 1})",
                      command::code::kInvalidParams);
@@ -5248,7 +4947,6 @@ TEST_CASE("model.bake_maps bakes a model's mesh maps beside it, once") {
     const std::string root = "command_mesh_maps_project";
     std::filesystem::remove_all(root);
     REQUIRE(slash::platform::create_directories(root + "/props").ok());
-    // Two boxes whose texture coordinates lie on each other.
     REQUIRE(slash::platform::write_file(root + "/props/pair.model.json", R"({"format": 1,
         "parts": [{"name": "low", "shape": "box", "size": [1, 1, 1], "position": [0, 0.5, 0]},
                   {"name": "high", "shape": "box", "size": [0.5, 0.5, 0.5],
@@ -5271,7 +4969,6 @@ TEST_CASE("model.bake_maps bakes a model's mesh maps beside it, once") {
     CHECK(made.find("stats")->find("ao")->size() == 3);
     CHECK(std::filesystem::exists(root + "/props/pair.maps/ao.png"));
     CHECK(std::filesystem::exists(root + "/props/pair.maps/maps.json"));
-    // The same call again bakes nothing; other params bake again.
     const json::Value again = engine.ok(
         "model.bake_maps",
         R"({"path": "props/pair.model.json", "size": 32, "rays": 4, "maps": ["ao", "part_id"]})");
@@ -5281,12 +4978,10 @@ TEST_CASE("model.bake_maps bakes a model's mesh maps beside it, once") {
               .ok("model.bake_maps",
                   R"({"path": "props/pair.model.json", "size": 16, "maps": ["ao"]})")
               .find("cached") == nullptr);
-    // The height map needs a high model.
     const command::Reply refused =
         engine.call("model.bake_maps", R"({"path": "props/pair.model.json", "maps": ["height"]})");
     CHECK_FALSE(refused.ok);
     CHECK(refused.data.find("path")->as_string() == "/maps/0");
-    // Undo takes the files back.
     engine.ok("undo");
     engine.ok("undo");
     CHECK_FALSE(std::filesystem::exists(root + "/props/pair.maps/ao.png"));
@@ -5297,7 +4992,6 @@ TEST_CASE("model.cleanup gives a model collision, which model.inspect reports") 
     const std::string root = "command_collision_project";
     std::filesystem::remove_all(root);
     REQUIRE(slash::platform::create_directories(root + "/source").ok());
-    // An arch: two posts and a beam, which one convex hull would fill in.
     REQUIRE(slash::platform::write_file(root + "/source/arch.model.json", R"({"format": 1,
         "parts": [{"name": "left", "shape": "box", "size": [0.4, 2, 0.4],
                    "position": [-1, 1, 0]},
@@ -5316,7 +5010,6 @@ TEST_CASE("model.cleanup gives a model collision, which model.inspect reports") 
     CHECK(hulls >= 2);
     CHECK(hulls <= 6);
     CHECK(made.find("collision")->find("trimesh") == nullptr);
-    // The file keeps them as collision hints, so it reads back with them.
     const json::Value brief =
         engine.ok("model.inspect", R"({"path": "props/arch.glb", "brief": true})");
     const json::Value* collision = brief.find("collision");
@@ -5343,7 +5036,6 @@ TEST_CASE("model.cleanup takes the light baked into a model's textures out of th
     const std::string root = "command_delight_project";
     std::filesystem::remove_all(root);
     REQUIRE(slash::platform::create_directories(root + "/source").ok());
-    // A card painted bright on its top and dark underneath, as a light above baked it.
     REQUIRE(slash::platform::write_file(root + "/source/card.obj", R"(mtllib card.mtl
 usemtl Paint
 v -1 0 -1
@@ -5391,7 +5083,6 @@ f 5/5/2 6/6/2 7/7/2 8/8/2
         "out": "props/card.glb", "delight": 1})");
     CHECK(made.find("delit")->as_int() == 1);
     CHECK(*made.find("light") == parse("[0, 1, 0]"));
-    // Its sides come out alike, inside the .glb file.
     const auto glb = slash::platform::read_file(root + "/props/card.glb");
     REQUIRE(glb.ok());
     CHECK(glb.value().find("lit.png") == std::string::npos);
@@ -5435,7 +5126,6 @@ TEST_CASE("model.retarget renames a rigged humanoid's bones for the humanoid ske
     CHECK(std::ranges::find(unmapped.as_array(), json::Value("mixamorig_Spine2")) !=
           unmapped.as_array().end());
 
-    // The file it wrote has the profile's bone names.
     const auto written =
         scene3d::load_model(slash::platform::read_file(root + "/characters/hero.glb").value(),
                             "characters/hero.glb", none);
@@ -5445,7 +5135,6 @@ TEST_CASE("model.retarget renames a rigged humanoid's bones for the humanoid ske
     engine.ok("undo");
     CHECK_FALSE(std::filesystem::exists(root + "/characters/hero.glb"));
 
-    // Errors point at the value.
     const command::Reply bone = engine.fails(
         "model.retarget", R"({"path": "source/hero.glb", "bone_map": {"LeftUperArm": "x"}})",
         command::code::kInvalidParams);
@@ -5477,7 +5166,6 @@ TEST_CASE("scene.save leaves the scene root as it was when the save fails") {
     engine.fails("scene.save", R"({"root": "player"})", command::code::kPermissionDenied);
     CHECK(engine.session->world().scene_root().empty());
 
-    // A dry run's batch puts the root back with the rest of the world.
     engine.ok("batch", R"({"dry_run": true, "commands": [
         {"command": "scene.save", "params": {"root": "player"}}]})");
     CHECK(engine.session->world().scene_root().empty());

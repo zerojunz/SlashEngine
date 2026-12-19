@@ -1,10 +1,3 @@
-// Finding what keeps growing with perf.stats' memory report, then stopping it.
-//
-// Each of 200 comets keeps a trail of where it has been. The first trail system never drops old
-// points, so the trails grow every tick: two memory reports ten seconds apart show which part of
-// the engine grew, and that part's items name the component. A trail system that keeps the last
-// 32 points stops the growth. Sizes vary by platform, so this prints what the reports say, not
-// the bytes themselves.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -33,7 +26,7 @@ struct Trail {
 };
 SLASH_COMPONENT(Trail, points)
 
-} // namespace comets
+}
 
 namespace {
 
@@ -45,7 +38,6 @@ using slash::world::World;
 constexpr int kComets = 200;
 constexpr std::size_t kKept = 32;
 
-// Moves each comet on and remembers where it was, every point of it.
 void trail_forever(World& world, double tick_seconds) {
     for (const auto [entity, transform, trail] :
          world.ecs().view<Transform2D, comets::Trail>().each()) {
@@ -54,7 +46,6 @@ void trail_forever(World& world, double tick_seconds) {
     }
 }
 
-// The same, keeping the last kKept points.
 void trail_capped(World& world, double tick_seconds) {
     for (const auto [entity, transform, trail] :
          world.ecs().view<Transform2D, comets::Trail>().each()) {
@@ -75,7 +66,6 @@ json::Value call(command::Session& session, std::string_view name, std::string_v
     return std::move(reply.value);
 }
 
-// Each part's bytes, and each item's under "part/item".
 std::map<std::string, std::int64_t> sizes(const json::Value& stats) {
     std::map<std::string, std::int64_t> out;
     for (const json::Value& part : stats.find("memory")->find("parts")->as_array()) {
@@ -90,7 +80,6 @@ std::map<std::string, std::int64_t> sizes(const json::Value& stats) {
     return out;
 }
 
-// What grew the most between two reports, among the keys with no '/' or those under part.
 std::string grew_most(const std::map<std::string, std::int64_t>& before,
                       const std::map<std::string, std::int64_t>& after, std::string_view part) {
     std::string best;
@@ -108,7 +97,7 @@ std::string grew_most(const std::map<std::string, std::int64_t>& before,
     return best.empty() ? "nothing" : best;
 }
 
-} // namespace
+}
 
 int main() {
     slash::world::ComponentRegistry components;
@@ -146,7 +135,6 @@ int main() {
                 process.find("peak")->as_int() >= process.find("resident")->as_int() ? "yes"
                                                                                      : "no");
 
-    // Ten seconds later.
     call(session, "step", R"({"ticks": 600})");
     const json::Value second = call(session, "perf.stats", R"({"memory": true, "top": 3})");
     const auto before = sizes(first);
@@ -155,7 +143,6 @@ int main() {
     std::printf("over 600 ticks, the part that grew the most: %s\n", part.c_str());
     std::printf("  and its item that grew the most: %s\n", grew_most(before, after, part).c_str());
 
-    // Trails that keep their last 32 points.
     world.remove_system("trail");
     world.add_system("trail", trail_capped, {.doc = "Moves comets and records their trails."});
     call(session, "step", R"({"ticks": 60})");

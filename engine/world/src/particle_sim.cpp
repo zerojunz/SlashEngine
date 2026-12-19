@@ -23,7 +23,6 @@ Vec3f flattened(Vec3f v, bool flat) {
     return flat ? Vec3f{v.x, v.y, 0.0F} : v;
 }
 
-// Spreads a cell coordinate's low 21 bits out to every third bit.
 std::uint64_t spread(std::uint32_t v) {
     std::uint64_t x = v & 0x1FFFFFU;
     x = (x | (x << 32U)) & 0x1F00000000FFFFULL;
@@ -34,7 +33,6 @@ std::uint64_t spread(std::uint32_t v) {
     return x;
 }
 
-// A lattice point's value from -1 to 1.
 float lattice(std::int32_t x, std::int32_t y, std::int32_t z, std::uint32_t seed) {
     std::uint32_t h = lowbias32(seed ^ 0x9E3779B9U);
     h = lowbias32(h ^ static_cast<std::uint32_t>(x));
@@ -43,7 +41,6 @@ float lattice(std::int32_t x, std::int32_t y, std::int32_t z, std::uint32_t seed
     return (static_cast<float>(h >> 8U) * (2.0F / 16777216.0F)) - 1.0F;
 }
 
-// Quintic smoothing and its slope, so the noise's slope is smooth too.
 float fade(float t) {
     return t * t * t * ((t * ((t * 6.0F) - 15.0F)) + 10.0F);
 }
@@ -51,7 +48,6 @@ float fade_slope(float t) {
     return 30.0F * t * t * ((t * (t - 2.0F)) + 1.0F);
 }
 
-// Smooth value noise at p and its slope along each axis.
 struct NoiseSample {
     float value = 0.0F;
     Vec3f slope;
@@ -87,7 +83,6 @@ NoiseSample value_noise(Vec3f p, std::uint32_t seed, bool flat) {
         g = lattice(x0, y0 + 1, z0 + 1, seed);
         h = lattice(x0 + 1, y0 + 1, z0 + 1, seed);
     }
-    // The trilinear blend written out in its terms, so its slope comes from the same terms.
     const float k1 = b - a;
     const float k2 = c - a;
     const float k3 = e - a;
@@ -104,12 +99,10 @@ NoiseSample value_noise(Vec3f p, std::uint32_t seed, bool flat) {
     return out;
 }
 
-// The names an attribute's Expression reads besides the attributes before it.
 constexpr std::array<std::string_view, 16> kNames{
     "age", "life", "lifetime",  "speed", "x",        "y",      "z",    "vx",
     "vy",  "vz",   "neighbors", "index", "collided", "random", "time", "delta"};
 
-// Works out a particle's attributes that run when every_tick says: at the start, or each tick.
 void work_out(const ParticleStages& stages, SimParticle& p, const SimInputs& inputs,
               bool every_tick, std::string& failed) {
     const auto& list = stages.settings.attributes;
@@ -195,8 +188,6 @@ void work_out(const ParticleStages& stages, SimParticle& p, const SimInputs& inp
     }
 }
 
-// Adds the events rule r fires for a particle, drawing its chance from the particle and the
-// tick; whether it fires.
 bool fire(const ParticleStages& stages, std::size_t r, const SimParticle& p,
           const SimInputs& inputs, std::vector<SimEvent>& events) {
     const ParticleEventRule& rule = stages.settings.events[r];
@@ -210,15 +201,13 @@ bool fire(const ParticleStages& stages, std::size_t r, const SimParticle& p,
     return true;
 }
 
-// A simulation's error at the JSON Pointer under its component.
 Error problem(const std::string& at, const std::string& message) {
     return {.code = ErrorCode::InvalidArgument, .message = at + ": " + message};
 }
 
-} // namespace
+}
 
 std::uint64_t morton_code(std::int32_t x, std::int32_t y, std::int32_t z) {
-    // Offset so cells either side of 0 keep their order within 21 bits.
     constexpr std::uint32_t kOffset = 1U << 20U;
     return spread(static_cast<std::uint32_t>(x) + kOffset) |
            (spread(static_cast<std::uint32_t>(y) + kOffset) << 1U) |
@@ -234,7 +223,6 @@ void NeighborIndex::build(std::span<const Vec3f> points, float radius, bool flat
         const std::array<std::int32_t, 3> c = cell(points[i]);
         sorted_.emplace_back(morton_code(c[0], c[1], c[2]), static_cast<std::uint32_t>(i));
     }
-    // Ties keep the order the points came in, so neighbors are visited the same way everywhere.
     std::ranges::sort(sorted_);
 }
 
@@ -268,7 +256,6 @@ std::pair<std::size_t, std::size_t> NeighborIndex::range(std::uint64_t code) con
 }
 
 Vec3f curl_noise(Vec3f p, float time, std::uint32_t seed, bool flat) {
-    // The noise moves along a slanted axis, so no axis repeats.
     const Vec3f at = p + (Vec3f{0.37F, 0.71F, 0.53F} * time);
     if (flat) {
         const NoiseSample n = value_noise({at.x, at.y, 0.0F}, seed, true);
@@ -277,7 +264,6 @@ Vec3f curl_noise(Vec3f p, float time, std::uint32_t seed, bool flat) {
     const NoiseSample a = value_noise(at, seed, false);
     const NoiseSample b = value_noise(at + Vec3f{31.416F, 0.0F, 0.0F}, seed + 1U, false);
     const NoiseSample c = value_noise(at + Vec3f{0.0F, 47.853F, 0.0F}, seed + 2U, false);
-    // The curl of (a, b, c).
     return {c.slope.y - b.slope.z, a.slope.z - c.slope.x, b.slope.x - a.slope.y};
 }
 
@@ -361,7 +347,7 @@ void add_death_events(const ParticleStages& stages, const SimParticle& particle,
     }
 }
 
-float attribute_or(const ParticleStages& /*stages*/, const SimParticle& particle, int attribute,
+float attribute_or(const ParticleStages& , const SimParticle& particle, int attribute,
                    float fallback) {
     return attribute >= 0 ? particle.attributes.at(static_cast<std::size_t>(attribute)) : fallback;
 }
@@ -371,7 +357,6 @@ void run_stages(const ParticleStages& stages, std::span<SimParticle> particles,
     const ParticleSimulation& s = stages.settings;
     const float dt = inputs.delta;
     const bool flat = inputs.flat;
-    // New particles take their attributes.
     for (SimParticle& p : particles) {
         p.collided = false;
         if (p.alive && p.born) {
@@ -379,8 +364,6 @@ void run_stages(const ParticleStages& stages, std::span<SimParticle> particles,
         }
     }
     std::vector<Vec3f> change(particles.size());
-    // Neighbors: separation, cohesion and alignment from those within the radius, the nearest
-    // max_neighbors of them.
     if (s.neighbor_radius > 0.0F && dt > 0.0F) {
         std::vector<Vec3f> points;
         std::vector<std::uint32_t> live;
@@ -408,7 +391,6 @@ void run_stages(const ParticleStages& stages, std::span<SimParticle> particles,
                     near.emplace_back(d, other);
                 }
             });
-            // The nearest first; ties by their order along the curve's input.
             std::ranges::sort(near);
             if (near.size() > limit) {
                 near.resize(limit);
@@ -464,7 +446,6 @@ void run_stages(const ParticleStages& stages, std::span<SimParticle> particles,
             v = v * (s.min_speed / speed);
         }
         v = flattened(v, flat);
-        // The change moves it this tick too, as its emitter already moved it by the old one.
         p.position = p.position + ((v - before) * dt);
         p.velocity = v;
         if (inputs.contact && s.collide != "none") {
@@ -493,7 +474,6 @@ void run_stages(const ParticleStages& stages, std::span<SimParticle> particles,
             p.alive = false;
         }
     }
-    // Events, particle by particle; a rule's chance is drawn from the particle and the tick.
     for (SimParticle& p : particles) {
         for (std::size_t r = 0; r < s.events.size(); ++r) {
             const ParticleEventRule& rule = s.events[r];
@@ -514,4 +494,4 @@ void run_stages(const ParticleStages& stages, std::span<SimParticle> particles,
     }
 }
 
-} // namespace slash::world
+}

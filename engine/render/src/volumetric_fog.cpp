@@ -1,8 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
-// Volumetric fog in the clustered renderer: the froxels' size and uniforms, and the CPU twins of
-// the density, filter and fog passes, which shaders/volumetric_fog.hlsl follows line for line; a
-// change to one goes in the other. pow is exp(y * ln(x)) through core/math, so the software
-// device's fog is the same on every machine. Float math, built with -ffp-contract=off.
 
 #include "volumetric_fog.hpp"
 
@@ -49,13 +44,12 @@ VolumetricFogSettings volumetric_fog_settings_from_json(const json::Value& value
     return out;
 }
 
-} // namespace slash::render
+}
 
 namespace slash::render::detail {
 
 namespace {
 
-// Each frame's Halton point in its froxels, when the fog reprojects.
 constexpr std::array<Float3, kFogTemporalFrames> kHalton{{{0.5F, 0.33333333F, 0.2F},
                                                           {0.25F, 0.66666667F, 0.4F},
                                                           {0.75F, 0.11111111F, 0.6F},
@@ -73,9 +67,7 @@ constexpr std::array<Float3, kFogTemporalFrames> kHalton{{{0.5F, 0.33333333F, 0.
                                                           {0.9375F, 0.25925926F, 0.12F},
                                                           {0.03125F, 0.59259259F, 0.32F}}};
 
-// How soon light in the fog fades where a shadow occludes it.
 constexpr float kInvFogFade = 10.0F;
-// The Gaussian weights for the blur.
 constexpr std::array<float, 7> kGauss{0.071303F, 0.131514F, 0.189879F, 0.214607F,
                                       0.189879F, 0.131514F, 0.071303F};
 
@@ -111,7 +103,6 @@ Float3 normalize(const Float3& a) {
     return scale(a, 1.0F / length(a));
 }
 
-// x to the power y for x of 0 or more, the same bits on every platform.
 float power(float x, float y) {
     if (!(x > 0.0F)) {
         return 0.0F;
@@ -119,7 +110,6 @@ float power(float x, float y) {
     return slash::exp(y * slash::ln(x));
 }
 
-// The shader's smooth: smoothstep for edges in either order.
 float smooth(float edge0, float edge1, float x) {
     if (edge0 == edge1) {
         return x < edge0 ? 0.0F : 1.0F;
@@ -128,7 +118,6 @@ float smooth(float edge0, float edge1, float x) {
     return t * t * (3.0F - (2.0F * t));
 }
 
-// The matrix times a point or direction (w 1 or 0), column-major.
 Float4 transform(const Mat4& m, const Float4& v) {
     Float4 out{};
     for (std::size_t row = 0; row < 4; ++row) {
@@ -151,8 +140,6 @@ std::size_t froxel(const std::array<std::uint32_t, 4>& size, std::uint32_t x, st
     return (((std::size_t{z} * size[1]) + y) * size[0]) + x;
 }
 
-// A volume of size read at a texture coordinate as a 3D texture with a linear sampler that
-// clamps to the edge reads it.
 Float4 sample_volume(std::span<const Float4> volume, const std::array<std::uint32_t, 3>& size,
                      const Float3& uvw) {
     std::array<std::uint32_t, 3> low{};
@@ -176,8 +163,6 @@ Float4 sample_volume(std::span<const Float4> volume, const std::array<std::uint3
     return lerp4(lerp4(a, b, t[1]), lerp4(c, d, t[1]), t[2]);
 }
 
-// A shadow atlas's depth at a texture coordinate, filtered linearly from its four texels, as a
-// linear sampler reads it.
 float atlas_depth(const ShadowAtlas& atlas, float u, float v) {
     if (atlas.size == 0) {
         return 0.0F;
@@ -201,7 +186,6 @@ float atlas_depth(const ShadowAtlas& atlas, float u, float v) {
     return lerp(top, bottom, fy);
 }
 
-// An omni light's attenuation.
 float omni_attenuation(float distance, float inv_range, float decay) {
     float nd = distance * inv_range;
     nd *= nd;
@@ -211,14 +195,12 @@ float omni_attenuation(float distance, float inv_range, float decay) {
     return nd * power(std::max(distance, 0.0001F), -decay);
 }
 
-// The Henyey-Greenstein phase function, its power of 1.5 as a root.
 float henyey_greenstein(float cos_theta, float g) {
-    const float k = 0.0795774715459F; // 1 / (4 * pi)
+    const float k = 0.0795774715459F;
     const float base = 1.0F + (g * g) - (2.0F * g * cos_theta);
     return k * (1.0F - (g * g)) / (base * std::sqrt(base));
 }
 
-// The place in the camera's space of a point of the fog's unit volume (its depth spread).
 Float3 view_place(const FogUniforms& u, const Float3& unit) {
     const float t = unit[2];
     Float3 view{((unit[0] * 2.0F) - 1.0F) * lerp(u.frustum[0], u.frustum[2], t),
@@ -227,9 +209,6 @@ Float3 view_place(const FogUniforms& u, const Float3& unit) {
     return view;
 }
 
-// A directional light's shadow in the fog: its cascade's atlas, faded softly behind what it
-// occludes, then faded out with distance and by its opacity.
-// A virtual light's is read from the level that holds the point, and is lit where none does.
 float directional_fog_shadow(const MeshShadowUniforms& shadows, std::size_t slot,
                              const ShadowAtlas& atlas, const Float3& world, float view_z) {
     const MeshDirectionalShadowUniforms& shadow = shadows.directional.at(slot);
@@ -253,8 +232,6 @@ float directional_fog_shadow(const MeshShadowUniforms& shadows, std::size_t slot
     const Mat4& m = shadow.matrices.at(cascade);
     Float4 at = transform(m, {world[0], world[1], world[2], 1.0F});
     at = {at[0] / at[3], at[1] / at[3], at[2] / at[3], 1.0F};
-    // The cascade's depth range in world units: its matrix's z row takes a unit of depth to one
-    // over it.
     const float z_range = 1.0F / length({m[2], m[6], m[10]});
     const float depth = atlas_depth(atlas, at[0], at[1]);
     lit = slash::exp(std::min(0.0F, at[2] - depth) * z_range * kInvFogFade);
@@ -262,9 +239,6 @@ float directional_fog_shadow(const MeshShadowUniforms& shadows, std::size_t slot
     return lerp(1.0F - shadow.params[2], 1.0F, lit);
 }
 
-// An omni or spot light's shadow in the fog: its face's atlas tile, the depths there and the
-// point's made distances from the light (its projection's near plane is 0.025 or its range), so
-// that the fog fades behind what it occludes over meters.
 float positional_fog_shadow(const MeshPositionalShadowUniforms& shadow, const ShadowAtlas& atlas,
                             const Float3& world) {
     std::size_t face = 0;
@@ -293,7 +267,7 @@ float positional_fog_shadow(const MeshPositionalShadowUniforms& shadow, const Sh
     return lerp(1.0F - shadow.params[1], 1.0F, lit);
 }
 
-} // namespace
+}
 
 std::array<std::uint32_t, 3> fog_volume_size(const VolumetricFogSettings& settings,
                                              std::uint32_t width, std::uint32_t height) {
@@ -324,8 +298,6 @@ void set_volumetric_fog(MeshSceneUniforms& lights, const Scene3D& scene,
 
 namespace {
 
-// The camera's frustum: the projection's near plane and its half extents at the near and far
-// planes, then the fog's own half extents at the near plane and at length, lerped.
 struct FogFrustum {
     float near = 0.0F;
     float far = 0.0F;
@@ -352,7 +324,6 @@ FogFrustum fog_frustum(const Scene3D& scene) {
     return out;
 }
 
-// The froxel a point of the world is in, held to the volume (and in front of the camera).
 std::array<std::int32_t, 3> froxel_of(const Scene3D& scene, const FogFrustum& frustum,
                                       const std::array<std::uint32_t, 3>& size, const Float3& at) {
     const VolumetricFog3D& fog = scene.volumetric_fog;
@@ -395,7 +366,6 @@ volume_froxels(const Scene3D& scene, const FogFrustum& frustum, const FogVolume3
     Float3 corner_min{};
     Float3 corner_max{};
     for (std::size_t j = 0; j < 8; ++j) {
-        // The order: x, then y, then z flips.
         const Float3 local{(j & 1U) != 0 ? -half[0] : half[0], (j & 2U) != 0 ? -half[1] : half[1],
                            (j & 4U) != 0 ? -half[2] : half[2]};
         const Float3 corner = xyz(transform(m, {local[0], local[1], local[2], 1.0F}));
@@ -407,7 +377,6 @@ volume_froxels(const Scene3D& scene, const FogFrustum& frustum, const FogVolume3
                 j == 0 ? corner.at(axis) : std::max(corner_max.at(axis), corner.at(axis));
         }
     }
-    // With the camera's near plane in the volume's box, the whole view across is filled.
     const Float3 camera = xyz(transform(to_float(inverse_matrix(scene.camera)), {0, 0, 0, 1.0F}));
     const float expand = length({frustum.near_size[0], frustum.near_size[1], frustum.near});
     bool near = true;
@@ -432,8 +401,6 @@ volume_froxels(const Scene3D& scene, const FogFrustum& frustum, const FogVolume3
     return {low, high};
 }
 
-// The fog volumes a frame of the scene fills, in a fog of size seen through frustum, as the
-// density pass reads them: at most kMaxFogVolumes, leaving out those whose corners share a froxel.
 std::vector<FogVolumeUniforms> volume_uniforms(const Scene3D& scene, const FogFrustum& frustum,
                                                const std::array<std::uint32_t, 3>& size) {
     std::vector<FogVolumeUniforms> out;
@@ -452,7 +419,6 @@ std::vector<FogVolumeUniforms> volume_uniforms(const Scene3D& scene, const FogFr
                            : to_float(inverse_matrix(volume.transform));
         v.position = {volume.transform[12], volume.transform[13], volume.transform[14],
                       static_cast<float>(volume.shape)};
-        // A world volume gets the fog's froxels as its extents.
         v.size =
             world ? Float4{2.0F * static_cast<float>(size[0]), 2.0F * static_cast<float>(size[1]),
                            2.0F * static_cast<float>(size[2]), 0.0F}
@@ -470,14 +436,12 @@ std::vector<FogVolumeUniforms> volume_uniforms(const Scene3D& scene, const FogFr
     return out;
 }
 
-// How many VoxelGIs' light the fog takes in: the first kMaxFogVoxelGIs, and none at a gi_inject of
-// 0.001 or less.
 std::size_t voxel_gi_count(const VolumetricFog3D& fog) {
     const bool takes = fog.gi_inject > 0.001F && fog.voxel_gi_atlas != TextureId::None;
     return takes ? std::min(fog.voxel_gis.size(), kMaxFogVoxelGIs) : 0;
 }
 
-} // namespace
+}
 
 std::array<std::array<std::int32_t, 3>, 2>
 fog_volume_froxels(const Scene3D& scene, const FogVolume3D& volume,
@@ -500,7 +464,7 @@ std::vector<Float4> fog_items(const Scene3D& scene, std::uint32_t width, std::ui
                     sizeof(gi));
     }
     if (out.empty()) {
-        out.emplace_back(); // a storage buffer is never empty
+        out.emplace_back();
     }
     return out;
 }
@@ -528,7 +492,6 @@ FogUniforms volumetric_fog_uniforms(const Scene3D& scene, const MeshSceneUniform
     out.ambient = {srgb_to_linear_exact(scene.ambient[0]), srgb_to_linear_exact(scene.ambient[1]),
                    srgb_to_linear_exact(scene.ambient[2]),
                    fog.ambient_inject * scene.ambient_energy};
-    // The sky's light, as the meshes' ambient light takes it.
     const bool sky = lights.sky[0] != 0.0F;
     out.sky = {sky ? 1.0F : 0.0F, sky ? lights.sky[3] : 0.0F, lights.sky[2], 0.0F};
     out.sky_rows = lights.sky_rows;
@@ -547,8 +510,6 @@ FogUniforms volumetric_fog_uniforms(const Scene3D& scene, const MeshSceneUniform
                  static_cast<std::uint32_t>(voxel_gi_count(fog)), 0, 0};
     out.voxel_gi = {fog.gi_inject, 0.0F, 0.0F, 0.0F};
 
-    // The frame before's density, when it had the same volume, moved to where it was seen, with
-    // this frame's point in its froxels.
     if (fog.temporal_reprojection && clock.frames > 0 && clock.size == size) {
         out.emission[3] = 1.0F;
         const Float3& point = kHalton.at(clock.frames % kFogTemporalFrames);
@@ -563,8 +524,6 @@ FogUniforms volumetric_fog_uniforms(const Scene3D& scene, const MeshSceneUniform
 
 namespace {
 
-// What the fog volumes add to a froxel at (x, y, z), whose point is world, as the shader's
-// fog_volumes: the density in 1024ths, then the scattering and emission in channel units.
 struct VolumeSums {
     std::int32_t density = 0;
     std::array<std::uint32_t, 3> scattering{};
@@ -633,7 +592,6 @@ VolumeSums fog_volumes(const FogUniforms& u, std::span<const Float4> items, std:
         const auto shape = static_cast<std::uint32_t>(v.position[3]);
         const bool material = v.size[3] != 0.0F;
         const float sdf = volume_sdf(v, local);
-        // The default material doesn't read the distance, so its cells outside are culled.
         float cull_mask = 1.0F;
         if (shape <= 3 && !material) {
             cull_mask = 1.0F - smooth(-0.1F, 0.0F, sdf);
@@ -675,7 +633,7 @@ VolumeSums fog_volumes(const FogUniforms& u, std::span<const Float4> items, std:
     return sums;
 }
 
-} // namespace
+}
 
 Float4 fog_density(const FogUniforms& u, const FogMaps& maps, std::span<const Float4> previous,
                    std::uint32_t x, std::uint32_t y, std::uint32_t z) {
@@ -683,14 +641,13 @@ Float4 fog_density(const FogUniforms& u, const FogMaps& maps, std::span<const Fl
                       1.0F / static_cast<float>(u.size[2])};
     const Float3 place{static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)};
     const float spread = u.params[1];
-    Float3 unit = add(mul(place, cell), scale(cell, 0.5F)); // the froxel's center
+    Float3 unit = add(mul(place, cell), scale(cell, 0.5F));
     unit[2] = power(unit[2], spread);
     Float3 view = view_place(u, unit);
 
     Float4 reprojected{};
     float reproject_amount = 0.0F;
     if (u.emission[3] != 0.0F && !previous.empty()) {
-        // Where the point was in the frame before's unit volume.
         Float4 before = transform(u.to_previous, {view[0], view[1], view[2], 1.0F});
         before[1] = -before[1];
         before[2] /= -u.params[0];
@@ -704,7 +661,6 @@ Float4 fog_density(const FogUniforms& u, const FogMaps& maps, std::span<const Fl
             before[1] < 1.0F && before[2] < 1.0F) {
             reprojected = sample_volume(previous, {u.size[0], u.size[1], u.size[2]}, xyz(before));
             reproject_amount = u.jitter[3];
-            // A froxel that reprojects is seen at the frame's point in it.
             unit = add(mul(place, cell), mul(cell, xyz(u.jitter)));
             unit[2] = power(unit[2], spread);
             view = view_place(u, unit);
@@ -717,7 +673,6 @@ Float4 fog_density(const FogUniforms& u, const FogMaps& maps, std::span<const Fl
     const Float3 view_dir = normalize(sub(world, camera));
     const float g = u.params[3];
 
-    // The fog volumes there, over the fog's own density, scattering and emission.
     const VolumeSums sums = fog_volumes(u, maps.items, x, y, z, world);
     const float total_density =
         std::max(0.0F, u.scattering[3] + (static_cast<float>(sums.density) / 1024.0F));
@@ -749,7 +704,6 @@ Float4 fog_density(const FogUniforms& u, const FogMaps& maps, std::span<const Fl
             total_light = add(total_light, scale(xyz(light.color), shadow * phase * energy));
         }
 
-        // The ambient light and the sky's, more so in the direction light scatters.
         if (u.ambient[3] > 0.0F) {
             Float3 isotropic{};
             Float3 anisotropic{};
@@ -775,7 +729,6 @@ Float4 fog_density(const FogUniforms& u, const FogMaps& maps, std::span<const Fl
                       u.ambient[3]));
         }
 
-        // The omni and spot lights of the froxel's cluster, as the meshes' pixels find theirs.
         if (maps.clusters != nullptr && !maps.clusters->cells.empty()) {
             const LightClusters& clusters = *maps.clusters;
             const auto tile_x = static_cast<std::uint32_t>(unit[0] * u.screen[0]) / kClusterSize;
@@ -828,7 +781,6 @@ Float4 fog_density(const FogUniforms& u, const FogMaps& maps, std::span<const Fl
             }
         }
 
-        // The VoxelGIs' light, as gi_inject takes it in.
         if (maps.voxel_gi != nullptr) {
             const std::size_t first = std::size_t{u.items[0]} * kFogVolumeItems;
             for (std::size_t i = 0;
@@ -874,11 +826,9 @@ void fog_integrate(const FogUniforms& u, std::span<const Float4> source, std::sp
     for (std::uint32_t i = 0; i < u.size[2]; ++i) {
         const std::size_t at = froxel(u.size, x, y, i);
         const Float4 fog = source[at];
-        // get_depth_at_pos: the froxel's center's depth.
         const float z =
             u.params[0] * power((static_cast<float>(i) * cell) + (cell * 0.5F), u.params[1]);
         const float d = std::abs(previous_z - z);
-        // Beer's law.
         const float transmittance = slash::exp(-d * fog[3]);
         const float share = accum[3] / std::max(fog[3], 0.00001F);
         for (std::size_t c = 0; c < 3; ++c) {
@@ -961,4 +911,4 @@ FogSkyUniforms fog_sky_uniforms(const MeshSceneUniforms& lights) {
             .screen = {lights.screen[0], lights.screen[1], 0.0F, 0.0F}};
 }
 
-} // namespace slash::render::detail
+}

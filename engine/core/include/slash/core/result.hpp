@@ -17,7 +17,7 @@ enum class ErrorCode : std::uint8_t {
     NotFound,
     PlatformFailure,
     PermissionDenied,
-    Conflict, // the data changed since the caller read it
+    Conflict,
 };
 
 constexpr std::string_view to_string(ErrorCode code) noexcept {
@@ -43,8 +43,6 @@ struct Error {
     std::string message;
 };
 
-// The engine's error channel: engine code is built without exceptions, so every fallible call
-// returns either a value or an Error.
 template <typename T>
 class [[nodiscard]] Result {
     static_assert(!std::is_same_v<std::remove_cvref_t<T>, Error>,
@@ -101,4 +99,4 @@ inline Error make_error(ErrorCode code, std::string message) {
     return Error{code, std::move(message)};
 }
 
-} // namespace slash
+}

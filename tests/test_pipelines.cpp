@@ -1,5 +1,3 @@
-// Pipeline warm-up: devices list the pipelines they make, .warmup.json files keep them, and
-// warm_up makes them ahead, before a frame needs them.
 #include "devices.hpp"
 
 #include "slash/core/json.hpp"
@@ -32,7 +30,6 @@ std::string error_of(const auto& result) {
     return result.ok() ? "" : result.error().message;
 }
 
-// A square of side 2 facing +Z.
 std::vector<render::Vertex3D> card() {
     const auto corner = [](float x, float y) {
         return render::Vertex3D{.position = {x, y, 0.0F},
@@ -47,8 +44,6 @@ std::vector<render::Vertex3D> card() {
     return {a, b, c, a, c, d};
 }
 
-// One frame of a lit card, a blended card in front, one with a game's shader if it is given, and
-// a 2D sprite over them.
 void draw_frame(RenderDevice& device, render::ShaderId shader = render::ShaderId::None) {
     auto target = device.create_texture({.width = 32, .height = 32, .render_target = true});
     REQUIRE(target.ok());
@@ -82,7 +77,6 @@ void draw_frame(RenderDevice& device, render::ShaderId shader = render::ShaderId
     device.destroy_texture(target.value());
 }
 
-// A spatial shader, compiled once: compiling takes a second or two.
 const render::CompiledShader& red_shader() {
     static const render::CompiledShader shader = [] {
         auto compiled = slash::shader_compiler::compile(
@@ -100,7 +94,7 @@ bool has_pass(const std::vector<PipelineKey>& keys, std::string_view pass) {
     return std::ranges::any_of(keys, [&](const PipelineKey& key) { return key.pass == pass; });
 }
 
-} // namespace
+}
 
 TEST_CASE("Pipeline keys go through .warmup.json with only what differs from the defaults") {
     const std::vector<PipelineKey> keys{
@@ -123,7 +117,6 @@ TEST_CASE("Pipeline keys go through .warmup.json with only what differs from the
     REQUIRE_MESSAGE(parsed.ok(), error_of(parsed));
     CHECK(parsed.value() == keys);
 
-    // Merging keeps the first list's order and adds only what it lacks.
     const std::vector<PipelineKey> more{keys[2], {.pass = "normal"}};
     const std::vector<PipelineKey> merged = render::merge_pipelines(keys, more);
     REQUIRE(merged.size() == 4);
@@ -191,11 +184,9 @@ TEST_CASE("A GPU device lists the pipelines it makes, and warm_up makes them bef
     const render::Stats recorded = recorder->stats();
     CHECK(recorded.pipelines == keys.size());
     CHECK(recorded.pipelines_on_demand == keys.size());
-    // A second frame makes none.
     draw_frame(*recorder);
     CHECK(recorder->stats().pipelines_on_demand == keys.size());
 
-    // Another device, warmed with the first one's keys through a file, makes none on demand.
     const auto warmed = slash::test::gpu_device();
     REQUIRE(warmed != nullptr);
     const auto read = render::parse_pipelines(render::pipelines_document(keys));
@@ -207,11 +198,9 @@ TEST_CASE("A GPU device lists the pipelines it makes, and warm_up makes them bef
     draw_frame(*warmed);
     CHECK(warmed->stats().pipelines_on_demand == 0);
     CHECK(warmed->pipelines() == keys);
-    // Warming again finds them made.
     CHECK(warmed->warm_up(keys).value() ==
           render::WarmUp{.ready = static_cast<std::uint32_t>(keys.size())});
 
-    // Keys it can't make fail, and the others are still made.
     const std::vector<PipelineKey> wrong{{.pass = "canvas", .target = "rgba8", .kind = "sprite"},
                                          {.pass = "sky"}};
     CHECK(warmed->warm_up(wrong).value() == render::WarmUp{.ready = 1, .failed = 1});
@@ -238,7 +227,6 @@ TEST_CASE("Pipelines drawing with a game's shader wait for it to be made") {
     CHECK(made.value().waiting == own);
     CHECK(made.value().made + made.value().waiting == keys.size());
     CHECK(warmed->stats().pipelines == keys.size() - static_cast<std::size_t>(own));
-    // Making the shader makes the pipelines that waited for it, so the frame makes none.
     const auto loaded = warmed->create_shader(red_shader());
     REQUIRE(loaded.ok());
     CHECK(warmed->stats().pipelines == keys.size());
@@ -269,14 +257,12 @@ TEST_CASE("A project's rendering.warm_up is warmed, and runs add to it") {
     REQUIRE_MESSAGE(project.ok(), error_of(project));
     CHECK(project.value().warm_up == "game.warmup.json");
 
-    // The file must be there once the project names it.
     const auto software = render::create_software_device();
     const auto missing =
         slash::runtime::warm_up_pipelines(*software, project.value(), folder.string());
     REQUIRE_FALSE(missing.ok());
     CHECK(missing.error().message.starts_with("rendering.warm_up game.warmup.json"));
 
-    // A run adds what its device made, keeping what the file listed.
     const std::vector<PipelineKey> listed{{.pass = "normal"}};
     REQUIRE(slash::platform::write_file((folder / "game.warmup.json").string(),
                                         json::write(render::pipelines_document(listed))));
@@ -293,7 +279,6 @@ TEST_CASE("A project's rendering.warm_up is warmed, and runs add to it") {
     CHECK(keys.value().size() == saved.value());
     CHECK(saved.value() == render::merge_pipelines(listed, drawing.pipelines()).size());
 
-    // The next run makes them.
     const auto next =
         device != nullptr ? slash::test::gpu_device() : render::create_software_device();
     const auto warmed = slash::runtime::warm_up_pipelines(*next, project.value(), folder.string());
@@ -303,7 +288,6 @@ TEST_CASE("A project's rendering.warm_up is warmed, and runs add to it") {
     }
     fs::remove_all(folder);
 
-    // The path is a .warmup.json file inside the project.
     const auto errors = [](const char* path) {
         json::Value given = json::parse(R"({"format": 1, "name": "Warm",
                                             "main_scene": "scenes/main.scene.json"})")

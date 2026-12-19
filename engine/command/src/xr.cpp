@@ -85,7 +85,6 @@ Vec3 vec3_of(const json::Value& value) {
             static_cast<float>(items[2].as_double())};
 }
 
-// Sets what params give of a pose: a position or rotation keeps the other.
 void apply_pose(const json::Value& params, xr::TestPose& pose) {
     world::Transform3D transform;
     transform.position = pose.transform.origin;
@@ -126,7 +125,6 @@ std::vector<std::string> names_of(const std::map<std::string, xr::TestTracker, s
     return names;
 }
 
-// Finds what would make set_tracker fail, before it changes anything.
 Reply check_tracker(xr::TestInterface& test, const std::string& name, const json::Value& params,
                     const std::string& at) {
     const auto& trackers = test.trackers();
@@ -163,7 +161,6 @@ Reply check_tracker(xr::TestInterface& test, const std::string& name, const json
     return Reply::success({});
 }
 
-// Applies one tracker's changes; check_tracker has already accepted them.
 void set_tracker(xr::TestInterface& test, const std::string& name, const json::Value& params) {
     auto& trackers = test.trackers();
     auto found = trackers.find(name);
@@ -177,7 +174,6 @@ void set_tracker(xr::TestInterface& test, const std::string& name, const json::V
         found = trackers.emplace(name, xr::TestTracker{}).first;
     }
     xr::TestTracker& tracker = found->second;
-    // The schema allows only names these know.
     if (const json::Value* type = params.find("type")) {
         tracker.type = xr::tracker_type_named(type->as_string()).value_or(tracker.type);
     }
@@ -201,7 +197,6 @@ void set_tracker(xr::TestInterface& test, const std::string& name, const json::V
     }
     if (const json::Value* shapes = params.find("blend_shapes")) {
         for (const auto& [shape_name, weight] : shapes->as_object()) {
-            // check_tracker refused the names that are no shape's.
             if (const std::optional<std::size_t> shape = xr::face_shape_named(shape_name)) {
                 tracker.blend_shapes.insert_or_assign(*shape,
                                                       static_cast<float>(weight.as_double()));
@@ -224,9 +219,6 @@ void set_tracker(xr::TestInterface& test, const std::string& name, const json::V
     }
 }
 
-// Switches the session between the test headset and the machine's OpenXR runtime. A failed
-// command puts the server's trackers back, which only matches the interfaces when nothing else
-// changed with them, so the switch is a command of its own.
 Reply use_interface(world::World& world, xr::TestInterface& test, const std::string& name,
                     const json::Value& params) {
     if (params.as_object().size() != 1) {
@@ -258,14 +250,10 @@ Reply use_interface(world::World& world, xr::TestInterface& test, const std::str
     return Reply::success(std::move(out));
 }
 
-// The rest of xr.set, after "interface". Everything that can fail is checked before the first
-// change: starting the headset announces its trackers at once, and nothing takes an event back.
 Reply set_headset(world::World& world, xr::TestInterface& headset, const json::Value& params) {
     const json::Value* initialize = params.find("initialize");
     if (initialize != nullptr && initialize->as_bool() && !headset.is_initialized() &&
         headset.trackers().empty()) {
-        // What initialize() does first, so the trackers below are checked against the head and
-        // hands it starts with. It sends no event, and xr_set puts it back when a check fails.
         headset.reset_trackers(world);
     }
     const json::Value* trackers = params.find("trackers");
@@ -346,8 +334,6 @@ Reply xr_set(Session& session, const json::Value& params) {
     if (const json::Value* use = params.find("interface")) {
         return use_interface(world, *test, use->as_string(), params);
     }
-    // xr.set changes no entity, so the session keeps no copy of the world to put back: when the
-    // call fails, the headset goes back to how it was here.
     const xr::Snapshot before = xr::save(world);
     Reply reply = set_headset(world, *test, params);
     if (!reply.ok) {
@@ -366,7 +352,7 @@ Reply xr_state(Session& session, const json::Value& params) {
     return Reply::success(xr::state_json(session.world(), names));
 }
 
-} // namespace
+}
 
 void register_xr_commands(Registry& registry) {
     using enum Capability;
@@ -426,4 +412,4 @@ void register_xr_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

@@ -18,4 +18,4 @@ void GameModule::add_system(std::string name, System system, SystemOptions optio
     systems_.push_back({std::move(name), std::move(system), std::move(options)});
 }
 
-} // namespace slash::world
+}

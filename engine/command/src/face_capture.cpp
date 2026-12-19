@@ -18,9 +18,6 @@
 #include <utility>
 #include <vector>
 
-// animation.import_face_capture: a face capture app's recording as a .anim.json animation of blend
-// shape tracks. It reads the CSV files Live Link Face and similar ARKit apps write, a time column
-// then a column of weights per ARKit shape, and names each track as XRFace3D would drive the shape.
 namespace slash::command {
 namespace {
 
@@ -38,7 +35,6 @@ double rounded(double value) {
     return std::round(value * 1e4) / 1e4;
 }
 
-// A path with its extensions replaced by suffix.
 std::string with_suffix(std::string_view path, std::string_view suffix) {
     const std::size_t slash = path.rfind('/');
     const std::size_t name = slash == std::string_view::npos ? 0 : slash + 1;
@@ -52,8 +48,6 @@ std::string stem(std::string_view path) {
     return std::string(name.substr(0, name.find('.')));
 }
 
-// A timecode, HH:MM:SS:FF with the frame's fraction after it (";" before the frame for drop
-// frame), or HH:MM:SS.sss, in seconds.
 std::optional<double> timecode_seconds(std::string_view text, double fps) {
     std::vector<double> parts;
     std::size_t start = 0;
@@ -82,8 +76,6 @@ struct Key {
     double value;
 };
 
-// The keys left when those a straight line between their neighbors passes within tolerance of are
-// dropped (Ramer, Douglas and Peucker); one key when the track never leaves its first value.
 std::vector<Key> reduced(const std::vector<Key>& keys, double tolerance) {
     if (keys.empty()) {
         return {};
@@ -93,7 +85,6 @@ std::vector<Key> reduced(const std::vector<Key>& keys, double tolerance) {
         })) {
         return {keys.front()};
     }
-    // Two keys that differ both stay: the ends are always kept.
     std::vector<bool> keep(keys.size(), false);
     keep.front() = true;
     keep.back() = true;
@@ -126,12 +117,10 @@ std::vector<Key> reduced(const std::vector<Key>& keys, double tolerance) {
     return out;
 }
 
-// A recording: each row's time from the first and the face shapes' weights.
 struct Recording {
     std::vector<double> times;
     std::vector<std::array<float, xr::kFaceShapeCount>> weights;
     std::array<bool, xr::kFaceShapeCount> given{};
-    // The shapes' columns as named, by shape.
     std::array<std::string, xr::kFaceShapeCount> columns;
     std::vector<std::string> skipped;
 };
@@ -223,7 +212,6 @@ Result<Recording> read_recording(std::string_view text, double fps) {
     return out;
 }
 
-// ARKit's name for a column: Live Link Face capitalizes them ("EyeBlinkLeft" for "eyeBlinkLeft").
 std::string arkit_name(std::string_view column) {
     std::string name(column);
     if (!name.empty()) {
@@ -262,14 +250,12 @@ Reply import_face_capture(Session& session, const json::Value& params) {
         return param_error(code::kInvalidParams, "/path", recording.error().message);
     }
     Recording& taken = recording.value();
-    // The shapes the recording implies, the same on every row.
     std::array<bool, xr::kFaceShapeCount> known = taken.given;
     for (auto& weights : taken.weights) {
         known = taken.given;
         xr::fill_blended_shapes(weights, known);
     }
 
-    // Each track's blend shape and the face shape it follows.
     std::vector<std::pair<std::string, std::size_t>> tracks;
     json::Array undriven;
     if (const json::Value* model_param = params.find("model"); model_param != nullptr) {
@@ -382,7 +368,7 @@ Reply import_face_capture(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-} // namespace
+}
 
 void register_face_capture_commands(Registry& registry) {
     json::Value path = property("string", "The recording: a CSV file of a time column (Timecode "
@@ -423,4 +409,4 @@ void register_face_capture_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

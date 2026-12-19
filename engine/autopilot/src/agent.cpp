@@ -1,8 +1,3 @@
-// SlashEngine's own playtest agent: an agent service in the game's process that plays a run with
-// any model providers.json names. Its instructions, request kinds, rules of play and report
-// follow Autopilot's agent session (github.com/ramenvr/autopilot, autopilot/agents/session.py,
-// Apache 2.0), cut to a model that plays through tools itself, one turn at a time, where
-// Autopilot's has a coding agent write a harness for its hosted decision model.
 
 #include "slash/autopilot/agent.hpp"
 
@@ -33,17 +28,11 @@ namespace slash::autopilot {
 
 namespace {
 
-// Where notes from earlier runs are kept, in the project.
 constexpr std::string_view kNotesFile = ".slash/autopilot/notes.md";
-// The most characters of one tool's answer, or of the notes and the project in brief, a model is
-// sent.
 constexpr std::size_t kMaxToolText = 12000;
 constexpr std::size_t kMaxBrief = 12000;
-// Seconds of play when neither the options nor the run say.
 constexpr double kDefaultPlaySeconds = 600.0;
-// The most seconds one tool may play.
 constexpr double kMaxStep = 120.0;
-// The longest side of a picture sent to the model.
 constexpr int kPictureSize = 768;
 constexpr int kPictureQuality = 80;
 
@@ -126,7 +115,6 @@ Rules:
     return out;
 }
 
-// The tools the model plays with: the bridge's requests, with what only the agent does.
 [[nodiscard]] std::vector<ai::ToolSpec> tool_specs() {
     std::vector<ai::ToolSpec> tools;
     const auto add = [&tools](std::string_view name, std::string_view doc, json::Value params) {
@@ -227,7 +215,6 @@ Rules:
     return tools;
 }
 
-// Tools that run the game.
 [[nodiscard]] bool plays(std::string_view tool, const json::Value& args) {
     if (tool == "key" || tool == "action") {
         return string_at(args, "mode") != "release";
@@ -236,7 +223,6 @@ Rules:
            tool == "restart";
 }
 
-// The run's member holding what to do, as the bridge's hello asks for each kind.
 [[nodiscard]] std::string_view prompt_field(std::string_view kind) {
     if (kind == "verify") {
         return "claim";
@@ -304,14 +290,12 @@ public:
 private:
     enum class Phase : std::uint8_t { Hello, Briefing, Thinking, Acting, Done };
 
-    // A request to the bridge, or with no op a step of the agent's own, run in order.
     struct Step {
         std::string op;
         json::Value args;
         std::function<void(bool ok, const json::Value& value)> done;
     };
 
-    // One tool call's answer.
     struct Answer {
         std::string id;
         json::Value value = json::Object{}; // NOLINT(readability-redundant-member-init)
@@ -353,7 +337,6 @@ private:
         }
     }
 
-    // ---- Steps ----
 
     void ask(std::string op, json::Value args,
              std::function<void(bool ok, const json::Value& value)> done) {
@@ -398,7 +381,6 @@ private:
         });
     }
 
-    // ---- The run ----
 
     void hello(const json::Value& frame) {
         project_ = string_at(frame, "project");
@@ -425,7 +407,6 @@ private:
         phase_ = Phase::Briefing;
         log::info("autopilot agent: playing", {{"kind", kind_}, {"model", options_.model}});
 
-        // What the model sees first, so its first turns go to the request.
         pause(true);
         ask("context", json::Object{}, [this](bool ok, const json::Value& value) {
             if (ok) {
@@ -538,7 +519,6 @@ private:
         act(calls);
     }
 
-    // ---- Tools ----
 
     void act(const std::vector<ai::ToolCall>& calls) {
         phase_ = Phase::Acting;
@@ -564,7 +544,6 @@ private:
         pump();
     }
 
-    // Stores an op's answer as the tool's, or under key in it.
     std::function<void(bool, const json::Value&)> into(std::size_t i, std::string key = {}) {
         return [this, i, key = std::move(key)](bool ok, const json::Value& value) {
             Answer& answer = answers_[i];
@@ -585,7 +564,6 @@ private:
         };
     }
 
-    // Seconds a tool may play: what it asks, within what is left.
     [[nodiscard]] double take(const json::Value& args, std::size_t i) {
         const double asked = std::clamp(detail::number_arg(args, "seconds", 1.0), 0.05, kMaxStep);
         if (planned_ <= 0.0) {
@@ -886,7 +864,6 @@ private:
         think();
     }
 
-    // What the detectors found since the last turn, and what is left.
     [[nodiscard]] std::string status() {
         std::string out;
         if (!new_findings_.empty()) {
@@ -911,7 +888,6 @@ private:
         return out;
     }
 
-    // ---- The end ----
 
     void finish(const json::Value& report) {
         const std::string outcome = string_at(report, "outcome");
@@ -1090,7 +1066,7 @@ private:
     std::vector<json::Value> changes_;
 };
 
-} // namespace
+}
 
 Connector agent_connector(AgentOptions options) {
     return [options = std::move(options)]() -> Result<std::unique_ptr<Transport>> {
@@ -1105,4 +1081,4 @@ std::function<double()> game_clock(const world::World& world, double tick_second
     return [&world, tick_seconds] { return static_cast<double>(world.tick()) * tick_seconds; };
 }
 
-} // namespace slash::autopilot
+}

@@ -1,5 +1,3 @@
-// Glue code for an SDK whose API is Objective-C or Swift: a class conforming to the engine's
-// protocol, which sdk.json's "backends" names and the game makes when it starts. Built with ARC.
 
 #import "slash/services/apple.h"
 

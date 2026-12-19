@@ -6,10 +6,6 @@ target_link_libraries(slash_accessibility PUBLIC slash::core slash::ui slash::wo
     PRIVATE SDL3::SDL3-static)
 slash_engine_target(slash_accessibility)
 
-# The screen reader adapters: the page's own DOM on the web (src/web.cpp), virtual views for
-# TalkBack (src/android.cpp, with the Java bridge in android/, which Android exports compile),
-# UIAccessibilityElements for VoiceOver on iOS (src/ios.mm), and AccessKit's where cargo built it
-# (cmake/Dependencies.cmake).
 if(EMSCRIPTEN)
     target_sources(slash_accessibility PRIVATE src/web.cpp)
 elseif(ANDROID)
@@ -22,7 +18,6 @@ elseif(TARGET slash_accesskit)
     target_link_libraries(slash_accessibility PUBLIC slash_accesskit)
     add_dependencies(slash_accessibility slash_accesskit_build)
     if(WIN32)
-        # accesskit.h includes <windows.h>.
         target_compile_definitions(slash_accessibility PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     elseif(APPLE)
         target_sources(slash_accessibility PRIVATE src/apple.mm)

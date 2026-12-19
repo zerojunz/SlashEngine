@@ -23,9 +23,6 @@
 #include <utility>
 #include <vector>
 
-// Scroll bars, scroll containers and clipping (ScrollBox and Widget.clip_children). The sizes
-// and values expected here follow the default theme: scroll bars with no arrow icons and a
-// grabber at least 8 pixels long.
 
 namespace asset = slash::asset;
 namespace command = slash::command;
@@ -73,7 +70,6 @@ std::string compact(const json::Value& value) {
     return json::write(value, json::Style::Compact);
 }
 
-// A number as JSON writes it, whole numbers without ".0".
 std::string number(double value) {
     if (value == std::floor(value) && std::abs(value) < 1e15) {
         return std::to_string(static_cast<std::int64_t>(value));
@@ -109,7 +105,6 @@ std::string drag(int x, int y, int dx, int dy) {
            ", \"relative\": " + point(dx, dy) + "}";
 }
 
-// A world with the built-in components, ui and input, in a 400 x 300 viewport.
 struct Gui {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -137,8 +132,6 @@ struct Gui {
         }
     }
 
-    // A ScrollBox "box" over the window's top left 100 x 100, holding "content" of a
-    // minimum size, with box's fields and content's components and Widget fields added.
     void scroll_box(Vec2 content, std::string_view box_fields = "",
                     std::string_view content_components = R"("ColorFill": {})",
                     std::string_view box_control = "", std::string_view content_control = "") {
@@ -158,7 +151,6 @@ struct Gui {
         input::push(world, std::move(parsed).value());
     }
 
-    // Queues events, steps one tick and returns that tick's UI events.
     std::string send(std::initializer_list<std::string_view> events) {
         for (const std::string_view event : events) {
             push(event);
@@ -166,7 +158,6 @@ struct Gui {
         return step();
     }
     std::string send(std::string_view event) { return send({event}); }
-    // A wheel turn at a point: its press and release.
     std::string wheel(int x, int y, std::string_view button, bool shift = false) {
         return send({click(x, y, true, button, shift), click(x, y, false, button, shift)});
     }
@@ -176,7 +167,6 @@ struct Gui {
         return events();
     }
 
-    // This tick's UI events, with a scroll bar's value.
     [[nodiscard]] std::string events() const {
         std::string out;
         for (const ui::UiEvent& event : ui::events(world)) {
@@ -194,7 +184,6 @@ struct Gui {
     text::Fonts& fonts() { return *ui::fonts(world); }
     ui::Layout layout() { return ui::layout(world, fonts(), ui::settings(world).viewport); }
 
-    // A ScrollBox's scroll as its component has it, [horizontal, vertical].
     [[nodiscard]] std::string scroll(std::string_view id = "box") const {
         const auto& box = world.ecs().get<world::ScrollBox>(world.find(id));
         return numbers(
@@ -205,7 +194,6 @@ struct Gui {
         return world.ecs().get<world::ScrollBar>(world.find(id)).value;
     }
 
-    // A control's rect as [x, y, w, h].
     std::string rect(std::string_view id) {
         const ui::Layout placed = layout();
         const ui::Placed* found = placed.find(world.find(id));
@@ -216,7 +204,6 @@ struct Gui {
         return numbers({origin.x, origin.y, found->size.x, found->size.y});
     }
 
-    // Boxes as "flat [x, y, w, h]", the empty ones left out.
     static std::string boxes(const std::vector<ui::Box>& list) {
         std::string out;
         for (const ui::Box& box : list) {
@@ -242,7 +229,6 @@ struct Gui {
         return found != placed.over_children.end() ? boxes(found->second) : std::string();
     }
 
-    // A bar's rect in its control as "[x, y, w, h]", or "hidden".
     static std::string bar(const ui::ScrollBarView& view) {
         if (!view.visible) {
             return "hidden";
@@ -255,7 +241,6 @@ struct Gui {
         return "h " + bar(view.h) + ", v " + bar(view.v);
     }
 
-    // A grabber's color, to tell its normal, highlighted and pressed styles apart.
     std::string grabber_color(std::string_view id) {
         const ui::Layout placed = layout();
         const ui::Box& grabber = placed.boxes.at(world.find(id)).back();
@@ -264,7 +249,6 @@ struct Gui {
     }
 };
 
-// A session over a scene, for the commands.
 struct Session {
     world::ComponentRegistry components;
     command::Registry commands;
@@ -285,23 +269,20 @@ struct Session {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("a scroll bar sizes its grabber by its page and places it by its value") {
     Gui gui;
-    // 200 x 12, from 0 to 100 with a page of 25, at 50.
     gui.create("bar", R"({"Widget": {"offset_left": 10, "offset_top": 20, "offset_right": 210,
                           "offset_bottom": 32}, "ScrollBar": {"page": 25, "value": 50}})");
     const ui::Layout layout = gui.layout();
     const ui::ScrollBarView& view = layout.scroll_bars.at(gui.world.find("bar"));
-    CHECK(view.area == 192.0);        // its length less the smallest grabber
-    CHECK(view.grabber_size == 56.0); // a quarter of the area, and 8
+    CHECK(view.area == 192.0);
+    CHECK(view.grabber_size == 56.0);
     CHECK(view.grabber_offset == 96.0);
     CHECK(view.ratio == 0.5);
-    // Its track, then its grabber, the bar's height less the padding (none).
     CHECK(gui.boxes("bar") == "flat [0,0,200,12], flat [96,0,56,12]");
 
-    // With no size of its own it is as small as its track and grabber allow, either way.
     gui.create("h", R"({"Widget": {}, "ScrollBar": {}})");
     gui.create("v", R"({"Widget": {}, "ScrollBar": {"vertical": true}})");
     CHECK(gui.rect("h") == "[0,0,8,8]");
@@ -315,21 +296,15 @@ TEST_CASE("clicks page a scroll bar, its grabber drags, and the wheel moves it")
     gui.create("bar", R"({"Widget": {"offset_left": 10, "offset_top": 20, "offset_right": 210,
                           "offset_bottom": 32}, "ScrollBar": {"page": 25, "value": 50}})");
     CHECK(gui.step().empty());
-    // The grabber spans 106 to 162: a click before it goes back a page.
     CHECK(gui.send({click(50, 26, true), click(50, 26, false)}) ==
           "mouse_entered bar, value_changed bar 25, scrolling bar");
-    // Now it spans 58 to 114. Grabbed 10 in and dragged 48 right, a quarter of the area, it
-    // goes up a quarter of the range.
     CHECK(gui.send({click(68, 26, true), motion(116, 26)}) ==
           "value_changed bar 50, scrolling bar");
     CHECK(gui.send(click(116, 26, false)).empty());
-    // After it: forward a page, kept to max less page.
     CHECK(gui.send({click(200, 26, true), click(200, 26, false)}) ==
           "value_changed bar 75, scrolling bar");
     CHECK(gui.send({click(200, 26, true), click(200, 26, false)}).empty());
-    // The wheel moves an eighth of a page.
     CHECK(gui.wheel(100, 26, "wheel_up") == "value_changed bar 71.875, scrolling bar");
-    // Its value set from outside is kept in range at the next step, and told.
     gui.world.ecs().get<world::ScrollBar>(gui.world.find("bar")).value = 300.0;
     CHECK(gui.step() == "value_changed bar 75");
     CHECK(gui.value("bar") == 75.0);
@@ -350,7 +325,6 @@ TEST_CASE("a scroll bar's grabber lights up under the pointer and while dragged"
     CHECK(pressed != normal);
     gui.send(click(20, 6, false));
     CHECK(gui.grabber_color("bar") == highlight);
-    // Leaving it puts the highlight out.
     gui.send(motion(300, 200));
     CHECK(gui.grabber_color("bar") == normal);
 }
@@ -358,7 +332,6 @@ TEST_CASE("a scroll bar's grabber lights up under the pointer and while dragged"
 TEST_CASE("a scroll container shows bars when its child doesn't fit, and moves it by its scroll") {
     Gui gui;
     gui.scroll_box({300.0F, 150.0F});
-    // Both bars, along the far edges; each page is the room the other bar leaves.
     CHECK(gui.bars() == "h [0,92,92,8], v [92,0,8,92]");
     const ui::Layout layout = gui.layout();
     const ui::ScrollView& view = layout.scrolls.at(gui.world.find("box"));
@@ -369,7 +342,6 @@ TEST_CASE("a scroll container shows bars when its child doesn't fit, and moves i
     CHECK(gui.rect("content") == "[0,0,300,150]");
     gui.set("box", R"({"ScrollBox": {"scroll_horizontal": 30, "scroll_vertical": 40}})");
     CHECK(gui.rect("content") == "[-30,-40,300,150]");
-    // Its bars draw over its child.
     CHECK_FALSE(gui.over_children("box").empty());
 }
 
@@ -402,7 +374,6 @@ TEST_CASE("scroll modes hide, show and keep room for the bars") {
         Gui gui;
         gui.scroll_box({300.0F, 150.0F}, "", R"("ColorFill": {})", R"("layout_direction": "rtl")");
         CHECK(gui.bars() == "h [8,92,92,8], v [0,0,8,92]");
-        // The box itself is mirrored to the viewport's right edge.
         CHECK(gui.rect("content") == "[308,0,300,150]");
     }
 }
@@ -412,7 +383,6 @@ TEST_CASE("the wheel scrolls a scroll container an eighth of a page, Shift sidew
     gui.scroll_box({300.0F, 150.0F});
     gui.step();
     gui.wheel(50, 50, "wheel_down");
-    // 92 / 8 = 11.5: whole pixels in the component, the fraction kept for the next turn.
     CHECK(gui.scroll() == "[0,11]");
     gui.wheel(50, 50, "wheel_down");
     CHECK(gui.scroll() == "[0,23]");
@@ -423,7 +393,6 @@ TEST_CASE("the wheel scrolls a scroll container an eighth of a page, Shift sidew
     gui.wheel(50, 50, "wheel_up");
     CHECK(gui.scroll() == "[23,11]");
     CHECK(gui.rect("content") == "[-23,-11,300,150]");
-    // scroll_horizontal_by_default turns the wheel sideways, and Shift back.
     gui.set("box", R"({"ScrollBox": {"scroll_horizontal_by_default": true}})");
     gui.wheel(50, 50, "wheel_up");
     CHECK(gui.scroll() == "[11,11]");
@@ -433,7 +402,6 @@ TEST_CASE("the wheel scrolls a scroll container an eighth of a page, Shift sidew
 
 TEST_CASE("a wheel turn a scroll container can't take goes on to the one around it") {
     Gui gui;
-    // outer holds a column of inner, 100 high, and 200 more; inner holds 200.
     gui.create("inner_content",
                R"({"Widget": {"custom_minimum_size": [80, 200]}, "ColorFill": {}})");
     gui.create("inner", R"({"Widget": {"custom_minimum_size": [92, 100],
@@ -447,7 +415,6 @@ TEST_CASE("a wheel turn a scroll container can't take goes on to the one around 
     gui.wheel(40, 40, "wheel_down");
     CHECK(gui.scroll("inner") == "[0,12]");
     CHECK(gui.scroll("outer") == "[0,0]");
-    // At its end, inner lets the turn go on.
     gui.set("inner", R"({"ScrollBox": {"scroll_vertical": 100}})");
     gui.wheel(40, 40, "wheel_down");
     CHECK(gui.scroll("inner") == "[0,100]");
@@ -458,34 +425,26 @@ TEST_CASE("a scroll container's bars page and drag it") {
     Gui gui;
     gui.scroll_box({300.0F, 150.0F});
     gui.step();
-    // Below the vertical bar's grabber: down a page, kept to the end.
     gui.send({click(96, 80, true), click(96, 80, false)});
     CHECK(gui.scroll() == "[0,58]");
     gui.set("box", R"({"ScrollBox": {"scroll_vertical": 0}})");
     gui.step();
-    // Its grabber is 84 * 92 / 150 + 8 long. Grabbed 10 down and dragged 21 more: a quarter.
     gui.send({click(96, 10, true), motion(96, 31)});
     CHECK(gui.scroll() == "[0,37]");
     gui.send(click(96, 31, false));
-    // A click on a bar doesn't reach the child under it.
     CHECK(gui.rect("content") == "[0,-37,300,150]");
 }
 
 TEST_CASE("a finger drags a scroll container past its deadzone, and it glides when let go") {
     Gui gui;
-    // The content lets the pointer pass, so its touches reach the box.
     gui.scroll_box({300.0F, 150.0F}, R"("scroll_deadzone": 10)", R"("ColorFill": {})", "",
                    R"("mouse_filter": "pass")");
     gui.step();
-    // The touch is also an emulated mouse, which enters both.
     CHECK(gui.send(touch(50, 50, true)) == "mouse_entered box, mouse_entered content");
-    // 5 pixels is inside the deadzone.
     CHECK(gui.send(drag(50, 45, 0, -5)).empty());
     CHECK(gui.scroll() == "[0,0]");
-    // Past it, the scroll starts from there: by this motion only.
     CHECK(gui.send(drag(50, 30, 0, -15)) == "scroll_started box");
     CHECK(gui.scroll() == "[0,15]");
-    // Let go at 900 pixels a second, it glides on, slowing by 1000 a second each second.
     CHECK(gui.send(touch(50, 30, false)).empty());
     CHECK(gui.scroll() == "[0,30]");
     CHECK(gui.step().empty());
@@ -516,16 +475,13 @@ TEST_CASE("follow_focus scrolls a control that gets focus into view") {
     gui.create("box", R"({"Widget": {"offset_right": 100, "offset_bottom": 100,
                           "children": ["list"]}, "ScrollBox": {"follow_focus": true}})");
     gui.step();
-    // b4 spans 176 to 216: scrolled until its bottom is the view's.
     REQUIRE(ui::grab_focus(gui.world, gui.world.find("b4")));
     gui.step();
     CHECK(gui.scroll() == "[0,116]");
     CHECK(gui.rect("b4") == "[0,60,80,40]");
-    // b1 is above the view: scrolled until its top is the view's.
     REQUIRE(ui::grab_focus(gui.world, gui.world.find("b1")));
     gui.step();
     CHECK(gui.scroll() == "[0,44]");
-    // Without follow_focus it stays.
     gui.set("box", R"({"ScrollBox": {"follow_focus": false}})");
     REQUIRE(ui::grab_focus(gui.world, gui.world.find("b5")));
     gui.step();
@@ -549,7 +505,6 @@ TEST_CASE("a clip cuts a control's drawing and the clicks its children get at it
     const ui::Placed* content = layout.find(gui.world.find("content"));
     REQUIRE(content->clip.has_value());
     CHECK(*content->clip == slash::Vec4{0.0F, 0.0F, 100.0F, 100.0F});
-    // Its triangles stay inside the box; as it would draw whole, they don't.
     const ui::DrawList drawn = ui::draw_calls(layout, gui.world, gui.fonts());
     float right = 0.0F;
     for (const ui::DrawSpan& span : drawn.spans) {
@@ -566,9 +521,7 @@ TEST_CASE("a clip cuts a control's drawing and the clicks its children get at it
         return each.entity == gui.world.find("content");
     });
     REQUIRE(uncut != drawn.uncut.end());
-    // The bars draw last, over the button.
     CHECK(drawn.spans.back().entity == gui.world.find("box"));
-    // A click on the button's part outside the box doesn't reach it; one inside does.
     CHECK(gui.send({click(150, 50, true), click(150, 50, false)}).empty());
     CHECK(gui.send({click(50, 50, true), click(50, 50, false)}) ==
           "mouse_entered content, focus_entered content, button_down content, pressed content, "

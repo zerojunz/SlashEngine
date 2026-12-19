@@ -20,16 +20,9 @@
 namespace slash::command {
 namespace {
 
-// A pixel is clipped when a channel is this bright, and crushed when its brightness is below
-// kCrushed: both lose the detail lighting is there to show.
 constexpr std::uint8_t kClipped = 254;
 constexpr double kCrushed = 0.02;
-// A light lights a pixel when taking it away changes the pixel's brightness by this much, two
-// steps of an 8-bit channel.
 constexpr std::int32_t kLitStep = 2 * 10000;
-// What counts as a problem: a frame more than 5% clipped, more than 40% crushed, whose mean
-// brightness is below 0.08 or above 0.8, or whose 5th to 95th percentile spans less than 0.1; a
-// light that lights under 0.1% of the frame, or without which 2% of it would not be clipped.
 constexpr double kMostClipped = 0.05;
 constexpr double kMostCrushed = 0.4;
 constexpr double kDarkest = 0.08;
@@ -40,14 +33,10 @@ constexpr double kMostClippedByOne = 0.02;
 constexpr double kDefaultScale = 0.25;
 constexpr std::size_t kMaxLights = 32;
 
-// A share with four decimals, so replies stay short and the same everywhere.
 double rounded(double value) {
     return std::round(value * 10000.0) / 10000.0;
 }
 
-// Each pixel's brightness from 0 to 1, Rec. 709's weights over the drawn (display) values, and
-// whether a channel is clipped. `level` is the brightness in whole numbers (the weights times
-// 10000 over the channels), so a light's change compares exactly on every machine.
 struct Pixels {
     std::vector<std::int32_t> level;
     std::vector<double> brightness;
@@ -81,7 +70,6 @@ double percentile(std::vector<double> values, double at) {
     return values[index];
 }
 
-// A light the check takes away, by its component.
 struct Light {
     entt::entity entity = entt::null;
     std::string id;
@@ -105,7 +93,7 @@ void add_lights(world::World& world, std::string_view type, std::vector<Light>& 
         } else {
             if constexpr (std::is_same_v<T, world::SunLight3D>) {
                 if (light.sky_mode == "sky_only") {
-                    continue; // lights only the sky
+                    continue;
                 }
             }
             if (light.light_energy == 0.0F) {
@@ -119,7 +107,6 @@ void add_lights(world::World& world, std::string_view type, std::vector<Light>& 
     }
 }
 
-// Every 3D and 2D light that shines and has an ID, in ID order.
 std::vector<Light> shining_lights(world::World& world) {
     std::vector<Light> lights;
     add_lights<world::SunLight3D>(world, "SunLight3D", lights);
@@ -148,7 +135,6 @@ float& energy_of(world::World& world, const Light& light) {
     return world.ecs().get<world::SpotLight3D>(light.entity).light_energy;
 }
 
-// What light.tune scales: a 3D light's lux or lumens with physical light units, else its energy.
 float& intensity_of(world::World& world, const Light& light, bool units) {
     if (units && light.type == "SunLight3D") {
         return world.ecs().get<world::SunLight3D>(light.entity).light_intensity_lux;
@@ -172,7 +158,6 @@ std::string_view intensity_field(const Light& light, bool units) {
     return light.type == "SunLight3D" ? "light_intensity_lux" : "light_intensity_lumens";
 }
 
-// The lights named by ids (a JSON array at path), or a reply naming the first unknown one.
 Result<std::vector<Light>> named_lights(const std::vector<Light>& lights, const json::Value& ids,
                                         std::string_view path) {
     std::vector<Light> named;
@@ -201,14 +186,12 @@ Result<std::vector<Light>> named_lights(const std::vector<Light>& lights, const 
     return named;
 }
 
-// A failed lookup's "path: message" as a reply at that path.
 Reply path_error(const Error& error) {
     const std::size_t colon = error.message.find(": ");
     return param_error(code::kNotFound, error.message.substr(0, colon),
                        error.message.substr(colon + 2));
 }
 
-// The frame's exposure: its mean brightness and the share of it clipped.
 struct Exposure {
     double mean = 0.0;
     double clipped = 0.0;
@@ -230,7 +213,6 @@ Exposure exposure_of(const Pixels& pixels) {
     return out;
 }
 
-// The frame drawn and read as pixels, or why not; it must draw 3D meshes or have 2D lights.
 Result<Pixels> draw_frame(Session& session, const canvas::CaptureOptions& options, bool lights_2d) {
     auto drawn = canvas::capture(session.world(), session.assets(), options);
     if (!drawn) {
@@ -270,7 +252,6 @@ std::string percent(double share) {
     return text + "%";
 }
 
-// The frame drawn with one light's energy at 0.
 Result<Pixels> capture_without(Session& session, const canvas::CaptureOptions& options,
                                const Light& light) {
     world::World& world = session.world();
@@ -418,7 +399,6 @@ Reply lighting_check(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// A light's share of the frame's brightness: what it adds to the frame over the frame's sum.
 Result<double> share_of(Session& session, const canvas::CaptureOptions& options, const Pixels& base,
                         const Light& light) {
     auto without = capture_without(session, options, light);
@@ -435,14 +415,10 @@ Result<double> share_of(Session& session, const canvas::CaptureOptions& options,
     return sum > 0.0 ? added / sum : 0.0;
 }
 
-// How far one step of light.tune may scale a light's energy, and how close it must come.
 constexpr double kLeastStep = 0.25;
 constexpr double kMostStep = 4.0;
 constexpr double kClipBack = 0.85;
 constexpr double kTolerance = 0.02;
-// Drawn brightness grows about as energy to a power: 1/2.2 (the display's gamma) for 3D lights,
-// which shade in linear light, and 1 for 2D ones, which add to drawn colors. Each step measures
-// the power anew from what the last step did, within these bounds.
 constexpr double kGamma3D = 1.0 / 2.2;
 constexpr double kLeastPower = 0.2;
 constexpr double kMostPower = 1.5;
@@ -457,8 +433,6 @@ double step_for(double want, double have, double power) {
     return std::clamp(std::pow(want / have, 1.0 / power), kLeastStep, kMostStep);
 }
 
-// The power a step of `factor` showed, taking the mean from `was` to `now`, or `power` when the
-// step was too small to tell.
 double measured_power(double factor, double was, double now, double power) {
     if (std::abs(std::log(factor)) < 0.01 || was <= 0.0 || now <= 0.0) {
         return power;
@@ -536,7 +510,6 @@ Reply light_tune(Session& session, const json::Value& params) {
     std::vector<double> measured(shares.size(), 0.0);
     bool converged = false;
     int steps = 0;
-    // The power brightness grows by: measured from each step after the first.
     double power =
         std::ranges::all_of(lights,
                             [](const Light& light) {
@@ -544,10 +517,6 @@ Reply light_tune(Session& session, const json::Value& params) {
                             })
             ? 1.0
             : kGamma3D;
-    // Every light's energy is its first times `total`, and a light with a share target's times
-    // its own weight too. `low` and `high` bracket `total`: the largest seen too dark and the
-    // smallest seen too bright or clipping (0 and infinity until seen). `best` is the total and
-    // weights whose frame came closest without clipping past the limit.
     double total = 1.0;
     std::vector<double> weights(shares.size(), 1.0);
     double low = 0.0;
@@ -630,7 +599,6 @@ Reply light_tune(Session& session, const json::Value& params) {
             const double step = step_for(shares[i].second, measured[i], power);
             weights[i] *= step;
             if (std::abs(step - 1.0) > kTolerance) {
-                // The lights' mix changed, so what bracketed the total no longer does.
                 low = 0.0;
                 high = std::numeric_limits<double>::infinity();
             }
@@ -638,7 +606,6 @@ Reply light_tune(Session& session, const json::Value& params) {
         apply(total, weights);
     }
     if (!converged && (best.total != total || best.weights != weights)) {
-        // Put back the closest frame that kept within the clipping limit.
         apply(best.total, best.weights);
         if (auto drawn = measure(); !drawn) {
             return Reply::failure(code::kInvalidParams, drawn.error().message);
@@ -676,7 +643,7 @@ Reply light_tune(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-} // namespace
+}
 
 void register_lighting_commands(Registry& registry) {
     json::Value scale = property("number", "Image pixels per window pixel. Default 0.25.");
@@ -750,4 +717,4 @@ void register_lighting_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

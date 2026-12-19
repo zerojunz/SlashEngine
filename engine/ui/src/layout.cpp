@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "internal.hpp"
 #include "line_edit.hpp"
 #include "text_edit.hpp"
@@ -30,14 +29,6 @@
 #include <utility>
 #include <vector>
 
-// Controls are placed by their anchors and offsets, containers place their children, and labels
-// are laid out with minimum sizes, lines shown, trimming and alignment that round to whole
-// pixels. Desired and maximum sizes aren't here.
-//
-// A layout is two walks: minimum sizes from the leaves up, then rects from the roots down. Some
-// minimums depend on a control's own size, as a wrapping label's height on its width; a control
-// that a container sizes is measured at the size it got, and if that changes its minimum, the
-// walks run again with that size, at most kMaxPasses times.
 namespace slash::ui {
 namespace {
 
@@ -48,7 +39,7 @@ constexpr std::size_t kLeft = 0;
 constexpr std::size_t kTop = 1;
 constexpr std::size_t kRight = 2;
 constexpr std::size_t kBottom = 3;
-constexpr float kRoomForAll = 1.0e6F; // a TextArea's height with room for every row
+constexpr float kRoomForAll = 1.0e6F;
 
 const world::Widget kDefaultControl{};
 
@@ -70,18 +61,13 @@ json::Value decimal(float value) {
     return std::round(static_cast<double>(value) * 1e6) / 1e6;
 }
 
-// ---- Themes ----
 
-// A theme a control uses, and the next one: its own, its parents', then the project's.
 struct ThemeLink {
     const Theme* theme = nullptr;
     std::string path;
     const ThemeLink* parent = nullptr;
 };
 
-// Looks up theme items for one component of a control: the control's
-// overrides, then each theme it uses, over its type variation's types and its type's, then
-// the default theme.
 class Resolver {
 public:
     Resolver(const ThemeLink* themes, const world::Widget& control, std::string_view type)
@@ -93,7 +79,6 @@ public:
             if (found == link->theme->types.end() || found->second.base_type.empty()) {
                 continue;
             }
-            // Down the variation's base types in that theme, until the control's own type.
             std::string_view name = variation;
             for (int depth = 0; !name.empty() && depth < 64; ++depth) {
                 types_.push_back(name);
@@ -117,13 +102,13 @@ public:
     Vec4 color(const std::string& name, std::string* from = nullptr) const {
         return find(
             &ThemeItems::colors, name, control_->theme_colors,
-            [](const Theme& /*theme*/) { return std::optional<Vec4>(); },
+            [](const Theme& ) { return std::optional<Vec4>(); },
             Vec4{0.0F, 0.0F, 0.0F, 1.0F}, from);
     }
     int constant(const std::string& name, std::string* from = nullptr) const {
         return find(
             &ThemeItems::constants, name, control_->theme_constants,
-            [](const Theme& /*theme*/) { return std::optional<int>(); }, 0, from);
+            [](const Theme& ) { return std::optional<int>(); }, 0, from);
     }
     std::string font(const std::string& name, std::string* from = nullptr) const {
         return find(
@@ -142,11 +127,9 @@ public:
     std::string icon(const std::string& name, std::string* from = nullptr) const {
         return find(
             &ThemeItems::icons, name, control_->theme_icons,
-            [](const Theme& /*theme*/) { return std::optional<std::string>(); }, std::string(),
+            [](const Theme& ) { return std::optional<std::string>(); }, std::string(),
             from);
     }
-    // Whether an override, a theme or the default theme has a style box: Button's hover_pressed
-    // only when a theme gives one, CheckBox's always.
     [[nodiscard]] bool has_style(const std::string& name) const {
         if (control_->theme_styles.contains(name)) {
             return true;
@@ -166,7 +149,6 @@ public:
         });
     }
     StyleBox style(const std::string& name, std::string* from = nullptr) const {
-        // An override that isn't a style box is left out; check() reports it.
         std::map<std::string, StyleBox, std::less<>> overrides;
         if (const auto found = control_->theme_styles.find(name);
             found != control_->theme_styles.end()) {
@@ -178,7 +160,7 @@ public:
         empty.type = StyleBox::Type::Empty;
         return find(
             &ThemeItems::styles, name, overrides,
-            [](const Theme& /*theme*/) { return std::optional<StyleBox>(); }, empty, from);
+            [](const Theme& ) { return std::optional<StyleBox>(); }, empty, from);
     }
 
 private:
@@ -203,7 +185,6 @@ private:
                         return item->second;
                     }
                 }
-                // A theme's default font and size answer for every type, from the first on.
                 if (auto value = theme_default(*link->theme); value) {
                     if (from != nullptr) {
                         *from = link->path;
@@ -233,9 +214,7 @@ private:
     bool variation_found_ = false;
 };
 
-// ---- Labels ----
 
-// A Label being laid out.
 struct LabelWork {
     const world::Label* label = nullptr;
     text::Autowrap autowrap = text::Autowrap::Off;
@@ -243,15 +222,13 @@ struct LabelWork {
     int line_spacing = 0;
     int paragraph_spacing = 0;
     float line_height = 0.0F;
-    std::optional<float> shaped_width; // the width it was last wrapped to; nullopt for none
+    std::optional<float> shaped_width;
     bool shaped = false;
     text::Direction direction = text::Direction::Auto;
     std::string language;
     LabelText out;
 };
 
-// A Label's or Button's text_direction as a direction for text::Fonts: inherited takes the
-// control's layout direction.
 text::Direction text_direction(std::string_view name, bool rtl) {
     if (name == "inherited") {
         return rtl ? text::Direction::Rtl : text::Direction::Ltr;
@@ -278,7 +255,6 @@ LabelWork start_label(const world::Label& label, const Resolver& theme, bool rtl
     out.shadow_outline_size = std::max(theme.constant("shadow_outline_size"), 0);
     out.shadow_offset = {static_cast<float>(theme.constant("shadow_offset_x")),
                          static_cast<float>(theme.constant("shadow_offset_y"))};
-    // The ellipsis's first character is taken, or U+2026.
     if (work.overrun == text::Overrun::TrimEllipsis ||
         work.overrun == text::Overrun::TrimWordEllipsis) {
         out.ellipsis = std::string(text::first_characters(label.ellipsis_char, 1));
@@ -298,11 +274,8 @@ LabelWork start_label(const world::Label& label, const Resolver& theme, bool rtl
     return work;
 }
 
-// Shapes a label's text, wrapped to a width when it wraps and one is given; a font that doesn't
-// load is reported and the default font used instead.
 void shape(text::Fonts& fonts, LabelWork& work, std::optional<float> width) {
     const bool wraps = work.autowrap != text::Autowrap::Off && width.has_value();
-    // The text wraps to the width in whole pixels.
     const std::optional<float> wrap =
         wraps ? std::optional<float>(std::max(std::trunc(*width), 1.0F)) : std::nullopt;
     if (work.shaped && work.shaped_width == wrap) {
@@ -332,7 +305,6 @@ void shape(text::Fonts& fonts, LabelWork& work, std::optional<float> width) {
     work.shaped_width = wrap;
 }
 
-// The first line shown and the one after the last that max_lines_visible lets show.
 std::pair<std::size_t, std::size_t> lines_allowed(const LabelWork& work) {
     const std::size_t total = work.out.text.lines.size();
     const std::size_t skipped =
@@ -344,8 +316,6 @@ std::pair<std::size_t, std::size_t> lines_allowed(const LabelWork& work) {
     return {skipped, skipped + shown};
 }
 
-// The height of lines [first, last): line spacing between lines, paragraph spacing between
-// paragraphs, as Label::_update_visible adds them up.
 float lines_height(const LabelWork& work, std::size_t first, std::size_t last) {
     const auto& lines = work.out.text.lines;
     const auto ls = static_cast<float>(work.line_spacing);
@@ -360,8 +330,6 @@ float lines_height(const LabelWork& work, std::size_t first, std::size_t last) {
     return height > 0.0F ? height - (ls + ps) : 0.0F;
 }
 
-// A label's minimum size, as Label::get_minimum_size: its lines' width (1 when it wraps, clips
-// or trims) and height (at least a line; 1 when it clips or trims with wrapping).
 Vec2 label_minimum(const LabelWork& work) {
     const world::Label& label = *work.label;
     const float lh = work.line_height;
@@ -386,9 +354,6 @@ Vec2 label_minimum(const LabelWork& work) {
     return size;
 }
 
-// Cuts, stretches and places a label's lines in its rect, as Label's _shape_internal,
-// get_layout_data and NOTIFICATION_DRAW do; rtl is the control's layout direction, which swaps
-// left and right alignment.
 void finish_label(text::Fonts& fonts, LabelWork& work, Vec2 size, bool rtl) {
     const world::Label& label = *work.label;
     LabelText& out = work.out;
@@ -399,7 +364,6 @@ void finish_label(text::Fonts& fonts, LabelWork& work, Vec2 size, bool rtl) {
     const std::size_t total = layout.lines.size();
     const auto [skipped, allowed] = lines_allowed(work);
 
-    // The lines that fit the rect's height.
     std::size_t fit = 0;
     float height = 0.0F;
     const float room = std::ceil(size.y + ls);
@@ -418,8 +382,6 @@ void finish_label(text::Fonts& fonts, LabelWork& work, Vec2 size, bool rtl) {
     out.last = skipped + visible;
     out.overflow = visible < allowed - skipped;
 
-    // Trimming: every line too wide when lines don't wrap; when they do, only the last line
-    // shown when more are hidden, with the ellipsis whether it fits or not.
     const float width = std::trunc(size.x);
     if (work.autowrap == text::Autowrap::Off) {
         for (std::size_t l = 0; l < total; ++l) {
@@ -433,7 +395,6 @@ void finish_label(text::Fonts& fonts, LabelWork& work, Vec2 size, bool rtl) {
         }
     }
 
-    // Down the rect.
     const float lines_h = lines_height(work, out.first, out.last);
     float vbegin = 0.0F;
     float vsep = 0.0F;
@@ -448,7 +409,6 @@ void finish_label(text::Fonts& fonts, LabelWork& work, Vec2 size, bool rtl) {
         }
     }
 
-    // Across it, each line stretched to the width for fill except a wrapped paragraph's last.
     const bool fill = label.horizontal_alignment == "fill";
     float y = vbegin;
     for (std::size_t l = out.first; l < out.last; ++l) {
@@ -465,7 +425,6 @@ void finish_label(text::Fonts& fonts, LabelWork& work, Vec2 size, bool rtl) {
                 line_width = size.x;
             }
         }
-        // A wrapped right-to-left paragraph's lines that fill doesn't stretch start at the right.
         const std::string& align = label.horizontal_alignment;
         const bool right = align == "fill" ? line.rtl && work.autowrap != text::Autowrap::Off
                                            : align == (rtl ? "left" : "right");
@@ -488,62 +447,50 @@ void finish_label(text::Fonts& fonts, LabelWork& work, Vec2 size, bool rtl) {
     }
 }
 
-// ---- Buttons ----
 
-// What a CheckBox or ToggleSwitch draws besides a Button's: the icon showing whether it is on.
 struct CheckWork {
-    std::string icon;         // the icon for its state and whether it is on
-    std::optional<Vec2> size; // that icon's size, if it loads
-    Vec2 largest;             // CheckBox::get_icon_size: the largest of its state's icons, fitted
+    std::string icon;
+    std::optional<Vec2> size;
+    Vec2 largest;
     Vec4 color{1.0F, 1.0F, 1.0F, 1.0F};
-    float normal_left = 0.0F; // the normal style's margins, which the icon keeps from the edge
+    float normal_left = 0.0F;
     float normal_right = 0.0F;
     int v_offset = 0;
-    bool end = false; // at the end of the button (a ToggleSwitch), not its start
+    bool end = false;
 };
 
-// A Button being laid out: the theme items of the state it is drawn in, and its text, shaped as
-// a label's.
 struct ButtonWork {
     const world::Button* button = nullptr;
-    StyleBox style; // the state's style box
+    StyleBox style;
     StyleBox focus;
-    bool focused = false; // it has focus and shows it
-    bool rtl = false;     // laid out right to left, which swaps left and right alignment
-    // The largest of its style boxes' minimum sizes and margins, for align_to_largest_stylebox.
+    bool focused = false;
+    bool rtl = false;
     Vec2 largest;
     std::array<float, 4> largest_margins{};
     bool align = false;
     int h_separation = 0;
     int icon_max_width = 0;
     Vec4 icon_color{1.0F, 1.0F, 1.0F, 1.0F};
-    std::optional<Vec2> icon; // the icon's size, if it loads
-    // Room kept for a CheckBox's or ToggleSwitch's icon on the left and the right, as Button's
-    // _internal_margin.
+    std::optional<Vec2> icon;
     std::array<float, 2> internal{};
     std::optional<CheckWork> check;
     LabelWork text;
 };
 
-// What an Dropdown draws besides a Button's: the arrow at its end, as its NOTIFICATION_DRAW
-// draws it.
 struct OptionWork {
-    std::string arrow; // the arrow icon, if it loads
-    Vec2 arrow_size;   // its size in pixels
+    std::string arrow;
+    Vec2 arrow_size;
     Vec4 arrow_color{1.0F, 1.0F, 1.0F, 1.0F};
     float arrow_margin = 0.0F;
-    std::optional<Vec2> longest; // with fit_to_longest_item, its _cached_size
+    std::optional<Vec2> longest;
 };
 
-// A Button's theme items for its state, as Button::_update_theme_item_cache,
-// _get_current_stylebox and the colors its NOTIFICATION_DRAW picks.
 ButtonWork start_button(const world::Button& button, const Resolver& theme, DrawMode mode,
                         bool focused, bool rtl) {
     ButtonWork work;
     work.button = &button;
     work.focused = focused;
     work.rtl = rtl;
-    // Laid out right to left, a state's "_mirrored" style box when there is one.
     const auto state_style = [&](const std::string& name) {
         if (rtl && theme.has_style(name + "_mirrored")) {
             return theme.style(name + "_mirrored");
@@ -554,7 +501,6 @@ ButtonWork start_button(const world::Button& button, const Resolver& theme, Draw
     const StyleBox hover = state_style("hover");
     const StyleBox pressed = state_style("pressed");
     const StyleBox disabled = state_style("disabled");
-    // hover_pressed only when there is one; pressed stands in for it.
     const std::optional<StyleBox> hover_pressed = theme.has_style("hover_pressed")
                                                       ? std::optional(state_style("hover_pressed"))
                                                       : std::nullopt;
@@ -629,7 +575,6 @@ ButtonWork start_button(const world::Button& button, const Resolver& theme, Draw
     return work;
 }
 
-// Its style margins: the state's, or the largest with align_to_largest_stylebox.
 std::array<float, 4> button_margins(const ButtonWork& work) {
     if (work.align) {
         return work.largest_margins;
@@ -638,8 +583,6 @@ std::array<float, 4> button_margins(const ButtonWork& work) {
             work.style.margin(kBottom)};
 }
 
-// The text's size as shaped: its widest line, and its lines' heights with line_spacing between,
-// as TextParagraph::get_size; none for no text.
 Vec2 button_text_size(const ButtonWork& work) {
     if (work.button->text.empty()) {
         return {};
@@ -656,7 +599,6 @@ bool button_clips(const ButtonWork& work) {
            work.text.autowrap != text::Autowrap::Off;
 }
 
-// Button::_fit_icon_size: no wider than icon_max_width, keeping its aspect.
 Vec2 fit_icon(const ButtonWork& work, Vec2 size) {
     if (work.icon_max_width > 0 && size.x > static_cast<float>(work.icon_max_width)) {
         const auto max_width = static_cast<float>(work.icon_max_width);
@@ -665,8 +607,6 @@ Vec2 fit_icon(const ButtonWork& work, Vec2 size) {
     return size;
 }
 
-// The size the icon is drawn at in room left by the style's margins: its own, or with
-// expand_icon as big as fits beside the text, then fitted and rounded.
 Vec2 button_icon_size(const ButtonWork& work, Vec2 room) {
     const world::Button& button = *work.button;
     Vec2 size = work.icon.value_or(Vec2{});
@@ -690,8 +630,6 @@ Vec2 button_icon_size(const ButtonWork& work, Vec2 room) {
     return {std::round(size.x), std::round(size.y)};
 }
 
-// The internal margins with h_separation after each that isn't 0, as Button's NOTIFICATION_DRAW
-// keeps them from the text and icon.
 std::array<float, 2> internal_margins(const ButtonWork& work) {
     const auto h_separation = static_cast<float>(std::max(work.h_separation, 0));
     std::array<float, 2> out = work.internal;
@@ -703,9 +641,6 @@ std::array<float, 2> internal_margins(const ButtonWork& work) {
     return out;
 }
 
-// The width its text gets: its rect less the style's margins, the internal margins and the icon
-// beside the text, in whole pixels and at least 1, as Button's NOTIFICATION_DRAW sets its text
-// buffer's width.
 float button_text_width(const ButtonWork& work, Vec2 size) {
     const std::array<float, 4> m = button_margins(work);
     const std::array<float, 2> internal = internal_margins(work);
@@ -719,7 +654,6 @@ float button_text_width(const ButtonWork& work, Vec2 size) {
     return std::ceil(std::max(1.0F, width));
 }
 
-// Button::get_minimum_size_for_text_and_icon.
 Vec2 button_minimum(const ButtonWork& work) {
     const world::Button& button = *work.button;
     Vec2 size = button_text_size(work);
@@ -745,7 +679,6 @@ Vec2 button_minimum(const ButtonWork& work) {
     }
     const Vec2 style = work.align ? work.largest : work.style.minimum_size();
     Vec2 minimum{style.x + size.x, style.y + size.y};
-    // CheckBox::get_minimum_size and ToggleSwitch's: room for the icon beside the content.
     if (work.check) {
         const Vec2 icon = work.check->largest;
         if (icon.x > 0.0F || icon.y > 0.0F) {
@@ -762,7 +695,6 @@ Vec2 button_minimum(const ButtonWork& work) {
     return minimum;
 }
 
-// ---- Placement ----
 
 Transform local_transform(const world::Widget& control, Vec2 position) {
     const Vec2 cs = control.rotation == 0.0F ? Vec2{1.0F, 0.0F} : cos_sin(control.rotation);
@@ -776,7 +708,6 @@ Transform local_transform(const world::Widget& control, Vec2 position) {
     return t;
 }
 
-// Moves an edge pair out to a minimum length, the way grow says.
 void grow(float& position, float& length, float minimum, std::string_view direction) {
     if (minimum <= length) {
         return;
@@ -789,11 +720,10 @@ void grow(float& position, float& length, float minimum, std::string_view direct
     length = minimum;
 }
 
-// A control's size flags in one axis.
 struct Flags {
     bool fill = true;
     bool expand = false;
-    int shrink = 0; // where it goes when it doesn't fill: 0 begin, 1 center, 2 end
+    int shrink = 0;
 };
 
 Flags flags_of(std::string_view name) {
@@ -827,15 +757,14 @@ struct Rect {
     Vec2 size;
 };
 
-// A Slider being laid out: its theme items, the icons of its state, and its range.
 struct SliderWork {
     const world::Slider* slider = nullptr;
     StyleBox style;
-    StyleBox grabber_area; // or grabber_area_highlight
+    StyleBox grabber_area;
     std::string grabber_icon;
-    Vec2 grabber_size;    // that icon's
-    Vec2 minimum_grabber; // the grabber icon's, which the minimum size fits
-    Vec2 drag_grabber;    // the grabber_highlight icon's, which dragging measures with
+    Vec2 grabber_size;
+    Vec2 minimum_grabber;
+    Vec2 drag_grabber;
     std::string tick_icon;
     Vec2 tick_size;
     int grabber_offset = 0;
@@ -848,28 +777,22 @@ struct SliderWork {
     Range range;
 };
 
-// A scroll bar's theme items, as ScrollBar's theme cache holds them: HScrollBar's or
-// VScrollBar's.
 struct BarTheme {
     StyleBox scroll;
     StyleBox scroll_focus;
     StyleBox grabber;
     StyleBox grabber_highlight;
     StyleBox grabber_pressed;
-    // Its arrows' icons, normal, highlighted and pressed, and their sizes when they load.
     std::array<std::string, 3> decrement;
     std::array<std::string, 3> increment;
     std::array<std::optional<Vec2>, 3> decrement_size;
     std::array<std::optional<Vec2>, 3> increment_size;
     int icon_max_size = 0;
-    // Across it: padding_top and padding_bottom for a horizontal bar, padding_left and
-    // padding_right for a vertical one.
     int padding_before = 0;
     int padding_after = 0;
     bool vertical = false;
 };
 
-// A ScrollBar being laid out.
 struct BarWork {
     BarTheme theme;
     Range range;
@@ -893,23 +816,21 @@ ScrollMode scroll_mode_of(std::string_view name) {
     return name == "reserve" ? ScrollMode::Reserve : ScrollMode::Auto;
 }
 
-// A ScrollBox being laid out: its theme items, the scroll it asks for, and its bars and
-// scroll as last sorted.
 struct ScrollWork {
     const world::ScrollBox* scroll = nullptr;
     ScrollMode h_mode = ScrollMode::Auto;
     ScrollMode v_mode = ScrollMode::Auto;
     StyleBox panel;
     StyleBox focus;
-    std::array<int, 4> bar_margins{}; // scrollbar_margin_left, _top, _right and _bottom
-    int h_separation = 0;             // scrollbar_h_separation
+    std::array<int, 4> bar_margins{};
+    int h_separation = 0;
     int v_separation = 0;
     BarTheme h;
     BarTheme v;
     BarLook h_look;
     BarLook v_look;
     std::array<double, 2> wanted{};
-    bool focus_drawn = false; // draw_focus_border, and it or a control inside it has focus
+    bool focus_drawn = false;
     ScrollView view;
 };
 
@@ -917,8 +838,6 @@ float along(Vec2 v, bool vertical) {
     return vertical ? v.y : v.x;
 }
 
-// A scroll bar or slider icon's size, as ScrollBar::_fit_icon_size and Slider::_fit_icon_size fit
-// it to max_size, rounded as its callers round it; none for an icon that doesn't load.
 Vec2 bar_icon(const std::optional<Vec2>& size, int max_size) {
     const Vec2 icon = size.value_or(Vec2{});
     const auto largest = static_cast<int>(std::max(icon.x, icon.y));
@@ -930,13 +849,10 @@ Vec2 bar_icon(const std::optional<Vec2>& size, int max_size) {
             static_cast<float>(static_cast<int>(icon.y * scale))};
 }
 
-// ScrollBar::get_grabber_min_size.
 double grabber_minimum(const BarTheme& theme) {
     return along(theme.grabber.minimum_size(), theme.vertical);
 }
 
-// ScrollBar::get_minimum_size: its arrows, its track's margins and the smallest grabber along
-// it; the widest of them and its padding across.
 Vec2 bar_minimum(const BarTheme& theme) {
     const Vec2 increment = bar_icon(theme.increment_size[0], theme.icon_max_size);
     const Vec2 decrement = bar_icon(theme.decrement_size[0], theme.icon_max_size);
@@ -952,8 +868,6 @@ Vec2 bar_minimum(const BarTheme& theme) {
             std::max(increment.y, track.y) + padding};
 }
 
-// A scroll bar's measures in a rect of its control's, as ScrollBar's get_area_size,
-// get_grabber_size and get_grabber_offset find them.
 ScrollBarView measure_bar(const BarTheme& theme, const Range& range, float custom_step,
                           Vec2 position, Vec2 size) {
     const bool vertical = theme.vertical;
@@ -972,13 +886,11 @@ ScrollBarView measure_bar(const BarTheme& theme, const Range& range, float custo
     view.decrement = along(bar_icon(theme.decrement_size[0], theme.icon_max_size), vertical);
     view.increment = along(bar_icon(theme.increment_size[0], theme.icon_max_size), vertical);
     view.begin = theme.scroll.margin(vertical ? kTop : kLeft);
-    // The area takes the icons' own sizes, not their fitted ones.
     const double grabber = grabber_minimum(theme);
     view.area = static_cast<double>(along(size, vertical)) -
                 along(theme.scroll.minimum_size(), vertical) -
                 along(theme.increment_size[0].value_or(Vec2{}), vertical) -
                 along(theme.decrement_size[0].value_or(Vec2{}), vertical) - grabber;
-    // The page's share in single precision.
     const auto span = static_cast<float>(range.max - range.min);
     if (span > 0.0F) {
         const float page = range.page > 0.0 ? static_cast<float>(range.page) : 0.0F;
@@ -988,7 +900,6 @@ ScrollBarView measure_bar(const BarTheme& theme, const Range& range, float custo
     return view;
 }
 
-// Which of a bar's three icons it shows: pressed, highlighted or normal.
 std::size_t bar_icon_state(bool pressed, bool highlighted) {
     if (pressed) {
         return 2;
@@ -996,8 +907,6 @@ std::size_t bar_icon_state(bool pressed, bool highlighted) {
     return highlighted ? 1 : 0;
 }
 
-// What a scroll bar draws, as its NOTIFICATION_DRAW: its decrement arrow, its track, its
-// increment arrow and its grabber, in its control's rect.
 void scroll_bar_boxes(const BarTheme& theme, const ScrollBarView& view, const BarLook& look,
                       bool focused, std::vector<Box>& boxes) {
     const bool vertical = theme.vertical;
@@ -1049,23 +958,21 @@ void scroll_bar_boxes(const BarTheme& theme, const ScrollBarView& view, const Ba
 
 enum class Kind : std::uint8_t { None, Box, Grid, Margin, Center, Flow, Panel, Scroll };
 
-// Which way a control's minimum size depends on its own size.
 enum class Depends : std::uint8_t { None, Width, Height };
 
 struct Node {
     entt::entity entity = entt::null;
     const world::Widget* control = &kDefaultControl;
     std::size_t parent = kNone;
-    std::size_t canvas = 0; // as Placed::canvas
+    std::size_t canvas = 0;
     std::vector<std::size_t> kids;
     const ThemeLink* themes = nullptr;
     std::vector<std::string_view> classes;
     Kind kind = Kind::None;
     Depends depends = Depends::None;
-    bool rtl = false;      // it lays out right to left
-    bool translate = true; // its text shows translated (Node::can_auto_translate)
+    bool rtl = false;
+    bool translate = true;
 
-    // Theme items and what doesn't change between passes.
     const world::StackBox* box = nullptr;
     const world::GridBox* grid = nullptr;
     const world::CenterBox* center = nullptr;
@@ -1074,58 +981,49 @@ struct Node {
     int h_separation = 0;
     int v_separation = 0;
     std::array<int, 4> margins{};
-    std::optional<StyleBox> panel;           // Panel's or PanelBox's
-    std::optional<StyleBox> container_panel; // PanelBox's, for its children's rect
+    std::optional<StyleBox> panel;
+    std::optional<StyleBox> container_panel;
     std::optional<LabelWork> label;
-    std::unique_ptr<world::Label> shown_label; // its Label with the text translated
+    std::unique_ptr<world::Label> shown_label;
     const world::ProgressBar* bar = nullptr;
     StyleBox bar_background;
     StyleBox bar_fill;
     LabelText percent;
     float percent_height = 0.0F;
     const world::Picture* texture_rect = nullptr;
-    std::optional<Vec2> texture_size; // Picture's, if it loads
+    std::optional<Vec2> texture_size;
     const world::NineSlice* nine_patch = nullptr;
     std::optional<Vec2> patch_texture_size;
     const world::Video* video = nullptr;
-    std::optional<Vec2> video_size; // its stream's, if it loads
-    bool video_shown = false;       // the video system has decoded a frame to draw
+    std::optional<Vec2> video_size;
+    bool video_shown = false;
     const world::ColorFill* color_rect = nullptr;
     std::optional<ButtonWork> button;
-    // An Dropdown: its Button with the selected option's text and icon, and its arrow.
     std::unique_ptr<world::Button> shown_button;
     std::optional<OptionWork> option;
     const world::ImageButton* texture_button = nullptr;
-    // ImageButton's textures' sizes, those that load: normal, pressed, hover, disabled and
-    // focused.
     std::array<std::optional<Vec2>, 5> button_textures;
     std::optional<ButtonState> button_state;
     std::optional<SliderWork> slider;
-    std::optional<BarWork> scroll_bar; // a ScrollBar's
-    std::optional<ScrollWork> scroll;  // a ScrollBox's
-    // A TextField: a copy with its caret column in its text, its theme items, its shaped text and
-    // the gui system's state for it.
+    std::optional<BarWork> scroll_bar;
+    std::optional<ScrollWork> scroll;
     std::optional<world::TextField> line_edit;
     std::unique_ptr<LineEditView> edit_view;
     std::optional<Field> field;
     EditState edit;
-    // A TextArea, its theme items, its scroll bars' and how they look, its SyntaxColors and
-    // the gui system's state for it.
     const world::TextArea* text_edit = nullptr;
     std::unique_ptr<TextEditView> text_view;
-    std::unique_ptr<std::array<BarTheme, 2>> text_bars; // horizontal, vertical
+    std::unique_ptr<std::array<BarTheme, 2>> text_bars;
     std::array<BarLook, 2> text_bar_looks{};
     const world::SyntaxColors* highlighter = nullptr;
     const TextEditState* text_state = nullptr;
 
-    // Each pass.
-    Vec2 minimum;                 // combined minimum size
-    std::optional<Vec2> hint;     // its size in the last pass, for minimums that depend on it
-    std::optional<Rect> assigned; // the rect its container gave it
+    Vec2 minimum;
+    std::optional<Vec2> hint;
+    std::optional<Rect> assigned;
     Placed placed;
 };
 
-// One line of a FlowBox.
 struct FlowLine {
     int child_count = 0;
     int min_line_height = 0;
@@ -1148,14 +1046,11 @@ struct Builder {
     std::deque<ThemeLink> links;
     std::map<std::string, Result<asset::Handle<Theme>>, std::less<>> themes;
     std::map<std::string, Result<asset::Handle<render::Image>>, std::less<>> images;
-    const ThemeLink* project_link = nullptr; // the project's theme, if it has one that loads
-    // A drag's preview, a root control laid out last with its top left at the pointer.
+    const ThemeLink* project_link = nullptr;
     entt::entity preview = entt::null;
     Vec2 preview_at;
-    // The canvases controls draw in, or null for all in the world.
     const world::Canvases* canvases = nullptr;
 
-    // The canvas a root control draws in.
     [[nodiscard]] std::size_t canvas_of_root(entt::entity entity) const {
         if (canvases == nullptr) {
             return 0;
@@ -1163,14 +1058,11 @@ struct Builder {
         return entity == preview ? canvases->all().size() : canvases->of(entity);
     }
 
-    // Whether a canvas shows: a hidden ScreenLayer hides its controls.
     [[nodiscard]] bool canvas_visible(std::size_t canvas) const {
         return canvases == nullptr || canvas >= canvases->all().size() ||
                canvases->all()[canvas].visible;
     }
 
-    // What places a root control in its canvas: a ScreenLayer's transform, or none for the
-    // world's controls, which stay on the screen, and for a drag's preview.
     [[nodiscard]] std::optional<Transform> canvas_transform(std::size_t canvas) const {
         if (canvases == nullptr || canvas >= canvases->all().size()) {
             return std::nullopt;
@@ -1231,8 +1123,6 @@ struct Builder {
         }
     }
 
-    // Breaks each loop of children at the entry that closes it, so every control is reached
-    // from a root.
     void break_loops(const std::vector<entt::entity>& controls) {
         std::unordered_set<entt::entity> reached;
         const auto reach = [&](entt::entity root) {
@@ -1258,7 +1148,6 @@ struct Builder {
             if (reached.contains(entity)) {
                 continue;
             }
-            // Up the parents until one repeats: that one's link to its parent closes the loop.
             std::unordered_set<entt::entity> seen;
             entt::entity at = entity;
             while (seen.insert(at).second) {
@@ -1278,7 +1167,6 @@ struct Builder {
         }
     }
 
-    // A theme file, loaded once per layout; nullptr and why if it doesn't load.
     const Theme* theme(const std::string& path, std::string* error) {
         auto found = themes.find(path);
         if (found == themes.end()) {
@@ -1293,8 +1181,6 @@ struct Builder {
         return found->second.value().get();
     }
 
-    // A texture's size in pixels: a file's or a built-in icon's; nullopt and why if it doesn't
-    // load, and nullopt for "".
     std::optional<Vec2> texture_size(const std::string& path, std::string* error = nullptr) {
         if (path.empty()) {
             return std::nullopt;
@@ -1310,7 +1196,6 @@ struct Builder {
             return Vec2{static_cast<float>(icon->width), static_cast<float>(icon->height)};
         }
         if (path.starts_with(kTargetPrefix)) {
-            // The host's render target, sized once it is drawn.
             return target_size(world, std::string_view(path).substr(kTargetPrefix.size()));
         }
         auto found = images.find(path);
@@ -1318,8 +1203,6 @@ struct Builder {
             found = images.emplace(path, fonts.assets().load<render::Image>(path)).first;
         }
         if (!found->second) {
-            // A made texture that gameplay code hasn't made yet is no problem: it draws once it
-            // is made.
             if (error != nullptr && !asset::not_made_yet(found->second.error().message)) {
                 *error = found->second.error().message;
             }
@@ -1329,7 +1212,6 @@ struct Builder {
         return Vec2{static_cast<float>(image.width), static_cast<float>(image.height)};
     }
 
-    // The project's theme, the last of every control's themes.
     const ThemeLink* project_theme() {
         const std::string path = settings(world).theme;
         if (path.empty()) {
@@ -1342,16 +1224,11 @@ struct Builder {
         return &links.emplace_back(ThemeLink{.theme = loaded, .path = path, .parent = nullptr});
     }
 
-    // ---- Nodes ----
 
-    // Text as a control shows it: translated when the control auto-translates.
     [[nodiscard]] std::string shown_text(const Node& node, const std::string& text) const {
         return node.translate && !text.empty() ? l10n::tr(world, text) : text;
     }
 
-    // An item's text as it shows: "inherit" translates as its owner does.
-    // The language a control's text shapes in: its own, else the locale's once the project
-    // localizes.
     [[nodiscard]] std::string shown_language(const std::string& language) const {
         return language.empty() ? l10n::text_language(world) : language;
     }
@@ -1370,7 +1247,6 @@ struct Builder {
             return Resolver(node.themes, *node.control, type);
         };
 
-        // The first container decides how children are placed; check() reports the others.
         if (const auto* box = ecs.try_get<world::StackBox>(entity); box != nullptr) {
             node.kind = Kind::Box;
             node.box = box;
@@ -1546,7 +1422,6 @@ struct Builder {
         if (!button.icon.empty()) {
             std::string error;
             work.icon = texture_size(button.icon, &error);
-            // An Dropdown's icons are its options', which start_option checks.
             if (!work.icon && type != "Dropdown") {
                 problem(node.entity, "/components/" + std::string(type) + "/icon", error);
             }
@@ -1566,16 +1441,12 @@ struct Builder {
         return work;
     }
 
-    // An Dropdown: a Button showing the selected option's text and icon, with room kept
-    // for its arrow (NOTIFICATION_THEME_CHANGED) and, with fit_to_longest_item, the size of its
-    // longest option (_refresh_size_cache).
     void start_option(Node& node, const world::Dropdown& option, const Resolver& theme) {
         node.shown_button =
             std::make_unique<world::Button>(static_cast<const world::Button&>(option));
         world::Button& shown = *node.shown_button;
         const bool selected =
             option.selected >= 0 && std::cmp_less(option.selected, option.items.size());
-        // Each option's text as it shows, OptionButton::_get_translated_text.
         const auto item_text = [&](const world::OptionButtonItem& item) {
             return item_shown_text(node.translate, item.auto_translate_mode, item.text);
         };
@@ -1619,8 +1490,6 @@ struct Builder {
         if (!option.fit_to_longest_item) {
             return;
         }
-        // Each option measured as Button::get_minimum_size_for_text_and_icon measures it: an
-        // option with no text takes the text shown.
         Vec2 longest = theme.style("normal").minimum_size();
         for (const world::OptionButtonItem& item : option.items) {
             world::Button each_button = shown;
@@ -1639,8 +1508,6 @@ struct Builder {
         made.longest = longest;
     }
 
-    // The icon a CheckBox or ToggleSwitch shows, as its NOTIFICATION_DRAW picks it, and the room
-    // kept for it, as its NOTIFICATION_THEME_CHANGED sets the internal margins.
     void start_check(const Node& node, ButtonWork& work, const world::Button& button,
                      const Resolver& theme, bool check_button) {
         CheckWork& check = work.check.emplace();
@@ -1657,7 +1524,6 @@ struct Builder {
             }
             sized = {on, off};
         } else {
-            // In a group it is a radio button.
             if (!button.button_group.empty()) {
                 on = "radio_" + on;
                 off = "radio_" + off;
@@ -1687,11 +1553,9 @@ struct Builder {
         check.normal_left = normal.margin(kLeft);
         check.normal_right = normal.margin(kRight);
         check.v_offset = theme.constant("check_v_offset");
-        // On the icon's side.
         work.internal.at(check_button != rtl ? 1 : 0) = check.largest.x;
     }
 
-    // A scroll bar's theme items, as ScrollBar's theme cache reads them.
     BarTheme bar_theme(const Resolver& theme, bool vertical) {
         BarTheme made;
         made.vertical = vertical;
@@ -1717,9 +1581,6 @@ struct Builder {
         return made;
     }
 
-    // A ScrollBox's theme items and the scroll it asks for. Its bars take HScrollBar's and
-    // VScrollBar's items from the themes it uses, not its overrides, since its bars are
-    // controls of their own.
     void start_scroll(Node& node, const world::ScrollBox& scroll, const Resolver& theme) {
         ScrollWork& work = node.scroll.emplace();
         work.scroll = &scroll;
@@ -1739,7 +1600,6 @@ struct Builder {
         work.v_look = bar_look(world, node.entity, Bar::Vertical);
         work.wanted = wanted_scroll(world, node.entity);
         if (scroll.draw_focus_border) {
-            // ScrollContainer::_gui_focus_changed: it or a control inside it shows focus.
             const entt::entity owner = focus_owner(world);
             bool inside = false;
             for (entt::entity at = owner; at != entt::null && !inside;) {
@@ -1750,8 +1610,6 @@ struct Builder {
             work.focus_drawn = inside && shows_focus(world, owner);
         }
         node.panel = work.panel;
-        // With one axis disabled, the scroll bar of the other may take room in its minimum size,
-        // when its children don't fit its size that way.
         if (work.h_mode == ScrollMode::Disabled && work.v_mode == ScrollMode::Auto) {
             node.depends = Depends::Height;
         } else if (work.v_mode == ScrollMode::Disabled && work.h_mode == ScrollMode::Auto) {
@@ -1759,8 +1617,6 @@ struct Builder {
         }
     }
 
-    // ScrollContainer::_get_margins: its panel's margins, or its focus style's where they are
-    // bigger when it draws the focus border.
     static std::array<float, 4> scroll_margins(const ScrollWork& work) {
         std::array<float, 4> margins{};
         for (std::size_t side = 0; side < margins.size(); ++side) {
@@ -1772,8 +1628,6 @@ struct Builder {
         return margins;
     }
 
-    // A Slider's theme items and its value kept in range, as Slider's theme cache and
-    // NOTIFICATION_DRAW read them.
     void start_slider(Node& node, const world::Slider& slider, const Resolver& theme) {
         SliderWork& work = node.slider.emplace();
         work.slider = &slider;
@@ -1802,7 +1656,6 @@ struct Builder {
         work.range = range_of(slider);
     }
 
-    // A TextField's theme items and its text shaped as it shows.
     void start_line_edit(Node& node, const world::TextField& edit, const Resolver& theme) {
         auto view = std::make_unique<LineEditView>();
         view->normal = theme.style("normal");
@@ -1847,8 +1700,6 @@ struct Builder {
         }
     }
 
-    // A TextArea's theme items, its scroll bars' from the VScrollBar and HScrollBar types (its own
-    // overrides don't reach them).
     void start_text_edit(Node& node, const world::TextArea& edit, const Resolver& theme) {
         auto view = std::make_unique<TextEditView>();
         view->normal = theme.style("normal");
@@ -1899,8 +1750,6 @@ struct Builder {
         }
     }
 
-    // A TextArea's gutters: a CodeEditor's main gutter and line numbers, as CodeEditor's
-    // constructor adds them, then its own, with the icons they show.
     void start_gutters(const Node& node, const world::TextArea& edit, const Resolver& theme,
                        TextEditView& view) {
         using GutterKind = TextEditGutterView::Kind;
@@ -1961,7 +1810,6 @@ struct Builder {
         }
     }
 
-    // The state a TextArea shows: the gui system's, or a new one.
     [[nodiscard]] static const TextEditState& text_state_of(const Node& node) {
         static const TextEditState kFresh;
         return node.text_state != nullptr ? *node.text_state : kFresh;
@@ -1981,7 +1829,6 @@ struct Builder {
         if (!bar.show_percentage) {
             return;
         }
-        // Its minimum height fits "100%" in the font.
         text::LayoutOptions options{.font = percent.font,
                                     .font_size = percent.font_size,
                                     .autowrap = text::Autowrap::Off,
@@ -1996,8 +1843,6 @@ struct Builder {
         node.percent_height = shaped ? shaped.value().metrics.height() : 0.0F;
     }
 
-    // The children a container places, as Container::as_sortable_control: the visible ones
-    // that aren't top_level.
     [[nodiscard]] std::vector<std::size_t> sorted(const Node& node) const {
         std::vector<std::size_t> visible;
         for (const std::size_t kid : node.kids) {
@@ -2008,10 +1853,7 @@ struct Builder {
         return visible;
     }
 
-    // ---- Minimum sizes ----
 
-    // A FlowBox's lines at a length along it, as the first pass of FlowContainer::_resort;
-    // returns the length across it, its cached_size.
     int flow_lines(const Node& node, int length, std::vector<FlowLine>* lines) const {
         const bool vertical = node.flow->vertical;
         int ofs_main = 0;
@@ -2064,10 +1906,8 @@ struct Builder {
         return ofs_cross + line_height;
     }
 
-    // A container's minimum size from its children's, as each container's get_minimum_size.
     Vec2 container_minimum(const Node& node, std::optional<Vec2> size) const {
         const std::vector<std::size_t> kids = sorted(node);
-        // The children's biggest minimum, as Container::_get_minimum_size.
         Vec2 biggest;
         for (const std::size_t kid : kids) {
             biggest = max(biggest, nodes[kid].minimum);
@@ -2129,7 +1969,6 @@ struct Builder {
             }
             const bool vertical = node.flow->vertical;
             const float along = std::trunc(vertical ? biggest.y : biggest.x);
-            // Across, what its lines take at its length; with no length yet, one line.
             int length = INT_MAX;
             if (size) {
                 length = static_cast<int>(vertical ? size->y : size->x);
@@ -2147,8 +1986,6 @@ struct Builder {
         return {};
     }
 
-    // ScrollContainer::_get_minimum_size: nothing on an axis it scrolls; on a disabled one its
-    // largest child, and the other axis's bar when it shows; and its margins.
     static Vec2 scroll_minimum(const ScrollWork& work, Vec2 largest, Vec2 size) {
         const bool v_show = work.v_mode == ScrollMode::Always ||
                             work.v_mode == ScrollMode::Reserve ||
@@ -2174,9 +2011,6 @@ struct Builder {
                 minimum.y + margins[kTop] + margins[kBottom]};
     }
 
-    // A control's minimum size, as get_combined_minimum_size: each component's minimum and
-    // custom_minimum_size, whichever is biggest. size is the control's own size, for minimums
-    // that depend on it; without one they take the size it had in the last pass, or none.
     Vec2 minimum_of(Node& node, std::optional<Vec2> size) {
         if (!size) {
             size = node.hint;
@@ -2198,7 +2032,6 @@ struct Builder {
             }
             minimum = max(minimum, bar);
         }
-        // VideoStreamPlayer::get_minimum_size: the video's size unless it expands.
         if (node.video != nullptr && node.video_size && !node.video->expand) {
             minimum = max(minimum, *node.video_size);
         }
@@ -2225,8 +2058,6 @@ struct Builder {
                       size ? std::optional<float>(button_text_width(work, *size)) : std::nullopt);
             }
             Vec2 own = button_minimum(work);
-            // OptionButton::get_minimum_size: its longest option's size, then room for the
-            // arrow beside the content.
             if (node.option) {
                 const OptionWork& option = *node.option;
                 own = option.longest.value_or(own);
@@ -2248,8 +2079,6 @@ struct Builder {
         if (node.text_edit != nullptr) {
             const world::TextArea& edit = *node.text_edit;
             if (edit.scroll_fit_content_height || edit.scroll_fit_content_width) {
-                // Fitting its height, it is measured with room for every row, the size a
-                // TextArea settles on a frame or two after its minimum size changes.
                 Vec2 at = size.value_or(Vec2{});
                 if (edit.scroll_fit_content_height) {
                     at.y = kRoomForAll;
@@ -2267,7 +2096,6 @@ struct Builder {
             minimum = max(minimum, bar_minimum(node.scroll_bar->theme));
         }
         if (node.slider) {
-            // Slider::get_minimum_size, in whole pixels.
             const SliderWork& work = *node.slider;
             const Vec2 style = work.style.minimum_size();
             const Vec2 track{std::trunc(style.x), std::trunc(style.y)};
@@ -2278,8 +2106,6 @@ struct Builder {
                                                    : Vec2{track.x, std::max(track.y, grabber.y)});
         }
         if (node.texture_button != nullptr && !node.texture_button->ignore_image_size) {
-            // TextureButton::get_minimum_size: the normal texture's size, else the pressed
-            // one's, else the hover one's.
             for (std::size_t i = 0; i < 3; ++i) {
                 if (const auto& texture = node.button_textures.at(i); texture) {
                     minimum = max(minimum, {std::abs(texture->x), std::abs(texture->y)});
@@ -2295,11 +2121,7 @@ struct Builder {
         return minimum;
     }
 
-    // ---- Containers ----
 
-    // Fits a child in a rect, as Container::fit_child_in_rect: the whole rect on an axis it
-    // fills, else its minimum size at the start, center or end; across, the start is the right
-    // in a container laid out right to left.
     void fit(std::size_t kid, Rect rect, bool rtl) {
         Node& child = nodes[kid];
         const Flags h = flags_of(child.control->sizing_horizontal);
@@ -2324,7 +2146,6 @@ struct Builder {
         child.assigned = r;
     }
 
-    // BoxContainer::_resort.
     void sort_box(const Node& node, Vec2 size) {
         const bool vertical = node.box->vertical;
         const int width = static_cast<int>(size.x);
@@ -2365,8 +2186,6 @@ struct Builder {
         const int max_space = (vertical ? height : width) - (node.separation * (count - 1));
         stretch_space += std::max(max_space - combined_min, 0);
 
-        // Space for those that expand, by stretch ratio; one that would get less than its
-        // minimum keeps its minimum and the rest share again.
         while (stretch_ratio_total > 0.0F) {
             bool refit_successful = true;
             float error = 0.0F;
@@ -2401,8 +2220,6 @@ struct Builder {
             final_stretch_diff -= item.final_size - item.min_size;
         }
         final_stretch_diff = std::max(final_stretch_diff, 0);
-        // Laid out right to left, a row starts at the right: its children go last first and
-        // begin and end alignment swap.
         const bool reversed = node.rtl && !vertical;
         int ofs = 0;
         const int alignment = alignment_of(node.box->alignment);
@@ -2422,7 +2239,6 @@ struct Builder {
             const int from = ofs;
             int to = ofs + item.final_size;
             if (item.will_stretch && i == count - 1) {
-                // The last one ends at the end, whatever was lost to rounding.
                 to = vertical ? height : width;
             }
             const auto length = static_cast<float>(to - from);
@@ -2435,7 +2251,6 @@ struct Builder {
         }
     }
 
-    // GridContainer::_resort.
     void sort_grid(const Node& node, Vec2 size) {
         const int columns = std::max(node.grid->columns, 1);
         std::map<int, int> col_minw;
@@ -2466,7 +2281,6 @@ struct Builder {
         const int max_col = std::min(valid, columns);
         const auto max_row =
             static_cast<int>(std::ceil(static_cast<float>(valid) / static_cast<float>(columns)));
-        // Empty columns count as expanded.
         for (int i = valid; i < columns; ++i) {
             col_expanded.insert(i);
         }
@@ -2484,8 +2298,6 @@ struct Builder {
         remaining.y -= static_cast<float>(node.v_separation * std::max(max_row - 1, 0));
         remaining.x -= static_cast<float>(node.h_separation * std::max(max_col - 1, 0));
 
-        // Expanded columns and rows that can't fit their minimum in an even share stop
-        // expanding, biggest first.
         const auto settle = [](std::set<int>& expanded, std::map<int, int>& minimums,
                                std::map<int, int>& fixed, real_t& space) {
             bool can_fit = false;
@@ -2511,7 +2323,6 @@ struct Builder {
         settle(col_expanded, col_minw, col_fixed, remaining.x);
         settle(row_expanded, row_minh, row_fixed, remaining.y);
 
-        // An even share for each expanded column and row, the pixels left over to the first.
         const auto share = [](const std::set<int>& expanded, float space, int count,
                               int& each) -> int {
             if (expanded.empty()) {
@@ -2565,7 +2376,6 @@ struct Builder {
             if (row_expanded.contains(row) && row < row_remaining_pixel_index) {
                 ++h;
             }
-            // Laid out right to left, columns go from the right.
             const int x = node.rtl ? static_cast<int>(size.x) - col_ofs - w : col_ofs;
             fit(kid,
                 {{static_cast<float>(x), static_cast<float>(row_ofs)},
@@ -2575,8 +2385,6 @@ struct Builder {
         }
     }
 
-    // Where a FlowBox line's first child starts, as FlowBox's alignment and
-    // last_wrap_alignment put what its children leave of the line.
     static float flow_offset(int alignment, std::string_view last_wrap, bool last_line, float avail,
                              float prior) {
         const bool own = last_wrap != "inherit" && last_line;
@@ -2598,7 +2406,6 @@ struct Builder {
         return avail;
     }
 
-    // FlowContainer::_resort.
     void sort_flow(const Node& node, Vec2 size) {
         const bool vertical = node.flow->vertical;
         const int length = static_cast<int>(vertical ? size.y : size.x);
@@ -2627,7 +2434,6 @@ struct Builder {
             }
             FlowLine& line = lines[line_index];
             if (in_line == 0) {
-                // Share the line's space among its children that expand.
                 const std::size_t end =
                     std::min(i + static_cast<std::size_t>(line.child_count), kids.size());
                 float total = 0.0F;
@@ -2673,7 +2479,6 @@ struct Builder {
             if (node.flow->reverse_fill && !vertical) {
                 rect.position.y = size.y - rect.position.y - rect.size.y;
             }
-            // Laid out right to left, rows start at the right and columns fill from it.
             if (vertical ? node.rtl != node.flow->reverse_fill : node.rtl) {
                 rect.position.x = size.x - rect.position.x - rect.size.x;
             }
@@ -2683,7 +2488,6 @@ struct Builder {
         }
     }
 
-    // Gives each visible child of a container its rect.
     void sort(Node& node, Vec2 size) {
         switch (node.kind) {
         case Kind::None:
@@ -2738,10 +2542,6 @@ struct Builder {
         }
     }
 
-    // ScrollContainer::_reposition_children, with _update_scrollbars and
-    // _update_scrollbar_position: which bars show and where, how far it scrolls, and its
-    // children at their minimum sizes, or the visible size on an axis they expand on, moved back
-    // by the scroll.
     void sort_scroll(Node& node, ScrollWork& work, Vec2 size) {
         const world::ScrollBox& scroll = *work.scroll;
         const bool rtl = node.rtl;
@@ -2761,7 +2561,6 @@ struct Builder {
         };
         const bool h_visible = shows(work.h_mode, largest.x, inner.x);
         const bool v_visible = shows(work.v_mode, largest.y, inner.y);
-        // Each bar's range is its largest child's size, of which the room in view is a page.
         const auto range = [](float content, float page, double wanted) {
             Range made{.min = 0.0,
                        .max = std::max(static_cast<double>(content), 0.0),
@@ -2780,8 +2579,6 @@ struct Builder {
         const Range v_range =
             range(largest.y, h_visible ? inner.y - hmin.y : inner.y, work.wanted[1]);
 
-        // The bars go along its far edges, inside its margins or scrollbar_margin_*, each grown
-        // to its minimum size and mirrored right to left as Control::_size_changed places it.
         const auto edge = [&](std::size_t side, float fallback) {
             return static_cast<float>(work.bar_margins.at(side) < 0 ? static_cast<int>(fallback)
                                                                     : work.bar_margins.at(side));
@@ -2811,8 +2608,6 @@ struct Builder {
                                   v_rect.position, v_rect.size);
         work.view.v.visible = v_visible;
 
-        // The room its children have: its rect less its margins and the bars it shows or keeps
-        // room for.
         Vec2 room = inner;
         Vec2 offset{margins[kLeft], margins[kTop]};
         if (h_visible || work.h_mode == ScrollMode::Reserve) {
@@ -2838,7 +2633,6 @@ struct Builder {
                 offset.x += static_cast<float>(width);
             }
         }
-        // get_h_scroll and get_v_scroll: whole pixels.
         const Vec2 scrolled{static_cast<float>(static_cast<int>(h_range.value)),
                             static_cast<float>(static_cast<int>(v_range.value))};
         for (const std::size_t kid : kids) {
@@ -2855,7 +2649,6 @@ struct Builder {
             fit(kid, r, rtl);
         }
 
-        // _get_local_visible_rect: its rect less the bars that show.
         const float side = v_visible ? v_rect.size.x : 0.0F;
         const float below = h_visible ? h_rect.size.y : 0.0F;
         work.view.visible_position = {rtl ? side : 0.0F, 0.0F};
@@ -2866,14 +2659,10 @@ struct Builder {
             static_cast<float>(std::max(v_range.max - v_range.page - v_range.min, 0.0))};
     }
 
-    // ---- Placing ----
 
     void place(Node& node) {
         const world::Widget& control = *node.control;
         const Node* up = node.parent != kNone ? &nodes[node.parent] : nullptr;
-        // A top_level control hangs from its canvas: it is placed in
-        // the viewport and takes none of its parent's transform, tint, z_index, texture filter
-        // or clip. Its parent still hides it.
         const Node* parent = control.top_level ? nullptr : up;
         const Vec2 area = parent != nullptr ? parent->placed.size : out.viewport;
         float left = 0.0F;
@@ -2881,15 +2670,12 @@ struct Builder {
         float width = 0.0F;
         float height = 0.0F;
         Vec2 minimum = node.minimum;
-        // Laid out right to left, a control is placed as if the parent were mirrored, then
-        // mirrored back: anchors and offsets count from the right, and it grows the other way.
         const auto mirror = [&] {
             if (node.rtl) {
                 left = area.x - left - width;
             }
         };
         if (node.assigned) {
-            // Its container gave it a rect where it draws.
             left = node.assigned->position.x;
             top = node.assigned->position.y;
             width = node.assigned->size.x;
@@ -2902,8 +2688,6 @@ struct Builder {
             top = control.offset_top + (control.anchor_top * area.y);
             width = control.offset_right + (control.anchor_right * area.x) - left;
             height = control.offset_bottom + (control.anchor_bottom * area.y) - top;
-            // A minimum that depends on the control's size is taken at that size: a wrapping
-            // label's height at its width, once its width is known.
             if (node.depends == Depends::Height) {
                 grow(top, height, minimum.y, control.grow_vertical);
                 minimum = minimum_of(node, Vec2{width, height});
@@ -2919,7 +2703,6 @@ struct Builder {
         mirror();
         const bool previewing = parent == nullptr && node.entity == preview;
         if (previewing) {
-            // set_drag_preview's set_position, at the pointer.
             left = preview_at.x;
             top = preview_at.y;
         }
@@ -2934,7 +2717,6 @@ struct Builder {
         if (parent != nullptr) {
             placed.transform = parent->placed.transform * local;
         } else if (const std::optional<Transform> canvas = canvas_transform(node.canvas)) {
-            // A root of a ScreenLayer's is in the layer's space.
             placed.transform = *canvas * local;
         } else {
             placed.transform = local;
@@ -2950,8 +2732,6 @@ struct Builder {
         placed.texture_filter = control.filter != "inherit" || parent == nullptr
                                     ? control.filter
                                     : parent->placed.texture_filter;
-        // The clip it draws in, as RendererCanvasCull finds each item's final_clip_rect: its
-        // parent's, cut to its own rect on screen when it clips, rounded to whole pixels.
         placed.clips = control.clip_children || node.kind == Kind::Scroll;
         placed.translate = node.translate;
         placed.clip = parent != nullptr ? parent->placed.clip : std::nullopt;
@@ -2987,9 +2767,7 @@ struct Builder {
         sort(node, placed.size);
     }
 
-    // ---- What controls draw ----
 
-    // A Picture's texture in its rect, as Picture's NOTIFICATION_DRAW.
     static Box texture_box(const Node& node, Vec2 texture, Vec2 size) {
         const world::Picture& rect = *node.texture_rect;
         Box box;
@@ -3032,12 +2810,10 @@ struct Builder {
         return box;
     }
 
-    // A ProgressBar's boxes and percentage, as ProgressBar's NOTIFICATION_DRAW.
     void bar_boxes(const Node& node, Vec2 size, std::vector<Box>& boxes) {
         const world::ProgressBar& bar = *node.bar;
         boxes.push_back(
             {.style = node.bar_background, .position = {}, .size = size, .texture_size = {}});
-        // Range::set_value: stepped, then kept in range.
         double value = bar.value;
         if (bar.step > 0.0) {
             value = (std::round((value - bar.min_value) / bar.step) * bar.step) + bar.min_value;
@@ -3048,7 +2824,6 @@ struct Builder {
         if (!bar.allow_lesser && value < bar.min_value) {
             value = bar.min_value;
         }
-        // Range::get_as_ratio.
         const double span = bar.max_value - bar.min_value;
         const bool empty_range = std::abs(span) <= 1e-5;
         double ratio = 1.0;
@@ -3064,7 +2839,6 @@ struct Builder {
         const float margins = std::trunc(across ? fill_min.x : fill_min.y);
         const auto p = static_cast<int>(std::round(r * (length - margins)));
         if (p > 0) {
-            // Laid out right to left, begin_to_end fills from the right.
             const bool from_end = bar.fill_mode == (node.rtl ? "begin_to_end" : "end_to_begin") ||
                                   bar.fill_mode == "bottom_to_top";
             const float start = from_end ? std::round((1.0F - r) * (length - margins)) : 0.0F;
@@ -3095,7 +2869,6 @@ struct Builder {
         percent.text = std::move(shaped).value();
         percent.first = 0;
         percent.last = percent.text.lines.size();
-        // Centered, on whole pixels.
         const Vec2 at{std::round((size.x - percent.text.width) / 2.0F),
                       std::round((size.y - percent.text.metrics.height()) / 2.0F)};
         for (std::size_t l = 0; l < percent.last; ++l) {
@@ -3105,8 +2878,6 @@ struct Builder {
         out.percentages.emplace(node.entity, std::move(percent));
     }
 
-    // Keeps a box if its style draws something: not an empty one, nor a texture one whose
-    // texture doesn't load.
     bool keep(Box& box) {
         if (box.style.type == StyleBox::Type::Empty) {
             return false;
@@ -3137,8 +2908,6 @@ struct Builder {
         if (node.texture_rect != nullptr && node.texture_size) {
             boxes.push_back(texture_box(node, *node.texture_size, size));
         }
-        // Video's NOTIFICATION_DRAW: its frame at the rect's size when it expands,
-        // else at its own.
         if (node.video != nullptr && node.video_size && node.video_shown) {
             Box box{.style = {},
                     .position = {},
@@ -3235,7 +3004,6 @@ struct Builder {
         if (node.button_state) {
             out.buttons.emplace(node.entity, *node.button_state);
         }
-        // A Button's text is drawn over a Label's on the same entity; check() reports both.
         if (node.button && !node.button->button->text.empty()) {
             out.labels.emplace(node.entity, std::move(node.button->text.out));
         }
@@ -3250,7 +3018,6 @@ struct Builder {
         }
     }
 
-    // What a TextField draws, scrolled to show its caret at the size it got.
     void finish_line_edit(Node& node, Vec2 size, std::vector<Box>& boxes) {
         if (!node.field || !node.line_edit) {
             return;
@@ -3271,7 +3038,6 @@ struct Builder {
         out.line_edits.emplace(node.entity, std::move(view));
     }
 
-    // What a TextArea draws at the size it got.
     void finish_text_edit(Node& node, Vec2 size, std::vector<Box>& boxes) {
         const world::TextArea& edit = *node.text_edit;
         const EditArea area =
@@ -3286,7 +3052,6 @@ struct Builder {
                                       .shift = input::is_key_pressed(world, input::Key::Shift)};
         area.draw(edit, shown, has_focus(world, node.entity), extras, draw, view);
         view.error = area.error();
-        // Its scroll bars over the rest, as children of its own.
         for (const bool vertical : {true, false}) {
             const EditArea::BarPlace place = area.bar_place(vertical);
             if (!place.visible) {
@@ -3315,7 +3080,6 @@ struct Builder {
         out.text_edits.emplace(node.entity, std::move(view));
     }
 
-    // A Button's style box, focus box, icon and text, as its NOTIFICATION_DRAW draws them.
     void finish_button(ButtonWork& work, Vec2 size, std::vector<Box>& boxes) {
         const world::Button& button = *work.button;
         if (!button.flat) {
@@ -3332,7 +3096,6 @@ struct Builder {
         }
     }
 
-    // A CheckBox's or ToggleSwitch's icon, as its NOTIFICATION_DRAW draws it after Button's.
     static void check_box(const ButtonWork& work, const CheckWork& check, Vec2 size,
                           std::vector<Box>& boxes) {
         if (!check.size) {
@@ -3340,11 +3103,8 @@ struct Builder {
         }
         const Vec2 largest = check.largest;
         Vec2 at;
-        // A CheckBox's icon starts the button, a ToggleSwitch's ends it; laid out right to left,
-        // the other way round.
         const bool right = check.end != work.rtl;
         at.x = right ? size.x - check.normal_right - largest.x : check.normal_left;
-        // CheckBox rounds down to a whole pixel; ToggleSwitch doesn't.
         const float y = (size.y - largest.y) / 2.0F;
         at.y = (check.end ? y : std::trunc(y)) + static_cast<float>(check.v_offset);
         Box box{.style = {},
@@ -3357,7 +3117,6 @@ struct Builder {
         boxes.push_back(std::move(box));
     }
 
-    // A Button's icon and text, as its NOTIFICATION_DRAW places them.
     void finish_button_content(ButtonWork& work, Vec2 size, std::vector<Box>& boxes) {
         const world::Button& button = *work.button;
         if (button.text.empty() && !work.icon) {
@@ -3370,7 +3129,6 @@ struct Builder {
                   size.y - m[kTop] - m[kBottom]};
         const Vec2 element = room;
         const bool center_v = button.vertical_icon_alignment == "center";
-        // Laid out right to left, left and right swap for the icon and the text.
         const auto mirrored = [&](const std::string& alignment) -> std::string_view {
             if (work.rtl && alignment != "center") {
                 return alignment == "left" ? "right" : "left";
@@ -3435,7 +3193,6 @@ struct Builder {
                 }
             }
         }
-        // Lines are aligned by their whole width, then glyphs that don't fit aren't drawn.
         std::vector<float> widths;
         for (std::size_t l = 0; l < layout.lines.size(); ++l) {
             widths.push_back(layout.lines[l].width);
@@ -3474,7 +3231,6 @@ struct Builder {
         }
     }
 
-    // A Slider's track, the filled part of it, its ticks and its grabber, in whole-pixel rects.
     static void slider_boxes(const SliderWork& work, Vec2 rect_size, std::vector<Box>& boxes) {
         const world::Slider& slider = *work.slider;
         const int width = static_cast<int>(rect_size.x);
@@ -3495,7 +3251,6 @@ struct Builder {
             if (path.empty() || texture == Vec2{}) {
                 return;
             }
-            // A negative size flips the texture, as RenderingServer's texture rects do.
             Box drawn{.style = {},
                       .position = at,
                       .size = {std::abs(size.x), std::abs(size.y)},
@@ -3512,7 +3267,7 @@ struct Builder {
         const int ticks = slider.tick_count;
         if (slider.vertical) {
             const int widget = static_cast<int>(work.style.minimum_size().x);
-            const int side = (width - widget) / 2; // the track's left
+            const int side = (width - widget) / 2;
             const double area =
                 static_cast<float>(height) - (work.center_grabber ? 0.0F : grabber.y);
             const int shift = work.center_grabber ? static_cast<int>(grabber.y / 2.0F) : 0;
@@ -3557,7 +3312,7 @@ struct Builder {
             return;
         }
         const int widget = static_cast<int>(work.style.minimum_size().y);
-        const int top = (height - widget) / 2; // the track's top
+        const int top = (height - widget) / 2;
         const double area = static_cast<float>(width) - (work.center_grabber ? 0.0F : grabber.x);
         const int shift = work.center_grabber ? static_cast<int>(-grabber.x / 2.0F) : 0;
         const double along = work.rtl ? 1.0 - ratio : ratio;
@@ -3602,8 +3357,6 @@ struct Builder {
         icon(work.grabber_icon, work.grabber_size, at, grabber);
     }
 
-    // A ImageButton's texture for its state and its focused texture over it, as its
-    // NOTIFICATION_DRAW.
     void texture_button_boxes(const Node& node, DrawMode button_mode, Vec2 size,
                               std::vector<Box>& boxes) const {
         const world::ImageButton& button = *node.texture_button;
@@ -3641,7 +3394,6 @@ struct Builder {
             break;
         }
         const bool focus = shows_focus(world, node.entity) && textures.at(kFocused);
-        // With no other texture, the focused one gives the rect.
         const bool focus_only = focus && drawn == kNone;
         if (focus_only) {
             drawn = kFocused;
@@ -3698,9 +3450,7 @@ struct Builder {
         }
     }
 
-    // ---- Popup menus ----
 
-    // Reports the items' icons that don't load.
     template <typename Item>
     void check_item_icons(entt::entity entity, std::string_view type,
                           const std::vector<Item>& items) {
@@ -3715,7 +3465,6 @@ struct Builder {
         }
     }
 
-    // PopupMenus' themes and icons that don't load, open or not.
     void check_popup_menus() {
         std::vector<std::pair<entt::entity, const world::PopupList*>> menus;
         for (const auto [entity, menu] : world.ecs().view<world::PopupList>().each()) {
@@ -3733,16 +3482,12 @@ struct Builder {
         }
     }
 
-    // A popup menu's theme items, as PopupList's theme cache holds them.
     struct PopupTheme {
         StyleBox panel;
         StyleBox hover;
         StyleBox separator;
         StyleBox labeled_left;
         StyleBox labeled_right;
-        // checked, radio_checked, checked_disabled and radio_checked_disabled, as
-        // PopupMenu::_draw_items orders them; then the unchecked ones. Sizes are 0 for icons that
-        // don't load.
         std::array<std::string, 4> check;
         std::array<std::string, 4> uncheck;
         std::array<Vec2, 4> check_size{};
@@ -3767,13 +3512,11 @@ struct Builder {
         int separator_outline_size = 0;
     };
 
-    // One item of a popup menu being laid out: its text shaped as PopupMenu::_shape_item shapes
-    // it, its icon's size and its height.
     struct PopupItemWork {
         LabelWork text;
-        Vec2 text_size;           // TextLine::get_size; none for no text
-        std::optional<Vec2> icon; // its icon's size, fitted to icon_max_width, if it loads
-        Vec2 icon_texture;        // and its texture's
+        Vec2 text_size;
+        std::optional<Vec2> icon;
+        Vec2 icon_texture;
         float height = 0.0F;
     };
 
@@ -3816,8 +3559,6 @@ struct Builder {
         return look;
     }
 
-    // PopupMenu::_get_item_height, in whole pixels as its ints keep it: the tallest of its text
-    // (a line of the font when it has none), its icon or check box, and a separator's lines.
     static float popup_item_height(const PopupTheme& theme, const world::PopupMenuItem& item,
                                    const PopupItemWork& work) {
         float icon = std::trunc(work.icon.value_or(Vec2{}).y);
@@ -3837,12 +3578,6 @@ struct Builder {
         return std::max(separator, std::max(text, icon));
     }
 
-    // An open popup menu, as PopupList lays out and draws its window: its contents' minimum
-    // size (_get_contents_minimum_size); its rect, as Dropdown's and MenuButton's show_popup
-    // and Popup::_popup_adjust_rect place it, in whole pixels as a window's; its list scrolled
-    // inside the panel (scroll_to_item); and its items (_draw_items).
-    // The themes a control's own items come from: its node's, or a PopupList's own theme over
-    // the project's.
     const ThemeLink* themes_of(entt::entity entity) {
         if (const auto node = std::ranges::find(nodes, entity, &Node::entity);
             node != nodes.end()) {
@@ -3858,9 +3593,6 @@ struct Builder {
         return project_link;
     }
 
-    // Viewport::_gui_show_tooltip_at: the tooltip panel at its contents' minimum size, the
-    // position offset below and right of where the pointer came to rest; where it would leave
-    // the viewport it goes the other way, or hugs the edge.
     void tooltip_view(const Tooltip& shown) {
         if (!world.valid(shown.owner) || shown.text.empty()) {
             return;
@@ -3870,7 +3602,6 @@ struct Builder {
         const StyleBox panel = Resolver(link, kDefaultControl, "TooltipPanel").style("panel");
         world::Label label;
         label.text = shown.text;
-        // As the owner's tooltip_auto_translate_mode says; an item's as its menu.
         bool translate = true;
         if (const auto node = std::ranges::find(nodes, shown.owner, &Node::entity);
             node != nodes.end()) {
@@ -3882,7 +3613,6 @@ struct Builder {
         }
         LabelWork work = start_label(label, label_theme, false);
         shape(fonts, work, std::nullopt);
-        // PopupPanel::_get_contents_minimum_size, ceiled.
         const Vec2 contents = label_minimum(work) + panel.minimum_size();
         const Vec2 size{std::ceil(contents.x), std::ceil(contents.y)};
         const Vec2 offset = settings(world).tooltip_position_offset;
@@ -3908,7 +3638,6 @@ struct Builder {
         view.position = {std::trunc(position.x), std::trunc(position.y)};
         view.size = size;
         view.panel.push_back({.style = panel, .position = {}, .size = size, .texture_size = {}});
-        // The label fills the panel inside its margins.
         const Vec2 margin{panel.margin(kLeft), panel.margin(kTop)};
         finish_label(fonts, work, size - margin - Vec2{panel.margin(kRight), panel.margin(kBottom)},
                      false);
@@ -3918,9 +3647,6 @@ struct Builder {
         view.label = std::move(work.out);
     }
 
-    // The drag going on: its preview control was placed at the pointer; a text field's text is
-    // a Label in the field's font, colors and outline with no margins, as TextField's and
-    // TextArea's get_drag_data make it.
     void drag_view(const Drag& going) {
         DragView& view = out.drag.emplace();
         view.from = going.from;
@@ -3970,8 +3696,8 @@ struct Builder {
         From from = From::Popup;
         const ThemeLink* link = project_link;
         bool rtl = false;
-        Vec2 origin; // where it opens: a PopupList's position, or its button's top left
-        Vec2 button; // the button's size in the viewport
+        Vec2 origin;
+        Vec2 button;
         if (const auto* menu = ecs.try_get<world::PopupList>(owner); menu != nullptr) {
             if (!menu->theme.empty()) {
                 if (const Theme* loaded = theme(menu->theme, nullptr); loaded != nullptr) {
@@ -3989,15 +3715,12 @@ struct Builder {
             from = ecs.all_of<world::Dropdown>(owner) ? From::Option : From::Menu;
             link = node->themes;
             rtl = node->rtl;
-            // Control::get_screen_rect.
             const Transform& t = node->placed.transform;
             origin = t.apply({});
             button = {node->placed.size.x * std::hypot(t.a, t.b),
                       node->placed.size.y * std::hypot(t.c, t.d)};
         }
         const PopupTheme look = popup_theme(Resolver(link, kDefaultControl, "PopupList"));
-        // Items with their text as it shows: a PopupList's own translates as one at the root, a
-        // button's as the button.
         std::vector<world::PopupMenuItem> items = popup_items(world, owner);
         {
             const auto node = std::ranges::find(nodes, owner, &Node::entity);
@@ -4019,7 +3742,6 @@ struct Builder {
             if (!item.text.empty()) {
                 work.text_size = {text.text.width, work.text.line_height};
             }
-            // _get_item_icon_size: no wider than icon_max_width, keeping its aspect.
             if (auto icon = texture_size(item.icon); icon) {
                 work.icon_texture = *icon;
                 const auto max_width = static_cast<float>(look.icon_max_width);
@@ -4031,8 +3753,6 @@ struct Builder {
             work.height = popup_item_height(look, item, work);
         }
 
-        // Its contents' minimum size: the panel's, the scroll bar's width, and the widest item
-        // with the widest icon and a check box; each item's height and v_separation.
         const BarTheme bar = bar_theme(Resolver(link, kDefaultControl, "VScrollBar"), true);
         const float bar_width = bar_minimum(bar).x;
         const auto v_separation = static_cast<float>(look.v_separation);
@@ -4041,7 +3761,7 @@ struct Builder {
         float widest = 0.0F;
         float icon_width = 0.0F;
         bool has_check = false;
-        float total = 0.0F; // the list's height, as _get_items_total_height
+        float total = 0.0F;
         for (std::size_t i = 0; i < items.size(); ++i) {
             icon_width = std::max<real_t>(icon_width, works[i].icon.value_or(Vec2{}).x);
             widest = std::max<real_t>(widest, static_cast<float>(items[i].indent * look.indent) +
@@ -4058,7 +3778,6 @@ struct Builder {
         }
         minimum.y = std::ceil(std::min(minimum.y, std::trunc(out.viewport.y)));
 
-        // Its rect, in whole pixels: an Dropdown's list is at least as wide as the button.
         const Vec2 least{std::trunc(minimum.x), std::trunc(minimum.y)};
         Vec2 size = least;
         Vec2 position{std::trunc(origin.x), std::trunc(origin.y)};
@@ -4077,8 +3796,6 @@ struct Builder {
             size = {std::min(size.x, parent.x), std::min(size.y, parent.y)};
         }
 
-        // The list scrolls inside the panel's margins, beside a scroll bar when it is taller
-        // than its room, as the ScrollBox in PopupList's window.
         PopupView& view = out.popups.emplace_back();
         view.owner = owner;
         view.position = position;
@@ -4095,7 +3812,6 @@ struct Builder {
         view.list_position = {margins[kLeft] + (rtl ? view.bar_width : 0.0F), margins[kTop]};
         view.list_size = {std::max<real_t>(room.x - view.bar_width, 0.0F), room.y};
         view.scroll_max = scrolls ? total - room.y : 0.0F;
-        // Each item's top in the list (_ofs_cache): half a separation before the first.
         std::vector<float> tops(items.size());
         float top = 0.0F;
         for (std::size_t i = 0; i < items.size(); ++i) {
@@ -4142,8 +3858,6 @@ struct Builder {
         }
     }
 
-    // PopupMenu::_draw_items: each item's hover box, separator lines, check box, icon and text,
-    // in the popup's rect, its list scrolled.
     static void popup_items_draw(PopupView& view, const PopupTheme& look,
                                  const std::vector<world::PopupMenuItem>& items,
                                  std::vector<PopupItemWork>& works,
@@ -4165,7 +3879,6 @@ struct Builder {
             view.boxes.push_back(
                 {.style = box_style, .position = base + at, .size = size, .texture_size = {}});
         };
-        // The widest icon and whether any item has a check box give the offsets of the rest.
         float icon_ofs = 0.0F;
         bool has_check = false;
         for (std::size_t i = 0; i < items.size(); ++i) {
@@ -4194,7 +3907,7 @@ struct Builder {
             const Vec2 icon_size = work.icon.value_or(Vec2{});
             Vec2 at{0.0F, tops[i]};
             if (std::cmp_equal(view.focused, i)) {
-                const int half_separation = look.v_separation / 2; // whole pixels
+                const int half_separation = look.v_separation / 2;
                 style(look.hover, {at.x, at.y - static_cast<float>(half_separation)},
                       {display_width, h + static_cast<float>(look.v_separation)});
             }
@@ -4293,7 +4006,6 @@ struct Builder {
     }
 };
 
-// The entities that are controls, in the order they were made.
 std::vector<entt::entity> all_controls(const world::World& world) {
     std::vector<entt::entity> controls;
     for (const auto [entity] : world.ecs().storage<entt::entity>()->each()) {
@@ -4307,16 +4019,11 @@ std::vector<entt::entity> all_controls(const world::World& world) {
     return controls;
 }
 
-// Links the controls into trees and makes a node for each, parents before children, with the
-// themes each one uses, and the layout's tree. Nodes are in tree order by canvas, except that a
-// top_level control hangs from its canvas: it and its subtree come after the rest of
-// its tree and before the roots after that tree, so it draws over the rest of its tree.
 void build(Builder& builder, const std::vector<entt::entity>& controls) {
     builder.link(controls);
     builder.break_loops(controls);
     const ThemeLink* project = builder.project_theme();
     builder.project_link = project;
-    // The roots by canvas, then in the order they were made.
     std::vector<entt::entity> roots;
     for (const entt::entity entity : controls) {
         if (!builder.parents.contains(entity) && entity != builder.preview) {
@@ -4329,15 +4036,12 @@ void build(Builder& builder, const std::vector<entt::entity>& controls) {
         entt::entity entity = entt::null;
         entt::entity parent = entt::null;
         std::size_t canvas = 0;
-        // Its root's or top_level control's place among the roots and top_level controls in
-        // tree order.
         std::size_t group = 0;
     };
     std::vector<std::pair<entt::entity, entt::entity>> stack;
     for (const entt::entity entity : std::views::reverse(roots)) {
         stack.emplace_back(entity, entt::null);
     }
-    // A drag's preview comes last, over the other roots, as set_drag_preview's move_to_front.
     if (builder.preview != entt::null && !builder.parents.contains(builder.preview) &&
         std::ranges::find(controls, builder.preview) != controls.end()) {
         stack.emplace(stack.begin(), builder.preview, entt::null);
@@ -4397,8 +4101,6 @@ void build(Builder& builder, const std::vector<entt::entity>& controls) {
         const bool* parent_rtl = parent != kNone ? &builder.nodes[parent].rtl : nullptr;
         builder.nodes[index].rtl =
             l10n::is_layout_rtl(builder.world, node.control->layout_direction, parent_rtl);
-        // Node::can_auto_translate: inheriting takes the nearest parent's that doesn't, and
-        // translating at the root.
         const std::string& mode = node.control->auto_translate_mode;
         builder.nodes[index].translate = mode == "inherit"
                                              ? parent == kNone || builder.nodes[parent].translate
@@ -4409,7 +4111,7 @@ void build(Builder& builder, const std::vector<entt::entity>& controls) {
     }
 }
 
-} // namespace
+}
 
 Layout layout(const world::World& world, text::Fonts& fonts, Vec2 viewport) {
     Layout out;
@@ -4437,8 +4139,6 @@ Layout layout(const world::World& world, text::Fonts& fonts, Vec2 viewport) {
         for (Node& node : nodes) {
             builder.place(node);
         }
-        // A control a container sized whose minimum at that size isn't the one the container
-        // used: lay out again with that size.
         bool settled = true;
         for (Node& node : nodes) {
             if (node.depends == Depends::None || !node.assigned) {
@@ -4470,8 +4170,6 @@ Layout layout(const world::World& world, text::Fonts& fonts, Vec2 viewport) {
     if (dragging) {
         builder.drag_view(*dragging);
     }
-    // Then by canvas, then z: a canvas item draws over those of its canvas with a lower
-    // z_index, the rest in tree order.
     std::ranges::stable_sort(out.controls, [](const Placed& a, const Placed& b) {
         return a.canvas != b.canvas ? a.canvas < b.canvas : a.z < b.z;
     });
@@ -4491,7 +4189,6 @@ std::vector<ThemeItem> theme_items(const world::World& world, text::Fonts& fonts
     if (node == builder.nodes.end()) {
         return out;
     }
-    // By kind then name; the first type to use an item gives it.
     std::map<std::pair<std::string, std::string>, ThemeItem, std::less<>> items;
     const auto add = [&](std::string_view kind, const std::string& name, json::Value value,
                          std::string from) {
@@ -4531,7 +4228,6 @@ std::vector<ThemeItem> theme_items(const world::World& world, text::Fonts& fonts
             const StyleBox style = theme.style(name, &from);
             add("styles", name, style_box_json(style), from);
         }
-        // Items only a theme gives, when one does.
         for (const auto& [name, fallback] : optional_items(type).styles) {
             const StyleBox style = theme.style(name, &from);
             if (from != "default") {
@@ -4546,4 +4242,4 @@ std::vector<ThemeItem> theme_items(const world::World& world, text::Fonts& fonts
     return out;
 }
 
-} // namespace slash::ui
+}

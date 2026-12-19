@@ -44,16 +44,15 @@ json::Value parse(std::string_view text) {
 
 asset::FileSource no_files() {
     return {
-        .read = [](std::string_view /*path*/) -> slash::Result<std::string> {
+        .read = [](std::string_view ) -> slash::Result<std::string> {
             return slash::make_error(slash::ErrorCode::NotFound, "no such file");
         },
-        .stamp = [](std::string_view /*path*/) -> std::optional<asset::FileStamp> {
+        .stamp = [](std::string_view ) -> std::optional<asset::FileStamp> {
             return std::nullopt;
         },
     };
 }
 
-// A world with the canvas and 3D systems and the events it emits.
 struct Scene {
     asset::Assets assets{no_files()};
     world::ComponentRegistry components;
@@ -118,7 +117,7 @@ world::SimParticle particle_at(Vec3f position, Vec3f velocity, std::uint32_t ind
     return p;
 }
 
-} // namespace
+}
 
 TEST_CASE("the neighbor index finds every point within its radius by Morton cells") {
     CHECK(world::morton_code(0, 0, 0) < world::morton_code(1, 0, 0));
@@ -150,18 +149,16 @@ TEST_CASE("the neighbor index finds every point within its radius by Morton cell
         }
         CHECK(found == expected);
     }
-    // Along the curve, every point once.
     std::vector<std::uint32_t> order = index.order();
     std::ranges::sort(order);
     CHECK(std::ranges::adjacent_find(order) == order.end());
     CHECK(order.size() == points.size());
 
-    // Flat: z is ignored, so points above one another are neighbors.
     const std::vector<Vec3f> stacked{{0.1F, 0.1F, 0.0F}, {0.1F, 0.1F, 50.0F}};
     world::NeighborIndex flat;
     flat.build(stacked, 1.0F, true);
     int visits = 0;
-    flat.around(stacked[0], [&](std::uint32_t /*other*/) { ++visits; });
+    flat.around(stacked[0], [&](std::uint32_t ) { ++visits; });
     CHECK(visits == 2);
 }
 
@@ -171,7 +168,6 @@ TEST_CASE("curl noise is the same each call, smooth and has no divergence") {
     CHECK(a == world::curl_noise(p, 0.5F, 11, false));
     CHECK(!(a == world::curl_noise(p, 0.5F, 12, false)));
     CHECK(length(a) > 0.0F);
-    // Its divergence, by central differences, is near zero next to its size.
     constexpr float kH = 1e-2F;
     const auto at = [](Vec3f q) { return world::curl_noise(q, 0.5F, 11, false); };
     const float divergence = ((at(p + Vec3f{kH, 0.0F, 0.0F}).x - at(p - Vec3f{kH, 0.0F, 0.0F}).x) +
@@ -181,7 +177,6 @@ TEST_CASE("curl noise is the same each call, smooth and has no divergence") {
     const float spread =
         (length(at(p + Vec3f{kH, 0.0F, 0.0F}) - at(p - Vec3f{kH, 0.0F, 0.0F}))) / (2.0F * kH);
     CHECK(std::abs(divergence) < 0.05F * std::max(spread, 1.0F));
-    // Flat curl lies in the plane.
     const Vec3f flat = world::curl_noise(p, 0.5F, 11, true);
     CHECK(flat.z == 0.0F);
     CHECK(length(flat) > 0.0F);
@@ -207,7 +202,6 @@ TEST_CASE("simulation stages separate, gather, slow and limit particles") {
     CHECK(particles[0].neighbors == 1);
     CHECK(particles[2].neighbors == 0);
     CHECK(particles[2].velocity == Vec3f{});
-    // The change moves them this tick too.
     CHECK(particles[0].position.x == doctest::Approx(particles[0].velocity.x * 0.1F));
 
     settings.separation = 0.0F;
@@ -249,7 +243,6 @@ TEST_CASE("simulation stages collide through the contact they are given") {
     settings.events.push_back(rule_on("collision", "splash"));
     world::SimInputs inputs;
     inputs.delta = 0.1F;
-    // The floor is y = 0.
     inputs.contact = [](Vec3f p, float radius) {
         world::SimContact c;
         if (p.y < radius) {
@@ -313,13 +306,11 @@ TEST_CASE("attributes are worked out by Expressions when particles start and eac
     CHECK(world::attribute_or(stages, particles[0], stages.alpha_attribute, 0.75F) == 0.75F);
     CHECK(particles[0].alive);
     CHECK_FALSE(particles[1].alive);
-    // Kept, not worked out again: random changed but heat stays.
     particles[0].born = false;
     particles[0].random = 0.7F;
     world::run_stages(stages, std::span(particles).first(1), inputs, events, failed);
     CHECK(particles[0].attributes[0] == doctest::Approx(20.0F));
 
-    // An expression that fails at run time says so once and leaves the value at 0.
     world::ParticleSimulation broken;
     broken.attributes = {{.name = "odd", .value = "age.nothing", .every_tick = true}};
     const auto parsed = world::compile_stages(broken);
@@ -378,7 +369,6 @@ TEST_CASE("3D particles flock and collide with particle colliders in a world") {
         CHECK(p.transform.origin.y < 0.2F);
     }
     CHECK(scene.count("particle_event") > 0);
-    // At most 8 world events an emitter a tick.
     std::size_t first_tick = 0;
     for (const world::Event& event : scene.events) {
         if (event.kind == "particle_event") {
@@ -464,7 +454,6 @@ TEST_CASE("death and location events fire where particles end and pass") {
             ++out;
         }
     }
-    // Each passes the gate once, which kills it, and dies once.
     CHECK(gate == 3);
     CHECK(out == 3);
 }

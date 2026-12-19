@@ -25,8 +25,6 @@
 #include <utility>
 #include <vector>
 
-// Buttons, focus and hover. The gui system sends input events to controls, and buttons answer
-// them; the events expected here follow that.
 
 namespace asset = slash::asset;
 namespace command = slash::command;
@@ -71,7 +69,6 @@ json::Value parse(std::string_view source) {
     return std::move(parsed).value();
 }
 
-// A PNG of one size.
 std::string png(std::uint32_t width, std::uint32_t height) {
     render::Image image{.width = width, .height = height, .pixels = {}};
     for (std::uint32_t i = 0; i < width * height; ++i) {
@@ -87,7 +84,6 @@ std::string number(float value) {
     return out;
 }
 
-// Mouse and touch events at a point, as input.inject takes them.
 std::string motion(float x, float y) {
     return R"({"type": "mouse_motion", "position": [)" + number(x) + ", " + number(y) + "]}";
 }
@@ -108,7 +104,6 @@ std::string key(std::string_view name, bool pressed, std::string_view modifiers 
     return out + "}";
 }
 
-// A world with the built-in components, ui and input, in a 400 x 300 viewport.
 struct Gui {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -142,7 +137,6 @@ struct Gui {
         }
     }
 
-    // A button at [x, y, w, h] in the viewport, or in its parent's rect.
     entt::entity button(std::string_view id, std::array<int, 4> rect,
                         std::string_view button_fields = "", std::string_view control_fields = "") {
         std::string control = "{\"offset_left\": " + std::to_string(rect[0]) +
@@ -162,7 +156,6 @@ struct Gui {
         input::push(world, std::move(parsed).value());
     }
 
-    // Queues events, steps one tick and returns that tick's UI events.
     std::string send(std::initializer_list<std::string_view> events) {
         for (const std::string_view event : events) {
             push(event);
@@ -170,7 +163,6 @@ struct Gui {
         return step();
     }
     std::string send(std::string_view event) { return send({event}); }
-    // A key pressed and let go within one tick.
     std::string tap(std::string_view name, std::string_view modifiers = "") {
         return send({key(name, true, modifiers), key(name, false, modifiers)});
     }
@@ -212,8 +204,6 @@ struct Gui {
     text::Fonts& fonts() { return *ui::fonts(world); }
     ui::Layout layout() { return ui::layout(world, fonts(), ui::settings(world).viewport); }
 
-    // The textures and style box colors a control draws, in order: a texture's path, or
-    // "flat" for a flat style box.
     std::string boxes(std::string_view id) {
         const ui::Layout placed = layout();
         const auto found = placed.boxes.find(world.find(id));
@@ -240,7 +230,7 @@ std::vector<std::string> problem_lines(const std::vector<ui::Problem>& problems)
     return lines;
 }
 
-} // namespace
+}
 
 TEST_CASE("a click released over a button presses it, and the pointer hovers it") {
     Gui gui;
@@ -250,34 +240,29 @@ TEST_CASE("a click released over a button presses it, and the pointer hovers it"
     CHECK(gui.hovered() == "ok");
     CHECK(gui.mode("ok") == "hover");
 
-    // A left click gives it focus, then presses it down.
     CHECK(gui.send(click(50, 40, true)) == "focus_entered ok, button_down ok");
     CHECK(gui.focus() == "ok");
     CHECK(gui.mode("ok") == "pressed");
     CHECK(gui.send(click(50, 40, false)) == "pressed ok, button_up ok");
     CHECK(ui::was_pressed(gui.world, gui.world.find("ok")));
     CHECK(gui.mode("ok") == "hover");
-    // Each UI event is a world event too.
     REQUIRE(gui.emitted.size() == 5);
     CHECK(gui.emitted[3].kind == "pressed");
     CHECK(gui.emitted[3].id == "ok");
     CHECK(gui.step().empty());
     CHECK_FALSE(ui::was_pressed(gui.world, gui.world.find("ok")));
 
-    // Let go outside, it isn't pressed.
     CHECK(gui.send(click(50, 40, true)) == "button_down ok");
     CHECK(gui.send(motion(300, 200)) == "mouse_exited ok");
     CHECK(gui.mode("ok") == "normal");
     CHECK(gui.send(click(300, 200, false)) == "button_up ok");
 
-    // Dragged out and back in, it is.
     CHECK(gui.send({motion(50, 40), click(50, 40, true)}) == "mouse_entered ok, button_down ok");
     CHECK(gui.send(motion(300, 200)) == "mouse_exited ok");
     CHECK(gui.send(motion(60, 50)) == "mouse_entered ok");
     CHECK(gui.mode("ok") == "pressed");
     CHECK(gui.send(click(60, 50, false)) == "pressed ok, button_up ok");
 
-    // keep_pressed_outside draws it pressed while the pointer is away.
     gui.set("ok", R"({"Button": {"keep_pressed_outside": true}})");
     gui.send({click(50, 40, true), motion(300, 200)});
     CHECK(gui.mode("ok") == "pressed");
@@ -291,7 +276,6 @@ TEST_CASE("action_mode press presses as the click starts, and button_mask picks 
           "mouse_entered ok, focus_entered ok, button_down ok, pressed ok");
     CHECK(gui.send(click(50, 40, false)) == "button_up ok");
 
-    // The right button doesn't press it, and doesn't give focus.
     gui.button("other", {200, 20, 100, 40});
     CHECK(gui.send({click(250, 40, true, "right"), click(250, 40, false, "right")}) ==
           "mouse_exited ok, mouse_entered other");
@@ -304,12 +288,9 @@ TEST_CASE("action_mode press presses as the click starts, and button_mask picks 
 TEST_CASE("a tap presses a button, and the click it emulates doesn't press it twice") {
     Gui gui;
     gui.button("ok", {20, 20, 100, 40});
-    // Touches stand in for the mouse too (emulate_mouse_from_touch): the emulated click hovers
-    // and focuses the button, the touch presses it.
     CHECK(gui.send(touch(50, 40, true)) == "mouse_entered ok, focus_entered ok, button_down ok");
     CHECK(gui.send(touch(50, 40, false)) == "pressed ok, button_up ok");
 
-    // Without the mouse, a touch that starts inside presses it, and one dragged off doesn't.
     Gui fingers(input::Settings{.emulate_mouse_from_touch = false});
     fingers.button("ok", {20, 20, 100, 40});
     CHECK(fingers.send(touch(50, 40, true)) == "button_down ok");
@@ -324,12 +305,6 @@ TEST_CASE("a tap presses a button, and the click it emulates doesn't press it tw
 
 namespace {
 
-// A menu of four buttons and a title, the title and three buttons in a column and the fourth
-// beside the second:
-//   title
-//   a
-//   b  d
-//   c
 void make_menu(Gui& gui) {
     gui.create("title", R"({"Widget": {"offset_left": 20}, "Label": {"text": "Menu"}})");
     gui.button("a", {20, 30, 100, 40}, R"("text": "A")");
@@ -341,37 +316,30 @@ void make_menu(Gui& gui) {
                                        "children": ["title", "a", "b", "c", "d"]}})");
 }
 
-} // namespace
+}
 
 TEST_CASE(
     "Tab, the arrow keys and a gamepad move focus, and ui_accept presses the focused button") {
     Gui gui;
     make_menu(gui);
-    // With nothing focused, Tab starts from the first control and skips the title, which can't
-    // take focus.
     CHECK(gui.tap("Tab") == "focus_entered a");
-    // Focus the keyboard gave is shown.
     CHECK(gui.boxes("a") == "flat, flat");
     CHECK(gui.tap("Down") == "focus_exited a, focus_entered b");
     CHECK(gui.tap("Right") == "focus_exited b, focus_entered d");
     CHECK(gui.tap("Left") == "focus_exited d, focus_entered b");
     CHECK(gui.tap("Tab") == "focus_exited b, focus_entered c");
     CHECK(gui.tap("Tab") == "focus_exited c, focus_entered d");
-    // Round to the first.
     CHECK(gui.tap("Tab") == "focus_exited d, focus_entered a");
     CHECK(gui.tap("Tab", R"("shift": true)") == "focus_exited a, focus_entered d");
     CHECK(gui.tap("Up") == "focus_exited d, focus_entered a");
-    // Nothing is above the first.
     CHECK(gui.tap("Up").empty());
     CHECK(gui.focus() == "a");
 
-    // Enter and Space are ui_accept: down as the key goes down, pressed as it comes up.
     CHECK(gui.send(key("Enter", true)) == "button_down a");
     CHECK(gui.mode("a") == "pressed");
     CHECK(gui.send(key("Enter", false)) == "pressed a, button_up a");
     CHECK(gui.tap("Space") == "button_down a, pressed a, button_up a");
 
-    // A stick moves focus once each time it is pushed.
     const std::string stick = R"({"type": "joypad_motion", "axis": "left_y", "axis_value": )";
     CHECK(gui.send(stick + "1}") == "focus_exited a, focus_entered b");
     CHECK(gui.send(stick + "0.9}").empty());
@@ -381,12 +349,10 @@ TEST_CASE(
                     R"({"type": "joypad_button", "button": "dpad_up", "pressed": false})"}) ==
           "focus_exited c, focus_entered b");
 
-    // The focus fields choose for themselves.
     gui.set("b", R"({"Widget": {"focus_neighbor_bottom": "a", "focus_next": "d"}})");
     CHECK(gui.tap("Down") == "focus_exited b, focus_entered a");
     CHECK(gui.tap("Down") == "focus_exited a, focus_entered b");
     CHECK(gui.tap("Tab") == "focus_exited b, focus_entered d");
-    // A control with focus_mode none is passed over, and loses focus.
     gui.set("c", R"({"Widget": {"focus_mode": "none"}})");
     CHECK(gui.tap("Tab") == "focus_exited d, focus_entered a");
     CHECK(gui.tap("Tab", R"("shift": true)") == "focus_exited a, focus_entered d");
@@ -405,17 +371,12 @@ TEST_CASE("a click gives focus without showing it, until a key moves or shows it
     CHECK(gui.send({click(50, 50, true), click(50, 50, false)}) ==
           "mouse_entered a, focus_entered a, button_down a, pressed a, button_up a");
     CHECK(gui.boxes("a") == "flat");
-    // A move that goes nowhere still shows where focus is.
     CHECK(gui.tap("Up").empty());
     CHECK(gui.boxes("a") == "flat, flat");
-    // A click on nothing hides it again, and keeps it.
     CHECK(gui.send({click(380, 280, true), click(380, 280, false)}) == "mouse_exited a");
     CHECK(gui.focus() == "a");
     CHECK(gui.boxes("a") == "flat");
-    // focus_mode click takes focus from clicks only.
     gui.set("b", R"({"Widget": {"focus_mode": "click"}})");
-    // Down from a passes b over for the closest that takes the keyboard's focus: d is 40
-    // pixels across and 10 down from a, c 70 down.
     CHECK(gui.tap("Down") == "focus_exited a, focus_entered d");
     CHECK(gui.send({click(50, 100, true), click(50, 100, false)}) ==
           "mouse_entered b, focus_exited d, focus_entered b, button_down b, pressed b, "
@@ -437,23 +398,19 @@ TEST_CASE("toggle buttons switch, and at most one button of a group is on") {
     CHECK(gui.pressed("hard"));
     CHECK(gui.mode("hard") == "hover_pressed");
     CHECK(gui.mode("easy") == "normal");
-    // Pressing the one that is on leaves it on.
     CHECK(gui.send({click(50, 100, true), click(50, 100, false)}) ==
           "button_down hard, toggled hard on, pressed hard, button_up hard");
     CHECK(gui.pressed("hard"));
 
-    // Outside a group, each press switches it.
     CHECK(gui.send({click(250, 40, true), click(250, 40, false)}) ==
           "mouse_exited hard, mouse_entered mute, focus_exited hard, focus_entered mute, "
           "button_down mute, toggled mute on, pressed mute, button_up mute");
     CHECK(gui.send({click(250, 40, true), click(250, 40, false)}) ==
           "button_down mute, toggled mute off, pressed mute, button_up mute");
-    // Held down, a button that is on draws as off.
     gui.send(click(50, 100, true));
     CHECK(gui.mode("hard") == "normal");
     gui.send(click(50, 100, false));
 
-    // ui::press presses at the next tick, as a click would.
     ui::press(gui.world, gui.world.find("easy"));
     CHECK(gui.step() == "toggled hard off, toggled easy on, pressed easy");
     CHECK(gui.pressed("easy"));
@@ -476,17 +433,14 @@ TEST_CASE("shortcuts press buttons from anywhere and light them up for a moment"
     CHECK(gui.mode("save") == "hover_pressed");
     gui.step();
     CHECK(gui.mode("save") == "normal");
-    // Bindings match exactly: S alone isn't Ctrl+S.
     CHECK(gui.tap("S").empty());
     CHECK(gui.tap("Escape") == "pressed quit");
     CHECK(gui.mode("quit") == "hover_pressed");
     for (int i = 0; i < 12; ++i) {
         gui.step();
     }
-    // A disabled button's shortcut does nothing.
     CHECK(gui.tap("L").empty());
     CHECK(gui.mode("locked") == "disabled");
-    // shortcut_feedback false doesn't light it up.
     gui.set("quit", R"({"Button": {"shortcut_feedback": false}})");
     CHECK(gui.tap("Escape") == "pressed quit");
     CHECK(gui.mode("quit") == "normal");
@@ -506,14 +460,12 @@ TEST_CASE("disabled buttons aren't pressed, and a held button lets go when disab
 
     gui.set("ok", R"({"Button": {"disabled": false}})");
     CHECK(gui.send(click(50, 40, true)) == "button_down ok");
-    // Losing focus lets go of it, then the pointer leaves.
     gui.set("ok", R"({"Widget": {"visible": false}})");
     CHECK(gui.step() == "focus_exited ok, button_up ok, mouse_exited ok");
     CHECK(gui.focus().empty());
     CHECK(gui.hovered().empty());
     CHECK(gui.send(click(50, 40, false)).empty());
 
-    // A destroyed button goes quietly.
     gui.set("ok", R"({"Widget": {"visible": true}})");
     CHECK(gui.send(click(50, 40, true)) == "mouse_entered ok, focus_entered ok, button_down ok");
     gui.world.destroy(gui.world.find("ok"));
@@ -527,24 +479,19 @@ TEST_CASE("mouse_filter decides which control a click reaches") {
     gui.create("caption", R"({"Widget": {"anchor_right": 1, "anchor_bottom": 1},
                               "Label": {"text": "OK"}})");
     gui.button("ok", {20, 20, 100, 40}, "", R"("children": ["caption"])");
-    // A Label lets clicks by (ignore), so the button under it is pressed.
     CHECK(gui.send({click(50, 40, true), click(50, 40, false)}) ==
           "mouse_entered ok, focus_entered ok, button_down ok, pressed ok, button_up ok");
 
-    // One that stops them takes them itself, and the pointer leaves the button.
     gui.set("caption", R"({"Widget": {"mouse_filter": "stop"}})");
     CHECK(gui.send({click(50, 40, true), click(50, 40, false)}) ==
           "mouse_exited ok, mouse_entered caption");
     CHECK(gui.hovered() == "caption");
 
-    // One that passes them hands them on to its parent. (Hover is worked out as the pointer
-    // moves onto a control, so it leaves and comes back.)
     gui.set("caption", R"({"Widget": {"mouse_filter": "pass"}})");
     CHECK(gui.send(motion(300, 200)) == "mouse_exited caption");
     CHECK(gui.send({click(50, 40, true), click(50, 40, false)}) ==
           "mouse_entered ok, mouse_entered caption, button_down ok, pressed ok, button_up ok");
 
-    // A control drawn over the button takes clicks first, unless it ignores them.
     gui.create("cover", R"({"Widget": {"anchor_right": 1, "anchor_bottom": 1},
                             "ColorFill": {"color": [0, 0, 0, 0.5]}})");
     CHECK(gui.send({click(50, 40, true), click(50, 40, false)}) ==
@@ -562,18 +509,15 @@ TEST_CASE("a top-level control takes clicks over its parent's tree and outside i
     gui.button("cover", {100, 80, 200, 100});
     gui.create("menu", R"({"Widget": {"offset_right": 100, "offset_bottom": 100,
                                        "children": ["pop", "cover"]}})");
-    // As one of menu's children, pop is under cover, the one after it.
     CHECK(gui.send({click(200, 120, true), click(200, 120, false)}) ==
           "mouse_entered cover, focus_entered cover, button_down cover, pressed cover, "
           "button_up cover");
 
-    // A top-level control comes after the rest of its tree.
     gui.set("pop", R"({"Widget": {"top_level": true}})");
     CHECK(gui.send({click(200, 120, true), click(200, 120, false)}) ==
           "mouse_exited cover, mouse_entered pop, focus_exited cover, focus_entered pop, "
           "button_down pop, pressed pop, button_up pop");
 
-    // When menu clips, the pointer reaches neither of its children there, but pop isn't clipped.
     gui.set("menu", R"({"Widget": {"clip_contents": true}})");
     gui.set("pop", R"({"Widget": {"top_level": false}})");
     CHECK(gui.send({click(200, 120, true), click(200, 120, false)}) == "mouse_exited pop");
@@ -600,14 +544,11 @@ TEST_CASE("a ImageButton draws the texture for its state and is as big as its te
     gui.send(click(20, 15, true));
     CHECK(gui.boxes("play") == "pressed.png");
     gui.send(click(20, 15, false));
-    // The focused texture goes over the others once focus shows.
     gui.tap("Up");
     CHECK(gui.boxes("play") == "hover.png, focused.png");
-    // Disabled with no disabled texture, it draws the normal one, and keeps focus.
     gui.set("play", R"({"ImageButton": {"disabled": true}})");
     CHECK(gui.boxes("play") == "normal.png, focused.png");
 
-    // ignore_texture_size lets it be smaller, and scale stretches the texture over it.
     gui.set("play", R"({"Widget": {"offset_left": 10, "offset_top": 10, "offset_right": 30,
                                     "offset_bottom": 18},
         "ImageButton": {"ignore_texture_size": true, "stretch_mode": "scale",
@@ -624,12 +565,10 @@ TEST_CASE("a button is as big as its text and style margins, and aligns its text
     ui::Layout layout = gui.layout();
     const Vec2 text = layout.find(gui.world.find("label"))->minimum_size;
     const ui::Placed* play = layout.find(gui.world.find("play"));
-    // The default button styles keep 4 pixels on each side.
     CHECK(play->minimum_size == Vec2{text.x + 8.0F, text.y + 8.0F});
     CHECK(play->size == play->minimum_size);
     CHECK(layout.buttons.at(gui.world.find("play")).mode == ui::DrawMode::Normal);
 
-    // In a wider button the text goes left, center or right.
     const auto pen_x = [&](std::string_view alignment) {
         gui.set("play", R"({"Widget": {"offset_top": 100, "offset_right": 200},
                             "Button": {"text": "Play", "alignment": ")" +
@@ -641,7 +580,6 @@ TEST_CASE("a button is as big as its text and style margins, and aligns its text
     CHECK(pen_x("center") == std::floor((192.0F - text.x) / 2.0F) + 4.0F);
     CHECK(pen_x("right") == 196.0F - text.x);
 
-    // Text too wide for a clip_text button is cut with an ellipsis.
     gui.set("play", R"({"Widget": {"offset_top": 100, "offset_right": 60},
                         "Button": {"text": "Play the game", "clip_text": true,
                                    "text_overrun_behavior": "trim_ellipsis"}})");
@@ -676,7 +614,6 @@ TEST_CASE("check finds wrong shortcuts, groups on buttons that don't toggle and 
               "Label in a child",
               "ok/components/Widget/focus_next: names no control"});
 
-    // Scene files are checked the same way, against the actions their project.json adds.
     const json::Value scene = parse(R"({"format": 1, "entities": {"ok": {"components": {
         "Widget": {}, "Button": {"shortcut": [{"type": "action", "action": "pause"},
                                               {"type": "action", "action": "paws"}]}}}}})");
@@ -692,7 +629,6 @@ TEST_CASE("check finds wrong shortcuts, groups on buttons that don't toggle and 
     CHECK(errors[0].path == "/entities/ok/components/Button/shortcut/1/action");
     CHECK(errors[0].message == "no action \"paws\"; did you mean \"pause\"?");
 
-    // Mouse buttons are named in the schema.
     const json::Value schema = world::scene_schema(gui.components);
     CHECK(*schema.find("$defs")
                ->find("Button")
@@ -733,7 +669,7 @@ struct Session {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("ui.press, ui.focus and ui.layout drive and report buttons") {
     Session s;
@@ -765,7 +701,6 @@ TEST_CASE("ui.press, ui.focus and ui.layout drive and report buttons") {
               {"id": "locked", "rect": [20, 140, 100, 40], "draw_mode": "disabled",
                "hovered": true, "lines": ["Locked"]}]})"));
 
-    // A failed batch leaves focus as it was.
     CHECK_FALSE(s.call("batch", R"({"commands": [
         {"command": "ui.focus", "params": {"id": "sound"}},
         {"command": "entity.destroy", "params": {"id": "nobody"}}]})")

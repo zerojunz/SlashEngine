@@ -21,4 +21,4 @@ const PhysicalBoneTargets* physical_bone_targets(const World& world) {
     return world.ecs().ctx().find<PhysicalBoneTargets>();
 }
 
-} // namespace slash::world
+}

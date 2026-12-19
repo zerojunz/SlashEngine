@@ -38,12 +38,11 @@ void pack_sixteen(std::span<const float> values, std::vector<Word>& out) {
     }
 }
 
-} // namespace
+}
 
 void pack_particle_process_3d(const ParticleProcess3D& process, std::vector<Word>& out) {
     using particle_math::kDegreesToRadians;
     out.reserve(out.size() + kPointsAt3D + (process.emission_points.size() * kPointWords3D));
-    // The ring's top radius and skew, as the CPU twin works them out for each particle.
     const float radius = std::max(0.001F, process.emission_ring_radius);
     const Vec2f cone = cos_sin((90.0F - process.emission_ring_cone_angle) * kDegreesToRadians);
     const float top = std::max(radius - ((cone.y / cone.x) * process.emission_ring_height), 0.0F);
@@ -105,7 +104,6 @@ void pack_particle_process_3d(const ParticleProcess3D& process, std::vector<Word
                    bits(process.collision_friction), bits(process.collision_bounce)});
     pack_curve_points(curves, out);
     pack_gradients(process.color_ramp, process.color_initial_ramp, out);
-    // A point with no normal stays still and one with no color is white, as in the CPU twin.
     for (std::size_t i = 0; i < process.emission_points.size(); ++i) {
         out.push_back(floats(process.emission_points[i], 0.0F));
         out.push_back(floats(
@@ -135,7 +133,6 @@ void pack_particle_steps_3d(std::span<const ParticleStep3D> steps, std::vector<W
         out.push_back({step.cycle, step.seed, flags, 0U});
         out.push_back({0U, bits(step.collision_size), 0U, 0U});
     }
-    // Then each step's colliders, and the SDFs and height fields they read once each.
     std::vector<std::pair<const void*, std::uint32_t>> grids;
     const auto grid_at = [&](const void* grid, const auto& write) {
         const auto found = std::find_if(grids.begin(), grids.end(),
@@ -196,7 +193,6 @@ void pack_particle_steps_3d(std::span<const ParticleStep3D> steps, std::vector<W
             out[at + 4] = {grid, bits(collider.scale), 0U, 0U};
         }
     }
-    // Then each step's attractors, and the fields they sample once each.
     std::vector<std::pair<const ParticleField3D*, std::uint32_t>> fields;
     for (std::size_t i = 0; i < steps.size(); ++i) {
         const ParticleStep3D& step = steps[i];
@@ -328,4 +324,4 @@ bool steps_have_stages(std::span<const ParticleStep3D> steps) {
     });
 }
 
-} // namespace slash::render::detail
+}

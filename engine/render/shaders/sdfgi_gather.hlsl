@@ -1,8 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
-// Each pixel's SDFGI light, for the GI buffers: one triangle over the screen texture's layers 5
-// (ambient light and how much it covers) and 6 (reflections and how much), from the prepass's depth
-// and normals and the cascades sdfgi.hlsl keeps. run_sdfgi in src/sdfgi.cpp is its CPU twin; keep
-// them in step.
 
 float4 vs_main(uint id : SV_VertexID) : SV_Position {
     float2 corner = float2((float)((id << 1u) & 2u), (float)(id & 2u));
@@ -10,11 +5,11 @@ float4 vs_main(uint id : SV_VertexID) : SV_Position {
 }
 
 cbuffer Gather : register(b0, space3) {
-    float4 to_world[4];  // the prepass's clip space to the world, a row each
-    float4 view_rows[3]; // the world to the camera's space, a row each
-    float4 camera;       // the camera's place in the world, then the light's energy
-    uint4 grid;          // the cells a side, the cascades, flags (SdfgiFlags)
-    float4 params;       // the y scale, the normal bias, the target's width and height
+    float4 to_world[4];
+    float4 view_rows[3];
+    float4 camera;
+    uint4 grid;
+    float4 params;
 };
 
 Texture2D<float4> depth_map : register(t0, space2);
@@ -22,8 +17,6 @@ Texture2D<float4> normal_map : register(t1, space2);
 SamplerState depth_sampler : register(s0, space2);
 SamplerState normal_sampler : register(s1, space2);
 
-// The cascades' words (src/sdfgi_gpu.hpp). Metal numbers storage buffers after the uniforms,
-// and WebGPU's go in a bind group of their own.
 #if defined(SLASH_MSL)
 StructuredBuffer<uint> cell_words : register(t1, space2);
 StructuredBuffer<uint> field_words : register(t2, space2);
@@ -48,8 +41,6 @@ static const float kOffsetShare = 0.003;
 static const float kOffsetLeast = 0.002;
 static const uint kMaxCascades = 8u;
 
-// ray_surface: a pixel's place in the world moved off it along its normal, and the normal
-// turned to face the camera. False where the prepass drew nothing.
 bool surface_at(uint2 pixel, out float3 origin, out float3 normal) {
     origin = float3(0.0, 0.0, 0.0);
     normal = float3(0.0, 0.0, 0.0);
@@ -82,8 +73,6 @@ bool surface_at(uint2 pixel, out float3 origin, out float3 normal) {
     return true;
 }
 
-// sdfvoxel_gi_process: a cascade's probes around a point (in probes) seen along a normal and a
-// reflection.
 void probe_light(uint index, float3 cascade_pos, float3 normal, float3 reflection,
                  float roughness, out float3 diffuse, out float3 specular) {
     Cascade c = cascade_at(index);
@@ -130,7 +119,6 @@ void probe_light(uint index, float3 cascade_pos, float3 normal, float3 reflectio
     specular = specular_accum;
 }
 
-// A cascade's place relative to the camera, and the scale to probes.
 float3 cascade_position(uint i, float3 camera_scaled) {
     return cascade_at(i).offset - camera_scaled;
 }
@@ -138,8 +126,6 @@ float cascade_to_probe(uint i) {
     return 1.0 / (float(grid_size()) * cascade_at(i).cell_size / float(kProbeAxis - 1u));
 }
 
-// The light a smooth reflection meets in a cascade at a point (relative to the camera), and the
-// distance to step on.
 float4 reflection_hit(uint k, float3 ray_pos, float3 camera_scaled, float softness,
                       out float fdistance) {
     Cascade c = cascade_at(k);
@@ -185,8 +171,6 @@ Gathered fs_main(float4 position : SV_Position) {
     float probe_size = float(kProbeAxis - 1u);
     uint cascade = count;
     float3 cascade_pos = float3(0.0, 0.0, 0.0);
-    // The loops here have no break or continue: Tint's SPIR-V reader can't take loops that
-    // leave early with values.
     [loop] for (uint i = 0u; i < count && cascade == count; ++i) {
         float3 pos = (vertex - cascade_position(i, camera_scaled)) * cascade_to_probe(i);
         if (all(pos >= 0.0) && all(pos < probe_size)) {
@@ -226,7 +210,6 @@ Gathered fs_main(float4 position : SV_Position) {
             }
         }
     }
-    // Smooth surfaces march their reflection through the distance fields.
     if (roughness < 0.2) {
         float blend_size = (size / probe_size) * 0.5;
         float radius[kMaxCascades];
@@ -255,7 +238,6 @@ Gathered fs_main(float4 position : SV_Position) {
         float4 accum = float4(0.0, 0.0, 0.0, 0.0);
         uint k = 0u;
         bool found = false;
-        // The loop, with a bound on its steps.
         [loop] for (int steps = 0;
                     steps < 4096 && length(ray_pos) < max_distance && accum.a <= 0.99; ++steps) {
             if (!found && k >= at && length(ray_pos) < radius[k]) {

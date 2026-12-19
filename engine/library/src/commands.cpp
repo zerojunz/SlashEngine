@@ -48,7 +48,6 @@
 namespace slash::library {
 namespace {
 
-// The "::variant" a model part's path ends with, or "".
 std::string variant_suffix(std::string_view path) {
     return std::string(path.substr(asset::file_of(path).size()));
 }
@@ -57,30 +56,19 @@ using command::Capability;
 using command::Reply;
 using command::Session;
 
-// Where a project records the files it took from the library: who made each and under what
-// license.
 constexpr std::string_view kProjectFile = "library.json";
-// How much of a generate request's words an asset must match to come back as a candidate.
 constexpr double kSimilar = 0.75;
 constexpr std::size_t kMaxDescription = 300;
 constexpr std::size_t kMaxCandidates = 5;
-// How much of a request's words an asset must match for its feedback to go into the prompt, and
-// how many reasons of each verdict go in.
 constexpr double kRelated = 0.5;
 constexpr std::size_t kMaxNotes = 3;
-// How deep a recipe's model parts can nest, as scene3d's kMaxModelDepth.
 constexpr int kMaxPartDepth = 8;
 constexpr std::string_view kStyleCheck = "storyboard.check";
-// asset.check: how the game shows the project's library assets.
 constexpr std::string_view kFrameCheck = "asset.check";
-// An image drawn at this share of its size or less would look the same as a smaller file.
 constexpr float kOversized = 0.25F;
 constexpr std::int64_t kMaxCheckTicks = 600;
-// asset.review warns about a model larger or smaller than these, in meters on its longest side:
-// likely made in other units.
 constexpr float kLargestModel = 100.0F;
 constexpr float kSmallestModel = 0.01F;
-// How many files deep asset.check follows what a scene names to find the images it draws.
 constexpr int kNamedDepth = 4;
 
 using command::integer_property;
@@ -117,7 +105,6 @@ std::string short_id(std::string_view id) {
 std::string trimmed(std::string description) {
     if (description.size() > kMaxDescription) {
         std::size_t cut = kMaxDescription;
-        // Never in the middle of a UTF-8 character.
         while (cut > 0 && (static_cast<unsigned char>(description[cut]) & 0xC0U) == 0x80U) {
             --cut;
         }
@@ -139,7 +126,6 @@ Result<Library> open_library(const Session& session) {
     return Library(std::move(dir));
 }
 
-// The library writes files outside the project, which sessions that run tests never do.
 Result<void> check_writes(const Session& session) {
     if (!session.options().write_files) {
         return make_error(ErrorCode::PermissionDenied,
@@ -148,15 +134,12 @@ Result<void> check_writes(const Session& session) {
     return {};
 }
 
-// The machine's library and the team's, which a command opens when it first needs it.
 class Libraries {
 public:
     Libraries(Session& session, Library local) : session_(&session), local_(std::move(local)) {}
 
     [[nodiscard]] const Library& local() const noexcept { return local_; }
 
-    // The team's library SLASH_LIBRARY_TEAM or providers.json names; null if neither names one,
-    // or if it can't be opened or failed already, which the reply then says.
     Team* team() {
         if (!error_.empty()) {
             return nullptr;
@@ -181,8 +164,6 @@ public:
         return team_.get();
     }
 
-    // Keeps the first reason the team's library failed, for the reply, and leaves the team out of
-    // the rest of the command, so a server that is down costs one wait.
     void fail(const Error& error) {
         if (error_.empty()) {
             error_ = error.message;
@@ -191,8 +172,6 @@ public:
 
     [[nodiscard]] const std::string& error() const noexcept { return error_; }
 
-    // The reply, with why the team's library failed if it did: the command did what it could
-    // with the machine's library alone.
     [[nodiscard]] Reply noted(Reply reply) const {
         if (reply.ok && !error_.empty()) {
             reply.value["team_error"] = error_;
@@ -216,7 +195,6 @@ Result<Libraries> open_libraries(Session& session) {
     return Libraries(session, std::move(library).value());
 }
 
-// Copies an asset from the team's library into the machine's, with the request that made it.
 Result<Record> pull(const Libraries& libs, Team& team, const Record& shared,
                     std::string_view request) {
     auto data = team.read(shared);
@@ -241,8 +219,6 @@ Result<Record> pull(const Libraries& libs, Team& team, const Record& shared,
     return stored;
 }
 
-// The asset with this ID or ID prefix from the machine's library, or else from the team's,
-// copied into the machine's unless the session writes no files.
 Result<Record> find_asset(const Session& session, Libraries& libs, std::string_view id) {
     auto record = libs.local().get(id);
     if (record || record.error().code != ErrorCode::NotFound) {
@@ -275,8 +251,6 @@ Result<Record> find_asset(const Session& session, Libraries& libs, std::string_v
     return pull(libs, *team, *found, {});
 }
 
-// The machine's records, with the team's that match the query beside them, or in place of the
-// same asset's: the team's copy carries every teammate's feedback.
 std::vector<Record> with_team(Libraries& libs, std::vector<Record> records, const Query& query) {
     Team* team = libs.team();
     if (team == nullptr) {
@@ -297,12 +271,8 @@ std::vector<Record> with_team(Libraries& libs, std::vector<Record> records, cons
     return records;
 }
 
-// Puts the machine's assets with these IDs, the versions they were refined from and the models
-// recipes among them are made of, in the team's library where it lacks them, each with the requests
-// that made it. Returns the IDs put.
 Result<std::vector<std::string>> share_missing(const Libraries& libs, Team& team,
                                                const std::vector<std::string>& ids) {
-    // Each asset after the models it is made of, so the team can build a recipe it is sent.
     std::vector<std::string> wanted;
     const auto want = [&](const auto& self, const std::string& id, int depth) -> void {
         if (id.empty() || depth > 100 || std::ranges::find(wanted, id) != wanted.end()) {
@@ -333,7 +303,7 @@ Result<std::vector<std::string>> share_missing(const Libraries& libs, Team& team
     for (const std::string& id : missing.value()) {
         auto record = libs.local().get(id);
         if (!record) {
-            continue; // named by library.json, but not in this machine's library
+            continue;
         }
         auto data = libs.local().read(record.value());
         if (!data) {
@@ -348,8 +318,6 @@ Result<std::vector<std::string>> share_missing(const Libraries& libs, Team& team
     return put;
 }
 
-// Puts a new asset in the team's library with the request that made it, and the versions it was
-// refined from where the team lacks them, so teammates' searches and exact repeats find it.
 void share(Libraries& libs, const Record& record, std::string_view data, std::string_view request) {
     Team* team = libs.team();
     if (team == nullptr) {
@@ -376,7 +344,6 @@ void share(Libraries& libs, const Record& record, std::string_view data, std::st
     }
 }
 
-// An asset as search results show it: enough to pick one without opening the file.
 json::Value summary(const Record& record) {
     json::Value out;
     out["id"] = short_id(record.id);
@@ -437,8 +404,6 @@ json::Value summary(const Record& record) {
     return out;
 }
 
-// The project's storyboard entries, or none if it has no storyboard or it doesn't load; storyboard
-// .check reports those problems.
 json::Object storyboard_entries(Session& session) {
     auto loaded = storyboard::load(
         [&session](std::string_view path) { return session.read_project_file(path); });
@@ -448,8 +413,6 @@ json::Object storyboard_entries(Session& session) {
     return std::move(loaded.value().entries);
 }
 
-// The file's extension must be the asset's format: a .png stays a .png, and a .model.json file a
-// .model.json file.
 Result<void> check_path(std::string_view path, std::string_view format) {
     std::string lower(path);
     std::ranges::transform(lower, lower.begin(), [](char c) {
@@ -466,8 +429,6 @@ Result<void> check_path(std::string_view path, std::string_view format) {
     return {};
 }
 
-// Records in library.json that the project's file at path came from the asset, or with source
-// that it is the file the asset was imported from, with the SHA-256 of its bytes then.
 Result<void> record_use(Session& session, const Record& record, const std::string& path,
                         bool source = false) {
     auto list_path = session.resolve_path(kProjectFile);
@@ -501,7 +462,6 @@ Result<void> record_use(Session& session, const Record& record, const std::strin
     if (!record.author.empty()) {
         entry["author"] = record.author;
     }
-    // Kept with the project, so asset.check checks the file again where there is no library.
     if (record.checks.is_object()) {
         entry["checks"] = record.checks;
     }
@@ -512,7 +472,6 @@ Result<void> record_use(Session& session, const Record& record, const std::strin
     return session.write_file(list_path.value(), json::write(list));
 }
 
-// The bytes of an asset from the machine's library, or else the team's.
 Result<std::string> read_asset(Libraries& libs, const Record& record) {
     auto data = libs.local().read(record);
     if (data || data.error().code != ErrorCode::NotFound) {
@@ -530,11 +489,6 @@ Result<std::string> copy_into_project(Session& session, Libraries& libs, const R
 
 std::string stem_of(std::string_view path);
 
-// A library recipe or material as its project copy at path is written: each library reference
-// replaced by the path of the file copied for it, each listed in parts. A recipe's model parts
-// and material files go in the parts folder beside it (props/parts/3fa4c2e81b07.glb for
-// props/stall.model.json), a material's textures beside it, named for their fields
-// (materials/stone_albedo.png for materials/stone.standard_material.json).
 Result<std::string> project_form(Session& session, Libraries& libs, const Record& record,
                                  std::string data, const std::string& path, json::Array& parts,
                                  int depth) {
@@ -580,8 +534,6 @@ Result<std::string> project_form(Session& session, Libraries& libs, const Record
     return json::write(doc.value()) + "\n";
 }
 
-// Writes the asset into the project and records where it came from in library.json, with the
-// model files a recipe is made of copied beside it (listed in parts). Returns the bytes written.
 Result<std::string> copy_into_project(Session& session, Libraries& libs, const Record& record,
                                       const std::string& path, json::Array* parts, int depth) {
     auto full = session.resolve_path(path);
@@ -614,15 +566,13 @@ Result<std::string> copy_into_project(Session& session, Libraries& libs, const R
     return written;
 }
 
-// A model file asset.add puts in the library with a recipe made of it.
 struct NewPart {
     Record record;
-    std::string data;    // as the library keeps it
-    std::string path;    // where the project has it
-    bool stored = false; // the library has it already
+    std::string data;
+    std::string path;
+    bool stored = false;
 };
 
-// Reads library recipes' model parts from the parts being added, else from the libraries.
 scene3d::ModelReader parts_reader(Session& session, Libraries& libs,
                                   const std::vector<NewPart>& added) {
     return part_reader([&session, &libs, &added](std::string_view id) -> Result<std::string> {
@@ -657,7 +607,6 @@ std::string stem_of(std::string_view path) {
     return std::string(name);
 }
 
-// The short IDs of the machine's library's recipes made of the asset.
 json::Array used_by(const Library& library, std::string_view id) {
     json::Array out;
     auto records = library.all();
@@ -672,8 +621,6 @@ json::Array used_by(const Library& library, std::string_view id) {
     return out;
 }
 
-// The library asset the project's library.json says a path was copied from, if it names one
-// this machine's library or the team's has.
 std::optional<Record> used_version(const Session& session, Libraries& libs,
                                    const std::string& path) {
     auto list_path = session.resolve_path(kProjectFile);
@@ -702,7 +649,6 @@ std::optional<Record> used_version(const Session& session, Libraries& libs,
     return std::move(record).value();
 }
 
-// A file's path without its extension, where its settings and stems go.
 std::string base_of(std::string_view path) {
     const std::size_t slash = path.rfind('/');
     const std::size_t dot = path.rfind('.');
@@ -712,9 +658,6 @@ std::string base_of(std::string_view path) {
     return std::string(path.substr(0, dot));
 }
 
-// Writes the .audio.json settings that play a music file as its record says: its tempo, beats
-// and beats per bar, and a loop if asked. Settings already there for a sound keep the fields
-// these don't set.
 Result<void> write_settings(Session& session, const Record& record, const std::string& sound,
                             const std::string& settings, bool loop) {
     auto full = session.resolve_path(settings);
@@ -751,10 +694,6 @@ Result<void> write_settings(Session& session, const Record& record, const std::s
     return session.write_file(full.value(), json::write(out) + "\n");
 }
 
-// Puts music in the project beside the file at path: the settings that play it
-// (music/theme.ogg's are music/theme.audio.json) and, with stems, each stem in a folder named
-// after the file (music/theme/drums.ogg) with its own settings, the settings beside the file then
-// playing the stems together as layers. Returns the files written.
 Result<json::Array> place_music(Session& session, Libraries& libs, const Record& record,
                                 const std::string& path, bool loop, bool with_stems) {
     json::Array written;
@@ -801,7 +740,6 @@ Result<json::Array> place_music(Session& session, Libraries& libs, const Record&
     return written;
 }
 
-// Reads the files a project's model names from the project.
 scene3d::ModelReader project_reader(Session& session) {
     return [&session](std::string_view name) -> Result<std::string> {
         auto bytes = session.read_project_file(std::string(name));
@@ -815,8 +753,6 @@ scene3d::ModelReader project_reader(Session& session) {
     };
 }
 
-// What a storyboard budget limits in a model: its triangles, the images it holds and its texel
-// density.
 storyboard::ModelFacts model_facts(Session& session, const scene3d::Model& model) {
     storyboard::ModelFacts facts;
     facts.triangles = scene3d::summarize(model).triangles;
@@ -831,9 +767,6 @@ storyboard::ModelFacts model_facts(Session& session, const scene3d::Model& model
     return facts;
 }
 
-// The problems the storyboard's palettes and budgets that cover a project path find in an image
-// or model there, or nullopt when none covers it: what an agent would otherwise find out later
-// from storyboard.check.
 std::optional<std::vector<std::string>> style_problems(Session& session, const std::string& path,
                                                        std::string_view data) {
     const json::Object entries = storyboard_entries(session);
@@ -845,7 +778,7 @@ std::optional<std::vector<std::string>> style_problems(Session& session, const s
     if (is_model_file(path)) {
         storyboard::check_models(
             entries, {path},
-            [&](std::string_view /*path*/) -> std::optional<storyboard::ModelFacts> {
+            [&](std::string_view ) -> std::optional<storyboard::ModelFacts> {
                 covered = true;
                 auto model = scene3d::load_model(data, path, project_reader(session));
                 if (!model) {
@@ -857,7 +790,7 @@ std::optional<std::vector<std::string>> style_problems(Session& session, const s
     } else {
         storyboard::check_textures(
             entries, {path},
-            [&](std::string_view /*path*/) -> std::optional<storyboard::Texture> {
+            [&](std::string_view ) -> std::optional<storyboard::Texture> {
                 covered = true;
                 auto image = render::decode_image(data);
                 if (!image) {
@@ -880,8 +813,6 @@ std::optional<std::vector<std::string>> style_problems(Session& session, const s
     return problems;
 }
 
-// Records what a check found as an asset's feedback, here and in the team's library, unless its
-// last feedback from the same check said the same; sessions that run tests write none.
 void record_check(const Session& session, Libraries& libs, Record record,
                   const Feedback& feedback) {
     if (!session.options().write_files || repeats_last(record, feedback)) {
@@ -896,14 +827,11 @@ void record_check(const Session& session, Libraries& libs, Record record,
     }
 }
 
-// What a style check that passes says of an asset of a type.
 std::string fits(std::string_view type) {
     return type == "model" ? "fits the storyboard's budget"
                            : "fits the storyboard's palette and budget";
 }
 
-// Checks an image or model put in the project against the storyboard's style, as
-// style_problems, and records the result as the asset's feedback. Returns the problems found.
 json::Array check_style(Session& session, Libraries& libs, const Record& record,
                         const std::string& path, std::string_view data) {
     json::Array problems;
@@ -955,7 +883,7 @@ Reply asset_search(Session& session, const json::Value& params) {
 
 struct Asked {
     GenerateRequest request;
-    json::Value keyed; // the request as its key hashes it
+    json::Value keyed;
     std::string description;
     std::vector<std::string> tags;
     std::string path;
@@ -978,7 +906,6 @@ Reply finish(Session& session, Libraries& libs, const Record& record, const Aske
         auto copied = copy_into_project(session, libs, record, asked.path, &parts);
         if (!copied) {
             Reply reply = failure_at(copied.error(), "/path");
-            // The asset is in the library all the same; asset.use puts it somewhere else.
             reply.data["id"] = short_id(record.id);
             return reply;
         }
@@ -1009,7 +936,6 @@ std::string joined(const std::vector<std::string>& parts, std::string_view separ
     return out;
 }
 
-// The type of asset a project file is: "image", "model", "sound" (music too) or "".
 std::string_view type_of_file(std::string_view path) {
     if (render::is_image_path(path)) {
         return "image";
@@ -1027,10 +953,6 @@ std::string_view type_of_request(std::string_view type) {
     return type == "music" ? "sound" : type;
 }
 
-// What goes along with a prompt so results fit the game: the storyboard's tone, palette and
-// references that cover the asset's path or every asset, up to kMaxNotes references to other
-// assets of its type, and the reasons agents and checks gave
-// for accepting or rejecting the asset being refined and assets like the one asked for.
 std::string prompt_context(Session& session, std::span<const Record> records, const Asked& asked,
                            const Record* parent) {
     std::vector<std::string> lines;
@@ -1060,7 +982,6 @@ std::string prompt_context(Session& session, std::span<const Record> records, co
             } else if (kind->name == "reference" && !summary.empty()) {
                 references.push_back(std::move(summary));
             } else if (kind->name == "style") {
-                // A look style.mark kept: its words, then its fingerprint in words.
                 std::string look = string_at(*fields, "text");
                 if (look.empty()) {
                     look = summary;
@@ -1082,8 +1003,6 @@ std::string prompt_context(Session& session, std::span<const Record> records, co
                 }
             }
         }
-        // References to assets of the type asked for, wherever they are: what was accepted
-        // before, as asset.style drafts them.
         std::size_t elsewhere = 0;
         for (const auto& [id, entry] : entries) {
             const storyboard::Kind* kind = storyboard::kind_of(id);
@@ -1127,7 +1046,6 @@ std::string prompt_context(Session& session, std::span<const Record> records, co
             while (!reason.empty() && (reason.back() == '.' || reason.back() == ' ')) {
                 reason.pop_back();
             }
-            // A check passing says nothing a prompt can use.
             const bool accepted = item.verdict == "accepted";
             if (reason.empty() ||
                 (accepted && (item.source == kStyleCheck || item.source == kFrameCheck))) {
@@ -1161,9 +1079,6 @@ std::string prompt_context(Session& session, std::span<const Record> records, co
 
 std::string with_article(std::string_view type);
 
-// A rigged model as the library keeps it: its skeleton retargeted to the humanoid profile with
-// the silhouette fixed, as model.retarget does, so the animations of every rig the library keeps
-// play on it. A skeleton already named as the profile's maps by name, else the map is guessed.
 struct Retargeted {
     std::string glb;
     json::Value rig;
@@ -1272,7 +1187,6 @@ Reply run_generator(Session& session, const json::Value& params, Asked asked,
             return finish(session, libs, record.value(), asked, true);
         }
     }
-    // A teammate may have made it already.
     if (Team* team = libs.team(); team != nullptr) {
         auto shared = team->find_request(key);
         std::optional<Record> made;
@@ -1307,7 +1221,6 @@ Reply run_generator(Session& session, const json::Value& params, Asked asked,
     if (parent == nullptr && !scripted && (similar == nullptr || similar->as_bool())) {
         json::Array candidates;
         for (const Match& match : search(records, similar_query)) {
-            // One agents rejected more than accepted is what they didn't want.
             if (match.score >= kSimilar && net_feedback(*match.record) >= 0) {
                 json::Value item = summary(*match.record);
                 item["score"] = match.score;
@@ -1329,7 +1242,6 @@ Reply run_generator(Session& session, const json::Value& params, Asked asked,
     if (!context.empty()) {
         asked.request.prompt += "\n\n" + context;
     }
-    // Blender is a program of the machine's, which only builds may run; a repeat needs none.
     if (scripted && std::ranges::find(session.options().capabilities, Capability::Build) ==
                         session.options().capabilities.end()) {
         return Reply::failure(command::code::kPermissionDenied,
@@ -1358,7 +1270,7 @@ Reply run_generator(Session& session, const json::Value& params, Asked asked,
         }
         generated.value().data = std::move(retargeted.value().glb);
         rig = std::move(retargeted.value().rig);
-        record.checks = parent->checks; // a version passes the checks of the one it was made from
+        record.checks = parent->checks;
     }
     record.generator = generator.type;
     record.model = generated.value().model.empty() ? generator.model : generated.value().model;
@@ -1367,7 +1279,7 @@ Reply run_generator(Session& session, const json::Value& params, Asked asked,
     if (parent != nullptr) {
         record.parent = parent->id;
     } else if (asked.request.image != nullptr) {
-        record.parent = asked.request.image->id; // a model's concept image
+        record.parent = asked.request.image->id;
     }
     const std::string& data = generated.value().data;
     const std::string file = "generated." + generated.value().format;
@@ -1389,7 +1301,6 @@ Reply run_generator(Session& session, const json::Value& params, Asked asked,
                                   "the generator \"" + generator.name +
                                       "\" returned an image, not music");
         }
-        // What the generator says it made, else what was asked for.
         const Generated& made = generated.value();
         const MusicFacts facts{.bpm = made.bpm > 0.0 ? made.bpm : asked.request.bpm,
                                .beat_count = 0,
@@ -1430,7 +1341,6 @@ Reply run_generator(Session& session, const json::Value& params, Asked asked,
     return reply;
 }
 
-// The params generate and refine share: size or length, seed, description, tags and path.
 Reply read_shared(const json::Value& params, Asked& asked) {
     GenerateRequest& request = asked.request;
     if (const json::Value* width = params.find("width"); width != nullptr) {
@@ -1491,7 +1401,6 @@ Reply read_shared(const json::Value& params, Asked& asked) {
     return Reply::success({});
 }
 
-// "an image", "a sound", "music" or "a model", for messages.
 std::string with_article(std::string_view type) {
     if (type == "music") {
         return "music";
@@ -1504,7 +1413,6 @@ Reply invalid_at(std::string_view path, const std::string& message) {
                           json::Value(json::Object{{"path", path}}));
 }
 
-// The tempo, beats per bar, length in beats and key the params give music.
 Reply read_music(const json::Value& params, MusicFacts& facts) {
     if (const json::Value* bpm = params.find("bpm"); bpm != nullptr) {
         facts.bpm = bpm->as_double();
@@ -1527,7 +1435,6 @@ Reply read_music(const json::Value& params, MusicFacts& facts) {
     return Reply::success({});
 }
 
-// Params only music takes: an error at the first one given for another type.
 Reply music_only(const json::Value& params, std::string_view type,
                  std::initializer_list<std::string_view> names) {
     if (type == "music") {
@@ -1554,8 +1461,6 @@ std::string listed(const json::Value* list) {
     return joined(items, ", ");
 }
 
-// Fills in music's request from a storyboard theme: the theme's key, tempo and beats per bar where
-// the params give none, its instruments and mood in the prompt, and its ID in the tags.
 Reply apply_theme(Session& session, const std::string& id, Asked& asked) {
     const json::Object entries = storyboard_entries(session);
     const auto found = entries.find(id);
@@ -1608,7 +1513,6 @@ Reply apply_theme(Session& session, const std::string& id, Asked& asked) {
 Reply asset_review(Session& session, const json::Value& params);
 Reply asset_use(Session& session, const json::Value& params);
 
-// Uses the asset at path in the project and copies the reply's fields but "id" into out.
 Reply use_into(Session& session, const json::Value& id, const std::string& path, json::Value& out) {
     json::Value use;
     use["id"] = id;
@@ -1625,7 +1529,6 @@ Reply use_into(Session& session, const json::Value& id, const std::string& path,
     return Reply::success({});
 }
 
-// The reasons a review gives for rejecting a model: its errors, then the problems the model saw.
 std::vector<std::string> rejections(const json::Value& review) {
     std::vector<std::string> out;
     const auto add = [&out](std::string reason) {
@@ -1652,11 +1555,6 @@ std::vector<std::string> rejections(const json::Value& review) {
     return out;
 }
 
-// A model made from a concept image, the image kept as its parent. With review, each model made
-// is reviewed (asset.review) and, while rejected, made again with what was wrong added to the
-// prompt, up to that many models in all; the accepted one, else the last, is returned, and copied
-// to path once accepted.
-// The Python a script param gives: a project .py file's text, or the text itself.
 Result<std::string> script_text(Session& session, const std::string& script) {
     if (!script.ends_with(".py") || script.find('\n') != std::string::npos) {
         return script;
@@ -1672,8 +1570,6 @@ Result<std::string> script_text(Session& session, const std::string& script) {
     return std::move(*text);
 }
 
-// A model a script builds in Blender, from asset.generate or, with parent, asset.refine: kept
-// with the script and its parameters in its request, so it can be built again or changed.
 Reply generate_scripted(Session& session, const json::Value& params, Asked asked,
                         const Record* parent, std::string script, json::Value parameters) {
     for (const std::string_view key : {"width", "height", "seconds", "bpm", "key", "bar_beats",
@@ -1711,8 +1607,6 @@ Reply generate_scripted(Session& session, const json::Value& params, Asked asked
     return run_generator(session, params, std::move(asked), parent);
 }
 
-// A new version of a model a script built: its script, or a new one, with its parameters and
-// the ones given over them, built again. The same script and parameters give the same asset.
 Reply refine_scripted(Session& session, const Record& parent, const json::Value& params) {
     const json::Value& made = parent.request;
     const json::Value* new_script = params.find("script");
@@ -1814,7 +1708,6 @@ Reply generate_model(Session& session, const json::Value& params, Asked asked) {
         return run_generator(session, params, std::move(asked), nullptr);
     }
 
-    // Each try is made without path, reviewed where it will go, and copied there once accepted.
     json::Value tried = params;
     tried.as_object().erase("path");
     tried.as_object().erase("review");
@@ -1835,7 +1728,7 @@ Reply generate_model(Session& session, const json::Value& params, Asked asked) {
         }
         made = run_generator(session, tried, std::move(again), nullptr);
         if (!made.ok || made.value.find("id") == nullptr) {
-            return made; // a failure, or candidates to look at first
+            return made;
         }
         json::Value look;
         look["id"] = made.value["id"];
@@ -1876,11 +1769,9 @@ Reply generate_model(Session& session, const json::Value& params, Asked asked) {
     return Reply::success(std::move(out));
 }
 
-// Words added to a material's prompt, so the image comes back flat and ready to tile.
 constexpr std::string_view kTileWords =
     ", as a seamless tileable texture seen flat from straight above, evenly lit with no shadows";
 
-// Keeps a map made of a material's image in the library, its record naming the image.
 Result<Record> keep_map(Libraries& libs, const Record& source, const render::Image& image,
                         std::string_view map, const Asked& asked) {
     auto png = render::encode_png(image);
@@ -1907,10 +1798,6 @@ Result<Record> keep_map(Libraries& libs, const Record& source, const render::Ima
 
 Reply asset_generate(Session& session, const json::Value& params);
 
-// A tileable PBR material: the library image given, else one the generator makes from the
-// prompt asked to tile; made to tile where its edges don't meet (seam_ratio above kSeamless),
-// with a normal and a roughness map from its brightness, each kept as an image whose parent is
-// the source, and the material file naming them, copied to path.
 Reply generate_material(Session& session, const json::Value& params, Asked asked) {
     for (const std::string_view key :
          {"height", "seconds", "bpm", "key", "bar_beats", "loop", "theme"}) {
@@ -1959,7 +1846,7 @@ Reply generate_material(Session& session, const json::Value& params, Asked asked
         }
         Reply made = asset_generate(session, ask);
         if (!made.ok || made.value.find("id") == nullptr) {
-            return made; // a failure, or candidates to look at first
+            return made;
         }
         auto found = find_asset(session, libs.value(), made.value["id"].as_string());
         if (!found) {
@@ -2104,8 +1991,6 @@ Reply asset_generate(Session& session, const json::Value& params) {
     return run_generator(session, params, std::move(asked), nullptr);
 }
 
-// Moves a recipe's model parts from the library models swaps names to the ones it maps them to,
-// filling done with the full IDs, for the request.
 Reply swap_parts(Session& session, Libraries& libs, const Record& parent, json::Value& recipe,
                  const json::Value& swaps, json::Value& done) {
     for (const auto& [from, to] : swaps.as_object()) {
@@ -2147,9 +2032,6 @@ Reply swap_parts(Session& session, Libraries& libs, const Record& parent, json::
     return Reply::success(json::Value());
 }
 
-// A model's next version: its recipe with the parameters given, kept as an asset of its own
-// linked to the one it came from. No generator is called, so refining a model is changing a
-// number.
 Reply refine_model(Session& session, Libraries& libs, const Record& parent, std::string_view data,
                    const json::Value& params) {
     for (const std::string_view key :
@@ -2203,7 +2085,7 @@ Reply refine_model(Session& session, Libraries& libs, const Record& parent, std:
     }
     const std::string bytes = json::write(recipe) + "\n";
     Record record;
-    record.checks = parent.checks; // a version passes the checks of the one it was made from
+    record.checks = parent.checks;
     const std::vector<NewPart> nothing_new;
     if (auto described = describe_file(bytes, "version.model.json", record,
                                        parts_reader(session, libs, nothing_new));
@@ -2245,8 +2127,6 @@ Reply refine_model(Session& session, Libraries& libs, const Record& parent, std:
     return finish(session, libs, stored.value(), asked, reused);
 }
 
-// A rigged version of a figure: a generator that rigs makes its skeleton and skin, and the
-// library retargets it to the humanoid profile, so it plays the animations of every rig.
 Reply rig_asset(Session& session, const Record& parent, std::string data,
                 const json::Value& params) {
     if (parent.type != "model") {
@@ -2362,7 +2242,6 @@ Reply asset_refine(Session& session, const json::Value& params) {
         return invalid_at("/loop", "only music takes loop; the asset is " +
                                        with_article(asked.request.type));
     }
-    // A version of music keeps its meter; its tempo and key are what it measures.
     asked.request.bar_beats = parent.value().bar_beats;
     if (const json::Value* loop = params.find("loop"); loop != nullptr && loop->as_bool()) {
         asked.request.loop = true;
@@ -2381,7 +2260,6 @@ Reply asset_info(Session& session, const json::Value& params) {
     if (!record) {
         return failure_at(record.error(), "/id");
     }
-    // The team's copy has every teammate's feedback.
     std::optional<bool> shared;
     if (Team* team = libs.value().team(); team != nullptr) {
         if (auto copy = team->get(record.value().id); !copy) {
@@ -2422,7 +2300,6 @@ Reply asset_info(Session& session, const json::Value& params) {
     }
     if (!record.value().parent.empty()) {
         out["parent"] = short_id(record.value().parent);
-        // Every version before this one, oldest first.
         json::Array versions;
         std::string at = record.value().parent;
         while (!at.empty() && versions.size() < 100) {
@@ -2497,18 +2374,15 @@ Reply asset_use(Session& session, const json::Value& params) {
 }
 
 struct PartWork {
-    const Record* recipe = nullptr; // what the parts' records take by default
+    const Record* recipe = nullptr;
     std::vector<NewPart> added;
-    std::map<std::string, std::string> refs; // library references by project path
+    std::map<std::string, std::string> refs;
     std::vector<std::string> loading;
 };
 
 Result<std::string> library_form(Session& session, Libraries& libs, std::string data,
                                  const std::string& path, PartWork& work);
 
-// The library reference to the project's file at path that a file being added names in its
-// role (AssetRef::role), put in the library (as work.added) where it lacks it; a file the
-// project took from the library and changed is a new version of that.
 Result<std::string> add_part(Session& session, Libraries& libs, const std::string& path,
                              std::string_view role, PartWork& work) {
     if (auto known = work.refs.find(path); known != work.refs.end()) {
@@ -2583,14 +2457,11 @@ Result<std::string> add_part(Session& session, Libraries& libs, const std::strin
     return ref;
 }
 
-// A project's recipe or material as the library keeps it: each model part, material file or
-// texture naming a project file names that file's library asset instead (add_part). Other files
-// come back as they are.
 Result<std::string> library_form(Session& session, Libraries& libs, std::string data,
                                  const std::string& path, PartWork& work) {
     auto doc = json::parse(data);
     if (!doc) {
-        return data; // describe_file says what is wrong with it
+        return data;
     }
     const std::vector<AssetRef> refs = asset_refs(doc.value(), path);
     if (std::ranges::none_of(refs, [](const AssetRef& ref) {
@@ -2625,23 +2496,17 @@ Result<std::string> library_form(Session& session, Libraries& libs, std::string 
     return json::write(doc.value()) + "\n";
 }
 
-// Whether asset.add imports the file: a model the library doesn't keep as it is (.gltf, .obj,
-// .fbx or .blend), or one to clean up first.
 bool imports(std::string_view path, bool cleanup) {
     return scene3d::is_model_path(path) &&
            (!is_model_file(path) || (cleanup && path.ends_with(".glb")));
 }
 
-// The .glb file an imported model becomes: its path with its extensions replaced.
 std::string imported_path(std::string_view path) {
     const std::size_t slash = path.rfind('/');
     const std::size_t name = slash == std::string_view::npos ? 0 : slash + 1;
     return std::string(path.substr(0, path.find('.', name))) + ".glb";
 }
 
-// The project's model at path as the .glb file the library keeps of it, into glb, cleaned up
-// first when cleanup (model.cleanup's options) isn't null, with what the cleanup did in done.
-// A failure points at /path or into /cleanup.
 Reply import_model(Session& session, const std::string& path, const json::Value* cleanup,
                    std::string& glb, json::Value& done) {
     auto loaded = session.assets().load<scene3d::Model>(path);
@@ -2661,7 +2526,7 @@ Reply import_model(Session& session, const std::string& path, const json::Value*
             return cleaned;
         }
         done = command::cleanup_result(request, report, model);
-        done.as_object().erase("size"); // the reply's own
+        done.as_object().erase("size");
     }
     auto written = scene3d::write_glb(model, imported_path(path), project_reader(session));
     if (!written) {
@@ -2685,8 +2550,6 @@ Reply asset_add(Session& session, const json::Value& params) {
         return failure_at(data.error(), "/path");
     }
     const std::optional<Record> earlier = used_version(session, libs.value(), path);
-    // A model in a format the library doesn't keep, or one to clean up, goes in as the .glb file
-    // it imports as, cleaned up as the call says, else as the version before was.
     const json::Value* cleanup = params.find("cleanup");
     if (cleanup != nullptr && !scene3d::is_model_path(path)) {
         return invalid_at("/cleanup", "only a model is cleaned up");
@@ -2700,7 +2563,7 @@ Reply asset_add(Session& session, const json::Value& params) {
     }
     const bool imported = imports(path, cleanup != nullptr);
     std::string source_sha256;
-    std::string kept_path = path; // the file as the library keeps it
+    std::string kept_path = path;
     json::Value cleaned;
     if (imported) {
         source_sha256 = sha256_hex(data.value());
@@ -2711,7 +2574,6 @@ Reply asset_add(Session& session, const json::Value& params) {
         data.value() = std::move(glb);
         kept_path = imported_path(path);
     }
-    // What the call says it is; for a new version, what the last one was said to be.
     Record given;
     given.description = trimmed(text(params, "description"));
     given.tags = strings(params, "tags");
@@ -2731,7 +2593,6 @@ Reply asset_add(Session& session, const json::Value& params) {
             given.author = earlier->author;
         }
     }
-    // A recipe made of the project's model files names their library models instead.
     PartWork work;
     work.recipe = &given;
     auto form = library_form(session, libs.value(), data.value(), path, work);
@@ -2740,7 +2601,6 @@ Reply asset_add(Session& session, const json::Value& params) {
     }
     data.value() = std::move(form).value();
     Record record;
-    // Checks the call gives, else the last version's, which a new version passes too.
     const json::Value* checks = params.find("checks");
     if (checks != nullptr) {
         if (!is_model_file(kept_path)) {
@@ -2783,8 +2643,6 @@ Reply asset_add(Session& session, const json::Value& params) {
     record.tags = strings(params, "tags");
     record.license = text(params, "license");
     record.author = text(params, "author");
-    // A file the project took from the library is that asset, or once changed a new version of
-    // it, with what it was said to be unless the call says otherwise.
     if (earlier && earlier->type == record.type) {
         if (earlier->id != sha256_hex(data.value())) {
             record.parent = earlier->id;
@@ -2828,7 +2686,6 @@ Reply asset_add(Session& session, const json::Value& params) {
             notes.emplace_back(std::move(note));
         }
     }
-    // Each stem is music of its own, timed as the track, and goes in with it.
     const std::string track = sha256_hex(data.value());
     std::vector<std::pair<Record, std::string>> parts;
     if (stems != nullptr) {
@@ -2882,7 +2739,6 @@ Reply asset_add(Session& session, const json::Value& params) {
             }
         }
     }
-    // The model files a recipe is made of go in before it, each recorded as the project's.
     json::Value model_parts;
     for (NewPart& part : work.added) {
         if (!part.stored) {
@@ -2913,7 +2769,6 @@ Reply asset_add(Session& session, const json::Value& params) {
     out.as_object().erase("tags");
     if (!stored.value().parent.empty()) {
         out["parent"] = short_id(stored.value().parent);
-        // The recipes still made of the version before, to move to this one with asset.refine.
         if (json::Array users = used_by(libs.value().local(), stored.value().parent);
             !users.empty()) {
             out["used_by"] = std::move(users);
@@ -2931,7 +2786,6 @@ Reply asset_add(Session& session, const json::Value& params) {
     if (!notes.empty()) {
         out["problems"] = std::move(notes);
     }
-    // Looked at as a generated model is, its verdict recorded as its feedback.
     if (review != nullptr && review->as_bool()) {
         json::Value look;
         look["id"] = out["id"];
@@ -2965,7 +2819,6 @@ Reply asset_feedback(Session& session, const json::Value& params) {
     if (auto updated = libs.value().local().update(record.value()); !updated) {
         return Reply::failure(updated.error());
     }
-    // The counts the reply gives are the team's, where it has the asset.
     if (Team* team = libs.value().team(); team != nullptr) {
         if (auto shared = team->add_feedback(record.value().id, feedback, false); !shared) {
             libs.value().fail(shared.error());
@@ -2981,8 +2834,6 @@ Reply asset_feedback(Session& session, const json::Value& params) {
     return libs.value().noted(Reply::success(std::move(out)));
 }
 
-// The files the project took from the library, by project path: library.json's assets and their
-// IDs.
 Result<std::map<std::string, std::string>> project_assets(Session& session) {
     std::map<std::string, std::string> assets;
     auto read = session.read_project_file(kProjectFile);
@@ -3009,7 +2860,6 @@ Result<std::map<std::string, std::string>> project_assets(Session& session) {
     return assets;
 }
 
-// The assets object of the project's library.json, empty when the file is missing or unreadable.
 json::Value project_asset_entries(Session& session) {
     auto read = session.read_project_file(kProjectFile);
     if (!read) {
@@ -3027,8 +2877,6 @@ json::Value project_asset_entries(Session& session) {
     return *entries;
 }
 
-// The checks library.json keeps for the models the project took from the library, by project
-// path.
 std::map<std::string, json::Value> project_checks(Session& session) {
     std::map<std::string, json::Value> out;
     const json::Value entries = project_asset_entries(session);
@@ -3041,8 +2889,6 @@ std::map<std::string, json::Value> project_checks(Session& session) {
     return out;
 }
 
-// The SHA-256 of each file the project imported into the library as it was then, by project
-// path, from library.json.
 std::map<std::string, std::string> project_sources(Session& session) {
     std::map<std::string, std::string> out;
     const json::Value entries = project_asset_entries(session);
@@ -3055,8 +2901,6 @@ std::map<std::string, std::string> project_sources(Session& session) {
     return out;
 }
 
-// How the project's copy of a model fails the checks it was kept with, each at the JSON Pointer
-// of the check in library.json.
 std::vector<json::ValidationError> model_check_problems(Session& session, const std::string& path,
                                                         const json::Value& checks) {
     const std::string at = "/assets/" + json::pointer_escape(path) + "/checks";
@@ -3079,7 +2923,6 @@ std::vector<json::ValidationError> model_check_problems(Session& session, const 
     return out;
 }
 
-// Each string in a JSON value that is one of the files.
 void named_files(const json::Value& value, const std::set<std::string>& files,
                  std::set<std::string>& out) {
     if (value.is_string()) {
@@ -3097,8 +2940,6 @@ void named_files(const json::Value& value, const std::set<std::string>& files,
     }
 }
 
-// The project's scenes that name one of the paths, themselves or through the files they name
-// (prefabs, sprite frames, tile sets, themes), sorted.
 std::vector<std::string> scenes_naming(Session& session,
                                        const std::map<std::string, std::string>& paths) {
     const auto outside_build = [](std::string_view folder) { return folder != "build/"; };
@@ -3107,7 +2948,7 @@ std::vector<std::string> scenes_naming(Session& session,
         return {};
     }
     const std::set<std::string> files(listed.value().begin(), listed.value().end());
-    std::map<std::string, std::set<std::string>> named; // by file, the files it names
+    std::map<std::string, std::set<std::string>> named;
     const auto names = [&](const std::string& file) -> const std::set<std::string>& {
         const auto [found, made] = named.try_emplace(file);
         if (made && file.ends_with(".json")) {
@@ -3146,8 +2987,6 @@ std::vector<std::string> scenes_naming(Session& session,
     return scenes;
 }
 
-// Window pixels per texel where an item draws a texture: the most over its triangles that sample
-// it, or 0 if none does.
 float drawn_scale(const canvas::FrameItem& item, std::string_view texture) {
     float most = 0.0F;
     for (const canvas::FramePiece& piece : item.pieces) {
@@ -3169,17 +3008,15 @@ float drawn_scale(const canvas::FrameItem& item, std::string_view texture) {
     return most;
 }
 
-// A problem asset.check found: where, if in a scene, and what.
 struct Found {
     std::string scene;
     std::string entity;
     std::string message;
 };
 
-// What asset.check found for one asset.
 struct Checked {
     std::vector<Found> problems;
-    std::vector<std::string> clear; // scenes where it shows clearly
+    std::vector<std::string> clear;
 };
 
 json::Value problem_value(std::string_view id, std::string_view path, const Found& found) {
@@ -3218,10 +3055,9 @@ Reply asset_check(Session& session, const json::Value& params) {
     }
     const std::int64_t ticks = params.find("ticks") != nullptr ? params.find("ticks")->as_int() : 0;
 
-    std::map<std::string, Checked> found; // by project path
+    std::map<std::string, Checked> found;
     json::Array failures;
     if (!assets.value().empty()) {
-        // Each scene in a session of its own that writes nothing, as tests run.
         command::SessionOptions options = session.options();
         options.capture_logs = false;
         options.write_files = false;
@@ -3345,7 +3181,6 @@ Reply asset_check(Session& session, const json::Value& params) {
                  .source = std::string(kFrameCheck)});
         }
     }
-    // Files imported into the library that were edited since, to add again as new versions.
     for (const auto& [path, sha256] : project_sources(session)) {
         const auto id = assets.value().find(path);
         auto data = session.read_project_file(path);
@@ -3358,7 +3193,6 @@ Reply asset_check(Session& session, const json::Value& params) {
                                           "changed since it was imported; asset.add it "
                                           "again to keep the change as a new version"}));
     }
-    // Models again against the checks they were kept with, which need no library.
     for (const auto& [path, checks] : project_checks(session)) {
         const auto id = assets.value().find(path);
         if (id == assets.value().end() || !is_model_file(path)) {
@@ -3381,7 +3215,6 @@ Reply asset_check(Session& session, const json::Value& params) {
                 : Reply::success(std::move(out));
 }
 
-// The verdict and reason a person or agent last gave an asset, leaving out what checks said.
 const Feedback* last_judged(const Record& record) {
     for (const Feedback& item : std::ranges::reverse_view(record.feedback)) {
         if (item.source != kStyleCheck && item.source != kFrameCheck) {
@@ -3391,7 +3224,7 @@ const Feedback* last_judged(const Record& record) {
     return nullptr;
 }
 
-Reply asset_style(Session& session, const json::Value& /*params*/) {
+Reply asset_style(Session& session, const json::Value& ) {
     auto assets = project_assets(session);
     if (!assets) {
         return Reply::failure(assets.error());
@@ -3401,7 +3234,7 @@ Reply asset_style(Session& session, const json::Value& /*params*/) {
         return Reply::failure(libs.error());
     }
     std::vector<storyboard::Accepted> accepted;
-    std::set<std::string> seen; // an asset used in several places counts once
+    std::set<std::string> seen;
     for (const auto& [path, id] : assets.value()) {
         auto record = find_asset(session, libs.value(), id);
         if (!record || !seen.insert(record.value().id).second) {
@@ -3508,7 +3341,6 @@ json::Value stems_property() {
     return stems;
 }
 
-// A model's size in meters as an agent reads it: "1.2 x 0.8 x 0.6".
 std::string size_text(Vec3 size) {
     const auto meters = [](float value) {
         std::string text = std::to_string(std::lround(value * 100.0F));
@@ -3544,8 +3376,6 @@ Reply asset_review(Session& session, const json::Value& params) {
         }
     }
 
-    // The model, in a folder a session can read: the project, or for a library model a copy of
-    // it (and its parts) in .slash/review/<id>.
     std::optional<Libraries> libs;
     std::optional<Record> record;
     std::string root = session.options().project_root;
@@ -3611,7 +3441,6 @@ Reply asset_review(Session& session, const json::Value& params) {
     }
     const Vec3 size = summary.bounds.max - summary.bounds.min;
 
-    // What the storyboard's budgets and the model's own checks say.
     json::Array errors;
     json::Array warnings;
     const json::Object entries = storyboard_entries(session);
@@ -3619,7 +3448,7 @@ Reply asset_review(Session& session, const json::Value& params) {
         std::vector<storyboard::FileError> found;
         storyboard::check_models(
             entries, {path},
-            [&](std::string_view /*path*/) -> std::optional<storyboard::ModelFacts> {
+            [&](std::string_view ) -> std::optional<storyboard::ModelFacts> {
                 storyboard::ModelFacts facts = model_facts(reader, model.value());
                 return facts;
             },
@@ -3653,7 +3482,6 @@ Reply asset_review(Session& session, const json::Value& params) {
                               " triangles with no area");
     }
 
-    // The views, and what a model sees in them.
     review::Views views;
     if (const json::Value* count = params.find("views"); count != nullptr) {
         views.count = static_cast<std::uint32_t>(count->as_int());
@@ -3709,7 +3537,6 @@ Reply asset_review(Session& session, const json::Value& params) {
         verdict = std::move(asked).value();
     }
 
-    // Rejected for a broken budget or check, or a model that saw it doesn't match.
     const bool accepted = errors.empty() && (!verdict || verdict->matches);
     std::string reason;
     if (!errors.empty()) {
@@ -3771,7 +3598,6 @@ Reply asset_review(Session& session, const json::Value& params) {
     return libs ? libs->noted(Reply::success(std::move(out))) : Reply::success(std::move(out));
 }
 
-// The params generate and refine share.
 json::Object shared_properties() {
     json::Value seconds = property("number", "A sound's or music's length.");
     seconds["exclusiveMinimum"] = 0;
@@ -3796,7 +3622,7 @@ json::Object shared_properties() {
     };
 }
 
-} // namespace
+}
 
 Result<std::string> asset_bytes(Session& session, std::string_view id) {
     auto libs = open_libraries(session);
@@ -4064,4 +3890,4 @@ void register_commands(command::Registry& registry) {
     register_sprite_commands(registry);
 }
 
-} // namespace slash::library
+}

@@ -1,6 +1,3 @@
-// Copied over the game CI exports for the web, so the export proves a web game asks a model
-// through the browser's fetch() and hears its streamed reply. It asks on the first tick and logs
-// the reply, which the workflow looks for in the export's log.
 
 #include "slash/ai/world.hpp"
 #include "slash/core/log.hpp"
@@ -12,7 +9,7 @@ namespace {
 
 std::string asked;
 
-void talk(slash::world::World& world, double /*tick_seconds*/) {
+void talk(slash::world::World& world, double ) {
     if (asked.empty()) {
         auto id = slash::ai::ask(world, "npc", "What's good today?");
         asked = id ? id.value() : "-";
@@ -29,7 +26,7 @@ void talk(slash::world::World& world, double /*tick_seconds*/) {
     }
 }
 
-} // namespace
+}
 
 SLASH_GAME_MODULE(game) {
     game.add_system("talk", talk, {.doc = "Asks a model once and logs its reply."});

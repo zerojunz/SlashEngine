@@ -1,16 +1,3 @@
-// Isometric and hexagonal tile maps.
-//
-// iso.tileset.json cuts iso.png into 32x16 diamonds in a diamond layout: columns run down to the
-// right and rows down to the left, as in most isometric games. Its grass tiles' peering names
-// the sides (ne, se, sw, nw) and corners (n, e, s, w) of a diamond that touch water. Its tree,
-// from props.png, is 32x32: its texture_origin [0, 8] lifts it so its trunk stands on its cell.
-// hex.tileset.json cuts hex.png into 32x28 hexagons in offset rows, the board of a strategy game.
-//
-// This program draws the atlases from the tile sets, paints an island with a pond on the
-// diamonds, plants trees on a layer above it, sets tiles on the hexagons, asks tilemap.convert
-// where cells are and which cell a point is in, and asks frame.capture for the colors there. Games
-// ship PNG files made in an image editor; this example draws its textures in code, so the
-// repository holds no images.
 
 #include "slash/canvas/tilemap.hpp"
 #include "slash/command/builtin.hpp"
@@ -63,14 +50,10 @@ void put(render::Image& image, int x, int y, Rgba color) {
     std::copy(color.begin(), color.end(), image.pixels.begin() + static_cast<std::ptrdiff_t>(at));
 }
 
-// Each diamond split into a 3x3 grid along its sides: its middle in the tile's terrain, and each
-// side and corner in the terrain its peering asks for there. Clear outside the diamond.
 void write_diamonds(const canvas::TileSet& set) {
     const canvas::AtlasSource& source = set.sources.at("ground");
     render::Image image{.width = 128, .height = 64, .pixels = {}};
     image.pixels.resize(std::size_t{image.width} * image.height * 4);
-    // The direction (a canvas::Neighbor) for each part of the grid, by row along the sw side
-    // and column along the se side; -1 is the middle.
     constexpr std::array<int, 9> kParts = {0, 2, 4, 14, -1, 6, 12, 10, 8};
     for (const auto& [atlas, tile] : source.tiles) {
         const auto [left, top, width, height] = canvas::tile_region(source, atlas);
@@ -101,7 +84,6 @@ void write_diamonds(const canvas::TileSet& set) {
                 source.tiles.size());
 }
 
-// Each hexagon pointing up and down, edged a little darker. Clear outside it.
 void write_hexagons(const canvas::TileSet& set) {
     const canvas::AtlasSource& source = set.sources.at("board");
     render::Image image{.width = 128, .height = 28, .pixels = {}};
@@ -119,7 +101,6 @@ void write_hexagons(const canvas::TileSet& set) {
                     std::abs(((static_cast<float>(x) + 0.5F) / static_cast<float>(width)) - 0.5F);
                 const float v =
                     std::abs(((static_cast<float>(y) + 0.5F) / static_cast<float>(height)) - 0.5F);
-                // How far inside the slanted and the upright edges, in pixels.
                 const float slanted = (0.5F - (0.5F * u) - v) * static_cast<float>(height);
                 const float upright = (0.5F - u) * static_cast<float>(width);
                 Rgba color = kClear;
@@ -135,8 +116,6 @@ void write_hexagons(const canvas::TileSet& set) {
                 source.tiles.size());
 }
 
-// A tree: a round crown over a trunk whose foot is the bottom middle of the tile, where its
-// texture_origin puts its cell's bottom corner.
 void write_tree(const canvas::TileSet& set) {
     const canvas::AtlasSource& source = set.sources.at("props");
     render::Image image{.width = 32, .height = 32, .pixels = {}};
@@ -172,7 +151,6 @@ struct Agent {
         session = std::make_unique<command::Session>(components, commands, options);
     }
 
-    // Prints the call as an agent would make it, then the reply.
     [[nodiscard]] json::Value call(std::string_view name, std::string_view params) const {
         const json::Value value = json::parse(params).value();
         std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -183,7 +161,6 @@ struct Agent {
         return out;
     }
 
-    // Calls tilemap.get and prints its rows, one per line.
     void print_rows(std::string_view id) const {
         const json::Value map = call("tilemap.get", R"({"id": ")" + std::string(id) + R"("})");
         for (const json::Value& row : map.find("rows")->as_array()) {
@@ -192,7 +169,7 @@ struct Agent {
     }
 };
 
-} // namespace
+}
 
 int main() {
     const Agent agent;

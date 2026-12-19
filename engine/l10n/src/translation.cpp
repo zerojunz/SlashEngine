@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "slash/l10n/translation.hpp"
 
@@ -21,7 +20,6 @@ namespace {
 
 constexpr std::string_view kEnglishRules = "nplurals=2; plural=(n != 1);";
 
-// Text without the characters up to a space at either end.
 std::string_view strip(std::string_view text) {
     while (!text.empty() && static_cast<unsigned char>(text.front()) <= 32) {
         text.remove_prefix(1);
@@ -41,7 +39,6 @@ std::string replace_all(std::string text, std::string_view from, std::string_vie
     return text;
 }
 
-// C escapes read as what they stand for, one after another.
 std::string c_unescape(std::string_view text) {
     std::string out(text);
     out = replace_all(std::move(out), "\\a", "\a");
@@ -67,8 +64,6 @@ std::string to_lower(std::string_view text) {
     return out;
 }
 
-// The text's lines, one by one: split at '\n', with
-// '\r' left out. The last is what follows the last '\n', reading which reaches the end.
 std::vector<std::string> lines_of(std::string_view text) {
     std::vector<std::string> lines;
     std::string line;
@@ -84,8 +79,6 @@ std::vector<std::string> lines_of(std::string_view text) {
     return lines;
 }
 
-// Where the first c outside parentheses is, as PluralRules::_find_unquoted; parentheses don't
-// nest.
 std::size_t find_unquoted(std::string_view text, char c) {
     bool in_quote = false;
     for (std::size_t i = 0; i < text.size(); ++i) {
@@ -100,7 +93,6 @@ std::size_t find_unquoted(std::string_view text, char c) {
     return std::string_view::npos;
 }
 
-// The tests of a plural rule's expression, as PluralRules::_cache_plural_tests.
 Result<std::shared_ptr<const PluralRules::Test>> plural_tests(std::string_view rule) {
     if (rule.starts_with('(') && rule.ends_with(')')) {
         int depth = 0;
@@ -158,8 +150,6 @@ int as_int(const json::Value& value) {
     return 0;
 }
 
-// The form a test picks for n, as PluralRules::_eq_test: a test that holds goes on to its left
-// side, one that doesn't to its right, and the last test's value is the form.
 int run_tests(const PluralRules::Test* test, int n, int result) {
     while (test != nullptr) {
         auto value =
@@ -178,10 +168,9 @@ int run_tests(const PluralRules::Test* test, int n, int result) {
     return result;
 }
 
-} // namespace
+}
 
 Result<PluralRules> PluralRules::parse(std::string_view rules) {
-    // In the form "nplurals=<N>; plural=<Expression>;".
     const std::size_t nplurals_eq = rules.find('=');
     if (nplurals_eq == std::string_view::npos) {
         return make_error(ErrorCode::InvalidArgument,
@@ -211,7 +200,6 @@ Result<PluralRules> PluralRules::parse(std::string_view rules) {
     }
     std::size_t expression_end = rules.rfind(';');
     if (expression_end == std::string_view::npos || expression_end < expression_eq) {
-        // A missing end reads to the end.
         expression_end = rules.size();
     }
     const std::size_t expression_start = expression_eq + 1;
@@ -255,7 +243,6 @@ const PluralRules& Translation::plural_rules() const {
         }
     }
     if (rules_ == nullptr) {
-        // The locale's own rules, else English's.
         if (const std::string rule = plural_rules_for(locale_); !rule.empty()) {
             if (auto parsed = PluralRules::parse(rule)) {
                 rules_ = std::make_shared<const PluralRules>(std::move(parsed).value());
@@ -305,8 +292,6 @@ const std::string* Translation::plural_message(std::string_view message, int n,
 
 namespace {
 
-// Reads the header's Plural-Forms line into the translation, and the locale its Language or
-// X-Language names.
 void read_header(std::string_view header, Translation& translation) {
     for (std::size_t start = 0; start <= header.size();) {
         std::size_t end = header.find('\n', start);
@@ -327,8 +312,6 @@ void read_header(std::string_view header, Translation& translation) {
     }
 }
 
-// Records the rule a header's Plural-Forms line gives: from "Plural-Forms" to
-// the end of its line.
 void read_plural_forms(std::string_view header, Translation& translation) {
     const std::size_t start = header.find("Plural-Forms");
     if (start != std::string_view::npos) {
@@ -341,7 +324,7 @@ std::string line_error(int line, std::string_view message) {
     return "line " + std::to_string(line) + ": " + std::string(message);
 }
 
-} // namespace
+}
 
 Result<TranslationFile> read_po(std::string_view text) {
     enum class Status : std::uint8_t {
@@ -373,7 +356,6 @@ Result<TranslationFile> read_po(std::string_view text) {
     for (std::size_t i = 0; i < lines.size(); ++i) {
         std::string_view l = strip(lines[i]);
         const bool is_eof = i + 1 == lines.size();
-        // The last line ends the file unless it has content.
         if (is_eof && l.empty()) {
             if (status == Status::ReadingId || status == Status::ReadingContext ||
                 (status == Status::ReadingPlural && !plurals_complete())) {
@@ -385,7 +367,6 @@ Result<TranslationFile> read_po(std::string_view text) {
             if (status != Status::ReadingString && status != Status::ReadingPlural) {
                 return fail("unexpected 'msgctxt', expected 'msgid_plural' or 'msgstr' before it");
             }
-            // msgctxt comes before msgid, so what was read so far is added now, once.
             if (!skip_this && !msg_id.empty()) {
                 if (status == Status::ReadingString) {
                     translation.add_message(msg_id, msg_str, msg_context);
@@ -408,7 +389,6 @@ Result<TranslationFile> read_po(std::string_view text) {
             if (status != Status::ReadingId) {
                 return fail("unexpected 'msgid_plural', expected 'msgid' before it");
             }
-            // tr_n gives the plural source text, so only the msgstr[] forms are kept.
             l = strip(l.substr(12));
             plural_index = -1;
             msgs_plural.assign(static_cast<std::size_t>(plural_forms), std::string());
@@ -437,7 +417,6 @@ Result<TranslationFile> read_po(std::string_view text) {
             }
             l = strip(l.substr(5));
             status = Status::ReadingId;
-            // Without a msgctxt, the message has no context.
             if (!entered_context) {
                 msg_context.clear();
             }
@@ -465,13 +444,12 @@ Result<TranslationFile> read_po(std::string_view text) {
                 skip_next = true;
             }
             ++line;
-            continue; // Nothing to read, or a comment.
+            continue;
         }
         if (!l.starts_with('"') || status == Status::None) {
             return fail("invalid line '" + std::string(l) + "'");
         }
         l.remove_prefix(1);
-        // The closing quote, past escaped ones (\"), and escaped backslashes (\\").
         std::size_t end = std::string_view::npos;
         bool escape_next = false;
         for (std::size_t k = 0; k < l.size(); ++k) {
@@ -503,7 +481,6 @@ Result<TranslationFile> read_po(std::string_view text) {
         }
         ++line;
     }
-    // The last message.
     if (status == Status::ReadingString) {
         if (!msg_id.empty()) {
             if (!skip_this) {
@@ -560,7 +537,6 @@ Result<TranslationFile> read_mo(std::string_view bytes) {
                                                           std::to_string(*version & 0xFFFFU) + "." +
                                                           std::to_string(*version >> 16U));
     }
-    // The string an entry of a table points to.
     const auto string_at = [&](std::uint32_t table,
                                std::uint32_t index) -> std::optional<std::string_view> {
         const std::uint64_t entry = std::uint64_t{table} + (std::uint64_t{index} * 8);
@@ -582,7 +558,6 @@ Result<TranslationFile> read_mo(std::string_view bytes) {
         if (!id || !text) {
             return truncated();
         }
-        // An id is "context\x04message\0plural", each part but the message optional.
         std::string_view message = *id;
         std::string_view context;
         if (const std::size_t eot = message.find('\x04'); eot != std::string_view::npos) {
@@ -629,7 +604,6 @@ Result<TranslationFile> read_mo(std::string_view bytes) {
 
 namespace {
 
-// A CSV record's fields: a delimiter outside quotes ends a field and "" inside quotes is a quote.
 std::vector<std::string> csv_fields(std::string_view line, char delimiter, bool& unclosed) {
     std::vector<std::string> fields;
     bool in_quote = false;
@@ -655,8 +629,6 @@ std::vector<std::string> csv_fields(std::string_view line, char delimiter, bool&
     return fields;
 }
 
-// The next record of a CSV file from line: lines are joined
-// while a quote is open, a delimiter outside quotes ends a field and "" inside quotes is a quote.
 std::vector<std::string> csv_line(const std::vector<std::string>& lines, std::size_t& next,
                                   char delimiter, bool& unclosed) {
     std::string line;
@@ -670,12 +642,12 @@ std::vector<std::string> csv_line(const std::vector<std::string>& lines, std::si
         quotes = static_cast<std::size_t>(std::ranges::count(line, '"'));
     } while (quotes % 2 != 0);
     if (!line.empty()) {
-        line.pop_back(); // the '\n' added
+        line.pop_back();
     }
     return csv_fields(line, delimiter, unclosed);
 }
 
-} // namespace
+}
 
 Result<TranslationFile> read_csv(std::string_view text, const CsvOptions& options) {
     if (options.delimiter == '"') {
@@ -685,7 +657,6 @@ Result<TranslationFile> read_csv(std::string_view text, const CsvOptions& option
     std::size_t next = 0;
     bool unclosed = false;
     TranslationFile out;
-    // Translations by the column they come from.
     std::vector<std::pair<std::size_t, Translation>> columns;
     std::optional<std::size_t> context_column;
     std::optional<std::size_t> plural_column;
@@ -746,7 +717,6 @@ Result<TranslationFile> read_csv(std::string_view text, const CsvOptions& option
     while (next < lines.size()) {
         const int row = static_cast<int>(next) + 1;
         const std::vector<std::string> line = csv_line(lines, next, options.delimiter, unclosed);
-        // Skip empty lines.
         if (line.size() == 1 && line[0].empty()) {
             continue;
         }
@@ -770,17 +740,14 @@ Result<TranslationFile> read_csv(std::string_view text, const CsvOptions& option
         if (!reading_plurals && id.empty()) {
             continue;
         }
-        // Context and plural columns may go unused.
         const std::string context =
             context_column && *context_column < line.size() ? line[*context_column] : "";
         const std::string id_plural =
             plural_column && *plural_column < line.size() ? line[*plural_column] : "";
-        // The end of a plural message's rows.
         if (reading_plurals && (!id.empty() || !context.empty() || !id_plural.empty())) {
             reading_plurals = false;
             add_plurals();
         }
-        // The start of one.
         if (!reading_plurals && !id_plural.empty()) {
             reading_plurals = true;
             plural_id = id;
@@ -850,7 +817,7 @@ std::string joined(const std::vector<std::string>& parts) {
     return out;
 }
 
-} // namespace
+}
 
 Placeholders placeholders_of(std::string_view text) {
     Placeholders out;
@@ -858,10 +825,9 @@ Placeholders placeholders_of(std::string_view text) {
         if (text[i] == '%') {
             std::size_t at = i + 1;
             if (at < text.size() && text[at] == '%') {
-                i = at; // "%%" is a percent sign
+                i = at;
                 continue;
             }
-            // The modifiers: flags, a width or "*", and a precision.
             while (at < text.size() &&
                    std::string_view("+-0123456789.* ").find(text[at]) != std::string_view::npos) {
                 ++at;
@@ -992,4 +958,4 @@ std::vector<CsvRow> csv_rows(std::string_view text, char delimiter) {
     return out;
 }
 
-} // namespace slash::l10n
+}

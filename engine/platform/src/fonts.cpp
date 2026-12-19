@@ -15,7 +15,6 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-// DirectWrite's header needs windows.h first.
 // clang-format off
 #include <windows.h>
 #include <dwrite_2.h>
@@ -38,9 +37,8 @@ namespace slash::platform {
 
 #if defined(__APPLE__)
 
-// CoreText's fallback for the text after the system UI font, in the language when one is given.
 std::vector<std::string> system_fonts_for(std::string_view text, std::string_view language,
-                                          std::string_view /*script*/) {
+                                          std::string_view ) {
     std::vector<std::string> out;
     CFStringRef string =
         CFStringCreateWithBytes(kCFAllocatorDefault, reinterpret_cast<const UInt8*>(text.data()),
@@ -67,7 +65,6 @@ std::vector<std::string> system_fonts_for(std::string_view text, std::string_vie
                 if (CFURLGetFileSystemRepresentation(url, true, path.data(),
                                                      static_cast<CFIndex>(path.size()))) {
                     const std::string file(reinterpret_cast<const char*>(path.data()));
-                    // LastResort.otf draws every character as a box naming its block.
                     if (file.find("LastResort") == std::string::npos) {
                         out.push_back(file);
                     }
@@ -89,7 +86,6 @@ std::vector<std::string> system_fonts_for(std::string_view text, std::string_vie
 
 namespace {
 
-// Interface IDs, spelled out so MSVC and MinGW headers both work.
 constexpr IID kIUnknown = {0x00000000, 0x0000, 0x0000, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
 constexpr IID kIDWriteFactory2 = {
     0x0439fc60, 0xca44, 0x4994, {0x8d, 0xee, 0x3a, 0x9a, 0xf7, 0xb7, 0x32, 0xec}};
@@ -128,8 +124,6 @@ void release(T*& object) {
     }
 }
 
-// The text DirectWrite's fallback reads: one run in one locale. It lives on the stack, so
-// reference counting does nothing.
 class AnalysisSource final : public IDWriteTextAnalysisSource {
 public:
     AnalysisSource(std::wstring text, std::wstring locale)
@@ -191,7 +185,6 @@ private:
     std::wstring locale_;
 };
 
-// The shared DirectWrite factory and its system fallback, made once.
 struct DirectWrite {
     IDWriteFactory2* factory = nullptr;
     IDWriteFontFallback* fallback = nullptr;
@@ -216,7 +209,6 @@ struct DirectWrite {
     }
 };
 
-// The files of the font DirectWrite's fallback maps the text to, after Segoe UI.
 std::vector<std::string> map_characters(const DirectWrite& dwrite, std::string_view text,
                                         std::string_view language) {
     std::vector<std::string> out;
@@ -272,10 +264,10 @@ std::vector<std::string> map_characters(const DirectWrite& dwrite, std::string_v
     return out;
 }
 
-} // namespace
+}
 
 std::vector<std::string> system_fonts_for(std::string_view text, std::string_view language,
-                                          std::string_view /*script*/) {
+                                          std::string_view ) {
     static const DirectWrite dwrite;
     if (dwrite.fallback == nullptr || text.empty()) {
         return {};
@@ -287,14 +279,12 @@ std::vector<std::string> system_fonts_for(std::string_view text, std::string_vie
 
 namespace {
 
-// A family of Android's font list: the languages it is for and its files.
 struct Family {
-    std::vector<std::string> languages; // BCP 47 tags, such as "ja" or "und-Arab"
+    std::vector<std::string> languages;
     std::vector<std::string> files;
-    bool named = false; // a named family, such as sans-serif, rather than a fallback
+    bool named = false;
 };
 
-// An attribute's value in an XML start tag, or "".
 std::string attribute(std::string_view tag, std::string_view name) {
     const std::string key = " " + std::string(name) + "=\"";
     const std::size_t at = tag.find(key);
@@ -332,7 +322,6 @@ std::string trimmed(std::string_view text) {
     return std::string(text.substr(start, end - start + 1));
 }
 
-// The families in /system/etc/font_fallback.xml (Android 15 on) or fonts.xml.
 std::vector<Family> read_families() {
     std::vector<Family> out;
     auto xml = read_file("/system/etc/font_fallback.xml");
@@ -345,7 +334,6 @@ std::vector<Family> read_families() {
     const std::string& text = xml.value();
     std::size_t at = 0;
     while ((at = text.find("<family", at)) != std::string::npos) {
-        // The root element, `<familyset>`, is not a family.
         if (text.compare(at, 10, "<familyset") == 0) {
             at += 10;
             continue;
@@ -367,13 +355,11 @@ std::vector<Family> read_families() {
                 break;
             }
             const std::string_view font_tag(text.data() + font, open_end - font);
-            // Upright regular faces only.
             const std::string style = attribute(font_tag, "style");
             const std::string weight = attribute(font_tag, "weight");
             if ((style.empty() || style == "normal") && (weight.empty() || weight == "400")) {
                 std::string name = trimmed(
                     std::string_view(text.data() + open_end + 1, font_close - open_end - 1));
-                // Variable fonts list their axes inside the element.
                 const std::size_t axis = name.find('<');
                 if (axis != std::string::npos) {
                     name = trimmed(name.substr(0, axis));
@@ -390,8 +376,6 @@ std::vector<Family> read_families() {
     return out;
 }
 
-// Whether a family is for the language or script: a tag with the same language ("ja" for
-// "ja-JP") or the same script ("und-Arab" for "Arab").
 bool fits(const Family& family, std::string_view language, std::string_view script) {
     const std::string primary(language.substr(0, language.find('-')));
     for (const std::string& tag : family.languages) {
@@ -410,12 +394,11 @@ bool fits(const Family& family, std::string_view language, std::string_view scri
     return false;
 }
 
-} // namespace
+}
 
-std::vector<std::string> system_fonts_for(std::string_view /*text*/, std::string_view language,
+std::vector<std::string> system_fonts_for(std::string_view , std::string_view language,
                                           std::string_view script) {
     static const std::vector<Family> families = read_families();
-    // Han, kana and Hangul are listed by language.
     std::string_view lang = language;
     if (lang.empty() && (script == "Hira" || script == "Kana")) {
         lang = "ja";
@@ -437,7 +420,6 @@ std::vector<std::string> system_fonts_for(std::string_view /*text*/, std::string
             add(family);
         }
     }
-    // Then the default family, which covers Latin, Greek and Cyrillic.
     for (const Family& family : families) {
         if (family.named) {
             add(family);
@@ -449,9 +431,8 @@ std::vector<std::string> system_fonts_for(std::string_view /*text*/, std::string
 
 #elif defined(__EMSCRIPTEN__)
 
-// Browsers don't list the machine's fonts to pages.
-std::vector<std::string> system_fonts_for(std::string_view /*text*/, std::string_view /*language*/,
-                                          std::string_view /*script*/) {
+std::vector<std::string> system_fonts_for(std::string_view , std::string_view ,
+                                          std::string_view ) {
     return {};
 }
 
@@ -459,15 +440,12 @@ std::vector<std::string> system_fonts_for(std::string_view /*text*/, std::string
 
 namespace {
 
-// fontconfig, loaded when first needed so the engine neither links it nor needs its headers; the
-// few calls used are declared here with its types made opaque.
 struct Fontconfig {
     using Bool = int;
     using Pattern = void;
     using CharSet = void;
     using LangSet = void;
     using Config = void;
-    // FcResult and FcMatchKind are enums; FcResultMatch and FcMatchPattern are 0.
     static constexpr int kResultMatch = 0;
     static constexpr int kMatchPattern = 0;
 
@@ -521,11 +499,9 @@ struct Fontconfig {
     Fontconfig& operator=(const Fontconfig&) = delete;
     Fontconfig(Fontconfig&&) = delete;
     Fontconfig& operator=(Fontconfig&&) = delete;
-    // fontconfig stays loaded until the process ends: games ask for fonts until then.
     ~Fontconfig() = default;
 };
 
-// The characters of UTF-8 text.
 std::vector<std::uint32_t> characters(std::string_view text) {
     std::vector<std::uint32_t> out;
     for (std::size_t i = 0; i < text.size();) {
@@ -554,11 +530,10 @@ std::vector<std::uint32_t> characters(std::string_view text) {
     return out;
 }
 
-} // namespace
+}
 
-// fontconfig's best match for a scalable font with the text's characters, in the language.
 std::vector<std::string> system_fonts_for(std::string_view text, std::string_view language,
-                                          std::string_view /*script*/) {
+                                          std::string_view ) {
     static const Fontconfig fc;
     if (!fc.ready || text.empty()) {
         return {};
@@ -603,4 +578,4 @@ std::vector<std::string> system_fonts_for(std::string_view text, std::string_vie
 
 #endif
 
-} // namespace slash::platform
+}

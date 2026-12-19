@@ -27,4 +27,4 @@ void chase(slash::world::World& world, double tick_seconds) {
         });
 }
 
-} // namespace arena
+}

@@ -37,11 +37,11 @@ FileSource folder_source(std::string folder) {
 Assets::Assets(FileSource source) : source_(std::move(source)) {
     add_type<json::Value>(
         "json", {".json"},
-        [](std::string_view text, std::string_view /*path*/) { return json::parse(text); },
+        [](std::string_view text, std::string_view ) { return json::parse(text); },
         [](const json::Value& value) { return sizeof(json::Value) + json::heap_bytes(value); });
     add_type<std::string>(
         "text", {".txt", ".csv"},
-        [](std::string_view text, std::string_view /*path*/) -> Result<std::string> {
+        [](std::string_view text, std::string_view ) -> Result<std::string> {
             return std::string(text);
         },
         [](const std::string& text) { return sizeof(std::string) + json::heap_bytes(text); });
@@ -59,8 +59,6 @@ void Assets::add_loader(std::string name, entt::id_type id, std::vector<std::str
 }
 
 const Assets::Type* Assets::type_for(std::string_view path, entt::id_type id) const {
-    // The longest suffix wins; where types of two C++ types share it (an .aseprite file is a
-    // texture and its animations), the one asked for.
     const Type* best = nullptr;
     std::size_t best_length = 0;
     bool best_asked = false;
@@ -88,8 +86,6 @@ const Assets::Type* Assets::type_named(std::string_view name) const {
 
 namespace {
 
-// A loaded asset's key: its path, and the type it loaded as, since a file can load as more than
-// one.
 std::string loaded_key(std::string_view path, std::string_view type) {
     std::string key(path);
     key += '\n';
@@ -97,7 +93,7 @@ std::string loaded_key(std::string_view path, std::string_view type) {
     return key;
 }
 
-} // namespace
+}
 
 Result<detail::Loaded> Assets::run_loader(const Type& type, std::string_view text,
                                           std::string_view path) {
@@ -126,13 +122,11 @@ Result<void> Assets::put_record(std::string_view path, entt::id_type id, detail:
     }
     auto it = made_.find(path);
     if (it != made_.end() && it->second.id == id) {
-        // The same type: handles to it see the new value.
         it->second.record->value = std::move(value);
         it->second.record->bytes = bytes;
         ++it->second.record->version;
         return {};
     }
-    // New, or another type: a record of its own, so handles to the old one keep their type.
     const std::uint64_t version = it != made_.end() ? it->second.record->version + 1 : 1;
     auto record = std::make_shared<detail::Record>(detail::Record{
         .path = std::string(path),
@@ -201,7 +195,6 @@ Result<std::shared_ptr<detail::Record>> Assets::load_record(std::string_view pat
             return record;
         }
     }
-    // The stamp comes first, so an edit made while reading still counts as a change.
     const std::optional<FileStamp> stamp = source_.stamp(file);
     auto text = source_.read(file);
     if (!text) {
@@ -237,7 +230,6 @@ Result<std::string> Assets::read(std::string_view path, std::string_view type) {
     if (!text) {
         return text;
     }
-    // A file read again keeps its first stamp, so poll() still reports an edit made since.
     auto it = watched_.find(path);
     if (it == watched_.end()) {
         Watched watched;
@@ -253,7 +245,6 @@ Result<std::string> Assets::read(std::string_view path, std::string_view type) {
 
 std::vector<Assets::Change> Assets::poll() {
     std::vector<Change> changes;
-    // Files assets read first, so the assets reload with them.
     for (auto& [path, watched] : watched_) {
         const std::optional<FileStamp> stamp = source_.stamp(path);
         if (stamp == watched.stamp && !watched.changed) {
@@ -302,7 +293,6 @@ std::vector<Assets::Change> Assets::poll() {
 }
 
 void Assets::mark_changed(std::string_view path) {
-    // The file's assets, and the forms of it others name after "::".
     for (const auto& [key, weak] : loaded_) {
         const std::shared_ptr<detail::Record> record = weak.lock();
         if (record != nullptr && (record->path == path || file_of(record->path) == path)) {
@@ -318,7 +308,6 @@ std::vector<Assets::Info> Assets::list() const {
     std::vector<Info> infos;
     for (const auto& [key, weak] : loaded_) {
         if (const std::shared_ptr<detail::Record> record = weak.lock(); record != nullptr) {
-            // The lock above holds one reference of its own.
             infos.push_back({record->path, record->type,
                              static_cast<std::size_t>(record.use_count() - 1), record->version,
                              record->bytes});
@@ -328,7 +317,6 @@ std::vector<Assets::Info> Assets::list() const {
         infos.push_back({path, watched.type, 0, watched.version, 0});
     }
     for (const auto& [path, made] : made_) {
-        // The map holds one reference of its own.
         infos.push_back({path, made.record->type,
                          static_cast<std::size_t>(made.record.use_count() - 1),
                          made.record->version, made.record->bytes});
@@ -343,7 +331,7 @@ struct AttachedAssets {
     Assets* assets = nullptr;
 };
 
-} // namespace
+}
 
 void attach(entt::registry& registry, Assets& assets) {
     registry.ctx().insert_or_assign(AttachedAssets{&assets});
@@ -354,4 +342,4 @@ Assets* assets_of(const entt::registry& registry) {
     return attached != nullptr ? attached->assets : nullptr;
 }
 
-} // namespace slash::asset
+}

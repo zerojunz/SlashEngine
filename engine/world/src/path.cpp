@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/world/path.hpp"
 
 #include "hash_math.hpp"
@@ -19,11 +18,10 @@ namespace {
 
 using detail::rotated;
 
-constexpr float kCmpEpsilon = 0.00001F; // The epsilon for approximate comparisons.
-constexpr float kUnitEpsilon = 0.001F;  // The epsilon for unit lengths.
-constexpr int kBakeStages = 10;         // the most times _bake halves a segment
+constexpr float kCmpEpsilon = 0.00001F;
+constexpr float kUnitEpsilon = 0.001F;
+constexpr int kBakeStages = 10;
 
-// ---- Float helpers ----
 
 bool is_zero_approx(float v) {
     return std::abs(v) < kCmpEpsilon;
@@ -65,12 +63,10 @@ float cubic(float from, float to, float pre, float post, float weight) {
                    ((-pre + (3.0F * from) - (3.0F * to) + post) * (weight * weight * weight)));
 }
 
-// acos through atan2, which is the same everywhere.
 float acos(float v) {
     return slash::atan2(std::sqrt(std::max(0.0F, 1.0F - (v * v))), v);
 }
 
-// ---- Vector2 ----
 
 float dot(Vec2 a, Vec2 b) {
     return (a.x * b.x) + (a.y * b.y);
@@ -113,7 +109,6 @@ Vec2 cubic(Vec2 from, Vec2 to, Vec2 pre, Vec2 post, float weight) {
     return {cubic(from.x, to.x, pre.x, post.x, weight), cubic(from.y, to.y, pre.y, post.y, weight)};
 }
 
-// Vector2::slerp.
 Vec2 slerp(Vec2 from, Vec2 to, float weight) {
     const float from_sq = dot(from, from);
     const float to_sq = dot(to, to);
@@ -126,7 +121,6 @@ Vec2 slerp(Vec2 from, Vec2 to, float weight) {
     return rotated(from, angle * weight) * (result_length / from_length);
 }
 
-// ---- Vector3 ----
 
 float dot(Vec3 a, Vec3 b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
@@ -174,38 +168,33 @@ Vec3 cubic(Vec3 from, Vec3 to, Vec3 pre, Vec3 post, float weight) {
             cubic(from.z, to.z, pre.z, post.z, weight)};
 }
 
-// ---- Basis, as an Affine3D whose origin is left at zero ----
 
-// Basis(axis, angle): Basis::set_axis_angle.
 Affine3D axis_angle(Vec3 axis, float angle) {
     const Vec3 sq{axis.x * axis.x, axis.y * axis.y, axis.z * axis.z};
     const Vec2 cs = cos_sin(angle);
     const float cosine = cs.x;
     const float sine = cs.y;
     const float t = 1.0F - cosine;
-    // rows[r][c] is column c's row r.
     Affine3D b;
     b.x.x = sq.x + (cosine * (1.0F - sq.x));
     b.y.y = sq.y + (cosine * (1.0F - sq.y));
     b.z.z = sq.z + (cosine * (1.0F - sq.z));
     float xyzt = axis.x * axis.y * t;
     float zyxs = axis.z * sine;
-    b.y.x = xyzt - zyxs; // rows[0][1]
-    b.x.y = xyzt + zyxs; // rows[1][0]
+    b.y.x = xyzt - zyxs;
+    b.x.y = xyzt + zyxs;
     xyzt = axis.x * axis.z * t;
     zyxs = axis.y * sine;
-    b.z.x = xyzt + zyxs; // rows[0][2]
-    b.x.z = xyzt - zyxs; // rows[2][0]
+    b.z.x = xyzt + zyxs;
+    b.x.z = xyzt - zyxs;
     xyzt = axis.y * axis.z * t;
     zyxs = axis.x * sine;
-    b.z.y = xyzt - zyxs; // rows[1][2]
-    b.y.z = xyzt + zyxs; // rows[2][1]
+    b.z.y = xyzt - zyxs;
+    b.y.z = xyzt + zyxs;
     return b;
 }
 
-// Basis::get_quaternion.
 Quat quaternion_of(const Affine3D& b) {
-    // m[r][c] is column c's row r.
     const std::array<std::array<float, 3>, 3> m{
         {{static_cast<float>(b.x.x), static_cast<float>(b.y.x), static_cast<float>(b.z.x)},
          {static_cast<float>(b.x.y), static_cast<float>(b.y.y), static_cast<float>(b.z.y)},
@@ -220,7 +209,6 @@ Quat quaternion_of(const Affine3D& b) {
         temp[1] = (m[0][2] - m[2][0]) * s;
         temp[2] = (m[1][0] - m[0][1]) * s;
     } else {
-        // The largest diagonal entry, the first of equals.
         std::size_t i = 0;
         if (m[0][0] < m[1][1]) {
             i = m[1][1] < m[2][2] ? 2 : 1;
@@ -239,7 +227,6 @@ Quat quaternion_of(const Affine3D& b) {
     return {temp[0], temp[1], temp[2], temp[3]};
 }
 
-// Quaternion::slerp, with acos and sin that are the same everywhere.
 Quat slerp(const Quat& from, const Quat& to, float weight) {
     float cosom = (from.x * to.x) + (from.y * to.y) + (from.z * to.z) + (from.w * to.w);
     Quat target = to;
@@ -270,7 +257,6 @@ Vec3 row(const Affine3D& b, int r) {
     }
 }
 
-// Basis::slerp: the rotations slerped, each row scaled by its lengths blended.
 Affine3D slerp(const Affine3D& from, const Affine3D& to, float weight) {
     Affine3D b = rotation_basis(slerp(quaternion_of(from), quaternion_of(to), weight));
     const float s0 = lerp(length(row(from, 0)), length(row(to, 0)), weight);
@@ -284,8 +270,6 @@ Affine3D slerp(const Affine3D& from, const Affine3D& to, float weight) {
     return b;
 }
 
-// The angle of Quaternion(from, to), the shortest arc between two directions:
-// Quaternion::get_angle.
 float arc_angle(Vec3 from, Vec3 to) {
     constexpr float kAlmostOne = 0.99999975F;
     const Vec3 n0 = normalized(from);
@@ -309,7 +293,6 @@ float sign(float v) {
 
 template <typename V>
 V tangent(V begin, V control_1, V control_2, V end, float t) {
-    // Curve2D::_calculate_tangent and Curve3D's, corner cases first.
     if (is_zero_approx(t - 0.0F)) {
         if (is_equal_approx(control_1, begin)) {
             return is_equal_approx(control_1, control_2) ? normalized(end - begin)
@@ -327,8 +310,6 @@ V tangent(V begin, V control_1, V control_2, V end, float t) {
     return normalized(bezier_derivative(begin, control_1, control_2, end, t));
 }
 
-// _bake_segment2d_even_length and _bake_segment3d_even_length: the segment from a to b halved
-// until its pieces are no longer than length.
 template <typename V>
 void bake_segment(std::map<float, V>& bake, float begin, float end, V a, V out, V b, V in,
                   int depth, float length) {
@@ -347,7 +328,6 @@ float distance(V a, V b) {
     return world::length(b - a);
 }
 
-// _find_interval: the baked points an offset falls between, and how far between.
 template <typename Interval>
 Interval find_interval(const std::vector<float>& distances, float offset) {
     const int count = static_cast<int>(distances.size());
@@ -382,8 +362,6 @@ V sample_points(const std::vector<V>& points, int index, float fraction, bool cu
     return lerp(points[i], points[i + 1], fraction);
 }
 
-// get_closest_point and get_closest_offset: the nearest point of each piece, the first of the
-// nearest.
 template <typename V>
 std::pair<V, float> closest(const std::vector<V>& points, const std::vector<float>& distances,
                             V to) {
@@ -413,9 +391,8 @@ std::pair<V, float> closest(const std::vector<V>& points, const std::vector<floa
     return {nearest, nearest_offset};
 }
 
-} // namespace
+}
 
-// ---- Curve2D ----
 
 Curve2D::Curve2D(const std::vector<CurvePoint2D>& points, float bake_interval) {
     if (points.empty()) {
@@ -475,7 +452,6 @@ Affine2D Curve2D::sample_with_rotation(float offset, bool cubic) const {
     }
     const Interval interval = find(offset);
     const auto i = static_cast<std::size_t>(interval.index);
-    // _sample_posture: the directions at both ends of the interval, slerped.
     const Vec2 forward = normalized(slerp(forward_[i], forward_[i + 1], interval.fraction));
     return {.x = forward,
             .y = {-forward.y, forward.x},
@@ -490,7 +466,6 @@ float Curve2D::closest_offset(Vec2 to) const {
     return closest(points_, distances_, to).second;
 }
 
-// ---- Curve3D ----
 
 Curve3D::Curve3D(const std::vector<CurvePoint3D>& points, bool closed, float bake_interval,
                  bool up_vector_enabled)
@@ -508,7 +483,6 @@ Curve3D::Curve3D(const std::vector<CurvePoint3D>& points, bool closed, float bak
         }
         return;
     }
-    // Step 1: the curve cut into pieces of about even length, with tilts and tangents.
     const std::size_t intervals = closed ? points.size() : points.size() - 1;
     const auto next = [&](std::size_t i) { return i + 1 < points.size() ? i + 1 : 0; };
     const auto segment_tangent = [&](std::size_t i, float t) {
@@ -543,8 +517,6 @@ Curve3D::Curve3D(const std::vector<CurvePoint3D>& points, bool closed, float bak
         return;
     }
 
-    // Step 2: up vectors by the parallel transport frame (Dougan, "The parallel transport
-    // frame", Game Programming Gems 2), starting from y up.
     const std::size_t count = points_.size();
     up_.resize(count);
     Affine3D previous;
@@ -555,7 +527,6 @@ Curve3D::Curve3D(const std::vector<CurvePoint3D>& points, bool closed, float bak
     }
     up_[0] = previous.y;
     for (std::size_t i = 1; i < count; ++i) {
-        // Basis::rotate_to_align from the last frame's forward to this one's.
         const Vec3 from = previous.z * -1.0F;
         const Vec3 to = forward_[i];
         Affine3D frame = previous;
@@ -569,7 +540,6 @@ Curve3D::Curve3D(const std::vector<CurvePoint3D>& points, bool closed, float bak
         previous = frame;
     }
 
-    // A loop, whose ends meet going the same way, has its up vectors twisted to meet too.
     const bool loop = is_equal_approx(points_[0], points_[count - 1]) &&
                       dot(forward_[0], forward_[count - 1]) >= 1.0F - kUnitEpsilon;
     if (!loop) {
@@ -605,7 +575,6 @@ Vec3 Curve3D::sample(float offset, bool cubic) const {
 
 Affine3D Curve3D::posture(Interval interval, bool apply_tilt) const {
     const auto i = static_cast<std::size_t>(interval.index);
-    // _compose_posture at both ends, slerped.
     const auto compose = [&](std::size_t at) {
         return looking_at(forward_[at], up_vector_enabled_ ? up_[at] : Vec3{0.0F, 1.0F, 0.0F});
     };
@@ -662,7 +631,6 @@ float Curve3D::closest_offset(Vec3 to) const {
     return closest(points_, distances_, to).second;
 }
 
-// ---- Followers ----
 
 float wrap_progress(float progress, float length, bool loop) {
     if (loop && length != 0.0F) {
@@ -687,7 +655,6 @@ Transform2D follow(const SplineFollower2D& follower, const Curve2D& curve,
     }
     if (follower.rotates) {
         const Affine2D t = curve.sample_with_rotation(follower.progress, follower.cubic_interp);
-        // Transform2D::translate_local, then the x axis's angle.
         out.position = t.origin + (t.x * follower.h_offset) + (t.y * follower.v_offset);
         out.rotation = slash::atan2(t.x.y, t.x.x);
     } else {
@@ -708,8 +675,7 @@ Transform3D follow(const SplineFollower3D& follower, const Curve3D& curve,
         t.origin = curve.sample(follower.progress, follower.cubic_interp);
     } else {
         t = curve.sample_with_rotation(follower.progress, follower.cubic_interp, false);
-        const Vec3 tangent_at = t.z * -1.0F; // kept for the tilt
-        // PathFollow3D::correct_posture.
+        const Vec3 tangent_at = t.z * -1.0F;
         const Vec3 origin = t.origin;
         if (follower.rotation_mode == "oriented") {
             t = looking_at(tangent_at);
@@ -725,7 +691,6 @@ Transform3D follow(const SplineFollower3D& follower, const Curve3D& curve,
         }
         t.origin = origin;
         if (follower.use_model_front) {
-            // Basis::from_scale(-1, 1, -1): +z faces forward.
             t.x = t.x * -1.0F;
             t.z = t.z * -1.0F;
         }
@@ -737,14 +702,12 @@ Transform3D follow(const SplineFollower3D& follower, const Curve3D& curve,
             t.z = turned.z;
         }
     }
-    // Transform3D::translate_local; the scale stays the entity's own.
     t.origin = t.origin + t.basis({follower.h_offset, follower.v_offset, 0.0F});
     out.position = t.origin;
     out.rotation = follower.rotation_mode == "none" ? Vec3{} : euler(orthonormalized(t));
     return out;
 }
 
-// ---- Cache and system ----
 
 namespace {
 
@@ -804,7 +767,7 @@ auto cached(const World& world, entt::entity entity, Map PathCache::*map) {
     return curve;
 }
 
-} // namespace
+}
 
 std::shared_ptr<const Curve2D> curve_2d(const World& world, entt::entity entity) {
     return cached<Spline2D>(world, entity, &PathCache::curves_2d);
@@ -818,7 +781,7 @@ void add_path_systems(World& world) {
     if (find_cache(world) == nullptr) {
         auto cache = std::make_shared<PathCache>();
         world.ecs().ctx().emplace<std::shared_ptr<PathCache>>(cache);
-        world.add_reset([cache](World& /*world*/) {
+        world.add_reset([cache](World& ) {
             const std::scoped_lock lock(cache->mutex);
             cache->curves_2d.clear();
             cache->curves_3d.clear();
@@ -826,7 +789,7 @@ void add_path_systems(World& world) {
     }
     world.add_system(
         "path_follow",
-        [](World& w, double /*tick_seconds*/) {
+        [](World& w, double ) {
             auto& ecs = w.ecs();
             if (const auto followers = ecs.view<SplineFollower2D, Transform2D>();
                 followers.begin() != followers.end()) {
@@ -907,4 +870,4 @@ std::vector<PathProblem> check_paths(const World& world) {
     return problems;
 }
 
-} // namespace slash::world
+}

@@ -13,21 +13,18 @@ namespace slash::world {
 
 namespace detail {
 
-// What a system did that waits for the thread stepping the world: a threaded system's events,
-// and any system's deferred calls, in the order it made them.
 struct SystemRun {
     struct Action {
         Event event;
-        std::function<void(World&)> call; // a deferred call, or null for the event
+        std::function<void(World&)> call;
     };
     std::vector<Action> actions;
 };
 
-} // namespace detail
+}
 
 namespace {
 
-// What a storage's entity list and its index take; a storage's capacity() is that of its pages.
 std::size_t set_bytes(const entt::sparse_set& set) {
     return (set.entt::sparse_set::capacity() + set.extent()) * sizeof(entt::entity);
 }
@@ -46,7 +43,6 @@ void sort_largest_first(std::vector<MemoryItem>& items) {
         items, [](const MemoryItem& a, const MemoryItem& b) { return a.bytes > b.bytes; });
 }
 
-// The system the current thread runs, if any.
 struct Running {
     const World* world = nullptr;
     detail::SystemRun* run = nullptr;
@@ -60,7 +56,6 @@ double milliseconds_since(Clock::time_point start) {
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
 }
 
-// Sets the thread's running system for as long as it lives.
 class RunningScope {
 public:
     explicit RunningScope(Running running) : saved_(t_running) { t_running = running; }
@@ -79,13 +74,12 @@ bool names_meet(const std::vector<std::string>& a, const std::vector<std::string
         a, [&](const std::string& name) { return std::ranges::find(b, name) != b.end(); });
 }
 
-// Whether one system writes something the other reads or writes.
 bool clash(const SystemOptions& a, const SystemOptions& b) {
     return names_meet(a.writes, b.reads) || names_meet(a.writes, b.writes) ||
            names_meet(b.writes, a.reads);
 }
 
-} // namespace
+}
 
 World::World(const ComponentRegistry& registry) : components_(&registry) {
     registry_.on_destroy<EntityId>().connect<&World::on_id_destroyed>(*this);
@@ -140,7 +134,6 @@ void World::destroy(entt::entity entity) {
     if (!registry_.valid(entity)) {
         return;
     }
-    // The entities its instanced scene brought go with it.
     std::vector<entt::entity> parts;
     if (const auto* id = registry_.try_get<EntityId>(entity); id != nullptr) {
         const std::string prefix = id->value + "/";
@@ -196,7 +189,6 @@ void World::add_system(std::string name, System system, SystemOptions options) {
     SLASH_ASSERT(std::ranges::none_of(systems_,
                                       [&](const NamedSystem& added) { return added.name == name; }),
                  "two systems have the same name");
-    // After every system with the same or a lower priority, so equal priorities keep their order.
     const auto position =
         std::ranges::upper_bound(systems_, options.priority, std::less<>(),
                                  [](const NamedSystem& added) { return added.options.priority; });
@@ -315,8 +307,6 @@ void World::run_system(NamedSystem& system, double tick_seconds) {
 }
 
 void World::run_stage(const Stage& stage, double tick_seconds) {
-    // Every storage the systems name exists before they start, so none is made while threads
-    // read the registry.
     for (std::size_t i = stage.begin; i < stage.end; ++i) {
         for (const auto* names : {&systems_[i].options.reads, &systems_[i].options.writes}) {
             for (const std::string& name : *names) {
@@ -326,9 +316,6 @@ void World::run_stage(const Stage& stage, double tick_seconds) {
             }
         }
     }
-    // The same whatever the thread count: each system keeps what it does for this thread, one
-    // system runs alone just as a stage of several does, and the stage's events and deferred
-    // calls are delivered in system order once it is done.
     std::vector<detail::SystemRun> runs(stage.end - stage.begin);
     std::vector<double> milliseconds(runs.size(), 0.0);
     const auto run_one = [&](std::size_t k) {
@@ -355,7 +342,6 @@ void World::run_stage(const Stage& stage, double tick_seconds) {
 }
 
 void World::flush(detail::SystemRun& run) {
-    // By index: deferred calls may defer more.
     for (std::size_t i = 0; i < run.actions.size(); ++i) { // NOLINT(modernize-loop-convert)
         detail::SystemRun::Action action = std::move(run.actions[i]);
         if (action.call) {
@@ -555,4 +541,4 @@ void World::deliver(Event event) {
     }
 }
 
-} // namespace slash::world
+}

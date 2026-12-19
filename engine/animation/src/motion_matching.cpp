@@ -18,10 +18,7 @@ using scene3d::ModelAnimation;
 using scene3d::NodePose;
 using scene3d::NodeProperty;
 
-// How near, in seconds, the best match must be to where the playing animation is for it to play
-// on instead of blending to it.
 constexpr double kSameFrame = 0.2;
-// The most whole loops of an animation its root is followed through.
 constexpr int kMaxLoops = 64;
 
 std::string did_you_mean(const Model& model, const std::string& name) {
@@ -34,7 +31,6 @@ std::string did_you_mean(const Model& model, const std::string& name) {
     return close.empty() ? "" : " (did you mean \"" + std::string(close) + "\"?)";
 }
 
-// The root's transform in its parent at a time from 0 to the animation's length.
 world::Affine3D root_local(const Model& model, const ModelAnimation& animation, int root,
                            double time) {
     const auto& node = model.nodes[static_cast<std::size_t>(root)];
@@ -59,8 +55,6 @@ world::Affine3D root_local(const Model& model, const ModelAnimation& animation, 
     return scene3d::node_transform(pose);
 }
 
-// The root's transform at any time: past a looping animation's end it goes on from where the
-// loop left it, and an animation that doesn't loop holds its ends.
 world::Affine3D root_at(const Model& model, const ModelAnimation& animation, int root,
                         double time) {
     const double length = animation.length;
@@ -78,7 +72,6 @@ world::Affine3D root_at(const Model& model, const ModelAnimation& animation, int
     return out;
 }
 
-// Time wrapped into a looping animation, or clamped to one that doesn't loop.
 double wrapped(const ModelAnimation& animation, double time) {
     if (!(animation.length > 0.0)) {
         return 0.0;
@@ -90,7 +83,6 @@ double wrapped(const ModelAnimation& animation, double time) {
     return std::clamp(time, 0.0, animation.length);
 }
 
-// The bones' places in the root's space at a time.
 std::vector<Vec3> bone_places(const MotionDatabase& database, const Model& model,
                               const ModelAnimation& animation, double time) {
     std::vector<NodePose> pose = scene3d::rest_pose(model);
@@ -114,7 +106,6 @@ Vec3 unit(Vec3 v) {
     return length > real_t{1e-6F} ? v * (real_t{1} / length) : Vec3{};
 }
 
-// A rotation's turn as a quaternion, its scale left out.
 Quat turn_of(const world::Affine3D& transform) {
     return scene3d::decompose(transform).rotation;
 }
@@ -123,7 +114,7 @@ Vec3 rotate(const Quat& q, Vec3 v) {
     return world::rotation_basis(q).basis(v);
 }
 
-} // namespace
+}
 
 Result<MotionDatabase> build_motion_database(const Model& model, const MotionSettings& settings) {
     MotionDatabase out;
@@ -196,7 +187,6 @@ Result<MotionDatabase> build_motion_database(const Model& model, const MotionSet
     std::vector<float> raw;
     for (std::size_t a = 0; a < out.animations.size(); ++a) {
         const ModelAnimation& animation = model.animations[out.model_animations[a]];
-        // A looping animation's last frame is its first; one that doesn't loop needs its path.
         const double last = animation.loop ? animation.length - (step * 0.5)
                                            : animation.length - ahead + (step * 0.01);
         const auto steps =
@@ -219,9 +209,6 @@ Result<MotionDatabase> build_motion_database(const Model& model, const MotionSet
                           "no frames: the animations are shorter than the trajectory times");
     }
 
-    // Each group of numbers (a bone's place, a bone's speed, the path's places, its facings) is
-    // scaled by its spread, so each counts alike, and the pose's and the path's by how many
-    // numbers each has, so the two count alike before their weights.
     const std::size_t count = out.frames.size();
     const std::size_t dims = out.dimensions;
     out.mean.assign(dims, 0.0F);
@@ -262,7 +249,6 @@ Result<MotionDatabase> build_motion_database(const Model& model, const MotionSet
     const std::size_t path = out.pose_dimensions;
     const std::size_t points = out.trajectory_times.size();
     if (points > 0) {
-        // Places and facings are interleaved by time: x, z, facing x, facing z.
         double places = 0.0;
         double facings = 0.0;
         for (std::size_t k = 0; k < points; ++k) {
@@ -301,7 +287,6 @@ std::vector<float> motion_features(const MotionDatabase& database, const Model& 
     out.reserve(database.dimensions);
     const ModelAnimation& animation = model.animations[database.model_animations[at.animation]];
     const double step = 1.0 / 30.0;
-    // A speed from the next frame, or from the one before at the end of one that doesn't loop.
     const bool back = !animation.loop && at.time + step > animation.length;
     const double other = back ? at.time - step : at.time + step;
     const std::vector<Vec3> now = bone_places(database, model, animation, at.time);
@@ -332,7 +317,6 @@ std::vector<float> motion_query(const MotionDatabase& database, const Model& mod
         const auto features = motion_features(database, model, *playing);
         std::copy_n(features.begin(), database.pose_dimensions, out.begin());
     }
-    // Into the root's space: it stays at rest, as the model is drawn.
     const Quat rest = turn_of(database.root_rest);
     const Vec3 moving = flat(scene3d::xform_inv(rest, flat(velocity)));
     Vec3 way = unit(flat(scene3d::xform_inv(rest, flat(facing))));
@@ -408,7 +392,6 @@ MotionSettings motion_settings(const world::MotionMatcher3D& matcher) {
             .frame_rate = 30.0F};
 }
 
-// ---- The motion_matching system ----
 
 struct MotionMatching::State {
     struct Built {
@@ -420,7 +403,6 @@ struct MotionMatching::State {
     asset::Assets* assets;
     std::map<std::string, Built> built;
 
-    // The model and database a matcher plays, built once for its settings and model.
     const Built& get(const world::MotionMatcher3D& matcher) {
         std::string key = matcher.library + '\n' + matcher.root;
         for (const auto& name : matcher.animations) {
@@ -494,7 +476,6 @@ void MotionMatching::run(world::World& world, double tick_seconds) {
             return model.animations[database.model_animations[index]];
         };
 
-        // Move on what plays, and take the root's motion.
         RootMotion moved;
         bool ended = false;
         std::optional<std::uint32_t> current = index_of(matcher.animation);
@@ -531,7 +512,6 @@ void MotionMatching::run(world::World& world, double tick_seconds) {
         }
         matcher.since_search += static_cast<float>(tick_seconds);
 
-        // Search when it is time to, or when nothing plays or it ran out.
         if (!current || ended || matcher.since_search + 1e-6F >= matcher.search_interval) {
             matcher.since_search = 0.0F;
             const std::optional<MotionPoint> playing =
@@ -543,7 +523,6 @@ void MotionMatching::run(world::World& world, double tick_seconds) {
             const auto best = motion_search(database, query, 1, playing.has_value());
             if (!best.empty()) {
                 const MotionFrame& frame = database.frames[best.front().frame];
-                // Rounding leaves a few bits of cost on an exact match.
                 matcher.cost = best.front().cost > 1e-6F ? best.front().cost : 0.0F;
                 bool same = false;
                 if (current && frame.animation == *current && !ended) {
@@ -572,7 +551,6 @@ void MotionMatching::run(world::World& world, double tick_seconds) {
             }
         }
 
-        // The root's motion, from its space at rest into the entity's.
         const Quat rest = turn_of(database.root_rest);
         matcher.root_motion_position = rotate(rest, moved.position);
         matcher.root_motion_rotation = scene3d::normalized(
@@ -592,7 +570,6 @@ std::optional<std::vector<scene3d::ClipSample>> MotionMatching::clips(const worl
         return std::nullopt;
     }
     std::shared_ptr<const Model> model = loaded.value().share();
-    // The root stays at rest: its motion is the game's to apply.
     const std::map<std::string, float> root{{matcher->root, 0.0F}};
     std::vector<scene3d::ClipSample> out;
     const float blend = std::clamp(matcher->blend, 0.0F, 1.0F);
@@ -613,4 +590,4 @@ std::optional<std::vector<scene3d::ClipSample>> MotionMatching::clips(const worl
     return out;
 }
 
-} // namespace slash::animation
+}

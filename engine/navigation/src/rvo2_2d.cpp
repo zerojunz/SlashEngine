@@ -1,6 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
-// RVO2's 2D agents, k-d tree and linear programs (Agent2d.cpp, KdTree2d.cpp). See rvo2.hpp for the
-// license and the changes.
 
 #include "rvo2.hpp"
 
@@ -16,7 +13,7 @@
 namespace slash::navigation::rvo {
 namespace {
 
-constexpr float kEpsilon = 0.00001F; // RVO_EPSILON
+constexpr float kEpsilon = 0.00001F;
 constexpr std::size_t kMaxLeafSize = 10;
 constexpr float kInfinity = std::numeric_limits<float>::infinity();
 
@@ -31,8 +28,6 @@ float dist_sq_point_line_segment(V2 a, V2 b, V2 c) {
     return abs_sq(c - (a + (r * (b - a))));
 }
 
-// The leg of the velocity obstacle a vertex at relative position p makes for radius r, as
-// Agent2D::computeNewVelocity writes it out: left and right.
 V2 left_leg(V2 p, float dist_sq, float r) {
     const float leg = std::sqrt(dist_sq - sqr(r));
     return V2{(p.x * leg) - (p.y * r), (p.x * r) + (p.y * leg)} / dist_sq;
@@ -42,14 +37,12 @@ V2 right_leg(V2 p, float dist_sq, float r) {
     return V2{(p.x * leg) + (p.y * r), (-p.x * r) + (p.y * leg)} / dist_sq;
 }
 
-// linearProgram1: the best point of line line_no within the circle and the lines before it.
 bool linear_program_1(const std::vector<Line>& lines, std::size_t line_no, float radius,
                       V2 opt_velocity, bool direction_opt, V2& result) {
     const Line& line = lines[line_no];
     const float dot_product = dot(line.point, line.direction);
     const float discriminant = sqr(dot_product) + sqr(radius) - abs_sq(line.point);
     if (discriminant < 0.0F) {
-        // The max speed circle fully invalidates the line.
         return false;
     }
     const float sqrt_discriminant = std::sqrt(discriminant);
@@ -59,7 +52,6 @@ bool linear_program_1(const std::vector<Line>& lines, std::size_t line_no, float
         const float denominator = det(line.direction, lines[i].direction);
         const float numerator = det(lines[i].direction, line.point - lines[i].point);
         if (std::fabs(denominator) <= kEpsilon) {
-            // The lines are (almost) parallel.
             if (numerator < 0.0F) {
                 return false;
             }
@@ -67,10 +59,8 @@ bool linear_program_1(const std::vector<Line>& lines, std::size_t line_no, float
         }
         const float t = numerator / denominator;
         if (denominator >= 0.0F) {
-            // Line i bounds the line on the right.
             t_right = std::min(t_right, t);
         } else {
-            // Line i bounds the line on the left.
             t_left = std::max(t_left, t);
         }
         if (t_left > t_right) {
@@ -78,11 +68,9 @@ bool linear_program_1(const std::vector<Line>& lines, std::size_t line_no, float
         }
     }
     if (direction_opt) {
-        // Optimize the direction: the extreme it points to.
         result = dot(opt_velocity, line.direction) > 0.0F ? line.point + (t_right * line.direction)
                                                           : line.point + (t_left * line.direction);
     } else {
-        // Optimize the closest point.
         const float t = dot(line.direction, opt_velocity - line.point);
         if (t < t_left) {
             result = line.point + (t_left * line.direction);
@@ -95,23 +83,17 @@ bool linear_program_1(const std::vector<Line>& lines, std::size_t line_no, float
     return true;
 }
 
-// linearProgram2: the best velocity within the circle and every line; the number of the line
-// it fails on, or the number of lines.
 std::size_t linear_program_2(const std::vector<Line>& lines, float radius, V2 opt_velocity,
                              bool direction_opt, V2& result) {
     if (direction_opt) {
-        // Optimize the direction; opt_velocity is of unit length.
         result = opt_velocity * radius;
     } else if (abs_sq(opt_velocity) > sqr(radius)) {
-        // Optimize the closest point, outside the circle.
         result = normalize(opt_velocity) * radius;
     } else {
-        // Optimize the closest point, inside the circle.
         result = opt_velocity;
     }
     for (std::size_t i = 0; i < lines.size(); ++i) {
         if (det(lines[i].direction, lines[i].point - result) > 0.0F) {
-            // The result breaks line i: compute a new one.
             const V2 temp_result = result;
             if (!linear_program_1(lines, i, radius, opt_velocity, direction_opt, result)) {
                 result = temp_result;
@@ -122,8 +104,6 @@ std::size_t linear_program_2(const std::vector<Line>& lines, float radius, V2 op
     return lines.size();
 }
 
-// linearProgram3: when the lines leave no velocity, the one that breaks the agents' lines the
-// least, keeping the obstacles' lines (the first num_obst_lines).
 void linear_program_3(const std::vector<Line>& lines, std::size_t num_obst_lines,
                       std::size_t begin_line, float radius, V2& result) {
     float distance = 0.0F;
@@ -132,19 +112,15 @@ void linear_program_3(const std::vector<Line>& lines, std::size_t num_obst_lines
         if (det(lines[i].direction, lines[i].point - result) <= distance) {
             continue;
         }
-        // The result breaks line i by more than the distance so far.
         proj_lines.assign(lines.begin(),
                           std::next(lines.begin(), static_cast<std::ptrdiff_t>(num_obst_lines)));
         for (std::size_t j = num_obst_lines; j < i; ++j) {
             Line line;
             const float determinant = det(lines[i].direction, lines[j].direction);
             if (std::fabs(determinant) <= kEpsilon) {
-                // Lines i and j are parallel.
                 if (dot(lines[i].direction, lines[j].direction) > 0.0F) {
-                    // They point the same way.
                     continue;
                 }
-                // They point opposite ways.
                 line.point = 0.5F * (lines[i].point + lines[j].point);
             } else {
                 line.point =
@@ -158,19 +134,16 @@ void linear_program_3(const std::vector<Line>& lines, std::size_t num_obst_lines
         const V2 temp_result = result;
         if (linear_program_2(proj_lines, radius, V2{-lines[i].direction.y, lines[i].direction.x},
                              true, result) < proj_lines.size()) {
-            // In principle this can't happen: the result is in the program's feasible region
-            // already. A failure is a small floating point error, so the result is kept.
             result = temp_result;
         }
         distance = det(lines[i].direction, lines[i].point - result);
     }
 }
 
-} // namespace
+}
 
 void Simulation2D::add_obstacle(const std::vector<V2>& vertices, float height, float elevation,
                                 std::uint32_t avoidance_layers) {
-    // After RVOSimulator::addObstacle.
     if (vertices.size() < 2) {
         return;
     }
@@ -207,7 +180,6 @@ void Simulation2D::add_obstacle(const std::vector<V2>& vertices, float height, f
 
 void Simulation2D::step(float time_step) {
     time_step_ = time_step;
-    // KdTree2D::buildObstacleTree, from the obstacles as added.
     obstacle_tree_.clear();
     std::vector<std::size_t> all(obstacles_.size());
     for (std::size_t i = 0; i < all.size(); ++i) {
@@ -219,7 +191,6 @@ void Simulation2D::step(float time_step) {
         compute_neighbors(i);
         compute_new_velocity(i);
     }
-    // Agent2D::update.
     for (Agent2D& agent : agents) {
         agent.velocity = agent.new_velocity;
         agent.position = agent.position + (agent.velocity * time_step_);
@@ -256,7 +227,6 @@ void Simulation2D::build_agent_tree_recursive(std::size_t begin, std::size_t end
     if (end - begin <= kMaxLeafSize) {
         return;
     }
-    // Not a leaf: split along the longer side.
     const bool vertical = n.max_x - n.min_x > n.max_y - n.min_y;
     const float split = vertical ? 0.5F * (n.max_x + n.min_x) : 0.5F * (n.max_y + n.min_y);
     const auto coord = [&](std::size_t i) {
@@ -294,7 +264,6 @@ std::size_t Simulation2D::build_obstacle_tree_recursive(const std::vector<std::s
     if (obstacles.empty()) {
         return kNone;
     }
-    // The edge that splits the others into the most even sides, the fewest split.
     std::size_t optimal_split = 0;
     std::size_t min_left = obstacles.size();
     std::size_t min_right = obstacles.size();
@@ -332,7 +301,6 @@ std::size_t Simulation2D::build_obstacle_tree_recursive(const std::vector<std::s
         }
     }
 
-    // The split node.
     std::vector<std::size_t> left_obstacles(min_left);
     std::vector<std::size_t> right_obstacles(min_right);
     std::size_t left_counter = 0;
@@ -356,7 +324,6 @@ std::size_t Simulation2D::build_obstacle_tree_recursive(const std::vector<std::s
         } else if (j1_left_of_i <= kEpsilon && j2_left_of_i <= kEpsilon) {
             right_obstacles[right_counter++] = obstacle_j1;
         } else {
-            // Split edge j where edge i's line crosses it.
             const float t = det(i2 - i1, j1 - i1) / det(i2 - i1, j1 - j2);
             Obstacle2D split = obstacles_[obstacle_j1];
             split.point = j1 + (t * (j2 - j1));
@@ -386,7 +353,6 @@ std::size_t Simulation2D::build_obstacle_tree_recursive(const std::vector<std::s
 }
 
 void Simulation2D::compute_neighbors(std::size_t agent) {
-    // Agent2D::computeNeighbors.
     const Agent2D& a = agents[agent];
     obstacle_neighbors_.clear();
     float range_sq = sqr((a.time_horizon_obst * a.max_speed) + a.radius);
@@ -399,8 +365,6 @@ void Simulation2D::compute_neighbors(std::size_t agent) {
 }
 
 void Simulation2D::compute_new_velocity(std::size_t agent) {
-    // Agent2D::computeNewVelocity: the velocity closest to the preferred one that keeps out of
-    // every obstacle's and neighbor's velocity obstacle.
     Agent2D& a = agents[agent];
     const V2 position = a.position;
     const V2 velocity = a.velocity;
@@ -408,14 +372,12 @@ void Simulation2D::compute_new_velocity(std::size_t agent) {
     orca_lines_.clear();
     const float inv_time_horizon_obst = 1.0F / a.time_horizon_obst;
 
-    // Obstacle ORCA lines.
     for (const auto& [distance, neighbor] : obstacle_neighbors_) {
         std::size_t obstacle1 = neighbor;
         std::size_t obstacle2 = obstacles_[obstacle1].next;
         const V2 relative_position1 = obstacles_[obstacle1].point - position;
         const V2 relative_position2 = obstacles_[obstacle2].point - position;
 
-        // Whether earlier obstacle lines already take care of its velocity obstacle.
         bool already_covered = false;
         for (const Line& line : orca_lines_) {
             if (det((inv_time_horizon_obst * relative_position1) - line.point, line.direction) -
@@ -432,7 +394,6 @@ void Simulation2D::compute_new_velocity(std::size_t agent) {
             continue;
         }
 
-        // Not covered yet: check for collisions.
         const float dist_sq1 = abs_sq(relative_position1);
         const float dist_sq2 = abs_sq(relative_position2);
         const float radius_sq = sqr(radius);
@@ -441,7 +402,6 @@ void Simulation2D::compute_new_velocity(std::size_t agent) {
         const float dist_sq_line = abs_sq(-relative_position1 - (s * obstacle_vector));
         Line line;
         if (s < 0.0F && dist_sq1 <= radius_sq) {
-            // Collision with the left vertex; ignored if it isn't convex.
             if (obstacles_[obstacle1].convex) {
                 line.point = V2{0.0F, 0.0F};
                 line.direction = normalize(V2{-relative_position1.y, relative_position1.x});
@@ -450,8 +410,6 @@ void Simulation2D::compute_new_velocity(std::size_t agent) {
             continue;
         }
         if (s > 1.0F && dist_sq2 <= radius_sq) {
-            // Collision with the right vertex; ignored if it isn't convex or the neighboring
-            // edge takes care of it.
             if (obstacles_[obstacle2].convex &&
                 det(relative_position2, obstacles_[obstacle2].unit_dir) >= 0.0F) {
                 line.point = V2{0.0F, 0.0F};
@@ -461,19 +419,15 @@ void Simulation2D::compute_new_velocity(std::size_t agent) {
             continue;
         }
         if (s >= 0.0F && s < 1.0F && dist_sq_line <= radius_sq) {
-            // Collision with the edge.
             line.point = V2{0.0F, 0.0F};
             line.direction = -obstacles_[obstacle1].unit_dir;
             orca_lines_.push_back(line);
             continue;
         }
 
-        // No collision: the legs. Seen obliquely, both legs can come from one vertex; legs
-        // extend the cut-off line at a vertex that isn't convex.
         V2 left_leg_direction;
         V2 right_leg_direction;
         if (s < 0.0F && dist_sq_line <= radius_sq) {
-            // Seen obliquely so the left vertex makes the velocity obstacle.
             if (!obstacles_[obstacle1].convex) {
                 continue;
             }
@@ -481,7 +435,6 @@ void Simulation2D::compute_new_velocity(std::size_t agent) {
             left_leg_direction = left_leg(relative_position1, dist_sq1, radius);
             right_leg_direction = right_leg(relative_position1, dist_sq1, radius);
         } else if (s > 1.0F && dist_sq_line <= radius_sq) {
-            // Seen obliquely so the right vertex makes the velocity obstacle.
             if (!obstacles_[obstacle2].convex) {
                 continue;
             }
@@ -489,7 +442,6 @@ void Simulation2D::compute_new_velocity(std::size_t agent) {
             left_leg_direction = left_leg(relative_position2, dist_sq2, radius);
             right_leg_direction = right_leg(relative_position2, dist_sq2, radius);
         } else {
-            // The usual case.
             left_leg_direction = obstacles_[obstacle1].convex
                                      ? left_leg(relative_position1, dist_sq1, radius)
                                      : -obstacles_[obstacle1].unit_dir;
@@ -498,31 +450,24 @@ void Simulation2D::compute_new_velocity(std::size_t agent) {
                                       : obstacles_[obstacle1].unit_dir;
         }
 
-        // A leg can't point into the neighboring edge at a convex vertex: that edge's cut-off
-        // line is taken instead, and a velocity projected on such a "foreign" leg adds no line.
         const std::size_t left_neighbor = obstacles_[obstacle1].previous;
         bool left_leg_foreign = false;
         bool right_leg_foreign = false;
         if (obstacles_[obstacle1].convex &&
             det(left_leg_direction, -obstacles_[left_neighbor].unit_dir) >= 0.0F) {
-            // The left leg points into the obstacle.
             left_leg_direction = -obstacles_[left_neighbor].unit_dir;
             left_leg_foreign = true;
         }
         if (obstacles_[obstacle2].convex &&
             det(right_leg_direction, obstacles_[obstacle2].unit_dir) <= 0.0F) {
-            // The right leg points into the obstacle.
             right_leg_direction = obstacles_[obstacle2].unit_dir;
             right_leg_foreign = true;
         }
 
-        // The cut-off centers.
         const V2 left_cutoff = inv_time_horizon_obst * (obstacles_[obstacle1].point - position);
         const V2 right_cutoff = inv_time_horizon_obst * (obstacles_[obstacle2].point - position);
         const V2 cutoff_vec = right_cutoff - left_cutoff;
 
-        // Project the current velocity on the velocity obstacle, checking the cut-off circles
-        // first.
         const float t = obstacle1 == obstacle2
                             ? 0.5F
                             : dot(velocity - left_cutoff, cutoff_vec) / abs_sq(cutoff_vec);
@@ -530,7 +475,6 @@ void Simulation2D::compute_new_velocity(std::size_t agent) {
         const float t_right = dot(velocity - right_cutoff, right_leg_direction);
         if ((t < 0.0F && t_left < 0.0F) ||
             (obstacle1 == obstacle2 && t_left < 0.0F && t_right < 0.0F)) {
-            // On the left cut-off circle.
             const V2 unit_w = normalize(velocity - left_cutoff);
             line.direction = V2{unit_w.y, -unit_w.x};
             line.point = left_cutoff + (radius * inv_time_horizon_obst * unit_w);
@@ -538,7 +482,6 @@ void Simulation2D::compute_new_velocity(std::size_t agent) {
             continue;
         }
         if (t > 1.0F && t_right < 0.0F) {
-            // On the right cut-off circle.
             const V2 unit_w = normalize(velocity - right_cutoff);
             line.direction = V2{unit_w.y, -unit_w.x};
             line.point = right_cutoff + (radius * inv_time_horizon_obst * unit_w);
@@ -546,7 +489,6 @@ void Simulation2D::compute_new_velocity(std::size_t agent) {
             continue;
         }
 
-        // On the left leg, the right leg or the cut-off line, whichever is closest.
         const float dist_sq_cutoff = (t < 0.0F || t > 1.0F || obstacle1 == obstacle2)
                                          ? kInfinity
                                          : abs_sq(velocity - (left_cutoff + (t * cutoff_vec)));
@@ -557,7 +499,6 @@ void Simulation2D::compute_new_velocity(std::size_t agent) {
             t_right < 0.0F ? kInfinity
                            : abs_sq(velocity - (right_cutoff + (t_right * right_leg_direction)));
         if (dist_sq_cutoff <= dist_sq_left && dist_sq_cutoff <= dist_sq_right) {
-            // On the cut-off line.
             line.direction = -obstacles_[obstacle1].unit_dir;
             line.point = left_cutoff +
                          (radius * inv_time_horizon_obst * V2{-line.direction.y, line.direction.x});
@@ -565,7 +506,6 @@ void Simulation2D::compute_new_velocity(std::size_t agent) {
             continue;
         }
         if (dist_sq_left <= dist_sq_right) {
-            // On the left leg.
             if (left_leg_foreign) {
                 continue;
             }
@@ -575,7 +515,6 @@ void Simulation2D::compute_new_velocity(std::size_t agent) {
             orca_lines_.push_back(line);
             continue;
         }
-        // On the right leg.
         if (right_leg_foreign) {
             continue;
         }
@@ -588,7 +527,6 @@ void Simulation2D::compute_new_velocity(std::size_t agent) {
     const std::size_t num_obst_lines = orca_lines_.size();
     const float inv_time_horizon = 1.0F / a.time_horizon;
 
-    // Agent ORCA lines.
     for (const auto& [distance, neighbor] : agent_neighbors_) {
         const Agent2D& other = agents[neighbor];
         const V2 relative_position = other.position - position;
@@ -599,36 +537,28 @@ void Simulation2D::compute_new_velocity(std::size_t agent) {
         Line line;
         V2 u;
         if (dist_sq > combined_radius_sq) {
-            // No collision. w goes from the cut-off center to the relative velocity.
             const V2 w = relative_velocity - (inv_time_horizon * relative_position);
             const float w_length_sq = abs_sq(w);
             const float dot_product1 = dot(w, relative_position);
             if (dot_product1 < 0.0F && sqr(dot_product1) > combined_radius_sq * w_length_sq) {
-                // On the cut-off circle.
                 const float w_length = std::sqrt(w_length_sq);
                 const V2 unit_w = w / w_length;
                 line.direction = V2{unit_w.y, -unit_w.x};
                 u = ((combined_radius * inv_time_horizon) - w_length) * unit_w;
             } else {
-                // On the legs.
                 if (det(relative_position, w) > 0.0F) {
-                    // On the left leg.
                     line.direction = left_leg(relative_position, dist_sq, combined_radius);
                 } else {
-                    // On the right leg.
                     line.direction = -right_leg(relative_position, dist_sq, combined_radius);
                 }
                 const float dot_product2 = dot(relative_velocity, line.direction);
                 u = (dot_product2 * line.direction) - relative_velocity;
             }
         } else {
-            // Collision: on the cut-off circle of the time step.
             const float inv_time_step = 1.0F / time_step_;
             const V2 w = relative_velocity - (inv_time_step * relative_position);
             const float w_length = abs(w);
             if (w_length == 0.0F) {
-                // Right on top of it at the same velocity: there is no way out to take, and
-                // RVO2 would divide by zero. It is left out.
                 continue;
             }
             const V2 unit_w = w / w_length;
@@ -647,21 +577,17 @@ void Simulation2D::compute_new_velocity(std::size_t agent) {
 }
 
 void Simulation2D::insert_agent_neighbor(std::size_t agent, std::size_t other, float& range_sq) {
-    // Agent2D::insertAgentNeighbor, with extra checks.
     if (agent == other) {
         return;
     }
     const Agent2D& a = agents[agent];
     const Agent2D& b = agents[other];
-    // Not on a layer it avoids.
     if ((a.avoidance_mask & b.avoidance_layers) == 0) {
         return;
     }
-    // Above or below it.
     if (a.elevation > b.elevation + b.height || a.elevation + a.height < b.elevation) {
         return;
     }
-    // Of lower priority: it is left to get out of the way.
     if (a.avoidance_priority > b.avoidance_priority) {
         return;
     }
@@ -685,7 +611,6 @@ void Simulation2D::insert_agent_neighbor(std::size_t agent, std::size_t other, f
 
 void Simulation2D::insert_obstacle_neighbor(std::size_t agent, std::size_t obstacle,
                                             float range_sq) {
-    // Agent2D::insertObstacleNeighbor, with extra checks.
     const Agent2D& a = agents[agent];
     const Obstacle2D& o = obstacles_[obstacle];
     const Obstacle2D& next = obstacles_[o.next];
@@ -754,13 +679,11 @@ void Simulation2D::query_obstacle_tree_recursive(std::size_t agent, float range_
     const float dist_sq_line = sqr(agent_left_of_line) / abs_sq(p2 - p1);
     if (dist_sq_line < range_sq) {
         if (agent_left_of_line < 0.0F) {
-            // Only when the agent is right of the edge, where it sees it.
             insert_obstacle_neighbor(agent, n.obstacle, range_sq);
         }
-        // The other side of the line.
         query_obstacle_tree_recursive(agent, range_sq,
                                       agent_left_of_line >= 0.0F ? n.right : n.left);
     }
 }
 
-} // namespace slash::navigation::rvo
+}

@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "unity_import.hpp"
 
 #include "common.hpp"
@@ -61,18 +60,13 @@ using unity::ObjectRef;
 
 constexpr std::string_view kReportFile = "import/unity.json";
 constexpr int kMaxInstanceDepth = 16;
-// An object an instance brings has the ID (instance ID ^ its ID in the prefab) & kIdMask.
 constexpr std::int64_t kIdMask = 0x7FFFFFFFFFFFFFFF;
-// The file ID of a texture's sprite when it holds one sprite.
 constexpr std::int64_t kSingleSprite = 21300000;
-// Unity's friction and bounciness when no physics material sets them.
 constexpr double kDefaultFriction = 0.4;
 constexpr int kMaxZIndex = 4096;
-// The weight of an unweighted curve tangent, and how often a curved stretch of a clip is keyed.
 constexpr double kUnweighted = 1.0 / 3.0;
 constexpr double kSampleStep = 1.0 / 60.0;
 
-// Unity's class IDs for the objects this reads.
 constexpr int kGameObject = 1;
 constexpr int kTransform = 4;
 constexpr int kCamera = 20;
@@ -111,7 +105,6 @@ constexpr int kTilemapCollider2D = 19719996;
 constexpr int kGrid = 156049354;
 constexpr int kTilemapRenderer = 483693784;
 constexpr int kTilemap = 1839735485;
-// 3D, which converts in scenes with more 3D components than 2D ones.
 constexpr int kMeshRenderer = 23;
 constexpr int kMeshFilter = 33;
 constexpr int kRigidbody = 54;
@@ -128,16 +121,11 @@ constexpr int kParticleSystem = 198;
 constexpr int kParticleSystemRenderer = 199;
 constexpr int kReflectionProbe = 215;
 constexpr int kTerrain = 218;
-// Not one of Unity's: an instance of a model file, which the import makes for a PrefabInstance of
-// one.
 constexpr int kModelInstance = -1;
-constexpr std::int64_t kModelComponent = 0x4D4F44454C; // its ID in the instance: "MODEL"
-// The script of Unity's own Tile class, which tile assets name; other tiles are scripted.
+constexpr std::int64_t kModelComponent = 0x4D4F44454C;
 constexpr std::string_view kTileScriptGuid = "0000000000000000e000000000000000";
 constexpr std::int64_t kTileScriptId = 13312;
-constexpr std::int64_t kMaxTileFrames = 256; // a tile set's limit
-// Unity's built-in resources: its default font (Arial) and the sprites its default UI controls
-// use, by file ID.
+constexpr std::int64_t kMaxTileFrames = 256;
 constexpr std::string_view kBuiltinExtraGuid = "0000000000000000e000000000000000";
 constexpr std::string_view kBuiltinSprites = "0000000000000000f000000000000000";
 constexpr std::int64_t kCheckmarkSprite = 10901;
@@ -146,8 +134,6 @@ constexpr std::int64_t kBackgroundSprite = 10907;
 constexpr std::int64_t kInputFieldSprite = 10911;
 constexpr std::int64_t kKnobSprite = 10913;
 constexpr std::int64_t kMaskSprite = 10917;
-// Unity's built-in meshes, in its default resources (kBuiltinExtraGuid), and its default material
-// and skybox, in its extra resources (kBuiltinSprites).
 constexpr std::int64_t kCubeMesh = 10202;
 constexpr std::int64_t kCylinderMesh = 10206;
 constexpr std::int64_t kSphereMesh = 10207;
@@ -156,25 +142,18 @@ constexpr std::int64_t kPlaneMesh = 10209;
 constexpr std::int64_t kQuadMesh = 10210;
 constexpr std::int64_t kDefaultMaterial = 10303;
 constexpr std::int64_t kDefaultSkybox = 10304;
-// The materials Unity gives new particle systems: Default-ParticleSystem, and Default-Particle
-// before Unity 2018.
 constexpr std::int64_t kDefaultParticleSystem = 10308;
 constexpr std::int64_t kDefaultParticle = 10301;
-constexpr std::int64_t kSpecularShader = 45; // Standard (Specular setup)
-// URP's shaders, whose GUIDs are the same in every project.
+constexpr std::int64_t kSpecularShader = 45;
 constexpr std::string_view kUrpLit = "933532a4fcc9baf4fa0491de14d08ed7";
 constexpr std::string_view kUrpSimpleLit = "8d2bb70cbf9db8d4da26e15b26e74248";
 constexpr std::string_view kUrpUnlit = "650dd9526735d5b46b79224bc6e94025";
 constexpr std::string_view kUrpParticlesLit = "b7839dad95683814aa64166edc107ae2";
 constexpr std::string_view kUrpParticlesSimpleLit = "8516d7a69675844a7a0b7095af7c46af";
 constexpr std::string_view kUrpParticlesUnlit = "0406db5a14f94604a8c57ccfbc9f3b46";
-// The IDs a model's top object and its Transform have in the model: since Unity 2019.3, then
-// before it.
 constexpr std::array<std::int64_t, 2> kModelRootObjects{919132149155446097, 100000};
 constexpr std::array<std::int64_t, 2> kModelRootTransforms{-8679921383154817045, 400000};
-// The ID of the Animator Unity puts on the top object of a model it imports with a rig.
 constexpr std::array<std::int64_t, 2> kModelRootAnimators{5866666021909216657, 9500000};
-// Unity's 3D friction when no physics material sets it.
 constexpr double kDefaultFriction3D = 0.6;
 
 constexpr std::string_view kUiWhy = "a UI component outside a Canvas; put it under one";
@@ -187,14 +166,12 @@ constexpr std::string_view k3DWhy = "a 3D component in a 2D scene; a scene with 
 constexpr std::string_view k2DWhy = "a 2D component in a 3D scene; a scene with more 2D "
                                     "components than 3D ones converts in 2D";
 
-// Components of Unity's own packages, by their scripts' GUIDs, which are the same in every
-// project. UI ones convert on objects under a Canvas; why says why one doesn't.
 struct KnownScript {
     std::string_view guid;
     std::string_view name;
     std::string_view why;
     bool ui = false;
-    bool no_values = false; // it serializes nothing, or may not, in some Unity versions
+    bool no_values = false;
 };
 constexpr std::array kKnownScripts{
     KnownScript{"fe87c0e1cc204ed48ad3b37840f39efc", "Image", "", true},
@@ -234,7 +211,6 @@ constexpr std::array kKnownScripts{
     KnownScript{"1511ccae7919cfc46b603b9b337fdc94", "BaseInput", kEventWhy, false, true},
     KnownScript{"56666c5a40171f54783dd416a44f42bf", "Physics2DRaycaster", kEventWhy},
     KnownScript{"c49b4cc203aa6414fae5c798d1d0e7d6", "PhysicsRaycaster", kEventWhy},
-    // URP's 2D lights and shadow casters convert on objects outside a Canvas.
     KnownScript{"073797afb82c5a1438f328866b10b3f0", "Light2D",
                 "2D lights shade sprites and tile maps, not controls"},
     KnownScript{"7db70e0ea77f5ac47a8f4565a9406397", "ShadowCaster2D", "controls cast no shadows"},
@@ -242,7 +218,6 @@ constexpr std::array kKnownScripts{
                 "controls cast no shadows", false, true},
 };
 
-// Keys every MonoBehaviour has, which aren't a script's own values.
 bool standard_key(std::string_view key) {
     static constexpr std::array<std::string_view, 10> kKeys{"m_ObjectHideFlags",
                                                             "m_CorrespondingSourceObject",
@@ -257,7 +232,6 @@ bool standard_key(std::string_view key) {
     return contains(kKeys, key);
 }
 
-// Rounds pixel values made from Unity's units, so 0.64 * 100 is 64 rather than 64.00000000000001.
 double tidy(double value) {
     const double rounded = std::round(value * 10000.0) / 10000.0;
     return rounded == 0.0 ? 0.0 : rounded;
@@ -282,8 +256,6 @@ std::optional<std::pair<int, int>> bmp_size(std::string_view bytes) {
     return std::pair{read(18), std::abs(read(22))};
 }
 
-// Where a sprite's pivot is, from its bottom left corner as a fraction of its size, by Unity's
-// SpriteAlignment.
 std::pair<double, double> alignment_pivot(std::int64_t alignment, const Node* custom) {
     static constexpr std::array<std::pair<double, double>, 9> kPivots{{{0.5, 0.5},
                                                                        {0.0, 1.0},
@@ -341,7 +313,6 @@ Node map_node(std::vector<std::pair<std::string, Node>> entries) {
     return node;
 }
 
-// Sets a mapping's value at a key, adding the key if it has none.
 void set_node(Node& map, std::string_view key, Node value) {
     if (Node* existing = map.get(key)) {
         *existing = std::move(value);
@@ -350,7 +321,6 @@ void set_node(Node& map, std::string_view key, Node value) {
     }
 }
 
-// Calls change on every reference to an object of the same file under node.
 void for_each_local_ref(Node& node, const std::function<std::int64_t(std::int64_t)>& change) {
     if (node.is_map()) {
         const Node* guid = node.get("guid");
@@ -372,8 +342,6 @@ void for_each_local_ref(Node& node, const std::function<std::int64_t(std::int64_
     }
 }
 
-// Sets the value at one of a prefab instance's property paths, such as "m_LocalPosition.x" or
-// "m_Points.m_Paths.Array.data[0].Array.data[2].y".
 void set_property(Node& body, std::string_view path, std::string_view value,
                   const std::optional<ObjectRef>& reference) {
     Node* node = &body;
@@ -429,8 +397,6 @@ void set_property(Node& body, std::string_view path, std::string_view value,
     }
 }
 
-// The bits of a 32-bit mask written as eight hex digits of little-endian bytes, as Unity writes
-// Physics2DSettings' m_LayerCollisionMatrix.
 std::optional<std::uint32_t> hex_word(std::string_view text) {
     if (text.size() != 8) {
         return std::nullopt;
@@ -457,7 +423,6 @@ std::optional<std::uint32_t> hex_word(std::string_view text) {
     return value;
 }
 
-// Fills the masks from a layer collision matrix: eight hex digits a layer.
 void read_layer_matrix(std::string_view matrix, std::array<std::uint32_t, 32>& masks) {
     for (std::size_t layer = 0; layer < 32 && (layer + 1) * 8 <= matrix.size(); ++layer) {
         if (const auto bits = hex_word(matrix.substr(layer * 8, 8))) {
@@ -466,7 +431,6 @@ void read_layer_matrix(std::string_view matrix, std::array<std::uint32_t, 32>& m
     }
 }
 
-// xxHash64 with a seed of 0, from its specification (XXH64 in Cyan4973's xxHash).
 std::uint64_t xxh64(std::string_view data) {
     constexpr std::uint64_t kP1 = 11400714785074694791ULL;
     constexpr std::uint64_t kP2 = 14029467366897019727ULL;
@@ -525,16 +489,12 @@ std::uint64_t xxh64(std::string_view data) {
     return h;
 }
 
-// The ID Unity gives an object an importer adds to an asset, as a model's mesh: xxHash64 of
-// "Type:<its class>-><its name><index>", read as signed, index counting objects of the same
-// class and name from 0.
 std::int64_t import_id(std::string_view type, std::string_view name, int index) {
     const std::string key =
         "Type:" + std::string(type) + "->" + std::string(name) + std::to_string(index);
     return static_cast<std::int64_t>(xxh64(key));
 }
 
-// --- Input -------------------------------------------------------------------------------------
 
 json::Value key_binding(std::string_view key, bool physical) {
     json::Value binding;
@@ -543,7 +503,6 @@ json::Value key_binding(std::string_view key, bool physical) {
     return binding;
 }
 
-// The key names project.json takes for keys both input systems name the same way.
 std::string common_key(std::string_view name) {
     if (name.size() == 1 && name[0] >= 'a' && name[0] <= 'z') {
         return {static_cast<char>(name[0] - 'a' + 'A')};
@@ -560,8 +519,6 @@ std::string common_key(std::string_view name) {
     return {};
 }
 
-// A key or button of the old Input Manager's axes, by the names it takes ("left", "space",
-// "mouse 0", "joystick button 1", "[5]").
 json::Value input_manager_binding(std::string_view name, std::string& why) {
     if (const std::string key = common_key(name); !key.empty()) {
         return key_binding(key, false);
@@ -633,7 +590,6 @@ json::Value input_manager_binding(std::string_view name, std::string& why) {
         }
     }
     if (name.starts_with("joystick ")) {
-        // "joystick button 0", or "joystick 2 button 0" for the second gamepad.
         std::string_view rest = name.substr(9);
         std::int64_t device = -1;
         if (const auto space = rest.find(' '); space != std::string_view::npos && rest[0] != 'b') {
@@ -658,8 +614,6 @@ json::Value input_manager_binding(std::string_view name, std::string& why) {
     return nullptr;
 }
 
-// A control of the Input System, by its path ("<Keyboard>/space", "<Gamepad>/leftStick/up"),
-// as a binding, or null with why.
 json::Value control_binding(std::string_view path, std::string& why) {
     std::string device;
     std::string control;
@@ -758,7 +712,6 @@ json::Value control_binding(std::string_view path, std::string& why) {
         return nullptr;
     }
     if (device == "Touchscreen" || device == "Pointer" || device == "Pen") {
-        // Taps and presses: touches press the left mouse button.
         if (control.ends_with("press") || control.ends_with("tap") || control == "tip") {
             return mouse_binding("left");
         }
@@ -818,7 +771,6 @@ json::Value control_binding(std::string_view path, std::string& why) {
     return nullptr;
 }
 
-// --- Scripts -----------------------------------------------------------------------------------
 
 std::string trim_text(std::string_view text) {
     const auto first = text.find_first_not_of(" \t\r");
@@ -829,7 +781,6 @@ std::string trim_text(std::string_view text) {
     return std::string(text.substr(first, last - first + 1));
 }
 
-// What a C# file declares, from its lines: its classes, serialized fields and methods.
 struct ScriptOutline {
     std::vector<std::string> classes;
     std::vector<std::string> fields;
@@ -865,7 +816,6 @@ ScriptOutline outline_csharp(std::string_view text) {
         }
         bool serialized = serialize_next;
         serialize_next = false;
-        // Attributes in brackets before the declaration.
         while (line.starts_with("[")) {
             const auto close = line.find(']');
             if (close == std::string::npos) {
@@ -933,7 +883,6 @@ ScriptOutline outline_csharp(std::string_view text) {
             while (name_start > 0 && is_identifier_char(line[name_start - 1])) {
                 --name_start;
             }
-            // A method has a return type or modifier before its name.
             if (name_start == 0 || name_start == name_end) {
                 continue;
             }
@@ -946,7 +895,6 @@ ScriptOutline outline_csharp(std::string_view text) {
     return outline;
 }
 
-// --- The importer ------------------------------------------------------------------------------
 
 class UnityImporter {
 public:
@@ -997,7 +945,7 @@ public:
             }
         }
         for (const TileSetOut& set : tile_sets_) {
-            write_tile_set(set); // with the physics a later tile map gave it
+            write_tile_set(set);
         }
         convert_unused_animation();
         json::Value project = convert_project(existing.project);
@@ -1010,10 +958,9 @@ public:
     }
 
 private:
-    // --- Files and assets ---
 
     struct Asset {
-        std::string path; // relative to the Unity project's folder, such as "Assets/a.png"
+        std::string path;
         Node meta;
     };
 
@@ -1025,7 +972,6 @@ private:
         return prefix_ + std::string(path);
     }
 
-    // Keeps only what validates, reporting the rest, so one bad value can't stop a file.
     template <typename Validate>
     void keep_valid(json::Value& doc, const std::string& path, Validate validate) {
         world::upgrade_scene(doc);
@@ -1048,7 +994,6 @@ private:
         }
     }
 
-    // Learns each asset's GUID from its .meta file.
     void read_metas() {
         const std::set<std::string> listed(files_.begin(), files_.end());
         for (const std::string& file : files_) {
@@ -1078,7 +1023,6 @@ private:
         return it != assets_by_guid_.end() ? &it->second : nullptr;
     }
 
-    // An object of a project settings file, by its type.
     std::optional<Node> settings(std::string_view file, std::string_view type) {
         auto text = platform::read_file(source_ + "ProjectSettings/" + std::string(file));
         if (!text) {
@@ -1108,9 +1052,6 @@ private:
             height != nullptr && height->number()) {
             window_height_ = *height->number();
         }
-        // The units: the pixels per unit most of the project's sprites use. Sprites saved as
-        // assets of their own, as projects recovered from games have them, carry theirs; the
-        // textures they draw from keep the default.
         std::map<double, int> ppus;
         std::set<std::string> drawn_from;
         for (const auto& [guid, asset] : assets_by_guid_) {
@@ -1214,19 +1155,18 @@ private:
         }
     }
 
-    // Copies an asset, or notes one that can't come along.
     void take_file(const std::string& file) {
         const std::string extension = extension_of(file);
         if (extension == ".meta" || extension == ".unity" || extension == ".prefab" ||
             extension == ".anim" || extension == ".controller" ||
             extension == ".overridecontroller" || extension == ".mixer" || extension == ".mat" ||
             extension == ".physicMaterial" || extension == ".physicsMaterial") {
-            return; // converted with what uses them
+            return;
         }
         const bool editor = file.find("/Editor/") != std::string::npos;
         if (extension == ".cs") {
             if (editor) {
-                return; // editor tools, not part of the game
+                return;
             }
             if (copy_assets_) {
                 copy(file);
@@ -1276,37 +1216,34 @@ private:
         }
     }
 
-    // --- Textures and sprites ---
 
     using Outline = std::vector<std::array<double, 2>>;
 
     struct Sprite {
-        std::string texture;            // its texture's path in the destination
-        std::string name;               // the sprite's, or the texture's for a single sprite
-        std::array<double, 4> region{}; // x, y, width and height in pixels, from the top left
-        bool whole = true;              // the whole texture
+        std::string texture;
+        std::string name;
+        std::array<double, 4> region{};
+        bool whole = true;
         double width = 0.0;
         double height = 0.0;
-        double pivot_x = 0.5; // from the bottom left, as a fraction of the size, as Unity's
+        double pivot_x = 0.5;
         double pivot_y = 0.5;
         double ppu = 100.0;
-        std::array<double, 4> border{}; // pixels kept at their size when sliced: left, bottom,
-                                        // right and top, as Unity's x, y, z and w
+        std::array<double, 4> border{};
         std::string filter;
-        std::string normal_map; // its texture's normal map's path in the destination, if any
-        // Its physics shape: outlines in pixels around the middle of its rect, y up.
+        std::string normal_map;
         std::vector<Outline> shape;
-        bool fallback_shape = true; // Unity makes one from the alpha when it has none
+        bool fallback_shape = true;
     };
 
     struct Texture {
         bool ok = false;
         std::string why;
-        std::string path; // in the Unity project
+        std::string path;
         int width = 0;
         int height = 0;
-        std::map<std::int64_t, Sprite> sprites; // by file ID
-        Sprite base;                            // the settings its sprites start from
+        std::map<std::int64_t, Sprite> sprites;
+        Sprite base;
     };
 
     static std::vector<Outline> outlines(const Node* node) {
@@ -1378,8 +1315,6 @@ private:
         base.filter =
             importer->integer_at("textureSettings.filterMode", 1) == 0 ? "nearest" : "linear";
         base.fallback_shape = importer->flag_at("spriteGenerateFallbackPhysicsShape", true);
-        // A secondary texture named _NormalMap is the sprites' normal map, laid out as the
-        // texture.
         if (const Node* secondary = importer->path("spriteSheet.secondaryTextures")) {
             for (const Node& entry : secondary->items) {
                 const auto ref = ref_at(entry, "texture");
@@ -1393,8 +1328,6 @@ private:
         out.base = base;
         const Node* sheet = importer->path("spriteSheet.sprites");
         if (importer->integer_at("spriteMode", 1) == 2 && sheet != nullptr) {
-            // Each sprite's file ID: its internalID, or (before Unity 2019.3) the ID its name has
-            // in fileIDToRecycleName.
             std::map<std::string, std::int64_t> ids;
             if (const Node* table = importer->get("internalIDToNameTable")) {
                 for (const Node& entry : table->items) {
@@ -1420,7 +1353,6 @@ private:
                 const double y = entry.number_at("rect.y");
                 sprite.width = entry.number_at("rect.width");
                 sprite.height = entry.number_at("rect.height");
-                // Unity's rects go up from the bottom of the texture.
                 sprite.region = {x, static_cast<double>(height) - y - sprite.height, sprite.width,
                                  sprite.height};
                 sprite.whole = false;
@@ -1453,9 +1385,6 @@ private:
         return out;
     }
 
-    // A sprite saved as an asset of its own, a .asset file holding a Sprite, as projects
-    // recovered from games have them: its rect, pivot and physics shape on the texture its render
-    // data draws from.
     void sprite_asset(Texture& out, const Asset& asset) {
         auto text = platform::read_file(source_ + asset.path);
         auto objects =
@@ -1480,7 +1409,6 @@ private:
             out.why = asset.path + ": " + source.why;
             return;
         }
-        // Unity's SpriteSettings: packed, packing mode (0 tight) and rotation in an atlas.
         const std::int64_t settings = body.integer_at("m_RD.settingsRaw", 0);
         if ((settings & 1) != 0 && ((settings >> 2) & 0xF) != 0) {
             out.why = asset.path + ": a sprite turned in its atlas";
@@ -1495,8 +1423,6 @@ private:
         sprite.name = body.string_at("m_Name");
         const double rect_width = body.number_at("m_Rect.width");
         const double rect_height = body.number_at("m_Rect.height");
-        // Where its pixels are on the texture, which is an atlas's when it was packed into one,
-        // and how far that is inside its rect when transparent edges were trimmed.
         const double x = body.number_at("m_RD.textureRect.x", body.number_at("m_Rect.x"));
         const double y = body.number_at("m_RD.textureRect.y", body.number_at("m_Rect.y"));
         sprite.width = body.number_at("m_RD.textureRect.width", rect_width);
@@ -1521,8 +1447,6 @@ private:
         const double pivot_y = (body.number_at("m_Pivot.y", 0.5) * rect_height) - offset_y;
         sprite.pivot_x = pivot_x / sprite.width;
         sprite.pivot_y = pivot_y / sprite.height;
-        // Its physics shape is in units around the pivot; the sprite's outlines are in pixels
-        // around the middle of its rect.
         sprite.shape.clear();
         for (Outline outline : outlines(body.get("m_PhysicsShape"))) {
             for (auto& point : outline) {
@@ -1552,7 +1476,6 @@ private:
         return &it->second;
     }
 
-    // --- Physics materials ---
 
     struct Material {
         double friction = kDefaultFriction;
@@ -1569,7 +1492,6 @@ private:
                 if (auto objects = unity::parse_file(text.value()); objects) {
                     for (const Object& object : objects.value()) {
                         if (object.type == "PhysicsMaterial2D") {
-                            // Box2D clamps bounciness to 1, and so does SlashEngine.
                             material.friction =
                                 std::max(0.0, object.body.number_at("friction", kDefaultFriction));
                             material.bounce =
@@ -1583,9 +1505,7 @@ private:
         return material;
     }
 
-    // --- Audio mixers ---
 
-    // A .mixer file: its objects by ID and its start snapshot's values.
     struct MixerFile {
         std::string path;
         std::string guid;
@@ -1593,7 +1513,7 @@ private:
         std::vector<Object> objects;
         std::map<std::int64_t, const Object*> by_id;
         const Object* controller = nullptr;
-        std::map<std::string, double> values; // by parameter GUID
+        std::map<std::string, double> values;
         int groups = 0;
 
         [[nodiscard]] const Object* find(std::int64_t id, int class_id) const {
@@ -1606,7 +1526,6 @@ private:
         }
     };
 
-    // A mixer group as the bus it becomes.
     struct GroupBus {
         const MixerFile* mixer = nullptr;
         const Object* group = nullptr;
@@ -1614,8 +1533,6 @@ private:
         std::string send;
     };
 
-    // Unity's built-in effects' settings when a snapshot leaves them out, by effect and by
-    // setting name lowercased without spaces or dashes.
     static double effect_default(std::string_view effect, std::string_view setting) {
         static const std::map<std::pair<std::string_view, std::string_view>, double> kDefaults{
             {{"Lowpass", "cutofffreq"}, 5000.0},
@@ -1672,14 +1589,11 @@ private:
 
     static double db_to_linear(double db) { return std::pow(10.0, db / 20.0); }
 
-    // A list's items, or none for a missing node.
     static const std::vector<Node>& items_of(const Node* node) {
         static const std::vector<Node> kNone;
         return node != nullptr ? node->items : kNone;
     }
 
-    // One of Unity's mixer effects as a bus effect, or nullopt with why (empty when the effect
-    // is part of the bus rather than one of its effects).
     std::optional<json::Value> mixer_effect(const MixerFile& mixer, const Node& body,
                                             const std::string& where,
                                             const std::vector<std::string>& sidechains,
@@ -1712,7 +1626,6 @@ private:
                 out["resonance"] = tidy(std::clamp(resonance, 0.0, 1.0));
             }
         } else if (name == "Echo") {
-            // Echoes that each repeat the last one, decay quieter.
             const double delay = setting("delay");
             const double decay = std::clamp(setting("decay") / 100.0, 0.0, 1.0);
             if (delay > 1500.0) {
@@ -1735,7 +1648,6 @@ private:
                 out["tap1_pan"] = 0.0;
             }
         } else if (name == "Distortion") {
-            // Unity's distortion is the engine's waveshape mode.
             out["type"] = "distortion";
             out["mode"] = "waveshape";
             out["drive"] = tidy(std::clamp(setting("level"), 0.0, 1.0));
@@ -1771,7 +1683,6 @@ private:
                 problems_.add("compressor attack above 2 ms", where,
                               "a compressor's attack_us goes up to 2000");
             }
-            // The Duck Volume's ratio may be written as a percentage.
             double ratio = duck ? setting("ratio") : 2.5;
             if (ratio > 10.0) {
                 ratio /= 100.0;
@@ -1793,9 +1704,6 @@ private:
                 }
             }
         } else if (name == "SFX Reverb") {
-            // Freeverb's combs, about 1378 samples long at 44.1 kHz, take decay time T when each
-            // pass keeps 10^(-3 * 0.03125 / T) of the sound; room_size sets that from
-            // 0.7 to 0.98.
             const double decay = std::clamp(setting("decaytime"), 0.1, 20.0);
             const double feedback = std::pow(10.0, -3.0 * 0.03125 / decay);
             out["type"] = "reverb";
@@ -1808,8 +1716,6 @@ private:
                 (setting("reflectdelay") + setting("reverbdelay")) * 1000.0, 20.0, 500.0));
             out["predelay_feedback"] = 0.0;
         } else if (name == "Pitch Shifter") {
-            // Both are Bernsee's phase vocoder: Unity's overlap is the engine's oversampling, from
-            // 4.
             const double overlap = setting("overlap");
             if (overlap < 4.0) {
                 problems_.add("pitch shifter overlap below 4", where,
@@ -1847,11 +1753,8 @@ private:
         return out;
     }
 
-    // Reads the project's .mixer files and writes them as one .bus_layout.json file: the mixer
-    // most groups go through gives Master, each group becomes a bus sending to its parent's, and
-    // the start snapshot gives volumes and effect settings.
     void convert_mixers() {
-        std::map<std::string, std::string> guid_of; // by path
+        std::map<std::string, std::string> guid_of;
         for (const auto& [guid, asset] : assets_by_guid_) {
             guid_of[asset.path] = guid;
         }
@@ -1930,7 +1833,6 @@ private:
         if (mixers.empty()) {
             return;
         }
-        // Master comes from the mixer that outputs nowhere else and has the most groups.
         MixerFile* primary = nullptr;
         for (MixerFile& mixer : mixers) {
             const auto output = ref_at(mixer.controller->body, "m_OutputGroup");
@@ -1944,7 +1846,7 @@ private:
         }
         std::vector<GroupBus> buses;
         std::set<std::string> taken{"Master"};
-        std::map<std::pair<const MixerFile*, std::int64_t>, std::size_t> bus_of; // group: bus
+        std::map<std::pair<const MixerFile*, std::int64_t>, std::size_t> bus_of;
         json::Value groups = json::Object{};
         std::function<void(const MixerFile&, std::int64_t, const std::string&, std::string,
                            const std::string&)>
@@ -1980,7 +1882,6 @@ private:
             return ref ? ref->file_id : 0;
         };
         walk(*primary, master_of(*primary), {}, "Master", {});
-        // The other mixers' Masters send to the group each outputs to, once it has a bus.
         std::vector<MixerFile*> waiting;
         for (MixerFile& mixer : mixers) {
             if (&mixer != primary) {
@@ -2022,14 +1923,13 @@ private:
                 progress = true;
             }
         }
-        for (const MixerFile* mixer : waiting) { // outputs that loop back
+        for (const MixerFile* mixer : waiting) {
             std::string name = mixer->name;
             for (int n = 2; !taken.insert(name).second; ++n) {
                 name = mixer->name + " " + std::to_string(n);
             }
             walk(*mixer, master_of(*mixer), "Master", name, {});
         }
-        // Sends that drive a Duck Volume become its compressor's sidechain; others are reported.
         std::map<const Object*, std::vector<std::string>> sidechains;
         for (const GroupBus& bus : buses) {
             for (const Node& item : items_of(bus.group->body.get("m_Effects"))) {
@@ -2038,7 +1938,7 @@ private:
                     ref ? bus.mixer->find(ref->file_id, kAudioMixerEffect) : nullptr;
                 if (effect == nullptr || effect->body.string_at("m_EffectName") != "Send" ||
                     bus.mixer->value(effect->body.string_at("m_MixLevel"), -80.0) <= -79.99) {
-                    continue; // a send at -80 dB sends nothing
+                    continue;
                 }
                 const auto target = ref_at(effect->body, "m_SendTarget");
                 const Object* to =
@@ -2120,7 +2020,6 @@ private:
         bus_groups_ = std::move(groups);
     }
 
-    // --- Scenes and prefabs, with the prefabs they instance ---
 
     struct Component {
         std::int64_t id = 0;
@@ -2129,36 +2028,31 @@ private:
         Node body;
     };
 
-    // What a UI object's layout group or scroll view sets on it.
     struct UiPlacement {
-        bool placed = false;    // in a container
-        bool vertical = false;  // a column's
-        bool from_rect = false; // a scroll view's content: at least its rect's size
-        bool hidden = false;    // a toggle's checkmark, while off
+        bool placed = false;
+        bool vertical = false;
+        bool from_rect = false;
+        bool hidden = false;
         std::string size_h = "fill";
         std::string size_v = "fill";
-        std::array<double, 2> minimum{-1.0, -1.0}; // -1 for none
+        std::array<double, 2> minimum{-1.0, -1.0};
     };
 
     struct GameObject {
         std::int64_t id = 0;
         Node body;
         std::vector<Component> components;
-        std::int64_t transform = 0; // its Transform's ID
-        std::int64_t father = 0;    // its parent's Transform's ID
+        std::int64_t transform = 0;
+        std::int64_t father = 0;
         int parent = -1;
         std::vector<int> children;
-        int instance = -1;     // the instance that brought it, or -1 for the file's own
-        std::string source_id; // brought: its entity ID in the instanced prefab's scene
-        std::map<std::string, std::string> source_added; // and the entities made for it there
-        std::string entity;                              // its entity ID in this file's scene
-        std::map<std::string, std::string> added; // entities made for it, by what they are for
+        int instance = -1;
+        std::string source_id;
+        std::map<std::string, std::string> source_added;
+        std::string entity;
+        std::map<std::string, std::string> added;
         bool removed = false;
-        // A node of the model the object above it draws, by its name there: no entity of its own
-        // unless something hangs on it, when it becomes one that follows the node (attached).
         std::string node;
-        // UI: whether it becomes a control, the control that draws it when it is part of one,
-        // its rect's size in pixels and its canvas's reference pixels per unit.
         bool ui = false;
         std::string folded;
         std::array<double, 2> rect{};
@@ -2168,8 +2062,6 @@ private:
 
     struct Expanded;
 
-    // A model file instanced as a prefab: one object of the file's own, its top object's and
-    // Transform's IDs in the model, and theirs here.
     struct ModelInstance {
         std::int64_t id = 0;
         std::string guid;
@@ -2177,7 +2069,6 @@ private:
         std::int64_t root_transform = 0;
         std::int64_t object = 0;
         std::int64_t transform = 0;
-        // Its nodes' objects and Transforms: their IDs in the model, and theirs here.
         std::map<std::int64_t, std::int64_t> parts;
     };
 
@@ -2185,28 +2076,26 @@ private:
         std::int64_t id = 0;
         const Expanded* prefab = nullptr;
         int root = -1;
-        std::set<std::string> brings; // the prefab's entities other than its root, by their IDs
+        std::set<std::string> brings;
     };
 
-    // A scene or prefab with the prefabs it instances expanded into it: every object, with the
-    // IDs Unity gives an instance's objects.
     struct Expanded {
         std::string path;
         std::vector<GameObject> objects;
         std::vector<Instance> instances;
         std::vector<ModelInstance> models;
-        std::map<std::int64_t, std::int64_t> aliases; // a stripped object's ID: what it stands for
-        std::map<std::int64_t, int> by_id;            // GameObjects by ID
-        std::map<std::int64_t, std::pair<int, int>> components; // by ID: object, component
+        std::map<std::int64_t, std::int64_t> aliases;
+        std::map<std::int64_t, int> by_id;
+        std::map<std::int64_t, std::pair<int, int>> components;
         std::vector<int> roots;
         int root = -1;
-        std::string scene;              // the converted scene
-        std::set<std::string> entities; // every entity its scene holds
-        std::set<std::string> used;     // the scene's own entity IDs
+        std::string scene;
+        std::set<std::string> entities;
+        std::set<std::string> used;
         bool finished = false;
         bool failed = false;
-        bool three_d = false; // converted as a 3D scene
-        Node render_settings; // a scene's RenderSettings: its sky, ambient light and fog
+        bool three_d = false;
+        Node render_settings;
 
         [[nodiscard]] std::int64_t resolve(std::int64_t id) const {
             const auto it = aliases.find(id);
@@ -2227,8 +2116,6 @@ private:
         return !object.stripped && (!instance || instance->null());
     }
 
-    // Converts a scene or prefab once, with the prefabs it instances first. Returns null if it
-    // can't be read.
     Expanded* convert_file(const std::string& path, int depth) {
         if (const auto done = expanded_.find(path); done != expanded_.end()) {
             if (!done->second->finished) {
@@ -2293,8 +2180,7 @@ private:
                 instantiate(file, object, depth);
             }
         }
-        // A stripped object stands for an object an instance brought.
-        std::set<std::int64_t> fathers; // the Transforms the file's own objects are under
+        std::set<std::int64_t> fathers;
         for (const Object& object : objects) {
             if (object.class_id == kTransform && is_own(object)) {
                 fathers.insert(object.body.integer_at("m_Father.fileID", 0));
@@ -2316,8 +2202,6 @@ private:
                 if (model.id != instance->file_id) {
                     continue;
                 }
-                // A node's object or Transform stands for its own; what is under one hangs on
-                // the node. One the model hasn't stands for the model's top object.
                 if (const auto part = model.parts.find(source->file_id);
                     part != model.parts.end()) {
                     file.aliases[object.file_id] = part->second;
@@ -2357,7 +2241,7 @@ private:
             }
             const auto owner = ref_at(object.body, "m_GameObject");
             if (!owner || owner->null()) {
-                continue; // a scene's settings
+                continue;
             }
             const auto at = file.by_id.find(file.resolve(owner->file_id));
             if (at == file.by_id.end()) {
@@ -2370,7 +2254,6 @@ private:
                           .type = object.type,
                           .body = object.body});
         }
-        // References to stripped objects name what they stand for.
         const auto resolve = [&](std::int64_t id) { return file.resolve(id); };
         for (GameObject& go : file.objects) {
             for_each_local_ref(go.body, resolve);
@@ -2378,7 +2261,6 @@ private:
                 for_each_local_ref(component.body, resolve);
             }
         }
-        // Roots name a stripped Transform or, since Unity 2022, an instance itself.
         for (std::int64_t& id : root_order) {
             id = file.resolve(id);
             for (const Instance& instance : file.instances) {
@@ -2464,8 +2346,6 @@ private:
             }
         }
         file.instances.push_back(std::move(instance));
-        // The instance's root goes under the transform the instance names, which its Transform
-        // then says, so files that instance this one keep it there.
         GameObject& root =
             file.objects[static_cast<std::size_t>(base) + static_cast<std::size_t>(prefab->root)];
         const auto parent = ref_at(object.body, "m_Modification.m_TransformParent");
@@ -2519,11 +2399,6 @@ private:
         }
     }
 
-    // A model file instanced as a prefab becomes one object of the file's own, with a Transform
-    // and a ModelInstance naming the model, which a MeshInstance3D draws whole. Each of the
-    // model's nodes gets an object too, with the Transform Unity gives it, so overrides and
-    // objects under it find it: it poses the model's node, and becomes an entity only when
-    // something hangs on it.
     void instantiate_model(Expanded& file, const Object& object, const Asset& asset) {
         const std::string where = file.path + ": instance of " + asset.path;
         ModelInstance model;
@@ -2532,7 +2407,6 @@ private:
         const Node* modifications = object.body.path("m_Modification.m_Modifications");
         const std::vector<Node> none;
         const std::vector<Node>& changes = modifications != nullptr ? modifications->items : none;
-        // Its top object and Transform: the IDs Unity gives them, else the ones overrides name.
         std::set<std::int64_t> objects;
         std::set<std::int64_t> transforms;
         for (const Node& change : changes) {
@@ -2555,7 +2429,6 @@ private:
                     return id;
                 }
             }
-            // A model's meta names its objects' IDs, its top one "//RootNode".
             if (const Node* table = asset.meta.path("ModelImporter.internalIDToNameTable")) {
                 for (const Node& entry : table->items) {
                     const Node* first = entry.get("first");
@@ -2573,7 +2446,6 @@ private:
         model.root_transform = root(kModelRootTransforms, transforms, "4");
         std::set<std::int64_t> animators(kModelRootAnimators.begin(), kModelRootAnimators.end());
         animators.insert(root(kModelRootAnimators, {}, "95"));
-        // The Animator a scene gives the model's top object; no type for none.
         Component animator;
         model.object = remap(model.id, model.root_object);
         model.transform = remap(model.id, model.root_transform);
@@ -2595,12 +2467,10 @@ private:
         if (const auto parent = ref_at(object.body, "m_Modification.m_TransformParent")) {
             father.file_id = parent->file_id;
         }
-        // The model's nodes, under the top object; a top node Unity makes the top object places
-        // it.
         const scene3d::Model* loaded =
             extension_of(asset.path) != ".blend" ? model_file(asset, where) : nullptr;
         std::vector<GameObject> parts;
-        std::map<std::int64_t, Node*> bodies; // by ID in the model
+        std::map<std::int64_t, Node*> bodies;
         if (loaded != nullptr) {
             const double scale = asset.meta.number_at("ModelImporter.meshes.globalScale", 1.0);
             const int top = collapsed_top(asset, *loaded);
@@ -2656,7 +2526,6 @@ private:
             } else if (target->file_id == model.root_transform) {
                 set_property(transform.body, path, change.string_at("value"), reference);
             } else if (animators.contains(target->file_id)) {
-                // Its Animator, as a scene sets its controller.
                 if (animator.type.empty()) {
                     animator = Component{.id = remap(model.id, target->file_id),
                                          .class_id = kAnimator,
@@ -2671,7 +2540,6 @@ private:
                               "a model draws as its file has it; " + path + " isn't changed");
             }
         }
-        // Materials the model's import settings put in place of its own.
         add_external_materials(asset, materials);
         set_node(instance.body, "m_Materials", std::move(materials));
         if (object.body.path("m_Modification.m_RemovedComponents") != nullptr &&
@@ -2693,7 +2561,6 @@ private:
         file.models.push_back(std::move(model));
     }
 
-    // Materials a model's import settings put in place of its own.
     static void add_external_materials(const Asset& asset, Node& materials) {
         if (const Node* remapped = asset.meta.path("ModelImporter.externalObjects")) {
             for (const Node& entry : remapped->items) {
@@ -2706,13 +2573,10 @@ private:
         }
     }
 
-    // A node's name in its model's file, by which Unity names its object.
     static const std::string& file_name_of(const scene3d::ModelNode& node) {
         return node.file_name.empty() ? node.name : node.file_name;
     }
 
-    // A node's place in its parent as Unity has it, in a Transform's fields: mirrored in x, and
-    // moved as far as the model's import scale says.
     static Node unity_place(const scene3d::ModelNode& node, double scale) {
         const auto number = [](double value) {
             return scalar_node(json::write(json::Value(tidy_number(value)), json::Style::Compact));
@@ -2729,8 +2593,6 @@ private:
                          {"m_LocalScale", xyz(node.scale.x, node.scale.y, node.scale.z)}});
     }
 
-    // The node Unity makes a model's top object: its one top node, unless its import settings
-    // preserve its hierarchy; -1 when the top object is Unity's own.
     static int collapsed_top(const Asset& asset, const scene3d::Model& model) {
         if (asset.meta.flag_at("ModelImporter.meshes.preserveHierarchy", false)) {
             return -1;
@@ -2747,9 +2609,6 @@ private:
         return top;
     }
 
-    // The IDs Unity gives each node's object and Transform in a model: those the import settings
-    // name (fileIDToRecycleName before Unity 2019.3, internalIDToNameTable since), else the hash
-    // of the node's name, counting nodes of the same name, as for its meshes.
     struct NodeIds {
         std::vector<std::int64_t> objects;
         std::vector<std::int64_t> transforms;
@@ -2767,7 +2626,6 @@ private:
             ids.objects[i] = import_id("GameObject", name, n);
             ids.transforms[i] = import_id("Transform", name, n);
         }
-        // An ID the settings give a name goes to the first node of that name not given one yet.
         std::set<std::size_t> objects_named;
         std::set<std::size_t> transforms_named;
         const auto name_id = [&](int class_id, std::string_view name, std::int64_t id) {
@@ -2807,15 +2665,10 @@ private:
         return ids;
     }
 
-    // Whether an object is named as a model's node is.
     static bool names_node(const GameObject& go, const scene3d::ModelNode& node) {
         return go.body.string_at("m_Name") == file_name_of(node);
     }
 
-    // Unpacked instances of models: objects named as a model's nodes, one with a
-    // SkinnedMeshRenderer drawing one of its meshes. Each folds back into an instance of the
-    // model, which draws whole: its top object gets a ModelInstance and the others become its
-    // nodes, posing them where they are.
     void fold_models(Expanded& file) {
         for (std::size_t i = 0; i < file.objects.size(); ++i) {
             const GameObject& go = file.objects[i];
@@ -2852,7 +2705,6 @@ private:
                           asset.path + " has no mesh with the ID " + std::to_string(mesh_id));
             return;
         }
-        // Up from the object as many objects as its node is deep: the instance's top object.
         const auto node_at = [&](int n) -> const scene3d::ModelNode& {
             return model->nodes[static_cast<std::size_t>(n)];
         };
@@ -2880,8 +2732,6 @@ private:
         if (!root.node.empty() || root.instance >= 0 || !go_model_guid(root).empty()) {
             return;
         }
-        // The objects under it named as the nodes under its node, with the materials their
-        // renderers draw in place of the model's own.
         const std::string guid = asset.meta.string_at("guid");
         Node materials = seq_node();
         std::vector<bool> found(model->nodes.size());
@@ -2933,8 +2783,6 @@ private:
                                         {"m_Materials", std::move(materials)}})});
     }
 
-    // Whether a model's node has something on it, so that it becomes an entity following the
-    // node: a component the model doesn't make, or an object under it that isn't the model's.
     static bool attached(const Expanded& file, int index) {
         const GameObject& go = file.objects[static_cast<std::size_t>(index)];
         if (go.node.empty() || go.removed) {
@@ -2948,7 +2796,6 @@ private:
                });
     }
 
-    // The components Unity's model importer gives a model's nodes, which draw with the model.
     static bool model_made(int class_id) {
         return class_id == kTransform || class_id == kMeshFilter || class_id == kMeshRenderer ||
                class_id == kSkinnedMeshRenderer;
@@ -2962,7 +2809,6 @@ private:
         }
     }
 
-    // Each object's parent and children from their Transforms, and the file's top objects.
     void build_hierarchy(Expanded& file, const std::vector<std::int64_t>& root_order) {
         std::map<std::int64_t, int> by_transform;
         for (std::size_t i = 0; i < file.objects.size(); ++i) {
@@ -3003,7 +2849,6 @@ private:
                 tops.push_back(static_cast<int>(i));
             }
         }
-        // Children in the order their parent's Transform lists them.
         for (GameObject& go : file.objects) {
             const Component* transform = transform_of(go);
             if (transform == nullptr) {
@@ -3039,7 +2884,6 @@ private:
                 file.roots.push_back(top);
             }
         }
-        // Removed objects still get entity IDs, to write their nulls.
         for (const int top : tops) {
             if (file.objects[static_cast<std::size_t>(top)].removed) {
                 file.roots.push_back(top);
@@ -3077,13 +2921,13 @@ private:
             const Instance* instance =
                 go.instance >= 0 ? &file.instances[static_cast<std::size_t>(go.instance)] : nullptr;
             if (!go.node.empty() && !attached(file, index)) {
-                go.entity.clear(); // a model's node, which its model draws
+                go.entity.clear();
             } else if (instance != nullptr && instance->root != index && !go.source_id.empty()) {
                 go.entity = file.objects[static_cast<std::size_t>(instance->root)].entity + "/" +
                             go.source_id;
             } else {
                 const std::string base = snake_case(go.body.string_at("m_Name"));
-                int up = go.parent; // the nearest object above it with an entity
+                int up = go.parent;
                 while (up >= 0 && file.objects[static_cast<std::size_t>(up)].entity.empty()) {
                     up = file.objects[static_cast<std::size_t>(up)].parent;
                 }
@@ -3103,7 +2947,6 @@ private:
         }
     }
 
-    // The path of names from the top, for reports.
     static std::string object_path(const Expanded& file, int index) {
         std::vector<std::string> names;
         for (int at = index; at >= 0; at = file.objects[static_cast<std::size_t>(at)].parent) {
@@ -3125,9 +2968,7 @@ private:
         return true;
     }
 
-    // --- Converting objects ---
 
-    // A 3D object's place in its parent's space, in the engine's axes: Unity's mirrored in x.
     struct Place3D {
         std::array<double, 3> position{};
         Quaternion rotation{0.0, 0.0, 0.0, 1.0};
@@ -3135,18 +2976,13 @@ private:
         bool visible = true;
     };
 
-    // What one object becomes: its components, and entities made for it by what they are for.
-    // An Animator converts once every object has its entity, since its tracks name objects
-    // under it.
     struct Converted {
         json::Object components;
         std::vector<std::pair<std::string, json::Object>> added;
         const Component* animator = nullptr;
-        std::string children_to; // the added entity that holds the object's children, if one
-        Vec2 child_shift;        // moves the object's children by minus this
-        bool collisions = false; // a script takes collision messages, so its body reports them
-        // 3D: its place, written once its parent is known to be turned or not, and whether it is
-        // turned half a turn about y, as a camera, light or quad is.
+        std::string children_to;
+        Vec2 child_shift;
+        bool collisions = false;
         std::optional<Place3D> place;
         bool turned = false;
     };
@@ -3226,7 +3062,7 @@ private:
                 found_joints.push_back(&component);
                 break;
             case kGrid:
-                break; // read by the tile maps under it
+                break;
             case kTilemap:
                 tiles.tilemap = &component;
                 break;
@@ -3240,7 +3076,6 @@ private:
                 effector = &component;
                 break;
             case kMonoBehaviour: {
-                // A UI component here is outside a Canvas, which mono_behaviour reports.
                 if (const KnownScript* lost = lost_script(component);
                     lost != nullptr && !lost->ui) {
                     problems_.add("component " + std::string(lost->name), ctx.where,
@@ -3254,7 +3089,6 @@ private:
                 } else if (name == "ShadowCaster2D") {
                     shadow_caster(component, ctx, out);
                 } else if (name != "CompositeShadowCaster2D") {
-                    // A composite caster groups the casters under it, which cast on their own.
                     mono_behaviour(component, ctx, out);
                 }
                 break;
@@ -3279,7 +3113,7 @@ private:
             tiles.effector = effector;
             tiles.composite = composite;
             if (tiles.collider != nullptr && colliders.empty()) {
-                tiles.rigidbody = std::exchange(rigidbody, nullptr); // the layer is the body
+                tiles.rigidbody = std::exchange(rigidbody, nullptr);
             }
             tile_map(ctx, tiles, out);
         }
@@ -3289,7 +3123,6 @@ private:
         }
         physics(ctx, rigidbody, colliders, effector, out);
         joints(ctx, found_joints, rigidbody, out);
-        // A body only reports what it touches when asked to.
         if (const auto body = out.components.find("RigidBody2D");
             out.collisions && body != out.components.end()) {
             body->second["contact_monitor"] = true;
@@ -3297,7 +3130,6 @@ private:
         return out;
     }
 
-    // A UI object: a control, with its other components where they convert.
     void convert_ui_object(const Context& ctx, Converted& out) {
         const GameObject& go = ctx.file->objects[static_cast<std::size_t>(ctx.index)];
         UiParts parts;
@@ -3344,8 +3176,6 @@ private:
             }
         }
         ui_object(ctx, parts, out);
-        // A 2D player plays where its entity is; a control has no Transform2D, so it plays as
-        // a plain one.
         if (const auto it = out.components.find("AudioStreamPlayer2D");
             it != out.components.end()) {
             json::Value player = std::move(it->second);
@@ -3407,7 +3237,6 @@ private:
         return {};
     }
 
-    // Unity's angles go counterclockwise with y up; SlashEngine's clockwise with y down.
     static double z_angle(const Node& transform) {
         const double qx = transform.number_at("m_LocalRotation.x");
         const double qy = transform.number_at("m_LocalRotation.y");
@@ -3431,7 +3260,6 @@ private:
         return out;
     }
 
-    // The same as a Transform2D, for working out where things are.
     [[nodiscard]] world::Transform2D local_2d(const Node& transform) const {
         world::Transform2D out;
         out.position = {static_cast<float>(transform.number_at("m_LocalPosition.x") * ppu_),
@@ -3485,8 +3313,6 @@ private:
                 sprite["region"] = json::Array{found->region[0], found->region[1], found->region[2],
                                                found->region[3]};
             }
-            // Unity places a sprite by its pivot and flips it about the pivot; Sprite2D centers
-            // it, then moves it by offset, and flips it in place.
             double x = (0.5 - found->pivot_x) * found->width;
             double y = (found->pivot_y - 0.5) * found->height;
             if (flip_x) {
@@ -3526,9 +3352,6 @@ private:
         if (body.integer_at("m_MaskInteraction", 0) != 0) {
             problems_.add("sprite mask interaction", ctx.where, "sprite masks aren't supported");
         }
-        // Sprite2D passes its z_index, visibility and color to the entities under it, and Unity's
-        // SpriteRenderer doesn't; so an object with children draws its sprite on a child entity of
-        // its own, as does a sprite drawn at another scale than the project's.
         const GameObject& go = ctx.file->objects[static_cast<std::size_t>(ctx.index)];
         const bool scaled = found != nullptr && std::abs(found->ppu - ppu_) > 1e-6;
         const bool parent = std::ranges::any_of(go.children, [&](int child) {
@@ -3614,8 +3437,6 @@ private:
         const double spatial = body.number_at("panLevelCustomCurve.m_Curve.0.value", 0.0);
         std::string kind = "AudioStreamPlayer";
         if (spatial > 0.0 && three_d) {
-            // Unity's logarithmic rolloff is the inverse distance from MinDistance, never
-            // louder than at it.
             kind = "AudioStreamPlayer3D";
             player["unit_size"] = body.number_at("MinDistance", 1.0);
             player["max_db"] = 0.0;
@@ -3650,7 +3471,6 @@ private:
         }
     }
 
-    // A .audio.json file that loops a sound, written once per sound.
     std::string loop_stream(const std::string& path, const std::string& extension) {
         const std::string loop = without_extension(path) + ".loop.audio.json";
         if (loops_written_.insert(loop).second) {
@@ -3667,14 +3487,11 @@ private:
         return loop;
     }
 
-    // The scripts' skeletons, made once the project's files are listed.
     Skeletons& skeletons() {
         SLASH_ASSERT(skeletons_.has_value(), "the skeletons are made before they are used");
         return *skeletons_;
     }
 
-    // The skeleton of a project script, read the first time an object uses it, or nullptr when
-    // it can't be read.
     Skeleton* skeleton_of(const std::string& path) {
         if (Skeleton* found = skeletons().find(path); found != nullptr) {
             return found;
@@ -3692,8 +3509,6 @@ private:
             components_);
     }
 
-    // A script's component on an object's entity: the values its serialized fields have, as the
-    // skeleton's fields take them.
     static json::Value script_component(Script& script, const json::Value& values) {
         json::Value component = json::Object{};
         for (ScriptField& field : script.fields) {
@@ -3710,8 +3525,6 @@ private:
         return component;
     }
 
-    // A field the skeleton took for an object's entity, as what scenes say it holds: the path
-    // of an asset or a prefab, a value of its own (a [Serializable] class) or a number (an enum).
     static void retype(ScriptField& field, const json::Value& value) {
         if (field.kind == FieldKind::Value) {
             return;
@@ -3747,8 +3560,6 @@ private:
         field.init.clear();
     }
 
-    // A value from a Unity scene as the JSON of a skeleton's field of a C++ type: vectors and
-    // colors as lists, flags as booleans, objects as their entities' IDs.
     static json::Value field_value(const std::string& type, const std::string& comment,
                                    const json::Value& value) {
         if (type.starts_with("std::vector<")) {
@@ -3768,7 +3579,7 @@ private:
             return value.as_double() != 0.0;
         }
         if ((type == "float" || type == "double") && value.is_number()) {
-            return value.as_double(); // YAML writes 4 for 4.0
+            return value.as_double();
         }
         if (type == "entt::entity") {
             if (!value.is_string()) {
@@ -3776,15 +3587,15 @@ private:
             }
             std::string id = value.as_string();
             if (const std::size_t hash = id.find('#'); hash != std::string::npos) {
-                id.resize(hash); // the object a component is on
+                id.resize(hash);
             }
             return id;
         }
         if (type == "std::string" && (value.is_number() || value.is_bool())) {
-            return json::write(value); // YAML wrote the text without quotes
+            return json::write(value);
         }
         if (type == "int" && value.is_object()) {
-            const json::Value* bits = value.find("m_Bits"); // a LayerMask
+            const json::Value* bits = value.find("m_Bits");
             return bits != nullptr ? *bits : json::Value(nullptr);
         }
         static const std::map<std::string, std::size_t, std::less<>> kSizes{{"slash::Vec2", 2},
@@ -3862,7 +3673,6 @@ private:
                 }
             }
         }
-        // Unity 6 writes a package script's class as "Assembly::Namespace.Class".
         std::string name = body.string_at("m_EditorClassIdentifier");
         if (const auto colons = name.rfind("::"); colons != std::string::npos) {
             name = name.substr(colons + 2);
@@ -3879,8 +3689,6 @@ private:
                           ") isn't in the project's Assets folder");
     }
 
-    // A script's serialized value as JSON: numbers and strings as they read, references to
-    // objects as entity IDs and to assets as their paths.
     json::Value convert_value(const Node& node, const Expanded& file) {
         if (node.is_seq()) {
             json::Array items;
@@ -3924,8 +3732,6 @@ private:
         return node.text;
     }
 
-    // An object of the file as its entity ID, "entity#Component" for a component other than a
-    // Transform, or null.
     static json::Value entity_ref(const Expanded& file, std::int64_t id) {
         if (const auto go = file.by_id.find(id); go != file.by_id.end()) {
             return file.objects[static_cast<std::size_t>(go->second)].entity;
@@ -3941,10 +3747,9 @@ private:
         return nullptr;
     }
 
-    // --- Physics ---
 
     struct Piece {
-        std::string component; // "CollisionShape2D" or "CollisionPolygon2D"
+        std::string component;
         json::Value fields;
         bool trigger = false;
     };
@@ -4050,7 +3855,6 @@ private:
         return pieces;
     }
 
-    // The nearest object above that has a Rigidbody2D, and how many levels up it is.
     [[nodiscard]] std::pair<int, int> body_above(const Expanded& file, int index) const {
         int levels = 0;
         for (int at = file.objects[static_cast<std::size_t>(index)].parent; at >= 0;
@@ -4110,7 +3914,6 @@ private:
                 fields["bounce"] = material.bounce;
             }
         };
-        // The body this object becomes, if any.
         std::string body_type;
         if (rigidbody != nullptr) {
             const Node& rb = rigidbody->body;
@@ -4156,7 +3959,7 @@ private:
         } else if (!solid.empty()) {
             const auto [above, levels] = body_above(*ctx.file, ctx.index);
             if (above < 0) {
-                body_type = "StaticBody2D"; // a collider with no Rigidbody2D is static
+                body_type = "StaticBody2D";
             } else if (levels > 1) {
                 body_type = "AnimatableBody2D";
                 problems_.add("collider two or more levels under its Rigidbody2D", ctx.where,
@@ -4176,7 +3979,6 @@ private:
             solid = std::move(triggers);
             triggers.clear();
         }
-        // The first shape and the first polygon on the object, the rest on child entities.
         const bool has_body = !body_type.empty();
         bool shape_taken = false;
         bool polygon_taken = false;
@@ -4200,7 +4002,6 @@ private:
             added[piece.component] = std::move(piece.fields);
             out.added.emplace_back("shape_" + std::to_string(++extra), std::move(added));
         }
-        // Triggers on a body: a Zone2D child entity, apart from the body's own.
         int trigger_count = 0;
         for (Piece& piece : triggers) {
             json::Object added;
@@ -4218,27 +4019,17 @@ private:
 
     using Color = std::array<double, 4>;
 
-    // --- 2D lights ---
 
-    // URP's 2D lights shade with an AmbientTint2D for the global light and a PointLight2D in add
-    // mode for each other light: what they light gets its color times the
-    // ambient color plus each light's color, energy and texture there. Each light's shape and
-    // falloff become its texture, white with the light's strength in its alpha.
     static constexpr std::uint32_t kLightTextureSize = 256;
 
-    // How strong a 2D light is at an attenuation t, from 1 where it is full to 0 where it stops,
-    // as URP's falloff curve: t raised to a power the falloff strength sets, 1 at the default
-    // strength of 0.5. Higher strengths dim the light sooner, softening its edge.
     static double falloff(double t, double strength) {
         const double base = 0.25 + (std::clamp(strength, 0.0, 1.0) / 2.0);
         if (base == 0.5) {
-            return std::clamp(t, 0.0, 1.0); // linear, and the same everywhere without libm
+            return std::clamp(t, 0.0, 1.0);
         }
         return std::pow(std::clamp(t, 0.0, 1.0), std::log(1.0 - base) / std::log(base));
     }
 
-    // Writes a light texture once: white, each pixel's alpha what alpha gives for the pixel's
-    // middle.
     void add_light_texture(const std::string& path, std::uint32_t width, std::uint32_t height,
                            const std::function<double(double x, double y)>& alpha) {
         if (!light_textures_.insert(path).second) {
@@ -4261,9 +4052,6 @@ private:
         }
     }
 
-    // A spot light's texture, its outer radius half the texture's size: full inside the inner
-    // radius (a share of the outer) and the cone's inner angle, gone past the outer radius and
-    // angle, the cone pointing up as Unity's points along the object's y axis.
     std::string spot_texture(double inner, double inner_angle, double outer_angle,
                              double strength) {
         const auto percent = [](double value) {
@@ -4319,13 +4107,10 @@ private:
 
     struct LightTexture {
         std::string path;
-        double scale = 1.0;             // the texture's pixels per light pixel
-        std::array<double, 2> middle{}; // the middle of what it covers, in pixels
+        double scale = 1.0;
+        std::array<double, 2> middle{};
     };
 
-    // A freeform light's texture: full inside its polygon (in pixels), fading over falloff_size
-    // pixels outside it. Named by a hash of its shape, so a prefab's light and its instances' share
-    // one.
     LightTexture freeform_texture(const std::vector<std::array<double, 2>>& polygon,
                                   double falloff_size, double strength) {
         double left = std::numeric_limits<double>::max();
@@ -4401,7 +4186,6 @@ private:
         return out;
     }
 
-    // A sprite light's texture: the sprite's own texture, or its part of a sheet cut out once.
     std::optional<std::string> cookie_texture(const ObjectRef& ref, const Sprite& sprite,
                                               const std::string& where) {
         if (sprite.whole) {
@@ -4451,8 +4235,6 @@ private:
         return std::nullopt;
     }
 
-    // The sorting layers a light names, by their ranks from the default layer; every layer when
-    // it names none in a list it doesn't have.
     std::vector<int> sorting_ranks(const Node* layers) const {
         std::vector<std::uint32_t> ids;
         if (layers != nullptr && layers->is_seq()) {
@@ -4483,7 +4265,6 @@ private:
         return ranks;
     }
 
-    // The z indices a light's sorting layers' sprites have, or nullopt when it lights none.
     std::optional<std::pair<int, int>> light_z_range(const Node& body, const std::string& where) {
         const std::vector<int> ranks = sorting_ranks(body.get("m_ApplyToSortingLayers"));
         if (ranks.empty()) {
@@ -4499,11 +4280,8 @@ private:
             std::clamp((ranks.back() * sorting_step_) + limit, -kMaxZIndex, kMaxZIndex)};
     }
 
-    // A Light2D of URP's 2D renderer: a global light as the scene's CanvasModulate, a spot,
-    // freeform or sprite light as a PointLight2D through a texture of its shape.
     void light_2d(const Component& component, const Context& ctx, Converted& out) {
         const Node& body = component.body;
-        // Lights saved before Unity versioned them keep a few settings in older fields.
         const std::int64_t version = body.integer_at("m_ComponentVersion", 0);
         const std::int64_t type = body.integer_at("m_LightType", 3);
         bool enabled = body.flag_at("m_Enabled", true) && ctx.active;
@@ -4575,7 +4353,6 @@ private:
             if (!path) {
                 return;
             }
-            // Unity draws the sprite at its size in units, its pivot on the light.
             const double scale = ppu_ / found->ppu;
             light["texture"] = *path;
             light["texture_scale"] = tidy(scale);
@@ -4645,7 +4422,6 @@ private:
             out.components["PointLight2D"] = std::move(light);
             return;
         }
-        // An entity has one light; more on the object go on entities under it.
         const auto lights = std::ranges::count_if(
             out.added, [](const auto& added) { return added.first.starts_with("light_"); });
         json::Object added;
@@ -4654,7 +4430,6 @@ private:
         out.added.emplace_back("light_" + std::to_string(lights + 2), std::move(added));
     }
 
-    // A global light lights everything the same, as the scene's CanvasModulate does, up to white.
     void global_light(const Node& body, const Color& color, double intensity, bool enabled,
                       const Context& ctx, Converted& out) {
         if (!enabled) {
@@ -4689,8 +4464,6 @@ private:
         out.components["CanvasModulate"] = std::move(modulate);
     }
 
-    // A ShadowCaster2D as an Occluder2D: its own shape, or the shape of the collider or
-    // sprite it takes its shape from.
     void shadow_caster(const Component& component, const Context& ctx, Converted& out) {
         const Node& body = component.body;
         if (!body.flag_at("m_Enabled", true)) {
@@ -4701,7 +4474,7 @@ private:
         if (const Node* option = body.get("m_CastingOption"); option != nullptr) {
             const std::int64_t casting = option->integer().value_or(1);
             if (casting == 3) {
-                return; // casts no shadow
+                return;
             }
             if (casting == 0) {
                 problems_.add("ShadowCaster2D that shadows only itself", ctx.where,
@@ -4711,7 +4484,7 @@ private:
         } else if (!body.flag_at("m_CastsShadows", true)) {
             return;
         }
-        std::vector<std::pair<Outline, bool>> outlines; // in pixels, y down; closed or not
+        std::vector<std::pair<Outline, bool>> outlines;
         const std::int64_t source = body.integer_at("m_ShadowCastingSource", -1);
         if (source == 0) {
             return;
@@ -4762,8 +4535,6 @@ private:
         }
     }
 
-    // The outlines of the collider or sprite a shadow caster takes its shape from, in pixels with
-    // y down, each closed or not.
     std::vector<std::pair<Outline, bool>> provider_outlines(const Component& provider,
                                                             const std::string& where) {
         const Node& body = provider.body;
@@ -4772,7 +4543,6 @@ private:
         const auto point = [&](double x, double y) {
             return std::array<double, 2>{(x + ox) * ppu_, -(y + oy) * ppu_};
         };
-        // A circle's or capsule's round end, from one angle to another, in radians.
         const auto arc = [&](Outline& points, double cx, double cy, double radius, double from,
                              double to, int steps) {
             for (int i = 0; i <= steps; ++i) {
@@ -4846,7 +4616,6 @@ private:
                               why.empty() ? "the SpriteRenderer has no sprite" : why);
                 break;
             }
-            // Its physics shape, around the middle of its rect; or the rect.
             const double scale = ppu_ / found->ppu;
             const double mx = (0.5 - found->pivot_x) * found->width;
             const double my = (0.5 - found->pivot_y) * found->height;
@@ -4878,7 +4647,6 @@ private:
         return out;
     }
 
-    // --- UI ---
 
     static Color color_at(const Node& body, std::string_view key, Color fallback = {1, 1, 1, 1}) {
         const Node* node = body.path(key);
@@ -4889,7 +4657,6 @@ private:
                 node->number_at("b", fallback[2]), node->number_at("a", fallback[3])};
     }
 
-    // Two colors multiplied, the second scaled, as Unity tints a graphic; each part at most 1.
     static Color tinted(const Color& color, const Color& tint, double scale = 1.0) {
         Color out{};
         for (std::size_t i = 0; i < 4; ++i) {
@@ -4907,7 +4674,6 @@ private:
         return json::Array{tidy(color[0]), tidy(color[1]), tidy(color[2]), tidy(color[3])};
     }
 
-    // The known package script a component is, or nullptr.
     static const KnownScript* package_script(const Component& component) {
         if (component.class_id != kMonoBehaviour) {
             return nullptr;
@@ -4924,9 +4690,6 @@ private:
         return nullptr;
     }
 
-    // The known package script of a component that has lost its values, or nullptr. A project
-    // recovered from a build whose scripts couldn't be read (an IL2CPP one, often) keeps only the
-    // values every MonoBehaviour has; Unity writes the rest for every script that has any.
     static const KnownScript* lost_script(const Component& component) {
         const KnownScript* known = package_script(component);
         if (known == nullptr || known->no_values) {
@@ -4940,12 +4703,10 @@ private:
         return known;
     }
 
-    // The known package script a component is, or nullptr, also when its values are lost.
     static const KnownScript* known_script(const Component& component) {
         return lost_script(component) == nullptr ? package_script(component) : nullptr;
     }
 
-    // The object a local reference names, through the component it names, or -1.
     static int object_at(const Expanded& file, const Node& body, std::string_view key) {
         const auto ref = ref_at(body, key);
         if (!ref || ref->null() || !ref->guid.empty()) {
@@ -4961,7 +4722,6 @@ private:
         return -1;
     }
 
-    // A component a local reference names, or nullptr.
     static const Component* component_at(const Expanded& file, const Node& body,
                                          std::string_view key) {
         const auto ref = ref_at(body, key);
@@ -4976,7 +4736,6 @@ private:
                     .components[static_cast<std::size_t>(at->second.second)];
     }
 
-    // An object's known package script of a name, or nullptr.
     static const Component* script_of(const GameObject& go, std::string_view name) {
         for (const Component& component : go.components) {
             if (const KnownScript* known = known_script(component);
@@ -4987,8 +4746,6 @@ private:
         return nullptr;
     }
 
-    // Which objects are UI: those with a RectTransform under a Canvas, and the objects of a UI
-    // prefab, whose top object has a RectTransform and UI components under it.
     void mark_ui(Expanded& file) {
         const auto rect = [&](const GameObject& go) {
             const Component* transform = transform_of(go);
@@ -5004,7 +4761,6 @@ private:
         };
         std::function<void(int, bool)> visit = [&](int index, bool parent_ui) {
             GameObject& go = file.objects[static_cast<std::size_t>(index)];
-            // An instance's objects come from its prefab's, converted on their own before.
             go.folded.clear();
             go.rect = {};
             go.ui_ppu = 100.0;
@@ -5021,8 +4777,6 @@ private:
         }
     }
 
-    // Marks an object and the objects under it as drawn by a control above, which they become
-    // part of; the objects under them that aren't are lifted into that control's children.
     static void fold(Expanded& file, int index, const std::string& into, bool subtree) {
         if (index < 0) {
             return;
@@ -5036,7 +4790,6 @@ private:
         }
     }
 
-    // Whether an object is under another, at any depth.
     static bool descends(const Expanded& file, int index, int ancestor) {
         for (int at = index >= 0 ? file.objects[static_cast<std::size_t>(index)].parent : -1;
              at >= 0; at = file.objects[static_cast<std::size_t>(at)].parent) {
@@ -5047,14 +4800,12 @@ private:
         return false;
     }
 
-    // Whether an object is only a rect, with nothing of its own to draw or do.
     static bool bare(const GameObject& go) {
         return std::ranges::all_of(go.components, [](const Component& component) {
             return component.class_id == kRectTransform || component.class_id == kCanvasRenderer;
         });
     }
 
-    // The screen space canvas's scale: what its CanvasScaler gives the project's window.
     double canvas_scale(const Component* scaler, const std::string& where) {
         if (scaler == nullptr) {
             return 1.0;
@@ -5070,13 +4821,13 @@ private:
             const double down = window_height_ / height;
             double scale = 1.0;
             switch (body.integer_at("m_ScreenMatchMode", 0)) {
-            case 1: // expand
+            case 1:
                 scale = std::min(across, down);
                 break;
-            case 2: // shrink
+            case 2:
                 scale = std::max(across, down);
                 break;
-            default: { // match width or height, in log space as Unity does
+            default: {
                 const double match = std::clamp(body.number_at("m_MatchWidthOrHeight"), 0.0, 1.0);
                 scale = std::pow(2.0, std::lerp(std::log2(across), std::log2(down), match));
                 break;
@@ -5101,8 +4852,6 @@ private:
         return std::to_string(static_cast<std::int64_t>(std::llround(value)));
     }
 
-    // Unity's RectTransform as Control's anchors and offsets in its parent's rect; returns the
-    // rect's size. Unity's rects go up from the bottom left and Control's down from the top left.
     std::array<double, 2> rect_control(const Node& rect, std::array<double, 2> parent,
                                        json::Value& control) {
         const double ax0 = rect.number_at("m_AnchorMin.x", 0.5);
@@ -5123,7 +4872,6 @@ private:
         control["offset_right"] = tidy(px + (sx * (1.0 - vx)));
         control["offset_top"] = tidy(-(py + (sy * (1.0 - vy))));
         control["offset_bottom"] = tidy(-(py - (sy * vy)));
-        // A rect smaller than its content grows from its pivot.
         const auto grow = [](double pivot) {
             if (pivot < 0.25) {
                 return "end";
@@ -5145,7 +4893,6 @@ private:
         return size;
     }
 
-    // Unity's rich text tags, which Label shows as text, taken out; <br> becomes a line break.
     static std::string plain_text(std::string_view text, bool& had_tags) {
         static constexpr std::array<std::string_view, 34> kTags{
             "b",         "i",      "u",      "s",           "color",       "size",      "material",
@@ -5189,7 +4936,6 @@ private:
         return out;
     }
 
-    // A font Unity's text names: a .ttf or .otf file of the project, or "" for the built-in one.
     std::string font_path(const std::optional<ObjectRef>& ref, const std::string& where) {
         if (!ref || ref->null() || ref->guid == kBuiltinExtraGuid) {
             return {};
@@ -5208,7 +4954,6 @@ private:
         return {};
     }
 
-    // A TextMesh Pro font asset's source font.
     std::string tmp_font(const Asset& asset, const std::string& where) {
         if (const auto known = tmp_fonts_.find(asset.path); known != tmp_fonts_.end()) {
             return known->second;
@@ -5245,7 +4990,6 @@ private:
         return path;
     }
 
-    // Text as a Label, with its font, size and color as the control's theme overrides.
     struct TextLook {
         std::string text;
         std::string font;
@@ -5256,7 +5000,6 @@ private:
         bool wrap = true;
     };
 
-    // Unity's legacy Text.
     TextLook legacy_text(const Node& body, const std::string& where, json::Value& label) {
         TextLook look;
         bool tags = false;
@@ -5292,7 +5035,6 @@ private:
         return look;
     }
 
-    // A TextMesh Pro text.
     TextLook tmp_text(const Node& body, const std::string& where, json::Value& label,
                       json::Value& control) {
         TextLook look;
@@ -5305,13 +5047,11 @@ private:
         look.size = static_cast<int>(std::lround(body.number_at("m_fontSize", 36.0)));
         std::int64_t horizontal = body.integer_at("m_HorizontalAlignment", 0);
         std::int64_t vertical = body.integer_at("m_VerticalAlignment", 0);
-        if (horizontal == 0 || vertical == 0) { // before TextMesh Pro 3, one field for both
+        if (horizontal == 0 || vertical == 0) {
             const std::int64_t both = body.integer_at("m_textAlignment", 257);
             horizontal = both & 0xFF;
             vertical = both & 0xFF00;
         }
-        // Left, center, right, justified, flush and geometry center; top, middle, bottom,
-        // baseline, midline and capline.
         static const std::map<std::int64_t, std::string_view> kHorizontal{
             {2, "center"}, {4, "right"}, {8, "fill"}, {16, "fill"}, {32, "center"}};
         static const std::map<std::int64_t, std::string_view> kVertical{
@@ -5320,7 +5060,6 @@ private:
         look.horizontal = across != kHorizontal.end() ? across->second : "left";
         const auto down = kVertical.find(vertical);
         look.vertical = down != kVertical.end() ? down->second : "top";
-        // TextMesh Pro 4's modes: no wrap, normal, preserve whitespace, preserve it without wrap.
         if (body.get("m_TextWrappingMode") != nullptr) {
             const std::int64_t mode = body.integer_at("m_TextWrappingMode");
             look.wrap = mode == 1 || mode == 2;
@@ -5368,7 +5107,6 @@ private:
             problems_.add("right-to-left TextMesh Pro text", where,
                           "Labels order right-to-left text themselves");
         }
-        // Margins move the text in from the rect's edges.
         const std::array<std::pair<const char*, double>, 4> margins{{
             {"offset_left", body.number_at("m_margin.x")},
             {"offset_top", body.number_at("m_margin.y")},
@@ -5386,7 +5124,6 @@ private:
         return look;
     }
 
-    // Writes text's look on a control: its Label's fields and theme overrides.
     static void apply_text(const TextLook& look, json::Value& label, json::Value& control,
                            std::string_view color_item = "font_color") {
         label["text"] = look.text;
@@ -5406,12 +5143,11 @@ private:
         }
     }
 
-    // How an Image draws: nothing, a flat rect, or its sprite.
     struct ImageLook {
         enum class Kind : std::uint8_t { None, Color, Rounded, Texture } kind = Kind::None;
         Color color{1, 1, 1, 1};
         const Sprite* sprite = nullptr;
-        int type = 0; // Unity's: simple, sliced, tiled or filled
+        int type = 0;
         bool fill_center = true;
         bool preserve_aspect = false;
         int radius = 0;
@@ -5430,8 +5166,6 @@ private:
             return look;
         }
         if (ref->guid == kBuiltinSprites) {
-            // Unity's built-in sprites aren't open source; its rounded ones draw as
-            // rounded style boxes.
             switch (ref->file_id) {
             case kUiSprite:
             case kBackgroundSprite:
@@ -5472,7 +5206,7 @@ private:
                                   json::write(json::Value(tidy(scale))) + " times that");
             }
         } else if (look.type == 1) {
-            look.type = 0; // a sliced sprite with no border draws as a simple one
+            look.type = 0;
         }
         if (const auto material = ref_at(body, "m_Material");
             material && !material->null() && asset_of(material->guid) != nullptr) {
@@ -5481,7 +5215,6 @@ private:
         return look;
     }
 
-    // An Image's look as a style box, tinted.
     static json::Value image_style(const ImageLook& look, const Color& tint,
                                    const Sprite* swapped = nullptr) {
         json::Value style;
@@ -5495,7 +5228,6 @@ private:
                                               sprite->region[2], sprite->region[3]};
             }
             if (look.type == 1 || look.type == 2) {
-                // Unity's borders are left, bottom, right and top.
                 style["slice_margin_left"] = sprite->border[0];
                 style["slice_margin_top"] = sprite->border[3];
                 style["slice_margin_right"] = sprite->border[2];
@@ -5525,7 +5257,6 @@ private:
         return style;
     }
 
-    // An Image drawn on its own: a color, a rounded panel, a texture or a nine-patch.
     void draw_image(const ImageLook& look, json::Value& control, json::Object& components) const {
         switch (look.kind) {
         case ImageLook::Kind::None:
@@ -5583,9 +5314,6 @@ private:
         }
     }
 
-    // A Selectable's look per state (normal, hover, pressed, disabled and focus) as style boxes:
-    // Unity's color tint or sprite swap on its target graphic. Focus draws over the others;
-    // it is the selected look, or nothing when that is the normal one.
     std::array<json::Value, 5> selectable_styles(const Node& body, const ImageLook& look,
                                                  const std::string& where) {
         const double multiplier = body.number_at("m_Colors.m_ColorMultiplier", 1.0);
@@ -5637,7 +5365,6 @@ private:
         }
     }
 
-    // Sets a control's style boxes for the states, by the names its type gives them.
     static void set_styles(json::Value& control, const std::array<json::Value, 5>& states,
                            const std::array<std::string_view, 5>& names) {
         for (std::size_t i = 0; i < 5; ++i) {
@@ -5647,8 +5374,6 @@ private:
         }
     }
 
-    // Unity's navigation as focus: none takes focus only from clicks; explicit names the next
-    // control each way.
     static void navigation(const Node& body, const Expanded& file, json::Value& control) {
         const std::int64_t mode = body.integer_at("m_Navigation.m_Mode", 3);
         if (mode == 0) {
@@ -5668,8 +5393,6 @@ private:
         }
     }
 
-    // A UI event's persistent calls: a line in the task of the project script each calls, or a
-    // report of a call on Unity's own components.
     void ui_calls(const Node& body, std::string_view key, std::string_view event,
                   const Context& ctx) {
         const Node* calls = body.path(std::string(key) + ".m_PersistentCalls.m_Calls");
@@ -5739,20 +5462,17 @@ private:
         }
     }
 
-    // The parts of a UI object, by the known script names of its components.
     struct UiParts {
         const Component* canvas = nullptr;
-        const Component* group = nullptr; // CanvasGroup
+        const Component* group = nullptr;
         std::map<std::string, const Component*, std::less<>> scripts;
-        std::vector<const Component*> effects; // Outline and Shadow
+        std::vector<const Component*> effects;
         [[nodiscard]] const Component* get(std::string_view name) const {
             const auto it = scripts.find(name);
             return it != scripts.end() ? it->second : nullptr;
         }
     };
 
-    // A UI object as a widget: its RectTransform as Widget's anchors and offsets, its graphic
-    // as what the widget draws, and its selectable, layout and mask as widget settings.
     void ui_object(const Context& ctx, const UiParts& parts, Converted& out) {
         Expanded& file = *ctx.file;
         GameObject& go = file.objects[static_cast<std::size_t>(ctx.index)];
@@ -5816,7 +5536,6 @@ private:
                 control["mouse_filter"] = "ignore";
             }
         }
-        // What a layout group above set.
         if (go.placement.placed) {
             control["size_flags_horizontal"] = go.placement.size_h;
             control["size_flags_vertical"] = go.placement.size_v;
@@ -5826,7 +5545,6 @@ private:
             }
         }
         json::Object& components = out.components;
-        // The graphic: an Image, RawImage or text, unless a selectable draws it as its styles.
         const Component* image = parts.get("Image");
         const Component* raw = parts.get("RawImage");
         const Component* text = parts.get("Text");
@@ -5850,13 +5568,11 @@ private:
         if (enabled(image)) {
             look = image_look(image->body, ctx.where, "m_Sprite", go.ui_ppu);
         }
-        // Whether the selectable's target graphic is this object's Image, which it then draws.
         bool image_drawn = false;
         if (selectable != nullptr && selectable_name != "ScrollRect" && enabled(image)) {
             const Component* target = component_at(file, selectable->body, "m_TargetGraphic");
             image_drawn = target == image;
         }
-        // A Mask that doesn't show its graphic draws nothing of its own.
         const bool hidden_by_mask = enabled(mask) && !mask->body.flag_at("m_ShowMaskGraphic", true);
         if (enabled(image) && !image_drawn && !hidden_by_mask) {
             draw_image(look, control, components);
@@ -5903,7 +5619,6 @@ private:
                 const double dx = body.number_at("m_EffectDistance.x", 1.0);
                 const double dy = body.number_at("m_EffectDistance.y", -1.0);
                 if (known_script(*effect)->name == "Outline") {
-                    // The outline strokes a quarter of outline_size each side of the edge.
                     control["theme_override_colors"]["font_outline_color"] = color_json(color);
                     control["theme_override_constants"]["outline_size"] = static_cast<std::int64_t>(
                         std::lround(4.0 * std::max(std::abs(dx), std::abs(dy))));
@@ -5922,8 +5637,6 @@ private:
         } else if (!parts.effects.empty()) {
             problems_.add("Outline or Shadow on an image", ctx.where, "only text takes them");
         }
-        // A graphic that takes the pointer passes it on to the controls it is part of, as
-        // Unity sends a click to the button above what was clicked.
         const Component* graphic = enabled(raw) ? raw : nullptr;
         if (enabled(image) && !image_drawn) {
             graphic = image;
@@ -6000,7 +5713,6 @@ private:
         }
         navigation(body, file, control);
         ui_calls(body, "onValueChanged", "toggled", ctx);
-        // Unity's default toggle, its built-in box and checkmark, is a CheckBox.
         const int graphic = object_at(file, body, "graphic");
         const int target = object_at(file, body, "m_TargetGraphic");
         const auto builtin = [&](int index, std::int64_t id) {
@@ -6023,7 +5735,6 @@ private:
         }
         fields["toggle_mode"] = true;
         if (image_drawn) {
-            // A toggle's background tints while hovered and pressed, not while it is on.
             const auto states = selectable_styles(body, look, ctx.where);
             set_styles(control, states, {"normal", "hover", "", "disabled", "focus"});
             control["theme_override_styles"]["pressed"] = states[0];
@@ -6041,7 +5752,6 @@ private:
         out.components["Button"] = std::move(fields);
     }
 
-    // The objects between a part and the selectable it belongs to, when they hold nothing else.
     static void fold_part(Expanded& file, int part, int owner, const std::string& into) {
         if (!descends(file, part, owner)) {
             return;
@@ -6055,7 +5765,6 @@ private:
         }
     }
 
-    // A part's Image as a style box, or nullopt.
     std::optional<json::Value> part_style(const Expanded& file, int part, const std::string& where,
                                           double canvas_ppu, const Color& tint = {1, 1, 1, 1}) {
         if (part < 0) {
@@ -6090,8 +5799,6 @@ private:
         }
         navigation(body, file, control);
         ui_calls(body, "m_OnValueChanged", "value_changed", ctx);
-        // Its parts become its theme: the background its slider style, the fill its grabber
-        // area and the handle its grabber icon.
         const int fill = object_at(file, body, "m_FillRect");
         const int handle = object_at(file, body, "m_HandleRect");
         int background = -1;
@@ -6101,8 +5808,6 @@ private:
                 background = child;
             }
         }
-        // The track is drawn as thick as its style's minimum size: the background's
-        // thickness, as content margins either side.
         const bool vertical = direction >= 2;
         const auto thick = [&](json::Value style) {
             if (background >= 0) {
@@ -6153,8 +5858,6 @@ private:
         const double size = std::clamp(body.number_at("m_Size", 0.2), 0.0, 1.0);
         const double value = std::clamp(body.number_at("m_Value"), 0.0, 1.0);
         const std::int64_t direction = body.integer_at("m_Direction", 0);
-        // Unity's value goes from 0 to 1 whatever the size; the engine's from min to max - page. A
-        // vertical bar's 1 is at the top, the engine's 0.
         const bool reversed = direction == 1 || direction == 2;
         fields["max_value"] = 1.0;
         fields["page"] = tidy(size);
@@ -6201,7 +5904,6 @@ private:
         }
         const int text_object = object_at(file, body, "m_TextComponent");
         const int placeholder = object_at(file, body, "m_Placeholder");
-        // The text's look is the field's font, size and color.
         if (text_object >= 0) {
             const GameObject& t = file.objects[static_cast<std::size_t>(text_object)];
             json::Value label = json::Object{};
@@ -6271,8 +5973,6 @@ private:
             fields["caret_blink"] = true;
             fields["caret_blink_interval"] = tidy(0.5 / rate);
         }
-        // Its styles, with the text's insets as their content margins so the text sits where
-        // Unity's does; with no image, nothing draws behind the text, as in Unity.
         std::array<json::Value, 5> states;
         if (image_drawn) {
             states = selectable_styles(body, look, ctx.where);
@@ -6295,7 +5995,6 @@ private:
         ui_calls(body, "m_OnValueChanged", "text_changed", ctx);
         ui_calls(body, "m_OnEndEdit", "text_submitted", ctx);
         ui_calls(body, "m_OnSubmit", "text_submitted", ctx);
-        // Its text, placeholder and the area holding them are part of the field.
         fold_part(file, text_object, ctx.index, go.entity);
         fold_part(file, placeholder, ctx.index, go.entity);
         if (tmp) {
@@ -6313,9 +6012,6 @@ private:
         out.components[lines ? "TextEdit" : "LineEdit"] = std::move(fields);
     }
 
-    // A Dropdown or TMP_Dropdown becomes a Dropdown: its options and the one shown, its
-    // background's styles and its caption's look. Its caption, arrow and template are part of
-    // it; its list draws with the PopupList theme.
     void ui_dropdown(const Context& ctx, const Component& dropdown, bool tmp, const ImageLook& look,
                      bool image_drawn, json::Value& control, Converted& out) {
         Expanded& file = *ctx.file;
@@ -6345,7 +6041,6 @@ private:
                 items.push_back(std::move(item));
             }
         }
-        // Unity keeps the value in the options' range.
         const auto count = static_cast<std::int64_t>(items.size());
         fields["selected"] =
             count > 0 ? std::clamp(body.integer_at("m_Value", 0), std::int64_t{0}, count - 1)
@@ -6354,7 +6049,6 @@ private:
         if (!body.flag_at("m_Interactable", true)) {
             fields["disabled"] = true;
         }
-        // The caption's look is the button's font, size and color.
         const int caption = object_at(file, body, "m_CaptionText");
         if (caption >= 0) {
             const GameObject& c = file.objects[static_cast<std::size_t>(caption)];
@@ -6380,8 +6074,6 @@ private:
         }
         navigation(body, file, control);
         ui_calls(body, "m_OnValueChanged", "item_selected", ctx);
-        // Its caption and caption image show the option picked, its arrow is OptionButton's
-        // and its template is the list it opens.
         fold_part(file, caption, ctx.index, go.entity);
         fold_part(file, object_at(file, body, "m_CaptionImage"), ctx.index, go.entity);
         if (tmp) {
@@ -6398,8 +6090,6 @@ private:
             if (c.body.string_at("m_Name") != "Arrow" || image == nullptr || !c.children.empty()) {
                 continue;
             }
-            // A sprite of the project's own replaces the arrow; Unity's built-in one is
-            // OptionButton's.
             if (const auto ref = ref_at(image->body, "m_Sprite");
                 ref && !ref->null() && ref->guid != kBuiltinSprites) {
                 std::string why;
@@ -6433,8 +6123,6 @@ private:
             mode(body.flag_at("m_Vertical", true), "m_VerticalScrollbar",
                  "m_VerticalScrollbarVisibility");
         ui_calls(body, "m_OnValueChanged", "value_changed", ctx);
-        // The viewport is the container's own rect, and its scroll bars its own; the content
-        // becomes its child.
         for (const char* bar : {"m_HorizontalScrollbar", "m_VerticalScrollbar"}) {
             if (const int index = object_at(file, body, bar); descends(file, index, ctx.index)) {
                 fold(file, index, go.entity, true);
@@ -6456,15 +6144,12 @@ private:
         out.components["ScrollContainer"] = std::move(fields);
     }
 
-    // A layout group as a container, a LayoutElement as minimum sizes and size flags, and a
-    // ContentSizeFitter as a rect that grows to its content.
     void ui_layout(const Context& ctx, const UiParts& parts, json::Value& control, Converted& out) {
         Expanded& file = *ctx.file;
         GameObject& go = file.objects[static_cast<std::size_t>(ctx.index)];
         const auto enabled = [](const Component* c) {
             return c != nullptr && c->body.flag_at("m_Enabled", true);
         };
-        // A content's minimum size from its rect, when its scroll view places it.
         if (go.placement.from_rect && !enabled(parts.get("ContentSizeFitter"))) {
             control["custom_minimum_size"] = pair(tidy(go.rect[0]), tidy(go.rect[1]));
         }
@@ -6504,8 +6189,6 @@ private:
             }
         }
         if (const Component* fitter = parts.get("ContentSizeFitter"); enabled(fitter)) {
-            // A widget is at least its content's minimum size: a rect of no size at
-            // the pivot grows to it.
             const Node& rect = transform_of(go)->body;
             const double vx = rect.number_at("m_Pivot.x", 0.5);
             const double vy = rect.number_at("m_Pivot.y", 0.5);
@@ -6531,7 +6214,7 @@ private:
         const Component* vertical = parts.get("VerticalLayoutGroup");
         const Component* grid = parts.get("GridLayoutGroup");
         const Component* group = nullptr;
-        for (const Component* each : {horizontal, vertical, grid}) { // Unity allows one
+        for (const Component* each : {horizontal, vertical, grid}) {
             if (group == nullptr && enabled(each)) {
                 group = each;
             }
@@ -6577,8 +6260,6 @@ private:
                 c.placement.placed = true;
                 c.placement.vertical = down;
                 const std::array<double, 2> size = child_size(file, child, go.rect);
-                // Along the row: expanding shares the space left; across: filling takes all of
-                // it, else the child keeps its size, placed as the alignment says.
                 const auto along = [&](bool expand, bool control_size, std::size_t axis) {
                     if (!control_size) {
                         c.placement.minimum[axis] = size[axis];
@@ -6650,7 +6331,6 @@ private:
                 container["theme_override_v_separation"] = std::lround(gap_y);
             }
         }
-        // Separations are theme constants of the control that holds the container.
         const auto take_constants = [&](json::Value& on) {
             for (const auto& [key, name] : std::array<std::pair<const char*, const char*>, 3>{
                      {{"theme_override_separation", "separation"},
@@ -6667,7 +6347,6 @@ private:
             out.components[type] = std::move(container);
             return;
         }
-        // Padding: a MarginContainer whose child entity is the container.
         out.components["MarginContainer"] = json::Object{};
         const std::array<const char*, 4> sides{"margin_left", "margin_top", "margin_right",
                                                "margin_bottom"};
@@ -6683,9 +6362,6 @@ private:
         out.children_to = "layout";
     }
 
-    // How far a field's text is in from each side of the field (left, top, right, bottom):
-    // the offsets of the rects from it up to the field, each stretched over its parent, and a
-    // TextMesh Pro text's margins; nullopt if one isn't stretched.
     std::optional<std::array<double, 4>> text_inset(const Expanded& file, int part, int owner,
                                                     std::array<double, 2> owner_rect) {
         if (part < 0 || part == owner) {
@@ -6724,7 +6400,6 @@ private:
         return inset;
     }
 
-    // A child's rect size in a parent's rect of the given size.
     std::array<double, 2> child_size(const Expanded& file, int child,
                                      std::array<double, 2> parent) {
         const Component* transform = transform_of(file.objects[static_cast<std::size_t>(child)]);
@@ -6735,9 +6410,7 @@ private:
         return rect_control(transform->body, parent, ignored);
     }
 
-    // --- Joints ---
 
-    // Where an object's own points are in its scene, in pixels: its transform after its parents'.
     [[nodiscard]] world::Affine2D placed(const Expanded& file, int index) const {
         world::Affine2D out;
         for (int at = index, depth = 0; at >= 0 && depth < 256;
@@ -6750,15 +6423,11 @@ private:
         return out;
     }
 
-    // A point written in Unity's units, in pixels with y down.
     [[nodiscard]] Vec2 units_at(const Node& node, const std::string& key) const {
         return {static_cast<float>(node.number_at(key + ".x") * ppu_),
                 static_cast<float>(-node.number_at(key + ".y") * ppu_)};
     }
 
-    // Sets a joint entity's Transform2D, in its object's space, so the joint's y axis runs from
-    // origin to origin + span in the scene; returns how many of the joint's own pixels a scene
-    // pixel along it is.
     static double aim(json::Value& transform, const world::Affine2D& object, Vec2 origin,
                       Vec2 span) {
         const world::Affine2D inverse = object.inverse();
@@ -6782,10 +6451,6 @@ private:
         return 0.0;
     }
 
-    // Unity's HingeJoint2D, SpringJoint2D and SliderJoint2D as PinJoint2D,
-    // SpringJoint2D and TrackJoint2D, each on an entity under the joint's object. The
-    // joint joins the connected body (or the world) as body_a to the object's own body as
-    // body_b, so Unity's joint angles keep their sign with y down.
     void joints(const Context& ctx, const std::vector<const Component*>& found,
                 const Component* rigidbody, Converted& out) {
         const Expanded& file = *ctx.file;
@@ -6866,7 +6531,6 @@ private:
             } else if (joint->class_id == kSpringJoint2D) {
                 component = "DampedSpringJoint2D";
                 purpose = "spring";
-                // From the connected anchor to the object's.
                 const double scale = aim(transform, object, connected, anchor - connected);
                 const double length =
                     std::hypot(anchor.x - connected.x, anchor.y - connected.y) * scale;
@@ -6875,8 +6539,6 @@ private:
                     fields["rest_length"] =
                         tidy(std::max(body.number_at("m_Distance") * ppu_, 0.01));
                 }
-                // Unity's frequency and damping ratio, as the stiffness and damping that give
-                // them for the bodies' masses.
                 const double mass_a =
                     other >= 0 ? mass_of(file.objects[static_cast<std::size_t>(other)]) : 0.0;
                 const double mass_b = mass_of(go);
@@ -6899,7 +6561,6 @@ private:
             } else {
                 component = "GrooveJoint2D";
                 purpose = "slider";
-                // Unity's angle is counterclockwise from x with y up.
                 const double angle = body.number_at("m_Angle") * std::numbers::pi / 180.0;
                 const Vec2 axis{static_cast<float>(std::cos(angle)),
                                 static_cast<float>(-std::sin(angle))};
@@ -6940,9 +6601,7 @@ private:
         }
     }
 
-    // --- Tile maps ---
 
-    // The components of a Tilemap's object that make up a tile map layer.
     struct TileMapParts {
         const Component* tilemap = nullptr;
         const Component* renderer = nullptr;
@@ -6952,9 +6611,6 @@ private:
         const Component* composite = nullptr;
     };
 
-    // What a cell gives its tile besides the sprite: Unity's collider type (0 none, 1 the
-    // sprite's physics shape, 2 the cell), a color, and where its tile map's anchor puts the
-    // sprite's pivot, in pixels from the middle of the cell with y down.
     struct TileLook {
         std::int64_t collider = 1;
         std::array<double, 4> color{1.0, 1.0, 1.0, 1.0};
@@ -6963,8 +6619,6 @@ private:
         auto operator<=>(const TileLook&) const = default;
     };
 
-    // A tile of a tile set the import writes: one sprite, and an alternative for each other look
-    // cells give it.
     struct TileOut {
         const Sprite* sprite = nullptr;
         std::string source;
@@ -6972,19 +6626,14 @@ private:
         std::string name;
         TileLook base;
         std::map<TileLook, int> alternatives;
-        // Polygons by collider type and shift.
         std::map<std::pair<std::int64_t, std::array<double, 2>>, json::Array> collision;
-        // An AnimatedTile's frames, laid out after the tile: how many, how many to
-        // a row (0: all in one) and the texture cells between them; each lasts duration seconds.
         int frames = 1;
         int columns = 0;
         std::array<std::int64_t, 2> separation{};
         double duration = 1.0;
-        bool still = false; // shown by a Tile too, which doesn't animate in Unity
+        bool still = false;
     };
 
-    // What an AnimatedTile (from Unity's 2D Tilemap Extras) plays: its sprites in order, at a
-    // speed in frames per second times the tile map's animation frame rate.
     struct AnimatedTileAsset {
         std::vector<ObjectRef> sprites;
         double min_speed = 1.0;
@@ -6994,7 +6643,6 @@ private:
         std::int64_t flags = 0;
     };
 
-    // The physics a tile map's collider gives its tile set's physics layer.
     struct TilePhysics {
         std::int64_t layer = 1;
         std::int64_t mask = 1;
@@ -7005,16 +6653,12 @@ private:
         auto operator<=>(const TilePhysics&) const = default;
     };
 
-    // A grid of one texture's sprites of one size, as an atlas source cuts it; an empty source
-    // means they don't fall on one, so each sprite gets a source of its own.
     struct TileGrid {
         std::string source;
         std::array<std::int64_t, 2> step{};
         std::array<std::int64_t, 2> margins{};
     };
 
-    // A .tileset.json file the import writes: the tiles of the tile maps whose cells are its size
-    // in pixels and whose colliders have its physics, by sprite.
     struct TileSetOut {
         std::string path;
         std::array<std::int64_t, 2> cell{};
@@ -7022,36 +6666,29 @@ private:
         canvas::TileLayout layout = canvas::TileLayout::Stacked;
         canvas::TileOffsetAxis axis = canvas::TileOffsetAxis::Horizontal;
         std::optional<TilePhysics> physics;
-        std::map<std::string, json::Value> sources; // atlas sources by name, without their tiles
-        std::map<std::string, TileGrid> grids;      // by "<guid> <width>x<height>"
-        std::map<std::pair<std::string, std::int64_t>, TileOut> tiles; // by texture GUID, file ID
-        std::set<std::string> names;                                   // the tiles'
+        std::map<std::string, json::Value> sources;
+        std::map<std::string, TileGrid> grids;
+        std::map<std::pair<std::string, std::int64_t>, TileOut> tiles;
+        std::set<std::string> names;
     };
 
-    // How a Grid lays out its cells, as a tile set's shape: Unity's cell (x, y) is cell(x, y)
-    // here, and the tile map moves by offset, in its own pixels, so each cell's center is where
-    // Unity's is.
     struct GridPlan {
-        std::int64_t layout = 0; // Unity's: 0 rectangle, 1 hexagon, 2 isometric, 3 z as y
-        bool swap = false;       // a YXZ swizzle: the cells' x runs up the y axis, their y along x
-        double width = 1.0;      // the cell size along the cells' x and y, in whole pixels
+        std::int64_t layout = 0;
+        bool swap = false;
+        double width = 1.0;
         double height = 1.0;
-        canvas::TileSet set; // the shape, layout, offset axis and tile size
+        canvas::TileSet set;
         Vec2 offset;
 
-        // Where Unity centers a cell, in the tile map's pixels with y down.
         [[nodiscard]] std::array<double, 2> center(int x, int y) const {
             const auto cx = static_cast<double>(x);
             const auto cy = static_cast<double>(y);
-            std::array<double, 2> at{}; // in Unity's units, y up, before the swizzle
+            std::array<double, 2> at{};
             if (layout == 0) {
                 at = {(cx + 0.5) * width, (cy + 0.5) * height};
             } else if (layout == 1) {
-                // A hexagon's corner is its center; odd rows sit half a cell right, and rows
-                // overlap by a quarter.
                 at = {(cx + (y % 2 != 0 ? 0.5 : 0.0)) * width, 0.75 * cy * height};
             } else {
-                // A diamond's corner is its bottom one; x runs up to the right, y up to the left.
                 at = {(cx - cy) * width / 2.0, (cx + cy + 1.0) * height / 2.0};
             }
             if (swap) {
@@ -7060,8 +6697,6 @@ private:
             return {at[0], -at[1]};
         }
 
-        // Where a tile anchor, in fractions of a cell from its corner, is from the cell's center,
-        // in pixels with y down. A hexagon's is its center.
         [[nodiscard]] std::array<double, 2> shift(double x, double y) const {
             std::array<double, 2> at{};
             if (layout == 0) {
@@ -7075,8 +6710,6 @@ private:
             return {at[0] == 0.0 ? 0.0 : at[0], at[1] == 0.0 ? 0.0 : -at[1]};
         }
 
-        // The cell here for Unity's cell: rows go down, and a swizzled grid's columns are its y.
-        // A swizzled diamond's x still runs up to the right, and its y down to the right.
         [[nodiscard]] Vec2i cell(int x, int y) const {
             if (swap && layout >= 2) {
                 return {x, y};
@@ -7111,15 +6744,13 @@ private:
             problems_.add("grid cell size between whole pixels", where,
                           "tiles are whole pixels; the size is rounded");
         }
-        constexpr std::int64_t kMaxPixels = 16384; // a tile set's largest tile size
+        constexpr std::int64_t kMaxPixels = 16384;
         const auto x = static_cast<int>(std::min(whole[0], kMaxPixels));
         const auto y = static_cast<int>(std::min(whole[1], kMaxPixels));
         plan.width = static_cast<double>(x);
         plan.height = static_cast<double>(y);
         plan.set.tile_size = plan.swap ? Vec2i{y, x} : Vec2i{x, y};
         if (plan.layout == 1) {
-            // Unity's odd rows (columns, swizzled) sit over; the stacked_offset layout moves
-            // its even ones, and rows here have the other parity.
             plan.set.shape = canvas::TileShape::Hexagon;
             plan.set.layout = canvas::TileLayout::StackedOffset;
             plan.set.offset_axis =
@@ -7156,7 +6787,6 @@ private:
         return set;
     }
 
-    // A source's name, unique in its tile set.
     static std::string source_name(const TileSetOut& set, std::string name) {
         if (name.empty()) {
             name = "source";
@@ -7168,7 +6798,6 @@ private:
         return candidate;
     }
 
-    // The atlas source holding a sprite, and the sprite's column and row in it.
     std::pair<std::string, std::array<std::int64_t, 2>> tile_source(TileSetOut& set,
                                                                     const std::string& guid,
                                                                     const Sprite& sprite,
@@ -7184,9 +6813,6 @@ private:
         const std::string key = guid + " " + std::to_string(width) + "x" + std::to_string(height);
         auto grid = set.grids.find(key);
         if (grid == set.grids.end()) {
-            // Sprites sliced by Unity's grid fall on one: a step between columns and rows (the
-            // gap between neighbors seen most), and a margin before the first. Sprites off it get
-            // sources of their own.
             std::vector<std::array<std::int64_t, 2>> corners;
             for (const auto& [id, other] : sheet.sprites) {
                 const std::array<double, 4> r = rect_of(other);
@@ -7256,7 +6882,6 @@ private:
                     {(left - found.margins[0]) / found.step[0],
                      (top - found.margins[1]) / found.step[1]}};
         }
-        // A source of its own, its margins at the sprite.
         if (!whole(rect[0]) || !whole(rect[1]) || !whole(rect[2]) || !whole(rect[3])) {
             problems_.add("tile sprite rect between pixels", where,
                           "its tile takes the nearest whole pixels");
@@ -7277,20 +6902,15 @@ private:
         return {name, {0, 0}};
     }
 
-    // Where a sprite's pivot is from its middle, in its pixels with y down.
     static std::array<double, 2> pivot_offset(const Sprite& sprite) {
         return {(sprite.pivot_x - 0.5) * sprite.width, (0.5 - sprite.pivot_y) * sprite.height};
     }
 
-    // Where a tile's texture is from its cell's center, as a texture_origin: Unity puts the
-    // sprite's pivot at the tile anchor.
     static std::array<double, 2> texture_origin(const Sprite& sprite, const TileLook& look) {
         const auto [x, y] = pivot_offset(sprite);
         return {tidy(x - look.shift[0]), tidy(y - look.shift[1])};
     }
 
-    // A tile's collision polygons for a look, in pixels around its cell's center, y down: the
-    // sprite's physics shape where Unity puts it, or the cell's outline.
     json::Array tile_polygons(const TileSetOut& set, const Sprite& sprite, const TileLook& look,
                               const std::string& where) {
         json::Array out;
@@ -7319,8 +6939,6 @@ private:
                 shapes.push_back({{-x, -y}, {x, -y}, {x, y}, {-x, y}});
             }
         } else if (look.collider == 1) {
-            // Unity's outlines are around the sprite's middle with y up; the sprite's middle is
-            // its pivot's offset from the anchor.
             const double scale = ppu_ / sprite.ppu;
             const std::array<double, 2> pivot = pivot_offset(sprite);
             const auto place = [&](const Outline& outline) {
@@ -7362,14 +6980,12 @@ private:
         return out;
     }
 
-    // The tile, and its alternative, that a cell showing this sprite with this look has.
     std::pair<TileOut*, int> tile_for(TileSetOut& set, const ObjectRef& ref, const Sprite& sprite,
                                       const TileLook& look, const std::string& where) {
         auto [it, added] = set.tiles.try_emplace({ref.guid, ref.file_id});
         TileOut& tile = it->second;
         if (added) {
             if (set.path.empty()) {
-                // Tile sets hold every tile map's tiles, whatever textures they come from.
                 const auto number = std::ranges::count_if(
                     tile_sets_, [](const TileSetOut& other) { return !other.path.empty(); });
                 set.path =
@@ -7435,7 +7051,6 @@ private:
         };
         for (const auto& [key, tile] : set.tiles) {
             json::Value out;
-            // Unity's sprite pivots and tile anchors, as each tile's texture origin.
             const auto origin = [&](const TileLook& look, json::Value& to) {
                 const auto [x, y] = texture_origin(*tile.sprite, look);
                 if (std::llround(x) != 0 || std::llround(y) != 0) {
@@ -7474,7 +7089,6 @@ private:
                                           std::to_string(tile.atlas[1])] = std::move(out);
         }
         if (polygons) {
-            // Only what differs from a physics layer's defaults.
             json::Value layer = json::Object{};
             const TilePhysics physics = set.physics.value_or(TilePhysics{});
             if (physics.layer != 1) {
@@ -7495,7 +7109,6 @@ private:
         return doc;
     }
 
-    // Writes a tile set as it is now, replacing what an earlier tile map wrote.
     void write_tile_set(const TileSetOut& set) {
         if (set.path.empty()) {
             return;
@@ -7510,14 +7123,10 @@ private:
         add_file(set.path, text);
     }
 
-    // A cell's matrix as its tile's turns: flip_h, flip_v and
-    // transpose, the axes swapped before the flips. nullopt for a matrix that scales, skews or
-    // turns by other than quarter turns.
     static std::optional<std::array<bool, 3>> tile_turns(const Node* matrix) {
         if (matrix == nullptr) {
             return std::array<bool, 3>{};
         }
-        // Unity's y points up and SlashEngine's down.
         const std::array<double, 4> m{matrix->number_at("e00", 1.0), -matrix->number_at("e01"),
                                       -matrix->number_at("e10"), matrix->number_at("e11", 1.0)};
         for (int bits = 0; bits < 8; ++bits) {
@@ -7539,7 +7148,6 @@ private:
         return std::nullopt;
     }
 
-    // A tile asset's object, or nullptr if it can't be read.
     const Object* tile_object(const ObjectRef& ref) {
         auto [file, added] = tile_files_.try_emplace(ref.guid);
         if (added) {
@@ -7559,8 +7167,6 @@ private:
         return nullptr;
     }
 
-    // Whether a tile asset is one of Unity's own Tiles; rule tiles, animated tiles and other
-    // scripted tiles aren't.
     bool plain_tile(const ObjectRef& ref) {
         const Object* object = tile_object(ref);
         if (object == nullptr) {
@@ -7570,7 +7176,6 @@ private:
         return script && script->guid == kTileScriptGuid && script->file_id == kTileScriptId;
     }
 
-    // A tile asset's animation, if it is an AnimatedTile: known by its m_AnimatedSprites.
     std::optional<AnimatedTileAsset> animated_tile(const ObjectRef& ref) {
         const Object* object = tile_object(ref);
         const Node* sprites = object != nullptr ? object->body.get("m_AnimatedSprites") : nullptr;
@@ -7595,8 +7200,6 @@ private:
         return out;
     }
 
-    // How frames at these texture cells follow one another: the frames per row
-    // (0: one row) and the cells between them; nullopt if they don't.
     static std::optional<std::pair<int, std::array<std::int64_t, 2>>>
     frame_layout(const std::vector<std::array<std::int64_t, 2>>& cells) {
         const std::array<std::int64_t, 2> first = cells.front();
@@ -7629,7 +7232,6 @@ private:
         return std::pair{columns, gap};
     }
 
-    // Gives a tile an AnimatedTile's frames, if they lie in the tile's source in order.
     void animate(TileSetOut& set, TileOut& tile, const AnimatedTileAsset& animation,
                  double frame_rate, const std::string& where) {
         std::vector<std::array<std::int64_t, 2>> cells;
@@ -7640,7 +7242,6 @@ private:
                 problems_.add("tile sprite", where, why);
                 return;
             }
-            // The texture first: tile_source would add a source for another one.
             const auto [source, atlas] =
                 ref.guid == animation.sprites.front().guid
                     ? tile_source(set, ref.guid, *frame, where)
@@ -7689,8 +7290,6 @@ private:
         tile.duration = 1.0 / fps;
     }
 
-    // Takes the animation off tiles whose frames cover texture cells other tiles or their frames
-    // do, which a tile set doesn't allow.
     void settle_animations(TileSetOut& set, const std::string& where) {
         std::set<std::pair<std::string, std::array<std::int64_t, 2>>> covered;
         for (const auto& [key, tile] : set.tiles) {
@@ -7724,7 +7323,6 @@ private:
 
     void tile_map(const Context& ctx, const TileMapParts& parts, Converted& out) {
         const GameObject& go = ctx.file->objects[static_cast<std::size_t>(ctx.index)];
-        // The Grid is on the tile map's parent.
         const Node* grid = nullptr;
         if (go.parent >= 0) {
             for (const Component& component :
@@ -7744,7 +7342,6 @@ private:
             return;
         }
         const Node& body = parts.tilemap->body;
-        // Unity puts each sprite's pivot at the tile anchor; a texture origin puts it there.
         const double anchor_x = body.number_at("m_TileAnchor.x", 0.5);
         const double anchor_y = body.number_at("m_TileAnchor.y", 0.5);
         if (plan->layout == 1 && (anchor_x != 0.0 || anchor_y != 0.0)) {
@@ -7756,7 +7353,6 @@ private:
             problems_.add("tile orientation", ctx.where, "tiles lie in the xy plane");
         }
 
-        // The collider's physics, for the tile set's physics layer.
         std::optional<TilePhysics> physics;
         bool solid = false;
         if (parts.collider != nullptr) {
@@ -7801,7 +7397,6 @@ private:
         }
         TileSetOut& set = tile_set_for(*plan, physics);
 
-        // Each cell's tile, from the arrays the cells index.
         const auto entry = [&](std::string_view array, std::int64_t index) -> const Node* {
             const Node* list = body.get(array);
             if (list == nullptr || index < 0 ||
@@ -7831,8 +7426,6 @@ private:
                 const Node* ref = entry("m_TileAssetArray", data->integer_at("m_TileIndex", -1));
                 return ref != nullptr ? unity::object_ref(*ref) : std::nullopt;
             }();
-            // An AnimatedTile shows its first sprite and plays the rest; other scripted tiles
-            // keep the sprite each cell shows.
             std::optional<AnimatedTileAsset> animation;
             if (asset && !asset->null() && !plain_tile(*asset)) {
                 animation = animated_tile(*asset);
@@ -7962,7 +7555,7 @@ private:
                               "sprite masks aren't supported");
             }
         } else {
-            layer["visible"] = false; // a Tilemap draws through its TilemapRenderer
+            layer["visible"] = false;
         }
         if (const Node* color = body.get("m_Color")) {
             layer["modulate"] = json::Array{color->number_at("r", 1.0), color->number_at("g", 1.0),
@@ -7976,8 +7569,6 @@ private:
         layer["collision_enabled"] = solid;
         out.components["TileMapLayer"] = std::move(layer);
         if (plan->offset != Vec2{}) {
-            // Unity's cells sit off the tile set's: the layer moves to put them where they are in
-            // Unity, and its children move back.
             world::Transform2D local;
             if (const Component* transform = transform_of(go)) {
                 local = local_2d(transform->body);
@@ -7988,9 +7579,7 @@ private:
         }
     }
 
-    // --- Animation ---
 
-    // A key of a Unity curve: a value with Hermite tangents, which may be weighted.
     struct CurveKey {
         double time = 0.0;
         double value = 0.0;
@@ -7998,11 +7587,10 @@ private:
         double out_slope = 0.0;
         double in_weight = kUnweighted;
         double out_weight = kUnweighted;
-        std::int64_t weighted = 0; // 1: the in tangent's weight counts, 2: the out tangent's
+        std::int64_t weighted = 0;
     };
     using Curve = std::vector<CurveKey>;
 
-    // A curve's keys, or one part of a vector curve's ("x", "y", "z" or "w").
     static Curve read_curve(const Node* curve, std::string_view part) {
         Curve out;
         const Node* keys = curve != nullptr ? curve->get("m_Curve") : nullptr;
@@ -8032,7 +7620,6 @@ private:
 
     enum class Segment : std::uint8_t { Linear, Stepped, Curved };
 
-    // The weights of a segment's tangents, as Unity uses them.
     static std::pair<double, double> weights(const CurveKey& a, const CurveKey& b) {
         return {(a.weighted & 2) != 0 ? std::clamp(a.out_weight, 0.0, 1.0) : kUnweighted,
                 (b.weighted & 1) != 0 ? std::clamp(b.in_weight, 0.0, 1.0) : kUnweighted};
@@ -8051,8 +7638,6 @@ private:
                    : Segment::Curved;
     }
 
-    // A segment's value at a time between its keys: Unity's Hermite curve, or with weighted
-    // tangents its Bezier curve in time and value.
     static double evaluate(const CurveKey& a, const CurveKey& b, double time) {
         const double span = b.time - a.time;
         if (span <= 0.0 || segment(a, b) == Segment::Stepped) {
@@ -8085,7 +7670,6 @@ private:
                ((s3 - s2) * span * b.in_slope);
     }
 
-    // A curve's value at any time: its first key's before it and its last's after it.
     static double evaluate(const Curve& curve, double time) {
         if (curve.empty()) {
             return 0.0;
@@ -8101,23 +7685,18 @@ private:
         return curve.back().value;
     }
 
-    // The part of a clip that plays: from its start time to its stop time.
     struct ClipTime {
         double start = 0.0;
         double stop = 1.0;
 
         [[nodiscard]] double length() const { return stop - start; }
-        // A time in the clip as a time in its animation.
         [[nodiscard]] double at(double time) const {
             return std::clamp(time - start, 0.0, length());
         }
     };
 
-    // The times a track keys a curve at, and whether each holds its value to the next: every
-    // key, and between keys a curved segment joins, a key each 60th of a second, since
-    // SlashEngine's curves aren't Unity's.
     struct Sample {
-        double time = 0.0; // in the clip
+        double time = 0.0;
         bool hold = false;
     };
 
@@ -8144,7 +7723,6 @@ private:
                 }
             }
         }
-        // Only the clip's part, with its ends where keys run past them.
         std::vector<Sample> out;
         const auto inside = [&](double t) { return t >= clip.start && t <= clip.stop; };
         if (!times.empty() && *times.begin() < clip.start) {
@@ -8161,8 +7739,6 @@ private:
         return out;
     }
 
-    // A value track's keys: the value curves give at each sample, made a field's value by
-    // convert, at the times the clip plays them. Keys that land on one time keep the last.
     static json::Array track_keys(const std::vector<Sample>& at, const ClipTime& clip,
                                   const std::function<json::Value(double)>& value_at) {
         json::Array keys;
@@ -8185,13 +7761,10 @@ private:
         return keys;
     }
 
-    // Samples with more between them wherever the value turns more than a little from one to the
-    // next, by the turn distance gives between two times in radians: Unity interpolates a
-    // rotation's parts and SlashEngine turns the shorter way, which agree over small turns.
     static std::vector<Sample>
     dense_samples(const std::vector<Sample>& at,
                   const std::function<double(double, double)>& distance) {
-        constexpr double kMostTurn = 0.1; // about 6 degrees
+        constexpr double kMostTurn = 0.1;
         constexpr int kMostSteps = 360;
         std::vector<Sample> out;
         for (std::size_t i = 0; i < at.size(); ++i) {
@@ -8211,8 +7784,6 @@ private:
         return out;
     }
 
-    // A node track's keys, which hold no value to the next key as a value track's may: a key that
-    // held one is followed by its value again just before the next key.
     static void unhold(json::Value& track) {
         constexpr double kBefore = 0.0001;
         const json::Array& in = track.find("keys")->as_array();
@@ -8236,19 +7807,15 @@ private:
         track["keys"] = std::move(keys);
     }
 
-    // An animation of a clip, before a player binds its targets: tracks name the object they
-    // animate by its path from the Animator's object ("" for that object, "Body/Arm" below it),
-    // and the entity drawing an object's sprite as "<path>#sprite".
     struct ClipOut {
         bool ok = false;
         std::string name;
-        json::Value animation;                              // its length, loop and tracks
-        std::vector<std::pair<std::string, double>> events; // functions and times, for tasks
-        bool offsets = false;    // whether its sprites' pivots are off their middles
-        bool retargeted = false; // a humanoid clip of another model, made for the one playing it
+        json::Value animation;
+        std::vector<std::pair<std::string, double>> events;
+        bool offsets = false;
+        bool retargeted = false;
     };
 
-    // The class names of components clips animate, for reports.
     static std::string class_name(std::int64_t class_id) {
         static const std::map<std::int64_t, std::string_view> kNames{
             {kGameObject, "GameObject"},
@@ -8273,13 +7840,10 @@ private:
                                   : "component class " + std::to_string(class_id);
     }
 
-    // How a clip's curves move what they animate: a 2D object's Transform2D and sprites, a 3D
-    // object's Transform3D, or, below an Animator on a model's instance, the model's nodes.
     enum class ClipSpace : std::uint8_t { Flat, Objects, Model };
 
     const ClipOut& clip(const ObjectRef& ref, const std::string& where, ClipSpace space) {
         static constexpr std::array<std::string_view, 3> kSpaces{"", ":3d", ":model"};
-        // A model's clips are made for the model whose instance plays them.
         const std::string key = ref.guid + ":" + std::to_string(ref.file_id) +
                                 std::string(kSpaces.at(static_cast<std::size_t>(space))) +
                                 (space == ClipSpace::Model ? ":" + clip_target_ : std::string());
@@ -8340,7 +7904,6 @@ private:
         time.stop = body.number_at("m_AnimationClipSettings.m_StopTime");
         bool loop = body.flag_at("m_AnimationClipSettings.m_LoopTime");
         if (body.flag_at("m_Legacy")) {
-            // Legacy clips loop by their wrap mode: 2 loops, 4 ping-pongs.
             const std::int64_t wrap = body.integer_at("m_WrapMode", 0);
             loop = wrap == 2;
             if (wrap == 4) {
@@ -8351,7 +7914,6 @@ private:
             out.animation["loop"] = "linear";
         }
 
-        // Every track, by its target and path, so a property set twice keeps the first.
         std::map<std::pair<std::string, std::string>, json::Value> tracks;
         double last_key = 0.0;
         const auto add = [&](const std::string& target, const std::string& path,
@@ -8366,7 +7928,6 @@ private:
             track["path"] = path;
             tracks.try_emplace({target, path}, std::move(track));
         };
-        // Clip times, once the clip's stop time is known.
         std::vector<std::function<void()>> pending;
         const auto float_track = [&](const std::string& target, const std::string& path,
                                      Curve values, std::function<json::Value(double)> to_field,
@@ -8397,7 +7958,6 @@ private:
             const Node* node = body.get(key);
             return node != nullptr ? node->items : kNone;
         };
-        // A 2D clip's curves, then a 3D one's.
         const auto flat = [&](std::string_view key) -> const std::vector<Node>& {
             static const std::vector<Node> kNone;
             return space == ClipSpace::Flat ? list(key) : kNone;
@@ -8433,8 +7993,6 @@ private:
             float_track(target, "Transform2D/rotation", read_curve(curve, "z"), angle, false);
         }
         for (const Node& item : flat("m_RotationCurves")) {
-            // Quaternions: each part interpolates on its own, as Unity does, then the turn about
-            // z is taken from them, at every key and sample.
             const std::string target = item.string_at("path");
             const Node* curve = item.get("curve");
             auto parts = std::make_shared<std::array<Curve, 4>>(
@@ -8488,7 +8046,6 @@ private:
                            attribute == "localEulerAngles.z") {
                     float_track(target, "Transform2D/rotation", std::move(curve), angle, false);
                 } else if (attribute.ends_with(".z") && attribute.starts_with("m_Local")) {
-                    // Depth: SlashEngine orders by z_index.
                 } else if (tilted(curve)) {
                     problems_.add("animated rotation about x or y", where,
                                   "2D objects turn about z only; the rest is dropped");
@@ -8535,7 +8092,6 @@ private:
                               "no SlashEngine field it maps to");
                 continue;
             }
-            // Each key's sprite as the texture, region and offset its Sprite2D takes.
             struct Frame {
                 double time = 0.0;
                 json::Value texture;
@@ -8580,7 +8136,6 @@ private:
                     json::Array out_keys;
                     for (std::size_t i = 0; i < frames->size(); ++i) {
                         const Frame& frame = (*frames)[i];
-                        // The frame showing at the clip's start counts from there.
                         const bool next_inside =
                             i + 1 < frames->size() && (*frames)[i + 1].time <= time.start;
                         if (next_inside || frame.time > time.stop) {
@@ -8610,10 +8165,6 @@ private:
             });
         }
 
-        // 3D: what moves an object's Transform3D, mirrored in x as the scene is: positions' x
-        // negated, and turns about y and z backwards, so Unity's Euler angles (applied z, x, then
-        // y, the YXZ order) are [x, -y, -z]. On a model's instance, a path below the
-        // Animator's object names a node of the model, which a node track moves.
         const auto on_node = [&](const std::string& target) {
             return space == ClipSpace::Model && !target.empty();
         };
@@ -8627,7 +8178,6 @@ private:
                 keys == nullptr || keys->as_array().empty()) {
                 return;
             }
-            // A node turns the shorter way from key to key, and holds no key's value to the next.
             track.as_object().erase("interpolation");
             unhold(track);
             const auto slash = target.rfind('/');
@@ -8636,8 +8186,6 @@ private:
             track["property"] = property;
             tracks.try_emplace({"#" + node, property}, std::move(track));
         };
-        // A track of [x, y, z] values from three curves, keyed where any of them is. A node's
-        // turns are sampled closely, since Unity turns each Euler angle on its own.
         using Vector = std::function<json::Value(const std::array<double, 3>&)>;
         const auto vector_track = [&](const std::string& target, const std::string& property,
                                       const Node* curve, Vector value, bool turns) {
@@ -8695,8 +8243,6 @@ private:
             vector_track(item.string_at("path"), "rotation", item.get("curve"), euler, true);
         }
         for (const Node& item : solid("m_RotationCurves")) {
-            // Quaternions, each part interpolated on its own as Unity does, mirrored, then as
-            // Euler angles turning the shorter way, keyed often enough to follow the turn.
             const std::string target = item.string_at("path");
             const Node* curve = item.get("curve");
             auto parts = std::make_shared<std::array<Curve, 4>>(
@@ -8828,8 +8374,6 @@ private:
         out.animation["tracks"] = std::move(converted);
     }
 
-    // Events call a method of the object's scripts in Unity; here, gameplay code reads the event
-    // the track emits. when gives an event's time in the animation, if it is in it.
     void add_events(const std::vector<Node>& items,
                     const std::function<std::optional<double>(double)>& when,
                     json::Array& converted, ClipOut& out) {
@@ -8876,21 +8420,14 @@ private:
         }
     }
 
-    // --- Humanoid animation ---
 
-    // A model's Avatar, as its import settings describe it: for a humanoid model, its node for
-    // each human bone it maps ("Hips", "LeftUpperLeg"), and those bones' rotations in their
-    // parents in the T-pose the Avatar keeps, mirrored back into the model's axes; for a generic
-    // one, the node its root motion comes from, if it names one.
     struct Avatar {
-        std::map<std::string, int> bones; // the model's node, by human name
-        std::map<int, Quaternion> pose;   // a human bone's T-pose rotation, by node
+        std::map<std::string, int> bones;
+        std::map<int, Quaternion> pose;
         int motion_node = -1;
         [[nodiscard]] bool humanoid() const { return bones.contains("Hips"); }
     };
 
-    // The node of a model a Unity name names: as the model names it, or with the characters
-    // the model importer changes made "_".
     static int node_named(const scene3d::Model& model, std::string name) {
         if (const int found = scene3d::find_node(model, name); found >= 0) {
             return found;
@@ -8914,7 +8451,6 @@ private:
             return nullptr;
         }
         Avatar avatar;
-        // An Avatar copied from another model's describes the same bones by the same names.
         constexpr int kHuman = 3;
         constexpr int kCopied = 2;
         constexpr int kMostCopies = 4;
@@ -8977,20 +8513,16 @@ private:
 
     static Quaternion inverse(const Quaternion& q) { return {-q[0], -q[1], -q[2], q[3]}; }
 
-    // v turned by q.
     static std::array<double, 3> rotated(const Quaternion& q, const std::array<double, 3>& v) {
         const Quaternion turned = multiply(multiply(q, {v[0], v[1], v[2], 0.0}), inverse(q));
         return {turned[0], turned[1], turned[2]};
     }
 
-    // The angle between two rotations, in radians, from the turn between them, which keeps small
-    // angles exact as acos wouldn't.
     static double angle_between(const Quaternion& a, const Quaternion& b) {
         const Quaternion turn = multiply(inverse(a), b);
         return 2.0 * std::atan2(std::hypot(turn[0], turn[1], turn[2]), std::abs(turn[3]));
     }
 
-    // The rotation weight of the way from a to b, the shorter way.
     static Quaternion slerp(const Quaternion& a, Quaternion b, double weight) {
         double dot = (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]) + (a[3] * b[3]);
         if (dot < 0.0) {
@@ -9012,8 +8544,6 @@ private:
                            (from * a[2]) + (to * b[2]), (from * a[3]) + (to * b[3])});
     }
 
-    // A model's nodes posed: each one's rotation, position and scale in its parent, and once
-    // placed, in the model's space.
     struct Pose {
         std::vector<Quaternion> rotations;
         std::vector<std::array<double, 3>> positions;
@@ -9031,7 +8561,6 @@ private:
         return pose;
     }
 
-    // Each node's parent before it.
     static std::vector<std::size_t> parents_first(const scene3d::Model& model) {
         std::vector<std::size_t> order;
         std::vector<bool> placed(model.nodes.size(), false);
@@ -9045,14 +8574,12 @@ private:
                 }
             }
             if (order.size() == before) {
-                break; // a cycle, which no loaded model has
+                break;
             }
         }
         return order;
     }
 
-    // A pose in the model's space. Where turns names a node's rotation in the model's space, the
-    // node takes it, and its rotation in its parent is set to match.
     static Pose placed(const scene3d::Model& model, const std::vector<std::size_t>& order,
                        Pose& local, const std::map<std::size_t, Quaternion>& turns = {}) {
         Pose out = local;
@@ -9084,9 +8611,6 @@ private:
         return out;
     }
 
-    // The keys worth keeping of values at times: the first and last, and between them only those
-    // that interpolating from the last kept key to the next doesn't reach within a tolerance,
-    // with a key at least every 64 frames.
     static std::vector<std::size_t>
     kept_keys(std::size_t count,
               const std::function<double(std::size_t, std::size_t, std::size_t)>& error) {
@@ -9110,11 +8634,6 @@ private:
         return kept;
     }
 
-    // A humanoid take of one model retargeted onto another, as Unity's Avatars let any humanoid
-    // model play it: each of the target's human bones turns from its T-pose as the source's turns
-    // from its own, in the models' space, and the hips move as far for the target's hips height.
-    // Its node tracks, keyed every frame from start to stop and thinned where keys add nothing;
-    // human bones the source lacks hold their T-pose.
     json::Array retarget(const scene3d::Model& source, const Avatar& from,
                          const scene3d::ModelAnimation& take, double start, double stop,
                          const scene3d::Model& target, const Avatar& to) {
@@ -9133,8 +8652,8 @@ private:
         }
         const Pose target_zero = placed(target, target_order, target_t_pose);
 
-        std::vector<std::pair<std::size_t, std::size_t>> pairs; // target node, source node
-        std::set<std::size_t> held;                             // human bones the source lacks
+        std::vector<std::pair<std::size_t, std::size_t>> pairs;
+        std::set<std::size_t> held;
         for (const auto& [human, node] : to.bones) {
             const auto found = from.bones.find(human);
             if (found != from.bones.end()) {
@@ -9157,7 +8676,7 @@ private:
         const auto frames =
             static_cast<std::size_t>(std::max(1L, std::lround((stop - start) * rate)));
         std::vector<double> times;
-        std::map<std::size_t, std::vector<Quaternion>> turns; // by target node
+        std::map<std::size_t, std::vector<Quaternion>> turns;
         std::vector<std::array<double, 3>> hips;
         for (std::size_t frame = 0; frame <= frames; ++frame) {
             const double t =
@@ -9197,7 +8716,6 @@ private:
                 turns[static_cast<std::size_t>(node)].push_back(
                     target_local.rotations[static_cast<std::size_t>(node)]);
             }
-            // The hips move as far as the source's, for the target's height, in its parent.
             std::array<double, 3> hips_at = target_zero.positions[hips_target];
             for (std::size_t i = 0; i < 3; ++i) {
                 hips_at.at(i) += (source_now.positions[hips_source].at(i) -
@@ -9279,8 +8797,6 @@ private:
         return tracks;
     }
 
-    // Whether a humanoid take of one model plays on another as it is: the same human bones by
-    // the same names, in the same T-pose, at rest the same way, and the hips as high.
     static bool same_rig(const scene3d::Model& source, const Avatar& from,
                          const scene3d::Model& target, const Avatar& to) {
         constexpr double kClose = 1e-4;
@@ -9309,14 +8825,12 @@ private:
         });
     }
 
-    // A clip of a model, as its import settings make it of one of the model's takes. A clip's ID
-    // names it in the settings' tables, else it is Unity's ID for the clip of each take's name.
     struct ModelClip {
         std::string name;
         std::string take;
         bool loop = false;
-        std::optional<std::array<double, 2>> frames; // the clip's first and last frame
-        const Node* events = nullptr;                // at times from 0 to 1 through the clip
+        std::optional<std::array<double, 2>> frames;
+        const Node* events = nullptr;
     };
 
     static std::optional<ModelClip>
@@ -9376,8 +8890,6 @@ private:
         return out;
     }
 
-    // A clip of a model: its take's animation, played "from" the model, with the loop and events
-    // its import settings give it, cut short where the clip ends before the take does.
     void model_clip(const ObjectRef& ref, const Asset& asset, const std::string& where,
                     ClipOut& out) {
         if (extension_of(asset.path) == ".blend") {
@@ -9398,7 +8910,6 @@ private:
             return;
         }
         const ModelClip& settings = *found;
-        // The model names its takes as the engine names animations, with some characters made "_".
         const auto plain = [](std::string name) {
             for (char& c : name) {
                 if (std::string_view(".:@/\"%,[").find(c) != std::string_view::npos) {
@@ -9430,8 +8941,6 @@ private:
                 stop = take->length;
             }
         }
-        // A humanoid take of another model plays on this one retargeted through both Avatars;
-        // any other plays from its model, moving the nodes of the same names.
         const Asset* target_asset = clip_target_.empty() ? nullptr : asset_of(clip_target_);
         const scene3d::Model* target = target_asset != nullptr && target_asset->path != asset.path
                                            ? model_file(*target_asset, where)
@@ -9481,7 +8990,6 @@ private:
         out.ok = true;
     }
 
-    // A clip as one state plays it: faster or slower by its speed.
     static json::Value at_speed(const json::Value& animation, double speed) {
         json::Value out = animation;
         if (std::abs(speed - 1.0) < 1e-9) {
@@ -9499,48 +9007,41 @@ private:
         return out;
     }
 
-    // An Animator controller as converted: an .anim.json file with an animation per state of its
-    // base layer, the state it starts in, and the target names its tracks use.
     struct LibraryOut {
-        std::string path; // "" if it didn't convert
+        std::string path;
         std::string first;
         std::set<std::string> targets;
         bool offsets = false;
-        std::string task_text;          // its state machine, for a storyboard task; "" with none
-        std::vector<std::string> users; // "<entity> in <scene>"
+        std::string task_text;
+        std::vector<std::string> users;
         std::vector<std::string> scenes;
-        std::string tree;        // the base layer's state machine as a .animtree.json file, or ""
-        json::Object parameters; // the tree's parameters that start other than at their defaults
-        ClipSpace space = ClipSpace::Flat; // what its clips converted for
-        std::string model;                 // for a model's instance, the model's GUID
-        bool retargeted = false;           // whether some clip is retargeted to that model
-        std::string motion_tree; // a tree playing its first animation, for root motion, or ""
+        std::string tree;
+        json::Object parameters;
+        ClipSpace space = ClipSpace::Flat;
+        std::string model;
+        bool retargeted = false;
+        std::string motion_tree;
     };
 
-    // The objects of a controller file, by file ID.
     struct ControllerFile {
         std::string path;
         std::map<std::int64_t, const Object*> by_id;
         std::vector<Object> objects;
     };
 
-    // A controller's base layer: its states through its sub-state machines and what the
-    // library made of them.
     struct LayerParts {
         const ControllerFile* file = nullptr;
         const Object* controller = nullptr;
-        const Object* root = nullptr; // the layer's state machine
+        const Object* root = nullptr;
         std::vector<const Object*> states;
         std::vector<const Object*> machines;
-        std::map<std::int64_t, std::string> names;               // animations, by state's ID
-        std::map<std::int64_t, std::string> state_names;         // by state's ID
-        std::map<std::int64_t, const Object*> machine_of;        // by state's ID
-        std::map<std::int64_t, const Object*> parent_of;         // by state machine's ID
-        std::map<std::int64_t, std::array<double, 2>> positions; // by state's ID
-        std::map<std::string, std::pair<double, bool>> clips;    // length and loop, by animation
-        std::map<std::int64_t, json::Value> nodes;               // blend spaces, by state's ID
-        // The parameters each blend space reads, by state's ID: its parameter path under the
-        // state ("" or "0/"), and its X and, in 2D, Y parameter.
+        std::map<std::int64_t, std::string> names;
+        std::map<std::int64_t, std::string> state_names;
+        std::map<std::int64_t, const Object*> machine_of;
+        std::map<std::int64_t, const Object*> parent_of;
+        std::map<std::int64_t, std::array<double, 2>> positions;
+        std::map<std::string, std::pair<double, bool>> clips;
+        std::map<std::int64_t, json::Value> nodes;
         struct Blend {
             std::string path;
             std::string x;
@@ -9608,7 +9109,6 @@ private:
         if (!file) {
             return out;
         }
-        // An override controller is its controller's states with some clips swapped.
         std::map<std::string, ObjectRef> overrides;
         std::optional<ControllerFile> base;
         for (const Object& object : file->objects) {
@@ -9669,7 +9169,6 @@ private:
             return out;
         }
 
-        // Every state of the base layer, through its sub-state machines.
         LayerParts layer;
         layer.file = &states_file;
         layer.controller = controller;
@@ -9702,7 +9201,6 @@ private:
         };
         collect(*machine, 0);
 
-        // A controller and its override controller may share a name: the second gets a number.
         const std::string base_path = without_extension(file->path);
         std::string stem = base_path;
         for (int n = 2; !library_paths_.insert(stem).second; ++n) {
@@ -9710,14 +9208,10 @@ private:
         }
         out.path = destination(stem + std::string(animation::kAnimationSuffix));
         json::Object animations;
-        std::map<std::int64_t, std::string> names; // by state's file ID
+        std::map<std::int64_t, std::string> names;
         std::set<std::string> taken;
         std::vector<std::string> events;
         const std::string state_where = file->path + ": state ";
-        // Adds a clip's animation at a speed and returns its name, "" when the clip doesn't
-        // convert: a state's under the state's name, a blend tree's under its clip's, or the
-        // state's and its clip's when another animation has that, unless the same animation is
-        // there already.
         const AddAnimation add_animation = [&](ObjectRef motion, double speed,
                                                const std::string& name, const std::string& prefix,
                                                const std::string& here) {
@@ -9731,7 +9225,6 @@ private:
                 return std::string();
             }
             out.retargeted = out.retargeted || converted.retargeted;
-            // A model's take plays at its own speed.
             const bool from_model = converted.animation.find("from") != nullptr;
             const double rate = from_model ? 1.0 : speed;
             if (from_model && std::abs(speed - 1.0) > 1e-9) {
@@ -9775,8 +9268,6 @@ private:
             animations.emplace(chosen, std::move(animation));
             return chosen;
         };
-        // States playing clips first, under their own names, then blend trees, whose clips the
-        // states may play already.
         std::map<std::int64_t, std::string> reserved;
         for (const Object* state : states) {
             reserved[state->file_id] = take(taken, state->body.string_at("m_Name"));
@@ -9812,7 +9303,6 @@ private:
                     }
                     continue;
                 }
-                // A blend tree is a blend space over its clips' animations.
                 std::vector<LayerParts::Blend> blends;
                 std::string first;
                 const std::optional<json::Value> node =
@@ -9877,10 +9367,6 @@ private:
     using AddAnimation = std::function<std::string(ObjectRef, double, const std::string&,
                                                    const std::string&, const std::string&)>;
 
-    // A blend tree as a blend space over its motions:
-    // each an Animation node naming the animation add makes of its clip, or a blend space of its
-    // own. Null when no motion converts, and the motion's node when only one does. first is the
-    // first clip's animation; blends gets each blend space's parameters, under path.
     std::optional<json::Value> blend_node(const ControllerFile& file, std::int64_t id, double speed,
                                           const std::string& state, const std::string& here,
                                           const std::string& path, int depth,
@@ -9901,7 +9387,7 @@ private:
         struct Point {
             std::array<double, 2> position{};
             json::Value node;
-            std::string path; // its blend spaces' parameters' path
+            std::string path;
         };
         std::vector<Point> points;
         const auto motion_node = [&](const Node& child,
@@ -9967,7 +9453,6 @@ private:
             return std::nullopt;
         }
         if (points.size() == 1) {
-            // The motion's node stands for the tree, its parameters a level up.
             for (LayerParts::Blend& blend : blends) {
                 if (blend.path.starts_with(points.front().path)) {
                     blend.path = path + blend.path.substr(points.front().path.size());
@@ -9975,11 +9460,9 @@ private:
             }
             return std::move(points.front().node);
         }
-        // In 2D, motions all in one row or column blend in 1D along it, and ones on a slant
-        // can't make triangles, so the closest plays.
         std::string x = tree.string_at("m_BlendParameter");
         std::string y = two ? tree.string_at("m_BlendParameterY") : std::string();
-        int axis = 0; // the position's part a 1D space reads
+        int axis = 0;
         bool discrete = false;
         if (two) {
             bool same_x = true;
@@ -10046,7 +9529,6 @@ private:
         if (discrete) {
             out["blend_mode"] = "discrete";
         }
-        // Unity plays every motion, in step; a blend space keeps them all playing with sync.
         out["sync"] = true;
         std::set<double> lengths;
         for (const json::Value& point : out.find("points")->as_array()) {
@@ -10067,8 +9549,6 @@ private:
         return out;
     }
 
-    // A name for a parameter as the tree's variable: letters, digits and "_", not one of an
-    // expression's own words.
     static std::string variable_name(std::string_view name) {
         std::string out;
         for (const char c : name) {
@@ -10087,10 +9567,6 @@ private:
         return out;
     }
 
-    // A controller's base layer as a .animtree.json state machine over its library, played as
-    // Unity plays it: sub-state machines flattened into their states, Any State's transitions
-    // copied to every state, and conditions as advance expressions of the parameters, which
-    // become the tree's variables and triggers. Its path, or "" when no transition converts.
     std::string layer_tree(const LayerParts& layer, const std::string& stem,
                            const std::string& where, std::vector<std::string>& described,
                            std::vector<std::string>& positions, json::Object& initial) {
@@ -10114,10 +9590,9 @@ private:
             return out;
         };
 
-        // Parameters become variables, triggers triggers, under names expressions can read.
         json::Object variables;
         json::Array triggers;
-        std::map<std::string, std::pair<std::string, std::int64_t>> parameters; // name and type
+        std::map<std::string, std::pair<std::string, std::int64_t>> parameters;
         std::set<std::string> used{
             "travel",           "start",        "next", "stop", "playback", "current_length",
             "current_position", "current_delta"};
@@ -10155,8 +9630,6 @@ private:
                 described.push_back(std::move(text));
             }
         }
-        // A transition's conditions as parts of an expression, all of which must hold; none if
-        // one names no parameter.
         const auto conditions =
             [&](const Node& transition,
                 const std::string& at) -> std::optional<std::vector<std::string>> {
@@ -10179,7 +9652,7 @@ private:
                     return std::string(id).append(op).append(value);
                 };
                 switch (condition.integer_at("m_ConditionMode", 1)) {
-                case 1: // true, or a trigger set
+                case 1:
                     parts.push_back(id);
                     break;
                 case 2:
@@ -10205,8 +9678,6 @@ private:
             return parts;
         };
 
-        // Where a transition leads, as states with the conditions on the way: a state, a
-        // sub-state machine's entry, or its own machine's exit.
         struct Leg {
             std::int64_t state = 0;
             std::vector<std::string> when;
@@ -10226,7 +9697,6 @@ private:
             }
             return {};
         };
-        // Through a machine's entry: its transitions that hold, else its default state.
         enter = [&](const Object& machine, int depth) {
             std::vector<Leg> legs;
             if (depth > kMaxInstanceDepth) {
@@ -10247,8 +9717,6 @@ private:
             }
             return legs;
         };
-        // Through a machine's exit: its parent's transitions from it that hold, else the
-        // parent's entry. The layer's own machine starts over at its entry.
         leave = [&](const Object& machine, int depth) {
             std::vector<Leg> legs;
             const auto parent = layer.parent_of.find(machine.file_id);
@@ -10283,7 +9751,6 @@ private:
             return legs;
         };
 
-        // A state for each one whose animation converted, named apart from Start and End.
         std::set<std::string> taken{"Start", "End"};
         std::map<std::int64_t, std::string> state_name;
         json::Object states;
@@ -10310,8 +9777,6 @@ private:
             states.emplace(id, std::move(entry));
         }
 
-        // Transitions in the order Unity tries them, which priorities keep: one state machine
-        // transition joins Unity's between the same two states.
         json::Array transitions;
         std::map<std::pair<std::string, std::string>, std::size_t> index_of;
         const auto add = [&](const std::string& from, const std::string& to, json::Value out,
@@ -10360,7 +9825,6 @@ private:
         }
         const std::size_t entries = transitions.size();
 
-        // Any State's transitions, from every machine of the layer, which Unity tries first.
         std::vector<const Object*> any;
         for (const Object* machine : layer.machines) {
             for (const Object* transition : listed(machine->body, "m_AnyStateTransitions")) {
@@ -10455,7 +9919,6 @@ private:
             return {};
         }
 
-        // Unity's blend trees read their parameters; a blend space's position is set with them.
         for (const auto& [state, blends] : layer.blends) {
             const auto name = state_name.find(state);
             if (name == state_name.end()) {
@@ -10513,8 +9976,6 @@ private:
         return path;
     }
 
-    // What a controller's state machine does, in words, for the storyboard task that ports it:
-    // its states, parameters and transitions.
     std::string state_machine_text(const ControllerFile& file, const Node& controller,
                                    const std::map<std::int64_t, std::string>& names,
                                    const std::vector<const Object*>& machines,
@@ -10563,7 +10024,7 @@ private:
             case 7:
                 text.append(" != ").append(threshold.str());
                 break;
-            default: // 1: true, or a trigger set
+            default:
                 break;
             }
             return text;
@@ -10655,9 +10116,6 @@ private:
         return text;
     }
 
-    // The component an Animator becomes, with each target its tracks name bound to the entity
-    // under the object at that path: an AnimationTree playing its controller's state machine,
-    // or, with no transitions, an AnimationPlayer starting in its first state.
     std::optional<std::pair<std::string, json::Value>>
     animator_component(const Expanded& file, int index, const Component& component,
                        bool object_active, const std::string& where) {
@@ -10678,8 +10136,6 @@ private:
         if (!contains(converted.scenes, file.scene)) {
             converted.scenes.push_back(file.scene);
         }
-        // Root motion on a model's instance comes from its hips, or the node its import settings
-        // name, which a tree takes out of the pose for gameplay code to move the object by.
         std::string root_node;
         if (body.flag_at("m_ApplyRootMotion")) {
             root_node = model != nullptr && !converted.first.empty()
@@ -10758,8 +10214,6 @@ private:
         return std::pair{std::string("AnimationPlayer"), std::move(player)};
     }
 
-    // What an Animator's clips convert for: by its scene, and in 3D by whether its object is a
-    // model's instance.
     static ClipSpace clip_space(const Expanded& file, const GameObject& go) {
         if (!file.three_d) {
             return ClipSpace::Flat;
@@ -10769,13 +10223,11 @@ private:
         return model ? ClipSpace::Model : ClipSpace::Objects;
     }
 
-    // The model an object is an instance of, or null.
     [[nodiscard]] const Asset* model_of(const GameObject& go) const {
         const std::string guid = go_model_guid(go);
         return guid.empty() ? nullptr : asset_of(guid);
     }
 
-    // The model whose instance plays an Animator's clips, which a model's clips are made for.
     [[nodiscard]] std::string clip_target(const GameObject& go, ClipSpace space) const {
         return space == ClipSpace::Model && model_of(go) != nullptr ? go_model_guid(go)
                                                                     : std::string();
@@ -10790,8 +10242,6 @@ private:
         return {};
     }
 
-    // The node of a model whose motion is an Animator's root motion: a humanoid model's hips, or
-    // the node a generic model's import settings name; "" for neither.
     std::string root_motion_node(const Asset& model, const std::string& where) {
         const Avatar* avatar = avatar_of(model, where);
         const scene3d::Model* loaded = model_file(model, where);
@@ -10802,8 +10252,6 @@ private:
         return node >= 0 ? loaded->nodes[static_cast<std::size_t>(node)].name : std::string();
     }
 
-    // A tree playing a library's first animation, for root motion where its controller has no
-    // transitions to make one.
     const std::string& motion_tree(LibraryOut& library) {
         if (!library.motion_tree.empty()) {
             return library.motion_tree;
@@ -10822,7 +10270,6 @@ private:
         return library.motion_tree;
     }
 
-    // The object at a path of names below an object ("" for the object itself), or -1.
     static int object_at(const Expanded& file, int index, std::string_view path) {
         int at = index;
         for (const std::string_view part :
@@ -10840,9 +10287,6 @@ private:
         return at;
     }
 
-    // The 3D objects a scene's Animators move and those above them, which keep Unity's place
-    // rather than turning half a turn for a camera or light on them, so their tracks move them as
-    // in Unity; their cameras and lights go on entities under them.
     void mark_animated(const Expanded& file) {
         const auto mark = [&](int at) {
             while (at >= 0 && animated_.insert(at).second) {
@@ -10870,10 +10314,8 @@ private:
         }
     }
 
-    // Controllers no scene's Animator uses convert too, since gameplay code may set them; clips
-    // no controller plays are reported.
     void convert_unused_animation() {
-        std::map<std::string, std::string> by_path; // GUIDs
+        std::map<std::string, std::string> by_path;
         for (const auto& [guid, asset] : assets_by_guid_) {
             by_path[asset.path] = guid;
         }
@@ -10897,7 +10339,6 @@ private:
         }
     }
 
-    // --- Writing scenes ---
 
     struct ScriptUse {
         std::string scene;
@@ -10908,13 +10349,10 @@ private:
 
     struct ScriptRecord {
         std::vector<ScriptUse> uses;
-        std::vector<std::string> calls;            // UI events that call it
-        std::vector<ScriptConnection> connections; // the same, for its skeleton
+        std::vector<std::string> calls;
+        std::vector<ScriptConnection> connections;
     };
 
-    // The entity made for an object: the prefab's own for an object an instance brought, when the
-    // prefab made one (source is then its ID in the prefab's scene), else a new one of this
-    // scene's.
     std::string added_id(Expanded& file, GameObject& go, const std::string& purpose,
                          std::string& source) {
         if (go.instance >= 0) {
@@ -10932,7 +10370,6 @@ private:
         return take(file.used, base + "_" + purpose);
     }
 
-    // The components each entity of a converted scene has, with its instances expanded.
     const std::map<std::string, std::set<std::string>>& scene_components(const std::string& scene) {
         auto [it, inserted] = scene_components_.try_emplace(scene);
         if (!inserted) {
@@ -10961,17 +10398,12 @@ private:
         return it->second;
     }
 
-    // An entity an instance brings, written whole: its components' fields that weren't converted
-    // as their defaults, and null for each component its prefab's entity has that it doesn't, so
-    // nothing of the prefab's stays that this scene's object doesn't have.
     void complete(json::Object& components, const Instance& instance, const std::string& source) {
         for (auto& [name, fields] : components) {
             const world::ComponentType* type = components_.find(name);
             if (type == nullptr || !fields.is_object() || !type->defaults().is_object()) {
                 continue;
             }
-            // The fields hold Unity's converted values under their old names, which
-            // world::upgrade_scene makes current as the scene is written.
             std::set<std::string, std::less<>> given;
             for (const auto& [field, value] : fields.as_object()) {
                 given.emplace(world::current_field_name(type->name(), field));
@@ -10984,7 +10416,6 @@ private:
         }
         const auto& entities = scene_components(instance.prefab->scene);
         if (const auto it = entities.find(source); it != entities.end()) {
-            // The prefab's scene names its components by their current names.
             for (const std::string& name : it->second) {
                 if (std::ranges::none_of(components, [&](const auto& entry) {
                         return world::current_component_name(entry.first) == name;
@@ -11011,7 +10442,7 @@ private:
         json::Value record;
         record["scene"] = file.scene;
         json::Object entities;
-        std::vector<int> order; // every object, each before the objects under it
+        std::vector<int> order;
         std::function<void(int)> collect = [&](int index) {
             order.push_back(index);
             for (const int child : file.objects[static_cast<std::size_t>(index)].children) {
@@ -11022,11 +10453,9 @@ private:
             collect(root);
         }
         mark_ui(file);
-        // First each object's components and the entities made for it, so an Animator can then
-        // bind its tracks to the entities under it.
         struct Done {
             Converted converted;
-            std::vector<std::string> sources; // of its added entities: their IDs in the prefab
+            std::vector<std::string> sources;
         };
         std::vector<std::optional<Done>> done(file.objects.size());
         for (const int index : order) {
@@ -11035,7 +10464,6 @@ private:
                 continue;
             }
             if (!go.folded.empty()) {
-                // Part of a control above; its rect still places what is lifted out of it.
                 if (const Component* transform = transform_of(go);
                     go.ui && transform != nullptr && go.parent >= 0) {
                     const GameObject& parent = file.objects[static_cast<std::size_t>(go.parent)];
@@ -11057,7 +10485,6 @@ private:
                 object.sources.push_back(std::move(source));
             }
         }
-        // A tile map layer moved to put its cells where Unity's are moves its children back.
         for (const int index : order) {
             const auto& parent = done[static_cast<std::size_t>(index)];
             if (!parent || parent->converted.child_shift == Vec2{}) {
@@ -11080,7 +10507,7 @@ private:
         for (const int index : order) {
             GameObject& go = file.objects[static_cast<std::size_t>(index)];
             if (!go.node.empty() && go.entity.empty()) {
-                continue; // a model's node, which its model draws
+                continue;
             }
             if (!go.folded.empty()) {
                 record["entities"][object_path(file, index)] = go.folded;
@@ -11097,8 +10524,6 @@ private:
                 const std::string where = file.path + ": " + object_path(file, index);
                 if (auto made = animator_component(file, index, *converted.animator,
                                                    active(file, index), where)) {
-                    // A model imported at a scale draws on an entity of its own, whose nodes the
-                    // animation moves.
                     const auto drawn = std::ranges::find_if(
                         converted.added, [](const auto& added) { return added.first == "model"; });
                     json::Object& drawing =
@@ -11116,7 +10541,6 @@ private:
                 go.instance >= 0 ? &file.instances[static_cast<std::size_t>(go.instance)] : nullptr;
             json::Value entity;
             if (converted.place) {
-                // Under a turned parent, an object turns back.
                 Place3D place = *converted.place;
                 const std::size_t parent = static_cast<std::size_t>(std::max(go.parent, 0));
                 if (go.parent >= 0 && done[parent] && done[parent]->converted.turned) {
@@ -11128,9 +10552,6 @@ private:
                 }
                 converted.components["Transform3D"] = transform_3d(place);
             }
-            // A control's children are controls, listed in its Control; other objects' children
-            // in their Transform2D or Transform3D. A canvas under a world object is a root of the
-            // UI.
             const char* placed = file.three_d ? "Transform3D" : "Transform2D";
             json::Value& transform = converted.components[go.ui ? "Control" : placed];
             std::vector<std::string> children;
@@ -11152,7 +10573,6 @@ private:
                 }
             };
             lift(index);
-            // A model's nodes something hangs on follow them under the entity that draws it.
             std::vector<std::string> attachments;
             std::function<void(int)> nodes = [&](int at) {
                 for (const int child : file.objects[static_cast<std::size_t>(at)].children) {
@@ -11212,7 +10632,6 @@ private:
             }
             entities[go.entity] = std::move(entity);
         }
-        // Entities an instance brings that nothing here makes any more are left out.
         for (const Instance& instance : file.instances) {
             const std::string& root = file.objects[static_cast<std::size_t>(instance.root)].entity;
             for (const std::string& brought : instance.brings) {
@@ -11225,7 +10644,6 @@ private:
         if (file.three_d && extension_of(file.path) == ".unity") {
             environment_3d(file, entities);
         }
-        // URP's 2D lights leave what no light reaches dark unless a global light lights it.
         if (scene_lit_ && !scene_global_ && extension_of(file.path) == ".unity") {
             const std::string id = take(file.used, "ambient");
             json::Value ambient;
@@ -11278,14 +10696,9 @@ private:
         ++(extension_of(file.path) == ".prefab" ? prefabs_ : scenes_);
     }
 
-    // --- 3D ---
 
-    // Unity's axes are left-handed and the engine's right-handed: a 3D scene converts mirrored in
-    // x, which keeps every picture as Unity draws it. Unity's cameras, lights and quads face down
-    // their +z, the engine's down -z, so they turn half a turn about y.
     static constexpr Quaternion kHalfTurn{0.0, 1.0, 0.0, 0.0};
 
-    // a, then b in a's space: the Hamilton product a * b.
     static Quaternion multiply(const Quaternion& a, const Quaternion& b) {
         const auto [ax, ay, az, aw] = a;
         const auto [bx, by, bz, bw] = b;
@@ -11306,7 +10719,6 @@ private:
 
     static json::Value half_turn() { return json::Array{0.0, tidy_number(std::numbers::pi), 0.0}; }
 
-    // 3 for one of Unity's 3D components, 2 for a 2D one, 0 for either.
     static int dimension_of(int class_id, bool orthographic) {
         switch (class_id) {
         case kMeshRenderer:
@@ -11339,8 +10751,6 @@ private:
         }
     }
 
-    // Whether a scene or prefab converts in 3D: it has more of Unity's 3D components than its 2D
-    // ones, or as many and the project has more.
     [[nodiscard]] bool is_3d(const Expanded& file) const {
         int three = 0;
         int two = 0;
@@ -11358,8 +10768,6 @@ private:
         return three > two || (three == two && project_3d_);
     }
 
-    // Whether the project's scenes and prefabs have more 3D components than 2D ones, counted by
-    // the class IDs their objects start with.
     void count_dimensions() {
         int three = 0;
         int two = 0;
@@ -11388,8 +10796,6 @@ private:
         project_3d_ = three > two;
     }
 
-    // An object's place from its Transform, mirrored in x, which turns its rotations the other way
-    // about y and z.
     static Place3D place_of(const Node& transform) {
         Place3D place;
         place.position = {-transform.number_at("m_LocalPosition.x"),
@@ -11429,7 +10835,6 @@ private:
         return out;
     }
 
-    // The parts of a 3D object that convert together.
     struct Parts3D {
         const Component* filter = nullptr;
         const Component* renderer = nullptr;
@@ -11447,7 +10852,6 @@ private:
         std::vector<const Component*> colliders;
     };
 
-    // Parts that turn half a turn, by what they are for, with their components.
     using Turned = std::vector<std::pair<std::string, json::Object>>;
 
     void convert_object_3d(const Context& ctx, Converted& out) {
@@ -11458,7 +10862,6 @@ private:
         }
         place.visible = go.body.flag_at("m_IsActive", true);
         if (!go.node.empty()) {
-            // A model's node with something on it follows the node, from where it is posed.
             out.components["BoneAttachment3D"]["bone_name"] = go.node;
             if (const auto posed = node_place(*ctx.file, ctx.index, ctx.where)) {
                 place = *posed;
@@ -11468,14 +10871,14 @@ private:
         Parts3D parts;
         for (const Component& component : go.components) {
             if (!go.node.empty() && model_made(component.class_id)) {
-                continue; // drawn with the model
+                continue;
             }
             switch (component.class_id) {
             case kTransform:
             case kRectTransform:
             case kGuiLayer:
             case kFlareLayer:
-            case kLodGroup: // read before the scene's objects convert
+            case kLodGroup:
                 break;
             case kMeshFilter:
                 parts.filter = &component;
@@ -11602,9 +11005,6 @@ private:
         out.place = place;
     }
 
-    // Parts that turn go on the object, which turns with them, when nothing else on it faces a
-    // way and no animation moves it; otherwise each goes on an entity of its own under it,
-    // turned half a turn.
     static void place_turned(Converted& out, Turned& turned, bool animated) {
         if (turned.empty()) {
             return;
@@ -11630,8 +11030,6 @@ private:
         out.turned = true;
     }
 
-    // Renderers in a LOD group's levels past its first don't draw: only its most detailed level
-    // does.
     void hide_lod_levels(const Expanded& file) {
         for (const GameObject& go : file.objects) {
             for (const Component& component : go.components) {
@@ -11659,7 +11057,6 @@ private:
         }
     }
 
-    // Render layers from an object's layer: Unity has 32, the engine 20.
     json::Value render_layers(std::int64_t layer, const std::string& where) {
         if (layer < 0 || layer >= 20) {
             problems_.add("object on a layer past 19", where,
@@ -11669,18 +11066,12 @@ private:
         return std::int64_t{1} << layer;
     }
 
-    // --- Terrains ---
 
-    // What a TerrainData asset gives an HTerrain: its maps, written once, its scale and its
-    // ground textures, and how wide it is, which the terrain moves by as x mirrors.
     struct TerrainFields {
         json::Value fields;
         double width = 0.0;
     };
 
-    // A Terrain as an HTerrain on an entity of its own under the object, moved its width along -x:
-    // Unity's terrains reach toward +x from their object, so mirrored they reach toward -x, and
-    // their columns are flipped. Its TerrainCollider, if it has one, is the HTerrain's collision.
     void terrain_3d(const Context& ctx, const Parts3D& parts, const Place3D& place,
                     Converted& out) {
         if (parts.terrain == nullptr) {
@@ -11773,11 +11164,8 @@ private:
         out.added.emplace_back("terrain", std::move(components));
     }
 
-    // Unity's heights are 16-bit numbers from 0 to this, standing for 0 to the terrain's height.
     static constexpr double kMaxTerrainHeight = 32766.0;
 
-    // The bytes a hex string stands for, as Unity writes arrays of numbers, or nullopt when it
-    // isn't one.
     static std::optional<std::vector<std::uint8_t>> hex_bytes(std::string_view text) {
         std::vector<std::uint8_t> out;
         out.reserve(text.size() / 2);
@@ -11791,7 +11179,7 @@ private:
             } else if (c >= 'A' && c <= 'F') {
                 nibble = c - 'A' + 10;
             } else if (c == ' ' || c == '\n') {
-                continue; // where a long line was wrapped
+                continue;
             } else {
                 return std::nullopt;
             }
@@ -11808,8 +11196,6 @@ private:
         return out;
     }
 
-    // A grid of values a power of two plus one across, made one finer: values halfway between
-    // two are their mean, and ones in the middle of four the mean of the four.
     template <typename T, typename Mix>
     static std::vector<T> refine_grid(const std::vector<T>& grid, int size, const Mix& mix) {
         const int finer = (size * 2) - 1;
@@ -11832,7 +11218,6 @@ private:
         return out;
     }
 
-    // The fields a TerrainData asset gives an HTerrain, its maps written beside it.
     std::optional<TerrainFields> terrain_data_fields(const Asset& asset, std::int64_t file_id) {
         const std::string& where = asset.path;
         auto text = platform::read_file(source_ + asset.path);
@@ -11867,7 +11252,6 @@ private:
             return std::nullopt;
         }
         const double height = map->number_at("m_Scale.y", 600.0);
-        // Rows run along +z, as the HTerrain's do; columns are flipped, as x mirrors.
         std::vector<float> heights(count);
         for (int z = 0; z < unity_size; ++z) {
             for (int x = 0; x < unity_size; ++x) {
@@ -11885,8 +11269,6 @@ private:
                         kMaxTerrainHeight * height);
             }
         }
-        // Holes: Unity's are cells, an HTerrain's heights. A height is a hole where every cell
-        // around it is one.
         std::vector<std::uint8_t> holes;
         if (const auto cells = hex_bytes(map->string_at("m_Holes"));
             cells && cells->size() == static_cast<std::size_t>(unity_size - 1) *
@@ -11935,7 +11317,6 @@ private:
                 holes.clear();
             }
         }
-        // An HTerrain is 65 to 4097 heights across; Unity's smallest, 33, is made one finer.
         int size = unity_size;
         double cell = 1.0;
         while (size < 65) {
@@ -12018,8 +11399,6 @@ private:
         return out;
     }
 
-    // A TerrainData's first four terrain layers as the HTerrain's textures, and its first alpha
-    // map, their weights, as its splat map.
     void terrain_layers(const Object& data, const std::map<std::int64_t, const Object*>& by_id,
                         double cell, int size, const std::string& stem, const std::string& where,
                         json::Value& fields) {
@@ -12050,10 +11429,9 @@ private:
         }
         const std::size_t layer_count = textures.size();
         fields["textures"] = std::move(textures);
-        // Unity weighs layers by their alpha maps; there is no bump in its textures to blend by.
         fields["depth_blending"] = false;
         if (layer_count < 2) {
-            return; // the first texture covers the terrain
+            return;
         }
         const Node* alphas = splats->get("m_AlphaTextures");
         const auto first = alphas != nullptr && !alphas->items.empty()
@@ -12070,7 +11448,6 @@ private:
         const auto height = static_cast<std::size_t>(texture.integer_at("m_Height"));
         const std::int64_t format = texture.integer_at("m_TextureFormat");
         const auto texels = hex_bytes(texture.string_at("_typelessdata"));
-        // RGBA32 (4), ARGB32 (5) and BGRA32 (14), each a byte a channel.
         static constexpr std::array<std::array<std::size_t, 4>, 3> kOrders{
             {{0, 1, 2, 3}, {1, 2, 3, 0}, {2, 1, 0, 3}}};
         std::size_t order = 0;
@@ -12086,9 +11463,6 @@ private:
                           "texture covers the terrain");
             return;
         }
-        // Each height takes the weights where it is on the alpha map, whose texels sit at
-        // their centers and whose rows run along +z from the bottom, as the heights' do;
-        // columns are flipped, as x mirrors.
         const auto texel = [&](std::size_t x, std::size_t z, std::size_t channel) {
             return static_cast<double>(
                 (*texels)[(((z * width) + x) * 4) + kOrders.at(order).at(channel)]);
@@ -12135,8 +11509,6 @@ private:
         fields["splatmap"] = stem + ".splat.png";
     }
 
-    // A TerrainLayer as an HTerrain texture: its diffuse texture, its normal map and how many
-    // cells one repeat of them covers.
     json::Value terrain_layer(const std::string& guid, double cell) {
         json::Value out = json::Object{};
         const Asset* asset = asset_of(guid);
@@ -12201,10 +11573,7 @@ private:
         return out;
     }
 
-    // --- Meshes picked out of model files ---
 
-    // A model file, read as the engine reads it, for the meshes picked out of it; null, reported,
-    // for one that doesn't load.
     const scene3d::Model* model_file(const Asset& asset, const std::string& where) {
         auto [it, inserted] = models_.try_emplace(asset.path);
         std::optional<scene3d::Model>& model = it->second;
@@ -12235,9 +11604,6 @@ private:
         return &*model;
     }
 
-    // The mesh of a model a file ID names: by the name the model's import settings give that ID,
-    // else by Unity's ID for a mesh of each name the model has (the name of the node that places
-    // it, then its own).
     static std::optional<std::size_t> model_mesh(const Asset& asset, const scene3d::Model& model,
                                                  std::int64_t file_id) {
         std::string named;
@@ -12257,7 +11623,7 @@ private:
                 }
             }
         }
-        std::map<std::string, int, std::less<>> seen; // how many meshes had each name before
+        std::map<std::string, int, std::less<>> seen;
         for (std::size_t i = 0; i < model.meshes.size(); ++i) {
             std::vector<std::string> names;
             for (const scene3d::ModelPart& part : model.parts) {
@@ -12284,7 +11650,6 @@ private:
         return std::nullopt;
     }
 
-    // A name made safe for a file's: letters, digits, '-' and '_'.
     static std::string file_name_part(std::string_view name) {
         std::string out;
         for (const char c : name) {
@@ -12294,15 +11659,10 @@ private:
     }
 
     struct PickedMesh {
-        std::string path;                    // the glTF file written for it
-        std::optional<json::Value> material; // the entity's StandardMaterial3D, for one material
+        std::string path;
+        std::optional<json::Value> material;
     };
 
-    // A mesh picked out of a model file, as a MeshFilter and its renderer's materials draw it:
-    // written as a glTF file of that mesh alone, at the MeshInstance3D's origin and sized by the
-    // model's import scale. One material for all its parts goes on the entity, keeping the file
-    // for every user of the mesh; several are written into a file of their own. Unity draws only
-    // as many of the mesh's parts as there are materials.
     std::optional<PickedMesh> picked_mesh(const Asset& asset, std::int64_t file_id,
                                           const Node* materials, const std::string& where) {
         const scene3d::Model* model = model_file(asset, where);
@@ -12331,7 +11691,6 @@ private:
                               "each part draws once, with its own material");
             }
         }
-        // One material for every part drawn goes on the entity.
         PickedMesh picked;
         bool one = !refs.empty() && refs.front().has_value();
         for (std::size_t i = 1; i < kept && one; ++i) {
@@ -12342,7 +11701,6 @@ private:
         if (shared != nullptr) {
             picked.material = *shared;
         }
-        // The file: the mesh's parts that draw, with the model's materials or the renderer's.
         scene3d::Model out;
         out.images = model->images;
         for (scene3d::ModelImage& image : out.images) {
@@ -12353,7 +11711,7 @@ private:
         std::string key = asset.path + "\n" + std::to_string(*index) + "\n" + std::to_string(kept);
         scene3d::ModelMesh part{
             .name = mesh.name, .surfaces = {}, .blend_shapes = {}, .blend_weights = {}};
-        std::map<int, int> own; // the model's materials, by their index there
+        std::map<int, int> own;
         world::World scratch(components_);
         for (std::size_t i = 0; i < kept; ++i) {
             scene3d::ModelSurface surface = mesh.surfaces[i];
@@ -12422,7 +11780,6 @@ private:
         return picked;
     }
 
-    // The triangles of a mesh picked out of a model, sized by the model's import scale.
     std::optional<std::vector<std::array<float, 3>>>
     model_triangles(const Asset& asset, std::int64_t file_id, const std::string& where) {
         const scene3d::Model* model = model_file(asset, where);
@@ -12447,10 +11804,6 @@ private:
         return corners;
     }
 
-    // A MeshFilter and its MeshRenderer, or a model instance: a MeshInstance3D with its mesh and
-    // material.
-    // One of Unity's built-in meshes as its primitive mesh component, added to mesh; false, and
-    // reported, for one that doesn't convert.
     bool builtin_mesh(std::int64_t file_id, json::Object& mesh, const std::string& where) {
         switch (file_id) {
         case kCubeMesh:
@@ -12484,7 +11837,7 @@ private:
             model_3d(ctx, *parts.model, out);
         }
         if (parts.renderer == nullptr) {
-            return; // a MeshFilter alone draws nothing
+            return;
         }
         const Node& renderer = parts.renderer->body;
         if (lod_hidden_.contains(parts.renderer->id)) {
@@ -12561,7 +11914,6 @@ private:
             problems_.add("renderer that receives no shadows", ctx.where, "it receives them");
         }
         if (!renderer.flag_at("m_Enabled", true)) {
-            // Hidden on an entity of its own, which gameplay code can show.
             mesh["Transform3D"]["visible"] = false;
             if (quad) {
                 mesh["Transform3D"]["rotation"] = half_turn();
@@ -12578,10 +11930,7 @@ private:
         }
     }
 
-    // --- Particles ---
 
-    // A ParticleSystem's MinMaxCurve: a constant (state 0) or two (3) as they are, a curve or two
-    // (1, 2) as the lowest and highest values their keys reach times the multiplier.
     struct Spread {
         double min = 0.0;
         double max = 0.0;
@@ -12620,9 +11969,6 @@ private:
         return out;
     }
 
-    // A curve over a particle's life as [offset, value] points, times a multiplier: its keys, and
-    // where a curved segment joins two, a point each sixteenth of a life between them, since the
-    // points join in straight lines.
     static json::Array life_points(const Curve& curve, double scale) {
         constexpr int kSteps = 16;
         std::set<double> times;
@@ -12646,8 +11992,6 @@ private:
         return points;
     }
 
-    // A Unity Gradient as gradient points: Unity keeps its color and alpha keys apart, so a point
-    // goes at each key of either, with both there.
     json::Array gradient_points(const Node& gradient, const std::string& where) {
         constexpr double kMostTime = 65535.0;
         using Keys = std::vector<std::pair<double, std::array<double, 4>>>;
@@ -12670,7 +12014,6 @@ private:
         if (gradient.integer_at("m_Mode", 0) == 1) {
             problems_.add("gradient of fixed colors", where, "its colors blend from key to key");
         }
-        // A channel's value at a time, blended between the keys around it.
         const auto at = [](const Keys& from, double t, std::size_t channel) {
             if (t <= from.front().first) {
                 return from.front().second.at(channel);
@@ -12703,8 +12046,6 @@ private:
         return points;
     }
 
-    // Unity's default particle texture, a soft white dot, drawn here: a texture of Unity's own
-    // isn't in the project to copy.
     std::string default_particle_texture() {
         constexpr std::uint32_t kSize = 64;
         const std::string path = destination("Assets/particles/Default-Particle.png");
@@ -12718,8 +12059,6 @@ private:
         return path;
     }
 
-    // Unity's +z turned by a shape's rotation (Euler angles in degrees, turned about z, then x,
-    // then y), mirrored in x.
     static std::array<double, 3> shape_forward(const Node& shape) {
         const double x = shape.number_at("m_Rotation.x") * std::numbers::pi / 180.0;
         const double y = shape.number_at("m_Rotation.y") * std::numbers::pi / 180.0;
@@ -12727,13 +12066,12 @@ private:
                 tidy_number(std::cos(x) * std::cos(y))};
     }
 
-    // Where particles start and which way they go, from a ParticleSystem's shape module.
     void particle_shape(const Node& shape, json::Value& particles, const std::string& where) {
         const std::array<double, 3> forward = shape_forward(shape);
         particles["direction"] = triple(forward);
         particles["spread"] = 0.0;
         if (!shape.flag_at("enabled", true)) {
-            return; // from the object's origin, along its +z
+            return;
         }
         const double radius = shape.number_at("radius.value", 1.0);
         const double thickness = std::clamp(shape.number_at("radiusThickness", 1.0), 0.0, 1.0);
@@ -12764,7 +12102,6 @@ private:
             report("particle shape scaled unevenly", "it is scaled by its x scale");
         }
         const double size = radius * std::abs(sx);
-        // A ring around the shape's axis, of no height: the base of a cone, a circle or a donut.
         const auto ring = [&](double inner) {
             particles["emission_shape"] = "ring";
             particles["emission_ring_axis"] = triple(forward);
@@ -12773,9 +12110,9 @@ private:
             particles["emission_ring_height"] = 0.0;
         };
         switch (type) {
-        case 0: // sphere
-        case 1: // its shell, before Unity 2017.1
-        case 2: // hemisphere
+        case 0:
+        case 1:
+        case 2:
         case 3: {
             const bool shell = type == 1 || type == 3 || thickness == 0.0;
             particles["emission_shape"] = shell ? "sphere_surface" : "sphere";
@@ -12790,9 +12127,9 @@ private:
             }
             break;
         }
-        case 4: // cone
-        case 7: // its base's edge, before Unity 2017.1
-        case 8: // its volume
+        case 4:
+        case 7:
+        case 8:
         case 9: {
             particles["spread"] =
                 tidy_number(std::clamp(shape.number_at("angle", 25.0), 0.0, 90.0));
@@ -12804,10 +12141,10 @@ private:
             }
             break;
         }
-        case 5:    // box
-        case 15:   // its shell
-        case 16:   // its edges
-        case 18: { // rectangle
+        case 5:
+        case 15:
+        case 16:
+        case 18: {
             particles["emission_shape"] = "box";
             particles["emission_box_extents"] = triple(
                 {std::abs(sx) / 2.0, std::abs(sy) / 2.0, type == 18 ? 0.0 : std::abs(sz) / 2.0});
@@ -12821,9 +12158,9 @@ private:
             }
             break;
         }
-        case 10:   // circle
-        case 11:   // its edge, before Unity 2017.1
-        case 17: { // donut
+        case 10:
+        case 11:
+        case 17: {
             if (type == 17) {
                 const double tube = shape.number_at("donutRadius", 0.2) * std::abs(sx);
                 ring(std::max(size - tube, 0.0));
@@ -12842,8 +12179,6 @@ private:
         }
     }
 
-    // A MinMaxGradient's colors: the color, or the initial color ramp, which picks a color
-    // along it at random as Unity's random colors do.
     void start_color(const Node* color, json::Value& particles, const std::string& where) {
         if (color == nullptr) {
             return;
@@ -12856,7 +12191,7 @@ private:
                 particles["color"] = rgba(*max);
             }
             return;
-        case 2: { // between two colors
+        case 2: {
             json::Array ramp;
             for (const auto& [name, offset] :
                  {std::pair<std::string_view, double>{"minColor", 0.0}, {"maxColor", 1.0}}) {
@@ -12869,7 +12204,7 @@ private:
             particles["color_initial_ramp"] = std::move(ramp);
             return;
         }
-        default: { // a gradient, two or a random color from one
+        default: {
             if (state == 1 || state == 3) {
                 problems_.add(state == 1 ? "start color over the system's duration"
                                          : "start color between two gradients",
@@ -12883,8 +12218,6 @@ private:
         }
     }
 
-    // The modules of Unity's particle systems that have nothing like them in
-    // Emitter3D, by the name Unity's inspector gives each.
     static constexpr std::array<std::pair<std::string_view, std::string_view>, 14> kParticleModules{
         {{"VelocityModule", "Velocity over Lifetime"},
          {"ClampVelocityModule", "Limit Velocity over Lifetime"},
@@ -12901,9 +12234,6 @@ private:
          {"LightsModule", "Lights"},
          {"TrailModule", "Trails"}}};
 
-    // A ParticleSystem and its renderer as an Emitter3D, with the mesh it draws at each
-    // particle and its material: on the object, or on an entity under it when the object draws a
-    // mesh of its own. Particles leave along the shape's +z, mirrored in x as the scene is.
     void particles_3d(const Context& ctx, const Parts3D& parts, Converted& out) {
         if (parts.particles == nullptr) {
             return;
@@ -12928,7 +12258,6 @@ private:
             return found != nullptr ? *found : none;
         };
         const Node& initial = module("InitialModule");
-        // A start value, which Unity can also change over the system's duration.
         const auto start = [&](std::string_view field, std::string_view label, double fallback) {
             const Spread spread = spread_of(initial.get(field), fallback);
             if (spread.curved) {
@@ -12939,7 +12268,6 @@ private:
         };
         json::Value particles = json::Object{};
 
-        // The main module.
         const Spread life = start("startLifetime", "start lifetime", 5.0);
         const double lifetime = std::max(life.max, 0.001);
         particles["lifetime"] = tidy_number(lifetime);
@@ -12964,7 +12292,6 @@ private:
             report("particles turning either way", "they turn as their rotation says");
         }
         start_color(initial.get("startColor"), particles, where);
-        // Gravity, mirrored in x, with the force module's constant force.
         const Spread pull = spread_of(initial.get("gravityModifier"), 0.0);
         if (pull.min != pull.max) {
             report("particle gravity modifier that varies", "its highest value holds throughout");
@@ -12993,8 +12320,6 @@ private:
         }
         particles["gravity"] = triple(gravity);
 
-        // Emission: the engine emits amount particles each lifetime, Unity a rate each second
-        // and its bursts.
         const Node& emission = module("EmissionModule");
         const bool emits = emission.flag_at("enabled", true);
         const Spread rate = emits ? spread_of(emission.get("rateOverTime"), 10.0) : Spread{};
@@ -13011,7 +12336,7 @@ private:
             const Node* count = item.get("countCurve");
             const double particles_in = count != nullptr
                                             ? spread_of(count, 30.0).max
-                                            : item.number_at("maxCount", 30.0); // before 2018.3
+                                            : item.number_at("maxCount", 30.0);
             const std::int64_t cycles = item.integer_at("cycleCount", 1);
             burst += particles_in * static_cast<double>(std::max<std::int64_t>(cycles, 1));
             bursts_at_start = bursts_at_start && item.number_at("time") == 0.0 && cycles == 1;
@@ -13052,8 +12377,6 @@ private:
             particles["speed_scale"] = tidy_number(scale);
         }
         if (const std::int64_t space = system.integer_at("moveWithTransform", 0); space == 0) {
-            // Local particles fall along the object's axes, Unity's along the world's:
-            // gravity turns into the object's.
             particles["local_coords"] = true;
             Quaternion turn{0.0, 0.0, 0.0, 1.0};
             for (int at = ctx.index; at >= 0;
@@ -13077,7 +12400,6 @@ private:
 
         particle_shape(module("ShapeModule"), particles, where);
 
-        // Over each particle's life.
         if (const Node& color = module("ColorModule"); color.flag_at("enabled")) {
             const Node* gradient = color.get("gradient");
             const std::int64_t state =
@@ -13131,7 +12453,6 @@ private:
             } else if (auto made = points(curves[0])) {
                 particles["scale_amount_curve"] = *std::move(made);
             } else {
-                // A constant scale over the whole life.
                 const Spread by = spread_of(curves[0], 1.0);
                 if (by.min != by.max) {
                     report("particle size over lifetime between two values",
@@ -13161,7 +12482,6 @@ private:
             }
         }
 
-        // The renderer: the mesh at each particle and its material.
         json::Object made;
         json::Value material = json::Object{};
         bool material_set = false;
@@ -13181,10 +12501,10 @@ private:
             }
         }
         switch (mode) {
-        case 2: // horizontal billboards, facing up
+        case 2:
             made["QuadMesh"]["orientation"] = "y";
             break;
-        case 4: { // meshes
+        case 4: {
             const auto ref = unity::object_ref_at(*renderer, "m_Mesh");
             if (!ref || ref->null()) {
                 report("particle system drawing meshes without one", "it doesn't convert");
@@ -13216,7 +12536,7 @@ private:
             }
             break;
         }
-        default: // billboards, facing the camera: stretched ones (1) aren't stretched
+        default:
             made["QuadMesh"] = json::Object{};
             material["billboard_mode"] = mode == 3 ? "fixed_y" : "particles";
             material["billboard_keep_scale"] = true;
@@ -13273,7 +12593,6 @@ private:
             return out.components.contains(std::string(name));
         });
         if (taken || !renderer->flag_at("m_Enabled", true)) {
-            // Under the object; a renderer switched off hides it, as gameplay code can show it.
             made["Transform3D"] = json::Object{};
             if (!renderer->flag_at("m_Enabled", true)) {
                 made["Transform3D"]["visible"] = false;
@@ -13286,8 +12605,6 @@ private:
         }
     }
 
-    // A texture sheet animation: the frames of a grid of tiles, played through as many
-    // times as Unity's cycles over each life, or a frame held.
     void texture_sheet(const Node& sheet, json::Value& particles, json::Value& material,
                        const std::string& where) {
         if (sheet.integer_at("mode", 0) != 0) {
@@ -13308,7 +12625,6 @@ private:
         const Node* frames = sheet.get("frameOverTime");
         const std::int64_t state = frames != nullptr ? frames->integer_at("minMaxState", 1) : 1;
         if (frames != nullptr && (state == 0 || state == 3)) {
-            // A frame held through each life, chosen at random between two.
             const Spread held = spread_of(frames, 0.0);
             particles["anim_offset_min"] = tidy_number(held.min);
             particles["anim_offset_max"] = tidy_number(held.max);
@@ -13322,7 +12638,6 @@ private:
             problems_.add("particle frames over time that don't run evenly", where,
                           "frames run evenly through each cycle");
         }
-        // Unity's multiplier is just under 1 by default, so the last frame shows at the end.
         double scalar = frames != nullptr ? frames->number_at("scalar", 1.0) : 1.0;
         if (scalar > 0.999) {
             scalar = 1.0;
@@ -13335,8 +12650,6 @@ private:
         }
     }
 
-    // A model instance: a MeshInstance3D drawing the model file whole, with a material in place of
-    // its own when the instance or the model's import settings put one in place of all of them.
     void model_3d(const Context& ctx, const Component& model, Converted& out) {
         const GameObject& go = ctx.file->objects[static_cast<std::size_t>(ctx.index)];
         const Asset* asset = asset_of(model.body.string_at("guid"));
@@ -13371,7 +12684,6 @@ private:
             problems_.add("model imported without its file's units", ctx.where,
                           "it is sized as its file's units say");
         }
-        // Its nodes as the scene poses them.
         const scene3d::Model* loaded = asset != nullptr && extension_of(asset->path) != ".blend"
                                            ? model_file(*asset, ctx.where)
                                            : nullptr;
@@ -13381,7 +12693,6 @@ private:
                 parts["Skeleton3D"] = std::move(pose.json);
             }
         }
-        // The import's scale sizes the model, not the objects under its instance.
         if (const double scale = meta.number_at("ModelImporter.meshes.globalScale", 1.0);
             scale != 1.0) {
             parts["Transform3D"]["scale"] = triple({scale, scale, scale});
@@ -13393,9 +12704,6 @@ private:
         }
     }
 
-    // How a scene poses a model's nodes: each whose object is placed other than the model has
-    // it, and a top node Unity made the model's top object, whose place the object has. As
-    // Skeleton3D's fields and as the component itself.
     struct ModelPose {
         json::Value json = json::Object{}; // NOLINT(readability-redundant-member-init)
         world::Skeleton3D skeleton;
@@ -13469,8 +12777,6 @@ private:
         return out;
     }
 
-    // Where a model's node an entity follows is posed, in the space of the entity that draws the
-    // model.
     std::optional<Place3D> node_place(const Expanded& file, int index, const std::string& where) {
         int root = index;
         while (root >= 0 && !file.objects[static_cast<std::size_t>(root)].node.empty()) {
@@ -13501,8 +12807,6 @@ private:
         return place;
     }
 
-    // Unity's Animator writes the nodes its clips move each frame, over the scene's pose, so a
-    // Skeleton3D, which a model's animations don't move, leaves those parts of the pose out.
     void leave_out_animated(json::Object& drawing, const json::Value& player,
                             const std::string& where) {
         const auto skeleton = drawing.find("Skeleton3D");
@@ -13523,9 +12827,6 @@ private:
         }
     }
 
-    // The node properties ("position", "rotation", "scale") an AnimationPlayer's or
-    // AnimationTree's libraries move: their node tracks', and those of the model animations they
-    // play from.
     std::set<std::pair<std::string, std::string>> animated_nodes(const json::Value& player,
                                                                  const std::string& where) {
         std::vector<std::string> paths;
@@ -13589,7 +12890,6 @@ private:
         return out;
     }
 
-    // The model file converted to a project path.
     [[nodiscard]] const Asset* model_at(const std::string& converted) const {
         for (const auto& [guid, asset] : assets_by_guid_) {
             if (is_model_file(extension_of(asset.path)) && destination(asset.path) == converted) {
@@ -13599,10 +12899,9 @@ private:
         return nullptr;
     }
 
-    // The scene's background is its main camera's, else its first enabled camera's.
     struct SceneCamera {
         bool main = false;
-        std::int64_t clear = 1; // Unity's clear flags: 1 skybox, 2 solid color, 3 depth, 4 nothing
+        std::int64_t clear = 1;
         json::Value color;
     };
 
@@ -13707,7 +13006,7 @@ private:
         }
         json::Object parts;
         parts[kind] = std::move(light);
-        const bool turns = type != 2; // a point light shines all round
+        const bool turns = type != 2;
         if (!body.flag_at("m_Enabled", true)) {
             parts["Transform3D"]["visible"] = false;
             if (turns) {
@@ -13723,11 +13022,6 @@ private:
         }
     }
 
-    // A reflection probe, as a ReflectionProbe. Unity's box is centered at its object's position
-    // plus m_BoxOffset and drawn from the object's position; the engine's is centered on its node
-    // and drawn from origin_offset, so an offset box goes on an entity of its own, moved by the
-    // offset and drawing from back where the object is. Unity's probes light nothing but
-    // reflections.
     void reflection_probe_3d(const Component& component, const Context& ctx, const Place3D& place,
                              Converted& out) {
         const Node& body = component.body;
@@ -13761,8 +13055,6 @@ private:
         if (const double blend = body.number_at("m_BlendDistance", 1.0); blend != 1.0) {
             probe["blend_distance"] = std::max(blend, 0.0);
         }
-        // Unity's cube sees as far as its far clip; the engine's as far as its box's sides or
-        // max_distance.
         probe["max_distance"] = std::max(body.number_at("m_FarClip", 1000.0), 0.0);
         if (body.flag_at("m_BoxProjection")) {
             probe["box_projection"] = true;
@@ -13809,9 +13101,7 @@ private:
         out.added.emplace_back("reflection_probe", std::move(parts));
     }
 
-    // --- 3D physics ---
 
-    // A collider's shape, or nullopt for one that doesn't convert.
     std::optional<json::Value> collider_shape(const Component& collider, const Context& ctx) {
         const Node& body = collider.body;
         json::Value shape = json::Object{};
@@ -13852,7 +13142,7 @@ private:
                     body.integer_at("m_Direction", 1));
             center();
             break;
-        default: { // a MeshCollider: Unity's built-in meshes become shapes, a model's its faces
+        default: {
             const auto mesh = ref_at(body, "m_Mesh");
             const Asset* asset = mesh && !mesh->guid.empty() ? asset_of(mesh->guid) : nullptr;
             if (mesh && asset != nullptr && is_model_file(extension_of(asset->path))) {
@@ -13860,7 +13150,6 @@ private:
                 if (!corners) {
                     return std::nullopt;
                 }
-                // Convex, its points' hull, as Unity's convex colliders; else its triangles.
                 const bool convex = body.flag_at("m_Convex");
                 std::set<std::array<double, 3>> seen;
                 json::Array points;
@@ -13881,7 +13170,6 @@ private:
                               "convert; meshes saved as Unity assets don't");
                 return std::nullopt;
             }
-            // A plane and a quad are one-sided in Unity; here both their sides collide.
             const auto faces = [&](double half, bool upright) {
                 const auto corner = [&](double a, double b) {
                     return upright ? json::Array{a, b, 0.0} : json::Array{a, 0.0, b};
@@ -13923,7 +13211,6 @@ private:
         return shape;
     }
 
-    // A 3D physics material: dynamic friction and bounciness.
     Material physics_material_3d(const std::string& guid) {
         if (const auto it = materials_3d_.find(guid); it != materials_3d_.end()) {
             return it->second;
@@ -13947,7 +13234,6 @@ private:
         return material;
     }
 
-    // The nearest object above that has a component of a class, and how many levels up it is.
     [[nodiscard]] static std::pair<int, int> above_with(const Expanded& file, int index,
                                                         int class_id) {
         int levels = 0;
@@ -13999,7 +13285,6 @@ private:
         };
         std::string body_type;
         if (parts.controller != nullptr) {
-            // A CharacterController is a capsule moved by gameplay code: a CharacterBody3D.
             const Node& controller = parts.controller->body;
             body_type = "CharacterBody3D";
             json::Value fields;
@@ -14069,7 +13354,7 @@ private:
         } else if (!solid.empty()) {
             const auto [above, levels] = above_with(*ctx.file, ctx.index, kRigidbody);
             if (above < 0) {
-                body_type = "StaticBody3D"; // a collider with no Rigidbody is static
+                body_type = "StaticBody3D";
             } else if (levels > 1) {
                 body_type = "AnimatableBody3D";
                 problems_.add("collider two or more levels under its Rigidbody", ctx.where,
@@ -14089,7 +13374,6 @@ private:
             solid = std::move(triggers);
             triggers.clear();
         }
-        // One shape on the object, the rest on child entities.
         const bool has_body = !body_type.empty();
         int extra = 1;
         for (std::size_t i = 0; i < solid.size(); ++i) {
@@ -14108,7 +13392,6 @@ private:
             added["CollisionShape3D"] = std::move(solid[i]);
             out.added.emplace_back("shape_" + std::to_string(++extra), std::move(added));
         }
-        // Triggers on a body: a Zone3D child entity, apart from the body's own.
         int trigger_count = 0;
         for (json::Value& shape : triggers) {
             json::Object added;
@@ -14124,13 +13407,11 @@ private:
         }
     }
 
-    // --- 3D materials ---
 
-    // A .mat file's properties, by name.
     struct MaterialFile {
         std::string path;
         ObjectRef shader;
-        std::map<std::string, Node> textures; // each with m_Texture, m_Scale and m_Offset
+        std::map<std::string, Node> textures;
         std::map<std::string, double> numbers;
         std::map<std::string, Node> colors;
         std::set<std::string> keywords;
@@ -14170,7 +13451,6 @@ private:
             if (const auto shader = ref_at(body, "m_Shader")) {
                 file.shader = *shader;
             }
-            // Each list holds one-entry mappings: a property's name and its value.
             const auto each = [&](std::string_view list, const auto& take) {
                 if (const Node* items = body.path(list)) {
                     for (const Node& item : items->items) {
@@ -14189,7 +13469,6 @@ private:
             each("m_SavedProperties.m_Ints", number);
             each("m_SavedProperties.m_Colors",
                  [&](const std::string& name, const Node& value) { file.colors[name] = value; });
-            // Kept in a local: the keywords are views into it.
             const std::string keywords = body.string_at("m_ShaderKeywords");
             for (const std::string_view keyword : split_path(keywords, ' ')) {
                 if (!keyword.empty()) {
@@ -14206,11 +13485,10 @@ private:
         return std::nullopt;
     }
 
-    // A material's StandardMaterial3D, converted once, or null when it doesn't convert.
     const json::Value* surface_material(const ObjectRef& ref, const std::string& where) {
         if (ref.guid == kBuiltinSprites) {
             if (ref.file_id == kDefaultMaterial) {
-                return &default_surface_; // Standard, white, smoothness 0.5
+                return &default_surface_;
             }
             problems_.add("built-in material", where,
                           "of Unity's materials, Default-Material converts");
@@ -14224,7 +13502,6 @@ private:
         return surface ? &*surface : nullptr;
     }
 
-    // A texture of a material, by its path here, or "" when it has none.
     std::string material_texture(const MaterialFile& file, const std::string& name) {
         const auto ref = file.texture(name);
         if (!ref) {
@@ -14243,7 +13520,6 @@ private:
         return destination(asset->path);
     }
 
-    // Unity's Standard and URP Lit properties as a StandardMaterial3D's fields.
     std::optional<json::Value> convert_surface(const std::string& guid, const std::string& where) {
         auto read = read_material(guid);
         if (!read) {
@@ -14281,7 +13557,6 @@ private:
             if (sx != 1.0 || sy != 1.0) {
                 material["uv1_scale"] = triple({sx, sy, 1.0});
             }
-            // Unity's texture coordinates start at the bottom, the engine's at the top.
             if (const double y = 1.0 - sy - oy; ox != 0.0 || tidy_number(y) != 0.0) {
                 material["uv1_offset"] = triple({ox, y, 0.0});
             }
@@ -14312,7 +13587,6 @@ private:
             material["normal_scale"] = file.number("_BumpScale", 1.0);
         }
         if (file.keywords.contains("_EMISSION")) {
-            // An HDR color: its brightest channel past 1 is its energy.
             material["emission_enabled"] = true;
             if (const auto emission = file.colors.find("_EmissionColor");
                 emission != file.colors.end()) {
@@ -14374,8 +13648,6 @@ private:
         return material;
     }
 
-    // How a material's textures are filtered and repeat, from its main texture's import
-    // settings.
     void texture_settings(const std::string& guid, const std::string& where,
                           json::Value& material) {
         const Asset* asset = asset_of(guid);
@@ -14402,15 +13674,9 @@ private:
         }
     }
 
-    // --- The 3D environment ---
 
-    // A skybox material as the sky's component and its fields, or nullopt.
     std::optional<std::pair<std::string, json::Value>> sky_material(const ObjectRef& ref,
                                                                     const std::string& where) {
-        // Unity's procedural sky scatters the sun's light through the air in HDR.
-        // SkyScattering does too, but is dim without HDR, so it becomes a SkyGradient's gradient
-        // in the colors Unity's draws with its default settings: its tint scales the sky's colors
-        // and its exposure, 1.3 by default, the sky's energy.
         const auto procedural = [&](const MaterialFile* file) {
             json::Value sky = json::Object{};
             const auto number = [&](const char* name, double fallback) {
@@ -14472,8 +13738,6 @@ private:
             return procedural(&*file);
         }
         if (file->textures.contains("_MainTex") && file->numbers.contains("_Mapping")) {
-            // A panoramic sky. Unity's longitude turns from x towards z and the engine's from -z
-            // towards x; in mirrored axes they agree a quarter turn apart.
             if (file->number("_Mapping", 1.0) != 1.0 || file->number("_ImageType", 0.0) != 0.0) {
                 problems_.add("panoramic skybox layout", file->path,
                               "only 360-degree latitude-longitude panoramas convert");
@@ -14498,8 +13762,6 @@ private:
         return std::nullopt;
     }
 
-    // The scene's sky, ambient light and fog, from its RenderSettings and the background its main
-    // camera clears to, on an entity of its own.
     void environment_3d(Expanded& file, json::Object& entities) {
         const Node& settings = file.render_settings;
         const std::string where = file.path + ": RenderSettings";
@@ -14559,7 +13821,7 @@ private:
         if (settings.flag_at("m_Fog")) {
             environment["fog_enabled"] = true;
             environment["fog_light_color"] = color("m_FogColor");
-            environment["fog_sky_affect"] = 0.0; // Unity's fog leaves the sky alone
+            environment["fog_sky_affect"] = 0.0;
             const std::int64_t mode = settings.integer_at("m_FogMode", 3);
             if (mode == 1) {
                 environment["fog_mode"] = "depth";
@@ -14586,7 +13848,6 @@ private:
         entities[take(file.used, "environment")] = std::move(entity);
     }
 
-    // Reads the files this import has written so far, for checking scenes that instance them.
     [[nodiscard]] world::FileReader planned_files() const {
         return [this](std::string_view path) -> Result<std::string> {
             for (const auto& [planned, contents] : plan_.files) {
@@ -14594,7 +13855,6 @@ private:
                     return contents;
                 }
             }
-            // Files the project keeps as they are, such as models, from the Unity project.
             if (path.starts_with(prefix_) && is_model_file(extension_of(path))) {
                 return platform::read_file(source_ + std::string(path.substr(prefix_.size())));
             }
@@ -14602,7 +13862,6 @@ private:
         };
     }
 
-    // --- The project ---
 
     json::Value convert_project(const std::optional<std::string>& existing) {
         std::string name = player_.string_at("productName");
@@ -14644,7 +13903,6 @@ private:
             double step = 0.0;
             if (const Node* fixed = time->get("Fixed Timestep")) {
                 if (fixed->is_map()) {
-                    // Since Unity 2022: a count of ticks at a rate.
                     const double count = fixed->number_at("m_Count");
                     const double numerator = fixed->number_at("m_Rate.m_Numerator");
                     const double denominator = fixed->number_at("m_Rate.m_Denominator", 1.0);
@@ -14665,11 +13923,9 @@ private:
             project["physics_2d"]["gravity_vector"] =
                 json::Array{tidy(gx / gravity), tidy(-gy / gravity)};
         }
-        // Unity has no damping besides each body's own.
         project["physics_2d"]["linear_damp"] = 0.0;
         project["physics_2d"]["angular_damp"] = 0.0;
         if (three_d_files_ > 0) {
-            // Mirrored in x, as the scenes are.
             const double x = physics3d_.number_at("m_Gravity.x", 0.0);
             const double y = physics3d_.number_at("m_Gravity.y", -9.81);
             const double z = physics3d_.number_at("m_Gravity.z", 0.0);
@@ -14706,7 +13962,6 @@ private:
     }
 
     void write_project(json::Value project) {
-        // The scripts' C++ skeletons are the game's code.
         if (!skeletons().empty()) {
             json::Value& gameplay = project["gameplay"];
             json::Value* sources = gameplay.is_object() ? gameplay.find("sources") : nullptr;
@@ -14717,9 +13972,7 @@ private:
                 sources->as_array().emplace_back(skeletons().folder());
             }
         }
-        // Settings converted to their old places go to their current ones.
         world::upgrade_settings(project);
-        // Keep only what validates, so a bad setting can't stop the rest.
         for (int pass = 0; pass < 32; ++pass) {
             const auto errors = runtime::validate_project(project);
             if (errors.empty()) {
@@ -14741,7 +13994,6 @@ private:
         add_file("project.json", json::write(project) + "\n");
     }
 
-    // --- Input ---
 
     static void bind(json::Value& project, const std::string& action, json::Value binding) {
         json::Value& events = project["input"][action]["events"];
@@ -14754,7 +14006,6 @@ private:
     }
 
     void convert_input(json::Value& project) {
-        // 0: the old Input Manager, 1: the Input System package, 2: both.
         const std::int64_t handler = player_.integer_at("activeInputHandler", 0);
         if (handler != 1) {
             convert_input_manager(project);
@@ -14777,8 +14028,6 @@ private:
             return;
         }
         const std::string where = "ProjectSettings/InputManager.asset";
-        // An axis splits into name/negative and name/positive when any entry of that name goes
-        // both ways.
         std::set<std::string> split;
         for (const Node& axis : axes->items) {
             if (!axis.string_at("negativeButton").empty() ||
@@ -14809,7 +14058,6 @@ private:
                                   "joystick axis " + std::to_string(index + 1));
                     continue;
                 }
-                // Unity's y axes point down; inverted, up is positive.
                 const int sign = axis.flag_at("invert") ? -1 : 1;
                 const std::string_view stick = kAxes.at(static_cast<std::size_t>(index));
                 bind(project, negative, pad_motion(stick, -sign));
@@ -14861,8 +14109,6 @@ private:
                 continue;
             }
             const std::string map_name = string_of(map, "name");
-            // Each action's kind: "vector" (up, down, left, right), "axis" (negative, positive)
-            // or "button".
             std::map<std::string, std::string> kinds;
             if (const json::Value* actions = map.find("actions");
                 actions != nullptr && actions->is_array()) {
@@ -14886,7 +14132,7 @@ private:
             if (bindings == nullptr || !bindings->is_array()) {
                 continue;
             }
-            std::string composite; // the composite whose parts follow
+            std::string composite;
             for (const json::Value& binding : bindings->as_array()) {
                 if (!binding.is_object()) {
                     continue;
@@ -14955,7 +14201,6 @@ private:
         }
     }
 
-    // A stick or a D-pad bound whole to a vector action: its four directions.
     void bind_vector(json::Value& project, const std::string& base, const std::string& path,
                      const std::string& where) {
         static constexpr std::array<std::string_view, 4> kParts{"up", "down", "left", "right"};
@@ -14976,7 +14221,6 @@ private:
         }
     }
 
-    // --- Tasks and the report ---
 
     void write_tasks(const std::optional<std::string>& existing) {
         std::vector<PortTask> tasks;
@@ -15024,7 +14268,7 @@ private:
             task.text = trim_text(text);
             tasks.push_back(std::move(task));
         }
-        std::vector<std::string> controller_tasks; // controller GUIDs, in task order
+        std::vector<std::string> controller_tasks;
         for (const auto& [guid, controller] : libraries_) {
             if (controller.path.empty() || controller.task_text.empty()) {
                 continue;
@@ -15063,8 +14307,6 @@ private:
         }
     }
 
-    // Writes each script's skeleton but those the destination has, the file registering them
-    // all and, when the game's code has none, a game module calling it.
     void write_skeletons() {
         for (auto& [script, entry] : skeletons().all()) {
             entry.script.task = task_of_[script];
@@ -15231,7 +14473,7 @@ private:
     std::string prefix_;
     bool copy_assets_ = false;
     world::ComponentRegistry components_;
-    std::vector<std::string> files_; // sorted, relative to source_
+    std::vector<std::string> files_;
     std::string unity_version_;
     std::map<std::string, Asset> assets_by_guid_;
     std::map<std::string, Texture> textures_;
@@ -15251,25 +14493,23 @@ private:
         return masks;
     }();
     std::map<std::size_t, std::string> layer_names_;
-    std::vector<std::pair<std::int64_t, std::string>> sorting_layers_; // unique ID, name
+    std::vector<std::pair<std::int64_t, std::string>> sorting_layers_;
     int default_sorting_ = 0;
     int sorting_step_ = 0;
     std::string main_source_;
     std::optional<json::Value> scene_clear_color_;
-    // The scene being converted has an enabled 2D light, and its global light.
     bool scene_lit_ = false;
     bool scene_global_ = false;
-    std::set<std::string> light_textures_; // light textures written
-    // Light textures cut from sprite sheets, by the sprite's texture GUID and file ID.
+    std::set<std::string> light_textures_;
     std::map<std::pair<std::string, std::int64_t>, std::string> cookies_;
     std::set<std::string> cookie_names_;
-    std::map<std::string, json::Value> clear_colors_; // by scene
+    std::map<std::string, json::Value> clear_colors_;
     std::set<std::string> loops_written_;
-    std::map<std::string, ScriptRecord> scripts_; // by source path
-    std::optional<Skeletons> skeletons_;          // by source path
+    std::map<std::string, ScriptRecord> scripts_;
+    std::optional<Skeletons> skeletons_;
     std::set<std::string> unreadable_scripts_;
-    std::string module_;                           // the game module written, or ""
-    std::map<std::string, std::string> tmp_fonts_; // TextMesh Pro font assets' fonts, by path
+    std::string module_;
+    std::map<std::string, std::string> tmp_fonts_;
     std::map<std::string, std::string> task_of_;
     std::map<std::string, std::vector<std::string>> tags_;
     std::map<std::string, json::Value> report_scenes_;
@@ -15283,26 +14523,24 @@ private:
     int input_actions_ = 0;
     int assets_ = 0;
     std::deque<TileSetOut> tile_sets_;
-    std::map<std::string, std::vector<Object>> tile_files_;                  // by tile asset GUID
-    std::map<std::string, std::pair<std::string, std::string>> tile_assets_; // tile set, tile
-    std::map<std::string, ClipOut> clips_;        // by "<GUID>:<file ID>"
-    std::map<std::string, LibraryOut> libraries_; // by controller GUID
+    std::map<std::string, std::vector<Object>> tile_files_;
+    std::map<std::string, std::pair<std::string, std::string>> tile_assets_;
+    std::map<std::string, ClipOut> clips_;
+    std::map<std::string, LibraryOut> libraries_;
     std::set<std::string> library_paths_;
     int animation_libraries_ = 0;
     int animation_trees_ = 0;
-    std::map<std::string, std::map<std::int64_t, std::string>> mixer_buses_; // by mixer GUID
+    std::map<std::string, std::map<std::int64_t, std::string>> mixer_buses_;
     std::string bus_layout_;
-    json::Value bus_groups_; // the buses' names, by mixer and group
-    // 3D: whether the project has more 3D components than 2D ones, the scene's main camera, the
-    // LOD levels it hides, and materials, physics and the sky's turn as converted.
+    json::Value bus_groups_;
     bool project_3d_ = false;
     std::optional<SceneCamera> scene_camera_;
     std::set<std::int64_t> lod_hidden_;
-    std::set<int> animated_; // the scene's objects Animators move, and those above them
-    std::map<std::string, std::optional<json::Value>> surfaces_; // by material GUID
+    std::set<int> animated_;
+    std::map<std::string, std::optional<json::Value>> surfaces_;
     json::Value default_surface_ = json::Object{{"roughness", 0.5}};
     std::map<std::string, Material> materials_3d_;
-    std::map<std::string, std::optional<TerrainFields>> terrains_; // by TerrainData GUID:file ID
+    std::map<std::string, std::optional<TerrainFields>> terrains_;
     Material default_material_3d_{kDefaultFriction3D, 0.0};
     Node physics3d_;
     std::array<std::uint32_t, 32> layer_masks_3d_ = [] {
@@ -15312,18 +14550,14 @@ private:
     }();
     double sky_rotation_ = 0.0;
     int three_d_files_ = 0;
-    // Model files read for meshes picked out of them, by path; nullopt for one that doesn't load.
     std::map<std::string, std::optional<scene3d::Model>> models_;
-    // Models' Avatars, by the model's path; nullopt for a model with none that loads.
     std::map<std::string, std::optional<Avatar>> avatars_;
-    // The GUID of the model whose instance plays the clips being converted for a model, or "".
     std::string clip_target_;
-    // glTF files written for meshes picked out of models: by model, mesh and materials, and all.
     std::map<std::string, std::string> picked_;
     std::set<std::string> picked_paths_;
 };
 
-} // namespace
+}
 
 Result<ImportPlan> plan_unity(const std::string& source, const std::string& prefix,
                               bool copy_assets, const Existing& existing) {
@@ -15332,9 +14566,6 @@ Result<ImportPlan> plan_unity(const std::string& source, const std::string& pref
 }
 
 std::string_view unity::package_script_guid(std::string_view space, std::string_view name) {
-    // uGUI's scripts are in UnityEngine.UI and UnityEngine.EventSystems, TextMesh Pro's in TMPro,
-    // and URP's 2D lights in UnityEngine.Rendering.Universal (in its Experimental namespace
-    // before URP 11).
     static constexpr std::array<std::string_view, 6> kEvents{
         "EventSystem",  "StandaloneInputModule", "BaseInput",
         "EventTrigger", "Physics2DRaycaster",    "PhysicsRaycaster"};
@@ -15362,4 +14593,4 @@ std::string_view unity::package_script_guid(std::string_view space, std::string_
     return {};
 }
 
-} // namespace slash::importer
+}

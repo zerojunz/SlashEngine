@@ -1,6 +1,3 @@
-// The OpenXR interface: each function names the reference function it follows.
-// Built only with the Khronos loader (SLASH_HAS_OPENXR).
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/xr/openxr.hpp"
 
 #include "internal.hpp"
@@ -35,7 +32,6 @@ std::string version_text(XrVersion version) {
            std::to_string(XR_VERSION_PATCH(version));
 }
 
-// An OpenXR structure of the type given, its other fields zero.
 template <typename T>
 T made(XrStructureType type) {
     T value{};
@@ -43,7 +39,6 @@ T made(XrStructureType type) {
     return value;
 }
 
-// OpenXRAPI::get_error_string.
 std::string error_string(XrInstance instance, XrResult result) {
     std::array<char, XR_MAX_RESULT_STRING_SIZE> text{};
     if (instance != XR_NULL_HANDLE &&
@@ -53,7 +48,6 @@ std::string error_string(XrInstance instance, XrResult result) {
     return "XrResult " + std::to_string(static_cast<int>(result));
 }
 
-// The runtime manifest set_openxr_runtime names, and the one the loader was last handed.
 struct RuntimeOverride {
     std::mutex mutex;
     std::string manifest;
@@ -64,9 +58,6 @@ RuntimeOverride& runtime_override() {
     return override;
 }
 
-// Hands the loader the runtime set_openxr_runtime names as its XR_RUNTIME_JSON property
-// (XR_KHR_loader_init and XR_EXT_loader_init_properties), or takes back one handed before, when
-// it changed. The loader takes it only while no instance is alive, before it looks for the runtime.
 XrResult hand_runtime_to_loader() {
     RuntimeOverride& override = runtime_override();
     const std::scoped_lock lock(override.mutex);
@@ -92,7 +83,6 @@ XrResult hand_runtime_to_loader() {
     return result;
 }
 
-// OpenXRAPI::copy_string_to_char_buffer.
 template <std::size_t N>
 void copy_string(std::string_view from, char (&to)[N]) { // NOLINT(*-avoid-c-arrays)
     const std::size_t count = std::min(from.size(), N - 1);
@@ -100,7 +90,6 @@ void copy_string(std::string_view from, char (&to)[N]) { // NOLINT(*-avoid-c-arr
     to[count] = '\0';
 }
 
-// OpenXRAPI::transform_from_pose.
 world::Affine3D transform_from_pose(const XrPosef& pose) {
     world::Affine3D out = world::rotation_basis(
         Quat{pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w});
@@ -108,7 +97,6 @@ world::Affine3D transform_from_pose(const XrPosef& pose) {
     return out;
 }
 
-// _transform_from_location.
 Confidence transform_from_location(const XrSpaceLocation& location, world::Affine3D& transform) {
     Confidence confidence = Confidence::None;
     const XrPosef& pose = location.pose;
@@ -140,7 +128,6 @@ Confidence transform_from_location(const XrSpaceLocation& location, world::Affin
     return confidence;
 }
 
-// OpenXRAPI::parse_velocities.
 void parse_velocities(const XrSpaceVelocity& velocity, Vec3& linear, Vec3& angular) {
     linear =
         (velocity.velocityFlags & XR_SPACE_VELOCITY_LINEAR_VALID_BIT) != 0
@@ -225,7 +212,6 @@ SessionState session_state_of(XrSessionState state) {
     }
 }
 
-// OpenXRInterface::create_action's renames: pose actions are named without "_pose" on trackers.
 std::string tracker_action_name(const MapAction& action) {
     if (action.type == ActionType::Pose) {
         if (action.name == "default_pose") {
@@ -251,7 +237,6 @@ public:
     ~OpenXR() override { finish(); }
 
     [[nodiscard]] std::string_view name() const override { return kName; }
-    // OpenXRInterface::get_capabilities.
     [[nodiscard]] std::uint32_t capabilities() const override { return kVr | kStereo; }
     [[nodiscard]] bool is_initialized() const override { return initialized_; }
     Result<void> initialize(world::World& world) override;
@@ -287,7 +272,6 @@ public:
     [[nodiscard]] const OpenXRInfo& info() const { return info_; }
 
     Result<OpenXRDevice> prepare_device(world::World& world, std::string_view driver);
-    // The device the session draws with, set before initialize.
     void attach_device(render::RenderDevice* device) { device_ = device; }
     Result<OpenXRFrame> begin_frame(world::World& world);
     Result<void> end_frame();
@@ -298,15 +282,15 @@ private:
         XrSpace space = XR_NULL_HANDLE;
     };
     struct Action {
-        std::string name;     // as the trackers name it
-        std::string map_name; // as the action map names it: "grip" is a float, "grip_pose" a pose
+        std::string name;
+        std::string map_name;
         ActionType type = ActionType::Bool;
         XrAction handle = XR_NULL_HANDLE;
         std::vector<ActionTracker> trackers;
     };
     struct TrackerEntry {
-        std::string toplevel; // "/user/hand/left"
-        std::string name;     // "left_hand"
+        std::string toplevel;
+        std::string name;
         XrPath path = XR_NULL_PATH;
         XrPath profile = XR_NULL_PATH;
         std::vector<std::size_t> actions;
@@ -379,8 +363,6 @@ private:
     Vec3 head_angular_velocity_;
     Confidence head_confidence_ = Confidence::None;
     bool reference_stage_changing_ = false;
-    // Drawing into the headset: the graphics extension, what it asked of the render device and
-    // the device, a swapchain and a render target for each view, and the frame begun.
     struct Swapchain {
         XrSwapchain handle = XR_NULL_HANDLE;
         std::vector<void*> images;
@@ -403,7 +385,6 @@ Result<void> OpenXR::fail(std::string message) {
     return make_error(ErrorCode::PlatformFailure, std::move(message));
 }
 
-// OpenXRAPI::xr_result.
 bool OpenXR::check(XrResult result, std::string_view what) const {
     if (XR_SUCCEEDED(result)) {
         return true;
@@ -412,9 +393,6 @@ bool OpenXR::check(XrResult result, std::string_view what) const {
     return false;
 }
 
-// OpenXRAPI::load_supported_extensions, attempt_create_instance, create_instance,
-// get_system_info, load_supported_view_configuration_types, _views and
-// load_supported_environmental_blend_modes.
 Result<void> OpenXR::create_instance(const Settings& settings, std::string_view application) {
     if (auto loader = detail::initialize_platform_loader(); !loader) {
         return fail(loader.error().message);
@@ -440,8 +418,6 @@ Result<void> OpenXR::create_instance(const Settings& settings, std::string_view 
         available_.insert(property.extensionName);
     }
 
-    // The extensions the interface uses: the graphics API's when
-    // it draws into the headset, else a headless session where the runtime allows one.
     std::vector<std::string> wanted{std::string(kLocalFloor), std::string(kPalmPose)};
     const std::string_view platform = detail::platform_instance_extension();
     if (!platform.empty()) {
@@ -551,7 +527,6 @@ Result<void> OpenXR::create_instance(const Settings& settings, std::string_view 
     }
     views_.assign(count, made<XrView>(XR_TYPE_VIEW));
     transform_for_view_.assign(count, {});
-    // OpenXRInterface::_set_default_pos, until the views are located.
     for (std::size_t view = 0; view < transform_for_view_.size(); ++view) {
         transform_for_view_[view].origin.y = 1.5F;
         if (count == 2) {
@@ -577,7 +552,6 @@ Result<void> OpenXR::create_instance(const Settings& settings, std::string_view 
     return {};
 }
 
-// OpenXRAPI::create_session, load_supported_reference_spaces and setup_view_space.
 Result<void> OpenXR::create_session() {
     auto info = made<XrSessionCreateInfo>(XR_TYPE_SESSION_CREATE_INFO);
     info.systemId = system_;
@@ -619,9 +593,6 @@ Result<void> OpenXR::create_session() {
     return {};
 }
 
-// OpenXRAPI::create_main_swapchains and OpenXRAPI::obtain_swapchain_formats: a color swapchain
-// for each view at its recommended size, in the first format the runtime lists that the device
-// copies into, and a render target of that size to draw the view in.
 Result<void> OpenXR::create_swapchains() {
     std::uint32_t count = 0;
     (void)xrEnumerateSwapchainFormats(session_, 0, &count, nullptr);
@@ -691,7 +662,6 @@ void OpenXR::destroy_swapchains() {
     frame_begun_ = false;
 }
 
-// OpenXRAPI::setup_play_space.
 bool OpenXR::setup_play_space() {
     const auto supported = [&](XrReferenceSpaceType type) {
         return std::ranges::find(reference_spaces_, type) != reference_spaces_.end();
@@ -709,7 +679,6 @@ bool OpenXR::setup_play_space() {
         space_type = requested_space_;
     } else if (requested_space_ == XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR_EXT &&
                supported(XR_REFERENCE_SPACE_TYPE_STAGE)) {
-        // LOCAL_FLOOR emulated with the STAGE's height under the LOCAL space.
         emulate_floor = true;
         if (floor_emulation_.local_space == XR_NULL_HANDLE &&
             !create(XR_REFERENCE_SPACE_TYPE_LOCAL, kIdentityPose, floor_emulation_.local_space)) {
@@ -743,7 +712,6 @@ bool OpenXR::setup_play_space() {
     return true;
 }
 
-// OpenXRAPI::reset_emulated_floor_height.
 bool OpenXR::reset_emulated_floor_height() {
     auto stage = made<XrSpaceLocation>(XR_TYPE_SPACE_LOCATION);
     if (!check(xrLocateSpace(floor_emulation_.stage_space, floor_emulation_.local_space,
@@ -779,7 +747,6 @@ std::string OpenXR::path_name(XrPath path) const {
     return text.data();
 }
 
-// OpenXRInterface::find_tracker: a controller tracker per top-level path.
 std::size_t OpenXR::find_tracker(world::World& world, const std::string& toplevel) {
     for (std::size_t i = 0; i < trackers_.size(); ++i) {
         if (trackers_[i].toplevel == toplevel) {
@@ -811,10 +778,7 @@ std::size_t OpenXR::find_tracker(world::World& world, const std::string& topleve
     return trackers_.size() - 1;
 }
 
-// OpenXRInterface::_load_action_map with OpenXRAPI's action set, action and interaction
-// profile calls.
 void OpenXR::load_action_map() {
-    // Trackers come in initialize(), which has the world.
     const ActionMap& map = default_action_map();
     auto set_info = made<XrActionSetCreateInfo>(XR_TYPE_ACTION_SET_CREATE_INFO);
     copy_string(map.action_set, set_info.actionSetName);
@@ -873,8 +837,6 @@ void OpenXR::load_action_map() {
         actions_.push_back(std::move(action));
     }
 
-    // OpenXRAPI::interaction_profile_suggest_bindings, a profile at a time, its paths renamed
-    // for OpenXR 1.0 as check_profile_path does.
     const bool palm = version_ >= XR_API_VERSION_1_1 || extension_enabled(kPalmPose);
     for (const MapProfile& profile : map.profiles) {
         if (!profile.extension.empty() && !extension_enabled(profile.extension)) {
@@ -922,7 +884,6 @@ void OpenXR::load_action_map() {
     }
 }
 
-// OpenXRInterface::initialize, after OpenXRAPI::initialize and initialize_session.
 Result<void> OpenXR::initialize(world::World& world) {
     if (initialized_) {
         return {};
@@ -946,7 +907,6 @@ Result<void> OpenXR::initialize(world::World& world) {
             return made;
         }
     }
-    // The trackers the action map's top-level paths name, then the actions on them.
     for (const MapAction& action : default_action_map().actions) {
         for (const std::string& toplevel : action.toplevel_paths) {
             (void)find_tracker(world, toplevel);
@@ -971,7 +931,6 @@ Result<void> OpenXR::initialize(world::World& world) {
     return {};
 }
 
-// OpenXRInterface::uninitialize, then OpenXRAPI::finish.
 void OpenXR::uninitialize(world::World& world) {
     if (!initialized_) {
         return;
@@ -987,7 +946,6 @@ void OpenXR::uninitialize(world::World& world) {
     }
 }
 
-// OpenXRAPI::destroy_session.
 void OpenXR::destroy_session() {
     destroy_swapchains();
     if (running_ && session_ != XR_NULL_HANDLE) {
@@ -1053,7 +1011,6 @@ void OpenXR::emit(world::World& world, std::string kind) const {
     detail::server(world).emit(world, std::move(kind), std::move(event));
 }
 
-// OpenXRAPI's on_state_* and OpenXRInterface's, which emit signals as world events.
 void OpenXR::on_state(world::World& world, XrSessionState state) {
     session_state_ = state;
     info_.session_state = session_state_of(state);
@@ -1097,7 +1054,6 @@ void OpenXR::on_state(world::World& world, XrSessionState state) {
     }
 }
 
-// OpenXRAPI::poll_events.
 void OpenXR::poll_events(world::World& world) {
     auto event = made<XrEventDataBuffer>(XR_TYPE_EVENT_DATA_BUFFER);
     XrResult result = xrPollEvent(instance_, &event);
@@ -1117,7 +1073,6 @@ void OpenXR::poll_events(world::World& world) {
             if (floor_emulation_.enabled) {
                 floor_emulation_.should_reset_floor_height = true;
             }
-            // OpenXRInterface::on_reference_space_change_pending.
             reference_stage_changing_ = true;
             json::Value changed;
             changed["interface"] = kName;
@@ -1155,7 +1110,6 @@ Confidence OpenXR::locate(XrSpace space, world::Affine3D& transform, Vec3& linea
     return confidence;
 }
 
-// OpenXRAPI::tracker_check_profile for each tracker, as sync_action_sets does after a change.
 void OpenXR::check_profiles(world::World& world) {
     for (TrackerEntry& tracker : trackers_) {
         auto state = made<XrInteractionProfileState>(XR_TYPE_INTERACTION_PROFILE_STATE);
@@ -1164,14 +1118,12 @@ void OpenXR::check_profiles(world::World& world) {
         }
         if (state.interactionProfile != tracker.profile) {
             tracker.profile = state.interactionProfile;
-            // OpenXRInterface::tracker_profile_changed.
             const std::string name = path_name(tracker.profile);
             set_profile(world, tracker.name, name.empty() ? "/interaction_profiles/none" : name);
         }
     }
 }
 
-// OpenXRInterface::handle_tracker.
 void OpenXR::handle_tracker(world::World& world, TrackerEntry& tracker) {
     if (tracker.profile == XR_NULL_PATH) {
         return;
@@ -1206,7 +1158,6 @@ void OpenXR::handle_tracker(world::World& world, TrackerEntry& tracker) {
             break;
         }
         case ActionType::Pose: {
-            // OpenXRAPI::get_action_pose: a space per action and tracker, made when first used.
             const auto on = std::ranges::find_if(
                 action.trackers, [&](const ActionTracker& t) { return t.tracker == index; });
             if (on == action.trackers.end() || frame_state_.predictedDisplayTime == 0) {
@@ -1241,7 +1192,6 @@ void OpenXR::handle_tracker(world::World& world, TrackerEntry& tracker) {
     }
 }
 
-// OpenXRAPI::pre_render's xrLocateViews.
 void OpenXR::locate_views() {
     auto info = made<XrViewLocateInfo>(XR_TYPE_VIEW_LOCATE_INFO);
     info.viewConfigurationType = view_configuration_;
@@ -1266,7 +1216,6 @@ void OpenXR::locate_views() {
     }
 }
 
-// OpenXRAPI::process's xrWaitFrame, then the play space set up again when it changed.
 bool OpenXR::wait_frame() {
     auto wait = made<XrFrameWaitInfo>(XR_TYPE_FRAME_WAIT_INFO);
     frame_state_ = made<XrFrameState>(XR_TYPE_FRAME_STATE);
@@ -1284,8 +1233,6 @@ bool OpenXR::wait_frame() {
     return true;
 }
 
-// OpenXRAPI::get_head_center and sync_action_sets, at the time the last frame waited for is
-// shown.
 void OpenXR::sync_actions(world::World& world) {
     world::Affine3D head;
     Vec3 linear;
@@ -1316,9 +1263,6 @@ void OpenXR::sync_actions(world::World& world) {
     }
 }
 
-// OpenXRInterface::process with OpenXRAPI::process. A session that draws waits for its frames as
-// it draws them (begin_frame); a headless one waits for one each tick and ends it with nothing
-// in it (pre_render, end_frame).
 void OpenXR::process(world::World& world) {
     if (instance_ == XR_NULL_HANDLE) {
         return;
@@ -1354,9 +1298,6 @@ void OpenXR::process(world::World& world) {
     }
 }
 
-// OpenXRAPI::prepare_for_rendering's choice of graphics extension, then OpenXRAPI::initialize,
-// OpenXR starts before the rendering device is made: the device is made with what the
-// runtime asks of it.
 Result<OpenXRDevice> OpenXR::prepare_device(world::World& world, std::string_view driver) {
     if (initialized_ || prepared_) {
         return make_error(ErrorCode::InvalidArgument, "OpenXR has already started");
@@ -1411,9 +1352,7 @@ Result<OpenXRDevice> OpenXR::prepare_device(world::World& world, std::string_vie
     return OpenXRDevice{.driver = info_.graphics, .hooks = &hooks_};
 }
 
-// OpenXRAPI::pre_render: the frame waited for, the views located, the frame begun and, when the
-// runtime shows it, each view's swapchain image acquired.
-Result<OpenXRFrame> OpenXR::begin_frame(world::World& /*world*/) {
+Result<OpenXRFrame> OpenXR::begin_frame(world::World& ) {
     OpenXRFrame frame;
     if (!drawing() || !running_ || frame_begun_) {
         return frame;
@@ -1456,9 +1395,6 @@ Result<OpenXRFrame> OpenXR::begin_frame(world::World& /*world*/) {
     return frame;
 }
 
-// OpenXRAPI::end_frame: each view's render target copied into its swapchain image, the images
-// released and the frame ended with a projection layer of the views, or none when the runtime
-// doesn't show it.
 Result<void> OpenXR::end_frame() {
     if (!frame_begun_) {
         return {};
@@ -1517,14 +1453,12 @@ Result<void> OpenXR::end_frame() {
     return copied;
 }
 
-// OpenXRInterface::get_camera_transform.
 world::Affine3D OpenXR::camera_transform(const world::World& world) const {
     world::Affine3D head = head_transform_;
     head.origin = head.origin * world_scale(world);
     return head;
 }
 
-// OpenXRAPI::get_recommended_target_size.
 Vec2i OpenXR::render_target_size() const {
     if (view_configuration_views_.empty()) {
         return {};
@@ -1533,7 +1467,6 @@ Vec2i OpenXR::render_target_size() const {
             static_cast<int>(view_configuration_views_.front().recommendedImageRectHeight)};
 }
 
-// OpenXRInterface::get_transform_for_view.
 world::Affine3D OpenXR::transform_for_view(const world::World& world, std::uint32_t view,
                                            const world::Affine3D& cam_transform) const {
     world::Affine3D t;
@@ -1549,7 +1482,6 @@ Fov OpenXR::fov_for_view(std::uint32_t view) const {
         return {};
     }
     const XrFovf& fov = views_[view].fov;
-    // XrFovf holds angles; the projection wants their tangents.
     const auto tangent = [](float angle) {
         const Vec2 turn = cos_sin(angle);
         return turn.y / turn.x;
@@ -1560,7 +1492,6 @@ Fov OpenXR::fov_for_view(std::uint32_t view) const {
             .up = static_cast<float>(tangent(fov.angleUp))};
 }
 
-// OpenXRInterface::get_play_area_mode.
 PlayArea OpenXR::play_area_mode() const {
     if (!initialized_) {
         return PlayArea::Unknown;
@@ -1577,7 +1508,6 @@ PlayArea OpenXR::play_area_mode() const {
     }
 }
 
-// OpenXRInterface::set_play_area_mode.
 bool OpenXR::set_play_area_mode(world::World& world, PlayArea mode) {
     XrReferenceSpaceType space = XR_REFERENCE_SPACE_TYPE_LOCAL;
     if (mode == PlayArea::Sitting) {
@@ -1595,7 +1525,6 @@ bool OpenXR::set_play_area_mode(world::World& world, PlayArea mode) {
     return true;
 }
 
-// OpenXRInterface::get_play_area with OpenXRAPI::get_play_space_bounds.
 std::vector<Vec3> OpenXR::play_area(const world::World& world) const {
     if (session_ == XR_NULL_HANDLE) {
         return {};
@@ -1631,7 +1560,6 @@ std::vector<BlendMode> OpenXR::supported_environment_blend_modes() const {
     return out;
 }
 
-// OpenXRAPI::set_environment_blend_mode.
 bool OpenXR::set_environment_blend_mode(BlendMode mode) {
     const XrEnvironmentBlendMode wanted = to_openxr(mode);
     if (std::ranges::find(blend_modes_, wanted) == blend_modes_.end()) {
@@ -1641,10 +1569,9 @@ bool OpenXR::set_environment_blend_mode(BlendMode mode) {
     return true;
 }
 
-// OpenXRInterface::trigger_haptic_pulse with OpenXRAPI's: OpenXR has no delay.
-void OpenXR::trigger_haptic_pulse(world::World& /*world*/, std::string_view action_name,
+void OpenXR::trigger_haptic_pulse(world::World& , std::string_view action_name,
                                   std::string_view tracker_name, double frequency, double amplitude,
-                                  double duration, double /*delay*/) {
+                                  double duration, double ) {
     if (!running_) {
         return;
     }
@@ -1669,7 +1596,7 @@ void OpenXR::trigger_haptic_pulse(world::World& /*world*/, std::string_view acti
                 "failed to apply haptic feedback");
 }
 
-} // namespace
+}
 
 bool openxr_available() {
     return true;
@@ -1746,7 +1673,7 @@ OpenXR* running_openxr(world::World& world) {
     return static_cast<OpenXR*>(primary);
 }
 
-} // namespace
+}
 
 Result<OpenXRDevice> prepare_openxr_device(world::World& world, std::string_view driver) {
     return openxr_of(world).prepare_device(world, driver);
@@ -1776,4 +1703,4 @@ Result<void> end_openxr_frame(world::World& world) {
     return openxr->end_frame();
 }
 
-} // namespace slash::xr
+}

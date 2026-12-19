@@ -1,4 +1,3 @@
-// Google's Gemini API (generateContent).
 
 #include "http_provider.hpp"
 
@@ -34,8 +33,6 @@ StopReason stop_reason(std::string_view finish) {
     return StopReason::Other;
 }
 
-// The function name and, if the model gave one, the ID of the call a tool result answers, found
-// in the assistant message that made the call.
 struct CallInfo {
     std::string name;
     std::string id{}; // NOLINT(readability-redundant-member-init): none for made-up IDs
@@ -53,7 +50,6 @@ CallInfo find_call(const std::vector<Message>& messages, std::size_t before,
                 continue;
             }
             CallInfo info{.name = call.name};
-            // IDs the adapter made up for calls without one aren't sent back.
             if (is_native(message)) {
                 for (const json::Value& part : message.native.find("parts")->as_array()) {
                     const json::Value* function = part.find("functionCall");
@@ -188,8 +184,6 @@ protected:
             case Role::Assistant: {
                 json::Value item;
                 item["role"] = "model";
-                // The parts as the API sent them keep their thought signatures, which the API
-                // wants back.
                 if (is_native(message)) {
                     item["parts"] = *message.native.find("parts");
                 } else {
@@ -263,7 +257,6 @@ protected:
     [[nodiscard]] std::unique_ptr<StreamState> start_stream() const override;
 };
 
-// Each streamed event is a whole reply holding the next parts; text parts are joined.
 class GeminiStream final : public StreamState {
 public:
     explicit GeminiStream(const Gemini& adapter) : adapter_(&adapter) {}
@@ -343,10 +336,10 @@ std::unique_ptr<StreamState> Gemini::start_stream() const {
     return std::make_unique<GeminiStream>(*this);
 }
 
-} // namespace
+}
 
 std::shared_ptr<Provider> make_gemini(AdapterOptions options) {
     return std::make_shared<Gemini>(std::move(options));
 }
 
-} // namespace slash::ai::detail
+}

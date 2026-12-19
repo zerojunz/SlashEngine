@@ -26,7 +26,6 @@ namespace slash::platform {
 namespace {
 
 #if defined(_WIN32)
-// A DER certificate as PEM text.
 std::string pem_of(const std::uint8_t* der, std::size_t size) {
     static constexpr std::string_view kDigits =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -49,7 +48,7 @@ std::string pem_of(const std::uint8_t* der, std::size_t size) {
 }
 #endif
 
-} // namespace
+}
 
 std::string system_ca_certificates() {
     if (const std::string file = environment_variable("SSL_CERT_FILE"); !file.empty()) {
@@ -58,7 +57,6 @@ std::string system_ca_certificates() {
         }
     }
 #if defined(_WIN32)
-    // The root store's certificates.
     std::string pem;
     HCERTSTORE store = CertOpenSystemStoreW(0, L"ROOT");
     if (store == nullptr) {
@@ -71,8 +69,6 @@ std::string system_ca_certificates() {
     CertCloseStore(store, 0);
     return pem;
 #elif defined(__ANDROID__)
-    // Where Android keeps its roots, a PEM file each: the updatable module's since Android 14,
-    // then the system's.
     for (const char* dir :
          {"/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts"}) {
         auto files = list_files(dir);
@@ -90,14 +86,13 @@ std::string system_ca_certificates() {
     }
     return {};
 #elif defined(__linux__)
-    // The first bundle the distribution keeps.
     static constexpr std::array<const char*, 6> kBundles{
-        "/etc/ssl/certs/ca-certificates.crt",                // Debian, Ubuntu, Arch
-        "/etc/pki/tls/certs/ca-bundle.crt",                  // Fedora, RHEL
-        "/etc/ssl/ca-bundle.pem",                            // openSUSE
-        "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", // CentOS
-        "/etc/ssl/cert.pem",                                 // Alpine
-        "/etc/pki/tls/cacert.pem",                           // OpenELEC
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/ca-bundle.pem",
+        "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+        "/etc/ssl/cert.pem",
+        "/etc/pki/tls/cacert.pem",
     };
     for (const char* bundle : kBundles) {
         if (auto text = read_file(bundle); text && !text.value().empty()) {
@@ -151,4 +146,4 @@ bool system_trusts([[maybe_unused]] std::span<const std::span<const std::uint8_t
 #endif
 }
 
-} // namespace slash::platform
+}

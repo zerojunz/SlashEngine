@@ -21,8 +21,6 @@ using detail::display;
 constexpr std::string_view kToolsPrefix = "tools:";
 constexpr std::string_view kApplicationId = "${applicationId}";
 
-// What tells an element apart from its siblings: its tag and android:name (or a feature's GL
-// version). "" for elements matched by their whole text instead, such as <intent-filter>.
 std::string element_key(const XmlElement& element) {
     if (const std::string* name = element.attribute("android:name")) {
         return element.name + "|" + *name;
@@ -46,7 +44,6 @@ std::string tools_node(const XmlElement& element) {
     return node == nullptr ? std::string() : *node;
 }
 
-// The element without tools: attributes, here and below.
 XmlElement without_tools(XmlElement element) {
     std::erase_if(element.attributes, [](const std::pair<std::string, std::string>& attribute) {
         return attribute.first.starts_with(kToolsPrefix) || attribute.first == "xmlns:tools";
@@ -59,8 +56,6 @@ XmlElement without_tools(XmlElement element) {
     return element;
 }
 
-// Replaces ${applicationId} here and below; any other placeholder is Gradle's to fill and an
-// error here.
 Result<void> fill_placeholders(XmlElement& element, std::string_view application_id,
                                const std::string& library) {
     const auto fill = [&](std::string& text, std::string_view where) -> Result<void> {
@@ -98,8 +93,6 @@ Result<void> fill_placeholders(XmlElement& element, std::string_view application
 void merge_children(XmlElement& into, const XmlElement& from,
                     std::optional<std::size_t> insert_before = std::nullopt);
 
-// Merges from into into, an element with the same key: into keeps its attributes, gains the
-// ones it lacks, and its children merge.
 void merge_element(XmlElement& into, const XmlElement& from) {
     for (const auto& [name, value] : from.attributes) {
         if (!name.starts_with(kToolsPrefix) && name != "xmlns:tools" &&
@@ -150,7 +143,6 @@ void merge_children(XmlElement& into, const XmlElement& from,
     }
 }
 
-// A file name made of the library's name: "androidx.core:core:1.13.1" -> androidx.core-core-1.13.1.
 std::string file_stem(std::string_view name) {
     std::string out;
     for (const char c : name) {
@@ -161,9 +153,6 @@ std::string file_stem(std::string_view name) {
     return out;
 }
 
-// Copies from to to unless to exists; folders are copied file by file under the same rule.
-// error is set only by a failed copy, never cleared: probes use their own, since asking about a
-// file that isn't there reports an error too.
 void copy_new(const fs::path& from, const fs::path& to, std::error_code& error) {
     std::error_code probe;
     if (fs::is_directory(from, probe)) {
@@ -224,7 +213,7 @@ std::vector<fs::path> files_with_extension(const fs::path& folder, std::string_v
     return out;
 }
 
-} // namespace
+}
 
 Result<XmlElement> merge_android_manifests(XmlElement app,
                                            const std::vector<LibraryManifest>& libraries,
@@ -283,8 +272,6 @@ Result<XmlElement> merge_android_manifests(XmlElement app,
                 top.children.push_back(child);
             }
         }
-        // Permissions, features and queries go before <application>, as Android Studio writes
-        // them.
         merge_children(app, top, application_index());
     }
     return app;
@@ -371,7 +358,6 @@ Result<AndroidResources> add_android_libraries(const std::vector<AndroidLibrary>
             return make_error(ErrorCode::PlatformFailure,
                               library.name + ": could not copy its files: " + error.message());
         }
-        // Older libraries' R.txt lists the resources of what they depend on, with no res folder.
         const bool resources = is_folder(root / "res") && has_files(root / "res");
         const bool symbols = is_file(root / "R.txt") && fs::file_size(root / "R.txt", error) > 0;
         error.clear();
@@ -414,4 +400,4 @@ Result<AndroidResources> add_android_libraries(const std::vector<AndroidLibrary>
     return out;
 }
 
-} // namespace slash::exporter
+}

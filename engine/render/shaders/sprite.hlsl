@@ -1,9 +1,5 @@
-// The 2D shader: triangles with a position in pixels, a texture coordinate and a color that
-// multiplies the texture. Registers follow SDL's GPU conventions: vertex uniforms in space1,
-// fragment textures and samplers in space2.
 
 cbuffer View : register(b0, space1) {
-    // Maps positions to clip space; column-major, so it multiplies column vectors.
     float4x4 view_projection;
 };
 

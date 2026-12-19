@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/render/ies.hpp"
 
 #include "slash/core/math.hpp"
@@ -19,7 +18,6 @@ namespace {
 
 constexpr float kDegrees = 180.0F / std::numbers::pi_v<float>;
 
-// The text's numbers after `from`, split at spaces, commas and line ends.
 std::vector<std::string_view> words_of(std::string_view text) {
     std::vector<std::string_view> words;
     std::size_t at = 0;
@@ -44,7 +42,6 @@ Error ies_error(const std::string& message) {
     return make_error(ErrorCode::InvalidArgument, "IES profile: " + message);
 }
 
-// One channel linear to sRGB, through slash::exp and ln.
 float to_srgb(float c) {
     if (c <= 0.0F) {
         return 0.0F;
@@ -62,7 +59,6 @@ std::uint8_t to_byte(float c) {
     return static_cast<std::uint8_t>(std::lround(std::clamp(to_srgb(c), 0.0F, 1.0F) * 255.0F));
 }
 
-// Where value falls among ascending angles: the angle before it and how far toward the next.
 struct Between {
     std::size_t index = 0;
     float t = 0.0F;
@@ -89,8 +85,6 @@ float maximum(const IesProfile& profile) {
     return most;
 }
 
-// The vertical and horizontal angles, in degrees, of a direction whose cosine from the axis is
-// along and whose sideways parts are x and y.
 float vertical_of(float along, float x, float y) {
     return slash::atan2(std::sqrt((x * x) + (y * y)), along) * kDegrees;
 }
@@ -103,20 +97,17 @@ float horizontal_of(float x, float y) {
     return angle;
 }
 
-// A count read from the file: a whole-number part no larger than limit, which also refuses
-// negative values and NaN.
 std::optional<std::size_t> count_of(float value, std::size_t limit) {
-    const bool fits = value >= 0.0F && value <= static_cast<float>(limit); // false for NaN
+    const bool fits = value >= 0.0F && value <= static_cast<float>(limit);
     if (!fits) {
         return std::nullopt;
     }
     return static_cast<std::size_t>(value);
 }
 
-} // namespace
+}
 
 Result<IesProfile> parse_ies(std::string_view text) {
-    // Keywords run to the TILT line; the numbers start after it.
     const std::size_t tilt = text.find("TILT=");
     if (tilt == std::string_view::npos) {
         return ies_error("no TILT= line, so this is not an IES LM-63 file");
@@ -141,8 +132,6 @@ Result<IesProfile> parse_ies(std::string_view text) {
     }
     std::size_t at = 0;
     if (tilt_value == "INCLUDE") {
-        // Lamp-to-luminaire geometry, then pairs of angles and factors, which only matter to a
-        // lamp that tilts.
         if (numbers.size() < 2) {
             return ies_error("the tilt table ends early");
         }
@@ -164,9 +153,8 @@ Result<IesProfile> parse_ies(std::string_view text) {
     const float multiplier = numbers[at + 2];
     const std::optional<std::size_t> vertical = count_of(numbers[at + 3], numbers.size());
     const std::optional<std::size_t> horizontal = count_of(numbers[at + 4], numbers.size());
-    // 1 is type C, 2 type B and 3 type A; anything else is no type, and may not fit an int.
     const float type_number = numbers[at + 5];
-    const bool known = type_number >= 1.0F && type_number <= 3.0F; // false for NaN
+    const bool known = type_number >= 1.0F && type_number <= 3.0F;
     if (!known) {
         return ies_error("the photometric type is not 1 (C), 2 (B) or 3 (A)");
     }
@@ -181,7 +169,7 @@ Result<IesProfile> parse_ies(std::string_view text) {
     const std::size_t vertical_count = *vertical;
     const std::size_t horizontal_count = *horizontal;
     profile.lumens = lumens > 0.0F ? lamps * lumens : 0.0F;
-    at += 13; // the ten numbers above, then the ballast factor, a future use and the watts
+    at += 13;
     const std::size_t needed =
         vertical_count + horizontal_count + (vertical_count * horizontal_count);
     if (numbers.size() < at + needed) {
@@ -209,7 +197,6 @@ float ies_candela(const IesProfile& profile, float vertical, float horizontal) {
     if (profile.candela.empty()) {
         return 0.0F;
     }
-    // Fold the horizontal angle into what the profile measured, by its symmetry.
     float h = std::fmod(horizontal, 360.0F);
     if (h < 0.0F) {
         h += 360.0F;
@@ -235,7 +222,6 @@ float ies_candela(const IesProfile& profile, float vertical, float horizontal) {
     const float high =
         at(across.index + 1, up.index) +
         ((at(across.index + 1, up.index + 1) - at(across.index + 1, up.index)) * up.t);
-    // Beyond the vertical angles measured, the lamp gives no light.
     if (vertical > profile.vertical.back() + 1e-3F || vertical < profile.vertical.front() - 1e-3F) {
         return 0.0F;
     }
@@ -252,12 +238,10 @@ Image bake_ies_spot(const IesProfile& profile, float spot_angle, std::uint32_t s
     const float tangent = cone.y / cone.x;
     for (std::uint32_t row = 0; row < size; ++row) {
         for (std::uint32_t column = 0; column < size; ++column) {
-            // A spot light's projector rect is flipped, so its top row is the light's +Y.
             const float u = ((static_cast<float>(column) + 0.5F) / static_cast<float>(size));
             const float v = 1.0F - ((static_cast<float>(row) + 0.5F) / static_cast<float>(size));
             const float x = ((2.0F * u) - 1.0F) * tangent;
             const float y = ((2.0F * v) - 1.0F) * tangent;
-            // The direction (x, y, -1) from the light's -Z axis.
             const float value = ies_candela(profile, vertical_of(1.0F, x, y), horizontal_of(x, y));
             const std::uint8_t byte = to_byte(value / most);
             const std::size_t at = ((static_cast<std::size_t>(row) * size) + column) * 4;
@@ -286,12 +270,10 @@ Image bake_ies_omni(const IesProfile& profile, std::uint32_t size) {
                 const float length = (px * px) + (py * py);
                 std::uint8_t byte = 0;
                 if (length <= 1.0F) {
-                    // The dual paraboloid: p = xy / (1 + |z|) on the unit sphere.
                     const float s = (1.0F - length) / (1.0F + length);
                     const float x = px * (1.0F + s);
                     const float y = py * (1.0F + s);
                     const float z = half == 0 ? -s : s;
-                    // The profile's axis down the light's -Y, its angle 0 along +X toward +Z.
                     const float value =
                         ies_candela(profile, vertical_of(-y, x, z), horizontal_of(x, z));
                     byte = to_byte(value / most);
@@ -308,4 +290,4 @@ Image bake_ies_omni(const IesProfile& profile, std::uint32_t size) {
     return image;
 }
 
-} // namespace slash::render
+}

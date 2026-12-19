@@ -1,5 +1,3 @@
-// Flesh: muscles' points and elements and how they step, after Unreal's Chaos Flesh, by XPBD
-// with Macklin and Müller's Neo-Hookean constraints (slash/world/flesh.hpp).
 #include "slash/world/flesh.hpp"
 
 #include <algorithm>
@@ -11,7 +9,7 @@ namespace slash::world {
 namespace {
 
 constexpr real_t kPi = std::numbers::pi_v<real_t>;
-constexpr real_t kDensity = 1060.0F; // kilograms a cubic meter, muscle's
+constexpr real_t kDensity = 1060.0F;
 constexpr std::size_t kRingSides = 6;
 
 real_t dot(Vec3 a, Vec3 b) {
@@ -40,7 +38,6 @@ real_t smooth(real_t from, real_t to, real_t x) {
     return t * t * (3.0F - (2.0F * t));
 }
 
-// The turn that takes direction a onto direction b, the shorter way round.
 Affine3D arc(Vec3 a, Vec3 b) {
     a = normalized(a);
     b = normalized(b);
@@ -76,7 +73,6 @@ int bone_slot(std::vector<std::string>& bones, const std::string& name) {
     return static_cast<int>(bones.size()) - 1;
 }
 
-// A 3x3 matrix's columns' inverse, column major; false where it can't be inverted.
 bool invert3(Vec3 a, Vec3 b, Vec3 c, std::array<real_t, 9>& out) {
     const Vec3 r0 = cross(b, c);
     const Vec3 r1 = cross(c, a);
@@ -86,7 +82,6 @@ bool invert3(Vec3 a, Vec3 b, Vec3 c, std::array<real_t, 9>& out) {
         return false;
     }
     const real_t inv = 1.0F / det;
-    // Rows of the inverse are r0, r1 and r2 over the determinant.
     out = {r0.x * inv, r1.x * inv, r2.x * inv, r0.y * inv, r1.y * inv,
            r2.y * inv, r0.z * inv, r1.z * inv, r2.z * inv};
     return true;
@@ -152,7 +147,6 @@ struct Builder {
                 return;
             }
             const real_t inv = 1.0F / det;
-            // [a b] inverted: column major [d -c; -b a] / det of [[a.x b.x] [a.y b.y]].
             e.rest_inverse = {b.y * inv, -a.y * inv, -b.x * inv, a.x * inv, 0, 0, 0, 0, 0};
             e.volume = det * 0.5F;
         }
@@ -191,8 +185,6 @@ struct Builder {
             return;
         }
         const Vec3 axis = (m.insertion_at - m.origin_at) * (1.0F / m.rest_length);
-        // In 2D, a muscle shows its outline square to it in the plane, as far as its section
-        // reaches that way.
         const Vec3 across{-axis.y, axis.x, 0.0F};
         for (std::size_t k = 0; k < mu.rings.size(); ++k) {
             const MuscleRing& ring = mu.rings[k];
@@ -254,7 +246,6 @@ struct Builder {
             if (body.dimensions == 3) {
                 share = kDensity * e.volume / 4.0F;
             } else {
-                // A strip as thick as the muscle is across.
                 const FleshMuscle& m = body.muscles[static_cast<std::size_t>(e.muscle)];
                 share = kDensity * e.volume * (2.0F * m.rest_radius) / 3.0F;
             }
@@ -270,7 +261,6 @@ struct Builder {
     }
 };
 
-// ---- Stepping ----
 
 float activation_of(const FleshMuscle& m, const FleshSettings& settings, real_t ratio) {
     float manual = settings.activation;
@@ -292,9 +282,6 @@ Affine3D move_of(std::span<const Affine3D> moves, int bone) {
                : Affine3D{};
 }
 
-// Where the skeleton puts each point: carried by its bones, as a skin's vertex is, and the shape
-// its muscle takes between where its ends are, its belly thicker as it shortens (keeping its
-// volume) and as it is activated.
 void place_targets(const FleshBody& body, FleshState& state, std::span<const Affine3D> moves,
                    const FleshSettings* settings) {
     const std::size_t n = body.points.size();
@@ -344,7 +331,6 @@ struct Solver {
     real_t h2 = 0.0F;
     real_t mu = 0.0F;
 
-    // Moves an element's corners by one constraint, given its value and its gradient as to F.
     void project(const FleshElement& e, real_t c, const std::array<Vec3, 3>& p, real_t stiffness) {
         if (stiffness <= 0.0F || e.volume <= 0.0F) {
             return;
@@ -383,7 +369,6 @@ struct Solver {
         for (std::size_t i = 0; i < edges; ++i) {
             d.at(i) = state.positions[e.corners.at(i + 1)] - x0;
         }
-        // F's columns: the deformed edges times the rest edges' inverse.
         const auto columns = [&]() {
             std::array<Vec3, 3> f{};
             for (std::size_t k = 0; k < edges; ++k) {
@@ -395,7 +380,6 @@ struct Solver {
             }
             return f;
         };
-        // Deviatoric: F's size, from its rest's.
         std::array<Vec3, 3> f = columns();
         real_t ic = 0.0F;
         for (std::size_t k = 0; k < edges; ++k) {
@@ -411,7 +395,6 @@ struct Solver {
             }
             project(e, size - rest, grad, mu);
         }
-        // Hydrostatic: its volume.
         for (std::size_t i = 0; i < edges; ++i) {
             d.at(i) = state.positions[e.corners.at(i + 1)] - state.positions[e.corners[0]];
         }
@@ -426,7 +409,6 @@ struct Solver {
             grad = {Vec3{f[1].y, -f[1].x, 0.0F}, Vec3{-f[0].y, f[0].x, 0.0F}, Vec3{}};
         }
         project(e, det - 1.0F, grad, mu * 30.0F);
-        // Active: its fibers shorten as it is activated.
         if (activation > 0.0F) {
             for (std::size_t i = 0; i < edges; ++i) {
                 d.at(i) = state.positions[e.corners.at(i + 1)] - state.positions[e.corners[0]];
@@ -449,7 +431,6 @@ struct Solver {
         }
     }
 
-    // Out of the bone the muscle rests on.
     void collide(const FleshMuscle& m, const Affine3D& rest) {
         const Vec3 a = flat(rest.apply(m.bone_a), body.dimensions);
         const Vec3 b = flat(rest.apply(m.bone_b), body.dimensions);
@@ -471,7 +452,7 @@ struct Solver {
     }
 };
 
-} // namespace
+}
 
 FleshBody build_flesh(const Anatomy& anatomy) {
     FleshBody body;
@@ -526,7 +507,6 @@ void step_flesh(const FleshBody& body, FleshState& state, const FleshStep& step)
     Solver solver{body, state};
     solver.h2 = h * h;
     solver.mu = 3000.0F * slash::exp(std::clamp(s.stiffness, 0.0F, 1.0F) * slash::ln(30.0F));
-    // Tethers spring each point to its shape at a frequency loose flesh lowers.
     const real_t omega = 2.0F * kPi * (4.0F + (26.0F * (1.0F - std::clamp(s.jiggle, 0.0F, 1.0F))));
     const real_t pull = (omega * omega * solver.h2) / ((omega * omega * solver.h2) + 1.0F);
     const real_t drag = 1.0F / (1.0F + (h * (1.0F + (40.0F * std::clamp(s.damping, 0.0F, 1.0F)))));
@@ -635,7 +615,6 @@ FleshBinding bind_skin(const FleshBody& body, std::span<const SkinPoint> skin, f
             const FleshMuscle& m = body.muscles[each.muscle];
             const real_t f = 1.0F - (each.distance / each.reach);
             const real_t share = (f * f) / std::max<real_t>(total, 1.0F) * softened;
-            // The three surface points nearest, by inverse squared distance.
             std::array<std::pair<real_t, std::uint32_t>, 3> best{};
             std::size_t found = 0;
             for (std::size_t k = 0; k < m.rings; ++k) {
@@ -651,8 +630,6 @@ FleshBinding bind_skin(const FleshBody& body, std::span<const SkinPoint> skin, f
                     } else {
                         continue;
                     }
-                    // Move the new one down to its place (std::sort here trips GCC 13's
-                    // -Warray-bounds at -O2).
                     for (std::size_t i = found - 1; i > 0 && best.at(i) < best.at(i - 1); --i) {
                         std::swap(best.at(i), best.at(i - 1));
                     }
@@ -692,4 +669,4 @@ void skin_offsets(const FleshState& state, const FleshBinding& binding, std::vec
     }
 }
 
-} // namespace slash::world
+}

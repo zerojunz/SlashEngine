@@ -1,11 +1,10 @@
-// The runner: moves, jumps, and cheers when it collects a coin.
 #include "runner.hpp"
 
 #include "slash/input/input.hpp"
 
 namespace game {
 
-void move_runner(slash::world::World& world, double /*tick_seconds*/) {
+void move_runner(slash::world::World& world, double ) {
     if (slash::input::is_action_just_pressed(world, "jump")) {
         world.emit("jumped", "runner");
     }
@@ -16,4 +15,4 @@ void move_runner(slash::world::World& world, double /*tick_seconds*/) {
     }
 }
 
-} // namespace game
+}

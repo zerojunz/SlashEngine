@@ -31,7 +31,6 @@ Reply aseprite_info(Session& session, const json::Value& params) {
     }
     json::Value out = canvas::aseprite_info(file.value());
     out["path"] = path;
-    // What to name in Sprite2D's texture and Flipbook2D's sprite_frames.
     json::Array animations;
     animations.emplace_back("default");
     for (const canvas::AsepriteTag& tag : file.value().tags) {
@@ -52,7 +51,7 @@ Reply aseprite_info(Session& session, const json::Value& params) {
     return Reply::success(std::move(out));
 }
 
-} // namespace
+}
 
 void register_aseprite_commands(Registry& registry) {
     using enum Capability;
@@ -80,4 +79,4 @@ void register_aseprite_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

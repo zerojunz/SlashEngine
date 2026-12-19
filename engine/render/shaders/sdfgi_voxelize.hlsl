@@ -1,9 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
-// SDFGI's voxelization, which rasterizes the region's geometry into its cells: a dispatch a draw, a
-// thread for each of its triangles' z slices, summing into each cell the tri overlaps what its
-// surface is at the point nearest the cell's center, in fixed point with atomic adds so the sums
-// are the same in any order. voxelize in src/sdfgi.cpp is its CPU twin; sdfgi.hlsl's resolve pass
-// turns the sums into cells. Keep them in step.
 
 #ifdef SLASH_MSL
 #define UNIFORMS register(b0)
@@ -18,15 +12,15 @@
 #endif
 
 cbuffer Params : UNIFORMS {
-    float4 model_rows[3];  // the draw's model matrix, its top three rows
-    float4 normal_rows[3]; // its normals' matrix, likewise
-    float4 albedo;         // MeshSurfaceUniforms' albedo, emission and options
+    float4 model_rows[3];
+    float4 normal_rows[3];
+    float4 albedo;
     float4 emission;
     uint4 options;
-    float4 uv1;   // the draw's texture coordinates' scale, then offset
-    float4 place; // the cascade's cell 0 in the cells' world, then 1 over its cell size
-    uint4 work;   // the cells a side, the draw's first index, its triangles, the y scale's bits
-    int4 shift;   // how far the cascade moved, in cells; w 1 when it keeps the cells it holds
+    float4 uv1;
+    float4 place;
+    uint4 work;
+    int4 shift;
 };
 
 Texture2D<float4> albedo_map : register(t0, space0);
@@ -34,22 +28,19 @@ Texture2D<float4> emission_map : register(t1, space0);
 SamplerState albedo_sampler : register(s0, space0);
 SamplerState emission_sampler : register(s1, space0);
 
-// Vertex3D: position, normal, tangent (4), uv, rgba8, uv2; 15 words.
 StructuredBuffer<uint> vertices : VERTICES;
 StructuredBuffer<uint> indices : INDICES;
-// 8 words a cell: albedo in 255ths (3), emission in 256ths (3), the triangles, the sides faced.
 RWStructuredBuffer<uint> sums : SUMS;
 
 static const uint kVertexWords = 15u;
 static const float kCellEdge = 1.0 / 1024.0;
-// MeshSurfaceUniforms' options[0] flags (mesh_shading.hpp).
 static const uint kMeshUnshaded = 1u;
 static const uint kMeshVertexColorAlbedo = 2u;
 static const uint kMeshAlphaScissor = 4u;
 static const uint kMeshEmissionTexture = 8u;
 static const uint kMeshHasAlpha = 64u;
 static const uint kMeshAlphaHash = 1024u;
-static const uint kMeshTerrain = 1u; // options[3]
+static const uint kMeshTerrain = 1u;
 
 float3 vertex_float3(uint v, uint word) {
     uint at = v * kVertexWords + word;
@@ -60,8 +51,6 @@ float3 srgb_to_linear(float3 c) {
     return lerp(pow((c + 0.055) * (1.0 / 1.055), 2.4), c * (1.0 / 12.92), float3(c < 0.04045));
 }
 
-// triangle_overlaps_cell: whether a tri (relative to a cell's box's center) overlaps the
-// box, by the separating axis test.
 bool overlaps_cell(float3 v0, float3 v1, float3 v2) {
     const float h = 0.5 - (kCellEdge * 0.5);
     float3 lo = min(v0, min(v1, v2));
@@ -95,8 +84,6 @@ bool overlaps_cell(float3 v0, float3 v1, float3 v2) {
     return true;
 }
 
-// nearest_on_triangle: the point of a triangle nearest p, as the second and third corners'
-// shares.
 float2 nearest_on_triangle(float3 p, float3 a, float3 b, float3 c) {
     float3 ab = b - a;
     float3 ac = c - a;
@@ -182,7 +169,6 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
     int x1 = min(int(size) - 1, int(floor(hi.x + 0.5)));
     int y0 = max(0, int(floor(lo.y - 0.5)));
     int y1 = min(int(size) - 1, int(floor(hi.y + 0.5)));
-    // The corners' texture coordinates and colors, for the surface at the nearest point.
     float2 uv[3];
     float4 color[3];
     [unroll] for (uint j = 0u; j < 3u; ++j) {
@@ -210,7 +196,6 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
             float w = 1.0 - s.x - s.y;
             float2 at_uv = uv[0] * w + uv[1] * s.x + uv[2] * s.y;
             float4 tint = color[0] * w + color[1] * s.x + color[2] * s.y;
-            // surface_pixel's albedo and alpha scissor, and path_surface's emission.
             float4 c = albedo * albedo_map.SampleLevel(albedo_sampler, at_uv, 0.0);
             if ((flags & kMeshVertexColorAlbedo) != 0u) {
                 c *= tint;

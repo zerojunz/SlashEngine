@@ -26,7 +26,6 @@ namespace {
 
 namespace fs = std::filesystem;
 
-// A file's text, or nullopt if it can't be read.
 std::optional<std::string> read_optional(const fs::path& path) {
     auto text = platform::read_file(path.string());
     return text ? std::optional<std::string>(std::move(text.value())) : std::nullopt;
@@ -36,8 +35,6 @@ bool is_code_file(std::string_view path) {
     return path.ends_with(".cpp") || path.ends_with(".hpp") || path.ends_with(".h");
 }
 
-// What the destination has that an import builds on: its project.json, storyboard/work.json and
-// the C++ files of its gameplay sources and of the folder skeletons go to.
 Existing existing_of(const fs::path& destination) {
     Existing existing;
     existing.project = read_optional(destination / runtime::kProjectFile);
@@ -71,8 +68,6 @@ Existing existing_of(const fs::path& destination) {
     return existing;
 }
 
-// Where unpack_to puts an unpacked project's files: "" or a folder in the destination ending in
-// '/'.
 Result<std::string> unpack_prefix(const fs::path& destination, const ImportOptions& options) {
     if (options.unpack_to.empty()) {
         return std::string();
@@ -88,7 +83,6 @@ Result<std::string> unpack_prefix(const fs::path& destination, const ImportOptio
     return inside == "." ? std::string() : inside + "/";
 }
 
-// Unpacks a game exported with Godot, then plans importing the project that comes out of it.
 Result<ImportPlan> plan_unpacked(const fs::path& source, const fs::path& destination,
                                  const ImportOptions& options) {
     auto bytes = platform::read_file(source.string());
@@ -123,8 +117,6 @@ Result<ImportPlan> plan_unpacked(const fs::path& source, const fs::path& destina
     return plan;
 }
 
-// Rebuilds a Unity build's project with AssetRipper in the destination's .slash/import/unity/,
-// then plans importing it.
 Result<ImportPlan> plan_unity_build(const unity::Build& build, const fs::path& destination,
                                     const ImportOptions& options) {
     auto unpack = unpack_prefix(destination, options);
@@ -150,7 +142,6 @@ Result<ImportPlan> plan_unity_build(const unity::Build& build, const fs::path& d
     }
     json::Value& report = unpacked.value().report;
     if (!options.unpack_to.empty()) {
-        // The whole Unity project comes along, as AssetRipper wrote it.
         auto files = platform::list_files(project);
         if (!files) {
             return files.error();
@@ -173,8 +164,6 @@ Result<ImportPlan> plan_unity_build(const unity::Build& build, const fs::path& d
     return plan;
 }
 
-// Exports an Unreal project with its editor into the destination's .slash/import/unreal/, then
-// plans importing what it wrote.
 Result<ImportPlan> plan_unreal_project(const fs::path& project, const fs::path& destination,
                                        const ImportOptions& options) {
     const fs::path folder = project.parent_path();
@@ -195,7 +184,7 @@ Result<ImportPlan> plan_unreal_project(const fs::path& project, const fs::path& 
     return plan;
 }
 
-} // namespace
+}
 
 Result<ImportPlan> plan_import(const ImportOptions& options) {
     std::error_code error;
@@ -233,8 +222,6 @@ Result<ImportPlan> plan_import(const ImportOptions& options) {
                                 "Game_Data folder (or Build/*.data on the web), an Unreal project "
                                 "a .uproject file"};
     }
-    // A source inside the destination stays where it is and is used from there; any other is
-    // copied in.
     const fs::path relative = source.lexically_relative(destination);
     const std::string inside = relative.generic_string();
     const bool contained = !relative.empty() && !inside.starts_with("..");
@@ -268,4 +255,4 @@ Result<ImportPlan> import_project(const ImportOptions& options) {
     return plan;
 }
 
-} // namespace slash::importer
+}

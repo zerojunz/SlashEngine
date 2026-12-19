@@ -1,7 +1,3 @@
-// Firefly Garden: a gardener catches the fireflies drifting over a night garden before the ghost
-// that wakes at the far end catches the gardener. The gardener walks with four actions; each
-// firefly circles its home; the ghost floats straight at the gardener, slower than a walk. Every
-// firefly caught wins, and the ghost's touch loses.
 
 #include "slash/input/input.hpp"
 #include "slash/world/components.hpp"
@@ -21,42 +17,38 @@ namespace world = slash::world;
 constexpr real_t kGardenWidth = 640.0F;
 constexpr real_t kGardenHeight = 360.0F;
 
-// The player: walks with its four actions.
 struct Gardener {
     std::string left_action = "move_left";
     std::string right_action = "move_right";
     std::string up_action = "move_up";
     std::string down_action = "move_down";
-    float speed = 170.0F; // pixels a second
+    float speed = 170.0F;
     float radius = 10.0F;
 };
 SLASH_COMPONENT(Gardener, left_action, right_action, up_action, down_action, speed, radius)
 
-// A firefly: circles its home until the gardener touches it, then goes dark.
 struct Firefly {
     Vec2 home;
-    float drift = 8.0F; // the circle's radius, in pixels
-    float spin = 1.5F;  // radians a second; negative turns the other way
-    float phase = 0.0F; // where on the circle it is, in radians
+    float drift = 8.0F;
+    float spin = 1.5F;
+    float phase = 0.0F;
     float radius = 6.0F;
     bool caught = false;
 };
 SLASH_COMPONENT(Firefly, home, drift, spin, phase, radius, caught)
 
-// The ghost: wakes after wake_after seconds and floats straight at the gardener.
 struct Ghost {
-    float speed = 95.0F; // pixels a second
+    float speed = 95.0F;
     float radius = 12.0F;
-    float wake_after = 1.5F; // seconds
+    float wake_after = 1.5F;
 };
 SLASH_COMPONENT(Ghost, speed, radius, wake_after)
 
-// The game's state, shown by the entity's Label.
 struct Garden {
     int caught = 0;
-    int fireflies = 0;             // how many there are, counted on the first tick
-    std::string state = "playing"; // "playing", "won" or "lost"
-    float seconds = 0.0F;          // since the game began
+    int fireflies = 0;
+    std::string state = "playing";
+    float seconds = 0.0F;
 };
 SLASH_COMPONENT(Garden, caught, fireflies, state, seconds)
 
@@ -81,7 +73,6 @@ void show(world::World& game_world, entt::entity entity, const Garden& garden) {
     }
 }
 
-// Circles each firefly that is still out around its home.
 void drift_fireflies(world::World& game_world, real_t seconds) {
     auto fireflies = game_world.ecs().view<Firefly, world::Transform2D>();
     for (const entt::entity entity : fireflies) {
@@ -97,7 +88,6 @@ void drift_fireflies(world::World& game_world, real_t seconds) {
     }
 }
 
-// Catches the fireflies the gardener touches; returns how many are left.
 int catch_fireflies(world::World& game_world, Vec2 gardener_at, real_t gardener_radius,
                     Garden& garden) {
     int left = 0;
@@ -139,7 +129,6 @@ void play(world::World& game_world, double tick_seconds) {
     }
     garden.seconds += static_cast<float>(seconds);
 
-    // The gardener walks, kept inside the garden.
     const entt::entity gardener_entity = *gardeners.begin();
     const Gardener& gardener = gardeners.get<Gardener>(gardener_entity);
     Vec2& gardener_at = gardeners.get<world::Transform2D>(gardener_entity).position;
@@ -157,7 +146,6 @@ void play(world::World& game_world, double tick_seconds) {
         garden.state = "won";
     }
 
-    // The ghost floats at the gardener once awake.
     auto ghosts = ecs.view<Ghost, world::Transform2D>();
     for (const entt::entity entity : ghosts) {
         const Ghost& ghost = ghosts.get<Ghost>(entity);
@@ -176,7 +164,7 @@ void play(world::World& game_world, double tick_seconds) {
     }
 }
 
-} // namespace
+}
 
 SLASH_GAME_MODULE(game) {
     game.add_component<Gardener>()

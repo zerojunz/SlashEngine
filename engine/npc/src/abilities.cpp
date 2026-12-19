@@ -18,15 +18,12 @@ namespace slash::npc {
 
 namespace {
 
-// Seconds under which a duration or a period counts as run out, so float ticks don't add a tick.
 constexpr float kTimeSlack = 1e-4F;
 
-// The world's assets, as install_abilities found them.
 struct AbilityAssets {
     asset::Assets* assets = nullptr;
 };
 
-// A number as people write it: 2, 1.5 or 0.25.
 std::string number(float value) {
     const float rounded = std::round(value * 100.0F) / 100.0F;
     if (rounded == std::floor(rounded) && std::abs(rounded) < 1e9F) {
@@ -55,7 +52,6 @@ std::vector<std::string> keys_of(const json::Value* object) {
                                                     : std::vector<std::string>{};
 }
 
-// ---- The schema.
 
 json::Value string_list(std::string_view doc) {
     json::Value list;
@@ -193,7 +189,6 @@ json::Value ability_schema() {
     return schema;
 }
 
-// ---- Parsing.
 
 std::vector<std::string> strings_of(const json::Value& object, std::string_view key) {
     std::vector<std::string> out;
@@ -211,7 +206,6 @@ float number_of(const json::Value& object, std::string_view key, float fallback)
                                                   : fallback;
 }
 
-// Which of add, multiply and override a modifier gives, or "" for none or more than one.
 std::string modifier_op(const json::Value& modifier) {
     std::string op;
     for (const char* key : {"add", "multiply", "override"}) {
@@ -225,7 +219,6 @@ std::string modifier_op(const json::Value& modifier) {
     return op;
 }
 
-// The attributes an attribute's min and max name.
 std::vector<std::string> bounds_of(const json::Value& attribute) {
     std::vector<std::string> out;
     for (const char* key : {"min", "max"}) {
@@ -237,7 +230,6 @@ std::vector<std::string> bounds_of(const json::Value& attribute) {
     return out;
 }
 
-// ---- Running.
 
 float distance(Vec3 a, Vec3 b) {
     const Vec3 d = a - b;
@@ -247,7 +239,6 @@ float distance(Vec3 a, Vec3 b) {
     return static_cast<float>(std::sqrt((dx * dx) + (dy * dy) + (dz * dz)));
 }
 
-// Where an entity is, for an ability's range.
 std::optional<Vec3> spot_of(const world::World& world, entt::entity entity) {
     if (world.ecs().all_of<world::Transform3D>(entity)) {
         return world::Tree3D(world).global(entity).origin;
@@ -282,7 +273,6 @@ float value_of(const world::AbilitySystem& system, const AbilitySet& set, const 
     return base_of(system, set, name);
 }
 
-// An attribute held within its bounds, read from values now.
 float bounded(const AttributeDef& def, float value, const std::map<std::string, float>& values) {
     if (def.min) {
         value = std::max(value, *def.min);
@@ -303,7 +293,6 @@ float bounded(const AttributeDef& def, float value, const std::map<std::string, 
     return value;
 }
 
-// The least an attribute goes to now, if it has a min.
 std::optional<float> min_of(const AttributeDef& def, const std::map<std::string, float>& values) {
     std::optional<float> least = def.min;
     if (!def.min_attribute.empty()) {
@@ -314,7 +303,6 @@ std::optional<float> min_of(const AttributeDef& def, const std::map<std::string,
     return least;
 }
 
-// How much a modifier changes its attribute, from its effect's source and target.
 float amount(world::World& world, const Modifier& modifier, entt::entity source,
              const world::AbilitySystem& target, const AbilitySet& set) {
     float out = modifier.magnitude.value;
@@ -341,7 +329,6 @@ class Runner {
 public:
     explicit Runner(world::World& world) : world_(world) {}
 
-    // The set an AbilitySystem names, cached for this run.
     Result<std::shared_ptr<const AbilitySet>> set(std::string_view path) {
         if (const auto found = sets_.find(path); found != sets_.end()) {
             return found->second;
@@ -353,14 +340,11 @@ public:
         return loaded;
     }
 
-    // Works out an AbilitySystem's attributes and tags again, emitting attribute_emptied for an
-    // attribute that came down to its min.
     void refresh(entt::entity entity, world::AbilitySystem& system, const AbilitySet& set) {
         std::map<std::string, float> values;
         for (const auto& [name, def] : set.attributes) {
             values[name] = base_of(system, set, name);
         }
-        // Effects that last change values; periodic ones change base values as they tick.
         std::map<std::string, float> added;
         std::map<std::string, float> multiplied;
         std::map<std::string, float> overridden;
@@ -401,7 +385,6 @@ public:
             value = (value + (add != added.end() ? add->second : 0.0F)) *
                     (times != multiplied.end() ? times->second : 1.0F);
         }
-        // Bounds that are numbers, then those that are attributes, which may read bounded ones.
         for (auto& [name, value] : values) {
             const AttributeDef& def = set.attributes.at(name);
             if (def.min) {
@@ -446,7 +429,6 @@ public:
         system.owned = std::move(unique);
     }
 
-    // Changes base values by an effect's modifiers, as an instant effect or a periodic tick.
     void execute(world::AbilitySystem& target, const AbilitySet& set, const EffectDef& effect,
                  entt::entity source, int stacks) {
         for (const Modifier& modifier : effect.modifiers) {
@@ -471,7 +453,6 @@ public:
         }
     }
 
-    // Why an effect can't apply to a target now, or "".
     static std::string blocked(const world::AbilitySystem& target, const EffectDef& effect) {
         for (const std::string& tag : effect.needs) {
             if (!has_tag(target.owned, tag)) {
@@ -486,7 +467,6 @@ public:
         return "";
     }
 
-    // Applies an effect, from the set at path, to an AbilitySystem; why not, or "".
     std::string apply(entt::entity entity, world::AbilitySystem& target, const AbilitySet& own,
                       const std::string& path, const AbilitySet& from, const std::string& name,
                       const EffectDef& effect, entt::entity source) {
@@ -538,7 +518,6 @@ public:
         return "";
     }
 
-    // Removes the effects named effect, or granting tag; how many.
     int remove(entt::entity entity, world::AbilitySystem& target, const AbilitySet& own,
                std::string_view effect, std::string_view tag, std::string_view why) {
         int removed = 0;
@@ -568,7 +547,6 @@ public:
         return removed;
     }
 
-    // One tick of an AbilitySystem.
     void tick(entt::entity entity, world::AbilitySystem& system, const AbilitySet& set,
               float seconds) {
         for (auto it = system.cooldowns.begin(); it != system.cooldowns.end();) {
@@ -611,7 +589,6 @@ public:
         refresh(entity, system, set);
     }
 
-    // The set an active effect is from: the owner's own, or another loaded.
     std::shared_ptr<const AbilitySet> effect_set(const std::string& path, const AbilitySet& own) {
         if (path.empty()) {
             return {std::shared_ptr<const AbilitySet>(), &own};
@@ -633,7 +610,6 @@ private:
     std::map<std::string, std::shared_ptr<const AbilitySet>, std::less<>> sets_;
 };
 
-// An AbilitySystem and its set, or why not.
 struct Loaded {
     world::AbilitySystem* system = nullptr;
     std::shared_ptr<const AbilitySet> set;
@@ -655,7 +631,6 @@ Result<Loaded> loaded(world::World& world, Runner& runner, entt::entity entity,
     return Loaded{system, set.value()};
 }
 
-// Checks, and with use set uses, an ability.
 Result<AbilityOutcome> run_ability(world::World& world, entt::entity user, std::string_view name,
                                    entt::entity target, bool use) {
     Runner runner(world);
@@ -783,7 +758,7 @@ Result<AbilityOutcome> run_ability(world::World& world, entt::entity user, std::
     return out;
 }
 
-} // namespace
+}
 
 json::Value abilities_schema() {
     json::Value schema;
@@ -855,7 +830,6 @@ std::vector<json::ValidationError> validate_abilities(const json::Value& doc) {
                     attribute(*bound, at + "/" + key);
                 }
             }
-            // Bounds that hold each other round: name's bounds lead back to name.
             std::vector<std::string> todo = bounds_of(def);
             std::erase(todo, name);
             std::vector<std::string> seen;
@@ -1203,7 +1177,7 @@ Result<std::shared_ptr<const AbilitySet>> load_ability_set(world::World& world,
 void install_abilities(world::World& world, asset::Assets& assets) {
     assets.add_type<AbilitySet>(
         "abilities", {std::string(kAbilitiesSuffix)},
-        [](std::string_view text, std::string_view /*path*/) -> Result<AbilitySet> {
+        [](std::string_view text, std::string_view ) -> Result<AbilitySet> {
             auto doc = json::parse(text);
             if (!doc) {
                 return doc.error();
@@ -1218,7 +1192,6 @@ void install_abilities(world::World& world, asset::Assets& assets) {
             for (const entt::entity entity : w.ecs().view<world::AbilitySystem>()) {
                 owners.push_back(entity);
             }
-            // In the order entities were made, so every run goes the same way.
             std::ranges::reverse(owners);
             Runner runner(w);
             for (const entt::entity entity : owners) {
@@ -1242,4 +1215,4 @@ void install_abilities(world::World& world, asset::Assets& assets) {
          .priority = 961});
 }
 
-} // namespace slash::npc
+}

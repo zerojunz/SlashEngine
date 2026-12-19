@@ -1,5 +1,3 @@
-// Gameplay libraries for test_gameplay.cpp, one per SLASH_TEST_MODULE_* definition, built as
-// cmake/gameplay builds a game's code.
 
 #include "slash/world/game_module.hpp"
 
@@ -8,13 +6,11 @@
 namespace test_game {
 
 #if defined(SLASH_TEST_MODULE_V3)
-// Version 3 holds text where version 1 held a number.
 struct Health {
     std::string current = "full";
 };
 SLASH_COMPONENT(Health, current)
 #elif defined(SLASH_TEST_MODULE_V2)
-// Version 2 drops armor and adds shield.
 struct Health {
     float current = 10.0F;
     int shield = 0;
@@ -33,34 +29,32 @@ struct Health {
 SLASH_COMPONENT(Health, current, armor)
 #endif
 
-// Never registered: reloading can't keep it.
 struct Scratch {
     int value = 0;
 };
 SLASH_COMPONENT(Scratch, value)
 
 #if defined(SLASH_TEST_MODULE_ENGINE_COMPONENT)
-// The same name as one of the engine's.
 struct Transform2D {
     float x = 0.0F;
 };
 SLASH_COMPONENT(Transform2D, x)
 #endif
 
-} // namespace test_game
+}
 
 #if defined(SLASH_TEST_MODULE_BAD_ABI)
 extern "C" SLASH_GAME_MODULE_EXPORT const slash::world::GameModuleAbi* slash_game_module_abi() {
     static constexpr slash::world::GameModuleAbi kAbi{"0000000000000000", SLASH_COMPILER_ID};
     return &kAbi;
 }
-extern "C" SLASH_GAME_MODULE_EXPORT void slash_game_module(slash::world::GameModule& /*game*/) {}
+extern "C" SLASH_GAME_MODULE_EXPORT void slash_game_module(slash::world::GameModule& ) {}
 #elif defined(SLASH_TEST_MODULE_OTHER_COMPILER)
 extern "C" SLASH_GAME_MODULE_EXPORT const slash::world::GameModuleAbi* slash_game_module_abi() {
     static constexpr slash::world::GameModuleAbi kAbi{SLASH_API_HASH, "other, libc++ ABI 0"};
     return &kAbi;
 }
-extern "C" SLASH_GAME_MODULE_EXPORT void slash_game_module(slash::world::GameModule& /*game*/) {}
+extern "C" SLASH_GAME_MODULE_EXPORT void slash_game_module(slash::world::GameModule& ) {}
 #elif !defined(SLASH_TEST_MODULE_NO_ENTRY)
 SLASH_GAME_MODULE(game) {
     using test_game::Health;
@@ -73,11 +67,11 @@ SLASH_GAME_MODULE(game) {
 #endif
 #if defined(SLASH_TEST_MODULE_V2)
     game.add_component<test_game::Speed>();
-    game.add_system("haste", [](slash::world::World& /*world*/, double /*tick_seconds*/) {});
+    game.add_system("haste", [](slash::world::World& , double ) {});
 #endif
 #if !defined(SLASH_TEST_MODULE_V3)
     game.add_system("regenerate",
-                    [](slash::world::World& world, double /*tick_seconds*/) {
+                    [](slash::world::World& world, double ) {
 #if defined(SLASH_TEST_MODULE_V2)
                         constexpr float kHeal = 2.0F;
 #else
@@ -92,7 +86,7 @@ SLASH_GAME_MODULE(game) {
                     {.doc = "Heals every tick."});
 #endif
 #if defined(SLASH_TEST_MODULE_ENGINE_SYSTEM)
-    game.add_system("engine_system", [](slash::world::World& /*world*/, double /*seconds*/) {});
+    game.add_system("engine_system", [](slash::world::World& , double ) {});
 #endif
 }
 #endif

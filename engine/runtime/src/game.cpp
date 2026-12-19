@@ -35,8 +35,6 @@
 namespace slash::runtime {
 namespace {
 
-// Where exports install plugins' libraries, which games look for by name: the bundle's
-// Frameworks on macOS, and the loader's own search on Android.
 std::vector<std::string> plugin_library_folders() {
 #if defined(__ANDROID__)
     return {""};
@@ -47,7 +45,7 @@ std::vector<std::string> plugin_library_folders() {
 #endif
 }
 
-} // namespace
+}
 
 Result<GameOptions> parse_game_args(const std::vector<std::string>& args) {
     constexpr std::array<std::string_view, 4> kOptions{"--headless", "--server", "--ticks",
@@ -107,11 +105,8 @@ Result<std::unique_ptr<Game>> Game::start(const GameOptions& options) {
     config.title = project.value().name;
     config.width = project.value().window_width;
     config.height = project.value().window_height;
-    // A server has no window: it ticks in real time and draws nothing.
     const bool headless = options.headless || options.server;
     config.headless = headless;
-    // The window is made for the driver the game draws with, which falls back to OpenGL where its
-    // GPU backend doesn't work. Asking needs video started, so the platform calls back.
     std::string driver = project.value().rendering_driver;
     config.opengl = render::uses_opengl(driver);
     config.opengl_es = driver == "opengl_es";
@@ -120,11 +115,9 @@ Result<std::unique_ptr<Game>> Game::start(const GameOptions& options) {
         return render::uses_opengl(driver);
     };
 #if defined(__linux__) && !defined(__ANDROID__)
-    // The project's display server first, then the other.
     config.video_drivers =
         project.value().linux_display_driver == "wayland" ? "wayland,x11" : "x11,wayland";
 #endif
-    // Made hidden where a screen reader's adapter attaches first, as Windows needs.
     config.hidden = !headless && accessibility::available() &&
                     project.value().accessibility_support != "disabled";
     auto platform = platform::Platform::create(config);
@@ -134,20 +127,14 @@ Result<std::unique_ptr<Game>> Game::start(const GameOptions& options) {
 
     auto game = std::unique_ptr<Game>(
         new Game(std::move(project).value(), std::move(platform).value(), data_dir));
-    // Before the game's code and scene load, so both can ask.
     game->server_ = options.server;
     world::set_dedicated_server(game->world_, options.server);
-    // Save data (slash/platform/save_data.hpp) goes in the player's folder for the game; a
-    // headless run's, a test's or a playtest's in the project's, so they never touch a player's.
-    // A server keeps its own in the user's folder too.
     std::string saves =
         options.headless ? std::string() : platform::user_save_folder(game->project_.name);
     if (saves.empty()) {
         saves = platform::project_save_folder(data_dir);
     }
     platform::set_save_folder(std::move(saves), game->project_.version);
-    // Crash reports (slash/platform/crash.hpp) go the same way: the player's folder for the game,
-    // or the project's for headless runs, for crash.analyze to read.
     std::string crashes =
         options.headless ? std::string() : platform::user_crash_folder(game->project_.name);
     if (crashes.empty()) {
@@ -173,7 +160,6 @@ Result<std::unique_ptr<Game>> Game::start(const GameOptions& options) {
                                                    "\"slash-cli build\"");
         }
     }
-    // Plugins, loaded before the main scene: their components and systems.
     if (!game->project_.plugins.empty()) {
         game->plugins_ = std::make_unique<plugin::Plugins>(game->components_);
         const plugin::LoadOptions load{.linked = options.plugins,
@@ -198,9 +184,6 @@ Result<std::unique_ptr<Game>> Game::start(const GameOptions& options) {
         return loop.error();
     }
     game->loop_ = std::make_unique<platform::Loop>(std::move(loop).value());
-    // A game that enables XR draws into the headset through OpenXR: the runtime picks the GPU and
-    // makes the device. One whose headset won't start goes on without it; headless runs have none.
-    // Headless, it only looks for the runtime, so exports' tests show whether one is found.
     std::optional<xr::OpenXRDevice> headset;
     if (game->project_.xr.enabled && !game->platform_.headless()) {
         auto prepared = xr::prepare_openxr_device(game->world_, driver);
@@ -249,25 +232,19 @@ Result<std::unique_ptr<Game>> Game::start(const GameOptions& options) {
         game->renderer_ = render::create_device_or_null(
             {.window = game->platform_.window(), .driver = driver, .debug = false});
     }
-    // Big bodies of grains solve on the GPU when the device can.
     scene3d::install_grains_solver(game->world_, *game->renderer_);
-    // The schema only allows known names, so the mode always parses.
     game->renderer_->set_vsync(
         render::parse_vsync_mode(game->project_.vsync_mode).value_or(render::VsyncMode::Enabled));
-    // The pipelines a run recorded, made before the first frame so none stalls making them.
     if (auto warmed = warm_up_pipelines(*game->renderer_, game->project_, data_dir); !warmed) {
         log::warn("no pipeline warm-up", {{"error", warmed.error().message}});
     }
     game->canvas_ = std::make_unique<canvas::CanvasRenderer>(*game->renderer_, game->assets_);
     services::Backends backends;
     if (options.register_backends != nullptr) {
-        // The SDK packages' backends, from the code an export generates for them.
         options.register_backends(backends);
     }
     const auto& endpoint = game->project_.services.analytics_endpoint;
     if (endpoint && options.analytics_post && !headless) {
-        // Events, and the install's ID, wait in the game's user folder until the server takes
-        // them.
         std::string store;
         if (char* folder = SDL_GetPrefPath("", game->project_.name.c_str()); folder != nullptr) {
             store = std::string(folder) + "analytics.json";
@@ -285,9 +262,7 @@ Result<std::unique_ptr<Game>> Game::start(const GameOptions& options) {
     if (backends.ads || !backends.analytics.empty() || backends.purchases || backends.games) {
         services::set_backends(game->world_, std::move(backends));
     }
-    // Game code's HTTP requests, through the client main() gives.
     net::install_http(game->world_, options.http_sender);
-    // The vendor's latency reduction, which the SDK packages' register functions added.
     if (const std::string& name = game->project_.latency_reduction; !name.empty()) {
         auto reducer = render::make_latency_reducer(name, *game->renderer_);
         if (reducer) {
@@ -312,19 +287,16 @@ Result<std::unique_ptr<Game>> Game::start(const GameOptions& options) {
 
 Game::Game(Project project, platform::Platform platform, const std::string& data_dir)
     : project_(std::move(project)), data_dir_(data_dir),
-      // An export ships textures as forms for its platform's GPUs: read the one this one samples.
       assets_(canvas::with_texture_forms(asset::folder_source(data_dir),
                                          [this](render::TextureFormat format) {
                                              return renderer_ != nullptr &&
                                                     renderer_->supports(format);
                                          })),
       world_(components_), platform_(std::move(platform)) {
-    // Before anything uses the job system's threads: physics makes its Box2D world on them.
     if (!jobs::configure(project_.max_threads)) {
         log::warn("threading.max_threads is ignored: the job system has already started",
                   {{"max_threads", project_.max_threads}});
     }
-    // The world only keeps a pointer to the registry, so filling it afterwards is fine.
     world::register_builtin_components(components_);
     world_.set_file_reader(
         [this](std::string_view path) { return assets_.read(path, world::kPrefabType); });
@@ -380,17 +352,12 @@ Game::Game(Project project, platform::Platform platform, const std::string& data
     npc::install(world_, assets_, project_.npc);
     input::install(world_, project_.input, project_.input_devices);
     audio::install(world_, assets_, project_.audio);
-    // With no backends until an SDK package's glue code gives some.
     services::install(world_, project_.services);
-    // Offline until the game's code puts its multiplayer on the network.
     net::install(world_);
-    // The XR server; OpenXR starts with the render device (create).
     xr::install(world_, project_.xr);
-    // In the player's language, unless the project tests another.
     l10n::install(world_, assets_, project_.internationalization, l10n::preferred_locale());
     platform_.set_event_handler([this](const SDL_Event& event) { handle_event(event); });
     if (!platform_.headless()) {
-        // Each tick's sound goes to the speakers; with no output device the game stays silent.
         auto output =
             audio::SdlOutput::open(project_.audio.mix_rate, project_.audio.output_latency);
         if (output) {
@@ -400,23 +367,18 @@ Game::Game(Project project, platform::Platform platform, const std::string& data
             log::warn("no sound", {{"error", output.error().message}});
         }
         if (project_.audio.enable_input) {
-            // The microphone opens when a microphone player turns input on.
             audio_input_ = std::make_unique<audio::SdlInput>();
             audio::set_input_device(world_, audio_input_.get());
         }
-        // Screen readers read and work the controls, unless the project's ui.accessibility_support
-        // turns that off.
         if (project_.accessibility_support != "disabled") {
             screen_reader_ = accessibility::Backend::attach(platform_.window(), project_.name);
         }
         platform_.show_window();
-        // LineEdits cut, copy and paste with the system's clipboard.
         ui::set_clipboard_backend(
             world_,
             {.get = [this] { return platform_.clipboard_text(); },
              .set = [this](const std::string& text) { platform_.set_clipboard_text(text); }});
 #ifndef __APPLE__
-        // The window shows the game's icon. A Mac shows the app bundle's, which the export made.
         const render::Image icon = window_icon(
             project_.icon, [this](std::string_view path) { return assets_.read(path, "icon"); });
         platform_.set_icon(icon.width, icon.height, icon.pixels);
@@ -425,9 +387,7 @@ Game::Game(Project project, platform::Platform platform, const std::string& data
 }
 
 Game::~Game() {
-    // The grains solver reads the device, which goes before the world.
     world::set_grains_solver(world_, {});
-    // Before SDL quits, as backends written in Java or Objective-C still call through it.
     services::stop(world_);
     audio::set_sink(world_, nullptr);
     audio::set_input_device(world_, nullptr);
@@ -435,7 +395,6 @@ Game::~Game() {
 }
 
 bool Game::frame() {
-    // A vendor's latency reduction waits before the frame, then times its parts.
     ++latency_frame_;
     const auto mark = [this](render::LatencyMarker marker) {
         if (latency_ != nullptr) {
@@ -446,33 +405,27 @@ bool Game::frame() {
         latency_->sleep(latency_frame_);
     }
     mark(render::LatencyMarker::SimulationStart);
-    // The loop reads the frame's events first.
     mark(render::LatencyMarker::InputSample);
     if (gameplay_ != nullptr) {
         (void)gameplay_->poll();
     }
     const std::uint64_t ticks = loop_->stats().ticks;
-    const bool running = loop_->frame([this](std::uint64_t /*tick*/, double tick_seconds) {
+    const bool running = loop_->frame([this](std::uint64_t , double tick_seconds) {
         canvas_->before_tick(world_);
-        // Controls are laid out in the window drawn, so clicks land on what is shown.
         if (const platform::WindowSize window = platform_.window_size(); window.width > 0) {
             ui::set_viewport(world_,
                              {static_cast<float>(window.width), static_cast<float>(window.height)});
         }
         world_.step(tick_seconds);
-        // Rumbles the tick started or stopped.
         input_reader_.update(world_);
-        // The input method and on-screen keyboard follow the TextField being edited.
         if (!platform_.headless()) {
             input_reader_.set_text_input(platform_.window(), ui::text_input(world_));
         }
-        // What screen readers asked, and the controls as they now are.
         if (screen_reader_ != nullptr) {
             screen_reader_->update(world_);
         }
     });
     mark(render::LatencyMarker::SimulationEnd);
-    // The frame that runs the last tick is drawn too; a server draws nothing.
     if (!server_ && (running || loop_->stats().ticks != ticks)) {
         mark(render::LatencyMarker::RenderSubmitStart);
         draw();
@@ -486,13 +439,10 @@ void Game::draw() {
     const platform::WindowSize window = platform_.window_size();
     canvas::CanvasOptions options;
     options.clear = {.r = r, .g = g, .b = b, .a = a};
-    // World pixels are the window's screen coordinates, on high-density displays too.
     options.width = static_cast<float>(window.width);
     options.height = static_cast<float>(window.height);
-    // The render scale scales the window's pixels.
     options.pixel_width = static_cast<std::uint32_t>(window.pixel_width);
     options.pixel_height = static_cast<std::uint32_t>(window.pixel_height);
-    // Headless frames run one tick each, so there is nothing between ticks to draw.
     options.interpolation =
         project_.interpolation && !platform_.headless() ? loop_->interpolation() : 1.0;
     options.texture_filter =
@@ -501,8 +451,6 @@ void Game::draw() {
         canvas::material_time(world_.tick(), 1.0 / loop_->tick_hz(), options.interpolation);
     draw_headset(options);
 #ifndef __EMSCRIPTEN__
-    // A frame generated between the last two shows first, half a frame before the drawn one,
-    // where V-Sync doesn't pace them. The browser shows one frame a callback, so the web has none.
     options.generate = !platform_.headless();
     options.between_frames = [this](std::uint32_t frames) {
         const render::VsyncMode vsync = renderer_->vsync();
@@ -512,15 +460,12 @@ void Game::draw() {
     };
 #endif
     auto drawn = canvas_->draw(world_, options);
-    // One warning, not one per frame.
     if (!drawn && !draw_failed_) {
         draw_failed_ = true;
         log::warn("drawing a frame failed", {{"error", drawn.error().message}});
     }
 }
 
-// Each of the headset's views: into the view's target from the eye's place, then handed to the
-// runtime. The window still shows the current camera.
 void Game::draw_headset(const canvas::CanvasOptions& window) {
     auto frame = xr::begin_openxr_frame(world_);
     if (!frame) {
@@ -551,7 +496,6 @@ void Game::draw_headset(const canvas::CanvasOptions& window) {
 }
 
 void Game::warn_headset(const std::string& message) {
-    // One warning, not one per frame.
     if (!headset_failed_) {
         headset_failed_ = true;
         log::warn("drawing into the headset failed", {{"error", message}});
@@ -559,7 +503,6 @@ void Game::warn_headset(const std::string& message) {
 }
 
 void Game::handle_event(const SDL_Event& event) {
-    // A phone may stop the game once it is in the background, so analytics events go now.
     if (event.type == SDL_EVENT_WILL_ENTER_BACKGROUND || event.type == SDL_EVENT_TERMINATING) {
         services::flush_analytics(world_);
     }
@@ -605,4 +548,4 @@ json::Value Game::summary() const {
     return summary;
 }
 
-} // namespace slash::runtime
+}

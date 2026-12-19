@@ -1,25 +1,3 @@
-// Importing an Unreal Engine game: project.import converts an Unreal project into this one.
-//
-// unreal/ holds "Crate Run", a small Unreal Engine 5 game: its .uproject file, config files with
-// its settings and legacy input mappings, and a C++ class. Unreal's .umap and .uasset files are
-// binary and only Unreal reads them, so the import runs the project's own Unreal Editor in the
-// background, with a Python script that exports each level's actors and components, the Enhanced
-// Input assets, the meshes, override materials and animation sequences as glTF and the sounds as
-// WAV. This example runs a stand-in for the editor that copies unreal/FakeExport, which holds what
-// the script writes for this project, so it runs where Unreal isn't installed.
-//
-// One call converts it. Its level becomes a .scene.json file beside the .umap, in SlashEngine's
-// axes and meters: meshes as Model3D entities over the exported glTF files (with the collision
-// Unreal gives them, and a copy drawn with a component's override material), the hero's skeletal
-// mesh playing its animation sequence, the guard's Animation Blueprint's sequences as an
-// AnimationGraph's states, the landscape as a Terrain3D, lights, the sky, fog, the camera on the
-// player's spring arm, physics bodies, trigger and blocking volumes, Niagara systems as particle
-// emitters, and sounds; its settings and both input systems become project.json; each C++ class
-// becomes a C++ skeleton with its properties as a component the level's actors fill in, as Unity's
-// scripts do; and each Blueprint and C++ class becomes a storyboard task to port it, since
-// SlashEngine games are plain C++. The report lists what didn't convert, and why. The glTF files,
-// the landscape's heights and the sound are made in code here, so the repository holds no binary
-// files.
 
 #include "slash/audio/audio.hpp"
 #include "slash/command/builtin.hpp"
@@ -61,7 +39,6 @@ void write_file(const std::string& path, const std::string& contents) {
     }
 }
 
-// A box's surface, its faces wound clockwise from outside.
 scene3d::ModelSurface box(std::array<float, 3> low, std::array<float, 3> high) {
     scene3d::ModelSurface surface;
     const auto corner = [&](std::size_t c) {
@@ -93,8 +70,6 @@ scene3d::ModelSurface box(std::array<float, 3> low, std::array<float, 3> high) {
     return surface;
 }
 
-// A static mesh as Unreal's glTF exporter writes it: a box in glTF's axes (Unreal's x, z and y)
-// and meters, from Unreal's bounds in centimeters, drawn with a material of a name and a color.
 scene3d::Model mesh_model(std::array<float, 3> low, std::array<float, 3> high,
                           std::string_view material, std::array<float, 3> color) {
     scene3d::Model model;
@@ -122,10 +97,9 @@ void write_model(const std::string& path, const scene3d::Model& model) {
     write_file(path, scene3d::write_glb(model, path, none).value());
 }
 
-// Writes a second of wind: a quiet square wave whose pitch wanders, a whole number of cycles.
 void write_wind(const std::string& path) {
     std::vector<audio::Frame> out(static_cast<std::size_t>(kRate));
-    int phase = 0; // in cycles times kRate
+    int phase = 0;
     for (int i = 0; i < kRate; ++i) {
         const int hz = 100 + (i < kRate / 2 ? i : kRate - i) / 441;
         phase = (phase + (2 * hz)) % (2 * kRate);
@@ -135,8 +109,6 @@ void write_wind(const std::string& path) {
     write_file(path, audio::encode_wav(out, kRate));
 }
 
-// Writes a landscape's heights as the export does, as Unreal's .r16 heightmaps are: 33 by 33
-// 16-bit heights, 32768 at the landscape's own height and 128 a unit, here a hill 20 units high.
 void write_landscape(const std::string& path) {
     std::string out;
     for (int y = 0; y < 33; ++y) {
@@ -157,8 +129,6 @@ void print_file(const std::string& path) {
 struct Agent {
     world::ComponentRegistry components;
     command::Registry commands;
-    // The game's own C++ code. Until it is built, the components of the skeletons the import
-    // writes are stand-ins that keep the values levels give them.
     slash::gameplay::Host code{components, slash::gameplay::library_path(".")};
     std::unique_ptr<command::Session> session;
 
@@ -172,7 +142,6 @@ struct Agent {
         session = std::make_unique<command::Session>(components, commands, options);
     }
 
-    // Prints the call as an agent would make it, then the reply.
     void call(std::string_view name, std::string_view params) const {
         const json::Value value = json::parse(params).value();
         std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -183,7 +152,7 @@ struct Agent {
     }
 };
 
-} // namespace
+}
 
 int main() {
     const std::string exported = "unreal/FakeExport/";
@@ -203,13 +172,9 @@ int main() {
     write_model(
         exported + "meshes/Game/Props/SM_Coin.glb",
         mesh_model({-30.0F, -5.0F, -30.0F}, {30.0F, 5.0F, 30.0F}, "M_Gold", {1.0F, 0.8F, 0.2F}));
-    // The material the crate stack draws in M_Crate's place, which the exporter writes on a
-    // preview mesh of its own.
     write_model(exported + "materials/Game/Props/MI_CrateDark.glb",
                 mesh_model({-50.0F, -50.0F, -50.0F}, {50.0F, 50.0F, 50.0F}, "MI_CrateDark",
                            {0.3F, 0.2F, 0.1F}));
-    // The hero's skeletal mesh, and its idle sequence exported on its skeleton: a bob up and
-    // down every two seconds.
     const scene3d::Model hero =
         mesh_model({-20.0F, -20.0F, 0.0F}, {20.0F, 20.0F, 180.0F}, "M_Hero", {0.2F, 0.4F, 0.9F});
     write_model(exported + "meshes/Game/Characters/SK_Hero.glb", hero);
@@ -226,7 +191,6 @@ int main() {
                                       {0.0F, 0.05F, 0.0F, 0.0F},
                                       {0.0F, 0.0F, 0.0F, 0.0F}}});
     write_model(exported + "animations/Game/Characters/A_Idle.glb", idle);
-    // The guard's Animation Blueprint plays the idle and a wave: a turn back and forth.
     scene3d::Model wave = hero;
     scene3d::ModelAnimation& turn = wave.animations.emplace_back();
     turn.name = "Wave";
@@ -242,7 +206,6 @@ int main() {
     write_model(exported + "animations/Game/Characters/A_Wave.glb", wave);
     write_wind(exported + "sounds/Game/Audio/Wind.wav");
     write_landscape(exported + "landscapes/Game/Maps/Main/Landscape_0.r16");
-    // The Blueprints the import's tasks link to, which only Unreal reads: stand-ins here.
     if (!slash::platform::create_directories("unreal/Content/Blueprints").ok() ||
         !slash::platform::create_directories("unreal/Content/UI").ok() ||
         !slash::platform::create_directories("unreal/Content/Characters").ok()) {
@@ -254,39 +217,24 @@ int main() {
     }
 
     const Agent agent;
-    // A dry run first: what the import would write, writing nothing.
     agent.call("project.import", R"({"source": "unreal", "dry_run": true})");
     agent.call("project.import", R"({"source": "unreal"})");
 
-    // The level, the report and the project's settings.
     print_file("unreal/Content/Maps/Main.scene.json");
     print_file("import/unreal.json");
     print_file("project.json");
 
-    // The converted level opens and runs: the crate Unreal simulates falls onto the floor and
-    // rests there.
     agent.call("scene.open", R"({"path": "unreal/Content/Maps/Main.scene.json"})");
     agent.call("step", R"({"ticks": 90})");
     agent.call("world.query", R"({"with": ["RigidBody3D"], "include": ["Transform3D"]})");
-    // The hero's mesh plays its idle sequence, as the component played it in Unreal: a second
-    // and a half in.
     agent.call("world.query", R"({"with": ["AnimationPlayer"], "include": ["AnimationPlayer"]})");
-    // The guard's Animation Blueprint is a state machine of its sequences, idling as it starts;
-    // its task adds the transitions its graph has.
     agent.call("world.query", R"({"with": ["AnimationTree"], "include": ["AnimationTree"],
                                   "omit_defaults": true})");
-    // The coin's Blueprint is made from the C++ class ACoinPickup, which became a skeleton in
-    // src/imported/: the coin holds its component with the values the level gave it.
     agent.call("world.query", R"({"with": ["CoinPickup"], "include": ["CoinPickup"]})");
     print_file("src/imported/coin_pickup.cpp");
-    // The floor collides as Unreal's complex collision: a ray down stops on its top.
     agent.call("physics.raycast", R"({"from": [-6, 5, -3], "to": [-6, -5, -3]})");
-    // The landscape is an HTerrain: a ray down onto its hill's top stops 20 meters up.
     agent.call("physics.raycast", R"({"from": [-64, 50, 0], "to": [-64, -50, 0]})");
-    // The embers' Niagara system runs on the CPU, so it is a CPUParticles3D: a second and a
-    // half in, its sparks rise in a cone and fall back.
     agent.call("particles.eval", R"({"id": "embers", "list": true, "max_results": 1})");
-    // The goal is a trigger box, an area the player can walk into.
     agent.call("physics.overlap", R"({"shape": {"shape": "sphere", "radius": 0.1},
                                       "position": [8, 0.5, 1], "collide_with_areas": true})");
     agent.call("storyboard.query", R"({"kind": "task"})");

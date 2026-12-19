@@ -1,10 +1,3 @@
-// The game's files for an agent service that can't read this machine's disk: codex_manifest and
-// codex_read, after the Godot addon's lib/codex.gd (Autopilot, Apache 2.0). Autopilot's Godot
-// adapter keeps only Godot's file types, plus whatever the addon serves under
-// .godot/autopilot_codex/, which it puts at the codex's top; so every file here is served under
-// that folder: project.json, scenes, prefabs and the other JSON resources, the storyboard, the
-// gameplay sources and shaders, translations and notes, and summary.txt, the project in brief.
-// Limits are the addon's: 20000 files and 200 MB in a manifest, reads of up to 4 MB.
 
 #include "internal.hpp"
 
@@ -29,12 +22,10 @@ constexpr std::int64_t kDefaultRead = 1000000;
 constexpr std::int64_t kMaxRead = 4LL * 1024 * 1024;
 constexpr std::string_view kSummary = "summary.txt";
 
-// File types served, by extension.
 constexpr std::array<std::string_view, 14> kExtensions{".json", ".jsonl", ".cpp",  ".cc", ".c",
                                                        ".hpp",  ".h",     ".hlsl", ".md", ".txt",
                                                        ".csv",  ".po",    ".pot",  ".py"};
 
-// Names Autopilot keeps for its own files at the codex's top, served one folder down instead.
 constexpr std::array<std::string_view, 3> kCodexOwn{"README.md", "level.txt", "controls.txt"};
 
 bool served_type(std::string_view path) {
@@ -42,8 +33,6 @@ bool served_type(std::string_view path) {
                        [&](std::string_view ext) { return path.ends_with(ext); });
 }
 
-// Folders left out: build output, exports, dependencies and SlashEngine's own work folders (dot
-// folders are left out by list_files).
 bool skipped_folder(std::string_view folder) {
     std::string_view name = folder;
     if (name.ends_with('/')) {
@@ -55,7 +44,6 @@ bool skipped_folder(std::string_view folder) {
     return name == "build" || name == "node_modules" || name == "export" || name.starts_with('.');
 }
 
-// The codex path a project file is served as, and back.
 std::string served(std::string_view rel) {
     std::string out(kCodexPrefix);
     if (std::find(kCodexOwn.begin(), kCodexOwn.end(), rel) != kCodexOwn.end()) {
@@ -65,7 +53,6 @@ std::string served(std::string_view rel) {
     return out;
 }
 
-// The project path a codex path names, "" for one the manifest couldn't list, or "summary.txt".
 std::string project_path(std::string_view asked) {
     if (!asked.starts_with(kCodexPrefix)) {
         return "";
@@ -125,7 +112,6 @@ std::string join(const std::string& root, std::string_view rel) {
     return root + (root.ends_with('/') ? "" : "/") + std::string(rel);
 }
 
-// A binding as the summary writes it: its Unreal name, else the engine's.
 std::string binding_text(const input::Event& binding) {
     switch (binding.type) {
     case input::EventType::Key: {
@@ -187,7 +173,7 @@ void outline_scene(const std::string& root, const std::string& rel, std::string&
     }
 }
 
-} // namespace
+}
 
 std::string codex_summary(command::Session& session) {
     const std::string& root = session.options().project_root;
@@ -326,7 +312,7 @@ json::Value codex_read(command::Session& session, const json::Value& args) {
                 continue;
             }
             if (used + size > max_bytes) {
-                break; // this and the rest go unanswered: the agent service asks again
+                break;
             }
             files[asked] = std::move(text);
             used += size;
@@ -339,4 +325,4 @@ json::Value codex_read(command::Session& session, const json::Value& args) {
     return out;
 }
 
-} // namespace slash::autopilot::detail
+}

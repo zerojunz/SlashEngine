@@ -31,7 +31,6 @@ namespace world = slash::world;
 
 namespace {
 
-// Files in memory; editing one gives it a new stamp, so poll() reloads it.
 struct MemoryFiles {
     std::map<std::string, std::string, std::less<>> files;
     std::map<std::string, std::int64_t, std::less<>> edits;
@@ -74,7 +73,6 @@ world::ComponentRegistry builtin_components() {
     return components;
 }
 
-// Every error in a document, one "path: message" per line, or "(valid)".
 std::string errors_of(std::string_view text, bool with_components = true) {
     const world::ComponentRegistry components = builtin_components();
     const auto errors =
@@ -89,7 +87,6 @@ std::string errors_of(std::string_view text, bool with_components = true) {
     return out;
 }
 
-// One animation with the given tracks, as a .anim.json document.
 std::string library(std::string_view tracks, double length = 1.0, std::string_view loop = "none") {
     return R"({"format": 1, "animations": {"a": {"length": )" + std::to_string(length) +
            R"(, "loop": ")" + std::string(loop) + R"(", "tracks": [)" + std::string(tracks) +
@@ -106,7 +103,6 @@ double number_at(const animation::Animation& anim, double time, std::size_t trac
     return animation::sample(anim, anim.tracks.at(track), time, false).as_double();
 }
 
-// A world with the built-in components and the animation player, and the events it emits.
 struct Scene {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -137,7 +133,6 @@ struct Scene {
         return world.ecs().get<world::Transform2D>(entity);
     }
 
-    // The gameplay events since the last call, as "kind data" lines, without entity events.
     std::vector<std::string> take_events() {
         std::vector<std::string> out;
         for (const world::Event& event : events) {
@@ -171,7 +166,7 @@ struct Warnings {
     Warnings& operator=(Warnings&&) = delete;
 };
 
-} // namespace
+}
 
 TEST_CASE("animation files are checked, with every error at its JSON Pointer") {
     CHECK(errors_of(library(R"({"path": "Transform2D/position/y",
@@ -184,7 +179,6 @@ TEST_CASE("animation files are checked, with every error at its JSON Pointer") {
     CHECK(errors_of(R"({"format": 1, "animations": {"a": {}}})") ==
           "/animations/a: an animation needs a \"length\" and \"tracks\", unless it comes "
           "\"from\" a model's animation");
-    // One from a model needs neither; its keys can't be checked against a length it hasn't yet.
     CHECK(errors_of(R"({"format": 1, "animations": {"a": {
         "from": {"model": "hero.glb", "animation": "Walk"},
         "tracks": [{"event": "step", "keys": [{"time": 5}]}]}}})") == "(valid)");
@@ -192,7 +186,6 @@ TEST_CASE("animation files are checked, with every error at its JSON Pointer") {
         "from": {"model": "hero.obj", "animation": "Walk"}}}})") ==
           "/animations/a/from/model: expected a .gltf, .glb, .fbx or .blend file");
 
-    // Keys in time order, within the length.
     CHECK(errors_of(library(R"({"path": "Transform2D/rotation",
                                 "keys": [{"time": 0.5, "value": 0}, {"time": 0.5, "value": 1},
                                          {"time": 2, "value": 2}]})")) ==
@@ -200,7 +193,6 @@ TEST_CASE("animation files are checked, with every error at its JSON Pointer") {
           "before: 0.5 comes after 0.5\n"
           "/animations/a/tracks/0/keys/2/time: 2 is past the animation's length, 1");
 
-    // A track is a value track, an event track or a node track.
     CHECK(errors_of(library(R"({"keys": [{"time": 0}]})")) ==
           "/animations/a/tracks/0: a track has a \"path\", for a value track, an \"event\" or a "
           "\"node\", or \"type\": \"animation\" or \"audio\"");
@@ -224,7 +216,6 @@ TEST_CASE("animation files are checked, with every error at its JSON Pointer") {
           "/animations/a/tracks/0/path: a path is a component and one of its fields, as "
           "\"Transform2D/position\", then optionally a part, as \"Transform2D/position/y\"");
 
-    // Given the component types, paths and values are checked against them.
     CHECK(errors_of(library(R"({"path": "Transfrom2D/rotation",
                                 "keys": [{"time": 0, "value": 1}]})")) ==
           "/animations/a/tracks/0/path: no component \"Transfrom2D\"; did you mean "
@@ -254,7 +245,6 @@ TEST_CASE("animation files are checked, with every error at its JSON Pointer") {
                                 "keys": [{"time": 0, "value": "a.png"},
                                          {"time": 1, "value": "b.png"}]})")) == "(valid)");
 
-    // Node tracks move a model node's position, rotation or scale, [x, y, z] at each key.
     CHECK(errors_of(library(R"({"node": "Elbow", "property": "rotation", "interpolation": "nearest",
                                 "keys": [{"time": 0, "value": [0, 0, 0]},
                                          {"time": 1, "value": [0, 0, 1.5]}]},
@@ -318,11 +308,9 @@ TEST_CASE("node tracks interpolate: rotations the shorter way round") {
     const auto angle = [&](double time) {
         return animation::sample_node(spin, spin.tracks[0], time).as_array()[1].as_double();
     };
-    // Three radians about y, then back round the loop's end, a quarter way each 0.125 s.
     CHECK(angle(0.25) == doctest::Approx(1.5).epsilon(1e-5));
     CHECK(angle(0.5) == doctest::Approx(3.0).epsilon(1e-5));
     CHECK(angle(0.75) == doctest::Approx(1.5).epsilon(1e-5));
-    // Round the loop's end from the last key to the first, or held without loop_wrap.
     CHECK(at(1, 0.0) == "[2.0,0.0,0.0]");
     CHECK(at(1, 0.5) == "[2.0,0.0,0.0]");
     CHECK(at(2, 0.0) == "[0.0,0.0,0.0]");
@@ -330,7 +318,6 @@ TEST_CASE("node tracks interpolate: rotations the shorter way round") {
     CHECK(at(3, 0.49) == "[1.0,1.0,1.0]");
     CHECK(at(3, 0.5) == "[2.0,2.0,2.0]");
 
-    // As a model's animations, which pose the nodes of the same names.
     const std::shared_ptr<const scene3d::Model> nodes = animation::node_animations(library);
     REQUIRE(nodes != nullptr);
     REQUIRE(nodes->nodes.size() == 2);
@@ -364,7 +351,6 @@ TEST_CASE("track paths lead to a component's field, or a part of it") {
     REQUIRE(alpha.ok());
     CHECK(alpha.value().part == std::vector<std::string>{"3"});
 
-    // Integers, strings and booleans jump from key to key unless a track says otherwise.
     CHECK(animation::resolve_target("Sprite2D/frame", components).value().discrete);
     CHECK(animation::resolve_target("Sprite2D/texture", components).value().discrete);
     CHECK(animation::resolve_target("Sprite2D/visible", components).value().discrete);
@@ -374,14 +360,11 @@ TEST_CASE("values between keys follow the interpolation and easing") {
     const auto linear = animation_of(library(R"({"path": "Transform2D/rotation",
         "keys": [{"time": 0.25, "value": 0}, {"time": 0.75, "value": 10}]})"));
     CHECK(number_at(linear, 0.5) == doctest::Approx(5.0));
-    // Before the first key and after the last, an animation that doesn't loop holds them.
     CHECK(number_at(linear, 0.0) == doctest::Approx(0.0));
     CHECK(number_at(linear, 1.0) == doctest::Approx(10.0));
-    // Discrete values are the last key's at or before the time.
     CHECK(animation::sample(linear, linear.tracks[0], 0.7, true).as_double() == 0.0);
     CHECK(animation::sample(linear, linear.tracks[0], 0.75, true).as_double() == 10.0);
 
-    // A looping animation goes from the last key to the first across the loop's end.
     const auto looped = animation_of(library(R"({"path": "Transform2D/rotation",
         "keys": [{"time": 0.25, "value": 0}, {"time": 0.75, "value": 10}]})",
                                              1.0, "linear"));
@@ -392,12 +375,10 @@ TEST_CASE("values between keys follow the interpolation and easing") {
                                                 1.0, "linear"));
     CHECK(number_at(unwrapped, 0.0) == doctest::Approx(0.0));
 
-    // Nearest holds each key until the next.
     const auto nearest = animation_of(library(R"({"path": "Transform2D/rotation",
         "interpolation": "nearest", "keys": [{"time": 0, "value": 0}, {"time": 1, "value": 10}]})"));
     CHECK(number_at(nearest, 0.99) == 0.0);
 
-    // A key's transition eases the way to the next key: 2 eases in, -2 eases in and out, 0 holds.
     const auto eased = animation_of(library(R"({"path": "Transform2D/rotation", "keys": [
         {"time": 0, "value": 0, "transition": 2}, {"time": 1, "value": 10, "transition": -2},
         {"time": 2, "value": 20, "transition": 0}, {"time": 3, "value": 30}]})",
@@ -406,14 +387,12 @@ TEST_CASE("values between keys follow the interpolation and easing") {
     CHECK(number_at(eased, 1.25) == doctest::Approx(11.25));
     CHECK(number_at(eased, 2.9) == doctest::Approx(20.0));
 
-    // Cubic passes through every key smoothly; on evenly spaced keys in a line it stays on it.
     const auto cubic = animation_of(library(R"({"path": "Transform2D/rotation",
         "interpolation": "cubic", "keys": [{"time": 0, "value": 0}, {"time": 1, "value": 10},
         {"time": 2, "value": 20}, {"time": 3, "value": 30}]})",
                                             3.0));
     CHECK(number_at(cubic, 1.5) == doctest::Approx(15.0));
     CHECK(number_at(cubic, 2.0) == doctest::Approx(20.0));
-    // Round a loop, the keys either side of the end are each other's neighbors.
     const auto bob = animation_of(library(R"({"path": "Transform2D/rotation",
         "interpolation": "cubic", "keys": [{"time": 0, "value": 0}, {"time": 0.5, "value": -8}]})",
                                           1.0, "linear"));
@@ -421,12 +400,10 @@ TEST_CASE("values between keys follow the interpolation and easing") {
     CHECK(number_at(bob, 0.75) == doctest::Approx(-4.0));
     CHECK(number_at(bob, 0.1) == doctest::Approx(number_at(bob, 0.9)));
 
-    // Angles turn the short way round.
     const auto angle = animation_of(library(R"({"path": "Transform2D/rotation",
         "interpolation": "linear_angle", "keys": [{"time": 0, "value": 3}, {"time": 1, "value": -3}]})"));
     CHECK(number_at(angle, 0.5) == doctest::Approx(3.0 + (std::numbers::pi - 3.0)));
 
-    // Arrays change component by component.
     const auto scale = animation_of(library(R"({"path": "Transform2D/scale",
         "keys": [{"time": 0, "value": [0, 0]}, {"time": 1, "value": [10, 20]}]})"));
     CHECK(animation::sample(scale, scale.tracks[0], 0.5, false) == parse("[5, 10]"));
@@ -440,7 +417,6 @@ TEST_CASE("Animator sets fields each tick and stops at the end") {
     const entt::entity hero = scene.create("hero", R"({"Animator":
         {"library": "pop.anim.json", "animation": "a"}})");
 
-    // The track adds the Transform2D the entity didn't have.
     scene.world.step(0.1);
     CHECK(scene.player(hero).time == doctest::Approx(0.1));
     CHECK(scene.transform(hero).position.x == doctest::Approx(6.0F));
@@ -453,19 +429,16 @@ TEST_CASE("Animator sets fields each tick and stops at the end") {
     CHECK(scene.take_events() ==
           std::vector<std::string>{R"(animation_finished {"animation":"a"})"});
 
-    // Stopped, it leaves the entity alone.
     scene.transform(hero).position.x = 99.0F;
     scene.world.step(0.1);
     CHECK(scene.transform(hero).position.x == 99.0F);
     CHECK(scene.take_events().empty());
 
-    // Played again from the end, it starts over.
     scene.player(hero).playing = true;
     scene.world.step(0.1);
     CHECK(scene.player(hero).time == doctest::Approx(0.1));
     CHECK(scene.transform(hero).position.x == doctest::Approx(6.0F));
 
-    // Backwards, it plays toward the start and ends there.
     scene.player(hero).backwards = true;
     scene.player(hero).time = 0.5;
     scene.world.step(0.1);
@@ -509,23 +482,18 @@ TEST_CASE("loops wrap or turn round, and each event key fires once as playback p
         {"library": "loop.anim.json", "animation": "a"}})");
     scene.world.step(0.3);
     CHECK(scene.take_events() == std::vector<std::string>{R"(step "start")"});
-    // Keys of every event track, in time order.
     scene.world.step(0.3);
     CHECK(scene.take_events() == std::vector<std::string>{"hit 1", R"(step "mid")"});
     scene.world.step(0.3);
     CHECK(scene.take_events().empty());
-    // Across the loop's end.
     scene.world.step(0.3);
     CHECK(scene.player(hero).time == doctest::Approx(0.2));
     CHECK(scene.take_events() == std::vector<std::string>{R"(step "start")"});
-    // A tick longer than the loop passes what's left of this loop and the next one's start; the
-    // loops in between pass nothing.
     scene.world.step(2.5);
     CHECK(scene.player(hero).time == doctest::Approx(0.7));
     CHECK(scene.take_events() == std::vector<std::string>{"hit 1", R"(step "mid")",
                                                           R"(step "start")", "hit 1",
                                                           R"(step "mid")"});
-    // Backwards.
     scene.player(hero).backwards = true;
     scene.world.step(0.25);
     CHECK(scene.take_events() == std::vector<std::string>{R"(step "mid")"});
@@ -535,7 +503,6 @@ TEST_CASE("loops wrap or turn round, and each event key fires once as playback p
     CHECK(scene.player(hero).time == doctest::Approx(0.95));
     CHECK(scene.take_events() == std::vector<std::string>{R"(step "start")"});
 
-    // Pingpong turns round at each end, flipping backwards, and passes a key at an end once.
     scene.files.write("pingpong.anim.json", library(R"({"path": "Transform2D/rotation",
                                   "keys": [{"time": 0, "value": 0}, {"time": 1, "value": 10}]},
                                  {"event": "edge", "keys": [{"time": 0, "data": "low"},
@@ -577,7 +544,6 @@ TEST_CASE("discrete tracks set a key's value only when playback passes it") {
     scene.world.step(0.2);
     CHECK(sprite().frame == 0);
     CHECK(sprite().texture == "a.png");
-    // Gameplay code may change the field between keys.
     sprite().frame = 7;
     scene.world.step(0.2);
     CHECK(sprite().frame == 7);
@@ -636,7 +602,6 @@ TEST_CASE("a track with a target acts on the entity the Animator's targets name"
     scene.world.step(0.5);
     CHECK(scene.transform(sword).rotation == doctest::Approx(1.0F));
     CHECK(scene.transform(hero).rotation == doctest::Approx(0.5F));
-    // Events come from the entity the track acts on.
     std::vector<std::string> sources;
     for (const world::Event& event : scene.events) {
         if (event.kind == "clang" || event.kind == "grunt") {
@@ -644,12 +609,10 @@ TEST_CASE("a track with a target acts on the entity the Animator's targets name"
         }
     }
     CHECK(sources == std::vector<std::string>{"clang sword", "grunt hero"});
-    // Targets with no entity warn once and leave their tracks unplayed.
     CHECK(warnings.lines.size() == 2);
     CHECK(warnings.logged(R"(target \"shield\" names no entity)"));
     CHECK(warnings.logged(R"(no entity for target \"helmet\" in the Animator's targets)"));
 
-    // A destroyed target stops its tracks; the player's own go on.
     scene.world.destroy(sword);
     scene.world.step(0.25);
     CHECK(scene.transform(hero).rotation == doctest::Approx(0.75F));
@@ -728,17 +691,14 @@ TEST_CASE("bezier tracks follow their keys' handles") {
           {"time": 3, "value": 4, "in": [-0.5, 3]}]})",
                                                            4.0, "linear"));
     CHECK(anim.tracks[0].type == animation::TrackType::Bezier);
-    // Eased in and out between the first two keys, by handles a second long.
     CHECK(number_at(anim, 0.0) == doctest::Approx(0.0));
     CHECK(number_at(anim, 0.5) == doctest::Approx(1.0589292831913322));
     CHECK(number_at(anim, 1.0) == doctest::Approx(5.0));
     CHECK(number_at(anim, 1.5) == doctest::Approx(8.941070716808667));
     CHECK(number_at(anim, 2.0) == doctest::Approx(10.0));
     CHECK(number_at(anim, 2.5) == doctest::Approx(7.0));
-    // Past the last key it holds, even in a loop: a bezier curve never wraps.
     CHECK(number_at(anim, 3.5) == doctest::Approx(4.0));
 
-    // With no handles, the curve is a straight line.
     const animation::Animation straight = animation_of(library(R"({"type": "bezier",
         "path": "Camera3D/fov", "keys": [{"time": 1, "value": 0}, {"time": 3, "value": 10}]})",
                                                                4.0));
@@ -832,8 +792,6 @@ TEST_CASE("an animation track plays and stops another Animator's animations") {
         "intro": {"length": 4, "tracks": [{"type": "animation", "target": "door", "keys": [
           {"time": 0.5, "animation": "open"}, {"time": 2, "animation": "[stop]"},
           {"time": 3, "animation": "shut"}]}]}}})");
-    // The door's player waits on its own. The director's plays first, as the newer entity, so
-    // the door plays on from the tick its key starts it.
     const entt::entity door = scene.create("door", R"({"Transform2D": {}, "Animator":
         {"library": "door.anim.json", "playing": false}})");
     scene.create("director", R"({"Animator": {"library": "scene.anim.json",
@@ -848,7 +806,6 @@ TEST_CASE("an animation track plays and stops another Animator's animations") {
     scene.world.step(0.75);
     CHECK_FALSE(scene.player(door).playing);
     CHECK(scene.transform(door).rotation == doctest::Approx(2.0F));
-    // "[stop]" stops it and moves it back to its start.
     scene.world.step(0.5);
     CHECK_FALSE(scene.player(door).playing);
     CHECK(scene.player(door).time == 0.0);
@@ -879,15 +836,11 @@ TEST_CASE("audio tracks start their keys' streams and stop them") {
             calls.push_back(std::to_string(tick) + " " + call);
         }
     }
-    // The line plays from a quarter second in, and is cut half a second later, a quarter second
-    // before its end; the sigh plays until the animation ends, as a finished player stops its
-    // sounds.
     CHECK(calls == std::vector<std::string>{"5 play voice line.wav 0.25", "5 volume 1 0",
                                             "11 stop 1", "15 play voice sigh.wav 0",
                                             "15 volume 2 0", "20 stop 2"});
     CHECK_FALSE(scene.player(talker).playing);
 
-    // A seek back before a key stops its stream; stopping the player stops the rest.
     scene.player(talker).playing = true;
     scene.player(talker).time = 0.0;
     for (int tick = 0; tick < 16; ++tick) {
@@ -908,7 +861,6 @@ TEST_CASE("audio tracks start their keys' streams and stop them") {
     scene.world.step(0.1);
     CHECK(sound.take() == std::vector<std::string>{"stop 5"});
 
-    // The player's audio_max_polyphony goes to the voice its streams play on.
     scene.player(talker).audio_max_polyphony = 4;
     scene.player(talker).playing = true;
     scene.player(talker).time = 0.0;
@@ -921,7 +873,6 @@ TEST_CASE("audio tracks start their keys' streams and stop them") {
     scene.world.step(0.1);
     sound.take();
 
-    // A stream that can't play warns once.
     const Warnings warnings;
     scene.world.ecs().remove<world::SoundPlayer>(scene.world.find("voice"));
     scene.player(talker).playing = true;
@@ -977,15 +928,12 @@ TEST_CASE("seeking sets what an animation's tracks set there, its started player
     CHECK(scene.player(director).time == 2.5);
     CHECK(scene.transform(director).position.x == doctest::Approx(25.0F));
     CHECK(scene.world.ecs().get<world::Sprite2D>(director).texture == "b.png");
-    // The door swung there and halfway back, as it would have from the key at 1 second.
     CHECK(scene.player(door).animation == "swing");
     CHECK(scene.player(door).time == doctest::Approx(0.5));
     CHECK(scene.transform(door).rotation == doctest::Approx(1.0F));
     CHECK_FALSE(scene.player(door).playing);
-    // Events wait for playback.
     CHECK(scene.take_events().empty());
 
-    // Before the key, the door is left alone.
     scene.transform(door).rotation = 9.0F;
     REQUIRE(animation::seek(scene.world, scene.assets, director, 0.5).ok());
     CHECK(scene.transform(door).rotation == 9.0F);
@@ -1015,7 +963,6 @@ TEST_CASE("key transitions ease through the portable exp and ln") {
     CHECK(number_at(eased(-2.0), x) == 10.0 * (pow_of(x * 2.0, 2.0) * 0.5));
     CHECK(number_at(eased(2.0), 0.0) == 0.0);
     CHECK(number_at(eased(2.0), 1.0) == 10.0);
-    // A linear key's weight is the time's share, exactly.
     CHECK(number_at(eased(1.0), x) == 10.0 * x);
     CHECK(number_at(eased(2.0), x) == doctest::Approx(0.9).epsilon(1e-5));
 }

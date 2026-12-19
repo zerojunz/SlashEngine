@@ -9,7 +9,6 @@ namespace slash::world {
 
 namespace {
 
-// The members a bone (and the file's defaults) may have.
 constexpr std::string_view kBoneSchema = R"({
   "type": "object",
   "additionalProperties": false,
@@ -197,7 +196,7 @@ RagdollBone read_bone(const json::Value& value) {
     return bone;
 }
 
-} // namespace
+}
 
 json::Value ragdoll_schema() {
     static const json::Value schema = make_schema();
@@ -283,4 +282,4 @@ bool is_ragdoll_path(std::string_view path) {
     return path.ends_with(".ragdoll.json");
 }
 
-} // namespace slash::world
+}

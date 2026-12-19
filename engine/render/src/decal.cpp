@@ -1,8 +1,3 @@
-// Decals as the clustered renderer draws them: the atlas of their textures, the decals' places in
-// it, and the CPU twin of the decal loop, which shaders/mesh.hlsl's apply_decals follows. Both
-// twins work the pixel's place out from the surface's plane, not from the GPU's derivatives, so
-// that every device picks the same levels. Float math, built with -ffp-contract=off.
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "decal.hpp"
 
@@ -45,7 +40,7 @@ DecalFilter decal_filter(const json::Value& rendering) {
     return DecalFilter::LinearMipmaps;
 }
 
-} // namespace slash::render
+}
 
 namespace slash::render::detail {
 
@@ -89,8 +84,6 @@ bool finite(std::initializer_list<float> values) {
     return std::ranges::all_of(values, [](float value) { return std::isfinite(value); });
 }
 
-// decal_fade in shaders/mesh.hlsl: x to the power y, with 0 to the power 0 and anything to the
-// power 0 taken as 1 and 0 to any other power as 0.
 float fade_power(float x, float y) {
     if (y == 0.0F) {
         return 1.0F;
@@ -102,7 +95,6 @@ std::array<std::uint32_t, 2> image_size(const Image& image) {
     return {image.width, image.height};
 }
 
-// A level of an atlas: where its texels start and its size.
 struct AtlasLevel {
     std::size_t offset = 0;
     std::uint32_t width = 1;
@@ -119,8 +111,6 @@ AtlasLevel atlas_level(std::uint32_t width, std::uint32_t height, std::uint32_t 
     return out;
 }
 
-// decal_texel in shaders/mesh.hlsl: a texel of a level, clamped to its edges, decoded from sRGB
-// for the albedo and emission textures.
 Float4 decal_texel(const DecalAtlas& atlas, const AtlasLevel& level, std::int64_t x, std::int64_t y,
                    bool srgb) {
     x = std::clamp<std::int64_t>(x, 0, std::int64_t{level.width} - 1);
@@ -139,14 +129,11 @@ Float4 decal_texel(const DecalAtlas& atlas, const AtlasLevel& level, std::int64_
     return texel;
 }
 
-// A float coordinate as the shader's int conversion takes it, kept to a range that converts.
 std::int64_t texel_index(float value, float size) {
     return static_cast<std::int64_t>(std::isnan(value) ? 0.0F
                                                        : std::clamp(value, -2.0F, size + 1.0F));
 }
 
-// decal_level in shaders/mesh.hlsl: a level at uv, by its nearest texel or between the four
-// around uv.
 Float4 sample_level(const DecalAtlas& atlas, std::uint32_t index, std::array<float, 2> uv,
                     bool linear, bool srgb) {
     const AtlasLevel level = atlas_level(atlas.width, atlas.height, index);
@@ -171,9 +158,6 @@ Float4 sample_level(const DecalAtlas& atlas, std::uint32_t index, std::array<flo
     return lerp4(lerp4(a, b, fx), lerp4(c, d, fx), fy);
 }
 
-// decal_sample in shaders/mesh.hlsl: the atlas at uv, which moves by dx and dy across a pixel, as
-// the decals' filter samples it. With mipmaps, a level as log2 of the farther the texture moves
-// across a pixel, in texels, blended between the two levels around it.
 Float4 sample_decal(const DecalAtlas& atlas, std::uint32_t filter, std::array<float, 2> uv,
                     std::array<float, 2> dx, std::array<float, 2> dy, bool srgb) {
     const bool linear = filter == 1 || filter == 3 || filter == 5;
@@ -202,9 +186,6 @@ Float4 sample_decal(const DecalAtlas& atlas, std::uint32_t filter, std::array<fl
     return color;
 }
 
-// surface_steps in shaders/mesh.hlsl: how far the point moves across a pixel to the right and down,
-// along the plane through it facing geometry, from the camera's rows, not from the GPU's
-// derivatives.
 struct Steps {
     Float3 dx{};
     Float3 dy{};
@@ -240,7 +221,6 @@ bool has_rect(const Float4& rect) {
     return rect[0] != 0.0F || rect[1] != 0.0F || rect[2] != 0.0F || rect[3] != 0.0F;
 }
 
-// apply_decal in shaders/mesh.hlsl: one decal's textures over the surface.
 void apply_decal(const MeshDecalUniforms& decal, const DecalAtlas& atlas, std::uint32_t filter,
                  const Float3& world, const Float3& geometry, const Steps& steps,
                  DecalSurface& surface) {
@@ -249,7 +229,7 @@ void apply_decal(const MeshDecalUniforms& decal, const DecalAtlas& atlas, std::u
     const float y = dot4(decal.rows[1], point);
     const float z = dot4(decal.rows[2], point);
     if (x < 0.0F || y < -1.0F || z < 0.0F || x > 1.0F || y > 1.0F || z > 1.0F) {
-        return; // outside its box
+        return;
     }
     float fade = fade_power(1.0F - std::abs(y), y > 0.0F ? decal.params[2] : decal.params[3]);
     if (decal.normal[3] > 0.0F) {
@@ -273,8 +253,6 @@ void apply_decal(const MeshDecalUniforms& decal, const DecalAtlas& atlas, std::u
         albedo[3] *= fade;
         surface.base = lerp3(surface.base, xyz(albedo), albedo[3] * decal.params[1]);
         if (has_rect(decal.rects[1])) {
-            // Y down, as most tools draw normal maps, and turned from the decal's space, whose up
-            // is y, by its xzy.
             const Float4 texel = sample(decal.rects[1], false);
             const float nx = (texel[0] * 2.0F) - 1.0F;
             const float ny = (texel[1] * -2.0F) + 1.0F;
@@ -292,7 +270,6 @@ void apply_decal(const MeshDecalUniforms& decal, const DecalAtlas& atlas, std::u
         }
     }
     if (has_rect(decal.rects[3])) {
-        // Emission adds, apart from the albedo.
         const Float4 emission = sample(decal.rects[3], true);
         const float energy = decal.params[0] * fade;
         surface.emitted = add(surface.emitted, {emission[0] * decal.modulate[0] * energy,
@@ -305,7 +282,7 @@ std::string decal_name(std::size_t index) {
     return "decal " + std::to_string(index);
 }
 
-} // namespace
+}
 
 std::vector<std::shared_ptr<const Image>> decal_images(const Decals3D& decals) {
     std::vector<std::shared_ptr<const Image>> out;
@@ -338,10 +315,10 @@ std::vector<std::shared_ptr<const Image>> decal_images(const Scene3D& scene) {
 DecalAtlasLayout layout_decal_atlas(const std::vector<std::array<std::uint32_t, 2>>& sizes) {
     DecalAtlasLayout out;
     if (sizes.empty()) {
-        return out; // a level's worth of texels across, so it has every level
+        return out;
     }
     struct Item {
-        std::uint32_t width = 0; // in cells of kDecalAtlasBorder texels
+        std::uint32_t width = 0;
         std::uint32_t height = 0;
         std::size_t index = 0;
         std::uint32_t x = 0;
@@ -364,7 +341,6 @@ DecalAtlasLayout layout_decal_atlas(const std::vector<std::array<std::uint32_t, 
     });
     std::uint32_t atlas_height = 0;
     while (true) {
-        // Each item goes where the skyline under it is lowest, leftmost first.
         std::vector<std::uint32_t> skyline(base, 0);
         std::uint32_t max_height = 0;
         for (Item& item : items) {
@@ -485,7 +461,7 @@ DecalAtlas pack_images(std::vector<std::shared_ptr<const Image>> images) {
     return out;
 }
 
-} // namespace
+}
 
 DecalAtlas pack_decal_atlas(const Decals3D& decals) {
     return pack_images(decal_images(decals));
@@ -516,8 +492,6 @@ std::optional<MeshDecalUniforms> projector_record(const Light3D& light, const De
     if (rect[2] == 0.0F || rect[3] == 0.0F) {
         return std::nullopt;
     }
-    // The light's space: z back from its direction, y its up made square to that (or any square to
-    // it where they are parallel), x across.
     const Float3 z = scale(normalize(light.direction), -1.0F);
     Float3 up = sub(light.up, scale(z, dot3(light.up, z)));
     if (!(dot3(up, up) > 1.0e-12F)) {
@@ -535,7 +509,6 @@ std::optional<MeshDecalUniforms> projector_record(const Light3D& light, const De
         record.rows.at(r) = {axis[0], axis[1], axis[2], -dot3(axis, place)};
     }
     record.rects[0] = rect;
-    // The projection of twice the spot angle: x and y over the depth times its cotangent.
     const Vec2f cone = slash::cos_sin(std::clamp(light.spot_angle, 0.01F, 89.99F) *
                                       (std::numbers::pi_v<float> / 180.0F));
     const bool spot = light.type == LightType::Spot;
@@ -575,7 +548,7 @@ Float3 projector_light(const MeshSceneUniforms& scene, const MeshMaps& maps,
     }
     for (std::size_t k = 0; k < 2; ++k) {
         const float moved = uv.at(k) + record.params.at(2 + k);
-        uv.at(k) = moved - std::floor(moved); // HLSL's frac
+        uv.at(k) = moved - std::floor(moved);
         uv.at(k) = (uv.at(k) * rect.at(2 + k)) + rect.at(k);
     }
     const Float4 texel = sample_level(*maps.decal_atlas, 0, uv, true, true);
@@ -590,7 +563,7 @@ PlacedDecals place_decals(const Scene3D& scene, const DecalAtlas& atlas) {
     struct Candidate {
         const Decal3D* decal = nullptr;
         float distance = 0.0F;
-        float depth = 0.0F; // the distance less the sorting offset
+        float depth = 0.0F;
     };
     const Float3 eye = camera_place(scene.camera);
     std::vector<Candidate> candidates;
@@ -603,7 +576,7 @@ PlacedDecals place_decals(const Scene3D& scene, const DecalAtlas& atlas) {
         const float distance = std::sqrt(dot3(offset, offset));
         if (decal.distance_fade &&
             distance > decal.distance_fade_begin + decal.distance_fade_length) {
-            continue; // faded out
+            continue;
         }
         candidates.push_back(
             {.decal = &decal, .distance = distance, .depth = distance - decal.sorting_offset});
@@ -612,7 +585,7 @@ PlacedDecals place_decals(const Scene3D& scene, const DecalAtlas& atlas) {
     for (const Candidate& candidate : candidates) {
         const Decal3D& decal = *candidate.decal;
         if (decal.albedo == nullptr && decal.emission == nullptr) {
-            continue; // no albedo and no emission: nothing to draw
+            continue;
         }
         float fade = 1.0F;
         if (decal.distance_fade && candidate.distance > decal.distance_fade_begin) {
@@ -620,8 +593,6 @@ PlacedDecals place_decals(const Scene3D& scene, const DecalAtlas& atlas) {
                               1.0F - ((candidate.distance - decal.distance_fade_begin) /
                                       decal.distance_fade_length));
         }
-        // The box: the decal's transform times half its size times the uv transform, which takes x
-        // and z from 0 to 1 to -1 to 1. Its inverse, worked in doubles.
         const Mat4& t = decal.transform;
         const std::array<double, 3> half{double{decal.size[0]} * 0.5, double{decal.size[1]} * 0.5,
                                          double{decal.size[2]} * 0.5};
@@ -646,7 +617,7 @@ PlacedDecals place_decals(const Scene3D& scene, const DecalAtlas& atlas) {
                                                            cross_d(columns[0], columns[1])};
         const double det = dot_d(columns[0], inverse[0]);
         if (!(std::abs(det) > 1.0e-30) || !std::isfinite(det)) {
-            continue; // a box with no inside
+            continue;
         }
         MeshDecalUniforms d;
         for (std::size_t r = 0; r < 3; ++r) {
@@ -660,7 +631,6 @@ PlacedDecals place_decals(const Scene3D& scene, const DecalAtlas& atlas) {
         const Float3 z_axis{t[8], t[9], t[10]};
         const Float3 up = normalize(y_axis);
         d.normal = {up[0], up[1], up[2], std::min(decal.normal_fade, 0.999F)};
-        // Basis::orthonormalized: Gram-Schmidt from x.
         const Float3 ox = normalize(x_axis);
         const Float3 oy = normalize(sub(y_axis, scale(ox, dot3(ox, y_axis))));
         const Float3 oz =
@@ -725,7 +695,6 @@ void apply_decals(const MeshSceneUniforms& scene, const MeshMaps& maps, const Me
     for (std::uint32_t word = first >> 5U; word < (end + 31U) >> 5U; ++word) {
         std::uint32_t mask = clusters.cells[cell + word] & range_mask(word, first, end);
         while (mask != 0) {
-            // From the highest bit.
             const auto bit = static_cast<std::uint32_t>(31 - std::countl_zero(mask));
             mask &= ~(1U << bit);
             const MeshDecalUniforms& decal = clusters.decals[(word * 32U) + bit];
@@ -737,7 +706,7 @@ void apply_decals(const MeshSceneUniforms& scene, const MeshMaps& maps, const Me
     }
 }
 
-} // namespace slash::render::detail
+}
 
 namespace slash::render {
 
@@ -800,4 +769,4 @@ Result<void> check_decals(const Decals3D& decals) {
     return {};
 }
 
-} // namespace slash::render
+}

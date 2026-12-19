@@ -33,29 +33,23 @@ Vec3 normalized(Vec3 v) {
     return length > real_t{0} ? v * (real_t{1} / length) : v;
 }
 
-// Which of a model's axes lies along the curve, and which go across it and up.
 struct Axes {
     int forward = 2;
     int across = 0;
     int up = 1;
-    // Whether across runs against the curve's right (+x), keeping the frame right-handed: the
-    // curve's way is its -z, so a model's +z along it turns its +x to the curve's -x.
     bool across_flipped = true;
 };
 
 Axes axes_of(const std::string& forward) {
     if (forward == "x") {
-        // x along, y up, z to the right.
         return {.forward = 0, .across = 2, .up = 1, .across_flipped = false};
     }
     if (forward == "y") {
-        // y along, z up, x to the right.
         return {.forward = 1, .across = 0, .up = 2, .across_flipped = false};
     }
     return {};
 }
 
-// A frame on the curve: where it is, the way it goes, and right and up across it, rolled.
 struct Frame {
     Vec3 origin;
     Vec3 forward;
@@ -85,19 +79,17 @@ float mix(float a, float b, float t) {
     return a + ((b - a) * t);
 }
 
-// Meters to the centimeter, as "6.0" or "9.25".
 std::string meters(float value) {
     return json::write(json::Value(std::round(static_cast<double>(value) * 100.0) / 100.0),
                        json::Style::Compact);
 }
 
-} // namespace
+}
 
 Result<BentMesh> bend_mesh(const std::shared_ptr<const Model>& model, const std::string& path,
                            const world::Curve3D& curve, const world::SplineMesh3D& spline,
                            entt::entity entity) {
     const Axes axes = axes_of(spline.forward_axis);
-    // The model's surfaces where its parts put them, in its space.
     std::vector<std::pair<ModelSurface, int>> pieces;
     float low = std::numeric_limits<float>::max();
     float high = std::numeric_limits<float>::lowest();
@@ -146,7 +138,7 @@ Result<BentMesh> bend_mesh(const std::shared_ptr<const Model>& model, const std:
         copies = std::max<std::uint32_t>(1, static_cast<std::uint32_t>(fit));
     }
     const float each = stretch / static_cast<float>(copies);
-    const float squash = each / model_length; // the model's length to the curve's
+    const float squash = each / model_length;
 
     BentMesh out;
     out.copies = copies;
@@ -174,7 +166,6 @@ Result<BentMesh> bend_mesh(const std::shared_ptr<const Model>& model, const std:
             for (const render::Vertex3D& vertex : piece.vertices) {
                 const float within = (vertex.position.at(f) - low) / model_length;
                 const float offset = start + ((static_cast<float>(copy) + within) * each);
-                // How far through the whole stretch, for its scale and roll.
                 const float through = (offset - start) / stretch;
                 const Frame at =
                     frame_at(curve, offset, mix(spline.start_roll, spline.end_roll, through));
@@ -188,8 +179,6 @@ Result<BentMesh> bend_mesh(const std::shared_ptr<const Model>& model, const std:
                                    (side * (static_cast<real_t>(vertex.position.at(a)) * across)) +
                                    (at.up * (static_cast<real_t>(vertex.position.at(u)) * up));
                 out_vertex.position = floats(place);
-                // Normals turn with the frame and lean as the scales squeeze: the inverse
-                // transpose of the bend's local scaling.
                 const auto turn = [&](const auto& v, bool normal) {
                     const real_t sa = normal ? real_t{1} / across : across;
                     const real_t su = normal ? real_t{1} / up : up;
@@ -236,4 +225,4 @@ entt::entity spline_mesh_path(const world::World& world, entt::entity entity) {
     return parent != entt::null && ecs.all_of<world::Spline3D>(parent) ? parent : entt::null;
 }
 
-} // namespace slash::scene3d
+}

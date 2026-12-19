@@ -1,7 +1,3 @@
-// WebSocketPeer and WebSocketMultiplayerPeer: handshakes and wslay callbacks over TCP sockets
-// made with ENet's portable socket calls everywhere but the web, and the browser's WebSocket on
-// the web.
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/net/websocket.hpp"
 
 #include "slash/core/log.hpp"
@@ -44,7 +40,7 @@ namespace {
 
 constexpr int kDefaultBufferSize = 65535;
 constexpr int kDefaultMaxQueuedPackets = 4096;
-constexpr int kProtoSize = 9; // WebSocketMultiplayerPeer's PROTO_SIZE
+constexpr int kProtoSize = 9;
 [[maybe_unused]] constexpr std::size_t kMaxHeaderSize = 4096;
 
 std::uint64_t ticks_msec() {
@@ -85,9 +81,8 @@ std::string_view strip(std::string_view text) {
     }
 }
 
-// A URL's parts.
 struct Url {
-    std::string scheme; // "ws://" or "wss://"
+    std::string scheme;
     std::string host;
     int port = 0;
     std::string path;
@@ -131,13 +126,12 @@ Result<Url> parse_url(std::string_view text) {
     return url;
 }
 
-// A message that arrived, as PacketBuffer keeps it.
 struct Message {
     std::vector<std::uint8_t> bytes;
     bool is_string = false;
 };
 
-} // namespace
+}
 
 #if SLASH_NET_WEBSOCKET
 
@@ -148,7 +142,6 @@ bool initialize_sockets() {
     return initialized;
 }
 
-// A connection a WebSocket talks over: TCP, or TLS over TCP.
 class Stream {
 public:
     enum class Status : std::uint8_t { None, Connecting, Connected, Error };
@@ -160,18 +153,13 @@ public:
     Stream& operator=(Stream&&) = delete;
     virtual ~Stream() = default;
 
-    // Moves connecting (and a TLS handshake) on.
     virtual void poll() = 0;
     [[nodiscard]] virtual Status status() const = 0;
-    // Reads what is there, up to size bytes: read is 0 when nothing is. Fails when the
-    // connection broke or the other side closed it.
     virtual Result<void> get_partial(std::uint8_t* data, std::size_t size, std::size_t& read) = 0;
-    // Sends what the connection takes now: sent is 0 when it takes nothing.
     virtual Result<void> put_partial(const std::uint8_t* data, std::size_t size,
                                      std::size_t& sent) = 0;
 };
 
-// A TCP connection, over ENet's socket calls.
 class TcpStream final : public Stream {
 public:
     TcpStream() = default;
@@ -181,7 +169,6 @@ public:
     TcpStream& operator=(TcpStream&&) = delete;
     ~TcpStream() override { disconnect(); }
 
-    // Takes a socket accepted by a server.
     void accept(ENetSocket socket) {
         disconnect();
         socket_ = socket;
@@ -212,7 +199,6 @@ public:
         return {};
     }
 
-    // Moves a connection on, as StreamPeerTCP::poll.
     void poll() override {
         if (status_ != Status::Connecting) {
             return;
@@ -223,7 +209,7 @@ public:
             return;
         }
         if ((condition & ENET_SOCKET_WAIT_SEND) == 0) {
-            return; // still connecting
+            return;
         }
         int error = 0;
         if (enet_socket_get_option(socket_, ENET_SOCKOPT_ERROR, &error) != 0 || error != 0) {
@@ -254,7 +240,6 @@ public:
         buffer.dataLength = size;
         const int got = enet_socket_receive(socket_, nullptr, &buffer, 1);
         if (got <= 0) {
-            // Readable with nothing to read: the other side closed it.
             status_ = Status::Error;
             return make_error(ErrorCode::PlatformFailure, "the connection closed");
         }
@@ -295,9 +280,6 @@ private:
     Status status_ = Status::None;
 };
 
-// TLS over a TCP connection: a client
-// checks the server's certificate against the trusted chain, the system's certificates or, on
-// Apple platforms, the platform's own trust; a server shows its certificate.
 class TlsStream final : public Stream {
 public:
     TlsStream() {
@@ -326,7 +308,6 @@ public:
         mbedtls_entropy_free(&entropy_);
     }
 
-    // As StreamPeerMbedTLS::connect_to_stream: the handshake starts once base connects.
     Result<void> connect(std::unique_ptr<TcpStream> base, const std::string& host,
                          const TlsOptions& options) {
         if (auto set = setup(MBEDTLS_SSL_IS_CLIENT, options); !set) {
@@ -342,7 +323,6 @@ public:
         return {};
     }
 
-    // As StreamPeerMbedTLS::accept_stream.
     Result<void> accept(std::unique_ptr<TcpStream> base, const TlsOptions& options) {
         if (auto set = setup(MBEDTLS_SSL_IS_SERVER, options); !set) {
             return set;
@@ -352,7 +332,6 @@ public:
         return {};
     }
 
-    // As StreamPeerMbedTLS::_do_handshake, once a poll.
     void poll() override {
         if (status_ != Status::Connecting) {
             return;
@@ -453,7 +432,6 @@ private:
         status_ = Status::Error;
     }
 
-    // TLSContextMbedTLS::init_client and init_server.
     Result<void> setup(int endpoint, const TlsOptions& options) {
         if (const psa_status_t started = psa_crypto_init(); started != PSA_SUCCESS) {
             return make_error(ErrorCode::PlatformFailure, "TLS: PSA crypto didn't start");
@@ -504,7 +482,6 @@ private:
                 mbedtls_ssl_conf_ca_chain(&config_, &trusted_, nullptr);
                 mbedtls_ssl_conf_authmode(&config_, MBEDTLS_SSL_VERIFY_REQUIRED);
             } else if (platform::system_trust_available()) {
-                // mbedTLS reads the chain; the platform decides whether to trust it.
                 mbedtls_ssl_conf_authmode(&config_, MBEDTLS_SSL_VERIFY_OPTIONAL);
                 apple_check_ = true;
             } else {
@@ -521,15 +498,12 @@ private:
         return {};
     }
 
-    // PEM text (with its NUL, as mbedTLS wants) or DER: the number mbedTLS failed with, or 0.
     static int parse_certificates(mbedtls_x509_crt& into, const std::string& text) {
         const int failed = mbedtls_x509_crt_parse(
             &into, reinterpret_cast<const unsigned char*>(text.c_str()), text.size() + 1);
-        // Positive: some certificates of a bundle couldn't be read, as old ones may not.
         return failed > 0 && into.raw.p != nullptr ? 0 : failed;
     }
 
-    // Whether the platform trusts the chain the server sent, for host_.
     bool trusted_by_platform() {
         const mbedtls_x509_crt* peer = mbedtls_ssl_get_peer_cert(&ssl_);
         std::vector<std::span<const std::uint8_t>> chain;
@@ -539,7 +513,6 @@ private:
         return platform::system_trusts(chain, host_);
     }
 
-    // mbedTLS's input and output over the TCP connection (bio_send and bio_recv).
     static int send_callback(void* context, const unsigned char* data, std::size_t size) {
         auto* self = static_cast<TlsStream*>(context);
         std::size_t sent = 0;
@@ -570,7 +543,6 @@ private:
     bool apple_check_ = false;
 };
 
-// A listening TCP socket.
 class TcpServer {
 public:
     TcpServer() = default;
@@ -611,7 +583,6 @@ public:
         return {};
     }
 
-    // A connection waiting to be taken, or ENET_SOCKET_NULL.
     [[nodiscard]] ENetSocket take_connection() const {
         if (socket_ == ENET_SOCKET_NULL) {
             return ENET_SOCKET_NULL;
@@ -655,14 +626,12 @@ std::string base64(const std::uint8_t* data, std::size_t size) {
     return out;
 }
 
-// As WSLPeer::_generate_key: 16 random bytes in base 64.
 std::string generate_key() {
     std::array<std::uint8_t, 16> key{};
     random_bytes(key.data(), key.size());
     return base64(key.data(), key.size());
 }
 
-// As WSLPeer::_compute_key_response.
 std::string compute_key_response(std::string_view key) {
     const std::string text = std::string(key) + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
     std::array<unsigned char, 20> sha{};
@@ -670,7 +639,6 @@ std::string compute_key_response(std::string_view key) {
     return base64(sha.data(), sha.size());
 }
 
-// A handshake's header lines, by lower-case name, as WSLPeer reads them.
 Result<std::map<std::string, std::string>>
 parse_headers(const std::vector<std::string_view>& lines) {
     std::map<std::string, std::string> headers;
@@ -690,27 +658,24 @@ parse_headers(const std::vector<std::string_view>& lines) {
     return headers;
 }
 
-} // namespace
+}
 
 struct WebSocketPeer::State {
-    // Settings.
     std::uint64_t heartbeat_interval_msec = 0;
     std::vector<std::string> supported_protocols;
     std::vector<std::string> handshake_headers;
 
-    // The connection.
     std::unique_ptr<Stream> stream;
     wslay_event_context_ptr ctx = nullptr;
     std::size_t handshake_at = 0;
     std::uint64_t last_heartbeat = 0;
-    std::size_t in_bytes = 0; // what arrived, in in_buffer
+    std::size_t in_bytes = 0;
     std::string requested_url;
     std::string requested_host;
     std::string session_key;
     std::string selected_protocol;
-    std::vector<std::uint8_t> handshake; // the request or response being sent or read
+    std::vector<std::uint8_t> handshake;
 
-    // What arrived.
     Message pending_message;
     Message current;
     std::string close_reason;
@@ -762,13 +727,10 @@ struct WebSocketPeer::State {
         close_reason.clear();
     }
 
-    // ------------------------------------------------------------------------------------------
-    // wslay's callbacks.
 
     static ssize_t recv_callback(wslay_event_context_ptr context, std::uint8_t* data,
-                                 std::size_t length, int /*flags*/, void* user) {
+                                 std::size_t length, int , void* user) {
         auto* self = static_cast<State*>(user);
-        // Read no more than the buffer holds.
         const auto limit = static_cast<std::size_t>(self->inbound_buffer_size);
         const std::size_t used = self->in_bytes + self->pending_message.bytes.size();
         const std::size_t space = used < limit ? limit - used : 0;
@@ -795,7 +757,7 @@ struct WebSocketPeer::State {
     }
 
     static ssize_t send_callback(wslay_event_context_ptr context, const std::uint8_t* data,
-                                 std::size_t length, int /*flags*/, void* user) {
+                                 std::size_t length, int , void* user) {
         auto* self = static_cast<State*>(user);
         std::size_t sent = 0;
         if (!self->stream || !self->stream->put_partial(data, length, sent)) {
@@ -809,13 +771,13 @@ struct WebSocketPeer::State {
         return static_cast<ssize_t>(sent);
     }
 
-    static int genmask_callback(wslay_event_context_ptr /*context*/, std::uint8_t* buffer,
-                                std::size_t length, void* /*user*/) {
+    static int genmask_callback(wslay_event_context_ptr , std::uint8_t* buffer,
+                                std::size_t length, void* ) {
         random_bytes(buffer, length);
         return 0;
     }
 
-    static void recv_start_callback(wslay_event_context_ptr /*context*/,
+    static void recv_start_callback(wslay_event_context_ptr ,
                                     const wslay_event_on_frame_recv_start_arg* arg, void* user) {
         auto* self = static_cast<State*>(user);
         if (arg->opcode == WSLAY_TEXT_FRAME || arg->opcode == WSLAY_BINARY_FRAME) {
@@ -823,7 +785,7 @@ struct WebSocketPeer::State {
         }
     }
 
-    static void frame_recv_chunk_callback(wslay_event_context_ptr /*context*/,
+    static void frame_recv_chunk_callback(wslay_event_context_ptr ,
                                           const wslay_event_on_frame_recv_chunk_arg* arg,
                                           void* user) {
         auto* self = static_cast<State*>(user);
@@ -833,15 +795,14 @@ struct WebSocketPeer::State {
         }
     }
 
-    static void msg_recv_callback(wslay_event_context_ptr /*context*/,
+    static void msg_recv_callback(wslay_event_context_ptr ,
                                   const wslay_event_on_msg_recv_arg* arg, void* user) {
         auto* self = static_cast<State*>(user);
         const std::uint8_t op = arg->opcode;
         if (op == WSLAY_CONNECTION_CLOSE) {
-            // A close request or its answer.
             self->close_code = arg->status_code;
             self->close_reason.clear();
-            if (arg->msg_length > 2) { // the first two bytes are the code
+            if (arg->msg_length > 2) {
                 self->close_reason.assign(reinterpret_cast<const char*>(arg->msg) + 2,
                                           arg->msg_length - 2);
             }
@@ -885,11 +846,7 @@ struct WebSocketPeer::State {
         ready_state = WebSocketState::Open;
     }
 
-    // ------------------------------------------------------------------------------------------
-    // Handshakes.
 
-    // Reads the handshake a byte at a time up to its blank line, as WSLPeer does: true once
-    // it ended, false while more is to come or on an error (then closed).
     bool read_handshake() {
         while (true) {
             if (handshake.size() >= kMaxHeaderSize) {
@@ -904,7 +861,7 @@ struct WebSocketPeer::State {
                 return false;
             }
             if (read != 1) {
-                return false; // wait for the next poll
+                return false;
             }
             handshake.push_back(byte);
             const std::size_t n = handshake.size();
@@ -915,7 +872,6 @@ struct WebSocketPeer::State {
         }
     }
 
-    // Sends what is left of the handshake: true once it is all sent.
     bool write_handshake() {
         const std::size_t left = handshake.size() - handshake_at;
         std::size_t sent = 0;
@@ -933,7 +889,6 @@ struct WebSocketPeer::State {
         return split(text, "\r\n");
     }
 
-    // As _parse_client_request.
     Result<void> parse_client_request() {
         const std::vector<std::string_view> lines = handshake_lines();
         if (lines.size() < 4) {
@@ -974,11 +929,10 @@ struct WebSocketPeer::State {
         return {};
     }
 
-    // As _do_server_handshake.
     void server_handshake() {
         stream->poll();
         if (stream->status() == Stream::Status::Connecting) {
-            return; // the TLS handshake goes on
+            return;
         }
         if (stream->status() != Stream::Status::Connected) {
             force_close();
@@ -1013,7 +967,6 @@ struct WebSocketPeer::State {
         }
     }
 
-    // As _verify_server_response.
     Result<void> verify_server_response() {
         const std::vector<std::string_view> lines = handshake_lines();
         if (lines.size() < 4) {
@@ -1052,14 +1005,13 @@ struct WebSocketPeer::State {
         return {};
     }
 
-    // As _do_client_handshake.
     void client_handshake() {
         stream->poll();
         if (stream->status() == Stream::Status::Connecting) {
             return;
         }
         if (stream->status() != Stream::Status::Connected) {
-            force_close(); // couldn't connect
+            force_close();
             return;
         }
         if (pending_request) {
@@ -1093,7 +1045,6 @@ struct WebSocketPeer::State {
         pending_opcode = 0;
     }
 
-    // As WSLPeer::poll.
     void poll() {
         if (ready_state == WebSocketState::Closed) {
             return;
@@ -1129,12 +1080,10 @@ struct WebSocketPeer::State {
         }
         if (wslay_event_get_close_sent(ctx) != 0) {
             if (wslay_event_get_close_received(ctx) != 0) {
-                // A clean close.
                 force_close();
                 return;
             }
             if (wslay_event_get_read_enabled(ctx) == 0) {
-                // A protocol error stopped reading, so no close will come.
                 close_code = wslay_event_get_status_code_sent(ctx);
                 switch (close_code) {
                 case WSLAY_CODE_MESSAGE_TOO_BIG:
@@ -1271,8 +1220,6 @@ struct WebSocketPeer::State {
 
 #elif defined(__EMSCRIPTEN__)
 
-// The browser's WebSocket: each socket's events wait in
-// a list that poll() takes them from.
 // NOLINTBEGIN
 // clang-format off
 EM_JS_DEPS(slash_ws, "$UTF8ToString");
@@ -1309,7 +1256,6 @@ EM_JS(int, slash_ws_create, (const char* url, const char* protocols), {
     all.map.set(id, entry);
     return id;
 });
-// The next event's size, its kind and code in info, or -1 for none.
 EM_JS(int, slash_ws_peek, (int id, int* info), {
     const entry = globalThis.slashWebSockets && globalThis.slashWebSockets.map.get(id);
     if (!entry || entry.events.length === 0) {
@@ -1344,7 +1290,7 @@ EM_JS(void, slash_ws_close, (int id, int code, const char* reason), {
         try {
             entry.socket.close(code, UTF8ToString(reason));
         } catch (e) {
-            entry.socket.close(); // browsers take only 1000 and 3000 to 4999
+            entry.socket.close();
         }
     }
 });
@@ -1407,7 +1353,6 @@ struct WebSocketPeer::State {
         current = {};
     }
 
-    // As EMWSPeer::connect_to_url: the browser checks the server's certificate itself.
     Result<void> connect_to_url(std::string_view text, const TlsOptions& tls) {
         if (tls.mode == TlsOptions::Mode::Server) {
             return make_error(ErrorCode::InvalidArgument,
@@ -1453,12 +1398,12 @@ struct WebSocketPeer::State {
             message.bytes.resize(static_cast<std::size_t>(size));
             slash_ws_take(socket, message.bytes.data());
             switch (info[0]) {
-            case 0: // open
+            case 0:
                 ready_state = WebSocketState::Open;
                 selected_protocol.assign(message.bytes.begin(), message.bytes.end());
                 break;
-            case 1: // binary
-            case 2: // text
+            case 1:
+            case 2:
                 if (static_cast<int>(in_buffer.size()) >= max_queued_packets ||
                     in_bytes + message.bytes.size() >
                         static_cast<std::size_t>(inbound_buffer_size)) {
@@ -1469,12 +1414,12 @@ struct WebSocketPeer::State {
                 in_bytes += message.bytes.size();
                 in_buffer.push_back(std::move(message));
                 break;
-            case 3: // close
+            case 3:
                 close_code = info[1];
                 close_reason.assign(message.bytes.begin(), message.bytes.end());
                 ready_state = WebSocketState::Closed;
                 break;
-            default: // error; a close follows
+            default:
                 ready_state = WebSocketState::Closed;
                 break;
             }
@@ -1521,7 +1466,6 @@ struct WebSocketPeer::State {
 
 #else
 
-// No WebSocket in this build.
 struct WebSocketPeer::State {
     std::vector<std::string> supported_protocols;
     std::vector<std::string> handshake_headers;
@@ -1539,15 +1483,15 @@ struct WebSocketPeer::State {
     int close_code = -1;
     std::string close_reason;
 
-    static Result<void> connect_to_url(std::string_view /*url*/, const TlsOptions& /*tls*/) {
+    static Result<void> connect_to_url(std::string_view , const TlsOptions& ) {
         return make_error(ErrorCode::InvalidArgument, "this build has no WebSocket");
     }
     void poll() {}
-    static Result<void> send(std::span<const std::uint8_t> /*message*/, bool /*text*/) {
+    static Result<void> send(std::span<const std::uint8_t> , bool ) {
         return make_error(ErrorCode::InvalidArgument, "this build has no WebSocket");
     }
     [[nodiscard]] static int outbound_buffered() { return 0; }
-    void close(int /*code*/, std::string_view /*reason*/) {}
+    void close(int , std::string_view ) {}
 };
 
 #endif
@@ -1578,7 +1522,7 @@ Result<SelfSignedCertificate> generate_self_signed_certificate(std::string_view 
     std::array<unsigned char, 4096> private_key{};
     std::array<unsigned char, 20> serial{};
     random_bytes(serial.data(), serial.size());
-    serial[0] = static_cast<unsigned char>((serial[0] & 0x7FU) | 0x01U); // positive, not 0
+    serial[0] = static_cast<unsigned char>((serial[0] & 0x7FU) | 0x01U);
     int failed = mbedtls_ctr_drbg_seed(&random, mbedtls_entropy_func, &entropy, nullptr, 0);
     std::string what = "no random numbers";
     if (failed == 0) {
@@ -1637,8 +1581,6 @@ Result<SelfSignedCertificate> generate_self_signed_certificate(std::string_view 
 #endif
 }
 
-// ----------------------------------------------------------------------------------------------
-// WebSocketPeer
 
 WebSocketPeer::WebSocketPeer() : state_(std::make_unique<State>()) {}
 
@@ -1761,8 +1703,6 @@ void WebSocketPeer::set_heartbeat_interval(double seconds) {
     state_->heartbeat_interval_msec = static_cast<std::uint64_t>(std::max(seconds, 0.0) * 1000.0);
 }
 
-// ----------------------------------------------------------------------------------------------
-// WebSocketMultiplayerPeer.
 
 struct WebSocketMultiplayerPeer::State {
     struct PendingPeer {
@@ -1774,7 +1714,7 @@ struct WebSocketMultiplayerPeer::State {
         std::vector<std::uint8_t> bytes;
     };
 
-    WebSocketPeer config; // the settings new connections take
+    WebSocketPeer config;
     ConnectionStatus status = ConnectionStatus::Disconnected;
     int unique_id = 0;
     int target_peer = 0;
@@ -1786,7 +1726,7 @@ struct WebSocketMultiplayerPeer::State {
 #if SLASH_NET_WEBSOCKET
     std::unique_ptr<TcpServer> server;
 #endif
-    std::optional<TlsOptions> tls_server; // set when the server speaks wss://
+    std::optional<TlsOptions> tls_server;
 
     [[nodiscard]] bool is_server() const {
 #if SLASH_NET_WEBSOCKET
@@ -1956,12 +1896,9 @@ void WebSocketMultiplayerPeer::poll() {
         return;
     }
     if (!s.is_server()) {
-        // As _poll_client.
         WebSocketPeer& ws = *s.peers[1];
         ws.poll();
         if (ws.ready_state() == WebSocketState::Open) {
-            // _poll_client returns while it waits for an ID, so its timeout below never runs;
-            // this goes on to it.
             if (s.status == ConnectionStatus::Connecting && ws.available_packet_count() > 0) {
                 auto id = ws.get_packet();
                 std::int32_t got = 0;
@@ -1999,7 +1936,6 @@ void WebSocketMultiplayerPeer::poll() {
     }
 
 #if SLASH_NET_WEBSOCKET
-    // As _poll_server: take new connections.
     if (!is_refusing_new_connections()) {
         const ENetSocket socket = s.server->take_connection();
         if (socket != ENET_SOCKET_NULL) {
@@ -2028,7 +1964,6 @@ void WebSocketMultiplayerPeer::poll() {
             }
         }
     }
-    // Pending peers.
     std::set<int> to_remove;
     for (auto& [id, peer] : s.pending) {
         if (ticks_msec() - peer.time > s.handshake_timeout) {
@@ -2042,7 +1977,7 @@ void WebSocketMultiplayerPeer::poll() {
         if (state == WebSocketState::Open) {
             to_remove.insert(id);
             if (is_refusing_new_connections()) {
-                continue; // dropped
+                continue;
             }
             const std::int32_t peer_id = id;
             std::array<std::uint8_t, 4> bytes{};
@@ -2054,14 +1989,13 @@ void WebSocketMultiplayerPeer::poll() {
                 log::error("couldn't send a new WebSocket peer its ID");
             }
         } else if (state != WebSocketState::Connecting) {
-            to_remove.insert(id); // an error
+            to_remove.insert(id);
         }
     }
     for (const int id : to_remove) {
         s.pending.erase(id);
     }
     to_remove.clear();
-    // Connected peers.
     for (auto& [id, ws] : s.peers) {
         ws->poll();
         if (ws->ready_state() != WebSocketState::Open) {
@@ -2123,7 +2057,7 @@ Result<void> WebSocketMultiplayerPeer::put_packet(std::span<const std::uint8_t> 
     }
     for (auto& [id, ws] : s.peers) {
         if (s.target_peer != 0 && -s.target_peer == id) {
-            continue; // excluded
+            continue;
         }
         (void)ws->put_packet(packet);
     }
@@ -2134,4 +2068,4 @@ int WebSocketMultiplayerPeer::max_packet_size() const {
     return state_->config.outbound_buffer_size() - kProtoSize;
 }
 
-} // namespace slash::net
+}

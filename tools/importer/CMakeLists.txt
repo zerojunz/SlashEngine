@@ -1,7 +1,4 @@
-# Converts games made with other engines into SlashEngine projects, and the project.import
-# command. Used by slash-cli and slash-mcp; games never link it.
 
-# The script Unreal's editor runs to export a project (cmake/embed.cmake).
 set(_slash_unreal_export_py ${CMAKE_CURRENT_SOURCE_DIR}/src/unreal_export.py)
 set(_slash_unreal_export_cpp ${CMAKE_CURRENT_BINARY_DIR}/unreal_export_py.cpp)
 add_custom_command(

@@ -1,5 +1,3 @@
-// model.bake_maps: a model's mesh maps (slash/scene3d/mesh_maps.hpp), baked into PNG files in a
-// folder beside it, for texture graphs' image nodes and paint stacks to mask with.
 
 #include "slash/scene3d/mesh_maps.hpp"
 
@@ -50,8 +48,6 @@ std::string hex_color(const std::array<std::uint8_t, 3>& rgb) {
     return out;
 }
 
-// Where a model's maps go by default: its path without its extensions, plus ".maps"; a recipe's
-// variant ("crate.model.json::worn") is named after it ("crate.worn.maps").
 std::string default_folder(std::string_view path) {
     std::string_view variant;
     if (const std::size_t split = path.find("::"); split != std::string_view::npos) {
@@ -106,7 +102,7 @@ json::Array id_list(const std::vector<std::string>& names) {
     return out;
 }
 
-} // namespace
+}
 
 Reply bake_model_maps(Session& session, const json::Value& params, bool write,
                       std::map<std::string, render::Image, std::less<>>* images) {
@@ -184,7 +180,6 @@ Reply bake_model_maps(Session& session, const json::Value& params, bool write,
     const json::Value* device = params.find("device");
     const bool on_gpu = device != nullptr && device->as_string() == "gpu";
 
-    // What the bake depends on: the meshes, then the params but out and device.
     Sha256 hasher;
     hash_mesh(hasher, low);
     if (high) {
@@ -198,7 +193,6 @@ Reply bake_model_maps(Session& session, const json::Value& params, bool write,
     hasher.update(json::write(keyed));
     const std::string key = hasher.hex().substr(0, 16);
 
-    // The bake the folder holds already, when it was made from the same meshes and params.
     const std::string manifest_path = folder + "/" + std::string(kManifest);
     auto manifest_before = session.read_project_file(manifest_path);
     if (!manifest_before) {
@@ -292,7 +286,6 @@ Reply bake_model_maps(Session& session, const json::Value& params, bool write,
         files.emplace_back(file);
         writes.emplace_back(file, std::move(png).value());
         maps.emplace(name, json::Value(file));
-        // The gray maps' [min, mean, max] over the texels a triangle covers.
         const scene3d::MeshMap kind = map.map;
         if (kind == scene3d::MeshMap::Ao || kind == scene3d::MeshMap::Curvature ||
             kind == scene3d::MeshMap::Thickness || kind == scene3d::MeshMap::Sky ||
@@ -376,7 +369,7 @@ Reply model_bake_maps(Session& session, const json::Value& params) {
     return reply;
 }
 
-} // namespace
+}
 
 void register_mesh_map_commands(Registry& registry) {
     using enum Capability;
@@ -457,4 +450,4 @@ void register_mesh_map_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

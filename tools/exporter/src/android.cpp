@@ -50,7 +50,6 @@ bool is_folder(const fs::path& path) {
     return !path.empty() && fs::is_directory(path, error);
 }
 
-// "36.1.0" -> {36, 1, 0}. Empty for anything but digits and dots, such as "37.0.0-rc1".
 std::vector<int> parse_version(std::string_view text) {
     std::vector<int> parts;
     std::size_t start = 0;
@@ -74,8 +73,6 @@ std::vector<int> parse_version(std::string_view text) {
     return parts;
 }
 
-// The newest subfolder whose name, after prefix, is a version at least minimum and which holds
-// the file required. Pre-releases such as "37.0.0-rc1" or "android-37.2-beta3" are skipped.
 std::optional<fs::path> newest_folder(const fs::path& parent, std::string_view prefix, int minimum,
                                       std::string_view required) {
     std::optional<fs::path> best;
@@ -101,8 +98,6 @@ std::optional<fs::path> newest_folder(const fs::path& parent, std::string_view p
     return best;
 }
 
-// The value of key in a properties file such as the NDK's source.properties or a JDK's release
-// file, without quotes.
 std::string read_property(const fs::path& file, std::string_view key) {
     auto text = platform::read_file(file.string());
     if (!text) {
@@ -144,7 +139,6 @@ int major_version(std::string_view version) {
     if (parts.empty()) {
         return 0;
     }
-    // Java 8 and older call themselves 1.8 and so on.
     return parts.front() == 1 && parts.size() > 1 ? parts[1] : parts.front();
 }
 
@@ -246,7 +240,6 @@ Result<std::string> find_ndk(const AndroidSearch& search, const fs::path& sdk) {
                 candidates.emplace_back(value);
             }
         }
-        // Then the SDK's NDKs, newest first.
         std::vector<std::pair<std::vector<int>, fs::path>> installed;
         std::error_code error;
         for (auto it = fs::directory_iterator(sdk / "ndk", error);
@@ -296,7 +289,6 @@ std::string android_user_home() {
     return (fs::path(home_folder()) / ".android").string();
 }
 
-// The .java files under folder, as a javac argument file with one quoted path per line.
 std::string java_sources(const fs::path& folder) {
     std::vector<std::string> files;
     std::error_code error;
@@ -314,7 +306,6 @@ std::string java_sources(const fs::path& folder) {
     return text;
 }
 
-// Runs adb with the given arguments, returning its output, or nullopt if it failed.
 std::optional<std::string> adb(const AndroidTools& tools, const std::string& serial,
                                std::vector<std::string> args, int tail_lines = 40,
                                std::size_t max_line_length = 300) {
@@ -334,7 +325,6 @@ std::optional<std::string> adb(const AndroidTools& tools, const std::string& ser
     return std::move(result).value().tail;
 }
 
-// The first connected device's serial, or "" if there is none. ANDROID_SERIAL wins if set.
 std::string find_device(const AndroidTools& tools) {
     if (std::string serial = environment("ANDROID_SERIAL"); !serial.empty()) {
         return serial;
@@ -359,7 +349,7 @@ std::string find_device(const AndroidTools& tools) {
     return {};
 }
 
-} // namespace
+}
 
 Result<AndroidTools> find_android_tools(const AndroidSearch& search) {
     AndroidTools tools;
@@ -372,7 +362,7 @@ Result<AndroidTools> find_android_tools(const AndroidSearch& search) {
                 sdks.emplace_back(value);
             }
         }
-        sdks.push_back(toolchains_dir() / kAndroidSdk); // slash-cli toolchain install android
+        sdks.push_back(toolchains_dir() / kAndroidSdk);
         for (fs::path& folder : default_sdk_folders()) {
             sdks.push_back(std::move(folder));
         }
@@ -515,7 +505,6 @@ bool package_apk(const AndroidTools& tools, const AndroidKey& key, const ApkInfo
         return false;
     }
     const std::string android_jar = (fs::path(tools.platform) / "android.jar").string();
-    // Java libraries from SDK packages: compiled against, and dexed into the APK with the game.
     std::vector<std::string> jars;
     for (const fs::directory_entry& entry : fs::directory_iterator(tree / "jars", error)) {
         if (entry.path().extension() == ".jar") {
@@ -567,7 +556,6 @@ bool package_apk(const AndroidTools& tools, const AndroidKey& key, const ApkInfo
     if (info.debug) {
         link.emplace_back("--debug-mode");
     }
-    // The game's own resources, its icon, which the libraries' overlay.
     if (const fs::path res = tree / "res"; fs::is_directory(res, error)) {
         const std::string flat = (compiled / "game.zip").string();
         if (!detail::step("package",
@@ -579,9 +567,6 @@ bool package_apk(const AndroidTools& tools, const AndroidKey& key, const ApkInfo
         link.push_back(flat);
     }
     error.clear();
-    // Library resources, compiled one folder at a time and linked as overlays: aapt2 lets the
-    // last one win, so the highest priority goes last. Their packages get R classes, which the
-    // libraries' code reads its resource IDs from.
     for (std::size_t i = resources.folders.size(); i-- > 0;) {
         const std::string flat = (compiled / (std::to_string(i) + ".zip")).string();
         if (!detail::step("package",
@@ -619,8 +604,6 @@ bool package_apk(const AndroidTools& tools, const AndroidKey& key, const ApkInfo
                        classes.string(), "."},
                       process, failure) ||
         !detail::step("package", d8, process, failure) ||
-        // Code and libraries are stored uncompressed: Android maps the libraries straight
-        // from the APK. Large libraries make d8 write several classes*.dex files.
         !detail::step("package",
                       {java_tool(tools, "jar"), "--update", "--no-compress", "--no-manifest",
                        "--file", unaligned, "-C", fs::absolute(tree, error).string(), "lib", "-C",
@@ -645,8 +628,6 @@ bool package_apk(const AndroidTools& tools, const AndroidKey& key, const ApkInfo
             return false;
         }
     }
-    // Without --alignment-preserved, apksigner pads the libraries again to its own default page
-    // size, which may undo zipalign's 16 KB alignment.
     std::vector<std::string> sign{tool(tools, "apksigner", kScript), "sign",
                                   "--alignment-preserved"};
     sign.insert(sign.end(), key.signer_args.begin(), key.signer_args.end());
@@ -728,8 +709,6 @@ json::Value test_apk(const AndroidTools& tools, const fs::path& apk, const std::
         return test;
     }
 
-    // Wait for the summary line in logcat, or for the game to exit without one. The process may
-    // take a moment to appear, so its absence only counts once it has run or the grace is over.
     const auto launched = std::chrono::steady_clock::now();
     std::optional<json::Value> summary;
     const auto read_summary = [&] {
@@ -753,7 +732,6 @@ json::Value test_apk(const AndroidTools& tools, const fs::path& apk, const std::
         std::this_thread::sleep_for(std::chrono::seconds(1));
     }
     if (!summary) {
-        // One more look, in case the game wrote its summary and exited between checks.
         summary = read_summary();
     }
     const bool passed =
@@ -776,5 +754,5 @@ json::Value test_apk(const AndroidTools& tools, const fs::path& apk, const std::
     return test;
 }
 
-} // namespace detail
-} // namespace slash::exporter
+}
+}

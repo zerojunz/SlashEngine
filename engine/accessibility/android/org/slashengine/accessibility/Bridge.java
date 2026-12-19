@@ -23,22 +23,13 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/**
- * TalkBack's side of a game's controls (slash/accessibility/mobile.hpp, src/android.cpp): the
- * accessibility tree's nodes as virtual views of an AccessibilityNodeProvider on SDL's surface,
- * as AccessKit's Android adapter makes them. The game's thread hands it each update's changes as
- * JSON (apply) and takes what TalkBack asked of the controls (take); Android asks for the views
- * on its UI thread, so both sides go through one lock.
- */
 public final class Bridge {
     private static final String WINDOW = "1";
 
-    // A node as the game last sent it.
     private static final class Element {
         final int virtualId;
         String parent = WINDOW;
         JSONObject fields = new JSONObject();
-        // [x0, y0, x1, y1] in the game's viewport, or null.
         double[] bounds;
         List<String> children = new ArrayList<>();
 
@@ -53,7 +44,6 @@ public final class Bridge {
     private final Activity activity;
     private final AccessibilityManager manager;
     private View host;
-    // Node IDs (as strings, since Java's int can't hold them) and the virtual view IDs given them.
     private final Map<String, Element> elements = new HashMap<>();
     private final Map<Integer, String> nodes = new HashMap<>();
     private int nextVirtualId = 1;
@@ -70,7 +60,6 @@ public final class Bridge {
                 (AccessibilityManager) activity.getSystemService(Context.ACCESSIBILITY_SERVICE);
     }
 
-    /** Puts the provider on the game's surface; false without an activity. */
     public static boolean start(Activity activity) {
         if (activity == null) {
             return false;
@@ -83,7 +72,6 @@ public final class Bridge {
         return true;
     }
 
-    /** Takes the provider off the surface. */
     public static void stop() {
         final Bridge stopped;
         synchronized (LOCK) {
@@ -95,7 +83,6 @@ public final class Bridge {
         }
     }
 
-    /** Whether TalkBack, or another service that explores by touch, runs. */
     public static boolean active() {
         final Bridge current;
         synchronized (LOCK) {
@@ -105,7 +92,6 @@ public final class Bridge {
                 && current.manager.isTouchExplorationEnabled();
     }
 
-    /** Applies android_changes' JSON, with the viewport the bounds are in. */
     public static void apply(String changes, double width, double height) {
         final Bridge current;
         synchronized (LOCK) {
@@ -121,7 +107,6 @@ public final class Bridge {
         }
     }
 
-    /** What TalkBack asked since the last call, as a JSON array; null when it asked nothing. */
     public static String take() {
         synchronized (LOCK) {
             if (bridge == null || bridge.queue.length() == 0) {
@@ -157,7 +142,6 @@ public final class Bridge {
         }
     }
 
-    // SDL's surface: the first SurfaceView under the activity's window.
     private static View findSurface(View view) {
         if (view instanceof SurfaceView) {
             return view;
@@ -204,7 +188,6 @@ public final class Bridge {
                 }
                 changed.add(element.virtualId);
             }
-            // Parents from the children lists, once the elements are all there.
             for (int i = 0; set != null && i < set.length(); i++) {
                 final String id = set.getJSONObject(i).getString("id");
                 for (String child : elements.get(id).children) {
@@ -227,7 +210,6 @@ public final class Bridge {
                     event.setContentChangeTypes(AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE);
                     send(event);
                 }
-                // Live regions, and the view TalkBack is on, are read again when they change.
                 for (int virtualId : changed) {
                     if (virtualId == accessibilityFocus || liveRegion(virtualId) != 0) {
                         final AccessibilityEvent content = event(virtualId,
@@ -240,7 +222,6 @@ public final class Bridge {
                     }
                 }
             }
-            // TalkBack follows the game's focus.
             if (focusedView != View.NO_ID) {
                 send(event(focusedView, AccessibilityEvent.TYPE_VIEW_FOCUSED));
             }
@@ -264,8 +245,6 @@ public final class Bridge {
         }
     }
 
-    // An event from the host (View.NO_ID) or one of its virtual views; null while no service
-    // listens.
     private AccessibilityEvent event(int virtualId, int type) {
         if (host == null || manager == null || !manager.isEnabled()) {
             return null;
@@ -301,7 +280,6 @@ public final class Bridge {
         }
     }
 
-    // Touch exploration: TalkBack turns touches into hovers, which go to the view under them.
     private boolean hover(MotionEvent motion) {
         if (manager == null || !manager.isEnabled() || !manager.isTouchExplorationEnabled()) {
             return false;
@@ -333,7 +311,6 @@ public final class Bridge {
         }
     }
 
-    // The last visible view in the tree's order under a point of the surface: what draws on top.
     private int viewAt(float x, float y) {
         synchronized (LOCK) {
             final double vx = x * viewportWidth / Math.max(1, host.getWidth());
@@ -365,7 +342,6 @@ public final class Bridge {
         return found;
     }
 
-    // An element's bounds on the screen.
     private Rect screenBounds(Element element) {
         final int[] origin = new int[2];
         host.getLocationOnScreen(origin);
@@ -507,7 +483,6 @@ public final class Bridge {
             if (virtualViewId == View.NO_ID) {
                 return host.performAccessibilityAction(action, arguments);
             }
-            // TalkBack's cursor is the bridge's own; the game's focus moves by ACTION_FOCUS.
             if (action == AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS) {
                 if (accessibilityFocus == virtualViewId) {
                     return false;

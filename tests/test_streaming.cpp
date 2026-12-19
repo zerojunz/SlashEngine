@@ -30,14 +30,13 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// A world as sessions make one, its files in memory.
 struct Scene {
     std::map<std::string, std::string, std::less<>> files;
     asset::Assets assets{asset::FileSource{
-        .read = [](std::string_view /*path*/) -> slash::Result<std::string> {
+        .read = [](std::string_view ) -> slash::Result<std::string> {
             return slash::make_error(slash::ErrorCode::NotFound, "no files here");
         },
-        .stamp = [](std::string_view /*path*/) -> std::optional<asset::FileStamp> {
+        .stamp = [](std::string_view ) -> std::optional<asset::FileStamp> {
             return std::nullopt;
         }}};
     world::ComponentRegistry components;
@@ -85,7 +84,7 @@ constexpr std::string_view kCell = R"({"format": 1, "root": "ground", "entities"
                               "Model3D": {}}},
     "rock": {"components": {"Transform3D": {"position": [1, 0, 0]}}}}})";
 
-} // namespace
+}
 
 TEST_CASE("streaming: a StreamedScene3D loads its scene near a source and unloads it past the "
           "margin") {
@@ -105,7 +104,6 @@ TEST_CASE("streaming: a StreamedScene3D loads its scene near a source and unload
     REQUIRE(cells[0].distance.has_value());
     CHECK(*cells[0].distance == doctest::Approx(95.0));
 
-    // 19 meters from the box: in.
     scene.world.ecs().get<world::Transform3D>(player).position = {24.0F, 0.0F, 50.0F};
     scene.world.step(1.0 / 60.0);
     const entt::entity root = scene.world.find("a_scene");
@@ -121,12 +119,10 @@ TEST_CASE("streaming: a StreamedScene3D loads its scene near a source and unload
     CHECK(scene.events.back().data ==
           parse(R"({"scene": "cells/a.scene.json", "root": "a_scene"})"));
 
-    // 23 meters: inside the margin, so it stays.
     scene.world.ecs().get<world::Transform3D>(player).position = {28.0F, 0.0F, 50.0F};
     scene.world.step(1.0 / 60.0);
     CHECK((scene.world.find("a_scene") != entt::null));
 
-    // 26 meters: out, and the scene's entities go with it.
     scene.world.ecs().get<world::Transform3D>(player).position = {31.0F, 0.0F, 50.0F};
     scene.world.step(1.0 / 60.0);
     CHECK((scene.world.find("a_scene") == entt::null));
@@ -134,7 +130,6 @@ TEST_CASE("streaming: a StreamedScene3D loads its scene near a source and unload
     CHECK(scene.world.ecs().get<world::Transform3D>(cell).children.empty());
     CHECK(scene.kinds("stream") == std::vector<std::string>{"streamed_in a", "streamed_out a"});
 
-    // A disabled source streams nothing in, and with no source everything goes.
     scene.world.ecs().get<world::Transform3D>(player).position = {0.0F, 0.0F, 50.0F};
     scene.world.ecs().get<world::StreamingSource3D>(player).enabled = false;
     scene.world.step(1.0 / 60.0);
@@ -160,7 +155,6 @@ TEST_CASE("streaming: a scene that can't load says so once, and scene validate f
     CHECK((scene.world.find("missing_scene") == entt::null));
     REQUIRE(scene.kinds("stream") == std::vector<std::string>{"stream_failed missing"});
     CHECK(scene.events.back().data.find("scene")->as_string() == "cells/gone.scene.json");
-    // A new scene path is tried again.
     scene.files["cells/b.scene.json"] = std::string(kCell);
     scene.world.ecs().get<world::StreamedScene3D>(missing).scene = "cells/b.scene.json";
     scene.world.step(1.0 / 60.0);

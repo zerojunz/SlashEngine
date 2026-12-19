@@ -1,8 +1,3 @@
-// The game side of Autopilot's protocol, after the Godot addon's playtest.gd and lib/link.gd,
-// lib/keys.gd, lib/detectors.gd and lib/media.gd (Autopilot, Apache 2.0): the connection out to
-// the agent service, the hello, requests and their answers (some a few ticks later), held keys,
-// events (heartbeats, scene changes, log lines and the in-game detectors' findings), the picture
-// and the run asked for at start, whose result ends the game.
 
 #include "slash/autopilot/bridge.hpp"
 
@@ -41,7 +36,6 @@ using detail::Answer;
 using detail::Look;
 using detail::r2;
 
-// ---- Settings ----
 
 namespace {
 
@@ -76,7 +70,6 @@ bool local_url(std::string_view url) {
     return url.starts_with("ws://127.0.0.1:") || url.starts_with("ws://localhost:");
 }
 
-// The address an agent service announced in Autopilot/<name>, or "".
 std::string announced_url(std::string_view name) {
     const json::Value said = read_json(settings_file(name));
     const json::Value* url = said.find("url");
@@ -86,7 +79,7 @@ std::string announced_url(std::string_view name) {
     return url->as_string();
 }
 
-} // namespace
+}
 
 std::string settings_folder() {
 #ifdef _WIN32
@@ -136,7 +129,6 @@ bool default_share() {
     return share != nullptr && share->is_bool() && share->as_bool();
 }
 
-// ---- The WebSocket ----
 
 namespace {
 
@@ -192,12 +184,11 @@ private:
     std::vector<std::string> inbox_;
 };
 
-} // namespace
+}
 
 Result<std::unique_ptr<Transport>> connect_websocket(std::string_view url, std::string_view token) {
     auto transport = std::make_unique<WebSocketTransport>(std::string(url));
     net::WebSocketPeer& peer = transport->peer();
-    // As the Godot addon's: pictures and codex reads are large messages.
     peer.set_inbound_buffer_size(16 * 1024 * 1024);
     peer.set_outbound_buffer_size(64 * 1024 * 1024);
     peer.set_max_queued_packets(16384);
@@ -216,7 +207,6 @@ Connector websocket_connector(std::string url, std::string token) {
     };
 }
 
-// ---- Keys (the addon's lib/keys.gd) ----
 
 namespace {
 
@@ -329,7 +319,6 @@ constexpr std::array<NamedJoyButton, 14> kJoyButtons{{
     {"Gamepad_DPad_Right", input::JoyButton::DpadRight},
 }};
 
-// Axis keys and their sign: Unreal's Y axes are positive up, SlashEngine's (Godot's) down.
 struct NamedAxis {
     std::string_view name;
     input::JoyAxis axis;
@@ -344,7 +333,6 @@ constexpr std::array<NamedAxis, 6> kJoyAxes{{
     {"Gamepad_RightTriggerAxis", input::JoyAxis::TriggerRight, 1.0F},
 }};
 
-// What a key name presses.
 struct Spec {
     enum class Kind : std::uint8_t {
         None,
@@ -456,7 +444,6 @@ Spec spec_of(const world::World& world, std::string_view name) {
     return spec;
 }
 
-// The Unreal name of a binding, or "" when it has none.
 std::string unreal_name(const input::Event& binding) {
     switch (binding.type) {
     case input::EventType::Key: {
@@ -503,7 +490,6 @@ std::string unreal_name(const input::Event& binding) {
     }
 }
 
-// A binding in words, as the addon's godot_keys are Godot's InputEvent::as_text.
 std::string engine_name(const input::Event& binding) {
     switch (binding.type) {
     case input::EventType::Key:
@@ -523,7 +509,6 @@ std::string engine_name(const input::Event& binding) {
     }
 }
 
-// Whether an action is one of the built-in ui_* actions as the engine defines it.
 bool is_default_ui(const input::Map& defaults, std::string_view name, const input::Action& action) {
     if (!name.starts_with("ui_")) {
         return false;
@@ -568,7 +553,6 @@ json::Array controls(const world::World& world) {
     return out;
 }
 
-// The action a key is bound to, preferring the game's own over ui_* ones; "" when none.
 std::string action_for_key(const world::World& world, Key key) {
     const input::Map* map = input::map(world);
     if (map == nullptr) {
@@ -595,7 +579,6 @@ using detail::bool_arg;
 using detail::number_arg;
 using detail::string_arg;
 
-// Replaces runs of digits with '#', as the addon's _normalize, for signatures.
 std::string normalized(std::string_view text) {
     std::string out;
     bool digits = false;
@@ -634,16 +617,14 @@ double unix_time() {
         .count();
 }
 
-} // namespace
+}
 
-// ---- The bridge ----
 
 struct Bridge::State {
     static constexpr double kTapSeconds = 0.05;
     static constexpr std::uint64_t kTapFrames = 2;
 
     struct Pending {
-        // Runs each poll until it answers; true when done.
         std::function<bool(double now)> tick;
     };
     struct Held {
@@ -651,7 +632,7 @@ struct Bridge::State {
         float value = 1.0F;
         bool rate = false;
         double renewed = 0.0;
-        double until = 0.0; // game time a timed hold lets go at; 0 for a lease
+        double until = 0.0;
     };
     struct LogLine {
         log::Level level = log::Level::Error;
@@ -663,7 +644,6 @@ struct Bridge::State {
     Options options;
     std::unique_ptr<Transport> transport;
 
-    // The connection.
     bool want = true;
     bool connected = false;
     bool welcomed = false;
@@ -675,13 +655,11 @@ struct Bridge::State {
     std::string problem;
     std::string role;
 
-    // The run.
     bool finished = false;
     int exit_code = 0;
     std::string report_dir;
     json::Value result;
 
-    // The game.
     std::string project_name;
     std::string launch_scene;
     std::string scene;
@@ -702,7 +680,6 @@ struct Bridge::State {
     double lease = 1.0;
     std::set<std::string> pressed_actions;
 
-    // The detectors.
     log::Sink previous_sink;
     std::mutex log_mutex;
     std::vector<LogLine> log_lines;
@@ -719,7 +696,6 @@ struct Bridge::State {
     std::optional<float> kill_y;
     std::set<std::string> flagged;
 
-    // The picture.
     bool recording = false;
     double record_fps = 5.0;
     int record_max_dim = 960;
@@ -737,7 +713,6 @@ struct Bridge::State {
 
     [[nodiscard]] bool asks_run() const { return options.run.is_object(); }
 
-    // ---- Sending ----
 
     void send(const json::Value& frame) const {
         if (transport != nullptr && connected) {
@@ -806,7 +781,6 @@ struct Bridge::State {
         return h;
     }
 
-    // ---- The connection ----
 
     void schedule() {
         transport.reset();
@@ -848,8 +822,6 @@ struct Bridge::State {
             problem.clear();
             send(hello());
         }
-        // Every frame that came in, whatever the state now: a result and the close can come in
-        // one poll.
         while (transport != nullptr) {
             const std::optional<std::string> text = transport->receive();
             if (!text) {
@@ -857,7 +829,7 @@ struct Bridge::State {
             }
             Result<json::Value> frame = json::parse(*text);
             if (!frame.ok() || !frame.value().is_object()) {
-                continue; // (a server's binary hello, or anything that isn't a frame)
+                continue;
             }
             handle_frame(frame.value(), t);
             if (finished && !options.stay_open) {
@@ -920,7 +892,7 @@ struct Bridge::State {
         } else if (type == "error") {
             problem = "the agent service sent an error: " + string_arg(frame, "message");
             log::info("autopilot: " + problem);
-            want = false; // as the addon: an error frame ends the connecting
+            want = false;
             if (transport != nullptr) {
                 const bool was = connected;
                 schedule();
@@ -932,7 +904,6 @@ struct Bridge::State {
         }
     }
 
-    // ---- The run's end ----
 
     std::string write_report(const json::Value& run_result, const json::Value* files) const {
         std::string dir = options.report_dir;
@@ -1015,7 +986,6 @@ struct Bridge::State {
         }
     }
 
-    // ---- Input ----
 
     world::World& world() { return session.world(); }
 
@@ -1130,7 +1100,6 @@ struct Bridge::State {
         }
     }
 
-    // A tap's answer: after kTapSeconds and kTapFrames polls, let go and answer.
     void after_tap(const json::Value& id, std::function<void()> release) {
         const double started = now();
         const std::uint64_t frame = frames;
@@ -1239,7 +1208,6 @@ struct Bridge::State {
         return std::nullopt;
     }
 
-    // The actions W, S, A and D are bound to (the arrow keys when those aren't), "" where none.
     std::array<std::string, 4> move_actions() {
         constexpr std::array<std::pair<Key, Key>, 4> kPairs{{
             {Key::W, Key::Up},
@@ -1385,9 +1353,7 @@ struct Bridge::State {
         return std::nullopt;
     }
 
-    // ---- The session ----
 
-    // A scene by project path, or by its file's name ("level" or "level.scene.json").
     [[nodiscard]] std::string find_scene(const std::string& name) const {
         const std::string& root = session.options().project_root;
         if (name.ends_with(".scene.json") && platform::exists(root + "/" + name)) {
@@ -1443,7 +1409,7 @@ struct Bridge::State {
         session.set_playing(true);
         scene_changed();
         const std::uint64_t frame = frames;
-        pending.push_back({[this, id, target, frame](double /*t*/) {
+        pending.push_back({[this, id, target, frame](double ) {
             if (frames < frame + 2) {
                 return false;
             }
@@ -1494,14 +1460,11 @@ struct Bridge::State {
         return out;
     }
 
-    // ---- UI ----
 
     std::optional<Answer> ui_act(const json::Value& id, const json::Value& args) {
         std::string control_id = string_arg(args, "id");
         const std::string action = string_arg(args, "action", "click");
         world::World& w = world();
-        // An entity ID, as ui lists them; a screen key ("<owner>.<id>") or a path ("/<id>")
-        // works too.
         entt::entity control = w.find(control_id);
         if (control == entt::null && control_id.starts_with('/')) {
             control = w.find(std::string_view(control_id).substr(1));
@@ -1569,9 +1532,8 @@ struct Bridge::State {
                             world::ImageButton>(control)) {
                 return Answer::success(json::Value(json::Object{{"via", "mouse"}}));
             }
-            // As the addon: the click, else the button pressed as its signal would be.
             const std::uint64_t frame = frames;
-            pending.push_back({[this, id, control_id, frame](double /*t*/) {
+            pending.push_back({[this, id, control_id, frame](double ) {
                 for (const ui::UiEvent& event : ui::events(session.world())) {
                     if (event.id == control_id &&
                         (event.kind == "pressed" || event.kind == "toggled")) {
@@ -1659,7 +1621,6 @@ struct Bridge::State {
         }
     }
 
-    // ---- The picture ----
 
     [[nodiscard]] std::string no_picture() const {
         if (!options.media) {
@@ -1668,7 +1629,6 @@ struct Bridge::State {
         return "";
     }
 
-    // The frame drawn on the software device, its longer side at most max_dim, as a JPEG.
     Result<std::pair<render::Image, std::string>> picture(int max_dim, int quality) {
         const Vec2 viewport = ui::settings(session.world()).viewport;
         const float longer = std::max(viewport.x, viewport.y);
@@ -1760,7 +1720,7 @@ struct Bridge::State {
         Result<std::pair<render::Image, std::string>> taken =
             picture(record_max_dim, record_quality);
         if (!taken.ok()) {
-            return; // (a gap in n)
+            return;
         }
         json::Value frame;
         frame["type"] = "frame";
@@ -1774,7 +1734,6 @@ struct Bridge::State {
         ++frames_sent;
     }
 
-    // ---- Detectors (the addon's lib/detectors.gd) ----
 
     void install_log_watch() {
         previous_sink = log::sink();
@@ -1919,7 +1878,7 @@ struct Bridge::State {
         }
         falling = falling_now ? falling + real_dt : 0.0;
         if (falling > long_fall_seconds) {
-            falling = -1e9; // once per fall
+            falling = -1e9;
             const std::string name = look.name(p);
             json::Value f;
             f["detector"] = "long_fall";
@@ -2042,7 +2001,6 @@ struct Bridge::State {
         finding(std::move(f));
     }
 
-    // ---- Requests ----
 
     void handle_request(const json::Value& frame) {
         json::Value id;
@@ -2059,7 +2017,7 @@ struct Bridge::State {
         }
         const std::optional<Answer> answer = dispatch(id, op, args);
         if (!answer) {
-            return; // answered later
+            return;
         }
         if (answer->ok) {
             respond(id, answer->value);
@@ -2160,7 +2118,6 @@ struct Bridge::State {
         return Answer::failure("unknown op " + op);
     }
 
-    // ---- Each poll ----
 
     void poll(double tick_seconds) {
         const double t = now();
@@ -2173,7 +2130,6 @@ struct Bridge::State {
             fps_frames = 0;
             fps_at = t;
         }
-        // Game time: the ticks that ran since the last poll.
         const std::uint64_t ticks = session.world().tick();
         if (ticks > last_world_tick) {
             game_time += static_cast<double>(ticks - last_world_tick) * last_tick_seconds;
@@ -2197,7 +2153,6 @@ struct Bridge::State {
         }
         tick_keys(t, real_dt);
         for (std::size_t i = 0; i < pending.size();) {
-            // (a tick may add more pending answers, so the vector is indexed afresh)
             std::function<bool(double)> const tick = pending[i].tick;
             if (tick(t)) {
                 pending.erase(pending.begin() + static_cast<std::ptrdiff_t>(i));
@@ -2272,4 +2227,4 @@ const std::string& Bridge::problem() const {
     return state_->problem;
 }
 
-} // namespace slash::autopilot
+}

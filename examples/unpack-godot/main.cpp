@@ -1,16 +1,3 @@
-// Importing a shipped Godot game: project.import takes a game exported with Godot 4, its .pck
-// file or the executable with the pack inside, unpacks it back into the project it was made from
-// and converts that project as it would a project folder.
-//
-// jumper/ is "Jumper", a small Godot 4 game as its maker keeps it: project.godot, a scene, a
-// script and the .import files of a texture and a sound. main.cpp first plays the part of
-// Godot's export and writes shipped/jumper.pck as Godot 4.5's export does: the scene as a binary
-// .scn file, the script as binary tokens, project.godot as project.binary, the PNG file as a
-// CompressedTexture2D and the WAV file as an AudioStreamWAV. Then it makes the calls an agent
-// would make with only the shipped game: one project.import call unpacks it into godot/ and
-// converts it. Unpack only games you made or have the rights to; a pack encrypted with the
-// game's own key is refused. The texture and sound are made in code, so the repository holds no
-// binary files.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -46,7 +33,6 @@ namespace world = slash::world;
     std::exit(1);
 }
 
-// The hero, 12 by 16 pixels: red, with a darker outline.
 std::string hero_png() {
     render::Image image{.width = 12, .height = 16, .pixels = {}};
     for (std::uint32_t y = 0; y < 16; ++y) {
@@ -71,14 +57,13 @@ void put32(std::string& out, std::uint32_t value) {
     put16(out, value >> 16U);
 }
 
-// The jump sound: 50 ms of a square wave rising from 440 to 880 Hz, 16-bit mono at 22050 Hz.
 std::string jump_wav() {
     constexpr std::uint32_t kRate = 22050;
     constexpr std::uint32_t kFrames = kRate / 20;
     std::string samples;
     std::uint32_t phase = 0;
     for (std::uint32_t i = 0; i < kFrames; ++i) {
-        phase += 440 + (440 * i / kFrames); // Hz: one period is kRate of phase
+        phase += 440 + (440 * i / kFrames);
         const bool high = (phase % kRate) < kRate / 2;
         put16(samples, static_cast<std::uint16_t>(high ? 6000 : -6000));
     }
@@ -86,8 +71,8 @@ std::string jump_wav() {
     put32(wav, static_cast<std::uint32_t>(36 + samples.size()));
     wav += "WAVEfmt ";
     put32(wav, 16);
-    put16(wav, 1); // PCM
-    put16(wav, 1); // mono
+    put16(wav, 1);
+    put16(wav, 1);
     put32(wav, kRate);
     put32(wav, kRate * 2);
     put16(wav, 2);
@@ -104,8 +89,6 @@ void print_file(const std::string& path) {
 struct Agent {
     world::ComponentRegistry components;
     command::Registry commands;
-    // The game's own C++ code. Until it is built, the component of the skeleton the import writes
-    // for the script is a stand-in that keeps the values the scene gives it.
     slash::gameplay::Host code{components, slash::gameplay::library_path(".")};
     std::unique_ptr<command::Session> session;
 
@@ -119,7 +102,6 @@ struct Agent {
         session = std::make_unique<command::Session>(components, commands, options);
     }
 
-    // Prints the call as an agent would make it, then the reply.
     void call(std::string_view name, std::string_view params) const {
         const json::Value value = json::parse(params).value();
         std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -130,10 +112,9 @@ struct Agent {
     }
 };
 
-} // namespace
+}
 
 int main() {
-    // The game's maker exports it, as Godot's export does.
     std::map<std::string, std::string> project;
     auto paths = platform::list_files("jumper");
     if (!paths) {
@@ -158,17 +139,13 @@ int main() {
     }
 
     const Agent agent;
-    // A dry run first: what the import would write, writing nothing.
     agent.call("project.import",
                R"({"source": "shipped/jumper.pck", "unpack_to": "godot", "dry_run": true})");
     agent.call("project.import", R"({"source": "shipped/jumper.pck", "unpack_to": "godot"})");
 
-    // The project as it came out of the game: the script from its tokens, without its comments
-    // but with every line where it was; the scene from its binary form; the settings.
     print_file("godot/player.gd");
     print_file("godot/main.tscn");
     print_file("godot/project.godot");
-    // The texture and the sound are the ones the game was made with.
     const auto hero = render::decode_image(platform::read_file("godot/art/hero.png").value());
     const auto original = render::decode_image(project["art/hero.png"]);
     std::printf("godot/art/hero.png has the game's pixels: %s\n",
@@ -178,7 +155,6 @@ int main() {
                     ? "yes"
                     : "no");
 
-    // The converted scene and settings, as importing a project folder writes them.
     print_file("godot/main.scene.json");
     print_file("project.json");
     agent.call("scene.open", R"({"path": "godot/main.scene.json"})");

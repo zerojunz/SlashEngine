@@ -1,7 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
-// Baking 3D navigation meshes on Recast: the same Recast steps with the same settings, obstacles'
-// projected obstructions marked out of the walkable area, and the detail mesh's triangles kept as
-// the polygons.
 
 #include "slash/navigation/navigation.hpp"
 
@@ -19,7 +15,6 @@
 namespace slash::navigation {
 namespace {
 
-// The epsilon for approximate comparisons.
 constexpr float kEpsilon = 0.00001F;
 
 bool equal_approx(float a, float b) {
@@ -37,8 +32,6 @@ bool zero_approx(float value) {
     return std::abs(value) < kEpsilon;
 }
 
-// rcMarkWalkableTriangles, with the slope's cosine from slash::cos_sin rather than libm's, so
-// a bake marks the same triangles on every platform.
 void mark_walkable_triangles(float slope_degrees, const float* verts, const int* tris, int ntris,
                              unsigned char* areas) {
     const float threshold = cos_sin(slope_degrees / 180.0F * RC_PI).x;
@@ -59,10 +52,8 @@ void mark_walkable_triangles(float slope_degrees, const float* verts, const int*
     }
 }
 
-// Past this many cells a bake is refused, to prevent crashes.
 constexpr std::int64_t kMaxCells = 30'000'000;
 
-// Recast's objects, freed however the bake ends.
 struct RecastObjects {
     rcHeightfield* heightfield = nullptr;
     rcCompactHeightfield* compact = nullptr;
@@ -88,7 +79,7 @@ Error failed(std::string_view step) {
     return Error{ErrorCode::InvalidArgument, "Recast could not " + std::string(step)};
 }
 
-} // namespace
+}
 
 Result<NavigationMesh> bake(const NavigationMesh& settings, const SourceGeometry3D& geometry,
                             std::vector<std::string>* warnings) {
@@ -131,7 +122,6 @@ Result<NavigationMesh> bake(const NavigationMesh& settings, const SourceGeometry
     cfg.detailSampleDist = std::max(settings.cell_size * settings.detail_sample_distance, 0.1F);
     cfg.detailSampleMaxError = settings.cell_height * settings.detail_sample_max_error;
 
-    // Warnings for settings that don't fit the cells.
     if (settings.border_size > 0.0F &&
         !zero_approx(std::fmod(settings.border_size, settings.cell_size))) {
         warn("border_size is rounded up to whole cells of cell_size");
@@ -226,8 +216,6 @@ Result<NavigationMesh> bake(const NavigationMesh& settings, const SourceGeometry
     rcFreeHeightField(recast.heightfield);
     recast.heightfield = nullptr;
 
-    // Projected obstructions take their columns out of the walkable area: before it shrinks by
-    // the agent radius, or after it if they carve.
     const auto mark_obstructions = [&](bool carve) {
         for (const SourceGeometry3D::Obstruction& obstruction : geometry.projected_obstructions) {
             if (obstruction.carve != carve || obstruction.vertices.empty()) {
@@ -288,8 +276,6 @@ Result<NavigationMesh> bake(const NavigationMesh& settings, const SourceGeometry
         return failed("build the detail mesh");
     }
 
-    // The detail mesh's vertices, each once, in the order they first come, and its triangles as the
-    // polygons, turned the other way round.
     const rcPolyMeshDetail& detail = *recast.detail_mesh;
     std::map<std::array<float, 3>, int> seen;
     std::vector<int> native(static_cast<std::size_t>(detail.nverts));
@@ -316,4 +302,4 @@ Result<NavigationMesh> bake(const NavigationMesh& settings, const SourceGeometry
     return mesh;
 }
 
-} // namespace slash::navigation
+}

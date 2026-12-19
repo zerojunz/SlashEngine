@@ -63,4 +63,4 @@ Reply unknown_entity(const world::World& world, std::string_view id, std::string
     return param_error(code::kNotFound, path, message);
 }
 
-} // namespace slash::command
+}

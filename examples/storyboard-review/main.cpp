@@ -1,8 +1,3 @@
-// A model checks new dialogue against the storyboard, and only findings it can back up are kept.
-//
-// A stand-in for a model server answers on the loopback interface, so the example needs no
-// network or key. Like a real model, it can be wrong: its answer has two findings that quote the
-// dialogue and one that quotes words the dialogue never says, which storyboard.review drops.
 
 #include "slash/ai/commands.hpp"
 #include "slash/command/builtin.hpp"
@@ -29,7 +24,6 @@ void print(const std::string& line) {
     std::printf("%s\n", line.c_str());
 }
 
-// What the stand-in answers, as a model asked for storyboard.review's JSON would.
 constexpr const char* kFindings = R"({"findings": [
   {"item": 1, "quote": "My sister Oren", "entry": "character/oren",
    "problem": "Oren is Mira's brother, not her sister.", "confidence": "high"},
@@ -38,7 +32,6 @@ constexpr const char* kFindings = R"({"findings": [
   {"item": 2, "quote": "Vell sold me the ticket", "entry": "character/vell",
    "problem": "Vell only works the river.", "confidence": "low"}]})";
 
-// Answers each chat completion with kFindings and keeps the last prompt it was sent.
 class ModelServer {
 public:
     ModelServer() {
@@ -82,11 +75,10 @@ private:
     std::thread thread_;
 };
 
-} // namespace
+}
 
 int main() {
     const ModelServer server;
-    // The URL holds the server's port, so the file is written here; a game commits its own.
     (void)platform::write_file("providers.json", R"({"providers": {"local": {"type": "openai", )"
                                                  R"("model": "llama3.2", "url": ")" +
                                                      server.url() + "\"}}}\n");
@@ -100,19 +92,15 @@ int main() {
     options.capture_logs = false;
     command::Session session(components, commands, options);
 
-    // 1. The deterministic checks first: references, glossary words and StoryRef IDs.
     print("storyboard.check " + json::write(session.call("storyboard.check", json::Object{}).value,
                                             json::Style::Compact));
 
-    // 2. The model reviews a scene's text and a dialogue file against the facts they touch.
     const json::Value params =
         json::parse(R"({"paths": ["scenes/tavern.scene.json", "dialogue/act1.txt"]})").value();
     const command::Reply reviewed = session.call("storyboard.review", params);
     print("\nstoryboard.review " + json::write(params, json::Style::Compact));
     print(json::write(reviewed.value));
 
-    // What the model was sent: each fact by ID (the names the dialogue mentions, the scene's own
-    // entry and the tone that applies everywhere), then each numbered item.
     print("\nthe model read:");
     const std::string& prompt = server.prompt();
     std::size_t start = 0;

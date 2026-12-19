@@ -19,7 +19,7 @@ public:
     }
 
     [[nodiscard]] Result<Generated> generate(const GenerateRequest& request,
-                                             const ai::CancelFlag* /*cancel*/) override {
+                                             const ai::CancelFlag* ) override {
         if (request.type != "model" || request.script.empty()) {
             return make_error(ErrorCode::InvalidArgument,
                               "the blender generator builds models with a script; give script");
@@ -35,7 +35,6 @@ public:
                          : "{}";
         job.seed = request.seed.value_or(0);
         job.folder = request.folder;
-        // Named by what it runs, so agents running scripts at once don't share files.
         Sha256 hash;
         hash.update(job.script);
         hash.update(job.params);
@@ -46,7 +45,6 @@ public:
         auto built = scene3d::run_blender_script(job);
         if (!built) {
             const std::string& message = built.error().message;
-            // find_blender says what converting a .blend file needs; a script needs the same.
             constexpr std::string_view kConverting = "converting a .blend file";
             if (message.starts_with(kConverting)) {
                 return make_error(built.error().code,
@@ -68,10 +66,10 @@ private:
     GeneratorCapabilities capabilities_{.scripts = true};
 };
 
-} // namespace
+}
 
 std::shared_ptr<Generator> blender_generator(std::string program, int timeout_seconds) {
     return std::make_shared<BlenderGenerator>(std::move(program), timeout_seconds);
 }
 
-} // namespace slash::library
+}

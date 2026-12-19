@@ -1,5 +1,3 @@
-// A biquad filter.
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "filter.hpp"
 
@@ -13,7 +11,7 @@ void Filter::prepare_coefficients(Coeffs* coeffs) const {
     double final_cutoff = cutoff_ > static_cast<float>(sr_limit) ? static_cast<double>(sr_limit)
                                                                  : static_cast<double>(cutoff_);
     if (final_cutoff < 1) {
-        final_cutoff = 1; // no less than this
+        final_cutoff = 1;
     }
     const double tau = 2.0 * std::numbers::pi;
     double omega = tau * final_cutoff / sampling_rate_;
@@ -68,7 +66,6 @@ void Filter::prepare_coefficients(Coeffs* coeffs) const {
         coeffs->a2 = 1.0 - alpha;
         break;
     case Mode::BandLimit: {
-        // This one is extra tricky.
         const double hicutoff = resonance_ > 0.0F ? static_cast<double>(resonance_) : 0.0001;
         const double centercutoff = (cutoff_ + resonance_) / 2.0;
         const double bandwidth = (std::log(centercutoff) - std::log(hicutoff)) / std::numbers::ln2;
@@ -145,4 +142,4 @@ void Filter::Processor::update_coeffs(int interp_buffer_len) {
     }
 }
 
-} // namespace slash::audio
+}

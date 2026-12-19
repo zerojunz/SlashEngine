@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "tree_run.hpp"
 
@@ -16,16 +15,13 @@
 namespace slash::animation::detail {
 namespace {
 
-// A length longer than any animation, for what has no end.
 constexpr double kHugeLength = 31540000.0;
 
 constexpr std::array<std::string_view, 4> kRequests = {"none", "fire", "abort", "fade_out"};
 enum class Request : std::uint8_t { None, Fire, Abort, FadeOut };
 
-// How a node passes its own track weights on to an input.
 enum class Filter : std::uint8_t { Ignore, Pass, Stop, Blend };
 
-// The length, position and step of a node's time.
 struct NodeTimeInfo {
     double length = 0.0;
     double position = 0.0;
@@ -50,16 +46,14 @@ struct NodeTimeInfo {
 constexpr std::string_view kStart = "Start";
 constexpr std::string_view kEnd = "End";
 
-// A state machine's state between ticks, kept in its
-// "playback" parameter, and the requests made of it.
 struct Playback {
     std::string current;
     std::string fading_from;
     double fading_time = 0.0;
     double fading_pos = 0.0;
-    std::vector<std::string> path; // the states a travel goes through, its target last
+    std::vector<std::string> path;
     bool playing = false;
-    TreeCurve current_curve; // the cross-fade's, from the transition to current
+    TreeCurve current_curve;
     std::string start_request;
     std::string travel_request;
     bool reset_request = false;
@@ -68,13 +62,11 @@ struct Playback {
     bool next_request = false;
     bool stop_request = false;
     bool teleport_request = false;
-    // Within a tick only.
     NodeTimeInfo current_nti;
     NodeTimeInfo fading_from_nti;
 
     [[nodiscard]] bool is_end() const { return current == kEnd && fading_from.empty(); }
 
-    // Travels to a state, or starts one.
     void travel_main(std::string state, bool reset_on_teleport) {
         travel_request = std::move(state);
         reset_request_on_teleport = reset_on_teleport;
@@ -137,7 +129,6 @@ Playback playback_of(const json::Value& value) {
     return out;
 }
 
-// The playback as its parameter keeps it, each field left out while it has its default.
 json::Value json_of(const Playback& playback) {
     json::Object out;
     const auto text = [&](const char* key, const std::string& value) {
@@ -151,7 +142,6 @@ json::Value json_of(const Playback& playback) {
         }
     };
     text("current", playback.current);
-    // The cross-fade's time and position count only while it fades.
     if (!playback.fading_from.empty()) {
         out.emplace("fading_from", playback.fading_from);
         if (playback.fading_time != 0.0) {
@@ -187,7 +177,6 @@ json::Value json_of(const Playback& playback) {
     return out;
 }
 
-// Splits a path at "/", keeping empty parts.
 std::vector<std::string> split_path(std::string_view path) {
     std::vector<std::string> out;
     std::size_t begin = 0;
@@ -202,7 +191,6 @@ std::vector<std::string> split_path(std::string_view path) {
     }
 }
 
-// The first count parts of a split path joined again.
 std::string join_path(const std::vector<std::string>& parts, std::size_t count) {
     std::string out;
     for (std::size_t i = 0; i < count; ++i) {
@@ -218,7 +206,6 @@ std::uint64_t mix(std::uint64_t x) {
     return x ^ (x >> 31U);
 }
 
-// A number from 0 to 1 that depends only on what it is given, so runs repeat.
 double random_unit(std::uint64_t seed, std::string_view path, double time) {
     std::uint64_t hash = mix(seed);
     for (const char c : path) {
@@ -246,7 +233,6 @@ float distance(Vec2 a, Vec2 b) {
     return std::sqrt(dot(a - b, a - b));
 }
 
-// Whether a point is in a triangle.
 bool in_triangle(Vec2 s, Vec2 a, Vec2 b, Vec2 c) {
     const Vec2 an = a - s;
     const Vec2 bn = b - s;
@@ -258,7 +244,6 @@ bool in_triangle(Vec2 s, Vec2 a, Vec2 b, Vec2 c) {
     return (cross(cn, an) > 0.0F) == orientation;
 }
 
-// The closest point to a point on a segment.
 Vec2 closest_on_segment(Vec2 point, Vec2 from, Vec2 to) {
     const Vec2 p = point - from;
     const Vec2 n = to - from;
@@ -276,7 +261,6 @@ Vec2 closest_on_segment(Vec2 point, Vec2 from, Vec2 to) {
     return from + (n * d);
 }
 
-// A point's barycentric weights in a blend space triangle.
 std::array<float, 3> triangle_weights(Vec2 pos, const std::array<Vec2, 3>& points) {
     for (std::size_t i = 0; i < 3; ++i) {
         if (approx(pos, points.at(i))) {
@@ -320,7 +304,6 @@ public:
         if (!out_.invalid.empty()) {
             out_.instances.clear();
         }
-        // The state machines' playbacks, kept as objects in the parameters.
         for (const auto& [index, playback] : playbacks_) {
             set(index, "playback", json_of(playback));
         }
@@ -347,7 +330,6 @@ private:
         const json::Value value = get(index, name);
         return value.is_number() ? static_cast<int>(value.as_double()) : -1;
     }
-    // Sets a parameter, which does nothing while a node is processed only to test it.
     void set(int index, std::string_view name, json::Value value) {
         if (!testing_) {
             parameters_.set(node(index), name, std::move(value));
@@ -361,14 +343,11 @@ private:
         out_.invalid += reason;
     }
 
-    // The name a node has in the blend tree it is in, for messages.
     [[nodiscard]] std::string label(int index) const {
         const TreeNode& n = node(index);
         return n.name.empty() ? std::string(tree_node_type_name(n.type)) : n.name;
     }
 
-    // The animation's length and loop, or
-    // the node's custom timeline's.
     [[nodiscard]] NodeTimeInfo animation_time(int index, const Animation* animation) const {
         NodeTimeInfo out;
         if (animation == nullptr) {
@@ -386,15 +365,12 @@ private:
         return out;
     }
 
-    // What the node stored last tick.
     [[nodiscard]] NodeTimeInfo stored_time(int index) const {
         return {.length = number(index, "current_length"),
                 .position = number(index, "current_position"),
                 .delta = number(index, "current_delta")};
     }
 
-    // Processes a node: the node's time from where
-    // it was, then its own processing, then its time info stored.
     NodeTimeInfo process(int index, const PlaybackInfo& in, bool test_only) {
         const bool outer = testing_;
         testing_ = test_only;
@@ -418,8 +394,6 @@ private:
         return out;
     }
 
-    // The child's track weights from this node's, through its
-    // filters, then the child processed.
     NodeTimeInfo blend(int index, int child, PlaybackInfo info, Filter filter, bool sync,
                        bool test_only) {
         const std::vector<float>& from = weights_[static_cast<std::size_t>(index)];
@@ -437,19 +411,19 @@ private:
                 switch (filter) {
                 case Filter::Ignore:
                     break;
-                case Filter::Pass: // filtered tracks pass, the rest don't
+                case Filter::Pass:
                     if (to[i] == 0.0F) {
                         continue;
                     }
                     to[i] = from[i] * info.weight;
                     break;
-                case Filter::Stop: // filtered tracks don't pass, the rest blend
+                case Filter::Stop:
                     if (to[i] > 0.0F) {
                         continue;
                     }
                     to[i] = from[i] * info.weight;
                     break;
-                case Filter::Blend: // filtered tracks blend, the rest pass as they are
+                case Filter::Blend:
                     to[i] = to[i] == 1.0F ? from[i] * info.weight : from[i];
                     break;
                 }
@@ -467,7 +441,6 @@ private:
         return process(child, info, test_only);
     }
 
-    // The node connected to one of a blend tree node's inputs.
     NodeTimeInfo blend_input(int index, int input, PlaybackInfo info, Filter filter, bool sync,
                              bool test_only) {
         const TreeNode& n = node(index);
@@ -484,7 +457,6 @@ private:
                      test_only);
     }
 
-    // One of a blend space's points.
     NodeTimeInfo blend_point(int index, int point, PlaybackInfo info, Filter filter, bool sync,
                              bool test_only) {
         return blend(index, node(index).children[static_cast<std::size_t>(point)], info, filter,
@@ -496,7 +468,6 @@ private:
         case TreeNodeType::Animation:
             return run_animation(index, info, test_only);
         case TreeNodeType::BlendTree: {
-            // Its output, with the blend tree as the parent.
             PlaybackInfo pi = info;
             pi.weight = 1.0F;
             return blend(index, node(index).children.back(), pi, Filter::Ignore, true, test_only);
@@ -550,7 +521,6 @@ private:
         return {};
     }
 
-    // Runs an animation node.
     NodeTimeInfo run_animation(int index, const PlaybackInfo& info, bool test_only) {
         const TreeNode& n = node(index);
         const Animation* animation = context_.animation(n.animation);
@@ -576,7 +546,6 @@ private:
         const bool seek = info.seeked;
         const bool external = info.external;
 
-        // 1. Progress for the node.
         const bool will_end = is_greater_or_equal_approx(cur_time + cur_delta, cur_len);
         const bool is_started = seek && !external && is_zero_approx(cur_time);
         if (is_started && n.advance_on_start) {
@@ -605,7 +574,6 @@ private:
                 cur_time = cur_len;
             }
             cur_backward = false;
-            // An animation that ended doesn't move on.
             if (!is_zero_approx(cur_delta)) {
                 if (n.play_mode == PlayMode::Forward) {
                     if (is_greater_or_equal_approx(prev_time, cur_len)) {
@@ -617,14 +585,12 @@ private:
             }
         }
 
-        // 2. The node's time info, not the animation's.
         const NodeTimeInfo out{.length = cur_len,
                                .position = cur_time,
                                .delta = cur_delta,
                                .loop = cur_loop_mode,
                                .will_end = will_end};
 
-        // 3. Progress for the animation.
         double prev_playback_time = prev_time + n.start_offset;
         double cur_playback_time = cur_time + n.start_offset;
         if (n.stretch_time_scale) {
@@ -650,7 +616,7 @@ private:
             if (!is_zero_approx(anim_size)) {
                 if (is_greater_or_equal_approx(fposmod(cur_playback_time, anim_size * 2.0),
                                                anim_size)) {
-                    cur_delta = -cur_delta; // for the keys passed on the way back
+                    cur_delta = -cur_delta;
                 }
                 prev_playback_time = pingpong(prev_playback_time, anim_size);
                 cur_playback_time = pingpong(cur_playback_time, anim_size);
@@ -665,7 +631,6 @@ private:
             }
         } else {
             cur_playback_time = std::clamp(cur_playback_time, 0.0, std::max(anim_size, 0.0));
-            // Started and finished are emitted as the tree runs: the first tick seeks to 0.
             if (!test_only) {
                 if (is_started) {
                     out_.signals.push_back({"animation_started", n.animation});
@@ -701,7 +666,6 @@ private:
         return out;
     }
 
-    // Runs a one-shot node.
     NodeTimeInfo run_one_shot(int index, const PlaybackInfo& info, bool test_only) {
         const TreeNode& n = node(index);
         const json::Value request_value = get(index, "request");
@@ -729,7 +693,7 @@ private:
         const bool seek = info.seeked;
 
         if (is_zero_approx(info.time) && seek && !info.external) {
-            clear_remaining_fade = true; // the tree starts over
+            clear_remaining_fade = true;
         }
 
         bool do_start = request == Request::Fire;
@@ -744,7 +708,7 @@ private:
                 cur_fade_out_remaining = n.fadeout_time;
                 cur_fade_in_remaining = 0.0;
             } else {
-                is_shooting = false; // the shot already ended
+                is_shooting = false;
             }
             set(index, "internal_active", false);
             set(index, "time_to_restart", -1.0);
@@ -752,7 +716,7 @@ private:
             if (is_greater_or_equal_approx(cur_time_to_restart, 0.0) && !seek) {
                 cur_time_to_restart -= abs_delta;
                 if (is_less_approx(cur_time_to_restart, 0.0)) {
-                    do_start = true; // autorestart
+                    do_start = true;
                 }
                 set(index, "time_to_restart", cur_time_to_restart);
             }
@@ -782,7 +746,7 @@ private:
         if (do_start) {
             os_seek = true;
             if (!cur_internal_active) {
-                cur_fade_in_remaining = n.fadein_time; // a shot already playing doesn't fade in
+                cur_fade_in_remaining = n.fadein_time;
             }
             cur_internal_active = true;
             set(index, "internal_active", true);
@@ -828,7 +792,6 @@ private:
             pi.time = cur_nti.position;
         }
         pi.seeked = os_seek;
-        // Above zero, so the shot's discrete keys at its edges still play.
         pi.weight = is_zero_approx(blend) ? static_cast<float>(kCmpEpsilon) : blend;
         const NodeTimeInfo os_nti = blend_input(index, 1, pi, Filter::Pass, true, test_only);
 
@@ -919,14 +882,12 @@ private:
         const double amount = number(index, "sub_amount");
         const bool sync = node(index).sync;
         PlaybackInfo pi = info;
-        // out = sub's transform inverted times in's
         pi.weight = static_cast<float>(-amount);
         blend_input(index, 1, pi, Filter::Pass, sync, test_only);
         pi.weight = 1.0F;
         return blend_input(index, 0, pi, Filter::Ignore, sync, test_only);
     }
 
-    // Runs a transition node.
     NodeTimeInfo run_transition(int index, const PlaybackInfo& info, bool test_only) {
         const TreeNode& n = node(index);
         const int input_count = static_cast<int>(n.transitions.size());
@@ -938,8 +899,6 @@ private:
             }
             return -1;
         };
-        // Every tick, an index out of range goes to the first input.
-        // The first tick already plays it.
         if (const int stored = integer(index, "current_index");
             stored < 0 || stored >= input_count) {
             set(index, "prev_index", -1);
@@ -966,7 +925,7 @@ private:
         bool clear_remaining_fade = false;
 
         if (is_zero_approx(info.time) && info.seeked && !info.external) {
-            clear_remaining_fade = true; // the tree starts over
+            clear_remaining_fade = true;
         }
 
         if (!cur_transition_request.empty()) {
@@ -1023,7 +982,6 @@ private:
 
         const TransitionInput& current = n.transitions[static_cast<std::size_t>(cur_current_index)];
         if (cur_prev_index < 0) {
-            // The current input, going on to the next when it ends.
             pi.weight = 1.0F;
             cur_nti = blend_input(index, cur_current_index, pi, Filter::Ignore, true, test_only);
             if (current.auto_advance &&
@@ -1033,7 +991,6 @@ private:
                         .name);
             }
         } else {
-            // Cross-fading from the previous input to the current one.
             float blend = 0.0F;
             float blend_inv = 1.0F;
             bool use_blend = n.sync;
@@ -1042,13 +999,12 @@ private:
                 blend = static_cast<float>(cur_prev_xfading / n.xfade_time);
                 blend = static_cast<float>(sample_curve(n.xfade_curve, blend));
                 blend_inv = 1.0F - blend;
-                // Above zero, so discrete keys at the edges still play.
                 blend = is_zero_approx(blend) ? static_cast<float>(kCmpEpsilon) : blend;
                 blend_inv = is_zero_approx(blend_inv) ? static_cast<float>(kCmpEpsilon) : blend_inv;
             }
             pi.weight = blend_inv;
             if (current.reset && !info.seeked && switched) {
-                pi.time = 0.0; // just switched: the current input starts over
+                pi.time = 0.0;
                 pi.seeked = true;
             }
             cur_nti = blend_input(index, cur_current_index, pi, Filter::Ignore, true, test_only);
@@ -1068,8 +1024,6 @@ private:
         return cur_nti;
     }
 
-    // As in a discrete carry, the new point plays on from where the old one was, a pingpong
-    // loop going the same way.
     void carry_backward(int from, int to) {
         if (node(from).type == TreeNodeType::Animation &&
             node(to).type == TreeNodeType::Animation) {
@@ -1077,7 +1031,6 @@ private:
         }
     }
 
-    // Runs a 1D blend space.
     NodeTimeInfo run_blend_space_1d(int index, const PlaybackInfo& info, bool test_only) {
         const TreeNode& n = node(index);
         const int count = static_cast<int>(n.children.size());
@@ -1099,7 +1052,6 @@ private:
             float pos_lower = 0.0F;
             int point_higher = -1;
             float pos_higher = 0.0F;
-            // The two points either side.
             for (int i = 0; i < count; ++i) {
                 const float pos = position(i);
                 if (pos <= blend_pos) {
@@ -1114,9 +1066,9 @@ private:
             }
             std::vector<float> weights(static_cast<std::size_t>(count), 0.0F);
             if (point_lower == -1 && point_higher != -1) {
-                weights[static_cast<std::size_t>(point_higher)] = 1.0F; // left of every point
+                weights[static_cast<std::size_t>(point_higher)] = 1.0F;
             } else if (point_higher == -1) {
-                weights[static_cast<std::size_t>(point_lower)] = 1.0F; // right of every point
+                weights[static_cast<std::size_t>(point_lower)] = 1.0F;
             } else {
                 const float between = pos_higher - pos_lower;
                 const auto in = static_cast<float>(blend_pos - pos_lower);
@@ -1158,7 +1110,6 @@ private:
         return mind;
     }
 
-    // The discrete blend modes' switch to the closest point, the same in both blend spaces.
     NodeTimeInfo run_discrete(int index, const PlaybackInfo& info, PlaybackInfo pi, int cur_closest,
                               int new_closest, bool test_only) {
         const TreeNode& n = node(index);
@@ -1170,7 +1121,6 @@ private:
                 cur_closest < count) {
                 carry_backward(n.children[static_cast<std::size_t>(cur_closest)],
                                n.children[static_cast<std::size_t>(new_closest)]);
-                // Where the old point was.
                 pi.seeked = false;
                 pi.weight = 0.0F;
                 const NodeTimeInfo from =
@@ -1197,7 +1147,6 @@ private:
         return mind;
     }
 
-    // Runs a 2D blend space.
     NodeTimeInfo run_blend_space_2d(int index, const PlaybackInfo& info, bool test_only) {
         const TreeNode& n = node(index);
         const int count = static_cast<int>(n.children.size());
@@ -1300,9 +1249,7 @@ private:
         return mind;
     }
 
-    // State machines.
 
-    // Where a state machine goes next.
     struct NextInfo {
         std::string node;
         double xfade = 0.0;
@@ -1310,15 +1257,12 @@ private:
         SwitchMode switch_mode = SwitchMode::Immediate;
         bool is_reset = false;
         bool break_loop_at_end = false;
-        // The transition when it is taken on its own, whose expression's triggers it uses up.
         const MachineTransition* advanced = nullptr;
     };
 
-    // A transition as a group check finds it: a grouped state machine's
-    // transitions from its Start and to its End are those into and out of it in its parent.
     struct GroupTransition {
         const MachineTransition* transition = nullptr;
-        int machine = 0; // whose conditions it reads
+        int machine = 0;
         bool bypass = false;
     };
 
@@ -1350,8 +1294,6 @@ private:
                node(index).state_machine_type == StateMachineType::Grouped;
     }
 
-    // The node a path of names leads to from a node,
-    // or -1. A state machine's Start and End lead nowhere.
     [[nodiscard]] int find_node_by_path(int index, std::string_view path) const {
         int at = index;
         for (const std::string& name : split_path(path)) {
@@ -1377,7 +1319,6 @@ private:
         return at;
     }
 
-    // A state machine's playback, read from its parameter the first time a tick needs it.
     Playback& playback(int index) {
         auto it = playbacks_.find(index);
         if (it == playbacks_.end()) {
@@ -1386,8 +1327,6 @@ private:
         return it->second;
     }
 
-    // A grouped state machine's playback for its parent to call: the real one, or, while
-    // testing, a copy that goes when copies does.
     Playback& child_playback(int index, bool test_only, std::deque<Playback>& copies) {
         Playback& real = playback(index);
         if (!test_only) {
@@ -1397,7 +1336,6 @@ private:
         return copies.back();
     }
 
-    // Blends a state's node; Start and End play nothing.
     NodeTimeInfo blend_state(int machine, std::string_view name, const PlaybackInfo& info,
                              bool test_only) {
         const MachineState* s = state(machine, name);
@@ -1407,13 +1345,11 @@ private:
         return blend(machine, s->node, info, Filter::Ignore, true, test_only);
     }
 
-    // Runs a state machine: the requests callers set in its parameters,
-    // as calls to start, travel, next and stop in that order, then its playback.
     NodeTimeInfo run_state_machine(int index, const PlaybackInfo& info, bool test_only) {
         Playback copy;
         Playback* pb = &playback(index);
         if (test_only) {
-            copy = *pb; // Don't process the original when testing.
+            copy = *pb;
             pb = &copy;
         }
         if (node(index).state_machine_type != StateMachineType::Grouped) {
@@ -1444,7 +1380,6 @@ private:
         return out;
     }
 
-    // Starts a playback.
     static void start(Playback& pb) {
         pb.playing = true;
         pb.current = !pb.start_request.empty() ? pb.start_request : std::string(kStart);
@@ -1453,7 +1388,6 @@ private:
         pb.start_request.clear();
     }
 
-    // Clears the paths of grouped children.
     void clear_path_children(int machine, const Playback& pb, bool test_only) {
         for (const MachineState& s : node(machine).states) {
             if (!is_grouped(s.node)) {
@@ -1464,15 +1398,14 @@ private:
             child.path.clear();
             clear_path_children(s.node, child, test_only);
             if (pb.current != s.name) {
-                start(child); // Can restart.
+                start(child);
             }
         }
     }
 
-    // Starts the grouped state machines a path goes into on its states.
     void start_children(int machine, Playback& pb, const std::string& path, bool test_only) {
         if (node(machine).state_machine_type == StateMachineType::Grouped) {
-            return; // Only the top state machine does this.
+            return;
         }
         const std::vector<std::string> temp_path = split_path(path);
         if (temp_path.size() <= 1) {
@@ -1481,7 +1414,7 @@ private:
         for (std::size_t i = 1; i < temp_path.size(); ++i) {
             const int group = find_node_by_path(machine, join_path(temp_path, i));
             if (!is_grouped(group)) {
-                return; // A path goes only into grouped state machines.
+                return;
             }
             std::deque<Playback> copies;
             Playback& child = child_playback(group, test_only, copies);
@@ -1490,12 +1423,10 @@ private:
         pb.reset_request = false;
     }
 
-    // The travel paths inside the grouped state machines a path goes
-    // into, or, when one has none, a start on each.
     bool travel_children(int machine, Playback& pb, const std::string& path,
                          bool allow_transition_to_self, bool parent_same_state, bool test_only) {
         if (node(machine).state_machine_type == StateMachineType::Grouped) {
-            return false; // Only the top state machine does this.
+            return false;
         }
         struct ChildInfo {
             Playback* playback = nullptr;
@@ -1512,7 +1443,7 @@ private:
                 const std::string concatenated = join_path(temp_path, i);
                 const int group = find_node_by_path(machine, concatenated);
                 if (!is_grouped(group)) {
-                    return false; // A path goes only into grouped state machines.
+                    return false;
                 }
                 Playback& child = child_playback(group, test_only, copies);
                 if (!child.playing) {
@@ -1520,8 +1451,6 @@ private:
                 }
                 ChildInfo info;
                 info.playback = &child;
-                // When the parent's state changes, the child's groups travel to their ends and
-                // it starts over.
                 bool child_found_route = true;
                 const bool is_current_same_state = temp_path[i] == child.current;
                 if (!is_parent_same_state) {
@@ -1561,7 +1490,7 @@ private:
             }
         } else {
             for (ChildInfo& child : children) {
-                child.playback->travel_main("", child.is_reset); // Clear the travel.
+                child.playback->travel_main("", child.is_reset);
                 if (!child.path.empty()) {
                     child.playback->start_main(child.path.back(), child.is_reset);
                 }
@@ -1570,7 +1499,6 @@ private:
         return found_route;
     }
 
-    // Travels to a state.
     bool travel(int machine, Playback& pb, bool allow_transition_to_self, bool test_only) {
         std::vector<std::string> path;
         const bool found = make_travel_path(machine, pb, allow_transition_to_self, path, test_only);
@@ -1580,8 +1508,6 @@ private:
         return found;
     }
 
-    // A path to a grouped state machine goes on to the state after its
-    // Start.
     [[nodiscard]] std::string validate_path(int machine, const std::string& path) const {
         if (node(machine).state_machine_type == StateMachineType::Grouped) {
             return path;
@@ -1600,9 +1526,6 @@ private:
         return target;
     }
 
-    // The cheapest way through the transitions that can be taken
-    // from the current state to the travel request, by A* over the states' positions, each step
-    // costing its length times its transition's priority.
     bool make_travel_path(int machine, Playback& pb, bool allow_transition_to_self,
                           std::vector<std::string>& r_path, bool test_only) {
         const std::string target = std::move(pb.travel_request);
@@ -1642,13 +1565,12 @@ private:
             cost *= static_cast<float>(t.priority);
             cost_map[t.to] = {.distance = cost, .prev = pb.current};
             if (t.to == target) {
-                found_route = true; // Found it already.
+                found_route = true;
                 break;
             }
         }
 
         while (!found_route && !open_list.empty()) {
-            // The open transition of least cost.
             std::size_t least = 0;
             float least_cost = 1e20F;
             for (std::size_t e = 0; e < open_list.size(); ++e) {
@@ -1672,7 +1594,7 @@ private:
                 cost *= static_cast<float>(t.priority);
                 cost += cost_map[t.from].distance;
                 if (const auto it = cost_map.find(t.to); it != cost_map.end()) {
-                    if (cost < it->second.distance) { // Visited already: is this way cheaper?
+                    if (cost < it->second.distance) {
                         it->second.distance = cost;
                         it->second.prev = t.from;
                     }
@@ -1699,8 +1621,6 @@ private:
                 at = cost_map[at].prev;
             }
             std::ranges::reverse(new_path);
-            // The ways through the grouped state machines on the path, from Start to End:
-            // [current - End] - [Start - End] - [Start - target].
             std::string current_path = pb.current;
             for (std::size_t i = 0; i < new_path.size() + 1; ++i) {
                 const int group = find_node_by_path(machine, current_path);
@@ -1731,14 +1651,12 @@ private:
         return found_route;
     }
 
-    // Processes a state machine's playback.
     NodeTimeInfo process_playback(int machine, Playback& pb, const PlaybackInfo& info,
                                   bool test_only) {
         const TreeNode& n = node(machine);
         const double delta = info.delta;
         const bool seek = info.seeked;
 
-        // A seek to 0 by the parent starts the state machine over, or a nested one's state.
         if (is_zero_approx(info.time) && seek && !info.external) {
             if (n.state_machine_type != StateMachineType::Nested || pb.is_end() || !pb.playing) {
                 if (n.state_machine_type != StateMachineType::Grouped) {
@@ -1764,7 +1682,6 @@ private:
             return {};
         }
 
-        // Start and travel requests.
         if ((!pb.start_request.empty() || !pb.travel_request.empty()) &&
             n.state_machine_type != StateMachineType::Grouped) {
             clear_path_children(machine, pb, test_only);
@@ -1775,15 +1692,15 @@ private:
             pb.start_request = split_path(start_target)[0];
             start_children(machine, pb, start_target, test_only);
             if (!has_state(machine, pb.start_request)) {
-                return {}; // No such state.
+                return {};
             }
-            start(pb); // Teleport to it.
+            start(pb);
         }
         if (!pb.travel_request.empty()) {
             const std::string travel_target = validate_path(machine, pb.travel_request);
             const std::vector<std::string> travel_path = split_path(travel_target);
             pb.travel_request = travel_path[0];
-            const std::string target = pb.travel_request; // for a teleport, if it can't travel
+            const std::string target = pb.travel_request;
             std::vector<std::string> new_path;
             bool can_travel =
                 make_travel_path(machine, pb, travel_path.size() <= 1 && n.allow_transition_to_self,
@@ -1798,7 +1715,7 @@ private:
                 pb.path = std::move(new_path);
             } else {
                 if (!has_state(machine, target)) {
-                    return {}; // No such state.
+                    return {};
                 }
                 pb.path.clear();
                 if (pb.current != target || pb.reset_request_on_teleport) {
@@ -1812,17 +1729,14 @@ private:
         PlaybackInfo pi = info;
         if (pb.teleport_request) {
             pb.teleport_request = false;
-            // A teleport ends a cross-fade.
             pb.fading_from.clear();
             pb.fading_from_nti = {};
             pb.fading_pos = 0.0;
-            // The current state's length.
             pi.time = 0.0;
             pi.seeked = true;
             pi.external = false;
             pi.weight = 0.0F;
             pb.current_nti = blend_state(machine, pb.current, pi, true);
-            // A state that can be left at once isn't processed; the next one is.
             transition_to_next_recursive(machine, pb, delta, test_only);
         }
 
@@ -1832,8 +1746,6 @@ private:
             return {};
         }
 
-        // A grouped state machine's Start and End count for nothing, so its parent's cross-fade
-        // into and out of it shows; without reset_ends, so do a state machine's own.
         bool is_start_of_group = false;
         bool is_end_of_group = false;
         if (!n.reset_ends || n.state_machine_type == StateMachineType::Grouped) {
@@ -1841,7 +1753,6 @@ private:
             is_end_of_group = pb.current == kEnd;
         }
 
-        // The cross-fade's blend.
         float fade_blend = 1.0F;
         if (pb.fading_time != 0.0 && !pb.fading_from.empty()) {
             if (!has_state(machine, pb.fading_from)) {
@@ -1856,7 +1767,6 @@ private:
         if (!pb.current_curve.empty()) {
             fade_blend = static_cast<float>(sample_curve(pb.current_curve, fade_blend));
         }
-        // Above zero, so discrete keys at the edges still play.
         fade_blend = is_zero_approx(fade_blend) ? static_cast<float>(kCmpEpsilon) : fade_blend;
         if (is_start_of_group) {
             fade_blend = 1.0F;
@@ -1890,7 +1800,7 @@ private:
             }
             pb.fading_from_nti = blend_state(machine, pb.fading_from, pi, test_only);
             if (is_greater_or_equal_approx(pb.fading_pos, pb.fading_time)) {
-                pb.fading_from.clear(); // The cross-fade is over.
+                pb.fading_from.clear();
                 pb.fading_from_nti = {};
             }
         }
@@ -1898,7 +1808,6 @@ private:
         const bool will_end =
             transition_to_next_recursive(machine, pb, delta, test_only) || pb.current == kEnd;
 
-        // How long is left: with nothing after the current state, its time.
         if (will_end || (n.state_machine_type == StateMachineType::Nested &&
                          !has_transition_from(machine, pb.current))) {
             if (!pb.fading_from.empty()) {
@@ -1915,8 +1824,6 @@ private:
         return pb.current_nti;
     }
 
-    // Takes the transitions that can be taken now, one
-    // after another in a tick, until one cross-fades. Whether it reached End.
     bool transition_to_next_recursive(int machine, Playback& pb, double delta, bool test_only) {
         pb.reset_request_for_fading_from = false;
         PlaybackInfo pi;
@@ -1929,7 +1836,7 @@ private:
                 break;
             }
             if (std::ranges::find(transition_path, next.node) != transition_path.end()) {
-                break; // Transitions in a loop in one tick: stop rather than go round forever.
+                break;
             }
             transition_path.push_back(next.node);
 
@@ -1939,7 +1846,6 @@ private:
                 pb.fading_pos = 0.0;
             } else {
                 if (pb.reset_request) {
-                    // It can't be processed twice now, so the reset applies here.
                     pi.time = 0.0;
                     pi.seeked = true;
                     pi.external = false;
@@ -1953,7 +1859,7 @@ private:
             }
 
             if (!pb.path.empty()) {
-                pb.path.erase(pb.path.begin()); // It came from the travel path.
+                pb.path.erase(pb.path.begin());
             }
             if (next.advanced != nullptr && !test_only) {
                 use_triggers(*next.advanced);
@@ -1964,20 +1870,17 @@ private:
                 break;
             }
 
-            // Reset in the cross-fade in process_playback, so it isn't processed twice.
             pb.reset_request_for_fading_from = pb.reset_request;
             pb.reset_request = next.is_reset;
             pb.fading_from_nti = pb.current_nti;
 
             if (next.switch_mode == SwitchMode::Sync) {
-                // The new state goes on from where the old one was.
                 pi.time = pb.current_nti.position;
                 pi.seeked = true;
                 pi.external = false;
                 pi.weight = 0.0F;
                 blend_state(machine, pb.current, pi, test_only);
             }
-            // Only its length, to find the next.
             pi.time = 0.0;
             pi.external = false;
             pi.weight = 0.0F;
@@ -1985,20 +1888,18 @@ private:
             pb.current_nti = blend_state(machine, pb.current, pi, true);
 
             if (pb.fading_time != 0.0) {
-                break; // The cross-fade must be processed.
+                break;
             }
         }
         return next.node == kEnd;
     }
 
-    // Whether the transition to the next state can be taken.
     bool can_transition_to_next(int machine, Playback& pb, const NextInfo& next, bool test_only) {
         if (next.node.empty()) {
             return false;
         }
         if (pb.next_request) {
-            pb.next_request = false; // Once.
-            // A next request goes to the deepest state machine.
+            pb.next_request = false;
             const int group = find_node_by_path(machine, pb.current);
             if (!is_grouped(group)) {
                 return true;
@@ -2019,8 +1920,6 @@ private:
         return true;
     }
 
-    // A grouped state machine's parent's playback, while its
-    // current state is the group.
     Playback* parent_playback(int machine) {
         const int parent = node(machine).parent;
         if (parent < 0 || node(parent).type != TreeNodeType::StateMachine) {
@@ -2030,7 +1929,6 @@ private:
         return out.current == node(machine).name ? &out : nullptr;
     }
 
-    // Checks a transition of a grouped state machine.
     GroupTransition check_group_transition(int machine, const MachineTransition& transition) {
         GroupTransition out{.transition = &transition, .machine = machine};
         if (node(machine).state_machine_type != StateMachineType::Grouped) {
@@ -2045,7 +1943,6 @@ private:
             return out;
         }
         out.bypass = from_start;
-        // The parent's first transition into the group, or out of it.
         const int parent_machine = node(machine).parent;
         for (const MachineTransition& t : node(parent_machine).machine_transitions) {
             if ((from_start ? t.to : t.from) == parent->current) {
@@ -2057,8 +1954,6 @@ private:
         return out;
     }
 
-    // An auto transition whose condition and expression, if
-    // it has them, hold. An expression that fails to run doesn't.
     [[nodiscard]] bool check_advance_condition(int machine, const MachineTransition& t) const {
         if (t.advance_mode != AdvanceMode::Auto) {
             return false;
@@ -2076,8 +1971,6 @@ private:
         return result && truthy(result.value());
     }
 
-    // Sets the triggers a transition taken on its own read back to false, as Unity's Animator
-    // uses its triggers up.
     void use_triggers(const MachineTransition& t) {
         for (const std::string& name : t.advance_expression.names()) {
             if (std::ranges::find(context_.tree.triggers, name) != context_.tree.triggers.end()) {
@@ -2086,8 +1979,6 @@ private:
         }
     }
 
-    // The next state on the travel path, or the auto transition of best
-    // priority whose condition holds, the last of equals.
     NextInfo find_next(int machine, const Playback& pb) {
         NextInfo next;
         const auto fill = [&](const std::string& to, const MachineTransition& t) {
@@ -2137,13 +2028,8 @@ private:
     const TreeContext& context_;
     TreeParameters& parameters_;
     const std::vector<TreeNode>& nodes_;
-    // Each node's track weights.
     std::vector<std::vector<float>> weights_;
-    // Set while a node is processed. After a node processed only to test it, the parent's own
-    // setting comes back.
     bool testing_ = false;
-    // The state machines' playbacks this tick, by node, read from their parameters when first
-    // needed and written back after the tick.
     std::map<int, Playback> playbacks_;
     TreeTick out_;
 };
@@ -2155,7 +2041,7 @@ bool same_value(const json::Value& a, const json::Value& b) {
     return a == b;
 }
 
-} // namespace
+}
 
 TreeParameters::TreeParameters(const std::vector<TreeParameter>& list, json::Object& inputs,
                                json::Object& state)
@@ -2214,4 +2100,4 @@ TreeTick run_tree(const TreeContext& context, TreeParameters& parameters, double
     return TreeRun(context, parameters).tick(delta, started);
 }
 
-} // namespace slash::animation::detail
+}

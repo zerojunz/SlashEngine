@@ -1,10 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
-// Post-processing for a frame's 3D world in the compatibility renderer: the meshes draw
-// untonemapped into a texture, glow's filter pass keeps that texture's bright parts at half its
-// size, four textures each half the size of the last blur them down and up again (dual filtering,
-// after Marius Bjørge's "Bandwidth-Efficient Rendering", SIGGRAPH 2015), and the post pass blends
-// the glow in, tonemaps, adjusts and corrects colors as it draws over the frame's target. Every
-// pass draws one triangle over its whole target. Keep it in step with src/post.cpp, its CPU twin.
 
 #include "tonemap.hlsl"
 
@@ -28,14 +21,10 @@ static const uint kCorrection1D = 1u;
 static const uint kCorrection3D = 2u;
 
 cbuffer Post : register(b0, space3) {
-    // xy: one over the target's size, which places each pixel's texture coordinate; zw: the pixel
-    // size the pass's taps are spaced by.
     float4 pixel;
-    float4 glow;    // intensity, bloom, HDR threshold, HDR scale
-    float4 grade;   // white, the luminance cap, the 3D LUT's size
-    float4 adjust;  // brightness, contrast, saturation
-    // The pass (the glow passes, or 3 for the post pass), the tonemapper, then 1 to blend glow
-    // in and 1 to adjust, and the color correction: 0, kCorrection1D or kCorrection3D, by 4.
+    float4 glow;
+    float4 grade;
+    float4 adjust;
     uint4 options;
 };
 
@@ -43,7 +32,6 @@ float4 tap(Texture2D<float4> image, SamplerState state, float2 uv) {
     return image.SampleLevel(state, uv, 0.0);
 }
 
-// Five taps, the middle one weighted four, as the filter and downsample passes take them.
 float4 five_taps(float2 uv, float2 half_pixel) {
     float4 color = tap(source, source_sampler, uv) * 4.0;
     color += tap(source, source_sampler, uv - half_pixel);
@@ -53,8 +41,6 @@ float4 five_taps(float2 uv, float2 half_pixel) {
     return color;
 }
 
-// Eight taps around a diamond, its sides' middles weighted two, as the upsample pass and the post
-// pass's glow take them.
 float4 eight_taps(Texture2D<float4> image, SamplerState state, float2 uv, float2 half_pixel) {
     float4 color = tap(image, state, uv + float2(-half_pixel.x * 2.0, 0.0));
     color += tap(image, state, uv + float2(-half_pixel.x, half_pixel.y)) * 2.0;
@@ -67,8 +53,6 @@ float4 eight_taps(Texture2D<float4> image, SamplerState state, float2 uv, float2
     return color / 12.0;
 }
 
-// A 3D LUT laid out as size slices of size x size texels side by side, sampled as a 3D texture
-// with linear filtering and clamped edges samples it.
 float3 lut_3d(float3 color) {
     float size = grade.z;
     float3 texel = clamp(color * size - 0.5, 0.0, size - 1.0);
@@ -90,7 +74,6 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     float2 half_pixel = pixel.zw * 0.5;
     uint pass_kind = options.x;
     if (pass_kind == kGlowFilter) {
-        // The source is twice the target's size, so each tap averages four of its pixels.
         float3 color = five_taps(uv, half_pixel).rgb / 8.0;
         float brightest = max(color.r, max(color.g, color.b));
         float feedback =
@@ -106,7 +89,6 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
 
     float4 color = tap(source, source_sampler, uv);
     if ((options.z & 1u) != 0u) {
-        // Screen blending, which the compatibility renderer always uses.
         float3 bloom = saturate(eight_taps(glow_texture, glow_sampler, uv, half_pixel).rgb * glow.x);
         color.rgb = max(color.rgb + bloom - color.rgb * bloom, 0.0);
     }

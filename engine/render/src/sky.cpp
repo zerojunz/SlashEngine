@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "forward_post.hpp"
 #include "mesh_shading.hpp"
 #include "post_shading.hpp"
@@ -26,7 +25,6 @@ namespace {
 constexpr float kPi = std::numbers::pi_v<float>;
 constexpr float kDegrees = std::numbers::pi_v<float> / 180.0F;
 
-// x to the power y for x of 0 or more, the same bits on every platform.
 float power(float x, float y) {
     if (!(x > 0.0F)) {
         return 0.0F;
@@ -67,7 +65,6 @@ float fract(float x) {
     return x - std::floor(x);
 }
 
-// Eberly's approximations, as sky.hlsl's.
 float acos_approx(float p_x) {
     const float x = std::abs(p_x);
     float res = (-0.156583F * x) + (kPi / 2.0F);
@@ -88,7 +85,6 @@ float atan2_approx(float y, float x) {
     return r;
 }
 
-// The 3x3 inverse of a column-major matrix's upper left, column-major in a 4x4.
 std::array<float, 16> inverse3(const std::array<float, 16>& m) {
     const auto at = [&](std::size_t row, std::size_t column) { return m.at((column * 4) + row); };
     const float a = at(0, 0);
@@ -122,7 +118,6 @@ std::array<float, 16> inverse3(const std::array<float, 16>& m) {
     return out;
 }
 
-// a times b's upper left 3x3s, column-major.
 std::array<float, 16> multiply3(const std::array<float, 16>& a, const std::array<float, 16>& b) {
     std::array<float, 16> out{};
     for (std::size_t row = 0; row < 3; ++row) {
@@ -229,7 +224,6 @@ Float3 physical_sky(const SkyUniforms& u, const Float3& eye, const Float4& night
     return color;
 }
 
-// shaders/sky.hlsl's atmosphere and clouds.
 constexpr float kAtmosphereSun = 10.0F;
 constexpr float kAtmosphereSunDisk = 40.0F;
 constexpr std::uint32_t kAtmosphereSteps = 16;
@@ -482,8 +476,6 @@ Float3 cloudy_sky(const SkyUniforms& u, const Float3& eye, const Float3& backgro
     return lerp3(background, add(scale(background, transmittance), light), fade * fade);
 }
 
-// A cube face's own axis (n), and the axes its s and t run along (a and b), as cube_direction
-// takes them: the table every API selects cube faces by.
 struct CubeFace {
     Float3 n;
     Float3 a;
@@ -498,7 +490,6 @@ constexpr std::array<CubeFace, kCubeFaces> kCubeFaceAxes{{
     {{0.0F, 0.0F, -1.0F}, {-1.0F, 0.0F, 0.0F}, {0.0F, -1.0F, 0.0F}},
 }};
 
-// A cube face's texel a direction falls in, and where in it: s and t from 0 to 1 across the face.
 struct CubeCoord {
     std::uint32_t face = 0;
     float s = 0.0F;
@@ -527,7 +518,6 @@ CubeCoord cube_coord(const Float3& d) {
             .t = ((dot3(d, axes.b) * inverse) + 1.0F) * 0.5F};
 }
 
-// A color as RGB10A2 holds it.
 Float4 quantized(const Float4& color) {
     Float4 out{};
     for (std::size_t i = 0; i < 3; ++i) {
@@ -537,12 +527,10 @@ Float4 quantized(const Float4& color) {
     return out;
 }
 
-// A color as RGBA16F holds it.
 Float4 half_texel(const Float4& color) {
     return {round_half(color[0]), round_half(color[1]), round_half(color[2]), 1.0F};
 }
 
-// Helpers for IBL filtering.
 float radical_inverse_vdc(std::uint32_t bits) {
     bits = (bits << 16U) | (bits >> 16U);
     bits = ((bits & 0x55555555U) << 1U) | ((bits & 0xAAAAAAAAU) >> 1U);
@@ -580,7 +568,7 @@ TextureId material_texture(const Sky3D& sky, SkyKind kind) {
     }
 }
 
-} // namespace
+}
 
 bool sky_draws(const Scene3D& scene) {
     return scene.sky.kind != SkyKind::None;
@@ -597,11 +585,8 @@ SkyUniforms sky_uniforms(const Scene3D& scene, std::uint32_t width, std::uint32_
     out.orientation = multiply3(sky.orientation, inverse3(scene.camera));
     std::array<float, 16> projection = scene.projection;
     if (sky.custom_fov > 0.0F) {
-        // The aspect, then a perspective of the custom field of view; its near and far planes don't
-        // change the entries the sky reads.
         projection = perspective(sky.custom_fov, projection[5] / projection[0], 0.05F, 4000.0F);
     }
-    // The TAA jitter offset.
     projection = jittered(projection, jitter);
     out.projection = {projection[8], projection[0], projection[9], projection[5]};
     out.pixel = {1.0F / static_cast<float>(std::max(width, 1U)),
@@ -622,7 +607,6 @@ SkyUniforms sky_uniforms(const Scene3D& scene, std::uint32_t width, std::uint32_
         if (dot3(toward, toward) > 0.0F) {
             toward = normalize3(toward);
         }
-        // The angular distance in radians, which the sky takes as the disk's radius.
         const float size = light.angular_distance * kDegrees;
         const float disk = size * (sky.kind == SkyKind::Atmosphere ? sky.atmosphere.sun_disk_scale
                                                                    : sky.physical.sun_disk_scale);
@@ -633,7 +617,6 @@ SkyUniforms sky_uniforms(const Scene3D& scene, std::uint32_t width, std::uint32_
         packed.disk = {slash::cos_sin(disk).x, slash::cos_sin(disk * 0.5F).x, 0.0F, 0.0F};
     }
 
-    // The camera's place in the world: scene.camera's turn undone from its move, from the origin.
     const std::array<float, 16>& view = scene.camera;
     Float3 eye_at{};
     for (std::size_t i = 0; i < 3; ++i) {
@@ -648,7 +631,6 @@ SkyUniforms sky_uniforms(const Scene3D& scene, std::uint32_t width, std::uint32_
         p[0] = {sky.color[0], sky.color[1], sky.color[2], 0.0F};
         break;
     case SkyKind::Procedural: {
-        // As SkyGradient's setters turn its properties into its shader's uniforms.
         const ProceduralSky& m = sky.procedural;
         const float sky_energy = m.sky_energy_multiplier;
         const float ground_energy = m.ground_energy_multiplier;
@@ -695,7 +677,6 @@ SkyUniforms sky_uniforms(const Scene3D& scene, std::uint32_t width, std::uint32_
         p[2] = {m.ozone_absorption[0] * m.ozone_scale, m.ozone_absorption[1] * m.ozone_scale,
                 m.ozone_absorption[2] * m.ozone_scale, m.multi_scattering};
         p[3] = {m.ground_albedo[0], m.ground_albedo[1], m.ground_albedo[2], m.energy_multiplier};
-        // The camera's height over the ground: at least a meter, so that the ground is below it.
         const float altitude = std::max(m.altitude + (eye_at[1] * 0.001F), 0.001F);
         const float planet = std::max(m.planet_radius, 1.0F);
         p[4] = {planet, std::max(m.atmosphere_height, 0.1F), altitude, 0.0F};
@@ -721,8 +702,6 @@ SkyUniforms sky_uniforms(const Scene3D& scene, std::uint32_t width, std::uint32_
                          std::clamp(c.anisotropy, 0.0F, 0.95F), std::max(c.distance, 1.0F)};
     }
     if (scene.method == RenderMethod::ForwardPlus) {
-        // The clustered renderer hands its sky the material's source_color uniforms and the lights'
-        // colors linear.
         flags |= kSkyLinear;
         const auto make_linear = [](Float4& c) {
             for (std::size_t i = 0; i < 3; ++i) {
@@ -871,8 +850,6 @@ SkyUniforms radiance_face_uniforms(const Scene3D& scene, std::uint32_t face) {
     cube.post = scene.post;
     cube.method = scene.method;
     SkyUniforms out = sky_uniforms(cube, size, size);
-    // A pixel's direction is (s, -t, -1) from its place across the face, -1 to 1; the face's
-    // matrix turns that into its own s and t axes and out along its axis.
     const CubeFace& axes = kCubeFaceAxes.at(face);
     out.orientation = {axes.a[0],  axes.a[1], axes.a[2],  0.0F,       -axes.b[0], -axes.b[1],
                        -axes.b[2], 0.0F,      -axes.n[0], -axes.n[1], -axes.n[2], 0.0F,
@@ -880,8 +857,6 @@ SkyUniforms radiance_face_uniforms(const Scene3D& scene, std::uint32_t face) {
     out.projection = {0.0F, 1.0F, 0.0F, 1.0F};
     out.tonemap[3] = 0.0F;
     out.fog_color[3] = 0.0F;
-    // Without the clouds, which move with the game's time, so that it is drawn again only when
-    // the sky changes.
     out.camera = {};
     out.clouds = {};
     out.options[3] = 0;
@@ -901,7 +876,7 @@ RadianceUniforms radiance_uniforms(std::uint32_t size, std::uint32_t levels, std
                                                      std::max(ggx / 2, 1U), ggx, ggx * 4};
     const std::uint32_t count = sample_counts.at(std::min(level, 4U));
     float roughness = static_cast<float>(level) / static_cast<float>(std::max(levels, 2U) - 1);
-    roughness *= roughness; // non-perceptual
+    roughness *= roughness;
     float roughness4 = roughness * roughness;
     roughness4 *= roughness4;
     const float solid_angle_texel =
@@ -958,8 +933,6 @@ Float4 CubeImage::sample(const Float3& direction, float level) const {
     const auto bilinear = [&](std::uint32_t at) {
         const std::uint32_t n = std::max(size >> at, 1U);
         const auto texels = static_cast<float>(n);
-        // A texel of the face or, past its edges, the one of the next face that its center's
-        // direction falls in, as cube textures filter across faces.
         const auto fetch = [&](std::uint32_t face, int x, int y) -> const Float4& {
             if (x >= 0 && y >= 0 && x < static_cast<int>(n) && y < static_cast<int>(n)) {
                 return texel(at, face, static_cast<std::uint32_t>(x),
@@ -1019,7 +992,6 @@ CubeImage make_radiance(const Scene3D& scene,
         return cube;
     };
 
-    // The sky into the raw cube's faces, then its mipmaps and the filtered levels.
     CubeImage raw = empty();
     for (std::uint32_t face = 0; face < kCubeFaces; ++face) {
         const SkyUniforms uniforms = radiance_face_uniforms(scene, face);
@@ -1061,7 +1033,6 @@ void cube_mipmaps(CubeImage& cube, bool linear) {
 }
 
 CubeImage filter_cube(const CubeImage& raw, bool linear, std::uint32_t ggx_samples) {
-    // radiance.hlsl's twin: level 0 as it is, then each next level blurred from the raw cube.
     const std::uint32_t size = raw.size;
     const auto levels = static_cast<std::uint32_t>(raw.levels.size());
     CubeImage out{.size = size, .levels = {}};
@@ -1105,7 +1076,7 @@ CubeImage filter_cube(const CubeImage& raw, bool linear, std::uint32_t ggx_sampl
     return out;
 }
 
-} // namespace slash::render::detail
+}
 
 namespace slash::render {
 
@@ -1135,7 +1106,6 @@ HdrImage ambient_panorama(
             const Float3 d{polar_cs.y * around_cs.y, polar_cs.x, polar_cs.y * around_cs.x};
             Float3 light = ambient;
             if (sky) {
-                // Into the sky's space, as the devices turn a normal (sky_rows).
                 const Float3 turned{(o[0] * d[0]) + (o[4] * d[1]) + (o[8] * d[2]),
                                     (o[1] * d[0]) + (o[5] * d[1]) + (o[9] * d[2]),
                                     (o[2] * d[0]) + (o[6] * d[1]) + (o[10] * d[2])};
@@ -1154,4 +1124,4 @@ HdrImage ambient_panorama(
     return out;
 }
 
-} // namespace slash::render
+}

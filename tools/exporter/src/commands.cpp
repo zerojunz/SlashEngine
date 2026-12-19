@@ -40,8 +40,6 @@ Reply export_run(command::Session& session, const json::Value& params) {
         return Reply::success(std::move(result.json));
     }
     if (const json::Value* error = result.json.find("error"); error != nullptr) {
-        // Bad requests and invalid projects are the caller's to fix; anything later is a
-        // failed build.
         const std::string& step = error->find("step")->as_string();
         const int code = step == "options" || step == "validate" ? command::code::kInvalidArgument
                                                                  : command::code::kPlatformFailure;
@@ -50,22 +48,19 @@ Reply export_run(command::Session& session, const json::Value& params) {
         data.as_object().erase("message");
         return Reply::failure(code, std::move(message), std::move(data));
     }
-    // The export worked but the game failed its headless test.
     return Reply::failure(command::code::kPlatformFailure,
                           "the exported game failed its headless test", std::move(result.json));
 }
 
-Reply gameplay_build(command::Session& session, const json::Value& /*params*/) {
+Reply gameplay_build(command::Session& session, const json::Value& ) {
     const GameplayBuild built = build_gameplay(session.options().project_root);
     json::Value result = built.to_json();
     if (!built.ok) {
-        // Compiler errors are the caller's code to fix; a build that fails without any is not.
         const int code = built.step == "options" || !built.errors.empty()
                              ? command::code::kInvalidArgument
                              : command::code::kPlatformFailure;
         return Reply::failure(code, built.message, std::move(result));
     }
-    // Swap the new code in now rather than before the next command.
     if (const std::optional<gameplay::Load> load = session.poll_gameplay(); load) {
         if (!load->error.empty()) {
             result["error"] = load->error;
@@ -78,7 +73,7 @@ Reply gameplay_build(command::Session& session, const json::Value& /*params*/) {
     return Reply::success(std::move(result));
 }
 
-Reply build_check(command::Session& session, const json::Value& /*params*/) {
+Reply build_check(command::Session& session, const json::Value& ) {
     const GameplayCheck checked = check_gameplay(session.options().project_root);
     json::Value result = checked.to_json();
     if (!checked.ran) {
@@ -113,7 +108,6 @@ Reply texture_forms(command::Session& session, const json::Value& params) {
             return reply;
         }
     }
-    // The cache is outside the project, which sessions that run tests never write to.
     std::string library_dir;
     if (session.options().write_files) {
         library_dir = session.options().library_dir.empty() ? library::default_dir()
@@ -142,7 +136,6 @@ Reply publish_run(command::Session& session, const json::Value& params) {
         options.version = version->as_string();
     }
     if (options.upload) {
-        // An upload builds the game and sends it to a store, where players can see it.
         for (const Capability needed : {Capability::Build, Capability::Network}) {
             if (!session.allowed(needed)) {
                 Reply reply = Reply::failure(
@@ -204,7 +197,6 @@ Reply sdk_add(command::Session& session, const json::Value& params) {
     options.source = params.find("source")->as_string();
     const bool remote =
         options.source.find("://") != std::string::npos || options.source.starts_with("git@");
-    // A built-in package is copied from the engine's export/sdks/ folder.
     const bool builtin = std::ranges::find(kBuiltinSdks, options.source) != kBuiltinSdks.end();
     if (remote) {
         if (!session.allowed(Capability::Build)) {
@@ -258,7 +250,7 @@ Reply sdk_lock(command::Session& session, const json::Value& params) {
     return Reply::success(std::move(locked).value());
 }
 
-} // namespace
+}
 
 void register_export_commands(command::Registry& registry) {
     json::Value params;
@@ -437,4 +429,4 @@ void register_export_commands(command::Registry& registry) {
     });
 }
 
-} // namespace slash::exporter
+}

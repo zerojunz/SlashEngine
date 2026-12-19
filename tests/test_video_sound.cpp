@@ -39,7 +39,6 @@ render::Image flat(std::array<std::uint8_t, 3> color) {
     return image;
 }
 
-// A square wave of amplitude on the left and a ramp on the right, frames long.
 video::PcmAudio stereo_tone(int frames, std::int16_t amplitude) {
     video::PcmAudio audio;
     for (int i = 0; i < frames; ++i) {
@@ -49,7 +48,6 @@ video::PcmAudio stereo_tone(int frames, std::int16_t amplitude) {
     return audio;
 }
 
-// Matroska elements written by hand, each size in eight bytes.
 Bytes element(std::uint32_t id, const Bytes& body) {
     Bytes out;
     for (int shift = 24; shift >= 0; shift -= 8) {
@@ -66,7 +64,6 @@ Bytes element(std::uint32_t id, const Bytes& body) {
     return out;
 }
 
-// One whose size is unknown, which runs until an element that can't be inside it.
 Bytes unknown_size(std::uint32_t id, const Bytes& body) {
     Bytes out = element(id, {});
     std::fill(out.end() - 7, out.end(), 0xFF);
@@ -103,7 +100,6 @@ Bytes join(std::initializer_list<Bytes> parts) {
     return out;
 }
 
-// 16-bit little-endian samples.
 Bytes samples(std::initializer_list<int> values) {
     Bytes out;
     for (const int value : values) {
@@ -114,7 +110,6 @@ Bytes samples(std::initializer_list<int> values) {
     return out;
 }
 
-// A block of a track at a time relative to its cluster: flags, then lacing, then data.
 Bytes block(std::uint32_t id, std::uint8_t track, std::uint8_t flags, const Bytes& lacing,
             const Bytes& data) {
     Bytes body{static_cast<std::uint8_t>(0x80U | track), 0x00, 0x00, flags};
@@ -153,7 +148,6 @@ Bytes file_of(const Bytes& tracks, const Bytes& clusters) {
                                                    element(0x1654AE6B, tracks), clusters}))});
 }
 
-// A cluster of a black key frame.
 Bytes cluster_of_silence() {
     return element(0x1F43B675,
                    join({number(0xE7, 0), block(0xA3, 1, 0x80, {}, key_frame({0, 0, 0}))}));
@@ -164,10 +158,9 @@ std::string error_of(const Bytes& bytes) {
     return read ? std::string() : read.error().message;
 }
 
-} // namespace
+}
 
 TEST_CASE("video: Matroska files keep AV1 frames and PCM audio") {
-    // Red, green and blue at ten frames a second, with 0.3 seconds of sound.
     const std::vector<render::Image> frames{flat({255, 0, 0}), flat({0, 255, 0}),
                                             flat({0, 0, 255})};
     const video::PcmAudio audio = stereo_tone(14400, 8000);
@@ -182,7 +175,6 @@ TEST_CASE("video: Matroska files keep AV1 frames and PCM audio") {
     CHECK(file.frames[1].key);
     CHECK(file.frame_time(1) == doctest::Approx(0.1));
     CHECK(file.length() == doctest::Approx(0.3));
-    // av1C's sequence header, which decoding starts with.
     CHECK_FALSE(file.config.empty());
     REQUIRE(file.audio.size() == 1);
     const video::AudioTrack& track = file.audio[0];
@@ -191,7 +183,7 @@ TEST_CASE("video: Matroska files keep AV1 frames and PCM audio") {
     CHECK(track.sample_rate == 48000);
     CHECK(track.channels == 2);
     CHECK(track.bits == 16);
-    CHECK(track.packets.size() == 15); // blocks of 20 milliseconds
+    CHECK(track.packets.size() == 15);
 
     auto decoded = video::decode_audio(file, 0);
     REQUIRE(decoded);
@@ -204,22 +196,18 @@ TEST_CASE("video: Matroska files keep AV1 frames and PCM audio") {
     }
     CHECK(video::decode_audio(file, 1).error().message == "the video has 1 audio tracks, not 2");
 
-    // The frames decode as an IVF file's do.
     video::Decoder decoder;
     render::Image picture;
     REQUIRE(decoder.decode(file, 2, picture));
     CHECK(picture.pixels[0] < 8);
     CHECK(picture.pixels[2] > 240);
 
-    // Without audio, there is no track.
     const auto silent = video::encode_matroska(frames, 10);
     REQUIRE(silent);
     CHECK(video::read_matroska(silent.value()).value().audio.empty());
 }
 
 TEST_CASE("video: Matroska's laced blocks, clusters of unknown size and what can't be read") {
-    // Xiph lacing (sizes 4 and 2, the rest 6), EBML lacing (4, then 2 as a difference of -2,
-    // the rest 2) and fixed lacing (two of 2), in a cluster of unknown size and one after it.
     const Bytes tracks = join({video_track("V_AV1"), audio_track(2, "A_PCM/INT/LIT", 1)});
     const Bytes clusters = join(
         {unknown_size(0x1F43B675,
@@ -233,7 +221,7 @@ TEST_CASE("video: Matroska's laced blocks, clusters of unknown size and what can
     REQUIRE_MESSAGE(read, (read ? std::string() : read.error().message));
     REQUIRE(read.value().frames.size() == 2);
     CHECK(read.value().frame_time(1) == doctest::Approx(0.1));
-    CHECK(read.value().config.empty()); // the frames carry their own sequence headers
+    CHECK(read.value().config.empty());
     auto decoded = video::decode_audio(read.value(), 0);
     REQUIRE(decoded);
     CHECK(decoded.value().channels == 1);
@@ -242,7 +230,6 @@ TEST_CASE("video: Matroska's laced blocks, clusters of unknown size and what can
         CHECK(decoded.value().samples[i] == static_cast<float>(i + 1) / 32768.0F);
     }
 
-    // Six channels fold to stereo: the center and the rear at -3 dB, the LFE left out.
     const Bytes surround = file_of(
         join({video_track("V_AV1"), audio_track(2, "A_PCM/INT/LIT", 6)}),
         element(0x1F43B675,
@@ -254,8 +241,6 @@ TEST_CASE("video: Matroska's laced blocks, clusters of unknown size and what can
     CHECK(decoded.value().samples[0] * 32768.0F == doctest::Approx(1000 + (0.70710678 * 7000)));
     CHECK(decoded.value().samples[1] * 32768.0F == doctest::Approx(2000 + (0.70710678 * 8000)));
 
-    // Opus is read and decoded: this packet is 20 milliseconds of stereo CELT, the first 312
-    // samples of which are the pre-skip.
     Bytes opus_head{'O',  'p',  'u',  's',  'H', 'e', 'a', 'd', 1, 2,
                     0x38, 0x01, 0x80, 0xBB, 0,   0,   0,   0,   0};
     const Bytes with_opus = file_of(
@@ -272,7 +257,6 @@ TEST_CASE("video: Matroska's laced blocks, clusters of unknown size and what can
     REQUIRE_MESSAGE(decoded, (decoded ? std::string() : decoded.error().message));
     CHECK(decoded.value().sample_rate == 48000);
     CHECK(decoded.value().samples.size() == std::size_t{(960 - 312) * 2});
-    // An OpusHead that isn't one, and a codec nothing plays.
     opus_head[0] = 'X';
     read = video::read_matroska(file_of(
         join({video_track("V_AV1"), audio_track(2, "A_OPUS", 2, element(0x63A2, opus_head))}),
@@ -285,7 +269,6 @@ TEST_CASE("video: Matroska's laced blocks, clusters of unknown size and what can
           "the video's audio is A_VORBIS, which can't be played; videos play Opus (A_OPUS) and "
           "PCM (A_PCM/INT/LIT or A_PCM/FLOAT/IEEE) audio");
 
-    // What can't be read says why.
     const Bytes cluster = element(
         0x1F43B675, join({number(0xE7, 0), block(0xA3, 1, 0x80, {}, key_frame({0, 0, 0}))}));
     CHECK(error_of({'D', 'K', 'I', 'F'}) ==
@@ -305,8 +288,6 @@ TEST_CASE("video: Matroska's laced blocks, clusters of unknown size and what can
 
 namespace {
 
-// frames of 48 kHz sound in WAV's order of channels, with a sine of amplitude at hz in channel
-// on, the rest silent.
 video::PcmAudio tone_in(int channels, int on, int frames, double hz, double amplitude) {
     video::PcmAudio audio;
     audio.channels = channels;
@@ -320,7 +301,6 @@ video::PcmAudio tone_in(int channels, int on, int frames, double hz, double ampl
     return audio;
 }
 
-// The RMS of one channel of interleaved samples, from frame first for count frames.
 double rms(const std::vector<float>& samples, int channels, int channel, std::size_t first,
            std::size_t count) {
     double sum = 0.0;
@@ -340,10 +320,9 @@ std::uint64_t fnv1a(std::span<const std::uint8_t> bytes,
     return hash;
 }
 
-} // namespace
+}
 
 TEST_CASE("video: Opus sound in WebM files, encoded and decoded with libopus") {
-    // Half a second of a 1 kHz tone on the left and 500 Hz at half the level on the right.
     video::PcmAudio audio = tone_in(2, 0, 24000, 1000.0, 8000.0);
     const video::PcmAudio right = tone_in(2, 1, 24000, 500.0, 4000.0);
     for (std::size_t i = 1; i < audio.samples.size(); i += 2) {
@@ -354,10 +333,8 @@ TEST_CASE("video: Opus sound in WebM files, encoded and decoded with libopus") {
     CHECK(opus.value().channels == 2);
     CHECK(opus.value().pre_skip == 312);
     CHECK(opus.value().head.size() == 19);
-    // The sound and the pre-skip after it, in packets of 20 milliseconds.
     CHECK(opus.value().packets.size() == (24000 + 312 + 959) / 960);
     CHECK(opus.value().end_padding == (26 * 960) - 24000 - 312);
-    // Fixed point: the same bytes on every platform, and the same each time.
     std::uint64_t hash = 14695981039346656037ULL;
     for (const auto& packet : opus.value().packets) {
         hash = fnv1a(packet, hash);
@@ -370,7 +347,6 @@ TEST_CASE("video: Opus sound in WebM files, encoded and decoded with libopus") {
     const std::vector<render::Image> frames{flat({255, 0, 0}), flat({0, 0, 255})};
     const auto bytes = video::encode_matroska(frames, 4, 1, nullptr, &opus.value());
     REQUIRE(bytes);
-    // All Opus, so the file is WebM.
     const std::string_view webm("webm");
     CHECK(std::search(bytes.value().begin(), bytes.value().end(), webm.begin(), webm.end()) !=
           bytes.value().end());
@@ -386,7 +362,6 @@ TEST_CASE("video: Opus sound in WebM files, encoded and decoded with libopus") {
     CHECK(decoded.value().sample_rate == 48000);
     CHECK(decoded.value().channels == 2);
     const std::vector<float>& sound = decoded.value().samples;
-    // As long as the sound: the pre-skip and the last block's DiscardPadding are left out.
     REQUIRE(sound.size() == audio.samples.size());
     CHECK(track.packets.back().discard_padding ==
           std::int64_t{(26 * 960) - 24000 - 312} * 1000000000 / 48000);
@@ -400,13 +375,10 @@ TEST_CASE("video: Opus sound in WebM files, encoded and decoded with libopus") {
         decoded_hash = fnv1a(word, decoded_hash);
     }
     CHECK(decoded_hash == 13699003354829908551ULL);
-    // As loud as the tones, a sine's RMS being its amplitude over the square root of 2.
     CHECK(rms(sound, 2, 0, 2400, 19200) ==
           doctest::Approx(8000.0 / 32768.0 / std::sqrt(2.0)).epsilon(0.05));
     CHECK(rms(sound, 2, 1, 2400, 19200) ==
           doctest::Approx(4000.0 / 32768.0 / std::sqrt(2.0)).epsilon(0.05));
-    // And in time with them: the pre-skip leaves the sound where it was, best matched at no
-    // shift.
     const auto match = [&](int shift) {
         double sum = 0.0;
         for (std::size_t i = 2400; i < 21600; ++i) {
@@ -419,7 +391,6 @@ TEST_CASE("video: Opus sound in WebM files, encoded and decoded with libopus") {
         CHECK(match(0) > match(shift));
     }
 
-    // The output gain in the OpusHead (Q7.8 dB) is applied: 6 dB about doubles it.
     video::OpusAudio louder = opus.value();
     louder.head[16] = 0x00;
     louder.head[17] = 0x06;
@@ -430,8 +401,6 @@ TEST_CASE("video: Opus sound in WebM files, encoded and decoded with libopus") {
     CHECK(rms(decoded.value().samples, 2, 0, 2400, 19200) ==
           doctest::Approx(2.0 * 8000.0 / 32768.0 / std::sqrt(2.0)).epsilon(0.05));
 
-    // Surround in Vorbis's order, folded to stereo as PCM is: the center at -3 dB into each
-    // side, the LFE left out.
     const auto surround = [&](int on) {
         auto encoded = video::encode_opus(tone_in(6, on, 9600, 1000.0, 8000.0), 256000);
         REQUIRE(encoded);
@@ -456,7 +425,6 @@ TEST_CASE("video: Opus sound in WebM files, encoded and decoded with libopus") {
     CHECK(lfe[0] < 0.05 * tone);
     CHECK(lfe[1] < 0.05 * tone);
 
-    // PCM and Opus together: two tracks, in that order, in a Matroska file.
     const video::PcmAudio pcm = stereo_tone(14400, 8000);
     const auto both = video::encode_matroska(frames, 4, 1, &pcm, &opus.value());
     REQUIRE(both);
@@ -467,7 +435,6 @@ TEST_CASE("video: Opus sound in WebM files, encoded and decoded with libopus") {
     CHECK(read.value().audio[1].codec == video::AudioTrack::Codec::Opus);
     CHECK(video::decode_audio(read.value(), 1).value().samples.size() == sound.size());
 
-    // What Opus can't encode.
     video::PcmAudio slow = audio;
     slow.sample_rate = 44100;
     CHECK(video::encode_opus(slow).error().message == "Opus encodes 48000 Hz audio, not 44100 Hz");
@@ -504,7 +471,6 @@ struct SoundEngine {
         return std::move(reply.value);
     }
 
-    // The video player's sound as audio.state reports it.
     [[nodiscard]] audio::PlayerInfo sound() const {
         for (audio::PlayerInfo& info : audio::players(session->world())) {
             if (info.id == "tv") {
@@ -523,20 +489,17 @@ struct SoundEngine {
     }
 
     [[nodiscard]] float peak_db() const {
-        // After a volume change's ramp, which takes one mix step.
         auto captured = audio::capture(session->world(), "Master", 0.02, 1);
         REQUIRE(captured);
         return captured.value().peak_db;
     }
 };
 
-// Sound positions move in mix steps of 512 frames, so they are within two of where the
-// picture says.
 bool close_to(double sound, double picture) {
     return std::abs(sound - picture) < 1024.0 / 44100.0;
 }
 
-} // namespace
+}
 
 TEST_CASE("video: a Video's sound plays on its bus with its picture") {
     const std::string root = "video_sound_project";
@@ -545,10 +508,8 @@ TEST_CASE("video: a Video's sound plays on its bus with its picture") {
     REQUIRE(platform::write_file(root + "/project.json", R"({"format": 1, "name": "Video",
         "main_scene": "main.scene.json", "version": "1.0.0"})")
                 .ok());
-    // 0.3 seconds of a square wave at half of full scale, with three frames.
     const std::vector<render::Image> frames{flat({255, 0, 0}), flat({0, 255, 0}),
                                             flat({0, 0, 255})};
-    // At the mix rate, so no resampling rounds the square wave's corners.
     video::PcmAudio audio = stereo_tone(13230, 16384);
     audio.sample_rate = 44100;
     for (std::size_t i = 1; i < audio.samples.size(); i += 2) {
@@ -563,7 +524,6 @@ TEST_CASE("video: a Video's sound plays on its bus with its picture") {
     (void)engine.ok("entity.create", R"({"id": "tv", "components": {"Widget": {},
         "Video": {"stream": "clip.mkv", "autoplay": true}}})");
 
-    // It starts with the picture, and each tick mixes a tick ahead of the frame shown.
     (void)engine.ok("step", R"({"tick_seconds": 0.05})");
     audio::PlayerInfo sound = engine.sound();
     CHECK(sound.kind == "Video");
@@ -575,7 +535,6 @@ TEST_CASE("video: a Video's sound plays on its bus with its picture") {
     CHECK(close_to(engine.sound().position, engine.position() + 0.05));
     CHECK(engine.peak_db() == doctest::Approx(-6.02).epsilon(0.01));
 
-    // Quieter, then paused: the sound fades out and holds where it got to.
     (void)engine.ok("component.set", R"({"id": "tv", "components": {"Video":
         {"volume_db": -20}}})");
     (void)engine.ok("step", R"({"tick_seconds": 0.05})");
@@ -590,17 +549,14 @@ TEST_CASE("video: a Video's sound plays on its bus with its picture") {
     CHECK(sound.position == held);
     CHECK(engine.peak_db() < -100.0F);
 
-    // A jump starts it again where the picture is.
     (void)engine.ok("component.set", R"({"id": "tv", "components": {"Video":
         {"paused": false, "stream_position": 0.05}}})");
     (void)engine.ok("step", R"({"tick_seconds": 0.05})");
     CHECK(close_to(engine.sound().position, engine.position() + 0.05));
 
-    // At the end both stop.
     (void)engine.ok("step", R"({"ticks": 6, "tick_seconds": 0.05})");
     CHECK(engine.sound().voices == 0);
 
-    // A track the video doesn't have says so.
     (void)engine.ok("component.set", R"({"id": "tv", "components": {"Video":
         {"audio_track": 1, "playing": true, "stream_position": 0}}})");
     (void)engine.ok("step", R"({"tick_seconds": 0.05})");
@@ -631,8 +587,6 @@ TEST_CASE("video: a new mix rate leaves another player's voice alone when a Vide
     (void)engine.ok("step", R"({"ticks": 4, "tick_seconds": 0.05})");
     REQUIRE(engine.sound().voices == 1);
 
-    // A new mix rate starts the mixer over, so the video's sound is no longer playing; a sound
-    // started after it takes the first voice number of the new mixer.
     audio::Settings settings = audio::settings(engine.session->world());
     settings.mix_rate = 48000;
     audio::set_settings(engine.session->world(), settings);
@@ -640,15 +594,12 @@ TEST_CASE("video: a new mix rate leaves another player's voice alone when a Vide
         {"stream": "hum.wav", "autoplay": true}}})");
     (void)engine.ok("step", R"({"ticks": 3, "tick_seconds": 0.05})");
 
-    // The video starts its own voice, and the other sound keeps playing.
     CHECK(engine.sound().voices == 1);
     CHECK(audio::server(engine.session->world())->playback_count() == 2);
     std::filesystem::remove_all(root);
 }
 
 TEST_CASE("video: Matroska EBML lace sizes that wrap when added are refused") {
-    // 256 frames whose 255 stored sizes are each about 2^56 and add up to exactly 2^64, so a sum
-    // in 64 bits comes to zero.
     constexpr std::uint64_t kAverage = 0x0101010101010101ULL;
     constexpr std::uint64_t kFirst = (std::uint64_t{1} << 56) - 2;
     constexpr std::int64_t kBias = (std::int64_t{1} << 55) - 1;

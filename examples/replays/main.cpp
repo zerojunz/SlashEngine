@@ -1,12 +1,3 @@
-// Replays: a run recorded into a .replay.json file plays back exactly, so a player's bug report
-// or an agent's play session can be stepped through again, inspected at any tick and kept as a
-// test.
-//
-// The game is a hero who walks and jumps by input actions (project.json), with a crate and a
-// coin in the way. The first session records a run while the player presses keys between ticks,
-// as a window's events would arrive. The second, an agent's, plays it back, stops at the jump to
-// look, then seeks the moment the coin was taken and the tick before it. The third has a lower
-// jump, and the replay says where the run first went another way.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -34,11 +25,10 @@ namespace json = slash::json;
 namespace physics2d = slash::physics2d;
 namespace world = slash::world;
 
-constexpr float kGravity = 980.0F;  // pixels per second squared
-constexpr float kWalkSpeed = 90.0F; // pixels per second
+constexpr float kGravity = 980.0F;
+constexpr float kWalkSpeed = 90.0F;
 constexpr double kTick = 1.0 / 60.0;
 
-// A session running the game, with the hero's controls as a plain C++ system.
 struct Game {
     world::ComponentRegistry components;
     command::Registry commands;
@@ -68,7 +58,7 @@ struct Game {
             {.doc = "Walks and jumps the hero by its actions."});
         session->world().add_system(
             "take_coin",
-            [](world::World& w, double /*seconds*/) {
+            [](world::World& w, double ) {
                 const entt::entity coin = w.find("coin");
                 if (coin == entt::null) {
                     return;
@@ -81,14 +71,12 @@ struct Game {
             {.doc = "Takes the coin when the hero touches it."});
     }
 
-    // Prints the call as an agent would make it, then the reply.
     void call(std::string_view name, std::string_view params) const {
         const json::Value value = json::parse(params).value();
         std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
                     json::write(value, json::Style::Compact).c_str());
         const command::Reply reply = session->call(name, value);
         json::Value shown = reply.ok ? reply.value : json::Value(reply.message);
-        // Which components differ, without their values.
         json::Value* changes = shown.find("changes");
         if (json::Value* changed = changes != nullptr ? changes->find("changed") : nullptr;
             changed != nullptr) {
@@ -115,7 +103,6 @@ struct Game {
     }
 };
 
-// What a window would queue for a key.
 void key(world::World& w, input::Key physical_key, bool pressed) {
     input::Event event;
     event.type = input::EventType::Key;
@@ -125,14 +112,13 @@ void key(world::World& w, input::Key physical_key, bool pressed) {
     input::push(w, event);
 }
 
-// The host's loop: queued input, then a tick.
 void play(world::World& w, int ticks) {
     for (int i = 0; i < ticks; ++i) {
         w.step(kTick);
     }
 }
 
-} // namespace
+}
 
 int main() {
     std::puts("-- the player's session records a run");
@@ -140,23 +126,21 @@ int main() {
     player.call("scene.open", R"({"path": "main.scene.json"})");
     player.call("replay.record", R"({"path": "replays/run.replay.json"})");
     world::World& w = player.session->world();
-    play(w, 20); // the hero lands
+    play(w, 20);
     key(w, input::Key::D, true);
-    play(w, 30); // walks right into the crate
+    play(w, 30);
     key(w, input::Key::Space, true);
     play(w, 2);
     key(w, input::Key::Space, false);
-    play(w, 48); // jumps the crate and takes the coin
+    play(w, 48);
     key(w, input::Key::D, false);
     key(w, input::Key::A, true);
-    play(w, 30); // turns back
+    play(w, 30);
     key(w, input::Key::A, false);
     play(w, 20);
     player.print_hero();
     player.call("replay.stop", "{}");
 
-    // The file: the start, the ticks in runs of one length, what happened between them, a
-    // hash of the world every 60 ticks and the end.
     const json::Value replay =
         json::parse(slash::platform::read_file("replays/run.replay.json").value()).value();
     std::printf("the replay holds %zu step run(s), %zu timeline entries and %zu checks\n",
@@ -169,18 +153,14 @@ int main() {
     const Game agent(380.0F);
     agent.call("replay.run", R"({"path": "replays/run.replay.json"})");
     agent.print_hero();
-    // Back to the moment of the jump, to look around.
     agent.call("replay.run", R"({"path": "replays/run.replay.json", "tick": 55})");
     agent.print_hero();
     agent.call("input.state", R"({"actions": ["jump", "move_right"]})");
-    // The moment the coin went: the first tick with no Zone2D left, then one tick back.
     agent.call("replay.seek", R"({"with": ["Zone2D"], "until": "none"})");
     agent.print_hero();
     agent.call("replay.seek", R"({"ticks": -1})");
     agent.print_hero();
 
-    // The hero can't clear the crate now: the replay says where it first differs, and what
-    // differs at the end.
     std::puts("-- a session with a lower jump");
     const Game changed(150.0F);
     changed.call("replay.run", R"({"path": "replays/run.replay.json"})");

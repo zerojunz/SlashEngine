@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/ui/ui.hpp"
 
 #include "internal.hpp"
@@ -31,7 +30,6 @@ struct State {
     Settings settings;
 };
 
-// Render targets' sizes, by name (kTargetPrefix).
 struct TargetSizes {
     std::map<std::string, Vec2, std::less<>> sizes;
 };
@@ -41,10 +39,9 @@ const State* state_of(const world::World& world) {
     return found != nullptr ? found->get() : nullptr;
 }
 
-// What check() reports a control's override names against: the items of every class it is.
 struct Known {
     ThemeItems items;
-    std::string subject; // "Label has", "Label and Panel have"
+    std::string subject;
 };
 
 Known known_items(const std::vector<std::string_view>& classes) {
@@ -95,8 +92,6 @@ void check_names(std::vector<Problem>& problems, const std::string& id, std::str
     }
 }
 
-// A CodeEditor makes the TextArea on its entity a code editor; its lines, and the lines of the
-// TextArea's gutters, are lines of the text, and a gutter shows text or icons.
 void check_code_edits(const world::World& world, std::vector<Problem>& problems) {
     std::vector<std::pair<std::string, entt::entity>> found;
     for (const auto [entity] : world.ecs().storage<entt::entity>()->each()) {
@@ -168,7 +163,7 @@ void check_code_edits(const world::World& world, std::vector<Problem>& problems)
     }
 }
 
-} // namespace
+}
 
 Transform Transform::operator*(const Transform& o) const {
     return {.a = (a * o.a) + (c * o.b),
@@ -190,8 +185,7 @@ void install(world::World& world, asset::Assets& assets, const Settings& setting
     state->fonts = std::make_unique<text::Fonts>(assets);
     state->fonts->set_system_fallback(settings.allow_system_fallback);
     state->settings = settings;
-    // The glyph atlas pages text draws from; the fonts themselves are assets.
-    world.add_memory_source("text", [state](const world::World& /*world*/) {
+    world.add_memory_source("text", [state](const world::World& ) {
         world::MemoryPart part{"text", 0, {}, {}};
         for (const text::AtlasPage& page : state->fonts->pages()) {
             part.bytes += page.rgba.capacity();
@@ -418,8 +412,6 @@ std::string_view focus_mode_name(const world::World& world, entt::entity entity)
     if (mode == "all" || mode == "click" || mode == "none" || mode == "accessibility") {
         return mode;
     }
-    // MenuButton's constructor sets FOCUS_ACCESSIBILITY, as ScrollBar's does in games (the
-    // editor makes them FOCUS_ALL with ScrollBar::set_can_focus_by_default).
     if (world.ecs().any_of<world::MenuButton, world::ScrollBar>(entity)) {
         return "accessibility";
     }
@@ -533,7 +525,7 @@ Range range_from(const T& source) {
     return range;
 }
 
-} // namespace
+}
 
 Range range_of(const world::Slider& slider) {
     return range_from(slider);
@@ -548,9 +540,6 @@ double range_value(const Range& range, double value) {
         return value;
     }
     if (range.step > 0.0) {
-        // Snapped to the step, from min unless min is too big to snap from. It rounds in decimal
-        // (R128) so steps such as 0.1 give 0.3, not 0.30000000000000004: a step that is one
-        // over a whole number divides by that number instead of multiplying.
         const double from = std::abs(range.min) > range.step * 1e14 ? 0.0 : range.min;
         const double steps = std::floor(((value - from) / range.step) + 0.5);
         const double per = std::round(1.0 / range.step);
@@ -573,7 +562,6 @@ double range_value(const Range& range, double value) {
 }
 
 double range_ratio(const Range& range) {
-    // Math::is_equal_approx: equal within 0.00001 of their size, or of 1 when smaller.
     const double tolerance = std::max(0.00001 * std::abs(range.max), 0.00001);
     if (range.max == range.min || std::abs(range.max - range.min) < tolerance) {
         return 1.0;
@@ -607,7 +595,6 @@ const LabelText* Layout::label(entt::entity entity) const {
 
 std::vector<Problem> check(const world::World& world, text::Fonts& fonts) {
     std::vector<Problem> problems = layout(world, fonts, settings(world).viewport).problems;
-    // Fonts and textures reported once each.
     std::map<std::string, std::string, std::less<>> font_errors;
     std::map<std::string, std::string, std::less<>> texture_errors;
     const auto cached = [](auto& cache, const std::string& key,
@@ -633,8 +620,6 @@ std::vector<Problem> check(const world::World& world, text::Fonts& fonts) {
     }
     std::ranges::sort(entities);
     check_buttons(world, problems);
-    // A SyntaxColors colors the TextArea on its entity, by color regions that keep to
-    // add_color_region's rules.
     std::vector<std::pair<std::string, entt::entity>> highlighters;
     for (const auto [entity, highlighter] : world.ecs().view<world::SyntaxColors>().each()) {
         if (!world.id_of(entity).empty()) {
@@ -662,7 +647,6 @@ std::vector<Problem> check(const world::World& world, text::Fonts& fonts) {
     check_code_edits(world, problems);
     for (const auto& [id, entity] : entities) {
         const auto& ecs = world.ecs();
-        // One container places the children; the first in control_classes' order.
         const std::array<std::pair<std::string_view, bool>, 7> containers{{
             {"StackBox", ecs.all_of<world::StackBox>(entity)},
             {"GridBox", ecs.all_of<world::GridBox>(entity)},
@@ -687,7 +671,6 @@ std::vector<Problem> check(const world::World& world, text::Fonts& fonts) {
                                            std::string(first) + " places its children"});
         }
 
-        // A language that isn't a BCP 47 tag picks no fonts for it.
         const auto check_language = [&](std::string_view type, const std::string& language) {
             if (!language.empty() && !text::is_language_code(language)) {
                 problems.push_back({.id = id,
@@ -799,7 +782,6 @@ std::vector<json::ValidationError> check_scene(const world::ComponentRegistry& c
                                                const json::Value& scene,
                                                const world::FileReader& reader) {
     std::vector<json::ValidationError> errors;
-    // The assets outlive the world, whose fonts hold handles to them.
     asset::Assets assets(asset::FileSource{
         .read = [&](std::string_view path) -> Result<std::string> {
             if (!reader) {
@@ -807,14 +789,13 @@ std::vector<json::ValidationError> check_scene(const world::ComponentRegistry& c
             }
             return reader(path);
         },
-        .stamp = [](std::string_view /*path*/) { return std::optional<asset::FileStamp>(); },
+        .stamp = [](std::string_view ) { return std::optional<asset::FileStamp>(); },
     });
     world::World world(components);
     world.set_file_reader(reader);
     if (!world::load_scene(world, scene)) {
         return errors;
     }
-    // The project's window and theme, when the scene is in one.
     Settings project;
     const auto project_file =
         reader ? reader("project.json") : Result<std::string>(make_error(ErrorCode::NotFound, ""));
@@ -838,7 +819,6 @@ std::vector<json::ValidationError> check_scene(const world::ComponentRegistry& c
         }
     }
     install(world, assets, project);
-    // The project's input actions, for buttons' shortcuts.
     input::Map actions = input::Map::with_defaults();
     if (const json::Value* map =
             parsed && parsed.value().is_object() ? parsed.value().find("input") : nullptr;
@@ -855,4 +835,4 @@ std::vector<json::ValidationError> check_scene(const world::ComponentRegistry& c
     return errors;
 }
 
-} // namespace slash::ui
+}

@@ -1,5 +1,3 @@
-// A character's anatomy: its body's parts' frames and the bones and muscles placed on them
-// (slash/world/flesh.hpp).
 #include "slash/world/flesh.hpp"
 
 #include <algorithm>
@@ -33,7 +31,6 @@ Vec3 lerp(Vec3 a, Vec3 b, real_t t) {
     return a + ((b - a) * t);
 }
 
-// v made square to axis, or fallback (made square too) where v lies along it.
 Vec3 square_to(Vec3 v, Vec3 axis, Vec3 fallback) {
     const Vec3 a = normalized(axis);
     Vec3 out = v - (a * dot(v, a));
@@ -66,10 +63,7 @@ std::size_t index_of(BodyPart part) {
     return static_cast<std::size_t>(part);
 }
 
-// ---- Muscles ----
 
-// Where a muscle's end is on a part: a share along it (0 at its head, 1 at its tail; past them
-// beyond), then out to its front by depths and out from the body's middle by widths.
 struct End {
     BodyPart part;
     float t;
@@ -84,8 +78,8 @@ struct MuscleSpec {
     End origin;
     End insertion;
     BodyPart rests_on;
-    float size; // its belly's thickness, a share of the larger of its part's depth and width
-    float wide; // its belly's width over its thickness
+    float size;
+    float wide;
 };
 
 using P = BodyPart;
@@ -316,8 +310,6 @@ constexpr std::array<MuscleSpec, 28> kMuscles{{
      2.0F},
 }};
 
-// How thick, as a share of the smaller of its depth and width, the bone a part's muscles rest
-// on is: limbs' long bones, the trunk's ribs and spine, the skull.
 real_t bone_share(BodyPart part) {
     switch (part) {
     case P::Head:
@@ -338,15 +330,12 @@ real_t bone_share(BodyPart part) {
     }
 }
 
-// The muscle's rings: seven from origin to insertion, the ends its tendons, its belly a
-// spindle, pushed out of the bone it rests on.
 std::vector<MuscleRing> muscle_rings(Vec3 from, Vec3 to, const PartFrame& rest, real_t thickness,
                                      real_t wide, Vec3 bone_a, Vec3 bone_b, real_t bone_radius) {
     constexpr int kRings = 7;
     std::vector<MuscleRing> rings;
     const Vec3 axis = normalized(to - from);
     const Vec3 middle = lerp(from, to, 0.5F);
-    // Its front faces away from the bone under its middle.
     const Vec3 span = bone_b - bone_a;
     const real_t along = std::clamp<real_t>(
         dot(middle - bone_a, span) / std::max<real_t>(dot(span, span), 0.000001F), 0.0F, 1.0F);
@@ -363,7 +352,6 @@ std::vector<MuscleRing> muscle_rings(Vec3 from, Vec3 to, const PartFrame& rest, 
         ring.v = v;
         ring.ru = thickness * profile;
         ring.rv = thickness * wide * profile;
-        // Out of the bone: its inner side no nearer the bone's axis than the bone's radius.
         if (k > 0 && k < kRings - 1) {
             const real_t at = std::clamp<real_t>(dot(ring.center - bone_a, span) /
                                                      std::max<real_t>(dot(span, span), 0.000001F),
@@ -385,7 +373,6 @@ Vec3 end_point(const PartFrame& f, const End& end, real_t out_sign) {
            (f.out * (end.o * out_sign * f.width));
 }
 
-// ---- Bones ----
 
 struct BoneMaker {
     const BodyFrames& frames;
@@ -412,7 +399,6 @@ struct BoneMaker {
         bone.pieces.push_back({.a = a, .b = b, .radius = radius});
     }
 
-    // A long bone of a limb: its shaft and its two ends a little thicker.
     void long_bone(std::string_view kind, const PartFrame& f, int side, real_t share,
                    real_t from = 0.03F, real_t to = 0.97F) {
         AnatomyBone& bone = add(kind, f, side);
@@ -489,8 +475,6 @@ struct BoneMaker {
                 for (int j = 0; j <= kArc; ++j) {
                     const Vec2f round =
                         cos_sin(static_cast<float>(kPi * static_cast<real_t>(j) / kArc));
-                    // From the spine behind, round the side, to the sternum in front, dropping
-                    // toward the front as ribs do.
                     const real_t front = -round.x * 0.85F;
                     const real_t across = round.y * spread * o;
                     const real_t drop = 0.06F * static_cast<real_t>(j) / kArc;
@@ -514,7 +498,6 @@ struct BoneMaker {
         AnatomyBone& bone = add("pelvis", *f, -1);
         const real_t r = 0.12F * std::min(f->depth, f->width);
         for (const real_t o : {-1.0F, 1.0F}) {
-            // The iliac crest, then down to the hip socket and round to the pubis.
             piece(bone, at(*f, 0.85F, -0.5F, 0.3F * o), at(*f, 0.95F, 0.1F, 0.85F * o), r);
             piece(bone, at(*f, 0.95F, 0.1F, 0.85F * o), at(*f, 0.1F, 0.1F, 0.6F * o), r);
             piece(bone, at(*f, 0.1F, 0.1F, 0.6F * o), at(*f, -0.1F, 0.7F, 0.1F * o), r * 0.8F);
@@ -541,8 +524,6 @@ struct BoneMaker {
                 long_bone("humerus", *f, side, 0.3F);
             }
             if (const PartFrame* f = frames.find(P::LowerArm, side); f != nullptr) {
-                // Each bone's pieces go on before the next is added: adding one can move the
-                // others, so a reference to one is good only until then.
                 const real_t r = 0.2F * std::min(f->depth, f->width);
                 AnatomyBone& radius = add("radius", *f, side);
                 piece(radius, at(*f, 0.04F, 0.3F, 0.35F), at(*f, 0.96F, 0.3F, 0.5F), r);
@@ -587,7 +568,7 @@ struct BoneMaker {
     }
 };
 
-} // namespace
+}
 
 bool is_sided(BodyPart part) {
     switch (part) {
@@ -648,7 +629,6 @@ BodyFrames body_frames_3d(const CharacterMeasures& m) {
     set(P::Jaw, 0,
         frame({0.0F, base + (hh * 0.42F), hr * 0.1F}, {0.0F, base + (hh * 0.12F), hr * 0.85F},
               front, left, hr * 0.3F, hr * 0.75F, "Jaw"));
-    // Arms hang 12 degrees out from straight down, as the skeleton's.
     const Vec2f hang = cos_sin(0.2094395F);
     const real_t c = hang.x;
     const real_t s = hang.y;
@@ -686,9 +666,6 @@ BodyFrames body_frames_3d(const CharacterMeasures& m) {
 }
 
 BodyFrames body_frames_2d(const CharacterMeasures& m) {
-    // The 3D frames seen from the side: the body faces +x with its right side toward whoever
-    // looks (+z), so a 3D point (x, y, z) is (z, y, -x). Limbs hang straight down from where
-    // the cut-out's bones are, as they do in it.
     const BodyFrames from = body_frames_3d(m);
     const auto turn = [](Vec3 v) { return Vec3{v.z, v.y, -v.x}; };
     BodyFrames out;
@@ -800,7 +777,6 @@ Anatomy make_anatomy(const CharacterRecipe& recipe, const BodyFrames& frames) {
     for (const MuscleSpec& spec : kMuscles) {
         const bool middle = !is_sided(spec.origin.part) && !is_sided(spec.insertion.part);
         for (const int side : {0, 1}) {
-            // A side view shows the near one of a pair in the middle of the body.
             if (frames.dimensions == 2 && middle && side == 0) {
                 continue;
             }
@@ -810,7 +786,6 @@ Anatomy make_anatomy(const CharacterRecipe& recipe, const BodyFrames& frames) {
             if (origin == nullptr || insertion == nullptr || rest == nullptr) {
                 continue;
             }
-            // A part in the middle's out is the body's left: a right muscle's is the other way.
             const auto sign_on = [&](BodyPart part) {
                 return !is_sided(part) && side == 1 && frames.dimensions == 3 ? -1.0F : 1.0F;
             };
@@ -843,4 +818,4 @@ Anatomy make_anatomy(const CharacterRecipe& recipe, const BodyFrames& frames) {
     return out;
 }
 
-} // namespace slash::world
+}

@@ -28,17 +28,9 @@
 #include <utility>
 #include <vector>
 
-// Checkpoints are project history snapshots (engine/history): each one's manifest has a
-// "checkpoint" block {"session", "n", "reason", "label", "line", "files", "removed", "entries"}, so
-// a session's checkpoints are the snapshots that name it. "files" and "removed" are the paths the
-// session wrote through history writers on any machine since its last checkpoint, and "entries"
-// is, per machine, the number of that machine's last log line then, where the next checkpoint's
-// files begin. The folders earlier versions kept in .slash/work/checkpoints/ are neither read nor
-// counted.
 namespace slash::command::work {
 namespace {
 
-// The most paths history.restore takes.
 constexpr std::size_t kMaxRestorePaths = 1000;
 
 std::string join(std::string_view root, std::string_view relative) {
@@ -54,7 +46,6 @@ std::string session_folder(std::string_view root, std::string_view session) {
     return join(join(root, kCheckpointsFolder), session);
 }
 
-// A path a checkpoint may hold: inside the project and outside .slash/.
 bool keepable(std::string_view path) {
     if (path.empty() || path.front() == '/' || path.find(':') != std::string_view::npos ||
         path.find('\\') != std::string_view::npos || path.starts_with(".slash/")) {
@@ -77,8 +68,6 @@ Error no_checkpoint(std::string_view session, std::int64_t n) {
                                                " has no checkpoint " + std::to_string(n));
 }
 
-// The project's history store when there is one to read: the history is on and its folder is
-// made. It is never made here. `off` says project.json turns the history off.
 struct Opened {
     std::unique_ptr<history::Store> store;
     bool off = false;
@@ -111,8 +100,6 @@ Result<Opened> open_store(std::string_view root) {
     return opened;
 }
 
-// The checkpoints of `session` among a store's snapshots, oldest first, read from the manifests
-// alone (checkpoints need no dropped worlds).
 Result<std::vector<Checkpoint>> checkpoints_in(const history::Store& store,
                                                std::string_view session) {
     const auto listed = history::list_snapshots(store, false);
@@ -144,8 +131,6 @@ const Checkpoint* find_number(const std::vector<Checkpoint>& all, std::int64_t n
     return found == all.end() ? nullptr : &*found;
 }
 
-// What the next checkpoint follows: the highest number kept and, per machine, the last log line
-// any checkpoint covered.
 struct Prior {
     std::int64_t n = 0;
     std::int64_t line = 0;
@@ -167,7 +152,6 @@ Prior prior_of(const std::vector<Checkpoint>& all) {
     return prior;
 }
 
-// The first eight or more digits of a snapshot's ID that no other snapshot's starts with.
 std::string short_snapshot_id(const history::Store& store, const std::string& id) {
     const auto listed = history::list_snapshots(store);
     if (!listed) {
@@ -181,34 +165,26 @@ std::string short_snapshot_id(const history::Store& store, const std::string& id
     return history::ShortIds(std::move(ids)).of(id);
 }
 
-// What a session's entries after those a checkpoint covered wrote, on every machine.
 struct Written {
-    // Paths whose last edit left a file, and paths whose last edit removed it.
     std::vector<std::string> files;
     std::vector<std::string> removed;
-    // Each machine's last line number.
     EntryCounts entries;
-    // The hash each path's last edit left it with; "" for a removal.
     std::map<std::string, std::string, std::less<>> last;
 };
 
-// One entry of a session's log, found while merging the machines' logs.
 struct Edit {
     std::string time;
     std::int64_t n = 0;
     const json::Value* files = nullptr;
-    // The last line of each other machine's log this entry's writer had seen when it wrote it.
     std::map<std::string, std::int64_t, std::less<>> seen;
 };
 
-// One machine's edits in log order, which is never reordered.
 struct MachineEdits {
     std::string machine;
     std::vector<Edit> edits;
     std::size_t next = 0;
 };
 
-// Whether every line of another machine this edit had seen is merged already.
 bool seen_merged(const Edit& edit, const std::vector<MachineEdits>& machines) {
     return std::ranges::all_of(edit.seen, [&](const auto& item) {
         const auto other = std::ranges::find(machines, item.first, &MachineEdits::machine);
@@ -217,11 +193,6 @@ bool seen_merged(const Edit& edit, const std::vector<MachineEdits>& machines) {
     });
 }
 
-// The session's writes, read from the logs of every writer of its ID, on any machine, and merged:
-// each machine's edits stay in log order, and the next one taken is the earliest by time among
-// those whose writer had seen only lines already merged (`seen`, so an edit made after seeing
-// another machine's comes after it whatever the clocks say), or, if none is ready, the earliest.
-// Outside edits a session's recorder found are no work of the session's, so they are left out.
 Result<Written> written_since(const history::Store& store, std::string_view session,
                               const EntryCounts& after) {
     const auto writers = store.writers();
@@ -245,9 +216,6 @@ Result<Written> written_since(const history::Store& store, std::string_view sess
         std::int64_t& last = written.entries[writer.machine];
         MachineEdits& mine = machines.emplace_back();
         mine.machine = writer.machine;
-        // What this writer had seen of the session's other machines so far. A line carries only
-        // the writers that moved since the line before (the first after a recorder opens carries
-        // them all), on any line, so every line is folded in, even those that wrote no file.
         std::map<std::string, std::int64_t, std::less<>> known;
         for (const json::Value& line : logs.back()) {
             if (!line.is_object()) {
@@ -258,7 +226,6 @@ Result<Written> written_since(const history::Store& store, std::string_view sess
                 continue;
             }
             last = std::max(last, n->as_int());
-            // The writers' keys are "machine/session": only this session's other machines count.
             if (const json::Value* seen = line.find("seen"); seen != nullptr && seen->is_object()) {
                 for (const auto& [key, seen_n] : seen->as_object()) {
                     const std::size_t slash = key.find('/');
@@ -320,10 +287,8 @@ Result<Written> written_since(const history::Store& store, std::string_view sess
     return written;
 }
 
-// The last line of each other writer ("machine/session") a writer had seen at one of its lines.
 using SeenLines = std::map<std::string, std::int64_t, std::less<>>;
 
-// An entry of any session that touched a path: when, by whom, what it had seen and what it left.
 struct Touch {
     std::string time;
     std::string writer;
@@ -333,8 +298,6 @@ struct Touch {
     bool restored = false;
 };
 
-// Whether `a` was written after `b`: a writer's own lines by their order, then by what either had
-// seen of the other's, and only when neither had seen the other by time, writer and line.
 bool written_after(const Touch& a, const Touch& b) {
     if (a.writer == b.writer) {
         return a.n > b.n;
@@ -348,9 +311,6 @@ bool written_after(const Touch& a, const Touch& b) {
     return std::tie(a.time, a.writer, a.n) > std::tie(b.time, b.writer, b.n);
 }
 
-// For each path whose latest entry of any session restored one of `snapshots`, the hash that
-// restore left it with. A later edit by anyone, even one leaving the same bytes, takes the path
-// out.
 Result<std::map<std::string, std::string, std::less<>>>
 left_by_restores(const history::Store& store, const std::set<std::string, std::less<>>& snapshots) {
     const auto writers = store.writers();
@@ -366,7 +326,6 @@ left_by_restores(const history::Store& store, const std::set<std::string, std::l
         std::string name = writer.machine;
         name += '/';
         name += writer.session;
-        // A line names only the writers that moved since the line before, so the view is carried.
         SeenLines known;
         for (const json::Value& line : lines.value()) {
             const json::Value* n = line.is_object() ? line.find("n") : nullptr;
@@ -436,9 +395,6 @@ Error history_off() {
     return make_error(ErrorCode::InvalidArgument, std::string(kHistoryOffMessage));
 }
 
-// Keeps the project as checkpoint `prior.n` + 1 of `journal_session`: a snapshot whose block
-// names the files that session wrote, on any machine, since the entries `prior` covers. With
-// `world`, the snapshot holds the session's world and a frame of it; without, the files alone.
 Result<Checkpoint> keep_checkpoint(Session& session, history::Recorder& recorder,
                                    std::string_view journal_session, const Prior& prior,
                                    std::string_view reason, std::string_view label,
@@ -474,7 +430,6 @@ Result<Checkpoint> keep_checkpoint(Session& session, history::Recorder& recorder
     input.client = session.history_client();
     input.extra = json::Object{{"checkpoint", json::Value(std::move(block))}};
     if (world) {
-        // A bare session's empty world would say nothing, so it is kept only when there is one.
         if (!session.scene_path().empty() || session.unsaved()) {
             input.world = history::SnapshotWorld{session.scene_path(), session.unsaved(),
                                                  session.save().scene};
@@ -491,7 +446,6 @@ Result<Checkpoint> keep_checkpoint(Session& session, history::Recorder& recorder
     return checkpoint;
 }
 
-// A failed command's reply as an engine error.
 Error error_of(const Reply& reply, std::string_view note = {}) {
     ErrorCode kind = ErrorCode::InvalidArgument;
     if (reply.code == code::kConflict) {
@@ -506,7 +460,6 @@ Error error_of(const Reply& reply, std::string_view note = {}) {
     return make_error(kind, std::move(message));
 }
 
-// A path's hash now: "" when there is no such file.
 Result<std::string> hash_now(Session& session, const std::string& path) {
     auto text = session.read_project_file(path);
     if (!text) {
@@ -519,10 +472,9 @@ Result<std::string> hash_now(Session& session, const std::string& path) {
     return sha256_hex(*content);
 }
 
-// The most paths a restore's reply lists.
 constexpr std::size_t kShownPaths = 50;
 
-} // namespace
+}
 
 json::Value Checkpoint::to_json() const {
     json::Value value;
@@ -758,7 +710,6 @@ Result<json::Value> restore_checkpoint(Session& session, std::string_view journa
         return no_checkpoint(journal_session, n);
     }
 
-    // The files the session wrote, on any machine, in any of its entries.
     const auto written = written_since(recorder->store(), journal_session, {});
     if (!written) {
         return written.error();
@@ -783,10 +734,6 @@ Result<json::Value> restore_checkpoint(Session& session, std::string_view journa
                               " files, more than a restore takes at once");
     }
 
-    // Paths someone else changed since the session last wrote them are put back as the session
-    // had them; the reply says which. A path whose bytes already are the checkpoint's is not
-    // written, and one a restore of the session's own checkpoints left, untouched since, is no
-    // one's edit.
     history::SnapshotInfo found_info;
     found_info.id = found->snapshot;
     const auto manifest = history::load_snapshot(recorder->store(), found_info);
@@ -828,14 +775,12 @@ Result<json::Value> restore_checkpoint(Session& session, std::string_view journa
     json::Object params;
     params["snapshot"] = found->snapshot;
     params["paths"] = json::Array(wanted.begin(), wanted.end());
-    // Tried first, so a restore that can't happen keeps no checkpoint.
     json::Value trial = params;
     trial["dry_run"] = true;
     if (const Reply tried = session.call("history.restore", trial); !tried.ok) {
         return error_of(tried);
     }
 
-    // The project as it is now, kept so the restore can be undone.
     const Prior prior = prior_of(set.value().list);
     auto kept_now =
         keep_checkpoint(session, *recorder, journal_session, prior, "restore",
@@ -893,7 +838,6 @@ Result<Checkpoint> take_checkpoint(Session& session, std::string_view reason,
         return history_off();
     }
     journal->flush();
-    // The journal remembers the last it kept, so only the first lists the store.
     Prior prior;
     if (const auto& last = journal->last_checkpoint(); last.has_value()) {
         prior.n = last->n;
@@ -928,11 +872,10 @@ void remove_checkpoints(std::string_view project_root, std::string_view session)
             folders.insert(name.substr(0, slash));
         }
     }
-    // Deepest first, so each is empty when removed.
     for (const std::string& name : folders) {
         (void)platform::remove_file(join(folder, name));
     }
     (void)platform::remove_file(folder);
 }
 
-} // namespace slash::command::work
+}

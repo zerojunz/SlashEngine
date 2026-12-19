@@ -1,7 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
-// Projections, the mesh shader's uniforms and its CPU twin (shade_mesh), which follows
-// shaders/mesh.hlsl line for line in float math. pow is exp(y * ln(x)) through core/math, so the
-// software device's meshes are the same pixels on every machine.
 
 #include "checks.hpp"
 #include "decal.hpp"
@@ -73,7 +69,6 @@ Float3 normalize(const Float3& a) {
 using detail::lerp;
 using detail::lerp3;
 
-// x to the power y for x of 0 or more, the same bits on every platform.
 float power(float x, float y) {
     if (!(x > 0.0F)) {
         return 0.0F;
@@ -86,7 +81,6 @@ float smoothstep(float edge0, float edge1, float x) {
     return t * t * (3.0F - (2.0F * t));
 }
 
-// fog_process in shaders/mesh.hlsl: the fog's color at a point and how much of it covers it.
 Float4 fog_process(const detail::MeshSceneUniforms& scene, const Float3& world) {
     const Float3 to_point = sub(world, {scene.camera[0], scene.camera[1], scene.camera[2]});
     const float distance = length(to_point);
@@ -121,7 +115,6 @@ Float4 fog_process(const detail::MeshSceneUniforms& scene, const Float3& world) 
     return {color[0], color[1], color[2], amount};
 }
 
-// The matrix times a point or direction (w 1 or 0), column-major.
 Float4 transform(const Mat4& m, const Float4& v) {
     Float4 out{};
     for (std::size_t row = 0; row < 4; ++row) {
@@ -131,13 +124,11 @@ Float4 transform(const Mat4& m, const Float4& v) {
     return out;
 }
 
-// The upper 3x3 of the matrix times a direction, as HLSL's (float3x3) cast.
 Float3 transform3(const Mat4& m, const Float3& v) {
     const Float4 out = transform(m, {v[0], v[1], v[2], 0.0F});
     return {out[0], out[1], out[2]};
 }
 
-// shaders/mesh.hlsl's helpers.
 float schlick_fresnel(float u) {
     const float m = 1.0F - u;
     const float m2 = m * m;
@@ -169,9 +160,6 @@ float v_ggx_anisotropic(float alpha_x, float alpha_y, float t_dot_v, float t_dot
     return std::clamp(0.5F / (lambda_v + lambda_l), 0.0F, 1.0F);
 }
 
-// shaders/mesh.hlsl's Layers: Surface3D's rim, clearcoat and anisotropy (0 where they
-// are off), with the albedo the rim is tinted toward, the geometry's normal the clearcoat takes
-// and the tangent and binormal the highlight stretches along.
 struct Layers {
     float rim = 0.0F;
     float rim_tint = 0.0F;
@@ -182,8 +170,6 @@ struct Layers {
     Float3 geometry{};
     Float3 tangent{};
     Float3 binormal{};
-    // The clustered renderer's transmittance: on, through skin's profile, its color (alpha times
-    // the subsurface strength and the light's attenuation), depth and boost.
     bool transmittance = false;
     bool skin = false;
     Float4 transmittance_color{};
@@ -191,7 +177,6 @@ struct Layers {
     float transmittance_boost = 0.0F;
 };
 
-// The light a pixel gets, summed over the lights.
 struct LightSum {
     Float3 diffuse{};
     Float3 specular{};
@@ -205,7 +190,6 @@ void light_compute(const Float3& n, const Float3& l, const Float3& v, const Floa
     const float c_n_dot_l = std::max(n_dot_l, 0.0F);
     const float c_n_dot_v = std::max(dot3(n, v), 1e-4F);
     if (layers.transmittance) {
-        // Light through the mesh, by how deep the pixel is, onto its side facing away.
         const float d = 8.25F / layers.transmittance_depth * std::abs(transmittance_z);
         const float dd = -d * d;
         Float3 through{};
@@ -317,8 +301,6 @@ Float4 channel_vector(TextureChannel channel) {
     return {0.3333333F, 0.3333333F, 0.3333333F, 0.0F};
 }
 
-// smoothstep, written out, since its result is undefined for edges in falling order (the fade's)
-// in some shading languages.
 float smooth(float edge0, float edge1, float x) {
     if (edge0 == edge1) {
         return x < edge0 ? 0.0F : 1.0F;
@@ -327,9 +309,6 @@ float smooth(float edge0, float edge1, float x) {
     return t * t * (3.0F - (2.0F * t));
 }
 
-// sample_shadow in shaders/mesh.hlsl: the shadow at a point through a matrix into an atlas, from 1,
-// 5 or 13 samples a texel apart; each sample's coordinate kept within clamp's low and high corners
-// when it is given.
 float filter_shadow(const detail::ShadowAtlas& atlas, float u, float v, float reference,
                     float texel, float taps, const Float4* clamp) {
     const auto tap = [&](float du, float dv) {
@@ -344,7 +323,6 @@ float filter_shadow(const detail::ShadowAtlas& atlas, float u, float v, float re
     float sum = tap(0.0F, 0.0F);
     if (taps > 12.0F) {
         sum += tap(2.0F, 0.0F) + tap(-2.0F, 0.0F) + tap(0.0F, 2.0F) + tap(0.0F, -2.0F);
-        // It stops early where the far samples agree.
         if (sum <= 0.000001F) {
             return 0.0F;
         }
@@ -369,13 +347,10 @@ float sample_shadow(const detail::ShadowAtlas& atlas, const Mat4& matrix, const 
                          texel, taps, clamp);
 }
 
-// Whether a directional light's slot is the virtual one.
 bool is_virtual(const detail::MeshShadowUniforms& u, std::size_t slot) {
     return u.virtual_shadow[0] == static_cast<float>(slot + 1);
 }
 
-// directional_shadow in shaders/mesh.hlsl: a directional light's shadow at a pixel, its cascade
-// picked by view depth.
 float directional_shadow(const detail::MeshMaps& maps, std::size_t slot, const Float3& world,
                          const Float3& normal, const Float3& toward_light) {
     const detail::MeshShadowUniforms& u = *maps.uniforms;
@@ -391,7 +366,6 @@ float directional_shadow(const detail::MeshMaps& maps, std::size_t slot, const F
     const float depth_z = -view_z;
     float shadow = 1.0F;
     if (is_virtual(u, slot)) {
-        // Lit where no drawn page holds the point.
         if (const auto hit = detail::virtual_shadow_at(u, slot, world, base_bias)) {
             shadow = filter_shadow(maps.directional, hit->u, hit->v, hit->reference, s.options[1],
                                    u.filters[0], &hit->clamp);
@@ -413,7 +387,6 @@ float directional_shadow(const detail::MeshMaps& maps, std::size_t slot, const F
     return lerp(1.0F, shadow, s.params[2]);
 }
 
-// The cube face of an omni light's shadow map that a point falls on.
 std::size_t omni_face(const detail::MeshPositionalShadowUniforms& s, const Float3& p) {
     const Float4 local = transform(s.light, {p[0], p[1], p[2], 1.0F});
     const float ax = std::abs(local[0]);
@@ -428,8 +401,6 @@ std::size_t omni_face(const detail::MeshPositionalShadowUniforms& s, const Float
     return local[2] > 0.0F ? 4 : 5;
 }
 
-// positional_shadow in shaders/mesh.hlsl: an omni or spot light's shadow at a pixel, through
-// the cube face its ray from the light leaves by for an omni light.
 float positional_shadow(const detail::MeshMaps& maps, std::size_t slot, const Float3& world,
                         const Float3& normal) {
     const detail::MeshShadowUniforms& u = *maps.uniforms;
@@ -442,15 +413,13 @@ float positional_shadow(const detail::MeshMaps& maps, std::size_t slot, const Fl
     float taps = u.filters[1];
     if (s.params[3] > 1.5F) {
         face = omni_face(s, point);
-        taps = 1.0F; // an omni light's cube is sampled once
+        taps = 1.0F;
     }
     const float shadow = sample_shadow(maps.positional, s.faces.at(face), point, s.params[2], taps,
                                        &s.rects.at(face));
     return lerp(1.0F, shadow, s.params[1]);
 }
 
-// shadow_thickness in shaders/mesh.hlsl: how deep a pixel is in its mesh as a light's shadow map
-// sees it, in world units, for the transmittance; fallback where the light casts no shadow.
 float shadow_thickness(const detail::MeshMaps& maps, bool directional, std::size_t slot,
                        const Float3& world, const Float3& normal, const Float3& geometry,
                        float fallback) {
@@ -468,7 +437,6 @@ float shadow_thickness(const detail::MeshMaps& maps, bool directional, std::size
             ++cascade;
         }
         if (is_virtual(u, slot)) {
-            // Measured in the level that holds the point.
             const auto hit = detail::virtual_shadow_at(u, slot, world, {0.0F, 0.0F, 0.0F});
             if (!hit) {
                 return fallback;
@@ -500,7 +468,6 @@ float shadow_thickness(const detail::MeshMaps& maps, bool directional, std::size
     const Float4& rect = s.rects.at(face);
     const float caster = maps.positional.depth(std::clamp(at[0] / at[3], rect[0], rect[2]),
                                                std::clamp(at[1] / at[3], rect[1], rect[3]));
-    // A perspective map's depth is a + b / w along a ray from the light, w the view depth.
     const Float3 row2{m[2], m[6], m[10]};
     const Float3 row3{m[3], m[7], m[11]};
     const float a = dot3(row2, row3) / dot3(row3, row3);
@@ -508,8 +475,6 @@ float shadow_thickness(const detail::MeshMaps& maps, bool directional, std::size
     return at[3] - (b / (caster - a));
 }
 
-// What terrain shading gives a pixel, as the Terrain3D plugin's Classic4 shader: the ground's
-// albedo (linear), roughness, and normal and the terrain's own normal, in the mesh's space.
 struct TerrainTexel {
     Float3 albedo{};
     float roughness = 1.0F;
@@ -517,8 +482,6 @@ struct TerrainTexel {
     Float3 shape{0.0F, 1.0F, 0.0F};
 };
 
-// get_depth_blended_weights in Terrain3D's shader: the splat map's weights, sharpened where one
-// layer's bump stands above the others.
 Float4 depth_blended_weights(const Float4& splat, const Float4& bumps) {
     constexpr float kDh = 0.2F;
     Float4 h{};
@@ -546,7 +509,6 @@ TerrainTexel terrain_texel(const detail::MeshSurfaceUniforms& surface,
     const Float3 tint = xyz(texels[0]);
     const Float4& mapped = texels[2];
     if ((flags & detail::kMeshTerrainVirtual) != 0) {
-        // A virtual texture's tile: the ground baked, tint and decals and all.
         const Float4& ground = texels[3];
         const Float4& nr = texels[7];
         TerrainTexel out;
@@ -567,7 +529,6 @@ TerrainTexel terrain_texel(const detail::MeshSurfaceUniforms& surface,
     Float4 roughness{};
     for (std::size_t i = 0; i < 4; ++i) {
         const Float4& albedo_bump = texels.at(3 + i);
-        // A layer without a normal_roughness texture is flat, with roughness 1.
         const Float4 normal_roughness = (flags & (detail::kMeshTerrainNormals << i)) != 0
                                             ? texels.at(7 + i)
                                             : Float4{0.5F, 0.5F, 1.0F, 1.0F};
@@ -575,14 +536,12 @@ TerrainTexel terrain_texel(const detail::MeshSurfaceUniforms& surface,
                            lerp3({1.0F, 1.0F, 1.0F}, tint, surface.terrain_opacity.at(i)));
         bumps.at(i) = albedo_bump[3];
         roughness.at(i) = normal_roughness[3];
-        // unpack_normal: OpenGL style, its green along the terrain's -Z and blue its +Y.
         normals.at(i) = {(normal_roughness[0] * 2.0F) - 1.0F, (normal_roughness[2] * 2.0F) - 1.0F,
                          -((normal_roughness[1] * 2.0F) - 1.0F)};
     }
     const Float4 weights = (flags & detail::kMeshTerrainDepthBlending) != 0
                                ? depth_blended_weights(splat, bumps)
                                : splat;
-    // Splat weights that are all 0 leave the ground black rather than undefined.
     const float sum = std::max(weights[0] + weights[1] + weights[2] + weights[3], 1.0e-6F);
     TerrainTexel out;
     out.albedo = {};
@@ -600,14 +559,12 @@ TerrainTexel terrain_texel(const detail::MeshSurfaceUniforms& surface,
     return out;
 }
 
-// A direction in the mesh's space, in the world through the pixel's tangent frame: a terrain's
-// vertices have the normal +Y and the tangent +X, so its binormal is -Z.
 Float3 frame_direction(const detail::MeshPixel& pixel, const Float3& v) {
     return normalize(add(add(scale(pixel.tangent, v[0]), scale(pixel.normal, v[1])),
                          scale(pixel.binormal, -v[2])));
 }
 
-} // namespace
+}
 
 std::array<float, 16> perspective(float fov_y, float aspect, float near, float far) {
     const Vec2f turn = slash::cos_sin(fov_y * (kPi / 180.0F) * 0.5F);
@@ -648,7 +605,6 @@ std::array<float, 16> orthogonal(float size, float aspect, float near, float far
 
 std::array<float, 16> look_at(const std::array<float, 3>& eye, const std::array<float, 3>& target,
                               const std::array<float, 3>& up) {
-    // Basis::looking_at: the camera's z points away from the target.
     const Float3 z = normalize(sub(eye, target));
     const Float3 x = normalize(cross(up, z));
     const Float3 y = cross(z, x);
@@ -665,7 +621,6 @@ std::array<float, 16> look_at(const std::array<float, 3>& eye, const std::array<
 }
 
 std::optional<RenderMethod> parse_render_method(std::string_view name) {
-    // The names project files used before the methods took their own.
     if (name == "forward_plus") {
         return RenderMethod::ForwardPlus;
     }
@@ -750,7 +705,7 @@ std::array<float, 16> Scene3D::perspective_default() {
     return perspective(75.0F, 1.0F, 0.05F, 4000.0F);
 }
 
-} // namespace slash::render
+}
 
 namespace slash::render::detail {
 
@@ -775,8 +730,6 @@ MeshInstanceUniforms mesh_instance_uniforms(const Mat4& transform, const Materia
     MeshInstanceUniforms out;
     out.model = transform;
     out.previous_model = previous;
-    // The cofactors of the upper 3x3 are its inverse transpose times its determinant, whose sign
-    // keeps a mirrored mesh's normals pointing out; the shader normalizes them.
     const auto a = [&](std::size_t row, std::size_t column) {
         return transform.at((column * 4) + row);
     };
@@ -899,8 +852,6 @@ SpatialUniforms spatial_uniforms(const Mat4& view, const Mat4& projection,
     out.projection = projection;
     out.inv_projection = to_floats(inverse_matrix(projection));
     out.viewport = {static_cast<float>(width), static_cast<float>(height), 0.0F, 0.0F};
-    // The instance's normal model is the cofactors, signed by the determinant; MODEL_NORMAL_MATRIX
-    // is the inverse transpose, the cofactors over the determinant.
     const Mat4& m = instance.model;
     const float determinant = (m[0] * ((m[5] * m[10]) - (m[9] * m[6]))) -
                               (m[4] * ((m[1] * m[10]) - (m[9] * m[2]))) +
@@ -976,13 +927,11 @@ MeshSurfaceUniforms mesh_surface_uniforms(const Material3D& material, std::uint3
             out.voxel_gis.at(i) = voxel_gi_uniforms(gi.probes.at(i));
         }
     }
-    // The rim, clearcoat and anisotropy take the lanes the lightmap and VoxelGIs leave.
     out.lightmap[2] = std::max(material.rim, 0.0F);
     out.lightmap[3] = material.rim_tint;
     out.voxel_gi[1] = std::max(material.clearcoat, 0.0F);
     out.voxel_gi[2] = material.clearcoat_roughness;
     out.voxel_gi[3] = std::clamp(material.anisotropy, -1.0F, 1.0F);
-    // Subsurface scattering, below 0 through skin's profile, and its transmittance.
     const float strength = std::clamp(material.subsurface, 0.0F, 1.0F);
     out.subsurface = {material.subsurface_skin ? -strength : strength,
                       std::max(material.transmittance_depth, 0.001F), material.transmittance_boost,
@@ -991,19 +940,13 @@ MeshSurfaceUniforms mesh_surface_uniforms(const Material3D& material, std::uint3
                          srgb_to_linear_exact(material.transmittance_color[1]),
                          srgb_to_linear_exact(material.transmittance_color[2]),
                          material.transmittance_color[3]};
-    // A game's spatial shader cuts its pixels by its own ALPHA_SCISSOR_THRESHOLD, in its shadows
-    // too (shadow.hlsl's GAME_SHADER), so the threshold here cuts nothing.
     float threshold = material.shader != ShaderId::None ? 0.0F : material.alpha_scissor_threshold;
     if (material.transparency == Transparency::AlphaHash && material.shader == ShaderId::None) {
-        // Cut as alpha scissor is, at a threshold hashed from the place on the mesh, whose grain
-        // takes the scissor's lane.
         flags |= kMeshAlphaScissor | kMeshAlphaHash;
         threshold = std::max(material.alpha_hash_scale, 1e-6F);
     }
     std::uint32_t terrain = 0;
     if (material.terrain.enabled) {
-        // The color map's alpha cuts holes, in the mesh and its shadows, as Terrain3D's shader
-        // discards pixels under 0.5. The emission and normal textures' slots hold ground layers.
         flags |= kMeshAlphaScissor | kMeshHasAlpha;
         flags &= ~(kMeshEmissionTexture | kMeshNormalMap | kMeshAlphaHash);
         threshold = 0.5F;
@@ -1034,8 +977,6 @@ MeshSurfaceUniforms mesh_surface_uniforms(const Material3D& material, std::uint3
 }
 
 Float3 camera_place(const Mat4& c) {
-    // -R^T t for its rotation R and translation t, scaled back by the rows' lengths for a camera
-    // matrix that scales.
     Float3 place{};
     for (std::size_t row = 0; row < 3; ++row) {
         const Float3 axis{c.at(row), c.at(4 + row), c.at(8 + row)};
@@ -1079,7 +1020,6 @@ MeshSceneUniforms mesh_scene_uniforms(const Scene3D& scene) {
                          srgb_to_linear_exact(fog.light_color[2]) * fog.light_energy,
                          fog.depth ? 2.0F : 1.0F};
         out.fog = {fog.density, fog.sun_scatter, fog.height, fog.height_density};
-        // Depth fog ends at the far plane when its end is 0 or less, and begins before it ends.
         const float far = far_plane(scene.projection);
         const float end = fog.depth_end > 0.0F ? fog.depth_end : far;
         out.fog_depth = {std::min(fog.depth_begin, end - 0.001F), end, fog.depth_curve, 0.0F};
@@ -1092,8 +1032,6 @@ MeshSceneUniforms mesh_scene_uniforms(const Scene3D& scene) {
         out.sky_rows = {Float4{o[0], o[4], o[8], 0.0F}, Float4{o[1], o[5], o[9], 0.0F},
                         Float4{o[2], o[6], o[10], 0.0F}};
     }
-    // Every pixel takes these lights; the clustered renderer's omni and spot lights are in its
-    // clusters.
     const std::vector<int> slots = shadow_slots(scene);
     const std::vector<int> rays = ray_shadow_slots(scene);
     std::size_t count = 0;
@@ -1115,7 +1053,7 @@ MeshLightUniforms mesh_light_uniforms(const Light3D& light, int shadow_slot, int
     Float3 direction = normalize(light.direction);
     float type = 0.0F;
     if (light.type == LightType::Directional) {
-        direction = scale(direction, -1.0F); // toward the light
+        direction = scale(direction, -1.0F);
     } else {
         type = light.type == LightType::Omni ? 1.0F : 2.0F;
     }
@@ -1175,7 +1113,7 @@ Result<void> check_vertices(std::span<const Vertex3D> vertices) {
     return {};
 }
 
-} // namespace
+}
 
 Result<void> check_mesh(std::span<const Vertex3D> vertices, std::span<const std::uint32_t> indices,
                         std::span<const std::span<const std::uint32_t>> lods) {
@@ -1442,7 +1380,6 @@ Float4 sample_linear(const FloatImage& image, std::array<float, 2> uv) {
         const std::size_t at = ((row * image.width) + column) * 4;
         return Float4{image.rgba[at], image.rgba[at + 1], image.rgba[at + 2], image.rgba[at + 3]};
     };
-    // Texel centers are at half-texel coordinates, as on the GPU.
     const float x = (uv[0] * static_cast<float>(image.width)) - 0.5F;
     const float y = (uv[1] * static_cast<float>(image.height)) - 0.5F;
     const float x0 = std::floor(x);
@@ -1468,7 +1405,6 @@ Float3 lightmap_light(const MeshSurfaceUniforms& surface, const FloatImage& imag
                       std::array<float, 2> uv) {
     Float3 light{};
     if (surface.lightmap[1] != 0.0F && image.width > 0 && image.height > 0) {
-        // A cubic B-spline as four bilinear taps.
         const auto w0 = [](float a) {
             return (1.0F / 6.0F) * ((a * ((a * (-a + 3.0F)) - 3.0F)) + 1.0F);
         };
@@ -1512,7 +1448,6 @@ Float3 capture_light(const MeshSurfaceUniforms& surface, const Float3& n) {
     const std::array<Float4, 9>& c = surface.capture;
     Float3 out{};
     for (std::size_t i = 0; i < 3; ++i) {
-        // In the shader's order.
         float sum = 0.886227F * c[0].at(i);
         sum += 1.023327F * c[1].at(i) * n[1];
         sum += 1.023327F * c[2].at(i) * n[2];
@@ -1538,7 +1473,6 @@ std::uint32_t range_mask(std::uint32_t word, std::uint32_t first, std::uint32_t 
     return below_high & ~below_low;
 }
 
-// mesh.hlsl's alpha_hash_value: PCG3D of the cell's whole numbers, 0 to 1.
 float alpha_hash_value(const Float3& cell) {
     constexpr float kLimit = 1073741824.0F;
     std::array<std::uint32_t, 3> v{};
@@ -1564,13 +1498,11 @@ float alpha_hash_value(const Float3& cell) {
 float alpha_hash_threshold(const Float3& position, const Float3& dx, const Float3& dy,
                            float hash_scale) {
     const float delta_max = std::max(length(dx), length(dy));
-    // log2(1 / (hash_scale * delta_max)), its whole part exact from the float's exponent and its
-    // fraction through core/math's ln, the same on every machine.
     const float scaled = hash_scale * delta_max;
     float level = 64.0F;
     if (scaled > 0.0F && std::isfinite(scaled)) {
         int exponent = 0;
-        const float mantissa = std::frexp(scaled, &exponent); // scaled = mantissa * 2^exponent
+        const float mantissa = std::frexp(scaled, &exponent);
         level = static_cast<float>(-exponent) - (slash::ln(mantissa) / std::numbers::ln2_v<float>);
     } else if (std::isinf(scaled)) {
         level = -64.0F;
@@ -1600,8 +1532,6 @@ float alpha_hash_threshold(const Float3& position, const Float3& dx, const Float
 
 namespace {
 
-// The clustered loop of lit_color in shaders/mesh.hlsl: each of the pixel's tile's lights within
-// its slice's range, nearest first.
 template <typename AddLight>
 void add_cluster_lights(const LightClusters& clusters, const MeshShadowUniforms& shadows,
                         const MeshPixel& pixel, const AddLight& add_light) {
@@ -1628,8 +1558,6 @@ void add_cluster_lights(const LightClusters& clusters, const MeshShadowUniforms&
     }
 }
 
-// What fs_main works out before it lights a pixel: its albedo, linear, and alpha, its metallic and
-// roughness, and its shading normal.
 struct SurfacePixel {
     Float3 base{};
     float alpha = 1.0F;
@@ -1640,13 +1568,10 @@ struct SurfacePixel {
     TerrainTexel ground;
 };
 
-// The surface at a pixel, or nullopt where the alpha scissor discards it.
 std::optional<SurfacePixel> surface_pixel(const MeshSurfaceUniforms& surface,
                                           const MeshPixel& pixel) {
     const std::uint32_t flags = surface.options[0];
     if (pixel.game) {
-        // A game's spatial shader gave it, as mesh.hlsl's GAME_SHADER: its alpha cut by its
-        // ALPHA_SCISSOR_THRESHOLD.
         const GameSurface& game = *pixel.game;
         SurfacePixel out;
         out.alpha = (flags & kMeshHasAlpha) != 0 ? game.albedo[3] : 1.0F;
@@ -1716,7 +1641,7 @@ std::optional<SurfacePixel> surface_pixel(const MeshSurfaceUniforms& surface,
     return out;
 }
 
-} // namespace
+}
 
 std::optional<PathSurface> path_surface(const MeshSurfaceUniforms& surface,
                                         const MeshPixel& pixel) {
@@ -1751,7 +1676,6 @@ LightResponse light_response(const Float3& n, const Float3& l, const Float3& v,
     return {.diffuse = sum.diffuse, .specular = sum.specular};
 }
 
-// A spot light's falloff toward the edge of its cone, for the unit vector toward the light.
 float spot_cone(const MeshLightUniforms& light, const Float3& toward) {
     const float cone = light.params[1];
     const float scos = std::max(
@@ -1821,13 +1745,9 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
         return std::nullopt;
     }
     float alpha = found->alpha;
-    // Fogged unless the material disables it, then linear for the clustered renderer, or times the
-    // exposure, tonemapped unless the post pass does it, and as sRGB.
     const auto finish = [&](Float3 lit) {
         const bool fog_on = (flags & kMeshDisableFog) == 0;
         if (scene.volumetric_fog[0] != 0.0F && fog_on && maps.uniforms != nullptr) {
-            // The clustered renderer's volumetric fog: the plain fog as the light it adds and how
-            // much it lets through, seen through the volumetric fog in front.
             Float4 fog{0.0F, 0.0F, 0.0F, 1.0F};
             if (scene.fog_color[3] != 0.0F) {
                 const Float4 plain = fog_process(scene, pixel.world);
@@ -1877,11 +1797,8 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
         }
         emitted = scale(srgb_to_linear(emitted), surface.emission[3]);
     }
-    // Shadows offset the point they sample along the vertex normal; a terrain's along its shape's.
     const Float3 geometry =
         terrain ? frame_direction(pixel, ground.shape) : normalize(pixel.normal);
-    // The clustered renderer's decals change the surface before it is lit, with the vertex normal
-    // turned to the pixel's side.
     DecalSurface decaled{.base = found->base,
                          .normal = found->normal,
                          .ao = pixel.game ? pixel.game->material[3] : 1.0F,
@@ -1906,9 +1823,6 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
     const float roughness = decaled.roughness;
     const Float3& normal = decaled.normal;
     emitted = decaled.emitted;
-    // SSAO: the frame's occlusion at the pixel darkens the opaque meshes' ambient light, with the
-    // decals' ambient occlusion, and their direct light by its light affect times its AO channel
-    // affect. A game's shader starts them at its AO and AO_LIGHT_AFFECT.
     float ao = decaled.ao;
     float ao_light_affect = pixel.game ? pixel.game->emission[3] : 0.0F;
     const bool opaque = (flags & kMeshHasAlpha) == 0 || (flags & kMeshAlphaScissor) != 0;
@@ -1918,9 +1832,7 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
             (std::max(ao_light_affect, scene.ssao[1]) - ao_light_affect) * scene.ssao[2];
     }
     const float ao_direct = 1.0F + ((ao - 1.0F) * ao_light_affect);
-    // An opaque pixel of a frame with ray-traced shadows takes its lights' from them.
     const bool traced = scene.screen[2] != 0.0F && opaque && !maps.ray_shadows.empty();
-    // Its SSR (alpha below 0 for none) goes over their reflections of the sky.
     Float4 ssr{0.0F, 0.0F, 0.0F, -1.0F};
     if (scene.ssao[3] != 0.0F && opaque && !maps.ssr.empty()) {
         const std::size_t at = ((std::size_t{pixel.y} * maps.ao_width) + pixel.x) * 4;
@@ -1933,8 +1845,6 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
     const float dielectric = 0.16F * specular * specular;
     const Float3 f0 = lerp3({dielectric, dielectric, dielectric}, base, metallic);
 
-    // material_layers in shaders/mesh.hlsl: an anisotropic highlight runs along the default flow
-    // map, the tangent turned by its (1, 128 / 255) texel.
     Layers layers{
         .rim = surface.lightmap[2],
         .rim_tint = surface.lightmap[3],
@@ -1964,12 +1874,8 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
     }
 
     LightSum light_sum;
-    // A game's light() lights the pixel in place of light_compute, from the ALPHA its fragment()
-    // gave, which it may change; it may also discard the pixel.
     float light_alpha = pixel.game ? pixel.game->albedo[3] : alpha;
     bool discarded = false;
-    // The rim and the transmittance fade with distance (rim_fade) but not in shadow; the
-    // transmittance takes the depth the light's shadow map in slot sees (-1 for none).
     const auto compute = [&](const Float3& toward, const Float3& light_color, float attenuation,
                              float specular_amount, bool directional, float rim_fade, float slot) {
         if (!pixel.game_light) {
@@ -2003,15 +1909,12 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
                                        .roughness = roughness},
                                       light_sum.diffuse, light_sum.specular, light_alpha);
     };
-    // add_light in shaders/mesh.hlsl.
     const bool lightmapped = (flags & kMeshLightmap) != 0;
     const bool captured = (flags & kMeshLightmapCapture) != 0;
     const auto add_light = [&](const MeshLightUniforms& light) {
         if ((static_cast<std::uint32_t>(light.params[3]) & surface.options[2]) == 0) {
             return;
         }
-        // shadow[1] holds 1 for a baked light, plus twice its projector's place after the decals. A
-        // baked light's light is in the lightmap already, so such lights are skipped.
         const auto light_bits = static_cast<std::uint32_t>(light.shadow[1]);
         if ((light_bits & 1U) != 0 && lightmapped) {
             return;
@@ -2062,8 +1965,6 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
         add_light(scene.lights.at(i));
     }
     if (!maps.restir.empty() && maps.clusters != nullptr) {
-        // ReSTIR's reservoirs light the pixel in place of its cluster's omni and spot lights,
-        // each light weighed by its reservoir and what its shadow ray found.
         const std::size_t at =
             ((std::size_t{pixel.y} * maps.ao_width) + pixel.x) * maps.restir_samples * 2;
         for (std::size_t s = 0; s < maps.restir_samples; ++s) {
@@ -2077,7 +1978,7 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
             for (std::size_t c = 0; c < 3; ++c) {
                 light.color.at(c) *= weight;
             }
-            light.shadow[0] = -1.0F; // its shadow ray stands in for the shadow map
+            light.shadow[0] = -1.0F;
             light.shadow[3] = 0.0F;
             add_light(light);
         }
@@ -2091,10 +1992,6 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
         alpha = light_alpha;
     }
 
-    // Light from the sky's radiance: reflections by roughness and ambient light by the normal, then
-    // specular occlusion and Lazarov's environment BRDF. A lightmapped pixel's ambient light is its
-    // lightmap's, and a captured one's its light probes', either standing in for the scene's and
-    // the probes'.
     auto ambient_light = Float3{scene.ambient[0], scene.ambient[1], scene.ambient[2]};
     if (lightmapped) {
         ambient_light = pixel.lightmap;
@@ -2108,7 +2005,6 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
                           dot3(xyz(scene.sky_rows[2]), v)};
         };
         if (scene.sky[1] != 0.0F) {
-            // An anisotropic surface reflects about a normal bent along its highlight.
             Float3 bent = normal;
             if (layers.anisotropy != 0.0F) {
                 const Float3& direction =
@@ -2131,8 +2027,6 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
                 lerp3(ambient_light, scale(srgb_to_linear(xyz(texel)), scene.sky[2]), scene.sky[3]);
         }
         if (scene.sky[1] != 0.0F && layers.clearcoat > 0.0F) {
-            // The clearcoat's reflection of the sky, about the geometry's normal, over what it lets
-            // through: a layer with an IOR of 1.5.
             const float coat_n_dot_v = std::max(dot3(geometry, view), 0.0001F);
             Float3 ray = sub(scale(geometry, 2.0F * dot3(geometry, view)), view);
             ray = lerp3(ray, geometry, layers.clearcoat_roughness * layers.clearcoat_roughness);
@@ -2147,17 +2041,12 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
                                              horizon * horizon * fc * scene.sky[2]));
         }
     }
-    // The clustered renderer's SDFGI lights a pixel: its ambient light and reflections go over the
-    // sky's by how much of them its cascades hold (run on the prepass by run_sdfgi), and VoxelGIs
-    // go over it.
     if (opaque && !maps.sdfgi.empty() && !lightmapped && !captured) {
         const std::size_t at = ((std::size_t{pixel.y} * maps.ao_width) + pixel.x) * 8;
         const std::span<const float, 8> buffer(maps.sdfgi.subspan(at, 8));
         ambient_light = lerp3(ambient_light, {buffer[0], buffer[1], buffer[2]}, buffer[3]);
         reflected = lerp3(reflected, {buffer[4], buffer[5], buffer[6]}, buffer[7]);
     }
-    // The clustered renderer's VoxelGIs light a pixel: their ambient light and reflections go over
-    // the sky's by how much of their cones met something.
     if (scene.voxel_gi[0] != 0.0F && surface.voxel_gi[0] > 0.0F && pixel.voxel_gi != nullptr &&
         !lightmapped && !captured) {
         const VoxelGILight gi = trace_voxel_gis(surface, scene.voxel_gi[1] != 0.0F, *pixel.voxel_gi,
@@ -2165,8 +2054,6 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
         ambient_light = lerp3(ambient_light, xyz(gi.ambient), gi.ambient[3]);
         reflected = lerp3(reflected, xyz(gi.reflection), gi.reflection[3]);
     }
-    // The clustered renderer's reflection probes: where they reach, their reflections and ambient
-    // light go over the sky's by how much they cover.
     if (scene.reflections[0] > 0.0F && !maps.probes.empty() && maps.probe_cubes != nullptr) {
         const ProbeLight probe =
             reflect_probes(maps.probes, *maps.probe_cubes, scene.reflections[2], pixel.world,
@@ -2184,7 +2071,6 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
             }
         }
     }
-    // Its ray-traced ambient light stands in for all of those but a lightmap's.
     if (scene.screen[3] != 0.0F && opaque && !maps.gi.empty() && !lightmapped) {
         const std::size_t at = ((std::size_t{pixel.y} * maps.ao_width) + pixel.x) * 3;
         ambient_light = {maps.gi[at], maps.gi[at + 1], maps.gi[at + 2]};
@@ -2210,8 +2096,6 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
             reflected.at(i) *= occlusion * ((env_x * f0.at(i)) + (env_y * env_g));
         }
     } else {
-        // SSR: the reflection, faded out toward the trace's roughness cutoff, put over the sky's by
-        // its premultiplied alpha.
         const float fade =
             smoothstep(0.0F, 1.0F, 1.0F - std::clamp((roughness - 0.6F) / 0.1F, 0.0F, 1.0F));
         const float cover = ssr[3] * fade;
@@ -2235,4 +2119,4 @@ std::optional<Float4> shade_mesh(const MeshSurfaceUniforms& surface, const MeshS
     return finish(lit);
 }
 
-} // namespace slash::render::detail
+}

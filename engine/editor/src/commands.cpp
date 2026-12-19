@@ -56,7 +56,7 @@ real_t component(const json::Value& array, std::size_t index) {
     return static_cast<real_t>(array.as_array()[index].as_double());
 }
 
-} // namespace
+}
 
 void register_commands(command::Registry& registry, Editor& editor) {
     registry.add({
@@ -68,8 +68,8 @@ void register_commands(command::Registry& registry, Editor& editor) {
         .capabilities = {command::Capability::Read},
         .effect = command::Effect::Read,
         .params = no_params(),
-        .handler = [&editor](command::Session& /*session*/,
-                             const json::Value& /*params*/) { return state_reply(editor); },
+        .handler = [&editor](command::Session& ,
+                             const json::Value& ) { return state_reply(editor); },
     });
 
     json::Value select;
@@ -88,7 +88,7 @@ void register_commands(command::Registry& registry, Editor& editor) {
         .effect = command::Effect::Read,
         .params = std::move(select),
         .handler =
-            [&editor](command::Session& /*session*/, const json::Value& params) {
+            [&editor](command::Session& , const json::Value& params) {
                 std::vector<std::string> ids;
                 for (const json::Value& id : params.find("ids")->as_array()) {
                     ids.push_back(id.as_string());
@@ -119,7 +119,7 @@ void register_commands(command::Registry& registry, Editor& editor) {
         .effect = command::Effect::Read,
         .params = std::move(tool),
         .handler =
-            [&editor](command::Session& /*session*/, const json::Value& params) {
+            [&editor](command::Session& , const json::Value& params) {
                 editor.set_tool(*tool_from_name(params.find("tool")->as_string()));
                 return state_reply(editor);
             },
@@ -145,7 +145,7 @@ void register_commands(command::Registry& registry, Editor& editor) {
         .effect = command::Effect::Read,
         .params = std::move(pick),
         .handler =
-            [&editor](command::Session& /*session*/, const json::Value& params) {
+            [&editor](command::Session& , const json::Value& params) {
                 const json::Value& at = *params.find("at");
                 auto picked = editor.pick({component(at, 0), component(at, 1)});
                 if (!picked) {
@@ -191,7 +191,7 @@ void register_commands(command::Registry& registry, Editor& editor) {
         .effect = command::Effect::Read,
         .params = std::move(camera),
         .handler =
-            [&editor](command::Session& /*session*/, const json::Value& params) {
+            [&editor](command::Session& , const json::Value& params) {
                 const json::Value* reset = params.find("reset");
                 if (reset != nullptr && reset->as_bool()) {
                     editor.reset_camera();
@@ -205,7 +205,6 @@ void register_commands(command::Registry& registry, Editor& editor) {
                     }
                 }
                 bool moved = false;
-                // Fields not given stay where the view is now, the game's view included.
                 for (const char* field : {"center", "target", "zoom", "yaw", "pitch", "distance"}) {
                     if (params.find(field) != nullptr) {
                         editor.wake_camera();
@@ -266,7 +265,7 @@ void register_commands(command::Registry& registry, Editor& editor) {
         .effect = command::Effect::Read,
         .params = std::move(prompt),
         .handler =
-            [&editor](command::Session& /*session*/, const json::Value& params) {
+            [&editor](command::Session& , const json::Value& params) {
                 PromptOptions options;
                 if (const json::Value* images = params.find("images"); images != nullptr) {
                     for (const json::Value& image : images->as_array()) {
@@ -311,7 +310,7 @@ void register_commands(command::Registry& registry, Editor& editor) {
         .effect = command::Effect::Read,
         .params = std::move(code),
         .handler =
-            [&editor](command::Session& /*session*/, const json::Value& params) {
+            [&editor](command::Session& , const json::Value& params) {
                 if (const json::Value* path = params.find("path"); path != nullptr) {
                     const json::Value* discard = params.find("discard");
                     if (auto opened = editor.open_code(path->as_string(),
@@ -354,7 +353,7 @@ void register_commands(command::Registry& registry, Editor& editor) {
         .effect = command::Effect::Compound,
         .params = std::move(place),
         .handler =
-            [&editor](command::Session& /*session*/, const json::Value& params) {
+            [&editor](command::Session& , const json::Value& params) {
                 Vec2 at = editor.viewport().size * 0.5F;
                 if (const json::Value* point = params.find("at"); point != nullptr) {
                     at = {component(*point, 0), component(*point, 1)};
@@ -381,7 +380,7 @@ void register_commands(command::Registry& registry, Editor& editor) {
         .effect = command::Effect::Read,
         .params = no_params(),
         .handler =
-            [&editor](command::Session& /*session*/, const json::Value& /*params*/) {
+            [&editor](command::Session& , const json::Value& ) {
                 if (auto played = editor.play(); !played) {
                     return command::Reply::failure(-32002, played.error().message);
                 }
@@ -398,7 +397,7 @@ void register_commands(command::Registry& registry, Editor& editor) {
         .effect = command::Effect::Compound,
         .params = no_params(),
         .handler =
-            [&editor](command::Session& /*session*/, const json::Value& /*params*/) {
+            [&editor](command::Session& , const json::Value& ) {
                 if (auto stopped = editor.stop(); !stopped) {
                     return command::Reply::failure(-32002, stopped.error().message);
                 }
@@ -407,4 +406,4 @@ void register_commands(command::Registry& registry, Editor& editor) {
     });
 }
 
-} // namespace slash::editor
+}

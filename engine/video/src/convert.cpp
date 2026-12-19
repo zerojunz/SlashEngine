@@ -47,7 +47,7 @@ int sample(const void* plane, std::ptrdiff_t stride, std::uint32_t x, std::uint3
     return row[x];
 }
 
-} // namespace
+}
 
 void to_rgba(const YuvPicture& picture, render::Image& out) {
     out.width = picture.width;
@@ -58,7 +58,6 @@ void to_rgba(const YuvPicture& picture, render::Image& out) {
     const bool wide = picture.bits > 8;
     const int extra = picture.bits - 8;
     const auto max = static_cast<double>((1 << picture.bits) - 1);
-    // Y' and C' in 0..255 units from the coded samples, as offsets and scales.
     const std::int64_t y_offset = picture.full_range ? 0 : (16 << extra);
     const std::int64_t c_offset = 128 << extra;
     const double y_scale = picture.full_range ? 255.0 / max : 255.0 / (219 << extra);
@@ -87,7 +86,6 @@ void to_rgba(const YuvPicture& picture, render::Image& out) {
             std::uint8_t* pixel =
                 &out.pixels[((static_cast<std::size_t>(y) * picture.width) + x) * 4];
             if (picture.matrix == Matrix::Identity) {
-                // GBR: Y is green, U blue and V red, at Y's range.
                 pixel[0] = clamp_byte(((v + c_offset - y_offset) * ky + kHalf) >> kShift);
                 pixel[1] = clamp_byte((luma * ky + kHalf) >> kShift);
                 pixel[2] = clamp_byte(((u + c_offset - y_offset) * ky + kHalf) >> kShift);
@@ -113,8 +111,6 @@ Yuv420 to_yuv420(const render::Image& image, Matrix matrix) {
     out.v.resize(out.u.size());
     const Weights w = weights(matrix == Matrix::Identity ? Matrix::Bt709 : matrix);
     const double kg = 1.0 - w.kr - w.kb;
-    // Limited range: Y' = 16 + 219/255 (Kr R + Kg G + Kb B), C' = 128 + 224/255 of the scaled
-    // differences.
     const std::int64_t yr = fixed(219.0 / 255.0 * w.kr);
     const std::int64_t yg = fixed(219.0 / 255.0 * kg);
     const std::int64_t yb = fixed(219.0 / 255.0 * w.kb);
@@ -151,7 +147,6 @@ Yuv420 to_yuv420(const render::Image& image, Matrix matrix) {
                     b += p[2];
                 }
             }
-            // The mean of the four, kept in quarters until the end.
             const std::size_t i = (static_cast<std::size_t>(y) * cw) + x;
             out.u[i] = clamp_byte(128 + ((r * ur + g * ug + b * ub + (kHalf * 4)) >> (kShift + 2)));
             out.v[i] = clamp_byte(128 + ((r * vr + g * vg + b * vb + (kHalf * 4)) >> (kShift + 2)));
@@ -160,4 +155,4 @@ Yuv420 to_yuv420(const render::Image& image, Matrix matrix) {
     return out;
 }
 
-} // namespace slash::video
+}

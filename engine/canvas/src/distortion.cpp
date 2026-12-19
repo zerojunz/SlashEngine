@@ -22,7 +22,6 @@ namespace {
 
 constexpr float kTau = 6.28318530718F;
 
-// A value from 0 to 1 at a lattice point, hashed with a seed.
 float lattice(std::int32_t x, std::int32_t y, std::uint32_t seed) {
     std::uint32_t h = seed ^ (static_cast<std::uint32_t>(x) * 0x8DA6B343U) ^
                       (static_cast<std::uint32_t>(y) * 0xD8163841U);
@@ -32,7 +31,6 @@ float lattice(std::int32_t x, std::int32_t y, std::uint32_t seed) {
     return static_cast<float>(h >> 8U) * (1.0F / 16777216.0F);
 }
 
-// Smooth noise from -1 to 1 over the plane.
 float smooth_noise(float x, float y, std::uint32_t seed) {
     const float fx = std::floor(x);
     const float fy = std::floor(y);
@@ -51,7 +49,6 @@ float smooth_noise(float x, float y, std::uint32_t seed) {
     return ((top + ((bottom - top) * ey)) * 2.0F) - 1.0F;
 }
 
-// The time, wrapped to an hour so float math keeps its precision.
 float wrapped(double time) {
     return static_cast<float>(time - (std::floor(time / 3600.0) * 3600.0));
 }
@@ -92,7 +89,7 @@ float length(Vec2f v) {
     return std::sqrt((v.x * v.x) + (v.y * v.y));
 }
 
-} // namespace
+}
 
 std::vector<Distortion> distortions(const world::World& world, Vec2f size, bool with_3d) {
     std::vector<Distortion> out;
@@ -123,8 +120,6 @@ std::vector<Distortion> distortions(const world::World& world, Vec2f size, bool 
         const entt::entity camera_entity = scene3d::current_camera(world, tree);
         if (camera_entity != entt::null) {
             const auto& camera = ecs.get<const world::Camera3D>(camera_entity);
-            // As the camera's projection: its place moved by its offsets, the view's half
-            // sizes at a distance of 1 (or across, for an orthogonal one).
             world::Affine3D eye = world::orthonormalized(tree.global(camera_entity));
             eye.origin = eye.origin + (eye.y * camera.v_offset) + (eye.x * camera.h_offset);
             const world::Affine3D to_eye = eye.inverse();
@@ -183,7 +178,6 @@ Vec2f distortion_offset(std::span<const Distortion> distortions, Vec2f point, do
         const float falloff = edge * edge;
         switch (d.mode) {
         case DistortionMode::Heat: {
-            // Shimmer that rises: noise scrolled up the screen.
             const float cells = std::max(d.frequency, 0.01F) / d.radius;
             const float x = point.x * cells;
             const float y = (point.y * cells) + (t * d.speed);
@@ -193,13 +187,10 @@ Vec2f distortion_offset(std::span<const Distortion> distortions, Vec2f point, do
             break;
         }
         case DistortionMode::Shockwave: {
-            // A ring at progress: what is just outside it is pushed out, what is just inside
-            // pulled in, as a refracting wave front.
             const float half = std::max(d.width, 0.001F) * 0.5F;
             const float x = (r - d.progress) / half;
             if (x > -1.0F && x < 1.0F && d.progress <= 1.0F + half) {
                 const float bump = 1.0F - (x * x);
-                // x (1 - x^2)^2 peaks at about 0.2862; scaled so strength is the most it moves.
                 out = out - (way * (d.strength * x * bump * bump * 3.4939F));
             }
             break;
@@ -210,8 +201,6 @@ Vec2f distortion_offset(std::span<const Distortion> distortions, Vec2f point, do
             break;
         }
         case DistortionMode::Lens: {
-            // Drawn from nearer the middle, so it bulges; r (1 - r^2)^2 peaks at about 0.2862, so
-            // strength is the most it moves.
             out = out - (way * (d.strength * r * falloff * 3.4939F));
             break;
         }
@@ -226,7 +215,6 @@ std::vector<render::Vertex2D> distortion_mesh(std::span<const Distortion> distor
     if (distortions.empty() || size.x <= 0.0F || size.y <= 0.0F || columns == 0) {
         return out;
     }
-    // Rows to keep the cells square, rounded to the nearest whole number.
     const float tall = static_cast<float>(columns) * size.y / size.x;
     const std::uint32_t rows =
         std::max<std::uint32_t>(1, static_cast<std::uint32_t>(std::floor(tall + 0.5F)));
@@ -258,4 +246,4 @@ std::vector<render::Vertex2D> distortion_mesh(std::span<const Distortion> distor
     return out;
 }
 
-} // namespace slash::canvas
+}

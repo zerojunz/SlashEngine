@@ -1,5 +1,3 @@
-// The viewport's tools: picking, the selection's outlines, the move, rotate and scale handles,
-// and the editor's own camera.
 #include "slash/editor/editor.hpp"
 #include "slash/ui/ui.hpp"
 #include "slash/world/components.hpp"
@@ -17,24 +15,17 @@
 namespace slash::editor {
 namespace {
 
-// An axis's tip is this far from the handles' middle, in viewport pixels.
 constexpr float kHandleLength = 72.0F;
-// A handle's square, the dots along an axis and the rotate tool's ring.
 constexpr float kHandleSize = 11.0F;
 constexpr float kDotSize = 3.0F;
 constexpr int kDots = 6;
 constexpr float kRingRadius = 56.0F;
-// A press this near a handle grabs it.
 constexpr float kGrab = 9.0F;
-// How far the selection's outline is from what it drew.
 constexpr float kOutlineMargin = 2.0F;
-// With Ctrl (or Command) held, a drag moves in steps of this many 2D pixels or 3D meters, turns
-// in 15 degrees and scales in tenths.
 constexpr double kSnap2D = 8.0;
 constexpr double kSnap3D = 0.5;
 constexpr double kSnapAngle = std::numbers::pi / 12.0;
 constexpr double kSnapScale = 0.1;
-// The camera: radians per pixel dragged, the zoom per wheel step, and its limits.
 constexpr double kOrbitSpeed = 0.01;
 constexpr double kZoomStep = 1.1;
 constexpr double kMinZoom = 0.01;
@@ -86,7 +77,6 @@ json::Value to_json(Vec4 c) {
     return json::Array{c.x, c.y, c.z, c.w};
 }
 
-// The rotation by angle radians round a unit axis.
 world::Affine3D axis_rotation(Vec3 axis, double angle) {
     const double s = std::sin(angle / 2.0);
     return world::rotation_basis(Quat{.x = static_cast<real_t>(axis.x * s),
@@ -95,7 +85,6 @@ world::Affine3D axis_rotation(Vec3 axis, double angle) {
                                       .w = static_cast<real_t>(std::cos(angle / 2.0))});
 }
 
-// Where the orbit camera is, looking at its target.
 world::Affine3D orbit_eye(const EditorCamera& camera) {
     const double yaw = camera.yaw;
     const double pitch = camera.pitch;
@@ -106,7 +95,6 @@ world::Affine3D orbit_eye(const EditorCamera& camera) {
     return eye;
 }
 
-// The game's current Camera3D, for the editor camera's lens; the defaults without one.
 world::Camera3D lens(const world::World& game) {
     const world::Tree3D tree(game);
     const entt::entity current = world::current_camera(game, tree);
@@ -150,7 +138,7 @@ std::string_view part_id(Editor::Part part) {
 constexpr std::array<Editor::Part, 5> kParts{Editor::Part::Center, Editor::Part::X, Editor::Part::Y,
                                              Editor::Part::Z, Editor::Part::Ring};
 
-} // namespace
+}
 
 std::string_view tool_name(Tool tool) {
     switch (tool) {
@@ -175,7 +163,6 @@ std::optional<Tool> tool_from_name(std::string_view name) {
 }
 
 void Editor::set_tool(Tool tool) {
-    // A drag belongs to the tool it began with.
     if (tool != tool_) {
         end_drag(false);
     }
@@ -184,13 +171,11 @@ void Editor::set_tool(Tool tool) {
     sync_overlay();
 }
 
-// ---- The camera ----
 
 void Editor::wake_camera() {
     if (camera_.active) {
         return;
     }
-    // From where the game's cameras showed the last frame.
     const double zoom = length(frame_canvas_.x);
     camera_.zoom = static_cast<float>(zoom > 1.0e-6 ? zoom : 1.0);
     camera_.center = frame_canvas_.inverse().apply(viewport_.size * 0.5F);
@@ -261,7 +246,6 @@ void Editor::zoom_at(Vec2 point, float steps) {
     const Vec2 local = point - viewport_.position;
     const Vec2 middle = viewport_.size * 0.5F;
     const double zoom = camera_.zoom;
-    // The 2D world's point under the mouse stays under it.
     const Vec2 under = camera_.center + ((local - middle) * static_cast<real_t>(1.0 / zoom));
     const double zoomed = std::clamp(zoom * std::pow(kZoomStep, steps), kMinZoom, kMaxZoom);
     camera_.zoom = static_cast<float>(zoomed);
@@ -270,7 +254,6 @@ void Editor::zoom_at(Vec2 point, float steps) {
         static_cast<float>(std::clamp(camera_.distance / std::pow(kZoomStep, steps), 0.05, 1.0e5));
 }
 
-// ---- What the frame drew ----
 
 void Editor::frame_drawn(const canvas::FrameContents& contents, asset::Assets& assets) {
     const world::World& game = session_->world();
@@ -278,7 +261,6 @@ void Editor::frame_drawn(const canvas::FrameContents& contents, asset::Assets& a
     if (!camera_.active || mode_ != Mode::Edit) {
         frame_canvas_ = contents.camera.canvas;
     }
-    // The 3D shapes again after an edit, while dragging, and every few ticks while playing.
     const std::uint64_t revision = session_->revision();
     const bool moved = revision != placed_revision_ || drag_.kind == Drag::Kind::Handle ||
                        std::exchange(shapes_stale_, false) ||
@@ -343,7 +325,6 @@ void Editor::place_handles() {
             }
             const Vec2 along = *at - center;
             const double pixels = length(along);
-            // An axis pointing at the camera has no way across the screen to drag along.
             if (pixels < 0.5) {
                 continue;
             }
@@ -400,7 +381,6 @@ void Editor::place_handles() {
         return;
     }
     if (tool_ == Tool::Rotate) {
-        // 2D turns by the ring alone; 3D round the axis grabbed, or the view's by the ring.
         if (!game.ecs().all_of<world::Transform3D>(entity)) {
             handles_.clear();
         }
@@ -432,7 +412,6 @@ void Editor::sync_overlay() {
         return style;
     };
 
-    // The handles, made the first time, and the selection's outlines, made as more are needed.
     bool grew = false;
     if (world_.find(part_id(Part::Center)) == entt::null) {
         json::Value components;
@@ -491,7 +470,6 @@ void Editor::sync_overlay() {
         }
     }
 
-    // The tool's handles, and dots along each axis to its tip.
     for (const Part part : kParts) {
         const std::string id(part_id(part));
         const auto handle = std::find_if(handles_.begin(), handles_.end(),
@@ -533,7 +511,6 @@ void Editor::sync_overlay() {
     }
 }
 
-// ---- Dragging in the viewport ----
 
 bool Editor::handle_viewport(const input::Event& event) {
     using input::EventType;
@@ -598,7 +575,6 @@ bool Editor::handle_viewport(const input::Event& event) {
 
 void Editor::press_viewport(const input::Event& event) {
     const Vec2 local = event.position - viewport_.position;
-    // An asset picked in the library goes where the click is.
     if (!armed_asset_.empty()) {
         const std::string id = armed_asset_;
         arm_asset({});
@@ -633,7 +609,6 @@ void Editor::press_viewport(const input::Event& event) {
             drag_.parent2d = parent != entt::null ? tree.global_affine(parent) : world::Affine2D{};
         }
     };
-    // A handle first: the axes' tips, then the middle and the ring.
     for (const bool middles : {false, true}) {
         for (const Handle& handle : handles_) {
             const bool middle = handle.part == Part::Center || handle.part == Part::Ring;
@@ -650,8 +625,6 @@ void Editor::press_viewport(const input::Event& event) {
             }
         }
     }
-    // Else what is under the mouse: Shift adds it to the selection or takes it out; dragging the
-    // selected entity with the move tool moves it.
     auto picked = pick(local);
     const std::string id = picked ? picked.value() : std::string();
     if (event.modifiers.shift) {
@@ -686,7 +659,6 @@ void Editor::drag_to(Vec2 position, bool snap) {
     if (drag_.kind == Drag::Kind::Orbit || drag_.kind == Drag::Kind::Pan) {
         const EditorCamera& from = drag_.camera;
         EditorCamera to = from;
-        // The 2D view follows the mouse either way.
         to.center = from.center - (moved * static_cast<real_t>(1.0 / from.zoom));
         if (drag_.kind == Drag::Kind::Orbit) {
             to.yaw = static_cast<float>(from.yaw - (moved.x * kOrbitSpeed));
@@ -715,7 +687,6 @@ void Editor::drag_to(Vec2 position, bool snap) {
     }
     const Handle& handle = drag_.handle;
     const Vec2 cursor = position - viewport_.position;
-    // Pixels along the handle's axis, and that in world units.
     const double along = dot(moved, handle.direction);
     const double units = handle.units > 0.0F ? along / handle.units : 0.0;
     switch (tool_) {
@@ -723,7 +694,6 @@ void Editor::drag_to(Vec2 position, bool snap) {
         if (drag_.is_3d) {
             Vec3 delta;
             if (handle.part == Part::Center) {
-                // In the camera's plane, at the entity's depth.
                 const auto& camera = placement_.camera();
                 if (!camera) {
                     return;
@@ -776,7 +746,6 @@ void Editor::drag_to(Vec2 position, bool snap) {
         if (length(from) < 1.0 || length(to) < 1.0) {
             return;
         }
-        // Clockwise on the screen is positive, as y points down.
         double angle = std::atan2(static_cast<double>(to.y), static_cast<double>(to.x)) -
                        std::atan2(static_cast<double>(from.y), static_cast<double>(from.x));
         angle = std::remainder(angle, 2.0 * std::numbers::pi);
@@ -794,7 +763,6 @@ void Editor::drag_to(Vec2 position, bool snap) {
         }
         const Vec3 forward = unit(camera->eye.z) * -1.0F;
         const Vec3 axis = handle.part == Part::Ring ? forward * -1.0F : handle.axis;
-        // An axis toward the viewer turns counterclockwise on the screen as its angle grows.
         const double turn = dot(axis, forward) < 0.0 ? -angle : angle;
         const Vec3 local = unit(drag_.parent3d.inverse().basis(axis));
         const world::Affine3D turned =
@@ -838,14 +806,12 @@ void Editor::end_drag(bool keep) {
     if (drag.kind != Drag::Kind::Handle) {
         return;
     }
-    // The 3D shapes are read again where the entity ends up, also when it goes back.
     shapes_stale_ = true;
     world::World& game = session_->world();
     const entt::entity entity = game.find(drag.id);
     if (entity == entt::null) {
         return;
     }
-    // The world goes back as it was, and the session makes the change: one undoable edit.
     json::Value fields = json::Object{};
     if (drag.is_3d) {
         auto* now = game.ecs().try_get<world::Transform3D>(entity);
@@ -893,4 +859,4 @@ void Editor::end_drag(bool keep) {
     sync_overlay();
 }
 
-} // namespace slash::editor
+}

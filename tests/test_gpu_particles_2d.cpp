@@ -45,7 +45,6 @@ json::Value parse(std::string_view text) {
     return std::move(value).value();
 }
 
-// Files in memory, for the renderer's assets.
 struct MemoryFiles {
     std::map<std::string, std::string, std::less<>> files;
 
@@ -69,7 +68,6 @@ struct MemoryFiles {
     }
 };
 
-// A world with the canvas installed and the events it emits.
 struct Scene {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -115,7 +113,6 @@ struct Scene {
     }
 };
 
-// The particles' bytes, those of live ones only (a dead one keeps whatever it last had).
 std::vector<std::uint8_t> live_bytes(const std::vector<render::Particle>& particles) {
     std::vector<std::uint8_t> out;
     for (const render::Particle& particle : particles) {
@@ -159,7 +156,6 @@ constexpr std::string_view kBusy = R"({
     "inherit_velocity_ratio": 0.5
 })";
 
-// Rockets that fly up and burst into their sub-emitter's particles where they end.
 constexpr std::string_view kRocket = R"({
     "format": 1,
     "direction": [0, -1],
@@ -172,7 +168,6 @@ constexpr std::string_view kRocket = R"({
     "sub_emitter_amount_at_end": 6
 })";
 
-// Sparks that go every way from where they start.
 constexpr std::string_view kSpark = R"({
     "format": 1,
     "spread": 180,
@@ -189,7 +184,7 @@ std::string first_error(std::string_view text) {
     return errors.empty() ? "(valid)" : errors.front().path + ": " + errors.front().message;
 }
 
-} // namespace
+}
 
 TEST_CASE("process material files read as 2D process materials") {
     auto process = canvas::parse_process_material(parse(R"({
@@ -245,7 +240,6 @@ TEST_CASE("process material files read as 2D process materials") {
         static_cast<std::size_t>(render::ParticleParam::TurbulenceDisplacement);
     CHECK(p.param_min.at(displacement) == -4.0F);
     CHECK(p.param_max.at(displacement) == 4.0F);
-    // Left out, gravity is a 2D ParticleProcessMaterial's, and scale 1.
     CHECK(p.gravity == Vec2{0.0F, 98.0F});
     CHECK(p.param_min.at(static_cast<std::size_t>(render::ParticleParam::Scale)) == 1.0F);
     CHECK_FALSE(render::ParticleProcess{}.turbulence_enabled);
@@ -303,13 +297,11 @@ TEST_CASE("a GpuEmitter2D steps its cycle") {
     const entt::entity fountain =
         scene.create("fountain", R"({"Transform2D": {"position": [10, 20]},
                         "GpuEmitter2D": {"amount": 4, "lifetime": 0.5}})");
-    // Nothing until the first tick.
     CHECK_FALSE(canvas::particle_steps(scene.world, fountain).has_value());
     scene.step();
     canvas::ParticleSteps kept = scene.steps(fountain);
     CHECK(kept.amount == 4);
     CHECK(kept.first == 0);
-    // The first step clears the system and runs, though the tick is shorter than a step.
     REQUIRE(kept.steps.size() == 1);
     const render::ParticleStep& first = kept.steps.front();
     CHECK(first.clear);
@@ -324,8 +316,6 @@ TEST_CASE("a GpuEmitter2D steps its cycle") {
     CHECK(first.time == doctest::Approx(1.0 / 30.0));
     CHECK(kept.remainder == doctest::Approx(-1.0 / 60.0));
 
-    // Then a step of 1/30 s each time 1/30 s of ticks has built up; the cycle counts up as the
-    // phase comes round.
     scene.step(59);
     kept = scene.steps(fountain);
     const std::uint64_t made = kept.first + kept.steps.size();
@@ -344,12 +334,9 @@ TEST_CASE("a GpuEmitter2D steps its cycle") {
         CHECK(step.cycle == kept.steps.front().cycle + cycle);
     }
     CHECK(kept.steps.back().cycle >= 1);
-    // Only the steps that can still have made a live particle are kept: a bit more than a
-    // lifetime of them.
     CHECK(kept.steps.size() >= 16);
     CHECK(kept.steps.size() <= 18);
 
-    // fixed_fps 0 steps once a tick, by the tick times speed_scale.
     scene.emitter(fountain).fixed_rate = 0;
     scene.emitter(fountain).speed_scale = 2.0F;
     scene.step();
@@ -357,7 +344,6 @@ TEST_CASE("a GpuEmitter2D steps its cycle") {
     CHECK(kept.steps.back().delta == doctest::Approx(2.0 / 60.0));
     CHECK(kept.remainder == 0.0F);
 
-    // A new amount starts over from nothing.
     scene.emitter(fountain).amount = 6;
     scene.step();
     kept = scene.steps(fountain);
@@ -367,12 +353,10 @@ TEST_CASE("a GpuEmitter2D steps its cycle") {
     CHECK(kept.steps.front().cycle == 0);
     CHECK(kept.steps.front().time == doctest::Approx(kept.steps.front().delta));
 
-    // In local coordinates particles start in the emitter's own space.
     scene.emitter(fountain).local_space = true;
     scene.step();
     CHECK(scene.steps(fountain).steps.back().emission ==
           std::array<float, 6>{1.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F});
-    // The emitter's velocity goes with each step.
     scene.world.ecs().get<world::Transform2D>(fountain).position.x += 3.0F;
     scene.step();
     CHECK(scene.steps(fountain).steps.back().emitter_velocity.x == doctest::Approx(180.0));
@@ -384,8 +368,6 @@ TEST_CASE("preprocess runs ahead in steps when a GpuEmitter2D starts") {
                                   "GpuEmitter2D": {"preprocess": 0.25, "fixed_fps": 20}})");
     scene.step();
     const canvas::ParticleSteps kept = scene.steps(smoke);
-    // Steps of 1/20 s, the first clearing, up to 0.25 s (and, a last one of what
-    // the float rounding left over); the tick's own 1/60 s isn't a step.
     REQUIRE(kept.steps.size() >= 5);
     CHECK(kept.steps.front().clear);
     for (std::size_t i = 0; i < 5; ++i) {
@@ -399,7 +381,6 @@ TEST_CASE("a one_shot GpuEmitter2D stops emitting, finishes and restarts") {
     const entt::entity burst = scene.create("burst", R"({"Transform2D": {},
                                   "GpuEmitter2D": {"one_shot": true, "lifetime": 0.5,
                                                      "explosiveness": 0.5, "amount": 3}})");
-    // Emitting until a lifetime has passed, then finished at lifetime times 2 - explosiveness.
     scene.step(29);
     CHECK(scene.emitter(burst).emitting);
     scene.step(3);
@@ -408,14 +389,12 @@ TEST_CASE("a one_shot GpuEmitter2D stops emitting, finishes and restarts") {
     CHECK(scene.count("finished") == 0);
     scene.step(3);
     CHECK(scene.count("finished") == 1);
-    // The storage stopped emitting when its cycle came round.
     const canvas::ParticleSteps kept = scene.steps(burst);
     CHECK_FALSE(kept.steps.back().emitting);
     const std::uint32_t seed = kept.steps.back().seed;
     scene.step(60);
     CHECK(scene.count("finished") == 1);
 
-    // Emitting again starts another cycle with another seed, from a cleared system.
     scene.emitter(burst).emitting = true;
     scene.step();
     const canvas::ParticleSteps again = scene.steps(burst);
@@ -426,14 +405,12 @@ TEST_CASE("a one_shot GpuEmitter2D stops emitting, finishes and restarts") {
     scene.step(60);
     CHECK(scene.count("finished") == 2);
 
-    // With use_fixed_seed, the seed is the seed field every time.
     scene.emitter(burst).use_fixed_seed = true;
     scene.emitter(burst).seed = 77;
     scene.emitter(burst).emitting = true;
     scene.step(2);
     CHECK(scene.steps(burst).steps.back().seed == 77U);
 
-    // Turning one_shot off while it emits restarts it, emitting for good.
     scene.emitter(burst).one_shot = false;
     scene.step();
     CHECK(scene.steps(burst).steps.front().clear);
@@ -441,8 +418,6 @@ TEST_CASE("a one_shot GpuEmitter2D stops emitting, finishes and restarts") {
     CHECK(scene.emitter(burst).emitting);
     CHECK(scene.steps(burst).steps.back().emitting);
 
-    // A burst set off again as it finishes bursts at once, though the last cycle's phase hasn't
-    // come round (it would wait for it, and then stop emitting).
     const entt::entity pop = scene.create("pop", R"({"Transform2D": {},
                                   "GpuEmitter2D": {"one_shot": true, "lifetime": 0.5,
                                                      "explosiveness": 1, "amount": 4}})");
@@ -476,7 +451,6 @@ TEST_CASE("the steps kept make the particles that running every step makes") {
     std::uint64_t next = 0;
     std::uint64_t serial = 0;
     for (int tick = 0; tick < 300; ++tick) {
-        // It moves, stops emitting for a while and speeds up.
         scene.world.ecs().get<world::Transform2D>(torch).position.x =
             50.0F + static_cast<float>(tick % 37);
         if (tick == 100) {
@@ -491,7 +465,6 @@ TEST_CASE("the steps kept make the particles that running every step makes") {
         scene.step();
         const canvas::ParticleSteps kept = scene.steps(torch);
         if (kept.serial != serial || next < kept.first) {
-            // Started over: only at the start, and after it stopped for more than a lifetime.
             CHECK((tick == 0 || tick > 100));
             every = canvas::run_steps(kept.amount, process.value(), kept.steps);
             serial = kept.serial;
@@ -511,7 +484,6 @@ TEST_CASE("the steps kept make the particles that running every step makes") {
                   }) == (tick < 100 || tick > 140));
         }
     }
-    // gpu_particles runs them the same way, in draw order.
     scene.files.files["busy.particles.json"] = std::string(kBusy);
     scene.emitter(torch).particle_rules = "busy.particles.json";
     auto live = canvas::gpu_particles(scene.world, torch, scene.assets);
@@ -538,11 +510,9 @@ TEST_CASE("simulate runs a GpuEmitter2D apart from the world as stepping would")
                          scene.world.ecs().get<world::Transform2D>(spray), "spray", 0.75, kTick);
     CHECK(live_bytes(simulated) == live_bytes(stepped.value()));
     CHECK(simulated.size() >= 7);
-    // Lifetime order: the oldest first, so the youngest draw on top.
     for (std::size_t i = 1; i < simulated.size(); ++i) {
         CHECK(simulated[i - 1].custom.y >= simulated[i].custom.y);
     }
-    // Each moves straight up at 60 pixels a second from the emitter.
     for (const render::Particle& particle : simulated) {
         CHECK(particle.origin.x == doctest::Approx(5.0));
         CHECK(particle.velocity.y == doctest::Approx(-60.0));
@@ -584,7 +554,6 @@ TEST_CASE("the canvas runs and draws GPU particles the same on every device") {
         return std::move(image).value();
     };
 
-    // One renderer draws every tick; another, made at the end, catches up from the steps kept.
     auto software = render::create_software_device();
     canvas::CanvasRenderer steady(*software, scene.assets);
     for (int i = 0; i < 40; ++i) {
@@ -599,7 +568,6 @@ TEST_CASE("the canvas runs and draws GPU particles the same on every device") {
         lit += expected.pixels[i] > 60 ? 1U : 0U;
     }
     CHECK(lit > 20);
-    // The frame's contents have each emitter's live particles, run on the CPU.
     std::map<std::string, std::size_t> counts;
     for (const canvas::FrameItem& item : contents.items) {
         CHECK(item.kind == canvas::FrameItem::Kind::GpuParticles);
@@ -615,7 +583,6 @@ TEST_CASE("the canvas runs and draws GPU particles the same on every device") {
     canvas::CanvasRenderer late(*late_device, scene.assets);
     CHECK(draw_with(late, *late_device, nullptr).pixels == expected.pixels);
 
-    // The null device counts them; hardware devices draw what the software device does.
     auto null = render::create_null_device();
     canvas::CanvasRenderer counted(*null, scene.assets);
     REQUIRE(counted.draw(scene.world, {}).ok());
@@ -658,7 +625,6 @@ TEST_CASE("a GpuEmitter2D's sub_emitter takes the particles it starts, stepping 
                            "one_shot": true}})");
     const entt::entity rockets = scene.create("rockets", R"({"Transform2D": {"position": [50, 50]},
         "GpuEmitter2D": {"amount": 8, "lifetime": 1, "sub_emitter": "sparks"}})");
-    // Another naming the same sub-emitter after the first, by ID, runs on its own.
     const entt::entity zebra = scene.create("zebra", R"({"Transform2D": {},
         "GpuEmitter2D": {"amount": 4, "sub_emitter": "sparks"}})");
     scene.step(3);
@@ -675,8 +641,6 @@ TEST_CASE("a GpuEmitter2D's sub_emitter takes the particles it starts, stepping 
     CHECK(canvas::particle_chain(scene.world, zebra).empty());
     REQUIRE(chain[0].steps.steps.size() == chain[1].steps.steps.size());
     CHECK(chain[0].steps.first == chain[1].steps.first);
-    // A step of the rockets is one of the sparks, at its speed against theirs, emitting only
-    // what the rockets start: its own emitting and one_shot go unused.
     for (std::size_t i = 0; i < chain[0].steps.steps.size(); ++i) {
         const render::ParticleStep& rocket = chain[0].steps.steps[i];
         const render::ParticleStep& spark = chain[1].steps.steps[i];
@@ -690,12 +654,10 @@ TEST_CASE("a GpuEmitter2D's sub_emitter takes the particles it starts, stepping 
     CHECK(scene.steps(sparks).steps.back().delta ==
           doctest::Approx(2.0 * scene.steps(rockets).steps.back().delta));
 
-    // The link that would close a loop is left out.
     const entt::entity loop_a = scene.create("loop_a", R"({"GpuEmitter2D": {}})");
     const entt::entity loop_b =
         scene.create("loop_b", R"({"GpuEmitter2D": {"sub_emitter": "loop_a"}})");
     scene.emitter(loop_a).sub_emitter = loop_b;
-    // Eight in a chain at most: the ninth runs on its own.
     std::vector<entt::entity> line;
     for (int i = 9; i >= 1; --i) {
         const std::string id = "line" + std::to_string(i);
@@ -711,7 +673,6 @@ TEST_CASE("a GpuEmitter2D's sub_emitter takes the particles it starts, stepping 
     CHECK(scene.steps(line[7]).link == 7);
     CHECK(scene.steps(line[8]).links == 1);
 
-    // Each sub_emitter left out, and why.
     const entt::entity self = scene.create("self", R"({"GpuEmitter2D": {}})");
     scene.emitter(self).sub_emitter = self;
     scene.create("rock", R"({"Transform2D": {}})");
@@ -729,7 +690,6 @@ TEST_CASE("a GpuEmitter2D's sub_emitter takes the particles it starts, stepping 
     CHECK(problems[4].id == "zebra");
     CHECK(problems[4].message == "\"sparks\" is already the sub-emitter of \"rockets\"");
 
-    // In a scene file, at the field.
     const json::Value file = parse(R"({"format": 1, "entities": {
         "a": {"components": {"GpuEmitter2D": {"sub_emitter": "c"}}},
         "b": {"components": {"GpuEmitter2D": {"sub_emitter": "c"}}},
@@ -761,7 +721,6 @@ TEST_CASE("the steps a chain of sub-emitters keeps make what running every step 
     std::uint64_t next = 0;
     std::uint64_t serial = 0;
     for (int tick = 0; tick < 300; ++tick) {
-        // It moves, stops emitting for a while and speeds up, and so do its sparks.
         scene.world.ecs().get<world::Transform2D>(rockets).position.x =
             50.0F + static_cast<float>(tick % 37);
         if (tick == 100) {
@@ -812,7 +771,6 @@ TEST_CASE("the steps a chain of sub-emitters keeps make what running every step 
         }
     }
     CHECK(std::ranges::any_of(every[1], [](const render::Particle& p) { return p.active(); }));
-    // gpu_particles runs a sub-emitter with its chain.
     scene.files.files["rocket.particles.json"] = std::string(kRocket);
     scene.files.files["busy.particles.json"] = std::string(kBusy);
     scene.emitter(rockets).particle_rules = "rocket.particles.json";
@@ -875,7 +833,6 @@ TEST_CASE("the canvas draws chains of sub-emitters the same however late it star
     canvas::CanvasRenderer late(*late_device, scene.assets);
     CHECK(draw_with(late, *late_device, nullptr).pixels == expected.pixels);
 
-    // Hidden, the sparks still take the rockets' particles, and show them once shown again.
     scene.emitter(scene.world.find("sparks")).visible = false;
     for (int i = 0; i < 20; ++i) {
         scene.step();
@@ -926,7 +883,6 @@ TEST_CASE("GPU particles collide with Occluder2D outlines and tile occluders") {
         "local_coords": true, "process_material": "rain.particles.json"}})");
     scene.step(60);
 
-    // The floor where it is in the world, the same set for every step, and the emitter's size.
     const canvas::ParticleSteps kept = scene.steps(rain);
     REQUIRE(kept.shapes.size() == 1);
     CHECK(
@@ -939,8 +895,6 @@ TEST_CASE("GPU particles collide with Occluder2D outlines and tile occluders") {
         CHECK(step.collision_size == 2.0F);
         CHECK(step.to_shapes == std::array<float, 6>{1.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F});
     }
-    // Its particles come to rest on the floor, a collision size above it, those reaching it in it
-    // by up to a step's fall until their next step pushes them out.
     const auto rests_on = [](const render::Particle& particle, float rest, float arriving) {
         return particle.origin.y < rest ||
                (particle.velocity.y > arriving && particle.origin.y < rest + (arriving / 10.0F));
@@ -953,7 +907,6 @@ TEST_CASE("GPU particles collide with Occluder2D outlines and tile occluders") {
         resting += particle.origin.y > 77.5F && particle.origin.y < 78.3F ? 1 : 0;
     }
     CHECK(resting > 5);
-    // A process material that doesn't collide carries no shapes, and falls through.
     CHECK(scene.steps(drift).shapes.empty());
     CHECK(std::ranges::all_of(scene.steps(drift).steps, [](const render::ParticleStep& step) {
         return step.shape_count == 0;
@@ -962,8 +915,6 @@ TEST_CASE("GPU particles collide with Occluder2D outlines and tile occluders") {
     REQUIRE(live.ok());
     CHECK(std::ranges::any_of(
         live.value(), [](const render::Particle& particle) { return particle.origin.y > 90; }));
-    // Particles in the emitter's coordinates reach the floor through its transform, and a
-    // texture's half average side scales the size: 1 times (6 + 10) / 4.
     const canvas::ParticleSteps spouted = scene.steps(spout);
     const render::ParticleStep& local = spouted.steps.back();
     CHECK(local.to_shapes == std::array<float, 6>{2.0F, 0.0F, 0.0F, 2.0F, 10.0F, 20.0F});
@@ -972,24 +923,19 @@ TEST_CASE("GPU particles collide with Occluder2D outlines and tile occluders") {
     live = canvas::gpu_particles(scene.world, spout, scene.assets);
     REQUIRE(live.ok());
     for (const render::Particle& particle : live.value()) {
-        // The floor is 30 of their pixels down, less 4 of size.
         CHECK(rests_on(particle, 26.3F, 50.0F));
     }
 
-    // A moving floor adds a set of shapes each tick, and the old ones go with the steps that
-    // named them.
     for (int i = 0; i < 120; ++i) {
         scene.world.ecs().get<world::Transform2D>(floor).position.y =
             80.0F + static_cast<float>(i % 7);
         scene.step();
     }
     CHECK(scene.steps(rain).shapes.size() <= 64);
-    // With sdf_collision off, the floor is no shape.
     scene.world.ecs().get<world::Occluder2D>(floor).sdf_collision = false;
-    scene.step(2); // a step every other tick, at 30 steps a second
+    scene.step(2);
     CHECK(scene.steps(rain).steps.back().shape_count == 0);
 
-    // Tile occluders collide where their occlusion layer has sdf_collision.
     render::Image white;
     white.width = 16;
     white.height = 16;
@@ -1016,8 +962,6 @@ TEST_CASE("GPU particles collide with Occluder2D outlines and tile occluders") {
 
 namespace {
 
-// The bytes of the particles and copies that draw (live, or waiting to follow), and whether each
-// does.
 std::vector<std::uint8_t> drawn_bytes(const std::vector<render::Particle>& particles) {
     std::vector<std::uint8_t> out;
     for (const render::Particle& particle : particles) {
@@ -1032,7 +976,6 @@ std::vector<std::uint8_t> drawn_bytes(const std::vector<render::Particle>& parti
     return out;
 }
 
-// Comets that fly off to the right, turned along their path, as trails want them.
 constexpr std::string_view kComet = R"({
     "format": 1,
     "direction": [1, -0.3],
@@ -1045,7 +988,7 @@ constexpr std::string_view kComet = R"({
     "color_ramp": [{"offset": 0, "color": [1, 1, 1, 1]}, {"offset": 1, "color": [0.2, 0.4, 1, 1]}]
 })";
 
-} // namespace
+}
 
 TEST_CASE("a GpuEmitter2D with trails keeps copies that step 60 times a second") {
     Scene scene;
@@ -1055,8 +998,6 @@ TEST_CASE("a GpuEmitter2D with trails keeps copies that step 60 times a second")
     CHECK(scene.steps(comet).trail == 1);
     CHECK(scene.steps(comet).steps.back().trail_steps == 1);
 
-    // Turning trails on starts over with a copy for each section, and the steps' trails span
-    // trail_lifetime of them; fixed_fps 0 steps 60 times a second.
     world::GpuEmitter2D& settings = scene.emitter(comet);
     settings.trail_enabled = true;
     settings.fixed_rate = 0;
@@ -1066,15 +1007,14 @@ TEST_CASE("a GpuEmitter2D with trails keeps copies that step 60 times a second")
     REQUIRE(kept.steps.size() == 1);
     CHECK(kept.steps.front().clear);
     CHECK(kept.steps.front().delta == doctest::Approx(1.0 / 60.0));
-    CHECK(kept.steps.front().trail_steps == 18); // 0.3 s
+    CHECK(kept.steps.front().trail_steps == 18);
     settings.trail_lifetime = 0.5F;
     settings.fixed_rate = 24;
     scene.step(5);
     kept = scene.steps(comet);
     CHECK(kept.steps.back().delta == doctest::Approx(1.0 / 24.0));
     CHECK(kept.steps.back().trail_steps == 12);
-    CHECK(kept.steps.size() > 1); // the trail's lifetime doesn't start it over
-    // More sections than the limit of 128 are a new number starts over.
+    CHECK(kept.steps.size() > 1);
     settings.trail_sections = 500;
     scene.step();
     kept = scene.steps(comet);
@@ -1097,9 +1037,8 @@ TEST_CASE("the steps kept with trails make what running every step makes") {
     std::vector<render::Particle> every;
     std::uint64_t next = 0;
     std::uint64_t serial = 0;
-    std::size_t draining = 0; // checks made with copies running on after their particles
+    std::size_t draining = 0;
     for (int tick = 0; tick < 240; ++tick) {
-        // It moves and stops emitting for a while, so the trails run on after the particles.
         scene.world.ecs().get<world::Transform2D>(comet).position.y =
             50.0F + static_cast<float>(tick % 23);
         if (tick == 60) {
@@ -1116,7 +1055,6 @@ TEST_CASE("the steps kept with trails make what running every step makes") {
             every = canvas::run_steps(kept.amount, process.value(), kept.steps, {}, kept.trail);
             serial = kept.serial;
         } else {
-            // As a renderer runs them: the new steps after those their copies run behind.
             const auto from = static_cast<std::size_t>(next - kept.first);
             const std::size_t history =
                 std::min<std::size_t>(from, kept.steps.back().trail_steps - 1);
@@ -1145,7 +1083,6 @@ TEST_CASE("the steps kept with trails make what running every step makes") {
     }
     CHECK(draining > 0);
 
-    // gpu_particles returns the particles and the trails that draw, as simulate does.
     scene.files.files["comet.particles.json"] = std::string(kComet);
     scene.emitter(comet).particle_rules = "comet.particles.json";
     std::vector<canvas::ParticleTrail> trails;
@@ -1188,7 +1125,6 @@ TEST_CASE("simulate runs trails as stepping does") {
     for (std::size_t i = 0; i < simulated_trails.size(); ++i) {
         CHECK(drawn_bytes(simulated_trails[i].copies) == drawn_bytes(stepped_trails[i].copies));
     }
-    // Each trail's copies are behind its particle, along its path to the right.
     std::size_t copies = 0;
     for (const canvas::ParticleTrail& trail : simulated_trails) {
         float x = trail.particle.origin.x;
@@ -1208,7 +1144,6 @@ TEST_CASE("the canvas draws trails the same however late it starts") {
     scene.files.files["rocket.particles.json"] = std::string(kRocket);
     scene.files.files["spark.particles.json"] = std::string(kSpark);
     scene.files.files["comet.particles.json"] = std::string(kComet);
-    // Comets on their own, and rockets with trails bursting into sparks with trails.
     scene.create("comets", R"({"Transform2D": {"position": [4, 30]},
                                "GpuEmitter2D": {"amount": 5, "lifetime": 0.8,
                                                   "trail_enabled": true, "trail_sections": 10,
@@ -1252,7 +1187,6 @@ TEST_CASE("the canvas draws trails the same however late it starts") {
     const render::Image expected = draw_with(steady, *software, &contents);
     std::map<std::string, std::size_t> counts;
     for (const canvas::FrameItem& item : contents.items) {
-        // The live particles drawn, their copies not counted.
         counts[std::string(scene.world.id_of(item.entity))] = item.count;
     }
     CHECK(counts["comets"] == 5);
@@ -1268,7 +1202,6 @@ TEST_CASE("the canvas draws trails the same however late it starts") {
     canvas::CanvasRenderer late(*late_device, scene.assets);
     CHECK(draw_with(late, *late_device, nullptr).pixels == expected.pixels);
 
-    // Stopped, the comets' trails run on after them and draw the same late too.
     scene.emitter(scene.world.find("comets")).emitting = false;
     for (int i = 0; i < 50; ++i) {
         scene.step();

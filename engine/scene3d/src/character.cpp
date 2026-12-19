@@ -21,10 +21,6 @@
 #include <utility>
 #include <vector>
 
-// Characters are built of primitive meshes, each placed by a transform that turns and
-// stretches it over the recipe's measures (world::character_measures), so the same recipe gives
-// the same model, bit for bit, everywhere: the library builds with -ffp-contract=off and angles
-// go through slash::cos_sin.
 namespace slash::scene3d {
 namespace {
 
@@ -36,7 +32,6 @@ using world::Garment;
 using world::Region;
 using namespace rig; // NOLINT(google-build-using-namespace)
 
-// How a garment's material shades: its roughness and metallic.
 std::pair<float, float> surface_of(std::string_view material) {
     if (material == "leather") {
         return {0.55F, 0.0F};
@@ -53,7 +48,6 @@ std::pair<float, float> surface_of(std::string_view material) {
     return {0.9F, 0.0F};
 }
 
-// ---- The rig ----
 
 constexpr std::array<std::string_view, 2> kSides{"Left", "Right"};
 constexpr std::array<std::string_view, 4> kFingers{"Index", "Middle", "Ring", "Little"};
@@ -64,14 +58,12 @@ real_t side_sign(std::string_view side) {
     return side == "Left" ? 1.0F : -1.0F;
 }
 
-// The turn that takes direction a onto direction b, the shorter way round.
 Affine3D arc(Vec3 a, Vec3 b) {
     a = normalized(a);
     b = normalized(b);
     const real_t c = dot(a, b);
     Affine3D out;
     if (c < -0.9999F) {
-        // Half a turn about an axis square to a.
         const Vec3 axis = normalized(std::abs(a.x) < 0.9F ? cross(a, {1.0F, 0.0F, 0.0F})
                                                           : cross(a, {0.0F, 1.0F, 0.0F}));
         out.x = (axis * (2.0F * axis.x)) - Vec3{1.0F, 0.0F, 0.0F};
@@ -88,15 +80,12 @@ Affine3D arc(Vec3 a, Vec3 b) {
     return out;
 }
 
-// A turn of angle radians about axis, as a quaternion.
 Quat turn_about(Vec3 axis, float angle) {
     const Vec3 a = normalized(axis);
     const Vec2f cs = cos_sin(angle * 0.5F);
     return {a.x * cs.y, a.y * cs.y, a.z * cs.y, cs.x};
 }
 
-// How a hand lies: the wrist, the way the hand points (along), the way its thumb side faces
-// (front) and the way its palm faces (palm, toward the body's middle).
 struct HandFrame {
     Vec3 wrist;
     Vec3 along;
@@ -114,8 +103,6 @@ HandFrame hand_frame(Vec3 lower, Vec3 wrist, real_t side) {
     return f;
 }
 
-// Each finger's knuckle along the palm and across it, its lean toward the thumb, its length and
-// its thickness, as shares of the hand's.
 struct FingerShape {
     real_t along;
     real_t across;
@@ -129,7 +116,6 @@ constexpr std::array<FingerShape, 4> kFingerShapes{{
     {0.97F, -0.24F, -0.05F, 0.95F, 0.21F},
     {0.9F, -0.68F, -0.12F, 0.76F, 0.18F},
 }};
-// Each phalanx's share of its finger's length, and of the thumb's.
 constexpr std::array<real_t, 3> kPhalanxShares{0.45F, 0.30F, 0.25F};
 constexpr std::array<real_t, 3> kThumbShares{0.38F, 0.34F, 0.28F};
 constexpr real_t kThumbRadius = 0.26F;
@@ -146,10 +132,6 @@ real_t palm_half_width(const CharacterMeasures& m) {
     return m.forearm_radius * 1.1F;
 }
 
-// The skeleton a recipe's measures place: the humanoid profile's bones in its order, each
-// turned as the profile's is but pointing where the body's next bone is (its tail), then a
-// twist bone along each upper and lower arm and leg, which skin near the shoulder, wrist, hip
-// and ankle follows, as MetaHuman's and Mixamo's rigs have.
 std::vector<Bone> skeleton(const CharacterMeasures& m, const world::CharacterFace& face) {
     const std::span<const ProfileBone> profile = humanoid_profile();
     std::vector<Bone> bones(profile.size());
@@ -176,7 +158,6 @@ std::vector<Bone> skeleton(const CharacterMeasures& m, const world::CharacterFac
     bone("Head").head = {0.0F, base, 0.0F};
     bone("Jaw").head = {0.0F, base + (hh * 0.42F), hr * 0.1F};
     const world::FaceEyes eyes = world::face_eyes(face, world::character_head(m));
-    // Arms hang 12 degrees out from straight down (the rest the cycles are measured from).
     const Vec2 out = cos_sin(world::kRestArmOut);
     for (const std::string_view side_name : kSides) {
         const real_t side = side_sign(side_name);
@@ -190,7 +171,6 @@ std::vector<Bone> skeleton(const CharacterMeasures& m, const world::CharacterFac
         bone(name + "UpperArm").head = upper;
         bone(name + "LowerArm").head = lower;
         bone(name + "Hand").head = wrist;
-        // The fingers from their knuckles, each phalanx's head where the last one ends.
         const HandFrame f = hand_frame(lower, wrist, side);
         const real_t pl = palm_length(m);
         const real_t w = palm_half_width(m);
@@ -224,8 +204,6 @@ std::vector<Bone> skeleton(const CharacterMeasures& m, const world::CharacterFac
         aim(name + "Toes", {side * m.leg_offset, 0.0F, m.foot_length * 0.95F});
     }
 
-    // Where the rest point, as the profile's tail directions say: a named child, the middle of
-    // the children, or nowhere (turned as the parent was).
     for (std::size_t i = 0; i < profile.size(); ++i) {
         if (aimed[i]) {
             continue;
@@ -248,8 +226,6 @@ std::vector<Bone> skeleton(const CharacterMeasures& m, const world::CharacterFac
             }
         }
     }
-    // Each bone turned as the profile's, then onto its tail; one that points nowhere takes its
-    // parent's turn away from the profile's.
     std::vector<Affine3D> reference(profile.size());
     for (std::size_t i = 0; i < profile.size(); ++i) {
         const std::array<float, 9>& b = profile[i].basis;
@@ -272,7 +248,6 @@ std::vector<Bone> skeleton(const CharacterMeasures& m, const world::CharacterFac
             bones[i].tail = bones[i].head;
         }
     }
-    // The twist bones, turned as their parents.
     for (const std::string_view side_name : kSides) {
         const std::string name(side_name);
         const auto twist = [&](const std::string& limb, const std::string& next, real_t share) {
@@ -292,19 +267,15 @@ std::vector<Bone> skeleton(const CharacterMeasures& m, const world::CharacterFac
     return bones;
 }
 
-// The parts of a body: its shapes, which skin and clothing both use, the clothing a little out
-// from the skin by grow. Skin bends smoothly where bones meet: each limb is weighted to its bone,
-// half to the next at the joint, and in part to its twist bone.
 struct Body {
     const CharacterMeasures& m;
     const std::vector<Bone>& bones;
     Builder& out;
-    real_t mouth_line = 0.0F; // where the lips close (world::face_mouth)
+    real_t mouth_line = 0.0F;
 
     [[nodiscard]] std::size_t bone(std::string_view name) const { return bone_index(bones, name); }
     [[nodiscard]] Vec3 head_of(std::string_view name) const { return bones[bone(name)].head; }
 
-    // A round-ended tube along a stretch of a limb, from and to as shares of it.
     void limb(Vec3 a, Vec3 b, float radius, float from, float to, int material,
               const Weigh& weigh) const {
         const Vec3 start = lerp(a, b, from);
@@ -320,9 +291,6 @@ struct Body {
         limb(a, b, radius, from, to, material, [weights](Vec3) { return weights; });
     }
 
-    // A limb's weights from a to b: its bone (self), the bone before it easing in up to half at
-    // a and the one after it up to half at b, and its twist bone's share, most near a for an
-    // upper limb and near b for a lower one.
     [[nodiscard]] Weigh along(Vec3 a, Vec3 b, std::string_view before, std::string_view self,
                               std::string_view twist, bool upper, std::string_view after) const {
         const std::size_t first = bone(before);
@@ -342,8 +310,6 @@ struct Body {
         };
     }
 
-    // The trunk's weights by height: the hips, spine, chest and upper chest, each most at the
-    // middle of its stretch and blended between.
     [[nodiscard]] VertexWeights trunk_at(real_t y) const {
         const real_t upper = head_of("UpperChest").y;
         const std::array<std::pair<real_t, std::size_t>, 4> centers{{
@@ -375,8 +341,6 @@ struct Body {
                          ((m.shoulder - m.waist) * 0.5F) + (0.03F * m.scale) + grow,
                          m.chest_depth + grow};
         out.add(unit_sphere(), placed(radii, center), material, trunk());
-        // The shoulders, across from one arm to the other: the upper chest in the middle, then
-        // each collarbone, then half the arm where it starts.
         const Vec3 left = head_of("LeftUpperArm");
         const Vec3 right = head_of("RightUpperArm");
         const std::size_t chest = bone("UpperChest");
@@ -405,7 +369,6 @@ struct Body {
         out.add(unit_sphere(), placed(radii, center), material, trunk());
     }
 
-    // A hand: its palm, then each finger's and the thumb's phalanges on their bones.
     void hand(std::string_view side_name, float grow, int material) const {
         const std::string side(side_name);
         const HandFrame f =
@@ -468,14 +431,12 @@ struct Body {
                      along(hip, knee, "Hips", side + "UpperLeg", side + "UpperLegTwist", true,
                            side + "LowerLeg"));
             } else if (region == Region::LowerLegs) {
-                // Ended high enough that its round end stays above the floor.
                 const float radius = m.calf_radius + grow;
                 const Vec3 end{ankle.x, std::max<real_t>(ankle.y, radius), ankle.z};
                 limb(knee, end, radius, from, to, material,
                      along(knee, ankle, side + "UpperLeg", side + "LowerLeg",
                            side + "LowerLegTwist", false, side + "Foot"));
             } else {
-                // Standing on the floor, however thick the sole; its front bends with the toes.
                 const real_t half = (m.ankle * 0.6F) + grow;
                 const Vec3 center{ankle.x, half, m.foot_length * 0.3F};
                 const std::size_t foot = bone(side + "Foot");
@@ -493,7 +454,6 @@ struct Body {
         }
     }
 
-    // Where the mouth closes, and how much of the head below it moves with the jaw.
     [[nodiscard]] real_t mouth() const { return mouth_line; }
     [[nodiscard]] Weigh jaw_weights() const {
         const std::size_t head = bone("Head");
@@ -509,8 +469,6 @@ struct Body {
     }
 };
 
-// The part of a sculpted head whose triangles keep, as a mesh of its own, each corner moved out
-// along its normal by grow.
 template <typename Keep>
 MeshData head_part(const world::SculptedHead& head, Keep keep, real_t grow = 0.0F,
                    std::vector<std::uint32_t>* from = nullptr) {
@@ -557,8 +515,6 @@ void add_face(const CharacterRecipe& recipe, const Body& body, int skin) {
     const real_t hh = m.head_height;
     const real_t base = m.head_base;
     const world::CharacterFace& face = recipe.face;
-    // The neck, then the sculpted head: its skin and lips, the chin moving with the jaw, the
-    // brows on the head and the inside of the lips' seam, which the jaw opens.
     const Vec3 neck_low{0.0F, m.shoulder - (0.03F * m.scale), 0.0F};
     const Vec3 neck_high{0.0F, base + (0.02F * m.scale), 0.0F};
     const float neck_radius =
@@ -567,8 +523,6 @@ void add_face(const CharacterRecipe& recipe, const Body& body, int skin) {
               body.along(neck_low, neck_high, "UpperChest", "Neck", "", false, "Head"));
     const world::HeadShape head_shape = world::character_head(m);
     const world::SculptedHead sculpt = world::sculpt_head(face, head_shape);
-    // ARKit's 52 expressions, as blend shapes of the head's parts (and of the teeth and tongue
-    // the jaw moves), which face capture and Model3D's blend_shapes drive.
     const std::vector<std::vector<Vec3>> expressions =
         world::face_expressions(face, head_shape, sculpt);
     out.set_blend_shapes(world::face_expression_names());
@@ -576,8 +530,6 @@ void add_face(const CharacterRecipe& recipe, const Body& body, int skin) {
         return [&sculpt, area](std::size_t t) { return sculpt.areas[t] == area; };
     };
     const Affine3D none;
-    // The lips' corners on the seam move wholly with the head (the upper lip's) or the jaw (the
-    // lower lip's copies), so the jaw parts them.
     const VertexWeights head_only = one_joint(head);
     const VertexWeights jaw_only = one_joint(jaw);
     const auto add_head = [&](const auto& keep, int material, const Weigh& weigh, real_t grow) {
@@ -593,8 +545,6 @@ void add_face(const CharacterRecipe& recipe, const Body& body, int skin) {
             }),
             [&](std::size_t shape, std::size_t v) { return expressions[shape][from[v]]; });
     };
-    // The face's skin maps (pores, wrinkles, blotches, shine and marks) on a material of its
-    // own, over the sculpt's uvs.
     int face_skin = skin;
     if (world::FaceSkinMaps maps = world::face_skin_maps(face, head_shape, recipe.body.skin);
         maps.width > 0) {
@@ -623,7 +573,6 @@ void add_face(const CharacterRecipe& recipe, const Body& body, int skin) {
                    (sculpt.areas[t] == world::FaceArea::Brows && face.brows.thickness <= 0.0F);
         },
         face_skin, body.jaw_weights(), 0.0F);
-    // The maps color the lips too, with a smoother outline than the sculpt's triangles.
     const int lips = face_skin != skin ? face_skin : out.material("lips", face.lips, 0.5F, 0.0F);
     add_head(is(world::FaceArea::Lips), lips, body.jaw_weights(), 0.0F);
     const int inside = out.material("mouth", {0.25F, 0.08F, 0.08F, 1.0F}, 0.7F, 0.0F);
@@ -638,8 +587,6 @@ void add_face(const CharacterRecipe& recipe, const Body& body, int skin) {
         add_head(is(world::FaceArea::Brows), brows, Weigh([head](Vec3) { return one_joint(head); }),
                  0.0006F * m.scale);
     }
-    // What moves with the jaw inside the mouth takes the jaw's expressions, and the tongue
-    // tongueOut, out past the lips and down.
     const std::optional<std::size_t> tongue_out = world::face_expression_index("tongueOut");
     const auto with_jaw = [&](const MeshData& mesh, const Affine3D& place, int material,
                               bool tongue) {
@@ -659,7 +606,6 @@ void add_face(const CharacterRecipe& recipe, const Body& body, int skin) {
                            return moved;
                        });
     };
-    // Eyes that turn: a white ball, the iris and the pupil on each eye's bone.
     const int white = out.material("eye_white", {0.92F, 0.9F, 0.86F, 1.0F}, 0.15F, 0.0F);
     const int iris = out.material("eyes", face.eyes, 0.2F, 0.0F);
     const int pupil = out.material("pupil", {0.02F, 0.02F, 0.02F, 1.0F}, 0.1F, 0.0F);
@@ -675,7 +621,6 @@ void add_face(const CharacterRecipe& recipe, const Body& body, int skin) {
                 placed({eye * 0.24F, eye * 0.24F, eye * 0.12F}, at + Vec3{0.0F, 0.0F, eye * 0.98F}),
                 pupil, ball);
     }
-    // The ears, at their landmarks, standing out as ears.angle says.
     const real_t ears = face.ears * (1.0F + (0.25F * face.control("ears.size")));
     for (const world::FaceLandmark& mark : sculpt.landmarks) {
         if (!mark.name.starts_with("ear_")) {
@@ -690,8 +635,6 @@ void add_face(const CharacterRecipe& recipe, const Body& body, int skin) {
                                       mark.position - Vec3{side * hr * 0.02F, 0.0F, 0.0F});
         out.add(unit_sphere(), place, skin, head);
     }
-    // Inside the mouth, behind the seam: its dark, the teeth and the tongue, which show as the
-    // jaw opens. They stay behind where the seam tucks the lips in, so closed lips cover them.
     const real_t line = body.mouth();
     real_t seam_z = hr * 0.9F;
     for (const Vec3& p : sculpt.positions) {
@@ -721,7 +664,6 @@ void add_face(const CharacterRecipe& recipe, const Body& body, int skin) {
              placed({hr * 0.15F, hh * 0.025F, hr * 0.25F},
                     {0.0F, line - (hh * 0.03F), front - (hr * 0.3F)}),
              tongue, true);
-    // A beard grows over the sculpt's jaw, chin and upper lip, out from the skin by its length.
     if (face.beard != "none") {
         const int hair = out.material("hair", recipe.hair.color, 0.8F, 0.0F);
         real_t grow = 0.007F;
@@ -751,7 +693,6 @@ void add_hair(const CharacterRecipe& recipe, const Body& body) {
     const real_t hr = m.head_radius;
     const real_t hh = m.head_height;
     const real_t base = m.head_base;
-    // A groom grows on a scalp of its own, which draws in the hair's color under it.
     const bool groomed = !hair.groom.empty();
     const int material = groomed ? out.material("scalp", hair.color, 0.9F, 0.0F)
                                  : out.material("hair", hair.color, 0.8F, 0.0F);
@@ -836,7 +777,6 @@ void add_garment(const CharacterRecipe& recipe, std::size_t index, const Body& b
             plane.subdivide_width = 6;
             plane.subdivide_depth = 12;
             plane.orientation = "z";
-            // Turned half a turn, so it faces back from behind the shoulders.
             Affine3D back;
             back.x = {-1.0F, 0.0F, 0.0F};
             back.z = {0.0F, 0.0F, -1.0F};
@@ -877,7 +817,6 @@ void add_garment(const CharacterRecipe& recipe, std::size_t index, const Body& b
             break;
         }
         case Region::Hood: {
-            // A dome open to the front, its pole behind the head.
             Affine3D open;
             open.y = {0.0F, 0.0F, -1.0F};
             open.z = {0.0F, 1.0F, 0.0F};
@@ -922,7 +861,6 @@ void add_garment(const CharacterRecipe& recipe, std::size_t index, const Body& b
     }
 }
 
-// Where each of a character's points is: the bone it moves with and its place at rest.
 struct Point {
     std::string_view name;
     std::string_view bone;
@@ -952,7 +890,6 @@ std::vector<Point> points(const CharacterMeasures& m, const std::vector<Bone>& b
     };
 }
 
-// A prop's model at its point, its surfaces moved by the point's bone.
 Result<void> add_prop(const world::CharacterProp& prop, const Point& point, std::size_t joint,
                       Builder& out, const ModelReader& read) {
     auto bytes = read(prop.model);
@@ -978,7 +915,6 @@ Result<void> add_prop(const world::CharacterProp& prop, const Point& point, std:
                 *image += image_base;
             }
         }
-        // Each prop's materials are its own, named after the prop where another has the name.
         for (int n = 2; std::ranges::any_of(
                  out.model.materials,
                  [&](const ModelMaterial& other) { return other.name == copy.name; });
@@ -1006,12 +942,9 @@ Result<void> add_prop(const world::CharacterProp& prop, const Point& point, std:
     return {};
 }
 
-// The hand poses and the open jaw a character's model plays as its own animations, each one key:
-// every finger's, the thumb's and the jaw's bends in degrees, turned about the way each curls
-// toward the palm (or opens down).
 struct HandPose {
     std::string_view name;
-    std::array<std::array<float, 3>, 5> degrees; // the thumb, then the fingers
+    std::array<std::array<float, 3>, 5> degrees;
 };
 constexpr std::array<HandPose, 4> kHandPoses{{
     {"relaxed", {{{5, 10, 10}, {15, 25, 15}, {15, 25, 15}, {15, 25, 15}, {20, 30, 20}}}},
@@ -1022,8 +955,6 @@ constexpr std::array<HandPose, 4> kHandPoses{{
 constexpr float kJawOpenDegrees = 22.0F;
 constexpr float kRadians = 0.017453292519943295F;
 
-// A bone's rotation in its parent when turned by turn in the model's space about its head: its
-// rest, then the turn brought into its own frame.
 Quat bend_rotation(const Model& model, const std::vector<Bone>& bones, std::size_t index,
                    const Quat& turn) {
     const Quat frame = decompose(bones[index].turn).rotation;
@@ -1036,8 +967,6 @@ std::array<float, 4> key_of(const Quat& q) {
             static_cast<float>(q.w)};
 }
 
-// A key turning a bone by turn in the model's space about its head: its rest in its parent, then
-// the turn brought into its own frame.
 NodeTrack bend_track(const Model& model, const std::vector<Bone>& bones, std::size_t index,
                      const Quat& turn) {
     NodeTrack track;
@@ -1090,14 +1019,8 @@ void add_clips(Model& model, const std::vector<Bone>& bones) {
     model.animations.push_back(std::move(jaw));
 }
 
-// The loops every character plays: idle (2 s) and walk (1 s), a key every eighth of the loop and
-// the end equal to the start, as the angles world::cycle_angles gives (which the cut-out's cycles
-// read too). The character faces +z, so a leg swings forward about -x (a knee bends back about
-// the same axis, the other way), and the left side is +x. The arms hang half as far out as at
-// rest, swaying in idle and swinging against the legs in the walk.
 constexpr int kCycleKeys = world::kCycleKeys;
 
-// What one bone does at each key (0 to 7; key 8 is key 0), as a turn in the model's space.
 template <typename Turn>
 NodeTrack cycle_track(const Model& model, const std::vector<Bone>& bones, std::string_view name,
                       double length, const Turn& turn) {
@@ -1115,20 +1038,17 @@ NodeTrack cycle_track(const Model& model, const std::vector<Bone>& bones, std::s
     return track;
 }
 
-constexpr Vec3 kForward{-1.0F, 0.0F, 0.0F}; // the axis a swing forward turns about
+constexpr Vec3 kForward{-1.0F, 0.0F, 0.0F};
 
 Quat swing(float radians) {
     return turn_about(kForward, radians);
 }
 
-// An arm held out_radians from straight down, then swung forward by swing_radians. The rest holds
-// it world::kRestArmOut out.
 Quat arm_turn(float side, float out_radians, float swing_radians) {
     return multiply(swing(swing_radians),
                     turn_about({0.0F, 0.0F, 1.0F}, side * (out_radians - world::kRestArmOut)));
 }
 
-// A clip's angles at a share of its loop.
 world::CycleAngles angles_of(std::string_view clip, float phase) {
     return world::cycle_angles(clip, phase).value_or(world::CycleAngles{});
 }
@@ -1174,7 +1094,6 @@ void add_cycles(Model& model, const std::vector<Bone>& bones, float height) {
             cycle_track(model, bones, prefix + "UpperArm", walk.length, arm("walk")));
     }
     model.animations.push_back(std::move(idle));
-    // The hips sink at each contact and rise to their rest as the legs pass.
     const std::size_t hips = bone_index(bones, "Hips");
     NodeTrack bob;
     bob.node = hips;
@@ -1231,7 +1150,6 @@ void fill_triangle(Silhouette& out, std::array<Vec2, 3> corners) {
     }
 }
 
-// The body's mesh as the model's one part, on a node of its own.
 Model finish(Builder& out, const CharacterRecipe& recipe) {
     out.body.name = recipe.name.empty() ? std::string("Body") : recipe.name;
     out.model.parts.push_back({.node = "Body",
@@ -1248,7 +1166,7 @@ Model finish(Builder& out, const CharacterRecipe& recipe) {
     return std::move(out.model);
 }
 
-} // namespace
+}
 
 Result<Model> build_character(const CharacterRecipe& recipe, const ModelReader& read,
                               std::string_view form) {
@@ -1259,7 +1177,6 @@ Result<Model> build_character(const CharacterRecipe& recipe, const ModelReader& 
     const CharacterMeasures m = world::character_measures(recipe);
     const std::vector<Bone> bones = skeleton(m, recipe.face);
     Builder out;
-    // Each bone's rest in its parent, from its turn and head in the model's space.
     const auto global_of = [&](std::size_t i) {
         Affine3D global = bones[i].turn;
         global.origin = bones[i].head;
@@ -1279,7 +1196,6 @@ Result<Model> build_character(const CharacterRecipe& recipe, const ModelReader& 
         node.file_index = static_cast<int>(out.model.nodes.size());
         out.model.nodes.push_back(std::move(node));
     }
-    // Points sit unturned in the model's space at rest, whatever their bones' turns.
     const std::vector<Point> placed_points = points(m, bones);
     for (const Point& point : placed_points) {
         const std::size_t parent = bone_index(bones, point.bone);
@@ -1294,7 +1210,6 @@ Result<Model> build_character(const CharacterRecipe& recipe, const ModelReader& 
         node.file_index = static_cast<int>(out.model.nodes.size());
         out.model.nodes.push_back(std::move(node));
     }
-    // The skin binds each joint where its node's rest puts it, so the model at rest is its mesh.
     const std::vector<Affine3D> rests = node_globals(out.model, rest_pose(out.model));
     ModelSkin skin;
     skin.name = "Skeleton";
@@ -1398,7 +1313,6 @@ Silhouette silhouette(const Model& model, bool side, int size) {
         return Vec2{(across + (kSilhouetteMeters * 0.5F)) * cell, (kSilhouetteMeters - p.y) * cell};
     };
     for (const ModelPart& part : model.parts) {
-        // A skinned mesh is where its joints put it, which at rest is where its vertices are.
         const Affine3D place = part.skin >= 0 ? Affine3D{} : part.transform;
         for (const ModelSurface& surface : model.meshes.at(part.mesh).surfaces) {
             for (std::size_t i = 0; i + 2 < surface.indices.size(); i += 3) {
@@ -1431,4 +1345,4 @@ float silhouette_difference(const Silhouette& a, const Silhouette& b) {
     return 1.0F - (static_cast<float>(both) / static_cast<float>(either));
 }
 
-} // namespace slash::scene3d
+}

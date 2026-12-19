@@ -67,7 +67,6 @@ json::Value parse(std::string_view source) {
     return std::move(parsed).value();
 }
 
-// A world with the built-in components and ui installed, in a 400 x 300 viewport.
 struct Scene {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -102,7 +101,6 @@ struct Scene {
     }
 };
 
-// The text of each line a label shows, with the ellipsis on lines it cut.
 std::vector<std::string> shown_lines(const ui::LabelText& label) {
     std::vector<std::string> out;
     for (std::size_t l = label.first; l < label.last; ++l) {
@@ -127,7 +125,7 @@ std::vector<std::string> ids(const world::World& world, const ui::Layout& layout
     return out;
 }
 
-} // namespace
+}
 
 TEST_CASE("controls are placed in their parent's rect by anchors and offsets") {
     Scene scene;
@@ -155,10 +153,8 @@ TEST_CASE("controls are placed in their parent's rect by anchors and offsets") {
     CHECK(placed_box->parent == panel);
     CHECK(placed_box->position == Vec2{140.0F, 120.0F});
     CHECK(placed_box->size == Vec2{100.0F, 40.0F});
-    // In the viewport, moved by the panel too.
     CHECK(placed_box->transform.apply({0.0F, 0.0F}) == Vec2{150.0F, 130.0F});
     CHECK(placed_box->transform.translation_only());
-    // Parents draw before their children.
     CHECK(ids(scene.world, layout) == std::vector<std::string>{"panel", "box"});
 
     SUBCASE("a viewport of another size moves them") {
@@ -213,15 +209,12 @@ TEST_CASE("rotation and scale turn a control and its children around its pivot")
     const ui::Layout layout = scene.layout();
     const ui::Transform& turned = layout.find(parent)->transform;
     CHECK_FALSE(turned.translation_only());
-    // The pivot stays put: (100, 50) + (20, 10).
     const Vec2 pivot = turned.apply({20.0F, 10.0F});
     CHECK(pivot.x == doctest::Approx(120.0F));
     CHECK(pivot.y == doctest::Approx(60.0F));
-    // A quarter turn clockwise (y is down), doubled: one pixel right of the pivot is two below.
     const Vec2 right = turned.apply({21.0F, 10.0F});
     CHECK(right.x == doctest::Approx(120.0F));
     CHECK(right.y == doctest::Approx(62.0F));
-    // The child's corner turns with it.
     const Vec2 corner = layout.find(child)->transform.apply({0.0F, 0.0F});
     CHECK(corner.x == doctest::Approx(120.0F + 20.0F));
     CHECK(corner.y == doctest::Approx(60.0F - 20.0F));
@@ -241,13 +234,10 @@ TEST_CASE("modulate, visible and z_index pass from parents to children") {
     CHECK(layout.find(a)->z == 2);
     CHECK(layout.find(b)->z == 1);
     CHECK(layout.find(loose)->visible);
-    // A z_index that isn't relative is the whole of it.
     scene.set(b, R"({"Widget": {"z_index": -1, "z_as_relative": false}})");
     CHECK(scene.layout().find(b)->z == -1);
     scene.set(b, R"({"Widget": {"z_index": -1, "z_as_relative": true}})");
-    // By z, then parents before children and in order.
     CHECK(ids(scene.world, layout) == std::vector<std::string>{"loose", "b", "top", "a"});
-    // Hidden controls draw nothing.
     const ui::DrawList drawn = ui::draw_calls(layout, scene.world, scene.fonts());
     CHECK(drawn.controls == 1);
 }
@@ -275,7 +265,6 @@ TEST_CASE("children that can't be laid out are reported with their JSON Pointer"
                           "b/components/Widget/children/0: \"a\" contains \"b\", so it can't be "
                           "its child too",
                       });
-    // Every control is still placed once.
     CHECK(layout.controls.size() == 3);
     CHECK((layout.find(a)->parent == entt::null));
     CHECK(layout.find(b)->parent == a);
@@ -299,7 +288,6 @@ TEST_CASE("a label is as big as its text and aligns its lines in its rect") {
     const entt::entity empty = scene.create("empty", R"({"Label": {}})");
 
     const ui::Layout layout = scene.layout();
-    // Roboto at 16 pixels: 17 above the baseline, 5 below.
     CHECK(layout.find(plain)->size == Vec2{36.0F, 22.0F});
     const ui::LabelText* label = layout.label(plain);
     REQUIRE(label != nullptr);
@@ -309,13 +297,11 @@ TEST_CASE("a label is as big as its text and aligns its lines in its rect") {
     CHECK(layout.label(centered)->pens == std::vector<Vec2>{{32.0F, 14.0F + 17.0F}});
     CHECK(layout.label(corner)->pens == std::vector<Vec2>{{64.0F, 28.0F + 17.0F}});
 
-    // Lines 3 pixels apart, by line_spacing.
     const float wide = scene.width_of("Hello, world");
     CHECK(layout.find(two)->size == Vec2{wide, 22.0F + 3.0F + 22.0F});
     CHECK(layout.label(two)->pens == std::vector<Vec2>{{0.0F, 17.0F}, {0.0F, 17.0F + 25.0F}});
     CHECK(shown_lines(*layout.label(two)) == std::vector<std::string>{"Hello", "Hello, world"});
 
-    // Empty text still takes a line.
     CHECK(layout.find(empty)->size == Vec2{1.0F, 22.0F});
 }
 
@@ -357,23 +343,18 @@ TEST_CASE("labels trim lines too wide for their rect, and clip_text cuts off wha
                        "Label": {"text": "Hello", "clip_text": true}})");
 
     const ui::Layout layout = scene.layout();
-    // Trimming lets the rect be narrower than the text.
     CHECK(layout.find(trimmed)->size.x == 30.0F);
     const ui::LabelText& cut = *layout.label(trimmed);
     CHECK(cut.trimmed == std::vector<std::size_t>{0});
     CHECK(cut.text.lines[0].width <= 30.0F);
     CHECK(shown_lines(cut).front().size() < 5);
-    // Only the ellipsis's first character is used.
     CHECK(shown_lines(*layout.label(dots)).front().ends_with("."));
     CHECK_FALSE(shown_lines(*layout.label(dots)).front().ends_with(".."));
 
-    // Without trimming, the rect grows to the text.
     CHECK(layout.find(wide)->size.x == 36.0F);
-    // clip_text lets it stay narrow (not short), and the text overflows it.
     CHECK(layout.find(clipped)->size == Vec2{20.0F, 22.0F});
     CHECK(layout.label(clipped)->overflow);
     const ui::DrawList drawn = ui::draw_calls(layout, scene.world, scene.fonts());
-    // Nothing of the clipped label is drawn outside its rect.
     const ui::Placed& placed = *layout.find(clipped);
     for (const ui::DrawCall& call : drawn.calls) {
         for (std::size_t v = 0; v < call.vertices.size(); v += 6) {
@@ -412,7 +393,6 @@ TEST_CASE("uppercase and visible_characters change what a label shows") {
     CHECK(layout.label(upper)->source == "HÉLLO");
     CHECK(layout.label(before)->source == "He");
     CHECK(layout.find(before)->size.x == scene.width_of("He"));
-    // After shaping, the layout keeps every character and hides the rest when drawing.
     CHECK(layout.label(after)->source == "Hello");
     CHECK(layout.find(after)->size.x == 36.0F);
     CHECK(layout.label(after)->visible_bytes == 2);
@@ -442,7 +422,6 @@ TEST_CASE("draw_calls draws color rects, then text with its shadow and outline u
     CHECK(drawn.calls[0].vertices[4].y == 20.0F);
     CHECK(drawn.calls[1].source == ui::DrawCall::Source::Atlas);
     CHECK(drawn.calls[1].vertices.size() == 12);
-    // Glyph images draw on whole pixels.
     for (const render::Vertex2D& vertex : drawn.calls[1].vertices) {
         CHECK(vertex.x == std::floor(vertex.x));
         CHECK(vertex.y == std::floor(vertex.y));
@@ -452,9 +431,7 @@ TEST_CASE("draw_calls draws color rects, then text with its shadow and outline u
                                      "theme_override_colors": {"font_shadow_color": [0, 0, 0, 1]},
                                      "theme_override_constants": {"outline_size": 4}}})");
     drawn = ui::draw_calls(scene.layout(), scene.world, scene.fonts());
-    // The shadow's outline, the shadow, the outline and the text: two glyphs each.
     CHECK(drawn.glyphs == 8);
-    // They share the atlas page, so they are one call after the rect's.
     CHECK(drawn.calls.size() == 2);
 }
 
@@ -478,7 +455,6 @@ TEST_CASE("check finds theme overrides a control's type doesn't have, and fonts 
                        "title/components/Widget/theme_fonts/font: asset "
                        "\"fonts/missing.ttf\" could not be read: no such file",
                    });
-    // The label still draws, with the default font.
     const ui::Layout layout = scene.layout();
     const ui::LabelText* label = layout.label(scene.world.find("title"));
     REQUIRE(label != nullptr);
@@ -512,9 +488,6 @@ std::string default_font_bytes() {
     return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
 }
 
-// What drawing a list of draws over a color should give, worked out on the CPU: each quad's
-// pixels sampled from its texture as the GPU samples it, read as a distance field if it is one,
-// and blended over what is there.
 std::vector<float> composite(const ui::DrawList& drawn, const text::Fonts& fonts,
                              std::uint32_t width, std::uint32_t height) {
     std::vector<float> pixels(std::size_t{width} * height * 4);
@@ -566,7 +539,7 @@ std::vector<float> composite(const ui::DrawList& drawn, const text::Fonts& fonts
     return pixels;
 }
 
-} // namespace
+}
 
 TEST_CASE("text draws on a GPU as the CPU works it out, from glyph images and distance fields") {
     for (const auto& device : slash::test::hardware_devices()) {
@@ -607,8 +580,6 @@ TEST_CASE("text draws on a GPU as the CPU works it out, from glyph images and di
         const ui::Layout layout = ui::layout(scene.world, scene.fonts(), {96.0F, 64.0F});
         const ui::DrawList drawn = ui::draw_calls(layout, scene.world, scene.fonts());
         const std::vector<float> expected = composite(drawn, scene.fonts(), kWidth, kHeight);
-        // The small label's rows, drawn from glyph images, and the big one's, from a distance
-        // field.
         std::array<int, 2> worst{};
         std::array<int, 2> total{};
         std::size_t text_pixels = 0;
@@ -624,9 +595,6 @@ TEST_CASE("text draws on a GPU as the CPU works it out, from glyph images and di
                 ++text_pixels;
             }
         }
-        // Glyph images are drawn texel for texel, so they match to rounding. Distance fields are
-        // filtered between texels, which GPUs do with less precision than floats (8 bits of weight
-        // on Mesa's software Vulkan), so edge pixels can differ by a few levels.
         CHECK(worst[0] <= 1);
         CHECK(worst[1] <= 12);
         CHECK(total[1] < static_cast<int>(kWidth * (kHeight - 22)));

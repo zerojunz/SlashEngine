@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "ssao.hpp"
 
 #include "forward_post.hpp"
@@ -21,14 +20,11 @@ namespace {
 
 constexpr float kPi = std::numbers::pi_v<float>;
 
-// The index of column x of row y in rows of the given width.
 std::size_t at_index(int x, int y, int width) {
     return (static_cast<std::size_t>(y) * static_cast<std::size_t>(width)) +
            static_cast<std::size_t>(x);
 }
 
-// ssao.glsl's sample_pattern: each sample's offset in the disk, its weight, and log2 of its
-// distance from the center.
 constexpr std::array<Float4, 32> kSamplePattern{{
     {0.78488064F, 0.56661671F, 1.500000F, -0.126083F},
     {0.26022232F, -0.29575172F, 1.500000F, -1.064030F},
@@ -64,7 +60,6 @@ constexpr std::array<Float4, 32> kSamplePattern{{
     {-0.24106961F, -0.32721516F, 0.600000F, -1.665244F},
 }};
 
-// ssao.glsl's num_taps for qualities 0 to 2, and its constants.
 constexpr std::array<int, 3> kTaps{3, 5, 12};
 constexpr int kAdaptiveBaseTaps = 5;
 constexpr int kMaxTaps = 32;
@@ -80,7 +75,6 @@ struct Int2 {
     int y = 0;
 };
 
-// x to the power y for x of 0 or more, the same bits on every platform.
 float power(float x, float y) {
     if (!(x > 0.0F)) {
         return 0.0F;
@@ -92,7 +86,6 @@ float log2(float x) {
     return slash::ln(x) / kLn2;
 }
 
-// Rounds halfway cases to even, as HLSL's round.
 float round_even(float x) {
     return std::nearbyint(x);
 }
@@ -101,7 +94,6 @@ std::uint8_t to_byte(float value) {
     return static_cast<std::uint8_t>(std::lround(std::clamp(value, 0.0F, 1.0F) * 255.0F));
 }
 
-// value as the texture's format keeps it.
 float stored(SsaoFormat format, float value) {
     switch (format) {
     case SsaoFormat::R16F:
@@ -115,14 +107,11 @@ float stored(SsaoFormat format, float value) {
     return value;
 }
 
-// a / b rounded down, for b above 0.
 int floor_div(int a, int b) {
     const int q = a / b;
     return (a % b != 0 && (a < 0) != (b < 0)) ? q - 1 : q;
 }
 
-// A texel index in a texture size texels across, mirrored at its edges and repeating, as a
-// MIRRORED_REPEAT sampler addresses it.
 int mirror(int i, int size) {
     const int period = 2 * size;
     int t = i % period;
@@ -140,7 +129,6 @@ float texel(const SsaoImage& image, int x, int y, std::uint32_t channel = 0) {
     return image.values[at];
 }
 
-// A texel with its index kept inside the texture, as a CLAMP_TO_EDGE sampler addresses it.
 float clamped(const SsaoImage& image, int x, int y, std::uint32_t channel = 0) {
     return texel(image, std::clamp(x, 0, static_cast<int>(image.width) - 1),
                  std::clamp(y, 0, static_cast<int>(image.height) - 1), channel);
@@ -151,8 +139,6 @@ float mirrored(const SsaoImage& image, int x, int y, std::uint32_t channel = 0) 
                  mirror(y, static_cast<int>(image.height)), channel);
 }
 
-// A linearly filtered sample at a texture coordinate, with clamped edges, as a default sampler
-// takes it.
 float bilinear(const SsaoImage& image, Float2 uv, std::uint32_t channel = 0) {
     const float px = (uv[0] * static_cast<float>(image.width)) - 0.5F;
     const float py = (uv[1] * static_cast<float>(image.height)) - 0.5F;
@@ -175,8 +161,6 @@ float dot3(const Float3& a, const Float3& b) {
     return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]);
 }
 
-// ss_effects_downsample.glsl's screen_space_to_view_space_depth: a depth buffer value as the
-// distance in front of the camera.
 float view_depth(const SsaoUniforms& u, float depth) {
     if (u.depth[2] != 0.0F) {
         const float d = (depth * 2.0F) - 1.0F;
@@ -185,7 +169,6 @@ float view_depth(const SsaoUniforms& u, float depth) {
     return u.depth[0] / (u.depth[1] - depth);
 }
 
-// mip_smart_average: four depths averaged, those far behind the nearest weighed less.
 float smart_average(float s00, float s01, float s10, float s11, float radius_sq) {
     const float closest = std::min(std::min(s00, s01), std::min(s10, s11));
     const float falloff_sq = -1.0F / radius_sq;
@@ -198,9 +181,6 @@ float smart_average(float s00, float s01, float s10, float s11, float radius_sq)
     return dot4(weights, depths) / dot4(weights, {1.0F, 1.0F, 1.0F, 1.0F});
 }
 
-// The depth pass: a slice's linear depth at a level, the level's 2^level x 2^level texels of
-// level 0 averaged in pairs of rows and columns, a level at a time, as the downsample's mipmaps
-// are. Level 0's texels are depth buffer pixels a step apart, kept inside the buffer.
 float depth_pass(const SsaoUniforms& u, const SsaoInputs& inputs, int x, int y) {
     const std::uint32_t slice = u.options[2];
     const std::uint32_t level = u.options[3];
@@ -234,7 +214,6 @@ float depth_pass(const SsaoUniforms& u, const SsaoInputs& inputs, int x, int y) 
     return values[0];
 }
 
-// --- The gather, as ssao.glsl ---
 
 struct GatherTextures {
     std::array<const SsaoImage*, 4> depth{};
@@ -272,8 +251,6 @@ float pixel_obscurance(const SsaoUniforms& u, const Float3& normal, const Float3
     return std::max(0.0F, n_dot_d - u.fade[2]) * falloff;
 }
 
-// The depth level a sample reads: the nearest mipmap to lod, as a sampler with nearest mipmaps
-// picks it, within the levels made.
 int sample_level(const SsaoUniforms& u, float lod) {
     if (!(lod > 0.0F)) {
         return 0;
@@ -282,8 +259,6 @@ int sample_level(const SsaoUniforms& u, float lod) {
     return static_cast<int>(std::min(level, static_cast<float>(u.layout[3] - 1U)));
 }
 
-// The texel of a depth level a sample offset from pixel id reads: where its texture coordinate,
-// (id + offset + 0.75) * half_screen_pixel_size, falls in the level, in integers.
 int sample_texel(int id, int offset, std::uint32_t multiplier, int size, std::uint32_t frame) {
     const int numerator = ((4 * (id + offset)) + 3) * static_cast<int>(multiplier) * size;
     return floor_div(numerator, 2 * static_cast<int>(frame));
@@ -294,8 +269,8 @@ struct Gather {
     const GatherTextures& t;
     int quality = 0;
     Int2 id;
-    Float2 screen{}; // normalized_screen_pos
-    Float3 center{}; // pix_center_pos
+    Float2 screen{};
+    Float3 center{};
     Float3 normal{};
     float falloff_sq = 0.0F;
     float obscurance_sum = 0.0F;
@@ -327,8 +302,6 @@ struct Gather {
 
     void tap(int index, const Float4& rotation, float mip_offset, float weight_mod) {
         const Float4& sample = kSamplePattern.at(static_cast<std::size_t>(index));
-        // A row vector times the matrix whose columns are (x, y) and (z, w), as GLSL's vec2 *
-        // mat2; offsets far off screen are kept within what an int holds.
         const float fx = (sample[0] * rotation[0]) + (sample[1] * rotation[1]);
         const float fy = (sample[0] * rotation[2]) + (sample[1] * rotation[3]);
         const Int2 offset{static_cast<int>(std::clamp(round_even(fx), -32768.0F, 32768.0F)),
@@ -359,8 +332,6 @@ float pack_edges(const Float4& edges) {
     return dot4(rounded, {64.0F / 255.0F, 16.0F / 255.0F, 4.0F / 255.0F, 1.0F / 255.0F});
 }
 
-// generate_SSAO_shadows_internal and main: the pixel's occlusion and packed edges, or for the
-// adaptive base pass its occlusion and weight.
 Float2 gather_pass(const SsaoUniforms& u, const GatherTextures& t, SsaoPass pass, int x, int y) {
     const bool base = pass == SsaoPass::GatherBase;
     const bool adaptive = pass == SsaoPass::GatherAdaptive;
@@ -384,7 +355,6 @@ Float2 gather_pass(const SsaoUniforms& u, const GatherTextures& t, SsaoPass pass
         ndc_to_view(u, {g.screen[0] + u.pixel[0], g.screen[1] + u.pixel[1]}, g.center[2]);
     const Float2 pixel_size{beside[0] - g.center[0], beside[1] - g.center[1]};
 
-    // calculate_radius_parameters
     const float center_length = std::sqrt(dot3(g.center, g.center));
     const float too_close = (std::clamp(center_length * u.fade[3], 0.0F, 1.0F) * 0.8F) + 0.2F;
     const float radius = u.shadow[0] * too_close;
@@ -482,7 +452,6 @@ Float2 gather_pass(const SsaoUniforms& u, const GatherTextures& t, SsaoPass pass
     return {occlusion, pack_edges(edges)};
 }
 
-// --- The importance map, as ssao_importance_map.glsl ---
 
 float importance_generate(const SsaoUniforms& u, std::span<const SsaoImage* const> slices, int x,
                           int y) {
@@ -520,8 +489,6 @@ float importance_blur(const SsaoUniforms& u, const SsaoImage& source, bool secon
     return dot4(values, {0.25F, 0.25F, 0.25F, 0.25F});
 }
 
-// The load counter's row: the importance map's bytes at every third texel of every third row,
-// summed, as PROCESS_MAPB adds them up.
 float importance_row(const SsaoImage& importance, int y) {
     float sum = 0.0F;
     for (int x = 0; x < static_cast<int>(importance.width); x += 3) {
@@ -530,7 +497,6 @@ float importance_row(const SsaoImage& importance, int y) {
     return sum;
 }
 
-// --- The blur, as ssao_blur.glsl ---
 
 Float4 unpack_edges(float packed, float sharpness) {
     const auto bits = static_cast<std::uint32_t>(packed * 255.5F);
@@ -585,7 +551,6 @@ Float2 blur_pass(const SsaoUniforms& u, const SsaoImage& source, SsaoPass pass, 
     return {sum / sum_weight, packed};
 }
 
-// --- Putting the slices back together, as ssao_interleave.glsl ---
 
 float interleave_pass(const SsaoUniforms& u, std::span<const SsaoImage* const> slices,
                       SsaoPass pass, int x, int y) {
@@ -663,7 +628,7 @@ SsaoStep make_step(SsaoPass pass, std::uint32_t target, std::uint32_t slice = 0,
     return step;
 }
 
-} // namespace
+}
 
 SsaoFormat ssao_format(std::uint32_t texture) {
     if (texture < kSsaoAo) {
@@ -687,12 +652,10 @@ SsaoPlan ssao_plan(const SsaoSettings& settings, std::uint32_t width, std::uint3
     const SsaoQuality quality = settings.quality;
     const bool very_low = quality == SsaoQuality::VeryLow;
     const bool ultra = quality == SsaoQuality::Ultra;
-    // The gather reads depth mipmaps from high quality on.
     plan.levels = quality > SsaoQuality::Medium ? kSsaoDepthLevels : 1;
     const PostSize base = depth_base(settings, width, height);
     const PostSize buffer = buffer_size(settings, width, height);
     const PostSize half_buffer = half_buffer_size(settings, width, height);
-    // Very low reads only the first and last slices.
     const auto skipped = [&](std::uint32_t slice) {
         return very_low && (slice == 1 || slice == 2);
     };
@@ -838,8 +801,6 @@ SsaoUniforms ssao_uniforms(const Ssao3D& ssao, const SsaoStep& step,
     const auto row = static_cast<float>(step.slice >> 1U);
     out.pass_offset = {column, row, column / w, row / h};
 
-    // A perspective projection's depth made linear from its [3][2] and [2][2] entries, an
-    // orthogonal one's from its near and far planes.
     const bool orthogonal = projection[15] == 1.0F;
     if (orthogonal) {
         const float z_near = (projection[14] - 1.0F) / projection[10];
@@ -858,8 +819,6 @@ SsaoUniforms ssao_uniforms(const Ssao3D& ssao, const SsaoStep& step,
     out.importance = {1.0F / static_cast<float>(buffer.width),
                       1.0F / static_cast<float>(buffer.height), ssao.intensity, ssao.power};
 
-    // ss_effects.cpp's rotation_matrices: for each slice, five turns and scales of the sample
-    // pattern, picked by pixel.
     constexpr int kSubPasses = 5;
     constexpr std::array<int, kSubPasses> kSubPassMap{0, 1, 4, 3, 2};
     for (int pass = 0; pass < 4; ++pass) {
@@ -970,7 +929,7 @@ SsaoImage run_ssao(const Ssao3D& ssao, const std::array<float, 16>& projection, 
     return std::move(textures[kSsaoFinal]);
 }
 
-} // namespace slash::render::detail
+}
 
 namespace slash::render {
 
@@ -1046,4 +1005,4 @@ std::string_view detail::ssao_pass_name(detail::SsaoPass pass) {
     return "depth";
 }
 
-} // namespace slash::render
+}

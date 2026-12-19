@@ -44,8 +44,6 @@ world::FileReader read_from(const Files& files) {
     };
 }
 
-// Lava: noise that flows with time, warped, through a ramp, under a crust of bricks whose
-// mortar and tint the material moves.
 constexpr std::string_view kLava = R"({
   "format": 1,
   "type": "graph",
@@ -66,8 +64,6 @@ constexpr std::string_view kLava = R"({
   "outputs": [{"name": "albedo", "node": "lava"}]
 })";
 
-// The graph drawn live with a device's shader over a target of its size, each pixel at a
-// texel's center, with the material's constants as given.
 render::Image draw_live(render::RenderDevice& device, render::ShaderId shader,
                         const std::vector<std::pair<std::size_t, std::array<float, 4>>>& constants,
                         float time) {
@@ -108,7 +104,6 @@ render::Image draw_live(render::RenderDevice& device, render::ShaderId shader,
     return std::move(image).value();
 }
 
-// "" when every channel of every pixel is within 2 of the baked one, else the first that isn't.
 std::string matches(const render::Image& got, const render::Image& want) {
     REQUIRE(got.width == want.width);
     REQUIRE(got.height == want.height);
@@ -142,7 +137,7 @@ std::string live_error(std::string_view graph, render::ShaderType type) {
     return made.ok() ? "(made)" : made.error().message;
 }
 
-} // namespace
+}
 
 TEST_CASE("live texture graphs draw their baked texels, moved by the material's params") {
     const Files files{{"lava.texture.json", std::string(kLava)}};
@@ -159,7 +154,6 @@ TEST_CASE("live texture graphs draw their baked texels, moved by the material's 
     REQUIRE_MESSAGE(compiled.ok(), (compiled.ok() ? "" : compiled.error().message));
     REQUIRE(compiled.value() != nullptr);
 
-    // Params take slots in name order: glow, then mortar.
     const std::array<float, 4> glow{1.0F, 0.45F, 0.1F, 1.0F};
     const std::array<float, 4> red{0.9F, 0.1F, 0.05F, 1.0F};
     const render::Image at_rest = baked(files, "lava.texture.json", {});
@@ -199,7 +193,6 @@ TEST_CASE("live texture graphs give spatial shaders their outputs by name") {
     REQUIRE_MESSAGE(code.ok(), (code.ok() ? "" : code.error().message));
     CHECK(code.value().find("ALBEDO = tg_linear") != std::string::npos);
     CHECK(code.value().find("NORMAL_MAP = c.rgb") != std::string::npos);
-    // Height has no use in a spatial shader, so only two outputs are drawn.
     CHECK(code.value().find("tg_output_2") == std::string::npos);
     auto compiled = render::compile_shader({.path = "wall.texture.json",
                                             .code = code.value(),
@@ -211,13 +204,11 @@ TEST_CASE("live texture graphs give spatial shaders their outputs by name") {
 }
 
 TEST_CASE("live texture graphs refuse what can't work out as they draw") {
-    // Image files.
     CHECK(live_error(R"({"format": 1, "type": "graph", "width": 8, "height": 8,
       "nodes": {"photo": {"op": "image", "path": "photo.png"}},
       "outputs": [{"name": "albedo", "node": "photo"}]})",
                      render::ShaderType::Canvas) ==
           "a live graph can't read image files; bake it, or make the image from nodes");
-    // A parameter that moves a setting by its square.
     CHECK(live_error(R"({"format": 1, "type": "graph", "width": 8, "height": 8,
       "parameters": {"time": 1},
       "nodes": {"n": {"op": "noise", "noise": {"frequency": "=0.01 + time * time"}}},
@@ -225,13 +216,11 @@ TEST_CASE("live texture graphs refuse what can't work out as they draw") {
                      render::ShaderType::Canvas) ==
           "parameter \"time\" moves a setting of a \"noise\" node other than in a straight line, "
           "so it can't move as the material draws");
-    // Too many node pixels a pixel: two wide blurs.
     CHECK(live_error(R"({"format": 1, "type": "graph", "width": 8, "height": 8,
       "nodes": {"n": {"op": "noise"}, "soft": {"op": "blur", "input": "n", "radius": 30}},
       "outputs": [{"name": "albedo", "node": "soft"}]})",
                      render::ShaderType::Canvas)
               .find("node pixels for each pixel drawn, more than 2048") != std::string::npos);
-    // Spatial outputs it can't use, and compositor effects.
     CHECK(live_error(R"({"format": 1, "type": "graph", "width": 8, "height": 8,
       "nodes": {"n": {"op": "noise"}}, "outputs": [{"name": "mask", "node": "n"}]})",
                      render::ShaderType::Spatial)

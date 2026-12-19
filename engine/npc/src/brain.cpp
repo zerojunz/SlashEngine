@@ -1,7 +1,3 @@
-// .npc.json files and the planner: goal-oriented action planning as Jeff Orkin describes F.E.A.R.'s
-// ("Three States and a Plan", GDC 2006): facts as a fixed array of values, actions with
-// preconditions, effects and a cost, and A* over the facts' values to the cheapest chain that
-// meets a goal.
 
 #include "facts.hpp"
 
@@ -25,7 +21,6 @@ namespace slash::npc {
 
 namespace detail {
 
-// Reads a whole number, all of text.
 bool read_int(std::string_view text, int& out) {
     if (!text.empty() && text.front() == '+') {
         text.remove_prefix(1);
@@ -34,7 +29,6 @@ bool read_int(std::string_view text, int& out) {
     return error == std::errc() && end == text.data() + text.size() && !text.empty();
 }
 
-// A condition's comparison and value from a file's value, or an error.
 std::string read_condition(const json::Value& value, Compare& compare, int& out) {
     compare = Compare::Equal;
     if (value.is_bool()) {
@@ -69,7 +63,6 @@ std::string read_condition(const json::Value& value, Compare& compare, int& out)
     return "expected true, false, a whole number, or a comparison such as \">=1\"";
 }
 
-// An effect from a file's value, or an error.
 std::string read_effect(const json::Value& value, bool& add, int& out) {
     add = false;
     if (value.is_bool()) {
@@ -121,7 +114,7 @@ int added(int value, int change) {
                                                      std::numeric_limits<int>::max()));
 }
 
-} // namespace detail
+}
 
 using detail::added;
 using detail::conditions_schema;
@@ -177,7 +170,6 @@ constexpr std::string_view kConditionHelp =
     "comparing it (\"!=0\", \"<5\", \"<=5\", \">0\" or \">=1\") or a list of them that must all "
     "hold, such as [\">=8\", \"<20\"].";
 
-// The facts' names, by index.
 std::map<std::string, std::size_t, std::less<>> fact_names(const json::Value& doc) {
     std::map<std::string, std::size_t, std::less<>> out;
     for (const std::string_view key : {"facts", "traits"}) {
@@ -190,7 +182,6 @@ std::map<std::string, std::size_t, std::less<>> fact_names(const json::Value& do
     return out;
 }
 
-// The errors of a map of conditions or effects naming facts.
 void check_facts_map(const json::Value* map, const std::string& at,
                      const std::map<std::string, std::size_t, std::less<>>& names, bool effects,
                      std::vector<json::ValidationError>& errors) {
@@ -239,7 +230,6 @@ std::vector<Condition> conditions_of(const json::Value* map, const Brain& brain)
         return out;
     }
     for (const auto& [name, value] : map->as_object()) {
-        // A list of conditions on one fact, all of which must hold.
         const std::span<const json::Value> items =
             value.is_array() ? std::span<const json::Value>(value.as_array())
                              : std::span<const json::Value>(&value, 1);
@@ -269,7 +259,6 @@ bool meets(const Condition& condition, int value) {
     return detail::meets(condition.compare, value, condition.value);
 }
 
-// A value that meets a condition its fact's value doesn't: the condition's own, or one past it.
 int nearest_meeting(const Condition& condition) {
     switch (condition.compare) {
     case Compare::Less:
@@ -290,7 +279,7 @@ std::size_t unmet(std::span<const Condition> conditions, std::span<const int> fa
         conditions, [&](const Condition& c) { return !meets(c, facts[c.fact]); }));
 }
 
-} // namespace
+}
 
 std::size_t Brain::fact(std::string_view name) const {
     const auto found = std::ranges::find(facts, name);
@@ -421,7 +410,6 @@ json::Value brain_schema() {
 
 namespace {
 
-// Merges a brain's goals or actions over its parent's, by name.
 void merge_named(json::Array& out, const json::Array& items) {
     for (const json::Value& item : items) {
         const std::string& name = item.find("name")->as_string();
@@ -518,7 +506,6 @@ Result<json::Value> resolve(const json::Value& doc, const world::FileReader& rea
     return merge_brains(std::move(parent).value(), doc);
 }
 
-// The errors of a brain with nothing left to extend.
 std::vector<json::ValidationError> validate_whole(const json::Value& doc, bool merged) {
     std::vector<json::ValidationError> errors;
     const auto names = fact_names(doc);
@@ -606,7 +593,7 @@ std::vector<json::ValidationError> validate_whole(const json::Value& doc, bool m
     return errors;
 }
 
-} // namespace
+}
 
 Result<json::Value> resolve_brain(const json::Value& doc, const world::FileReader& reader) {
     std::vector<std::string> chain;
@@ -646,7 +633,6 @@ Result<Brain> parse_brain(const json::Value& source, const world::FileReader& re
     }
     const json::Value& doc = resolved.value();
     Brain brain;
-    // Facts and traits together, by name, so a fact's index doesn't depend on which it is.
     std::map<std::string, std::pair<int, bool>, std::less<>> all;
     for (const std::string_view key : {"facts", "traits"}) {
         if (const json::Value* facts = doc.find(key); facts != nullptr) {
@@ -762,7 +748,6 @@ bool holds(std::span<const Condition> conditions, std::span<const int> facts) {
 
 Plan plan(const Brain& brain, std::span<const int> facts, const Goal& goal) {
     Plan out;
-    // Each state the search reached: its facts, the cheapest cost to it, and how.
     struct Node {
         std::vector<int> facts;
         float cost = 0.0F;
@@ -773,7 +758,6 @@ Plan plan(const Brain& brain, std::span<const int> facts, const Goal& goal) {
     nodes.push_back(
         {.facts = {facts.begin(), facts.end()}, .cost = 0.0F, .parent = 0, .action = 0});
     std::map<std::vector<int>, std::size_t> by_facts{{nodes.front().facts, 0}};
-    // h: each unmet want takes at least one action, so at least the cheapest action's cost.
     float cheapest = std::numeric_limits<float>::max();
     for (const Action& action : brain.actions) {
         cheapest = std::min(cheapest, action.cost);
@@ -784,8 +768,6 @@ Plan plan(const Brain& brain, std::span<const int> facts, const Goal& goal) {
     const auto estimate = [&](const std::vector<int>& state) {
         return static_cast<float>(unmet(goal.want, state)) * cheapest;
     };
-    // The open list by estimated total, then the deeper cost, then when it was reached, so the
-    // search goes the same way everywhere.
     struct Open {
         float total = 0.0F;
         float cost = 0.0F;
@@ -876,8 +858,6 @@ std::vector<json::ValidationError> check_brain(const Brain& brain) {
     for (std::size_t g = 0; g < brain.goals.size(); ++g) {
         const Goal& goal = brain.goals[g];
         std::vector<int> start = brain.defaults;
-        // The goal's when conditions taken as met, each unmet one by the value nearest the
-        // default that meets it.
         for (const Condition& condition : goal.when) {
             if (!meets(condition, start[condition.fact])) {
                 start[condition.fact] = nearest_meeting(condition);
@@ -909,4 +889,4 @@ std::vector<json::ValidationError> check_brain(const Brain& brain) {
     return out;
 }
 
-} // namespace slash::npc
+}

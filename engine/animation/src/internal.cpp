@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "internal.hpp"
 
@@ -71,8 +70,6 @@ double pingpong(double value, double length) {
 
 namespace {
 
-// The keys after from_time up to and
-// including to_time, or from to_time back to and including from_time when backward.
 void keys_between(const std::vector<Key>& keys, double from_time, double to_time, bool backward,
                   std::vector<const Key*>& out) {
     const int count = static_cast<int>(keys.size());
@@ -116,8 +113,6 @@ void keys_between(const std::vector<Key>& keys, double from_time, double to_time
     }
 }
 
-// The key at a time, within kCmpEpsilon, or else the one before it
-// (after it when backward); -1 before the first, or for one outside the animation with limit.
 int find_index(const std::vector<Key>& keys, double length, double time, bool backward,
                bool limit) {
     const int count = static_cast<int>(keys.size());
@@ -157,7 +152,7 @@ int find_index(const std::vector<Key>& keys, double length, double time, bool ba
     return middle;
 }
 
-} // namespace
+}
 
 const Key* find_key(const Track& track, double length, double time, bool nearest, bool limit) {
     const int k = find_index(track.keys, length, time, false, limit);
@@ -197,7 +192,6 @@ std::vector<const Key*> keys_in_range(const Track& track, double length, LoopMod
             to_time = fposmod(to_time, length);
         }
         if (from_time > to_time) {
-            // Round the loop's end, in two parts.
             const double end = length + kCmpEpsilon;
             const double start = -kCmpEpsilon;
             if (!backward) {
@@ -209,7 +203,6 @@ std::vector<const Key*> keys_in_range(const Track& track, double length, LoopMod
             }
             return out;
         }
-        // Just looped: the key at the edge playback came round to.
         if (looped != LoopedFlag::None) {
             if (!backward && is_equal_approx(from_time, 0.0)) {
                 if (const Key* edge = find_key(track, length, 0.0, false, false); edge != nullptr) {
@@ -242,7 +235,6 @@ std::vector<const Key*> keys_in_range(const Track& track, double length, LoopMod
             keys_between(track.keys, to_time, length, true, out);
             return out;
         }
-        // An edge is passed on the next tick, when playback turns round there.
         if (!backward && is_equal_approx(to_time, length)) {
             to_time -= kCmpEpsilon;
         } else if (backward && is_equal_approx(from_time, 0.0)) {
@@ -292,7 +284,6 @@ const Result<AnimationLibrary>& CheckedFiles::library(const std::string& path) {
         if (!library) {
             return library;
         }
-        // Animations from models take their lengths and loops from them.
         for (auto& [name, animation] : library.value().animations) {
             if (animation.from.model.empty()) {
                 continue;
@@ -305,7 +296,6 @@ const Result<AnimationLibrary>& CheckedFiles::library(const std::string& path) {
             }
             if (auto resolved = resolve_clip(animation, found.value()); !resolved) {
                 const std::string& message = resolved.error().message;
-                // A layer's bone the model lacks is at its own place in the animation.
                 std::string where;
                 if (message.starts_with("layers/")) {
                     where = "/animations/";
@@ -406,7 +396,6 @@ const scene3d::Model* LibraryCache::model(const std::string& path, const Warn& w
 
 namespace {
 
-// The versions of a library's files: its own, then the models its animations come from.
 std::vector<std::uint64_t> versions_of(const LibraryCache::Entry& entry) {
     std::vector<std::uint64_t> out;
     out.reserve(entry.models.size() + 1);
@@ -417,10 +406,8 @@ std::vector<std::uint64_t> versions_of(const LibraryCache::Entry& entry) {
     return out;
 }
 
-} // namespace
+}
 
-// Rebuilds a library when one of its files changed: a model's animations, or a .anim.json file's
-// with those from models given their lengths and loops.
 void LibraryCache::refresh(Entry& entry, const std::string& path, const Warn& warn) {
     if (!entry.versions.empty() && entry.versions == versions_of(entry)) {
         return;
@@ -516,7 +503,6 @@ float length_squared(Vec2 v) {
     return (v.x * v.x) + (v.y * v.y);
 }
 
-// The triangle with its circumcircle.
 Triangle create_triangle(const std::vector<Vec2>& vertices, int a, int b, int c) {
     Triangle triangle{.points = {a, b, c}, .circum_center = {}, .circum_radius_squared = 0.0F};
     const Vec2 origin = vertices[static_cast<std::size_t>(a)];
@@ -524,7 +510,6 @@ Triangle create_triangle(const std::vector<Vec2>& vertices, int a, int b, int c)
     const Vec2 v = vertices[static_cast<std::size_t>(c)] - origin;
     const Vec2 w = (v * length_squared(u)) - (u * length_squared(v));
     const float cross = (u.x * v.y) - (u.y * v.x);
-    // Vector2::orthogonal is (y, -x).
     const float divisor = cross * 2.0F;
     const Vec2 center{w.y / divisor, -w.x / divisor};
     triangle.circum_radius_squared = length_squared(center);
@@ -532,7 +517,7 @@ Triangle create_triangle(const std::vector<Vec2>& vertices, int a, int b, int c)
     return triangle;
 }
 
-} // namespace
+}
 
 std::vector<std::array<int, 3>> delaunay(const std::vector<Vec2>& input) {
     std::vector<std::array<int, 3>> out;
@@ -541,7 +526,6 @@ std::vector<std::array<int, 3>> delaunay(const std::vector<Vec2>& input) {
         return out;
     }
     std::vector<Vec2> points = input;
-    // The bounding rectangle, then a triangle round it.
     Vec2 low = input[0];
     Vec2 high = input[0];
     for (const Vec2 point : input) {
@@ -559,7 +543,6 @@ std::vector<std::array<int, 3>> delaunay(const std::vector<Vec2>& input) {
     for (int i = 0; i < point_count; ++i) {
         const Vec2 point = points[static_cast<std::size_t>(i)];
         std::vector<Edge> polygon;
-        // The edges of the triangles whose circumcircles hold the point; the triangles go.
         for (int j = static_cast<int>(triangles.size()) - 1; j >= 0; --j) {
             const Triangle& triangle = triangles[static_cast<std::size_t>(j)];
             if (length_squared(point - triangle.circum_center) < triangle.circum_radius_squared) {
@@ -572,7 +555,6 @@ std::vector<std::array<int, 3>> delaunay(const std::vector<Vec2>& input) {
                 triangles.erase(triangles.begin() + j);
             }
         }
-        // A triangle from each edge only one of them had.
         for (std::size_t j = 0; j < polygon.size(); ++j) {
             if (polygon[j].bad) {
                 continue;
@@ -603,4 +585,4 @@ std::vector<std::array<int, 3>> delaunay(const std::vector<Vec2>& input) {
     return out;
 }
 
-} // namespace slash::animation::detail
+}

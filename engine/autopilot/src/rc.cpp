@@ -1,10 +1,3 @@
-// `rc`: Unreal Remote Control's calls (property, call and describe), as the Godot addon's
-// lib/rc.gd (Autopilot, Apache 2.0) serves them over Godot's reflection, here over SlashEngine's
-// entities, components and commands. An objectPath is an entity ID ("/root/" and a leading '/'
-// are dropped, so Godot-style paths to a top-level entity work), or "Session" for the engine's
-// commands. A propertyName is a component ("Health") or a field in one ("Health/current"; ':'
-// works as '/' too, as Godot's indexed paths). A functionName is a command: on an entity, the
-// entity's ID goes in as "id" unless the parameters name one.
 
 #include "internal.hpp"
 
@@ -38,7 +31,6 @@ std::string missing(std::string_view path) {
     return "Object " + std::string(path) + " does not exist";
 }
 
-// "Health:current" as "Health/current", split at '/'.
 std::vector<std::string> split_name(std::string_view name) {
     std::vector<std::string> parts;
     std::string part;
@@ -54,14 +46,12 @@ std::vector<std::string> split_name(std::string_view name) {
     return parts;
 }
 
-// The value at parts[1..] in a component's JSON, or nullptr.
 json::Value* walk(json::Value& value, const std::vector<std::string>& parts) {
     json::Value* at = &value;
     for (std::size_t i = 1; i < parts.size(); ++i) {
         if (at->is_object()) {
             at = at->find(parts[i]);
         } else if (at->is_array()) {
-            // Vectors are arrays, so x, y, z and w name their items, as Godot's indexed paths.
             std::string key = parts[i];
             static constexpr std::string_view kAxes = "xyzw";
             if (key.size() == 1 && kAxes.find(key[0]) != std::string_view::npos) {
@@ -144,7 +134,6 @@ Answer property(command::Session& session, const json::Value& body) {
         return Answer::failure("No value given for " + name);
     }
     *at = *given;
-    // component.set takes whole fields: the field the name is in, with the part changed.
     json::Value fields = json::Object{};
     if (parts.size() == 1) {
         fields = current;
@@ -264,7 +253,6 @@ Answer describe(command::Session& session, const json::Value& body) {
             properties.push_back(std::move(property));
         }
     }
-    // Commands that act on one entity: those with an "id" parameter.
     for (const command::Command& command : session.commands().commands()) {
         if (const json::Value* props = command.params.find("properties");
             props != nullptr && props->find("id") != nullptr) {
@@ -280,7 +268,7 @@ Answer describe(command::Session& session, const json::Value& body) {
     return Answer::success(std::move(out));
 }
 
-} // namespace
+}
 
 Answer rc(command::Session& session, std::string_view verb, const json::Value* body) {
     if (body == nullptr || !body->is_object()) {
@@ -298,4 +286,4 @@ Answer rc(command::Session& session, std::string_view verb, const json::Value* b
     return Answer::failure("unknown rc verb " + std::string(verb));
 }
 
-} // namespace slash::autopilot::detail
+}

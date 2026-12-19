@@ -1,10 +1,5 @@
 #pragma once
 
-// A stand-in for the EOS SDK's headers, so the eos package's glue code compiles and runs in the
-// tests without Epic's SDK, which comes from the Epic Developer Portal. It declares only what the
-// glue calls, with the names and shapes Epic's public documentation gives, and plays Epic Online
-// Services from fake_eos::state: the tests set the player, achievements, stats and leaderboards
-// there, and read back what the glue did. eos_auth.h, eos_connect.h and the others include this.
 
 #include <cstdint>
 #include <cstring>
@@ -343,39 +338,35 @@ struct Achievement {
 };
 
 struct Record {
-    std::string user; // product user id
+    std::string user;
     std::string name;
     std::int32_t score = 0;
 };
 
-// What the fake EOS holds. The tests set the services up, then read back what the glue did.
 struct State {
-    // Set up by the tests.
-    bool configured = true;    // EOS_Platform_Create works (the package's keys were set)
-    bool kept_login = true;    // a persistent login from an earlier sign-in
-    bool portal_works = true;  // the player signs in on Epic's account portal
-    bool new_player = false;   // first time in the game: Connect needs a new product user
-    std::string exchange_code; // the launcher's code EOS accepts, if any
-    std::string player = "0002a4f1c8e7b5d3"; // the product user id
+    bool configured = true;
+    bool kept_login = true;
+    bool portal_works = true;
+    bool new_player = false;
+    std::string exchange_code;
+    std::string player = "0002a4f1c8e7b5d3";
     std::string name = "Player";
     std::map<std::string, Achievement> achievements;
-    std::map<std::string, std::int32_t> stats;               // the stats the game has, by name
-    std::map<std::string, std::vector<Record>> leaderboards; // ranked best first
+    std::map<std::string, std::int32_t> stats;
+    std::map<std::string, std::vector<Record>> leaderboards;
 
-    // Seen by the tests.
     bool initialized = false;
     bool platform = false;
-    bool rtc = false; // the platform was made with RTCOptions, so lobbies can have voice rooms
+    bool rtc = false;
     std::string product_id;
-    std::vector<std::string> logins;   // each Auth login's type, and the Connect login
-    std::vector<std::string> ingested; // "stat amount"
+    std::vector<std::string> logins;
+    std::vector<std::string> ingested;
 
-    // Inside the fake.
-    std::deque<std::function<void()>> queue; // callbacks the next tick runs
+    std::deque<std::function<void()>> queue;
     std::map<std::string, std::unique_ptr<EOS_ProductUserIdDetails>> users;
     EOS_EpicAccountIdDetails account{"epic-account"};
     EOS_ContinuanceTokenDetails continuance;
-    std::vector<Record> loaded; // the last leaderboard ranks query's records
+    std::vector<Record> loaded;
     std::string name_copy;
 };
 
@@ -393,7 +384,6 @@ inline EOS_ProductUserId user(const std::string& id) {
     return slot.get();
 }
 
-// Runs callback with info on the next tick, as EOS does.
 template <typename Info, typename Callback>
 void later(Info info, void* client, Callback callback) {
     info.ClientData = client;
@@ -407,7 +397,7 @@ inline EOS_AchievementsHandle achievements_handle;
 inline EOS_StatsHandle stats_handle;
 inline EOS_LeaderboardsHandle leaderboards_handle;
 
-} // namespace fake_eos
+}
 
 inline EOS_EResult EOS_Initialize(const EOS_InitializeOptions* options) {
     if (options->ProductName == nullptr || options->ProductName[0] == '\0') {
@@ -432,11 +422,11 @@ inline EOS_HPlatform EOS_Platform_Create(const EOS_Platform_Options* options) {
     return &fake_eos::platform_handle;
 }
 
-inline void EOS_Platform_Release(EOS_HPlatform /*platform*/) {
+inline void EOS_Platform_Release(EOS_HPlatform ) {
     fake_eos::state.platform = false;
 }
 
-inline void EOS_Platform_Tick(EOS_HPlatform /*platform*/) {
+inline void EOS_Platform_Tick(EOS_HPlatform ) {
     auto queue = std::move(fake_eos::state.queue);
     fake_eos::state.queue.clear();
     for (auto& callback : queue) {
@@ -444,19 +434,19 @@ inline void EOS_Platform_Tick(EOS_HPlatform /*platform*/) {
     }
 }
 
-inline EOS_HAuth EOS_Platform_GetAuthInterface(EOS_HPlatform /*platform*/) {
+inline EOS_HAuth EOS_Platform_GetAuthInterface(EOS_HPlatform ) {
     return &fake_eos::auth_handle;
 }
-inline EOS_HConnect EOS_Platform_GetConnectInterface(EOS_HPlatform /*platform*/) {
+inline EOS_HConnect EOS_Platform_GetConnectInterface(EOS_HPlatform ) {
     return &fake_eos::connect_handle;
 }
-inline EOS_HAchievements EOS_Platform_GetAchievementsInterface(EOS_HPlatform /*platform*/) {
+inline EOS_HAchievements EOS_Platform_GetAchievementsInterface(EOS_HPlatform ) {
     return &fake_eos::achievements_handle;
 }
-inline EOS_HStats EOS_Platform_GetStatsInterface(EOS_HPlatform /*platform*/) {
+inline EOS_HStats EOS_Platform_GetStatsInterface(EOS_HPlatform ) {
     return &fake_eos::stats_handle;
 }
-inline EOS_HLeaderboards EOS_Platform_GetLeaderboardsInterface(EOS_HPlatform /*platform*/) {
+inline EOS_HLeaderboards EOS_Platform_GetLeaderboardsInterface(EOS_HPlatform ) {
     return &fake_eos::leaderboards_handle;
 }
 
@@ -474,7 +464,7 @@ inline EOS_ProductUserId EOS_ProductUserId_FromString(const char* text) {
 }
 
 template <typename Callback>
-void EOS_Auth_Login(EOS_HAuth /*auth*/, const EOS_Auth_LoginOptions* options, void* client,
+void EOS_Auth_Login(EOS_HAuth , const EOS_Auth_LoginOptions* options, void* client,
                     Callback callback) {
     auto& state = fake_eos::state;
     const EOS_Auth_Credentials& credentials = *options->Credentials;
@@ -498,7 +488,7 @@ void EOS_Auth_Login(EOS_HAuth /*auth*/, const EOS_Auth_LoginOptions* options, vo
     fake_eos::later(info, client, callback);
 }
 
-inline EOS_EResult EOS_Auth_CopyIdToken(EOS_HAuth /*auth*/,
+inline EOS_EResult EOS_Auth_CopyIdToken(EOS_HAuth ,
                                         const EOS_Auth_CopyIdTokenOptions* options,
                                         EOS_Auth_IdToken** token) {
     *token = new EOS_Auth_IdToken{1, options->AccountId, "id-token"};
@@ -510,7 +500,7 @@ inline void EOS_Auth_IdToken_Release(EOS_Auth_IdToken* token) {
 }
 
 template <typename Callback>
-void EOS_Connect_Login(EOS_HConnect /*connect*/, const EOS_Connect_LoginOptions* options,
+void EOS_Connect_Login(EOS_HConnect , const EOS_Connect_LoginOptions* options,
                        void* client, Callback callback) {
     auto& state = fake_eos::state;
     state.logins.push_back(std::string("Connect ") + options->Credentials->Token);
@@ -528,8 +518,8 @@ void EOS_Connect_Login(EOS_HConnect /*connect*/, const EOS_Connect_LoginOptions*
 }
 
 template <typename Callback>
-void EOS_Connect_CreateUser(EOS_HConnect /*connect*/,
-                            const EOS_Connect_CreateUserOptions* /*options*/, void* client,
+void EOS_Connect_CreateUser(EOS_HConnect ,
+                            const EOS_Connect_CreateUserOptions* , void* client,
                             Callback callback) {
     auto& state = fake_eos::state;
     state.logins.emplace_back("CreateUser");
@@ -541,7 +531,7 @@ void EOS_Connect_CreateUser(EOS_HConnect /*connect*/,
 }
 
 inline EOS_EResult
-EOS_Connect_CopyProductUserInfo(EOS_HConnect /*connect*/,
+EOS_Connect_CopyProductUserInfo(EOS_HConnect ,
                                 const EOS_Connect_CopyProductUserInfoOptions* options,
                                 EOS_Connect_ExternalAccountInfo** info) {
     fake_eos::state.name_copy = fake_eos::state.name;
@@ -556,8 +546,8 @@ inline void EOS_Connect_ExternalAccountInfo_Release(EOS_Connect_ExternalAccountI
 }
 
 template <typename Callback>
-void EOS_Achievements_QueryDefinitions(EOS_HAchievements /*achievements*/,
-                                       const EOS_Achievements_QueryDefinitionsOptions* /*options*/,
+void EOS_Achievements_QueryDefinitions(EOS_HAchievements ,
+                                       const EOS_Achievements_QueryDefinitionsOptions* ,
                                        void* client, Callback callback) {
     EOS_Achievements_OnQueryDefinitionsCompleteCallbackInfo info{};
     info.ResultCode = EOS_Success;
@@ -566,7 +556,7 @@ void EOS_Achievements_QueryDefinitions(EOS_HAchievements /*achievements*/,
 
 template <typename Callback>
 void EOS_Achievements_QueryPlayerAchievements(
-    EOS_HAchievements /*achievements*/,
+    EOS_HAchievements ,
     const EOS_Achievements_QueryPlayerAchievementsOptions* options, void* client,
     Callback callback) {
     EOS_Achievements_OnQueryPlayerAchievementsCompleteCallbackInfo info{};
@@ -577,7 +567,7 @@ void EOS_Achievements_QueryPlayerAchievements(
 }
 
 inline EOS_EResult EOS_Achievements_CopyPlayerAchievementByAchievementId(
-    EOS_HAchievements /*achievements*/,
+    EOS_HAchievements ,
     const EOS_Achievements_CopyPlayerAchievementByAchievementIdOptions* options,
     EOS_Achievements_PlayerAchievement** out) {
     const auto it = fake_eos::state.achievements.find(options->AchievementId);
@@ -598,7 +588,7 @@ EOS_Achievements_PlayerAchievement_Release(EOS_Achievements_PlayerAchievement* a
 }
 
 template <typename Callback>
-void EOS_Achievements_UnlockAchievements(EOS_HAchievements /*achievements*/,
+void EOS_Achievements_UnlockAchievements(EOS_HAchievements ,
                                          const EOS_Achievements_UnlockAchievementsOptions* options,
                                          void* client, Callback callback) {
     EOS_Achievements_OnUnlockAchievementsCompleteCallbackInfo info{};
@@ -617,7 +607,7 @@ void EOS_Achievements_UnlockAchievements(EOS_HAchievements /*achievements*/,
 }
 
 template <typename Callback>
-void EOS_Stats_IngestStat(EOS_HStats /*stats*/, const EOS_Stats_IngestStatOptions* options,
+void EOS_Stats_IngestStat(EOS_HStats , const EOS_Stats_IngestStatOptions* options,
                           void* client, Callback callback) {
     EOS_Stats_IngestStatCompleteCallbackInfo info{};
     info.ResultCode = EOS_Success;
@@ -637,7 +627,7 @@ void EOS_Stats_IngestStat(EOS_HStats /*stats*/, const EOS_Stats_IngestStatOption
 
 template <typename Callback>
 void EOS_Leaderboards_QueryLeaderboardRanks(
-    EOS_HLeaderboards /*leaderboards*/,
+    EOS_HLeaderboards ,
     const EOS_Leaderboards_QueryLeaderboardRanksOptions* options, void* client, Callback callback) {
     auto& state = fake_eos::state;
     EOS_Leaderboards_OnQueryLeaderboardRanksCompleteCallbackInfo info{};
@@ -654,8 +644,8 @@ void EOS_Leaderboards_QueryLeaderboardRanks(
 }
 
 inline std::uint32_t EOS_Leaderboards_GetLeaderboardRecordCount(
-    EOS_HLeaderboards /*leaderboards*/, const EOS_Leaderboards_GetLeaderboardRecordCountOptions*
-    /*options*/) {
+    EOS_HLeaderboards , const EOS_Leaderboards_GetLeaderboardRecordCountOptions*
+    ) {
     return static_cast<std::uint32_t>(fake_eos::state.loaded.size());
 }
 
@@ -667,7 +657,7 @@ inline EOS_Leaderboards_LeaderboardRecord* fake_record(std::size_t index) {
 }
 
 inline EOS_EResult EOS_Leaderboards_CopyLeaderboardRecordByIndex(
-    EOS_HLeaderboards /*leaderboards*/,
+    EOS_HLeaderboards ,
     const EOS_Leaderboards_CopyLeaderboardRecordByIndexOptions* options,
     EOS_Leaderboards_LeaderboardRecord** out) {
     if (options->LeaderboardRecordIndex >= fake_eos::state.loaded.size()) {
@@ -678,7 +668,7 @@ inline EOS_EResult EOS_Leaderboards_CopyLeaderboardRecordByIndex(
 }
 
 inline EOS_EResult EOS_Leaderboards_CopyLeaderboardRecordByUserId(
-    EOS_HLeaderboards /*leaderboards*/,
+    EOS_HLeaderboards ,
     const EOS_Leaderboards_CopyLeaderboardRecordByUserIdOptions* options,
     EOS_Leaderboards_LeaderboardRecord** out) {
     for (std::size_t i = 0; i < fake_eos::state.loaded.size(); ++i) {

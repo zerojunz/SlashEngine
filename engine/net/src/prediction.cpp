@@ -1,11 +1,3 @@
-// Client-side prediction and lag compensation, after Unreal's predicted character movement
-// (saved moves, server corrections, smoothed simulated proxies) and its server-side rewinding of
-// what a client saw. A NetPredict's controller runs each input at once and sends it to the server
-// with the last few it hasn't heard back about; the server runs them as they arrive and sends
-// every peer the entity's state with the last input it ran. The controller compares that with
-// what it had predicted after that input and, when they differ, takes the server's state and runs
-// the inputs since again. Other clients keep the server's states and show them a little behind,
-// blended, and tell the server which tick they show, which rewind puts NetRewinds back to.
 
 #include "properties.hpp"
 #include "sys_command.hpp"
@@ -30,15 +22,11 @@ namespace slash::net {
 
 namespace {
 
-// Inputs sent again with each new one, so one lost packet loses none.
 constexpr std::size_t kResent = 4;
-// The most server states a client keeps of an entity it shows.
 constexpr std::size_t kSnapshots = 64;
-// The difference of values that can't be compared, such as a string that changed.
 constexpr double kUnlike = 1e30;
 constexpr double kDefaultTick = 1.0 / 60.0;
 
-// The values of a NetPredict's state paths on an entity, by path.
 json::Value state_of(const world::World& world, entt::entity entity,
                      const std::vector<std::string>& paths) {
     json::Value out = json::Object{};
@@ -64,7 +52,6 @@ void set_state(world::World& world, entt::entity entity, const json::Value& stat
     }
 }
 
-// The largest difference between two states' numbers.
 double difference(const json::Value& a, const json::Value& b) {
     if (a.is_number() && b.is_number()) {
         return std::abs(a.as_double() - b.as_double());
@@ -95,7 +82,6 @@ double difference(const json::Value& a, const json::Value& b) {
     return a == b ? 0.0 : kUnlike;
 }
 
-// a blended toward b by t (0 to 1): numbers in between, anything else a's until b's.
 json::Value blend(const json::Value& a, const json::Value& b, double t) {
     if (a.is_number() && b.is_number()) {
         return a.as_double() + ((b.as_double() - a.as_double()) * t);
@@ -119,7 +105,6 @@ json::Value blend(const json::Value& a, const json::Value& b, double t) {
     return t < 1.0 ? a : b;
 }
 
-// Where an entity was, for rewinding.
 struct Place {
     entt::entity entity = entt::null;
     bool flat = false;
@@ -157,28 +142,26 @@ void put(entt::registry& registry, const Place& place) {
     }
 }
 
-} // namespace
+}
 
 struct Multiplayer::Prediction {
-    // An input a controller ran, and its entity's state after it.
     struct Ran {
         std::uint32_t number = 0;
         json::Value input;
         json::Value state;
     };
-    // A state the server sent, at its tick.
     struct Snapshot {
         double tick = 0.0;
         json::Value state;
     };
     struct Entity {
-        std::uint32_t next = 0;  // the controller's last input number
-        std::deque<Ran> waiting; // the controller's inputs the server hasn't answered
-        std::uint32_t acked = 0; // the last input the server ran
-        double newest = -1.0;    // the newest server tick heard
+        std::uint32_t next = 0;
+        std::deque<Ran> waiting;
+        std::uint32_t acked = 0;
+        double newest = -1.0;
         int corrections = 0;
         double error = 0.0;
-        std::deque<Snapshot> snapshots; // what other clients show
+        std::deque<Snapshot> snapshots;
     };
     struct Frame {
         std::uint64_t tick = 0;
@@ -190,15 +173,14 @@ struct Multiplayer::Prediction {
     world::World& world;
     std::map<std::string, PredictFunction, std::less<>> functions;
     std::map<std::string, Entity, std::less<>> entities;
-    std::map<int, double> seen; // the server: the tick each client shows
-    double view = -1.0;         // a client: the server tick it shows of others
-    double newest = -1.0;       // a client: the newest server tick heard
-    bool heard = false;         // a client: a state arrived since its last update
-    bool told = false;          // a client: it told the server what it shows since then
+    std::map<int, double> seen;
+    double view = -1.0;
+    double newest = -1.0;
+    bool heard = false;
+    bool told = false;
     double tick_seconds = kDefaultTick;
-    std::deque<Frame> history; // the server: where NetRewinds were
+    std::deque<Frame> history;
 
-    // Runs an input on an entity, if its function is registered.
     bool run(entt::entity entity, const world::NetPredict& predict, const json::Value& input) {
         const auto function = functions.find(predict.function);
         if (function == functions.end()) {
@@ -252,13 +234,12 @@ Result<std::uint32_t> Multiplayer::input(std::string_view id, const json::Value&
     }
     Prediction::Entity& known = p.entities[std::string(id)];
     const std::uint32_t number = ++known.next;
-    const world::NetPredict settings = *predict; // the function may change the component
+    const world::NetPredict settings = *predict;
     p.run(entity, settings, input);
     if (server) {
         known.acked = number;
         return number;
     }
-    // Its state is kept at the end of the tick, when the server's is sent.
     known.waiting.push_back({.number = number, .input = input, .state = {}});
     while (std::cmp_greater(known.waiting.size(), std::max(settings.history, 1))) {
         known.waiting.pop_front();
@@ -303,7 +284,7 @@ void Multiplayer::receive_prediction(int from, std::uint8_t command, std::string
     const auto* found =
         entity == entt::null ? nullptr : world.ecs().try_get<world::NetPredict>(entity);
     if (found == nullptr || !found->enabled) {
-        return; // not here yet, or gone
+        return;
     }
     const world::NetPredict predict = *found;
     Prediction::Entity& known = p.entities[id->as_string()];
@@ -330,14 +311,13 @@ void Multiplayer::receive_prediction(int from, std::uint8_t command, std::string
             }
             const auto number = static_cast<std::uint32_t>(entry.as_array()[0].as_int());
             if (number <= known.acked) {
-                continue; // run already
+                continue;
             }
             known.acked = number;
             p.run(entity, predict, entry.as_array()[1]);
         }
         return;
     }
-    // A state from the server.
     if (from != kTargetPeerServer || is_server()) {
         return;
     }
@@ -348,7 +328,7 @@ void Multiplayer::receive_prediction(int from, std::uint8_t command, std::string
     }
     const double at = tick->as_double();
     if (at <= known.newest) {
-        return; // older than one heard
+        return;
     }
     known.newest = at;
     p.newest = std::max(p.newest, at);
@@ -360,30 +340,27 @@ void Multiplayer::receive_prediction(int from, std::uint8_t command, std::string
         }
         return;
     }
-    // The controller: check the prediction against the server's answer.
     const json::Value* ack = packet.find("ack");
     const auto acked = ack != nullptr && ack->is_number()
                            ? static_cast<std::uint32_t>(ack->as_int())
                            : std::uint32_t{0};
     if (acked < known.acked) {
-        return; // answers an older input than one heard
+        return;
     }
     known.acked = acked;
-    // Inputs before the one answered are done; that one's prediction stays to check later states
-    // that answer it too.
     while (!known.waiting.empty() && known.waiting.front().number < acked) {
         known.waiting.pop_front();
     }
     Prediction::Ran* answered = !known.waiting.empty() && known.waiting.front().number == acked
                                     ? &known.waiting.front()
                                     : nullptr;
-    double error = kUnlike; // an input that fell out of the history: take the server's word
+    double error = kUnlike;
     if (answered != nullptr) {
         error = difference(answered->state, *state);
     } else if (known.waiting.empty()) {
         error = difference(state_of(world, entity, predict.state), *state);
     } else if (acked == 0) {
-        return; // the server has run none of its inputs yet
+        return;
     }
     known.error = error >= kUnlike ? -1.0 : error;
     if (error <= static_cast<double>(predict.tolerance)) {
@@ -416,7 +393,6 @@ void Multiplayer::update_prediction(double seconds) {
     if (seconds > 0.0) {
         p.tick_seconds = seconds;
     }
-    // Forget entities that are gone.
     std::erase_if(p.entities, [&](const auto& entry) {
         const entt::entity entity = world.find(entry.first);
         return entity == entt::null || !registry.all_of<world::NetPredict>(entity);
@@ -438,7 +414,6 @@ void Multiplayer::update_prediction(double seconds) {
                                 json::write(packet, json::Style::Compact));
             }
         }
-        // Where each NetRewind is, kept for the longest any wants.
         double keep = 0.0;
         Prediction::Frame frame{.tick = tick, .places = {}};
         for (const auto [entity, rewind] : registry.view<world::NetRewind>().each()) {
@@ -456,7 +431,6 @@ void Multiplayer::update_prediction(double seconds) {
         }
         return;
     }
-    // The controller's state after this tick's inputs, to check against the server's.
     for (const auto [entity, predict] : registry.view<world::NetPredict>().each()) {
         if (!predict.enabled || predict.controller != unique_id()) {
             continue;
@@ -472,10 +446,8 @@ void Multiplayer::update_prediction(double seconds) {
         }
     }
     if (p.newest < 0.0) {
-        return; // nothing heard from the server yet
+        return;
     }
-    // Show the others' entities: interpolation seconds behind the newest state, moving on a tick
-    // each tick and easing toward that mark when the link speeds up or slows down.
     double delay = 0.0;
     for (const auto [entity, predict] : registry.view<world::NetPredict>().each()) {
         if (predict.enabled && predict.controller != unique_id()) {
@@ -500,7 +472,7 @@ void Multiplayer::update_prediction(double seconds) {
         }
         const std::deque<Prediction::Snapshot>& snapshots = known->second.snapshots;
         const double at =
-            predict.interpolation > 0.0F ? p.view : snapshots.back().tick; // newest, without
+            predict.interpolation > 0.0F ? p.view : snapshots.back().tick;
         const Prediction::Snapshot* before = &snapshots.front();
         const Prediction::Snapshot* after = nullptr;
         for (const Prediction::Snapshot& snapshot : snapshots) {
@@ -512,13 +484,12 @@ void Multiplayer::update_prediction(double seconds) {
             }
         }
         if (after == nullptr || before->tick >= at) {
-            set_state(world, entity, before->state); // past the newest, or before the oldest
+            set_state(world, entity, before->state);
             continue;
         }
         const double t = (at - before->tick) / (after->tick - before->tick);
         set_state(world, entity, blend(before->state, after->state, t));
     }
-    // Tell the server what it shows, for lag compensation, when no input did.
     if (p.heard && !p.told) {
         json::Value packet;
         packet["seen"] = p.view;
@@ -630,4 +601,4 @@ void Multiplayer::reset_prediction() {
     p.told = false;
 }
 
-} // namespace slash::net
+}

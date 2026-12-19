@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "gpu_device.hpp"
 
 #include "checks.hpp"
@@ -116,20 +115,12 @@
 namespace slash::render::detail {
 namespace {
 
-// Textures are 8-bit RGBA, the one color format every backend can sample, draw into and read,
-// or the compressed formats the GPU samples.
 constexpr SDL_GPUTextureFormat kTextureFormat = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
-// The radiance's cubes are RGB10A2.
 constexpr SDL_GPUTextureFormat kRadianceFormat = SDL_GPU_TEXTUREFORMAT_R10G10B10A2_UNORM;
-// A clustered frame's world and glow's levels are half floats.
 constexpr SDL_GPUTextureFormat kHdrFormat = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
-// Auto exposure's luminance textures: one float a texel.
 constexpr SDL_GPUTextureFormat kLuminanceFormat = SDL_GPU_TEXTUREFORMAT_R32_FLOAT;
-// The clustered renderer's normal-roughness prepass draws into bytes.
 constexpr SDL_GPUTextureFormat kNormalFormat = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
-// Mesh blending's slots: each pixel's slot, its low byte in red and its high byte in green.
 constexpr SDL_GPUTextureFormat kMeshBlendSlotFormat = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
-// TAA's motion vectors are two half floats.
 constexpr SDL_GPUTextureFormat kVelocityFormat = SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT;
 
 constexpr SDL_GPUTextureFormat ssao_gpu_format(SsaoFormat format) {
@@ -146,9 +137,6 @@ constexpr SDL_GPUTextureFormat ssao_gpu_format(SsaoFormat format) {
     return SDL_GPU_TEXTUREFORMAT_R32_FLOAT;
 }
 
-// Direct3D 12's SSAO shaders, each for a group of ssao.hlsl's passes (SSAO_PASS_FIRST to
-// SSAO_PASS_LAST): the depth, the gather, the importance map, the blur and the interleave. WARP
-// loses the device running the shader with every pass in it.
 constexpr std::array<std::array<std::uint32_t, 2>, 5> kSsaoShaderGroups{
     {{0, 0}, {1, 3}, {4, 8}, {9, 11}, {12, 14}}};
 
@@ -177,8 +165,6 @@ constexpr SDL_GPUTextureFormat ssr_gpu_format(SsrFormat format) {
     return SDL_GPU_TEXTUREFORMAT_R32_FLOAT;
 }
 
-// A target's frame before, which SSR reflects: at SSR's size, the camera it was seen from, and
-// whether it holds one yet.
 struct SsrHistory {
     SDL_GPUTexture* texture = nullptr;
     std::uint32_t width = 0;
@@ -187,9 +173,6 @@ struct SsrHistory {
     bool primed = false;
 };
 
-// A target's frames before for TAA, at the frame's size: how many it drew with TAA, which picks
-// the next jitter, the last one's camera without its jitter, and two results and two motion
-// vector textures that frames take turns to draw into, last the pair the last frame drew.
 struct TaaHistory {
     std::uint64_t frames = 0;
     Mat4 view_projection{};
@@ -201,8 +184,6 @@ struct TaaHistory {
     bool primed = false;
 };
 
-// A target's game denoiser (denoiser.hpp): the one made (added names it), the size its history is
-// at, and whether a failure of it was logged.
 struct DenoiserState {
     std::string added;
     std::unique_ptr<Denoiser> denoiser;
@@ -211,12 +192,6 @@ struct DenoiserState {
     bool failed = false;
 };
 
-// A target's frames for frame generation (frame_generation.hpp): the two buffers its passes work
-// in, laid out for its render and display sizes, and the motion vectors its prepass draws when
-// neither TAA nor FSR 2 draws them. frames counts the frames drawn since it began, generated_from
-// the frame the last generated frame was made from; the last frame drew its prepass
-// (prepared_now, then prepared) or was still, seen from still_camera and turned by
-// still_reprojection; fresh buffers hold no history.
 struct GenerationFrames {
     FrameGenerationLayout layout;
     SDL_GPUBuffer* words = nullptr;
@@ -232,9 +207,6 @@ struct GenerationFrames {
     std::array<Float4, 4> still_reprojection{};
     Mat4 view_projection{};
     bool primed = false;
-    // For the game's frame generator (RenderDevice::generate_frames): the one made (added names
-    // it), and copies of the last frame's prepass depth and motion vectors at kept_size (kept; not
-    // for a frame that drew no meshes for it), with its camera.
     std::string added;
     std::unique_ptr<FrameGenerator> generator;
     SDL_GPUTexture* kept_depth = nullptr;
@@ -246,9 +218,6 @@ struct GenerationFrames {
     Mat4 scene_camera = kNoCamera;
 };
 
-// A target's frames before for motion blur: the camera of the last (without a jitter), for the
-// sky's move, and the motion vectors its prepass draws when nothing else (TAA, FSR 2, frame
-// generation) draws them.
 struct MotionBlurFrames {
     SDL_GPUTexture* velocity = nullptr;
     std::array<std::uint32_t, 2> velocity_size{};
@@ -256,13 +225,6 @@ struct MotionBlurFrames {
     bool primed = false;
 };
 
-// A target's frames before for FSR 2: its clock, the last one's camera without its jitter, and two
-// of each texture the passes keep between frames, which frames take turns to draw into, last the
-// ones the last frame drew: at the display size the accumulate pass's color, locks and luma
-// history, at the render size the dilate pass's motion vectors. sizes are the render size, then
-// the display size. With FSR 3 (fsr3) the frames keep the accumulate pass's color and lock at the
-// display size and, at the render size, the luma, the frames each pixel gathered and the last
-// four lumas, with the frame before's jitter.
 struct Fsr2Frames {
     Fsr2Clock clock;
     Mat4 view_projection{};
@@ -277,19 +239,12 @@ struct Fsr2Frames {
     std::size_t last = 0;
     std::array<std::uint32_t, 4> sizes{};
     bool fsr3 = false;
-    // With MetalFX's temporal scaler (metalfx) or the game's temporal upscaler named added (made
-    // as temporal), which keep the frames before themselves, the frames keep only the dilate
-    // pass's motion vectors, which work the sky's out from the depth.
     bool metalfx = false;
     MetalFxScalerPtr scaler;
     std::string added;
     std::unique_ptr<TemporalUpscaler> temporal;
 };
 
-// A target's volumetric fog: its clock and the froxel buffers its frames draw with. Frames take
-// turns to write the density into one of two (last the one the last frame wrote, which the next
-// reprojects; the blur writes into the other), then gather it into fog, which the meshes and the
-// sky read. size is the volume's.
 struct FogFrames {
     FogClock clock;
     std::array<SDL_GPUBuffer*, 2> density{};
@@ -299,9 +254,6 @@ struct FogFrames {
     std::array<std::uint32_t, 3> size{};
 };
 
-// A target's SDFGI: the cascades' places and settings (state, whose cells and probes live in
-// buffers here rather than its vectors), and the buffers sdfgi.hlsl's passes keep between frames,
-// as layout lays them out, by SdfgiBuffer.
 struct SdfgiFrames {
     SdfgiState state;
     SdfgiLayout layout;
@@ -321,24 +273,16 @@ constexpr SDL_GPUTextureFormat gpu_format(TextureFormat format) {
     }
     return kTextureFormat;
 }
-// Direct3D 12 takes DXBC compiled from the HLSL at startup, which only Windows can do.
 #ifdef _WIN32
 constexpr SDL_GPUShaderFormat kHlslFormats = SDL_GPU_SHADERFORMAT_DXBC;
 #else
 constexpr SDL_GPUShaderFormat kHlslFormats = 0;
 #endif
-// The vertex buffer's first size: 3,276 vertices.
 constexpr std::uint32_t kMinVertexBytes = 64 * 1024;
-// Threads in a group of the particle shaders, as their [numthreads].
 constexpr std::uint32_t kParticleThreads = 64;
-// Threads across and down a group of FSR 2's reconstruct pass, as its [numthreads].
 constexpr std::uint32_t kFsr2Threads = 8;
 
-// The two shaders: plain sprites, and materials that run a program.
 enum class ShaderKind : std::uint8_t { Sprite, Material };
-// The compute shaders: running particle steps, turning particles into quads, and numbering what a
-// sub-emitter takes; then running 3D particle steps, sorting a 3D system by view depth and
-// placing a draw pass's mesh at its particles, and running a step's simulation stages.
 enum class ComputeKind : std::uint8_t { Process, Draw, Emit, Process3D, Sort3D, Mesh3D, Stages3D };
 constexpr std::size_t kComputeKinds = 7;
 
@@ -365,12 +309,9 @@ ShaderCode shader_code(ShaderKind kind) {
             .hlsl = shaders::kSpriteHlsl};
 }
 
-// FSR 2's passes that draw, in the order a frame draws them; its reconstruct pass is a compute
-// shader.
 enum class Fsr2Pass : std::uint8_t { Luma, Dilate, DepthClip, Lock, Accumulate, Rcas };
 constexpr std::size_t kFsr2Passes = 6;
 
-// What each pass draws into, in the formats of the CPU twin's values.
 constexpr std::array kFsr2LumaTargets{SDL_GPU_TEXTUREFORMAT_R16_FLOAT};
 constexpr std::array kFsr2DilateTargets{SDL_GPU_TEXTUREFORMAT_R32_FLOAT,
                                         SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT,
@@ -383,8 +324,6 @@ constexpr std::array kFsr2AccumulateTargets{SDL_GPU_TEXTUREFORMAT_R16G16B16A16_F
                                             SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM};
 constexpr std::array kFsr2RcasTargets{SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT};
 
-// A pass's shaders, the textures it samples, the storage buffers it reads (the depth clip pass
-// reads the reconstructed depths) and the formats it draws into.
 struct Fsr2PassCode {
     ShaderCode code;
     std::uint32_t samplers = 1;
@@ -444,8 +383,6 @@ Fsr2PassCode fsr2_pass_code(Fsr2Pass pass) {
             .targets = kFsr2RcasTargets};
 }
 
-// FSR 3's passes that draw, in the order a frame draws them; its reconstruct pass is a compute
-// shader and its last pass is FSR 2's Rcas.
 enum class Fsr3Pass : std::uint8_t {
     Prepare,
     Pyramid,
@@ -458,7 +395,6 @@ enum class Fsr3Pass : std::uint8_t {
 };
 constexpr std::size_t kFsr3Passes = 8;
 
-// What each pass draws into, in the formats of the CPU twin's values.
 constexpr std::array kFsr3PrepareTargets{
     SDL_GPU_TEXTUREFORMAT_R32_FLOAT, SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT,
     SDL_GPU_TEXTUREFORMAT_R16_FLOAT, SDL_GPU_TEXTUREFORMAT_R16_FLOAT};
@@ -542,7 +478,6 @@ Fsr2PassCode fsr3_pass_code(Fsr3Pass pass) {
             .targets = kFsr3AccumulateTargets};
 }
 
-// The canvas blend modes, for straight-alpha colors.
 SDL_GPUColorTargetBlendState blend_state(BlendMode mode) {
     SDL_GPUColorTargetBlendState blend{};
     blend.enable_blend = true;
@@ -593,7 +528,6 @@ Backend backend_of(SDL_GPUDevice* device) {
     return Backend::Vulkan;
 }
 
-// A buffer the CPU writes and the GPU reads from, or the other way round.
 class TransferBuffer {
 public:
     TransferBuffer(SDL_GPUDevice* device, SDL_GPUTransferBufferUsage usage, std::uint32_t size)
@@ -607,7 +541,6 @@ public:
     TransferBuffer& operator=(const TransferBuffer&) = delete;
     TransferBuffer(TransferBuffer&&) = delete;
     TransferBuffer& operator=(TransferBuffer&&) = delete;
-    // SDL releases it once the GPU has finished with it.
     ~TransferBuffer() {
         if (buffer_ != nullptr) {
             SDL_ReleaseGPUTransferBuffer(device_, buffer_);
@@ -977,7 +910,6 @@ public:
             }
             release_game_shader(game);
         }
-        // What was forgotten above.
         release_pending();
         if (window_ != nullptr) {
             SDL_ReleaseWindowFromGPUDevice(device_, window_);
@@ -988,8 +920,6 @@ public:
         }
     }
 
-    // Claims the window, then makes the sprite shaders, samplers and the white texture. The
-    // material shaders wait for the first material, since Direct3D 12 compiles them at run time.
     Result<void> init() {
         if (window_ != nullptr && !SDL_ClaimWindowForGPUDevice(device_, window_)) {
             window_ = nullptr;
@@ -1061,7 +991,6 @@ public:
             textures_[id] = Texture{.gpu = atlas.value(), .desc = desc, .stored = desc.format};
             return id;
         }
-        // A format the GPU doesn't sample is kept as RGBA8.
         TextureDesc stored = desc;
         if (!supports(desc.format)) {
             stored.format = TextureFormat::Rgba8;
@@ -1070,7 +999,6 @@ public:
         if (!gpu) {
             return gpu.error();
         }
-        // New GPU memory holds whatever was there before, so it starts as transparent black.
         Result<void> filled;
         if (!texels.empty()) {
             filled = upload_texels(gpu.value(), desc, stored, texels);
@@ -1101,7 +1029,7 @@ public:
         TextureDesc stored = desc;
         stored.format = it->second.stored;
         if (radiance_.key && radiance_.key->texture == texture) {
-            radiance_.key.reset(); // drawn from the old texels
+            radiance_.key.reset();
         }
         return upload_texels(it->second.gpu, desc, stored, texels);
     }
@@ -1111,7 +1039,6 @@ public:
         if (it == textures_.end()) {
             return;
         }
-        // The frame being built may still draw with it, so it goes once the frame is sent.
         if (in_frame_) {
             pending_release_.push_back(it->second.gpu);
         } else {
@@ -1133,7 +1060,6 @@ public:
         if (!made) {
             return made;
         }
-        // Names it in pipeline keys, and makes the pipelines warm_up left waiting for it.
         std::string hash = shader_hash(shader);
         game_shaders_.at(made.value()).hash = hash;
         std::vector<PipelineKey> waiting;
@@ -1204,8 +1130,6 @@ public:
                               .fragment_msl = shader.msl_fragment,
                               .hlsl = shader.hlsl};
         if (shader.type == ShaderType::Compositor) {
-            // One triangle over the world, reading the screen, depth, normals and the params'
-            // textures, with CompositorUniforms.
             auto vertex = make_gpu_shader(SDL_GPU_SHADERSTAGE_VERTEX, code, 0, 0);
             if (!vertex) {
                 return vertex.error();
@@ -1259,8 +1183,6 @@ public:
         if (it == game_shaders_.end()) {
             return;
         }
-        // The frame being built may still draw with it, so it goes once the frame is sent; until
-        // then nothing new draws with it.
         if (in_frame_) {
             if (!it->second.retired) {
                 it->second.retired = true;
@@ -1319,7 +1241,6 @@ public:
             return sdl_error("creating a system of " + std::to_string(amount * trail) +
                              " particles failed");
         }
-        // New GPU memory holds whatever was there before, so the system starts by clearing it.
         if (auto queued = queue_particle_job(
                 {.particles = buffer, .amount = amount, .trail = trail, .reset = true});
             !queued) {
@@ -1336,7 +1257,6 @@ public:
         if (it == particle_systems_.end()) {
             return;
         }
-        // Jobs waiting for the frame may still use it, so it goes once they are sent.
         for (SDL_GPUBuffer* buffer : {it->second.buffer, it->second.emissions}) {
             if (buffer == nullptr) {
                 continue;
@@ -1366,8 +1286,6 @@ public:
                 return pipeline.error();
             }
         }
-        // Each system's process material, shapes and steps; a system before another writes what
-        // it starts there to its emission buffer.
         std::vector<ParticleJob> links;
         links.reserve(chain.size());
         for (std::size_t k = 0; k < chain.size(); ++k) {
@@ -1409,8 +1327,6 @@ public:
         if (links.size() == 1) {
             particle_jobs_.push_back(links.front());
         } else {
-            // A step of each system in turn, each in a pass of its own so it sees what the one
-            // before wrote, with the numbering of what a sub-emitter takes ahead of its step.
             for (std::size_t i = 0; i < steps; ++i) {
                 for (std::size_t k = 0; k < links.size(); ++k) {
                     if (k > 0) {
@@ -1452,12 +1368,11 @@ public:
             return checked;
         }
         if (frame_commands_ == nullptr) {
-            return {}; // a skipped frame
+            return {};
         }
         if (auto pipeline = compute_pipeline(ComputeKind::Draw); !pipeline) {
             return pipeline.error();
         }
-        // The quads go after the frame's other vertices, written there by the draw shader.
         auto batch = make_batch(texture, material, particle_vertices_);
         if (!batch) {
             return batch.error();
@@ -1468,7 +1383,6 @@ public:
         batches_.push_back(std::move(batch).value());
         ++stats_.draws;
         stats_.triangles += count / 3;
-        // A thread a quad: a particle's, or a segment of its ribbon.
         particle_jobs_.push_back({.kind = ComputeKind::Draw,
                                   .particles = it->second.buffer,
                                   .amount = count / 6,
@@ -1495,9 +1409,6 @@ public:
         return out;
     }
 
-    // 3D systems run on the GPU: process_particles_3d steps them with particles_process_3d.hlsl
-    // and fill_particle_mesh places a draw pass's mesh at them with particles_mesh_3d.hlsl,
-    // sorting them by view depth with particles_sort_3d.hlsl first when the pass asks.
     Result<Particles3DId> create_particles_3d(std::uint32_t amount) override {
         if (auto checked = check_particle_amount_3d(amount); !checked) {
             return checked.error();
@@ -1514,7 +1425,6 @@ public:
             return sdl_error("creating a system of " + std::to_string(amount) +
                              " 3D particles failed");
         }
-        // New GPU memory holds whatever was there before, so the system starts by clearing it.
         if (auto queued = queue_particle_job({.kind = ComputeKind::Process3D,
                                               .particles = buffer,
                                               .amount = amount,
@@ -1533,7 +1443,6 @@ public:
         if (it == particle_systems_3d_.end()) {
             return;
         }
-        // Jobs waiting for the frame may still use it, so it goes once they are sent.
         for (SDL_GPUBuffer* buffer : {it->second.buffer, it->second.keys, it->second.snapshot}) {
             if (buffer == nullptr) {
                 continue;
@@ -1569,7 +1478,6 @@ public:
             pack_particle_steps_3d(steps, particle_words_);
             return queue_particle_job(job);
         }
-        // With stages, each step is a pass of its own, its stages' passes after it.
         if (auto made = stage_buffers(system); !made) {
             return made;
         }
@@ -1612,9 +1520,6 @@ public:
             !checked) {
             return checked;
         }
-        // Without a box to draw in, the vertices are placed on the CPU, which measures them. So
-        // they are on Direct3D 12, where SDL's device is lost running particles_mesh_3d.hlsl's
-        // pass (on WARP in CI, from its first draw, sorted or not), until that is found.
         if (!draw.has_box() || backend_ == Backend::D3D12) {
             auto live = read_particles_3d(particles);
             if (!live) {
@@ -1643,9 +1548,6 @@ public:
             return ready;
         }
         ParticleSystem3D& emitter = system->second;
-        // Bound, but unread, unless the pass is sorted. Never the particles' own buffer: SDL's
-        // Direct3D 12 device moves a buffer bound in two slots of a pass from its default
-        // state twice, a barrier that loses the device.
         if (auto made = make_unbound_emissions(); !made) {
             return made;
         }
@@ -1727,7 +1629,6 @@ public:
         const auto vertex_bytes = static_cast<std::uint32_t>(vertices.size_bytes());
         const auto index_bytes = static_cast<std::uint32_t>(indices.size_bytes());
         SDL_GPUBufferCreateInfo info{};
-        // SDFGI's voxelization reads them too.
         info.usage = SDL_GPU_BUFFERUSAGE_VERTEX | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ;
         info.size = vertex_bytes;
         mesh.vertices = SDL_CreateGPUBuffer(device_, &info);
@@ -1785,8 +1686,6 @@ public:
         }
         std::erase_if(skin_jobs_, [&](const SkinJob& job) { return job.mesh == mesh; });
         const auto bytes = static_cast<std::uint32_t>(vertices.size_bytes());
-        // The first update since a frame with TAA drew the mesh keeps the vertices it drew, for
-        // the motion of the next one's: the buffers swap, and the new vertices go in the other.
         Mesh& found = it->second;
         found.version = ++mesh_versions_;
         if (!found.moved) {
@@ -1820,7 +1719,6 @@ public:
         const SDL_GPUTransferBufferLocation source{.transfer_buffer = transfer.get(), .offset = 0};
         const SDL_GPUBufferRegion destination{
             .buffer = it->second.vertices, .offset = 0, .size = bytes};
-        // Cycling gives the buffer new memory if a frame sent before still reads it.
         SDL_UploadToGPUBuffer(copy, &source, &destination, true);
         SDL_EndGPUCopyPass(copy);
         if (!SDL_SubmitGPUCommandBuffer(commands)) {
@@ -1846,9 +1744,6 @@ public:
         SDL_GPUBuffer* grown = nullptr;
         std::uint32_t capacity = found.index_capacity;
         if (bytes > capacity) {
-            // Room to grow into, so a cut that keeps growing doesn't make a buffer each time.
-            // A multiple of 4, as storage bindings of the whole buffer need.
-            // At most kMaxMeshIndices, so a storage binding of the whole buffer stays in limits.
             capacity =
                 std::min((bytes + (bytes / 2) + 3U) & ~3U, std::max(bytes, kMaxMeshIndices * 4U));
             SDL_GPUBufferCreateInfo info{};
@@ -1877,7 +1772,6 @@ public:
         SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
         const SDL_GPUTransferBufferLocation source{.transfer_buffer = transfer.get(), .offset = 0};
         const SDL_GPUBufferRegion destination{.buffer = target, .offset = 0, .size = bytes};
-        // Cycling gives the buffer new memory if a frame sent before still reads it.
         SDL_UploadToGPUBuffer(copy, &source, &destination, true);
         SDL_EndGPUCopyPass(copy);
         if (!SDL_SubmitGPUCommandBuffer(commands)) {
@@ -1887,7 +1781,6 @@ public:
             return sdl_error("uploading a mesh's indices failed");
         }
         if (grown != nullptr) {
-            // Frames sent before may still read the old one; SDL frees it once they are done.
             SDL_ReleaseGPUBuffer(device_, found.indices);
             found.indices = grown;
             found.index_capacity = capacity;
@@ -1911,7 +1804,6 @@ public:
         }
         std::erase_if(skin_jobs_, [&](const SkinJob& job) { return job.mesh == mesh; });
         if (in_frame_) {
-            // The frame's draws still read its buffers when it is sent.
             pending_buffers_.push_back(it->second.vertices);
             pending_buffers_.push_back(it->second.indices);
             if (it->second.previous != nullptr) {
@@ -1923,8 +1815,6 @@ public:
         meshes_.erase(it);
     }
 
-    // On Direct3D 12 the meshes are skinned on the CPU, as fill_particle_mesh places particles'
-    // there: SDL's device is lost writing vertex buffers in compute on WARP.
     bool gpu_skinning() const override { return backend_ != Backend::D3D12; }
 
     bool gpu_culling() const override { return true; }
@@ -1941,7 +1831,6 @@ public:
         const std::array<const std::vector<std::uint32_t>*, 3> sources{
             &skin.words.rest, &skin.words.weights, &skin.words.shapes};
         for (std::size_t k = 0; k < sources.size(); ++k) {
-            // A skin without weights or shapes still binds a buffer of a word.
             static const std::vector<std::uint32_t> kOne{0};
             const std::vector<std::uint32_t>& from = sources.at(k)->empty() ? kOne : *sources.at(k);
             auto made = make_graph_buffer(std::as_bytes(std::span<const std::uint32_t>(from)),
@@ -1952,7 +1841,6 @@ public:
             }
             skin.buffers.at(k) = made.value();
         }
-        // The words stay for the poses' uniforms, but not the vertices they were uploaded from.
         skin.words.rest = {};
         skin.words.weights = {};
         skin.words.shapes = {};
@@ -1996,18 +1884,13 @@ public:
         SkinJob job{.mesh = mesh,
                     .skin = skin,
                     .uniforms = skin_pose(kept.words, joints, shape_weights, skin_poses_)};
-        // The words' weights went with their upload, so the skin says whether it has them.
         job.uniforms.at[2] = kept.has_weights ? 1U : 0U;
         skin_jobs_.push_back(job);
         return {};
     }
 
-    // Texture graphs bake in compute but on Direct3D 12, as skinning does.
     bool gpu_texture_graphs() const override { return backend_ != Backend::D3D12; }
 
-    // Bakes a texture graph a dispatch a pass (shaders/texture_graph.hlsl), each slot a storage
-    // buffer of RGBA floats, and reads back the outputs; inside a frame, and where compute
-    // doesn't bake graphs, the CPU twin does.
     Result<std::vector<GraphTexels>>
     bake_texture_graph(const TextureGraphProgram& program,
                        std::span<const std::uint32_t> outputs) override {
@@ -2024,7 +1907,6 @@ public:
             }
         }
         if (graph_pipeline_ == nullptr) {
-            // Four inputs and an image; the output slot; the pass.
             SDL_GPUComputePipelineCreateInfo info{};
             info.entrypoint = "cs_main";
             info.num_readonly_storage_buffers = 5;
@@ -2054,7 +1936,6 @@ public:
             }
             buffers.slots.push_back(slot);
         }
-        // What a pass binds for inputs it leaves out: one texel, never read.
         const std::array<float, 4> white{1.0F, 1.0F, 1.0F, 1.0F};
         auto spare = make_graph_buffer(std::as_bytes(std::span(white)));
         if (!spare) {
@@ -2113,7 +1994,6 @@ public:
         return result;
     }
 
-    // A texture graph's buffers while it bakes, released after.
     struct GraphBuffers {
         explicit GraphBuffers(SDL_GPUDevice* gpu) : device(gpu) {}
         GraphBuffers(const GraphBuffers&) = delete;
@@ -2130,11 +2010,9 @@ public:
         }
         SDL_GPUDevice* device;
         std::vector<SDL_GPUBuffer*> slots;
-        // The spare texel, then the program's images.
         std::vector<SDL_GPUBuffer*> images;
     };
 
-    // A storage buffer compute reads, holding bytes, uploaded once.
     Result<SDL_GPUBuffer*>
     make_graph_buffer(std::span<const std::byte> bytes,
                       SDL_GPUBufferUsageFlags usage = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ,
@@ -2173,12 +2051,8 @@ public:
         return buffer;
     }
 
-    // Grains solve in compute but on Direct3D 12, as skinning does.
     bool gpu_grains() const override { return backend_ != Backend::D3D12; }
 
-    // Runs a substep's passes over grains a dispatch each (shaders/grains.hlsl), reading one
-    // buffer of places and writing the other, and reads back the last; inside a frame, and where
-    // compute doesn't solve grains, the CPU twin does.
     Result<std::vector<std::array<float, 4>>> solve_grains(const GrainsSolveDesc& desc) override {
         if (!gpu_grains() || in_frame_) {
             return render::solve_grains(desc);
@@ -2191,7 +2065,6 @@ public:
             return desc.places;
         }
         if (grains_pipeline_ == nullptr) {
-            // The fixed places, neighbors, links and the last pass's places; the next; the solve.
             SDL_GPUComputePipelineCreateInfo info{};
             info.entrypoint = "cs_main";
             info.num_readonly_storage_buffers = 4;
@@ -2280,8 +2153,6 @@ public:
         }
     }
 
-    // Runs the skin_mesh calls since the last frame, a dispatch each, in a command buffer of
-    // their own sent before the frame's.
     Result<void> flush_skins() {
         if (skin_jobs_.empty()) {
             return {};
@@ -2289,7 +2160,6 @@ public:
         const std::vector<SkinJob> jobs = std::exchange(skin_jobs_, {});
         std::vector<std::uint32_t> poses = std::exchange(skin_poses_, {});
         if (skin_pipeline_ == nullptr) {
-            // The rest vertices, weights, shapes and poses; the mesh's vertices; the counts.
             SDL_GPUComputePipelineCreateInfo info{};
             info.entrypoint = "cs_main";
             info.num_readonly_storage_buffers = 4;
@@ -2321,7 +2191,6 @@ public:
                 if (mesh == meshes_.end() || skin == skins_.end()) {
                     continue;
                 }
-                // Cycling gives the vertices new memory if a frame sent before still reads them.
                 SDL_GPUStorageBufferReadWriteBinding output{};
                 output.buffer = mesh->second.vertices;
                 output.cycle = true;
@@ -2353,9 +2222,6 @@ public:
         }
         if (!in_frame_ && rays_ != nullptr && frame.scene && frame.scene->path_trace &&
             !frame.scene->capture) {
-            // A path-traced frame on a device that traces rays: its paths stand for its meshes and
-            // their effects, in the clustered renderer, so its world goes through the post passes
-            // as the software device's does.
             Frame traced = frame;
             Scene3D& scene = *traced.scene;
             scene.method = RenderMethod::ForwardPlus;
@@ -2451,8 +2317,6 @@ public:
             !checked) {
             return checked.error();
         }
-        // Made before the command buffer, so a failure leaves nothing half started. Pipelines for
-        // materials are made when a draw first needs them.
         auto pipeline = pipeline_for(format, ShaderKind::Sprite, BlendMode::Mix);
         if (!pipeline) {
             return pipeline.error();
@@ -2468,13 +2332,11 @@ public:
                 return sdl_error("getting the window's next image failed");
             }
             if (target == nullptr) {
-                // Minimized or hidden: there is nothing to draw to this time.
                 SDL_CancelGPUCommandBuffer(commands);
                 start_frame(frame, nullptr, nullptr, 0, 0);
                 return false;
             }
         }
-        // The sky and meshes draw at FSR 2's render size, the post passes at the frame's.
         const auto [scene_width, scene_height] = scene_size(frame, width, height);
         traced_ = false;
         path_traced_ = rays_ != nullptr && frame.scene && frame.scene->path_trace.has_value();
@@ -2485,8 +2347,6 @@ public:
                 SDL_CancelGPUCommandBuffer(commands);
                 return ready.error();
             }
-            // Depth of field, FSR 2, motion blur and the compositor effects read the depth buffer,
-            // which a frame without meshes clears.
             if (uses_dof(frame.scene->post) || uses_fsr2(*frame.scene) ||
                 uses_motion_blur(*frame.scene) || uses_effects(*frame.scene)) {
                 if (auto depth = depth_target(scene_width, scene_height); !depth) {
@@ -2531,7 +2391,6 @@ public:
                 }
             }
             if (uses_motion_blur(*frame.scene)) {
-                // Its own motion vectors, where TAA, FSR 2 and frame generation draw none.
                 const bool generated =
                     uses_frame_generation(*frame.scene) && frame.target != TextureId::None;
                 const bool own = !uses_taa(*frame.scene) && !uses_fsr2(*frame.scene) && !generated;
@@ -2552,7 +2411,6 @@ public:
                     return ready.error();
                 }
             }
-            // Rays trace the occlusion in SSAO's place where the project asks.
             if (uses_ssao(*frame.scene) && !(traced_ && ray_occlusion(*frame.scene))) {
                 if (auto ready =
                         prepare_ssao(scene_width, scene_height, frame.scene->ssao.settings);
@@ -2576,7 +2434,6 @@ public:
                 }
             }
             if (uses_ssao(*frame.scene) || uses_ssr(*frame.scene) || traced_ || sdfgi) {
-                // SDFGI's light goes in layers 5 and 6.
                 if (auto ready = prepare_screen(scene_width, scene_height, sdfgi ? 7 : 0); !ready) {
                     SDL_CancelGPUCommandBuffer(commands);
                     return ready.error();
@@ -2605,7 +2462,6 @@ public:
             }
         }
         if (frame.scene && sky_draws(*frame.scene)) {
-            // The sky draws where the meshes do.
             if (auto ready = prepare_sky(
                     world_format(*frame.scene, format), scene_width, scene_height,
                     sky_variant(sky_uniforms(*frame.scene, scene_width, scene_height, {})));
@@ -2614,7 +2470,6 @@ public:
                 return ready.error();
             }
         }
-        // The frames before are kept only while the target's frames draw SSR, or TAA.
         if (!frame.scene || !uses_ssr(*frame.scene) || (traced_ && ray_reflection(*frame.scene))) {
             forget_ssr_history(frame.target);
         }
@@ -2635,8 +2490,6 @@ public:
         return true;
     }
 
-    // A frame that draws a face of a reflection probe's cube: the world alone, linear, into the
-    // clustered world target at the atlas's size, which end_frame copies into the raw cube.
     Result<bool> begin_capture(const Frame& frame) {
         if (frame.target != TextureId::None) {
             return make_error(ErrorCode::InvalidArgument,
@@ -2664,7 +2517,6 @@ public:
         if (auto ready = prepare_forward(kTextureFormat, size, size, false); !ready) {
             return ready.error();
         }
-        // Captures trace their shadows' rays as frames do.
         traced_ = traces_rays(scene);
         if (traced_) {
             for (const auto& ready : {prepare_prepass(size, size), prepare_screen(size, size),
@@ -2702,8 +2554,6 @@ public:
         return true;
     }
 
-    // After a capture's world is drawn: its face copied into the raw cube and, after the sixth,
-    // the raw cube's mipmaps and its filtered levels drawn into the atlas's cube.
     Result<void> finish_capture(SDL_GPUCommandBuffer* commands, const ProbeCapture& capture) {
         const std::uint32_t size = probe_raw_size_;
         SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
@@ -2747,8 +2597,6 @@ public:
                 SDL_EndGPURenderPass(pass);
             }
         };
-        // The raw cube's mipmaps, as draw_radiance makes the sky's: each level drawn into the
-        // atlas's cube and copied back.
         for (std::uint32_t level = 1; level < levels; ++level) {
             const std::uint32_t n = std::max(size >> level, 1U);
             const auto mipmap = std::make_unique<RadianceUniforms>();
@@ -2793,7 +2641,7 @@ public:
             return checked;
         }
         if (vertices.empty() || frame_commands_ == nullptr) {
-            return {}; // nothing to draw, or a skipped frame
+            return {};
         }
         const auto count = static_cast<std::uint32_t>(vertices.size());
         if (batches_.empty() || batches_.back().particles || batches_.back().texture != texture ||
@@ -2835,9 +2683,8 @@ public:
             return checked;
         }
         if (frame_commands_ == nullptr || !frame_.scene) {
-            return {}; // a skipped frame (check_mesh_draw refused one with no scene)
+            return {};
         }
-        // Made at the first draw that needs them, so a failure shows there.
         if (auto depth = depth_target(scene_width_, scene_height_); !depth) {
             return depth.error();
         }
@@ -2860,8 +2707,6 @@ public:
         batch.previous_vertices = it->second.moved ? it->second.previous : it->second.vertices;
         batch.vertex_count = static_cast<std::uint32_t>(it->second.vertex_count);
         batch.version = it->second.version;
-        // SSAO's, SSR's, SDFGI's, ray-traced shadows', TAA's and FSR 2's prepass draws the opaque
-        // meshes' normals, and with TAA or FSR 2 their motion vectors.
         if ((uses_prepass(*frame_.scene) || traced_ || uses_sdfgi(*frame_.scene)) &&
             material.transparency != Transparency::Alpha) {
             auto normal = uses_motion_vectors(*frame_.scene)
@@ -2872,8 +2717,6 @@ public:
             }
             batch.normal_pipeline = normal.value();
         }
-        // Subsurface scattering's textures and pipelines are made at the first draw whose light
-        // scatters, so frames without one make none.
         if (uses_subsurface(*frame_.scene) && draws_subsurface(material)) {
             if (auto ready = prepare_subsurface(scene_width_, scene_height_); !ready) {
                 return ready;
@@ -2884,8 +2727,6 @@ public:
             }
             batch.subsurface_pipeline = made.value();
         }
-        // Mesh blending's pipelines are made at the first draw that blends, so frames without
-        // one make none. A game's vertex() places corners the slots pass wouldn't.
         if (uses_mesh_blend(*frame_.scene) && draws_mesh_blend(material) &&
             !game_vertex(material)) {
             if (auto ready = prepare_mesh_blend(); !ready) {
@@ -2927,7 +2768,6 @@ public:
         }
         in_frame_ = false;
         if (frame_commands_ == nullptr) {
-            // A skipped frame draws nothing, but its particles still run.
             Result<void> flushed = flush_particle_jobs();
             finish_frame();
             return flushed;
@@ -2940,16 +2780,11 @@ public:
             finish_frame();
             return uploaded;
         }
-        // Particles run and write their quads ahead of the render pass that draws them.
         const auto base = static_cast<std::uint32_t>(vertices_.size());
         dispatch_particle_jobs(commands, base, vertices_.empty());
-        // The sky and meshes draw first, in a pass of their own, and the 2D draws go over them.
-        // Mesh draws need a scene, so a frame with them has one.
         const bool meshes = frame_.scene && shadow_plan_ && !mesh_draws_.empty();
         const bool forward = frame_.scene && frame_.scene->method == RenderMethod::ForwardPlus;
         const bool capture = frame_.scene && frame_.scene->capture;
-        // Depth of field needs the depth buffer cleared, even with nothing drawn over it, and FSR 2
-        // upscales the world whatever it holds.
         const bool world =
             meshes || capture || (frame_.scene && sky_draws(*frame_.scene)) ||
             (forward && (uses_dof(frame_.scene->post) || uses_fsr2(*frame_.scene) ||
@@ -2961,7 +2796,6 @@ public:
         } else if (world) {
             draw_meshes(commands, *frame_.scene, meshes ? &*shadow_plan_ : nullptr);
         }
-        // TAA blends frames that draw meshes; one without starts it again.
         if (!meshes && frame_.scene && uses_taa(*frame_.scene)) {
             if (TaaHistory* history = find_taa_history(frame_.target); history != nullptr) {
                 history->primed = false;
@@ -3001,7 +2835,6 @@ public:
             SDL_GPUGraphicsPipeline* bound = nullptr;
             std::optional<Mat4> pushed;
             for (const Batch& batch : batches_) {
-                // The view, times the draw's transform if it has one, pushed when it changes.
                 const Mat4 matrix =
                     batch.material.transform ? multiply(view, *batch.material.transform) : view;
                 if (pushed != matrix) {
@@ -3032,7 +2865,6 @@ public:
         }
         SDL_EndGPURenderPass(pass);
         count_generated_frame();
-        // Submitting a frame for the window presents it.
         const bool shown = frame_.target == TextureId::None;
         if (shown) {
             presenting(false);
@@ -3102,8 +2934,6 @@ public:
             vsync_ = mode;
             return vsync_;
         }
-        // SDL has no adaptive (relaxed FIFO) present mode, so it, like an unsupported mode,
-        // falls back to waiting for every refresh, which every backend supports.
         SDL_GPUPresentMode present = SDL_GPU_PRESENTMODE_VSYNC;
         VsyncMode effective = VsyncMode::Enabled;
         if (mode == VsyncMode::Disabled &&
@@ -3237,7 +3067,6 @@ public:
         }
         GenerationFrames& frames = generation_frames(target);
         const std::array<std::uint32_t, 2> display{shown.desc.width, shown.desc.height};
-        // A still frame is drawn at the display size.
         if (auto ready = generation_buffers(
                 frames, frames.prepared ? frames.layout.render : display, display);
             !ready) {
@@ -3247,7 +3076,6 @@ public:
             frames.still_reprojection = reprojection(kNoCamera, kNoCamera);
             frames.camera = frame_generation_camera(kNoCamera);
         }
-        // Frames are generated between two the target drew one after the other.
         const bool reset =
             frames.fresh || frames.frames == 0 || frames.generated_from + 1 != frames.frames;
         SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device_);
@@ -3426,131 +3254,97 @@ public:
 private:
     struct Texture {
         SDL_GPUTexture* gpu = nullptr;
-        // As it was made, in the format update_texture takes.
         TextureDesc desc;
-        // The format on the GPU: desc's, or RGBA8 where the GPU doesn't sample that.
         TextureFormat stored = TextureFormat::Rgba8;
     };
 
-    // Draws in a row with the same texture and material, sent as one GPU draw.
     struct Batch {
         TextureId texture = TextureId::None;
         Material material;
         ShaderKind kind = ShaderKind::Sprite;
         SDL_GPUGraphicsPipeline* pipeline = nullptr;
-        // The draw's texture, the material's, the shading's and the frame's lighting textures.
         std::array<SDL_GPUTextureSamplerBinding, kMaterialSamplers> samplers{};
         std::array<float, 4> texel{};
-        // Its first vertex: in the frame's particle quads, after the other vertices, for
-        // particles.
         std::uint32_t first = 0;
         std::uint32_t count = 0;
-        bool particles = false; // a draw of particles, which is never batched with others
+        bool particles = false;
     };
 
     struct Pipeline {
         SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_INVALID;
         ShaderKind kind = ShaderKind::Sprite;
         BlendMode blend = BlendMode::Mix;
-        ShaderId game = ShaderId::None; // a game's shader, drawn instead of the kind's
+        ShaderId game = ShaderId::None;
         SDL_GPUGraphicsPipeline* pipeline = nullptr;
     };
 
-    // A mesh's buffers; one without indices is given them in order. Once update_mesh moves its
-    // vertices, previous holds them as the last frame with TAA that drew the mesh saw them,
-    // until another such frame draws it.
     struct Mesh {
         SDL_GPUBuffer* vertices = nullptr;
         SDL_GPUBuffer* indices = nullptr;
         std::size_t vertex_count = 0;
-        // Its own triangles' indices, then each LOD's.
         std::vector<IndexRange> ranges{}; // NOLINT(readability-redundant-member-init)
         Bounds bounds;
         SDL_GPUBuffer* previous = nullptr;
         bool moved = false;
-        // Whether vertices and previous can be written by a compute shader, as
-        // fill_particle_mesh makes them.
         bool storage = false;
         bool previous_storage = false;
-        // Changes whenever its vertices or indices do, so rays build its structure again.
         std::uint64_t version = 0;
-        // The bytes the index buffer holds, which update_mesh_indices fills while they fit.
         std::uint32_t index_capacity = 0;
     };
 
-    // A skin (create_skin): its rest vertices', weights' and blend shapes' buffers, and the
-    // counts and shapes' turns its poses need.
     struct GpuSkin {
         SkinWords words;
         std::array<SDL_GPUBuffer*, 3> buffers{};
         bool has_weights = false;
     };
 
-    // A skin_mesh waiting for the next frame: the mesh it writes and the dispatch's uniforms.
     struct SkinJob {
         MeshId mesh = MeshId::None;
         SkinId skin = SkinId::None;
         SkinUniforms uniforms;
     };
 
-    // What a mesh draw binds, found when it is made: its mesh may be destroyed before end_frame.
     struct MeshBatch {
         SDL_GPUBuffer* vertices = nullptr;
         SDL_GPUBuffer* indices = nullptr;
-        IndexRange range; // the triangles it draws: the mesh's own or a LOD's
+        IndexRange range;
         Bounds bounds;
         SDL_GPUGraphicsPipeline* pipeline = nullptr;
-        // The prepass's, for an opaque mesh in a frame with SSAO, SSR or TAA.
         SDL_GPUGraphicsPipeline* normal_pipeline = nullptr;
-        // The subsurface pass's, for a mesh whose light scatters under its surface.
         SDL_GPUGraphicsPipeline* subsurface_pipeline = nullptr;
-        // Mesh blending's slots pass's, for a mesh that blends, and its slot in the frame's
-        // table (0 for none), which draw_meshes gives it.
         SDL_GPUGraphicsPipeline* blend_pipeline = nullptr;
         std::uint32_t blend_slot = 0;
-        // A game's spatial shader's shadow pipelines by CullMode, where it draws its shadows.
         std::array<SDL_GPUGraphicsPipeline*, 3> shadow_pipelines{};
         std::array<SDL_GPUTextureSamplerBinding, kMeshTextures> samplers{};
-        // Where its vertices were in the frame before, which TAA's prepass reads.
         SDL_GPUBuffer* previous_vertices = nullptr;
-        // Its mesh's vertices and their version, for rays.
         std::uint32_t vertex_count = 0;
         std::uint64_t version = 0;
     };
 
-    // A shadow atlas: a depth texture the shadow passes draw into and the mesh pass samples.
     struct ShadowAtlasTexture {
         SDL_GPUTexture* texture = nullptr;
         std::uint32_t size = 0;
     };
 
-    // Which pass a mesh pipeline draws: the meshes' own, or the prepass's normals, with or
-    // without motion vectors.
     enum class MeshPass : std::uint8_t { Color, Normal, Motion };
 
     struct MeshPipeline {
         SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_INVALID;
         CullMode cull = CullMode::Back;
-        bool blended = false;             // an Alpha material's, which writes no depth
-        BlendMode blend = BlendMode::Mix; // when blended
-        bool clustered = false;           // the clustered fragment stage
-        ShaderId game = ShaderId::None;   // a game's spatial shader's fragment stages
-        MeshPass pass = MeshPass::Color;  // the prepass's only with a game's shader
+        bool blended = false;
+        BlendMode blend = BlendMode::Mix;
+        bool clustered = false;
+        ShaderId game = ShaderId::None;
+        MeshPass pass = MeshPass::Color;
         SDL_GPUGraphicsPipeline* pipeline = nullptr;
     };
 
-    // A storage buffer the fragment stage reads, filled each frame through its own transfer
-    // buffer and grown by doubling, so a busy game settles on one size.
     struct StorageBuffer {
         SDL_GPUBuffer* buffer = nullptr;
         SDL_GPUTransferBuffer* transfer = nullptr;
         std::uint32_t capacity = 0;
     };
 
-    // A game's shader (create_shader). A spatial shader's fragment is the compatibility renderer's,
-    // and it has the clustered renderer's and the prepasses' too; its vertex stages, the motion
-    // prepass's and its shadow passes' stages only where it runs them (a vertex(), or
-    // ALPHA_SCISSOR_THRESHOLD for the shadows), else the mesh shader's draw.
     struct GameShader {
         ShaderType type = ShaderType::Canvas;
         SDL_GPUShader* vertex = nullptr;
@@ -3561,14 +3355,11 @@ private:
         SDL_GPUShader* motion_vertex = nullptr;
         SDL_GPUShader* shadow_vertex = nullptr;
         SDL_GPUShader* shadow = nullptr;
-        // A compositor shader's pipelines, by the world's format.
         std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>> effect_pipelines;
         std::string hash{};   // NOLINT(readability-redundant-member-init): shader_hash, in keys
-        bool retired = false; // destroyed while a frame was being built; gone once it is sent
+        bool retired = false;
     };
 
-    // A spatial shader's fragment stages: the compatibility renderer's, the clustered renderer's
-    // and the prepasses', each reading the material's uniforms after the mesh shader's.
     Result<ShaderId> create_spatial_shader(const CompiledShader& shader) {
         const auto code = [&](const ShaderStage& stage) {
             return ShaderCode{.vertex_spirv = {},
@@ -3613,8 +3404,6 @@ private:
         if (stage) {
             made.motion = stage.value();
         }
-        // vertex() reads its textures in the vertex stage, in the same slots, and the
-        // material's uniforms after the mesh shader's.
         const auto vertex_code = [&](const ShaderStage& vertex) {
             return ShaderCode{.vertex_spirv = spirv_bytes(vertex.spirv),
                               .fragment_spirv = {},
@@ -3670,7 +3459,6 @@ private:
         }
     }
 
-    // Whether a mesh's material can draw here: with no shader, or a spatial one made here.
     [[nodiscard]] Result<void> check_spatial_shader(ShaderId shader) const {
         if (shader == ShaderId::None) {
             return {};
@@ -3684,45 +3472,36 @@ private:
     }
 
     struct ParticleSystem {
-        SDL_GPUBuffer* buffer = nullptr; // its particles, then its trails' copies
+        SDL_GPUBuffer* buffer = nullptr;
         std::uint32_t amount = 0;
         std::uint32_t trail = 1;
-        // What its particles start in the next system of a chain, made when it is in one.
         SDL_GPUBuffer* emissions = nullptr;
     };
 
     struct ParticleSystem3D {
-        SDL_GPUBuffer* buffer = nullptr; // its particles
-        // Its slots' keys sorted by view depth, made when a pass is first drawn in that order.
+        SDL_GPUBuffer* buffer = nullptr;
         SDL_GPUBuffer* keys = nullptr;
-        // Its particles' places and velocities while stages run, made with their first step.
         SDL_GPUBuffer* snapshot = nullptr;
         std::uint32_t amount = 0;
     };
 
-    // A compute pass for the GPU to run ahead of the frame's draws, in the order called: steps
-    // of a system, numbering what a sub-emitter takes, or a draw turning a system into quads;
-    // steps of a 3D system, a step of its sort, or a draw pass's mesh placed at it.
     struct ParticleJob {
         ComputeKind kind = ComputeKind::Process;
         SDL_GPUBuffer* particles = nullptr;
-        std::uint32_t amount = 0; // threads: particles, or a draw's quads
+        std::uint32_t amount = 0;
         std::uint32_t trail = 1;
-        bool reset = false;         // clears every particle first
-        std::uint32_t material = 0; // where its process material is in particle_words_
-        std::uint32_t steps = 0;    // and its steps, from those already run
-        std::uint32_t history = 0;  // how many of them were
+        bool reset = false;
+        std::uint32_t material = 0;
+        std::uint32_t steps = 0;
+        std::uint32_t history = 0;
         std::uint32_t step_count = 0;
-        // The emissions a sub-emitter takes and those its particles make, in a chain; the
-        // emissions an Emit job numbers are its target.
         SDL_GPUBuffer* source = nullptr;
         SDL_GPUBuffer* target = nullptr;
-        std::uint32_t chain = 0; // kChainTakes and kChainEmits
+        std::uint32_t chain = 0;
         EmitUniforms emit{};
-        DrawUniforms look{};   // for a draw; its first vertex is in the particle quads
-        SortUniforms3D sort{}; // a sort's step, writing the keys in target
-        MeshUniforms3D mesh{}; // a mesh, written to target from the keys in source
-        // A step's stages, over the particles with the snapshot in source and keys in target.
+        DrawUniforms look{};
+        SortUniforms3D sort{};
+        MeshUniforms3D mesh{};
         StagesUniforms3D stages{};
     };
 
@@ -3734,8 +3513,6 @@ private:
         return (static_cast<std::size_t>(filter) * 2) + (repeat ? 1 : 0);
     }
 
-    // A texture and its sampler; None is white. The texture must exist.
-    // Whether a texture can be drawn with or sampled: known, and not a reflection atlas.
     [[nodiscard]] bool usable(TextureId id) const {
         const auto it = textures_.find(id);
         return it != textures_.end() && it->second.desc.cubes == 0;
@@ -3766,7 +3543,6 @@ private:
         return region;
     }
 
-    // The checks every draw makes: its texture, its material and the frame's lights.
     Result<void> check_draw(TextureId texture, const Material& material) const {
         if (texture != TextureId::None) {
             if (!textures_.contains(texture)) {
@@ -3789,7 +3565,6 @@ private:
         return check_lighting_textures(frame_.lighting, [&](TextureId id) { return usable(id); });
     }
 
-    // A batch drawing with a texture and a material from a first vertex, with no vertices yet.
     Result<Batch> make_batch(TextureId texture, const Material& material, std::uint32_t first) {
         const ShaderKind kind = material.shader != ShaderId::None || uses_material_shader(material)
                                     ? ShaderKind::Material
@@ -3824,12 +3599,10 @@ private:
         return batch;
     }
 
-    // The vertices the frame draws so far, its particles' quads included.
     [[nodiscard]] std::size_t frame_vertex_count() const {
         return vertices_.size() + particle_vertices_;
     }
 
-    // A compute shader's pipeline, made the first time it is needed.
     Result<SDL_GPUComputePipeline*> compute_pipeline(ComputeKind kind) {
         SDL_GPUComputePipeline*& slot = compute_pipelines_.at(static_cast<std::size_t>(kind));
         if (slot != nullptr) {
@@ -3846,7 +3619,6 @@ private:
         std::string_view hlsl;
         switch (kind) {
         case ComputeKind::Process:
-            // The steps' words and a sub-emitter's source; the particles and what they start.
             info.num_readonly_storage_buffers = 2;
             info.num_readwrite_storage_buffers = 2;
             spirv = shaders::kParticlesProcessComputeSpirv;
@@ -3861,7 +3633,6 @@ private:
             hlsl = shaders::kParticlesDrawHlsl;
             break;
         case ComputeKind::Emit:
-            // The emissions, and the sub-emitter whose first particle keeps its count.
             info.num_readwrite_storage_buffers = 2;
             info.threadcount_x = kEmitThreads;
             spirv = shaders::kParticlesEmitComputeSpirv;
@@ -3869,7 +3640,6 @@ private:
             hlsl = shaders::kParticlesEmitHlsl;
             break;
         case ComputeKind::Process3D:
-            // The steps' words; the particles.
             info.num_readonly_storage_buffers = 1;
             info.num_readwrite_storage_buffers = 1;
             spirv = shaders::kParticlesProcess3DComputeSpirv;
@@ -3877,7 +3647,6 @@ private:
             hlsl = shaders::kParticlesProcess3DHlsl;
             break;
         case ComputeKind::Sort3D:
-            // The particles; the keys.
             info.num_readonly_storage_buffers = 1;
             info.num_readwrite_storage_buffers = 1;
             spirv = shaders::kParticlesSort3DComputeSpirv;
@@ -3885,7 +3654,6 @@ private:
             hlsl = shaders::kParticlesSort3DHlsl;
             break;
         case ComputeKind::Mesh3D:
-            // The source vertices' words, the particles and the keys; the mesh's vertices.
             info.num_readonly_storage_buffers = 3;
             info.num_readwrite_storage_buffers = 1;
             spirv = shaders::kParticlesMesh3DComputeSpirv;
@@ -3893,7 +3661,6 @@ private:
             hlsl = shaders::kParticlesMesh3DHlsl;
             break;
         case ComputeKind::Stages3D:
-            // The particles, their snapshot and their keys.
             info.num_readwrite_storage_buffers = 3;
             spirv = shaders::kParticlesStages3DComputeSpirv;
             pieces = shaders::kParticlesStages3DComputeMsl;
@@ -3908,8 +3675,6 @@ private:
         return slot;
     }
 
-    // A compute pipeline with info's bindings and threads, from a shader's code in the format the
-    // backend takes, for what.
     Result<SDL_GPUComputePipeline*> create_compute_pipeline(SDL_GPUComputePipelineCreateInfo info,
                                                             std::span<const unsigned char> spirv,
                                                             std::span<const char* const> pieces,
@@ -3947,8 +3712,6 @@ private:
         return pipeline;
     }
 
-    // Where a process material's words are, packed after the others unless it is the one packed
-    // last.
     std::uint32_t material_words(const ParticleProcess& process) {
         if (last_material_ && last_material_->first == process) {
             return last_material_->second;
@@ -3959,7 +3722,6 @@ private:
         return at;
     }
 
-    // Waits for the GPU, then copies the start of buffer into out, what naming it.
     Result<void> download(SDL_GPUBuffer* buffer, std::span<std::byte> out, std::string_view what) {
         const auto size = static_cast<std::uint32_t>(out.size());
         const TransferBuffer transfer(device_, SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, size);
@@ -3994,8 +3756,6 @@ private:
         return {};
     }
 
-    // The vertices are written where update_mesh writes them, into a buffer the shader can
-    // write, the ones drawn before kept for TAA as update_mesh keeps them.
     Result<void> make_vertices_writable(Mesh& found) {
         const auto bytes = static_cast<std::uint32_t>(found.vertex_count * sizeof(Vertex3D));
         if (!found.moved) {
@@ -4015,7 +3775,6 @@ private:
             if (writable == nullptr) {
                 return sdl_error("making room for a mesh's vertices failed");
             }
-            // SDL releases the old buffer once the frames that read it are done.
             SDL_ReleaseGPUBuffer(device_, found.vertices);
             found.vertices = writable;
             found.storage = true;
@@ -4023,8 +3782,6 @@ private:
         return {};
     }
 
-    // A mesh's vertex buffer of bytes that compute shaders can write too (and read, as SDFGI's
-    // voxelization reads every mesh's).
     SDL_GPUBuffer* make_mesh_vertices(std::uint32_t bytes) {
         SDL_GPUBufferCreateInfo info{};
         info.usage = SDL_GPU_BUFFERUSAGE_VERTEX | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ |
@@ -4037,7 +3794,6 @@ private:
         return make_error(ErrorCode::NotFound, "no such 3D particle system");
     }
 
-    // Where a 3D process material's words are, as material_words.
     std::uint32_t material_words_3d(const ParticleProcess3D& process) {
         if (last_material_3d_ && last_material_3d_->first == process) {
             return last_material_3d_->second;
@@ -4048,7 +3804,6 @@ private:
         return at;
     }
 
-    // The buffers a process pass binds where it takes or writes no emissions, made once.
     Result<void> make_unbound_emissions() {
         for (SDL_GPUBuffer** unbound : {&no_source_, &no_target_}) {
             if (*unbound != nullptr) {
@@ -4068,13 +3823,11 @@ private:
         return {};
     }
 
-    // Queues a job, which runs at once outside a frame and with the frame inside one.
     Result<void> queue_particle_job(const ParticleJob& job) {
         particle_jobs_.push_back(job);
         return in_frame_ ? Result<void>{} : flush_particle_jobs();
     }
 
-    // Sends the queued jobs to the GPU on their own, with nothing drawn.
     Result<void> flush_particle_jobs() {
         if (particle_jobs_.empty()) {
             return {};
@@ -4102,13 +3855,12 @@ private:
         return {};
     }
 
-    // Copies what the queued jobs read to the GPU.
     Result<void> upload_particle_words(SDL_GPUCopyPass* copy) {
         if (particle_jobs_.empty()) {
             return {};
         }
         if (particle_words_.empty()) {
-            particle_words_.push_back({}); // the process shader always reads a buffer
+            particle_words_.push_back({});
         }
         const auto size = static_cast<std::uint32_t>(particle_words_.size() * sizeof(Word));
         if (size > particle_capacity_) {
@@ -4147,8 +3899,6 @@ private:
         return {};
     }
 
-    // Records the queued jobs as compute passes, in order. Draws write their quads into the
-    // vertex buffer from vertex base, cycling it first when nothing has written it this frame.
     void dispatch_particle_jobs(SDL_GPUCommandBuffer* commands, std::uint32_t base,
                                 bool cycle_vertices) {
         for (const ParticleJob& job : particle_jobs_) {
@@ -4162,7 +3912,6 @@ private:
                 cycle_vertices = false;
                 break;
             case ComputeKind::Process:
-                // Passes that write nothing for another system still bind a buffer there.
                 outputs[0].buffer = job.particles;
                 outputs[1].buffer = job.target != nullptr ? job.target : no_target_;
                 output_count = 2;
@@ -4181,7 +3930,6 @@ private:
                 groups = (job.sort.size + kParticleThreads - 1) / kParticleThreads;
                 break;
             case ComputeKind::Mesh3D:
-                // Every vertex is written, so a frame sent before may keep reading the old ones.
                 outputs[0].buffer = job.target;
                 outputs[0].cycle = true;
                 break;
@@ -4228,7 +3976,6 @@ private:
         }
     }
 
-    // Records a 3D particle job's compute pass, which writes output.
     void dispatch_3d(SDL_GPUCommandBuffer* commands, const ParticleJob& job,
                      const SDL_GPUStorageBufferReadWriteBinding& output, std::uint32_t groups) {
         SDL_GPUComputePass* pass = SDL_BeginGPUComputePass(commands, nullptr, 0, &output, 1);
@@ -4259,7 +4006,6 @@ private:
         SDL_EndGPUComputePass(pass);
     }
 
-    // The buffers a system's stages keep its particles and keys in, made when first needed.
     Result<void> stage_buffers(ParticleSystem3D& system) {
         const std::array<std::pair<SDL_GPUBuffer**, std::uint32_t>, 2> wanted{
             std::pair{&system.keys, sort_size(system.amount) * 2U *
@@ -4283,7 +4029,6 @@ private:
         return {};
     }
 
-    // A step's stages: the particles kept and keyed, the keys sorted, then the stages run.
     void queue_stage_jobs(const ParticleSystem3D& system, StagesUniforms3D stages) {
         const ParticleJob base{.kind = ComputeKind::Stages3D,
                                .particles = system.buffer,
@@ -4308,7 +4053,6 @@ private:
         particle_jobs_.push_back(run);
     }
 
-    // Records a step's stage pass: the particles, their snapshot and their keys written.
     void dispatch_stages_3d(SDL_GPUCommandBuffer* commands, const ParticleJob& job) {
         std::array<SDL_GPUStorageBufferReadWriteBinding, 3> outputs{};
         outputs[0].buffer = job.particles;
@@ -4345,7 +4089,6 @@ private:
         }
     }
 
-    // The depth buffer the frame's meshes draw over, made again when the target's size changes.
     Result<SDL_GPUTexture*> depth_target(std::uint32_t width, std::uint32_t height) {
         if (depth_ != nullptr && depth_width_ == width && depth_height_ == height) {
             return depth_;
@@ -4353,8 +4096,6 @@ private:
         if (depth_ != nullptr) {
             pending_release_.push_back(std::exchange(depth_, nullptr));
         }
-        // 32-bit floats suit reversed depth best; every GPU without them has 24-bit depth.
-        // Depth of field samples it.
         SDL_GPUTextureCreateInfo info{};
         info.type = SDL_GPU_TEXTURETYPE_2D;
         info.format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
@@ -4376,7 +4117,6 @@ private:
         return depth_;
     }
 
-    // The mesh shaders, unless they are made already.
     Result<void> make_mesh_shaders() {
         if (mesh_shaders_[0] != nullptr) {
             return {};
@@ -4404,8 +4144,6 @@ private:
         return {};
     }
 
-    // A vertex stage of mesh_instanced.hlsl's: the camera and the run's InstanceBase, and the
-    // draws' Instances and the runs' lists as storage buffers.
     Result<SDL_GPUShader*> make_instanced_vertex(std::span<const unsigned char> spirv,
                                                  const std::string& msl, const std::string& hlsl) {
         const ShaderCode code{.vertex_spirv = spirv,
@@ -4416,15 +4154,11 @@ private:
         return make_gpu_shader(SDL_GPU_SHADERSTAGE_VERTEX, code, 0, 2, 2);
     }
 
-    // Whether a material's draws run its game's own vertex(), which reads its Instance as a
-    // uniform buffer, rather than mesh_instanced.hlsl's vertex stage.
     [[nodiscard]] bool game_vertex(const Material3D& material) const {
         return material.shader != ShaderId::None &&
                game_shaders_.at(material.shader).vertex != nullptr;
     }
 
-    // The clustered fragment stage, which reads the clusters' storage buffers, unless it is made
-    // already.
     Result<void> make_clustered_shader() {
         if (clustered_shader_ != nullptr) {
             return {};
@@ -4436,16 +4170,12 @@ private:
                               .vertex_msl = {},
                               .fragment_msl = fragment_msl,
                               .hlsl = hlsl};
-        // The material's textures, the shadow atlases, the radiance, the screen's SSAO and SSR,
-        // and the reflection probes' atlas; the lights, clusters, probes, decals, decal atlas and
-        // volumetric fog.
         auto fragment = make_gpu_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, code,
                                         static_cast<std::uint32_t>(kMeshTextures) + 5, 3, 6);
         if (!fragment) {
             return fragment.error();
         }
         clustered_shader_ = fragment.value();
-        // What the meshes bind in the volumetric fog's place without it.
         SDL_GPUBufferCreateInfo info{};
         info.usage = SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ;
         info.size = static_cast<std::uint32_t>(sizeof(Float4));
@@ -4456,7 +4186,6 @@ private:
         return {};
     }
 
-    // Vertex3D's fields as the mesh and shadow shaders' inputs.
     static std::array<SDL_GPUVertexAttribute, 6> mesh_attributes() {
         return {{
             {.location = 0,
@@ -4498,9 +4227,6 @@ private:
         return SDL_GPU_CULLMODE_NONE;
     }
 
-    // The pipeline drawing a material's meshes into a target format, made the first time a frame
-    // needs it: it culls as the material says, an Alpha material's blends and writes no depth, and
-    // a clustered one lights with the clustered renderer's clusters.
     Result<SDL_GPUGraphicsPipeline*> mesh_pipeline_for(SDL_GPUTextureFormat format,
                                                        const Material3D& material, bool clustered) {
         const bool blended = material.transparency == Transparency::Alpha;
@@ -4547,7 +4273,6 @@ private:
         info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
         info.rasterizer_state.cull_mode = gpu_cull(material.cull);
         info.rasterizer_state.front_face = SDL_GPU_FRONTFACE_CLOCKWISE;
-        // Reversed depth: nearer is greater.
         info.depth_stencil_state.enable_depth_test = true;
         info.depth_stencil_state.enable_depth_write = !blended;
         info.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_GREATER;
@@ -4576,9 +4301,6 @@ private:
         return pipeline;
     }
 
-    // The pipeline drawing opaque meshes that cull as cull says into SSAO's normal-roughness
-    // prepass, with a game's spatial shader's stage or the mesh shader's, made the first time a
-    // frame needs it.
     Result<SDL_GPUGraphicsPipeline*> normal_pipeline_for(CullMode cull, ShaderId game) {
         SDL_GPUGraphicsPipeline* made = game == ShaderId::None
                                             ? normal_pipelines_.at(static_cast<std::size_t>(cull))
@@ -4645,7 +4367,6 @@ private:
         return made;
     }
 
-    // A game's spatial shader's prepass pipeline, if it is made.
     SDL_GPUGraphicsPipeline* game_prepass(ShaderId game, CullMode cull, MeshPass pass) const {
         for (const MeshPipeline& made : mesh_pipelines_) {
             if (made.game == game && made.cull == cull && made.pass == pass) {
@@ -4655,7 +4376,6 @@ private:
         return nullptr;
     }
 
-    // Keeps a prepass pipeline made for cull and a game's shader, or the mesh shader's.
     void keep_prepass(SDL_GPUGraphicsPipeline* pipeline, CullMode cull, ShaderId game,
                       MeshPass pass) {
         note_pipeline({.pass = pass == MeshPass::Normal ? "normal" : "motion",
@@ -4671,9 +4391,6 @@ private:
         }
     }
 
-    // The pipeline drawing opaque meshes that cull as cull says into TAA's prepass, which draws
-    // their motion vectors too, from a second vertex buffer of where their vertices were, made
-    // the first time a frame needs it.
     Result<SDL_GPUGraphicsPipeline*> motion_pipeline_for(CullMode cull, ShaderId game) {
         SDL_GPUGraphicsPipeline* made = game == ShaderId::None
                                             ? motion_pipelines_.at(static_cast<std::size_t>(cull))
@@ -4753,14 +4470,11 @@ private:
         return made;
     }
 
-    // The frame's shadow plan, and the atlases, sampler and pipelines it draws with, made at the
-    // frame's first mesh draw so a failure shows there.
     Result<void> prepare_shadows(const Scene3D& scene) {
         if (shadow_plan_) {
             return {};
         }
         if (shadow_format_ == SDL_GPU_TEXTUREFORMAT_INVALID) {
-            // 32-bit floats keep the depths the software device keeps; 16 bits are the fallback.
             shadow_format_ = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
             if (!SDL_GPUTextureSupportsFormat(device_, shadow_format_, SDL_GPU_TEXTURETYPE_2D,
                                               SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET |
@@ -4769,7 +4483,6 @@ private:
             }
         }
         if (shadow_sampler_ == nullptr) {
-            // Each tap compares four texels and blends the results.
             SDL_GPUSamplerCreateInfo info{};
             info.min_filter = SDL_GPU_FILTER_LINEAR;
             info.mag_filter = SDL_GPU_FILTER_LINEAR;
@@ -4790,7 +4503,6 @@ private:
                 return made.error();
             }
             no_shadows_ = made.value();
-            // Cleared once, so that it is never read uninitialized.
             SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device_);
             if (commands == nullptr) {
                 return sdl_error("acquiring a command buffer failed");
@@ -4841,7 +4553,6 @@ private:
         return texture;
     }
 
-    // A shadow atlas as a pass's depth target, cleared to the far plane and kept.
     static SDL_GPUDepthStencilTargetInfo shadow_target(SDL_GPUTexture* texture) {
         SDL_GPUDepthStencilTargetInfo depth{};
         depth.texture = texture;
@@ -4854,7 +4565,6 @@ private:
         return depth;
     }
 
-    // The shadow passes' pipelines, one a cull mode: shaders/shadow.hlsl, depth only.
     Result<void> make_shadow_pipelines() {
         if (shadow_pipelines_[0] != nullptr) {
             return {};
@@ -4887,7 +4597,6 @@ private:
         return {};
     }
 
-    // A shadow pipeline with these stages, culling as cull says: depth only.
     SDL_GPUGraphicsPipeline* make_shadow_pipeline(SDL_GPUShader* vertex, SDL_GPUShader* fragment,
                                                   CullMode cull) {
         const std::array<SDL_GPUVertexAttribute, 6> attributes = mesh_attributes();
@@ -4915,8 +4624,6 @@ private:
         return SDL_CreateGPUGraphicsPipeline(device_, &info);
     }
 
-    // A game's spatial shader's shadow pipelines, a cull mode each, made the first time a frame
-    // draws its meshes; none for a shader whose shadows the mesh shader's stages draw.
     Result<std::array<SDL_GPUGraphicsPipeline*, 3>> game_shadow_pipelines(ShaderId shader) {
         std::array<SDL_GPUGraphicsPipeline*, 3> out{};
         const GameShader& game = game_shaders_.at(shader);
@@ -4943,8 +4650,6 @@ private:
         return out;
     }
 
-    // The frame's shadow passes: each atlas in a pass of its own, each light's view drawn into
-    // its rect.
     void draw_shadows(SDL_GPUCommandBuffer* commands, const ShadowPlan& plan) {
         for (std::size_t atlas = 0; atlas < 2; ++atlas) {
             const bool positional = atlas == 1;
@@ -5004,8 +4709,6 @@ private:
                     const SDL_GPUBufferBinding indices{.buffer = batch.indices, .offset = 0};
                     SDL_BindGPUIndexBuffer(render, &indices, SDL_GPU_INDEXELEMENTSIZE_32BIT);
                     if (game) {
-                        // A game's shader sees the draw from the light, with its textures in
-                        // both stages.
                         const SpatialUniforms uniforms = shadow_spatial_uniforms(pass, draw);
                         SDL_PushGPUVertexUniformData(commands, 2, &uniforms,
                                                      static_cast<std::uint32_t>(sizeof(uniforms)));
@@ -5026,10 +4729,6 @@ private:
         }
     }
 
-    // Culls the frame's mesh draws against the camera's view in compute, and lists each run's
-    // draws in view and writes its indirect arguments into cull_outputs_, with each draw's
-    // Instance in mesh_instances_, for the camera's passes to draw a run by one indirect draw.
-    // Where the device can't cull, the CPU twin lists every draw.
     Result<void> cull_meshes(SDL_GPUCommandBuffer* commands, const Mat4& view_projection,
                              std::span<const std::size_t> order, std::span<const CullRun> runs) {
         const auto draws = static_cast<std::uint32_t>(mesh_draws_.size());
@@ -5041,7 +4740,6 @@ private:
         for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
             const MeshDraw& draw = mesh_draws_[i];
             const MeshBatch& batch = mesh_batches_[i];
-            // A spatial shader's vertex() can move its corners anywhere.
             push_cull_record(records, view_projection, draw.transform, batch.bounds, batch.range,
                              draw.material.shader != ShaderId::None);
             push_instance(instances, draw.transform, draw.material, draw.previous);
@@ -5089,9 +4787,6 @@ private:
         if (auto room = reserve_storage(cull_outputs_, output_words * 4, kOutputs); !room) {
             return room;
         }
-        // The draws' flags, then the runs' lists, each pass of its own so the second reads all
-        // of the first's. Cycling gives the outputs new memory if a frame sent before still
-        // draws with them.
         for (std::uint32_t step = 0; step < 2; ++step) {
             SDL_GPUStorageBufferReadWriteBinding output{};
             output.buffer = cull_outputs_.buffer;
@@ -5108,9 +4803,6 @@ private:
         return {};
     }
 
-    // Whether the camera's passes may draw two draws, a after b in the camera's order, as
-    // instances of one draw: one mesh and LOD with one material and its textures, and no game
-    // shader, whose uniforms are its own.
     [[nodiscard]] bool same_run(std::size_t a, std::size_t b,
                                 std::span<const MeshSurfaceUniforms> surfaces) const {
         const MeshDraw& x = mesh_draws_[a];
@@ -5135,9 +4827,6 @@ private:
                                   std::as_bytes(surfaces.subspan(b, 1)));
     }
 
-    // The frame's meshes: first into the shadow atlases, then in the order mesh_draw_order gives,
-    // in a pass that clears the target and a depth buffer to the far plane.
-    // The scene's sky, then its meshes with their shadows planned by plan (null with no meshes).
     void draw_meshes(SDL_GPUCommandBuffer* commands, const Scene3D& scene, const ShadowPlan* plan) {
         if (plan != nullptr) {
             draw_shadows(commands, *plan);
@@ -5145,9 +4834,6 @@ private:
         if (radiance_draws_) {
             draw_radiance(commands, scene);
         }
-        // TAA's frame: the next jitter, from the camera the target's frame before was seen from
-        // (this one's, for its first). FSR 2's: its clock's next frame, whose point of the jitter
-        // phases moves the camera, even with no meshes, as the software device's.
         TaaHistory* taa =
             plan != nullptr && uses_taa(scene) ? find_taa_history(frame_.target) : nullptr;
         Fsr2Frames* fsr2 = uses_fsr2(scene) ? find_fsr2_frames(frame_.target) : nullptr;
@@ -5165,12 +4851,9 @@ private:
             camera = taa_camera_uniforms(
                 scene, jitter, fsr2->clock.frames == 0 ? view_projection : fsr2->view_projection);
         }
-        // Frame generation takes the prepass's depth and motion vectors, from the camera the
-        // motion vectors were drawn from (the frame before's, for TAA's and FSR 2's).
         GenerationFrames* generation = plan != nullptr && uses_frame_generation(scene)
                                            ? find_generation_frames(frame_.target)
                                            : nullptr;
-        // Motion blur's, where nothing else draws the motion vectors.
         MotionBlurFrames* blur = plan != nullptr && uses_motion_blur(scene) && taa == nullptr &&
                                          fsr2 == nullptr && generation == nullptr
                                      ? find_motion_blur_frames(frame_.target)
@@ -5187,7 +4870,6 @@ private:
             previous = blur->primed ? blur->view_projection : view_projection;
             camera = taa_camera_uniforms(scene, {0.0F, 0.0F}, previous);
         }
-        // Whether the prepass draws motion vectors, and where.
         const bool motion = plan != nullptr && (taa != nullptr || fsr2 != nullptr ||
                                                 generation != nullptr || blur != nullptr);
         const auto lights = std::make_unique<MeshSceneUniforms>(mesh_scene_uniforms(scene));
@@ -5197,14 +4879,10 @@ private:
         }
         const bool ssao = plan != nullptr && uses_ssao(scene);
         const bool traced = plan != nullptr && traced_;
-        // Rays trace the reflections in SSR's place where the project asks.
         const bool traced_reflections = traced && ray_reflection(scene).has_value();
         const bool ssr = plan != nullptr && uses_ssr(scene) && !traced_reflections;
-        // SDFGI, which frames without meshes go without, as their prepass.
         const bool sdfgi = plan != nullptr && uses_sdfgi(scene) && !path_traced_ &&
                            find_sdfgi_frames(frame_.target) != nullptr;
-        // What every draw samples besides its material's textures: the shadow atlases, the radiance
-        // and, in the clustered renderer, the SSAO and the SSR.
         std::array<SDL_GPUTextureSamplerBinding, kMeshTextures + 5> samplers{};
         std::vector<std::size_t> order;
         if (plan != nullptr) {
@@ -5228,8 +4906,6 @@ private:
             order = mesh_draw_order(std::span<const MeshDraw>(mesh_draws_), scene,
                                     [&](std::size_t at) { return mesh_batches_[at].bounds; });
         }
-        // Mesh blending: the table of the blending draws the camera sees, and each one's slot,
-        // which keeps draws in other slots out of its runs.
         MeshBlendTable blend_table;
         bool blending = false;
         if (plan != nullptr && clustered && uses_mesh_blend(scene)) {
@@ -5250,8 +4926,6 @@ private:
                 blending = blending || blend_table.slots[d] != 0;
             }
         }
-        // The camera's passes draw each run of draws as instances of one indirect draw, of
-        // those mesh_cull.hlsl leaves in view.
         std::vector<MeshSurfaceUniforms> surfaces;
         std::vector<CullRun> runs;
         if (plan != nullptr && !order.empty()) {
@@ -5268,8 +4942,6 @@ private:
         }
         const auto list_at = cull_list_at(static_cast<std::uint32_t>(mesh_draws_.size()),
                                           static_cast<std::uint32_t>(runs.size()));
-        // Volumetric fog, which frames without meshes go without: its passes, before the meshes
-        // and the sky read it.
         FogFrames* fog = clustered && plan != nullptr && uses_volumetric_fog(scene)
                              ? find_fog_frames(frame_.target)
                              : nullptr;
@@ -5277,9 +4949,6 @@ private:
             set_volumetric_fog(*lights, scene, fog->size);
             draw_volumetric_fog(commands, scene, *lights, *plan, *fog);
         }
-        // Draws the meshes in pass, with their prepass pipelines (the opaque ones') for the
-        // prepass, the opaque or blended ones alone around subsurface scattering, or those that
-        // scatter light with their subsurface pipelines.
         enum class Draws : std::uint8_t { Prepass, All, Opaque, Blended, Subsurface, MeshBlend };
         const auto draw_batches = [&](SDL_GPURenderPass* pass, Draws draws) {
             const bool prepass = draws == Draws::Prepass;
@@ -5294,7 +4963,6 @@ private:
                 clustered && !prepass && !slots ? kMeshTextures + 5 : kMeshTextures + 3;
             SDL_GPUGraphicsPipeline* bound = nullptr;
             for (std::size_t r = 0; r < runs.size(); ++r) {
-                // A run's draws share all but their Instances, so its first speaks for it.
                 const std::size_t i = order[runs[r].first];
                 const MeshDraw& draw = mesh_draws_[i];
                 const MeshBatch& batch = mesh_batches_[i];
@@ -5316,7 +4984,6 @@ private:
                     bound = pipeline;
                 }
                 if (game_vertex(draw.material) && draws != Draws::Subsurface && !slots) {
-                    // A game's vertex() reads its one draw's Instance as uniforms.
                     const MeshInstanceUniforms instance =
                         mesh_instance_uniforms(draw.transform, draw.material, draw.previous);
                     SDL_PushGPUVertexUniformData(commands, 1, &instance,
@@ -5330,8 +4997,6 @@ private:
                                                     static_cast<std::uint32_t>(instances.size()));
                 }
                 if (slots) {
-                    // The slots pass cuts what the prepass's stage cuts, but for a game's
-                    // shader, whose textures and threshold the stage doesn't read, nothing.
                     MeshSurfaceUniforms surface = surfaces[i];
                     if (draw.material.shader != ShaderId::None) {
                         surface.options[0] &= ~(kMeshAlphaScissor | kMeshAlphaHash);
@@ -5359,7 +5024,6 @@ private:
                                                   kSpatialShaderTextures);
                     }
                 }
-                // The motion vectors' prepass reads where the vertices were from a second buffer.
                 const std::array vertices{
                     SDL_GPUBufferBinding{.buffer = batch.vertices, .offset = 0},
                     SDL_GPUBufferBinding{.buffer = batch.previous_vertices, .offset = 0}};
@@ -5376,11 +5040,6 @@ private:
         };
         const bool effect_normals = plan != nullptr && effects_need_normals(scene);
         if (ssao || ssr || motion || traced || sdfgi || effect_normals) {
-            // The prepass draws the opaque meshes' normals and depth, from which SSAO's passes
-            // make the occlusion the meshes are then lit with, SSR's their reflections, SDFGI's
-            // their ambient light, the rays their shadows and compositor effects their normals,
-            // and with TAA their motion vectors, into the history's next texture, or with FSR 2
-            // into its own.
             std::array<SDL_GPUColorTargetInfo, 2> targets{};
             SDL_GPUColorTargetInfo& normals = targets[0];
             normals.texture = prepass_.normals;
@@ -5388,7 +5047,6 @@ private:
             normals.load_op = SDL_GPU_LOADOP_CLEAR;
             normals.store_op = SDL_GPU_STOREOP_STORE;
             if (motion) {
-                // FSR 2 works the sky's motion vectors out from the depth.
                 targets[1] = normals;
                 if (taa != nullptr) {
                     targets[1].texture = taa->velocity.at(1 - taa->last);
@@ -5454,18 +5112,14 @@ private:
                 lights->voxel_gi[2] = 1.0F;
             }
         } else if (fsr2 != nullptr) {
-            // A frame with no meshes is all sky.
             clear_texture(commands, fsr2_textures_.velocity,
                           {kInvalidMotion, kInvalidMotion, 0.0F, 0.0F});
         }
-        // Subsurface scattering, where a mesh's light scatters under its surface.
         const bool subsurface = plan != nullptr && clustered && uses_subsurface(scene) &&
                                 std::ranges::any_of(order, [&](std::size_t i) {
                                     return mesh_batches_[i].subsurface_pipeline != nullptr &&
                                            mesh_draws_[i].shadows != ShadowCasting::ShadowsOnly;
                                 });
-        // The sky, then the meshes over it, with the compositor effects drawn over the world at
-        // their points (none when with_effects is false, for SSR's first frame).
         const bool effects = uses_effects(scene);
         const auto draw_color = [&](bool with_effects) {
             const bool effect = with_effects && effects;
@@ -5478,8 +5132,6 @@ private:
             depth.texture = depth_;
             depth.clear_depth = 0.0F;
             depth.load_op = SDL_GPU_LOADOP_CLEAR;
-            // Kept for depth of field and FSR 2, which read it after, and for subsurface
-            // scattering's passes and the effects.
             depth.store_op =
                 scene.method == RenderMethod::ForwardPlus &&
                         (uses_dof(scene.post) || fsr2 != nullptr || uses_motion_blur(scene))
@@ -5505,7 +5157,6 @@ private:
                 SDL_BindGPUFragmentSamplers(pass, 0, &texture, 1);
                 SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
                 if (fog != nullptr) {
-                    // The sky seen through the fog.
                     const FogSkyUniforms seen = fog_sky_uniforms(*lights);
                     SDL_PushGPUFragmentUniformData(commands, 0, &seen,
                                                    static_cast<std::uint32_t>(sizeof(seen)));
@@ -5547,7 +5198,6 @@ private:
             kept.store_op = SDL_GPU_STOREOP_STORE;
             kept.cycle = false;
             if (effect && !effects_at(scene, EffectCallback::PreOpaque).empty()) {
-                // The effects over the sky, then the meshes over them.
                 SDL_EndGPURenderPass(pass);
                 draw_effects(commands, scene, EffectCallback::PreOpaque);
                 color.load_op = SDL_GPU_LOADOP_LOAD;
@@ -5555,10 +5205,6 @@ private:
                 pass = SDL_BeginGPURenderPass(commands, &color, 1, &kept);
                 bind_storage(pass);
             }
-            // The opaque meshes, then those that scatter light under their surface again where
-            // they are seen, into the subsurface pass's texture, its blur added to the world,
-            // then the effects after the opaque meshes, then the blended meshes and the effects
-            // after them.
             draw_batches(pass, Draws::Opaque);
             SDL_EndGPURenderPass(pass);
             if (subsurface) {
@@ -5575,8 +5221,6 @@ private:
                 });
             }
             if (blending) {
-                // The blending meshes again where they are seen, writing their slots, then the
-                // blend over the world.
                 draw_mesh_blend(commands, scene, blend_table, [&](SDL_GPUTexture* slot_texture) {
                     SDL_GPUColorTargetInfo target{};
                     target.texture = slot_texture;
@@ -5616,7 +5260,6 @@ private:
             }
             return;
         }
-        // SSR reflects the frame before, which a target's first frame draws first without it.
         SsrHistory& history = ssr_history(frame_.target);
         const SsrCamera seen = ssr_camera(scene);
         if (!history.primed) {
@@ -5636,8 +5279,6 @@ private:
         keep_last_frame(commands, scene, history, seen);
     }
 
-    // A cube texture of format (the radiance's by default), size texels across with levels
-    // levels, that can be drawn into; with cubes, an array of that many.
     Result<SDL_GPUTexture*> make_cube(std::uint32_t size, std::uint32_t levels,
                                       SDL_GPUTextureFormat format = kRadianceFormat,
                                       std::uint32_t cubes = 0) {
@@ -5657,7 +5298,6 @@ private:
         return texture;
     }
 
-    // A pass drawing into a level of one face of a cube.
     static SDL_GPURenderPass* begin_cube_pass(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* cube,
                                               std::uint32_t face, std::uint32_t level) {
         SDL_GPUColorTargetInfo color{};
@@ -5670,8 +5310,6 @@ private:
         return SDL_BeginGPURenderPass(commands, &color, 1, nullptr);
     }
 
-    // A pipeline drawing one triangle over a target of format (RGB10A2 by default) with no
-    // depth, with shaders.
     Result<SDL_GPUGraphicsPipeline*> cube_pipeline(SDL_GPUShader* vertex, SDL_GPUShader* fragment,
                                                    SDL_GPUTextureFormat format = kRadianceFormat) {
         SDL_GPUColorTargetDescription color{};
@@ -5691,7 +5329,6 @@ private:
         return pipeline;
     }
 
-    // The linear sampler with mipmaps that radiance and probe cubes are read with.
     Result<void> prepare_radiance_sampler() {
         if (radiance_sampler_ == nullptr) {
             SDL_GPUSamplerCreateInfo info{};
@@ -5710,7 +5347,6 @@ private:
         return {};
     }
 
-    // radiance.hlsl's shaders, which filter the sky's radiance and probes' cubes.
     Result<void> make_radiance_shaders() {
         if (radiance_shaders_[0] != nullptr) {
             return {};
@@ -5733,9 +5369,6 @@ private:
         return {};
     }
 
-    // What the frame's meshes take the radiance from, made at its first mesh draw: the sampler
-    // and a black cube for meshes with none, and for a scene with radiance, its shaders,
-    // pipelines and cubes, drawn again at end_frame when what they are drawn from changed.
     Result<void> prepare_radiance(const Scene3D& scene) {
         if (radiance_prepared_) {
             return {};
@@ -5749,7 +5382,6 @@ private:
                 return made.error();
             }
             no_radiance_ = made.value();
-            // Cleared once, so that it is never read uninitialized.
             SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device_);
             if (commands == nullptr) {
                 return sdl_error("acquiring a command buffer failed");
@@ -5760,8 +5392,6 @@ private:
             SDL_SubmitGPUCommandBuffer(commands);
         }
         if (no_probes_ == nullptr) {
-            // A black atlas of one cube for frames with no probes, and white screen layers for
-            // frames with no SSAO or SSR.
             auto probes = make_cube(1, 1, kHdrFormat, 1);
             if (!probes) {
                 return probes.error();
@@ -5795,7 +5425,6 @@ private:
             if (auto made = make_radiance_shaders(); !made) {
                 return made;
             }
-            // The sky draws into the raw cube with the sky pass's shaders.
             const std::uint32_t variant = sky_variant(radiance_face_uniforms(scene, 0));
             if (auto made = make_sky_shaders(variant); !made) {
                 return made;
@@ -5842,8 +5471,6 @@ private:
         return {};
     }
 
-    // The scene's radiance, as the compatibility renderer draws its radiance map: the sky into each
-    // face of the raw cube, its mipmaps, then each level of each face filtered from it.
     void draw_radiance(SDL_GPUCommandBuffer* commands, const Scene3D& scene) {
         const SDL_GPUTextureSamplerBinding texture = binding(radiance_texture(scene), true);
         for (std::uint32_t face = 0; face < kCubeFaces; ++face) {
@@ -5859,11 +5486,6 @@ private:
         const std::uint32_t levels = radiance_levels(radiance_.size);
         const SDL_GPUTextureSamplerBinding source{.texture = radiance_.raw,
                                                   .sampler = radiance_sampler_};
-        // The raw cube's mipmaps, each texel the mean of the four under it, as the WebGPU device
-        // makes them: SDL_GenerateMipmapsForGPUTexture turns the up and down faces' mipmaps
-        // upside down on Direct3D 12, whose blit shader takes +y and -y the other way round.
-        // Each level is drawn into the filtered cube, which the filter passes draw over next, and
-        // copied into the raw one, so no pass reads the texture it draws into.
         for (std::uint32_t level = 1; level < levels; ++level) {
             const std::uint32_t n = std::max(radiance_.size >> level, 1U);
             const auto mipmap = std::make_unique<RadianceUniforms>();
@@ -5913,9 +5535,6 @@ private:
         }
     }
 
-    // The format the sky and meshes draw in, for a frame whose target has frame's: half floats for
-    // the clustered renderer, whose post passes draw them over the target; RGBA8 for a
-    // compatibility scene the post passes process; otherwise the target's own.
     static SDL_GPUTextureFormat world_format(const Scene3D& scene, SDL_GPUTextureFormat frame) {
         if (scene.method == RenderMethod::ForwardPlus) {
             return kHdrFormat;
@@ -5923,9 +5542,6 @@ private:
         return post_processes(scene.post) ? kTextureFormat : frame;
     }
 
-    // The texture the sky and meshes draw into, and what it is cleared to: for the clustered
-    // renderer the clear color made linear.
-    // With FSR 2, its texture at the render size, which it upscales into the clustered world.
     [[nodiscard]] SDL_GPUTexture* world_texture(const Scene3D& scene) const {
         if (scene.method == RenderMethod::ForwardPlus) {
             return uses_fsr2(scene) ? fsr2_textures_.color : forward_targets_.world;
@@ -5940,8 +5556,6 @@ private:
         return {frame_.clear.r, frame_.clear.g, frame_.clear.b, frame_.clear.a};
     }
 
-    // A pipeline drawing one triangle over a target of format with shaders (vertex, then
-    // fragment), made once per format into made.
     Result<SDL_GPUGraphicsPipeline*> fullscreen_pipeline(
         std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>>& made,
         const std::array<SDL_GPUShader*, 2>& shaders, SDL_GPUTextureFormat format) {
@@ -5968,14 +5582,9 @@ private:
         return pipeline;
     }
 
-    // The clustered renderer's post passes: their shaders, their pipeline for each target format,
-    // the world's texture of half floats at the frame's size and, with auto exposure, the luminance
-    // textures of floats, kept from frame to frame. Glow's and depth of field's textures are the
-    // frame graph's (draw_forward_post). Made at the start of a frame that needs them.
     Result<void> prepare_forward(SDL_GPUTextureFormat format, std::uint32_t width,
                                  std::uint32_t height, bool auto_exposure) {
         if (forward_shaders_[0] == nullptr) {
-            // In pieces, since the code is longer than one string literal may be.
             const std::string vertex_msl = joined(shaders::kForwardPostVertexMsl);
             const std::string fragment_msl = joined(shaders::kForwardPostFragmentMsl);
             const std::string hlsl = joined(shaders::kForwardPostHlsl);
@@ -6070,7 +5679,6 @@ private:
         forward_targets_.height = 0;
     }
 
-    // A texture of width x height in format that passes draw into and sample, for what.
     Result<SDL_GPUTexture*> pass_texture(std::uint32_t width, std::uint32_t height,
                                          SDL_GPUTextureFormat format,
                                          SDL_GPUTextureUsageFlags usage, std::uint32_t levels,
@@ -6091,12 +5699,8 @@ private:
         return texture;
     }
 
-    // The screen array the mesh pass reads the frame's SSAO and SSR from, at width x height,
-    // with at least layers layers.
     Result<void> prepare_screen(std::uint32_t width, std::uint32_t height,
                                 std::uint32_t layers = 0) {
-        // Layers 2 and 3 hold the ray-traced shadows on a device with rays, and 4 the traced
-        // ambient light; 5 and 6 SDFGI's ambient light and reflections.
         layers = std::max(layers, rays_ != nullptr ? 5U : 2U);
         if (screen_.texture != nullptr && screen_.width == width && screen_.height == height &&
             screen_.layers >= layers) {
@@ -6123,8 +5727,6 @@ private:
         return 0;
     }
 
-    // The copy of a path-traced frame's sky (or clear color) its paths that meet nothing from the
-    // camera show, at width x height.
     Result<void> prepare_path_background(std::uint32_t width, std::uint32_t height) {
         if (path_background_.texture != nullptr && path_background_.width == width &&
             path_background_.height == height) {
@@ -6142,10 +5744,6 @@ private:
         return {};
     }
 
-    // A path-traced frame's world: the sky (or the clear color), then the paths traced through
-    // the frame's draws on top, their samples added to the target's since what they see last
-    // changed, as the software device's trace_paths adds them. Where the rays fail, the sky
-    // alone.
     void draw_paths(SDL_GPUCommandBuffer* commands, const Scene3D& scene) {
         if (radiance_draws_) {
             draw_radiance(commands, scene);
@@ -6181,7 +5779,6 @@ private:
         }
         copy_texture(commands, world, path_background_.texture);
 
-        // What the paths see, which the target's sums are kept for.
         const Float4 clear = forward_clear(frame_.clear);
         const PathScene path = build_path_scene(scene, {}, scene_width_, scene_height_, clear);
         std::uint64_t key = path_scene_key(path);
@@ -6269,7 +5866,6 @@ private:
         copy_texture(commands, ray_shadows_.textures[3], world);
     }
 
-    // Copies a texture's first level into another of its size and format, at the frame's size.
     void copy_texture(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* from_texture,
                       SDL_GPUTexture* to_texture) const {
         SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
@@ -6281,8 +5877,6 @@ private:
         SDL_EndGPUCopyPass(copy);
     }
 
-    // The frame's draws as rays meet them; shaded, with what shades what rays from the camera's
-    // side meet (their surfaces and textures).
     std::vector<RayDraw> ray_draws(bool shaded) {
         std::vector<RayDraw> draws;
         draws.reserve(mesh_draws_.size());
@@ -6325,18 +5919,12 @@ private:
         return draws;
     }
 
-    // Whether a frame traces rays: on a device with rays, in the clustered renderer with ray-traced
-    // shadows and a light that has a ray slot, with ray-traced ambient occlusion and SSAO, with
-    // ray-traced reflections and SSR, or with ray-traced global illumination.
     [[nodiscard]] bool traces_rays(const Scene3D& scene) const {
         return rays_ != nullptr &&
                (!ray_shadow_lights(scene).empty() || ray_occlusion(scene).has_value() ||
                 ray_reflection(scene).has_value() || ray_gi(scene).has_value());
     }
 
-    // The textures the rays write (lights' visibilities, then the occlusion, then the
-    // reflections, then the ambient light as traced and as smoothed), for a frame of width x
-    // height.
     Result<void> prepare_ray_shadows(std::uint32_t width, std::uint32_t height) {
         if (ray_shadows_.textures[0] != nullptr && ray_shadows_.width == width &&
             ray_shadows_.height == height) {
@@ -6367,12 +5955,6 @@ private:
         ray_shadows_.height = 0;
     }
 
-    // After the prepass: the frame's lights' shadows, its occlusion, its reflections and its
-    // ambient light traced through its draws, denoised by the game's denoiser where it names one
-    // that runs here (with the prepass's motion vectors, or none), into the screen array's layers
-    // 2 and 3, 0, 1 and 4, with reflected and lit set to whether there were reflections and
-    // ambient light to trace. False, with the shadow maps left to light the frame and no
-    // occlusion, reflections or ambient light, where the rays failed.
     bool trace_rays(SDL_GPUCommandBuffer* commands, const Scene3D& scene,
                     std::span<const RayShadowLight> lights,
                     const std::optional<RayOcclusion>& occlusion, const Mat4& view_projection,
@@ -6391,8 +5973,6 @@ private:
         reflected = work.reflection.has_value();
         lit = work.gi.has_value();
         if (work.reflection || work.gi) {
-            // The lights and the environment as the path tracer takes them, the sky's from the
-            // radiance cube the meshes sample.
             const PathScene path = build_path_scene(scene, {}, 1, 1, {});
             const MeshSceneUniforms uniforms = mesh_scene_uniforms(scene);
             lighting = {.lights = path.lights,
@@ -6420,7 +6000,6 @@ private:
             }
             return false;
         }
-        // The game's denoiser takes the ambient light as traced, before the engine smooths it.
         const std::optional<DenoiserInfo> denoiser =
             scene.capture ? std::nullopt : choose_denoiser(scene.ray_tracing.denoiser, *this);
         const bool denoised =
@@ -6443,9 +6022,6 @@ private:
         return true;
     }
 
-    // Hands the frame's ray-traced passes (those traced: shadows, occlusion, reflections and
-    // ambient light) to the game's denoiser to denoise in place, with the prepass's depth and
-    // normals and motion (or none). False where it made nothing or failed, which is logged once.
     bool denoise_rays(SDL_GPUCommandBuffer* commands, const DenoiserInfo& info,
                       const Scene3D& scene, SDL_GPUTexture* motion,
                       const std::array<bool, 4>& traced) {
@@ -6512,10 +6088,7 @@ private:
         return denoiser_states_.emplace_back(target, DenoiserState{}).second;
     }
 
-    // The normal-roughness prepass's normals and depth for a frame of width x height, which
-    // SSAO and SSR read. Made at the start of a frame that needs them.
     Result<void> prepare_prepass(std::uint32_t width, std::uint32_t height) {
-        // The prepass's depth buffer is made as the color pass's is.
         if (auto depth = depth_target(width, height); !depth) {
             return depth.error();
         }
@@ -6551,9 +6124,6 @@ private:
         prepass_.height = 0;
     }
 
-    // SSAO's shaders, their pipeline for each texture format they draw, and the textures a frame
-    // of width x height with settings draws: those of ssao_plan. Made at the start of a frame
-    // that needs them, after the prepass's.
     Result<void> prepare_ssao(std::uint32_t width, std::uint32_t height,
                               const SsaoSettings& settings) {
         if (ssao_shaders_[0] == nullptr) {
@@ -6596,7 +6166,6 @@ private:
             }
             ssao_shaders_[0] = vertex.value();
         }
-        // The textures are the frame graph's, made as draw_ssao runs.
         for (const SsaoStep& step : ssao_plan(settings, width, height).steps) {
             if (auto pipeline = ssao_pipeline(step); !pipeline) {
                 return pipeline.error();
@@ -6605,7 +6174,6 @@ private:
         return {};
     }
 
-    // The pipeline drawing an SSAO pass into its target's format.
     Result<SDL_GPUGraphicsPipeline*> ssao_pipeline(const SsaoStep& step) {
         const std::size_t group = ssao_split_ ? ssao_shader_group(step.pass) : 0;
         return fullscreen_pipeline(ssao_pipelines_.at(group),
@@ -6613,14 +6181,10 @@ private:
                                    ssao_target_format(step.target));
     }
 
-    // An SSAO texture's format: the final one's is half floats, the screen array's, which it draws
-    // into.
     static SDL_GPUTextureFormat ssao_target_format(std::uint32_t texture) {
         return texture == kSsaoFinal ? kHdrFormat : ssao_gpu_format(ssao_format(texture));
     }
 
-    // Copies a texture of the sky and meshes' size into a layer of the screen array the mesh pass
-    // reads.
     void copy_to_screen(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* texture,
                         std::uint32_t layer) const {
         SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
@@ -6632,9 +6196,6 @@ private:
         SDL_EndGPUCopyPass(copy);
     }
 
-    // ssao.hlsl's passes, from the prepass's depth and normals to the occlusion at the frame's
-    // size in the screen array's first layer, in the order ssao_plan gives: a frame graph whose
-    // textures come from the pool the post passes share.
     void draw_ssao(SDL_GPUCommandBuffer* commands, const Scene3D& scene) {
         using detail::GraphPassKind;
         using detail::GraphResource;
@@ -6653,12 +6214,9 @@ private:
                     color_shape(format, size, SDL_GPUTextureFormatTexelBlockSize(format)));
             }
         }
-        // The last pass draws into the screen array's first layer, which the mesh pass reads.
         made.at(kSsaoFinal) = graph.import("screen");
         std::vector<SDL_GPUTexture*> bound(graph.resource_count(), nullptr);
         bound.at(made.at(kSsaoFinal)) = screen_.texture;
-        // A texture no pass drew (very low's skipped slices, which its interleave binds but
-        // doesn't read) is left out of the graph and bound as white.
         const auto texture_of = [this, &bound](GraphResource resource) {
             SDL_GPUTexture* texture = bound.at(resource);
             return texture != nullptr ? texture : white_;
@@ -6681,7 +6239,6 @@ private:
                 [&, step](const detail::GraphContext&) {
                     const SsaoUniforms uniforms = ssao_uniforms(scene.ssao, step, scene.projection,
                                                                 scene_width_, scene_height_);
-                    // Made in prepare_ssao, at the start of the frame.
                     auto pipeline = ssao_pipeline(step);
                     if (!pipeline) {
                         return;
@@ -6718,10 +6275,6 @@ private:
         run_graph(graph, bound, "SSAO");
     }
 
-    // SSR's shaders, their pipeline for each texture format they draw and the trace's, which draws
-    // into two, the textures a frame of width x height with settings draws (those of ssr_plan, and
-    // Hi-Z's and the reflections' levels copied into one texture each with mipmaps) and target's
-    // frame before. Made at the start of a frame that needs them, after the prepass's.
     Result<void> prepare_ssr(TextureId target, std::uint32_t width, std::uint32_t height,
                              const SsrSettings& settings) {
         if (ssr_shaders_[0] == nullptr) {
@@ -6783,8 +6336,6 @@ private:
                 return sdl_error("creating the SSR trace pipeline failed");
             }
         }
-        // The passes' textures are the frame graph's, made as draw_ssr runs; the levels are copied
-        // into a texture with mipmaps each, kept here.
         const SsrPlan plan = ssr_plan(settings, width, height);
         if (ssr_targets_.hiz_mips == nullptr || ssr_targets_.width != width ||
             ssr_targets_.height != height || !(ssr_targets_.settings == settings)) {
@@ -6837,7 +6388,6 @@ private:
         ssr_targets_.height = 0;
     }
 
-    // target's frame before, made empty when it has none.
     SsrHistory& ssr_history(TextureId target) {
         for (auto& [id, history] : ssr_histories_) {
             if (id == target) {
@@ -6859,10 +6409,6 @@ private:
         ssr_histories_.erase(it);
     }
 
-    // TAA's shaders and pipeline, and target's history at width x height, made empty when it has
-    // none or it was drawn at another size. Made at the start of a frame that needs them.
-    // Subsurface scattering's shaders, its blur's pipeline, its textures for a frame of width x
-    // height and the depth buffer it reads. Made at the first draw of a frame that scatters.
     Result<void> prepare_subsurface(std::uint32_t width, std::uint32_t height) {
         if (subsurface_shaders_[0] == nullptr) {
             const ShaderCode code{.vertex_spirv = shaders::kSubsurfaceVertexSpirv,
@@ -6886,16 +6432,12 @@ private:
             !pipeline) {
             return pipeline.error();
         }
-        // Its textures are the frame graph's, made as draw_subsurface runs.
         if (auto depth = depth_target(width, height); !depth) {
             return depth.error();
         }
         return {};
     }
 
-    // The pipeline drawing meshes that cull as cull says into the subsurface pass: the clustered
-    // fragment stage giving each pixel's diffuse light and strength, where the opaque pass left its
-    // depth, writing none.
     Result<SDL_GPUGraphicsPipeline*> subsurface_pipeline_for(CullMode cull) {
         SDL_GPUGraphicsPipeline*& made =
             subsurface_mesh_pipelines_.at(static_cast<std::size_t>(cull));
@@ -6956,16 +6498,11 @@ private:
         return made;
     }
 
-    // A compositor shader's pipeline drawing one triangle over a world of format.
     Result<SDL_GPUGraphicsPipeline*> effect_pipeline(ShaderId shader, SDL_GPUTextureFormat format) {
         GameShader& game = game_shaders_.at(shader);
         return fullscreen_pipeline(game.effect_pipelines, {game.vertex, game.fragment}, format);
     }
 
-    // The scene's compositor effects at a point, as a frame graph: each copies the world into a
-    // screen texture from the pool, then draws one triangle over the world reading it, the depth
-    // buffer, the prepass's normals and roughness (white where the frame has none) and its
-    // params' textures.
     void draw_effects(SDL_GPUCommandBuffer* commands, const Scene3D& scene, EffectCallback point) {
         using detail::GraphPassKind;
         using detail::GraphResource;
@@ -6986,7 +6523,6 @@ private:
         }
         std::vector<SDL_GPUTexture*> bound(graph.resource_count(), nullptr);
         bound.at(world) = world_texture(scene);
-        // The prepass drew its normals only in a frame with meshes.
         const bool normals = prepass_.normals != nullptr && prepass_.width == scene_width_ &&
                              prepass_.height == scene_height_ && !mesh_draws_.empty() &&
                              effects_need_normals(scene);
@@ -7062,10 +6598,6 @@ private:
         run_graph(graph, bound, "compositor effects");
     }
 
-    // Subsurface scattering, as a frame graph whose textures come from the pool the post passes
-    // share: draw_light draws the scattering meshes' light into the texture it is handed, over the
-    // depth the opaque meshes left, then the blur goes across into a second texture, then down,
-    // adding the change to the world.
     template <typename DrawLight>
     void draw_subsurface(SDL_GPUCommandBuffer* commands, const Scene3D& scene,
                          const DrawLight& draw_light) {
@@ -7125,7 +6657,6 @@ private:
         run_graph(graph, bound, "subsurface scattering");
     }
 
-    // The blur down's pipeline into a world of format, adding its color.
     Result<SDL_GPUGraphicsPipeline*> subsurface_add_pipeline(SDL_GPUTextureFormat format) {
         for (const auto& [made_format, pipeline] : subsurface_add_pipelines_) {
             if (made_format == format) {
@@ -7157,8 +6688,6 @@ private:
         return pipeline;
     }
 
-    // Mesh blending's pass's shaders and its pipeline into the world. Made at the first draw of a
-    // frame that blends.
     Result<void> prepare_mesh_blend() {
         if (mesh_blend_shaders_[0] == nullptr) {
             const ShaderCode code{.vertex_spirv = shaders::kMeshBlendVertexSpirv,
@@ -7180,8 +6709,6 @@ private:
         return {};
     }
 
-    // The pipeline drawing blending meshes that cull as cull says into the slots' texture: the
-    // prepass's stage writing the draw's slot, where the opaque pass left its depth, writing none.
     Result<SDL_GPUGraphicsPipeline*> mesh_blend_id_pipeline_for(CullMode cull) {
         SDL_GPUGraphicsPipeline*& made =
             mesh_blend_id_pipelines_.at(static_cast<std::size_t>(cull));
@@ -7239,10 +6766,6 @@ private:
         return made;
     }
 
-    // Mesh blending, as a frame graph whose textures come from the pool the post passes share:
-    // draw_slots draws the blending meshes' slots into the texture it is handed, over the depth
-    // the opaque meshes left, then the world is copied and the blend drawn over it, reading the
-    // copy, the depth and the slots.
     template <typename DrawSlots>
     void draw_mesh_blend(SDL_GPUCommandBuffer* commands, const Scene3D& scene,
                          const MeshBlendTable& table, const DrawSlots& draw_slots) {
@@ -7376,7 +6899,6 @@ private:
         return {};
     }
 
-    // target's history for TAA, or null when it has none.
     TaaHistory* find_taa_history(TextureId target) {
         for (auto& [id, history] : taa_histories_) {
             if (id == target) {
@@ -7409,16 +6931,11 @@ private:
         taa_histories_.erase(it);
     }
 
-    // TAA's pass: the world, drawn with the frame's jitter, blended with the history by the
-    // prepass's depth and motion vectors (the history's next texture) into the history's next
-    // result, which is copied over the world; a target's first frame is kept as it is. The
-    // history keeps the camera the frame was seen from without its jitter.
     void resolve_taa(SDL_GPUCommandBuffer* commands, TaaHistory& history,
                      const Mat4& view_projection) {
         const std::size_t next = 1 - history.last;
         SDL_GPUTexture* world = forward_targets_.world;
         SDL_GPUTexture* resolved = history.color.at(next);
-        // Made in prepare_taa, at the start of the frame.
         auto pipeline = fullscreen_pipeline(taa_pipelines_, taa_shaders_, kHdrFormat);
         if (history.primed && pipeline) {
             SDL_GPUColorTargetInfo color{};
@@ -7456,8 +6973,6 @@ private:
         ++history.frames;
     }
 
-    // The size a frame of width x height draws its sky and meshes at: FSR 2's render size, or its
-    // own.
     static std::array<std::uint32_t, 2> scene_size(const Frame& frame, std::uint32_t width,
                                                    std::uint32_t height) {
         if (frame.scene && uses_fsr2(*frame.scene)) {
@@ -7466,14 +6981,8 @@ private:
         return {width, height};
     }
 
-    // FSR 2's shaders and pipelines, or FSR 3's (fsr3), the textures a frame's passes draw into at
-    // sizes (the render size, then the display size), and target's frames before, made empty when
-    // it has none or they were drawn at other sizes or by the other. Made at the start of a frame
-    // that needs them.
     Result<void> prepare_fsr2(TextureId target, const std::array<std::uint32_t, 4>& sizes,
                               bool fsr3, bool metalfx, const std::string& added) {
-        // A temporal upscaler outside the device's passes (MetalFX's or the game's) takes the
-        // dilated motion vectors and writes the world at the display size.
         metalfx = metalfx && added.empty();
         const bool external = metalfx || !added.empty();
         fsr3 = fsr3 && !external;
@@ -7544,8 +7053,6 @@ private:
                     return created;
                 }
             }
-            // MetalFX or the game's upscaler writes the world at the display size as a compute
-            // shader does, then it is copied into the world the post passes read.
             if (external) {
                 if (auto created =
                         texture(width, height, kHdrFormat, t.scaled,
@@ -7629,7 +7136,6 @@ private:
         return {};
     }
 
-    // FSR 2's shaders and pipelines, unless they are made already.
     Result<void> make_fsr2_pipelines() {
         for (std::size_t i = 0; i < kFsr2Passes; ++i) {
             if (fsr2_pipelines_.at(i) != nullptr) {
@@ -7668,7 +7174,6 @@ private:
             }
         }
         if (fsr2_reconstruct_ == nullptr) {
-            // The dilated depths and motion vectors; the depths as bits.
             SDL_GPUComputePipelineCreateInfo info{};
             info.entrypoint = "cs_main";
             info.num_samplers = 2;
@@ -7688,7 +7193,6 @@ private:
         return {};
     }
 
-    // FSR 3's shaders and pipelines, and FSR 2's sharpening pass, unless they are made already.
     Result<void> make_fsr3_pipelines() {
         if (auto made = make_fsr2_pipelines(); !made) {
             return made;
@@ -7730,7 +7234,6 @@ private:
             }
         }
         if (fsr3_reconstruct_ == nullptr) {
-            // The dilated depths and motion vectors; the depths as bits.
             SDL_GPUComputePipelineCreateInfo info{};
             info.entrypoint = "cs_main";
             info.num_samplers = 2;
@@ -7750,12 +7253,10 @@ private:
         return {};
     }
 
-    // Frame generation's compute pipeline, made the first time it is needed.
     Result<void> generation_pipeline() {
         if (generation_pipeline_ != nullptr) {
             return {};
         }
-        // The frame or the depth, and the motion vectors; the words and the atoms.
         SDL_GPUComputePipelineCreateInfo info{};
         info.entrypoint = "cs_main";
         info.num_samplers = 2;
@@ -7774,7 +7275,6 @@ private:
         return {};
     }
 
-    // The pass that draws a generated frame into a target of format.
     Result<SDL_GPUGraphicsPipeline*> generation_draw_pipeline(SDL_GPUTextureFormat format) {
         if (generation_draw_shaders_[0] == nullptr) {
             const ShaderCode code{.vertex_spirv = shaders::kFrameGenerationDrawVertexSpirv,
@@ -7796,7 +7296,6 @@ private:
         return fullscreen_pipeline(generation_draw_pipelines_, generation_draw_shaders_, format);
     }
 
-    // target's frames for frame generation, or null when it has none.
     GenerationFrames* find_generation_frames(TextureId target) {
         for (auto& [id, frames] : generation_frames_) {
             if (id == target) {
@@ -7829,8 +7328,6 @@ private:
         }
     }
 
-    // Copies the prepass's depth and motion (the frame's motion vectors) for the game's frame
-    // generator into frames' textures of their own, which the next frame's prepass doesn't touch.
     Result<void> keep_for_generator(SDL_GPUCommandBuffer* commands, GenerationFrames& frames,
                                     SDL_GPUTexture* motion) {
         const std::array<std::uint32_t, 2> size{prepass_.width, prepass_.height};
@@ -7873,7 +7370,6 @@ private:
         return {};
     }
 
-    // target's frames for motion blur, or null when it has none.
     MotionBlurFrames* find_motion_blur_frames(TextureId target) {
         for (auto& [id, frames] : motion_blur_frames_) {
             if (id == target) {
@@ -7883,8 +7379,6 @@ private:
         return nullptr;
     }
 
-    // Makes target's frames for motion blur, with a motion vector texture of the render size when
-    // own_motion (no TAA, FSR 2 or frame generation draws them).
     Result<void> prepare_motion_blur(TextureId target, const std::array<std::uint32_t, 2>& render,
                                      bool own_motion) {
         MotionBlurFrames* frames = find_motion_blur_frames(target);
@@ -7929,8 +7423,6 @@ private:
         generation_frames_.erase(it);
     }
 
-    // frames' buffers laid out for frames drawn at render and shown at display, made again (with
-    // no history) when they were laid out otherwise.
     Result<void> generation_buffers(GenerationFrames& frames,
                                     const std::array<std::uint32_t, 2>& render,
                                     const std::array<std::uint32_t, 2>& display) {
@@ -7967,9 +7459,6 @@ private:
         return {};
     }
 
-    // Frame generation's pipeline and target's frames at the start of a frame with it, drawn at
-    // render and shown at display, with motion vectors of its own unless TAA or FSR 2 draws them
-    // (own_motion).
     Result<void> prepare_generation(TextureId target, const std::array<std::uint32_t, 2>& render,
                                     const std::array<std::uint32_t, 2>& display, bool own_motion) {
         if (auto made = generation_pipeline(); !made) {
@@ -7995,8 +7484,6 @@ private:
         return {};
     }
 
-    // Runs frame generation's dispatches over frames' buffers, each in a compute pass of its own,
-    // reading source and motion (the frame, or the prepass's depth and motion vectors).
     void run_generation(SDL_GPUCommandBuffer* commands, GenerationFrames& frames,
                         const std::vector<FrameGenerationDispatch>& plan, SDL_GPUTexture* source,
                         SDL_GPUTexture* motion) {
@@ -8022,8 +7509,6 @@ private:
         }
     }
 
-    // Counts a frame drawn into the frame's target for frame generation, when the target keeps
-    // frames for it: one that drew no prepass for it is still, moved as its camera turned.
     void count_generated_frame() {
         GenerationFrames* frames = find_generation_frames(frame_.target);
         if (frames == nullptr) {
@@ -8053,13 +7538,9 @@ private:
         }
     }
 
-    // Volumetric fog's pipelines and target's froxel buffers for a volume of size, made at the
-    // start of a frame with it.
     Result<void> prepare_volumetric_fog(TextureId target, SDL_GPUTextureFormat format,
                                         const std::array<std::uint32_t, 3>& size) {
         if (fog_pipeline_ == nullptr) {
-            // The shadow atlases, the radiance and the VoxelGIs' atlas; the lights, the clusters,
-            // the fog's items and the source; the target; the fog's and the shadows' uniforms.
             SDL_GPUComputePipelineCreateInfo info{};
             info.entrypoint = "cs_main";
             info.num_samplers = 4;
@@ -8095,7 +7576,6 @@ private:
             fog_sky_shaders_ = {vertex.value(), fragment.value()};
         }
         if (fog_sky_pipeline(format) == nullptr) {
-            // Over the sky, in the sky's pass: ONE, SRC_ALPHA, keeping the target's alpha.
             SDL_GPUColorTargetDescription color{};
             color.format = format;
             color.blend_state.enable_blend = true;
@@ -8156,8 +7636,6 @@ private:
         return {};
     }
 
-    // The volumetric fog's sky pipeline for a target format, or null before
-    // prepare_volumetric_fog made it.
     SDL_GPUGraphicsPipeline* fog_sky_pipeline(SDL_GPUTextureFormat format) const {
         for (const auto& [made, pipeline] : fog_sky_pipelines_) {
             if (made == format) {
@@ -8167,7 +7645,6 @@ private:
         return nullptr;
     }
 
-    // target's volumetric fog, or null when it has none.
     FogFrames* find_fog_frames(TextureId target) {
         for (auto& [id, frames] : fog_frames_) {
             if (id == target) {
@@ -8196,11 +7673,8 @@ private:
         fog_frames_.erase(it);
     }
 
-    // SDFGI's pipelines, and target's SDFGI, made with no buffers, which its first frame makes
-    // once it knows the cascades' layout.
     Result<void> prepare_sdfgi(TextureId target) {
         if (sdfgi_pipeline_ == nullptr) {
-            // The radiance; the items; the cells, fields, probes, scratch and history; the step.
             SDL_GPUComputePipelineCreateInfo info{};
             info.entrypoint = "cs_main";
             info.num_samplers = 1;
@@ -8219,8 +7693,6 @@ private:
             sdfgi_pipeline_ = made.value();
         }
         if (sdfgi_voxelize_pipeline_ == nullptr) {
-            // The albedo and emission textures; the draw's vertices and indices; the sums; the
-            // draw.
             SDL_GPUComputePipelineCreateInfo info{};
             info.entrypoint = "cs_main";
             info.num_samplers = 2;
@@ -8248,7 +7720,6 @@ private:
             if (!vertex) {
                 return vertex.error();
             }
-            // The prepass's depth and normals; the cells, fields, probes and items; the gather.
             auto fragment = make_gpu_shader(SDL_GPU_SHADERSTAGE_FRAGMENT, code, 2, 1, 4);
             if (!fragment) {
                 SDL_ReleaseGPUShader(device_, vertex.value());
@@ -8257,7 +7728,6 @@ private:
             sdfgi_gather_shaders_ = {vertex.value(), fragment.value()};
         }
         if (sdfgi_gather_pipeline_ == nullptr) {
-            // Ambient light into the screen array's layer 5, reflections into 6.
             std::array<SDL_GPUColorTargetDescription, 2> colors{};
             colors[0].format = kHdrFormat;
             colors[1].format = kHdrFormat;
@@ -8280,7 +7750,6 @@ private:
         return {};
     }
 
-    // target's SDFGI, or null when it has none.
     SdfgiFrames* find_sdfgi_frames(TextureId target) {
         for (auto& [id, frames] : sdfgi_frames_) {
             if (id == target) {
@@ -8309,8 +7778,6 @@ private:
         sdfgi_frames_.erase(it);
     }
 
-    // frames' buffers for layout's cascades. Their words start undefined: the frame that makes
-    // them makes every cascade again, clearing what it reads.
     Result<void> make_sdfgi_buffers(SdfgiFrames& frames, const SdfgiLayout& layout) {
         release_sdfgi_buffers(frames);
         const std::array<std::uint64_t, 5> words{std::uint64_t{layout.cells} * layout.cascades,
@@ -8343,17 +7810,12 @@ private:
         return {};
     }
 
-    // After the prepass: SDFGI's cascades brought up to date as update_sdfgi does it (moved with
-    // the camera, the draws voxelized into those that need it, their distance fields, light and
-    // probes), then each pixel's ambient light and reflections gathered into the screen array's
-    // layers 5 and 6, as run_sdfgi. False, with the frame drawn without it, where it couldn't.
     bool draw_sdfgi(SDL_GPUCommandBuffer* commands, const Scene3D& scene,
                     const MeshSceneUniforms& lights, const Mat4& view_projection) {
         SdfgiFrames* frames = find_sdfgi_frames(frame_.target);
         if (frames == nullptr || sdfgi_pipeline_ == nullptr) {
             return false;
         }
-        // What the cells are made of: the frame's draws, keyed as path tracing keys them.
         const std::vector<RayDraw> draws = ray_draws(true);
         std::uint64_t key = 0xCBF29CE484222325ULL;
         const auto hash = [&key](const auto& value) {
@@ -8384,8 +7846,6 @@ private:
         const SdfgiLayout layout = sdfgi_layout(static_cast<std::uint32_t>(plan.cascades.size()),
                                                 plan.size, plan.history_size);
         if (layout != frames->layout) {
-            // A new layout comes with cascades made again (plan_sdfgi_frame), which clear and
-            // write everything they read.
             if (auto made = make_sdfgi_buffers(*frames, layout); !made) {
                 if (!sdfgi_failure_logged_) {
                     log::warn("SDFGI couldn't start; the frame draws without it",
@@ -8396,8 +7856,6 @@ private:
                 return false;
             }
         }
-        // The lights and the environment the probes' rays take where they leave the cascades,
-        // the sky's from the radiance cube the meshes sample.
         const std::vector<SdfgiLight> sdfgi_lit = sdfgi_lights(scene, plan.y_mult);
         const PathScene path = build_path_scene(scene, {}, 1, 1, {});
         const SdfgiEnvironment environment{.ambient = path.ambient,
@@ -8430,7 +7888,6 @@ private:
             return SDL_GPUStorageBufferReadWriteBinding{
                 .buffer = buffer, .cycle = false, .padding1 = 0, .padding2 = 0, .padding3 = 0};
         };
-        // The shader's order: cells, fields, probes, scratch, history.
         const std::array<SDL_GPUStorageBufferReadWriteBinding, 5> outputs{
             written(at(SdfgiBuffer::Cells)), written(at(SdfgiBuffer::Fields)),
             written(at(SdfgiBuffer::Probes)), written(at(SdfgiBuffer::Scratch)),
@@ -8441,7 +7898,6 @@ private:
                          environment)) {
             switch (step.kind) {
             case SdfgiStep::Kind::Dispatch: {
-                // A pass a dispatch, so each sees what the one before wrote.
                 SDL_GPUComputePass* compute =
                     SDL_BeginGPUComputePass(commands, nullptr, 0, outputs.data(),
                                             static_cast<std::uint32_t>(outputs.size()));
@@ -8456,8 +7912,6 @@ private:
                 break;
             }
             case SdfgiStep::Kind::Voxelize: {
-                // Every draw's triangles summed into the scratch: atomic adds, so the draws share
-                // one pass in any order.
                 const SDL_GPUStorageBufferReadWriteBinding sums = written(at(SdfgiBuffer::Scratch));
                 SDL_GPUComputePass* compute =
                     SDL_BeginGPUComputePass(commands, nullptr, 0, &sums, 1);
@@ -8471,7 +7925,6 @@ private:
                     const SdfgiVoxelizeUniforms uniforms = sdfgi_voxelize_uniforms(
                         step, draw.transform, draw.normal_model, draw.surface, draw.uv1,
                         draw.first_index, draw.index_count);
-                    // The albedo and emission textures, white where a draw has none.
                     const auto texture = [&](std::size_t slot) {
                         const RayTexture& made = draw.textures.at(slot);
                         return SDL_GPUTextureSamplerBinding{
@@ -8494,7 +7947,6 @@ private:
                 break;
             }
             case SdfgiStep::Kind::CopyCells: {
-                // The new cells, which the resolve wrote over the cascade's field, into its cells.
                 SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
                 const SDL_GPUBufferLocation from{.buffer = at(SdfgiBuffer::Fields),
                                                  .offset = step.cascade * layout.fields *
@@ -8509,7 +7961,6 @@ private:
             }
             }
         }
-        // The gather: each pixel the prepass drew takes the cascades' light.
         const SdfgiGatherUniforms gather = sdfgi_gather_uniforms(
             frames->state, eye,
             ray_shadow_frame(scene, view_projection, scene_width_, scene_height_));
@@ -8539,9 +7990,6 @@ private:
         return true;
     }
 
-    // Volumetric fog's passes for a frame whose meshes take lights and plan's shadows: the
-    // density, written over the frame before's, which it reprojects; the blur across, then down,
-    // into the other density buffer; the gathering into the fog.
     void draw_volumetric_fog(SDL_GPUCommandBuffer* commands, const Scene3D& scene,
                              const MeshSceneUniforms& lights, const ShadowPlan& plan,
                              FogFrames& frames) {
@@ -8592,7 +8040,6 @@ private:
         frames.last = next;
     }
 
-    // target's frames before for FSR 2, or null when it has none.
     Fsr2Frames* find_fsr2_frames(TextureId target) {
         for (auto& [id, frames] : fsr2_frames_) {
             if (id == target) {
@@ -8648,7 +8095,6 @@ private:
         t.sizes = {};
     }
 
-    // Clears a texture the frame draws into to transparent black.
     static void clear_texture(SDL_GPUCommandBuffer* commands, SDL_GPUTexture* texture,
                               SDL_FColor clear = {0.0F, 0.0F, 0.0F, 0.0F}) {
         SDL_GPUColorTargetInfo color{};
@@ -8659,10 +8105,6 @@ private:
         SDL_EndGPURenderPass(SDL_BeginGPURenderPass(commands, &color, 1, nullptr));
     }
 
-    // FSR 2's passes: the world, drawn at the render size with jitter, upscaled by the depth
-    // buffer, the prepass's motion vectors and the target's frames before into the clustered world
-    // at the frame's size, which the post passes read. The frames before keep the camera the frame
-    // was seen from without its jitter; a reset frame starts them at 0, as the software device's.
     void upscale_fsr2(SDL_GPUCommandBuffer* commands, const Scene3D& scene, Fsr2Frames& frames,
                       const std::array<float, 2>& jitter) {
         if (frames.fsr3) {
@@ -8729,7 +8171,6 @@ private:
         pass(Fsr2Pass::Luma, {t.luma_mip}, {t.color});
         pass(Fsr2Pass::Dilate, {t.dilated_depth, frames.dilated_motion.at(next), t.lock_luma},
              {depth_, t.velocity, t.color});
-        // The reconstruct pass clears the depths, then scatters them.
         const std::array<SDL_GPUTextureSamplerBinding, 2> dilated{{
             {.texture = t.dilated_depth, .sampler = nearest},
             {.texture = frames.dilated_motion.at(next), .sampler = nearest},
@@ -8765,11 +8206,6 @@ private:
         frames.view_projection = view_projection;
     }
 
-    // MetalFX's temporal scaler, or the game's temporal upscaler: FSR 2's dilate pass first works
-    // the sky's motion vectors out from the depth (where the prepass left kInvalidMotion), then the
-    // upscaler upscales the world with the depth and those motion vectors and its own frames before
-    // into a texture at the frame's size, which is copied into the clustered world for the post
-    // passes. A failure is logged, and the copy shows what the texture held.
     void upscale_external(SDL_GPUCommandBuffer* commands, const Scene3D& scene, Fsr2Frames& frames,
                           const std::array<float, 2>& jitter) {
         const std::size_t next = 1 - frames.last;
@@ -8858,8 +8294,6 @@ private:
         frames.view_projection = view_projection;
     }
 
-    // FSR 3's passes, in the order run_fsr3 runs them, as upscale_fsr2 runs FSR 2's: the frames
-    // before keep the frame's jitter too, which the next reads.
     void upscale_fsr3(SDL_GPUCommandBuffer* commands, const Scene3D& scene, Fsr2Frames& frames,
                       const std::array<float, 2>& jitter) {
         const std::size_t last = frames.last;
@@ -8925,7 +8359,6 @@ private:
         pass(Fsr3Pass::Prepare,
              {t.dilated_depth, t.dilated_motion, t.farthest_depth, frames.luma.at(next)},
              {depth_, t.velocity, t.color}, uniforms);
-        // The reconstruct pass clears the depths, then scatters them.
         const std::array<SDL_GPUTextureSamplerBinding, 2> dilated{{
             {.texture = t.dilated_depth, .sampler = nearest},
             {.texture = t.dilated_motion, .sampler = nearest},
@@ -8968,7 +8401,6 @@ private:
              {t.color, t.dilated_motion, t.instability, t.farthest_half, t.masks,
               frames.color.at(last), t.new_locks},
              uniforms);
-        // FSR 2's sharpening pass reads FSR 2's uniforms, the first of FSR 3's.
         draw(fsr2_pipelines_.at(static_cast<std::size_t>(Fsr2Pass::Rcas)), &uniforms.fsr2,
              static_cast<std::uint32_t>(sizeof(uniforms.fsr2)), {forward_targets_.world},
              {frames.color.at(next)});
@@ -8977,10 +8409,6 @@ private:
         frames.jitter = jitter;
     }
 
-    // ssr.hlsl's passes, from the prepass's depth and normals and the frame before, seen from
-    // history's camera, to the reflections at the frame's size in the screen array's second layer,
-    // in the order ssr_plan gives: a frame graph whose textures come from the pool the post
-    // passes share, but for the levels copied into textures with mipmaps, which prepare_ssr keeps.
     void draw_ssr(SDL_GPUCommandBuffer* commands, const Scene3D& scene, const SsrCamera& camera,
                   const SsrHistory& history) {
         using detail::GraphPassKind;
@@ -8999,7 +8427,6 @@ private:
                     color_shape(format, size, SDL_GPUTextureFormatTexelBlockSize(format)));
             }
         }
-        // The resolve draws into the screen array's second layer, which the mesh pass reads.
         made.at(kSsrFinal) = graph.import("screen");
         const GraphResource hiz_mips = graph.import("ssr hiz mips");
         const GraphResource color_mips = graph.import("ssr color mips");
@@ -9007,8 +8434,6 @@ private:
         bound.at(made.at(kSsrFinal)) = screen_.texture;
         bound.at(hiz_mips) = ssr_targets_.hiz_mips;
         bound.at(color_mips) = ssr_targets_.color_mips;
-        // The passes' textures by index, once the graph has given them (null for those not
-        // drawn, which bind as white).
         std::array<SDL_GPUTexture*, kSsrTextures> textures{};
         const auto gather = [&] {
             for (std::uint32_t i = 0; i < kSsrTextures; ++i) {
@@ -9018,9 +8443,6 @@ private:
         std::array<bool, kSsrTextures> written{};
         for (const SsrStep& step : plan.steps) {
             if (step.pass == SsrPass::CopyLevels) {
-                // GPUs can't draw into one level of a texture while sampling another, so each
-                // level is drawn into a texture of its own and copied into one with mipmaps for
-                // the passes that read them all.
                 const bool hiz = step.target == kSsrHizMips;
                 std::vector<GraphResource> reads;
                 for (std::uint32_t level = 0; level < plan.levels; ++level) {
@@ -9085,16 +8507,11 @@ private:
         run_graph(graph, bound, "SSR");
     }
 
-    // One of SSR's passes, other than a copy, drawn with uniforms over its target in textures
-    // (by index; null binds white): the trace's over the reflections' first level and the mip
-    // levels, the last frame's over history's texture and the resolve's over the screen array's
-    // second layer.
     void draw_ssr_step(SDL_GPUCommandBuffer* commands, const SsrStep& step,
                        const SsrUniforms& uniforms, const SsrHistory& history,
                        const std::array<SDL_GPUTexture*, kSsrTextures>& textures) {
         SDL_GPUGraphicsPipeline* pipeline = ssr_trace_pipeline_;
         if (step.pass != SsrPass::Trace) {
-            // Made in prepare_ssr, at the start of the frame.
             auto made = fullscreen_pipeline(ssr_pipelines_, ssr_shaders_,
                                             ssr_gpu_format(ssr_format(step.target)));
             if (!made) {
@@ -9149,7 +8566,6 @@ private:
         SDL_EndGPURenderPass(render);
     }
 
-    // Keeps the world's colors, seen from camera, as history for the next frame's reflections.
     void keep_last_frame(SDL_GPUCommandBuffer* commands, const Scene3D& scene, SsrHistory& history,
                          const SsrCamera& camera) {
         const SsrStep step = ssr_last_frame_step();
@@ -9160,11 +8576,6 @@ private:
         history.primed = true;
     }
 
-    // forward_post.hlsl's passes: depth of field's, whose result the rest read for the world; with
-    // auto exposure the luminance passes, from the world's texture down to one texel, then glow's
-    // levels, each from the one before, then the tonemap pass from the world's texture over the
-    // frame's target. A frame with no sky or mesh draws clears the world's texture first.
-    // A color texture's shape in the frame graph: its format and size, and the bytes it takes.
     static detail::GraphShape color_shape(SDL_GPUTextureFormat format, PostSize size,
                                           std::uint64_t texel_bytes) {
         return {.key = (static_cast<std::uint64_t>(format) << 48U) |
@@ -9172,9 +8583,6 @@ private:
                 .bytes = std::uint64_t{size.width} * size.height * texel_bytes};
     }
 
-    // Compiles graph, gives its transient resources textures from the pool (in bound, by
-    // resource, where its imported ones are already), runs it and adds it to the frame's report.
-    // False, logged, where it couldn't run.
     bool run_graph(const detail::FrameGraph& graph, std::vector<SDL_GPUTexture*>& bound,
                    std::string_view what) {
         Result<detail::CompiledGraph> compiled = graph.compile();
@@ -9204,7 +8612,6 @@ private:
         return true;
     }
 
-    // A transient color texture for the frame graph's pool, of the shape color_shape gave.
     Result<SDL_GPUTexture*> make_graph_texture(const detail::GraphShape& shape) {
         SDL_GPUTextureCreateInfo info{};
         info.type = SDL_GPU_TEXTURETYPE_2D;
@@ -9222,10 +8629,6 @@ private:
         return texture;
     }
 
-    // The clustered renderer's post passes, as a frame graph: depth of field's, auto exposure's
-    // luminance passes, glow's levels and the tonemap pass into the frame. The world, the frame,
-    // the depth buffer and auto exposure's textures, kept from frame to frame, are imported; depth
-    // of field's and glow's textures are transient, so those whose uses don't overlap share one.
     void draw_forward_post(SDL_GPUCommandBuffer* commands, const Scene3D& scene, bool clear) {
         using detail::GraphPassKind;
         using detail::GraphResource;
@@ -9242,8 +8645,6 @@ private:
         SDL_GPUSampler* sampler = samplers_.at(sampler_index(Filter::Linear, false));
         SDL_GPUSampler* nearest = samplers_.at(sampler_index(Filter::Nearest, false));
         detail::FrameGraph graph;
-        // Each resource's texture: an imported one's now, a transient one's once the pool hands
-        // them out.
         std::vector<SDL_GPUTexture*> bound;
         const auto imported = [&](std::string_view name, SDL_GPUTexture* texture) {
             const GraphResource resource = graph.import(name);
@@ -9262,12 +8663,8 @@ private:
         const auto texture_of = [&](GraphResource resource) {
             return resource == kNoResource ? nullptr : bound.at(resource);
         };
-        // A glow pass reads only its source; the tonemap pass reads glow's levels too. Passes
-        // read the measured brightness given them, or white, and depth of field's the depth
-        // buffer and the world.
         std::array<GraphResource, kMaxGlowLevels> glow_levels{};
         glow_levels.fill(kNoResource);
-        // The world, or after depth of field its result.
         GraphResource scene_world = world;
         const auto pass = [&](SDL_GPUTexture* target, SDL_GPUTextureFormat format,
                               const ForwardPostUniforms& uniforms, SDL_GPUTexture* source,
@@ -9278,7 +8675,6 @@ private:
             color.texture = target;
             color.load_op = SDL_GPU_LOADOP_DONT_CARE;
             color.store_op = SDL_GPU_STOREOP_STORE;
-            // Made in prepare_forward, at the start of the frame.
             auto pipeline = fullscreen_pipeline(forward_pipelines_, forward_shaders_, format);
             if (!pipeline) {
                 return;
@@ -9288,8 +8684,6 @@ private:
             SDL_PushGPUFragmentUniformData(commands, 0, &uniforms,
                                            static_cast<std::uint32_t>(sizeof(uniforms)));
             std::array<SDL_GPUTextureSamplerBinding, kForwardPostTextures> bindings{};
-            // A luminance pass after the first loads the level before, a texture of floats, from
-            // a slot of its own.
             bindings[0] = {.texture = from_level ? texture_of(scene_world) : source,
                            .sampler = sampler};
             for (std::size_t i = 0; i < kMaxGlowLevels; ++i) {
@@ -9313,7 +8707,6 @@ private:
         };
         if (uses_dof(post)) {
             const GraphResource depth = imported("depth", depth_);
-            // Sized, Secondary, Half0, Half1 and Out, as DofTexture after World.
             static constexpr std::array<std::string_view, 5> kDofNames{
                 "dof_sized", "dof_secondary", "dof_half0", "dof_half1", "dof_out"};
             const PostSize half{.width = std::max(frame_width_ >> 1U, 1U),
@@ -9329,7 +8722,6 @@ private:
                 return which == DofTexture::World ? world
                                                   : dof.at(static_cast<std::size_t>(which) - 1);
             };
-            // With FSR 2 the depth buffer is at the render size.
             const PostSize depth_size =
                 uses_fsr2(scene) ? PostSize{.width = scene_width_, .height = scene_height_}
                                  : PostSize{};
@@ -9352,8 +8744,6 @@ private:
         MotionBlurFrames* blur =
             uses_motion_blur(scene) ? find_motion_blur_frames(frame_.target) : nullptr;
         if (blur != nullptr) {
-            // The camera's move since the target's frame before, for the sky, and the prepass's
-            // motion vectors, at the render size with FSR 2 as the depth buffer.
             const Mat4 view_projection = multiply(scene.projection, scene.camera);
             const Mat4 previous = blur->primed ? blur->view_projection : view_projection;
             blur->view_projection = view_projection;
@@ -9384,8 +8774,6 @@ private:
             scene_world = target;
         }
         GraphResource brightness = kNoResource;
-        // The last pass moves from the last frame's brightness, then the brightness texture and the
-        // last level swap.
         const bool luminance = post.auto_exposure && !forward_targets_.luminance.empty();
         if (luminance) {
             const bool set = !forward_targets_.measured ||
@@ -9415,7 +8803,6 @@ private:
                 source_size = plan.at(i);
                 source = level;
             }
-            // The last level holds the brightness once the passes run.
             brightness = source;
         }
         if (post.glow) {
@@ -9482,8 +8869,6 @@ private:
         }
     }
 
-    // The post passes' shaders, their pipeline for a target format, and their textures at the
-    // frame's size: the meshes' and glow's four. Made at the start of a frame that needs them.
     Result<void> prepare_post(SDL_GPUTextureFormat format, std::uint32_t width,
                               std::uint32_t height) {
         if (post_shaders_[0] == nullptr) {
@@ -9521,15 +8906,12 @@ private:
         if (!world) {
             return world.error();
         }
-        // Glow's levels are the frame graph's, made as draw_post runs.
         post_targets_.world = world.value();
         post_targets_.width = width;
         post_targets_.height = height;
         return {};
     }
 
-    // The sky's shaders, its pipeline for a target format and the depth buffer its pass has, made
-    // at the start of a frame with a sky so a failure shows there.
     Result<void> prepare_sky(SDL_GPUTextureFormat format, std::uint32_t width, std::uint32_t height,
                              std::uint32_t variant) {
         if (auto depth = depth_target(width, height); !depth) {
@@ -9549,7 +8931,6 @@ private:
         info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
         info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
         info.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
-        // Behind everything: it neither tests nor writes depth.
         info.target_info.color_target_descriptions = &color;
         info.target_info.num_color_targets = 1;
         info.target_info.has_depth_stencil_target = true;
@@ -9562,17 +8943,12 @@ private:
         return {};
     }
 
-    // Whether the sky has a fragment shader for each sky_variant: Direct3D 12 has one without an
-    // atmosphere's code and clouds' for skies that have neither, as WARP loses the device running
-    // the whole shader. The others draw every sky with the one.
     [[nodiscard]] bool sky_split() const {
         const SDL_GPUShaderFormat formats = SDL_GetGPUShaderFormats(device_);
         return (formats & SDL_GPU_SHADERFORMAT_DXBC) != 0 &&
                (formats & (SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL)) == 0;
     }
 
-    // Which of the sky's fragment shaders draws a sky's uniforms: 0, or with sky_split 1 for an
-    // atmosphere and 2 for clouds.
     [[nodiscard]] std::uint32_t sky_variant(const SkyUniforms& sky) const {
         if (!sky_split()) {
             return 0;
@@ -9581,7 +8957,6 @@ private:
         return (atmosphere ? 1U : 0U) | (sky.options[3] != 0 ? 2U : 0U);
     }
 
-    // The sky's vertex shader and a sky_variant's fragment shader, unless they are made already.
     Result<void> make_sky_shaders(std::uint32_t variant) {
         if (sky_shaders_[0] != nullptr && sky_shaders_.at(1 + variant) != nullptr) {
             return {};
@@ -9613,7 +8988,6 @@ private:
         return {};
     }
 
-    // The sky's pipeline for a target format and sky_variant, or null before prepare_sky made it.
     SDL_GPUGraphicsPipeline* sky_pipeline(SDL_GPUTextureFormat format,
                                           std::uint32_t variant) const {
         for (const auto& [made, made_variant, pipeline] : sky_pipelines_) {
@@ -9639,10 +9013,6 @@ private:
         post_targets_.height = 0;
     }
 
-    // post.hlsl's passes, as a frame graph: glow's filter, downsampling and upsampling through
-    // its levels, textures from the pool the other passes share, then the post pass from the
-    // meshes' texture over the frame's target. A frame with no mesh draws clears the meshes'
-    // texture first.
     void draw_post(SDL_GPUCommandBuffer* commands, const PostProcess& post, bool clear) {
         using detail::GraphPassKind;
         using detail::GraphResource;
@@ -9662,7 +9032,6 @@ private:
             color.texture = target;
             color.load_op = SDL_GPU_LOADOP_DONT_CARE;
             color.store_op = SDL_GPU_STOREOP_STORE;
-            // Made in prepare_post, at the start of the frame.
             auto pipeline = post_pipeline(format);
             if (!pipeline) {
                 return;
@@ -9686,8 +9055,6 @@ private:
         const GraphResource frame = graph.import("frame");
         std::vector<SDL_GPUTexture*> bound;
         const std::array<PostSize, kGlowLevels> sizes = glow_sizes(frame_width_, frame_height_);
-        // Each level is drawn on the way down and again on the way up, each time a resource of its
-        // own, so those whose uses don't overlap share a texture.
         const auto level = [&](std::size_t i, const char* way) {
             return graph.transient(std::string("glow ") + way + " " + std::to_string(i),
                                    color_shape(kTextureFormat, sizes.at(i), 4));
@@ -9751,7 +9118,6 @@ private:
         run_graph(graph, bound, "post-processing");
     }
 
-    // Both of a kind's shaders, unless they are made already.
     Result<void> make_shaders(ShaderKind kind) {
         for (const SDL_GPUShaderStage stage :
              {SDL_GPU_SHADERSTAGE_VERTEX, SDL_GPU_SHADERSTAGE_FRAGMENT}) {
@@ -9776,7 +9142,6 @@ private:
         return {};
     }
 
-    // One stage of a shader, in the format the backend takes.
     Result<SDL_GPUShader*> make_gpu_shader(SDL_GPUShaderStage stage, const ShaderCode& code,
                                            std::uint32_t samplers, std::uint32_t uniforms,
                                            std::uint32_t storage_buffers = 0) {
@@ -9821,7 +9186,6 @@ private:
         return shader;
     }
 
-    // The name of a color target's format in pipeline keys, or "" for one keys don't name.
     static std::string_view format_key(SDL_GPUTextureFormat format) {
         switch (format) {
         case SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM:
@@ -9854,13 +9218,11 @@ private:
         return SDL_GPU_TEXTUREFORMAT_INVALID;
     }
 
-    // A game's shader's name in pipeline keys, or "" for the engine's own.
     [[nodiscard]] std::string shader_key(ShaderId game) const {
         const auto found = game_shaders_.find(game);
         return found != game_shaders_.end() ? found->second.hash : std::string();
     }
 
-    // The game's shader with this shader_hash, or None.
     [[nodiscard]] ShaderId shader_named(std::string_view hash) const {
         for (const auto& [id, shader] : game_shaders_) {
             if (!shader.retired && shader.hash == hash) {
@@ -9870,8 +9232,6 @@ private:
         return ShaderId::None;
     }
 
-    // Lists a pipeline just made, once, counting it as made on demand unless warm_up made it.
-    // One whose target keys don't name isn't listed.
     void note_pipeline(PipelineKey key) {
         const bool drawn = key.pass == "canvas" || key.pass == "mesh";
         if (drawn && key.target.empty()) {
@@ -9886,7 +9246,6 @@ private:
         }
     }
 
-    // Makes the pipeline a key names, with game as its game's shader.
     Result<void> make_keyed(const PipelineKey& key, ShaderId game) {
         if (game != ShaderId::None) {
             const ShaderType type = game_shaders_.at(game).type;
@@ -9932,7 +9291,6 @@ private:
         return {};
     }
 
-    // The depth format meshes draw over, before the first frame makes the depth buffer.
     void choose_depth_format() {
         if (depth_ != nullptr) {
             return;
@@ -9945,8 +9303,6 @@ private:
         }
     }
 
-    // The 2D pipeline for a target format, shader and blend mode, made the first time a frame
-    // needs it.
     Result<SDL_GPUGraphicsPipeline*> pipeline_for(SDL_GPUTextureFormat format, ShaderKind kind,
                                                   BlendMode blend, ShaderId game = ShaderId::None) {
         for (const Pipeline& made : pipelines_) {
@@ -10023,7 +9379,6 @@ private:
         if (desc.render_target) {
             info.usage |= SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
         }
-        // MetalFX's spatial scaler writes into it as a compute shader does.
         if (desc.scaled_into && metalfx_.spatial) {
             info.usage |= SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE;
         }
@@ -10039,8 +9394,6 @@ private:
         return texture;
     }
 
-    // Uploads texels given in desc's format to a texture stored in stored's, decoding them
-    // when the two differ.
     Result<void> upload_texels(SDL_GPUTexture* texture, const TextureDesc& desc,
                                const TextureDesc& stored, std::span<const std::uint8_t> texels) {
         if (stored.format == desc.format) {
@@ -10053,8 +9406,6 @@ private:
         return upload(texture, stored, pixels.value());
     }
 
-    // Replaces every texel, given in desc's format. It runs ahead of the frame being built,
-    // whose draws are sent at end_frame, so they all see the new texels.
     Result<void> upload(SDL_GPUTexture* texture, const TextureDesc& desc,
                         std::span<const std::uint8_t> texels) {
         const TransferBuffer transfer(device_, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
@@ -10076,8 +9427,6 @@ private:
         SDL_GPUTextureTransferInfo source{};
         source.transfer_buffer = transfer.get();
         const SDL_GPUTextureRegion region = whole(texture, desc);
-        // Every pixel is replaced, so a texture still in use by an earlier frame can be swapped
-        // for fresh memory instead of waiting for that frame.
         SDL_UploadToGPUTexture(copy, &source, &region, true);
         SDL_EndGPUCopyPass(copy);
         if (!SDL_SubmitGPUCommandBuffer(commands)) {
@@ -10086,7 +9435,6 @@ private:
         return {};
     }
 
-    // Clears a render target to transparent black.
     Result<void> clear(SDL_GPUTexture* texture) {
         SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device_);
         if (commands == nullptr) {
@@ -10104,8 +9452,6 @@ private:
         return {};
     }
 
-    // Copies the frame's vertices, and what its particle jobs read, to the GPU ahead of its
-    // passes, with room after the vertices for the particles' quads.
     Result<void> upload_frame(SDL_GPUCommandBuffer* commands) {
         const auto total = static_cast<std::uint32_t>(frame_vertex_count() * sizeof(Vertex2D));
         const Scene3D* scene = frame_.scene ? &*frame_.scene : nullptr;
@@ -10116,7 +9462,6 @@ private:
         }
         const auto size = static_cast<std::uint32_t>(vertices_.size() * sizeof(Vertex2D));
         if (total > vertex_capacity_) {
-            // Grows by doubling, so a busy game settles on one size.
             const std::uint32_t capacity = std::max({total, vertex_capacity_ * 2, kMinVertexBytes});
             if (vertex_buffer_ != nullptr) {
                 SDL_ReleaseGPUBuffer(device_, vertex_buffer_);
@@ -10140,7 +9485,6 @@ private:
         }
         SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
         if (size > 0) {
-            // Cycling hands over fresh memory while earlier frames still read the old.
             void* mapped = SDL_MapGPUTransferBuffer(device_, vertex_transfer_, true);
             if (mapped == nullptr) {
                 SDL_EndGPUCopyPass(copy);
@@ -10162,14 +9506,12 @@ private:
         return uploaded;
     }
 
-    // Builds the frame's clusters and copies them to the GPU, with the decals' atlas when it
-    // changes.
     Result<void> upload_clusters(SDL_GPUCopyPass* copy, const Scene3D& scene) {
         decal_atlas_.update(scene);
         const DecalAtlas& atlas = decal_atlas_.atlas();
         clusters_ = build_clusters(scene, scene_width_, scene_height_, &atlas);
         if (clusters_.lights.empty()) {
-            clusters_.lights.emplace_back(); // a storage buffer is never empty
+            clusters_.lights.emplace_back();
         }
         if (auto uploaded =
                 upload_storage(copy, cluster_lights_, std::as_bytes(std::span(clusters_.lights)));
@@ -10183,7 +9525,7 @@ private:
         }
         std::vector<MeshProbeUniforms> probes = probe_uniforms(scene.reflections);
         if (probes.empty()) {
-            probes.emplace_back(); // a storage buffer is never empty
+            probes.emplace_back();
         }
         if (auto uploaded = upload_storage(copy, probe_buffer_, std::as_bytes(std::span(probes)));
             !uploaded) {
@@ -10215,8 +9557,6 @@ private:
         return uploaded;
     }
 
-    // Makes room for size bytes in storage, made for usage (volumetric fog's passes read the
-    // lights and clusters too), doubling as it grows.
     Result<void> reserve_storage(StorageBuffer& storage, std::uint32_t size,
                                  SDL_GPUBufferUsageFlags usage) {
         if (size <= storage.capacity) {
@@ -10244,7 +9584,6 @@ private:
         return {};
     }
 
-    // Copies bytes into a storage buffer, growing it first if they don't fit.
     Result<void>
     upload_storage(SDL_GPUCopyPass* copy, StorageBuffer& storage, std::span<const std::byte> bytes,
                    SDL_GPUBufferUsageFlags usage = SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ |
@@ -10291,7 +9630,6 @@ private:
     }
 
     void finish_frame() {
-        // A frame with TAA or FSR 2 saw its meshes' vertices as they are now.
         if (frame_.scene && uses_motion_vectors(*frame_.scene)) {
             for (const MeshDraw& draw : mesh_draws_) {
                 if (const auto found = meshes_.find(draw.mesh); found != meshes_.end()) {
@@ -10311,7 +9649,6 @@ private:
         particle_vertices_ = 0;
         clear_particle_jobs();
         release_pending();
-        // The shaders destroyed while the frame was being built, which it drew with.
         for (const ShaderId shader : std::exchange(retired_shaders_, {})) {
             destroy_shader(shader);
         }
@@ -10333,11 +9670,10 @@ private:
     SDL_Window* window_;
     bool owns_video_;
     Backend backend_;
-    std::array<SDL_GPUShader*, 4> shaders_{}; // by shader_index
+    std::array<SDL_GPUShader*, 4> shaders_{};
     std::vector<Pipeline> pipelines_;
-    std::array<SDL_GPUSampler*, 4> samplers_{}; // by sampler_index
+    std::array<SDL_GPUSampler*, 4> samplers_{};
     SDL_GPUTexture* white_ = nullptr;
-    // Which formats the GPU samples, by TextureFormat.
     std::array<bool, 4> sampled_{true, false, false, true};
     SDL_GPUBuffer* vertex_buffer_ = nullptr;
     SDL_GPUTransferBuffer* vertex_transfer_ = nullptr;
@@ -10346,10 +9682,7 @@ private:
     std::uint32_t next_texture_ = 1;
     std::vector<SDL_GPUTexture*> pending_release_;
     std::unordered_map<ShaderId, GameShader> game_shaders_;
-    std::vector<ShaderId> retired_shaders_; // destroyed during the frame being built
-    // The keys of the pipelines warm_up can make, as they were first made; the keys warm_up was
-    // given whose game shader isn't made yet; how many were made, and of them on demand; and
-    // whether warm_up is making them now.
+    std::vector<ShaderId> retired_shaders_;
     std::vector<PipelineKey> made_keys_;
     std::vector<PipelineKey> waiting_keys_;
     std::uint64_t pipelines_made_ = 0;
@@ -10357,11 +9690,10 @@ private:
     bool warming_ = false;
     std::uint32_t next_shader_ = 1;
     std::vector<SDL_GPUGraphicsPipeline*> pending_pipelines_;
-    std::array<SDL_GPUComputePipeline*, kComputeKinds> compute_pipelines_{}; // by ComputeKind
+    std::array<SDL_GPUComputePipeline*, kComputeKinds> compute_pipelines_{};
     std::unordered_map<ParticlesId, ParticleSystem> particle_systems_;
     std::uint32_t next_particles_ = 1;
     std::vector<SDL_GPUBuffer*> pending_buffers_;
-    // Jobs waiting to run, and the words they read.
     std::vector<ParticleJob> particle_jobs_;
     std::vector<Word> particle_words_;
     std::optional<std::pair<ParticleProcess, std::uint32_t>> last_material_;
@@ -10371,30 +9703,23 @@ private:
     SDL_GPUBuffer* particle_data_ = nullptr;
     SDL_GPUTransferBuffer* particle_transfer_ = nullptr;
     std::uint32_t particle_capacity_ = 0;
-    // Bound where a process pass takes or writes no emissions.
     SDL_GPUBuffer* no_source_ = nullptr;
     SDL_GPUBuffer* no_target_ = nullptr;
     std::unordered_map<MeshId, Mesh> meshes_;
     std::uint32_t next_mesh_ = 1;
-    // mesh_instanced.hlsl's vertex stage, which draws runs of draws, then mesh.hlsl's fragment.
     std::array<SDL_GPUShader*, 2> mesh_shaders_{};
-    SDL_GPUShader* clustered_shader_ = nullptr; // the clustered fragment stage
+    SDL_GPUShader* clustered_shader_ = nullptr;
     std::vector<MeshPipeline> mesh_pipelines_;
-    // The clusters for the frame, made as it is sent, and the buffers they go in.
     LightClusters clusters_;
     StorageBuffer cluster_lights_;
-    StorageBuffer fog_items_;   // volumetric fog's volumes and VoxelGIs (fog_items)
-    StorageBuffer sdfgi_items_; // SDFGI's cascades, lights and probes' ray offsets (sdfgi_items)
+    StorageBuffer fog_items_;
+    StorageBuffer sdfgi_items_;
     StorageBuffer cluster_cells_;
-    StorageBuffer probe_buffer_; // the frame's reflection probes
-    // The decals' atlas, packed when their textures change, and uploaded then; and the frame's
-    // decals.
+    StorageBuffer probe_buffer_;
     DecalAtlasCache decal_atlas_;
     std::uint64_t decal_atlas_uploaded_ = 0;
     StorageBuffer decal_buffer_;
     StorageBuffer decal_atlas_buffer_;
-    // The frame's SSAO and SSR, as layers 0 and 1, for the mesh pass; and white layers for frames
-    // with neither.
     struct Screen {
         SDL_GPUTexture* texture = nullptr;
         std::uint32_t width = 0;
@@ -10403,9 +9728,6 @@ private:
     };
     Screen screen_;
     SDL_GPUTexture* no_screen_ = nullptr;
-    // Ray queries on Vulkan, Metal and Direct3D 12 where the GPU has them (src/gpu_rays.hpp), the
-    // textures they write a frame's shadows, occlusion, reflections and ambient light into, and
-    // whether this frame traces them.
     std::unique_ptr<GpuRays> rays_;
     struct RayShadowTextures {
         std::array<SDL_GPUTexture*, 6> textures{};
@@ -10414,8 +9736,6 @@ private:
     };
     RayShadowTextures ray_shadows_;
     bool traced_ = false;
-    // Whether this frame traces paths, the sky they show where they meet nothing, and each
-    // path-traced target's samples since what its paths see last changed.
     bool path_traced_ = false;
     Screen path_background_;
     struct PathState {
@@ -10426,23 +9746,19 @@ private:
     std::vector<PathState> path_states_;
     bool ray_failure_logged_ = false;
     std::uint64_t mesh_versions_ = 0;
-    // A black atlas for frames with no probes, and the cube captures draw into, before their
-    // levels are filtered into an atlas's cube.
     SDL_GPUTexture* no_probes_ = nullptr;
     SDL_GPUTexture* probe_raw_ = nullptr;
     std::uint32_t probe_raw_size_ = 0;
-    SDL_GPUGraphicsPipeline* probe_pipeline_ = nullptr; // radiance.hlsl into half floats
+    SDL_GPUGraphicsPipeline* probe_pipeline_ = nullptr;
     SDL_GPUTexture* depth_ = nullptr;
     SDL_GPUTextureFormat depth_format_ = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
-    // The frame's shadow plan, made at its first mesh draw, and what its passes draw with.
     std::optional<ShadowPlan> shadow_plan_;
-    std::array<ShadowAtlasTexture, 2> shadow_atlases_{}; // directional, then positional
-    SDL_GPUTexture* no_shadows_ = nullptr; // bound for an atlas the frame doesn't draw
+    std::array<ShadowAtlasTexture, 2> shadow_atlases_{};
+    SDL_GPUTexture* no_shadows_ = nullptr;
     SDL_GPUTextureFormat shadow_format_ = SDL_GPU_TEXTUREFORMAT_INVALID;
     SDL_GPUSampler* shadow_sampler_ = nullptr;
-    std::array<SDL_GPUShader*, 2> shadow_shaders_{};             // vertex, then fragment
-    std::array<SDL_GPUGraphicsPipeline*, 3> shadow_pipelines_{}; // by CullMode
-    // Game spatial shaders' shadow pipelines.
+    std::array<SDL_GPUShader*, 2> shadow_shaders_{};
+    std::array<SDL_GPUGraphicsPipeline*, 3> shadow_pipelines_{};
     struct GameShadowPipeline {
         ShaderId game = ShaderId::None;
         CullMode cull = CullMode::Back;
@@ -10451,28 +9767,19 @@ private:
     std::vector<GameShadowPipeline> game_shadow_pipelines_;
     std::uint32_t depth_width_ = 0;
     std::uint32_t depth_height_ = 0;
-    // What the post passes draw with: their shaders, a pipeline for each target format, and the
-    // meshes' texture at the frame's size (glow's levels are the frame graph's).
     struct PostTargets {
         SDL_GPUTexture* world = nullptr;
         std::uint32_t width = 0;
         std::uint32_t height = 0;
     };
-    std::array<SDL_GPUShader*, 2> post_shaders_{}; // vertex, then fragment
-    // The sky's vertex shader, then its fragment shader for each sky_variant.
+    std::array<SDL_GPUShader*, 2> post_shaders_{};
     std::array<SDL_GPUShader*, 5> sky_shaders_{};
     std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>> post_pipelines_;
-    // The sky's pipelines, by target format and sky_variant.
     std::vector<std::tuple<SDL_GPUTextureFormat, std::uint32_t, SDL_GPUGraphicsPipeline*>>
         sky_pipelines_;
     PostTargets post_targets_;
-    // What the clustered renderer's post passes draw with: their shaders, a pipeline for each
-    // target format, the world's texture of half floats at the frame's size and glow's levels, made
-    // with the first frame that glows.
     struct ForwardTargets {
         SDL_GPUTexture* world = nullptr;
-        // Auto exposure's luminance textures, made with the first frame that uses it, and the
-        // measured brightness: whether it holds one yet, and the version it was measured for.
         std::vector<SDL_GPUTexture*> luminance;
         SDL_GPUTexture* brightness = nullptr;
         bool measured = false;
@@ -10480,14 +9787,11 @@ private:
         std::uint32_t width = 0;
         std::uint32_t height = 0;
     };
-    std::array<SDL_GPUShader*, 2> forward_shaders_{}; // vertex, then fragment
+    std::array<SDL_GPUShader*, 2> forward_shaders_{};
     std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>> forward_pipelines_;
     ForwardTargets forward_targets_;
-    // The textures the frame graph's transient resources take, by shape, from frame to frame, and
-    // what the last frame's graph did.
     detail::TransientPool<SDL_GPUTexture*> transient_pool_;
     detail::FrameGraphReport graph_report_;
-    // The normal-roughness prepass's normals and depth at the frame's size, for SSAO and SSR.
     struct PrepassTargets {
         SDL_GPUTexture* normals = nullptr;
         SDL_GPUTexture* depth = nullptr;
@@ -10495,34 +9799,23 @@ private:
         std::uint32_t height = 0;
     };
     PrepassTargets prepass_;
-    // SSAO's textures for the frame's size and settings: those ssao_plan sizes (null for those it
-    // doesn't draw).
-    SDL_GPUShader* normal_shader_ = nullptr;                     // the prepass's fragment stage
-    std::array<SDL_GPUGraphicsPipeline*, 3> normal_pipelines_{}; // by CullMode
-    // Subsurface scattering: the meshes' fragment stage and pipelines (by CullMode), the blur's
-    // shaders, and its pipelines and those adding its change to the world (its textures are the
-    // frame graph's).
+    SDL_GPUShader* normal_shader_ = nullptr;
+    std::array<SDL_GPUGraphicsPipeline*, 3> normal_pipelines_{};
     SDL_GPUShader* subsurface_mesh_shader_ = nullptr;
     std::array<SDL_GPUGraphicsPipeline*, 3> subsurface_mesh_pipelines_{};
     std::array<SDL_GPUShader*, 2> subsurface_shaders_{};
     std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>> subsurface_pipelines_;
     std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>>
         subsurface_add_pipelines_;
-    // Mesh blending: the slots pass's fragment stage and pipelines (by CullMode), the blend's
-    // shaders and its pipelines (its textures are the frame graph's).
     SDL_GPUShader* mesh_blend_id_shader_ = nullptr;
     std::array<SDL_GPUGraphicsPipeline*, 3> mesh_blend_id_pipelines_{};
     std::array<SDL_GPUShader*, 2> mesh_blend_shaders_{};
     std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>> mesh_blend_pipelines_;
-    // The vertex shader, then the fragment shader, or on Direct3D 12 one for each group of passes
-    // (kSsaoShaderGroups), and the pipelines for each.
     std::array<SDL_GPUShader*, 1 + kSsaoShaderGroups.size()> ssao_shaders_{};
     std::array<std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>>,
                kSsaoShaderGroups.size()>
         ssao_pipelines_;
     bool ssao_split_ = false;
-    // SSR's textures kept for the frame's size and settings: Hi-Z's and the reflections' levels
-    // copied into one texture each with mipmaps (the rest are the frame graph's).
     struct SsrTargets {
         SDL_GPUTexture* hiz_mips = nullptr;
         SDL_GPUTexture* color_mips = nullptr;
@@ -10530,39 +9823,34 @@ private:
         std::uint32_t height = 0;
         SsrSettings settings;
     };
-    std::array<SDL_GPUShader*, 2> ssr_shaders_{}; // vertex, then fragment
-    SDL_GPUShader* ssr_trace_shader_ = nullptr;   // the trace's fragment stage
+    std::array<SDL_GPUShader*, 2> ssr_shaders_{};
+    SDL_GPUShader* ssr_trace_shader_ = nullptr;
     std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>> ssr_pipelines_;
     SDL_GPUGraphicsPipeline* ssr_trace_pipeline_ = nullptr;
     SsrTargets ssr_targets_;
     std::vector<std::pair<TextureId, SsrHistory>> ssr_histories_;
-    std::array<SDL_GPUShader*, 2> motion_shaders_{}; // TAA's prepass's stages, instanced
-    std::array<SDL_GPUGraphicsPipeline*, 3> motion_pipelines_{}; // by CullMode
-    std::array<SDL_GPUShader*, 2> taa_shaders_{};                // vertex, then fragment
+    std::array<SDL_GPUShader*, 2> motion_shaders_{};
+    std::array<SDL_GPUGraphicsPipeline*, 3> motion_pipelines_{};
+    std::array<SDL_GPUShader*, 2> taa_shaders_{};
     std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>> taa_pipelines_;
     std::vector<std::pair<TextureId, TaaHistory>> taa_histories_;
-    // FSR 2's shaders and pipelines by Fsr2Pass, its reconstruct pass's pipeline, the textures a
-    // frame's passes draw into at sizes (the render size, then the display size) and targets'
-    // frames before.
     struct Fsr2Textures {
-        SDL_GPUTexture* color = nullptr;    // the world the sky and meshes draw into
-        SDL_GPUTexture* velocity = nullptr; // the prepass's motion vectors
+        SDL_GPUTexture* color = nullptr;
+        SDL_GPUTexture* velocity = nullptr;
         SDL_GPUTexture* luma_mip = nullptr;
         SDL_GPUTexture* dilated_depth = nullptr;
         SDL_GPUTexture* lock_luma = nullptr;
         SDL_GPUTexture* prepared = nullptr;
         SDL_GPUTexture* reactive = nullptr;
-        SDL_GPUTexture* new_locks = nullptr; // at the display size
-        // FSR 3's, whose locks are new_locks.
+        SDL_GPUTexture* new_locks = nullptr;
         SDL_GPUTexture* dilated_motion = nullptr;
         SDL_GPUTexture* farthest_depth = nullptr;
-        SDL_GPUTexture* farthest_half = nullptr; // at half the render size, as the next two
+        SDL_GPUTexture* farthest_half = nullptr;
         std::array<SDL_GPUTexture*, kFsr3ShadingLevels> levels{};
         SDL_GPUTexture* shading_change = nullptr;
         SDL_GPUTexture* masks = nullptr;
         SDL_GPUTexture* instability = nullptr;
         SDL_GPUBuffer* reconstructed = nullptr;
-        // MetalFX's or the game's temporal upscaler's output, at the display size.
         SDL_GPUTexture* scaled = nullptr;
         std::array<std::uint32_t, 4> sizes{};
         bool fsr3 = false;
@@ -10571,48 +9859,33 @@ private:
     std::array<std::array<SDL_GPUShader*, 2>, kFsr2Passes> fsr2_shaders_{};
     std::array<SDL_GPUGraphicsPipeline*, kFsr2Passes> fsr2_pipelines_{};
     SDL_GPUComputePipeline* fsr2_reconstruct_ = nullptr;
-    // FSR 3's shaders and pipelines by Fsr3Pass and its reconstruct pass's pipeline.
     std::array<std::array<SDL_GPUShader*, 2>, kFsr3Passes> fsr3_shaders_{};
     std::array<SDL_GPUGraphicsPipeline*, kFsr3Passes> fsr3_pipelines_{};
     SDL_GPUComputePipeline* fsr3_reconstruct_ = nullptr;
-    // The MetalFX scalers the device runs, and metalfx_spatial's scaler.
     MetalFxSupport metalfx_;
     MetalFxScalerPtr metalfx_spatial_scaler_;
-    // Volumetric fog: each target's frames, the passes' pipeline, the sky's shaders and pipelines,
-    // and the buffer the meshes bind in its place without it.
     std::vector<std::pair<TextureId, FogFrames>> fog_frames_;
     std::vector<std::pair<TextureId, SdfgiFrames>> sdfgi_frames_;
-    // Frame generation's pipeline, its draw pass's shaders and pipelines by format, and each
-    // target's frames.
     SDL_GPUComputePipeline* generation_pipeline_ = nullptr;
     std::array<SDL_GPUShader*, 2> generation_draw_shaders_{};
     std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>>
         generation_draw_pipelines_;
     std::vector<std::pair<TextureId, GenerationFrames>> generation_frames_;
     std::vector<std::pair<TextureId, DenoiserState>> denoiser_states_;
-    // Each target's frames for motion blur, and the motion vectors this frame's prepass drew for
-    // it (null when it drew none).
     std::vector<std::pair<TextureId, MotionBlurFrames>> motion_blur_frames_;
     SDL_GPUTexture* blur_motion_ = nullptr;
     SDL_GPUComputePipeline* fog_pipeline_ = nullptr;
-    // SDFGI's passes, its voxelization and the gather's stages (vertex, fragment) and pipeline.
     SDL_GPUComputePipeline* sdfgi_pipeline_ = nullptr;
     SDL_GPUComputePipeline* sdfgi_voxelize_pipeline_ = nullptr;
     std::array<SDL_GPUShader*, 2> sdfgi_gather_shaders_{};
     SDL_GPUGraphicsPipeline* sdfgi_gather_pipeline_ = nullptr;
     bool sdfgi_failure_logged_ = false;
-    // Skins, the skin_mesh calls waiting for the next frame, their joints and shape weights,
-    // the buffer those go in and the skinning pipeline.
     std::unordered_map<SkinId, GpuSkin> skins_;
     std::uint32_t next_skin_ = 1;
     std::vector<SkinJob> skin_jobs_;
     std::vector<std::uint32_t> skin_poses_;
     StorageBuffer skin_poses_buffer_;
-    // Culling the camera's mesh draws and drawing their runs (cull_meshes): their records, runs
-    // and order, what mesh_cull.hlsl writes for them (the runs' indirect arguments and lists),
-    // and each draw's Instance, which mesh_instanced.hlsl reads.
     SDL_GPUComputePipeline* cull_pipeline_ = nullptr;
-    // Texture graphs' passes, made at the first bake.
     SDL_GPUComputePipeline* graph_pipeline_ = nullptr;
     SDL_GPUComputePipeline* grains_pipeline_ = nullptr;
     StorageBuffer cull_records_;
@@ -10624,8 +9897,6 @@ private:
     SDL_GPUBuffer* no_fog_ = nullptr;
     Fsr2Textures fsr2_textures_;
     std::vector<std::pair<TextureId, Fsr2Frames>> fsr2_frames_;
-    // The radiance meshes are lit by: the raw cube the sky draws into and the one filtered from
-    // it, and what they hold (nullopt to draw them again).
     struct RadianceCubes {
         SDL_GPUTexture* raw = nullptr;
         SDL_GPUTexture* filtered = nullptr;
@@ -10633,15 +9904,13 @@ private:
         std::optional<RadianceKey> key;
     };
     RadianceCubes radiance_;
-    std::array<SDL_GPUShader*, 2> radiance_shaders_{}; // vertex, then fragment
-    // Drawing the sky into the raw cube, by sky_variant (no clouds), then filtering it.
+    std::array<SDL_GPUShader*, 2> radiance_shaders_{};
     std::array<SDL_GPUGraphicsPipeline*, 3> radiance_pipelines_{};
     SDL_GPUSampler* radiance_sampler_ = nullptr;
-    SDL_GPUTexture* no_radiance_ = nullptr; // bound when the frame's meshes have none
-    bool radiance_prepared_ = false;        // at the frame's first mesh draw
-    bool radiance_draws_ = false;           // whether end_frame draws the radiance again
+    SDL_GPUTexture* no_radiance_ = nullptr;
+    bool radiance_prepared_ = false;
+    bool radiance_draws_ = false;
 
-    // The frame being built. A skipped frame has no command buffer.
     bool in_frame_ = false;
     Frame frame_;
     SDL_GPUCommandBuffer* frame_commands_ = nullptr;
@@ -10649,20 +9918,18 @@ private:
     SDL_GPUTextureFormat frame_format_ = kTextureFormat;
     std::uint32_t frame_width_ = 0;
     std::uint32_t frame_height_ = 0;
-    // The size its sky and meshes draw at: FSR 2's render size, or the frame's.
     std::uint32_t scene_width_ = 0;
     std::uint32_t scene_height_ = 0;
     std::vector<Vertex2D> vertices_;
     std::vector<Batch> batches_;
-    // The frame's mesh draws, and what each binds.
     std::vector<MeshDraw> mesh_draws_;
     std::vector<MeshBatch> mesh_batches_;
-    std::uint32_t particle_vertices_ = 0;  // the particles' quads, after vertices_
-    VsyncMode vsync_ = VsyncMode::Enabled; // SDL's default present mode
+    std::uint32_t particle_vertices_ = 0;
+    VsyncMode vsync_ = VsyncMode::Enabled;
     Stats stats_;
 };
 
-} // namespace
+}
 
 Error sdl_error(std::string_view what) {
     return make_error(ErrorCode::PlatformFailure, std::string(what) + ": " + SDL_GetError());
@@ -10685,11 +9952,9 @@ Result<void> init_video() {
 
 namespace {
 
-// The shader formats the device has shaders in.
 constexpr SDL_GPUShaderFormat kShaderFormats =
     SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL | kHlslFormats;
 
-// SDL's name for a driver's backend, or null for "auto".
 const char* sdl_driver_name(const std::string& driver) {
     if (driver == "d3d12") {
         return "direct3d12";
@@ -10697,10 +9962,9 @@ const char* sdl_driver_name(const std::string& driver) {
     return driver == "auto" ? nullptr : driver.c_str();
 }
 
-} // namespace
+}
 
 bool gpu_backend_works(const std::string& driver) {
-    // SDL counts starts, so stopping after leaves video as it was.
     if (auto started = init_video(); !started) {
         return false;
     }
@@ -10709,9 +9973,6 @@ bool gpu_backend_works(const std::string& driver) {
     return works;
 }
 
-// SDL's device for options: on Vulkan, with ray queries where the GPU has them
-// (VulkanRayOptions), else as SDL makes it.
-// cmake/patches/sdl-openxr.cmake's SDL_SlashVulkanXrHooks, whose functions call options.xr's.
 struct SdlVulkanXrHooks {
     void* userdata = nullptr;
     int (*create_instance)(void* userdata, const void* create_info, void* get_instance_proc_addr,
@@ -10755,7 +10016,6 @@ SDL_GPUDevice* create_sdl_device(const DeviceOptions& options) {
                           sdl_driver_name(options.driver));
     SDL_GPUDevice* device = nullptr;
     if (options.xr != nullptr) {
-        // An OpenXR runtime's GPU, device or nothing: the headset shows only what it draws.
         SdlVulkanXrHooks hooks;
         if (options.xr->create_vulkan_instance) {
             hooks = sdl_xr_hooks(*options.xr);
@@ -10817,4 +10077,4 @@ Result<std::unique_ptr<RenderDevice>> create_gpu_device(const DeviceOptions& opt
     return std::unique_ptr<RenderDevice>(std::move(gpu));
 }
 
-} // namespace slash::render::detail
+}

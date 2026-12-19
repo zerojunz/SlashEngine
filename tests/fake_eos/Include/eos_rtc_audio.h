@@ -1,7 +1,5 @@
 #pragma once
 
-// Part of the fake EOS SDK (see eos_sdk.h): the RTC audio interface of a lobby's voice room. The
-// tests make members speak with fake_eos::speak and read back the mutes the glue asked for.
 
 #include "eos_rtc.h"
 #include "eos_sdk.h"
@@ -71,21 +69,18 @@ using EOS_RTCAudio_OnParticipantUpdatedCallback =
 
 namespace fake_eos {
 
-// What the fake RTC audio interface holds, beside fake_eos::state.
 struct Voice {
     std::vector<std::string>
-        calls; // "send <room> enabled|disabled", "receive <room> <user> on|off"
+        calls;
     std::uint64_t next_notification = 1;
     std::map<std::uint64_t,
              std::tuple<std::string, void*, EOS_RTCAudio_OnParticipantUpdatedCallback>>
-        participants; // by notification id: room, client data, callback
+        participants;
     std::deque<std::string> strings;
 };
 
 inline Voice voice;
 
-// A member starts or stops speaking in a room, as the tests make them; the glue hears it at the
-// next tick.
 inline void speak(const std::string& room, const std::string& user, bool speaking) {
     for (const auto& [id, entry] : voice.participants) {
         if (std::get<0>(entry) != room) {
@@ -101,10 +96,10 @@ inline void speak(const std::string& room, const std::string& user, bool speakin
     }
 }
 
-} // namespace fake_eos
+}
 
 template <typename Callback>
-void EOS_RTCAudio_UpdateSending(EOS_HRTCAudio /*audio*/,
+void EOS_RTCAudio_UpdateSending(EOS_HRTCAudio ,
                                 const EOS_RTCAudio_UpdateSendingOptions* options, void* client,
                                 Callback callback) {
     fake_eos::voice.calls.push_back(
@@ -118,7 +113,7 @@ void EOS_RTCAudio_UpdateSending(EOS_HRTCAudio /*audio*/,
 }
 
 template <typename Callback>
-void EOS_RTCAudio_UpdateReceiving(EOS_HRTCAudio /*audio*/,
+void EOS_RTCAudio_UpdateReceiving(EOS_HRTCAudio ,
                                   const EOS_RTCAudio_UpdateReceivingOptions* options, void* client,
                                   Callback callback) {
     fake_eos::voice.calls.push_back(std::string("receive ") + options->RoomName + " " +
@@ -133,13 +128,13 @@ void EOS_RTCAudio_UpdateReceiving(EOS_HRTCAudio /*audio*/,
 }
 
 inline std::uint64_t EOS_RTCAudio_AddNotifyParticipantUpdated(
-    EOS_HRTCAudio /*audio*/, const EOS_RTCAudio_AddNotifyParticipantUpdatedOptions* o, void* client,
+    EOS_HRTCAudio , const EOS_RTCAudio_AddNotifyParticipantUpdatedOptions* o, void* client,
     EOS_RTCAudio_OnParticipantUpdatedCallback callback) {
     const std::uint64_t id = fake_eos::voice.next_notification++;
     fake_eos::voice.participants[id] = {o->RoomName, client, callback};
     return id;
 }
 
-inline void EOS_RTCAudio_RemoveNotifyParticipantUpdated(EOS_HRTCAudio /*audio*/, std::uint64_t id) {
+inline void EOS_RTCAudio_RemoveNotifyParticipantUpdated(EOS_HRTCAudio , std::uint64_t id) {
     fake_eos::voice.participants.erase(id);
 }

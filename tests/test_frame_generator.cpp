@@ -1,6 +1,3 @@
-// A game's frame generator (frame_generator.hpp): the registry, choosing one, the devices handing
-// it a frame's textures (RenderDevice::generate_frames), and the canvas renderer showing as many
-// frames as it makes before each drawn one.
 
 #include "devices.hpp"
 
@@ -40,7 +37,6 @@ using render::TextureId;
 
 namespace {
 
-// What the test generator was given for a call.
 struct Seen {
     render::Backend backend = render::Backend::Null;
     bool commands = false;
@@ -56,8 +52,6 @@ struct Seen {
     render::Mat4 projection{};
 };
 
-// Records each call, then fills output i with the gray (i + 1) / 4 on the software device, or
-// fails when told to.
 struct Recorder {
     std::vector<Seen> calls;
     bool fail = false;
@@ -103,7 +97,6 @@ private:
     Recorder* recorder_;
 };
 
-// Adds "test_generator", which makes up to max_frames frames, for the test's length.
 struct Added {
     Recorder recorder;
 
@@ -128,7 +121,6 @@ struct Added {
     ~Added() { render::clear_added_frame_generators(); }
 };
 
-// A square facing +Z, one unit across.
 std::vector<render::Vertex3D> square() {
     const auto corner = [](float cx, float cy) {
         return render::Vertex3D{.position = {cx * 0.5F, cy * 0.5F, 0.0F},
@@ -150,7 +142,6 @@ render::Scene3D square_scene(std::string generator) {
     return scene;
 }
 
-// Draws the square at x into target, its frame keeping its prepass for generator.
 void draw_square(render::RenderDevice& device, TextureId target, render::MeshId mesh, float x,
                  const std::string& generator) {
     REQUIRE(device
@@ -164,7 +155,6 @@ void draw_square(render::RenderDevice& device, TextureId target, render::MeshId 
     REQUIRE(device.end_frame().ok());
 }
 
-// A 32x32 2D world with a frame generator in its settings.
 struct Scene2D {
     asset::Assets assets{asset::FileSource{
         .read = [](std::string_view) -> slash::Result<std::string> {
@@ -190,7 +180,7 @@ struct Scene2D {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("Games add frame generators by name") {
     render::clear_added_frame_generators();
@@ -224,7 +214,7 @@ TEST_CASE("A frame generator is chosen where it runs, else the engine's own") {
         const render::FrameGeneratorChoice chosen =
             render::choose_frame_generator("test_generator", 3, *software);
         CHECK(chosen.name == "test_generator");
-        CHECK(chosen.frames == 2); // at most its max_frames
+        CHECK(chosen.frames == 2);
         CHECK(render::choose_frame_generator("test_generator", 0, *software).frames == 1);
         CHECK(render::choose_frame_generator("test_generator", 3, *null).name.empty());
         CHECK(render::choose_frame_generator("fsr3", 3, *software).name.empty());
@@ -262,12 +252,11 @@ TEST_CASE("The software device hands a frame generator the frame, its depth and 
     CHECK(first.color);
     CHECK(first.depth_values == 32 * 32);
     CHECK(first.motion_values == 32 * 32 * 2);
-    CHECK(first.depth_center > 0.0F); // the square
+    CHECK(first.depth_center > 0.0F);
     CHECK(first.depth_corner == 0.0F);
     CHECK(first.outputs == 3);
     CHECK(first.reset);
     CHECK(first.projection == square_scene("").projection);
-    // Each output holds what the generator wrote, as 8 bits a channel.
     for (std::size_t i = 0; i < into.size(); ++i) {
         auto image = device->read_texture(into[i]);
         REQUIRE(image.ok());
@@ -275,7 +264,6 @@ TEST_CASE("The software device hands a frame generator the frame, its depth and 
               static_cast<int>(std::lround(static_cast<double>(i + 1) / 4.0 * 255.0)));
     }
 
-    // The next frame follows on; one made with no 3D has no depth or motion.
     draw_square(*device, target.value(), mesh.value(), 0.25F, "test_generator");
     REQUIRE(device->generate_frames(target.value(), into, "test_generator").ok());
     CHECK_FALSE(added.recorder.calls.back().reset);
@@ -286,7 +274,6 @@ TEST_CASE("The software device hands a frame generator the frame, its depth and 
     CHECK_FALSE(added.recorder.calls.back().reset);
     CHECK(added.recorder.calls.back().depth_values == 0);
     CHECK(added.recorder.calls.back().motion_values == 0);
-    // A frame skipped between starts it over.
     REQUIRE(device->begin_frame({.target = target.value(), .clear = {}}).ok());
     REQUIRE(device->end_frame().ok());
     REQUIRE(device->begin_frame({.target = target.value(), .clear = {}}).ok());
@@ -295,13 +282,12 @@ TEST_CASE("The software device hands a frame generator the frame, its depth and 
     CHECK(added.recorder.calls.back().reset);
     CHECK(added.recorder.made == 1);
 
-    // What it can't do is refused, and its failures returned.
     const std::size_t calls = added.recorder.calls.size();
     CHECK_FALSE(device->generate_frames(target.value(), into, "missing").ok());
     CHECK_FALSE(device->generate_frames(target.value(), {}, "test_generator").ok());
     const std::array<TextureId, 1> itself{target.value()};
     CHECK_FALSE(device->generate_frames(target.value(), itself, "test_generator").ok());
-    CHECK_FALSE(device->generate_frames(target.value(), into, "").ok()); // the engine's makes 1
+    CHECK_FALSE(device->generate_frames(target.value(), into, "").ok());
     CHECK(device->generate_frames(target.value(), std::span(into).first(1), "").ok());
     CHECK(added.recorder.calls.size() == calls);
     added.recorder.fail = true;
@@ -386,7 +372,6 @@ TEST_CASE("The canvas renderer shows each frame a frame generator makes before t
     CHECK_FALSE(added.recorder.calls[1].reset);
     CHECK(added.recorder.calls[1].outputs == 3);
 
-    // Without the generator, the engine's own makes one.
     render::clear_added_frame_generators();
     parts.clear();
     REQUIRE(renderer.draw(scene.world, options).ok());

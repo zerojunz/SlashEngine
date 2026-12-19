@@ -1,5 +1,3 @@
-// .bus_layout.json files.
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "slash/audio/audio.hpp"
 #include "slash/audio/effects.hpp"
@@ -33,7 +31,7 @@ std::string unknown_bus(std::string_view name, const std::vector<std::string>& c
     return message;
 }
 
-} // namespace
+}
 
 BusLayout default_bus_layout() {
     BusLayout layout;
@@ -116,7 +114,6 @@ std::vector<json::ValidationError> validate_bus_layout(const json::Value& doc) {
         }
         names.push_back(name);
     }
-    // A compressor's sidechain may name any bus.
     for (std::size_t i = 0; i < buses.size(); ++i) {
         const json::Value* effects = buses[i].find("effects");
         if (effects == nullptr) {
@@ -184,4 +181,4 @@ Result<BusLayout> parse_bus_layout(const json::Value& doc) {
     return layout;
 }
 
-} // namespace slash::audio
+}

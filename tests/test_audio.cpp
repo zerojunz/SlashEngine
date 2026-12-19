@@ -49,13 +49,11 @@ bool contains(std::string_view text, std::string_view part) {
     return text.find(part) != std::string_view::npos;
 }
 
-// A .wav file of the same frame over and over, which every resampler plays back unchanged.
 std::string steady_wav(int frames, Frame value, int rate = kRate) {
     const std::vector<Frame> samples(static_cast<std::size_t>(frames), value);
     return audio::encode_wav(samples, rate);
 }
 
-// A PCM .wav file of any channel count and sample size, little-endian as the format is.
 std::string pcm_wav(int channels, int bits, int rate, const std::vector<std::int32_t>& samples) {
     std::string out;
     const auto put = [&](std::uint32_t value, int bytes) {
@@ -105,11 +103,10 @@ float half_db() {
     return audio::linear_to_db(0.5F);
 }
 
-// Effects outside a server: the mix rate, and a bus buffer of silence for sidechains.
 class TestContext final : public audio::MixContext {
 public:
     [[nodiscard]] int mix_rate() const override { return kRate; }
-    [[nodiscard]] Frame* bus_buffer(std::string_view /*bus*/, int /*channel*/) override {
+    [[nodiscard]] Frame* bus_buffer(std::string_view , int ) override {
         return silence_.data();
     }
 
@@ -127,7 +124,6 @@ std::unique_ptr<audio::EffectInstance> effect(audio::MixContext& context, std::s
     return std::move(made).value();
 }
 
-// Runs an effect over a sound, one mix step at a time.
 std::vector<Frame> run(audio::EffectInstance& instance, const std::vector<Frame>& in) {
     constexpr int kStep = audio::Server::kMixStep;
     std::vector<Frame> out(in.size());
@@ -165,7 +161,6 @@ float peak(std::span<const Frame> frames) {
     return most;
 }
 
-// Files in memory; editing one gives it a new stamp, so poll() reloads it.
 struct MemoryFiles {
     std::map<std::string, std::string, std::less<>> files;
     std::map<std::string, std::int64_t, std::less<>> edits;
@@ -196,13 +191,12 @@ struct MemoryFiles {
     }
 };
 
-// A world with audio installed, what it played and the events it emitted.
 struct Sounds {
     MemoryFiles files;
     asset::Assets assets{files.source()};
     world::ComponentRegistry components;
     world::World world{components};
-    std::vector<Frame> heard; // interleaved by speaker pair in surround
+    std::vector<Frame> heard;
     int pairs = 1;
     std::vector<world::Event> events;
 
@@ -243,7 +237,6 @@ struct Sounds {
             events, [&](const world::Event& event) { return event.kind == kind; }));
     }
 
-    // The last frame heard, or in surround a speaker pair of it.
     [[nodiscard]] Frame last(int pair = -1) const {
         if (heard.size() < static_cast<std::size_t>(pairs)) {
             return {};
@@ -253,7 +246,7 @@ struct Sounds {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("decibels turn into gains and back") {
     CHECK(audio::db_to_linear(0.0F) == doctest::Approx(1.0F));
@@ -269,7 +262,6 @@ TEST_CASE("sound files decode: .wav files now, .ogg and .mp3 files as they play"
     CHECK_FALSE(audio::is_sound_path("sfx/jump.audio.json"));
     CHECK_FALSE(audio::is_sound_path("sfx/jump.flac"));
 
-    // encode_wav writes 16-bit stereo, which decodes to the frames it was given.
     auto stereo = audio::decode_sound(steady_wav(100, {0.5F, -0.25F}, 22050), "a.wav");
     REQUIRE(stereo.ok());
     CHECK(stereo.value().format == audio::Sound::Format::Wav);
@@ -281,7 +273,6 @@ TEST_CASE("sound files decode: .wav files now, .ogg and .mp3 files as they play"
     CHECK(stereo.value().samples[0] == doctest::Approx(0.5F).epsilon(0.0001));
     CHECK(stereo.value().samples[1] == doctest::Approx(-0.25F).epsilon(0.0001));
 
-    // Mono, 8-bit (unsigned, 128 is silence) and 24-bit files decode too.
     auto mono = audio::decode_sound(pcm_wav(1, 8, 8000, {192, 64, 128}), "b.wav");
     REQUIRE(mono.ok());
     CHECK(mono.value().channels == 1);
@@ -295,7 +286,6 @@ TEST_CASE("sound files decode: .wav files now, .ogg and .mp3 files as they play"
     CHECK(deep.value().samples[0] == doctest::Approx(0.5F));
     CHECK(deep.value().samples[1] == doctest::Approx(-0.5F));
 
-    // Errors name the file and what is wrong with it.
     const auto bad = audio::decode_sound("not a wave", "sfx/bad.wav");
     REQUIRE_FALSE(bad.ok());
     CHECK(bad.error().message == "\"sfx/bad.wav\" is not a valid WAV file");
@@ -388,7 +378,6 @@ TEST_CASE(".audio.json files play music: playlists, synchronized streams and cli
         REQUIRE_FALSE(found.empty());
         return found.front();
     };
-    // Members only some kinds take.
     CHECK(first(R"({"format": 1, "source": "a.wav", "shuffle": true})").message ==
           "only a playlist takes this");
     CHECK(first(R"({"format": 1, "streams": [{"stream": "a.wav"}], "loop": true})").message ==
@@ -399,7 +388,6 @@ TEST_CASE(".audio.json files play music: playlists, synchronized streams and cli
           "/playlist/0/weight");
     CHECK(first(R"({"format": 1, "synchronized": [{"stream": "a.png"}]})").path ==
           "/synchronized/0/stream");
-    // Clips are named, and every name must be a clip.
     const auto unknown = first(R"({"format": 1, "clips": [{"name": "explore", "stream": "a.ogg"}],
         "transitions": [{"to": "explor"}]})");
     CHECK(unknown.path == "/transitions/0/to");
@@ -410,7 +398,6 @@ TEST_CASE(".audio.json files play music: playlists, synchronized streams and cli
     CHECK(first(R"({"format": 1, "clips": [{"name": "a", "stream": "a.ogg"},
         {"name": "a", "stream": "b.ogg"}]})")
               .message == "clip 0 already has this name");
-    // A transition for every pair of clips fits, past the 63 clips' count.
     json::Value many = json::parse(R"({"format": 1, "clips": [], "transitions": []})").value();
     for (int i = 0; i < 9; ++i) {
         json::Value clip;
@@ -454,7 +441,6 @@ TEST_CASE(".audio.json files play music: playlists, synchronized streams and cli
     CHECK(file.transitions[0].fade_beats == 2.0F);
     CHECK(file.transitions[0].filler_clip == 2);
     CHECK(file.transitions[1].hold_previous);
-    // A playlist loops unless told not to.
     auto playlist = audio::parse_stream_file(parse(R"({"format": 1, "playlist": [
         {"stream": "a.wav"}]})"));
     REQUIRE(playlist.ok());
@@ -464,9 +450,8 @@ TEST_CASE(".audio.json files play music: playlists, synchronized streams and cli
 }
 
 TEST_CASE("a playlist plays its streams in turn, each for its beats or its length") {
-    // Each sound plays two frames late, for the cubic history its resampler keeps.
     audio::StreamFile beats;
-    beats.bpm = 600; // a beat is a tenth of a second
+    beats.bpm = 600;
     beats.beat_count = 1;
     audio::StreamFile settings;
     settings.loop = false;
@@ -481,17 +466,12 @@ TEST_CASE("a playlist plays its streams in turn, each for its beats or its lengt
     playback->start(0.0);
     std::vector<Frame> out(static_cast<std::size_t>(kRate / 2));
     const int mixed = playback->mix(out.data(), 1.0F, static_cast<int>(out.size()));
-    // The first sound for its one beat, though it is a second long...
     check_frame(out[2000], 0.5F, 0.5F);
-    // ...then the second, as the first fades out under it over a hundredth of a second.
     CHECK(out[4500].left > 0.25F);
     CHECK(out[4500].left < 0.75F);
     check_frame(out[6000], 0.25F, 0.25F);
-    // It doesn't loop, so it ends after both: a frame past 8820, counting each stream's
-    // time down a frame at a time.
     CHECK(mixed == 8821);
     CHECK_FALSE(playback->is_playing());
-    // Each stream starting is a clip change, named by its path.
     std::vector<audio::ClipChange> changes;
     playback->take_clip_changes(changes);
     REQUIRE(changes.size() == 2);
@@ -505,7 +485,6 @@ TEST_CASE("a playlist plays its streams in turn, each for its beats or its lengt
     playback->take_clip_changes(changes);
     CHECK(changes.empty());
 
-    // Looping, it starts over and counts the loop.
     settings.loop = true;
     const auto looping = audio::playlist_stream(
         {steady_stream(kRate / 10, {0.5F, 0.5F}), steady_stream(kRate / 10, {0.25F, 0.25F})},
@@ -534,10 +513,9 @@ TEST_CASE("a synchronized stream plays its layers together, each at its volume")
     CHECK(playback->mix(out.data(), 1.0F, 1024) == 1024);
     check_frame(out[500], 0.625F, 0.625F);
 
-    // A player's parameter changes a layer's volume, ramping over the next 128 frames.
     CHECK(playback->parameter("stream_1_volume_db").as_double() == doctest::Approx(half_db()));
     playback->set_parameter("stream_1_volume_db", json::Value(0.0));
-    playback->set_parameter("stream_7_volume_db", json::Value(0.0)); // no such layer
+    playback->set_parameter("stream_7_volume_db", json::Value(0.0));
     playback->set_parameter("volume_db", json::Value(-80.0));
     CHECK(playback->parameter("stream_7_volume_db").is_null());
     CHECK(playback->mix(out.data(), 1.0F, 1024) == 1024);
@@ -545,26 +523,20 @@ TEST_CASE("a synchronized stream plays its layers together, each at its volume")
     CHECK(out[0].left < 0.64F);
     check_frame(out[127], 0.75F, 0.75F);
     check_frame(out[1000], 0.75F, 0.75F);
-    // Once the shorter layer ends, the other plays on alone, and the whole ends with the last.
     std::vector<Frame> rest(static_cast<std::size_t>(kRate));
     CHECK(playback->mix(rest.data(), 1.0F, kRate) == kRate);
     check_frame(rest[30000], 0.5F, 0.5F);
     check_frame(rest[43000], 0.0F, 0.0F);
-    // The first call that finds no layer playing still returns its frames, silent.
     CHECK(playback->mix(rest.data(), 1.0F, 128) == 128);
     CHECK_FALSE(playback->is_playing());
     CHECK(playback->mix(rest.data(), 1.0F, 128) == 0);
 }
 
 TEST_CASE("interactive music switches clips as its transitions say") {
-    // Clips by index: a and b are steady sounds, a with a beat every tenth of a second; sting is
-    // short and goes on to b; solo is short and goes on to back, which returns to the clip a
-    // hold_previous transition left; ring is short and returns there itself.
     audio::StreamFile beats;
     beats.bpm = 600;
     beats.loop_mode = audio::LoopMode::Forward;
     audio::StreamFile settings;
-    // The streams are given below, so the clips name none.
     const auto clip = [](std::string name, audio::AutoAdvance advance = {}, int next = -1) {
         audio::StreamFile::Clip made;
         made.name = std::move(name);
@@ -607,8 +579,6 @@ TEST_CASE("interactive music switches clips as its transitions say") {
         out.resize(static_cast<std::size_t>(frames));
         REQUIRE(playback->mix(out.data(), 1.0F, frames) == frames);
     };
-    // The clips started since the last look, as "from>clip", the transitions entry, whether it
-    // came by itself and the frames it waited.
     const auto changes = [&] {
         std::vector<audio::ClipChange> taken;
         playback->take_clip_changes(taken);
@@ -627,26 +597,21 @@ TEST_CASE("interactive music switches clips as its transitions say") {
     CHECK(playback->parameter("switch_to_clip") == json::Value("a"));
     check_frame(out[1000], 0.5F, 0.5F);
 
-    // A switch to b waits for a's next beat, at frame 4410; it names b at once.
     playback->set_parameter("switch_to_clip", json::Value("b"));
     CHECK(playback->parameter("switch_to_clip") == json::Value("b"));
     mix_frames(2048);
     CHECK(playback->clip() == "a");
     CHECK(playback->parameter("switch_to_clip") == json::Value("b"));
-    check_frame(out[2000], 0.5F, 0.5F); // frame 4096
+    check_frame(out[2000], 0.5F, 0.5F);
     mix_frames(2048);
     CHECK(playback->clip() == "b");
-    check_frame(out[1000], 0.25F, 0.25F); // frame 5144
-    // Asked at frame 2048, it started on the beat: at 4282, since a sound's position counts the
-    // 128 frames it has read ahead.
+    check_frame(out[1000], 0.25F, 0.25F);
     CHECK(changes() == std::vector<std::string>{"a>b #0 2234"});
-    // Asking for the clip it plays changes nothing.
     playback->set_parameter("switch_to_clip", json::Value("b"));
     playback->set_parameter("switch_to_clip", json::Value("nothing"));
     mix_frames(2048);
     check_frame(out[2000], 0.25F, 0.25F);
 
-    // The sting plays at once, then goes on to b at its end.
     playback->set_parameter("switch_to_clip", json::Value("sting"));
     mix_frames(2048);
     CHECK(playback->clip() == "sting");
@@ -657,7 +622,6 @@ TEST_CASE("interactive music switches clips as its transitions say") {
     check_frame(out[4000], 0.25F, 0.25F);
     CHECK(changes() == std::vector<std::string>{"b>sting #3 0", "sting>b #3 auto 4281"});
 
-    // From b to solo holds b; solo goes on to back, and at back's end the music returns to b.
     playback->set_parameter("switch_to_clip", json::Value("solo"));
     mix_frames(2048);
     CHECK(playback->clip() == "solo");
@@ -672,7 +636,6 @@ TEST_CASE("interactive music switches clips as its transitions say") {
     CHECK(changes() ==
           std::vector<std::string>{"b>solo #1 0", "solo>back #3 auto 4281", "back>b #3 auto 4538"});
 
-    // A hold straight into a clip that returns to it: ring plays, then b again.
     playback->set_parameter("switch_to_clip", json::Value("ring"));
     mix_frames(2048);
     CHECK(playback->clip() == "ring");
@@ -684,7 +647,6 @@ TEST_CASE("interactive music switches clips as its transitions say") {
 }
 
 TEST_CASE("interactive music says which clips started, a transition's filler among them") {
-    // a beats every tenth of a second; going to b plays fill, a twentieth of a second, between.
     audio::StreamFile beats;
     beats.bpm = 600;
     beats.loop_mode = audio::LoopMode::Forward;
@@ -715,8 +677,6 @@ TEST_CASE("interactive music says which clips started, a transition's filler amo
     playback->take_clip_changes(changes);
     REQUIRE(changes.size() == 3);
     CHECK(changes[0].clip == "a");
-    // Asked at frame 1024: fill on a's beat at 4410, b once fill's 2205 frames have played, each
-    // less the frames read ahead.
     CHECK(changes[1].clip == "fill");
     CHECK(changes[1].from == "a");
     CHECK(changes[1].filler);
@@ -744,7 +704,6 @@ TEST_CASE("a player's parameters reach its playbacks, and switch_to_clip follows
     sounds.step();
     CHECK(sounds.player("music")->clip == "calm");
     check_frame(sounds.last(), 0.5F, 0.5F);
-    // Each clip the music starts is a clip_changed event from the player.
     const auto clip_changes = [&] {
         std::vector<std::string> out;
         for (const world::Event& event : sounds.events) {
@@ -763,13 +722,11 @@ TEST_CASE("a player's parameters reach its playbacks, and switch_to_clip follows
     sounds.step();
     CHECK(sounds.player("music")->clip == "fight");
     check_frame(sounds.last(), 0.25F, 0.25F);
-    // Fight lasts a tenth of a second, then goes back to calm, and the parameter follows.
     sounds.step(8);
     CHECK(sounds.player("music")->clip == "calm");
     CHECK(sounds.world.ecs().get<world::SoundPlayer>(music).parameters.at("switch_to_clip") ==
           json::Value("calm"));
     check_frame(sounds.last(), 0.5F, 0.5F);
-    // So asking for fight again plays it again.
     sounds.world.ecs().get<world::SoundPlayer>(music).parameters["switch_to_clip"] =
         json::Value("fight");
     sounds.step();
@@ -783,13 +740,11 @@ TEST_CASE("a player's parameters reach its playbacks, and switch_to_clip follows
               R"(music {"clip":"fight","component":"SoundPlayer","from":"calm",)"
               R"("transition":0})",
           });
-    // Music that stops says so: no clip, and the one it played.
     sounds.world.ecs().get<world::SoundPlayer>(music).playing = false;
     sounds.step();
     CHECK(clip_changes() == std::vector<std::string>{
                                 R"(music {"clip":"","component":"SoundPlayer","from":"fight"})"});
 
-    // A voice that starts later gets the parameters it was given before it plays.
     sounds.files.write("music/layers.audio.json", R"({"format": 1, "synchronized": [
         {"stream": "music/a.wav"}, {"stream": "music/a.wav", "volume_db": -80}]})");
     sounds.add("layers", "SoundPlayer",
@@ -844,8 +799,6 @@ TEST_CASE("a generator plays the frames a game pushes, and counts the mixes that
     audio::GeneratorPlayback* generator = playback->generator();
     REQUIRE(generator != nullptr);
     CHECK(playback->polyphonic() == nullptr);
-    // Half a second at 44100 Hz rounds up to 32768 frames, one of which the ring buffer
-    // always keeps free.
     CHECK(generator->frames_available() == 32767);
     playback->start(0.0);
     std::vector<Frame> pushed(300);
@@ -858,25 +811,20 @@ TEST_CASE("a generator plays the frames a game pushes, and counts the mixes that
     CHECK(generator->frames_available() == 32467);
     CHECK(generator->can_push_buffer(32467));
     CHECK_FALSE(generator->can_push_buffer(32468));
-    // Frames that don't all fit aren't added.
     CHECK_FALSE(generator->push_buffer(std::vector<Frame>(32468)));
     CHECK(generator->frames_available() == 32467);
 
     std::vector<Frame> out(1024);
     CHECK(playback->mix(out.data(), 1.0F, 1024) == 1024);
-    // At the mix rate, the resampler hands the frames through unchanged, 130 frames late: its
-    // 128-frame buffer and two frames of cubic history.
     check_frame(out[129], 0.0F, 0.0F);
     for (std::size_t i = 0; i < pushed.size(); ++i) {
         check_frame(out[130 + i], pushed[i].left, pushed[i].right);
     }
     check_frame(out[430], 0.0F, 0.0F);
-    // It read 128 frames eight times: the first two found frames, the others ran out.
     CHECK(generator->skips() == 6);
     CHECK(generator->frames_available() == 32767);
     CHECK(playback->position() == doctest::Approx(1024.0 / kRate));
 
-    // The buffer clears only once the generator stopped.
     CHECK(generator->push_buffer(std::vector<Frame>(10, {0.5F, 0.5F})));
     generator->clear_buffer();
     CHECK(generator->frames_available() == 32757);
@@ -884,10 +832,8 @@ TEST_CASE("a generator plays the frames a game pushes, and counts the mixes that
     CHECK_FALSE(playback->is_playing());
     generator->clear_buffer();
     CHECK(generator->frames_available() == 32767);
-    // Stopped, it ends at its next read.
     CHECK(playback->mix(out.data(), 1.0F, 256) == 128);
 
-    // Its own rate sizes the buffer, or the mix rate's with mix_rate_mode "output".
     settings.mix_rate = 22050.0F;
     settings.buffer_length = 0.25F;
     CHECK(
@@ -917,7 +863,6 @@ TEST_CASE("a polyphonic stream plays streams a game starts, each at its own volu
     const auto beep = steady_stream(kRate / 100, {0.25F, 0.25F});
     const Id first = polyphonic->play_stream(loud, 0.0, -6.0206F, 1.0F);
     const Id second = polyphonic->play_stream(beep, 0.0, 0.0F, 1.0F);
-    // The IDs hold the slot in the high 32 bits and a count in the low ones.
     CHECK(first == 1);
     CHECK(second == ((Id{1} << 32U) | 2));
     CHECK(polyphonic->play_stream(loud, 0.0, 0.0F, 1.0F) == audio::PolyphonicPlayback::kInvalidId);
@@ -927,19 +872,15 @@ TEST_CASE("a polyphonic stream plays streams a game starts, each at its own volu
     CHECK_FALSE(polyphonic->is_stream_playing(audio::PolyphonicPlayback::kInvalidId));
 
     std::vector<Frame> out(512);
-    // A polyphonic stream plays until it is stopped, whatever its streams do.
     CHECK(playback->mix(out.data(), 1.0F, 512) == 512);
     check_frame(out[100], 0.5F, 0.5F);
-    // The beep's 441 frames ended, and its slot is free.
     check_frame(out[480], 0.25F, 0.25F);
     CHECK_FALSE(polyphonic->is_stream_playing(second));
     CHECK(polyphonic->streams_playing() == 1);
 
-    // A new volume applies at the next mix.
     polyphonic->set_stream_volume(first, 0.0F);
     playback->mix(out.data(), 1.0F, 512);
     check_frame(out[0], 0.5F, 0.5F);
-    // A stop fades out over the next mix, then frees the slot.
     polyphonic->stop_stream(first);
     CHECK(polyphonic->is_stream_playing(first));
     playback->mix(out.data(), 1.0F, 512);
@@ -948,7 +889,6 @@ TEST_CASE("a polyphonic stream plays streams a game starts, each at its own volu
     CHECK(out[511].left < 0.01F);
     CHECK_FALSE(polyphonic->is_stream_playing(first));
     CHECK(polyphonic->streams_playing() == 0);
-    // A stream stopped before it played never plays.
     const Id third = polyphonic->play_stream(beep, 0.0, 0.0F, 1.0F);
     CHECK(third == 3);
     polyphonic->stop_stream(third);
@@ -956,13 +896,11 @@ TEST_CASE("a polyphonic stream plays streams a game starts, each at its own volu
     check_frame(out[100], 0.0F, 0.0F);
     CHECK(polyphonic->streams_playing() == 0);
 
-    // A faster pitch scale plays a stream through sooner.
     const Id fast = polyphonic->play_stream(beep, 0.0, 0.0F, 1.0F);
     polyphonic->set_stream_pitch_scale(fast, 2.0F);
     playback->mix(out.data(), 1.0F, 512);
     check_frame(out[200], 0.25F, 0.25F);
     check_frame(out[300], 0.0F, 0.0F);
-    // Stopping the playback drops every stream.
     CHECK(polyphonic->play_stream(loud, 0.0, 0.0F, 1.0F) != audio::PolyphonicPlayback::kInvalidId);
     playback->stop();
     CHECK(polyphonic->streams_playing() == 0);
@@ -978,9 +916,8 @@ TEST_CASE("a game pushes frames to a generator player and plays streams on a pol
     const entt::entity synth =
         sounds.add("synth", "SoundPlayer",
                    R"({"stream": "audio/synth.audio.json", "autoplay": true, "max_polyphony": 3})");
-    // A gameplay system keeps the generator full.
     bool pushing = true;
-    sounds.world.add_system("synth", [&](world::World& w, double /*seconds*/) {
+    sounds.world.add_system("synth", [&](world::World& w, double ) {
         audio::Playback* playback = audio::stream_playback(w, synth);
         if (!pushing || playback == nullptr) {
             return;
@@ -991,8 +928,6 @@ TEST_CASE("a game pushes frames to a generator player and plays streams on a pol
         }
     });
     CHECK(audio::stream_playback(sounds.world, synth) == nullptr);
-    // The voice starts when the audio system runs, after the gameplay systems, so it runs out
-    // of frames in its first tick.
     sounds.step();
     CHECK(audio::stream_playback(sounds.world, synth) != nullptr);
     sounds.step(2);
@@ -1005,18 +940,15 @@ TEST_CASE("a game pushes frames to a generator player and plays streams on a pol
     CHECK(info->generator->frames_available < 8191);
     CHECK_FALSE(info->polyphonic.has_value());
 
-    // play() starts a generator over rather than adding a voice, as it is monophonic.
     audio::play(sounds.world, synth);
     sounds.step();
     CHECK(sounds.player("synth")->voices == 1);
-    // When the game stops pushing, the mixes run out: silence, counted as skips.
     pushing = false;
     sounds.step(20);
     check_frame(sounds.last(), 0.0F, 0.0F);
     CHECK(sounds.player("synth")->generator->skips > 0);
     CHECK(sounds.player("synth")->generator->frames_available == 8191);
 
-    // play_stream starts the player, then the streams on it.
     const entt::entity sfx =
         sounds.add("sfx", "SoundPlayer", R"({"stream": "audio/sfx.audio.json"})");
     REQUIRE(audio::play_stream(sounds.world, sfx, "audio/hit.wav", 0.0, -6.0206F).ok());
@@ -1028,7 +960,6 @@ TEST_CASE("a game pushes frames to a generator player and plays streams on a pol
     CHECK(info->polyphonic->playing == 2);
     CHECK(info->polyphonic->polyphony == 4);
     check_frame(sounds.last(), 0.375F, 0.375F);
-    // The hits end, and the player plays on, silent, for the next ones.
     sounds.step(10);
     CHECK(sounds.player("sfx")->polyphonic->playing == 0);
     CHECK(sounds.player("sfx")->voices == 1);
@@ -1056,14 +987,12 @@ TEST_CASE("animations' audio tracks play streams on a voice of the player's own,
     REQUIRE(played.ok());
     const std::int64_t line = played.value().id;
     CHECK(played.value().length == doctest::Approx(0.5));
-    // It plays from the next mix, a lookahead late, mixed with the player's own stream.
     CHECK(sound->playing(sounds.world, line));
     sounds.step(2);
     check_frame(sounds.last(), 0.375F, 0.375F);
     auto info = sounds.player("speaker");
     CHECK(info->voices == 1);
     CHECK(info->track_streams == 1);
-    // Its volume changes, and stopping it leaves the player's stream.
     sound->set_volume(sounds.world, line, -6.0206F);
     sounds.step();
     check_frame(sounds.last(), 0.25F, 0.25F);
@@ -1074,8 +1003,6 @@ TEST_CASE("animations' audio tracks play streams on a voice of the player's own,
     CHECK(sounds.player("speaker")->track_streams == 0);
     CHECK(sounds.world.ecs().get<world::SoundPlayer>(speaker).playing);
 
-    // A stream that ends stops playing; one stopped before it starts never does; a restored
-    // snapshot takes back one asked for after it was saved.
     played = sound->play(sounds.world, speaker, "line.wav", 0.4, 32);
     REQUIRE(played.ok());
     sounds.step(10);
@@ -1091,8 +1018,6 @@ TEST_CASE("animations' audio tracks play streams on a voice of the player's own,
     sounds.step();
     CHECK(sounds.player("speaker")->track_streams == 0);
 
-    // The mixer's audio_max_polyphony caps the streams at once: once nothing plays on the
-    // voice, it starts again with the new polyphony, and a start past it is dropped.
     const std::int64_t first = sound->play(sounds.world, speaker, "line.wav", 0.0, 1).value().id;
     const std::int64_t second = sound->play(sounds.world, speaker, "line.wav", 0.0, 1).value().id;
     sounds.step();
@@ -1108,12 +1033,10 @@ TEST_CASE("animations' audio tracks play streams on a voice of the player's own,
     CHECK(sounds.player("speaker")->track_streams == 2);
     sounds.step(40);
 
-    // It plays on any kind of player, and fails without one or a stream that loads.
     CHECK_FALSE(
         sound->play(sounds.world, sounds.world.create("bare").value(), "line.wav", 0.0, 32).ok());
     auto missing = sound->play(sounds.world, speaker, "missing.wav", 0.0, 32);
     REQUIRE_FALSE(missing.ok());
-    // A player that goes away stops them.
     played = sound->play(sounds.world, speaker, "line.wav", 0.0, 32);
     sounds.step();
     CHECK(sound->playing(sounds.world, played.value().id));
@@ -1122,8 +1045,6 @@ TEST_CASE("animations' audio tracks play streams on a voice of the player's own,
     CHECK_FALSE(sound->playing(sounds.world, played.value().id));
 }
 
-// A microphone for tests: a ramp from -0.5 to 0.5 every 1000 frames, mirrored on the right, so
-// each frame tells where in the recording it came from.
 class RampMicrophone final : public audio::InputDevice {
 public:
     slash::Result<void> start(int mix_rate) override {
@@ -1171,7 +1092,7 @@ TEST_CASE("the server records input once it is enabled") {
     for (std::size_t i = 0; i < frames.size(); ++i) {
         frames[i] = {static_cast<float>(i) / 100.0F, -static_cast<float>(i) / 100.0F};
     }
-    server.push_input(frames); // input is off, so nothing records
+    server.push_input(frames);
     CHECK(server.input_recorded() == 0);
     REQUIRE(server.set_input_active(true));
     CHECK(server.input_active());
@@ -1185,13 +1106,10 @@ TEST_CASE("the server records input once it is enabled") {
     CHECK(server.input_frames_available() == 60);
     CHECK(server.input_frame(99) == frames[99]);
     CHECK(server.input_frame(100) == Frame{});
-    // The buffer keeps the newest second.
     server.push_input(std::vector<Frame>(kRate, Frame{0.5F, 0.5F}));
     CHECK(server.input_frames_available() == kRate);
     CHECK(server.input_frame(0) == Frame{});
     CHECK(server.input_frames(kRate).back() == Frame{0.5F, 0.5F});
-    // A microphone playback keeps input on after the game lets go, and it starts over when it
-    // next turns on.
     REQUIRE(server.acquire_input());
     REQUIRE(server.set_input_active(false));
     CHECK(server.input_active());
@@ -1209,7 +1127,6 @@ TEST_CASE("a microphone player plays what the input device records, 50 ms late")
     audio::set_input_device(sounds.world, &microphone);
     CHECK(audio::input_info(sounds.world).source == "ramp");
     sounds.step();
-    // Nothing turned input on, so the microphone stays closed.
     CHECK(microphone.starts == 0);
     CHECK_FALSE(audio::input_info(sounds.world).active);
 
@@ -1222,11 +1139,6 @@ TEST_CASE("a microphone player plays what the input device records, 50 ms late")
     audio::InputInfo info = audio::input_info(sounds.world);
     CHECK(info.active);
     CHECK(info.peak_db == doctest::Approx(-6.0206F).epsilon(0.001));
-    // At the mix rate the resampler copies frames, so the output is the recording. Input turned
-    // on at frame 735 of the mix, and 50 ms (2205 frames) was recorded by the end of the fourth
-    // tick, so the mix step starting at frame 2560 is the first to play it, after the
-    // resampler's buffer (130 frames) and the lookahead (64): frame 2754, 2019 frames after
-    // input turned on. The mix runs up to a step ahead of the ticks, so that is under 50 ms.
     std::size_t first = 0;
     while (first < sounds.heard.size() && sounds.heard[first] == Frame{}) {
         ++first;
@@ -1237,12 +1149,10 @@ TEST_CASE("a microphone player plays what the input device records, 50 ms late")
         REQUIRE(sounds.heard[i] == RampMicrophone::sample(i - first));
     }
 
-    // Stopping the player turns input off, which closes the microphone.
     audio::stop(sounds.world, sounds.world.find("voice"));
     sounds.step(2);
     CHECK(microphone.stops == 1);
     CHECK_FALSE(audio::input_info(sounds.world).active);
-    // A microphone that can't open records silence, and says why.
     microphone.refuse = true;
     audio::play(sounds.world, sounds.world.find("voice"));
     sounds.step(10);
@@ -1265,7 +1175,6 @@ TEST_CASE("agents play a sound into the input in place of the microphone") {
     sounds.step();
     CHECK(microphone.starts == 1);
 
-    // A failed command takes its ask back.
     const audio::Snapshot before = audio::save(sounds.world);
     REQUIRE(audio::set_input_stream(sounds.world, "audio/voice.wav").ok());
     CHECK(audio::save(sounds.world).input_stream == "audio/voice.wav");
@@ -1275,11 +1184,9 @@ TEST_CASE("agents play a sound into the input in place of the microphone") {
     REQUIRE(audio::set_input_stream(sounds.world, "audio/voice.wav").ok());
     CHECK(audio::input_info(sounds.world).source == "audio/voice.wav");
     sounds.step(10);
-    // The sound plays in place of the microphone, which closes.
     CHECK(microphone.stops == 1);
     CHECK(audio::input_info(sounds.world).peak_db == doctest::Approx(-12.0412F).epsilon(0.001));
     check_frame(sounds.last(), 0.25F, -0.25F);
-    // The sound ends, and the input is silent until it goes back to the microphone.
     sounds.step(60);
     check_frame(sounds.last(), 0.0F, 0.0F);
     REQUIRE(audio::set_input_stream(sounds.world, "").ok());
@@ -1307,7 +1214,6 @@ TEST_CASE("a microphone needs audio.input_enabled and plays only as a player's o
     CHECK(nested.error().message ==
           R"("audio/mic.audio.json" is a microphone, which plays only as a player's own stream)");
 
-    // Without enable_input, input doesn't turn on, so the microphone player stops.
     sounds.add("voice", "SoundPlayer", R"({"stream": "audio/mic.audio.json", "autoplay": true})");
     sounds.step();
     CHECK(sounds.player("voice")->voices == 0);
@@ -1325,12 +1231,11 @@ TEST_CASE("a microphone needs audio.input_enabled and plays only as a player's o
 }
 
 TEST_CASE("a bus goes quiet after the project's channel disable time under its threshold") {
-    // Whether Master's last mix step mixed, after a short sound and some silence.
     const auto mixing_after = [](float threshold_db, double seconds, int silent_frames) {
         audio::Server server(kRate);
         server.set_channel_disable(threshold_db, seconds);
         bool mixing = true;
-        server.set_bus_listener([&mixing](int bus, int /*channel*/, std::span<const Frame> frames) {
+        server.set_bus_listener([&mixing](int bus, int , std::span<const Frame> frames) {
             if (bus == 0) {
                 mixing = !frames.empty();
             }
@@ -1340,7 +1245,6 @@ TEST_CASE("a bus goes quiet after the project's channel disable time under its t
         mix(server, 2048 + silent_frames);
         return mixing;
     };
-    // The two second default keeps it mixing a quarter of a second on; a tenth of a second doesn't.
     CHECK(mixing_after(-60.0F, 2.0, kRate / 4));
     CHECK_FALSE(mixing_after(-60.0F, 0.1, kRate / 4));
 }
@@ -1355,11 +1259,8 @@ TEST_CASE("a sound plays through Master a lookahead late, then its playback ends
     CHECK(server.is_active(id));
     CHECK(server.playback_count() == 1);
 
-    // A playback reads its first 128 frames ahead, into the buffer it resamples from.
     CHECK(server.position(id) == doctest::Approx(128.0 / kRate));
     const std::vector<Frame> out = mix(server, 1024);
-    // The mixer keeps 64 frames of lookahead, so a playback that ends can fade out, and cubic
-    // interpolation starts two frames of history late.
     check_frame(out[0], 0.0F, 0.0F);
     check_frame(out[65], 0.0F, 0.0F);
     check_frame(out[66], 0.5F, 0.25F);
@@ -1371,7 +1272,6 @@ TEST_CASE("a sound plays through Master a lookahead late, then its playback ends
     CHECK(server.playback_count() == 0);
     CHECK_FALSE(server.is_active(id));
     check_frame(rest.back(), 0.0F, 0.0F);
-    // Silent and finished, Master goes quiet once it has been under -60 dB for two seconds.
     mix(server, 2 * kRate + 1024);
     CHECK(server.bus_peak_db(0).left == -200.0F);
 }
@@ -1383,11 +1283,8 @@ TEST_CASE("a playback's volume and pitch scale change what is heard and how fast
         server.start(stream->instantiate(kRate, 0), "Master", {Frame{0.5F, 1.0F}}, 0.0, 2.0F);
     const std::vector<Frame> out = mix(server, 1024);
     check_frame(out[1000], 0.25F, 0.5F);
-    // Twice as fast: two mix steps of 512 frames read 2048 frames of the sound, after the 128
-    // read ahead.
     CHECK(server.position(id) == doctest::Approx((128.0 + 2048.0) / kRate).epsilon(0.0001));
 
-    // A change of volume ramps over the next mix step, so it doesn't click.
     server.set_bus_exclusive(id, "Master", {Frame{1.0F, 1.0F}});
     server.set_pitch_scale(id, 1.0F);
     const std::vector<Frame> ramp = mix(server, 512);
@@ -1395,7 +1292,6 @@ TEST_CASE("a playback's volume and pitch scale change what is heard and how fast
     check_frame(ramp[511], 0.5F, 0.5F);
     CHECK(server.position(id) == doctest::Approx((128.0 + 2560.0) / kRate).epsilon(0.0001));
 
-    // Starting from a position skips into the sound; past its end, nothing plays.
     const auto late =
         server.start(stream->instantiate(kRate, 0), "Master", {Frame{1.0F, 1.0F}}, 0.75, 1.0F);
     mix(server, 512);
@@ -1419,19 +1315,16 @@ TEST_CASE("buses mix into the bus they send to, with volume, mute and solo") {
                  {Frame{1.0F, 1.0F}}, 0.0, 1.0F);
     server.start(steady_stream(kRate, {0.25F, 0.25F})->instantiate(kRate, 0), "Voice",
                  {Frame{1.0F, 1.0F}}, 0.0, 1.0F);
-    // Voice goes through Music, which halves both.
     check_frame(mix(server, 1024).back(), 0.375F, 0.375F);
     CHECK(server.bus_peak_db(2).left == doctest::Approx(audio::linear_to_db(0.25F)).epsilon(0.001));
 
     server.set_bus_mute(2, true);
     check_frame(mix(server, 512).back(), 0.25F, 0.25F);
     server.set_bus_mute(2, false);
-    // With Music solo, buses that aren't solo and don't send to a solo bus are silent.
     server.set_bus_solo(1, true);
     check_frame(mix(server, 512).back(), 0.25F, 0.25F);
     CHECK(server.layout().buses[1].solo);
     server.set_bus_solo(1, false);
-    // Voice solo: Music, which it sends to, plays too.
     server.set_bus_solo(2, true);
     check_frame(mix(server, 512).back(), 0.375F, 0.375F);
     server.set_bus_solo(2, false);
@@ -1439,7 +1332,6 @@ TEST_CASE("buses mix into the bus they send to, with volume, mute and solo") {
     check_frame(mix(server, 512).back(), 0.75F, 0.75F);
     CHECK(server.layout().buses[1].volume_db == 0.0F);
 
-    // A bus the layout doesn't have plays through Master.
     server.start(steady_stream(kRate, {0.125F, 0.125F})->instantiate(kRate, 0), "Nowhere",
                  {Frame{1.0F, 1.0F}}, 0.0, 1.0F);
     check_frame(mix(server, 1024).back(), 0.875F, 0.875F);
@@ -1473,7 +1365,6 @@ TEST_CASE("stopping fades out over one mix step, and pausing keeps the position"
     CHECK(stopping[511].left < 0.01F);
     CHECK(server.playback_count() == 0);
 
-    // A playback started paused waits for set_paused(false).
     const auto waiting =
         server.start(stream->instantiate(kRate, 0), "Master", {Frame{1.0F, 1.0F}}, 0.0, 1.0F, true);
     check_frame(mix(server, 1024).back(), 0.0F, 0.0F);
@@ -1506,17 +1397,14 @@ TEST_CASE("effects change the sound") {
 
     CHECK(run(*effect(context, "amplify", R"({"volume_db": 6.0206})"), steady)[100].left ==
           doctest::Approx(1.0F).epsilon(0.001));
-    // Panned right, the left channel moves over to the right.
     const Frame panned = run(*effect(context, "panner", R"({"pan": 1})"), steady)[100];
     check_frame(panned, 0.0F, 0.75F);
 
-    // A hard limiter keeps the sound under its ceiling.
     const std::vector<Frame> loud(8192, Frame{0.9F, 0.9F});
     const std::vector<Frame> limited =
         run(*effect(context, "hard_limiter", R"({"ceiling_db": -6.0206})"), loud);
     CHECK(peak(std::span(limited).subspan(4096)) <= 0.501F);
 
-    // Filters: a low pass keeps a low tone and cuts a high one, a high pass the other way round.
     const std::vector<Frame> low = sine(100.0, 0.5F, 8192);
     const std::vector<Frame> high = sine(8000.0, 0.5F, 8192);
     const auto tail = [](const std::vector<Frame>& frames) {
@@ -1529,7 +1417,6 @@ TEST_CASE("effects change the sound") {
     CHECK(tail(run(*effect(context, "high_pass_filter", highpass), low)) < 0.01F);
     CHECK(tail(run(*effect(context, "high_pass_filter", highpass), high)) > 0.25F);
 
-    // A delay's first echo comes tap1_delay_ms later.
     std::vector<Frame> click(kRate / 2);
     click[0] = {1.0F, 1.0F};
     const std::vector<Frame> echoed =
@@ -1538,13 +1425,11 @@ TEST_CASE("effects change the sound") {
     CHECK(peak(std::span(echoed).subspan(0, 4000)) == 0.0F);
     CHECK(peak(std::span(echoed).subspan(4400, 20)) > 0.1F);
 
-    // A compressor turns down what is over its threshold.
     const std::vector<Frame> squeezed =
         run(*effect(context, "compressor", R"({"threshold": -20, "ratio": 10})"), loud);
     CHECK(peak(std::span(squeezed).subspan(4096)) < 0.5F);
 }
 
-// The spectrum analyzer's measure of one frequency, give or take a bin.
 float magnitude_at(const audio::SpectrumAnalyzerInstance& analyzer, float hz) {
     return analyzer.magnitude_for_frequency_range(hz - 20.0F, hz + 20.0F).left;
 }
@@ -1553,27 +1438,21 @@ TEST_CASE("a spectrum analyzer measures frequencies") {
     TestContext context;
     auto made = effect(context, "spectrum_analyzer");
     auto& analyzer = static_cast<audio::SpectrumAnalyzerInstance&>(*made);
-    // Nothing analyzed yet.
     CHECK(analyzer.magnitude_for_frequency_range(0, 22050).left == 0.0F);
 
-    // It passes the sound through, and a full-scale sine measures about 0.5 at its frequency
-    // (half of it lost to the Hann window), next to nothing an octave away.
     const std::vector<Frame> in = sine(1000.0, 1.0F, 8192);
     const std::vector<Frame> out = run(analyzer, in);
     CHECK(out[1000].left == in[1000].left);
     CHECK(magnitude_at(analyzer, 1000.0F) == doctest::Approx(0.5F).epsilon(0.05));
     CHECK(magnitude_at(analyzer, 2000.0F) < 0.01F);
-    // The average of a wide range is far below its strongest bin, and ranges read either way.
     using Mode = audio::SpectrumAnalyzerInstance::MagnitudeMode;
     const Frame wide = analyzer.magnitude_for_frequency_range(500, 1500, Mode::Average);
     CHECK(wide.left < 0.05F);
     CHECK(wide.left > 0.0F);
     CHECK(analyzer.magnitude_for_frequency_range(1020, 980).left == magnitude_at(analyzer, 1000));
-    // Out of range clamps to the bins there are.
     CHECK(analyzer.magnitude_for_frequency_range(-100, 0).left < 0.01F);
     CHECK(analyzer.magnitude_for_frequency_range(30000, 40000).left < 0.01F);
 
-    // Only the newest window answers: after a pause in the sound, it hears silence.
     run(analyzer, std::vector<Frame>(4096));
     CHECK(magnitude_at(analyzer, 1000.0F) < 0.001F);
 }
@@ -1592,10 +1471,8 @@ TEST_CASE("a pitch shift moves a sine's frequency and keeps its level") {
         const auto& spectrum = static_cast<const audio::SpectrumAnalyzerInstance&>(*analyzer);
         CHECK(magnitude_at(spectrum, to) > 0.15F);
         CHECK(magnitude_at(spectrum, from) < magnitude_at(spectrum, to) / 10.0F);
-        // About as loud as it went in, once the window's latency has passed.
         CHECK(rms(std::span(shifted).subspan(kRate / 2)) == doctest::Approx(rms(in)).epsilon(0.15));
     }
-    // At a pitch scale of 1 the sound passes through untouched.
     CHECK(run(*effect(context, "pitch_shift"), in) == in);
 }
 
@@ -1604,11 +1481,9 @@ TEST_CASE("a capture holds what passes, one mix step at a time, for game code to
     auto made = effect(context, "capture");
     auto& capture = static_cast<audio::CaptureInstance&>(*made);
     CHECK(capture.process_silence());
-    // 0.1 s at 44100 Hz is 4410 frames, rounded up to 8192; a ring of 8192 holds 8191.
     CHECK(capture.buffer_length_frames() == 8192);
     const std::vector<Frame> in = sine(440.0, 0.5F, 20 * audio::Server::kMixStep);
     CHECK(run(capture, in) == in);
-    // A step that doesn't fit whole is discarded: 15 steps fit.
     CHECK(capture.frames_available() == 15 * audio::Server::kMixStep);
     CHECK(capture.pushed_frames() == 15 * audio::Server::kMixStep);
     CHECK(capture.discarded_frames() == 5 * audio::Server::kMixStep);
@@ -1619,9 +1494,9 @@ TEST_CASE("a capture holds what passes, one mix step at a time, for game code to
     CHECK(taken[99] == in[99]);
     CHECK(capture.frames_available() == 15 * audio::Server::kMixStep - 100);
     CHECK(capture.get_buffer(0).empty());
-    CHECK(capture.get_buffer(8192).empty()); // past the ring
+    CHECK(capture.get_buffer(8192).empty());
     CHECK_FALSE(capture.can_get_buffer(8000));
-    CHECK(capture.get_buffer(8000).empty()); // more than it holds takes nothing
+    CHECK(capture.get_buffer(8000).empty());
     CHECK(capture.get_buffer(1)[0] == in[100]);
     capture.clear_buffer();
     CHECK(capture.frames_available() == 0);
@@ -1640,7 +1515,7 @@ TEST_CASE("a record effect keeps what passes while recording, to play back or wr
     CHECK(record.format() == audio::RecordInstance::Format::Bits16);
     const std::vector<Frame> steady(1024, Frame{0.3F, -0.6F});
     CHECK(run(record, steady) == steady);
-    CHECK(record.frames().empty()); // not recording yet
+    CHECK(record.frames().empty());
     record.set_recording_active(true);
     CHECK(record.is_recording_active());
     run(record, steady);
@@ -1651,7 +1526,6 @@ TEST_CASE("a record effect keeps what passes while recording, to play back or wr
     CHECK(record.frames().size() == 1536);
     CHECK(record.frames()[0] == Frame{0.3F, -0.6F});
 
-    // As a sound, at 16 bits.
     const audio::Sound sound = record.recording();
     CHECK(sound.mix_rate == kRate);
     CHECK(sound.channels == 2);
@@ -1659,13 +1533,11 @@ TEST_CASE("a record effect keeps what passes while recording, to play back or wr
     REQUIRE(sound.samples.size() == 3072);
     CHECK(sound.samples[0] == std::trunc(0.3F * 32768.0F) / 32768.0F);
     CHECK(sound.samples[1] == std::trunc(-0.6F * 32768.0F) / 32768.0F);
-    // It plays back.
     audio::Server server(kRate);
     server.start(audio::sound_stream(std::make_shared<audio::Sound>(sound))->instantiate(kRate, 0),
                  "Master", {Frame{1.0F, 1.0F}}, 0.0, 1.0F);
     check_frame(mix(server, 512).back(), 0.3F, -0.6F);
 
-    // Starting again drops the last recording.
     record.set_recording_active(true);
     CHECK(record.frames().empty());
     run(record, steady);
@@ -1675,11 +1547,10 @@ TEST_CASE("a record effect keeps what passes while recording, to play back or wr
     auto& coarse = static_cast<audio::RecordInstance&>(*eight);
     coarse.set_recording_active(true);
     run(coarse, steady);
-    CHECK(coarse.recording().samples[0] == 38.0F / 128.0F); // trunc(0.3 * 128)
-    // A .wav file of it, 8-bit samples unsigned around 128.
+    CHECK(coarse.recording().samples[0] == 38.0F / 128.0F);
     const std::string wav = audio::encode_wav(coarse.frames(), kRate, 8);
     CHECK(wav.size() == 44 + 2048);
-    CHECK(static_cast<unsigned char>(wav[34]) == 8); // bits per sample
+    CHECK(static_cast<unsigned char>(wav[34]) == 8);
     CHECK(static_cast<unsigned char>(wav[44]) == 128 + 38);
     auto decoded = audio::decode_sound(wav, "take.wav");
     REQUIRE(decoded.ok());
@@ -1697,14 +1568,12 @@ TEST_CASE("the server gives a slot's running effect by its type, as get_bus_effe
     CHECK(audio::spectrum_analyzer(server, 0, 0) != nullptr);
     CHECK(audio::capture_effect(server, 0, 1) != nullptr);
     CHECK(audio::record_effect(server, 0, 2) != nullptr);
-    CHECK(audio::capture_effect(server, 0, 0) == nullptr); // another type
+    CHECK(audio::capture_effect(server, 0, 0) == nullptr);
     CHECK(audio::spectrum_analyzer(server, 0, 3) == nullptr);
     CHECK(audio::spectrum_analyzer(server, 1, 0) == nullptr);
     CHECK(server.effect_instance(0, 0, "spectrum_analyzer") ==
           audio::spectrum_analyzer(server, 0, 0));
 
-    // A capture keeps running while its bus is silent; a turned off record effect doesn't run at
-    // all.
     audio::record_effect(server, 0, 2)->set_recording_active(true);
     mix(server, 2048);
     CHECK(audio::capture_effect(server, 0, 1)->pushed_frames() == 2048);
@@ -1714,11 +1583,8 @@ TEST_CASE("the server gives a slot's running effect by its type, as get_bus_effe
                  {Frame{1.0F, 1.0F}}, 0.0, 1.0F);
     mix(server, 1024);
     REQUIRE(audio::record_effect(server, 0, 2)->frames().size() == 1024);
-    // The sound starts a lookahead and two frames of resampling history late.
     CHECK(audio::record_effect(server, 0, 2)->frames()[65] == Frame{});
     CHECK(audio::record_effect(server, 0, 2)->frames()[66].left == doctest::Approx(0.25F));
-    // The spectrum analyzer answers once a window of 2048 frames has filled: the steady sound
-    // is all in the first bin.
     CHECK(audio::spectrum_analyzer(server, 0, 0)->magnitude_for_frequency_range(0, 20).left ==
           0.0F);
     mix(server, 1024);
@@ -1736,7 +1602,6 @@ TEST_CASE("effect settings are checked, naming the closest type") {
     REQUIRE(typo.size() == 1);
     CHECK(typo.front().path == "/type");
     CHECK(contains(typo.front().message, "did you mean \"reverb\"?"));
-    // The type a slot names says what else is wrong with it.
     const auto range = errors(R"({"type": "reverb", "room_size": 2})");
     REQUIRE(range.size() == 1);
     CHECK(range.front().path == "/room_size");
@@ -1795,7 +1660,6 @@ TEST_CASE(".bus_layout.json files list the buses, Master first") {
                                 {"name": "Sfx", "send": "Musc"}]})");
     CHECK(send.path == "/buses/2/send");
     CHECK(send.message == "no bus before this one is named \"Musc\"; did you mean \"Music\"?");
-    // A bus sends to one before it, so sound can't go round in circles.
     CHECK(first(R"({"format": 1, "buses": [{"name": "Master"}, {"name": "A", "send": "B"},
                     {"name": "B"}]})")
               .path == "/buses/1/send");
@@ -1835,7 +1699,6 @@ TEST_CASE("an SoundPlayer with autoplay plays its sound, then says it finished")
     const entt::entity beep =
         sounds.add("beep", "SoundPlayer", R"({"stream": "sfx/beep.wav", "autoplay": true})");
     sounds.step();
-    // Each tick mixes its share of the frames: 735 at 60 ticks a second.
     CHECK(sounds.heard.size() == 735);
     check_frame(sounds.last(), 0.5F, 0.5F);
     CHECK(sounds.world.ecs().get<world::SoundPlayer>(beep).playing);
@@ -1857,7 +1720,6 @@ TEST_CASE("an SoundPlayer with autoplay plays its sound, then says it finished")
     CHECK_FALSE(sounds.world.ecs().get<world::SoundPlayer>(beep).playing);
     CHECK(sounds.player("beep")->voices == 0);
     check_frame(sounds.last(), 0.0F, 0.0F);
-    // Ticks at 1/60 s carry the leftover fraction of a frame, so a second is 44100 frames.
     sounds.step(49);
     CHECK(sounds.heard.size() == static_cast<std::size_t>(kRate));
 }
@@ -1880,7 +1742,6 @@ TEST_CASE("playing, stream, play() and stop() work") {
     sounds.step();
     CHECK(sounds.player("music")->voices == 0);
 
-    // play() restarts with max_polyphony 1, and adds voices up to more.
     audio::play(sounds.world, music);
     audio::play(sounds.world, music);
     sounds.step();
@@ -1897,7 +1758,6 @@ TEST_CASE("playing, stream, play() and stop() work") {
     CHECK(sounds.player("music")->voices == 0);
     CHECK_FALSE(player.playing);
 
-    // A new stream stops the old one and plays if playing is set.
     player.max_polyphony = 1;
     player.playing = true;
     sounds.step(2);
@@ -1907,7 +1767,6 @@ TEST_CASE("playing, stream, play() and stop() work") {
     CHECK(sounds.player("music")->voices == 1);
     check_frame(sounds.last(), 0.0625F, 0.0625F);
 
-    // stream_paused holds the voices where they are.
     player.stream_paused = true;
     sounds.step(2);
     const double held = audio::playback_position(sounds.world, music);
@@ -1919,18 +1778,15 @@ TEST_CASE("playing, stream, play() and stop() work") {
     sounds.step(2);
     CHECK(audio::playback_position(sounds.world, music) > held);
 
-    // Volume, pitch and bus changes reach the voices.
     player.volume_db = 0.0F;
     sounds.step(2);
     check_frame(sounds.last(), 0.125F, 0.125F);
 
-    // A stream that won't load says why, and plays nothing.
     player.stream = "missing.wav";
     sounds.step();
     CHECK(sounds.player("music")->voices == 0);
     CHECK_FALSE(sounds.player("music")->error.empty());
 
-    // Removing the entity stops it.
     player.stream = "loud.wav";
     player.playing = true;
     sounds.step();
@@ -1951,8 +1807,6 @@ TEST_CASE("an SoundPlayer2D pans and fades with its distance from the listener")
         sounds.add("hum", "SoundPlayer2D", R"({"stream": "hum.wav", "autoplay": true})");
     sounds.world.ecs().emplace<world::Transform2D>(hum).position = {-400.0F, 0.0F};
     sounds.step();
-    // It fades over max_distance and pans by where it is on the screen, at half the project's
-    // panning strength.
     const float fade = 1.0F - (400.0F / 2000.0F);
     const float pan = 0.5F + (-400.0F / screen * 0.5F * 0.5F);
     Frame volume = sounds.player("hum")->volume[0];
@@ -1961,19 +1815,16 @@ TEST_CASE("an SoundPlayer2D pans and fades with its distance from the listener")
     sounds.step();
     check_frame(sounds.last(), 0.5F * (1.0F - pan) * fade, 0.5F * pan * fade);
 
-    // Turned round, the listener hears it on the right.
     sounds.world.ecs().get<world::Transform2D>(listener).rotation = std::numbers::pi_v<float>;
     sounds.step();
     volume = sounds.player("hum")->volume[0];
     CHECK(volume.right > volume.left);
     sounds.world.ecs().get<world::Transform2D>(listener).rotation = 0.0F;
 
-    // Beyond max_distance it can't be heard.
     sounds.world.ecs().get<world::Transform2D>(hum).position = {2500.0F, 0.0F};
     sounds.step();
     check_frame(sounds.player("hum")->volume[0], 0.0F, 0.0F);
 
-    // With no current listener, it is heard from the middle of the screen.
     sounds.world.ecs().get<world::Listener2D>(listener).current = false;
     const slash::Vec2 viewport = slash::ui::settings(sounds.world).viewport;
     sounds.world.ecs().get<world::Transform2D>(hum).position = {viewport.x / 2.0F,
@@ -1997,12 +1848,9 @@ TEST_CASE("an Zone2D with audio_bus_override sends the 2D sounds inside it to it
         return entity;
     };
     area("cave", R"({"audio_bus_override": true, "audio_bus_name": "Cave"})", {500.0F, 0.0F});
-    // Overlapping the cave's right half: the first by ID wins.
     area("lake", R"({"audio_bus_override": true, "audio_bus_name": "Lake"})", {550.0F, 0.0F});
-    // On layer 2, which players' default area_mask leaves out.
     area("wind", R"({"audio_bus_override": true, "audio_bus_name": "Lake", "collision_layer": 2})",
          {-500.0F, 0.0F});
-    // An area that doesn't override changes nothing.
     area("field", "{}", {0.0F, 300.0F});
     const entt::entity hum = sounds.add(
         "hum", "SoundPlayer2D",
@@ -2015,7 +1863,6 @@ TEST_CASE("an Zone2D with audio_bus_override sends the 2D sounds inside it to it
     };
     CHECK(bus_at({0.0F, 0.0F}) == "Sfx");
     CHECK(bus_at({480.0F, 0.0F}) == "Cave");
-    // The cave's volume, while the bus it left fades out.
     sounds.step();
     CHECK(audio::server(sounds.world)->bus_peak_db(2).left ==
           doctest::Approx(audio::server(sounds.world)->bus_peak_db(0).left));
@@ -2026,10 +1873,8 @@ TEST_CASE("an Zone2D with audio_bus_override sends the 2D sounds inside it to it
     CHECK(bus_at({-500.0F, 0.0F}) == "Sfx");
     sounds.world.ecs().get<world::SoundPlayer2D>(hum).zone_mask = 3;
     CHECK(bus_at({-500.0F, 0.0F}) == "Lake");
-    // area_mask 0 ignores areas.
     sounds.world.ecs().get<world::SoundPlayer2D>(hum).zone_mask = 0;
     CHECK(bus_at({480.0F, 0.0F}) == "Sfx");
-    // A sound that starts inside starts on the area's bus.
     sounds.world.ecs().get<world::SoundPlayer2D>(hum).zone_mask = 1;
     audio::play(sounds.world, hum);
     CHECK(bus_at({480.0F, 0.0F}) == "Cave");
@@ -2041,7 +1886,6 @@ TEST_CASE("an SoundPlayer2D inside another entity is heard from where it is") {
     sounds.files.write("hum.wav", steady_wav(kRate, {0.5F, 0.5F}));
     const entt::entity listener = sounds.add("ears", "Listener2D", R"({"current": true})");
     sounds.world.ecs().emplace<world::Transform2D>(listener);
-    // A cart 200 pixels left, doubled, carries the hum 100 of its pixels further left.
     const entt::entity cart = sounds.world.create("cart").value();
     auto& carried = sounds.world.ecs().emplace<world::Transform2D>(cart);
     carried.position = {-200.0F, 0.0F};
@@ -2051,7 +1895,6 @@ TEST_CASE("an SoundPlayer2D inside another entity is heard from where it is") {
     sounds.world.ecs().emplace<world::Transform2D>(hum).position = {-100.0F, 0.0F};
     carried.children = {hum};
     sounds.step();
-    // As heard 400 pixels left.
     const float screen = slash::ui::settings(sounds.world).viewport.x;
     const float fade = 1.0F - (400.0F / 2000.0F);
     const float pan = 0.5F + (-400.0F / screen * 0.5F * 0.5F);
@@ -2062,7 +1905,6 @@ TEST_CASE("without a listener, 2D sounds are heard from the middle of the camera
     Sounds sounds;
     sounds.files.write("hum.wav", steady_wav(kRate, {0.5F, 0.5F}));
     const float screen = slash::ui::settings(sounds.world).viewport.x;
-    // A camera far from the origin, zoomed in twice.
     const entt::entity camera = sounds.world.create("cam").value();
     sounds.world.ecs().emplace<world::Transform2D>(camera).position = {5000.0F, 3000.0F};
     sounds.world.ecs().emplace<world::Camera2D>(camera).zoom = {2.0F, 2.0F};
@@ -2070,13 +1912,10 @@ TEST_CASE("without a listener, 2D sounds are heard from the middle of the camera
         sounds.add("hum", "SoundPlayer2D", R"({"stream": "hum.wav", "autoplay": true})");
     sounds.world.ecs().emplace<world::Transform2D>(hum).position = {5100.0F, 3000.0F};
     sounds.step();
-    // 100 pixels from the middle of the view, which shows it 200 pixels right of the middle of
-    // the screen.
     const float fade = 1.0F - (100.0F / 2000.0F);
     const float pan = 0.5F + (200.0F / screen * 0.5F * 0.5F);
     check_frame(sounds.player("hum")->volume[0], (1.0F - pan) * fade, pan * fade);
 
-    // A listener's distances are scaled with the view too.
     const entt::entity listener = sounds.add("ears", "Listener2D", R"({"current": true})");
     sounds.world.ecs().emplace<world::Transform2D>(listener).position = {5000.0F, 3000.0F};
     sounds.step();
@@ -2085,19 +1924,16 @@ TEST_CASE("without a listener, 2D sounds are heard from the middle of the camera
 
 namespace {
 
-// Each side's share of a sound straight ahead of a 3D listener: the cosine of 45 degrees.
 float ahead() {
     return std::sqrt(0.5F);
 }
 
-// A current Listener3D at the origin, looking down -z.
 entt::entity listen_3d(Sounds& sounds) {
     const entt::entity ears = sounds.add("ears", "Listener3D", R"({"current": true})");
     sounds.world.ecs().emplace<world::Transform3D>(ears);
     return ears;
 }
 
-// An SoundPlayer3D playing a steady hum of 0.5 at a place, with more fields.
 entt::entity hum_3d(Sounds& sounds, slash::Vec3 at, std::string_view fields = "") {
     sounds.files.write("hum.wav", steady_wav(kRate, {0.5F, 0.5F}));
     std::string text = R"({"stream": "hum.wav", "autoplay": true)";
@@ -2111,7 +1947,7 @@ entt::entity hum_3d(Sounds& sounds, slash::Vec3 at, std::string_view fields = ""
     return hum;
 }
 
-} // namespace
+}
 
 TEST_CASE("an SoundPlayer3D fades with distance by its attenuation model") {
     Sounds sounds;
@@ -2123,8 +1959,6 @@ TEST_CASE("an SoundPlayer3D fades with distance by its attenuation model") {
         sounds.step();
         return sounds.player("hum")->volume[0];
     };
-    // Straight ahead, each side gets the cosine of 45 degrees of it; inverse_distance, the
-    // default, halves it at twice unit_size.
     check_frame(volume_at(20.0F), 0.5F * ahead(), 0.5F * ahead());
     sounds.step();
     check_frame(sounds.last(), 0.25F * ahead(), 0.25F * ahead());
@@ -2136,11 +1970,9 @@ TEST_CASE("an SoundPlayer3D fades with distance by its attenuation model") {
     player.attenuation_model = "disabled";
     check_frame(volume_at(20.0F), ahead(), ahead());
 
-    // Nearer than unit_size it is louder, up to max_db.
     player.attenuation_model = "inverse_distance";
     check_frame(volume_at(1.0F), audio::db_to_linear(3.0F) * ahead(),
                 audio::db_to_linear(3.0F) * ahead());
-    // At unit_size it plays at volume_db.
     player.reference_distance = 20.0F;
     player.volume_db = audio::linear_to_db(0.5F);
     check_frame(volume_at(20.0F), 0.5F * ahead(), 0.5F * ahead());
@@ -2154,24 +1986,18 @@ TEST_CASE("an SoundPlayer3D pans by where it is around the listener") {
         sounds.step();
         return sounds.player("hum")->volume[0];
     };
-    // The stereo output volume at the project's panning_strength_3d, a half: each side is
-    // sqrt((1 -+ 0.6 cos a) / 2), where a is the angle from the listener's right.
     check_frame(volume(), std::sqrt(0.2F), std::sqrt(0.8F));
     CHECK(sounds.player("hum")->bus == "Master");
-    // Height doesn't pan, but it is further away.
     auto& at = sounds.world.ecs().get<world::Transform3D>(hum).position;
     at = {10.0F, 10.0F, 0.0F};
     const float further = 1.0F / std::sqrt(2.0F);
     check_frame(volume(), std::sqrt(0.2F) * further, std::sqrt(0.8F) * further);
 
-    // Turned round, the listener hears it on the left.
     at = {10.0F, 0.0F, 0.0F};
     sounds.world.ecs().get<world::Transform3D>(ears).rotation.y = std::numbers::pi_v<float>;
     check_frame(volume(), std::sqrt(0.8F), std::sqrt(0.2F));
     sounds.world.ecs().get<world::Transform3D>(ears).rotation.y = 0.0F;
 
-    // panning_strength scales the project's: at none it's the same on both sides, at twice it
-    // pans all the way.
     auto& player = sounds.world.ecs().get<world::SoundPlayer3D>(hum);
     player.panning_strength = 0.0F;
     check_frame(volume(), ahead(), ahead());
@@ -2184,13 +2010,10 @@ TEST_CASE("an SoundPlayer3D dulls as it fades and is silent past max_distance") 
     listen_3d(sounds);
     const entt::entity hum = hum_3d(sounds, {0.0F, 0.0F, -10.0F}, R"("max_distance": 40)");
     sounds.step();
-    // A quarter of the way to max_distance it is a quarter quieter, and the high shelf takes that
-    // share of attenuation_filter_db off its highs.
     std::optional<audio::PlayerInfo> info = sounds.player("hum");
     check_frame(info->volume[0], 0.75F * ahead(), 0.75F * ahead());
     CHECK(info->filter_db == doctest::Approx(-6.0F).epsilon(0.001));
 
-    // Past it, nothing is heard and the filter stays as it was.
     sounds.world.ecs().get<world::Transform3D>(hum).position.z = -50.0F;
     sounds.step(2);
     info = sounds.player("hum");
@@ -2199,7 +2022,6 @@ TEST_CASE("an SoundPlayer3D dulls as it fades and is silent past max_distance") 
     CHECK(info->filter_db == doctest::Approx(-6.0F).epsilon(0.001));
     check_frame(sounds.last(), 0.0F, 0.0F);
 
-    // Without attenuation_filter_db, the highs stay.
     sounds.world.ecs().get<world::Transform3D>(hum).position.z = -10.0F;
     sounds.world.ecs().get<world::SoundPlayer3D>(hum).attenuation_filter_db = 0.0F;
     sounds.step();
@@ -2217,14 +2039,11 @@ TEST_CASE("an SoundPlayer3D with an emission angle dulls when it faces away") {
         return sounds.player("hum")->filter_db;
     };
     const float half_turn = std::numbers::pi_v<float>;
-    // Facing away, outside the 45 degrees around its front, its highs lose
-    // emission_angle_filter_attenuation_db.
     CHECK(filter_turned(0.0F) == doctest::Approx(-12.0F).epsilon(0.001));
     CHECK(filter_turned(half_turn) == doctest::Approx(0.0F).epsilon(0.001));
     CHECK(filter_turned(half_turn / 2.0F) == doctest::Approx(-12.0F).epsilon(0.001));
     sounds.world.ecs().get<world::SoundPlayer3D>(hum).emission_angle_degrees = 100.0F;
     CHECK(filter_turned(half_turn / 2.0F) == doctest::Approx(0.0F).epsilon(0.001));
-    // Its volume stays.
     check_frame(sounds.player("hum")->volume[0], ahead(), ahead());
 }
 
@@ -2235,7 +2054,6 @@ TEST_CASE("an SoundPlayer3D with occlusion is quieter and muffled behind a wall"
     const entt::entity hum = hum_3d(sounds, {0.0F, 0.0F, -10.0F},
                                     R"("occlusion_enabled": true, "occlusion_fade_seconds": 0)");
     auto& player = sounds.world.ecs().get<world::SoundPlayer3D>(hum);
-    // The player's and listener's own bodies never block it.
     for (const entt::entity own : {hum, ears}) {
         sounds.world.ecs().emplace<world::StaticBody3D>(own);
         sounds.world.ecs().emplace<world::Collider3D>(own).size = {2.0F, 2.0F, 2.0F};
@@ -2246,7 +2064,6 @@ TEST_CASE("an SoundPlayer3D with occlusion is quieter and muffled behind a wall"
     CHECK(info.filter_db == doctest::Approx(0.0F).epsilon(0.001));
     check_frame(info.volume[0], ahead(), ahead());
 
-    // A wall between them takes off occlusion_volume_db and occlusion_filter_db.
     const entt::entity wall = sounds.add("wall", "StaticBody3D", "{}");
     sounds.world.ecs().emplace<world::Transform3D>(wall).position = {0.0F, 0.0F, -5.0F};
     sounds.world.ecs().emplace<world::Collider3D>(wall).size = {4.0F, 4.0F, 0.5F};
@@ -2257,12 +2074,10 @@ TEST_CASE("an SoundPlayer3D with occlusion is quieter and muffled behind a wall"
     const float quieter = audio::db_to_linear(-6.0F);
     check_frame(info.volume[0], quieter * ahead(), quieter * ahead());
 
-    // Walls on layers outside occlusion_mask don't count.
     player.occlusion_mask = 2;
     sounds.step();
     CHECK(sounds.player("hum")->occlusion == 0.0F);
 
-    // It fades between clear and blocked over occlusion_fade_seconds.
     player.occlusion_mask = 1;
     player.occlusion_fade_seconds = 0.1F;
     sounds.step(3);
@@ -2282,7 +2097,6 @@ TEST_CASE("an SoundPlayer3D tracking doppler is higher coming and lower going") 
     const entt::entity ears = listen_3d(sounds);
     const entt::entity hum =
         hum_3d(sounds, {0.0F, 0.0F, -100.0F}, R"("doppler_tracking": "physics_step")");
-    // Moves an entity along z by some each tick for some ticks.
     const auto glide = [&](entt::entity entity, float by, int ticks) {
         for (int i = 0; i < ticks; ++i) {
             sounds.world.ecs().get<world::Transform3D>(entity).position.z += by;
@@ -2290,19 +2104,15 @@ TEST_CASE("an SoundPlayer3D tracking doppler is higher coming and lower going") 
         }
         return sounds.player("hum")->pitch_scale;
     };
-    // At 60 units a second (one a tick), against sound's 343.
     constexpr float kSound = 343.0F;
     CHECK(glide(hum, 1.0F, 5) == doctest::Approx(kSound / (kSound - 60.0F)).epsilon(0.001));
     CHECK(glide(hum, -1.0F, 5) == doctest::Approx(kSound / (kSound + 60.0F)).epsilon(0.001));
-    // Speed is measured over the last fifth of a second.
     CHECK(glide(hum, 0.0F, 13) == doctest::Approx(1.0F));
 
-    // A listener that tracks doppler counts its own speed.
     sounds.world.ecs().get<world::Listener3D>(ears).doppler_tracking = "idle_step";
     CHECK(glide(ears, -1.0F, 5) == doctest::Approx(kSound / (kSound - 60.0F)).epsilon(0.001));
     glide(ears, 0.0F, 13);
 
-    // A player that doesn't track it keeps its pitch_scale.
     auto& player = sounds.world.ecs().get<world::SoundPlayer3D>(hum);
     player.doppler_tracking = "disabled";
     player.pitch = 2.0F;
@@ -2331,7 +2141,6 @@ TEST_CASE("an Zone3D sends the 3D sounds inside it to its bus, its reverb bus or
     check_frame(info.volume[0], ahead(), ahead());
     CHECK(info.sends.empty());
 
-    // With a reverb bus as well, it plays on both, the reverb bus getting reverb_bus_amount of it.
     auto& area = sounds.world.ecs().get<world::Zone3D>(cave);
     area.reverb_bus_enabled = true;
     area.reverb_bus_name = "Echo";
@@ -2348,15 +2157,12 @@ TEST_CASE("an Zone3D sends the 3D sounds inside it to its bus, its reverb bus or
     CHECK(server.bus_peak_db(server.bus_index("Echo")).left ==
           doctest::Approx(audio::linear_to_db(0.25F * ahead())).epsilon(0.001));
 
-    // A reverb bus without the bus override sends it to the reverb bus alone.
     area.bus_override = false;
     info = heard();
     CHECK(info.bus == "Echo");
     check_frame(info.volume[0], 0.5F * ahead(), 0.5F * ahead());
     CHECK(info.sends.empty());
 
-    // With uniformity, the reverb comes from the area's nearest point to the listener; inside the
-    // area that is the listener itself, so it is heard on both sides alike, at max_db.
     area.reverb_bus_uniformity = 1.0F;
     sounds.world.ecs().get<world::Collider3D>(cave).size = {40.0F, 40.0F, 40.0F};
     const float uniform = 0.5F * 0.5F * audio::db_to_linear(3.0F);
@@ -2364,10 +2170,8 @@ TEST_CASE("an Zone3D sends the 3D sounds inside it to its bus, its reverb bus or
     area.reverb_bus_uniformity = 0.0F;
     sounds.world.ecs().get<world::Collider3D>(cave).size = {4.0F, 4.0F, 4.0F};
 
-    // A bus the layout doesn't have is Master.
     area.reverb_bus_name = "Nowhere";
     CHECK(heard().bus == "Master");
-    // Areas whose layer isn't in area_mask, and those it isn't in, leave its bus.
     auto& player = sounds.world.ecs().get<world::SoundPlayer3D>(hum);
     player.zone_mask = 2;
     CHECK(heard().bus == "Sfx");
@@ -2379,11 +2183,9 @@ TEST_CASE("an Zone3D sends the 3D sounds inside it to its bus, its reverb bus or
 TEST_CASE("without an Listener3D, 3D sounds are heard from the current camera") {
     Sounds sounds;
     hum_3d(sounds, {0.0F, 0.0F, -10.0F});
-    // With neither, nothing hears it.
     sounds.step();
     check_frame(sounds.player("hum")->volume[0], 0.0F, 0.0F);
 
-    // A camera 20 units behind it, turned a quarter left, has it on its right.
     const entt::entity camera = sounds.world.create("cam").value();
     auto& view = sounds.world.ecs().emplace<world::Transform3D>(camera);
     view.position = {0.0F, 0.0F, 10.0F};
@@ -2392,12 +2194,10 @@ TEST_CASE("without an Listener3D, 3D sounds are heard from the current camera") 
     sounds.step();
     check_frame(sounds.player("hum")->volume[0], 0.5F * std::sqrt(0.2F), 0.5F * std::sqrt(0.8F));
 
-    // A listener takes over, current or not, as the first in a viewport becomes current.
     const entt::entity ears = sounds.add("ears", "Listener3D", "{}");
     sounds.world.ecs().emplace<world::Transform3D>(ears).position = {0.0F, 0.0F, 10.0F};
     sounds.step();
     check_frame(sounds.player("hum")->volume[0], 0.5F * ahead(), 0.5F * ahead());
-    // Of several, the current one.
     const entt::entity near = sounds.add("near", "Listener3D", R"({"current": true})");
     sounds.world.ecs().emplace<world::Transform3D>(near);
     sounds.step();
@@ -2416,13 +2216,9 @@ TEST_CASE("a playback mixes into several buses at once, through one high shelf")
     check_frame(mix(server, 1024).back(), 0.75F, 0.5F);
     CHECK(server.bus_peak_db(1).left == doctest::Approx(audio::linear_to_db(0.5F)).epsilon(0.001));
     CHECK(server.bus_peak_db(2).left == doctest::Approx(audio::linear_to_db(0.25F)).epsilon(0.001));
-    // A bus it leaves fades out over the next mix step.
     server.set_bus_volumes(id, {{"Wet", {Frame{0.5F, 0.5F}}}});
     check_frame(mix(server, 1024).back(), 0.25F, 0.25F);
 
-    // The high shelf leaves what is below its cutoff and cuts what is above. The filter
-    // takes the gain where the cookbook formula takes its square root, the highs lose twice the
-    // gain in decibels: a quarter leaves a sixteenth.
     const auto shelved = [&](double hz) {
         const auto sound = std::make_shared<audio::Sound>();
         sound->mix_rate = kRate;
@@ -2463,13 +2259,11 @@ TEST_CASE("buses come from the project's .bus_layout.json, reloaded when it chan
     sounds.step(2);
     check_frame(sounds.last(), 0.5F, 0.5F);
 
-    // A layout that doesn't load leaves the last one playing.
     files->write("audio/default.bus_layout.json", R"({"format": 1, "buses": [{"name": "Music"}]})");
     sounds.assets.poll();
     sounds.step(2);
     CHECK(audio::server(sounds.world)->layout().buses.size() == 2);
 
-    // New settings start the buses over; with no layout, everything plays through Master.
     audio::Settings plain;
     audio::set_settings(sounds.world, plain);
     CHECK(audio::settings(sounds.world).bus_layout.empty());
@@ -2492,7 +2286,6 @@ TEST_CASE("capture measures what a bus played over the last seconds") {
     sounds.step(30);
     auto captured = audio::capture(sounds.world, "Master", 1.0, 4, true);
     REQUIRE(captured.ok());
-    // Buses are kept a mix step of 512 frames at a time.
     CHECK(captured.value().seconds == doctest::Approx(0.5).epsilon(0.01));
     CHECK(captured.value().peak_db == doctest::Approx(half_db()).epsilon(0.001));
     CHECK(captured.value().rms_db == doctest::Approx(half_db()).epsilon(0.01));
@@ -2511,7 +2304,6 @@ TEST_CASE("capture measures what a bus played over the last seconds") {
     REQUIRE_FALSE(unknown.ok());
     CHECK(unknown.error().message == "no bus is named \"Mastre\"; did you mean \"Master\"?");
 
-    // A WAV file of what was captured decodes to the same frames.
     const std::string wav = audio::encode_wav(captured.value().frames, kRate);
     auto decoded = audio::decode_sound(wav, "capture.wav");
     REQUIRE(decoded.ok());
@@ -2520,19 +2312,17 @@ TEST_CASE("capture measures what a bus played over the last seconds") {
 
 namespace {
 
-// A mix in surround: a Frame for each speaker pair of each frame.
 std::vector<Frame> mix_pairs(audio::Server& server, int frames) {
     std::vector<Frame> out(static_cast<std::size_t>(frames * server.channel_count()));
     server.mix(out);
     return out;
 }
 
-// One speaker pair of a frame in a mix of that many pairs.
 Frame pair_of(const std::vector<Frame>& frames, int pairs, int frame, int pair) {
     return frames.at(static_cast<std::size_t>((frame * pairs) + pair));
 }
 
-} // namespace
+}
 
 TEST_CASE("speaker modes are named and counted, and found from a device's channels") {
     using audio::SpeakerMode;
@@ -2544,14 +2334,12 @@ TEST_CASE("speaker modes are named and counted, and found from a device's channe
     CHECK(audio::parse_speaker_mode("surround_71") == SpeakerMode::Surround71);
     CHECK(audio::parse_speaker_mode("stereo") == SpeakerMode::Stereo);
     CHECK_FALSE(audio::parse_speaker_mode("auto").has_value());
-    // SDL's four channels are front and rear, not 3.1, so they play stereo.
     CHECK(audio::speaker_mode_for_channels(1) == SpeakerMode::Stereo);
     CHECK(audio::speaker_mode_for_channels(2) == SpeakerMode::Stereo);
     CHECK(audio::speaker_mode_for_channels(4) == SpeakerMode::Stereo);
     CHECK(audio::speaker_mode_for_channels(6) == SpeakerMode::Surround51);
     CHECK(audio::speaker_mode_for_channels(8) == SpeakerMode::Surround71);
 
-    // Folded to stereo as ITU-R BS.775: the center and surrounds at -3 dB, the LFE left out.
     const std::vector<Frame> surround{{0.25F, 0.125F}, {0.5F, 1.0F}, {0.25F, 0.0F}, {0.0F, 0.5F}};
     const std::vector<Frame> stereo = audio::downmix_stereo(surround, 4);
     REQUIRE(stereo.size() == 1);
@@ -2572,7 +2360,6 @@ TEST_CASE("in 5.1 and 7.1 each bus mixes a buffer per speaker pair") {
     const auto id =
         server.start(steady_stream(kRate, {0.5F, 0.25F})->instantiate(kRate, 0), "Master",
                      {Frame{1.0F, 1.0F}, Frame{0.5F, 1.0F}, Frame{0.0F, 2.0F}}, 0.0, 1.0F);
-    // Each frame is three pairs: front left and right, center and LFE, rear left and right.
     std::vector<Frame> out = mix_pairs(server, 1024);
     REQUIRE(out.size() == 3 * 1024);
     check_frame(pair_of(out, 3, 1000, 0), 0.5F, 0.25F);
@@ -2584,15 +2371,12 @@ TEST_CASE("in 5.1 and 7.1 each bus mixes a buffer per speaker pair") {
     CHECK(server.bus_peak_db(0, 2).right == doctest::Approx(half_db()).epsilon(0.001));
     CHECK(server.bus_peak_db(0, 2).left == doctest::Approx(-200.0F));
 
-    // Each pair of a bus goes to the same pair of the bus it sends to.
     server.start(steady_stream(kRate, {0.5F, 0.5F})->instantiate(kRate, 0), "Music",
                  {Frame{}, Frame{}, Frame{1.0F, 0.0F}}, 0.0, 1.0F);
     out = mix_pairs(server, 1024);
     check_frame(pair_of(out, 3, 1000, 2), 0.25F, 0.5F);
     check_frame(pair_of(out, 3, 1000, 0), 0.5F, 0.25F);
 
-    // New speakers start the buses over, as when the output device changes; sounds play on,
-    // silent on the side pair they have no volume for.
     server.set_speaker_mode(audio::SpeakerMode::Surround71);
     CHECK(server.channel_count() == 4);
     out = mix_pairs(server, 1024);
@@ -2606,7 +2390,6 @@ TEST_CASE("in 5.1 and 7.1 each bus mixes a buffer per speaker pair") {
     check_frame(pair_of(out, 4, 1000, 0), 0.0F, 0.0F);
     CHECK(server.bus_peak_db(0, 3).left == doctest::Approx(half_db()).epsilon(0.001));
 
-    // Back in stereo, only the front pair is mixed.
     server.set_speaker_mode(audio::SpeakerMode::Stereo);
     server.set_bus_exclusive(id, "Master", {Frame{1.0F, 1.0F}});
     out = mix_pairs(server, 1024);
@@ -2628,19 +2411,16 @@ TEST_CASE("in surround each speaker pair runs its own copy of a bus's effects") 
     check_frame(pair_of(out, 3, 2000, 1), 0.0F, 0.0F);
     check_frame(pair_of(out, 3, 2000, 2), 0.25F, 0.25F);
 
-    // Each pair has its own capture, read with a channel.
     audio::CaptureInstance* front = audio::capture_effect(server, 0, 1);
     audio::CaptureInstance* rear = audio::capture_effect(server, 0, 1, 2);
     REQUIRE(front != nullptr);
     REQUIRE(rear != nullptr);
     CHECK(front != rear);
-    CHECK(audio::capture_effect(server, 0, 1, 3) == nullptr); // 5.1 has three pairs
+    CHECK(audio::capture_effect(server, 0, 1, 3) == nullptr);
     CHECK(rear->pushed_frames() == 2048);
     CHECK(rear->get_buffer(2047).back() == Frame{0.25F, 0.25F});
     CHECK(front->get_buffer(2047).back() == Frame{0.5F, 0.5F});
 
-    // A compressor listens to the same pair of its sidechain: a voice on the rear speakers
-    // ducks the music there and leaves the front alone.
     audio::Server ducking(kRate, audio::SpeakerMode::Surround51);
     auto buses = audio::parse_bus_layout(parse(R"({"format": 1, "buses": [{"name": "Master"},
         {"name": "Music", "effects": [{"type": "compressor", "threshold": -20,
@@ -2669,15 +2449,12 @@ TEST_CASE("an SoundPlayer's mix_target picks its speakers in surround") {
     sounds.step(2);
     CHECK(sounds.pairs == 4);
     CHECK(audio::server(sounds.world)->speaker_mode() == audio::SpeakerMode::Surround71);
-    // stereo, the default: the front pair alone.
     const audio::Volumes front{Frame{1.0F, 1.0F}};
     CHECK(sounds.player("hum")->volume == front);
     check_frame(sounds.last(0), 0.5F, 0.5F);
     check_frame(sounds.last(1), 0.0F, 0.0F);
     check_frame(sounds.last(3), 0.0F, 0.0F);
 
-    // surround: every speaker, the LFE too. The LFE plays at 1.0 whatever the volume;
-    // here it follows volume_db.
     auto& player = sounds.world.ecs().get<world::SoundPlayer>(hum);
     player.mix_target = "surround";
     player.volume_db = half_db();
@@ -2690,7 +2467,6 @@ TEST_CASE("an SoundPlayer's mix_target picks its speakers in surround") {
     check_frame(sounds.last(1), 0.25F, 0.25F);
     check_frame(sounds.last(3), 0.25F, 0.25F);
 
-    // center: the center speaker and the LFE alone.
     player.mix_target = "center";
     sounds.step(2);
     volume = sounds.player("hum")->volume;
@@ -2699,7 +2475,6 @@ TEST_CASE("an SoundPlayer's mix_target picks its speakers in surround") {
     check_frame(sounds.last(0), 0.0F, 0.0F);
     check_frame(sounds.last(1), 0.25F, 0.25F);
 
-    // In stereo the mix target is left alone.
     Sounds headphones;
     headphones.files.write("hum.wav", steady_wav(kRate, {0.5F, 0.5F}));
     headphones.add("hum", "SoundPlayer",
@@ -2713,7 +2488,6 @@ TEST_CASE("an SoundPlayer's mix_target picks its speakers in surround") {
 TEST_CASE("the project's speaker_mode wins over the output device's, which auto follows") {
     Sounds sounds;
     CHECK(audio::server(sounds.world)->speaker_mode() == audio::SpeakerMode::Stereo);
-    // A 5.1 device: the mix follows it, and so does the history kept for capture.
     std::vector<Frame> heard;
     audio::set_sink(
         sounds.world,
@@ -2727,7 +2501,6 @@ TEST_CASE("the project's speaker_mode wins over the output device's, which auto 
     CHECK(heard.size() % 3 == 0);
     CHECK_FALSE(heard.empty());
 
-    // A project that asks for stereo keeps stereo on any device.
     audio::Settings settings;
     settings.speaker_mode = audio::SpeakerMode::Stereo;
     Sounds stereo(settings);
@@ -2766,13 +2539,10 @@ TEST_CASE("in 3.1, 5.1 and 7.1 an SoundPlayer3D pans by Spcap") {
         return sounds;
     };
     using audio::SpeakerMode;
-    // Ten units away, at unit_size, it plays at full volume. The tightness is twice the
-    // project's panning_strength_3d, so 1: each speaker's gain is 1 plus the cosine of its angle
-    // to the sound, over how many speakers face its way, scaled to keep the power at one.
     std::unique_ptr<Sounds> sounds = heard(SpeakerMode::Surround51, {0.0F, 0.0F, -10.0F});
     audio::Volumes volume = sounds->player("hum")->volume;
     check_frame(volume[0], 0.54669F, 0.54669F);
-    check_frame(volume[1], 0.60922F, 1.0F); // the center, and the LFE at full volume
+    check_frame(volume[1], 0.60922F, 1.0F);
     check_frame(volume[2], 0.1247F, 0.1247F);
     check_frame(volume[3], 0.0F, 0.0F);
     CHECK(sounds->pairs == 3);
@@ -2783,13 +2553,11 @@ TEST_CASE("in 3.1, 5.1 and 7.1 an SoundPlayer3D pans by Spcap") {
     check_frame(volume[1], 0.0F, 1.0F);
     check_frame(volume[2], 0.70129F, 0.70129F);
 
-    // Above, every speaker is a quarter turn away, but the rear ones face it more evenly.
     volume = heard(SpeakerMode::Surround51, {0.0F, 10.0F, 0.0F})->player("hum")->volume;
     check_frame(volume[0], 0.39407F, 0.39407F);
     check_frame(volume[1], 0.37483F, 1.0F);
     check_frame(volume[2], 0.52389F, 0.52389F);
 
-    // On the right in 7.1, the side left speaker, facing away, is silent.
     volume = heard(SpeakerMode::Surround71, {10.0F, 0.0F, 0.0F})->player("hum")->volume;
     check_frame(volume[0], 0.08038F, 0.4685F);
     check_frame(volume[1], 0.26439F, 1.0F);
@@ -2801,7 +2569,6 @@ TEST_CASE("in 3.1, 5.1 and 7.1 an SoundPlayer3D pans by Spcap") {
     check_frame(volume[1], 0.44861F, 1.0F);
     check_frame(volume[2], 0.0F, 0.0F);
 
-    // Twice as far, every speaker is half as loud, the LFE too.
     volume = heard(SpeakerMode::Surround51, {0.0F, 0.0F, -20.0F})->player("hum")->volume;
     check_frame(volume[0], 0.5F * 0.54669F, 0.5F * 0.54669F);
     check_frame(volume[1], 0.5F * 0.60922F, 0.5F);
@@ -2824,8 +2591,6 @@ TEST_CASE("in 7.1 an Zone3D's uniform reverb comes from every speaker alike") {
     sounds.world.ecs().emplace<world::Transform3D>(cave).position = {0.0F, 0.0F, -10.0F};
     sounds.world.ecs().emplace<world::Collider3D>(cave).size = {40.0F, 40.0F, 40.0F};
     sounds.step();
-    // The listener is inside, so the reverb comes from all round at max_db: each of the eight
-    // speakers gets an eighth of it, the share the center value gives each of four pairs.
     const audio::PlayerInfo info = *sounds.player("hum");
     CHECK(info.bus == "Echo");
     const float uniform = 0.125F * 0.5F * audio::db_to_linear(3.0F);
@@ -2853,7 +2618,6 @@ TEST_CASE("capture in surround measures each speaker and writes a .wav file nami
     CHECK(capture.channels == 3);
     const auto count = static_cast<std::size_t>(std::llround(capture.seconds * kRate));
     REQUIRE(capture.frames.size() == 3 * count);
-    // A quarter on every speaker, and a tenth more on the center and LFE from the voice.
     const float quarter_db = audio::linear_to_db(0.25F);
     const float more_db = audio::linear_to_db(0.35F);
     CHECK(capture.peak_db == doctest::Approx(more_db).epsilon(0.001));
@@ -2868,21 +2632,19 @@ TEST_CASE("capture in surround measures each speaker and writes a .wav file nami
     CHECK(capture.slice_peaks_db.size() == 2);
     check_frame(capture.frames[(3 * (count - 1)) + 1], 0.35F, 0.35F);
 
-    // The .wav file has six channels and names them, as WAVE_FORMAT_EXTENSIBLE does.
     const std::string wav = audio::encode_wav(capture.frames, kRate, 16, capture.channels);
     const auto u16 = [&](std::size_t at) {
         return static_cast<unsigned>(static_cast<unsigned char>(wav[at])) |
                (static_cast<unsigned>(static_cast<unsigned char>(wav[at + 1])) << 8U);
     };
     CHECK(wav.size() == 68 + (count * 6 * 2));
-    CHECK(u16(16) == 40);     // the fmt chunk's size
-    CHECK(u16(20) == 0xFFFE); // WAVE_FORMAT_EXTENSIBLE
-    CHECK(u16(22) == 6);      // channels
-    CHECK(u16(34) == 16);     // bits
-    CHECK(u16(38) == 16);     // valid bits
-    CHECK(u16(40) == 0x3F);   // front left and right, center, LFE, back left and right
+    CHECK(u16(16) == 40);
+    CHECK(u16(20) == 0xFFFE);
+    CHECK(u16(22) == 6);
+    CHECK(u16(34) == 16);
+    CHECK(u16(38) == 16);
+    CHECK(u16(40) == 0x3F);
     CHECK(wav.substr(60, 4) == "data");
-    // Decoders mix it down to stereo.
     auto decoded = audio::decode_sound(wav, "capture.wav");
     REQUIRE(decoded.ok());
     CHECK(decoded.value().frames == static_cast<std::int64_t>(count));
@@ -2937,7 +2699,6 @@ TEST_CASE("a band limit filter with zero resonance gives finite samples") {
 }
 
 TEST_CASE("interactive music switches at the end of a clip it has already played past") {
-    // a's beats end a fifth of a second in, though its sound is a second long and plays on.
     audio::StreamFile beats;
     beats.bpm = 600;
     beats.beat_count = 2;
@@ -2962,8 +2723,6 @@ TEST_CASE("interactive music switches at the end of a clip it has already played
     playback->set_parameter("switch_to_clip", json::Value("b"));
     REQUIRE(playback->mix(out.data(), 1.0F, 2048) == 2048);
     CHECK(playback->clip() == "b");
-    // b starts with the buffer (its resampler's first frames are silent), not before it. a
-    // doesn't loop and the transition doesn't fade, so a plays on to its end under b.
     check_frame(out[16], 0.75F, 0.75F);
     check_frame(out[2000], 0.75F, 0.75F);
     std::vector<audio::ClipChange> changes;

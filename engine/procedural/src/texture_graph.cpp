@@ -28,20 +28,16 @@ using detail::number_field;
 using render::GraphOp;
 
 constexpr std::string_view kGraphType = "graph";
-// How many files deep "extends" may go.
 constexpr int kMaxExtends = 8;
 constexpr std::int64_t kDefaultSize = 512;
 
 std::atomic<render::RenderDevice*> g_graph_device{nullptr};
 
-// ---- Ops ----
 
 struct OpSpec {
     std::string_view name;
     GraphOp op;
-    // The node's fields naming the nodes it reads, as in0 to in3.
     std::array<std::string_view, 4> inputs;
-    // How many of the first inputs must be given.
     int required = 0;
     std::string_view doc;
 };
@@ -141,7 +137,6 @@ std::vector<std::string_view> op_names() {
     return names;
 }
 
-// Names of a setting's values, in the order the shader numbers them.
 constexpr std::array<std::string_view, 3> kFills{"linear", "radial", "square"};
 constexpr std::array<std::string_view, 3> kRepeats{"none", "repeat", "mirror"};
 constexpr std::array<std::string_view, 4> kShapes{"disc", "box", "polygon", "ring"};
@@ -189,8 +184,6 @@ json::Value pair_field(float x, float y, std::string_view description) {
     return numbers_field(fallback, description);
 }
 
-// A node's schema: its op, the nodes it reads and its settings, as they are once parameters
-// and expressions are worked out.
 json::Value op_schema(const OpSpec& spec) {
     json::Value schema;
     schema["type"] = "object";
@@ -409,7 +402,6 @@ json::Value top_schema() {
     return schema;
 }
 
-// ---- Reading ----
 
 bool is_identifier(std::string_view name) {
     if (name.empty() || (name.front() >= '0' && name.front() <= '9')) {
@@ -452,7 +444,6 @@ float named(const json::Value& node, std::string_view key,
     return 0.0F;
 }
 
-// A merge channel: the node it reads and which of its channels, or a number.
 struct ChannelSource {
     std::string node;
     int channel = 0;
@@ -465,25 +456,17 @@ int channel_index(std::string_view name) {
     return at == std::string_view::npos ? -1 : static_cast<int>(at);
 }
 
-// ---- Checking and compiling ----
 
-// Works through a graph document: its parameters, then each node's settings with them, the
-// links between nodes and the outputs. Collects every error.
 class Graph {
 public:
     Graph(const json::Value& doc, std::vector<json::ValidationError>& errors)
         : doc_(doc), errors_(errors) {}
 
-    // Checks the document; resolved_ then holds each node's settings with parameters and
-    // expressions replaced. complete: the document must have nodes and outputs (it extends
-    // nothing, or was merged with what it extends).
     void check(const json::Object& overrides, bool complete) {
         if (!doc_.is_object()) {
             errors_.push_back({"", "expected an object"});
             return;
         }
-        // A document that extends another is a merge patch: its nodes may hold only the
-        // settings they change, so only their shape is checked here.
         json::Value shape;
         if (!complete) {
             shape = doc_;
@@ -541,7 +524,6 @@ public:
         return found == values_.end() ? std::nullopt : found->second;
     }
 
-    // The names of the nodes a node reads, in its inputs' order.
     static std::vector<std::string> inputs_of(const OpSpec& spec, const json::Value& node) {
         std::vector<std::string> out;
         for (const std::string_view input : spec.inputs) {
@@ -559,7 +541,6 @@ public:
     }
 
 private:
-    // ---- Parameters ----
 
     void read_parameters(const json::Object& overrides) {
         if (const json::Value* parameters = doc_.find("parameters"); parameters != nullptr) {
@@ -670,7 +651,6 @@ private:
         return json::Value(result.value().as_double());
     }
 
-    // A setting with its "$name" and "=expression" strings worked out, in place.
     void resolve(json::Value& value, const std::string& at) {
         if (value.is_string()) {
             const std::string& text = value.as_string();
@@ -706,7 +686,6 @@ private:
         }
     }
 
-    // ---- Nodes ----
 
     void link(const std::string& at, const json::Value& value) {
         if (!value.is_string()) {
@@ -737,7 +716,6 @@ private:
         }
         json::Value resolved = node;
         if (spec->op == GraphOp::Image && resolved.is_object()) {
-            // The words an image node draws are text, never a parameter.
             for (auto& [key, item] : resolved.as_object()) {
                 if (key == "text" && item.is_object()) {
                     for (auto& [field, value] : item.as_object()) {
@@ -847,7 +825,6 @@ private:
         }
     }
 
-    // ---- Outputs and order ----
 
     void check_outputs(const json::Value& outputs) {
         std::set<std::string, std::less<>> seen;
@@ -862,8 +839,6 @@ private:
         }
     }
 
-    // The nodes the outputs need, each after the nodes it reads (depth first, in the outputs'
-    // order and then each node's inputs' order).
     void order_nodes(const json::Value& outputs) {
         std::set<std::string, std::less<>> done;
         std::vector<std::string> path;
@@ -911,7 +886,6 @@ private:
     std::vector<std::string> order_;
 };
 
-// The document with what it extends merged under it.
 Result<json::Value> merged_document(const json::Value& doc, const GraphReader& reader,
                                     std::vector<std::string>& files) {
     json::Value current = doc;
@@ -965,7 +939,6 @@ void fill_ramp(render::GraphPass& pass, const json::Value* value) {
     }
 }
 
-// A node's params, from its resolved settings.
 void fill_params(const OpSpec& spec, const json::Value& node, std::uint32_t width,
                  std::uint32_t height, render::GraphPass& pass) {
     auto& p = pass.params;
@@ -1135,7 +1108,6 @@ void fill_params(const OpSpec& spec, const json::Value& node, std::uint32_t widt
     }
 }
 
-// Hands out slots, lowest first, and takes them back.
 class SlotPool {
 public:
     std::uint32_t take() {
@@ -1165,7 +1137,7 @@ render::GraphImage graph_image_of(const render::Image& image) {
     return out;
 }
 
-} // namespace
+}
 
 json::Value text_stamp_schema() {
     const auto text = [](std::string_view description) {
@@ -1239,7 +1211,6 @@ Result<CompiledGraph> compile_texture_graph(const json::Value& doc, const GraphR
     const json::Value* tiling = graph_doc.find("tiling");
     program.tiling = tiling == nullptr || tiling->as_bool();
 
-    // When each node's value is last read, and which nodes are outputs (kept to the end).
     const std::vector<std::string>& order = graph.order();
     const auto& nodes = graph.resolved();
     std::map<std::string, std::size_t, std::less<>> last_read;
@@ -1367,7 +1338,6 @@ Result<CompiledGraph> compile_texture_graph(const json::Value& doc, const GraphR
         }
         const std::uint32_t slot = slots.take();
         if (spec.op == GraphOp::Blur) {
-            // Across into a slot of its own, then down into the node's.
             const std::uint32_t across = slots.take();
             render::GraphPass first = pass;
             first.out = across;
@@ -1389,7 +1359,6 @@ Result<CompiledGraph> compile_texture_graph(const json::Value& doc, const GraphR
                 slots.give(slot_of.at(source->node));
             }
         }
-        // A node nothing reads that isn't an output can't be in the order; outputs stay.
     }
     program.slots = slots.count();
     for (const json::Value& output : graph_doc.find("outputs")->as_array()) {
@@ -1406,7 +1375,6 @@ Result<CompiledGraph> compile_texture_graph(const json::Value& doc, const GraphR
 
 namespace {
 
-// The parameters a setting reads: "$name", and the names in "=expressions".
 void collect_uses(const json::Value& value, std::set<std::string, std::less<>>& uses) {
     if (value.is_string()) {
         const std::string& text = value.as_string();
@@ -1438,7 +1406,7 @@ json::Array names_array(const auto& names) {
     return out;
 }
 
-} // namespace
+}
 
 Result<json::Value> describe_texture_graph(const json::Value& doc, const GraphReader& reader) {
     std::vector<std::string> files;
@@ -1464,7 +1432,6 @@ Result<json::Value> describe_texture_graph(const json::Value& doc, const GraphRe
         out["extends"] = names_array(files);
     }
 
-    // Parameters: each one's value, the expression that makes it, and the nodes that read it.
     std::map<std::string, std::vector<std::string>, std::less<>> readers;
     const json::Object& nodes = graph_doc.find("nodes")->as_object();
     json::Value listed_nodes = json::Object{};
@@ -1505,7 +1472,6 @@ Result<json::Value> describe_texture_graph(const json::Value& doc, const GraphRe
     out["parameters"] = std::move(parameters);
     out["nodes"] = std::move(listed_nodes);
 
-    // Outputs: what each one needs, in the order the bake runs it.
     std::set<std::string, std::less<>> used;
     json::Array outputs;
     for (const json::Value& output : graph_doc.find("outputs")->as_array()) {
@@ -1625,7 +1591,6 @@ Result<render::Image> texture_graph_image(const json::Value& doc, std::string_vi
         }
         index = static_cast<std::size_t>(found - graph.outputs.begin());
     }
-    // Bake only the output asked for.
     graph.outputs = {graph.outputs.at(index)};
     auto images = bake_texture_graph(graph, device, pool);
     if (!images) {
@@ -1642,4 +1607,4 @@ render::RenderDevice* graph_device() {
     return g_graph_device.load();
 }
 
-} // namespace slash::procedural
+}

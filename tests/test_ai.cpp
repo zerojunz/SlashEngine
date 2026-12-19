@@ -56,7 +56,6 @@ bool contains(std::string_view text, std::string_view part) {
     return text.find(part) != std::string_view::npos;
 }
 
-// Splits text into pieces of a few bytes, so events and lines cross the pieces' edges.
 std::vector<std::string> pieces(std::string_view text, std::size_t size = 7) {
     std::vector<std::string> out;
     for (std::size_t i = 0; i < text.size(); i += size) {
@@ -65,7 +64,6 @@ std::vector<std::string> pieces(std::string_view text, std::size_t size = 7) {
     return out;
 }
 
-// A stream of server-sent events with these data lines, each named if a name is given.
 std::string sse(const std::vector<std::pair<std::string, std::string>>& events) {
     std::string out;
     for (const auto& [name, data] : events) {
@@ -77,7 +75,6 @@ std::string sse(const std::vector<std::pair<std::string, std::string>>& events) 
     return out;
 }
 
-// A transport that answers from a script and keeps each request it is sent.
 class FakeTransport final : public ai::Transport {
 public:
     struct Reply {
@@ -89,7 +86,7 @@ public:
     explicit FakeTransport(std::vector<Reply> replies) : replies_(std::move(replies)) {}
 
     Result<ai::HttpResponse> post(const ai::HttpRequest& request, const ai::BodySink& sink,
-                                  const ai::CancelFlag* /*cancel*/) override {
+                                  const ai::CancelFlag* ) override {
         const std::scoped_lock lock(mutex_);
         requests.push_back(request);
         const Reply& reply = replies_[std::min(requests.size(), replies_.size()) - 1];
@@ -128,15 +125,13 @@ private:
     std::mutex mutex_;
 };
 
-// A transport that answers each post_async from a script only when the test runs it, as a
-// browser's event loop runs fetch() callbacks, and holds later() calls the same way.
 class DeferredTransport final : public ai::Transport {
 public:
     explicit DeferredTransport(std::vector<FakeTransport::Reply> replies)
         : replies_(std::move(replies)) {}
 
-    Result<ai::HttpResponse> post(const ai::HttpRequest& /*request*/, const ai::BodySink& /*sink*/,
-                                  const ai::CancelFlag* /*cancel*/) override {
+    Result<ai::HttpResponse> post(const ai::HttpRequest& , const ai::BodySink& ,
+                                  const ai::CancelFlag* ) override {
         return make_error(ErrorCode::PlatformFailure, "only post_async here");
     }
 
@@ -171,7 +166,6 @@ public:
         queue_.push_back(std::move(then));
     }
 
-    // Runs the next thing waiting, as an event loop's next turn does; false if nothing was.
     bool run_one() {
         if (queue_.empty()) {
             return false;
@@ -210,8 +204,6 @@ ai::Request ask(std::string text) {
     return request;
 }
 
-// A conversation with everything adapters translate: instructions, an image, a tool call and its
-// result, and a tool the model may call.
 ai::Request tool_conversation(json::Value native = {}) {
     ai::Request request;
     request.messages.push_back(message(ai::Role::System, "You are a shopkeeper."));
@@ -239,8 +231,6 @@ std::string text_of(const Result<ai::Response>& response) {
     return response.value().message.text;
 }
 
-// A certificate for localhost that is its own issuer, and its key, as PEM files. Made when a test
-// runs, so no key is committed.
 struct Certificate {
     std::string cert_file;
     std::string key_file;
@@ -289,9 +279,6 @@ Certificate make_certificate(const std::string& folder) {
     return out;
 }
 
-// An OpenAI-compatible server on the loopback interface that answers each chat completion with
-// the next scripted reply (the last repeats), streaming it when asked, over https if given a
-// certificate. It keeps every body.
 class FakeModelServer {
 public:
     explicit FakeModelServer(std::vector<json::Value> replies,
@@ -321,7 +308,6 @@ public:
                 response.set_content(json::write(reply, json::Style::Compact), "application/json");
                 return;
             }
-            // The reply's text in two deltas, then the rest of the reply.
             const json::Value& message =
                 reply.find("choices")->as_array()[0].find("message")->as_object().at("content");
             const std::string text = message.is_string() ? message.as_string() : std::string();
@@ -344,7 +330,7 @@ public:
             finish["delta"] = json::Object{};
             events += "data: " + json::write(last, json::Style::Compact) + "\n\ndata: [DONE]\n\n";
             response.set_chunked_content_provider(
-                "text/event-stream", [events](std::size_t /*offset*/, httplib::DataSink& sink) {
+                "text/event-stream", [events](std::size_t , httplib::DataSink& sink) {
                     for (const std::string& piece : pieces(events, 16)) {
                         sink.write(piece.data(), piece.size());
                     }
@@ -365,7 +351,6 @@ public:
     FakeModelServer(const FakeModelServer&) = delete;
     FakeModelServer& operator=(const FakeModelServer&) = delete;
 
-    // The API's URL at a name for this machine: 127.0.0.1 or localhost.
     [[nodiscard]] std::string url(std::string_view host = "127.0.0.1") const {
         return scheme_ + "://" + std::string(host) + ":" + std::to_string(port_) + "/v1";
     }
@@ -435,7 +420,7 @@ struct Engine {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("server-sent events are read however the stream is cut") {
     const std::string stream =
@@ -580,7 +565,6 @@ TEST_CASE("the openai adapter sends chat completions and reads the reply") {
     REQUIRE(reply.message.tool_calls.size() == 2);
     CHECK(reply.message.tool_calls[0].id == "call_2");
     CHECK(reply.message.tool_calls[0].arguments == parse(R"({"name":"shield"})"));
-    // Arguments that aren't JSON stay as text, for the tool to reject.
     CHECK(reply.message.tool_calls[1].arguments == json::Value("{oops"));
     CHECK(reply.output.is_null());
 }
@@ -692,11 +676,9 @@ TEST_CASE("the anthropic adapter drops thinking blocks made with other tools") {
     request.messages.push_back(first.value().message);
     request.messages.push_back(result);
 
-    // The same tools: the blocks go back as they came.
     REQUIRE(provider->complete(request).ok());
     CHECK(transport->body(1)["messages"].as_array()[1]["content"].size() == 3);
 
-    // A tool added since (as tools_load adds them): the API would refuse the blocks.
     request.tools.push_back({.name = "item_sell",
                              .description = "Sells an item.",
                              .parameters = parse(R"({"type":"object"})")});
@@ -768,7 +750,6 @@ TEST_CASE("the gemini adapter sends contents and returns thought signatures") {
         {"text":"Let me look.","thoughtSignature":"sig-1"},
         {"functionCall":{"id":"call_1","name":"item_find","args":{"name":"sword"}}}]})");
     ai::Request request = tool_conversation(native);
-    // A call made without an ID, as Gemini makes them, is answered without one.
     ai::Message assistant = message(ai::Role::Assistant, "");
     assistant.tool_calls.push_back(
         {.id = "call_0", .name = "item_count", .arguments = json::Object{}});
@@ -894,7 +875,6 @@ TEST_CASE("the openai-responses adapter sends input items and returns reasoning 
     CHECK(reply.message.native.find("output")->as_array()[0] ==
           parse(R"({"type":"reasoning","id":"rs_2","summary":[],"encrypted_content":"secret-2"})"));
 
-    // A message from another provider goes as its text and calls.
     ai::Request moved = tool_conversation();
     REQUIRE(adapter("openai-responses", transport)->complete(moved).ok());
     const json::Value sent = transport->body(1);
@@ -1022,7 +1002,7 @@ TEST_CASE("https trusts the system's certificates, or the ones given") {
     std::filesystem::remove_all(folder);
     const Certificate certificate = make_certificate(folder);
     FakeModelServer server({chat_reply("Welcome, traveler.")}, &certificate);
-    const auto none = [](const std::string& /*name*/) { return std::string(); };
+    const auto none = [](const std::string& ) { return std::string(); };
     const auto complete = [](const std::string& url, ai::HttpOptions http, bool stream = false) {
         ai::AdapterOptions options;
         options.url = url;
@@ -1049,14 +1029,12 @@ TEST_CASE("https trusts the system's certificates, or the ones given") {
     };
     CHECK(text_of(complete(url, {.environment = cert_file}, true)) == "Welcome, traveler.");
 
-    // The system trusts no certificate a test made.
     auto untrusted = complete(url, {.environment = none});
     REQUIRE_FALSE(untrusted.ok());
     CHECK(untrusted.error().message ==
           "can't reach " + url +
               "/chat/completions: its certificate is not trusted; if a proxy or private server "
               "signs it, set SSL_CERT_FILE to a PEM file of the certificates to trust");
-    // Issued to localhost, reached as 127.0.0.1.
     auto other_host =
         complete(server.url(), {.ca_file = certificate.cert_file, .environment = none});
     REQUIRE_FALSE(other_host.ok());
@@ -1090,20 +1068,16 @@ TEST_CASE("requests go through the proxy the options or the environment name") {
     CHECK(ai::proxy_for(url("http://box.lan:11434/v1"), options).empty());
     CHECK(ai::proxy_for(url("http://10.0.0.5:9000/v1"), options).empty());
     CHECK(ai::proxy_for(url("http://notinternal.example/v1"), options) == "http://plain.corp:8080");
-    // This machine is never reached through a proxy.
     CHECK(ai::proxy_for(url("http://localhost:11434/v1"), options).empty());
     CHECK(ai::proxy_for(url("http://127.0.0.1:11434/v1"), options).empty());
     CHECK(ai::proxy_for(url("http://[::1]:11434/v1"), options).empty());
 
-    // As curl reads them: HTTPS_PROXY and NO_PROXY too, but never HTTP_PROXY, which a web
-    // server's CGI scripts get from a request's Proxy header.
     options.environment =
         environment({{"HTTPS_PROXY", "http://upper:3128"}, {"HTTP_PROXY", "http://header:80"}});
     CHECK(ai::proxy_for(url("https://api.example.com/v1"), options) == "http://upper:3128");
     CHECK(ai::proxy_for(url("http://api.example.com/v1"), options).empty());
     options.environment = environment({{"https_proxy", "http://proxy:3128"}, {"NO_PROXY", "*"}});
     CHECK(ai::proxy_for(url("https://api.example.com/v1"), options).empty());
-    // Networks, and domains written as wildcards.
     options.environment =
         environment({{"http_proxy", "http://proxy:3128"},
                      {"no_proxy", "10.0.0.0/8,192.168.1.0/24,*.svc.cluster.local,0.0.0.0/0x,::"}});
@@ -1112,12 +1086,10 @@ TEST_CASE("requests go through the proxy the options or the environment name") {
     CHECK(ai::proxy_for(url("http://192.168.2.20:11434/v1"), options) == "http://proxy:3128");
     CHECK(ai::proxy_for(url("http://ollama.models.svc.cluster.local/v1"), options).empty());
     CHECK(ai::proxy_for(url("http://11.0.0.1/v1"), options) == "http://proxy:3128");
-    // A proxy in the options is used for every other host.
     options.proxy = "http://set:8080";
     CHECK(ai::proxy_for(url("https://api.example.com/v1"), options) == "http://set:8080");
     CHECK(ai::proxy_for(url("http://localhost/v1"), options).empty());
 
-    // A stand-in proxy that answers every request itself, as if from the model.
     httplib::Server proxy;
     std::vector<std::pair<std::string, std::string>> seen;
     std::mutex mutex;
@@ -1139,7 +1111,6 @@ TEST_CASE("requests go through the proxy the options or the environment name") {
         ai::make_http_transport({.proxy = "http://agent:s3cret@127.0.0.1:" + std::to_string(port),
                                  .environment = environment({})});
     auto reply = ai::make_adapter("openai", adapter_options).value()->complete(ask("Hello"));
-    // https:// goes through a tunnel, which the stand-in doesn't open.
     adapter_options.url = "https://models.example/v1";
     auto tunnel = ai::make_adapter("openai", adapter_options).value()->complete(ask("Hello"));
     adapter_options.transport = ai::make_http_transport({.proxy = "socks5://127.0.0.1:1080"});
@@ -1186,7 +1157,6 @@ TEST_CASE("replay records each reply once and answers offline after that") {
     CHECK(streamed == "Fresh bread!");
     CHECK(transport->requests.size() == 1);
 
-    // Replaying needs no model at all.
     ai::ReplayProvider offline(
         {.path = path, .model = "openai/test-model", .mode = ai::ReplayMode::Replay});
     CHECK(text_of(offline.complete(ask("What do you sell?"))) == "Fresh bread!");
@@ -1197,7 +1167,6 @@ TEST_CASE("replay records each reply once and answers offline after that") {
     CHECK(ai::ReplayProvider::key("openai/other-model", ask("What do you sell?")) !=
           ai::ReplayProvider::key("openai/test-model", ask("What do you sell?")));
 
-    // Record calls the model again and replaces the recording; write false records nothing.
     ai::ReplayProvider rerecord({.path = path,
                                  .model = "openai/test-model",
                                  .mode = ai::ReplayMode::Record,
@@ -1282,7 +1251,6 @@ TEST_CASE("roles open their provider with their instructions, keys and replay fi
     CHECK(ai::open(config, "npcs", options).error().message ==
           "no role or provider named \"npcs\"; did you mean \"npc\"?");
 
-    // A missing key fails only when the model is called.
     const ai::Opened hosted = ai::open(config, "hosted", options).value();
     auto keyless = hosted.provider->complete(ask("Hi"));
     REQUIRE_FALSE(keyless.ok());
@@ -1293,7 +1261,6 @@ TEST_CASE("roles open their provider with their instructions, keys and replay fi
     CHECK(ai::open(config, "hosted", options).value().provider->complete(ask("Hi")).ok());
     CHECK(transport->header("x-api-key", transport->requests.size() - 1) == "secret");
 
-    // SLASH_AI_REPLAY insists on replaying, which needs a replay file.
     environment["SLASH_AI_REPLAY"] = "replay";
     CHECK(contains(
         ai::open(config, "npc", options).value().provider->complete(ask("Hi")).error().message,
@@ -1306,13 +1273,11 @@ TEST_CASE("roles open their provider with their instructions, keys and replay fi
 }
 
 TEST_CASE("a call runs on its own thread and stops when destroyed") {
-    // Streams "Hi" and "!" one piece at a time, then waits to be cancelled if asked to hang, or
-    // for two seconds, cancelled or not, if stubborn.
     class Slow final : public ai::Provider {
     public:
         explicit Slow(bool hang, bool stubborn = false) : hang_(hang), stubborn_(stubborn) {}
         const ai::Capabilities& capabilities() const override { return capabilities_; }
-        Result<ai::Response> complete(const ai::Request& /*request*/, const ai::StreamSink& sink,
+        Result<ai::Response> complete(const ai::Request& , const ai::StreamSink& sink,
                                       const ai::CancelFlag* cancel) override {
             if (sink) {
                 sink("Hi");
@@ -1356,7 +1321,6 @@ TEST_CASE("a call runs on its own thread and stops when destroyed") {
     }
     CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(5));
 
-    // A request that doesn't notice it was cancelled ends on its own, after its Call has gone.
     const auto stubborn_start = std::chrono::steady_clock::now();
     { const ai::Call stubborn(std::make_shared<Slow>(false, true), ask("Hello"), true); }
     CHECK(std::chrono::steady_clock::now() - stubborn_start < std::chrono::seconds(1));
@@ -1375,7 +1339,6 @@ TEST_CASE("start runs a request on the transport's event loop, as the web's fetc
         outcome.emplace(std::move(response));
     };
 
-    // It returns at once; a busy server is asked again when the transport's timer fires.
     auto transport = std::make_shared<DeferredTransport>(
         std::vector<FakeTransport::Reply>{{429, busy, "3"}, {200, stream}});
     std::string streamed;
@@ -1394,7 +1357,6 @@ TEST_CASE("start runs a request on the transport's event loop, as the web's fetc
     CHECK(transport->requests[1].body == transport->requests[0].body);
     CHECK_FALSE(transport->run_one());
 
-    // Cancelled while it waits to try again, it ends there.
     outcome.reset();
     auto cancelled = std::make_shared<DeferredTransport>(
         std::vector<FakeTransport::Reply>{{429, busy, "0"}, {200, stream}});
@@ -1407,8 +1369,6 @@ TEST_CASE("start runs a request on the transport's event loop, as the web's fetc
     CHECK(outcome->error().message == "the request was cancelled");
     CHECK(cancelled->requests.size() == 1);
 
-    // A role adds its instructions, and a replay file records the reply, then answers the same
-    // request again before start returns.
     const std::string root = "ai_start_project";
     std::filesystem::remove_all(root);
     const ai::Config config = ai::parse_config(parse(R"({
@@ -1439,13 +1399,12 @@ TEST_CASE("start runs a request on the transport's event loop, as the web's fetc
     CHECK(replies->requests.size() == 1);
     std::filesystem::remove_all(root);
 
-    // A provider no shared_ptr holds answers before start returns, as every provider can.
     class Plain final : public ai::Provider {
     public:
         const ai::Capabilities& capabilities() const override { return capabilities_; }
-        Result<ai::Response> complete(const ai::Request& /*request*/,
-                                      const ai::StreamSink& /*sink*/,
-                                      const ai::CancelFlag* /*cancel*/) override {
+        Result<ai::Response> complete(const ai::Request& ,
+                                      const ai::StreamSink& ,
+                                      const ai::CancelFlag* ) override {
             ai::Response response;
             response.message.text = "Plain.";
             return response;
@@ -1491,7 +1450,6 @@ TEST_CASE("gameplay asks a role's model and hears back through world events") {
     const std::string asked = ai::ask(world, "dialogue", "Do you sell bread?").value();
     CHECK(asked == "ai_1");
     CHECK(ai::pending(world, asked));
-    // Waiting, the reply comes at the next tick on every run, and gameplay sees it the tick after.
     world.step(kTick);
     REQUIRE(heard.size() == 1);
     CHECK(heard[0].kind == "ai_reply");
@@ -1509,7 +1467,6 @@ TEST_CASE("gameplay asks a role's model and hears back through world events") {
     REQUIRE(seen != world.events().end());
     CHECK(seen->id == "ai_1");
 
-    // A reply's message goes back into the next request of the conversation.
     ai::Request more;
     more.messages.push_back(message(ai::Role::User, "Do you sell bread?"));
     more.messages.push_back(ai::message_from_json(*heard[0].data.find("message")).value());
@@ -1521,7 +1478,6 @@ TEST_CASE("gameplay asks a role's model and hears back through world events") {
     CHECK(server.bodies()[1].find("messages")->as_array()[2] ==
           parse(R"({"role": "assistant", "content": "Fresh bread, two coins."})"));
 
-    // A failed request says why; an unknown role fails right away.
     CHECK(ai::ask(world, "dialogue", "Tell me everything.").value() == "ai_3");
     world.step(kTick);
     REQUIRE(heard.size() == 3);
@@ -1531,7 +1487,6 @@ TEST_CASE("gameplay asks a role's model and hears back through world events") {
     CHECK(ai::ask(world, "dialog", "Hi").error().message ==
           "no role or provider named \"dialog\"; did you mean \"dialogue\"?");
 
-    // providers.json is read again when it changes.
     write(root + "/providers.json", R"({"providers": {)" + provider + R"(},
         "roles": {"narrator": {"provider": "local"}}})");
     CHECK(ai::ask(world, "narrator", "Begin.").value() == "ai_4");
@@ -1540,7 +1495,6 @@ TEST_CASE("gameplay asks a role's model and hears back through world events") {
     CHECK(heard[3].data.find("text")->as_string() == "Once upon a time.");
     CHECK(heard[3].data.find("role")->as_string() == "narrator");
 
-    // A cancelled request sends nothing; a rolled back one gives its ID out again.
     CHECK(ai::ask(world, "narrator", "Again.").value() == "ai_5");
     ai::cancel(world, "ai_5");
     CHECK_FALSE(ai::pending(world, "ai_5"));
@@ -1552,7 +1506,6 @@ TEST_CASE("gameplay asks a role's model and hears back through world events") {
     CHECK(heard.size() == 4);
     CHECK(ai::ask(world, "narrator", "Again.").value() == "ai_6");
 
-    // Not waiting, replies come at whichever tick they finish by, and stream until then.
     ai::set_wait(world, false);
     const auto start = std::chrono::steady_clock::now();
     while (heard.size() == 4 &&
@@ -1564,7 +1517,6 @@ TEST_CASE("gameplay asks a role's model and hears back through world events") {
     CHECK(heard[4].id == "ai_6");
     CHECK(ai::reply_text(world, "ai_6").empty());
 
-    // A world played again from the start asks from the first ID again.
     world.reset_state();
     CHECK(ai::ask(world, "narrator", "Begin.").value() == "ai_1");
     ai::cancel(world, "ai_1");
@@ -1598,7 +1550,6 @@ TEST_CASE("sessions without the network capability answer only from the replay f
         return events[0];
     };
 
-    // A session that may reach the network calls the model and records its reply.
     command::SessionOptions online;
     online.project_root = root;
     online.capture_logs = false;
@@ -1607,7 +1558,6 @@ TEST_CASE("sessions without the network capability answer only from the replay f
     CHECK(heard(recorder, "Who goes there?").data.find("text")->as_string() == "Halt!");
     CHECK(server.bodies().size() == 1);
 
-    // One that may not answers the same request from the recording, and refuses others.
     command::SessionOptions offline;
     offline.project_root = root;
     offline.capture_logs = false;
@@ -1709,7 +1659,6 @@ TEST_CASE("ai.complete asks the project's model and ai.providers lists them") {
     CHECK(content.as_array()[0].find("image_url")->find("url")->as_string() ==
           "data:image/png;base64,UE5H");
 
-    // The same request again comes from the replay file, with no model called.
     const json::Value replayed = engine.ok("ai.complete", parse(R"({
         "prompt": "How is the guard?", "output_schema": {"type": "object"}})"));
     CHECK(replayed.find("replayed")->as_bool());
@@ -1729,8 +1678,6 @@ TEST_CASE("ai.complete asks the project's model and ai.providers lists them") {
         engine.call("ai.complete", parse(R"({"prompt": "Hi", "images": ["art/crate.bmp"]})"));
     CHECK(bad_image.data == parse(R"({"path":"/images/0"})"));
 
-    // Over MCP, ai.complete is marked as reaching outside the machine, and sessions without the
-    // network capability can't call it.
     command::mcp::Server mcp(*engine.session, command::mcp::Tools::All);
     const json::Value listed =
         parse(mcp.handle(R"({"jsonrpc":"2.0","id":1,"method":"tools/list"})"));
@@ -1804,8 +1751,6 @@ TEST_CASE("storyboard.review asks a model for contradictions and keeps only thos
         "unverified": 3, "facts": 4, "items": 2, "model": "local-model",
         "usage": {"input_tokens": 12, "output_tokens": 3}})"));
 
-    // The model read the instructions, the facts the material touches (the names it mentions,
-    // the tone that applies everywhere and what those name) and each numbered item.
     const json::Value sent = server.bodies()[0];
     const json::Array& messages = sent.find("messages")->as_array();
     CHECK(messages[0].find("content")->as_string().find("storyboard") != std::string::npos);
@@ -1819,7 +1764,6 @@ TEST_CASE("storyboard.review asks a model for contradictions and keeps only thos
     CHECK(prompt.find("[2] dialogue.txt\n") != std::string::npos);
     CHECK(sent.find("response_format") != nullptr);
 
-    // An entry is reviewed against the others, and is not among the facts.
     const json::Value entry =
         engine.ok("storyboard.review", parse(R"({"entries": ["character/oren"]})"));
     CHECK(entry.find("findings")->size() == 0);
@@ -1831,7 +1775,6 @@ TEST_CASE("storyboard.review asks a model for contradictions and keeps only thos
     CHECK(entry_prompt.find(R"({"fields":{"name":"Oren")") == std::string::npos);
     CHECK(entry_prompt.find("character/mira") != std::string::npos);
 
-    // Material nothing in the storyboard touches asks no model.
     std::filesystem::remove(root + "/storyboard/style.json");
     const json::Value untouched =
         engine.ok("storyboard.review", parse(R"({"text": "The wind picked up."})"));
@@ -1886,7 +1829,6 @@ TEST_CASE("style.check asks a vision model where a frame strays from its referen
     CHECK(*findings->as_array()[0].find("source") == ".slash/style/dusk/yard_scene_json.png");
     CHECK(*findings->as_array()[0].find("entry") == "style/dusk");
     CHECK(platform::exists(root + "/.slash/style/dusk/yard_scene_json.png"));
-    // The model saw the reference's frame, then the yard's, with the entry among its facts.
     const std::string sent = json::write(server.bodies()[0], json::Style::Compact);
     CHECK(sent.find("style/dusk") != std::string::npos);
     CHECK(sent.find("A blue-gray dusk.") != std::string::npos);
@@ -1902,8 +1844,6 @@ TEST_CASE("style.check asks a vision model where a frame strays from its referen
 TEST_CASE("npc.draft has a model write a brain and sends its problems back until it checks") {
     const std::string root = "ai_npc_draft_project";
     std::filesystem::remove_all(root);
-    // The first draft walks to a well the scene lacks and wants what no action gives; the
-    // second is fixed.
     const std::string first = R"({"format": 1, "facts": {"thirsty": true, "rested": false},
         "goals": [{"name": "drink", "priority": 2, "when": {"thirsty": true},
                    "want": {"thirsty": false}},
@@ -1946,8 +1886,6 @@ TEST_CASE("npc.draft has a model write a brain and sends its problems back until
     const npc::Brain brain = npc::parse_brain(parse(read(root + "/ada.npc.json"))).value();
     CHECK(brain.actions.size() == 3);
 
-    // The model heard the brief, the storyboard entry, the entities it may walk to (those with
-    // a place and no NpcAgent) and, the second time, the first draft's problems.
     const std::vector<json::Value> bodies = server.bodies();
     REQUIRE(bodies.size() == 2);
     const json::Array& asked = bodies[0].find("messages")->as_array();
@@ -1961,11 +1899,9 @@ TEST_CASE("npc.draft has a model write a brain and sends its problems back until
     CHECK(problems.find(R"("path":"/actions/0/do/go_to")") != std::string::npos);
     CHECK(problems.find(R"(goal \"rest\" is out of reach)") != std::string::npos);
 
-    // Undo takes the file away again.
     engine.ok("undo", parse("{}"));
     CHECK(!std::filesystem::exists(root + "/ada.npc.json"));
 
-    // A model that never makes a brain writes nothing, and says what was wrong.
     const command::Reply failed = engine.call("npc.draft", parse(R"({"path": "bob.npc.json",
         "brief": "A baker.", "attempts": 1})"));
     REQUIRE(!failed.ok);
@@ -1990,7 +1926,6 @@ TEST_CASE(
     "paint.draft has a model write a layer stack and sends its problems back until it checks") {
     const std::string root = "ai_paint_draft_project";
     std::filesystem::remove_all(root);
-    // Two panels side by side, each its own part.
     write(root + "/props/panels.obj", R"(o left
 v 0 0 0
 v 1 0 0
@@ -2013,7 +1948,6 @@ vt 1 1
 vt 0.5 1
 f 5/5/1 6/6/1 7/7/1 8/8/1
 )");
-    // The first draft names a part the model lacks; the second is fixed.
     const std::string first = R"({"size": 32, "maps": {"rays": 2}, "layers": [
         {"name": "wood", "fill": {"albedo": [0.4, 0.25, 0.1]}},
         {"name": "iron", "fill": {"albedo": [0.3, 0.3, 0.3], "metallic": 1},
@@ -2044,8 +1978,6 @@ f 5/5/1 6/6/1 7/7/1 8/8/1
     CHECK(stack.find("model")->as_string() == "props/panels.obj");
     CHECK(stack.find("type")->as_string() == "paint");
 
-    // The model heard the brief, the model's parts, the storyboard entry and, the second time,
-    // the first draft's problem with the nearest part.
     const std::vector<json::Value> bodies = server.bodies();
     REQUIRE(bodies.size() == 2);
     const std::string prompt =
@@ -2059,11 +1991,9 @@ f 5/5/1 6/6/1 7/7/1 8/8/1
     CHECK(problems.find("/layers/1/mask/part") != std::string::npos);
     CHECK(problems.find(R"(\"right\")") != std::string::npos);
 
-    // Undo takes the stack away again.
     engine.ok("undo", parse("{}"));
     CHECK(!std::filesystem::exists(root + "/props/panels.paint.json"));
 
-    // A model that never makes a stack writes nothing.
     const command::Reply failed = engine.call("paint.draft", parse(R"({"path": "b.paint.json",
         "brief": "Rust.", "model": "props/panels.obj", "attempts": 1})"));
     REQUIRE(!failed.ok);
@@ -2129,8 +2059,6 @@ TEST_CASE("l10n.translate drafts what a locale lacks and keeps only drafts that 
     write(root + "/pl.po", po);
     Engine engine(root);
 
-    // Polish lacks five messages ("Paused" waits for review): the drafts that check are written
-    // marked fuzzy, and those that break a placeholder, the plural forms or the glossary aren't.
     const json::Value translated = engine.ok("l10n.translate", parse(R"({"locale": "pl"})"));
     CHECK(translated == parse(R"({
         "locale": "pl", "file": "pl.po", "drafted": 2,
@@ -2159,8 +2087,6 @@ TEST_CASE("l10n.translate drafts what a locale lacks and keeps only drafts that 
                                                                       "msgstr[1] \"%d monety\"\n"
                                                                       "msgstr[2] \"%d monet\"\n");
 
-    // The model was told the glossary, what the file already has, the plural rule and each
-    // numbered message.
     const json::Value sent = server.bodies()[0];
     const std::string& prompt = sent.find("messages")->as_array()[1].find("content")->as_string();
     CHECK(prompt.starts_with("Target language: pl (3 plural forms, numbered by the gettext rule "));
@@ -2170,7 +2096,6 @@ TEST_CASE("l10n.translate drafts what a locale lacks and keeps only drafts that 
     CHECK(prompt.find("[4] \"%d coin\" plural: \"%d coins\"\n") != std::string::npos);
     CHECK(prompt.find("Paused") == std::string::npos);
 
-    // Drafts waiting for review aren't drafted again; a reply with none changes nothing.
     const json::Value again = engine.ok("l10n.translate", parse(R"({"locale": "pl"})"));
     CHECK(again.find("drafted")->as_int() == 0);
     CHECK(again.find("unanswered")->as_int() == 3);
@@ -2179,12 +2104,9 @@ TEST_CASE("l10n.translate drafts what a locale lacks and keeps only drafts that 
     CHECK(second.find("Quit") == std::string::npos);
     CHECK(second.find("[3] \"Hello, wanderer\"") != std::string::npos);
 
-    // Undo puts the file back.
     engine.ok("undo", json::Object{});
     CHECK(read(root + "/pl.po") == po);
 
-    // A CSV file takes drafts in the locale's column: an empty cell is filled and a message with
-    // no row is added. Plural messages need a .po file.
     const json::Value csv = engine.ok(
         "l10n.translate", parse(R"({"locale": "fr", "messages": ["Quit", "Hint", "%d coin"]})"));
     CHECK(csv.find("review")->as_string() == "none");

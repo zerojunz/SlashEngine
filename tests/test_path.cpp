@@ -41,7 +41,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// The cases compare with a tolerance of 0.001.
 bool near(float a, float b, float tolerance = 0.001F) {
     return std::abs(a - b) < tolerance;
 }
@@ -62,7 +61,6 @@ world::CurvePoint3D point(Vec3 position, Vec3 in = {}, Vec3 out = {}, float tilt
     return {.position = position, .in = in, .out = out, .tilt = tilt};
 }
 
-// A world with the built-in components, installed as sessions and games install it.
 struct Scene {
     asset::Assets assets{asset::FileSource{
         .read = [](std::string_view) -> slash::Result<std::string> {
@@ -108,7 +106,6 @@ std::vector<std::string> messages(const std::vector<world::PathProblem>& problem
     return out;
 }
 
-// The volume a CSG mesh's collision triangles enclose; positive when they face out.
 double volume(const scene3d::CsgMesh& mesh) {
     double sum = 0.0;
     const std::vector<Vec3>& faces = *mesh.collision;
@@ -123,10 +120,9 @@ double volume(const scene3d::CsgMesh& mesh) {
     return sum / 6.0;
 }
 
-} // namespace
+}
 
 TEST_CASE("Curve2D bakes, samples and finds the nearest point") {
-    // The cases for 2D curves.
     const world::Curve2D single({point2({})}, 5.0F);
     CHECK(single.length() == 0.0F);
     CHECK(single.points().size() == 1);
@@ -142,7 +138,6 @@ TEST_CASE("Curve2D bakes, samples and finds the nearest point") {
     CHECK(near(line.closest_point({50, 50}), {0, 50}));
     CHECK(near(line.closest_point({0, 100}), {0, 50}));
 
-    // The way it goes is the x axis.
     const std::array<std::pair<Vec2, float>, 4> ways{
         {{{50, 0}, 0.0F}, {{0, 50}, kPi / 2.0F}, {{-50, 0}, kPi}, {{0, -50}, -kPi / 2.0F}}};
     for (const auto& [end, angle] : ways) {
@@ -155,7 +150,6 @@ TEST_CASE("Curve2D bakes, samples and finds the nearest point") {
         }
     }
 
-    // Handles that point at each other's ends make a line.
     const world::Curve2D crossed({point2({}, {-2, 0}, {1, 0}), point2({1, 0}, {-1, 0}, {2, 0})},
                                  0.5F);
     CHECK(crossed.points().size() >= 3);
@@ -163,7 +157,6 @@ TEST_CASE("Curve2D bakes, samples and finds the nearest point") {
     CHECK(near(middle.x, {1, 0}));
     CHECK(near(middle.origin, {0.5F, 0}));
 
-    // A Bézier curve is longer than the line between its ends; baked coarser, it is shorter.
     const std::vector<world::CurvePoint2D> bent{point2({0, 0}, {}, {50, 0}),
                                                 point2({0, 50}, {-50, 0})};
     const world::Curve2D fine(bent, 5.0F);
@@ -174,14 +167,12 @@ TEST_CASE("Curve2D bakes, samples and finds the nearest point") {
 }
 
 TEST_CASE("Curve3D bakes up vectors and tilts along it") {
-    // The cases for 3D curves.
     const world::Curve3D single({point({})}, false, 0.2F, true);
     CHECK(single.length() == 0.0F);
     CHECK(single.points().size() == 1);
 
     const world::Curve3D line({point({}), point({0, 50, 0})}, false, 0.2F, true);
     CHECK(line.length() == doctest::Approx(50.0F));
-    // Halved by Bézier time, whose pieces are longest in the middle of a straight segment.
     CHECK(line.points().size() == 369);
     for (const float y : {0.0F, 25.0F, 50.0F}) {
         const float offset = line.closest_offset({0, y, 0});
@@ -197,7 +188,6 @@ TEST_CASE("Curve3D bakes up vectors and tilts along it") {
             }
         }
         CHECK(line.sample_tilt(offset) == 0.0F);
-        // Straight up, the first frame looks along it with x as up.
         CHECK(near(line.sample_up_vector(offset), {1, 0, 0}));
         CHECK(near(line.sample_up_vector(offset, true), {1, 0, 0}));
     }
@@ -206,12 +196,10 @@ TEST_CASE("Curve3D bakes up vectors and tilts along it") {
     const world::Curve3D flat({point({}), point({0, 50, 0})}, false, 0.2F, false);
     CHECK(near(flat.sample_up_vector(25.0F), {0, 1, 0}));
 
-    // Up vectors on a curve a little off an axis.
     const world::Curve3D off_axis({point({}), point({0, 0.1F, 1})}, false, 0.2F, true);
     CHECK(near(off_axis.sample_up_vector(off_axis.closest_offset({0, 0, 0.9F})),
                {0, 0.995037F, -0.099504F}, 0.01F));
 
-    // Handles that point at each other's ends, in 3D.
     const world::Curve3D crossed(
         {point({}, {-1, 0, 2}, {1, 0, 0}), point({1, 0, 0}, {-1, 0, 0}, {1, 0, 2})}, false, 0.2F,
         true);
@@ -223,14 +211,12 @@ TEST_CASE("Curve3D bakes up vectors and tilts along it") {
     CHECK(near(middle.z, {-1, 0, 0}));
     CHECK(near(middle.origin, {0.5F, 0, 0}));
 
-    // Round a corner on the ground, the up vector stays up.
     const world::Curve3D corner({point({}), point({10, 0, 0}), point({10, 0, -10})}, false, 0.2F,
                                 true);
     for (const float offset : {0.0F, 5.0F, 10.0F, 15.0F, 20.0F}) {
         CHECK(near(corner.sample_up_vector(offset), {0, 1, 0}));
     }
 
-    // Tilt turns the up vector about the way the curve goes.
     const world::Curve3D tilted({point({}, {}, {}, 0.0F), point({0, 0, -10}, {}, {}, kPi / 2.0F)},
                                 false, 0.2F, true);
     CHECK(tilted.sample_tilt(5.0F) == doctest::Approx(kPi / 4.0F));
@@ -238,7 +224,6 @@ TEST_CASE("Curve3D bakes up vectors and tilts along it") {
     CHECK(near(tilted.sample_up_vector(10.0F, true), {1, 0, 0}));
     CHECK(near(tilted.sample_with_rotation(10.0F, false, true).x, {0, -1, 0}));
 
-    // A closed curve has a segment back to the start.
     const world::Curve3D open({point({}), point({10, 0, 0}), point({10, 0, -10})}, false, 1.0F,
                               true);
     const world::Curve3D closed({point({}), point({10, 0, 0}), point({10, 0, -10})}, true, 1.0F,
@@ -249,21 +234,18 @@ TEST_CASE("Curve3D bakes up vectors and tilts along it") {
 }
 
 TEST_CASE("progress wraps round a loop and stops at the ends without one") {
-    // The "Progress out of range" and "Progress ratio out of range" tests.
     CHECK(world::wrap_progress(-50.0F, 100.0F, true) == doctest::Approx(50.0F));
     CHECK(world::wrap_progress(150.0F, 100.0F, true) == doctest::Approx(50.0F));
     CHECK(world::wrap_progress(-30.0F, 100.0F, true) == doctest::Approx(70.0F));
     CHECK(world::wrap_progress(130.0F, 100.0F, true) == doctest::Approx(30.0F));
     CHECK(world::wrap_progress(-50.0F, 100.0F, false) == 0.0F);
     CHECK(world::wrap_progress(150.0F, 100.0F, false) == 100.0F);
-    // A whole number of laps ends at the end, not back at the start.
     CHECK(world::wrap_progress(200.0F, 100.0F, true) == 100.0F);
     CHECK(world::wrap_progress(0.0F, 100.0F, true) == 0.0F);
     CHECK(world::wrap_progress(5.0F, 0.0F, true) == 0.0F);
 }
 
 TEST_CASE("SplineFollower2D goes along its curve, turned with it, offsets along and across it") {
-    // The cases for 2D path followers.
     const world::Curve2D square(
         {point2({0, 0}), point2({100, 0}), point2({100, 100}), point2({0, 100}), point2({0, 0})},
         1.0F);
@@ -285,8 +267,6 @@ TEST_CASE("SplineFollower2D goes along its curve, turned with it, offsets along 
     follower.v_offset = 25.0F;
     CHECK(near(world::follow(follower, line, {}).position, {75, 25}));
 
-    // Turned with the curve, or not: then the offsets are the world's axes and the rotation is
-    // left as it was.
     const world::Curve2D down({point2({0, 0}), point2({0, 100})}, 5.0F);
     world::Transform2D turned = world::follow(follower, down, {});
     CHECK(near(turned.position, {-25, 75}));
@@ -302,7 +282,6 @@ TEST_CASE("SplineFollower2D goes along its curve, turned with it, offsets along 
 }
 
 TEST_CASE("SplineFollower3D goes along its curve, its rotation as its rotation_mode says") {
-    // The cases for 3D path followers.
     const world::Curve3D zigzag({point({0, 0, 0}), point({100, 0, 0}), point({100, 100, 0}),
                                  point({100, 100, 100}), point({100, 0, 100})},
                                 false, 0.2F, true);
@@ -323,7 +302,6 @@ TEST_CASE("SplineFollower3D goes along its curve, its rotation as its rotation_m
         CHECK(near(world::follow(follower, zigzag, {}).position, places[i]));
     }
 
-    // "Calculate forward vector": oriented followers look along the curve, y up.
     const float cube = 100.0F * std::sqrt(3.0F);
     const world::Curve3D bends({point({0, 0, 0}), point({100, 0, 0}), point({200, 100, -100}),
                                 point({200, 100, 200}), point({100, 0, 100}), point({0, 0, 100})},
@@ -346,7 +324,6 @@ TEST_CASE("SplineFollower3D goes along its curve, its rotation as its rotation_m
     CHECK(near(z_axis(bends, 400.0F + (2.0F * cube) - 0.01F), {diagonal, diagonal, diagonal}));
     CHECK(near(z_axis(bends, 500.0F + (2.0F * cube)), {1, 0, 0}));
 
-    // "Calculate forward vector with degenerate curves": handles of zero length.
     const world::Curve3D circle({point({0, 0, 1}, {}, {1, 0, 0}), point({1, 0, 0}),
                                  point({0, 0, -1}, {1, 0, 0}, {-1, 0, 0}), point({-1, 0, 0}),
                                  point({0, 0, 1}, {-1, 0, 0}, {})},
@@ -362,7 +339,6 @@ TEST_CASE("SplineFollower3D goes along its curve, its rotation as its rotation_m
     CHECK(near(at_ratio(0.625F), {0.688375F, 0, -0.725355F}));
     CHECK(near(at_ratio(0.875F), {-0.688375F, 0, -0.725355F}));
 
-    // Up a slope facing +x: "y" keeps only the turn about y, "xy" the pitch too.
     const world::Curve3D slope({point({}), point({10, 10, 0})}, false, 0.2F, true);
     follower = {};
     follower.progress = 5.0F;
@@ -372,8 +348,6 @@ TEST_CASE("SplineFollower3D goes along its curve, its rotation as its rotation_m
     follower.rotation_mode = "y";
     CHECK(near(world::follow(follower, slope, {}).rotation, {0, -kPi / 2.0F, 0}));
 
-    // Along -z: offsets along the follower's x and y, the model's front turned to face along
-    // it, the tilt rolled in, and "none" leaving it unturned. Its scale is its own.
     const world::Curve3D ahead(
         {point({}, {}, {}, kPi / 2.0F), point({0, 0, -10}, {}, {}, kPi / 2.0F)}, false, 0.2F, true);
     follower = {};
@@ -421,7 +395,6 @@ TEST_CASE("the path_follow system wraps followers' progress and places them on t
     CHECK(near(world::Tree2D(scene.world).global(cart).position, {60, 0}));
     CHECK(scene.world.ecs().get<world::Transform2D>(lost).position == Vec2{7, 7});
 
-    // The curve is kept until the path changes.
     const auto first = world::curve_2d(scene.world, rail);
     CHECK(world::curve_2d(scene.world, rail) == first);
     scene.world.ecs().get<world::Spline2D>(rail).points[1].position = {0, 100};
@@ -446,7 +419,6 @@ TEST_CASE("the path_follow system wraps followers' progress and places them on t
     CHECK(scene.world.ecs().get<world::SplineFollower3D>(car).progress == 10.0F);
     CHECK(near(scene.world.ecs().get<world::Transform3D>(car).position, {0, 0, -10}));
 
-    // Without add_path_systems, curves are baked on each call.
     Scene bare(false);
     const entt::entity path = bare.create("path", R"({"Spline3D": {}})");
     CHECK(world::curve_3d(bare.world, path) != world::curve_3d(bare.world, path));
@@ -475,7 +447,6 @@ TEST_CASE("check_paths reports followers that can't follow, as warnings") {
         "looker/components/SplineFollower3D/rotation_mode: \"oriented\" needs up vectors: set "
         "up_vector_enabled on the parent's Spline3D"};
     CHECK(messages(world::check_paths(scene.world), scene.world) == expected);
-    // scene validate and exports report them through check_meshes.
     CHECK(scene3d::check_meshes(scene.world).size() == 3);
 }
 
@@ -490,7 +461,6 @@ TEST_CASE("SolidExtrusion3D's path mode pushes its polygon along a Spline3D") {
         "SolidExtrusion3D": {"polygon": [[0, 0], [1, 0], [1, 1], [0, 1]], "mode": "path",
                          "path_node": "rail"}
     })");
-    // A ring each unit along it, the rings facing the way it goes, capped at both ends.
     auto mesh = scene.mesh(beam);
     CHECK(mesh->problems.empty());
     CHECK(mesh->triangles == (10 * 4 * 2) + 4);
@@ -499,13 +469,11 @@ TEST_CASE("SolidExtrusion3D's path mode pushes its polygon along a Spline3D") {
     CHECK(near(mesh->max, {1, 1, 0}));
 
     auto& polygon = scene.world.ecs().get<world::SolidExtrusion3D>(beam);
-    // Rings that turn less than path_simplify_angle are merged.
     polygon.path_simplify_angle = 5.0F;
     mesh = scene.mesh(beam);
     CHECK(mesh->triangles == 12);
     CHECK(volume(*mesh) == doctest::Approx(10.0));
     polygon.path_simplify_angle = 0.0F;
-    // Subdivided by the path's points rather than by distance.
     polygon.path_interval_type = "subdivide";
     mesh = scene.mesh(beam);
     CHECK(mesh->triangles == 12);
@@ -516,8 +484,6 @@ TEST_CASE("SolidExtrusion3D's path mode pushes its polygon along a Spline3D") {
     CHECK(volume(*mesh) == doctest::Approx(10.0));
     polygon.path_interval_type = "distance";
 
-    // The path's place in the world moves the shape, unless path_local; moving it makes a new
-    // mesh.
     const auto before = scene.mesh(beam);
     scene.world.ecs().get<world::Transform3D>(rail).position = {5, 0, 0};
     mesh = scene.mesh(beam);
@@ -529,7 +495,6 @@ TEST_CASE("SolidExtrusion3D's path mode pushes its polygon along a Spline3D") {
     polygon.path_local = false;
     scene.world.ecs().get<world::Transform3D>(rail).position = {};
 
-    // Round a closed loop and joined, it has no ends.
     auto& path = scene.world.ecs().get<world::Spline3D>(rail);
     path.points = {point({0, 0, 0}), point({10, 0, 0}), point({10, 0, -10}), point({0, 0, -10})};
     path.closed = true;
@@ -541,7 +506,6 @@ TEST_CASE("SolidExtrusion3D's path mode pushes its polygon along a Spline3D") {
     CHECK(near(mesh->min, {-0.5F, -0.5F, -10.5F}, 0.1F));
     CHECK(near(mesh->max, {10.5F, 0.5F, 0.5F}, 0.1F));
 
-    // What can't be pushed along a path.
     polygon.path = entt::null;
     mesh = scene.mesh(beam);
     REQUIRE(mesh->problems.size() >= 1);

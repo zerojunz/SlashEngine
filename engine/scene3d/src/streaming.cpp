@@ -25,13 +25,10 @@ using world::StreamingSource3D;
 constexpr std::string_view kSceneSuffix = ".scene.json";
 constexpr std::string_view kRootSuffix = "_scene";
 
-// What the system keeps between ticks: the scene each StreamedScene3D failed to load, by entity,
-// so it says so once rather than every tick.
 struct StreamingState {
     std::map<entt::entity, std::string> failed;
 };
 
-// The enabled sources' global positions, in the order their entities were made.
 std::vector<Vec3> source_points(const world::World& world, const world::Tree3D& tree) {
     std::vector<entt::entity> sources;
     for (const auto [entity, source] : world.ecs().view<const StreamingSource3D>().each()) {
@@ -48,7 +45,6 @@ std::vector<Vec3> source_points(const world::World& world, const world::Tree3D& 
     return points;
 }
 
-// Meters from a point to a box of size centered on center, along the world's axes.
 float box_distance(Vec3 point, Vec3 center, Vec3 size) {
     const auto axis = [](float p, float c, float s) {
         return std::max(std::abs(p - c) - (std::abs(s) * 0.5F), 0.0F);
@@ -99,7 +95,6 @@ void run(world::World& world, StreamingState& state) {
         return cell == nullptr || cell->scene != entry.second;
     });
     for (const entt::entity entity : made_order<StreamedScene3D>(world)) {
-        // Copied: loading a scene adds entities, which can move the storage.
         const StreamedScene3D cell = world.ecs().get<const StreamedScene3D>(entity);
         const std::string id(world.id_of(entity));
         if (id.empty()) {
@@ -128,7 +123,7 @@ void run(world::World& world, StreamingState& state) {
     }
 }
 
-} // namespace
+}
 
 std::string streamed_root_id(std::string_view id) {
     return std::string(id) + std::string(kRootSuffix);
@@ -136,9 +131,9 @@ std::string streamed_root_id(std::string_view id) {
 
 void add_streaming_system(world::World& world) {
     auto state = std::make_shared<StreamingState>();
-    world.add_reset([state](world::World& /*world*/) { state->failed.clear(); });
+    world.add_reset([state](world::World& ) { state->failed.clear(); });
     world.add_system(
-        "world_streaming", [state](world::World& w, double /*tick_seconds*/) { run(w, *state); },
+        "world_streaming", [state](world::World& w, double ) { run(w, *state); },
         {.doc = "Loads each StreamedScene3D's scene while a StreamingSource3D is near and unloads "
                 "it when they have all gone, as Unreal's World Partition streams cells.",
          .priority = -700});
@@ -200,4 +195,4 @@ std::vector<Problem> check_streaming(const world::World& world) {
     return problems;
 }
 
-} // namespace slash::scene3d
+}

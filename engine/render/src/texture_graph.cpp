@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/render/texture_graph.hpp"
 
 #include "slash/core/jobs.hpp"
@@ -10,8 +9,6 @@
 #include <cmath>
 #include <string>
 
-// The CPU twin of shaders/texture_graph.hlsl. Built with -ffp-contract=off, so the same on every
-// machine; a change to an op goes in the shader too.
 namespace slash::render {
 namespace {
 
@@ -75,7 +72,6 @@ float luminance(const Color& c) {
     return 0.2126F * c[0] + 0.7152F * c[1] + 0.0722F * c[2];
 }
 
-// PCG's hash of a whole number: the shader's pcg_hash.
 std::uint32_t hash(std::uint32_t v) {
     const std::uint32_t state = v * 747796405U + 2891336453U;
     const std::uint32_t word = ((state >> ((state >> 28U) + 4U)) ^ state) * 277803737U;
@@ -90,7 +86,6 @@ int to_int(float v) {
     return static_cast<int>(std::lround(v));
 }
 
-// A program's slots and how to read them.
 struct Slots {
     const TextureGraphProgram& program;
     std::vector<std::vector<float>>& data;
@@ -122,7 +117,6 @@ struct Slots {
         const std::vector<float>& d = data[slot];
         return {d[i], d[i + 1], d[i + 2], d[i + 3]};
     }
-    // Bilinear at a UV point.
     [[nodiscard]] Color sample(std::uint32_t slot, float u, float v) const {
         const float fx = u * static_cast<float>(width) - 0.5F;
         const float fy = v * static_cast<float>(height) - 0.5F;
@@ -180,7 +174,6 @@ Color image_sample(const GraphImage& image, bool tiling, float u, float v) {
     return out;
 }
 
-// The ramp in a pass's params, a gradient with linear interpolation in sRGB.
 Color ramp(const std::array<float, kGraphParams>& p, float offset) {
     const int count = std::clamp(to_int(p[kGraphRampAt]), 0, static_cast<int>(kMaxGraphRampPoints));
     const auto point = [&](int i) {
@@ -209,7 +202,6 @@ Color ramp(const std::array<float, kGraphParams>& p, float offset) {
     return color(point(count - 1));
 }
 
-// A FastNoiseLite generator, set up from a pass's params.
 struct GraphNoise {
     FastNoiseLite noise;
     FastNoiseLite warp;
@@ -236,7 +228,6 @@ struct GraphNoise {
         warp.SetSeed(to_int(p[1]));
         warp.SetDomainWarpAmp(p[14]);
         warp.SetFrequency(p[15]);
-        // The domain warp's fractal type: none, progressive, independent.
         const int fractal = to_int(p[16]);
         FastNoiseLite::FractalType warp_fractal = FastNoiseLite::FractalType_None;
         if (fractal == 1) {
@@ -252,7 +243,6 @@ struct GraphNoise {
         oy = p[21];
     }
 
-    // The offset added, the domain warped, then the noise.
     [[nodiscard]] float at(float x, float y) const {
         x += ox;
         y += oy;
@@ -263,8 +253,6 @@ struct GraphNoise {
     }
 };
 
-// One noise value as a seamless image places it, without its 8-bit steps: the larger image's
-// quadrants swapped, its skirt blended over the middle seams.
 float seamless_noise(const GraphNoise& noise, int x, int y, int width, int height, float sx,
                      float sy, float skirt) {
     const int skirt_w = static_cast<int>(std::max(1.0F, static_cast<float>(width) * skirt));
@@ -273,7 +261,6 @@ float seamless_noise(const GraphNoise& noise, int x, int y, int width, int heigh
     const int half_h = height / 2;
     const int src_w = width + skirt_w;
     const int src_h = height + skirt_h;
-    // The source image at (x, y) read with each mode's modulo.
     const auto src = [&](int px, int py, bool alt_x, bool alt_y) {
         const int mx = alt_x ? width : src_w;
         const int my = alt_y ? height : src_h;
@@ -304,7 +291,6 @@ float seamless_noise(const GraphNoise& noise, int x, int y, int width, int heigh
     return base;
 }
 
-// GradientTexture2D::_get_gradient_offset_at.
 float gradient_offset(const std::array<float, kGraphParams>& p, float u, float v) {
     const float fx = p[1];
     const float fy = p[2];
@@ -343,8 +329,6 @@ float gradient_offset(const std::array<float, kGraphParams>& p, float u, float v
     return pos;
 }
 
-// Rotation by a share of a turn, as the shader's: cos and sin from slash's own polynomial so
-// both agree to the bit.
 std::array<float, 2> cos_sin_turns(float turns) {
     const Vec2f cs = slash::cos_sin(turns * kTurn);
     return {cs.x, cs.y};
@@ -362,7 +346,7 @@ float shape_value(const std::array<float, kGraphParams>& p, float u, float v) {
     y = ry;
     const float size = std::max(1e-4F, p[3]) * 0.5F;
     const float soft = std::max(1e-4F, p[5] * size);
-    float d = 0.0F; // distance outside the edge
+    float d = 0.0F;
     switch (to_int(p[0])) {
     case 1:
         d = std::max(std::abs(x), std::abs(y)) - size;
@@ -397,7 +381,6 @@ Color bricks(const std::array<float, kGraphParams>& p, float u, float v) {
     const float col = std::floor(bx);
     const float fx = bx - col;
     const float fy = by - row;
-    // Distance to the nearest edge as a share of the brick, with the brick's aspect.
     const float aspect = (down / across);
     const float ex = std::min(fx, 1.0F - fx) * (1.0F / std::max(aspect, 1e-4F));
     const float ey = std::min(fy, 1.0F - fy);
@@ -492,7 +475,7 @@ float blend_channel(int mode, float a, float b) {
         return std::max(a, b);
     case 8:
         return std::abs(a - b);
-    case 9: // Pegtop's soft light
+    case 9:
         return (1.0F - 2.0F * b) * a * a + 2.0F * b * a;
     case 10:
         return b > 0.0F ? a / b : 1.0F;
@@ -533,7 +516,6 @@ float channel_of(const Color& c, int which) {
     return which == 5 ? 1.0F : 0.0F;
 }
 
-// One pixel of a pass.
 Color run_pixel(const GraphPass& pass, const Slots& slots, const std::vector<GraphNoise>& noises,
                 std::size_t noise_index, int x, int y) {
     const auto& p = pass.params;
@@ -717,8 +699,6 @@ Color run_pixel(const GraphPass& pass, const Slots& slots, const std::vector<Gra
         const std::uint32_t s = pass.in[0];
         const float dx = (slots.at(s, x + 1, y)[0] - slots.at(s, x - 1, y)[0]) * 0.5F * p[0];
         const float dy = (slots.at(s, x, y + 1)[0] - slots.at(s, x, y - 1)[0]) * 0.5F * p[0];
-        // Green up: a height rising down the image tilts the normal toward -y in UV, +y in
-        // tangent space.
         const float nx = -dx;
         const float ny = dy;
         const float len = std::sqrt(nx * nx + ny * ny + 1.0F);
@@ -788,7 +768,7 @@ Color run_pixel(const GraphPass& pass, const Slots& slots, const std::vector<Gra
     return {0.0F, 0.0F, 0.0F, 1.0F};
 }
 
-} // namespace
+}
 
 std::string_view graph_op_name(GraphOp op) {
     const auto i = static_cast<std::size_t>(op);
@@ -887,7 +867,6 @@ Result<std::vector<GraphTexels>> run_texture_graph(const TextureGraphProgram& pr
     const std::size_t pixels = std::size_t{program.width} * program.height;
     std::vector<std::vector<float>> data(program.slots);
     Slots slots{program, data, width, height};
-    // Each noise pass's FastNoiseLite objects, made once.
     std::vector<GraphNoise> noises;
     std::vector<std::size_t> noise_of(program.passes.size(), 0);
     for (std::size_t i = 0; i < program.passes.size(); ++i) {
@@ -926,4 +905,4 @@ Result<std::vector<GraphTexels>> run_texture_graph(const TextureGraphProgram& pr
     return result;
 }
 
-} // namespace slash::render
+}

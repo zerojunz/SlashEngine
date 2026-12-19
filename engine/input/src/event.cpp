@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/core/text.hpp"
 #include "slash/input/input.hpp"
 
@@ -12,11 +11,9 @@
 #include <utility>
 #include <vector>
 
-// Input events, read from and written to JSON by property name.
 namespace slash::input {
 namespace {
 
-// The key names, in the order of the Key enum.
 constexpr std::array<std::string_view, 150> kKeyNames{{
     "",
     "Escape",
@@ -208,13 +205,11 @@ constexpr std::array<std::string_view, 11> kTypes{
     "screen_drag", "joypad_button",     "joypad_motion", "action",
     "ime",         "joypad_connection", "joypad_sensor",
 };
-// Not an event of its own: input.inject turns it into key presses, one per character.
 constexpr std::string_view kTextType = "text";
 
 constexpr std::size_t kMaxDevice = 63;
 constexpr std::size_t kMaxFingers = 32;
 
-// Bits of EventType, for which types a field applies to.
 constexpr std::uint16_t bit(EventType type) {
     return static_cast<std::uint16_t>(1U << static_cast<unsigned>(type));
 }
@@ -230,8 +225,8 @@ constexpr std::uint16_t kModifierTypes = bit(EventType::Key) | bit(EventType::Mo
 
 struct Field {
     std::string_view name;
-    std::uint16_t event_types = 0;   // types whose events have it
-    std::uint16_t binding_types = 0; // types whose bindings have it
+    std::uint16_t event_types = 0;
+    std::uint16_t binding_types = 0;
 };
 
 constexpr std::array<Field, 31> kFields{{
@@ -279,17 +274,14 @@ std::optional<std::size_t> index_of(const std::array<std::string_view, N>& names
     return static_cast<std::size_t>(found - names.begin());
 }
 
-// Names a short list of choices when none is close.
 constexpr std::size_t kMaxListedNames = 24;
 
-// "no key \"Spce\"; did you mean \"Space\"?"
 template <typename Range>
 std::string unknown(std::string_view what, std::string_view name, const Range& candidates) {
     std::string message = "no " + std::string(what) + " " + quoted(name);
     if (const std::string_view hint = closest_match(name, candidates); !hint.empty()) {
         message += "; did you mean " + quoted(hint) + "?";
     } else if (std::size(candidates) <= kMaxListedNames) {
-        // Short lists are cheaper to read than to guess from.
         message += "; expected one of";
         const char* separator = " ";
         for (const std::string_view candidate : candidates) {
@@ -367,13 +359,11 @@ json::Value point_json(Vec2 value) {
     return json::Array{json::Value(value.x), json::Value(value.y)};
 }
 
-// Whether doc is the "text" pseudo event, which types its text.
 bool is_text(const json::Value& doc) {
     const json::Value* type = doc.is_object() ? doc.find("type") : nullptr;
     return type != nullptr && type->is_string() && type->as_string() == kTextType;
 }
 
-// Characters in UTF-8 text.
 std::size_t count_characters(std::string_view text) {
     std::size_t count = 0;
     for (std::size_t i = 0; i < text.size(); ++count) {
@@ -392,8 +382,6 @@ std::uint8_t modifier_bits(const Modifiers& modifiers) {
                                      (modifiers.alt ? 4U : 0U) | (modifiers.meta ? 8U : 0U));
 }
 
-// The modifier rule: a press must hold at least the binding's modifiers, and an exact match exactly
-// them.
 bool modifiers_match(const Event& binding, const Event& event, bool exact) {
     const std::uint8_t wanted = modifier_bits(binding.modifiers);
     const std::uint8_t held = modifier_bits(event.modifiers);
@@ -408,7 +396,7 @@ Match button_match(bool pressed) {
     return {.pressed = pressed, .strength = strength, .raw_strength = strength};
 }
 
-} // namespace
+}
 
 std::string_view key_name(Key key) {
     const auto index = static_cast<std::size_t>(key);
@@ -703,7 +691,7 @@ Error first_error_message(const std::vector<json::ValidationError>& errors) {
                  (errors.front().path.empty() ? "" : errors.front().path + ": ") +
                      errors.front().message};
 }
-} // namespace
+}
 
 Result<Event> parse_event(const json::Value& doc, Use use) {
     if (use == Use::Event && is_text(doc)) {
@@ -726,7 +714,6 @@ Result<Event> parse_event(const json::Value& doc, Use use) {
     if (const json::Value* key = doc.find("physical_key"); key != nullptr) {
         event.physical_key = parse_key(key->as_string()).value_or(Key::None);
     }
-    // An event names its key both ways, as one from a keyboard does.
     if (use == Use::Event && event.type == EventType::Key) {
         if (event.key == Key::None) {
             event.key = event.physical_key;
@@ -991,7 +978,6 @@ std::optional<Match> match(const Event& binding, const Event& event, float deadz
         }
         return button_match(event.pressed);
     case EventType::JoypadMotion: {
-        // Matches either way, but the other way reads as released.
         if (binding.axis != event.axis ||
             (exact && (binding.axis_value < 0.0F) != (event.axis_value < 0.0F))) {
             return std::nullopt;
@@ -1021,4 +1007,4 @@ std::optional<Match> match(const Event& binding, const Event& event, float deadz
     return std::nullopt;
 }
 
-} // namespace slash::input
+}

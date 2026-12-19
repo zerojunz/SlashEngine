@@ -119,7 +119,7 @@ void ByteWriter::patch_u64(std::size_t at, std::uint64_t value) {
 
 namespace {
 constexpr std::string_view kUidCharacters = "abcdefghijklmnopqrstuvwxy012345678";
-} // namespace
+}
 
 std::string uid_text(std::int64_t id) {
     if (id < 0) {
@@ -151,8 +151,6 @@ std::int64_t uid_id(std::string_view text) {
 }
 
 std::string zstd_store(std::string_view bytes) {
-    // RFC 8878: a single-segment frame with a four-byte content size, then raw blocks of at most
-    // 128 KiB, the last one flagged.
     constexpr std::size_t kMaxBlock = std::size_t{128} * 1024;
     ByteWriter out;
     out.u32(0xFD2FB528U);
@@ -172,7 +170,6 @@ std::string zstd_store(std::string_view bytes) {
 }
 
 std::array<std::uint8_t, 16> md5_digest(std::string_view bytes) {
-    // RFC 1321.
     static constexpr std::array<std::uint32_t, 64> kSines = {
         0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613,
         0xfd469501, 0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193,
@@ -229,7 +226,6 @@ std::array<std::uint8_t, 16> md5_digest(std::string_view bytes) {
             a = d;
             d = c;
             c = b;
-            // By hand: std::rotl's count is an int in libstdc++ but unsigned in Apple's libc++.
             const std::uint32_t shift = kShifts[((i / 16) * 4) + (i % 4)];
             b += (f << shift) | (f >> (32U - shift));
         }
@@ -261,10 +257,7 @@ Result<std::string> zstd_decompress(std::string_view bytes, std::size_t size) {
     if (context == nullptr) {
         return make_error(ErrorCode::PlatformFailure, "can't start a zstd decoder");
     }
-    // Godot compresses with long-distance matching and a window of up to 2^27 bytes.
     ZSTD_DCtx_setParameter(context.get(), ZSTD_d_windowLogMax, 31);
-    // The size comes from a header: a frame that says otherwise is refused before it is
-    // allocated, and so is one that doesn't say, which Godot never writes.
     const unsigned long long frame_size = ZSTD_getFrameContentSize(bytes.data(), bytes.size());
     if (frame_size == ZSTD_CONTENTSIZE_ERROR || frame_size == ZSTD_CONTENTSIZE_UNKNOWN) {
         return make_error(ErrorCode::InvalidArgument, "bad zstd data");
@@ -299,12 +292,10 @@ Value make_real(double number) {
     return value;
 }
 
-// A 32-bit float as the shortest decimal that reads back as it, so 0.1F comes back as 0.1.
 Value make_float32(float number) {
     return make_real(json::Value(number).as_double());
 }
 
-// A NodePath as Godot writes it: names joined by '/', then each subname after ':'.
 std::string node_path_text(const std::vector<std::string>& names,
                            const std::vector<std::string>& subnames, bool absolute) {
     std::string out = absolute ? "/" : "";
@@ -358,7 +349,6 @@ Result<std::string> decompress_rscc(ByteReader& reader) {
     return out;
 }
 
-// --- Binary resources (ResourceLoaderBinary) ---
 
 struct ExtResource {
     std::string type;
@@ -367,7 +357,7 @@ struct ExtResource {
 };
 
 struct IntResource {
-    std::string path; // "local://<id>", or "res://file::<n>" in old files
+    std::string path;
     std::uint64_t offset = 0;
 };
 
@@ -388,9 +378,9 @@ public:
             return make_error(ErrorCode::InvalidArgument, "not a Godot binary resource");
         }
         reader_.set_big_endian(reader_.u32() != 0);
-        reader_.skip(4); // use_real64
+        reader_.skip(4);
         const std::uint32_t major = reader_.u32();
-        reader_.skip(4); // minor
+        reader_.skip(4);
         format_ = reader_.u32();
         if (!reader_.ok()) {
             return make_error(ErrorCode::InvalidArgument, "binary resource is cut short");
@@ -405,8 +395,8 @@ public:
                                                               std::to_string(format_) +
                                                               " is newer than this reads");
         }
-        static_cast<void>(string()); // the main resource's type, read again below
-        reader_.skip(8);             // import metadata offset
+        static_cast<void>(string());
+        reader_.skip(8);
         const std::uint32_t flags = reader_.u32();
         named_ids_ = (flags & kFlagNamedSceneIds) != 0;
         real_is_double_ = (flags & kFlagRealIsDouble) != 0;
@@ -442,7 +432,6 @@ public:
         return {};
     }
 
-    // Reads every resource into sections: ext resources, sub-resources, then the main one.
     Result<BinaryResource> read() {
         std::vector<Section> subs;
         for (std::size_t i = 0; i + 1 < internals_.size(); ++i) {
@@ -524,8 +513,6 @@ public:
     Result<Section> read_main() { return read_internal(internals_.size() - 1); }
 
 private:
-    // The binary saver keeps a resource's empty object properties, such as "script = null",
-    // which the text saver leaves out.
     static void drop_nulls(Section& section) {
         std::erase_if(section.properties, [](const auto& property) {
             return property.second.kind == Value::Kind::Nil;
@@ -535,14 +522,12 @@ private:
     std::string string() {
         const std::uint32_t size = reader_.u32();
         std::string text(reader_.bytes(size));
-        // Godot stores the terminating zero.
         while (!text.empty() && text.back() == '\0') {
             text.pop_back();
         }
         return text;
     }
 
-    // A string from the table, or inline when its top bit is set.
     std::string table_string() {
         const std::uint32_t id = reader_.u32();
         if ((id & 0x80000000U) != 0) {
@@ -796,7 +781,6 @@ private:
             return make_call("SubResource", {make_string(std::to_string(index))});
         }
         case kObjectExternalResource: {
-            // Old files name the resource inline; it joins the list.
             ExtResource ext{.type = string(), .path = string()};
             externals_.push_back(std::move(ext));
             return make_call("ExtResource", {make_string(ext_id(externals_.size() - 1))});
@@ -841,7 +825,6 @@ private:
         return section;
     }
 
-    // --- PackedScene (SceneState::set_bundled_scene and the text saver's _parse_nodes) ---
 
     struct NodeData {
         std::int32_t parent = -1;
@@ -888,7 +871,6 @@ private:
         const std::int64_t base_scene = int_of("base_scene", -1);
         const std::vector<std::int32_t> raw_nodes = ints_of("nodes");
         const std::vector<std::int32_t> raw_conns = ints_of("conns");
-        // A node takes at least 7 numbers and a connection 6, so the counts can't be larger.
         const std::int64_t node_total = int_of("node_count", 0);
         const std::int64_t conn_total = int_of("conn_count", 0);
         if (node_total < 0 || conn_total < 0 ||
@@ -948,7 +930,6 @@ private:
         const auto no_parent = [](std::int32_t parent) {
             return parent < 0 || parent == kNoParentSaved;
         };
-        // SceneState::get_node_path, simplified as the text saver writes it.
         const auto node_path = [&](std::size_t index, bool for_parent) -> std::string {
             if (no_parent(nodes[index].parent)) {
                 return {for_parent ? "" : "."};
@@ -1102,20 +1083,17 @@ private:
     std::vector<std::string> sub_types_;
 };
 
-// --- marshalls.cpp ---
 
 std::string marshalled_string(ByteReader& reader) {
     const std::uint32_t size = reader.u32();
     std::string text(reader.bytes(size));
     reader.skip((4 - (size % 4)) % 4);
-    // A PackedStringArray's strings keep their terminating zero.
     while (!text.empty() && text.back() == '\0') {
         text.pop_back();
     }
     return text;
 }
 
-// Skips a typed container's element type: none, a built-in type, a class name or a script path.
 void skip_container_type(ByteReader& reader, std::uint32_t kind) {
     if (kind == 1) {
         reader.skip(4);
@@ -1351,7 +1329,7 @@ Result<Value> marshalled(ByteReader& reader, int depth) {
                       "unknown value type " + std::to_string(header & kHeaderTypeMask));
 }
 
-} // namespace
+}
 
 Result<BinaryResource> read_binary_resource(std::string_view bytes) {
     BinaryReader reader(bytes);
@@ -1398,7 +1376,6 @@ Result<std::vector<Section>> read_project_binary(std::string_view bytes) {
             return make_error(ErrorCode::InvalidArgument,
                               "setting \"" + key + "\": " + value.error().message);
         }
-        // ProjectSettings::_save_settings_text: the part before the first '/' is the section.
         std::string tag;
         std::string name = key;
         if (const std::size_t slash = key.find('/'); slash != std::string::npos) {
@@ -1419,4 +1396,4 @@ Result<std::vector<Section>> read_project_binary(std::string_view bytes) {
     return sections;
 }
 
-} // namespace slash::importer::godot
+}

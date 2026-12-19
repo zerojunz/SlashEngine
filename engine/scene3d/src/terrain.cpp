@@ -85,9 +85,7 @@ std::string field(std::string_view name) {
     return std::string(kField) + "/" + std::string(name);
 }
 
-// ---- Data
 
-// What a terrain's data is made from: a change in any makes it again.
 struct Sources {
     std::shared_ptr<const render::Gray16> heights;
     std::shared_ptr<const render::Image> splat;
@@ -99,7 +97,6 @@ struct Sources {
     friend bool operator==(const Sources&, const Sources&) = default;
 };
 
-// The parts of an Terrain3D its data is made from.
 struct Settings {
     std::string heightmap;
     int resolution = 0;
@@ -120,8 +117,6 @@ Settings settings_of(const world::Terrain3D& terrain) {
             .craters = terrain.craters};
 }
 
-// A map's pointer, or why it didn't load: a path of "" or a file that doesn't exist yet is
-// neither, and the map is its default.
 template <typename T, typename Loader>
 void load(const std::string& path, const Loader& loader, std::shared_ptr<const T>& out,
           std::string& error) {
@@ -145,7 +140,7 @@ Sources sources_of(const world::Terrain3D& terrain, const HeightmapLoader& heigh
     return sources;
 }
 
-} // namespace
+}
 
 void dig_crater(std::vector<float>& heights, int resolution, const world::TerrainCrater& crater) {
     if (crater.radius <= 0.0F || resolution <= 0 ||
@@ -168,7 +163,6 @@ void dig_crater(std::vector<float>& heights, int resolution, const world::Terrai
             const float d2 = (dx * dx) + (dz * dz);
             float change = 0.0F;
             if (d2 < 1.0F) {
-                // The bowl, with the rim's inner slope rising to its top at the edge.
                 change = (-crater.depth * (1.0F - d2)) + (rim * d2 * d2);
             } else {
                 const float out = (std::sqrt(d2) - 1.0F) / (kCraterRimReach - 1.0F);
@@ -208,8 +202,6 @@ std::shared_ptr<const TerrainData> make_data(const world::Terrain3D& terrain, en
                                           " pixels, but the resolution makes the maps " + size});
         }
     };
-    // Images whose texels are only compressed blocks have no pixels to read holes and weights
-    // from.
     const auto check_pixels = [&](const render::Image& image, std::string_view name,
                                   const std::string& path) {
         if (image.width == r && image.height == r &&
@@ -253,7 +245,6 @@ std::shared_ptr<const TerrainData> make_data(const world::Terrain3D& terrain, en
     return data;
 }
 
-// The data of a world's terrains, kept until they change.
 struct TerrainCache {
     struct Entry {
         Settings settings;
@@ -288,7 +279,6 @@ TerrainCache* find_cache(const world::World& world) {
 
 using detail::read_file;
 
-// Reads maps through the world's file reader, for worlds without install_terrain.
 HeightmapLoader file_heightmaps(const world::World& world) {
     return [&world](const std::string& path) -> Result<std::shared_ptr<const render::Gray16>> {
         auto bytes = read_file(world, path);
@@ -365,7 +355,6 @@ float fade(float t) {
 }
 
 float cnoise(Vec2 p) {
-    // Pi = floor(P.xyxy) + (0, 0, 1, 1); Pf = fract(P.xyxy) - (0, 0, 1, 1).
     const Float4 pi{mod289(std::floor(p.x)), mod289(std::floor(p.y)),
                     mod289(std::floor(p.x) + 1.0F), mod289(std::floor(p.y) + 1.0F)};
     const Float4 pf{fract(p.x), fract(p.y), fract(p.x) - 1.0F, fract(p.y) - 1.0F};
@@ -429,10 +418,7 @@ float squareish_distance(Vec2 a, Vec2 b, float r, float s) {
     return std::max(std::max(da, db), std::max(dc, dd));
 }
 
-// A height from noise h, 0 to 1, at a cell: curved, shaped into an island and put between
-// base_height and base_height + height_range, as Terrain3D's perlin_noise shader does.
 float shape_height(const TerrainNoise& noise, float h, Vec2 pos, float terrain_size) {
-    // pow(h, curve), with h kept from going below 0, where GLSL's pow is undefined.
     h = h > 0.0F ? slash::exp(noise.curve * slash::ln(h)) : 0.0F;
     const Vec2 center{0.5F * terrain_size, 0.5F * terrain_size};
     const float height_ratio = 0.5F + (0.5F * noise.island_height_ratio);
@@ -453,8 +439,6 @@ float noise_height(const TerrainNoise& noise, Vec2 pos, float terrain_size, floa
     return shape_height(noise, 0.5F + (0.5F * fractal_noise(noise, uv)), pos, terrain_size);
 }
 
-// A height between cells, bilinear, the map's edges stretched on, as a GPU samples a texture
-// with linear filtering.
 float sample(const std::vector<float>& heights, int resolution, float x, float z) {
     x = std::clamp(x, 0.0F, static_cast<float>(resolution - 1));
     z = std::clamp(z, 0.0F, static_cast<float>(resolution - 1));
@@ -471,8 +455,6 @@ float sample(const std::vector<float>& heights, int resolution, float x, float z
     return lerp(lerp(at(x0, z0), at(x1, z0), fx), lerp(at(x0, z1), at(x1, z1), fx), fz);
 }
 
-// One pass of Terrain3D's erode shader: a morphological erosion and dilation by a disc of radius
-// 3 a third of a cell apart, mixed by weight, then by slope.
 std::vector<float> erode(const std::vector<float>& heights, int resolution,
                          const TerrainNoise& noise) {
     constexpr int kRadius = 3;
@@ -524,7 +506,6 @@ std::vector<float> erode(const std::vector<float>& heights, int resolution,
     return out;
 }
 
-// ---- Brushes
 
 float brush_value(const BrushDab& dab, int x, int z) {
     const float dx = static_cast<float>(x) - dab.center.x;
@@ -537,7 +518,6 @@ float brush_value(const BrushDab& dab, int x, int z) {
     return dab.opacity * (d <= inner ? 1.0F : smoothstep(dab.radius, inner, d));
 }
 
-// apply_slope_limit of Terrain3D's splat4 and color shaders.
 float slope_limit(float value, float normal_y, float min_y, float max_y) {
     constexpr float kFalloff = 0.2F;
     min_y = min_y <= 0.0F ? -2.0F : min_y;
@@ -551,14 +531,13 @@ float from_byte(std::uint8_t v) {
     return static_cast<float>(v) / 255.0F;
 }
 
-} // namespace
+}
 
-// ---- Data
 
 void add_heightmap_type(asset::Assets& assets) {
     assets.add_type<render::Gray16>(
         "heightmap", {std::string(kHeightmapSuffix)},
-        [](std::string_view bytes, std::string_view /*path*/) {
+        [](std::string_view bytes, std::string_view ) {
             return render::decode_gray16(bytes);
         },
         [](const render::Gray16& map) {
@@ -617,7 +596,6 @@ void update_ranges(TerrainData& data) {
     data.highest = std::numeric_limits<float>::lowest();
     for (int bz = 0; bz < data.range_size; ++bz) {
         for (int bx = 0; bx < data.range_size; ++bx) {
-            // Blocks share their edge cells: each is kTerrainRangeBlock + 1 across.
             const int x0 = bx * kTerrainRangeBlock;
             const int z0 = bz * kTerrainRangeBlock;
             const int x1 = std::min(x0 + kTerrainRangeBlock + 1, r);
@@ -688,7 +666,6 @@ std::shared_ptr<const TerrainData> terrain_data(const world::World& world, entt:
         return found->second.data;
     }
     std::shared_ptr<const TerrainData> data = make_data(*terrain, entity, sources);
-    // Terrains that are gone go with it.
     std::erase_if(cache->entries, [&](const auto& entry) {
         return !world.valid(entry.first) || !world.ecs().all_of<world::Terrain3D>(entry.first);
     });
@@ -710,12 +687,12 @@ void install_terrain(world::World& world, HeightmapLoader heightmaps, ImageLoade
     cache->heightmaps = std::move(heightmaps);
     cache->images = std::move(images);
     world.ecs().ctx().emplace<std::shared_ptr<TerrainCache>>(cache);
-    world.add_reset([cache](world::World& /*world*/) {
+    world.add_reset([cache](world::World& ) {
         const std::scoped_lock lock(cache->mutex);
         cache->entries.clear();
     });
     world.add_memory_source("terrain",
-                            [cache](const world::World& /*world*/) { return cache->memory(); });
+                            [cache](const world::World& ) { return cache->memory(); });
 }
 
 world::Affine3D terrain_transform(const world::Terrain3D& terrain, int resolution,
@@ -768,8 +745,6 @@ std::vector<TerrainChunk> terrain_chunks(const TerrainData& data, int chunk_size
         leaves.push_back({.x = qx, .z = qz, .lod = lod, .seams = 0});
     };
     visit(visit, 0, 0, max_lod);
-    // Seams toward coarser neighbors, as _update_chunk finds them: the chunk a level up in each
-    // direction, when it is another one than this chunk's own and is drawn.
     const int grid = data.resolution / chunk_size;
     const auto drawn = [&](int x, int z, int lod) {
         const int size = grid >> lod;
@@ -782,7 +757,6 @@ std::vector<TerrainChunk> terrain_chunks(const TerrainData& data, int chunk_size
     };
     constexpr std::array<std::array<int, 2>, 4> kDirections{{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}};
     for (TerrainChunk& chunk : leaves) {
-        // Integer division truncates, as GDScript's does: the chunk at -1 is up at 0.
         const int lower_x = chunk.x / 2;
         const int lower_z = chunk.z / 2;
         for (std::size_t d = 0; d < kDirections.size(); ++d) {
@@ -801,7 +775,6 @@ std::vector<std::uint32_t> terrain_indices(int quads_x, int quads_z, int seams) 
     if (quads_x < 1 || quads_z < 1) {
         return out;
     }
-    // Seams can't be made on odd chunk sizes.
     if (quads_x % 2 != 0 || quads_z % 2 != 0) {
         seams = 0;
     }
@@ -831,7 +804,6 @@ std::vector<std::uint32_t> terrain_indices(int quads_x, int quads_z, int seams) 
     if ((seams & kSeamTop) != 0) {
         reg_size_y -= 1;
     }
-    // Regular triangles, their diagonals flipped in a checker pattern.
     int ii = reg_origin_x + (reg_origin_y * (quads_x + 1));
     for (int y = 0; y < reg_size_y; ++y) {
         for (int x = 0; x < reg_size_x; ++x) {
@@ -965,7 +937,7 @@ Vec3 cell_normal(const TerrainData& data, Vec3 map_scale, int x, int z) {
     return unit({(left - right) / map_scale.x, 2.0F / map_scale.y, (back - front) / map_scale.z});
 }
 
-} // namespace
+}
 
 render::Image terrain_normals(const TerrainData& data, Vec3 map_scale) {
     render::Image image;
@@ -1021,7 +993,6 @@ std::vector<Vec3> terrain_faces(const TerrainData& data) {
     };
     for (int z = 0; z < r - 1; ++z) {
         for (int x = 0; x < r - 1; ++x) {
-            // The two triangles of each quad.
             if (!data.hole(x, z) && !data.hole(x + 1, z) && !data.hole(x, z + 1)) {
                 faces.push_back(point(x, z));
                 faces.push_back(point(x + 1, z));
@@ -1087,15 +1058,12 @@ std::vector<Problem> check_terrains(const world::World& world) {
     return problems;
 }
 
-// ---- Making and painting heights
 
 std::vector<float> generate_heights(const TerrainNoise& noise, int resolution,
                                     const std::vector<float>* additive) {
     std::vector<float> heights(static_cast<std::size_t>(resolution) *
                                static_cast<std::size_t>(resolution));
     const auto size = static_cast<float>(resolution);
-    // Terrain3D's dialog turns its scale into the shader's: 512 / scale, as its 512 pixel
-    // viewport spans the terrain.
     constexpr float kViewport = 512.0F;
     const float noise_scale = std::abs(noise.scale) < 0.01F ? 0.0F : kViewport / noise.scale;
     std::size_t i = 0;
@@ -1148,7 +1116,6 @@ std::size_t paint(TerrainMaps& maps, const BrushDab& dab) {
     const auto height = [&](int x, int z) {
         return source[index(clamp_cell(x, r), clamp_cell(z, r))];
     };
-    // Level's target: the mean of 5 x 5 heights across the brush's square.
     float level = 0.0F;
     if (dab.mode == BrushMode::Level) {
         for (int i = 0; i < 5; ++i) {
@@ -1162,7 +1129,6 @@ std::size_t paint(TerrainMaps& maps, const BrushDab& dab) {
         }
         level /= 25.0F;
     }
-    // Slopes are the ground's: a height step over a cell map_scale stretches.
     const auto stretch = [](float up, float across) { return across > 0.0F ? up / across : 1.0F; };
     const float slope_x = stretch(dab.map_scale.y, dab.map_scale.x);
     const float slope_z = stretch(dab.map_scale.y, dab.map_scale.z);
@@ -1245,4 +1211,4 @@ std::size_t paint(TerrainMaps& maps, const BrushDab& dab) {
     return changed;
 }
 
-} // namespace slash::scene3d
+}

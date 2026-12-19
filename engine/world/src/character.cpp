@@ -1,5 +1,3 @@
-// Character recipes: their files, their measures and garments' coverage, which 3D builds and 2D
-// cut-outs share, and the 2D cut-out with the system that keeps it.
 #include "slash/world/character.hpp"
 
 #include "creature_cutout.hpp"
@@ -180,7 +178,6 @@ Vec4 darker(Vec4 color, float by) {
     return {color.x * by, color.y * by, color.z * by, color.w};
 }
 
-// A rounded bar from (0, 0) down to (0, -length), radius wide, as a polygon.
 std::vector<Vec2> capsule_points(real_t length, real_t radius, real_t from = 0.0F) {
     std::vector<Vec2> out;
     constexpr int kArc = 6;
@@ -195,7 +192,6 @@ std::vector<Vec2> capsule_points(real_t length, real_t radius, real_t from = 0.0
     return out;
 }
 
-// An ellipse about center.
 std::vector<Vec2> ellipse_points(Vec2 center, real_t rx, real_t ry, int sides = 16) {
     std::vector<Vec2> out;
     out.reserve(static_cast<std::size_t>(sides));
@@ -207,7 +203,6 @@ std::vector<Vec2> ellipse_points(Vec2 center, real_t rx, real_t ry, int sides = 
     return out;
 }
 
-// A quad from four corners.
 std::vector<Vec2> quad(Vec2 a, Vec2 b, Vec2 c, Vec2 d) {
     return {a, b, c, d};
 }
@@ -226,8 +221,6 @@ struct ShapeSink {
     }
 };
 
-// A recipe and the text of each file it was made from (the recipe, then what it extends), so
-// it is parsed again only when one of them changes.
 struct CacheEntry {
     std::vector<std::pair<std::string, std::string>> files;
     std::shared_ptr<const CharacterRecipe> recipe;
@@ -239,9 +232,6 @@ struct CharacterCache {
 };
 using CharacterCacheHolder = std::shared_ptr<CharacterCache>;
 
-// What the system last built each Character2D's parts from, so they change only when it does.
-// Which of a character's parts the system posed last tick, which it puts back at rest once
-// their fields are unset: its eye, its jaw and its near and far hands.
 struct Posed {
     bool eye = false;
     bool jaw = false;
@@ -255,8 +245,6 @@ struct CutoutState {
 };
 using CutoutStateHolder = std::shared_ptr<CutoutState>;
 
-// A Character2D's expressions as weights by face_expression_names, and the names it doesn't
-// know.
 std::vector<float> expression_weights(const Character2D& character,
                                       std::vector<std::string>* unknown = nullptr) {
     std::vector<float> weights;
@@ -382,7 +370,6 @@ void run_character(World& world, entt::entity entity, CutoutState& state) {
     }
 }
 
-// How far a hand pose curls the fingers, the index and the thumb toward the palm, in radians.
 struct HandCurl {
     std::string_view name;
     float fingers;
@@ -398,9 +385,6 @@ constexpr std::array<HandCurl, 5> kHandCurls{{
 }};
 constexpr float kJawOpenRadians = 0.4F;
 
-// Poses a character's eye, jaw and hands as its fields say, each turned the way it faces: the
-// eye's iris moved toward look_at within its white, the jaw turned down and the fingers curled
-// back toward the palm. Parts whose fields were unset since last tick go back to rest.
 void pose_character(World& world, entt::entity entity, CutoutState& state, const Tree2D* tree) {
     auto& ecs = world.ecs();
     const Character2D character = ecs.get<const Character2D>(entity);
@@ -437,7 +421,6 @@ void pose_character(World& world, entt::entity entity, CutoutState& state, const
         return found != entt::null && ecs.all_of<Transform2D>(found) ? found
                                                                      : entt::entity{entt::null};
     };
-    // The eye.
     if (const entt::entity eye = part("eye"); eye != entt::null && (look || posed.eye)) {
         Transform2D& transform = ecs.get<Transform2D>(eye);
         transform.position = rest_of("eye");
@@ -456,12 +439,10 @@ void pose_character(World& world, entt::entity entity, CutoutState& state, const
         }
         posed.eye = look;
     }
-    // The jaw.
     if (const entt::entity jaw = part("jaw"); jaw != entt::null && (open || posed.jaw)) {
         ecs.get<Transform2D>(jaw).rotation = open ? facing * kJawOpenRadians * jaw_open : 0.0F;
         posed.jaw = open;
     }
-    // The hands, back then front.
     for (std::size_t side = 0; side < 2; ++side) {
         const std::string& name = *hand_poses.at(side);
         const HandCurl* curl = nullptr;
@@ -489,7 +470,7 @@ void pose_character(World& world, entt::entity entity, CutoutState& state, const
     }
 }
 
-} // namespace
+}
 
 bool is_character_path(std::string_view path) {
     return path.ends_with(kCharacterSuffix);
@@ -554,7 +535,6 @@ std::vector<json::ValidationError> validate_character(const json::Value& doc) {
                 errors.push_back({"/clothing/" + std::to_string(i) + "/cloth",
                                   "only capes, coats, robes, dresses and skirts hang as cloth"});
             } else if (cloth != nullptr && cloth->as_bool()) {
-                // A character's Cloth3D simulates one section.
                 if (hanging) {
                     errors.push_back({"/clothing/" + std::to_string(i) + "/cloth",
                                       "garment " + std::to_string(*hanging) +
@@ -670,7 +650,6 @@ Result<CharacterRecipe> parse_character(const json::Value& source, const FileRea
 
 CharacterMeasures character_measures(const CharacterRecipe& recipe) {
     const CharacterBody& body = recipe.body;
-    // An average adult's proportions in units of their height, scaled to the recipe's.
     const float legs = 0.47F * body.legs;
     const float torso = 0.33F;
     const float neck = 0.04F * body.neck;
@@ -797,13 +776,9 @@ std::vector<CutoutBone> character_cutout(const CharacterRecipe& recipe,
                          .shapes = {}});
         return static_cast<int>(bones.size()) - 1;
     };
-    // Seen from the side, facing +x: the far limbs behind the body, the near ones before it.
     const int pelvis = bone("pelvis", -1, {0.0F, m.hip}, 0);
     const int chest = bone("chest", pelvis, {0.0F, m.waist - m.hip}, 0);
     const int head = bone("head", chest, {0.0F, m.shoulder - m.waist}, 0);
-    // The face, in the head's space: the jaw hinged below the ear and the eye's iris, which
-    // turn and move as Character2D's jaw_open and look_at say. The head's outline is the face
-    // sculpt's profile (slash/world/face.hpp).
     const real_t neck = m.head_base - m.shoulder;
     const FaceProfile profile = face_profile(recipe.face, character_head(m), expressions);
     const Vec2 face_center{0.0F, neck + (m.head_height * 0.5F)};
@@ -834,12 +809,10 @@ std::vector<CutoutBone> character_cutout(const CharacterRecipe& recipe,
             bone("upper_arm" + tag, chest, {0.0F, m.shoulder - m.waist - (0.025F * s)}, z);
         lower_arm[side] = bone("lower_arm" + tag, upper_arm[side], {0.0F, -m.upper_arm}, z);
         hand[side] = bone("hand" + tag, lower_arm[side], {0.0F, -m.lower_arm}, z);
-        // The fingers from the palm's end, the index before the rest, and the thumb.
         fingers[side] = bone("fingers" + tag, hand[side], {-fr * 0.15F, -m.hand * 0.42F}, z);
         index_finger[side] = bone("index" + tag, hand[side], {fr * 0.55F, -m.hand * 0.42F}, z);
         thumb[side] = bone("thumb" + tag, hand[side], {fr * 0.8F, -m.hand * 0.12F}, z);
     }
-    // The thumb leans forward from its base.
     const auto thumb_points = [&](real_t grow) {
         std::vector<Vec2> points = capsule_points(m.hand * 0.36F, (fr * 0.3F) + grow);
         const auto [c, sn] = slash::cos_sin(kPi * 0.2F);
@@ -858,7 +831,6 @@ std::vector<CutoutBone> character_cutout(const CharacterRecipe& recipe,
     };
     const Vec4 skin = recipe.body.skin;
     const Vec4 far_skin = darker(skin, 0.82F);
-    // A hand's palm, fingers and thumb, grown by grow for a glove.
     const auto add_hand = [&](std::size_t side, real_t grow, Vec4 tone) {
         sink.add(name(hand[side]),
                  ellipse_points({0.0F, -m.hand * 0.25F}, (fr * 1.1F) + grow,
@@ -869,7 +841,6 @@ std::vector<CutoutBone> character_cutout(const CharacterRecipe& recipe,
                  tone);
         sink.add(name(thumb[side]), thumb_points(grow), tone);
     };
-    // The body.
     for (const std::size_t side : {std::size_t{0}, std::size_t{1}}) {
         const Vec4 tone = side == 0 ? far_skin : skin;
         sink.add(name(upper_leg[side]), capsule_points(m.upper_leg, m.thigh_radius), tone);
@@ -895,13 +866,10 @@ std::vector<CutoutBone> character_cutout(const CharacterRecipe& recipe,
              quad({-m.chest_depth, torso * 0.65F}, {m.chest_depth * 1.15F, torso * 0.65F},
                   {m.chest_depth * 0.6F, torso}, {-m.chest_depth, torso}),
              skin);
-    // The head: the neck, the skull and the face, facing +x.
     sink.add("head",
              quad({-m.neck_radius, -0.01F * s}, {m.neck_radius, -0.01F * s},
                   {m.neck_radius, neck + (0.02F * s)}, {-m.neck_radius, neck + (0.02F * s)}),
              skin);
-    // The skull and face from the lips' seam up and over the crown, back down to the hinge, and
-    // the chin from under it up to the seam on the jaw, so the mouth opens between them.
     const std::vector<Vec2>& outline = profile.points;
     std::vector<Vec2> skull;
     skull.reserve(outline.size() - profile.mouth_index + 1);
@@ -910,8 +878,6 @@ std::vector<CutoutBone> character_cutout(const CharacterRecipe& recipe,
     }
     skull.push_back(jaw_at);
     sink.add("head", std::move(skull), skin);
-    // The cheek behind the mouth, under the jaw while it is shut: a fan from the jaw's hinge
-    // down to its widest open, so no gap shows as it turns.
     {
         const Vec2 reach = (face_center + profile.points[profile.mouth_index]) - jaw_at;
         constexpr int kSteps = 6;
@@ -931,7 +897,6 @@ std::vector<CutoutBone> character_cutout(const CharacterRecipe& recipe,
             inside.push_back(arc(k, 0.98F));
         }
         sink.add("head", std::move(cheek), skin);
-        // The mouth's dark between the cheek and the lips.
         sink.add("head", std::move(inside), {0.25F, 0.08F, 0.08F, 1.0F});
     }
     const real_t ears = recipe.face.ears * (1.0F + (0.25F * recipe.face.control("ears.size")));
@@ -939,8 +904,6 @@ std::vector<CutoutBone> character_cutout(const CharacterRecipe& recipe,
              ellipse_points(face_center + profile.ear - Vec2{hr * 0.1F, 0.0F}, 0.012F * ears * s,
                             0.022F * ears * s, 10),
              darker(skin, 0.9F));
-    // The skin's marks on the side the profile shows: those over the head before the eye, those
-    // below the lips' seam on the jaw after the chin.
     const std::vector<FaceMarkShape> marks = face_marks_2d(recipe.face, character_head(m));
     for (const FaceMarkShape& mark : marks) {
         if (!mark.on_jaw) {
@@ -952,7 +915,6 @@ std::vector<CutoutBone> character_cutout(const CharacterRecipe& recipe,
         }
     }
     const real_t eye = profile.eye_radius;
-    // The eye, its white and iris narrowed as its lids close.
     const real_t open = std::max<real_t>(profile.eye_open, 0.06F);
     sink.add("head", ellipse_points(eye_at, eye, eye * 1.2F * open, 10),
              {0.95F, 0.95F, 0.95F, 1.0F});
@@ -969,15 +931,11 @@ std::vector<CutoutBone> character_cutout(const CharacterRecipe& recipe,
                                 10),
                  brows);
     }
-    // The mouth: its inside on the head under the seam, which shows as the jaw opens, the upper
-    // lip, then the chin and lower lip on the jaw over it.
     const auto on_jaw = [&](Vec2 p) { return Vec2{p.x - jaw_at.x, p.y - jaw_at.y}; };
     const Vec2 seam = face_center + outline[profile.mouth_index];
     sink.add("head",
              ellipse_points(seam - Vec2{hr * 0.22F, hh * 0.08F}, hr * 0.22F, hh * 0.08F, 10),
              {0.25F, 0.08F, 0.08F, 1.0F});
-    // A lip: the outline's points from the seam up (or down) by reach, and the same points set
-    // back into the face.
     const auto lip = [&](int way, real_t reach) {
         std::vector<Vec2> edge{seam};
         for (std::size_t i = profile.mouth_index;;) {
@@ -1037,7 +995,6 @@ std::vector<CutoutBone> character_cutout(const CharacterRecipe& recipe,
                   on_jaw({face_center.x + (hr * 0.1F), face_center.y - (hh * 0.85F)})},
                  tone);
     }
-    // The hair's shape.
     const std::string_view style = recipe.hair.style;
     if (style != "none") {
         if (style == "mohawk") {
@@ -1080,7 +1037,6 @@ std::vector<CutoutBone> character_cutout(const CharacterRecipe& recipe,
             }
         }
     }
-    // The clothing, from the skin out.
     for (std::size_t g = 0; g < recipe.clothing.size(); ++g) {
         const Garment& garment = recipe.clothing[g];
         const real_t out = garment_offset(recipe, g);
@@ -1132,7 +1088,7 @@ std::vector<CutoutBone> character_cutout(const CharacterRecipe& recipe,
                     cover.region != Region::Hands && cover.region != Region::UpperLegs &&
                     cover.region != Region::LowerLegs && cover.region != Region::Feet &&
                     cover.region != Region::Shoulders) {
-                    break; // the rest are on the body, not on a side
+                    break;
                 }
             }
             switch (cover.region) {
@@ -1173,7 +1129,6 @@ std::vector<CutoutBone> character_cutout(const CharacterRecipe& recipe,
                     quad({-m.chest_depth - out, torso}, {-m.chest_depth * 0.2F, torso},
                          {(-m.chest_depth * 1.4F) - (0.05F * s), torso - hem},
                          {(-m.chest_depth * 2.0F) - (0.08F * s), torso - hem});
-                // Behind everything else of the chest: drawn first.
                 CutoutBone& on = bones[static_cast<std::size_t>(chest)];
                 on.shapes.insert(on.shapes.begin(),
                                  {.points = std::move(cape), .color = darker(near_color, 0.85F)});
@@ -1267,8 +1222,6 @@ Result<std::shared_ptr<const CharacterRecipe>> load_character(const World& world
         return std::shared_ptr<const CharacterRecipe>(
             std::make_shared<const CharacterRecipe>(std::move(recipe).value()));
     }
-    // The model type loads .character.json files as models (slash/scene3d/character.hpp), so
-    // the recipe is read as a watched file, and parsed again only when a file of it changed.
     const auto* holder = world.ecs().ctx().find<CharacterCacheHolder>();
     CharacterCache* cache = holder != nullptr ? holder->get() : nullptr;
     std::unique_lock<std::mutex> lock;
@@ -1331,7 +1284,7 @@ void add_character_system(World& world) {
     });
     world.add_system(
         "character_2d",
-        [state](World& w, double /*seconds*/) {
+        [state](World& w, double ) {
             std::vector<entt::entity> characters;
             for (const entt::entity entity : w.ecs().view<const Character2D>()) {
                 characters.push_back(entity);
@@ -1389,12 +1342,9 @@ float color_difference(Vec4 a, Vec4 b) {
 namespace {
 
 constexpr float kRadians = 0.017453292519943295F;
-// The arms hang half as far out in the cycles as at rest.
 constexpr float kCycleArmOut = 0.5F * kRestArmOut;
-// The hips sink this share of the height at each contact of the walk.
 constexpr float kHipDipShare = 0.02F;
 
-// The sine and cosine of a share of a loop (1 is a whole turn).
 struct Wave {
     float sin = 0.0F;
     float cos = 0.0F;
@@ -1404,14 +1354,11 @@ Wave wave(float phase) {
     return {.sin = cs.y, .cos = cs.x};
 }
 
-// Angles are worked out in degrees and turned to radians once, in the same order everywhere.
 float swing_of(float degrees) {
     return degrees * kRadians;
 }
 
 CycleAngles idle_angles(float phase) {
-    // The spine and chest breathe 2 degrees back and forth; the arms sway 2 degrees about
-    // hanging 6 degrees out, as the chest rises.
     const Wave w = wave(phase);
     CycleAngles angles;
     angles.spine = swing_of(-2.0F * w.sin);
@@ -1422,9 +1369,6 @@ CycleAngles idle_angles(float phase) {
 }
 
 CycleAngles walk_angles(float phase) {
-    // The left leg is farthest forward a quarter of the way through; the right is half a loop
-    // behind, and each arm swings against the leg on its side. A knee bends back 0 to 40 degrees
-    // while its leg swings forward, so the foot clears the ground.
     const Wave w = wave(phase);
     CycleAngles angles;
     const auto fill = [&](CycleSide& side, float sign) {
@@ -1435,13 +1379,11 @@ CycleAngles walk_angles(float phase) {
     };
     fill(angles.left, 1.0F);
     fill(angles.right, -1.0F);
-    // The hips sink at each contact (a quarter and three quarters through) and rise to their
-    // rest as the legs pass.
     angles.hip_dip = kHipDipShare * (0.5F * (wave(phase * 2.0F).cos - 1.0F));
     return angles;
 }
 
-} // namespace
+}
 
 float cycle_length(std::string_view clip) {
     if (clip == "idle") {
@@ -1466,8 +1408,6 @@ std::vector<CutoutPose> cutout_cycle(const CharacterRecipe& recipe, std::string_
     if (length <= 0.0F) {
         return {};
     }
-    // The two keys the time falls between, and how far along the line between them; a time that
-    // isn't finite counts as 0.
     const float phase = std::isfinite(time) ? time / length : 0.0F;
     const float at = (phase - std::floor(phase)) * static_cast<float>(kCycleKeys);
     const float key = std::floor(at);
@@ -1486,9 +1426,7 @@ std::vector<CutoutPose> cutout_cycle(const CharacterRecipe& recipe, std::string_
     poses.push_back({.bone = "pelvis",
                      .rotation = 0.0F,
                      .offset = {0.0F, line(a.hip_dip, b.hip_dip) * height}});
-    // The spine and the chest above it, both turning, are the cut-out's one chest.
     poses.push_back({.bone = "chest", .rotation = 2.0F * line(a.spine, b.spine), .offset = {}});
-    // Seen from the model's right side: the near limbs are its right ones, the far its left.
     const auto limbs = [&](std::string_view tag, bool left) {
         const CycleSide& from = left ? a.left : a.right;
         const CycleSide& to = left ? b.left : b.right;
@@ -1502,7 +1440,6 @@ std::vector<CutoutPose> cutout_cycle(const CharacterRecipe& recipe, std::string_
         poses.push_back({.bone = "upper_arm" + name,
                          .rotation = line(from.upper_arm, to.upper_arm),
                          .offset = {}});
-        // The forearm hangs from the arm, as in 3D.
         poses.push_back({.bone = "lower_arm" + name, .rotation = 0.0F, .offset = {}});
     };
     limbs("_back", true);
@@ -1510,4 +1447,4 @@ std::vector<CutoutPose> cutout_cycle(const CharacterRecipe& recipe, std::string_
     return poses;
 }
 
-} // namespace slash::world
+}

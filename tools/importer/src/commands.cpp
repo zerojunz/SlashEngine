@@ -78,8 +78,6 @@ Reply project_import(command::Session& session, const json::Value& params,
     ImportOptions options{
         .source = folder.value(), .destination = session.options().project_root, .unpack_to = {}};
     if (const json::Value* unpack_to = params.find("unpack_to"); unpack_to != nullptr) {
-        // Checked here so the error names the parameter; the import takes it relative to the
-        // project.
         if (auto unpack_folder = session.resolve_path(unpack_to->as_string()); !unpack_folder) {
             return failure(unpack_folder.error(), "/unpack_to");
         }
@@ -111,15 +109,13 @@ Reply project_import(command::Session& session, const json::Value& params,
         }
     }
     result["files"] = plan.value().files.size();
-    // Stand-ins for the skeletons' components, so the scenes using them open before the code is
-    // built.
     if (gameplay::Host* host = session.options().gameplay; host != nullptr) {
         runtime::add_stand_ins(*host, session.options().project_root);
     }
     return Reply::success(std::move(result));
 }
 
-} // namespace
+}
 
 void register_import_commands(command::Registry& registry, ImportCommandOptions options) {
     json::Value params;
@@ -156,4 +152,4 @@ void register_import_commands(command::Registry& registry, ImportCommandOptions 
     });
 }
 
-} // namespace slash::importer
+}

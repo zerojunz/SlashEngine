@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/scene3d/csg.hpp"
 
 #include "geometry.hpp"
@@ -35,9 +34,7 @@ using detail::cross;
 using detail::equal_approx;
 using detail::normalized;
 
-// ---- Math, operation for operation, so faces are bit for bit the same everywhere ----
 
-// Plane(a, b, c)'s normal: faces are clockwise, so it points out of them.
 Vec3 plane_normal(Vec3 a, Vec3 b, Vec3 c) {
     return normalized(cross(a - c, a - b));
 }
@@ -54,12 +51,10 @@ bool equal_approx(const std::array<float, 3>& a, const std::array<float, 3>& b) 
     return equal_approx(a[0], b[0]) && equal_approx(a[1], b[1]) && equal_approx(a[2], b[2]);
 }
 
-// An angle in radians as float math leaves it after a double multiply.
 float angle(double radians) {
     return static_cast<float>(radians);
 }
 
-// A Transform3D with a row-major basis, for SolidExtrusion3D's spin.
 struct Xform {
     std::array<std::array<float, 3>, 3> rows{
         {{1.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F}, {0.0F, 0.0F, 1.0F}}};
@@ -71,7 +66,6 @@ struct Xform {
                 ((rows[2][0] * v.x) + (rows[2][1] * v.y) + (rows[2][2] * v.z)) + origin.z};
     }
 
-    // Transform3D::rotate: turned about axis by radians, in the parent's space.
     void rotate(Vec3 axis, float radians) {
         const Vec2 cs = cos_sin(radians);
         const float cosine = cs.x;
@@ -120,7 +114,6 @@ float area(const std::vector<Vec2>& contour) {
     return a * 0.5F;
 }
 
-// Whether a point is inside a triangle; include_edges is its name, though it excludes them.
 bool is_inside_triangle(Vec2 a, Vec2 b, Vec2 c, Vec2 p, bool include_edges) {
     const float ax = c.x - b.x;
     const float ay = c.y - b.y;
@@ -151,8 +144,6 @@ bool snip(const std::vector<Vec2>& contour, int u, int v, int w, int n, const st
     const Vec2 a = at(u);
     const Vec2 b = at(v);
     const Vec2 c = at(w);
-    // Zero-area triangles are allowed only once all else failed, so three points in a line can
-    // still close the last triangle.
     const float threshold = relaxed ? -detail::kEpsilon : detail::kEpsilon;
     if (threshold > (((b.x - a.x) * (c.y - a.y)) - ((b.y - a.y) * (c.x - a.x)))) {
         return false;
@@ -168,14 +159,13 @@ bool snip(const std::vector<Vec2>& contour, int u, int v, int w, int n, const st
     return true;
 }
 
-// ---- Brushes ----
 
 struct Face {
     std::array<Vec3, 3> vertices{};
     std::array<Vec2, 3> uvs{};
     bool smooth = false;
     bool invert = false;
-    int material = -1; // into Brush::materials, or -1 for the default
+    int material = -1;
 };
 
 struct Brush {
@@ -183,26 +173,19 @@ struct Brush {
     std::vector<SurfaceMaterial> materials;
 };
 
-// The shapes under a root as read from the world, compared to tell when its mesh must be made
-// again.
 struct CsgNode {
     entt::entity entity = entt::null;
     CsgShape shape;
-    world::Affine3D local; // in its parent shape; the root's isn't used
+    world::Affine3D local;
     std::optional<world::Surface3D> material;
-    // A SolidMesh3D's mesh: its model, or its primitive mesh, or why it has neither.
     std::shared_ptr<const Model> model;
     std::optional<Primitive> primitive;
     std::string mesh_error;
-    // A SolidExtrusion3D's path in path mode: its Spline3D, where the curve starts (the path's
-    // place in the world, or nowhere with path_local), or why there is none.
     std::optional<world::Spline3D> path;
     world::Affine3D path_place;
     std::string path_error;
-    // Where its problems are reported, for a node made from a CsgTree; "" for the component's
-    // path.
     std::string where;
-    std::vector<CsgNode> children; // the visible ones, in order
+    std::vector<CsgNode> children;
 
     friend bool operator==(const CsgNode&, const CsgNode&) = default;
 };
@@ -211,12 +194,10 @@ std::string component_path(const CsgShape& shape) {
     return "/components/" + std::string(kCsgNames[shape.index()]);
 }
 
-// Where a node's problems are reported.
 std::string where_of(const CsgNode& node) {
     return node.where.empty() ? component_path(node.shape) : node.where;
 }
 
-// Faces all drawn with the shape's material, as CSGPrimitive3D makes them.
 Brush primitive_brush(std::vector<Face> faces, const CsgNode& node, bool flip) {
     Brush brush;
     const int index = node.material ? 0 : -1;
@@ -274,7 +255,6 @@ std::vector<Face> sphere_faces(const world::SolidSphere3D& sphere) {
     const int rings = std::max(sphere.rings, 1);
     const int segments = std::max(sphere.radial_segments, 4);
     const float radius = sphere.radius;
-    // From the top down, as in an image, for the texture coordinates.
     const double latitude_step = -kPi / rings;
     const double longitude_step = kTau / segments;
     for (int i = 0; i < rings; ++i) {
@@ -295,7 +275,6 @@ std::vector<Face> sphere_faces(const world::SolidSphere3D& sphere) {
         }
         const double v1 = static_cast<double>(i + 1) / rings;
         for (int j = 0; j < segments; ++j) {
-            // Sine to x and cosine to z, so the texture runs counter-clockwise on +x.
             const Vec2 cs0 = cos_sin(angle(longitude_step * j));
             const double x0 = cs0.y;
             const double z0 = cs0.x;
@@ -315,12 +294,10 @@ std::vector<Face> sphere_faces(const world::SolidSphere3D& sphere) {
                 return Vec2{static_cast<float>(x), static_cast<float>(y)};
             };
             const std::array<Vec2, 4> u = {uv(u0, v0), uv(u1, v0), uv(u1, v1), uv(u0, v1)};
-            // The first face, except at the north pole.
             if (i > 0) {
                 faces.push_back(
                     face_of({v[0], v[1], v[2]}, {u[0], u[1], u[2]}, sphere.smooth_faces));
             }
-            // The second face, except at the south pole.
             if (i < rings - 1) {
                 faces.push_back(
                     face_of({v[2], v[3], v[0]}, {u[2], u[3], u[0]}, sphere.smooth_faces));
@@ -360,7 +337,6 @@ std::vector<Face> cylinder_faces(const world::SolidCylinder3D& cylinder) {
             face_of({times(p[1], mul), times(p[0], mul), times(Vec3{0.0F, -1.0F, 0.0F}, mul)},
                     {cap_uv(p[1]), cap_uv(p[0]), Vec2{0.5F, 0.5F}}, false));
         if (!cylinder.cone) {
-            // The top takes the bottom's texture coordinates.
             faces.push_back(
                 face_of({times(p[3], mul), times(p[2], mul), times(Vec3{0.0F, 1.0F, 0.0F}, mul)},
                         {cap_uv(p[1]), cap_uv(p[0]), Vec2{0.5F, 0.5F}}, false));
@@ -459,7 +435,6 @@ std::vector<Face> polygon_faces(const world::SolidExtrusion3D& polygon, const st
         return Vec2{d.x / rect_size.x, d.y / rect_size.y};
     };
 
-    // In path mode, the curve it is pushed along.
     std::optional<world::Curve3D> curve;
     if (along_path) {
         if (!node.path) {
@@ -515,8 +490,6 @@ std::vector<Face> polygon_faces(const world::SolidExtrusion3D& polygon, const st
         extrusion_step *= curve_length;
     }
 
-    // Where each ring of the polygon is: a spin turns an Xform; a path places an Affine3D,
-    // its rings facing the way the curve goes.
     Xform current;
     world::Affine3D on_path;
     world::Affine3D previous_on_path;
@@ -524,7 +497,6 @@ std::vector<Face> polygon_faces(const world::SolidExtrusion3D& polygon, const st
     const world::Affine3D base = along_path ? node.path_place : world::Affine3D{};
     const bool rotate_with_path = polygon.path_rotation != "polygon";
     const auto ring_at = [&](Vec3 at, Vec3 direction, Vec3 up) {
-        // base.translated_local(at) * Transform3D().looking_at(direction, up).
         world::Affine3D placed = base * world::looking_at(direction, up);
         placed.origin = base.apply(at);
         return placed;
@@ -562,13 +534,11 @@ std::vector<Face> polygon_faces(const world::SolidExtrusion3D& polygon, const st
     };
     const std::size_t shape_faces = triangles.size() / 3;
     if (end_count > 0) {
-        // The front end, its corners turned the other way.
         for (std::size_t f = 0; f < shape_faces; ++f) {
             Face face;
             for (std::size_t k = 0; k < 3; ++k) {
                 const Vec2 p = shape[triangle_at(f, 2 - k)];
                 Vec2 uv = rect_uv(p);
-                // The left of the bottom half of the texture, upside down.
                 uv.x = uv.x / 2.0F;
                 uv.y = 1.0F - (uv.y / 2.0F);
                 face.vertices[k] = point(current, p);
@@ -588,7 +558,6 @@ std::vector<Face> polygon_faces(const world::SolidExtrusion3D& polygon, const st
         before_previous_on_path = previous_on_path;
         previous_on_path = on_path;
         if (along_path) {
-            // The path step: the next ring along the curve.
             const double previous_offset = x0 * extrusion_step;
             double current_offset = (x0 + 1) * extrusion_step;
             if (polygon.path_joined && x0 == extrusions - 1) {
@@ -603,7 +572,6 @@ std::vector<Face> polygon_faces(const world::SolidExtrusion3D& polygon, const st
                 std::sqrt((step.x * step.x) + (step.y * step.y) + (step.z * step.z));
             const Vec3 extrusion_direction =
                 step_length == 0.0F ? Vec3{} : step * (1.0F / step_length);
-            // A ring turned less than path_simplify_angle from the last replaces its quads.
             const float turn = (previous_simplify_direction.x * extrusion_direction.x) +
                                (previous_simplify_direction.y * extrusion_direction.y) +
                                (previous_simplify_direction.z * extrusion_direction.z);
@@ -650,7 +618,6 @@ std::vector<Face> polygon_faces(const world::SolidExtrusion3D& polygon, const st
         };
         for (int y0 = 0; y0 < sides; ++y0) {
             const int y1 = (y0 + 1) % sides;
-            // The top half of the texture.
             const double v0 = (y0 * v_step) / 2.0;
             const double v1 = ((y0 + 1) * v_step) / 2.0;
             const Vec2 p0 = shape[static_cast<std::size_t>(y0)];
@@ -666,13 +633,11 @@ std::vector<Face> polygon_faces(const world::SolidExtrusion3D& polygon, const st
         }
     }
     if (end_count > 1) {
-        // The back end.
         for (std::size_t f = 0; f < shape_faces; ++f) {
             Face face;
             for (std::size_t k = 0; k < 3; ++k) {
                 const Vec2 p = shape[triangle_at(f, k)];
                 Vec2 uv = rect_uv(p);
-                // The right of the bottom half, mirrored and upside down.
                 uv.x = 1.0F - (uv.x / 2.0F);
                 uv.y = 1.0F - (uv.y / 2.0F);
                 face.vertices[k] = point(current, p);
@@ -684,7 +649,6 @@ std::vector<Face> polygon_faces(const world::SolidExtrusion3D& polygon, const st
     return faces;
 }
 
-// SolidMesh3D's faces: smooth where a triangle's corners have different normals.
 Brush mesh_brush(const CsgNode& node, bool flip) {
     Brush brush;
     const auto material_index = [&](const SurfaceMaterial& material) {
@@ -732,7 +696,6 @@ Brush mesh_brush(const CsgNode& node, bool flip) {
     }
     const Model& model = *node.model;
     for (const ModelPart& part : model.parts) {
-        // A skin's surfaces are where its joints put them, which is where they are at rest.
         const world::Affine3D place = part.skin >= 0 ? world::Affine3D{} : part.transform;
         for (const ModelSurface& surface : model.meshes[part.mesh].surfaces) {
             SurfaceMaterial material;
@@ -782,14 +745,12 @@ Brush own_brush(const CsgNode& node, std::vector<Problem>& problems) {
         node.shape);
 }
 
-// ---- Manifold: packing and unpacking brushes ----
 
 enum Property : std::uint8_t { PositionX, PositionY, PositionZ, Invert, Smooth, UvX, UvY, Count };
 constexpr std::array<std::size_t, 3> kOrder = {0, 2, 1};
 using Materials = std::unordered_map<std::uint32_t, SurfaceMaterial>;
 
 manifold::Manifold pack(const Brush& brush, Materials& materials) {
-    // A run of triangles per material, in the order the materials first appear.
     std::vector<std::pair<std::uint32_t, std::vector<const Face*>>> runs;
     for (const Face& face : brush.faces) {
         const auto key = static_cast<std::uint32_t>(face.material);
@@ -822,7 +783,6 @@ manifold::Manifold pack(const Brush& brush, Materials& materials) {
             }
         }
     }
-    // The runs need an end.
     mesh.runIndex.push_back(mesh.triVerts.size());
     mesh.tolerance = 2.0 * FLT_EPSILON;
     mesh.Merge();
@@ -895,21 +855,15 @@ std::string status_name(manifold::Manifold::Error error) {
     }
 }
 
-// The union of parts, added one at a time in their order. Manifold's BatchBoolean adds the
-// smallest first through a heap, and which of two the same size comes first differs between
-// standard libraries (MSVC's heap isn't libstdc++'s), so its results differ between platforms.
 manifold::Manifold union_in_order(const std::vector<manifold::Manifold>& parts) {
     manifold::Manifold sum = parts.front();
     for (std::size_t i = 1; i < parts.size(); ++i) {
         sum = sum + parts[i];
-        (void)sum.NumVert(); // worked out now, so the next add is one of two
+        (void)sum.NumVert();
     }
     return sum;
 }
 
-// The parts combined by one operation, a pair at a time in their order: the first with the
-// rest added or cut away from it, or all of them intersected. Manifold's BatchBoolean takes
-// them through a heap whose order differs between standard libraries.
 manifold::Manifold combine_in_order(const std::vector<manifold::Manifold>& parts,
                                     manifold::OpType op) {
     if (parts.size() == 1) {
@@ -932,8 +886,6 @@ manifold::Manifold combine_in_order(const std::vector<manifold::Manifold>& parts
     return result;
 }
 
-// The shape's own faces, then its visible children's in order, each added to,
-// intersected with or cut from what came before.
 Brush brush_of(const CsgNode& node, std::vector<Problem>& problems) {
     const Brush own = own_brush(node, problems);
     Materials materials;
@@ -965,8 +917,6 @@ Brush brush_of(const CsgNode& node, std::vector<Problem>& problems) {
     return unpack(combine_in_order(manifolds, current), materials);
 }
 
-// A float's bits. std::bit_cast would do, but the glibc 2.31 sysroot Linux exports build
-// against has libstdc++ 10, which lacks it.
 std::uint32_t bits_of(float value) {
     std::uint32_t bits = 0;
     std::memcpy(&bits, &value, sizeof(bits));
@@ -975,7 +925,6 @@ std::uint32_t bits_of(float value) {
 
 struct Vec3Hash {
     std::size_t operator()(Vec3 v) const noexcept {
-        // -0 and 0 are equal, so they hash the same.
         const auto bits = [](float f) {
             return static_cast<std::size_t>(bits_of(f == 0.0F ? 0.0F : f));
         };
@@ -983,8 +932,6 @@ struct Vec3Hash {
     }
 };
 
-// One surface per material, smooth faces' normals the sum of the faces
-// meeting at each corner, inverted faces turned round, and tangents by MikkTSpace.
 CsgMesh mesh_of(const Brush& brush, const CsgSettings& settings) {
     CsgMesh out;
     std::unordered_map<Vec3, Vec3, Vec3Hash> smooth_normals;
@@ -1095,13 +1042,11 @@ std::size_t bytes_of(const CsgMesh& mesh) {
     return bytes;
 }
 
-// The meshes of a world's roots, kept until a shape under them changes.
 struct CsgCache {
     struct Entry {
         CsgNode input;
         std::shared_ptr<const CsgMesh> mesh;
     };
-    // An entity's fracture: what was cut, into how many cells around which points.
     struct FractureEntry {
         CsgNode input;
         std::vector<world::FractureCut> cuts;
@@ -1116,7 +1061,6 @@ struct CsgCache {
     ModelLoader load;
     std::unordered_map<entt::entity, Entry> entries;
     std::unordered_map<entt::entity, FractureEntry> fractures;
-    // An entity's one damaged piece: its cuts (the last naming its piece) and its own damage.
     struct DamagedEntry {
         CsgNode input;
         std::vector<world::FractureCut> cuts;
@@ -1140,7 +1084,6 @@ struct CsgCache {
                 triangles += piece.mesh.triangles;
             }
         };
-        // Pieces of one fracture share it, so count each once.
         std::vector<const Fracture*> counted;
         for (const auto& [entity, entry] : fractures) {
             if (std::ranges::find(counted, entry.fracture.get()) != counted.end()) {
@@ -1165,7 +1108,6 @@ CsgCache* find_cache(const world::World& world) {
     return found != nullptr ? found->get() : nullptr;
 }
 
-// Reads models through the world's file reader, for worlds without install_csg.
 ModelLoader file_loader(const world::World& world) {
     return [&world](const std::string& path) -> Result<std::shared_ptr<const Model>> {
         const world::FileReader& reader = world.file_reader();
@@ -1185,8 +1127,6 @@ ModelLoader file_loader(const world::World& world) {
     };
 }
 
-// Reads the mesh a SolidMesh3D, or a Model3D being cut, names on its entity: its model or
-// primitive mesh, or why it has neither.
 void read_mesh(CsgNode& node, const world::World& world, entt::entity entity,
                const std::string& mesh, const ModelLoader& load) {
     auto found = primitive_of(world, entity);
@@ -1288,7 +1228,6 @@ std::shared_ptr<const CsgMesh> make(const CsgNode& root) {
     const Brush brush = brush_of(root, problems);
     auto mesh = std::make_shared<CsgMesh>(mesh_of(brush, csg_settings(root.shape)));
     mesh->version = next_version.fetch_add(1);
-    // An empty result, unless a shape under the root already says why.
     if (brush.faces.empty() && problems.empty()) {
         problems.push_back({root.entity, where_of(root),
                             "makes an empty shape: shapes are usually empty because a mesh isn't "
@@ -1298,8 +1237,6 @@ std::shared_ptr<const CsgMesh> make(const CsgNode& root) {
     return mesh;
 }
 
-// A piece's corners in the order they first appear, and the center and volume of what its
-// faces enclose (the divergence theorem, over tetrahedra from the origin).
 void measure(const Brush& brush, FracturePiece& piece) {
     std::unordered_map<Vec3, bool, Vec3Hash> seen;
     double volume = 0.0;
@@ -1313,7 +1250,6 @@ void measure(const Brush& brush, FracturePiece& piece) {
         const Vec3 a = face.vertices[0];
         const Vec3 b = face.vertices[face.invert ? 2 : 1];
         const Vec3 c = face.vertices[face.invert ? 1 : 2];
-        // Faces wind clockwise seen from outside, so the signed volume is negated.
         const double six =
             -((static_cast<double>(a.x) *
                ((static_cast<double>(b.y) * c.z) - (static_cast<double>(b.z) * c.y))) -
@@ -1334,9 +1270,6 @@ void measure(const Brush& brush, FracturePiece& piece) {
     }
 }
 
-// The cells of one cut of a region: each piece's share of it and the points its cells grew
-// around, for the pieces that hold any of it, in the order of their points. Stops once it has
-// `limit` pieces.
 struct CutCell {
     manifold::Manifold share;
     std::vector<std::size_t> sites;
@@ -1344,13 +1277,9 @@ struct CutCell {
 struct CutCells {
     std::vector<CutCell> cells;
     std::vector<manifold::vec3> points;
-    std::vector<int> owner; // each point's piece among cells, or -1
+    std::vector<int> owner;
 };
 
-// What lies on the normal's side of a plane, within a box: Manifold's Halfspace, which
-// TrimByPlane cuts with, turns its cube by angles from std::asin and std::atan2, whose last bits
-// differ between C libraries (MSVC's aren't glibc's). This one's axes come from the normal by
-// arithmetic and square roots alone, so cells are the same everywhere.
 manifold::Manifold half_space(const manifold::Box& box, manifold::vec3 normal, double offset) {
     normal = manifold::la::normalize(normal);
     const double size = manifold::la::length(box.Center() - (normal * offset)) +
@@ -1359,7 +1288,6 @@ manifold::Manifold half_space(const manifold::Box& box, manifold::vec3 normal, d
         std::abs(normal.x) < 0.9 ? manifold::vec3(1.0, 0.0, 0.0) : manifold::vec3(0.0, 1.0, 0.0);
     const manifold::vec3 side = manifold::la::normalize(manifold::la::cross(normal, helper));
     const manifold::vec3 up = manifold::la::cross(normal, side);
-    // A cube from 0 to 2 along x and -1 to 1 across, its x along the normal from the plane.
     const manifold::mat3x4 place(normal * size, side * size, up * size, normal * offset);
     return manifold::Manifold::Cube(manifold::vec3(2.0), true)
         .Translate(manifold::vec3(1.0, 0.0, 0.0))
@@ -1375,8 +1303,6 @@ CutCells cut_cells(const manifold::Manifold& region, const world::FractureCut& c
     const double pad = 0.001 + (0.01 * std::max({size.x, size.y, size.z}));
     const manifold::Manifold bounds = manifold::Manifold::Cube(size + manifold::vec3(2.0 * pad))
                                           .Translate(box.min - manifold::vec3(pad));
-    // Works the box out now: every cell starts as a copy of it, and a copy shares the work
-    // still to do, which threads cutting cells at once must not do together.
     (void)bounds.NumVert();
     const world::FractureSites sites =
         world::fracture_sites(cut,
@@ -1390,7 +1316,6 @@ CutCells cut_cells(const manifold::Manifold& region, const world::FractureCut& c
     }
     const std::vector<manifold::vec3>& points = out.points;
     out.owner.assign(points.size(), -1);
-    // The cell of each point: everything nearer it than any other's.
     const auto cell_of = [&](std::size_t i) {
         manifold::Manifold cell = bounds;
         for (std::size_t j = 0; j < points.size(); ++j) {
@@ -1402,13 +1327,10 @@ CutCells cut_cells(const manifold::Manifold& region, const world::FractureCut& c
             const manifold::vec3 normal = away / length;
             cell = cell ^ half_space(cell.BoundingBox(), normal,
                                      manifold::la::dot(normal, (points[i] + points[j]) * 0.5));
-            // Each cut is worked out as it is made: left lazy, Manifold would gather them all
-            // into one batch, whose order among equal sizes differs between standard libraries.
             (void)cell.NumVert();
         }
         return cell;
     };
-    // Each piece's points: one apiece, or a cluster's.
     std::vector<std::vector<std::size_t>> groups;
     if (sites.groups.empty()) {
         for (std::size_t i = 0; i < points.size(); ++i) {
@@ -1429,14 +1351,11 @@ CutCells cut_cells(const manifold::Manifold& region, const world::FractureCut& c
         return union_in_order(parts);
     };
     if (pool != nullptr && limit == std::numeric_limits<std::size_t>::max()) {
-        // Every cell is wanted: they are cut at once on the job pool, each group's cell and its
-        // share of the region apart, and gathered in order, so pieces are the same on any
-        // number of threads.
         std::vector<manifold::Manifold> cells(groups.size());
         pool->parallel_for(groups.size(), [&](std::size_t g) {
             if (!groups[g].empty()) {
                 cells[g] = group_cell(groups[g]);
-                (void)cells[g].NumVert(); // works it out here, on this thread
+                (void)cells[g].NumVert();
             }
         });
         for (std::size_t g = 0; g < groups.size(); ++g) {
@@ -1484,8 +1403,6 @@ CutCells cut_cells(const manifold::Manifold& region, const world::FractureCut& c
     return out;
 }
 
-// How much of each piece's surface lies on a plane between one of its points and another
-// piece's: the face they share.
 void find_neighbors(const CutCells& cut, std::size_t piece, const Brush& brush,
                     FracturePiece& out) {
     const manifold::Box box = cut.cells[piece].share.BoundingBox();
@@ -1534,8 +1451,6 @@ void find_neighbors(const CutCells& cut, std::size_t piece, const Brush& brush,
     }
 }
 
-// A carve's shape: a capsule (a sphere where its ends meet) as the hull of rings of points
-// around both ends, made with the engine's sines so it is the same everywhere.
 manifold::Manifold carve_shape(const world::MeshCarve& carve) {
     constexpr std::size_t kAround = 12;
     constexpr std::size_t kRings = 6;
@@ -1561,13 +1476,8 @@ manifold::Manifold carve_shape(const world::MeshCarve& carve) {
     return manifold::Manifold::Hull(points);
 }
 
-// The most triangles a dented mesh is refined to.
 constexpr double kMaxDentTriangles = 20000.0;
 
-// A region with its carves taken out (their faces drawn with inside) and its dents pushed in:
-// first refined so no edge is longer than a third of the smallest dent's radius (or longer, to
-// keep under kMaxDentTriangles), then each corner within a dent moved along it by its depth times
-// (1 - (d/r)^2)^2, a dent no deeper than 0.45 of the region's thinnest side.
 manifold::Manifold deform(manifold::Manifold region, const std::vector<world::MeshDent>& dents,
                           const std::vector<world::MeshCarve>& carves, Materials& materials,
                           const SurfaceMaterial& inside) {
@@ -1610,7 +1520,6 @@ manifold::Manifold deform(manifold::Manifold region, const std::vector<world::Me
     if (pushes.empty()) {
         return region;
     }
-    // An equilateral triangle of edge e covers e^2 sqrt(3) / 4.
     const double floor_length = std::sqrt(region.SurfaceArea() / (0.4330127 * kMaxDentTriangles));
     const manifold::Manifold fine = region.RefineToLength(std::max(smallest / 3.0, floor_length));
     return fine.Warp([&pushes](manifold::vec3& p) {
@@ -1626,15 +1535,12 @@ manifold::Manifold deform(manifold::Manifold region, const std::vector<world::Me
     });
 }
 
-// What damage left of one piece, after its cuts.
 struct After {
-    std::size_t index = 0; // the last cut's piece; any, with no cuts
+    std::size_t index = 0;
     const std::vector<world::MeshDent>* dents = nullptr;
     const std::vector<world::MeshCarve>* carves = nullptr;
 };
 
-// The pieces of a mesh by its cuts, or, with after, the one piece the last cut names (or the
-// whole mesh with no cuts) with after's damage done to it, as piece 0.
 std::shared_ptr<const Fracture> make_pieces(const CsgNode& node,
                                             std::span<const world::FractureCut> cuts,
                                             const After* after, jobs::Pool* pool) {
@@ -1656,7 +1562,6 @@ std::shared_ptr<const Fracture> make_pieces(const CsgNode& node,
     if (cuts.empty() && after == nullptr) {
         return out;
     }
-    // The faces a cut makes draw with the mesh's own material.
     SurfaceMaterial inside;
     inside.standard = node.material;
     const auto make_piece = [&](const manifold::Manifold& share, const CutCells* cells,
@@ -1681,7 +1586,6 @@ std::shared_ptr<const Fracture> make_pieces(const CsgNode& node,
         piece.mesh.version = next_version.fetch_add(1);
         out->pieces.push_back(std::move(piece));
     };
-    // The piece each earlier cut names is what the next one cuts.
     manifold::Manifold region = whole;
     const std::size_t levels = after != nullptr ? cuts.size() : cuts.size() - 1;
     for (std::size_t level = 0; level < levels; ++level) {
@@ -1723,7 +1627,6 @@ std::shared_ptr<const Fracture> make_pieces(const CsgNode& node,
         }
         return out;
     }
-    // Each piece's mesh is made on the job pool, and the pieces kept in order.
     std::vector<FracturePiece> pieces(cells.cells.size());
     pool->parallel_for(cells.cells.size(), [&](std::size_t i) {
         pieces[i] = make_piece(cells.cells[i].share, &cells, i);
@@ -1741,7 +1644,7 @@ std::shared_ptr<const Fracture> make_fracture(const CsgNode& node,
     return make_pieces(node, cuts, nullptr, pool);
 }
 
-} // namespace
+}
 
 CsgSettings csg_settings(const CsgShape& shape) {
     return std::visit(
@@ -1837,14 +1740,12 @@ std::shared_ptr<const CsgMesh> csg_mesh(const world::World& world, const world::
     }
     const std::scoped_lock lock(cache->mutex);
     CsgNode input = node_of(world, tree, root, *shape, cache->load);
-    // Where the root is plays no part in its mesh.
     input.local = {};
     if (const auto found = cache->entries.find(root);
         found != cache->entries.end() && found->second.input == input) {
         return found->second.mesh;
     }
     std::shared_ptr<const CsgMesh> mesh = make(input);
-    // Roots that are gone go with it.
     std::erase_if(cache->entries, [&](const auto& entry) {
         return !world.valid(entry.first) || !csg_shape_of(world, entry.first);
     });
@@ -1878,7 +1779,7 @@ CsgNode node_of(const CsgTree& tree) {
     return node;
 }
 
-} // namespace
+}
 
 std::shared_ptr<const CsgMesh> csg_mesh(const CsgTree& root) {
     return make(node_of(root));
@@ -1927,7 +1828,6 @@ Result<std::shared_ptr<const Fracture>> fracture_of(const world::World& world, e
     if (cuts.empty()) {
         return Error{.code = ErrorCode::InvalidArgument, .message = "no cut was given"};
     }
-    // What is cut is the same whichever piece of the last cut is meant.
     std::vector<world::FractureCut> key(cuts.begin(), cuts.end());
     key.back().index = 0;
     CsgCache* cache = find_cache(world);
@@ -1951,7 +1851,6 @@ Result<std::shared_ptr<const Fracture>> fracture_of(const world::World& world, e
         found != cache->fractures.end() && found->second.same(input, key)) {
         return made(found->second.fracture);
     }
-    // Entities that are gone, or draw no mesh, let theirs go.
     std::erase_if(cache->fractures, [&](const auto& entry) {
         return !world.valid(entry.first) || !world.ecs().all_of<world::Model3D>(entry.first);
     });
@@ -2000,7 +1899,6 @@ Result<std::shared_ptr<const FracturePiece>> damaged_piece_of(const world::World
     const auto* found_destructible = ecs.try_get<const world::Destructible3D>(entity);
     const world::Destructible3D& destructible =
         found_destructible != nullptr ? *found_destructible : kNone;
-    // A piece with no damage of its own is its fracture's.
     if (!cuts.empty() && destructible.dents.empty() && destructible.carves.empty()) {
         auto fracture = fracture_of(world, entity, cuts);
         if (!fracture) {
@@ -2075,7 +1973,6 @@ std::vector<Problem> check_destructibles(const world::World& world) {
     }
     std::ranges::sort(entities, {}, [](entt::entity entity) { return entt::to_entity(entity); });
     for (const entt::entity entity : entities) {
-        // A terrain's is dug into, never broken: it needs a profile that carves.
         if (ecs.all_of<world::Terrain3D>(entity)) {
             const auto& destructible = ecs.get<const world::Destructible3D>(entity);
             if (destructible.profile.empty()) {
@@ -2095,7 +1992,6 @@ std::vector<Problem> check_destructibles(const world::World& world) {
             }
             continue;
         }
-        // The living die and vehicles are wrecked; neither breaks, so neither needs a body.
         const auto* instance = ecs.try_get<const world::Model3D>(entity);
         if (ecs.any_of<world::Vehicle3D, world::Ragdoll3D, world::Creature3D, world::Flesh3D,
                        world::NpcAgent>(entity) ||
@@ -2151,13 +2047,13 @@ void install_csg(world::World& world, ModelLoader load) {
     auto cache = std::make_shared<CsgCache>();
     cache->load = std::move(load);
     world.ecs().ctx().emplace<std::shared_ptr<CsgCache>>(cache);
-    world.add_reset([cache](world::World& /*world*/) {
+    world.add_reset([cache](world::World& ) {
         const std::scoped_lock lock(cache->mutex);
         cache->entries.clear();
         cache->fractures.clear();
     });
     world.add_memory_source("csg",
-                            [cache](const world::World& /*world*/) { return cache->memory(); });
+                            [cache](const world::World& ) { return cache->memory(); });
 }
 
 std::vector<CsgBody> csg_bodies(const world::World& world, const world::Tree3D& tree) {
@@ -2244,7 +2140,6 @@ std::vector<int> triangulate(const std::vector<Vec2>& contour) {
     if (n < 3) {
         return result;
     }
-    // A counter-clockwise polygon in vs.
     std::vector<int> vs(static_cast<std::size_t>(n));
     const bool counter_clockwise = 0.0F < area(contour);
     for (int v = 0; v < n; ++v) {
@@ -2252,15 +2147,12 @@ std::vector<int> triangulate(const std::vector<Vec2>& contour) {
     }
     bool relaxed = false;
     int nv = n;
-    // Removes nv - 2 corners, a triangle each.
     int count = 2 * nv;
     for (int v = nv - 1; nv > 2;) {
-        // Looping means it is probably not a simple polygon.
         if (0 >= (count--)) {
             if (relaxed) {
                 return {};
             }
-            // Corners in a line can stop the strict checks; flat triangles beat failing.
             count = 2 * nv;
             relaxed = true;
         }
@@ -2290,4 +2182,4 @@ std::vector<int> triangulate(const std::vector<Vec2>& contour) {
     return result;
 }
 
-} // namespace slash::scene3d
+}

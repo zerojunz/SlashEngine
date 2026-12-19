@@ -1,11 +1,3 @@
-// A text field of several lines: main.scene.json is a letter to write, a TextArea that wraps its
-// lines and highlights the caret's, with a word count under it. The word_count system below reads
-// the TextArea's text_changed events, as gameplay code does.
-//
-// This program writes the letter as an agent does over MCP or JSON-RPC: a click, typed text and new
-// lines with input.inject, a double click to select a word and type over it, undo and redo, a tab,
-// and the wheel to scroll, reading the events with events.read and the field with ui.layout. Then
-// it draws the letter into a texture.
 
 #include "slash/canvas/canvas.hpp"
 #include "slash/command/builtin.hpp"
@@ -32,7 +24,6 @@ namespace render = slash::render;
 namespace ui = slash::ui;
 namespace world = slash::world;
 
-// Stops with the error if a call fails, so the output never hides one.
 void check(const slash::Result<void>& result) {
     if (!result) {
         std::fprintf(stderr, "%s\n", result.error().message.c_str());
@@ -40,9 +31,7 @@ void check(const slash::Result<void>& result) {
     }
 }
 
-// Counts the letter's words each time it changes. It runs after the gui system, so it sees this
-// tick's events.
-void word_count(world::World& w, double /*tick_seconds*/) {
+void word_count(world::World& w, double ) {
     for (const ui::UiEvent& event : ui::events(w)) {
         if (event.kind != "text_changed" || event.id != "letter") {
             continue;
@@ -62,7 +51,6 @@ void word_count(world::World& w, double /*tick_seconds*/) {
     }
 }
 
-// Prints the call as an agent would make it, then the reply.
 void call(command::Session& session, std::string_view name, std::string_view params) {
     const json::Value value = json::parse(params).value();
     std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -72,7 +60,7 @@ void call(command::Session& session, std::string_view name, std::string_view par
                   .c_str());
 }
 
-} // namespace
+}
 
 int main() {
     world::ComponentRegistry components;
@@ -89,11 +77,8 @@ int main() {
     call(session, "scene.open", R"({"path": "main.scene.json"})");
     call(session, "events.subscribe", R"({"kinds": ["focus_entered", "text_changed"]})");
 
-    // Empty, it shows its placeholder.
     call(session, "ui.layout", R"({"ids": ["letter"]})");
 
-    // A click puts the caret in it; typed text goes in at the caret, ui_text_newline (Enter)
-    // starts a line, and lines too wide for the field wrap at a word.
     call(session, "input.inject", R"({"events": [
         {"type": "mouse_button", "button": "left", "position": [160, 80], "pressed": true},
         {"type": "mouse_button", "button": "left", "position": [160, 80], "pressed": false},
@@ -104,8 +89,6 @@ int main() {
     call(session, "events.read", R"({"subscription": "events_1"})");
     call(session, "ui.layout", R"({"ids": ["letter", "count"]})");
 
-    // A double click selects a word, and typing replaces it. Undo takes back the replacement in
-    // one step, and redo puts it back.
     call(session, "input.inject", R"({"events": [
         {"type": "mouse_button", "button": "left", "position": [143, 81], "pressed": true},
         {"type": "mouse_button", "button": "left", "position": [143, 81], "pressed": false},
@@ -125,8 +108,6 @@ int main() {
          R"({"events": [{"type": "action", "action": "ui_redo", "pressed": true}]})");
     call(session, "step", "{}");
 
-    // More lines than fit: a scroll bar shows and the view follows the caret down. Tab types a
-    // tab (tab_input_mode is on), as wide as four spaces.
     call(session, "input.inject", R"({"events": [
         {"type": "action", "action": "ui_text_caret_document_end", "pressed": true},
         {"type": "action", "action": "ui_text_newline", "pressed": true},
@@ -138,15 +119,12 @@ int main() {
     call(session, "step", "{}");
     call(session, "ui.layout", R"({"ids": ["letter", "count"]})");
 
-    // The wheel scrolls three lines a notch, without moving the caret.
     call(session, "input.inject", R"({"events": [
         {"type": "mouse_button", "button": "wheel_up", "position": [160, 80], "pressed": true}]})");
     call(session, "step", "{}");
     call(session, "ui.layout", R"({"ids": ["letter"]})");
     call(session, "entity.get", R"({"id": "letter", "components": ["TextArea"]})");
 
-    // Draw into a 320x240 texture: the field's box, the caret's line, the text, the caret and
-    // the scroll bar.
     const auto device =
         render::create_device_or_null({.window = nullptr, .driver = "auto", .debug = false});
     canvas::CanvasRenderer renderer(*device, session.assets());

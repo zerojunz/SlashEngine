@@ -25,8 +25,6 @@
 
 #include "fsr3.hlsl"
 
-// The prepare inputs pass's motion vectors and depths, the shading change pass's changes and the
-// accumulation the frame before kept.
 Texture2D<float4> dilated_motion : register(t0, space2);
 Texture2D<float4> dilated_depth : register(t1, space2);
 Texture2D<float4> shading_change : register(t2, space2);
@@ -36,8 +34,6 @@ SamplerState dilated_depth_sampler : register(s1, space2);
 SamplerState shading_change_sampler : register(s2, space2);
 SamplerState previous_accumulation_sampler : register(s3, space2);
 
-// The reconstruct pass's depths as bits. Metal numbers storage buffers after the uniforms, and
-// WebGPU's go in a bind group of their own.
 #if defined(SLASH_MSL)
 StructuredBuffer<uint> reconstructed : register(t1, space2);
 #elif defined(SLASH_WGSL)
@@ -99,8 +95,6 @@ float ComputeDisocclusions(float2 fUv, float2 fMotionVector, float fCurrentDepth
                : 0.0;
 }
 
-// AMD's divides velocities by a velocity of 0 where nothing moves, which D3D's saturate turns into
-// a confidence of 0: written out here, as other GPUs leave a NaN as it is.
 float ComputeMotionDivergence(float2 fUv, float2 fMotionVector, float fCurrentDepthSample) {
     int2 iPxReprojectedPos = int2((fUv + fMotionVector) * float2(RenderSize()));
     float fReprojectedDepth = LoadDilatedDepth(iPxReprojectedPos);
@@ -130,14 +124,11 @@ Reactivity fs_main(float4 position : SV_Position) {
     float fDilatedDepth = LoadDilatedDepth(iPxPos);
     float fDisocclusion =
         ComputeDisocclusions(fUv, fMotionVector, GetViewSpaceDepth(fDilatedDepth));
-    // ComputeShadingChange, which puts the jitter back that the accumulate pass takes off; the
-    // reactive mask it is the most of is 0.
     float2 fShadingChangeUv = ClampUv(fUv - Jitter() / float2(RenderSize()),
                                       ShadingChangeRenderSize(), ShadingChangeRenderSize());
     float fShadingChange =
         ffxSaturate(SampleShadingChangeTexel(fShadingChangeUv, ShadingChangeRenderSize()).r);
     float fFinalReactiveness = max(ComputeMotionDivergence(fUv, fMotionVector, fDilatedDepth), 0.0);
-    // UpdateAccumulation
     float2 fReprojectedUv = fUv + fMotionVector;
     float fAccumulation = 0.0;
     if (IsUvInside(fReprojectedUv)) {

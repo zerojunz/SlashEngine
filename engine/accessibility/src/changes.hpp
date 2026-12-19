@@ -14,9 +14,6 @@
 #include <unordered_map>
 #include <utility>
 
-// What the backends that keep their own elements share (src/dom.cpp, src/mobile.cpp): the page's
-// and Android's code get the changes as JSON, with node IDs as strings, since JavaScript's numbers
-// lose integers past 2^53.
 namespace slash::accessibility::detail {
 
 inline std::string id_text(std::uint64_t id) {
@@ -35,8 +32,6 @@ inline bool is_field(const Node& node) {
     return node.role == "text_field" || node.role == "multiline_text_field";
 }
 
-// Text across JNI, which takes UTF-16 (or modified UTF-8) where the engine's JSON is UTF-8. Bytes
-// that are not UTF-8 and unpaired surrogates become U+FFFD.
 inline std::u16string utf8_to_utf16(std::string_view text) {
     std::u16string out;
     out.reserve(text.size());
@@ -117,7 +112,6 @@ inline std::string utf16_to_utf8(std::u16string_view text) {
     return out;
 }
 
-// A number as ARIA's attributes and VoiceOver's values take it: whole numbers without a point.
 inline std::string number_text(double value) {
     if (std::abs(value) < 1e15 && value == static_cast<double>(static_cast<std::int64_t>(value))) {
         return std::to_string(static_cast<std::int64_t>(value));
@@ -125,7 +119,6 @@ inline std::string number_text(double value) {
     return json::write(json::Value(value), json::Style::Compact);
 }
 
-// A node ID read back from its string; nothing for any other text.
 inline std::optional<std::uint64_t> id_of(const std::string& text) {
     std::uint64_t id = 0;
     const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), id);
@@ -135,13 +128,6 @@ inline std::optional<std::uint64_t> id_of(const std::string& text) {
     return id;
 }
 
-// What turns before's elements into now's:
-//
-//   {"remove": ["65536"], "set": [{"id": "1", "bounds": [...], "children": [...], ...}],
-//    "focus": "131072"}
-//
-// "set" holds every node new or changed, each with its bounds, its children in order and the
-// fields fields(node) gives; keys with nothing to say are left out.
 template <class Fields>
 json::Value changes(const Snapshot& before, const Snapshot& now, Fields fields) {
     std::unordered_map<std::uint64_t, const Node*> kept;
@@ -187,4 +173,4 @@ json::Value changes(const Snapshot& before, const Snapshot& now, Fields fields) 
     return {std::move(out)};
 }
 
-} // namespace slash::accessibility::detail
+}

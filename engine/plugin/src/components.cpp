@@ -1,6 +1,3 @@
-// Plugin components: C structs the engine keeps in storages of fixed-size blocks, one storage per
-// type named by its hash, and saves, loads and describes field by field from the offsets and
-// types the plugin gave.
 
 #include "internal.hpp"
 
@@ -22,7 +19,7 @@ namespace {
 
 struct Layouts {
     std::mutex mutex;
-    std::deque<Layout> all; // a layout's id is its index + 1
+    std::deque<Layout> all;
 };
 
 Layouts& layouts() {
@@ -30,7 +27,6 @@ Layouts& layouts() {
     return instance;
 }
 
-// Calls body with Blob<N> for a size class.
 template <class Body>
 decltype(auto) with_blob(std::size_t size_class, Body&& body) {
     switch (size_class) {
@@ -86,7 +82,6 @@ void write(std::byte* bytes, T value) {
     std::memcpy(bytes, &value, sizeof(T));
 }
 
-// A field as JSON; an entity field needs the world its entity is in.
 json::Value field_json(const world::World* world, const Field& field, const std::byte* bytes) {
     const std::byte* at = bytes + field.offset;
     switch (field.type) {
@@ -165,7 +160,6 @@ Result<void> in_range(const Field& field, double value) {
     return {};
 }
 
-// Reads a field's JSON into bytes; path is extended into an array's bad item.
 Result<void> read_field(world::World& world, const Field& field, const json::Value& value,
                         std::byte* bytes, std::string& path) {
     std::byte* at = bytes + field.offset;
@@ -336,7 +330,6 @@ world::ComponentType::Ops blob_ops() {
                 return make_error(ErrorCode::InvalidArgument, "must be an object");
             }
             auto& storage = world.ecs().storage<B>(hash);
-            // Into a copy, so a bad field changes nothing.
             B blob{};
             if (storage.contains(entity)) {
                 blob = storage.get(entity);
@@ -375,7 +368,6 @@ world::ComponentType::Ops blob_ops() {
             definition["properties"] = std::move(properties);
             return builder.define(layout.name, std::move(definition));
         },
-        // Entity fields hold IDs in scene files, which instanced scenes rename.
         .rename =
             [](entt::id_type hash, json::Value& fields, const world::EntityRename& rename) {
                 if (!fields.is_object()) {
@@ -398,7 +390,6 @@ world::ComponentType::Ops blob_ops() {
     };
 }
 
-// Whether two layouts store and describe their structs alike.
 bool same_shape(const Layout& a, const Layout& b) {
     const auto field = [](const Field& f) {
         return std::tie(f.name, f.type, f.offset, f.size, f.doc, f.min, f.max);
@@ -407,15 +398,13 @@ bool same_shape(const Layout& a, const Layout& b) {
            std::ranges::equal(a.fields, b.fields, {}, field, field);
 }
 
-} // namespace
+}
 
 const Layout* add_layout(Layout layout) {
     Layouts& all = layouts();
     const std::scoped_lock lock(all.mutex);
     for (const Layout& existing : all.all) {
         if (existing.name == layout.name) {
-            // A plugin loaded again, for another registry (each session, test or tool makes its
-            // own), keeps its type's ID; a type of that name stored otherwise clashes.
             return same_shape(existing, layout) ? &existing : nullptr;
         }
     }
@@ -451,10 +440,9 @@ const Layout* layout_by_name(std::string_view name) {
 
 std::unique_ptr<world::ComponentType> component_type(const Layout& layout) {
     const world::ComponentType::Ops ops =
-        with_blob(layout.size_class, []<class B>(B /*unused*/) { return blob_ops<B>(); });
+        with_blob(layout.size_class, []<class B>(B ) { return blob_ops<B>(); });
     std::vector<std::string> names;
     json::Object defaults;
-    // The default struct's fields; entity fields default to none.
     for (const Field& field : layout.fields) {
         names.push_back(field.name);
         defaults.emplace(field.name, field_json(nullptr, field, layout.defaults.data()));
@@ -471,8 +459,7 @@ void* get(world::World& world, const Layout& layout, entt::entity entity) {
     if (!world.valid(entity)) {
         return nullptr;
     }
-    return with_blob(layout.size_class, [&]<class B>(B /*unused*/) -> void* {
-        // Looked up, not made: an entity without the component asks no storage of it.
+    return with_blob(layout.size_class, [&]<class B>(B ) -> void* {
         auto* storage = static_cast<entt::storage_for_t<B>*>(world.ecs().storage(layout.hash));
         return storage != nullptr && storage->contains(entity) ? storage->get(entity).bytes.data()
                                                                : nullptr;
@@ -483,7 +470,7 @@ void* add(world::World& world, const Layout& layout, entt::entity entity) {
     if (!world.valid(entity)) {
         return nullptr;
     }
-    return with_blob(layout.size_class, [&]<class B>(B /*unused*/) -> void* {
+    return with_blob(layout.size_class, [&]<class B>(B ) -> void* {
         auto& storage = world.ecs().storage<B>(layout.hash);
         if (!storage.contains(entity)) {
             B blob{};
@@ -498,15 +485,15 @@ bool remove(world::World& world, const Layout& layout, entt::entity entity) {
     if (!world.valid(entity)) {
         return false;
     }
-    return with_blob(layout.size_class, [&]<class B>(B /*unused*/) {
+    return with_blob(layout.size_class, [&]<class B>(B ) {
         return static_cast<bool>(world.ecs().storage<B>(layout.hash).remove(entity));
     });
 }
 
 entt::sparse_set& storage(world::World& world, const Layout& layout) {
-    return with_blob(layout.size_class, [&]<class B>(B /*unused*/) -> entt::sparse_set& {
+    return with_blob(layout.size_class, [&]<class B>(B ) -> entt::sparse_set& {
         return world.ecs().storage<B>(layout.hash);
     });
 }
 
-} // namespace slash::plugin::detail
+}

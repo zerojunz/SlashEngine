@@ -1,17 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
-// A texture graph pass's ops (slash/render/texture_graph.hpp), included once a pass with the pass
-// described by macros; texture_graph_common.hlsl comes first. run_texture_graph in
-// src/texture_graph.cpp is the CPU twin: a change to an op goes in both.
-//
-// TG(name)                 the pass's own name for each function (name, or name_p<n>)
-// TG_OP                    the pass's op, or -1 for every op (then TG_OP_VALUE picks at run time)
-// TG_OP_VALUE              the op, a uint
-// TG_PARAM(i)              param i, a float
-// TG_WIDTH, TG_HEIGHT      the size the graph bakes at, ints
-// TG_TILING                whether the graph wraps at its edges, a bool
-// TG_HAS_INPUT(k)          whether the pass reads input k, a bool
-// TG_INPUT(k, x, y)        input k at a pixel inside the graph, a float4
-// TG_IMAGE_WIDTH, TG_IMAGE_HEIGHT, TG_IMAGE(x, y)  the image an image pass samples
 
 float TG(param)(uint i) {
     return TG_PARAM(i);
@@ -41,7 +27,6 @@ int TG(wrap_y)(int y) {
     return clamp(y, 0, h - 1);
 }
 
-// Input k at a pixel, wrapped or clamped; white where the pass leaves it out.
 float4 TG(at)(uint k, int x, int y) {
     if (!TG_HAS_INPUT(k)) {
         return float4(1.0, 1.0, 1.0, 1.0);
@@ -50,7 +35,6 @@ float4 TG(at)(uint k, int x, int y) {
 }
 
 #if TG_OP < 0 || TG_OP == 15 || TG_OP == 16
-// Input k bilinearly at a UV point.
 float4 TG(sample_in)(uint k, float u, float v) {
     float fx = u * (float)TG(width_of)() - 0.5;
     float fy = v * (float)TG(height_of)() - 0.5;
@@ -64,7 +48,6 @@ float4 TG(sample_in)(uint k, float u, float v) {
     float4 b = a;
     float4 c = a;
     float4 d = a;
-    // Each tap from one call site, so a live graph's shader holds the input once.
     [loop] for (uint i = 0u; i < 4u; ++i) {
         float4 t = TG(at)(k, x0 + (int)(i & 1u), y0 + (int)(i >> 1u));
         if (i == 0u) {
@@ -123,7 +106,6 @@ float TG(ramp_offset)(uint i) {
     return TG(param)(kTgRampAt + 1u + i * 5u);
 }
 
-// The ramp in the params, as a Gradient with linear interpolation in sRGB.
 float4 TG(ramp)(float offset) {
     int count = clamp(tg_to_int(TG(param)(kTgRampAt)), 0, (int)kTgRampPoints);
     if (count == 0) {
@@ -166,7 +148,6 @@ fnl_state TG(warp_state)() {
     state.domain_warp_type = tg_to_int(TG(param)(13u));
     state.domain_warp_amp = TG(param)(14u);
     state.frequency = TG(param)(15u);
-    // The domain warp fractal type: none, progressive, independent.
     int fractal = tg_to_int(TG(param)(16u));
     state.fractal_type = fractal == 1   ? FNL_FRACTAL_DOMAIN_WARP_PROGRESSIVE
                          : fractal == 2 ? FNL_FRACTAL_DOMAIN_WARP_INDEPENDENT
@@ -177,7 +158,6 @@ fnl_state TG(warp_state)() {
     return state;
 }
 
-// The offset added, the domain warped, then the noise.
 float TG(noise_at)(fnl_state noise, fnl_state warp, float x, float y) {
     x += TG(param)(20u);
     y += TG(param)(21u);
@@ -191,9 +171,6 @@ float TG(noise_at)(fnl_state noise, fnl_state warp, float x, float y) {
 #endif
 
 #if TG_OP < 0 || TG_OP == 1
-// The noise pass's value at a pixel: placed as the seamless image places it when seamless (the CPU
-// twin's seamless_noise), without its 8-bit steps. The places it reads are gathered first so the
-// noise is sampled at one call site, which keeps the shader small.
 float TG(noise_value)(int x, int y) {
     fnl_state noise = TG(noise_state)();
     fnl_state warp = TG(warp_state)();
@@ -211,10 +188,6 @@ float TG(noise_value)(int x, int y) {
     int src_h = height + skirt_h;
     bool in_x = seamless && x >= half_w && x < half_w + skirt_w;
     bool in_y = seamless && y >= half_h && y < half_h + skirt_h;
-    // Without seams, [0] is the pixel's own place. The source image read with each mode's modulo:
-    // [0] both alternate, [1] x alternate, [2] y alternate, [3] neither. One call site in a loop
-    // kept as a loop, and no array it indexes, so a live graph's shader holds the noise once rather
-    // than four times.
     float v0 = 0.0;
     float v1 = 0.0;
     float v2 = 0.0;
@@ -259,7 +232,6 @@ float TG(noise_value)(int x, int y) {
 #endif
 
 #if TG_OP < 0 || TG_OP == 2
-// GradientTexture2D::_get_gradient_offset_at.
 float TG(gradient_offset)(float u, float v) {
     float fx = TG(param)(1u);
     float fy = TG(param)(2u);
@@ -581,7 +553,6 @@ float4 TG(run_pixel)(int x, int y) {
 #endif
 #if TG_OP < 0 || TG_OP == 23
     if (op == 23u) {
-        // The four neighbors (right, left, down, up) from one call site.
         float r = 0.0;
         float l = 0.0;
         float dn = 0.0;
@@ -613,7 +584,6 @@ float4 TG(run_pixel)(int x, int y) {
         float h = TG(at)(0u, x, y).x;
         int radius = clamp(tg_to_int(TG(param)(0u)), 1, 64);
         float occlusion = 0.0;
-        // Right, left, down, up, then the diagonals (1, 1), (-1, -1), (1, -1), (-1, 1).
         [loop] for (uint k = 0u; k < 8u; ++k) {
             int2 dir = k == 0u ? int2(1, 0)
                      : k == 1u ? int2(-1, 0)
@@ -635,7 +605,6 @@ float4 TG(run_pixel)(int x, int y) {
 #endif
 #if TG_OP < 0 || TG_OP == 25
     if (op == 25u) {
-        // The four neighbors and the pixel from one call site, summed in the order they were.
         float r = 0.0;
         float l = 0.0;
         float dn = 0.0;

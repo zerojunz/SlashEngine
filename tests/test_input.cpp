@@ -57,7 +57,6 @@ std::vector<std::string> messages(const std::vector<json::ValidationError>& erro
     return out;
 }
 
-// A world with input and the actions a platformer binds.
 struct Input {
     world::ComponentRegistry components;
     world::World world{components};
@@ -84,13 +83,12 @@ struct Input {
     void step() { world.step(kTick); }
 };
 
-} // namespace
+}
 
 TEST_CASE("input events read and write JSON as input.inject takes them") {
     const input::Event key = event(R"({"type": "key", "key": "space", "pressed": true})");
     CHECK(key.type == input::EventType::Key);
     CHECK(key.key == input::Key::Space);
-    // An event names its key both ways, as one from a keyboard does.
     CHECK(key.physical_key == input::Key::Space);
     CHECK(key.device == 0);
     CHECK(input::event_json(key, input::Use::Event) ==
@@ -107,7 +105,6 @@ TEST_CASE("input events read and write JSON as input.inject takes them") {
 
     const input::Event stick = binding(R"({"type": "joypad_motion", "axis": "left_y",
                                            "axis_value": 0.3})");
-    // A binding's axis says only which way.
     CHECK(stick.axis_value == 1.0F);
     CHECK(stick.device == input::kAllDevices);
     CHECK(input::event_json(stick, input::Use::Binding) ==
@@ -121,14 +118,12 @@ TEST_CASE("input events read and write JSON as input.inject takes them") {
 }
 
 TEST_CASE("text events type characters, and ime events carry what an input method composes") {
-    // A key can carry the character it types, or only that.
     const input::Event q = event(R"({"type": "key", "key": "Q", "unicode": "q", "pressed": true})");
     CHECK(q.unicode == U'q');
     CHECK(input::event_json(q, input::Use::Event) ==
           parse(R"({"type": "key", "key": "Q", "unicode": "q", "pressed": true})"));
     CHECK(event(R"({"type": "key", "unicode": "é", "pressed": true})").key == input::Key::None);
 
-    // A text event is a key press with a character for each character.
     auto typed = input::parse_events(parse(R"({"type": "text", "text": "hé!"})"));
     REQUIRE(typed.ok());
     REQUIRE(typed.value().size() == 3);
@@ -155,7 +150,6 @@ TEST_CASE("text events type characters, and ime events carry what an input metho
     CHECK(messages(input::validate_event(parse(R"({"type": "key", "unicode": "ab"})"),
                                          input::Use::Event)) ==
           std::vector<std::string>{"/unicode: unicode is one character"});
-    // Bindings match keys, not what they type.
     CHECK_FALSE(
         input::validate_event(parse(R"({"type": "text", "text": "a"})"), input::Use::Binding)
             .empty());
@@ -181,11 +175,9 @@ TEST_CASE("text editing actions use Ctrl on a PC, and Command and Option on a Ma
     CHECK(mac.find_event("ui_text_caret_word_left", key(Key::Left, {.alt = true}), true));
     CHECK(mac.find_event("ui_text_caret_line_start", key(Key::A, {.ctrl = true}), true));
     CHECK_FALSE(pc.find_event("ui_text_caret_line_start", key(Key::A, {.ctrl = true}), true));
-    // Some have keys only on a Mac.
     CHECK(pc.find("ui_text_backspace_all_to_left")->events.empty());
     CHECK(
         mac.find_event("ui_text_backspace_all_to_left", key(Key::Backspace, {.meta = true}), true));
-    // TextArea's: new lines, indenting, scrolling and focus mode.
     CHECK(pc.find_event("ui_text_newline", key(Key::Enter, {}), true));
     CHECK(pc.find_event("ui_text_newline_blank", key(Key::Enter, {.ctrl = true}), true));
     CHECK(mac.find_event("ui_text_newline_above", key(Key::Enter, {.shift = true, .meta = true}),
@@ -198,7 +190,6 @@ TEST_CASE("text editing actions use Ctrl on a PC, and Command and Option on a Ma
     CHECK(input::is_text_action("ui_paste"));
     CHECK(input::is_text_action("ui_focus_mode"));
     CHECK_FALSE(input::is_text_action("ui_accept"));
-    // project.json's actions go over the keyboard's.
     auto map = input::parse_map(parse(R"({"ui_copy": {"events": [
         {"type": "key", "key": "F3"}]}})"),
                                 input::Keyboard::Mac);
@@ -219,7 +210,6 @@ TEST_CASE("input event errors give the path and the closest name") {
                                    R"(: mouse_button events need "position")"});
     CHECK(messages(input::validate_event(parse(R"({"type": "key"})"), input::Use::Binding)) ==
           std::vector<std::string>{R"(: key bindings need "key" or "physical_key")"});
-    // Bindings say what presses an action, not where or when.
     CHECK(messages(input::validate_event(parse(R"({"type": "key", "key": "A", "pressed": true})"),
                                          input::Use::Binding))
               .size() == 1);
@@ -238,7 +228,6 @@ TEST_CASE("input event errors give the path and the closest name") {
 
 TEST_CASE("bindings match events") {
     const input::Event save = binding(R"({"type": "key", "key": "S", "ctrl": true})");
-    // The binding's modifiers must be held; more are fine unless the match is exact.
     CHECK(input::match(save, event(R"({"type": "key", "key": "S", "ctrl": true,
                                        "pressed": true})"),
                        0.5F)
@@ -247,9 +236,8 @@ TEST_CASE("bindings match events") {
     const input::Event with_shift =
         event(R"({"type": "key", "key": "S", "ctrl": true, "shift": true, "pressed": true})");
     CHECK(input::match(save, with_shift, 0.5F));
-    CHECK_FALSE(input::match(save, with_shift, 0.5F, /*exact=*/true));
+    CHECK_FALSE(input::match(save, with_shift, 0.5F, true));
 
-    // A physical binding matches where the key is, whatever it is labelled.
     const input::Event left = binding(R"({"type": "key", "physical_key": "A"})");
     CHECK(input::match(left, event(R"({"type": "key", "key": "Q", "physical_key": "A",
                                        "pressed": true})"),
@@ -258,7 +246,6 @@ TEST_CASE("bindings match events") {
                                              "pressed": true})"),
                              0.5F));
 
-    // Past the deadzone, strength runs from 0 to 1; the raw strength ignores the deadzone.
     const input::Event stick = binding(R"({"type": "joypad_motion", "axis": "left_x",
                                            "axis_value": 1})");
     const auto half = input::match(stick, event(R"({"type": "joypad_motion", "axis": "left_x",
@@ -274,7 +261,6 @@ TEST_CASE("bindings match events") {
     REQUIRE(inside);
     CHECK_FALSE(inside->pressed);
     CHECK(inside->strength == 0.0F);
-    // The other way matches too, so the action lets go, but reads as released.
     const auto other_way = input::match(stick, event(R"({"type": "joypad_motion",
                                                          "axis": "left_x", "axis_value": -1})"),
                                         0.2F);
@@ -282,7 +268,6 @@ TEST_CASE("bindings match events") {
     CHECK_FALSE(other_way->pressed);
     CHECK(other_way->raw_strength == 0.0F);
 
-    // A device binding matches only that gamepad.
     input::Map map;
     map.add_action("p2_jump");
     map.action_add_event("p2_jump",
@@ -296,7 +281,6 @@ TEST_CASE("bindings match events") {
 TEST_CASE("an action is pressed from the tick its events apply") {
     Input in;
     in.send(R"({"type": "key", "key": "Space", "pressed": true})");
-    // Queued events wait for the next tick.
     CHECK(input::queued(in.world) == 1);
     CHECK_FALSE(input::is_action_pressed(in.world, "jump"));
 
@@ -306,7 +290,6 @@ TEST_CASE("an action is pressed from the tick its events apply") {
     CHECK(input::is_action_just_pressed(in.world, "jump"));
     CHECK(input::get_action_strength(in.world, "jump") == 1.0F);
     CHECK(input::is_key_pressed(in.world, input::Key::Space));
-    // Space is ui_accept and ui_select too.
     CHECK(input::is_action_just_pressed(in.world, "ui_accept"));
     REQUIRE(input::events(in.world).size() == 1);
 
@@ -315,7 +298,6 @@ TEST_CASE("an action is pressed from the tick its events apply") {
     CHECK_FALSE(input::is_action_just_pressed(in.world, "jump"));
     CHECK(input::events(in.world).empty());
 
-    // Two bindings hold it; it lets go when both do.
     in.send(R"({"type": "joypad_button", "button": "a", "pressed": true})");
     in.send(R"({"type": "key", "key": "Space", "pressed": false})");
     in.step();
@@ -328,7 +310,6 @@ TEST_CASE("an action is pressed from the tick its events apply") {
     in.step();
     CHECK_FALSE(input::is_action_just_released(in.world, "jump"));
 
-    // Unknown actions read as released.
     CHECK_FALSE(input::is_action_pressed(in.world, "fly"));
     CHECK(input::get_action_strength(in.world, "fly") == 0.0F);
 }
@@ -336,7 +317,7 @@ TEST_CASE("an action is pressed from the tick its events apply") {
 TEST_CASE("a tap within one tick is both just pressed and just released") {
     Input in;
     bool seen = false;
-    in.world.add_system("player", [&](world::World& w, double /*dt*/) {
+    in.world.add_system("player", [&](world::World& w, double ) {
         seen = seen || input::is_action_just_pressed(w, "jump");
     });
     in.send(R"({"type": "key", "key": "Space", "pressed": true})");
@@ -361,7 +342,7 @@ TEST_CASE("actions can be pressed by name, and modifiers make a match exact") {
     in.send(R"({"type": "key", "key": "S", "ctrl": true, "shift": true, "pressed": true})");
     in.step();
     CHECK(input::is_action_pressed(in.world, "save"));
-    CHECK_FALSE(input::is_action_pressed(in.world, "save", /*exact=*/true));
+    CHECK_FALSE(input::is_action_pressed(in.world, "save", true));
 }
 
 TEST_CASE("gamepad axes press actions past their deadzone") {
@@ -374,7 +355,6 @@ TEST_CASE("gamepad axes press actions past their deadzone") {
     CHECK_FALSE(input::is_action_pressed(in.world, "right"));
     CHECK(input::get_axis(in.world, "left", "right") == doctest::Approx(-0.5));
     CHECK(input::get_joy_axis(in.world, 0, input::JoyAxis::LeftX) == doctest::Approx(-0.6));
-    // ui_left's deadzone is 0.5.
     CHECK(input::is_action_pressed(in.world, "ui_left"));
     CHECK(input::get_action_strength(in.world, "ui_left") == doctest::Approx(0.2));
 
@@ -400,7 +380,6 @@ TEST_CASE("get_vector has a round deadzone and is at most 1 long") {
     const Vec2 diagonal = input::get_vector(in.world, "left", "right", "up", "down", 0.0F);
     CHECK(diagonal.x == doctest::Approx(0.70710678));
     CHECK(diagonal.y == doctest::Approx(0.70710678));
-    // Inside the deadzone the vector is zero; past it lengths start from 0.
     in.send(R"({"type": "key", "physical_key": "D", "pressed": false})");
     in.send(R"({"type": "joypad_motion", "axis": "left_y", "axis_value": 0.3})");
     in.step();
@@ -417,13 +396,11 @@ TEST_CASE("touches stand in for the mouse, and the mouse for touches if asked") 
     in.step();
     CHECK(input::is_mouse_button_pressed(in.world, input::MouseButton::Left));
     CHECK(input::mouse_position(in.world) == Vec2{100.0F, 50.0F});
-    // The emulated click comes first, from the emulation device, then the touch.
     REQUIRE(input::events(in.world).size() == 2);
     CHECK(input::events(in.world)[0].type == input::EventType::MouseButton);
     CHECK(input::events(in.world)[0].device == input::kEmulatedDevice);
     CHECK(input::events(in.world)[1].type == input::EventType::ScreenTouch);
 
-    // A second finger doesn't move the mouse; the first does.
     in.send(R"({"type": "screen_touch", "index": 1, "position": [300, 300], "pressed": true})");
     in.send(R"({"type": "screen_drag", "index": 1, "position": [310, 300]})");
     in.send(R"({"type": "screen_drag", "position": [120, 60]})");
@@ -452,7 +429,6 @@ TEST_CASE("mouse motion is worked out from the last position and merges in the q
     in.send(R"({"type": "joypad_motion", "axis": "left_x", "axis_value": 0.2})");
     in.send(R"({"type": "joypad_motion", "axis": "left_x", "axis_value": 0.4})");
     in.send(R"({"type": "mouse_motion", "position": [20, 20]})");
-    // Motions merge until a press or release comes between.
     CHECK(input::queued(in.world) == 2);
     in.send(R"({"type": "mouse_button", "button": "left", "position": [20, 20],
                 "pressed": true})");
@@ -465,7 +441,6 @@ TEST_CASE("mouse motion is worked out from the last position and merges in the q
     CHECK(*events[0].relative == Vec2{20.0F, 20.0F});
     CHECK(events[1].axis_value == doctest::Approx(0.4));
     CHECK(*events[3].relative == Vec2{5.0F, 0.0F});
-    // A motion knows the buttons held.
     CHECK(events[3].button_mask == 1);
     CHECK(input::get_joy_axis(in.world, 0, input::JoyAxis::LeftX) == doctest::Approx(0.4));
 }
@@ -498,7 +473,6 @@ TEST_CASE("actions can be rebound while the game runs") {
     in.send(R"({"type": "key", "key": "W", "pressed": true})");
     in.step();
     CHECK(input::is_action_pressed(in.world, "jump"));
-    // Installing a new map keeps the keys held but starts its actions released.
     input::install(in.world);
     CHECK(input::is_key_pressed(in.world, input::Key::Space));
     CHECK_FALSE(input::is_action_pressed(in.world, "jump"));
@@ -533,7 +507,6 @@ TEST_CASE("project.json input adds actions to the ui_* ones") {
     REQUIRE(map.find("jump") != nullptr);
     CHECK(map.find("jump")->events.size() == 2);
     CHECK(map.find("jump")->deadzone == doctest::Approx(input::kDefaultDeadzone));
-    // An entry with a built-in action's name replaces it.
     CHECK(map.find("ui_accept")->events.size() == 1);
     CHECK(map.find("ui_accept")->deadzone == doctest::Approx(0.4));
     CHECK(map.has_action("ui_cancel"));
@@ -553,7 +526,6 @@ TEST_CASE("project.json input adds actions to the ui_* ones") {
               "right_shoulder, dpad_up, dpad_down, dpad_left, dpad_right, misc1, paddle1, "
               "paddle2, paddle3, paddle4, touchpad"});
     CHECK_FALSE(runtime::parse_project(typo).ok());
-    // Bindings say what presses an action, not when.
     const json::Value pressed = parse(R"({
         "format": 1, "name": "Platformer", "main_scene": "main.scene.json",
         "input": {"jump": {"events": [{"type": "key", "key": "Space", "pressed": true}]}}
@@ -568,7 +540,7 @@ TEST_CASE("SdlReader turns SDL events into input events") {
     SDL_Event key{};
     key.type = SDL_EVENT_KEY_DOWN;
     key.key.key = SDLK_Z;
-    key.key.scancode = SDL_SCANCODE_W; // a French keyboard's Z
+    key.key.scancode = SDL_SCANCODE_W;
     key.key.mod = SDL_KMOD_LCTRL;
     key.key.down = true;
     reader.read(key, in.world);
@@ -582,7 +554,6 @@ TEST_CASE("SdlReader turns SDL events into input events") {
     click.button.y = 30.0F;
     reader.read(click, in.world);
 
-    // SDL's own clicks from touches are skipped: the input state emulates them.
     SDL_Event touch_click = click;
     touch_click.button.which = SDL_TOUCH_MOUSEID;
     reader.read(touch_click, in.world);
@@ -597,7 +568,6 @@ TEST_CASE("SdlReader turns SDL events into input events") {
     SDL_Event focus{};
     focus.type = SDL_EVENT_WINDOW_FOCUS_LOST;
 
-    // Text an input method commits comes as characters, and what it composes as an ime event.
     SDL_Event editing{};
     editing.type = SDL_EVENT_TEXT_EDITING;
     editing.edit.text = "かな";
@@ -626,21 +596,17 @@ TEST_CASE("SdlReader turns SDL events into input events") {
     CHECK(events[1].button == input::MouseButton::Xbutton1);
     CHECK(events[1].double_click);
     CHECK(events[1].position == Vec2{40.0F, 30.0F});
-    // The wheel presses and releases its button.
     CHECK(events[2].button == input::MouseButton::WheelDown);
     CHECK(events[2].pressed);
     CHECK(events[2].factor == 2.0F);
     CHECK_FALSE(events[3].pressed);
     CHECK(input::is_physical_key_pressed(in.world, input::Key::W));
 
-    // A window losing focus lets go of everything.
     reader.read(focus, in.world);
     in.step();
     CHECK_FALSE(input::is_key_pressed(in.world, input::Key::Z));
     CHECK(reader.gamepads() == 0);
 
-    // A filter sees each event first and keeps the ones it takes out of the world: here the
-    // wheel's press, not its release.
     std::vector<input::Event> seen;
     reader.set_filter([&](const input::Event& event) {
         seen.push_back(event);
@@ -681,7 +647,7 @@ struct Session {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("input.inject queues events that the next step applies") {
     Session s;
@@ -700,7 +666,6 @@ TEST_CASE("input.inject queues events that the next step applies") {
                     "ui_cancel": {"pressed": false}},
         "keys": ["Enter"], "mouse": {"position": [64, 32]}})"));
 
-    // A dry run or a failed batch puts the queue back, so a later step still applies it.
     s.ok("input.inject", R"({"events": [{"type": "action", "action": "ui_cancel",
                                          "pressed": true}]})");
     s.ok("step", R"({"dry_run": true})");
@@ -727,7 +692,6 @@ TEST_CASE("input.inject checks every event and names misspelled actions") {
           std::string::npos);
     CHECK(json::write(reply.data, json::Style::Compact).find("ui_accept") != std::string::npos);
     CHECK(json::write(reply.data, json::Style::Compact).find("/events/2") != std::string::npos);
-    // Nothing was queued.
     CHECK(s.ok("input.state").find("queued") == nullptr);
     CHECK_FALSE(s.call("input.state", R"({"actions": ["jmp"]})").ok);
 }
@@ -759,17 +723,14 @@ TEST_CASE("the input recorder hears what is queued from outside the systems") {
                             : json::write(input::event_json(recorded.event, input::Use::Event),
                                           json::Style::Compact));
     });
-    // A system that queues input: the system will do it again in a replay, so it isn't heard.
     in.world.add_system("echo",
-                        [](world::World& w, double /*dt*/) { input::action_press(w, "left"); });
+                        [](world::World& w, double ) { input::action_press(w, "left"); });
     in.send(R"({"type": "key", "key": "Space", "pressed": true})");
     input::release_pressed(in.world);
     in.step();
     CHECK(heard == std::vector<std::string>{R"({"key":"Space","pressed":true,"type":"key"})",
                                             "release_all"});
 
-    // Resetting the world's state lets go of everything and empties the queue, but keeps the
-    // actions.
     in.send(R"({"type": "key", "key": "Space", "pressed": true})");
     in.step();
     CHECK(input::is_action_pressed(in.world, "jump"));
@@ -791,7 +752,7 @@ TEST_CASE("A key a layout has no keycode for reads back from its recorded form a
     input::SdlReader reader;
     SDL_Event key{};
     key.type = SDL_EVENT_KEY_DOWN;
-    key.key.key = 0x0430; // a Cyrillic layout's letter on the A key
+    key.key.key = 0x0430;
     key.key.scancode = SDL_SCANCODE_A;
     key.key.down = true;
     reader.read(key, in.world);
@@ -807,7 +768,6 @@ TEST_CASE("A key a layout has no keycode for reads back from its recorded form a
     CHECK(again.value().pressed == events[0].pressed);
     CHECK(events[0].physical_key == input::Key::A);
 
-    // A key with no scancode the engine names takes its place from its keycode, the other way.
     SDL_Event other{};
     other.type = SDL_EVENT_KEY_DOWN;
     other.key.key = SDLK_B;

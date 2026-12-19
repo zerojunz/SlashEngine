@@ -16,26 +16,15 @@ namespace slash::render::detail {
 namespace {
 
 constexpr float kPi = std::numbers::pi_v<float>;
-// How far a pixel's rays start off its surface: a share of its distance from the camera, as the
-// depth it was put back from is less exact farther away, and a least amount.
 constexpr float kOffsetShare = 0.003F;
 constexpr float kOffsetLeast = 0.002F;
-// Rays toward an omni or spot light stop this share short of it.
 constexpr float kShortOfLight = 1e-4F;
-// The R2 sequence's steps (Martin Roberts'), which spread a pixel's samples over a light.
 constexpr float kR2X = 0.7548776662F;
 constexpr float kR2Y = 0.5698402910F;
-// What occlusion rays' hashes take in place of a light's slot.
 constexpr std::uint32_t kOcclusionSeed = 0xA0U;
-// The most a pixel's occlusion takes away.
 constexpr float kMostObscurance = 0.98F;
-// What reflection rays' hashes take in place of a light's slot.
 constexpr std::uint32_t kReflectionSeed = 0xB0U;
-// And global illumination rays'.
 constexpr std::uint32_t kLightSeed = 0xC0U;
-// How far around a pixel its traced ambient light is smoothed, in pixels, and how sharply
-// neighbors facing other ways (a power of their normals' cosine, as squarings) and off its plane
-// (a share of its distance from the camera, and a least amount) count less.
 constexpr int kSmoothRadius = 2;
 constexpr int kNormalSquarings = 3;
 constexpr float kPlaneShare = 0.02F;
@@ -61,7 +50,6 @@ Float3 normalize(const Float3& a) {
     return size > 0.0F ? scale(a, 1.0F / size) : a;
 }
 
-// From 0 up to but not including 1, in steps of 2^-24.
 float unit(std::uint32_t bits) {
     return static_cast<float>(bits >> 8U) * (1.0F / 16777216.0F);
 }
@@ -70,7 +58,6 @@ float fraction(float x) {
     return x - std::floor(x);
 }
 
-// Two unit vectors square to n (unit length) and to each other: Duff and others' basis.
 void basis(const Float3& n, Float3& t, Float3& b) {
     const float sign = n[2] >= 0.0F ? 1.0F : -1.0F;
     const float a = -1.0F / (sign + n[2]);
@@ -79,7 +66,6 @@ void basis(const Float3& n, Float3& t, Float3& b) {
     b = {c, sign + (n[1] * n[1] * a), -n[1]};
 }
 
-// A point of a disk of radius r square to n at u, v from 0 to 1, from its center.
 Float3 disk_point(const Float3& n, float r, float u, float v) {
     Float3 t;
     Float3 b;
@@ -89,9 +75,6 @@ Float3 disk_point(const Float3& n, float r, float u, float v) {
     return add(scale(t, reach * turn.x), scale(b, reach * turn.y));
 }
 
-// A pixel's sample-th ray over the half of the sphere normal faces, cosine weighted, by the R2
-// sequence from a hash of the pixel and seed (in place of a light's slot): Malley's method, a
-// point of the unit disk lifted onto the half sphere.
 Float3 cosine_ray(const Float3& normal, std::uint32_t x, std::uint32_t y, std::uint32_t width,
                   std::uint32_t sample, std::uint32_t seed) {
     const std::uint32_t hashed = lowbias32(((y * width) + x) ^ lowbias32(seed));
@@ -102,7 +85,6 @@ Float3 cosine_ray(const Float3& normal, std::uint32_t x, std::uint32_t y, std::u
     return normalize(add(across, scale(normal, up)));
 }
 
-// A pixel's point at a depth, in the world, or nothing where the projection has no point.
 std::optional<Float3> unproject(const RayShadowFrame& frame, std::uint32_t x, std::uint32_t y,
                                 double z) {
     const double ndc_x = ((static_cast<double>(x) + 0.5) / frame.width * 2.0) - 1.0;
@@ -120,12 +102,10 @@ std::optional<Float3> unproject(const RayShadowFrame& frame, std::uint32_t x, st
                   static_cast<float>(clip[2] / clip[3])};
 }
 
-// A pixel's point on the near plane (depth is reversed: 1 there), on the line to the eye.
 Float3 near_point(const RayShadowFrame& frame, std::uint32_t x, std::uint32_t y) {
     return unproject(frame, x, y, 1.0).value_or(Float3{});
 }
 
-// Runs a function on each row of a frame, on the pool when there is one.
 template <typename Row>
 void for_each_row(jobs::Pool* pool, std::uint32_t height, const Row& row) {
     if (pool != nullptr) {
@@ -137,7 +117,7 @@ void for_each_row(jobs::Pool* pool, std::uint32_t height, const Row& row) {
     }
 }
 
-} // namespace
+}
 
 std::vector<RayShadowLight> ray_shadow_lights(const Scene3D& scene) {
     const std::vector<int> slots = ray_shadow_slots(scene);
@@ -189,7 +169,6 @@ std::optional<RaySurface> ray_surface(const RayShadowFrame& frame, std::uint32_t
         return std::nullopt;
     }
     const Float3 world = *unprojected;
-    // Its place and normal in the camera's space: the normal turned to face the camera.
     Float3 seen{};
     for (std::size_t row = 0; row < 3; ++row) {
         const Float4& r = frame.view_rows.at(row);
@@ -204,7 +183,6 @@ std::optional<RaySurface> ray_surface(const RayShadowFrame& frame, std::uint32_t
     if (!(size > 0.0F)) {
         return RaySurface{.origin = world, .normal = {}};
     }
-    // Back to the world: the rows' transpose.
     Float3 out{};
     for (std::size_t row = 0; row < 3; ++row) {
         const Float4& r = frame.view_rows.at(row);
@@ -339,9 +317,7 @@ std::vector<float> run_ray_occlusion(const PathScene& scene, const PathTextures*
                 }
             }
             const float share = static_cast<float>(blocked) / static_cast<float>(occlusion.samples);
-            // As ssao.cpp's gather: the obscurance held below 0.98, so nothing turns black.
             const float open = 1.0F - std::min(occlusion.intensity * share, kMostObscurance);
-            // slash::exp and ln, the same bits everywhere, rather than std::pow.
             out[at] = round_half(slash::exp(occlusion.power * slash::ln(open)));
         }
     };
@@ -379,7 +355,6 @@ std::vector<float> run_ray_reflections(const PathScene& scene, const PathTexture
     const auto row = [&](std::size_t y) {
         for (std::uint32_t x = 0; x < frame.width; ++x) {
             const std::size_t at = (y * frame.width) + x;
-            // The prepass keeps roughness in 0 to 127 of its alpha byte.
             const float roughness = normals[(at * 4) + 3] * (255.0F / 127.0F);
             if (!(roughness < kRayReflectionCutoff)) {
                 continue;
@@ -397,7 +372,7 @@ std::vector<float> run_ray_reflections(const PathScene& scene, const PathTexture
                 const Float3 way = reflection_ray(surface->normal, view, roughness, x,
                                                   static_cast<std::uint32_t>(y), frame.width, s);
                 if (dot(way, surface->normal) <= 0.0F) {
-                    continue; // into the surface: the environment's reflection stays
+                    continue;
                 }
                 const std::uint32_t seed = lowbias32(static_cast<std::uint32_t>(at) ^
                                                      lowbias32((kReflectionSeed << 16U) ^ s));
@@ -440,7 +415,6 @@ std::vector<float> run_ray_gi(const PathScene& scene, const PathTextures& textur
     std::vector<float> distances(pixels, 0.0F);
     std::vector<Float3> traced(pixels);
     const auto each_row = [&](const auto& row) { for_each_row(pool, frame.height, row); };
-    // Each pixel's rays: the light what they meet sends back, or the environment's.
     each_row([&](std::size_t y) {
         for (std::uint32_t x = 0; x < frame.width; ++x) {
             const std::size_t at = (y * frame.width) + x;
@@ -475,8 +449,6 @@ std::vector<float> run_ray_gi(const PathScene& scene, const PathTextures& textur
         }
         return out;
     }
-    // Smoothed across the neighbors on the same surface, weighed by how alike their normals are
-    // and how near they are to its plane.
     each_row([&](std::size_t y) {
         for (std::uint32_t x = 0; x < frame.width; ++x) {
             const std::size_t at = (y * frame.width) + x;
@@ -511,7 +483,6 @@ std::vector<float> run_ray_gi(const PathScene& scene, const PathTextures& textur
                     total += weight;
                 }
             }
-            // The pixel itself always counts fully, so total is at least 1.
             for (std::size_t c = 0; c < 3; ++c) {
                 out[(at * 3) + c] = round_half(sum.at(c) / total);
             }
@@ -520,4 +491,4 @@ std::vector<float> run_ray_gi(const PathScene& scene, const PathTextures& textur
     return out;
 }
 
-} // namespace slash::render::detail
+}

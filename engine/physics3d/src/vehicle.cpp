@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "space.hpp"
 
 #include <Jolt/Physics/Body/BodyInterface.h>
@@ -10,9 +9,6 @@
 #include <optional>
 #include <vector>
 
-// The raycast vehicle, ported from Bullet's: after each step every wheel of an awake vehicle
-// casts a ray down its suspension, and its spring, damper and tire friction push the vehicle's
-// body.
 namespace slash::physics3d::detail {
 
 namespace {
@@ -24,7 +20,6 @@ using world::WheeledBody3D;
 
 constexpr float kTau = 2.0F * std::numbers::pi_v<float>;
 
-// A rotation of angle radians about a unit axis.
 Affine3D rotation(Vec3 axis, float angle) {
     const JPH::Mat44 matrix = JPH::Mat44::sRotation(to_jolt(axis), angle);
     return {.x = from_jolt(matrix.GetAxisX()),
@@ -33,7 +28,6 @@ Affine3D rotation(Vec3 axis, float angle) {
             .origin = {}};
 }
 
-// A transform with each column's and its origin's components scaled: diag(scale) * transform.
 Affine3D scale_rows(const Affine3D& transform, Vec3 scale) {
     const auto row_scaled = [&](Vec3 v) {
         return Vec3{v.x * scale.x, v.y * scale.y, v.z * scale.z};
@@ -54,8 +48,6 @@ bool same_place(const Transform3D& a, const Transform3D& b) {
            a.top_level == b.top_level;
 }
 
-// The wheels of a vehicle: the entities with a Wheel3D placed right under it, in its
-// children's order.
 std::vector<entt::entity> wheels_of(const entt::registry& registry, const world::Tree3D& tree,
                                     entt::entity vehicle) {
     std::vector<entt::entity> wheels;
@@ -73,22 +65,21 @@ std::vector<entt::entity> wheels_of(const entt::registry& registry, const world:
     return wheels;
 }
 
-// What a wheel finds in a step: its raycast info, suspension and friction.
 struct WheelStep {
     entt::entity entity = entt::null;
     Wheel3D* wheel = nullptr;
     Wheel* mount = nullptr;
-    Vec3 hard_point{}; // where it is mounted, in the world
-    Vec3 direction{};  // down its suspension
+    Vec3 hard_point{};
+    Vec3 direction{};
     Vec3 axle{};
-    Vec3 up{}; // up the wheel, turned by its steering
+    Vec3 up{};
     bool in_contact = false;
     Vec3 contact_point{};
     Vec3 contact_normal{};
     entt::entity ground = entt::null;
     float suspension_length = 0.0F;
     float relative_velocity = 0.0F;
-    float clipped_inverse = 0.0F; // the inverse of contact dot suspension, clipped
+    float clipped_inverse = 0.0F;
     float suspension_force = 0.0F;
     Vec3 friction_axle{};
     Vec3 forward{};
@@ -97,8 +88,6 @@ struct WheelStep {
     float skid = 0.0F;
 };
 
-// The body under a wheel, as the friction code reads it: where it is, how it moves and its
-// inverse mass, 0 for anything but a rigid body.
 struct Ground {
     Vec3 origin;
     Vec3 linear_velocity;
@@ -106,14 +95,14 @@ struct Ground {
     float inverse_mass = 0.0F;
 };
 
-} // namespace
+}
 
 void Space::pre_step_vehicles(world::World& world, const world::Tree3D& tree, float seconds) {
     entt::registry& registry = world.ecs();
-    wheels_.erase_if([&](entt::entity entity, const Wheel& /*wheel*/) {
+    wheels_.erase_if([&](entt::entity entity, const Wheel& ) {
         return !registry.valid(entity) || !registry.all_of<Wheel3D, Transform3D>(entity);
     });
-    vehicles_.erase_if([&](entt::entity entity, const VehicleInputs& /*inputs*/) {
+    vehicles_.erase_if([&](entt::entity entity, const VehicleInputs& ) {
         return !registry.valid(entity) || !registry.all_of<WheeledBody3D>(entity);
     });
     for (auto& [entity, body] : bodies_) {
@@ -128,8 +117,6 @@ void Space::pre_step_vehicles(world::World& world, const world::Tree3D& tree, fl
             if (known != nullptr && same_place(known->written, transform)) {
                 continue;
             }
-            // A new or moved wheel: where it is mounted is where its Transform3D puts it, less its
-            // steering, roll and suspension.
             const auto& wheel = registry.get<Wheel3D>(wheel_entity);
             const Unscaled pose = unscale(scale_rows(world::affine(transform), scale));
             Affine3D mount = pose.transform * rotation({1.0F, 0.0F, 0.0F}, -wheel.rotation) *
@@ -140,13 +127,10 @@ void Space::pre_step_vehicles(world::World& world, const world::Tree3D& tree, fl
                 fresh.delta_rotation = known->delta_rotation;
                 *known = fresh;
             } else {
-                // Its last roll, from its rpm, as the step damped it.
                 fresh.delta_rotation = wheel.rpm * kTau / 60.0F * seconds * 0.99F;
                 wheels_.emplace(wheel_entity, fresh);
             }
         }
-        // The engine force, brake and steering, when they change. A change
-        // also wakes the vehicle.
         const auto& inputs = registry.get<WheeledBody3D>(entity);
         VehicleInputs* last = vehicles_.find(entity);
         if (last == nullptr) {
@@ -232,7 +216,6 @@ void Space::step_vehicles(world::World& world, const world::Tree3D& tree, float 
         const float inverse_mass = jolt->GetMotionProperties()->GetInverseMass();
         const float mass = 1.0F / inverse_mass;
         const JPH::Mat44 inverse_inertia = jolt->GetInverseInertia();
-        // The body's velocities as they stand: each impulse below changes them.
         const auto velocity_at = [&, jolt](Vec3 relative) {
             return from_jolt(jolt->GetLinearVelocity()) +
                    cross(from_jolt(jolt->GetAngularVelocity()), relative);
@@ -249,7 +232,6 @@ void Space::step_vehicles(world::World& world, const world::Tree3D& tree, float 
                           : Vec3{};
         };
 
-        // _update_wheel_transform and _ray_cast.
         for (WheelStep& step_wheel : wheels) {
             const Wheel3D& wheel = *step_wheel.wheel;
             const Affine3D& mount = step_wheel.mount->mount;
@@ -271,7 +253,6 @@ void Space::step_vehicles(world::World& world, const world::Tree3D& tree, float 
                 step_wheel.contact_normal = hit->normal;
                 step_wheel.in_contact = true;
                 step_wheel.ground = hit->entity;
-                // Clamped to its travel: the upper limit last.
                 float suspension = (param * ray_length) - wheel.wheel_radius;
                 suspension =
                     std::max(suspension, wheel.wheel_rest_length - wheel.suspension_travel);
@@ -298,7 +279,6 @@ void Space::step_vehicles(world::World& world, const world::Tree3D& tree, float 
             }
         }
 
-        // _update_suspension, and the suspension's impulses.
         for (WheelStep& step_wheel : wheels) {
             const Wheel3D& wheel = *step_wheel.wheel;
             if (!step_wheel.in_contact) {
@@ -320,8 +300,6 @@ void Space::step_vehicles(world::World& world, const world::Tree3D& tree, float 
                           step_wheel.contact_point - origin);
         }
 
-        // _update_friction: the sideways impulse that keeps each wheel from sliding along its
-        // axle, then rolling friction, engine force or brake along it, both limited by grip.
         for (WheelStep& step_wheel : wheels) {
             if (!step_wheel.in_contact) {
                 continue;
@@ -332,7 +310,6 @@ void Space::step_vehicles(world::World& world, const world::Tree3D& tree, float 
             axle = normalized(axle - (normal * dot(axle, normal)));
             step_wheel.friction_axle = axle;
             step_wheel.forward = normalized(cross(normal, axle));
-            // _resolve_single_bilateral, with only the linear mass.
             if (dot(axle, axle) > 1.1F) {
                 step_wheel.side_impulse = 0.0F;
                 continue;
@@ -356,7 +333,6 @@ void Space::step_vehicles(world::World& world, const world::Tree3D& tree, float 
                 if (wheel.engine_force != 0.0F) {
                     rolling = -wheel.engine_force * step;
                 } else {
-                    // btVehicleWheelContactPoint and _calc_rolling_friction.
                     const float max_impulse = wheel.brake != 0.0F ? wheel.brake : 0.0F;
                     const Vec3 point = step_wheel.contact_point;
                     const Vec3 forward = step_wheel.forward;
@@ -399,8 +375,6 @@ void Space::step_vehicles(world::World& world, const world::Tree3D& tree, float 
                 apply_impulse(step_wheel.forward * step_wheel.forward_impulse, relative);
             }
             if (step_wheel.side_impulse != 0.0F) {
-                // The side impulse acts lower, by the roll
-                // influence, so the vehicle rolls less.
                 const Vec3 up = chassis.y;
                 relative =
                     relative -
@@ -409,7 +383,6 @@ void Space::step_vehicles(world::World& world, const world::Tree3D& tree, float 
             }
         }
 
-        // The wheels roll with the ground under them, and keep turning, slower, in the air.
         const Vec3 scale = inverse_of(unscale(tree.global(entity)).scale);
         for (const WheelStep& step_wheel : wheels) {
             Wheel3D& wheel = *step_wheel.wheel;
@@ -432,8 +405,6 @@ void Space::step_vehicles(world::World& world, const world::Tree3D& tree, float 
             wheel.suspension_length = step_wheel.suspension_length;
             wheel.skid_info = step_wheel.skid;
 
-            // Where it is now, in the vehicle's space: from this step's
-            // suspension and roll, and turned properly where the basis is mirrored.
             Affine3D pose = mount.mount * rotation({0.0F, 1.0F, 0.0F}, wheel.steering) *
                             rotation({1.0F, 0.0F, 0.0F}, wheel.rotation);
             pose.x = pose.x * mount.mount_scale.x;
@@ -450,4 +421,4 @@ void Space::step_vehicles(world::World& world, const world::Tree3D& tree, float 
     }
 }
 
-} // namespace slash::physics3d::detail
+}

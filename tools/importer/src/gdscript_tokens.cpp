@@ -18,7 +18,6 @@
 namespace slash::importer::godot {
 namespace {
 
-// GDScriptTokenizer::Token::Type as of tokenizer version 101.
 enum Token : std::uint8_t {
     kEmpty,
     kAnnotation,
@@ -123,7 +122,6 @@ enum Token : std::uint8_t {
     kTokenMax,
 };
 
-// The text of each token type, as GDScriptTokenizer's token_names; "" for those with none.
 constexpr std::array<const char*, kTokenMax> kNames{
     "",           "",      "",       "",        "<",      "<=",    ">",          ">=",
     "==",         "!=",    "and",    "or",      "not",    "&&",    "||",         "!",
@@ -141,7 +139,6 @@ constexpr std::array<const char*, kTokenMax> kNames{
 };
 
 constexpr std::uint32_t kTokenizerVersion = 101;
-// Godot 4.3 and 4.4's version: no "..." token, and an unused number before the token count.
 constexpr std::uint32_t kTokenizerVersion43 = 100;
 constexpr std::uint32_t kTokenByteMask = 0x80;
 constexpr std::uint32_t kTokenBits = 8;
@@ -149,7 +146,7 @@ constexpr std::uint32_t kTokenMask = (1U << (kTokenBits - 1)) - 1;
 
 struct Scanned {
     std::uint8_t type = kEmpty;
-    std::uint32_t index = 0; // into the identifiers or constants
+    std::uint32_t index = 0;
     std::uint32_t line = 1;
 };
 
@@ -195,7 +192,6 @@ std::string number_text(double number) {
     return text;
 }
 
-// A constant as GDScript source writes it.
 std::string literal_text(const Value& value) {
     switch (value.kind) {
     case Value::Kind::Nil:
@@ -207,7 +203,6 @@ std::string literal_text(const Value& value) {
     case Value::Kind::Float:
         return number_text(value.real);
     case Value::Kind::String:
-        // A string of several lines stays on its lines, so later tokens keep their numbers.
         if (value.text.find('\n') != std::string::npos &&
             value.text.find(R"(""")") == std::string::npos && value.text.back() != '"' &&
             value.text.back() != '\\') {
@@ -232,7 +227,6 @@ std::string literal_text(const Value& value) {
     return "null";
 }
 
-// Tokens after which a '-', '+', '%' or '...' is unary, and a '(' or '[' starts a group.
 bool ends_operand(std::uint8_t type) {
     switch (type) {
     case kIdentifier:
@@ -281,7 +275,7 @@ std::string utf8(std::u32string_view text) {
     return out;
 }
 
-} // namespace
+}
 
 Result<std::string> detokenize_gdscript(std::string_view bytes, int tab_size) {
     ByteReader header(bytes);
@@ -314,7 +308,7 @@ Result<std::string> detokenize_gdscript(std::string_view bytes, int tab_size) {
     const std::uint32_t constant_count = reader.u32();
     const std::uint32_t line_count = reader.u32();
     if (version == kTokenizerVersion43) {
-        reader.skip(4); // unused
+        reader.skip(4);
     }
     const std::uint32_t token_count = reader.u32();
     std::vector<std::string> identifiers;
@@ -340,7 +334,7 @@ Result<std::string> detokenize_gdscript(std::string_view bytes, int tab_size) {
     }
     std::map<std::uint32_t, std::uint32_t> columns;
     for (std::uint32_t i = 0; i < line_count; ++i) {
-        reader.skip(8); // token index and line, which each token carries too
+        reader.skip(8);
     }
     for (std::uint32_t i = 0; i < line_count && reader.ok(); ++i) {
         const std::uint32_t token = reader.u32();
@@ -357,7 +351,7 @@ Result<std::string> detokenize_gdscript(std::string_view bytes, int tab_size) {
         Scanned token;
         token.type = static_cast<std::uint8_t>(raw & kTokenMask);
         if (version == kTokenizerVersion43 && token.type >= kPeriodPeriodPeriod) {
-            ++token.type; // version 100 has no "..."
+            ++token.type;
         }
         token.index = raw >> kTokenBits;
         token.line = reader.u32();
@@ -385,8 +379,6 @@ Result<std::string> detokenize_gdscript(std::string_view bytes, int tab_size) {
 
     std::string out;
     std::uint32_t line = 1;
-    // With a tab counted as one column, as a space is, a file whose indents are all multiples of
-    // two or more was indented with spaces, and any other with tabs.
     std::uint32_t divisor = 0;
     for (const auto& [token, column] : columns) {
         if (column > 1) {
@@ -394,9 +386,9 @@ Result<std::string> detokenize_gdscript(std::string_view bytes, int tab_size) {
         }
     }
     const bool spaces = divisor >= 2;
-    std::uint8_t previous = kEmpty; // on this line
-    bool node_path = false;         // inside $Path/To/Node or %Unique
-    std::string indentation;        // of the last line that kept its column
+    std::uint8_t previous = kEmpty;
+    bool node_path = false;
+    std::string indentation;
     for (std::size_t i = 0; i < tokens.size(); ++i) {
         const Scanned& token = tokens[i];
         if (token.type == kError || token.type == kEof) {
@@ -406,8 +398,6 @@ Result<std::string> detokenize_gdscript(std::string_view bytes, int tab_size) {
         if (new_line) {
             const auto column = columns.find(static_cast<std::uint32_t>(i));
             if (i > 0) {
-                // A later line with no column, not reached by a string's own lines, was
-                // continued after a backslash.
                 if (column == columns.end() && line < token.line) {
                     out += " \\";
                 }
@@ -428,7 +418,6 @@ Result<std::string> detokenize_gdscript(std::string_view bytes, int tab_size) {
                 }
                 out += indentation;
             } else if (i > 0) {
-                // A continued line, one level in.
                 out += indentation + (tab_size == 1 && spaces ? "    " : "\t");
             }
             previous = kEmpty;
@@ -438,7 +427,6 @@ Result<std::string> detokenize_gdscript(std::string_view bytes, int tab_size) {
         const std::uint8_t next = i + 1 < tokens.size() && tokens[i + 1].line == token.line
                                       ? tokens[i + 1].type
                                       : static_cast<std::uint8_t>(kEmpty);
-        // An operator after an operand is binary, on the same line or the one after.
         const bool unary_position =
             new_line ? i == 0 || !ends_operand(tokens[i - 1].type) : !ends_operand(previous);
         bool space = previous != kEmpty;
@@ -457,7 +445,6 @@ Result<std::string> detokenize_gdscript(std::string_view bytes, int tab_size) {
                 space = false;
             }
             if (type == kColon) {
-                // "x := 1" keeps its space; "var x: int" and "{"a": 1}" don't.
                 space = space && next == kEqual;
             }
             if (type == kEqual && previous == kColon) {
@@ -476,7 +463,6 @@ Result<std::string> detokenize_gdscript(std::string_view bytes, int tab_size) {
         std::string text = text_of(token);
         line += static_cast<std::uint32_t>(std::ranges::count(text, '\n'));
         out += text;
-        // A unary operator holds on to its operand.
         if ((type == kMinus || type == kPlus || type == kPeriodPeriodPeriod) && unary_position) {
             previous = kParenthesisOpen;
         } else if (type == kPercent && unary_position) {
@@ -493,7 +479,6 @@ Result<std::string> detokenize_gdscript(std::string_view bytes, int tab_size) {
 
 namespace {
 
-// --- GDScriptTokenizerText, in the multiline mode GDScriptTokenizerBuffer scans with ---
 
 std::u32string utf32(std::string_view text) {
     std::u32string out;
@@ -542,8 +527,6 @@ bool is_unicode_space(char32_t c) {
            (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069);
 }
 
-// ASCII letters and '_', and any character past ASCII that isn't a space: Godot checks those
-// against Unicode's identifier tables, which valid scripts already satisfy.
 bool is_identifier_start(char32_t c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' ||
            (c >= 0x80 && !is_unicode_space(c));
@@ -597,8 +580,6 @@ constexpr std::array<std::pair<std::u32string_view, Token>, 41> kKeywords = {{
     {U"_", kUnderscore},
 }};
 
-// Token::can_precede_bin_op: after these a '+' or '-' before a digit is an operator, not a
-// number's sign.
 bool can_precede_binary_operator(std::uint8_t type) {
     switch (type) {
     case kIdentifier:
@@ -619,7 +600,7 @@ bool can_precede_binary_operator(std::uint8_t type) {
 
 struct TextToken {
     std::uint8_t type = kEmpty;
-    std::u32string identifier; // an identifier's or annotation's text
+    std::u32string identifier;
     Value literal;
     int start_line = 1;
     int start_column = 1;
@@ -631,7 +612,6 @@ public:
     Tokenizer(std::string_view source, int tab_size)
         : source_(utf32(source)), tab_size_(tab_size) {}
 
-    // The next token, or one of type kEof at the end.
     Result<TextToken> scan() {
         skip_whitespace();
         pending_newline_ = false;
@@ -643,7 +623,6 @@ public:
         }
         const char32_t c = advance();
         if (c == '\\') {
-            // A line continued after a backslash.
             if (peek() == '\r') {
                 advance();
             }
@@ -805,7 +784,7 @@ private:
         ++current_;
         ++column_;
         if (at_end()) {
-            newline(true); // as if the file ended in one
+            newline(true);
         }
         return source_[current_ - 1];
     }
@@ -819,7 +798,6 @@ private:
         column_ = 1;
     }
 
-    // Skips the blank lines, comment lines and indentation at the start of a line.
     void check_indent() {
         while (!at_end()) {
             const char32_t first = peek();
@@ -918,7 +896,6 @@ private:
         return token;
     }
 
-    // The two-character token when the next character is `second`, else the one-character one.
     TextToken pick(char32_t second, std::uint8_t both, std::uint8_t one) {
         if (peek() == second) {
             advance();
@@ -927,7 +904,6 @@ private:
         return make(one);
     }
 
-    // check_vcs_marker: seven or more of a character mark a merge conflict.
     TextToken conflict_marker(char32_t c, std::uint8_t pair) {
         std::size_t count = 2;
         while (peek(count - 1) == c) {
@@ -944,7 +920,6 @@ private:
         return make(pair);
     }
 
-    // An error at `line`, by default the line being read.
     [[nodiscard]] Error fail(const std::string& message, int line = 0) const {
         return make_error(ErrorCode::InvalidArgument,
                           "line " + std::to_string(line > 0 ? line : line_) + ": " + message);
@@ -995,7 +970,6 @@ private:
         return token;
     }
 
-    // A number's digits, with '_' between them for reading.
     void digits(bool (*is_digit_of)(char32_t)) {
         while (is_digit_of(peek()) || peek() == '_') {
             advance();
@@ -1025,7 +999,6 @@ private:
         } else {
             digits(base == 2 ? is_binary_digit : is_digit);
         }
-        // A ".." after the digits is a range, not a decimal point.
         if (base == 10 && !decimal && peek() == '.' && peek(1) != '.') {
             decimal = true;
             advance();
@@ -1072,7 +1045,6 @@ private:
         return make_literal(std::move(value));
     }
 
-    // One escape after a backslash into `result`, or false with `error` set.
     bool escape(std::u32string& result, char32_t& lead, std::string& error) {
         const char32_t code = advance();
         char32_t escaped = 0;
@@ -1114,13 +1086,12 @@ private:
             }
             break;
         case '\n':
-            newline(false); // an escaped new line is left out
+            newline(false);
             return true;
         default:
             error = "invalid escape in a string";
             return false;
         }
-        // A UTF-16 surrogate pair makes one character.
         if ((escaped & 0xFFFFFC00U) == 0xD800) {
             lead = escaped;
             return true;
@@ -1158,17 +1129,15 @@ private:
         char32_t lead = 0;
         while (true) {
             if (at_end()) {
-                return fail("unterminated string", start_line_); // where it starts
+                return fail("unterminated string", start_line_);
             }
             const char32_t c = peek();
             if (c == '\\') {
                 advance();
                 if (at_end()) {
-                    return fail("unterminated string", start_line_); // where it starts
+                    return fail("unterminated string", start_line_);
                 }
                 if (raw) {
-                    // A raw string keeps its backslashes; one only stops the quote or backslash
-                    // after it from ending the string.
                     result += '\\';
                     if (peek() == quote || peek() == '\\') {
                         result += advance();
@@ -1224,7 +1193,7 @@ private:
     std::vector<int> continuation_lines_;
 };
 
-} // namespace
+}
 
 Result<std::string> tokenize_gdscript(std::string_view source, const TokenOptions& options) {
     if (options.version != kTokenizerVersion && options.version != kTokenizerVersion43) {
@@ -1237,7 +1206,6 @@ Result<std::string> tokenize_gdscript(std::string_view source, const TokenOption
     std::map<std::u32string, std::uint32_t> identifier_ids;
     std::vector<Value> constants;
     std::map<std::string, std::uint32_t> constant_ids;
-    // Each token that starts a later line than the last one ended on keeps its line and column.
     struct Position {
         std::uint32_t token;
         int line;
@@ -1265,7 +1233,6 @@ Result<std::string> tokenize_gdscript(std::string_view source, const TokenOption
             }
             index = it->second;
         } else if (scanned.type == kLiteral) {
-            // Constants are listed once, as a Variant-keyed map compares them: by type and value.
             std::string key = std::to_string(static_cast<int>(scanned.literal.kind)) +
                               write_value(scanned.literal);
             const auto [it, added] = constant_ids.try_emplace(
@@ -1292,7 +1259,6 @@ Result<std::string> tokenize_gdscript(std::string_view source, const TokenOption
         tokens.u32(static_cast<std::uint32_t>(scanned.start_line));
         ++count;
     }
-    // A line continued after a backslash keeps no position: its indentation means nothing.
     for (const int line : tokenizer.continuation_lines()) {
         std::erase_if(positions, [&](const Position& position) { return position.line == line; });
     }
@@ -1302,7 +1268,7 @@ Result<std::string> tokenize_gdscript(std::string_view source, const TokenOption
     contents.u32(static_cast<std::uint32_t>(constants.size()));
     contents.u32(static_cast<std::uint32_t>(positions.size()));
     if (options.version == kTokenizerVersion43) {
-        contents.u32(0); // unused
+        contents.u32(0);
     }
     contents.u32(count);
     for (const std::u32string& identifier : identifiers) {
@@ -1344,4 +1310,4 @@ Result<std::string> tokenize_gdscript(std::string_view source, const TokenOption
     return out.take();
 }
 
-} // namespace slash::importer::godot
+}

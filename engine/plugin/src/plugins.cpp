@@ -21,7 +21,6 @@ constexpr std::array<std::string_view, 6> kSystems{"android", "ios", "linux",
                                                    "macos",   "web", "windows"};
 constexpr std::array<std::string_view, 3> kCpus{"arm64", "wasm32", "x86_64"};
 
-// What a library key names: "<os>" or "<os>.<arch>".
 bool known_key(std::string_view key) {
     const std::size_t dot = key.find('.');
     const std::string_view system = key.substr(0, dot);
@@ -36,7 +35,7 @@ SlashWorld* world_handle(world::World& world) {
     return reinterpret_cast<SlashWorld*>(&world);
 }
 
-} // namespace
+}
 
 json::Value plugin_file_schema() {
     auto schema = json::parse(R"({
@@ -164,7 +163,6 @@ Result<void> Plugins::load(const std::string& library, const std::string& entry,
         return make_error(ErrorCode::PlatformFailure,
                           "could not load " + library + ": " + opened.error().message);
     }
-    // Plugins stay loaded: their code backs the components and systems they added.
     const platform::SharedLibrary kept = std::move(opened).value();
     const auto function = reinterpret_cast<SlashPluginEntry>(kept.symbol(entry.c_str()));
     if (function == nullptr) {
@@ -190,7 +188,6 @@ Result<void> Plugins::enter(SlashPluginEntry entry, std::string name) {
     SlashPluginInit init{
         .abi_version = SLASH_PLUGIN_ABI_VERSION, .userdata = nullptr, .deinitialize = nullptr};
     const int entered = entry(&get_proc, &handle, &init);
-    // What it adds must not clash with the systems of the worlds it will run in.
     for (const world::World* world : worlds_) {
         const std::vector<std::string_view> names = world->system_names();
         for (const PluginSystem& system : registration.systems) {
@@ -271,7 +268,6 @@ Plugins::load_project(const std::string& root, std::span<const std::string> file
         }
         std::string full = (std::filesystem::path(root) / library).string();
         if (!platform::exists(full)) {
-            // Where an export installed it: by its file name in the folders given.
             const std::string file_name = std::filesystem::path(library).filename().string();
             for (const std::string& folder : options.library_folders) {
                 const std::string candidate =
@@ -350,4 +346,4 @@ json::Value Plugins::status() const {
     return {std::move(out)};
 }
 
-} // namespace slash::plugin
+}

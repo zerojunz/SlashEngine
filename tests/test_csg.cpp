@@ -72,7 +72,6 @@ struct MemoryFiles {
     }
 };
 
-// A world with the built-in components; installed keeps CSG meshes as sessions and games do.
 struct Scene {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -119,8 +118,6 @@ Vec3 vec(const std::array<float, 3>& v) {
     return {v[0], v[1], v[2]};
 }
 
-// The volume a mesh's collision triangles enclose; positive when they face out with the
-// clockwise winding.
 double volume(const scene3d::CsgMesh& mesh) {
     double sum = 0.0;
     const std::vector<Vec3>& faces = *mesh.collision;
@@ -150,7 +147,7 @@ std::vector<std::string> messages(const std::vector<scene3d::Problem>& problems)
     return out;
 }
 
-} // namespace
+}
 
 TEST_CASE("a CSG box has 12 triangles, flat normals, clockwise faces") {
     Scene scene;
@@ -166,7 +163,6 @@ TEST_CASE("a CSG box has 12 triangles, flat normals, clockwise faces") {
     const scene3d::MeshSurface& surface = mesh->surfaces[0];
     CHECK_FALSE(surface.material.standard);
     CHECK(surface_triangles(surface) == 12);
-    // Every corner's normal points out of its face, and faces wind clockwise seen from outside.
     std::set<std::tuple<float, float, float>> normals;
     for (std::size_t i = 0; i + 2 < surface.indices.size(); i += 3) {
         const Vec3 a = vec(surface.vertices[surface.indices[i]].position);
@@ -177,7 +173,6 @@ TEST_CASE("a CSG box has 12 triangles, flat normals, clockwise faces") {
         normals.insert({n.x, n.y, n.z});
     }
     CHECK(normals.size() == 6);
-    // With tangents, from MikkTSpace.
     for (const auto& vertex : surface.vertices) {
         CHECK(std::abs(dot(vec(vertex.normal),
                            Vec3{vertex.tangent[0], vertex.tangent[1], vertex.tangent[2]})) < 1e-5F);
@@ -208,7 +203,6 @@ TEST_CASE(
     CHECK(volume(*mesh) == doctest::Approx(2.0));
     CHECK(mesh->max.x == doctest::Approx(3.5F));
 
-    // A hidden child is left out.
     scene.world.ecs().get<world::Transform3D>(cut).visible = false;
     mesh = scene.mesh(root);
     CHECK(volume(*mesh) == doctest::Approx(1.0));
@@ -223,11 +217,9 @@ TEST_CASE("a SolidGroup3D whose first child subtracts makes nothing") {
     scene.adopt(root, a);
     scene.adopt(root, b);
     auto mesh = scene.mesh(root);
-    // Nothing minus the box, then the sphere added.
     CHECK(mesh->problems.empty());
     CHECK(volume(*mesh) > 0.4);
     CHECK(volume(*mesh) < 0.53);
-    // With the sphere first, the box cuts it away.
     auto& children = scene.world.ecs().get<world::Transform3D>(root).children;
     std::ranges::reverse(children);
     mesh = scene.mesh(root);
@@ -250,11 +242,9 @@ TEST_CASE("CSG faces keep their shape's material wherever they end up") {
     const auto mesh = scene.mesh(root);
     CHECK(mesh->problems.empty());
     REQUIRE(mesh->surfaces.size() == 2);
-    // The box's faces first, with the default material, then the hole's walls in red.
     CHECK_FALSE(mesh->surfaces[0].material.standard);
     REQUIRE(mesh->surfaces[1].material.standard);
     CHECK(mesh->surfaces[1].material.standard->albedo_color == slash::Vec4{1.0F, 0.0F, 0.0F, 1.0F});
-    // The hole's walls face into it, toward its axis.
     const scene3d::MeshSurface& walls = mesh->surfaces[1];
     for (const auto& vertex : walls.vertices) {
         const Vec3 p = vec(vertex.position);
@@ -271,7 +261,6 @@ TEST_CASE("smooth CSG shapes share normals at their corners, and flip_faces turn
         scene.create("ball", R"({"Transform3D": {}, "SolidSphere3D": {"radius": 2}})");
     auto mesh = scene.mesh(ball);
     CHECK(mesh->problems.empty());
-    // A sphere: rings * radial_segments * 2 - radial_segments * 2 triangles.
     CHECK(mesh->triangles == (6 * 12 * 2) - (12 * 2));
     REQUIRE(mesh->surfaces.size() == 1);
     for (const auto& vertex : mesh->surfaces[0].vertices) {
@@ -305,7 +294,6 @@ TEST_CASE("CSG cylinders, cones and tori have their triangles") {
     CHECK(mesh->problems.empty());
     CHECK(mesh->triangles == 8 * 6 * 2);
     CHECK(mesh->max.x == doctest::Approx(1.0F));
-    // Ring sides at 60 degree steps reach sin(60) of the tube's radius up.
     CHECK(mesh->max.y == doctest::Approx(0.25F * 0.8660254F));
 
     scene.world.ecs().get<world::SolidTorus3D>(torus).outer_radius = 0.5F;
@@ -329,7 +317,6 @@ TEST_CASE("SolidExtrusion3D pushes a polygon along -z, or spins it around y") {
     CHECK(mesh->min == Vec3{0.0F, 0.0F, -3.0F});
     CHECK(mesh->max == Vec3{2.0F, 1.0F, 0.0F});
 
-    // An L, which isn't convex.
     auto& polygon = scene.world.ecs().get<world::SolidExtrusion3D>(prism);
     polygon.polygon = {{0, 0}, {2, 0}, {2, 1}, {1, 1}, {1, 2}, {0, 2}};
     polygon.depth = 1.0F;
@@ -337,7 +324,6 @@ TEST_CASE("SolidExtrusion3D pushes a polygon along -z, or spins it around y") {
     CHECK(mesh->problems.empty());
     CHECK(volume(*mesh) == doctest::Approx(3.0));
 
-    // A square a unit from the axis, spun all the way round: a ring.
     polygon.polygon = {{1, 0}, {2, 0}, {2, 1}, {1, 1}};
     polygon.mode = "spin";
     polygon.spin_sides = 16;
@@ -346,13 +332,11 @@ TEST_CASE("SolidExtrusion3D pushes a polygon along -z, or spins it around y") {
     CHECK(mesh->triangles == 16 * 4 * 2);
     CHECK(mesh->max.x == doctest::Approx(2.0F));
     CHECK(mesh->min.x == doctest::Approx(-2.0F));
-    // Half way round has ends.
     polygon.spin_degrees = 180.0F;
     mesh = scene.mesh(prism);
     CHECK(mesh->problems.empty());
     CHECK(mesh->triangles == (16 * 4 * 2) + 4);
 
-    // Edges that cross can't be split into triangles.
     polygon.polygon = {{0, 0}, {1, 1}, {1, 0}, {0, 1}};
     polygon.mode = "depth";
     mesh = scene.mesh(prism);
@@ -371,7 +355,6 @@ TEST_CASE("triangulate clips ears") {
     CHECK(scene3d::triangulate({{0, 0}, {0, 1}, {1, 1}, {1, 0}}) ==
           std::vector<int>{0, 3, 2, 2, 1, 0});
     CHECK(scene3d::triangulate({{0, 0}, {1, 0}}).empty());
-    // Three points in a line still close the last triangle, flat.
     CHECK(scene3d::triangulate({{0, 0}, {1, 0}, {2, 0}, {1, 1}}).size() == 6);
 }
 
@@ -402,7 +385,6 @@ TEST_CASE("CSG meshes are kept until a shape under the root changes") {
     scene.adopt(root, child);
     const auto first = scene.mesh(root);
     CHECK(scene.mesh(root) == first);
-    // Moving the root doesn't change its mesh; moving a child does.
     scene.world.ecs().get<world::Transform3D>(root).position = {5.0F, 0.0F, 0.0F};
     CHECK(scene.mesh(root) == first);
     scene.world.ecs().get<world::Transform3D>(child).position = {0.25F, 0.0F, 0.0F};
@@ -415,7 +397,6 @@ TEST_CASE("CSG meshes are kept until a shape under the root changes") {
     CHECK(part->counts.at("meshes") == 1);
     CHECK(part->bytes > 0);
 
-    // A world without install_csg makes the mesh on each call.
     Scene bare(false);
     const entt::entity box = bare.create("box", R"({"Transform3D": {}, "SolidBox3D": {}})");
     CHECK(bare.mesh(box) != bare.mesh(box));
@@ -462,7 +443,6 @@ TEST_CASE("check_csg reports shapes that can't be made") {
 TEST_CASE("a CSG root with use_collision is a static body that bodies rest on and rays hit") {
     Scene scene;
     physics3d::install(scene.world);
-    // A floor whose top is at y 0, with a pit 0.75 deep cut into it.
     const entt::entity floor = scene.create("floor", R"({"Transform3D": {"position": [0, -0.5, 0]},
         "SolidBox3D": {"size": [20, 1, 20], "use_collision": true}})");
     const entt::entity pit = scene.create("pit", R"({"Transform3D": {"position": [0, 0.25, 0]},
@@ -490,14 +470,12 @@ TEST_CASE("a CSG root with use_collision is a static body that bodies rest on an
     CHECK(ground->point.y == doctest::Approx(0.0F).epsilon(0.001));
     CHECK(ground->normal.y == doctest::Approx(1.0F));
 
-    // Moving the pit moves the hole in the body.
     scene.world.ecs().get<world::Transform3D>(pit).position = {8.0F, 0.25F, 3.0F};
     scene.world.step(1.0 / 60.0);
     const auto in_pit = down(8.0F);
     REQUIRE(in_pit.has_value());
     CHECK(in_pit->point.y == doctest::Approx(-0.75F).epsilon(0.001));
 
-    // Without use_collision it is no body at all.
     scene.world.ecs().get<world::SolidBox3D>(floor).use_collision = false;
     scene.world.step(1.0 / 60.0);
     CHECK_FALSE(down(8.0F).has_value());
@@ -526,7 +504,6 @@ TEST_CASE("navigation bakes take a CSG root's mesh, and its collision only when 
                    .indices.size() /
                3;
     };
-    // Once for mesh_instances and both, whatever its collision; the pit under it adds nothing.
     CHECK(parsed("mesh_instances", 1) == made);
     CHECK(parsed("both", 1) == made);
     CHECK(parsed("static_colliders", 2) == 0);
@@ -534,7 +511,6 @@ TEST_CASE("navigation bakes take a CSG root's mesh, and its collision only when 
     CHECK(parsed("static_colliders", 1) == 0);
     CHECK(parsed("static_colliders", 2) == made);
 
-    // A bake walks round the pit, whose radius is 0.5.
     navigation::NavigationMesh settings;
     auto baked = navigation::bake(
         settings, navigation::parse_source_geometry(scene.world, scene.assets, level, settings));
@@ -585,7 +561,6 @@ TEST_CASE("CSG roots draw as root shapes, the same pixels as a primitive mesh") 
     }
     CHECK(lit > 100);
 
-    // A child shape draws nothing of its own; a hidden root draws nothing.
     Scene scene;
     scene.create("camera", R"({"Transform3D": {"position": [0, 0, 3]}, "Camera3D": {}})");
     const entt::entity root = scene.create("root", R"({"Transform3D": {}, "SolidBox3D": {},
@@ -595,7 +570,6 @@ TEST_CASE("CSG roots draw as root shapes, the same pixels as a primitive mesh") 
     scene.adopt(root, door);
     const auto device = render::create_null_device();
     scene3d::Renderer renderer(*device, nullptr);
-    // Two surfaces: the root's material and the door's faces, in the default material.
     REQUIRE(renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {}).has_value());
     CHECK(renderer.meshes() == 2);
     CHECK(renderer.meshes_kept() == 2);
@@ -607,11 +581,10 @@ TEST_CASE("CSG roots draw as root shapes, the same pixels as a primitive mesh") 
     auto captured = canvas::capture(scene.world, scene.assets);
     REQUIRE(captured.ok());
     const render::Image& image = captured.value().image;
-    // The cube's front reaches 0.26 of the way from the middle to the top, and the door 0.13.
     const std::uint32_t middle = image.width / 2;
     const std::uint32_t above = (image.height / 2) - (image.height / 10);
-    CHECK(pixel(image, middle, image.height / 2)[0] < 128);     // through the door
-    CHECK(pixel(image, middle, above) == Rgba{255, 0, 0, 255}); // the wall above it
+    CHECK(pixel(image, middle, image.height / 2)[0] < 128);
+    CHECK(pixel(image, middle, above) == Rgba{255, 0, 0, 255});
 }
 
 TEST_CASE("a CSG root combines three or more equal-sized operands of one operation in order") {
@@ -632,19 +605,16 @@ TEST_CASE("a CSG root combines three or more equal-sized operands of one operati
         return root;
     };
 
-    // Four unit boxes, the last three 0.25 apart, cover 1.5 along x.
     const auto joined = scene.mesh(make_root("union", "[1, 1, 1]", "union"));
     CHECK(joined->problems.empty());
     CHECK(volume(*joined) == doctest::Approx(1.5));
     CHECK(joined->min.x == doctest::Approx(-0.5F));
     CHECK(joined->max.x == doctest::Approx(1.0F));
 
-    // Three tools covering 1.5 of a root 4 long leave 2.5.
     const auto cut = scene.mesh(make_root("cut", "[4, 1, 1]", "subtraction"));
     CHECK(cut->problems.empty());
     CHECK(volume(*cut) == doctest::Approx(2.5));
 
-    // The root and three boxes share only 0.5 of the root.
     const auto common = scene.mesh(make_root("common", "[1, 1, 1]", "intersection"));
     CHECK(common->problems.empty());
     CHECK(volume(*common) == doctest::Approx(0.5));

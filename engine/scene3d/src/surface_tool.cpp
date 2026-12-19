@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/scene3d/surface_tool.hpp"
 
 #include "made_order.hpp"
@@ -20,7 +19,6 @@ namespace {
 
 using detail::normalized_or_zero;
 
-// Plane(p1, p2, p3).normal, for clockwise front faces.
 Vec3 face_normal(Vec3 p1, Vec3 p2, Vec3 p3) {
     const Vec3 a = p1 - p3;
     const Vec3 b = p1 - p2;
@@ -28,7 +26,6 @@ Vec3 face_normal(Vec3 p1, Vec3 p2, Vec3 p3) {
         {(a.y * b.z) - (a.z * b.y), (a.z * b.x) - (a.x * b.z), (a.x * b.y) - (a.y * b.x)});
 }
 
-// A position and smooth group, keyed by the position's bits.
 using SmoothKey = std::pair<std::array<std::uint32_t, 3>, std::uint32_t>;
 
 SmoothKey smooth_key(const render::Vertex3D& vertex, std::uint32_t group) {
@@ -37,7 +34,7 @@ SmoothKey smooth_key(const render::Vertex3D& vertex, std::uint32_t group) {
     return key;
 }
 
-} // namespace
+}
 
 void SurfaceTool::add_vertex(Vec3 position) {
     Vertex v;
@@ -72,7 +69,6 @@ void SurfaceTool::index() {
     if (!indices_.empty()) {
         return;
     }
-    // Equal vertices, smooth group included, merge in the order they first appear.
     std::map<std::string, std::uint32_t> seen;
     std::vector<Vertex> out;
     for (const Vertex& vertex : vertices_) {
@@ -136,7 +132,6 @@ void SurfaceTool::generate_tangents() {
     if (vertices_.size() % 3 != 0) {
         return;
     }
-    // MikkTSpace as the importers run it, on counter-clockwise triangles.
     Triangles triangles;
     for (const Vertex& vertex : vertices_) {
         triangles.vertices.push_back(vertex.vertex);
@@ -145,7 +140,6 @@ void SurfaceTool::generate_tangents() {
         triangles.indices.insert(triangles.indices.end(), {i, i + 2, i + 1});
     }
     scene3d::generate_tangents(triangles);
-    // Each corner's tangent goes back to the vertex it came from, matched by everything else.
     std::vector<Vertex> out;
     out.reserve(vertices_.size());
     for (std::size_t i = 0; i + 2 < triangles.indices.size(); i += 3) {
@@ -228,4 +222,4 @@ Result<std::string> make_mesh(world::World& world, std::string_view name, Model 
     return path;
 }
 
-} // namespace slash::scene3d
+}

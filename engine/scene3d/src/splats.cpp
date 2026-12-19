@@ -18,12 +18,12 @@ namespace {
 
 constexpr std::string_view kField = "/components/Splat3D/splats";
 
-} // namespace
+}
 
 void add_splat_type(asset::Assets& assets) {
     assets.add_type<render::GaussianSplats>(
         "gaussian_splats", {std::string(kSplatSuffix)},
-        [](std::string_view bytes, std::string_view /*path*/) {
+        [](std::string_view bytes, std::string_view ) {
             return render::read_splat_ply(bytes);
         },
         [](const render::GaussianSplats& splats) {
@@ -97,4 +97,4 @@ void Renderer::add_splats(const world::World& world, const world::Tree3D& tree,
     }
 }
 
-} // namespace slash::scene3d
+}

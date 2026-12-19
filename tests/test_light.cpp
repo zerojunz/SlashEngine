@@ -43,14 +43,13 @@ using Float4 = std::array<float, 4>;
 
 constexpr std::uint32_t kColumns = slash::render::kShadowMapWidth;
 
-const slash::render::AtlasSampler kWhiteAtlas = [](float /*u*/, float /*v*/) {
+const slash::render::AtlasSampler kWhiteAtlas = [](float , float ) {
     return Float4{1.0F, 1.0F, 1.0F, 1.0F};
 };
-const slash::render::ShadowTexel kNoShadows = [](std::uint32_t /*column*/, std::uint32_t /*row*/) {
+const slash::render::ShadowTexel kNoShadows = [](std::uint32_t , std::uint32_t ) {
     return slash::render::kNoShadow;
 };
 
-// A point light whose texture covers the square from (x0, y0) to (x1, y1).
 Light point_light(float x0, float y0, float x1, float y1) {
     Light light;
     light.position = {(x0 + x1) / 2.0F, (y0 + y1) / 2.0F};
@@ -59,7 +58,6 @@ Light point_light(float x0, float y0, float x1, float y1) {
     return light;
 }
 
-// Close to within a 1/255 step.
 bool near(const Float4& a, const Float4& b) {
     for (std::size_t i = 0; i < 4; ++i) {
         if (std::abs(a.at(i) - b.at(i)) > 1.5F / 255.0F) {
@@ -74,7 +72,6 @@ std::string text(const Float4& c) {
            std::to_string(c[3]);
 }
 
-// Two triangles covering a rectangle, the texture's u running from u0 to u1.
 std::vector<Vertex2D> rect(float x0, float y0, float x1, float y1, float u0 = 0.0F, float u1 = 1.0F,
                            Rgba rgba = {255, 255, 255, 255}) {
     const Vertex2D top_left{.x = x0, .y = y0, .u = u0, .v = 0.0F, .rgba = rgba};
@@ -84,7 +81,7 @@ std::vector<Vertex2D> rect(float x0, float y0, float x1, float y1, float u0 = 0.
     return {top_left, top_right, bottom_left, top_right, bottom_right, bottom_left};
 }
 
-} // namespace
+}
 
 TEST_CASE("light modes and shadow filters have their names") {
     CHECK(slash::render::light_mode_name(LightMode::LightOnly) == "light_only");
@@ -110,24 +107,21 @@ TEST_CASE("shadow map texels hold depths in 24 bits") {
 TEST_CASE("points fall in their light's shadow row by angle or across the direction") {
     Light point = point_light(0, 0, 100, 100);
     point.shadow_far = 50.0F;
-    // Straight left of the light is the row's start, straight right its middle.
     auto coord = slash::render::shadow_coord(point, {10.0F, 50.0F - 1.0e-4F});
     CHECK(coord.column == doctest::Approx(0.0).epsilon(0.001));
     CHECK(coord.depth == doctest::Approx(0.8));
     coord = slash::render::shadow_coord(point, {75.0F, 50.0F});
     CHECK(coord.column == doctest::Approx(kColumns / 2.0));
     CHECK(coord.depth == doctest::Approx(0.5));
-    // Straight below, y down: a quarter of the way past the middle.
     coord = slash::render::shadow_coord(point, {50.0F, 60.0F});
     CHECK(coord.column == doctest::Approx(kColumns * 0.75));
 
     Light sun;
     sun.kind = LightKind::Directional;
-    sun.position = {0.0F, 1.0F}; // shining down
+    sun.position = {0.0F, 1.0F};
     sun.shadow_origin = {-100.0F, 20.0F};
     sun.shadow_span = 200.0F;
     sun.shadow_far = 40.0F;
-    // Across a downward light is (-1, 0): x = 50 is -50 across.
     coord = slash::render::shadow_coord(sun, {50.0F, 30.0F});
     CHECK(coord.column == doctest::Approx(kColumns / 4.0));
     CHECK(coord.depth == doctest::Approx(0.25));
@@ -154,7 +148,6 @@ TEST_CASE("shade mixes the ambient color and lights into a pixel") {
     Light light = point_light(0, 0, 100, 100);
     light.color = {1.0F, 0.5F, 0.0F, 1.0F};
     SUBCASE("add, sub and mix") {
-        // Each light's color times the base color, times its alpha.
         std::vector<LightHit> hits;
         CHECK(near(shade({&light, 1}, ambient, item, pixel, kWhiteAtlas, kNoShadows, &hits),
                    {0.6F, 0.7F, 0.4F, 1.0F}));
@@ -170,7 +163,7 @@ TEST_CASE("shade mixes the ambient color and lights into a pixel") {
                    {0.3F, 0.35F, 0.2F, 1.0F}));
     }
     SUBCASE("the light texture shapes the light, and nothing reaches outside it") {
-        const slash::render::AtlasSampler half = [](float /*u*/, float /*v*/) {
+        const slash::render::AtlasSampler half = [](float , float ) {
             return Float4{1.0F, 1.0F, 1.0F, 0.5F};
         };
         CHECK(near(shade({&light, 1}, ambient, item, pixel, half, kNoShadows),
@@ -212,7 +205,6 @@ TEST_CASE("shade mixes the ambient color and lights into a pixel") {
         ShadePixel lit = pixel;
         lit.position = {50.0F, 100.0F};
         lit.normal = std::array<float, 3>{0.0F, 0.0F, 1.0F};
-        // The light is 50 pixels up and 50 above the plane: 45 degrees.
         const float n_dot_l = std::numbers::sqrt2_v<float> / 2.0F;
         Light big = point_light(-100, -100, 200, 200);
         big.position = {50.0F, 50.0F};
@@ -220,7 +212,7 @@ TEST_CASE("shade mixes the ambient color and lights into a pixel") {
         big.color = light.color;
         CHECK(near(shade({&big, 1}, ambient, item, lit, kWhiteAtlas, kNoShadows),
                    {0.1F + (0.5F * n_dot_l), 0.2F + (0.5F * n_dot_l), 0.4F, 1.0F}));
-        lit.normal = std::array<float, 3>{0.0F, 1.0F, 0.0F}; // facing away, down the screen
+        lit.normal = std::array<float, 3>{0.0F, 1.0F, 0.0F};
         CHECK(near(shade({&big, 1}, ambient, item, lit, kWhiteAtlas, kNoShadows),
                    {0.1F, 0.2F, 0.4F, 1.0F}));
     }
@@ -231,7 +223,6 @@ TEST_CASE("occluders' depths in the shadow map hide pixels behind them") {
     light.shadow_row = 0;
     light.shadow_far = 50.0F;
     light.shadow_color = {0.0F, 0.0F, 1.0F, 1.0F};
-    // An occluder 20 pixels to the right of the light, in every column from -45 to 45 degrees.
     std::vector<Rgba> row(kColumns, slash::render::kNoShadow);
     for (std::uint32_t column = kColumns * 3 / 8; column < kColumns * 5 / 8; ++column) {
         row.at(column) = slash::render::encode_shadow_depth(20.0F / 50.0F);
@@ -250,11 +241,10 @@ TEST_CASE("occluders' depths in the shadow map hide pixels behind them") {
         REQUIRE(hits.size() == 1);
         return std::pair{color, hits[0].shadow};
     };
-    CHECK(at(60.0F, 50.0F).second == 0.0F);                        // in front of it
-    CHECK(at(90.0F, 50.0F).second == 1.0F);                        // behind it
-    CHECK(at(50.0F, 90.0F).second == 0.0F);                        // off to the side
-    CHECK(near(at(90.0F, 50.0F).first, {0.0F, 0.0F, 1.0F, 1.0F})); // the shadow color
-    // A softer filter averages neighbors: at the edge column, some taps miss the occluder.
+    CHECK(at(60.0F, 50.0F).second == 0.0F);
+    CHECK(at(90.0F, 50.0F).second == 1.0F);
+    CHECK(at(50.0F, 90.0F).second == 0.0F);
+    CHECK(near(at(90.0F, 50.0F).first, {0.0F, 0.0F, 1.0F, 1.0F}));
     light.shadow_filter = ShadowFilter::Pcf5;
     const float edge = 50.0F + (40.0F * std::cos(std::numbers::pi_v<float> / 4.0F + 0.001F));
     const float edge_y = 50.0F + (40.0F * std::sin(std::numbers::pi_v<float> / 4.0F + 0.001F));
@@ -262,7 +252,6 @@ TEST_CASE("occluders' depths in the shadow map hide pixels behind them") {
     CHECK(soft > 0.0F);
     CHECK(soft < 1.0F);
 
-    // A directional light's shadow reaches only so far past its occluder.
     Light sun;
     sun.kind = LightKind::Directional;
     sun.position = {0.0F, 1.0F};
@@ -343,7 +332,6 @@ TEST_CASE("the software and GPU devices light pixels as shade does") {
             {.width = kSize, .height = kSize, .filter = Filter::Linear, .render_target = true});
         REQUIRE(target.ok());
 
-        // The atlas: a 4x4 light fading out to the right on the left, plain white on the right.
         Image atlas{.width = 8, .height = 4, .pixels = {}};
         for (std::uint32_t y = 0; y < 4; ++y) {
             for (std::uint32_t x = 0; x < 8; ++x) {
@@ -351,8 +339,6 @@ TEST_CASE("the software and GPU devices light pixels as shade does") {
                 atlas.pixels.insert(atlas.pixels.end(), {255, 255, 255, fade});
             }
         }
-        // Shadow rows: the point light's occluder covers its right side at 40% of its reach; the
-        // directional light's covers the left half of the target at depth 0.25.
         std::vector<std::uint8_t> shadows(std::size_t{kColumns} * 2 * 4, 0);
         const auto put = [&](std::uint32_t column, std::uint32_t row, Rgba texel) {
             std::ranges::copy(texel, shadows.begin() + static_cast<std::ptrdiff_t>(
@@ -364,8 +350,6 @@ TEST_CASE("the software and GPU devices light pixels as shade does") {
         for (std::uint32_t column = kColumns / 2; column < kColumns; ++column) {
             put(column, 1, slash::render::encode_shadow_depth(0.25F));
         }
-        // A normal map leaning right on its left half and down on its right half, and a specular
-        // map.
         const Image normals{
             .width = 2, .height = 1, .pixels = {218, 128, 218, 255, 128, 37, 218, 255}};
         const Image shine{.width = 1, .height = 1, .pixels = {255, 200, 100, 128}};
@@ -410,12 +394,12 @@ TEST_CASE("the software and GPU devices light pixels as shade does") {
         sun.shadow_reach = 0.5F;
         lights.push_back(sun);
         Light masked = point_light(0, 0, 32, 32);
-        masked.item_cull_mask = 4; // reaches neither draw
+        masked.item_cull_mask = 4;
         masked.atlas_rect = {4.5F / 8.0F, 0.5F / 4.0F, 3.0F / 8.0F, 3.0F / 4.0F};
         lights.push_back(masked);
         Light layered = point_light(0, 0, 32, 32);
         layered.color = {0.2F, 0.5F, 0.2F, 1.0F};
-        layered.layer_min = 1; // reaches only the right draw, in layer 1
+        layered.layer_min = 1;
         layered.layer_max = 3;
         layered.atlas_rect = masked.atlas_rect;
         lights.push_back(layered);
@@ -427,8 +411,6 @@ TEST_CASE("the software and GPU devices light pixels as shade does") {
                                                       .atlas = atlas_texture.value(),
                                                       .shadow_map = shadow_texture.value()}};
         REQUIRE(device->begin_frame(frame).ok());
-        // Left: normal-mapped and shiny. Right: mirrored left to right, plain, light only, in
-        // canvas layer 1, whose positions are 2 pixels left and 1 down among the lights'.
         Material left;
         left.shading = {.mode = LightMode::Normal,
                         .light_mask = 1,
@@ -474,10 +456,8 @@ TEST_CASE("the software and GPU devices light pixels as shade does") {
                 const bool is_left = x < 16;
                 const std::array<float, 2> drawn_at{static_cast<float>(x) + 0.5F,
                                                     static_cast<float>(y) + 0.5F};
-                // Where the lights see it.
                 const std::array<float, 2> position =
                     is_left ? drawn_at : std::array{drawn_at[0] - 2.0F, drawn_at[1] + 1.0F};
-                // Pixels on a shadow's edge may land either side of it.
                 bool edge = false;
                 for (const Light& light : lights) {
                     if (light.shadow_row < 0) {
@@ -513,7 +493,6 @@ TEST_CASE("the software and GPU devices light pixels as shade does") {
                                                         .z_index = material.shading.z_index,
                                                         .layer = material.shading.layer},
                                                        pixel, sample_atlas, shadow_texel);
-                // The target keeps 0 to 1, blended over its clear black.
                 for (float& channel : expected) {
                     channel = std::clamp(channel, 0.0F, 1.0F);
                 }
@@ -523,7 +502,6 @@ TEST_CASE("the software and GPU devices light pixels as shade does") {
                 for (std::size_t i = 0; i < 4; ++i) {
                     actual.at(i) = static_cast<float>(drawn.value().pixels.at(at + i)) / 255.0F;
                 }
-                // Mixed over the clear color, opaque black.
                 const Float4 blended{expected[0] * alpha, expected[1] * alpha, expected[2] * alpha,
                                      1.0F};
                 CAPTURE(x);

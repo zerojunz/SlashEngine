@@ -14,7 +14,6 @@ namespace json = slash::json;
 
 namespace {
 
-// Files in memory; editing one gives it a new stamp.
 struct MemoryFiles {
     std::map<std::string, std::string, std::less<>> files;
     std::map<std::string, std::int64_t, std::less<>> edits;
@@ -45,7 +44,7 @@ struct MemoryFiles {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("assets load once and are shared by every handle") {
     MemoryFiles files;
@@ -72,7 +71,6 @@ TEST_CASE("assets load once and are shared by every handle") {
     CHECK(list[1].path == "data/tuning.json");
     CHECK(list[1].refs == 2);
 
-    // An asset with no handles left is unloaded.
     names = asset::Handle<std::string>();
     CHECK(assets.poll().empty());
     CHECK(assets.list().size() == 1);
@@ -115,7 +113,7 @@ TEST_CASE("poll reloads changed assets and keeps the last good version on failur
     CHECK(changes[0].error.empty());
     CHECK(tuning->find("speed")->as_int() == 5);
     CHECK(tuning.version() == 2);
-    CHECK(old_version->find("speed")->as_int() == 3); // share() keeps a version alive
+    CHECK(old_version->find("speed")->as_int() == 3);
 
     files.write("data/tuning.json", "{oops");
     files.write("prefabs/enemy.prefab.json", R"({"format": 1})");
@@ -128,7 +126,6 @@ TEST_CASE("poll reloads changed assets and keeps the last good version on failur
     CHECK(changes[1].type == "prefab");
     CHECK(changes[1].version == 2);
 
-    // Reading a watched file again does not hide an edit from the next poll.
     files.write("prefabs/enemy.prefab.json", R"({"format": 1, "components": {}})");
     REQUIRE(assets.read("prefabs/enemy.prefab.json", "prefab").ok());
     REQUIRE(assets.poll().size() == 1);
@@ -148,8 +145,6 @@ TEST_CASE("mark_changed reloads a file whose stamp stayed the same") {
     auto tuning = assets.load<json::Value>("data/tuning.json").value();
     REQUIRE(assets.read("prefabs/enemy.prefab.json", "prefab").ok());
 
-    // Written again at the same size within one tick of the file system's clock, a file keeps
-    // its stamp.
     files.files["data/tuning.json"] = R"({"speed": 5})";
     files.files["prefabs/enemy.prefab.json"] = "[]";
     CHECK(assets.poll().empty());
@@ -170,7 +165,7 @@ TEST_CASE("games add their own asset types") {
     MemoryFiles files;
     files.write("levels/one.level", "3");
     asset::Assets assets(files.source());
-    assets.add_type<int>("level", {".level"}, [](std::string_view text, std::string_view /*path*/) {
+    assets.add_type<int>("level", {".level"}, [](std::string_view text, std::string_view ) {
         return slash::Result<int>(static_cast<int>(text.size()) + 2);
     });
     auto level = assets.load<int>("levels/one.level");
@@ -184,10 +179,10 @@ TEST_CASE("registering an asset type again replaces it") {
     asset::Assets assets(files.source());
     assets.add_type<int>(
         "level", {".level"},
-        [](std::string_view /*text*/, std::string_view /*path*/) { return slash::Result<int>(1); });
+        [](std::string_view , std::string_view ) { return slash::Result<int>(1); });
     assets.add_type<int>(
         "level", {".level"},
-        [](std::string_view /*text*/, std::string_view /*path*/) { return slash::Result<int>(2); });
+        [](std::string_view , std::string_view ) { return slash::Result<int>(2); });
     auto level = assets.load<int>("levels/one.level");
     REQUIRE(level.ok());
     CHECK(*level.value() == 2);
@@ -199,9 +194,8 @@ TEST_CASE("an asset reloads when a file it read as it loaded changes") {
     files.write("parts/a.txt", "aa");
     files.write("parts/b.txt", "bbb");
     asset::Assets assets(files.source());
-    // A level is the sizes of the files it names.
     assets.add_type<int>(
-        "level", {".level"}, [&assets](std::string_view text, std::string_view /*path*/) {
+        "level", {".level"}, [&assets](std::string_view text, std::string_view ) {
             int total = 0;
             for (const std::string_view part : {text.substr(0, 11), text.substr(12)}) {
                 auto read = assets.read(part, "part");
@@ -223,11 +217,9 @@ TEST_CASE("an asset reloads when a file it read as it loaded changes") {
     CHECK(changes[0].version == 2);
     CHECK(changes[1].path == "parts/b.txt");
     CHECK(*level == 8);
-    // Read again as it reloaded, the parts still belong to it.
     files.write("parts/a.txt", "a");
     CHECK(assets.poll().size() == 2);
     CHECK(*level == 7);
-    // A file read outside any load belongs to no asset.
     REQUIRE(assets.read("parts/c.txt", "part").error().code == slash::ErrorCode::NotFound);
     files.write("notes.txt", "x");
     REQUIRE(assets.read("notes.txt", "note").ok());
@@ -244,7 +236,6 @@ TEST_CASE("a path names a form of its file after \"::\", which reloads with the 
     MemoryFiles files;
     files.write("levels/one.level", "abc");
     asset::Assets assets(files.source());
-    // A level is its text's length, or with "::twice", twice that.
     assets.add_type<int>("level", {".level"}, [](std::string_view text, std::string_view path) {
         const int size = static_cast<int>(text.size());
         return slash::Result<int>(asset::subresource_of(path) == "twice" ? size * 2 : size);
@@ -279,7 +270,6 @@ TEST_CASE("code makes assets at made paths") {
     CHECK_FALSE(asset::is_made_path("made:a b"));
     CHECK_FALSE(asset::is_made_path("minimap.json"));
 
-    // Before it is made, loading it says so.
     const auto missing = assets.load<std::string>("made:note");
     REQUIRE_FALSE(missing.ok());
     CHECK(missing.error().code == slash::ErrorCode::NotFound);
@@ -291,20 +281,17 @@ TEST_CASE("code makes assets at made paths") {
     CHECK(*note.value() == "first");
     CHECK(note.value().version() == 1);
 
-    // Made again, every handle sees the new value and a new version, and poll leaves it alone.
     REQUIRE(assets.put<std::string>("made:note", "second", 6).ok());
     CHECK(*note.value() == "second");
     CHECK(note.value().version() == 2);
     CHECK(assets.poll().empty());
     CHECK(*note.value() == "second");
 
-    // The type is checked; made as another type, it is a new asset.
     CHECK_FALSE(assets.load<json::Value>("made:note").ok());
     REQUIRE(assets.put<json::Value>("made:note", json::Value(3)).ok());
     CHECK(*assets.load<json::Value>("made:note").value() == json::Value(3));
     CHECK(*note.value() == "second");
 
-    // list() shows it with its type and the handles to it.
     const auto listed = assets.list();
     REQUIRE(listed.size() == 1);
     CHECK(listed[0].path == "made:note");

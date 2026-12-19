@@ -1,7 +1,3 @@
-// The mixer: each mix step over each speaker pair, the playback list's states and
-// lookahead fade, and the bus setters. mix() runs on the game's thread, once per tick, so the
-// same ticks make the same sound.
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "filter.hpp"
 
@@ -20,13 +16,12 @@ namespace slash::audio {
 namespace {
 
 constexpr int kBufferSize = Server::kMixStep;
-constexpr int kLookahead = 64;                       // AuSC::LOOKAHEAD_BUFFER_SIZE
-constexpr std::size_t kMaxBusesPerPlayback = 6;      // AuSC::MAX_BUSES_PER_PLAYBACK
-constexpr float kPeakOffset = 1e-10F;                // AuSC::AUDIO_PEAK_OFFSET
-constexpr float kMinPeakDb = -200.0F;                // AuSC::AUDIO_MIN_PEAK_DB
-constexpr float kChannelDisableThresholdDb = -60.0F; // audio/buses/channel_disable_threshold_db
-constexpr double kChannelDisableTime = 2.0;          // audio/buses/channel_disable_time
-// Seconds of microphone input kept, enough for a slow tick's frames and the microphone's delay.
+constexpr int kLookahead = 64;
+constexpr std::size_t kMaxBusesPerPlayback = 6;
+constexpr float kPeakOffset = 1e-10F;
+constexpr float kMinPeakDb = -200.0F;
+constexpr float kChannelDisableThresholdDb = -60.0F;
+constexpr double kChannelDisableTime = 2.0;
 constexpr double kInputBufferSeconds = 1.0;
 
 Frame operator*(Frame a, Frame b) {
@@ -46,7 +41,7 @@ constexpr std::array<std::pair<std::string_view, SpeakerMode>, 4> kSpeakerModes{
     {"surround_71", SpeakerMode::Surround71},
 }};
 
-} // namespace
+}
 
 int channel_count(SpeakerMode mode) {
     switch (mode) {
@@ -97,10 +92,10 @@ std::vector<Frame> downmix_stereo(std::span<const Frame> frames, int pairs) {
         const Frame* frame = &frames[i * cs];
         Frame mixed = frame[0];
         if (cs > 1) {
-            mixed.left += kMinus3Db * frame[1].left; // the center, into both; the LFE is left out
+            mixed.left += kMinus3Db * frame[1].left;
             mixed.right += kMinus3Db * frame[1].left;
         }
-        for (std::size_t k = 2; k < cs; ++k) { // rear, then side
+        for (std::size_t k = 2; k < cs; ++k) {
             mixed.left += kMinus3Db * frame[k].left;
             mixed.right += kMinus3Db * frame[k].right;
         }
@@ -115,10 +110,8 @@ struct Server::Impl final : MixContext {
         bool enabled = true;
     };
 
-    // A speaker pair's buffer on a bus: its own copy of each effect.
     struct Channel {
         std::vector<Frame> buffer = std::vector<Frame>(kBufferSize);
-        // One per effect slot; nullptr when it couldn't be made.
         std::vector<std::unique_ptr<EffectInstance>> effect_instances;
         bool used = false;
         bool active = false;
@@ -151,12 +144,9 @@ struct Server::Impl final : MixContext {
         PlaybackId id = 0;
         std::unique_ptr<Playback> playback;
         State state = State::Playing;
-        // The buses it mixes into and its volume in each: one for most
-        // players, more for a 3D player in an area with a reverb bus.
         std::vector<BusVolume> buses;
         std::vector<BusVolume> prev;
         float pitch_scale = 1.0F;
-        // A 3D player's high-shelf filter, one processor per speaker, shared by its buses.
         float highshelf_gain = 0.0F;
         float attenuation_cutoff_hz = 0.0F;
         std::array<Filter::Processor, 2 * static_cast<std::size_t>(kMaxChannels)> filter_process{};
@@ -173,7 +163,6 @@ struct Server::Impl final : MixContext {
         return channel_mix_buffer(find_bus(name), std::clamp(channel, 0, channels - 1));
     }
 
-    // Finds a bus by name: Master for a name it doesn't know.
     [[nodiscard]] int find_bus(std::string_view name) const {
         for (const auto& bus : buses) {
             if (bus->name == name) {
@@ -192,7 +181,6 @@ struct Server::Impl final : MixContext {
         return nullptr;
     }
 
-    // A bus's channel mix buffer: the first use in a mix step clears it.
     Frame* channel_mix_buffer(int index, int channel) {
         Channel& out =
             buses[static_cast<std::size_t>(index)]->channels[static_cast<std::size_t>(channel)];
@@ -214,8 +202,6 @@ struct Server::Impl final : MixContext {
         return it != playbacks.end() ? &*it : nullptr;
     }
 
-    // Mixes one speaker pair: the source into out at a volume ramping from vol_start to
-    // vol_final, through the node's high-shelf filter for that speaker pair when it has one.
     void mix_step_for_channel(Frame* out, const Frame* source, Frame vol_start, Frame vol_final,
                               Node& node, int channel) const {
         if (node.highshelf_gain != 0.0F) {
@@ -268,12 +254,10 @@ struct Server::Impl final : MixContext {
                 bus->soloed = false;
                 continue;
             }
-            // The solo chain.
             solo_mode = true;
             bus->soloed = true;
             while (bus != nullptr) {
                 if (bus != buses[0].get()) {
-                    // Everything sends somewhere, save the Master bus.
                     const Bus* send = bus_named(bus->send);
                     if (send == nullptr || send->index_cache >= bus->index_cache) {
                         bus = buses[0].get();
@@ -287,8 +271,6 @@ struct Server::Impl final : MixContext {
             }
         }
 
-        // Each playback mixes into its buses, each speaker pair at its volume, keeping a
-        // lookahead buffer so a sudden end can fade out.
         for (auto it = playbacks.begin(); it != playbacks.end();) {
             Node& node = *it;
             if (node.state == State::Paused) {
@@ -301,7 +283,6 @@ struct Server::Impl final : MixContext {
             std::ranges::copy(node.lookahead, buf);
             const int mixed = node.playback->mix(&buf[kLookahead], node.pitch_scale, kBufferSize);
             if (mixed != kBufferSize) {
-                // 0.94 ^ 64 = 0.01906: there might still be a pop, but a far smaller one.
                 constexpr float kFadeoutBase = 0.94F;
                 float fadeout = 1;
                 for (int idx = std::max(mixed, 0); idx < kBufferSize; ++idx) {
@@ -324,14 +305,12 @@ struct Server::Impl final : MixContext {
                     if (fading_out) {
                         volume = {};
                     }
-                    // Starting at full volume keeps transients; a change ramps over the step.
                     const Frame start = was != node.prev.end()
                                             ? was->volume.at(static_cast<std::size_t>(k))
                                             : volume;
                     mix_step_for_channel(channel, buf, start, volume, node, k);
                 }
             }
-            // Buses it left fade out.
             for (const BusVolume& left : node.prev) {
                 if (std::ranges::find(details, left.bus, &BusVolume::bus) != details.end()) {
                     continue;
@@ -360,12 +339,10 @@ struct Server::Impl final : MixContext {
             ++it;
         }
 
-        // Effects and sends, from the last bus to Master.
         for (int i = static_cast<int>(buses.size()) - 1; i >= 0; --i) {
             Bus& bus = *buses[static_cast<std::size_t>(i)];
             for (Channel& channel : bus.channels) {
                 if (channel.active && !channel.used) {
-                    // Not mixed into, but still active, so it must be cleared.
                     std::ranges::fill(channel.buffer, Frame{});
                 }
             }
@@ -381,7 +358,6 @@ struct Server::Impl final : MixContext {
                             continue;
                         }
                         effect->process(channel.buffer.data(), temp_buffer[k].data(), kBufferSize);
-                        // Swap buffers, so the channel's always has the right sound.
                         std::swap(channel.buffer, temp_buffer[k]);
                     }
                 }
@@ -417,7 +393,6 @@ struct Server::Impl final : MixContext {
                 channel.peak = {linear_to_db(peak.left + kPeakOffset),
                                 linear_to_db(peak.right + kPeakOffset)};
                 if (!channel.used) {
-                    // See if any sound is left, since nothing was mixed in.
                     if (std::max(peak.right, peak.left) > channel_disable_threshold) {
                         channel.last_mix_with_audio = mix_frames;
                     } else if (mix_frames - channel.last_mix_with_audio > channel_disable_frames) {
@@ -425,7 +400,7 @@ struct Server::Impl final : MixContext {
                         if (listener) {
                             listener(i, k, {});
                         }
-                        continue; // went inactive, don't mix
+                        continue;
                     }
                 }
                 if (listener) {
@@ -443,7 +418,6 @@ struct Server::Impl final : MixContext {
         to_mix = kBufferSize;
     }
 
-    // Each speaker pair gets its own copy of each effect.
     void update_bus_effects(Bus& bus, const BusSettings& settings) {
         bus.effects.clear();
         bus.channels.clear();
@@ -481,7 +455,7 @@ struct Server::Impl final : MixContext {
     }
 
     int rate_;
-    int channels; // speaker pairs
+    int channels;
     std::vector<std::unique_ptr<Bus>> buses;
     std::vector<Node> playbacks;
     std::vector<Frame> mix_buffer = std::vector<Frame>(kBufferSize + kLookahead);
@@ -513,7 +487,6 @@ void Server::set_speaker_mode(SpeakerMode speakers) {
 }
 
 Server::~Server() {
-    // Microphone playbacks let go of the input as they go, so they go first.
     impl_->playbacks.clear();
 }
 
@@ -727,7 +700,6 @@ bool Server::input_active() const noexcept {
 }
 
 void Server::begin_input() {
-    // The buffer starts over.
     input_.buffer.assign(static_cast<std::size_t>(input_buffer_length_frames()), Frame{});
     input_.recorded = 0;
     input_.read = 0;
@@ -777,7 +749,6 @@ void Server::push_input(std::span<const Frame> frames) {
 }
 
 int Server::input_frames_available() const {
-    // Frames the buffer has dropped since are lost.
     return static_cast<int>(
         std::min<std::uint64_t>(input_.recorded - input_.read, input_.buffer.size()));
 }
@@ -809,7 +780,6 @@ Frame Server::input_frame(std::uint64_t index) const {
 }
 
 void Server::mix(std::span<Frame> out) {
-    // Each speaker pair of a frame after the one before.
     const auto cs = static_cast<std::size_t>(impl_->channels);
     const std::size_t frames = out.size() / cs;
     std::size_t done = 0;
@@ -840,4 +810,4 @@ void Server::mix(std::span<Frame> out) {
     mixed_frames_ += frames;
 }
 
-} // namespace slash::audio
+}

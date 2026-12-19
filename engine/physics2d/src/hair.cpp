@@ -1,7 +1,3 @@
-// Hair and fur in 2D physics, as the 3D space steps a groom's guides: each Hair2D's guide strands
-// are carried by its entity's transform and stepped after the bodies have moved, by gravity,
-// WindSource2Ds' wind and PhysicsField2Ds, kept off the circles, capsules and rectangles of the
-// body they grow on, all at z 0.
 #include "slash/world/hair.hpp"
 
 #include "space.hpp"
@@ -21,7 +17,6 @@ Vec3 lift(Vec2 v) {
     return {v.x, v.y, 0.0F};
 }
 
-// An entity's transform as a 3D one in the plane z = 0.
 world::Affine3D frame_of(const world::Affine2D& place) {
     world::Affine3D out;
     out.x = lift(place.x);
@@ -31,18 +26,17 @@ world::Affine3D frame_of(const world::Affine2D& place) {
     return out;
 }
 
-} // namespace
+}
 
 void Space::step_hair_2d(world::World& world, float seconds) {
     const entt::registry& registry = world.ecs();
-    hairs_.erase_if([&](entt::entity entity, const std::unique_ptr<Hair2DBody>& /*hair*/) {
+    hairs_.erase_if([&](entt::entity entity, const std::unique_ptr<Hair2DBody>& ) {
         return !world.valid(entity) || !registry.all_of<world::Hair2D>(entity);
     });
     const auto view = registry.view<const world::Hair2D>();
     if (view.empty()) {
         return;
     }
-    // Where the bodies are now that they have moved.
     const world::Tree2D tree(world);
     const world::PhysicsFields2D fields(world, tree);
     const world::WindField2D wind(world, tree);
@@ -106,7 +100,6 @@ void Space::step_hair_2d(world::World& world, float seconds) {
             };
         }
         if (!fields.empty()) {
-            // A point of hair is pushed as a particle of a kilogram is.
             step.force = [&fields, seed, field_time](Vec3 at) {
                 const world::FieldEffect effect =
                     fields.at({at.x, at.y}, ~std::uint32_t{0}, seed, field_time);
@@ -130,4 +123,4 @@ const world::HairStrands* Space::hair_strands(entt::entity entity) const {
     return found != nullptr && !(*found)->key.empty() ? &(*found)->out : nullptr;
 }
 
-} // namespace slash::physics2d::detail
+}

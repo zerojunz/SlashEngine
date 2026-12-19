@@ -1,5 +1,3 @@
-// Soft bodies, on Jolt's soft body support.
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "space.hpp"
 
 #include "slash/core/json.hpp"
@@ -35,10 +33,8 @@ namespace {
 
 using world::SoftBody3D;
 
-// Kilograms a cubic meter of air weighs at sea level, for the drag of WindSource3Ds' wind.
 constexpr float kAirDensity = 1.225F;
 
-// The primitive mesh a soft body simulates, with its key, or nullopt when the entity draws none.
 std::optional<std::pair<scene3d::Primitive, std::string>> mesh_of(const world::World& world,
                                                                   entt::entity entity) {
     const auto* instance = world.ecs().try_get<world::Model3D>(entity);
@@ -63,7 +59,6 @@ std::optional<std::pair<scene3d::Primitive, std::string>> mesh_of(const world::W
     return std::pair{found, std::move(key)};
 }
 
-// Numbers sorted, each once.
 std::vector<int> sorted(std::vector<int> numbers) {
     std::ranges::sort(numbers);
     const auto [first, last] = std::ranges::unique(numbers);
@@ -71,7 +66,6 @@ std::vector<int> sorted(std::vector<int> numbers) {
     return numbers;
 }
 
-// The points pinned: each pinned mesh vertex's point, those out of range left out.
 std::vector<int> pinned_points(const SoftBody& soft, const SoftBody3D& component) {
     std::vector<int> pinned;
     for (const world::SoftBodyPin& pin : component.pinned_points) {
@@ -93,8 +87,6 @@ const JPH::SoftBodyMotionProperties& motion_of(const JPH::Body& body) {
     return static_cast<const JPH::SoftBodyMotionProperties&>(*body.GetMotionPropertiesUnchecked());
 }
 
-// Where a soft body's mesh is, as JoltSoftBody3D::update_rendering_server: each vertex at its
-// point, with the normalized sum of the normals of the faces around the point.
 std::shared_ptr<const scene3d::SoftBodyPose> pose_of(const SoftBody& soft, const JPH::Body& body) {
     const JPH::SoftBodyMotionProperties& motion = motion_of(body);
     const JPH::Array<JPH::SoftBodyVertex>& points = motion.GetVertices();
@@ -105,7 +97,6 @@ std::shared_ptr<const scene3d::SoftBodyPose> pose_of(const SoftBody& soft, const
     }
     std::vector<Vec3> normals(points.size());
     for (const JPH::SoftBodySharedSettings::Face& face : motion.GetFaces()) {
-        // Jolt winds faces the other way.
         const std::uint32_t i0 = face.mVertex[2];
         const std::uint32_t i1 = face.mVertex[1];
         const std::uint32_t i2 = face.mVertex[0];
@@ -129,7 +120,6 @@ std::shared_ptr<const scene3d::SoftBodyPose> pose_of(const SoftBody& soft, const
             pose->positions[i] = positions[static_cast<std::size_t>(point)];
             pose->normals[i] = normals[static_cast<std::size_t>(point)];
         } else {
-            // A vertex no face uses stays where the mesh put it.
             pose->positions[i] = soft.placed.apply(soft.mesh_positions[i]);
             pose->normals[i] = Vec3{0.0F, 1.0F, 0.0F};
         }
@@ -137,7 +127,6 @@ std::shared_ptr<const scene3d::SoftBodyPose> pose_of(const SoftBody& soft, const
     return pose;
 }
 
-// Tells the world which triangles tore.
 void emit_torn(world::World& world, std::string_view id, const std::vector<int>& tore) {
     json::Array triangles;
     for (const int triangle : tore) {
@@ -148,10 +137,8 @@ void emit_torn(world::World& world, std::string_view id, const std::vector<int>&
     world.emit("torn", id, std::move(data));
 }
 
-} // namespace
+}
 
-// Where each mesh vertex's point is and how fast it goes, to put back when a tear makes the body
-// again.
 std::vector<std::optional<KeptPoint>> Space::keep_points(const SoftBody& soft) const {
     std::vector<std::optional<KeptPoint>> kept(soft.mesh_to_physics.size());
     const JPH::BodyLockRead lock(system_->GetBodyLockInterfaceNoLock(), soft.id);
@@ -197,8 +184,6 @@ void Space::restore_points(SoftBody& soft, const std::vector<std::optional<KeptP
     system_->GetBodyInterfaceNoLock().ActivateBody(soft.id);
 }
 
-// The mesh's vertices welded by position into points, its faces and edge springs, then the body
-// with the component's settings, its points placed by the entity's transform without its scale.
 void Space::create_soft_body(SoftBody& soft, const scene3d::MeshData& mesh,
                              const SoftBody3D& component) {
     const JPH::Ref<JPH::SoftBodySharedSettings> shared = new JPH::SoftBodySharedSettings();
@@ -208,7 +193,6 @@ void Space::create_soft_body(SoftBody& soft, const scene3d::MeshData& mesh,
         const auto& [x, y, z] = mesh.vertices[i].position;
         soft.mesh_positions[i] = Vec3{x, y, z};
     }
-    // Vertices at equal positions are one point.
     std::map<std::tuple<float, float, float>, int> points;
     int count = 0;
     soft.torn = component.torn;
@@ -217,7 +201,7 @@ void Space::create_soft_body(SoftBody& soft, const scene3d::MeshData& mesh,
     for (std::size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
         const auto triangle = static_cast<int>(i / 3);
         if (std::ranges::binary_search(soft.torn, triangle)) {
-            continue; // torn out
+            continue;
         }
         std::array<int, 3> face{};
         for (std::size_t j = 0; j < 3; ++j) {
@@ -234,9 +218,8 @@ void Space::create_soft_body(SoftBody& soft, const scene3d::MeshData& mesh,
             soft.mesh_to_physics[index] = found->second;
         }
         if (face[0] == face[1] || face[0] == face[2] || face[1] == face[2]) {
-            continue; // degenerate faces are left out, as Jolt refuses them
+            continue;
         }
-        // Jolt winds faces the other way.
         shared->mFaces.emplace_back(static_cast<JPH::uint32>(face[2]),
                                     static_cast<JPH::uint32>(face[1]),
                                     static_cast<JPH::uint32>(face[0]));
@@ -247,7 +230,6 @@ void Space::create_soft_body(SoftBody& soft, const scene3d::MeshData& mesh,
         soft.face_triangles.try_emplace(key, triangle);
     }
     if (shared->mVertices.empty()) {
-        // Torn to nothing: no body, and nothing draws.
         auto pose = std::make_shared<scene3d::SoftBodyPose>();
         pose->torn = soft.torn;
         pose->positions.assign(mesh.vertices.size(), Vec3{});
@@ -255,12 +237,9 @@ void Space::create_soft_body(SoftBody& soft, const scene3d::MeshData& mesh,
         soft.pose = std::move(pose);
         return;
     }
-    // Pinned points order the constraints Optimize makes.
     for (const int point : pinned_points(soft, component)) {
         shared->mVertices[static_cast<std::size_t>(point)].mInvMass = 0.0F;
     }
-    // The stiffness coefficient, 0 to 1, maps to Jolt's edge stiffness with an arbitrary
-    // constant.
     const float coefficient = std::clamp(component.linear_stiffness, 0.0F, 1.0F);
     const float stiffness =
         std::max(coefficient * coefficient * coefficient * 100000.0F, 0.000001F);
@@ -307,7 +286,6 @@ void Space::create_soft_body(SoftBody& soft, const scene3d::MeshData& mesh,
     ++added_;
 }
 
-// Updates the body's mass.
 void Space::update_masses(SoftBody& soft) {
     const JPH::BodyLockWrite lock(system_->GetBodyLockInterfaceNoLock(), soft.id);
     if (!lock.Succeeded()) {
@@ -355,13 +333,11 @@ void Space::sync_soft_bodies(world::World& world, const world::Tree3D& tree) {
         std::vector<std::optional<KeptPoint>> kept;
         if (std::unique_ptr<SoftBody>* found = soft_bodies_.find(entity); found != nullptr) {
             soft = found->get();
-            // The springs made for a mesh are kept; a new mesh or springs make them again.
             if (soft->mesh_key != mesh->second ||
                 soft->linear_stiffness != component.linear_stiffness ||
                 soft->shrinking_factor != component.shrinking_factor) {
                 destroy(*soft);
             } else if (soft->torn != sorted(component.torn) && !soft->id.IsInvalid()) {
-                // A tear makes it again without the torn faces, its points kept where they are.
                 kept = keep_points(*soft);
                 destroy(*soft);
             }
@@ -374,7 +350,7 @@ void Space::sync_soft_bodies(world::World& world, const world::Tree3D& tree) {
         if (soft->id.IsInvalid()) {
             auto data = scene3d::make_mesh(mesh->first);
             if (!data) {
-                continue; // scene validate reports it
+                continue;
             }
             soft->mesh_key = mesh->second;
             soft->linear_stiffness = component.linear_stiffness;
@@ -414,7 +390,6 @@ void Space::sync_soft_bodies(world::World& world, const world::Tree3D& tree) {
                 motion.SetPressure(pressure);
                 motion.SetLinearDamping(damping);
                 if (placed != soft->placed) {
-                    // The change moves every point, which stops.
                     const world::Affine3D relative = placed * soft->placed.inverse();
                     for (JPH::SoftBodyVertex& point : motion.GetVertices()) {
                         point.mPosition = point.mPreviousPosition =
@@ -461,9 +436,6 @@ std::vector<AreaWind> Space::area_winds(const world::World& world,
     return winds;
 }
 
-// The wind on each face pushes its three points: WindSource3Ds' wind as air drags a sheet,
-// by the body's drag_coefficient, and the wind of the Area3Ds whose shapes hold the face's
-// middle.
 bool Space::blow_soft_body(const SoftBody& soft, float drag_coefficient, JPH::Body& body,
                            const world::WindField& field, double time,
                            const std::vector<AreaWind>& areas, float seconds) const {
@@ -516,7 +488,6 @@ bool Space::blow_soft_body(const SoftBody& soft, float drag_coefficient, JPH::Bo
             }
             const float toward_normal = normal.Dot(wind->direction);
             const float toward_middle = JPH::Vec3(middle - wind->source).Dot(wind->direction);
-            // pow(toward_middle, -attenuation), which is undefined behind the source.
             float attenuated = 1.0F;
             if (wind->attenuation != 0.0F) {
                 if (toward_middle <= 0.0F) {
@@ -529,7 +500,6 @@ bool Space::blow_soft_body(const SoftBody& soft, float drag_coefficient, JPH::Bo
         if (force.IsNearZero(0.0F)) {
             continue;
         }
-        // A third of the face's force to each of its points.
         const JPH::Vec3 share = force * (1.0F / 3.0F);
         for (const JPH::uint32 point : face.mVertex) {
             forces[point] += share;
@@ -564,7 +534,6 @@ void Space::pre_step_soft_bodies(const world::World& world, const world::Tree3D&
         JPH::Body& body = lock.GetBody();
         JPH::Array<JPH::SoftBodyVertex>& points = motion_of(body).GetVertices();
         const JPH::RVec3 center = body.GetCenterOfMassPosition();
-        // Each pinned point with an attachment goes where the attachment puts its offset.
         for (const world::SoftBodyPin& pin : component.pinned_points) {
             if (pin.attachment == entt::null || !world.valid(pin.attachment) ||
                 !registry.all_of<world::Transform3D>(pin.attachment) || pin.point < 0 ||
@@ -607,8 +576,6 @@ void Space::read_soft_bodies(world::World& world) {
         if (component == nullptr || component->tear_stretch <= 0.0F || soft->rest_scale <= 1e-6F) {
             continue;
         }
-        // Edges stretched past tear_stretch times their length at rest tear, and with them the
-        // faces they bound.
         const JPH::SoftBodyMotionProperties& motion = motion_of(lock.GetBody());
         const JPH::Array<JPH::SoftBodyVertex>& points = motion.GetVertices();
         std::set<std::pair<std::uint32_t, std::uint32_t>> stretched;
@@ -670,8 +637,6 @@ bool Space::sleeping(const SoftBody& soft) const {
     return system_ == nullptr || !system_->GetBodyInterfaceNoLock().IsActive(soft.id);
 }
 
-// Validates soft body contacts and overrides the collision response, with
-// parent_collision_ignore as its collision exception.
 JPH::SoftBodyValidateResult
 ContactListener::OnSoftBodyContactValidate(const JPH::Body& soft, const JPH::Body& other,
                                            JPH::SoftBodyContactSettings& settings) {
@@ -697,7 +662,7 @@ ContactListener::OnSoftBodyContactValidate(const JPH::Body& soft, const JPH::Bod
     return JPH::SoftBodyValidateResult::AcceptContact;
 }
 
-} // namespace slash::physics3d::detail
+}
 
 namespace slash::physics3d {
 
@@ -752,4 +717,4 @@ std::vector<int> tear_soft_body(world::World& world, entt::entity entity, Vec3 c
     return tore;
 }
 
-} // namespace slash::physics3d
+}

@@ -1,6 +1,3 @@
-/* The zlib tinyexr reads and writes EXR files with: stb_image's inflate and stb_image_write's
-   deflate, kept static here and given to tinyexr under names of their own, so they meet no other
-   copy of stb. */
 #define STB_IMAGE_IMPLEMENTATION
 #define STB_IMAGE_STATIC
 #define STBI_ONLY_PNG

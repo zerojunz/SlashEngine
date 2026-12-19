@@ -1,30 +1,6 @@
-# Checks that every third-party dependency is pinned with an allowed license (docs/design.md, "No
-# proprietary code"). CI runs it on every pull request as the "licenses" test.
-#
-#   cmake -DROOT=<repo> -DDEPENDENCIES=<names> -DSOURCE_<name>=<fetched source> ...
-#         -P check_licenses.cmake
-#
-# DEPENDENCIES lists the dependencies this build fetched, separated by '|'. It fails when:
-# - a license in cmake/dependencies.json is not on the allowed list below;
-# - a dependency's license file at its pinned tag is missing or differs from the reviewed text
-#   (license_sha256, over the text with LF line endings), so a license change gets a review;
-# - a pin is a branch rather than an exact tag;
-# - THIRD_PARTY.md has no row for a dependency or vendored file at its pinned version;
-# - a CMake file fetches code without slash_add_dependency, which reads the manifest;
-# - a source file carries a GPL, LGPL or AGPL notice.
 
 cmake_minimum_required(VERSION 3.25)
 
-# SPDX identifiers that may ship in games built with SlashEngine. Changing this list is a policy
-# change: see docs/design.md. MIT-Modern-Variant is the "Old MIT" text HarfBuzz uses, as
-# permissive as MIT. Two are glslang's, which the tools link to compile a game's shaders:
-# AML-glslang, NVIDIA's permissive notice on its preprocessor, and the Bison
-# exception, which lets a parser Bison made ship under any terms. MIT-Khronos-old is the MIT text
-# Khronos puts on SPIRV-Headers, with a note that changed headers may no longer match its specs.
-# NCSA is LLVM's old BSD-style licence, DXC's: only the "DXIL shaders" workflow builds DXC, to
-# compile the Direct3D 12 ray tracing shaders, so it ships nowhere.
-# Unicode-DFS-2016 is Unicode's permissive license on its data, which the unicode-ident crate
-# carries into AccessKit's Linux build (the owner allowed it, 2026-10-30).
 set(allowed Apache-2.0 BSD-2-Clause BSD-3-Clause BSL-1.0 FTL MIT MIT-0 MIT-Modern-Variant
     MIT-Khronos-old NCSA Unlicense Zlib AML-glslang "GPL-3.0-or-later WITH Bison-exception-2.2"
     Unicode-DFS-2016)
@@ -58,9 +34,6 @@ function(license_allowed expression out)
     set(${out} FALSE PARENT_SCOPE)
 endfunction()
 
-# Whether an SPDX expression with parentheses and old "/" alternatives, as Rust crates write
-# them ("(MIT OR Apache-2.0) AND Unicode-DFS-2016", "MIT/Apache-2.0"), is allowed: each group is
-# worked out innermost first and stands in as one allowed or disallowed name.
 function(spdx_allowed expression out)
     string(REPLACE "/" " OR " expression "${expression}")
     while(expression MATCHES "\\(([^()]*)\\)")
@@ -77,11 +50,6 @@ function(spdx_allowed expression out)
     set(${out} ${ok} PARENT_SCOPE)
 endfunction()
 
-# Rust crates, in place of the rest: with -DCARGO=<cargo> -DCRATE_MANIFEST=<Cargo.toml>
-# -DCRATE_TARGETS=<Rust targets separated by '|'>, every crate its Cargo.lock builds for each
-# target, build scripts' and macros' included, must have an allowed license, and THIRD_PARTY.md
-# must list each crate that goes into games (its normal dependencies, not its macros) at its
-# locked version. The crate_licenses test runs it on AccessKit (cmake/Dependencies.cmake).
 if(CRATE_MANIFEST)
     string(REPLACE "|" ";" targets "${CRATE_TARGETS}")
     set(checked "")
@@ -103,8 +71,6 @@ if(CRATE_MANIFEST)
                 set(version "${CMAKE_MATCH_2}")
                 string(REGEX REPLACE " \\(\\*\\)$" "" license "${CMAKE_MATCH_3}")
                 if(line MATCHES "^[^|]* \\(([A-Za-z]:)?[/\\\\]")
-                    # The manifest's own crate, pinned in cmake/dependencies.json: cargo names it
-                    # by its folder (D:\\... on Windows).
                     continue()
                 endif()
                 if(edges STREQUAL "normal,build" AND NOT "${crate}@${version}" IN_LIST checked)
@@ -138,7 +104,6 @@ if(CRATE_MANIFEST)
     return()
 endif()
 
-# Fetched dependencies.
 string(REPLACE "|" ";" fetched "${DEPENDENCIES}")
 string(JSON count LENGTH "${manifest}" dependencies)
 math(EXPR last "${count} - 1")
@@ -188,7 +153,6 @@ foreach(name IN LISTS fetched)
     endif()
 endforeach()
 
-# Vendored files.
 string(JSON count ERROR_VARIABLE none LENGTH "${manifest}" vendored)
 if(NOT none AND count GREATER 0)
     math(EXPR last "${count} - 1")
@@ -211,7 +175,6 @@ if(NOT none AND count GREATER 0)
     endforeach()
 endif()
 
-# Code fetched around the manifest, and copyleft notices in the repo's own files.
 set(folders cmake engine examples export tests tools)
 set(sources "")
 foreach(folder IN LISTS folders)
@@ -225,8 +188,6 @@ set(fetchers "CPMAddPackage\\(|CPMFindPackage\\(|FetchContent_Declare\\(|Externa
 set(copyleft "GNU (Affero |Lesser |Library )?General Public License|SPDX-License-Identifier: *(A|L)?GPL")
 foreach(file IN LISTS sources)
     file(RELATIVE_PATH relative "${ROOT}" "${file}")
-    # This script names what it looks for, CPM defines the fetch calls, and the fixture that
-    # tests this script breaks every rule on purpose.
     if(relative STREQUAL "cmake/check_licenses.cmake" OR relative STREQUAL "cmake/CPM.cmake" OR
        relative MATCHES "^tests/data/licenses/")
         continue()
@@ -251,7 +212,6 @@ foreach(file IN LISTS sources)
 endforeach()
 
 if(problems)
-    # NOTICE prints the list as it is; FATAL_ERROR would rewrap it.
     message(NOTICE "license check failed:${problems}")
     message(FATAL_ERROR "license check failed")
 endif()

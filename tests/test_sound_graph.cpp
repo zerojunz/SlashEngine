@@ -31,7 +31,6 @@ json::Value parse(std::string_view text) {
     return std::move(value).value();
 }
 
-// The stream a .audio.json document with a graph plays.
 std::shared_ptr<const audio::Stream> graph(std::string_view text) {
     auto file = audio::parse_stream_file(parse(text));
     REQUIRE_MESSAGE(file, file.error().message);
@@ -44,7 +43,6 @@ std::vector<audio::Frame> play(std::string_view text, double seconds,
     return audio::render_stream(*graph(text), kRate, seconds, parameters);
 }
 
-// Times the left channel rises through 0.
 int rising(const std::vector<audio::Frame>& frames, std::size_t from = 0, std::size_t to = 0) {
     int count = 0;
     to = to == 0 ? frames.size() : to;
@@ -80,7 +78,7 @@ std::vector<std::string> messages(std::string_view text) {
     return out;
 }
 
-} // namespace
+}
 
 TEST_CASE("a sound graph makes its oscillators' waves, with inputs a player sets") {
     constexpr std::string_view kTone = R"({"format": 1, "graph": {
@@ -88,17 +86,14 @@ TEST_CASE("a sound graph makes its oscillators' waves, with inputs a player sets
         "nodes": {"tone": {"type": "sine", "frequency": "pitch", "amplitude": 0.5}},
         "output": "tone", "length": 1}})";
     const auto frames = play(kTone, 2.0);
-    // It ends at its length.
     CHECK(frames.size() == static_cast<std::size_t>(kRate));
     CHECK(rising(frames) == doctest::Approx(440).epsilon(0.01));
     CHECK(peak(frames, 0, frames.size()) == doctest::Approx(0.5F).epsilon(0.001));
     CHECK(frames[100].left == frames[100].right);
 
-    // A player's parameter sets the input.
     const auto lower = play(kTone, 1.0, {{"pitch", json::Value(220.0)}});
     CHECK(rising(lower) == doctest::Approx(220).epsilon(0.01));
 
-    // Set as it plays, at the next mix.
     const auto playback = graph(kTone)->instantiate(kRate, 1);
     playback->start(0.0);
     std::vector<audio::Frame> half(kRate / 2);
@@ -110,7 +105,6 @@ TEST_CASE("a sound graph makes its oscillators' waves, with inputs a player sets
     CHECK(rising(half) == doctest::Approx(440).epsilon(0.01));
     CHECK_FALSE(playback->is_playing());
 
-    // Square, saw and triangle waves; an oscillator's frequency can be another's output.
     const auto shapes = play(R"({"format": 1, "graph": {"nodes": {
         "a": {"type": "square", "frequency": 100, "width": 0.25},
         "b": {"type": "saw", "frequency": 100},
@@ -124,7 +118,7 @@ TEST_CASE("a sound graph makes its oscillators' waves, with inputs a player sets
     }
     CHECK(static_cast<double>(high) / static_cast<double>(shapes.size()) ==
           doctest::Approx(0.25).epsilon(0.01));
-    CHECK(shapes[240].right == doctest::Approx(0.0F).epsilon(0.01)); // half way up the saw
+    CHECK(shapes[240].right == doctest::Approx(0.0F).epsilon(0.01));
     const auto vibrato = play(R"({"format": 1, "graph": {"nodes": {
         "wobble": {"type": "sine", "frequency": 2, "amplitude": 100, "offset": 300},
         "tone": {"type": "sine", "frequency": "wobble"}}, "output": "tone", "length": 1}})",
@@ -143,13 +137,12 @@ TEST_CASE("a sound graph's envelopes, sums, filters and delays shape its sound")
                            1.0);
     REQUIRE(note.size() == kRate / 2);
     const auto at = [](double seconds) { return static_cast<std::size_t>(seconds * kRate); };
-    CHECK(peak(note, at(0.0), at(0.02)) < 0.45F);                                   // rising
-    CHECK(peak(note, at(0.045), at(0.055)) == doctest::Approx(1.0F).epsilon(0.05)); // at the top
-    CHECK(peak(note, at(0.12), at(0.19)) == doctest::Approx(0.5F).epsilon(0.01));   // sustained
-    CHECK(peak(note, at(0.26), at(0.29)) < 0.25F);                                  // released
+    CHECK(peak(note, at(0.0), at(0.02)) < 0.45F);
+    CHECK(peak(note, at(0.045), at(0.055)) == doctest::Approx(1.0F).epsilon(0.05));
+    CHECK(peak(note, at(0.12), at(0.19)) == doctest::Approx(0.5F).epsilon(0.01));
+    CHECK(peak(note, at(0.26), at(0.29)) < 0.25F);
     CHECK(peak(note, at(0.31), at(0.5)) == 0.0F);
 
-    // A gate input opens and closes it.
     constexpr std::string_view kGated = R"({"format": 1, "graph": {"inputs": {"gate": 0},
         "nodes": {"tone": {"type": "sine", "frequency": 300},
                   "env": {"type": "envelope", "gate": "gate", "attack": 0, "release": 0},
@@ -159,7 +152,6 @@ TEST_CASE("a sound graph's envelopes, sums, filters and delays shape its sound")
     CHECK(peak(play(kGated, 0.1, {{"gate", json::Value(true)}}), 0, kRate) ==
           doctest::Approx(1.0F).epsilon(0.01));
 
-    // Sums, and filters that keep the low or the high.
     const auto sum = play(R"({"format": 1, "graph": {"nodes": {
         "a": {"type": "sine", "frequency": 100, "amplitude": 0.25},
         "b": {"type": "sine", "frequency": 100, "amplitude": 0.25},
@@ -183,7 +175,6 @@ TEST_CASE("a sound graph's envelopes, sums, filters and delays shape its sound")
     CHECK(filtered("band_pass", 1000) == doctest::Approx(full).epsilon(0.05));
     CHECK(filtered("band_pass", 100) < full * 0.2F);
 
-    // A click, then its echo 0.1 seconds on, at half.
     const auto echo = play(R"({"format": 1, "graph": {"nodes": {
         "click": {"type": "envelope", "attack": 0, "decay": 0.01, "sustain": 0, "release": 0},
         "echo": {"type": "delay", "input": "click", "time": 0.1, "feedback": 0, "mix": 0.5}},
@@ -193,7 +184,6 @@ TEST_CASE("a sound graph's envelopes, sums, filters and delays shape its sound")
     CHECK(peak(echo, at(0.03), at(0.09)) == 0.0F);
     CHECK(peak(echo, at(0.1), at(0.12)) == doctest::Approx(0.5F).epsilon(0.02));
 
-    // Noise from a seed: the same for the same seed and player.
     constexpr std::string_view kNoise = R"({"format": 1, "graph": {"nodes": {
         "hiss": {"type": "noise", "amplitude": 0.3, "seed": 7}}, "output": "hiss"}})";
     const auto hiss = play(kNoise, 0.1);
@@ -241,7 +231,6 @@ TEST_CASE("a sound graph plays sounds, through a player and audio.analyze") {
     const std::string root = "sound_graph_project";
     std::filesystem::remove_all(root);
     REQUIRE(platform::create_directories(root + "/sfx").ok());
-    // A tenth of a second of a 1 kHz tone at 44.1 kHz.
     std::vector<audio::Frame> beep(4410);
     for (std::size_t i = 0; i < beep.size(); ++i) {
         const auto v = static_cast<float>(
@@ -269,7 +258,6 @@ TEST_CASE("a sound graph plays sounds, through a player and audio.analyze") {
     };
     command::Reply reply = call("audio.analyze", R"({"path": "sfx/chirp.audio.json"})");
     REQUIRE_MESSAGE(reply.ok, reply.message);
-    // Looped for its half second.
     CHECK(reply.value["seconds"].as_double() == doctest::Approx(0.5).epsilon(0.01));
     CHECK(reply.value["peak_db"].as_double() == doctest::Approx(-6.0).epsilon(0.02));
     reply = call("audio.analyze",
@@ -284,7 +272,6 @@ TEST_CASE("a sound graph plays sounds, through a player and audio.analyze") {
     REQUIRE_FALSE(reply.ok);
     CHECK(reply.message.find("sfx/gone.wav") != std::string::npos);
 
-    // A player plays it with its parameters.
     reply = call("entity.create", R"({"id": "chirp", "components": {"SoundPlayer": {
         "stream": "sfx/chirp.audio.json", "autoplay": true, "parameters": {"pitch": 1}}}})");
     REQUIRE_MESSAGE(reply.ok, reply.message);

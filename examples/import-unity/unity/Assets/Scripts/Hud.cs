@@ -1,6 +1,5 @@
 using UnityEngine;
 
-// The heads-up display: the pause button pauses the game.
 public class Hud : MonoBehaviour
 {
     [SerializeField] private Transform frog;

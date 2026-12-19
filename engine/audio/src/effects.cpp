@@ -1,6 +1,3 @@
-// Bus effects. Each instance's process() keeps float and double arithmetic. Settings are fixed for
-// an instance's life: a bus layout change makes new ones.
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "slash/audio/effects.hpp"
 
@@ -21,7 +18,7 @@ namespace slash::audio {
 
 namespace {
 
-constexpr double kTau = 2.0 * std::numbers::pi; // Math::TAU
+constexpr double kTau = 2.0 * std::numbers::pi;
 
 Frame with_pan(Frame f, double pan) {
     f.left = static_cast<float>(f.left * std::clamp(1.0 - pan, 0.0, 1.0));
@@ -46,14 +43,12 @@ Frame& operator+=(Frame& a, Frame b) {
     return a;
 }
 
-// Removes denormal floats, Tim Blechmann's version.
 float undenormalize(float value) {
     std::uint32_t bits = 0;
     std::memcpy(&bits, &value, sizeof(bits));
     return (bits & 0x7f800000U) < 0x08000000U ? 0.0F : value;
 }
 
-// A ring buffer's size for a length in milliseconds: the next power of two above it.
 std::uint32_t ring_size(double milliseconds, int mix_rate) {
     auto size = static_cast<int>(static_cast<float>(milliseconds / 1000.0 * mix_rate));
     int bits = 0;
@@ -64,12 +59,9 @@ std::uint32_t ring_size(double milliseconds, int mix_rate) {
     return 1U << static_cast<unsigned>(bits);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Settings
 
 enum class Kind : std::uint8_t { Number, Integer, Boolean };
 
-// A setting, by its property name, with its editor range and default.
 struct Setting {
     std::string_view name;
     Kind kind;
@@ -88,7 +80,6 @@ constexpr Setting boolean(std::string_view name, bool fallback, std::string_view
     return {name, Kind::Boolean, 0, 1, fallback ? 1.0 : 0.0, doc};
 }
 
-// A slot's settings, or their defaults.
 class Params {
 public:
     Params(const json::Value& values, std::span<const Setting> settings)
@@ -118,8 +109,6 @@ private:
     std::span<const Setting> settings_;
 };
 
-// ---------------------------------------------------------------------------------------------
-// Amplify
 
 constexpr std::array kAmplify{
     number("volume_db", -80, 24, 0, "Gain in dB."),
@@ -139,8 +128,6 @@ private:
     float volume_;
 };
 
-// ---------------------------------------------------------------------------------------------
-// Filters
 
 constexpr std::string_view kCutoffDoc = "Frequency in Hz the filter acts at.";
 constexpr std::string_view kResonanceDoc = "How much frequencies near the cutoff are boosted.";
@@ -202,8 +189,6 @@ private:
     std::array<std::array<Filter::Processor, 4>, 2> processors_;
 };
 
-// ---------------------------------------------------------------------------------------------
-// Equalizers
 
 constexpr std::array<double, 6> kBands6{32, 100, 320, 1e3, 3200, 10e3};
 constexpr std::array<double, 10> kBands10{31.25, 62.5, 125, 250, 500, 1e3, 2e3, 4e3, 8e3, 16e3};
@@ -211,12 +196,10 @@ constexpr std::array<double, 21> kBands21{22,   32,  44,   63,  90,   125,  175,
                                           250,  350, 500,  700, 1e3,  1400, 2e3,
                                           2800, 4e3, 5600, 8e3, 11e3, 16e3, 22e3};
 
-// The property name for a band: band_db/<whole Hz>_hz.
 std::string band_name(double frequency) {
     return std::to_string(static_cast<std::int64_t>(static_cast<float>(frequency))) + "_hz";
 }
 
-// Solves a quadratic: the number of roots.
 int solve_quadratic(double a, double b, double c, double* r1, double* r2) {
     const double base = 2 * a;
     if (base == 0.0) {
@@ -292,7 +275,6 @@ private:
         }
     };
 
-    // EQ::recalculate_band_coefficients.
     void recalculate_band_coefficients(float mix_rate) {
         const auto band_log = [](double f) { return std::log(f) / std::numbers::ln2; };
         const auto pow2 = [](double v) { return v * v; };
@@ -336,8 +318,6 @@ private:
     std::vector<Band> bands_;
 };
 
-// ---------------------------------------------------------------------------------------------
-// Delay
 
 constexpr std::array kDelay{
     number("dry", 0, 1, 1, "How much of the sound passes through unchanged."),
@@ -371,7 +351,6 @@ public:
         feedback_delay_ms_ = params("feedback_delay_ms");
         feedback_level_ = params("feedback_level_db");
         feedback_lowpass_ = std::max(params("feedback_lowpass"), 1.0F);
-        // MAX_DELAY_MS, with 100 ms of extra room.
         const std::uint32_t size = ring_size(3000 + 100, mix_rate);
         ring_buffer_mask_ = size - 1;
         ring_buffer_.resize(size);
@@ -402,7 +381,6 @@ private:
         const Frame tap1_vol = with_pan({tap_1_level_f, tap_1_level_f}, tap_1_pan_);
         const Frame tap2_vol = with_pan({tap_2_level_f, tap_2_level_f}, tap_2_pan_);
 
-        // The feedback's low pass.
         const auto lpf_c = static_cast<float>(std::exp(-kTau * feedback_lowpass_ / mix_rate_));
         const float lpf_ic = 1.0F - lpf_c;
 
@@ -419,7 +397,6 @@ private:
                 tap2_vol;
             Frame out = main_val + tap_1_val + tap_2_val;
             out += feedback_buffer_[feedback_buffer_pos_];
-            // The low pass and feedback gain.
             Frame fb_in = out * feedback_level_f * lpf_ic + h_ * lpf_c;
             fb_in = {undenormalize(fb_in.left), undenormalize(fb_in.right)};
             h_ = fb_in;
@@ -454,8 +431,6 @@ private:
     Frame h_{};
 };
 
-// ---------------------------------------------------------------------------------------------
-// Reverb (Freeverb)
 
 constexpr std::array kReverb{
     number("predelay_msec", 20, 500, 150, "Milliseconds before the first reflection."),
@@ -544,7 +519,7 @@ public:
                 }
                 float& slot = c.buffer[static_cast<std::size_t>(c.pos)];
                 float out = undenormalize(slot * c.feedback);
-                out = static_cast<float>(out * (1.0 - c.damp) + c.damp_h * c.damp); // low pass
+                out = static_cast<float>(out * (1.0 - c.damp) + c.damp_h * c.damp);
                 c.damp_h = out;
                 slot = input_buffer_[static_cast<std::size_t>(j)] + out;
                 dst[j] += out;
@@ -576,7 +551,6 @@ public:
     }
 
 private:
-    // Freeverb's tunings, in seconds.
     static constexpr std::array<float, 8> kCombTunings{
         0.025306122448979593F, 0.026938775510204082F, 0.028956916099773241F, 0.03074829931972789F,
         0.032244897959183672F, 0.03380952380952381F,  0.035306122448979592F, 0.036666666666666667F};
@@ -588,8 +562,8 @@ private:
         int size = 0;
         std::vector<float> buffer;
         float feedback = 0;
-        float damp = 0;   // low pass
-        float damp_h = 0; // history
+        float damp = 0;
+        float damp_h = 0;
         int pos = 0;
         int extra_spread_frames = 0;
     };
@@ -642,13 +616,12 @@ private:
     }
 
     void update_parameters() {
-        // More Freeverb constants.
         constexpr float kRoomScale = 0.28F;
         constexpr float kRoomOffset = 0.7F;
         for (Comb& c : comb_) {
             c.feedback = std::clamp(kRoomOffset + params_.room_size * kRoomScale, kRoomOffset,
                                     kRoomOffset + kRoomScale);
-            auto auxdmp = static_cast<float>(params_.damp / 2.0 + 0.5); // 0.5 .. 1.0 is enough
+            auto auxdmp = static_cast<float>(params_.damp / 2.0 + 0.5);
             auxdmp *= auxdmp;
             c.damp = static_cast<float>(std::exp(-kTau * auxdmp * 10000 / params_.mix_rate));
         }
@@ -669,7 +642,7 @@ class ReverbEffect final : public EffectInstance {
 public:
     ReverbEffect(const Params& params, int mix_rate)
         : reverb_{Reverb(static_cast<float>(mix_rate), 0.0F),
-                  Reverb(static_cast<float>(mix_rate), 0.000521F)} { // for a stereo effect
+                  Reverb(static_cast<float>(mix_rate), 0.000521F)} {
         for (Reverb& r : reverb_) {
             r.set_predelay(params("predelay_msec"));
             r.set_predelay_feedback(std::clamp(params("predelay_feedback"), 0.0F, 0.98F));
@@ -709,8 +682,6 @@ private:
     std::vector<float> tmp_dst_ = std::vector<float>(Reverb::kInputBufferMaxSize);
 };
 
-// ---------------------------------------------------------------------------------------------
-// Chorus
 
 constexpr std::array kChorus{
     Setting{"voice_count", Kind::Integer, 1, 4, 2, "How many of the voices play."},
@@ -718,7 +689,6 @@ constexpr std::array kChorus{
     number("wet", 0, 1, 0.5, "How loud the voices are."),
 };
 
-// A voice's settings, as voice/<n>/...
 constexpr std::array kChorusVoice{
     number("delay_ms", 0, 50, 12, "Milliseconds the voice lags the sound."),
     number("rate_hz", 0.1, 20, 1, "How fast the voice's lag wavers."),
@@ -732,13 +702,12 @@ class Chorus final : public EffectInstance {
 public:
     static constexpr int kCyclesFrac = 16;
     static constexpr std::uint64_t kCyclesMask = (1U << kCyclesFrac) - 1;
-    static constexpr float kCutoffMax = 16000; // MS_CUTOFF_MAX
+    static constexpr float kCutoffMax = 16000;
 
     Chorus(const Params& params, int mix_rate) : mix_rate_(static_cast<float>(mix_rate)) {
         voice_count_ = std::clamp(static_cast<int>(params("voice_count")), 1, 4);
         dry_ = params("dry");
         wet_ = params("wet");
-        // Two voices set up, two left plain.
         voices_[0] = {15, 0.8F, 2, 0, 8000, -0.5F};
         voices_[1] = {20, 1.2F, 3, 0, 8000, 0.5F};
         if (const json::Value* list = params.find("voices"); list != nullptr) {
@@ -759,7 +728,6 @@ public:
                 v.cutoff = std::max(v.cutoff, 1.0F);
             }
         }
-        // MAX_DELAY_MS + MAX_DEPTH_MS + MAX_WIDTH_MS, doubled to avoid complications.
         const std::uint32_t size = ring_size((50 + 20 + 50) * 2, mix_rate);
         buffer_mask_ = size - 1;
         audio_buffer_.resize(size);
@@ -803,11 +771,9 @@ private:
             const auto increment =
                 static_cast<std::uint64_t>(std::rint(cycles_to_mix / static_cast<double>(frames) *
                                                      static_cast<double>(1U << kCyclesFrac)));
-            // The LFO must not read ahead of where it writes; 10 frames spare for precision.
             if (static_cast<std::uint32_t>(max_depth_frames) + 10 > delay_frames) {
                 delay_frames = static_cast<std::uint32_t>(static_cast<int>(max_depth_frames)) + 10;
             }
-            // Low pass.
             const auto auxlp = static_cast<float>(std::exp(-kTau * v.cutoff / mix_rate_));
             float c1 = 1.0F - auxlp;
             float c2 = auxlp;
@@ -828,7 +794,6 @@ private:
                 std::uint32_t rb_source = local_rb_pos;
                 rb_source -= delay_frames;
                 rb_source -= static_cast<std::uint32_t>(wave_delay_frames);
-                // Read from the ring buffer, interpolating linearly.
                 Frame val = audio_buffer_[rb_source & buffer_mask_];
                 const Frame val_next = audio_buffer_[(rb_source - 1) & buffer_mask_];
                 val += (val_next - val) * wave_delay_frac;
@@ -857,8 +822,6 @@ private:
     std::array<std::uint64_t, 4> cycles_{};
 };
 
-// ---------------------------------------------------------------------------------------------
-// Phaser
 
 constexpr std::array kPhaser{
     number("range_min_hz", 10, 10000, 440, "The lowest frequency the notches sweep to."),
@@ -886,7 +849,6 @@ public:
                 phase_ = static_cast<float>(phase_ - kTau);
             }
             const float d = dmin + (dmax - dmin) * ((std::sin(phase_) + 1.F) / 2.F);
-            // Update the filters' coefficients.
             for (auto& channel : allpass_) {
                 for (AllpassDelay& allpass : channel) {
                     allpass.delay(d);
@@ -912,7 +874,6 @@ private:
         float h_ = 0;
     };
 
-    // The six all-pass stages, the last first.
     float run(std::array<AllpassDelay, 6>& stages, float in, float& h) const {
         float y = in + h * feedback_;
         for (std::size_t j = stages.size(); j-- > 0;) {
@@ -933,8 +894,6 @@ private:
     std::array<std::array<AllpassDelay, 6>, 2> allpass_;
 };
 
-// ---------------------------------------------------------------------------------------------
-// Distortion
 
 constexpr std::array<std::string_view, 5> kDistortionModes{"clip", "atan", "lofi", "overdrive",
                                                            "waveshape"};
@@ -971,36 +930,35 @@ public:
             static_cast<float>(std::pow(10, drive_f * drive_f * 3.0) - 1.0 + 0.001);
         const auto atan_div =
             static_cast<float>(1.0 / (std::atan(atan_mult) * (1.0 + drive_f * 8)));
-        // From 16 bits to 2.
         const auto lofi_mult = static_cast<float>(std::pow(2.0, 2.0 + (1.0 - drive_f) * 14));
 
         const auto shape = [&](float in, float& h) {
             const float out = undenormalize(in * lpf_ic + lpf_c * h);
             h = out;
             float a = out;
-            const float ha = in - out; // high frequencies
+            const float ha = in - out;
             a *= pregain_f;
             switch (mode_) {
-            case 0: { // clip
+            case 0: {
                 const float a_sign = a < 0 ? -1.0F : 1.0F;
                 a = static_cast<float>(std::pow(std::abs(a), 1.0001 - drive_f) * a_sign);
                 a = std::clamp(a, -1.0F, 1.0F);
                 break;
             }
-            case 1: // atan
+            case 1:
                 a = std::atan(a * atan_mult) * atan_div;
                 break;
-            case 2: // lofi
+            case 2:
                 a = static_cast<float>(std::floor(a * lofi_mult + 0.5) / lofi_mult);
                 break;
-            case 3: { // overdrive
+            case 3: {
                 const double x = a * 0.686306;
                 const double z = 1 + std::exp(std::sqrt(std::abs(x)) * -0.75);
                 a = static_cast<float>((std::exp(x) - std::exp(-x * z)) /
                                        (std::exp(x) + std::exp(-x)));
                 break;
             }
-            default: { // waveshape
+            default: {
                 const float x = a;
                 const auto k = static_cast<float>(2 * drive_f / (1.00001 - drive_f));
                 a = static_cast<float>((1.0 + k) * x / (1.0 + k * std::abs(x)));
@@ -1025,8 +983,6 @@ private:
     std::array<float, 2> h_{};
 };
 
-// ---------------------------------------------------------------------------------------------
-// Compressor
 
 constexpr std::array kCompressor{
     number("threshold", -60, 0, 0, "Level in dB above which the sound is compressed."),
@@ -1067,9 +1023,8 @@ public:
         for (int i = 0; i < frames; ++i) {
             const float peak = std::max(std::abs(src[i].left), std::abs(src[i].right));
             float overdb = 2.08136898F * linear_to_db(peak / threshold);
-            // Only what goes over is compressed.
             overdb = std::max(overdb, 0.0F);
-            if (overdb - rundb_ > 5) { // the difference is too large
+            if (overdb - rundb_ > 5) {
                 averatio_ = 4;
             }
             if (overdb > rundb_) {
@@ -1089,7 +1044,6 @@ public:
         }
     }
 
-    // The speaker pair it runs on; -1 ignores the sidechain.
     void set_current_channel(int channel) { current_channel_ = channel; }
 
 private:
@@ -1107,8 +1061,6 @@ private:
     float runratio_ = 0;
 };
 
-// ---------------------------------------------------------------------------------------------
-// Hard limiter
 
 constexpr std::array kHardLimiter{
     number("pre_gain_db", -24, 24, 0, "Gain in dB before limiting."),
@@ -1155,14 +1107,12 @@ public:
                 release_factor_ = release;
                 attack_factor_ = attack;
             }
-            // Ease the gain over the attack time to avoid distortion.
             attack_factor_ = std::max(0.0F, attack_factor_ - 1.0F / sample_rate_);
             if (attack_factor_ > 0.0) {
                 gain_ = lerp(gain_target_, gain_, 1.0F - attack_factor_ / attack);
             }
             const auto bucket_id =
                 static_cast<std::size_t>(gain_bucket_cursor_ / gain_bucket_size_);
-            // The first item in a bucket resets it.
             if (gain_bucket_cursor_ % gain_bucket_size_ == 0) {
                 gain_buckets_[bucket_id] = 1.0F;
             }
@@ -1171,7 +1121,6 @@ public:
             for (const float bucket : gain_buckets_) {
                 gain_ = std::min(gain_, bucket);
             }
-            // Latency: play the frame stored before, and store this one.
             const float dst_left = sample_buffer_left_[sample_cursor_];
             const float dst_right = sample_buffer_right_[sample_cursor_];
             sample_buffer_left_[sample_cursor_] = sample_left;
@@ -1202,8 +1151,6 @@ private:
     std::vector<float> gain_buckets_;
 };
 
-// ---------------------------------------------------------------------------------------------
-// Panner
 
 constexpr std::array kPanner{
     number("pan", -1, 1, 0, "From -1 (all left) to 1 (all right)."),
@@ -1226,8 +1173,6 @@ private:
     float pan_;
 };
 
-// ---------------------------------------------------------------------------------------------
-// Stereo enhance
 
 constexpr std::array kStereoEnhance{
     number("pan_pullout", 0, 4, 1, "How far apart left and right are pushed; 1 for unchanged."),
@@ -1241,7 +1186,7 @@ public:
         : intensity_(params("pan_pullout")), surround_(params("surround")),
           delay_frames_(static_cast<std::uint32_t>((params("time_pullout_ms") / 1000.0) *
                                                    static_cast<float>(mix_rate))) {
-        const std::uint32_t size = ring_size(50 + 2, mix_rate); // MAX_DELAY_MS + 2
+        const std::uint32_t size = ring_size(50 + 2, mix_rate);
         ringbuff_mask_ = size - 1;
         delay_ringbuff_.assign(size, 0.0F);
     }
@@ -1263,7 +1208,6 @@ public:
                 right += -out;
             } else {
                 delay_ringbuff_[ringbuff_pos_ & ringbuff_mask_] = right;
-                // The right channel lags.
                 right = delay_ringbuff_[(ringbuff_pos_ - delay_frames_) & ringbuff_mask_];
             }
             dst[i] = {left, right};
@@ -1295,8 +1239,6 @@ private:
 // THIS SOFTWARE IS PROVIDED "AS IS" WITHOUT EXPRESS OR IMPLIED WARRANTY OF
 // ANY KIND. See https://dspguru.com/wide-open-license/ for more information.
 
-// Bernsee's FFT: sign -1 transforms, 1 transforms back. buffer holds size complex numbers, real
-// and imaginary parts interleaved; size is a power of two.
 void smb_fft(float* buffer, long size, long sign) {
     for (long i = 2; i < 2 * size - 2; i += 2) {
         long j = 0;
@@ -1311,7 +1253,7 @@ void smb_fft(float* buffer, long size, long sign) {
             std::swap(buffer[i + 1], buffer[j + 1]);
         }
     }
-    long stages = 0; // log2(size), as Bernsee's log(size) / log(2) + 0.5
+    long stages = 0;
     while ((1L << stages) < size) {
         ++stages;
     }
@@ -1348,8 +1290,6 @@ void smb_fft(float* buffer, long size, long sign) {
     }
 }
 
-// Bernsee's smbPitchShift for one channel, keeping its state between calls. Its arrays are
-// sized for the FFT size it was made for rather than Bernsee's 8192 frames.
 class SmbPitchShift {
 public:
     explicit SmbPitchShift(long fft_size)
@@ -1383,7 +1323,6 @@ public:
         };
 
         for (long i = 0; i < samples; ++i) {
-            // Until there is enough to analyze, just read in.
             in_fifo_[at(rover_)] = in[i].*channel;
             out[i].*channel = out_fifo_[at(rover_ - in_fifo_latency)];
             ++rover_;
@@ -1392,20 +1331,17 @@ public:
             }
             rover_ = in_fifo_latency;
 
-            // Window, and interleave real and imaginary parts.
             for (long k = 0; k < fft_frame_size; ++k) {
                 fft_worksp_[at(2 * k)] = static_cast<float>(in_fifo_[at(k)] * window_at(k));
                 fft_worksp_[at(2 * k + 1)] = 0.;
             }
 
-            // Analysis.
             smb_fft(fft_worksp_.data(), fft_frame_size, -1);
             for (long k = 0; k <= fft_frame_size2; ++k) {
                 const double real = fft_worksp_[at(2 * k)];
                 const double imag = fft_worksp_[at(2 * k + 1)];
                 const double magn = 2. * std::sqrt(real * real + imag * imag);
                 const double phase = std::atan2(imag, real);
-                // The phase difference, less the expected one, mapped into +/- pi.
                 double tmp = phase - last_phase_[at(k)];
                 last_phase_[at(k)] = static_cast<float>(phase);
                 tmp -= static_cast<double>(k) * expct;
@@ -1416,14 +1352,12 @@ public:
                     qpd -= qpd & 1;
                 }
                 tmp -= kPi * static_cast<double>(qpd);
-                // The deviation from the bin's frequency gives the partial's true frequency.
                 tmp = static_cast<double>(osamp) * tmp / (2. * kPi);
                 tmp = static_cast<double>(k) * freq_per_bin + tmp * freq_per_bin;
                 ana_magn_[at(k)] = static_cast<float>(magn);
                 ana_freq_[at(k)] = static_cast<float>(tmp);
             }
 
-            // The shift itself.
             std::fill_n(syn_magn_.begin(), fft_frame_size, 0.0F);
             std::fill_n(syn_freq_.begin(), fft_frame_size, 0.0F);
             for (long k = 0; k <= fft_frame_size2; ++k) {
@@ -1434,7 +1368,6 @@ public:
                 }
             }
 
-            // Synthesis.
             for (long k = 0; k <= fft_frame_size2; ++k) {
                 const double magn = syn_magn_[at(k)];
                 double tmp = syn_freq_[at(k)];
@@ -1447,13 +1380,11 @@ public:
                 fft_worksp_[at(2 * k)] = static_cast<float>(magn * std::cos(phase));
                 fft_worksp_[at(2 * k + 1)] = static_cast<float>(magn * std::sin(phase));
             }
-            // No negative frequencies.
             for (long k = fft_frame_size + 2; k < 2 * fft_frame_size; ++k) {
                 fft_worksp_[at(k)] = 0.;
             }
             smb_fft(fft_worksp_.data(), fft_frame_size, 1);
 
-            // Window and add to the output.
             for (long k = 0; k < fft_frame_size; ++k) {
                 output_accum_[at(k)] = static_cast<float>(
                     output_accum_[at(k)] + 2. * window_at(k) * fft_worksp_[at(2 * k)] /
@@ -1493,7 +1424,6 @@ constexpr std::array kPitchShift{
     Setting{"fft_size", Kind::Integer, 256, 4096, 2048, kFftSizeDoc},
 };
 
-// Approximate equality for floats.
 bool is_equal_approx(float a, float b) {
     constexpr float kCmpEpsilon = 0.00001F;
     if (a == b) {
@@ -1512,7 +1442,6 @@ public:
           left_(fft_size_), right_(fft_size_) {}
 
     void process(const Frame* src, Frame* dst, int frames) override {
-        // Skipped at 1, which would only blur the sound.
         if (is_equal_approx(pitch_scale_, 1.0F)) {
             std::copy_n(src, frames, dst);
             return;
@@ -1532,8 +1461,6 @@ private:
     SmbPitchShift right_;
 };
 
-// ---------------------------------------------------------------------------------------------
-// Spectrum analyzer, capture and record; their instances are in effects.hpp.
 
 constexpr std::array kSpectrumAnalyzer{
     number("buffer_length", 0.1, 4, 2, "Seconds of analyses kept; only the newest is read."),
@@ -1547,8 +1474,6 @@ constexpr std::array kCapture{
 
 constexpr std::array<std::string_view, 2> kRecordFormats{"8_bits", "16_bits"};
 
-// ---------------------------------------------------------------------------------------------
-// The table
 
 using Make = std::unique_ptr<EffectInstance> (*)(const Params&, MixContext&);
 
@@ -1572,7 +1497,7 @@ struct EffectType {
     std::string_view doc;
     std::span<const Setting> settings;
     Make make;
-    std::span<const double> bands; // equalizers
+    std::span<const double> bands;
 };
 
 const std::array<EffectType, 24> kTypes{{
@@ -1784,7 +1709,7 @@ json::Value type_schema(const EffectType& type) {
     return schema;
 }
 
-} // namespace
+}
 
 std::vector<std::string_view> effect_types() {
     std::vector<std::string_view> names;
@@ -1806,12 +1731,9 @@ json::Value effect_schema() {
     return schema;
 }
 
-// ---------------------------------------------------------------------------------------------
-// Spectrum analyzer
 
 SpectrumAnalyzerInstance::SpectrumAnalyzerInstance(int fft_size, int mix_rate)
     : fft_size_(fft_size), mix_rate_(static_cast<float>(mix_rate)),
-      // Two channels, twice the frames as frequencies, two floats per complex number.
       temporal_fft_(static_cast<std::size_t>(fft_size) * 8),
       magnitudes_(static_cast<std::size_t>(fft_size)) {}
 
@@ -1879,12 +1801,9 @@ Frame SpectrumAnalyzerInstance::magnitude_for_frequency_range(float from_hz, flo
     return out;
 }
 
-// ---------------------------------------------------------------------------------------------
-// Capture, with a ring buffer
 
 CaptureInstance::CaptureInstance(float buffer_length_seconds, int mix_rate) {
     const float target = static_cast<float>(mix_rate) * buffer_length_seconds;
-    // Math::nearest_shift: the bits the size needs.
     auto size = static_cast<std::uint32_t>(std::clamp(target, 1.0F, static_cast<float>(1 << 26)));
     int bits = 0;
     while (size > 0) {
@@ -1948,9 +1867,6 @@ void CaptureInstance::clear_buffer() {
     read_ = write_;
 }
 
-// ---------------------------------------------------------------------------------------------
-// Record. Frames are copied to the recording as mixing runs
-// on the game's thread, so they go straight in.
 
 void RecordInstance::process(const Frame* src, Frame* dst, int frames) {
     std::copy_n(src, frames, dst);
@@ -1973,7 +1889,6 @@ Sound RecordInstance::recording() const {
     sound.channels = 2;
     sound.frames = static_cast<std::int64_t>(frames_.size());
     sound.samples.reserve(frames_.size() * 2);
-    // As get_recording stores them, and as an imported .wav of that format plays.
     const float scale = format_ == Format::Bits8 ? 128.0F : 32768.0F;
     const auto quantize = [&](float sample) {
         return std::trunc(std::clamp(sample * scale, -scale, scale - 1.0F)) / scale;
@@ -2010,10 +1925,9 @@ Result<std::unique_ptr<EffectInstance>> make_effect(const EffectSlot& slot, MixC
     const Params params(slot.params, type.settings);
     std::unique_ptr<EffectInstance> made = type.make(params, context);
     if (type.name == "compressor") {
-        // A compressor reads its sidechain's same speaker pair.
         static_cast<Compressor&>(*made).set_current_channel(channel);
     }
     return made;
 }
 
-} // namespace slash::audio
+}

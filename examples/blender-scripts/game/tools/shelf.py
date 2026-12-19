@@ -1,6 +1,3 @@
-# A bookshelf: two sides, a back and evenly spaced boards, in meters, standing on the ground.
-# Run by SlashEngine's "blender" generator with params and seed; what it leaves in the scene is
-# the model.
 import bpy
 
 width = params["width"]
@@ -28,7 +25,6 @@ for i in range(boards):
     z = thick / 2 + i * (height - thick) / (boards - 1)
     parts.append(box(f"Board{i}", (width - 2 * thick, depth, thick), (0, 0, z)))
 
-# One object, named as the params say, so the game finds it by name.
 bpy.ops.object.select_all(action="DESELECT")
 for part in parts:
     part.select_set(True)

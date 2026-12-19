@@ -1,17 +1,13 @@
-// Turns a particle system into quads in the frame's vertex buffer, a thread a quad, six vertices
-// each as slash::render::Vertex2D lays them out (20 bytes): a particle's, or a segment of its
-// trail's ribbon. Its CPU twin is particle_vertices in src/particles.cpp; a change to one goes in
-// the other.
 
 #include "particles.hlsl"
 
 cbuffer Draw : UNIFORMS {
-    float4 transform_a; // ParticleDraw::transform[0..3]
-    float4 transform_b; // [4], [5], then the quad's size
+    float4 transform_a;
+    float4 transform_b;
     float4 modulate;
-    float4 look;  // remainder, hframes, vframes, anim_loop
-    uint4 counts; // amount, order, lifetime_split, the first vertex
-    uint4 trails; // particles a trail, subdivisions, trail_steps, step_delta's bits
+    float4 look;
+    uint4 counts;
+    uint4 trails;
 };
 
 StructuredBuffer<Particle> particles : READ_ONLY;
@@ -50,13 +46,11 @@ float2 transform_point(float2 p) {
                   (transform_a.y * p.x) + (transform_a.w * p.y) + transform_b.y);
 }
 
-// Bone b of the ribbon of the particle at index: the particle itself, then its copies.
 uint bone_index(uint index, uint b) {
     uint sections = trails.x - 1u;
     return b == 0u ? index : counts.x + (index * sections) + b - 1u;
 }
 
-// The first and last bone ring r blends, the same when it takes one.
 uint2 ring_bones(uint r) {
     uint sections = trails.x - 1u;
     uint b = r / trails.y;
@@ -120,8 +114,6 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
     float v1 = v0 + (1.0 / v);
     float2 half_size = transform_b.zw * 0.5;
     if (trails.x > 1u) {
-        // A segment of the trail ribbon, between rings segment and segment + 1, drawn while the
-        // particles it bends with are live: the copies run on after the head has gone.
         uint last = ring_bones(segment + 1u).y;
         for (uint b = ring_bones(segment).x; b <= last; ++b) {
             if ((particles[bone_index(index, b)].flags.x & (kParticleActive | kParticleTrailed)) ==
@@ -130,8 +122,6 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
                 return;
             }
         }
-        // The quad's two triangles, in a loop so the shader holds one copy of the vertex code:
-        // vertices 2, 4 and 5 are on the far ring, and 1, 3 and 4 on the right side.
         [loop]
         for (uint k = 0u; k < 6u; ++k) {
             bool right = ((0x1Au >> k) & 1u) != 0u;

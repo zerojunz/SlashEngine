@@ -1,12 +1,3 @@
-// UI containers, themes and the controls that draw boxes and textures: main.scene.json is an
-// inventory screen. A CenterBox keeps a PanelBox in the middle of the window; in it a VBoxContainer
-// stacks a title, a ProgressBar, a GridBox of item slots with Picture icons, a FlowBox of tags and
-// a hint. A NineSlice tooltip in the corner holds a MarginBox. ui/game.theme.json, the project's
-// theme, styles all of it.
-//
-// This program writes the two textures, checks the screen with ui.layout and ui.theme as an agent
-// would, changes the bar and the grid, catches a misspelled style override, then draws the screen
-// into a texture.
 
 #include "slash/canvas/canvas.hpp"
 #include "slash/command/builtin.hpp"
@@ -34,7 +25,6 @@ namespace json = slash::json;
 namespace render = slash::render;
 namespace world = slash::world;
 
-// Stops with the error if a call fails, so the output never hides one.
 void check(const slash::Result<void>& result) {
     if (!result) {
         std::fprintf(stderr, "%s\n", result.error().message.c_str());
@@ -51,8 +41,6 @@ void write_png(const std::string& path, const render::Image& image) {
     std::printf("wrote %s\n", path.c_str());
 }
 
-// Games ship their own images; this example draws its two so it has no binary file. The gem is
-// white, so each icon's self_modulate colors it.
 void write_textures() {
     render::Image gem{.width = 16, .height = 16, .pixels = {}};
     for (int y = 0; y < 16; ++y) {
@@ -68,7 +56,6 @@ void write_textures() {
     }
     write_png("ui/gem.png", gem);
 
-    // A frame with a 2-pixel border and cut corners, for a nine-patch with 6-pixel margins.
     render::Image frame{.width = 24, .height = 24, .pixels = {}};
     for (int y = 0; y < 24; ++y) {
         for (int x = 0; x < 24; ++x) {
@@ -86,7 +73,6 @@ void write_textures() {
     write_png("ui/frame.png", frame);
 }
 
-// Prints the call as an agent would make it, then the reply.
 json::Value call(command::Session& session, std::string_view name, std::string_view params) {
     const json::Value value = json::parse(params).value();
     std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -97,7 +83,7 @@ json::Value call(command::Session& session, std::string_view name, std::string_v
     return reply.value;
 }
 
-} // namespace
+}
 
 int main() {
     world::ComponentRegistry components;
@@ -111,33 +97,24 @@ int main() {
     write_textures();
     call(session, "scene.open", R"({"path": "main.scene.json"})");
 
-    // Where the containers put things. The center container keeps the frame in the middle of the
-    // 640x360 window, the grid is 4 slots of 64 wide with 6 between, centered in the box, and the
-    // tags wrap onto a second line.
     call(session, "ui.layout",
          R"({"ids": ["frame", "title", "health", "grid", "slot_0", "icon_0", "slot_7", "tags",)"
          R"( "tag_5", "hint", "tooltip_text"]})");
 
-    // Where a control's look comes from: the slot's panel from the theme's "Slot" variation, the
-    // title's size and color from "Header", the rest of its items from the default theme.
     call(session, "ui.theme", R"({"id": "slot_0", "items": ["styles"]})");
     call(session, "ui.theme", R"({"id": "title", "items": ["colors", "font_sizes"]})");
 
-    // The bar shows its value; the grid in one row widens the frame, which stays centered.
     call(session, "component.set",
          R"({"id": "health", "components": {"ProgressBar": {"value": 35}}})");
     call(session, "component.set", R"({"id": "grid", "components": {"GridBox": {"columns": 8}}})");
     call(session, "ui.layout", R"({"ids": ["frame", "health", "grid", "slot_7"]})");
 
-    // A style override its type doesn't have is reported, with the name it was probably meant to
-    // be.
     call(
         session, "component.set",
         R"({"id": "slot_1", "components": {"Widget": {"theme_override_styles": {"panal": {"background_color": [1, 0, 0, 1]}}}}})");
     call(session, "ui.layout", R"({"ids": ["slot_1"]})");
     call(session, "undo", "{}");
 
-    // Draw into a 640x360 texture: the style boxes, the icons and the nine-patch, then text.
     const auto device =
         render::create_device_or_null({.window = nullptr, .driver = "auto", .debug = false});
     canvas::CanvasRenderer renderer(*device, session.assets());

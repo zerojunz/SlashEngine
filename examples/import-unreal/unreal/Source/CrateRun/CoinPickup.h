@@ -4,7 +4,6 @@
 #include "GameFramework/Actor.h"
 #include "CoinPickup.generated.h"
 
-// A coin that spins in place and adds to the score when the player runs through it.
 UCLASS()
 class CRATERUN_API ACoinPickup : public AActor
 {

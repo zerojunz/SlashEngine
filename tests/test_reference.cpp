@@ -27,14 +27,12 @@ struct Spring {
 };
 SLASH_COMPONENT(Spring, stiffness, coils)
 
-} // namespace reftest
+}
 
 namespace {
 
 using namespace slash;
 
-// engine.describe's full reply from a session over the built-in components and commands, with
-// Spring described as describe_spring does.
 template <typename Describe>
 json::Value describe_with_spring(Describe describe_spring) {
     world::ComponentRegistry components;
@@ -64,13 +62,12 @@ bool contains(const std::string& text, std::string_view part) {
     return text.find(part) != std::string::npos;
 }
 
-} // namespace
+}
 
 TEST_CASE("the reference lists what has no description, nested struct members included") {
     const json::Value bare = describe_with_spring([](world::ComponentType& type) {
         type.describe("stiffness", {.doc = "How hard it pulls back.", .min = 0.0});
     });
-    // Every built-in component, field, command and param has a description; only Spring lacks.
     CHECK(command::undocumented(bare) ==
           std::vector<std::string>{"component Spring", "field Coil.turns", "field Spring.coils"});
 
@@ -97,7 +94,6 @@ TEST_CASE("the reference writes components, commands and systems as Markdown tab
     CHECK(contains(readme, "- [Components](components.md): "));
     CHECK(contains(readme, "`read`, `edit`, `run`"));
 
-    // A nested struct gets a section of its own, which its field links to.
     const std::string& components = page(pages, "components.md");
     CHECK(contains(components, "## Spring\n\nPulls what it holds back to where it was.\n"));
     CHECK(contains(components, "| `coils` | array of [Coil](#spring-coil) | `[]` | Its coils, "
@@ -116,6 +112,5 @@ TEST_CASE("the reference writes components, commands and systems as Markdown tab
     CHECK(contains(systems, "| -1000 | `input` | Applies the input events queued since the last "
                             "tick. |"));
 
-    // The same engine writes the same pages.
     CHECK(command::reference_pages(describe)[1].text == components);
 }

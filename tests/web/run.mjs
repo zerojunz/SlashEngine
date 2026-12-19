@@ -1,9 +1,3 @@
-// Runs the web build of the drawing tests in Node, with Dawn's WebGPU (the webgpu package) as the
-// browser's, so the WebGPU device draws on this machine's GPU: Mesa's software Vulkan in CI.
-//
-//   emcmake cmake -S . -B build/web -DSLASH_BUILD_TOOLS=OFF && cmake --build build/web
-//   npm ci --prefix tests/web
-//   node tests/web/run.mjs build/web/tests/slash_web_tests.js [doctest options]
 import { createHash } from "node:crypto";
 import http from "node:http";
 import { createRequire } from "node:module";
@@ -18,15 +12,11 @@ if (!script) {
 Object.assign(globalThis, globals);
 Object.defineProperty(globalThis.navigator, "gpu", { value: create([]), configurable: true });
 
-// Node ends when nothing is left to wait for, which a wait for the GPU that never ends leaves.
-// That is a failure, not a pass.
 process.on("beforeExit", () => {
   console.error("the tests stopped before they finished: a wait for the GPU never ended");
   process.exit(1);
 });
 
-// A WebSocket server that echoes each message, for the WebSocket test: it speaks the "echo"
-// subprotocol and answers a close with the same code and reason.
 function frame(opcode, payload) {
   const length = payload.length;
   const head = length < 126 ? Buffer.from([0x80 | opcode, length])
@@ -75,7 +65,6 @@ echo.unref();
 const start = createRequire(import.meta.url)(path.resolve(script));
 start({
   arguments: args,
-  // Emscripten's environment starts empty; the tests read whether CI expects a GPU from it.
   preRun: [
     (module) => {
       if (process.env.SLASH_EXPECT_GPU !== undefined) {

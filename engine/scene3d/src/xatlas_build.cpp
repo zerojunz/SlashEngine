@@ -1,14 +1,4 @@
 // Builds xatlas (MIT, https://github.com/jpcy/xatlas), the unwrapper for lightmap UVs,
-// and stb_rect_pack, which packs lightmap atlases, so that their charts and atlases are
-// the same on every platform: its sines, cosines and arc functions go
-// through the engine's own (slash::cos_sin and slash::atan2) rather than libm's, whose last bits
-// differ between platforms, and its one qsort, whose comparator never returns a negative number
-// and so sorts differently with each C library, through a stable merge sort that reads only
-// "greater than". It runs on one thread, so threads can't change the order charts are made in.
-// stb_rect_pack sorts rectangles by height and width with qsort too, which leaves equal ones in
-// whatever order the C library does; the same stable sort keeps them in the order given.
-//
-// Every header xatlas.cpp includes comes first, so the names below are swapped only in its code.
 #include <algorithm>
 #include <atomic>
 #include <cassert>
@@ -55,8 +45,6 @@ float xatlas_acos(float x) {
     return slash::atan2(std::sqrt((1.0F - x) * (1.0F + x)), x);
 }
 
-// qsort's arguments, sorted stably: an element moves before an earlier one only if compare says
-// the earlier one is greater.
 void xatlas_sort(void* base, std::size_t count, std::size_t size,
                  int (*compare)(const void*, const void*)) {
     auto* bytes = static_cast<unsigned char*>(base);
@@ -80,7 +68,7 @@ void xatlas_sort(void* base, std::size_t count, std::size_t size,
     }
 }
 
-} // namespace
+}
 
 // NOLINTBEGIN
 #define XA_MULTITHREADED 0

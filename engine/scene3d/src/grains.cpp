@@ -1,4 +1,3 @@
-// Grains drawn as discs facing the camera (slash/scene3d/grains.hpp).
 #include "slash/scene3d/grains.hpp"
 
 #include "small_helpers.hpp"
@@ -35,7 +34,7 @@ Vec3f unit3(Vec3f v, Vec3f fallback) {
 
 using detail::bytes_of;
 
-} // namespace
+}
 
 void grain_quads(const world::GrainsRecipe& recipe, const world::Grains& grains, Vec3f right,
                  Vec3f up, Vec3f shift, std::vector<render::Vertex3D>& vertices,
@@ -65,7 +64,6 @@ void grain_quads(const world::GrainsRecipe& recipe, const world::Grains& grains,
             render::Vertex3D vertex;
             const Vec3f at = middle + (right * (cx * half)) + (up * (cy * half));
             vertex.position = {at.x, at.y, at.z};
-            // A bulge: out along the corner as much as toward the viewer.
             const Vec3f normal = unit3(facing + (((right * cx) + (up * cy)) * 0.7F), facing);
             vertex.normal = {normal.x, normal.y, normal.z};
             vertex.tangent = {right.x, right.y, right.z, 1.0F};
@@ -85,7 +83,6 @@ void grain_quads(const world::GrainsRecipe& recipe, const world::Grains& grains,
         const Vec3f along = strand.b - strand.a;
         const Vec3f side = unit3(cross3(along, facing), right) * (strand.width * 0.5F);
         const auto first = static_cast<std::uint32_t>(vertices.size());
-        // The disc's solid middle, so the whole strip is opaque.
         for (const Vec3f& at :
              {strand.a - side, strand.a + side, strand.b + side, strand.b - side}) {
             render::Vertex3D vertex;
@@ -108,8 +105,6 @@ void grain_surface(const world::GrainsRecipe& recipe, const world::Grains& grain
     if (grains.size() == 0) {
         return;
     }
-    // Each grain's bump: (1 - d^2 / reach^2)^3 out to reach; the surface where the sum is what a
-    // lone grain's is 1.3 radii out.
     const float reach = recipe.radius * 2.5F;
     const float reach2 = reach * reach;
     const auto bump = [&](float d2) {
@@ -127,7 +122,6 @@ void grain_surface(const world::GrainsRecipe& recipe, const world::Grains& grain
     const Vec3f margin{reach + cell, reach + cell, reach + cell};
     low = low - margin;
     high = high + margin;
-    // At most 96 cells along each side; past it, cells grow.
     const float widest = std::max({high.x - low.x, high.y - low.y, high.z - low.z});
     cell = std::max(cell, widest / 96.0F);
     const auto cells = [&](float extent) {
@@ -176,7 +170,6 @@ void grain_surface(const world::GrainsRecipe& recipe, const world::Grains& grain
         colors[i] = bytes_of(world::grain_color(recipe, grains, i));
     }
     const bool textured = grains.uv.size() == grains.size();
-    // A corner in each cell the surface passes through, where the edges it crosses average.
     constexpr std::array<std::array<int, 3>, 8> kCube{
         {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0}, {0, 0, 1}, {1, 0, 1}, {0, 1, 1}, {1, 1, 1}}};
     constexpr std::array<std::array<std::size_t, 2>, 12> kEdges{{{0, 1},
@@ -224,7 +217,6 @@ void grain_surface(const world::GrainsRecipe& recipe, const world::Grains& grain
                     ++crossed;
                 }
                 const Vec3f local = sum * (1.0F / static_cast<float>(crossed));
-                // The trilinear field's slope there: the surface's normal points down it.
                 Vec3f slope;
                 for (std::size_t k = 0; k < 8; ++k) {
                     const float wx = kCube[k][0] == 1 ? local.x : 1.0F - local.x;
@@ -240,7 +232,6 @@ void grain_surface(const world::GrainsRecipe& recipe, const world::Grains& grain
                 const Vec3f place{low.x + ((static_cast<float>(x) + local.x) * cell),
                                   low.y + ((static_cast<float>(y) + local.y) * cell),
                                   low.z + ((static_cast<float>(z) + local.z) * cell)};
-                // The grain nearest it, of those nearest its cell's corners.
                 std::uint32_t grain = owner[at[0]];
                 float best = 3.0e38F;
                 for (std::size_t k = 0; k < 8; ++k) {
@@ -268,8 +259,6 @@ void grain_surface(const world::GrainsRecipe& recipe, const world::Grains& grain
             }
         }
     }
-    // A quad across each edge the surface crosses, joining the four cells round it, wound
-    // clockwise seen from outside.
     const auto quad = [&](std::array<std::size_t, 4> around, Vec3f out) {
         std::array<std::uint32_t, 4> q{};
         for (std::size_t k = 0; k < 4; ++k) {
@@ -351,7 +340,6 @@ world::GrainsVolume grains_volume(const Model& model) {
 }
 
 void install_grains_colliders(world::World& world, SdfLoader sdfs) {
-    // Each SDF texture cut into its slices once, again when its file changes.
     struct CutSdf {
         std::shared_ptr<const render::Gray16> texture;
         std::shared_ptr<const render::ParticleSdf3D> sdf;
@@ -404,7 +392,7 @@ void install_grains_colliders(world::World& world, SdfLoader sdfs) {
             }
             for (const auto [entity, c] : ecs.view<const world::ParticleColliderSdf3D>().each()) {
                 if (c.texture.empty() || !sdfs) {
-                    continue; // not baked yet: nothing to collide with
+                    continue;
                 }
                 auto texture = sdfs(c.texture);
                 if (!texture) {
@@ -520,4 +508,4 @@ void install_grains_solver(world::World& world, render::RenderDevice& device) {
                              });
 }
 
-} // namespace slash::scene3d
+}

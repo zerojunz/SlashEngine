@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/scene3d/occlusion.hpp"
 
 #include "geometry.hpp"
@@ -36,17 +35,13 @@ using detail::normalized;
 using detail::opaque;
 
 constexpr float kPi = std::numbers::pi_v<float>;
-// SphereOccluder3D's RINGS and RADIAL_SEGMENTS.
 constexpr int kRings = 7;
 constexpr int kRadialSegments = 7;
-// HZBuffer::_is_occluded's max_samples.
 constexpr int kMaxSamples = 512;
-// Frames a mesh seen stays shown with jitter, as HZBuffer::is_occluded's timeout.
 constexpr std::uint64_t kOcclusionTimeout = 9;
 
 static_assert(sizeof(Vec3f) == 3 * sizeof(float), "meshoptimizer reads points as three floats");
 
-// The CLAMP macro, which compares as written.
 template <typename T>
 T clamp(T value, T low, T high) {
     if (value < low) {
@@ -55,7 +50,6 @@ T clamp(T value, T low, T high) {
     return value > high ? high : value;
 }
 
-// The MIN and MAX macros, which keep the second of a NaN pair.
 float min_of(float a, float b) {
     return a < b ? a : b;
 }
@@ -63,13 +57,11 @@ float max_of(float a, float b) {
     return a > b ? a : b;
 }
 
-// Where texel x, y of a level width texels across is.
 std::size_t texel(int x, int y, int width) {
     return (static_cast<std::size_t>(y) * static_cast<std::size_t>(width)) +
            static_cast<std::size_t>(x);
 }
 
-// Triangulate::get_area.
 float area(const std::vector<Vec2>& contour) {
     const auto n = static_cast<int>(contour.size());
     float a = 0.0F;
@@ -81,8 +73,6 @@ float area(const std::vector<Vec2>& contour) {
     return a * 0.5F;
 }
 
-// Math::ceil(Math::log2(size)) for the level a box's rectangle starts its search at, worked out
-// exactly: the smallest power of two at least size, as an exponent; 0 or below for sizes up to 1.
 int ceil_log2(float size) {
     if (!(size > 1.0F)) {
         return 0;
@@ -95,7 +85,6 @@ int ceil_log2(float size) {
     return mantissa == 0.5F ? exponent - 1 : exponent;
 }
 
-// A point through a column-major projection, divided by its w, as Projection::xform.
 Vec3 project(const std::array<float, 16>& m, Vec3 v) {
     const float x = (m[0] * v.x) + (m[4] * v.y) + (m[8] * v.z) + m[12];
     const float y = (m[1] * v.x) + (m[5] * v.y) + (m[9] * v.z) + m[13];
@@ -108,8 +97,6 @@ Bounds empty_bounds() {
     return {.min = {FLT_MAX, FLT_MAX, FLT_MAX}, .max = {-FLT_MAX, -FLT_MAX, -FLT_MAX}};
 }
 
-// Where a ray enters and leaves a box, from near to far: false when it misses. A ray along a
-// box's face counts as inside it.
 bool crosses(const Bounds& box, Vec3 origin, Vec3 dir, float near, float far) {
     float enter = near;
     float leave = far;
@@ -129,7 +116,6 @@ bool crosses(const Bounds& box, Vec3 origin, Vec3 dir, float near, float far) {
         if (t0 > t1) {
             std::swap(t0, t1);
         }
-        // A little slack, so a ray grazing an edge still visits the triangles there.
         const float slack = 1.0e-5F * std::max(1.0F, std::abs(t1));
         enter = std::max(enter, t0 - slack);
         leave = std::min(leave, t1 + slack);
@@ -140,8 +126,6 @@ bool crosses(const Bounds& box, Vec3 origin, Vec3 dir, float near, float far) {
     return true;
 }
 
-// How far along the ray a triangle is (Möller and Trumbore's test, from either side), or a
-// negative distance when it misses.
 float hit(const std::array<Vec3, 3>& triangle, Vec3 origin, Vec3 dir) {
     const Vec3 e1 = triangle[1] - triangle[0];
     const Vec3 e2 = triangle[2] - triangle[0];
@@ -164,7 +148,6 @@ float hit(const std::array<Vec3, 3>& triangle, Vec3 origin, Vec3 dir) {
     return dot(e2, q) * inverse;
 }
 
-// SurfaceTool::TriangleHasher.
 std::uint32_t triangle_hash(const int* triangle) {
     std::array<int, 3> t{triangle[0], triangle[1], triangle[2]};
     std::ranges::sort(t);
@@ -180,9 +163,6 @@ bool same_triangle(const int* a, const int* b) {
     return l == r;
 }
 
-// Points repeated exactly merge, then triangles with a repeated
-// corner and triangles seen before go. The triangles seen are kept where they were
-// first found, which later ones may have moved over, and compared as they are when looked up.
 void strip(std::vector<Vec3>& vertices, std::vector<int>& indices) {
     std::vector<unsigned int> remap(vertices.size());
     std::vector<unsigned int> unsigned_indices(indices.begin(), indices.end());
@@ -222,8 +202,6 @@ void strip(std::vector<Vec3>& vertices, std::vector<int>& indices) {
     indices.resize(kept * 3);
 }
 
-// OccluderInstance3D::_bake_surface: a surface's points placed by transform, simplified, stripped
-// and added to out.
 void bake_surface(const world::Affine3D& transform, const std::vector<render::Vertex3D>& source,
                   const std::vector<std::uint32_t>& source_indices, float simplification,
                   OccluderMesh& out) {
@@ -257,18 +235,16 @@ void bake_surface(const world::Affine3D& transform, const std::vector<render::Ve
     }
 }
 
-} // namespace
+}
 
 Result<OccluderMesh> occluder_mesh(const world::Occluder3D& occluder) {
     OccluderMesh out;
     if (occluder.shape == "quad") {
-        // QuadOccluder3D::_update_arrays.
         const float x = occluder.size.x / 2.0F;
         const float y = occluder.size.y / 2.0F;
         out.vertices = {{-x, -y, 0.0F}, {-x, y, 0.0F}, {x, y, 0.0F}, {x, -y, 0.0F}};
         out.indices = {0, 1, 2, 0, 2, 3};
     } else if (occluder.shape == "box") {
-        // BoxOccluder3D::_update_arrays.
         const float x = occluder.size.x / 2.0F;
         const float y = occluder.size.y / 2.0F;
         const float z = occluder.size.z / 2.0F;
@@ -277,7 +253,6 @@ Result<OccluderMesh> occluder_mesh(const world::Occluder3D& occluder) {
         out.indices = {0, 1, 2, 2, 3, 0, 1, 5, 6, 6, 2, 1, 7, 6, 5, 5, 4, 7,
                        4, 0, 3, 3, 7, 4, 4, 5, 1, 1, 0, 4, 3, 2, 6, 6, 7, 3};
     } else if (occluder.shape == "sphere") {
-        // SphereOccluder3D::_update_arrays.
         int current_row = 0;
         int previous_row = 0;
         int point = 0;
@@ -300,7 +275,6 @@ Result<OccluderMesh> occluder_mesh(const world::Occluder3D& occluder) {
             current_row = point;
         }
     } else if (occluder.shape == "polygon") {
-        // PolygonOccluder3D::_update_arrays: wound clockwise, then cut into triangles.
         if (occluder.polygon.size() < 3) {
             return out;
         }
@@ -390,8 +364,6 @@ void OccluderScene::build(std::vector<std::array<Vec3, 3>> triangles) {
     if (triangles_.empty()) {
         return;
     }
-    // Triangles sorted by their middles, each node a run of them: the order is by value and then
-    // by place, so the hierarchy is the same everywhere.
     std::vector<std::pair<Vec3, std::uint32_t>> middles;
     middles.reserve(triangles_.size());
     for (std::size_t i = 0; i < triangles_.size(); ++i) {
@@ -400,7 +372,6 @@ void OccluderScene::build(std::vector<std::array<Vec3, 3>> triangles) {
     }
     std::vector<std::array<Vec3, 3>> ordered;
     ordered.reserve(triangles_.size());
-    // Built depth first: a node's first child follows it, its second is at its first.
     struct Pending {
         std::uint32_t node;
         std::uint32_t first;
@@ -487,7 +458,6 @@ std::array<int, 2> OcclusionBuffer::size_for(int width, int height, int rays_per
     if (width <= 0 || height <= 0) {
         return {0, 0};
     }
-    // RendererViewport::_draw_3d.
     const float aspect = static_cast<float>(width) / static_cast<float>(height);
     int max_size = rays_per_thread * kOcclusionThreads;
     const int viewport_size = width * height;
@@ -505,7 +475,6 @@ void OcclusionBuffer::resize(int width, int height) {
     if (!sizes_.empty() && sizes_[0] == std::array<int, 2>{width, height}) {
         return;
     }
-    // HZBuffer::resize: levels down to one texel, and one more for a buffer of one texel.
     std::size_t count = 0;
     int w = width;
     int h = height;
@@ -546,13 +515,11 @@ void OcclusionBuffer::update(const OccluderScene& scene, const OcclusionCamera& 
     }
     const int width = sizes_[0][0];
     const int height = sizes_[0][1];
-    // _get_viewport_rect: the near plane's rectangle, symmetric about the view's middle.
     const std::array<float, 16>& m = camera.projection;
     const float scale = camera.orthogonal ? 1.0F : camera.near;
     const Vec2 half{scale / m[0], scale / m[5]};
     Vec2 bottom_left{-half.x, -half.y};
     if (jitter) {
-        // RaycastOcclusionCull::_get_jitter.
         static constexpr std::array<Vec2, 9> kJitter{
             Vec2{0.0F, 0.0F},  Vec2{-1.0F, -1.0F}, Vec2{1.0F, -1.0F},
             Vec2{-1.0F, 1.0F}, Vec2{1.0F, 1.0F},   Vec2{-0.5F, -0.5F},
@@ -561,7 +528,6 @@ void OcclusionBuffer::update(const OccluderScene& scene, const OcclusionCamera& 
         bottom_left.x += j.x * (half.x / static_cast<float>(width)) * 0.66F;
         bottom_left.y += j.y * (half.y / static_cast<float>(height)) * 0.66F;
     }
-    // RaycastHZBuffer::update_camera_rays and _generate_camera_rays.
     const float z_near = camera.near;
     const float z_far = camera.far * 1.05F;
     const Vec3 camera_position = camera.transform.origin;
@@ -592,7 +558,6 @@ void OcclusionBuffer::update(const OccluderScene& scene, const OcclusionCamera& 
             base[texel(x, y, width)] = scene.cast(origin, dir, near, z_far);
         }
     }
-    // HZBuffer::update_mips: each texel the farthest of the two to three by two to three under it.
     for (std::size_t level = 1; level < levels_.size(); ++level) {
         const int pw = sizes_[level - 1][0];
         const int ph = sizes_[level - 1][1];
@@ -633,7 +598,6 @@ bool OcclusionBuffer::hidden(const Bounds& box) const {
     if (sizes_.empty()) {
         return false;
     }
-    // HZBuffer::_is_occluded.
     const Vec3 camera_position = camera_.transform.origin;
     const Vec3 closest{clamp(camera_position.x, box.min.x, box.max.x),
                        clamp(camera_position.y, box.min.y, box.max.y),
@@ -735,7 +699,6 @@ OccluderMesh bake_occluder(const world::World& world, entt::entity occluder,
     const world::Affine3D to_local = tree.global(occluder).inverse();
     const float simplification = component->bake_simplification_distance;
     const std::string field = "/components/Model3D/mesh";
-    // OccluderInstance3D::_bake_node, over every Model3D in the world.
     for (const entt::entity entity : made<world::Model3D>(world)) {
         const auto& instance = ecs.get<const world::Model3D>(entity);
         if (!tree.visible(entity) || (instance.layers & component->bake_mask) == 0) {
@@ -775,7 +738,6 @@ OccluderMesh bake_occluder(const world::World& world, entt::entity occluder,
         for (const ModelPart& part : model.parts) {
             const world::Affine3D part_place = place * part.transform;
             for (const ModelSurface& surface : model.meshes.at(part.mesh).surfaces) {
-                // Its active material: the entity's override, else the surface's.
                 const world::Surface3D* material = override_material;
                 if (material == nullptr && surface.material >= 0 &&
                     static_cast<std::size_t>(surface.material) < model.materials.size()) {
@@ -792,4 +754,4 @@ OccluderMesh bake_occluder(const world::World& world, entt::entity occluder,
     return out;
 }
 
-} // namespace slash::scene3d
+}

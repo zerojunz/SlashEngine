@@ -1,4 +1,3 @@
-# A boulder of 960 triangles: a sphere of radius 0.5 with bumps, its normals smoothed.
 mtllib boulder.mtl
 o Boulder
 usemtl Stone

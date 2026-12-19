@@ -31,7 +31,7 @@ struct Charge {
 };
 SLASH_COMPONENT(Charge, value)
 
-} // namespace stage_test
+}
 
 namespace memory_test {
 
@@ -42,7 +42,7 @@ struct Bag {
 };
 SLASH_COMPONENT(Bag, items, counts, label)
 
-} // namespace memory_test
+}
 
 TEST_CASE("entities are created and found by stable ID") {
     const ComponentRegistry registry;
@@ -119,7 +119,7 @@ TEST_CASE("systems run in the order they were added, once per step") {
         calls.push_back("input " + std::to_string(w.tick()) + " " + std::to_string(dt));
     });
     world.add_system("physics",
-                     [&](World& /*w*/, double /*dt*/) { calls.emplace_back("physics"); });
+                     [&](World& , double ) { calls.emplace_back("physics"); });
     world.step(0.5);
     world.step(0.5);
     CHECK(world.tick() == 2);
@@ -133,7 +133,7 @@ TEST_CASE("systems run in order of priority, then in the order they were added")
     World world(registry);
     std::vector<std::string> calls;
     const auto record = [&](std::string name) {
-        return [&calls, name](World& /*w*/, double /*dt*/) { calls.push_back(name); };
+        return [&calls, name](World& , double ) { calls.push_back(name); };
     };
     world.add_system("render", record("render"), {.doc = "Draws.", .priority = 100});
     world.add_system("movement", record("movement"));
@@ -156,7 +156,7 @@ TEST_CASE("systems see each event once, at the tick after it came, whatever thei
     std::vector<std::string> early;
     std::vector<std::string> late;
     const auto record = [](std::vector<std::string>& seen) {
-        return [&seen](World& w, double /*dt*/) {
+        return [&seen](World& w, double ) {
             for (const slash::world::Event& event : w.events()) {
                 seen.push_back(std::to_string(w.tick()) + " " + event.kind + " " + event.id + " " +
                                std::to_string(event.tick));
@@ -164,13 +164,12 @@ TEST_CASE("systems see each event once, at the tick after it came, whatever thei
         };
     };
     world.add_system("early", record(early), {.priority = -10});
-    world.add_system("emitter", [](World& w, double /*dt*/) {
+    world.add_system("emitter", [](World& w, double ) {
         if (w.tick() == 1) {
             w.emit("hit", "coin", slash::json::Value(slash::json::Object{{"damage", 2}}));
         }
     });
     world.add_system("late", record(late), {.priority = 10});
-    // Events between ticks, such as a loaded scene's entities, come at the next tick.
     REQUIRE(world.create("coin").ok());
     world.step(0.5);
     world.step(0.5);
@@ -183,7 +182,6 @@ TEST_CASE("systems see each event once, at the tick after it came, whatever thei
     CHECK(early == expected);
     CHECK(late == expected);
 
-    // A rolled back command's events don't come; reset_state forgets them all.
     World::EventQueues before = world.event_queues();
     world.destroy(world.find("coin"));
     world.set_event_queues(std::move(before));
@@ -199,8 +197,8 @@ TEST_CASE("reset_state forgets what systems keep, and the step listener hears ea
     const ComponentRegistry registry;
     World world(registry);
     int counted = 0;
-    world.add_system("count", [&](World& w, double /*dt*/) { counted += w.stepping() ? 1 : 100; });
-    world.add_reset([&](World& /*w*/) { counted = 0; });
+    world.add_system("count", [&](World& w, double ) { counted += w.stepping() ? 1 : 100; });
+    world.add_reset([&](World& ) { counted = 0; });
     std::vector<std::string> heard;
     world.set_step_listener([&](World& w, double dt) {
         heard.push_back(std::to_string(w.tick()) + " " + std::to_string(dt) +
@@ -212,7 +210,6 @@ TEST_CASE("reset_state forgets what systems keep, and the step listener hears ea
     CHECK(counted == 2);
     CHECK(heard == std::vector<std::string>{"0 0.500000", "1 0.250000"});
 
-    // The entities and the tick stay.
     world.reset_state();
     CHECK(counted == 0);
     CHECK(world.size() == 1);
@@ -227,35 +224,32 @@ TEST_CASE("deferred calls run after the system that made them, and at once outsi
     const ComponentRegistry registry;
     World world(registry);
     std::vector<std::string> calls;
-    world.add_system("first", [&](World& w, double /*dt*/) {
+    world.add_system("first", [&](World& w, double ) {
         w.defer([&](World& later) {
             calls.push_back("deferred " + std::to_string(later.size()));
-            later.defer([&](World& /*again*/) { calls.emplace_back("deferred again"); });
+            later.defer([&](World& ) { calls.emplace_back("deferred again"); });
             REQUIRE(later.create("made").ok());
         });
         calls.emplace_back("first");
     });
-    world.add_system("second", [&](World& w, double /*dt*/) {
+    world.add_system("second", [&](World& w, double ) {
         calls.push_back("second " + std::to_string(w.size()));
     });
     world.step(0.5);
     CHECK(calls == std::vector<std::string>{"first", "deferred 0", "deferred again", "second 1"});
-    world.defer([&](World& /*w*/) { calls.emplace_back("now"); });
+    world.defer([&](World& ) { calls.emplace_back("now"); });
     CHECK(calls.back() == "now");
 }
 
 TEST_CASE("threaded systems next to each other share a stage unless they clash") {
     const ComponentRegistry registry;
     World world(registry);
-    const auto none = [](World& /*w*/, double /*dt*/) {};
+    const auto none = [](World& , double ) {};
     world.add_system("a", none,
                      {.priority = 1, .threaded = true, .reads = {"Heat"}, .writes = {"Charge"}});
-    // Reading what another reads is no clash.
     world.add_system("b", none, {.priority = 2, .threaded = true, .reads = {"Heat"}});
-    // a writes what c reads.
     world.add_system("c", none, {.priority = 3, .threaded = true, .reads = {"Charge"}});
     world.add_system("d", none, {.priority = 4});
-    // A system that isn't threaded runs alone, so e starts a stage; f writes other state.
     world.add_system("e", none, {.priority = 5, .threaded = true, .writes = {"Heat"}});
     world.add_system("f", none, {.priority = 6, .threaded = true, .writes = {"assets"}});
     std::vector<std::string> stages;
@@ -272,8 +266,6 @@ TEST_CASE("threaded systems next to each other share a stage unless they clash")
 
 namespace {
 
-// Ticks of threaded work that writes components, emits events and makes an entity, as one
-// line per event and the components after.
 std::vector<std::string> run_threaded(int threads) {
     ComponentRegistry registry;
     registry.add<stage_test::Heat>();
@@ -292,7 +284,7 @@ std::vector<std::string> run_threaded(int threads) {
         world.ecs().emplace<stage_test::Charge>(entity);
     }
     world.add_system("warm",
-                     [](World& w, double /*dt*/) {
+                     [](World& w, double ) {
                          for (auto [entity, heat] : w.ecs().view<stage_test::Heat>().each()) {
                              heat.value += 1.5F;
                              if (heat.value > 25.0F && heat.value <= 26.5F) {
@@ -305,7 +297,7 @@ std::vector<std::string> run_threaded(int threads) {
                      },
                      {.threaded = true, .writes = {"Heat"}});
     world.add_system("charge",
-                     [](World& w, double /*dt*/) {
+                     [](World& w, double ) {
                          auto view = w.ecs().view<stage_test::Charge>();
                          const std::vector<entt::entity> entities(view.begin(), view.end());
                          w.pool().parallel_for(entities.size(), [&](std::size_t i) {
@@ -315,7 +307,7 @@ std::vector<std::string> run_threaded(int threads) {
                          w.emit("charged");
                      },
                      {.threaded = true, .writes = {"Charge"}});
-    world.add_system("count", [&lines](World& w, double /*dt*/) {
+    world.add_system("count", [&lines](World& w, double ) {
         lines.push_back(std::to_string(w.tick()) + " count " + std::to_string(w.size()));
     });
     for (int i = 0; i < 5; ++i) {
@@ -329,14 +321,12 @@ std::vector<std::string> run_threaded(int threads) {
     return lines;
 }
 
-} // namespace
+}
 
 TEST_CASE("threaded systems run the same ticks with any number of threads") {
     const std::vector<std::string> alone = run_threaded(0);
     CHECK(run_threaded(1) == alone);
     CHECK(run_threaded(3) == alone);
-    // A stage's events and deferred calls go out in system order once it is done: warm's, then
-    // the entity it made, then charge's.
     const auto spark = std::ranges::find(alone, "4 entity.created spark");
     REQUIRE(spark - alone.begin() >= 2);
     REQUIRE(alone.end() - spark >= 3);
@@ -347,7 +337,6 @@ TEST_CASE("threaded systems run the same ticks with any number of threads") {
 
 namespace {
 
-// Keeps the thread busy for at least this long.
 void spin(std::chrono::microseconds duration) {
     const auto until = std::chrono::steady_clock::now() + duration;
     while (std::chrono::steady_clock::now() < until) {
@@ -361,7 +350,7 @@ const slash::world::SystemInfo& system_named(const std::vector<slash::world::Sys
     return *found;
 }
 
-} // namespace
+}
 
 TEST_CASE("the world times each tick and system over the last 120 ticks") {
     const ComponentRegistry registry;
@@ -369,23 +358,21 @@ TEST_CASE("the world times each tick and system over the last 120 ticks") {
     World world(registry);
     world.set_pool(pool);
     CHECK(world.tick_timing().avg_ms == 0.0);
-    // Slow for the first ten ticks, then quick: the window keeps only the last 120.
-    world.add_system("burst", [](World& w, double /*dt*/) {
+    world.add_system("burst", [](World& w, double ) {
         if (w.tick() < 10) {
             spin(std::chrono::milliseconds(20));
         }
     });
     world.add_system("busy",
-                     [](World& /*w*/, double /*dt*/) { spin(std::chrono::microseconds(300)); },
+                     [](World& , double ) { spin(std::chrono::microseconds(300)); },
                      {.priority = 1});
-    // Threaded systems are timed on the threads that run them, with what they defer.
     world.add_system("left",
-                     [](World& w, double /*dt*/) {
+                     [](World& w, double ) {
                          spin(std::chrono::microseconds(200));
-                         w.defer([](World& /*later*/) { spin(std::chrono::microseconds(200)); });
+                         w.defer([](World& ) { spin(std::chrono::microseconds(200)); });
                      },
                      {.priority = 2, .threaded = true, .writes = {"left"}});
-    world.add_system("right", [](World& /*w*/, double /*dt*/) {},
+    world.add_system("right", [](World& , double ) {},
                      {.priority = 2, .threaded = true, .writes = {"right"}});
     CHECK(system_named(world.systems(), "busy").timing.max_ms == 0.0);
 
@@ -399,7 +386,6 @@ TEST_CASE("the world times each tick and system over the last 120 ticks") {
     }
     const std::vector<slash::world::SystemInfo> systems = world.systems();
     const slash::world::Timing burst = system_named(systems, "burst").timing;
-    // The spikes have aged out: what is left (empty ticks) is below them, with no wall-clock limit.
     CHECK(burst.max_ms < burst_max);
     const slash::world::Timing busy = system_named(systems, "busy").timing;
     CHECK(busy.last_ms >= 0.3);
@@ -421,7 +407,7 @@ const slash::world::MemoryPart* part_named(const std::vector<slash::world::Memor
     return found != parts.end() ? &*found : nullptr;
 }
 
-} // namespace
+}
 
 TEST_CASE("heap_bytes counts what values hold beyond their own size") {
     using slash::world::heap_bytes;
@@ -431,7 +417,6 @@ TEST_CASE("heap_bytes counts what values hold beyond their own size") {
     std::vector<int> numbers;
     numbers.reserve(50);
     CHECK(heap_bytes(numbers) == numbers.capacity() * sizeof(int));
-    // Each long string's buffer, on top of the vector's.
     const std::vector<std::string> strings(3, long_text);
     CHECK(heap_bytes(strings) >= (strings.capacity() * sizeof(std::string)) + (3 * 100));
     const memory_test::Bag bag{.items = strings, .counts = {{"apples", 2}}, .label = long_text};
@@ -473,7 +458,6 @@ TEST_CASE("the world reports what it holds in memory, the largest part first") {
     CHECK(components->counts.at("types") == 3);
     CHECK(components->counts.at("components") == 111);
     REQUIRE(components->items.size() == 3);
-    // The largest first: each bag holds four strings of 200 characters.
     const slash::world::MemoryItem& bags = components->items.front();
     CHECK(bags.name == "Bag");
     CHECK(bags.count == 100);
@@ -485,17 +469,15 @@ TEST_CASE("the world reports what it holds in memory, the largest part first") {
     }
     CHECK(components->bytes == sum);
 
-    // A bag that grows shows in its type's bytes.
     const std::uint64_t before = bags.bytes;
     world.ecs().get<memory_test::Bag>(world.find("bag1")).items.assign(1000, long_text);
     parts = world.memory();
     CHECK(part_named(parts, "components")->items.front().bytes >= before + (996 * 200));
 
-    // A source adds a part under its name, replaced by a source of the same name.
-    world.add_memory_source("cache", [](const World& /*world*/) {
+    world.add_memory_source("cache", [](const World& ) {
         return slash::world::MemoryPart{"ignored", std::uint64_t{1} << 40, {{"entries", 3}}, {}};
     });
-    world.add_memory_source("small", [](const World& /*world*/) {
+    world.add_memory_source("small", [](const World& ) {
         return slash::world::MemoryPart{"small", 1, {}, {{"a", 1, 1}, {"b", 9, 1}}};
     });
     parts = world.memory();
@@ -504,9 +486,8 @@ TEST_CASE("the world reports what it holds in memory, the largest part first") {
     for (std::size_t i = 1; i < parts.size(); ++i) {
         CHECK(parts[i].bytes <= parts[i - 1].bytes);
     }
-    // Items come largest first too.
     CHECK(part_named(parts, "small")->items.front().name == "b");
-    world.add_memory_source("cache", [](const World& /*world*/) {
+    world.add_memory_source("cache", [](const World& ) {
         return slash::world::MemoryPart{"cache", 2, {}, {}};
     });
     parts = world.memory();

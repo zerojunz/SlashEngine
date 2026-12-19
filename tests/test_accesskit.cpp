@@ -28,8 +28,6 @@
 #include <utility>
 #include <vector>
 
-// The screen reader backend: the controls' accessibility tree as AccessKit's nodes, the updates
-// that send what changed, and screen readers' requests run on the controls.
 
 namespace accessibility = slash::accessibility;
 namespace command = slash::command;
@@ -75,7 +73,6 @@ struct Session {
     }
 };
 
-// A pause menu: a title, a button, a check box and a slider the title labels, in a box.
 void make_menu(Session& s) {
     s.ok("batch", R"({"commands": [
         {"command": "entity.create", "params": {"id": "title", "components": {
@@ -104,7 +101,7 @@ const accessibility::Node& node_of(const accessibility::Snapshot& snapshot, std:
     return found->second;
 }
 
-} // namespace
+}
 
 TEST_CASE("Accessibility node IDs name controls, menus and items, never the window") {
     const auto entity = static_cast<entt::entity>(41);
@@ -128,7 +125,6 @@ TEST_CASE("A snapshot is the window and the controls' tree as AccessKit gets it"
     Session s;
     make_menu(s);
     s.ok("ui.accessibility_action", R"({"id": "music", "action": "focus"})");
-    // On a display of twice the density, bounds are in its pixels.
     const accessibility::Snapshot snapshot = accessibility::snapshot(s.world(), "Pause", 2.0);
     REQUIRE(snapshot.nodes.size() == 6);
     const auto& [window_id, window] = snapshot.nodes[0];
@@ -147,7 +143,6 @@ TEST_CASE("A snapshot is the window and the controls' tree as AccessKit gets it"
     CHECK(title.value == "Paused");
     REQUIRE(title.bounds.has_value());
     CHECK(*title.bounds == std::array<double, 4>{0.0, 0.0, 200.0, 44.0});
-    // Every control takes the common actions, then its own.
     const accessibility::Node& resume = node_of(snapshot, s.id("resume"));
     CHECK(resume.name == "Resume");
     CHECK(resume.description == "Back to the game");
@@ -165,7 +160,6 @@ TEST_CASE("An update sends only the nodes that changed") {
     make_menu(s);
     const accessibility::Snapshot before = accessibility::snapshot(s.world(), "Pause");
     CHECK(accessibility::changed(before, before).empty());
-    // The first update sends every node.
     CHECK(accessibility::changed({}, before).size() == before.nodes.size());
 
     s.ok("ui.accessibility_action", R"({"id": "volume", "action": "increment"})");
@@ -174,7 +168,6 @@ TEST_CASE("An update sends only the nodes that changed") {
     REQUIRE(one.size() == 1);
     CHECK(stepped.nodes[one[0]].first == s.id("volume"));
 
-    // A new control is sent with its parent, whose children changed.
     s.ok("batch", R"({"commands": [
         {"command": "entity.create", "params": {"id": "quit", "components": {
             "Button": {"text": "Quit"}}}},
@@ -198,7 +191,6 @@ TEST_CASE("Screen readers' requests run on the controls they name") {
         s.world(), {.node = s.id("volume"), .action = "set_value", .data = json::Value(70.0)}));
     const accessibility::Snapshot snapshot = accessibility::snapshot(s.world(), "Pause");
     CHECK(node_of(snapshot, s.id("volume")).range == std::array<double, 4>{70.0, 0.0, 100.0, 5.0});
-    // The window takes no actions, and a control only those it has.
     CHECK_FALSE(accessibility::perform(
         s.world(), {.node = accessibility::kWindowNode, .action = "click", .data = {}}));
     CHECK_FALSE(accessibility::perform(s.world(),
@@ -219,7 +211,7 @@ std::vector<std::uint64_t> ids(accesskit_node_ids list) {
     return {list.values, list.values + list.length};
 }
 
-} // namespace
+}
 
 TEST_CASE("Nodes become AccessKit's") {
     REQUIRE(accessibility::available());
@@ -241,7 +233,6 @@ TEST_CASE("Nodes become AccessKit's") {
     accesskit_node_free(menu);
 
     accesskit_node* title = accessibility::make_node(node_of(snapshot, s.id("title")));
-    // A static text role is AccessKit's label, with the text as its value.
     CHECK(accesskit_node_role(title) == ACCESSKIT_ROLE_LABEL);
     CHECK(take(accesskit_node_value(title)) == "Paused");
     const accesskit_opt_rect bounds = accesskit_node_bounds(title);
@@ -274,7 +265,6 @@ TEST_CASE("Nodes become AccessKit's") {
     CHECK(ids(accesskit_node_labelled_by(volume)) == std::vector<std::uint64_t>{s.id("title")});
     accesskit_node_free(volume);
 
-    // A first update names the window as the root, with the focus.
     accesskit_tree_update* update = accessibility::make_update(snapshot, nullptr, true);
     const std::string text = take(accesskit_tree_update_debug(update));
     CHECK(text.find("SlashEngine") != std::string::npos);
@@ -298,13 +288,11 @@ TEST_CASE("AccessKit's action requests become ours") {
     request.data.value.numeric_value = 0.25;
     CHECK(accessibility::request_of(request)->data.as_double() == 0.25);
 
-    // Scrolling by an item, as a ScrollBox's "item" data.
     request.action = ACCESSKIT_ACTION_SCROLL_DOWN;
     request.data.value.tag = ACCESSKIT_ACTION_DATA_SCROLL_UNIT;
     request.data.value.scroll_unit = ACCESSKIT_SCROLL_UNIT_ITEM;
     CHECK(accessibility::request_of(request)->data.as_string() == "item");
 
-    // Actions the controls don't take are dropped.
     request.action = ACCESSKIT_ACTION_SHOW_CONTEXT_MENU;
     request.data.has_value = false;
     CHECK_FALSE(accessibility::request_of(request).has_value());
@@ -316,7 +304,6 @@ TEST_CASE("AccessKit's action requests become ours") {
 
 namespace {
 
-// A command's output, as gdbus prints it.
 std::string run(const std::string& command_line) {
     std::string out;
     FILE* pipe = popen((command_line + " 2>&1").c_str(), "r");
@@ -329,7 +316,6 @@ std::string run(const std::string& command_line) {
     return out;
 }
 
-// The quoted strings in gdbus's output, in order.
 std::vector<std::string> quoted(const std::string& text) {
     std::vector<std::string> out;
     std::size_t at = 0;
@@ -350,17 +336,13 @@ struct Accessible {
     std::string name;
 };
 
-} // namespace
+}
 
-// Orca's view of a game: under a D-Bus session with AT-SPI's bus (ctest's atspi_screen_reader
-// runs it with dbus-run-session and SLASH_ATSPI_TEST set), the AT-SPI registry lists the game,
-// its window and its controls by name, and an action asked through AT-SPI presses a button.
 TEST_CASE("Screen readers read and press a game's controls through AT-SPI") {
     if (std::getenv("SLASH_ATSPI_TEST") == nullptr) {
         MESSAGE("skipped: run by the atspi_screen_reader test, under a D-Bus session");
         return;
     }
-    // AT-SPI's bus starts on demand; screen readers turn it on as Orca does.
     const std::string bus = "gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus ";
     run(bus + "--method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled '<true>'");
     run(bus + "--method org.freedesktop.DBus.Properties.Set org.a11y.Status "
@@ -386,7 +368,6 @@ TEST_CASE("Screen readers read and press a game's controls through AT-SPI") {
             std::this_thread::sleep_for(std::chrono::milliseconds(25));
         }
         REQUIRE(backend->active());
-        // AT-SPI is on, so the controls serve a screen reader.
         pump();
         CHECK(ui::accessibility_enabled(s.world()));
 
@@ -407,7 +388,6 @@ TEST_CASE("Screen readers read and press a game's controls through AT-SPI") {
             }
             return out;
         };
-        // The registry's applications, then each one's tree, by name.
         std::vector<Accessible> seen;
         std::vector<Accessible> queue = children({.bus = "org.a11y.atspi.Registry",
                                                   .path = "/org/a11y/atspi/accessible/root",
@@ -429,7 +409,6 @@ TEST_CASE("Screen readers read and press a game's controls through AT-SPI") {
         const auto resume = named("Resume");
         REQUIRE(resume != seen.end());
 
-        // Pressed as Orca presses it: AT-SPI's Action interface, the button's first action.
         const std::string subscription =
             s.ok("events.subscribe", R"({"kinds": ["pressed"]})")["subscription"].as_string();
         run(atspi + "--dest " + resume->bus + " --object-path " + resume->path +

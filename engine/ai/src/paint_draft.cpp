@@ -1,8 +1,3 @@
-// paint.draft: a model from providers.json writes or revises a .paint.json layer stack from a
-// brief, the model's parts or the sprite it paints and the storyboard. Each draft is checked as
-// paint.edit checks a stack (the schema, then parts, points and maps compiled against what it
-// paints); a draft with problems goes back to the model with them, up to attempts times, and
-// only a stack that checks is written, by paint.edit, which measures it.
 
 #include "commands_internal.hpp"
 
@@ -46,8 +41,6 @@ constexpr std::string_view kInstructions =
 
 using json::property;
 
-// What the stack paints, in words for the model: a model's parts, materials and bounds, as
-// model.inspect gives them, or a sprite's size.
 std::string surface_of(Session& session, const std::string& model, const std::string& sprite) {
     if (!model.empty()) {
         json::Value params;
@@ -110,7 +103,6 @@ Reply paint_draft(Session& session, const json::Value& params) {
             old = std::move(parsed).value();
         }
     }
-    // What it paints: the params' choice, else the stack's own.
     const auto pick = [&](std::string_view key) {
         if (const json::Value* given = params.find(key); given != nullptr) {
             return given->as_string();
@@ -126,7 +118,6 @@ Reply paint_draft(Session& session, const json::Value& params) {
                           "a stack paints a model or a sprite, not both");
     }
 
-    // The storyboard entries named, whole.
     json::Object story;
     if (auto failed = story_entries(session, params.find("story"), story)) {
         return std::move(*failed);
@@ -203,8 +194,6 @@ Reply paint_draft(Session& session, const json::Value& params) {
             }
             problems = procedural::validate_paint(draft);
             if (problems.empty()) {
-                // paint.edit checks it against what it paints, writes it and measures it; what
-                // the old stack had that the draft leaves out goes.
                 json::Value patch = draft;
                 if (old.is_object()) {
                     for (const auto& [key, value] : old.as_object()) {
@@ -230,7 +219,6 @@ Reply paint_draft(Session& session, const json::Value& params) {
                 problems = {{at, reply.message}};
             }
         }
-        // Back to the model with what is wrong.
         request.messages.push_back(std::move(response.value().message));
         request.messages.push_back(
             {.role = Role::User,
@@ -261,7 +249,7 @@ Reply paint_draft(Session& session, const json::Value& params) {
     return Reply::success(std::move(out));
 }
 
-} // namespace
+}
 
 void register_paint_draft(command::Registry& registry) {
     json::Value path = property("string", "The .paint.json file to write; one that exists is "
@@ -310,4 +298,4 @@ void register_paint_draft(command::Registry& registry) {
     });
 }
 
-} // namespace slash::ai::detail
+}

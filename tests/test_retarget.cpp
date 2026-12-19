@@ -34,7 +34,6 @@ Vec3 direction(Vec3 from, Vec3 to) {
     return d * (1.0F / distance(from, to));
 }
 
-// The skinned mesh's vertices in a pose.
 std::vector<Vec3> skinned(const scene3d::Model& model, const std::vector<scene3d::NodePose>& pose) {
     const auto joints =
         scene3d::joint_transforms(model.skins[0], scene3d::node_globals(model, pose));
@@ -78,7 +77,6 @@ scene3d::NodeTrack track(std::size_t node, scene3d::NodeProperty property,
     return out;
 }
 
-// Raises the left arm 60 degrees and bends the elbow, and lifts the hips 10 centimeters.
 void add_wave(scene3d::Model& model) {
     scene3d::ModelAnimation wave;
     wave.name = "wave";
@@ -92,7 +90,6 @@ void add_wave(scene3d::Model& model) {
                                 {{0.0F, 0.0F, 0.0F, 1.0F}, {0.0F, 0.3827F, 0.0F, 0.9239F}}));
     wave.tracks.push_back(track(node(model, "mixamorig_Hips"), scene3d::NodeProperty::Position,
                                 {{0.0F, 1.0F, 0.0F, 0.0F}, {0.0F, 1.1F, 0.0F, 0.0F}}));
-    // At rest all along: the track organizer drops it.
     wave.tracks.push_back(track(node(model, "mixamorig_LeftHand"), scene3d::NodeProperty::Position,
                                 {{0.25F, 0.0F, 0.0F, 0.0F}, {0.25F, 0.0F, 0.0F, 0.0F}}));
     model.animations.push_back(wave);
@@ -112,7 +109,7 @@ scene3d::Model blender_model() {
     return test_humanoid::make(test_humanoid::blender(), options);
 }
 
-} // namespace
+}
 
 TEST_CASE("humanoid profile: 56 bones, parents first") {
     const auto profile = scene3d::humanoid_profile();
@@ -175,7 +172,6 @@ TEST_CASE("retarget_model renames bones and keeps the skin and animations where 
     const std::size_t hips = node(model, "Hips");
     CHECK(node(model, "LeftUpperArm") == node(original, "mixamorig_LeftArm"));
 
-    // At rest and as it animates, the mesh is where it was.
     check_close(skinned(model, scene3d::rest_pose(model)),
                 skinned(original, scene3d::rest_pose(original)), 1e-4F);
     for (const double time : {0.0, 0.5, 1.0}) {
@@ -183,14 +179,12 @@ TEST_CASE("retarget_model renames bones and keeps the skin and animations where 
                     1e-4F);
     }
 
-    // Each mapped bone lies as the profile's does.
     const auto globals = scene3d::node_globals(model, scene3d::rest_pose(model));
     const world::Affine3D upper_arm = globals[node(model, "LeftUpperArm")];
     CHECK(upper_arm.x.x == doctest::Approx(0.0F).epsilon(1e-5));
-    CHECK(upper_arm.y.x == doctest::Approx(1.0F).epsilon(1e-5)); // y points along the arm
+    CHECK(upper_arm.y.x == doctest::Approx(1.0F).epsilon(1e-5));
     CHECK(globals[hips].y.y == doctest::Approx(1.0F).epsilon(1e-5));
 
-    // The hand's position track went; Hips' stayed; the bones it left alone got rest rotations.
     const auto& tracks = model.animations[0].tracks;
     const auto has = [&](const char* name, scene3d::NodeProperty property) {
         const std::size_t n = node(model, name);
@@ -256,7 +250,6 @@ TEST_CASE("a retargeted animation plays on another retargeted humanoid") {
             direction(theirs[node(blender, from)].origin, theirs[node(blender, to)].origin);
         CHECK(distance(a, b) < 1e-3F);
     }
-    // The hips rise 10 centimeters on a meter-high character: 8 on this one.
     CHECK(theirs[node(blender, "Hips")].origin.y == doctest::Approx(0.88F).epsilon(1e-4));
 }
 
@@ -306,7 +299,7 @@ TEST_CASE("retarget_model refuses bad maps and models without skins") {
 
 TEST_CASE("motion_scale is the hips' height, for skinned models only") {
     const scene3d::Model model = mixamo_model();
-    CHECK(scene3d::motion_scale(model) == doctest::Approx(0.0F)); // no node named Hips yet
+    CHECK(scene3d::motion_scale(model) == doctest::Approx(0.0F));
     scene3d::Model retargeted = model;
     scene3d::RetargetOptions options;
     options.bone_map = scene3d::auto_map_bones(retargeted);
@@ -340,7 +333,6 @@ TEST_CASE("write_glb keeps a retargeted model's skin and animations") {
     CHECK(loaded.parts[0].skin == 0);
     CHECK(scene3d::motion_scale(loaded) == doctest::Approx(1.0F));
 
-    // Posed, the vertices are where they were, though the loader may order them otherwise.
     const auto sorted = [](std::vector<Vec3> points) {
         std::ranges::sort(points, [](Vec3 a, Vec3 b) {
             return std::tie(a.x, a.y, a.z) < std::tie(b.x, b.y, b.z);
@@ -371,7 +363,7 @@ TEST_CASE("rig_humanoid places a skeleton in an unrigged figure and keeps it whe
         const auto globals = scene3d::node_globals(model, scene3d::rest_pose(model));
         CHECK(globals[node(model, "Hips")].origin.y == doctest::Approx(0.53F * 1.8F));
         const Vec3 hand = globals[node(model, "LeftHand")].origin;
-        CHECK(hand.x > 0.0F); // the figure's left is +x, as it faces +z
+        CHECK(hand.x > 0.0F);
         if (t_pose) {
             CHECK(hand.y == doctest::Approx(1.43F).epsilon(0.01));
             CHECK(hand.x == doctest::Approx(0.8F - (0.04F * 1.8F)).epsilon(0.01));
@@ -379,8 +371,6 @@ TEST_CASE("rig_humanoid places a skeleton in an unrigged figure and keeps it whe
             CHECK(hand.y == doctest::Approx((0.81F - 0.34F) * 1.8F).epsilon(0.01));
         }
 
-        // At rest, the skin puts every vertex where the figure had it: the helmet's moved into
-        // the model's space.
         const auto joints = scene3d::joint_transforms(model.skins[0], globals);
         for (std::size_t p = 0; p < figure.parts.size(); ++p) {
             const scene3d::ModelSurface& before = figure.meshes[p].surfaces[0];
@@ -396,7 +386,6 @@ TEST_CASE("rig_humanoid places a skeleton in an unrigged figure and keeps it whe
                                      placed[v].position[2]}) < 1e-4F);
                 const auto& weights = after.weights[v];
                 CHECK(weights.weights[0] + weights.weights[1] == doctest::Approx(1.0F));
-                // A vertex on the left of the figure follows no bone on its right.
                 if (was.x > 0.05F) {
                     for (std::size_t w = 0; w < 2; ++w) {
                         if (weights.weights.at(w) > 0.0F) {
@@ -409,7 +398,6 @@ TEST_CASE("rig_humanoid places a skeleton in an unrigged figure and keeps it whe
             }
         }
 
-        // The hands' vertices follow the hands and forearms.
         if (t_pose) {
             const scene3d::ModelSurface& body = model.meshes[0].surfaces[0];
             bool found = false;
@@ -424,7 +412,6 @@ TEST_CASE("rig_humanoid places a skeleton in an unrigged figure and keeps it whe
             CHECK(found);
         }
 
-        // Its bones are the profile's, so it retargets by name with nothing required missing.
         scene3d::RetargetOptions options;
         for (const std::size_t joint : model.skins[0].joints) {
             options.bone_map[model.nodes[joint].name] = model.nodes[joint].name;

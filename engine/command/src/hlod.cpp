@@ -18,13 +18,11 @@
 namespace slash::command {
 namespace {
 
-// Whether an entity draws a model file the stand-in can merge.
 bool draws_model(const entt::registry& ecs, entt::entity entity) {
     const auto* model = ecs.try_get<const world::Model3D>(entity);
     return model != nullptr && !model->mesh.empty() && scene3d::is_model_path(model->mesh);
 }
 
-// The stand-in's file beside the scene, named after it and the stand-in.
 std::string default_file(const Session& session, std::string_view id) {
     std::string_view scene = session.scene_path();
     if (scene.ends_with(".scene.json")) {
@@ -43,7 +41,6 @@ Reply hlod_build(Session& session, const json::Value& params) {
         return param_error(code::kInvalidParams, "", "give the models as ids or as a root");
     }
 
-    // The entities to merge.
     std::vector<entt::entity> sources;
     std::string root_id;
     if (root != nullptr) {
@@ -52,7 +49,6 @@ Reply hlod_build(Session& session, const json::Value& params) {
         if (top == entt::null) {
             return unknown_entity(world, root_id, "/root");
         }
-        // The root and everything under it, in tree order.
         const world::Tree3D tree(world);
         for (const entt::entity entity : tree.order()) {
             entt::entity above = entity;
@@ -110,7 +106,6 @@ Reply hlod_build(Session& session, const json::Value& params) {
     const auto detail =
         static_cast<float>(detail_param != nullptr ? detail_param->as_double() : 0.25);
 
-    // Each source's model, where its entity is in the world.
     const world::Tree3D tree(world);
     std::vector<scene3d::HlodSource> merged;
     json::Array source_ids;
@@ -130,8 +125,6 @@ Reply hlod_build(Session& session, const json::Value& params) {
         return Reply::failure(built.error());
     }
     scene3d::Hlod& hlod = built.value();
-    // Where the stand-in takes over: by default four times the group's radius, in whole meters,
-    // so it is small on screen by then.
     const Vec3 size = hlod.bounds.max - hlod.bounds.min;
     const double radius =
         0.5 * std::sqrt((size.x * size.x) + (size.y * size.y) + (size.z * size.z));
@@ -159,7 +152,6 @@ Reply hlod_build(Session& session, const json::Value& params) {
         return Reply::failure(before.error());
     }
 
-    // The stand-in, placed in the world at the group's middle and drawn from distance on.
     if (hlod_entity == entt::null) {
         auto made = world.create(id);
         if (!made) {
@@ -176,7 +168,6 @@ Reply hlod_build(Session& session, const json::Value& params) {
     auto& range = ecs.get_or_emplace<world::VisibilityRange3D>(hlod_entity);
     range.begin = distance;
     range.parent = entt::null;
-    // The sources, each drawn only while the stand-in isn't.
     for (const entt::entity entity : sources) {
         ecs.get_or_emplace<world::VisibilityRange3D>(entity).parent = hlod_entity;
     }
@@ -198,7 +189,7 @@ Reply hlod_build(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-} // namespace
+}
 
 void register_hlod_commands(Registry& registry) {
     using enum Capability;
@@ -247,4 +238,4 @@ void register_hlod_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

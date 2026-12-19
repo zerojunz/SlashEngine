@@ -1,13 +1,5 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
-// What every canvas shader shares: the vertex layout, the uniform buffers and the 2D lighting
-// (light.hpp). The material shader (material.hlsl) includes it, and so does each of a game's own
-// shaders, which the shader tools wrap around the game's fragment() and vertex() functions. Keep
-// the lighting in step with shade in src/light.cpp and the software device.
-// Registers follow SDL's GPU conventions: vertex uniforms in space1, fragment textures and
-// samplers in space2 and fragment uniforms in space3.
 
 cbuffer View : register(b0, space1) {
-    // Maps positions to clip space; column-major, so it multiplies column vectors.
     float4x4 view_projection;
 };
 
@@ -20,13 +12,10 @@ struct VertexInput {
 struct VertexOutput {
     float2 uv : TEXCOORD0;
     float4 color : TEXCOORD1;
-    // The vertex position, which lights are placed in.
     float2 world : TEXCOORD2;
     float4 position : SV_Position;
 };
 
-// Slots 0 to 3 are the draw's texture and the material's; the draw binds its normal and specular
-// maps in 4 and 5, and the frame its light atlas and shadow map in 6 and 7, or white.
 Texture2D<float4> normal_map : register(t4, space2);
 Texture2D<float4> specular_map : register(t5, space2);
 Texture2D<float4> light_atlas : register(t6, space2);
@@ -37,44 +26,30 @@ SamplerState atlas_sampler : register(s6, space2);
 SamplerState shadow_sampler : register(s7, space2);
 
 cbuffer Program : register(b0, space3) {
-    // Each: op | destination << 8 | aux << 16, then the operands a, b and c.
     uint4 code[64];
-    // The material program's constants; a game's shader reads its params here, and the time in
-    // the last one's x.
     float4 constants[32];
-    // One over texture0's size, in pixels.
     float4 texel;
-    // x: how many instructions to run; none draws the texture times the vertex color.
     uint4 counts;
-    // x: the light mode (0 unshaded, 1 normal, 2 light only); y: the light mask; z: the z index;
-    // w: 1 with a normal map, plus 2 with a specular map.
     int4 shading;
-    // The specular color (rgb) and shininess (a).
     float4 specular;
-    // x: the distance field's pixel range in texels, or 0 to draw texture0 as colors; y: its
-    // outline in texels.
     float4 field;
-    // x: the canvas layer the draw is in, which a light's layer range must hold.
     int4 layer;
-    // Multiplies normal draws: the AmbientTint2D of the draw's canvas.
     float4 ambient;
-    // Maps the draw's positions to the coordinates lights use: x' = dot(to_lights_x.xyz,
-    // (x, y, 1)), y' likewise.
     float4 to_lights_x;
     float4 to_lights_y;
 };
 
 struct Light {
-    float4 color;         // rgb times energy, and alpha
-    float4 position;      // xy: position, or direction; z: height; w: 0 point, 1 directional
-    float4 texture_u;     // the light texture's u at (x, y) is dot(xyz, (x, y, 1)), v likewise
+    float4 color;
+    float4 position;
+    float4 texture_u;
     float4 texture_v;
-    float4 atlas;         // where the light texture is in the atlas: x, y, width, height
-    float4 shadow;        // x: shadow row (-1 none); y: far; z: filter step; w: reach
-    float4 shadow_origin; // x, y: where a directional row starts across and in depth; z: span
+    float4 atlas;
+    float4 shadow;
+    float4 shadow_origin;
     float4 shadow_color;
-    uint4 flags;          // x: blend (0 mix, 1 add, 2 sub); y: filter taps each side; z: cull mask
-    int4 range;           // x, y: the z indexes it lights; z, w: the canvas layers
+    uint4 flags;
+    int4 range;
 };
 
 cbuffer Lights : register(b1, space3) {
@@ -86,7 +61,6 @@ static const float kTwoPi = 6.28318530717958647;
 static const float kPi = 3.14159265358979323;
 static const int kShadowWidth = 2048;
 
-// The depth a shadow map texel holds, or 2 for none.
 float shadow_depth(int column, int row) {
     float4 texel = shadow_map.Load(int3(column, row, 0));
     if (texel.a < 0.5) {
@@ -96,7 +70,6 @@ float shadow_depth(int column, int row) {
     return (bytes.r * 65536.0 + bytes.g * 256.0 + bytes.b) / 16777216.0;
 }
 
-// From 0 to 1: how much of the filter's samples an occluder hides the position from.
 float shadow_amount(Light light, float2 position) {
     float column;
     float depth;
@@ -130,7 +103,6 @@ float shadow_amount(Light light, float2 position) {
     return hidden / float(2 * taps + 1);
 }
 
-// 2D normal lighting: Lambert, plus Blinn-Phong with a specular map.
 float3 light_normal(float3 light_vec, float3 normal, float3 base, float3 light_color,
                     float4 shine, bool shine_used) {
     float n_dot_l = max(0.0, dot(normal, light_vec));
@@ -149,7 +121,6 @@ float3 light_normal(float3 light_vec, float3 normal, float3 base, float3 light_c
     return lit + shine.rgb * light_color * s;
 }
 
-// Shades a color with the frame's lights.
 float4 light_pixel(float4 base, float2 position, float3 normal, bool normal_used, float4 shine,
                    bool shine_used) {
     float4 color = base;
@@ -206,9 +177,6 @@ float4 light_pixel(float4 base, float2 position, float3 normal, bool normal_used
     return color;
 }
 
-// Where a pixel is in the lights' coordinates, and how that and the texture coordinate change
-// across the screen, for turning normal maps with the draw. Take it where every pixel of the draw
-// does, before any discard: it takes derivatives.
 struct CanvasPixel {
     float2 world;
     float2 world_dx;
@@ -228,9 +196,6 @@ CanvasPixel canvas_pixel(VertexOutput input) {
     return pixel;
 }
 
-// A pixel's color, shaded by the frame's lights as its light mode says. normal_texel is the
-// normal map's texel (rgb, green up) when normal_used, and shine the specular color and
-// shininess when shine_used.
 float4 shade_canvas_pixel(CanvasPixel pixel, float4 base, float3 normal_texel, bool normal_used,
                           float4 shine, bool shine_used) {
     if (shading.x == 0) {
@@ -238,7 +203,6 @@ float4 shade_canvas_pixel(CanvasPixel pixel, float4 base, float3 normal_texel, b
     }
     float3 normal = float3(0.0, 0.0, 1.0);
     if (normal_used) {
-        // The texture's u and v axes in the frame.
         float2 u_axis = float2(1.0, 0.0);
         float2 v_axis = float2(0.0, 1.0);
         float det = pixel.uv_dx.x * pixel.uv_dy.y - pixel.uv_dy.x * pixel.uv_dx.y;

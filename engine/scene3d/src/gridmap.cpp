@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/scene3d/gridmap.hpp"
 
 #include "world_access.hpp"
@@ -157,7 +156,6 @@ world::Affine3D transform_of(const json::Value* value) {
     return world::affine(transform);
 }
 
-// The primitive a {"<name>": {fields}} object names.
 template <std::size_t I = 0>
 Result<Primitive> primitive_from(world::World& scratch, std::string_view name,
                                  const json::Value& fields, std::string& path) {
@@ -175,8 +173,6 @@ Result<Primitive> primitive_from(world::World& scratch, std::string_view name,
     }
 }
 
-// Reads a document the schema let through into out, if given, collecting what the schema can't
-// catch.
 void read_items(const json::Value& doc, MeshLibrary* out,
                 std::vector<json::ValidationError>& errors) {
     const json::Value* items = doc.find("items");
@@ -276,7 +272,6 @@ std::size_t library_bytes(const MeshLibrary& library) {
     return bytes;
 }
 
-// The 24 orthogonal bases, each as its rows.
 constexpr std::array<std::array<float, 9>, kOrientations> kOrthoBases = {{
     {1, 0, 0, 0, 1, 0, 0, 0, 1},    {0, -1, 0, 1, 0, 0, 0, 0, 1},  {-1, 0, 0, 0, -1, 0, 0, 0, 1},
     {0, 1, 0, -1, 0, 0, 0, 0, 1},   {1, 0, 0, 0, 0, -1, 0, 1, 0},  {0, 0, 1, 1, 0, 0, 0, 1, 0},
@@ -288,7 +283,6 @@ constexpr std::array<std::array<float, 9>, kOrientations> kOrthoBases = {{
     {0, 1, 0, 0, 0, 1, 1, 0, 0},    {0, 0, -1, 0, 1, 0, 1, 0, 0},  {0, -1, 0, 0, 0, -1, 1, 0, 0},
 }};
 
-// Decodes a BlockMap3D's cells into out, if given, collecting errors; stops at the first if asked.
 void decode(const world::BlockMap3D& map, GridCells* out,
             std::vector<json::ValidationError>& errors, bool first_only) {
     const auto stop = [&] { return first_only && !errors.empty(); };
@@ -321,7 +315,7 @@ void decode(const world::BlockMap3D& map, GridCells* out,
         }
     }
     if (!lengths_ok) {
-        return; // the rows can't be split into keys
+        return;
     }
     const std::size_t length = std::max<std::size_t>(first_key.size(), 1);
     std::set<int> heights;
@@ -400,9 +394,6 @@ std::array<float, 3> normalized(Vec3 v) {
             static_cast<float>(v.z / length)};
 }
 
-// Appends triangles to a surface, placed by transform: normals by its inverse transpose,
-// tangents by its basis, and, where it mirrors them, triangles turned the other way round so
-// their front faces stay in front.
 void append(MeshSurface& to, const std::vector<render::Vertex3D>& vertices,
             const std::vector<std::uint32_t>& indices, const world::Affine3D& transform) {
     const world::Affine3D inverse = transform.inverse();
@@ -429,13 +420,11 @@ void append(MeshSurface& to, const std::vector<render::Vertex3D>& vertices,
     }
 }
 
-// An item's mesh in its cell's space, placed by its mesh_transform, one surface per material.
 struct ItemMesh {
     std::vector<GridSurface> surfaces;
-    std::string error; // why it can't be made
+    std::string error;
 };
 
-// A model loaded for an item, or why it didn't load.
 struct LoadedModel {
     std::shared_ptr<const Model> model;
     std::string error;
@@ -479,7 +468,6 @@ ItemMesh item_mesh(const MeshLibraryItem& item, const LoadedModels& models) {
     }
     const std::shared_ptr<const Model>& model = found->second.model;
     for (const ModelPart& part : model->parts) {
-        // A skin's surfaces are where its joints put them, which is where they are at rest.
         const world::Affine3D place =
             item.mesh_transform * (part.skin >= 0 ? world::Affine3D{} : part.transform);
         for (const ModelSurface& surface : model->meshes[part.mesh].surfaces) {
@@ -510,7 +498,6 @@ std::size_t octant_bytes(const GridOctant& octant) {
     return bytes;
 }
 
-// The cells of one octant, in cell order.
 using OctantCells = std::vector<std::pair<Vec3i, GridItem>>;
 
 std::shared_ptr<const GridOctant> make_octant(const world::BlockMap3D& map, Vec3i key,
@@ -555,11 +542,10 @@ struct Vec3iOrder {
     }
 };
 
-// What a BlockMap3D's meshes are made from besides its component.
 struct Sources {
     std::shared_ptr<const MeshLibrary> library;
     std::string library_error;
-    LoadedModels models; // by path, those the library's items name
+    LoadedModels models;
 
     friend bool operator==(const Sources&, const Sources&) = default;
 };
@@ -592,8 +578,6 @@ Sources sources_of(const world::BlockMap3D& map, const MeshLibraryLoader& librar
     return out;
 }
 
-// What a BlockMap3D made last, kept to tell what changed: the octants whose cells are the same and
-// the item meshes, when its library and models are.
 struct Made {
     world::BlockMap3D map;
     Sources sources;
@@ -602,8 +586,6 @@ struct Made {
     std::shared_ptr<const GridMesh> mesh;
 };
 
-// Whether two GridMaps place items in cells the same way, so octants with the same cells are
-// the same.
 bool same_placement(const world::BlockMap3D& a, const world::BlockMap3D& b) {
     return a.cell_size == b.cell_size && a.cell_octant_size == b.cell_octant_size &&
            a.cell_center_x == b.cell_center_x && a.cell_center_y == b.cell_center_y &&
@@ -612,7 +594,6 @@ bool same_placement(const world::BlockMap3D& a, const world::BlockMap3D& b) {
 
 constexpr std::string_view kField = "/components/BlockMap3D";
 
-// Makes a BlockMap3D's meshes, reusing what the last make (if any) holds where it can.
 Made make(const world::BlockMap3D& map, entt::entity entity, Sources sources, const Made* last) {
     Made made;
     made.map = map;
@@ -658,7 +639,6 @@ Made make(const world::BlockMap3D& map, entt::entity entity, Sources sources, co
             }
         }
     }
-    // Item meshes are made again only when the library or a model is new.
     if (last != nullptr && last->items != nullptr && last->sources == made.sources) {
         made.items = last->items;
     } else {
@@ -736,7 +716,6 @@ Made make(const world::BlockMap3D& map, entt::entity entity, Sources sources, co
     return made;
 }
 
-// The meshes of a world's GridMaps, kept until they change.
 struct GridCache {
     std::mutex mutex;
     ModelLoader models;
@@ -773,8 +752,6 @@ GridCache* find_cache(const world::World& world) {
 
 using detail::read_file;
 
-// Reads models and libraries through the world's file reader, for worlds without
-// install_gridmap.
 ModelLoader file_models(const world::World& world) {
     return [&world](const std::string& path) -> Result<std::shared_ptr<const Model>> {
         auto bytes = read_file(world, path);
@@ -822,7 +799,7 @@ std::vector<entt::entity> gridmaps(const world::World& world) {
     return out;
 }
 
-} // namespace
+}
 
 json::Value mesh_library_schema() {
     return library_schema();
@@ -830,8 +807,6 @@ json::Value mesh_library_schema() {
 
 namespace {
 
-// The library with its items' primitives named by their components' current names: `doc` itself
-// when none has an old one, else `copy`, which this fills.
 const json::Value& current_primitives(const json::Value& doc, json::Value& copy) {
     const json::Value* items = doc.find("items");
     if (items == nullptr || !items->is_object()) {
@@ -856,7 +831,7 @@ const json::Value& current_primitives(const json::Value& doc, json::Value& copy)
     return copy;
 }
 
-} // namespace
+}
 
 std::vector<json::ValidationError> validate_mesh_library(const json::Value& given) {
     json::Value copy;
@@ -887,7 +862,7 @@ Result<MeshLibrary> parse_mesh_library(const json::Value& given) {
 void add_mesh_library_type(asset::Assets& assets) {
     assets.add_type<MeshLibrary>(
         "blocks", world::suffixes_of(kMeshLibrarySuffix),
-        [](std::string_view text, std::string_view /*path*/) -> Result<MeshLibrary> {
+        [](std::string_view text, std::string_view ) -> Result<MeshLibrary> {
             auto doc = json::parse(text);
             if (!doc) {
                 return doc.error();
@@ -980,7 +955,6 @@ void encode_grid_cells(const GridCells& cells, world::BlockMap3D& map) {
         map.floors.clear();
         return;
     }
-    // The items in use, the most used first, each with its key.
     std::vector<std::string> order;
     std::map<std::string, std::string, std::less<>> key_of;
     std::map<std::string, std::size_t, std::less<>> uses;
@@ -1060,7 +1034,6 @@ Vec3 map_to_local(const world::BlockMap3D& map, Vec3i cell) {
 Vec3i local_to_map(const world::BlockMap3D& map, Vec3 local) {
     const auto axis = [](float p, float size) {
         const float cell = std::floor(p / size);
-        // Cells past what an int holds, as from a cell size of 0, are clamped.
         return static_cast<int>(std::clamp(cell, -2147483648.0F, 2147483520.0F));
     };
     return {axis(local.x, map.cell_size.x), axis(local.y, map.cell_size.y),
@@ -1105,7 +1078,6 @@ std::shared_ptr<const GridMesh> grid_mesh(const world::World& world, entt::entit
     Made made = make(*map, entity, std::move(sources),
                      found != cache->entries.end() ? &found->second : nullptr);
     std::shared_ptr<const GridMesh> mesh = made.mesh;
-    // GridMaps that are gone go with it.
     std::erase_if(cache->entries, [&](const auto& entry) {
         return !world.valid(entry.first) || !world.ecs().all_of<world::BlockMap3D>(entry.first);
     });
@@ -1125,12 +1097,12 @@ void install_gridmap(world::World& world, ModelLoader models, MeshLibraryLoader 
     cache->models = std::move(models);
     cache->libraries = std::move(libraries);
     world.ecs().ctx().emplace<std::shared_ptr<GridCache>>(cache);
-    world.add_reset([cache](world::World& /*world*/) {
+    world.add_reset([cache](world::World& ) {
         const std::scoped_lock lock(cache->mutex);
         cache->entries.clear();
     });
     world.add_memory_source("gridmap",
-                            [cache](const world::World& /*world*/) { return cache->memory(); });
+                            [cache](const world::World& ) { return cache->memory(); });
 }
 
 std::vector<GridBody> grid_bodies(const world::World& world) {
@@ -1167,4 +1139,4 @@ std::vector<Problem> check_gridmaps(const world::World& world) {
     return problems;
 }
 
-} // namespace slash::scene3d
+}

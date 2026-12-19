@@ -18,7 +18,6 @@ Result<void> add_denoiser(DenoiserInfo info) {
         return make_error(ErrorCode::InvalidArgument,
                           "denoiser " + info.name + " makes nothing: it needs make");
     }
-    // Looked up and added under one lock, so two threads can't both add a name.
     detail::Registry<DenoiserInfo>& added = detail::registry<DenoiserInfo>();
     const std::scoped_lock lock(added.mutex);
     if (std::ranges::any_of(added.added,
@@ -66,4 +65,4 @@ std::optional<DenoiserInfo> choose_denoiser(std::string_view name, const RenderD
     return info;
 }
 
-} // namespace slash::render
+}

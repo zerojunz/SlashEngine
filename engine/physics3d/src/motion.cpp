@@ -1,7 +1,3 @@
-// Body test motion on Jolt: a body is first pushed out of what it overlaps, then
-// each of its convex shapes is swept along the motion by a binary search, then what it touches
-// where it stops is collected, deepest first.
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "space.hpp"
 
@@ -25,7 +21,6 @@ namespace {
 constexpr int kMaxCollisions = 32;
 constexpr int kMaxCastBodies = 1024;
 
-// The first hits of a query, up to max.
 template <typename Base>
 class AnyMulti final : public Base {
 public:
@@ -50,11 +45,10 @@ private:
     int max_;
 };
 
-// Whether a query hit anything.
 template <typename Base>
 class Any final : public Base {
 public:
-    void AddHit(const typename Base::ResultType& /*hit*/) override {
+    void AddHit(const typename Base::ResultType& ) override {
         hit = true;
         Base::ForceEarlyOut();
     }
@@ -62,7 +56,6 @@ public:
     bool hit = false;
 };
 
-// The deepest hits of a query, up to max, deepest first.
 class ClosestMulti final : public JPH::CollideShapeCollector {
 public:
     explicit ClosestMulti(int max) : max_(max) {}
@@ -85,9 +78,6 @@ private:
     int max_;
 };
 
-// What a moving body hits: bodies, not areas, whose collision
-// layer is in its mask, but not itself, bodies a joint keeps it apart from or what the motion
-// excludes.
 class MotionFilter final : public JPH::BroadPhaseLayerFilter,
                            public JPH::ObjectLayerFilter,
                            public JPH::BodyFilter {
@@ -116,9 +106,6 @@ private:
     const std::vector<entt::entity>* exclude_;
 };
 
-// A convex shape swept along a motion: its support in any
-// direction the motion points along is moved by the motion. Only what collision needs of a
-// convex shape is there; it lives on the stack for one query.
 class MotionShape final : public JPH::ConvexShape {
 public:
     explicit MotionShape(const JPH::ConvexShape& inner)
@@ -135,28 +122,27 @@ public:
     }
     [[nodiscard]] float GetInnerRadius() const override { return inner_->GetInnerRadius(); }
     [[nodiscard]] JPH::MassProperties GetMassProperties() const override { return {}; }
-    [[nodiscard]] JPH::Vec3 GetSurfaceNormal(const JPH::SubShapeID& /*id*/,
-                                             JPH::Vec3Arg /*position*/) const override {
+    [[nodiscard]] JPH::Vec3 GetSurfaceNormal(const JPH::SubShapeID& ,
+                                             JPH::Vec3Arg ) const override {
         return JPH::Vec3::sZero();
     }
-    // Internal edge removal only asks for the second shape's faces, and this is always first.
-    void GetSupportingFace(const JPH::SubShapeID& /*id*/, JPH::Vec3Arg /*direction*/,
-                           JPH::Vec3Arg /*scale*/, JPH::Mat44Arg /*transform*/,
-                           SupportingFace& /*vertices*/) const override {}
+    void GetSupportingFace(const JPH::SubShapeID& , JPH::Vec3Arg ,
+                           JPH::Vec3Arg , JPH::Mat44Arg ,
+                           SupportingFace& ) const override {}
     [[nodiscard]] const Support* GetSupportFunction(ESupportMode mode, SupportBuffer& buffer,
                                                     JPH::Vec3Arg scale) const override {
         return new (&buffer)
             MotionSupport(motion_, inner_->GetSupportFunction(mode, inner_buffer_, scale));
     }
-    void CollideSoftBodyVertices(JPH::Mat44Arg /*transform*/, JPH::Vec3Arg /*scale*/,
-                                 const JPH::CollideSoftBodyVertexIterator& /*vertices*/,
-                                 JPH::uint /*count*/, int /*index*/) const override {}
+    void CollideSoftBodyVertices(JPH::Mat44Arg , JPH::Vec3Arg ,
+                                 const JPH::CollideSoftBodyVertexIterator& ,
+                                 JPH::uint , int ) const override {}
     [[nodiscard]] Stats GetStats() const override { return {sizeof(*this), 0}; }
     [[nodiscard]] float GetVolume() const override { return 0.0F; }
 #ifdef JPH_DEBUG_RENDERER
-    void Draw(JPH::DebugRenderer* /*renderer*/, JPH::RMat44Arg /*transform*/,
-              JPH::Vec3Arg /*scale*/, JPH::ColorArg /*color*/, bool /*materials*/,
-              bool /*wireframe*/) const override {}
+    void Draw(JPH::DebugRenderer* , JPH::RMat44Arg ,
+              JPH::Vec3Arg , JPH::ColorArg , bool ,
+              bool ) const override {}
 #endif
 
 private:
@@ -194,15 +180,12 @@ world::Affine3D scaled_local(world::Affine3D transform, Vec3 scale) {
     return transform;
 }
 
-// floor(log2(x)) for x at least 1, without libm.
 int log2_floor(float x) {
     int exponent = 0;
     (void)std::frexp(x, &exponent);
     return exponent - 1;
 }
 
-// A narrow phase shape query, skipping inner edges unless its
-// motion_queries/use_enhanced_internal_edge_removal is off.
 void collide_shape(const JPH::NarrowPhaseQuery& query, const Settings& tuning,
                    const JPH::Shape* shape, JPH::RMat44Arg place,
                    const JPH::CollideShapeSettings& settings, JPH::RVec3Arg base,
@@ -216,8 +199,6 @@ void collide_shape(const JPH::NarrowPhaseQuery& query, const Settings& tuning,
     }
 }
 
-// Pushes the body out of what it overlaps, a little at a time.
-// The motion_queries settings say how many passes and how much of each overlap.
 bool recover(const JPH::PhysicsSystem& system, const Body& body, const world::Affine3D& transform,
              float margin, const MotionFilter& filter, const Settings& tuning, Vec3& recovery) {
     const JPH::NarrowPhaseQuery& query = system.GetNarrowPhaseQueryNoLock();
@@ -236,7 +217,6 @@ bool recover(const JPH::PhysicsSystem& system, const Body& body, const world::Af
             break;
         }
         recovered = true;
-        // Every body's collision priority is the default, 1, so each pushes alike.
         Vec3 step;
         for (const JPH::CollideShapeResult& hit : collector.hits) {
             const Vec3 axis = from_jolt(hit.mPenetrationAxis.Normalized());
@@ -257,8 +237,6 @@ bool recover(const JPH::PhysicsSystem& system, const Body& body, const world::Af
     return recovered;
 }
 
-// How far a convex shape moves before it hits something, by a
-// binary search to about a millimeter against each body in its way.
 bool cast_shape(const JPH::PhysicsSystem& system, const JPH::ConvexShape& shape,
                 const world::Affine3D& transform_com, Vec3 scale, Vec3 motion,
                 const MotionFilter& filter, const Settings& tuning, float& closest_safe,
@@ -338,7 +316,6 @@ bool cast_shape(const JPH::PhysicsSystem& system, const JPH::ConvexShape& shape,
     return collided;
 }
 
-// Each convex shape of the body swept on its own.
 bool cast(const JPH::PhysicsSystem& system, const Body& body, const world::Affine3D& transform,
           Vec3 scale, Vec3 motion, const MotionFilter& filter, const Settings& tuning, float& safe,
           float& unsafe) {
@@ -362,15 +339,12 @@ bool cast(const JPH::PhysicsSystem& system, const Body& body, const world::Affin
     return collided;
 }
 
-// The velocity of a body at a point, with a
-// static or animatable body's constant velocities.
 Vec3 point_velocity(const JPH::Body& jolt, const Body& body, Vec3 position) {
     const Vec3 linear = from_jolt(jolt.GetLinearVelocity()) + body.constant_linear_velocity;
     const Vec3 angular = from_jolt(jolt.GetAngularVelocity()) + body.constant_angular_velocity;
     return linear + cross(angular, position - from_jolt_place(jolt.GetCenterOfMassPosition()));
 }
 
-// What the body touches at transform, deepest first.
 bool collide(const JPH::PhysicsSystem& system, const Body& body, const world::Affine3D& transform,
              Vec3 motion, float margin, int max_collisions, const MotionFilter& filter,
              const Settings& tuning, MotionResult& result) {
@@ -440,7 +414,7 @@ bool collide(const JPH::PhysicsSystem& system, const Body& body, const world::Af
     return !result.collisions.empty();
 }
 
-} // namespace
+}
 
 std::optional<Vec3> Space::velocity_at(const Body& body, Vec3 position) const {
     if (system_ == nullptr || body.id.IsInvalid()) {
@@ -497,4 +471,4 @@ bool Space::test_motion(const Body& body, const MotionParameters& parameters,
     return collided;
 }
 
-} // namespace slash::physics3d::detail
+}

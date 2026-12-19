@@ -36,7 +36,6 @@ std::string compact(const json::Value& value) {
     return json::write(value, json::Style::Compact);
 }
 
-// A 4x4 texture: opaque white, or opaque only in its left half.
 void write_texture(const std::string& path, bool half) {
     render::Image image{.width = 4, .height = 4, .pixels = {}};
     image.pixels.assign(std::size_t{4} * 4 * 4, 255);
@@ -50,7 +49,6 @@ void write_texture(const std::string& path, bool half) {
     REQUIRE(slash::platform::write_file(path, render::encode_png(image).value()).ok());
 }
 
-// A 160x90 project with two textures, and a session over it.
 struct Project {
     std::string root;
     world::ComponentRegistry components;
@@ -93,7 +91,6 @@ struct Project {
     }
 };
 
-// A sprite of a 4x4 texture, scaled to size pixels square and centered on x, y.
 std::string sprite(std::string_view id, std::string_view texture, float x, float y, float size,
                    std::string_view extra = "") {
     const float scale = size / 4.0F;
@@ -104,7 +101,7 @@ std::string sprite(std::string_view id, std::string_view texture, float x, float
            "\"" + std::string(extra) + "}}}}";
 }
 
-} // namespace
+}
 
 TEST_CASE("frame.summary says what shows, what is covered, offscreen or clear, and why not") {
     const Project project("frame_summary_project");
@@ -117,7 +114,6 @@ TEST_CASE("frame.summary says what shows, what is covered, offscreen or clear, a
                    sprite("lamp", "white.png", 140, 20, 16) + ", " +
                    sprite("shade", "half.png", 140, 20, 16, R"(, "z_index": 1)") + ", " +
                    sprite("torch", "gone.png", 10, 10, 8) + "]}");
-    // The ground is 20 pixels square, scaled up only on x from here on.
     project.ok("component.set",
                R"({"id": "ground", "components": {"Transform2D": {"scale": [40, 5]}}})");
 
@@ -162,10 +158,6 @@ TEST_CASE("frame.summary reads controls and maps the frame, by region, IDs and a
     project.ok("component.set",
                R"({"id": "spin", "components": {"Transform2D": {"rotation": 0.7853982}}})");
 
-    // A sprite under a panel of alpha 0.9 is covered; under one of 0.6 it shows. The disabled
-    // button is 30 pixels high, so a third of it is below the window. The title shows the five
-    // characters visible_characters lets it. Glass took "g" first, reading across, so the button
-    // is "G".
     CHECK(compact(project.ok("frame.summary", R"({"map": [8, 4]})")) == compact(parse(R"({
         "viewport": [160, 90],
         "drawn": [
@@ -183,7 +175,6 @@ TEST_CASE("frame.summary reads controls and maps the frame, by region, IDs and a
         "map": {"legend": {"G": "go", "g": "glass", "p": "panel", "w": "wall"},
                 "rows": [".....ppp", "ww...ppp", "ww...ggg", "GG...ggg"]}})")));
 
-    // A region: only what shows in it, its map, and nothing offscreen.
     CHECK(compact(project.ok("frame.summary", R"({"region": [0, 20, 40, 50], "map": [4, 5]})")) ==
           compact(parse(R"({"viewport": [160, 90],
               "drawn": [{"id": "wall", "kind": "Sprite2D", "rect": [0, 25, 40, 40]}],
@@ -191,7 +182,6 @@ TEST_CASE("frame.summary reads controls and maps the frame, by region, IDs and a
                             "message": "frame 3 is outside the sheet's 2 frames, numbered from 0"}],
               "map": {"legend": {"w": "wall"}, "rows": ["wwww", "wwww", "wwww", "wwww", "wwww"]}})")));
 
-    // IDs and a limit.
     CHECK(compact(project.ok("frame.summary", R"({"ids": ["hidden", "seen"]})")) ==
           compact(parse(R"({"viewport": [160, 90], "covered": ["hidden"],
               "drawn": [{"id": "seen", "kind": "Sprite2D", "rect": [122, 60, 16, 16]}]})")));
@@ -199,7 +189,6 @@ TEST_CASE("frame.summary reads controls and maps the frame, by region, IDs and a
     CHECK(limited.find("drawn")->as_array().size() == 2);
     CHECK(limited.find("truncated")->as_bool());
 
-    // Mistakes.
     CHECK(project
               .fails("frame.summary", R"({"region": [150, 0, 20, 20]})",
                      command::code::kInvalidArgument)
@@ -224,9 +213,6 @@ TEST_CASE("frame.summary's contrast says what is hard to see against what is aro
                                    R"(, "modulate": [0.08, 0.08, 0.15, 1], "z_index": 1)") +
                             "]}");
 
-    // The night fills the window, so nothing around it shows. The slime and the bat are close
-    // to it in lightness (1.21:1 and 1.07:1 by WCAG's formula), and the moon, white, stands out
-    // at 17:1; the bat's clear half is outside it. Without contrast, none of it is measured.
     CHECK(compact(project.ok("frame.summary", R"({"contrast": true})")) == compact(parse(R"({
         "viewport": [160, 90],
         "drawn": [

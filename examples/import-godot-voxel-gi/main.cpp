@@ -1,15 +1,3 @@
-// Importing a Godot VoxelGI with its baked cells: project.import writes the
-// cells of the VoxelGIData Godot baked as a .voxellight.json file, so the room
-// lights as it did in Godot with no new bake.
-//
-// godot/ holds "Gallery", a Godot 4 project as its maker keeps it: a room with
-// a red wall and a crate, lit by the sun, and a VoxelGI over it whose data
-// names main.gi_data.res, the VoxelGIData Godot's bake saves beside the scene
-// in its binary resource format. main.cpp first plays the part of that bake: it
-// voxelizes the same meshes with SlashEngine's voxelizer and
-// saves the cells as Godot's VoxelGIData keeps them. Then it makes the calls an
-// agent would make over MCP or JSON-RPC. The data is made in code, so the
-// repository holds no binary files.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -47,14 +35,12 @@ namespace world = slash::world;
     std::exit(1);
 }
 
-// A float as Godot writes it, in the fewest digits that read back the same.
 std::string number(float value) {
     std::array<char, 32> text{};
     char* const end = std::to_chars(text.data(), text.data() + text.size(), value).ptr;
     return {text.data(), end};
 }
 
-// The cells Godot's bake makes of main.tscn's meshes in the VoxelGI's box.
 scene3d::VoxelGIData bake_room() {
     world::ComponentRegistry components;
     world::register_builtin_components(components);
@@ -96,11 +82,6 @@ scene3d::VoxelGIData bake_room() {
     return bake.value().data;
 }
 
-// main.gi_data.res as Godot saves it: the VoxelGIData's settings, and in _data
-// the bounds, octree size, level counts and cells VoxelGIData::_get_data
-// writes, each cell four little-endian 32-bit values. Its octree and distance
-// field, which follow from the cells and which the import doesn't read, are
-// left out here.
 std::string voxel_gi_data_res(const scene3d::VoxelGIData& data) {
     std::string cells;
     for (const scene3d::VoxelGICell& cell : data.cells) {
@@ -153,7 +134,6 @@ struct Agent {
         session = std::make_unique<command::Session>(components, commands, options);
     }
 
-    // Prints the call as an agent would make it, then the reply.
     void call(std::string_view name, std::string_view params) const {
         const json::Value value = json::parse(params).value();
         std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -164,7 +144,7 @@ struct Agent {
     }
 };
 
-} // namespace
+}
 
 int main() {
     if (!slash::platform::write_file("godot/main.gi_data.res", voxel_gi_data_res(bake_room()))
@@ -175,17 +155,11 @@ int main() {
     const Agent agent;
     agent.call("project.import", R"({"source": "godot"})");
 
-    // The VoxelGI: its box and subdiv, the data's energy, and the cells written
-    // beside the scene.
     agent.call("scene.open", R"({"path": "godot/main.scene.json"})");
     agent.call("entity.get", R"({"id": "gi", "components": ["VoxelGI"]})");
 
-    // The frame, lit by the imported cells with no bake: the crate's shadowed
-    // side, the floor in its shadow, the floor by the red wall and the open
-    // floor.
     agent.call("frame.capture", R"({"points": [[87, 41], [82, 45], [25, 70], [100, 60]]})");
 
-    // Without the cells, only the sun and the ambient light are left.
     agent.call("component.set", R"({"id": "gi", "components": {"VoxelGI": {"data": ""}}})");
     agent.call("frame.capture", R"({"points": [[87, 41], [82, 45], [25, 70], [100, 60]]})");
     return 0;

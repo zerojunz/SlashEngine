@@ -15,8 +15,6 @@
 
 namespace slash::test {
 
-// Sound for audio tracks that only notes what they ask: each stream started, by its ID, and the
-// calls made, as "play <entity> <stream> <from>", "stop <id>" and "volume <id> <dB>".
 struct FakeSound {
     struct Stream {
         std::string stream;
@@ -24,7 +22,7 @@ struct FakeSound {
     };
     std::map<std::int64_t, Stream> streams;
     std::vector<std::string> calls;
-    std::map<std::string, double, std::less<>> lengths; // by stream; 0 if not here
+    std::map<std::string, double, std::less<>> lengths;
 
     void install(world::World& world) {
         world::AudioTrackSound sound;
@@ -37,7 +35,6 @@ struct FakeSound {
             streams[id] = {std::string(stream)};
             char from_text[32];
             std::snprintf(from_text, sizeof(from_text), "%g", from);
-            // The mixer's audio_max_polyphony, when it isn't the default 32.
             const std::string voices =
                 polyphony == 32 ? "" : " polyphony " + std::to_string(polyphony);
             calls.push_back("play " + std::string(w.id_of(entity)) + " " + std::string(stream) +
@@ -45,15 +42,15 @@ struct FakeSound {
             const auto length = lengths.find(stream);
             return world::AudioTrackPlay{id, length != lengths.end() ? length->second : 0.0};
         };
-        sound.stop = [this](world::World& /*w*/, std::int64_t id) {
+        sound.stop = [this](world::World& , std::int64_t id) {
             streams[id].playing = false;
             calls.push_back("stop " + std::to_string(id));
         };
-        sound.playing = [this](const world::World& /*w*/, std::int64_t id) {
+        sound.playing = [this](const world::World& , std::int64_t id) {
             const auto found = streams.find(id);
             return found != streams.end() && found->second.playing;
         };
-        sound.set_volume = [this](world::World& /*w*/, std::int64_t id, float db) {
+        sound.set_volume = [this](world::World& , std::int64_t id, float db) {
             char text[32];
             std::snprintf(text, sizeof(text), "%g", static_cast<double>(db));
             calls.push_back("volume " + std::to_string(id) + " " + text);
@@ -64,4 +61,4 @@ struct FakeSound {
     std::vector<std::string> take() { return std::exchange(calls, {}); }
 };
 
-} // namespace slash::test
+}

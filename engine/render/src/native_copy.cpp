@@ -31,7 +31,6 @@ Result<void> copy_native_vulkan(const NativeDevice& device, void* commands,
         return make_error(ErrorCode::PlatformFailure, "Vulkan's copy commands are missing");
     }
     auto* const list = static_cast<VkCommandBuffer>(commands);
-    // A pointer on 64-bit machines, a 64-bit number on others.
     const auto from = reinterpret_cast<VkImage>(source.image); // NOLINT(*-qualified-auto)
     const auto to = reinterpret_cast<VkImage>(target.image);   // NOLINT(*-qualified-auto)
     const VkImageSubresourceRange whole{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -50,7 +49,6 @@ Result<void> copy_native_vulkan(const NativeDevice& device, void* commands,
         barrier(list, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0,
                 nullptr, 0, nullptr, 1, &b);
     };
-    // A render target rests where shaders sample it; a swapchain image where it is drawn to.
     move(from, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
          VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
     move(to, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -85,7 +83,6 @@ Result<void> copy_native_d3d12([[maybe_unused]] void* commands,
         b.Transition.StateAfter = after;
         list->ResourceBarrier(1, &b);
     };
-    // A render target rests where shaders sample it; a swapchain image where it is drawn to.
     move(from, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
     move(to, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_DEST);
     D3D12_TEXTURE_COPY_LOCATION destination{};
@@ -105,10 +102,10 @@ Result<void> copy_native_d3d12([[maybe_unused]] void* commands,
 }
 
 #if !defined(__APPLE__)
-Result<void> copy_native_metal(void* /*commands*/, const NativeTexture& /*source*/,
-                               const NativeTexture& /*target*/) {
+Result<void> copy_native_metal(void* , const NativeTexture& ,
+                               const NativeTexture& ) {
     return make_error(ErrorCode::PlatformFailure, "Metal is only on Apple's platforms");
 }
 #endif
 
-} // namespace slash::render::detail
+}

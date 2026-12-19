@@ -19,13 +19,8 @@
 namespace slash::editor {
 namespace {
 
-// The panels: a toolbar along the top, the scene's entities on the left, the inspector on the
-// right, the console and command bar along the bottom, and the viewport the game shows in
-// between: 40 pixels, 240, 360 and 180 across, as kLayout places them.
 constexpr float kFieldLabelWidth = 130.0F;
-// While playing, the inspector shows the world as it runs this often, in ticks.
 constexpr std::uint64_t kPlayRefreshTicks = 15;
-// Console lines longer than this are cut, with an ellipsis.
 constexpr std::size_t kConsoleLineLength = 240;
 
 constexpr std::string_view kLayout =
@@ -272,7 +267,6 @@ constexpr std::string_view kLayout =
       "StackBox": {"vertical": true},
       "Widget": {"sizing_horizontal": "expand_fill", "theme_constants": {"separation": 0}}}},
     )json"
-    // MSVC takes string literals of at most 16 KiB (C2026), so the layout is two of them.
     R"json(
     "prompt_panel": {"components": {
       "Widget": {"children": ["prompt_column"], "anchor_left": 1, "anchor_top": 1,
@@ -428,7 +422,6 @@ std::string cut(std::string text) {
     return text;
 }
 
-// A command's reply as one console line.
 std::string describe(const command::Reply& reply) {
     if (!reply.ok) {
         return reply.message;
@@ -436,8 +429,6 @@ std::string describe(const command::Reply& reply) {
     return json::write(reply.value, json::Style::Compact);
 }
 
-// The children an entity lists in the components that make trees: 2D and 3D transforms and
-// controls.
 std::vector<entt::entity> children_of(const world::World& world, entt::entity entity) {
     const auto& ecs = world.ecs();
     std::vector<entt::entity> out;
@@ -453,18 +444,16 @@ std::vector<entt::entity> children_of(const world::World& world, entt::entity en
     return out;
 }
 
-} // namespace
+}
 
 Editor::Editor(command::Session& session) : session_(&session), world_(components_) {
     world::register_builtin_components(components_);
     input::install(world_);
-    // The editor's text is in the engine's own font, as the debug overlay's.
     ui::Settings settings;
     settings.allow_system_fallback = false;
     ui::install(world_, session.assets(), settings);
     const auto loaded = world::load_scene(world_, parse_or_die(kLayout));
     SLASH_ASSERT(loaded.ok(), "the editor's layout loads");
-    // Edit mode: the world stays as authored until Play.
     session_->set_playing(false);
 }
 
@@ -499,18 +488,13 @@ void Editor::drop_from(std::string_view prefix, std::size_t from) {
     }
 }
 
-// ---- Input ----
 
 bool Editor::editing_text() const {
-    // A text field with focus takes the keys, as Godot's line edits do: even one that isn't
-    // editing yet, so that Delete or a tool's key typed into it never reaches the shortcuts.
     const entt::entity focus = ui::focus_owner(world_);
     return focus != entt::null && world_.ecs().any_of<world::TextField, world::TextArea>(focus);
 }
 
 void Editor::drop_focus_outside(Vec2 at) {
-    // A press away from the text field (or the code panel's text) with focus gives the keys back
-    // to the shortcuts.
     const entt::entity focus = ui::focus_owner(world_);
     if (focus == entt::null || !world_.ecs().any_of<world::TextField, world::TextArea>(focus)) {
         return;
@@ -576,7 +560,6 @@ void Editor::shortcut(const input::Event& event) {
     case input::Key::E:
     case input::Key::R:
         if (!command && mode_ == Mode::Edit && drag_.kind == Drag::Kind::None) {
-            // Q, W, E and R, in the toolbar's order.
             constexpr std::array<input::Key, 4> kKeys{input::Key::Q, input::Key::W, input::Key::E,
                                                       input::Key::R};
             constexpr std::array<Tool, 4> kTools{Tool::Select, Tool::Move, Tool::Rotate,
@@ -592,7 +575,7 @@ void Editor::shortcut(const input::Event& event) {
         }
         break;
     case input::Key::Delete:
-    case input::Key::Backspace: // Mac keyboards' Delete
+    case input::Key::Backspace:
         if (mode_ == Mode::Edit) {
             delete_selection();
         }
@@ -606,7 +589,6 @@ void Editor::delete_selection() {
     if (selection_.empty()) {
         return;
     }
-    // Entities under another selected entity go with it.
     const world::World& game = session_->world();
     std::set<entt::entity> under;
     const auto visit = [&](auto&& self, entt::entity entity) -> void {
@@ -635,7 +617,6 @@ void Editor::delete_selection() {
     if (calls.size() == 1) {
         (void)run("entity.destroy", calls.front()["params"]);
     } else if (!calls.empty()) {
-        // One undo step for them all.
         json::Value params;
         params["commands"] = std::move(calls);
         (void)run("batch", params);
@@ -645,11 +626,9 @@ void Editor::delete_selection() {
 bool Editor::handle(const input::Event& event) {
     using input::EventType;
     const bool playing = mode_ == Mode::Play;
-    // The viewport takes no input while the code panel is in its place or the palette over it.
     const bool viewport_free = !code_shown_ && !palette_open_;
     switch (event.type) {
     case EventType::Key:
-        // Ctrl+Shift+P opens and closes the palette and Escape closes it, wherever focus is.
         if (event.pressed && !event.echo &&
             ((event.key == input::Key::P && event.modifiers.shift &&
               (event.modifiers.ctrl || event.modifiers.meta)) ||
@@ -657,15 +636,12 @@ bool Editor::handle(const input::Event& event) {
             open_palette(!palette_open_);
             return true;
         }
-        // Ctrl+S saves the code panel's file even while its text has focus.
         if (event.pressed && !event.echo && event.key == input::Key::S &&
             (event.modifiers.ctrl || event.modifiers.meta) && code_shown_ &&
             ui::focus_owner(world_) == world_.find("code_text")) {
             (void)save_code();
             return true;
         }
-        // Keys go to a field being edited, then to the game while it plays, else to the
-        // editor's shortcuts.
         if (editing_text()) {
             input::push(world_, event);
         } else if (playing && (event.key != input::Key::F5 || !event.modifiers.shift)) {
@@ -680,10 +656,9 @@ bool Editor::handle(const input::Event& event) {
         if (event.pressed) {
             drop_focus_outside(event.position);
         }
-        // In Edit mode the viewport's tools and camera take its presses and their releases.
         if (viewport_free && handle_viewport(event)) {
             if (event.pressed) {
-                input::push(world_, event); // still ends editing a field
+                input::push(world_, event);
             }
             return true;
         }
@@ -691,7 +666,6 @@ bool Editor::handle(const input::Event& event) {
             event.type == EventType::MouseButton
                 ? 1U << static_cast<unsigned>(event.button)
                 : 1U << (16U + static_cast<unsigned>(std::clamp(event.index, 0, 15)));
-        // A press over the viewport while playing is the game's, and so is its release.
         if (event.pressed && playing && viewport_free && viewport_.contains(event.position)) {
             pressing_ |= bit;
             push_game(event);
@@ -716,7 +690,6 @@ bool Editor::handle(const input::Event& event) {
         }
         return true;
     case EventType::Ime:
-        // What an input method composes goes where the keys go.
         if (editing_text()) {
             input::push(world_, event);
         } else if (playing) {
@@ -724,17 +697,13 @@ bool Editor::handle(const input::Event& event) {
         }
         return true;
     default:
-        // Gamepads and actions are the game's.
         return false;
     }
 }
 
-// ---- Modes and selection ----
 
 Result<void> Editor::begin_play() {
     end_drag(false);
-    // Attached, the game and its history are the agent's session's: Play and Stop play and pause
-    // it, and put nothing back.
     if (!attached_.empty()) {
         mode_ = Mode::Play;
         return {};
@@ -744,8 +713,6 @@ Result<void> Editor::begin_play() {
     if (const command::Reply taken = run("world.snapshot", snapshot); !taken.ok) {
         return make_error(ErrorCode::InvalidArgument, taken.message);
     }
-    // What is done while playing is undone by Stop, so it starts a history of its own; the
-    // edits before Play come back with Stop.
     session_->set_aside_history();
     mode_ = Mode::Play;
     return {};
@@ -788,7 +755,6 @@ Result<void> Editor::stop() {
     const command::Reply restored = run("world.restore", snapshot);
     mode_ = Mode::Edit;
     pressing_ = 0;
-    // Undo goes on from the last edit before Play, not into the game as it played.
     session_->bring_back_history();
     if (!restored.ok) {
         return make_error(ErrorCode::InvalidArgument, restored.message);
@@ -804,7 +770,6 @@ Result<void> Editor::select(std::vector<std::string> ids) {
                                                        ": no entity has the id \"" + ids[i] + "\"");
         }
     }
-    // Each once, first time first.
     std::vector<std::string> unique;
     std::unordered_set<std::string> seen;
     for (std::string& id : ids) {
@@ -813,15 +778,12 @@ Result<void> Editor::select(std::vector<std::string> ids) {
         }
     }
     selection_ = std::move(unique);
-    // The inspector shows the new selection at once, for editor.state too.
     sync_inspector();
     return {};
 }
 
-// ---- Commands and the console ----
 
 command::Reply Editor::undo_or_redo(std::string_view which) {
-    // A prompt's changes become one step when it ends: undoing in the middle would split them.
     if (prompting()) {
         note("wait for the prompt to end, or stop it, before " + std::string(which), true);
         return command::Reply::failure(-32002, "a prompt is running");
@@ -851,12 +813,9 @@ void Editor::note(std::string text, bool error) {
 }
 
 command::Reply Editor::run(std::string_view name, const json::Value& params) {
-    // An undo, a load or a command from the bar in the middle of a drag drops the drag first,
-    // so the drag's start never lands on the world the command leaves.
     if (drag_.kind == Drag::Kind::Handle) {
         end_drag(false);
     }
-    // While a prompt runs, its edits are the only ones the editor makes, so they stay one step.
     if (prompting()) {
         const command::Command* command = session_->commands().find(name);
         if (command != nullptr && (command::changes_world(command->effect) ||
@@ -870,7 +829,7 @@ command::Reply Editor::run(std::string_view name, const json::Value& params) {
     }
     command::Reply reply = session_->call(name, params);
     if (reply.ok && (name == "scene.save" || name == "scene.open" || name == "scene.new")) {
-        scenes_dirty_ = true; // the open scene's row stands out
+        scenes_dirty_ = true;
     }
     std::string line = "> " + std::string(name);
     if (params.is_object() && params.size() > 0) {
@@ -882,7 +841,6 @@ command::Reply Editor::run(std::string_view name, const json::Value& params) {
 }
 
 command::Reply Editor::run_line(std::string_view line) {
-    // The command's name, then its params.
     const auto begin = line.find_first_not_of(" \t");
     if (begin == std::string_view::npos) {
         return command::Reply::failure(-32602, "type a command's name, then its params as JSON");
@@ -991,7 +949,6 @@ json::Value Editor::state() const {
     return out;
 }
 
-// ---- Each tick ----
 
 void Editor::layout_panels(Vec2 window) {
     window_ = window;
@@ -1036,7 +993,6 @@ void Editor::sync_toolbar() {
 
 void Editor::sync_scene() {
     const world::World& game = session_->world();
-    // Every entity with an ID, each under its parent, roots in ID order.
     std::vector<SceneRow> rows;
     std::set<entt::entity> placed;
     std::set<entt::entity> children;
@@ -1062,11 +1018,9 @@ void Editor::sync_scene() {
             visit(visit, entity, 0);
         }
     }
-    // Entities in a loop of children have no root: list them at the top level.
     for (const std::string_view id : game.ids()) {
         visit(visit, game.find(id), 0);
     }
-    // Selected entities that are gone are dropped.
     std::erase_if(selection_, [&](const std::string& id) { return game.find(id) == entt::null; });
 
     auto& ecs = world_.ecs();
@@ -1082,7 +1036,6 @@ void Editor::sync_scene() {
         button.text = std::string(static_cast<std::size_t>(rows[i].depth) * 3, ' ') + rows[i].id;
         button.pressed =
             std::find(selection_.begin(), selection_.end(), rows[i].id) != selection_.end();
-        // The selection stands out: only its rows draw their box.
         button.flat = !button.pressed;
         shown.push_back(row);
     }
@@ -1104,7 +1057,6 @@ bool Editor::sync_inspector() {
     ecs.get<world::Widget>(world_.find("inspector_actions")).visible = entity != entt::null;
     ecs.get<world::Widget>(world_.find("add_component")).visible = entity != entt::null;
 
-    // Each component the entity has, and each of its fields, as the registry reads them.
     std::vector<FieldRow> fields;
     std::vector<std::string> component_names;
     if (entity != entt::null) {
@@ -1128,7 +1080,6 @@ bool Editor::sync_inspector() {
         }
     }
 
-    // A field being typed in keeps its rows until it is done, though the entity changed.
     if (inspected == inspected_) {
         const entt::entity focus = ui::focus_owner(world_);
         const bool typing = std::any_of(fields_.begin(), fields_.end(), [&](const FieldRow& row) {
@@ -1140,8 +1091,6 @@ bool Editor::sync_inspector() {
         }
     }
 
-    // The same rows as before only change their text, and not while being edited; any other
-    // change makes them again.
     const bool same_rows = inspected == inspected_ && fields.size() == fields_.size() &&
                            std::equal(fields.begin(), fields.end(), fields_.begin(),
                                       [](const FieldRow& a, const FieldRow& b) {
@@ -1158,7 +1107,6 @@ bool Editor::sync_inspector() {
         return true;
     }
 
-    // Made again: a header per component with a Remove button, then a row per field.
     const entt::entity list = world_.find("inspector_list");
     for (const entt::entity old :
          std::vector<entt::entity>(ecs.get<world::Widget>(list).children)) {
@@ -1239,7 +1187,6 @@ void Editor::sync_console() {
         shown.push_back(make("console_line_" + std::to_string(i), line));
     }
     set_children(world_.find("console_list"), shown);
-    // The newest line in view.
     const entt::entity scroll = world_.find("console_scroll");
     ecs.get<world::ScrollBox>(scroll).scroll_vertical = 1 << 30;
 }
@@ -1250,7 +1197,6 @@ void Editor::submit_field(const FieldRow& row, const std::string& text) {
     if (entity == entt::null) {
         return;
     }
-    // A field is JSON, or a string's text as it is.
     json::Value value;
     const world::ComponentType* type = game.components().find(row.component);
     json::Value current;
@@ -1260,13 +1206,11 @@ void Editor::submit_field(const FieldRow& row, const std::string& text) {
             current = *found;
         }
     }
-    // Enter on a field left as it was changes nothing.
     if (text == row.text) {
         return;
     }
     auto parsed = json::parse(text);
     if (current.is_string() || (current.is_null() && !parsed)) {
-        // A string, or an unset field (null) given text that isn't JSON: the text as it is.
         value = text;
     } else if (parsed) {
         value = std::move(parsed).value();
@@ -1320,7 +1264,6 @@ void Editor::apply_events() {
     for (std::size_t i = 0; i < code_files_.size(); ++i) {
         if (pressed("code_file_" + std::to_string(i))) {
             const std::string path = code_files_[i];
-            // A second click on the same file drops the open one's unsaved changes.
             const bool again = code_asked_ == path;
             if (auto opened = open_code(path, again); !opened) {
                 code_asked_ = path;
@@ -1398,7 +1341,6 @@ void Editor::apply_events() {
         } else if (event.id.starts_with("palette_field_")) {
             (void)palette_run();
         } else if (event.id == "history_label") {
-            // Enter takes the snapshot, as the Snapshot button does, which history off disables.
             if (!history_off_) {
                 (void)take_snapshot(event.text);
             }
@@ -1431,10 +1373,6 @@ void Editor::update(Vec2 window, double tick_seconds) {
     world_.step(tick_seconds);
     apply_events();
 
-    // The panels show the world as it is now: again after each change, and every few ticks
-    // while it plays.
-    // An agent's play (over --serve) plays as the Play button does, from a snapshot taken
-    // before the game's first tick.
     if (mode_ == Mode::Edit && session_->playing()) {
         if (auto begun = begin_play(); !begun) {
             note(begun.error().message, true);
@@ -1451,7 +1389,6 @@ void Editor::update(Vec2 window, double tick_seconds) {
         sync_scene();
         scene_revision_ = revision;
     } else {
-        // The selection's buttons follow it.
         for (std::size_t i = 0; i < rows_.size(); ++i) {
             auto& button =
                 world_.ecs().get<world::Button>(world_.find("scene_row_" + std::to_string(i)));
@@ -1474,4 +1411,4 @@ void Editor::update(Vec2 window, double tick_seconds) {
     sync_assets();
 }
 
-} // namespace slash::editor
+}

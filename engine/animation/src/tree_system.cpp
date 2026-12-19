@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "tree_system.hpp"
 
@@ -32,56 +31,44 @@ namespace {
 constexpr double kTau = 2.0 * std::numbers::pi;
 constexpr double kPi = std::numbers::pi;
 
-// The kinds of track a tree mixes.
 enum class TrackKind : std::uint8_t { Value, Event, Node, Animation, Audio };
 
-// One of a tree's tracks, which every animation's tracks of the same name share:
-// a value track's path, an event track's event or a model node.
 struct TreeTrack {
     TrackKind kind = TrackKind::Value;
-    std::string name;   // as filters name it
-    std::string target; // a name in the AnimationGraph's targets; "" for its own entity
-    // A value track's field, or why it has none.
+    std::string name;
+    std::string target;
     std::optional<Target> resolved;
     std::string error;
-    json::Value init;       // a value track's value while no animation plays it
-    bool angle = false;     // some animation turns it the short way round
-    scene3d::NodePose rest; // a model node's
+    json::Value init;
+    bool angle = false;
+    scene3d::NodePose rest;
 };
 
-// How an animation's tracks map to the tree's.
 struct AnimationTracks {
     const Animation* animation = nullptr;
-    std::vector<int> tracks; // the tree track of each of the animation's tracks; -1 for none
-    // The model animation it plays, and the tree track of each of that animation's tracks.
+    std::vector<int> tracks;
     const scene3d::ModelAnimation* clip = nullptr;
     std::vector<int> node_tracks;
-    std::vector<int> unique; // the tree tracks it has, each once
+    std::vector<int> unique;
 };
 
-// What a tree's tracks are, built once per version of the tree, its libraries and the component
-// types.
 struct TreeTable {
     std::vector<TreeTrack> tracks;
     std::map<std::string, AnimationTracks, std::less<>> animations;
-    std::vector<std::vector<int>> filters; // for each of the tree's nodes
+    std::vector<std::vector<int>> filters;
 };
 
-// What the table was built from.
 struct TableKey {
     std::string tree;
     std::uint64_t tree_version = 0;
-    std::vector<std::pair<std::string, std::uint64_t>> libraries; // path and build
+    std::vector<std::pair<std::string, std::uint64_t>> libraries;
     std::uint64_t types = 0;
-    std::string model; // the entity's Model3D's, whose rests node tracks start from
+    std::string model;
     std::uint64_t model_version = 0;
 
     friend bool operator==(const TableKey&, const TableKey&) = default;
 };
 
-// What the system keeps for an entity between ticks: its table, and which value tracks went back
-// to their rest values. It is only a cache: an entity whose
-// state is empty starts over.
 struct EntityCache {
     TableKey key;
     TreeTable table;
@@ -96,8 +83,6 @@ struct LoadedTree {
     bool used = false;
 };
 
-// Whether a value is interpolatable, for the values fields take: numbers, booleans and
-// arrays of numbers. Booleans blend as 0 and 1.
 bool interpolatable(const json::Value& value) {
     if (value.is_number() || value.is_bool()) {
         return true;
@@ -109,7 +94,6 @@ bool interpolatable(const json::Value& value) {
                                [](const json::Value& item) { return item.is_number(); });
 }
 
-// A value as numbers.
 std::optional<std::vector<double>> blendwise(const json::Value& value) {
     if (value.is_number()) {
         return std::vector<double>{value.as_double()};
@@ -128,7 +112,6 @@ std::optional<std::vector<double>> blendwise(const json::Value& value) {
     return out;
 }
 
-// Whether a field's items are whole numbers, as a Vec2i's.
 bool integer_items(const Target& target) {
     const json::Value* items = target.schema.find("items");
     if (items == nullptr) {
@@ -138,7 +121,6 @@ bool integer_items(const Target& target) {
     return type != nullptr && type->is_string() && type->as_string() == "integer";
 }
 
-// Numbers back as the init value's kind.
 json::Value from_blendwise(const std::vector<double>& values, const json::Value& init,
                            const Target& target) {
     if (init.is_bool()) {
@@ -160,7 +142,6 @@ json::Value from_blendwise(const std::vector<double>& values, const json::Value&
     return out;
 }
 
-// Floored modulo on floats.
 float fposmod_float(float x, float y) {
     float value = std::fmod(x, y);
     if ((value < 0.0F && y > 0.0F) || (value > 0.0F && y < 0.0F)) {
@@ -169,7 +150,6 @@ float fposmod_float(float x, float y) {
     return value;
 }
 
-// Vector3 with Quaternion math on Vec3.
 Vec3 vec_of(const std::array<float, 4>& v) {
     return {v[0], v[1], v[2]};
 }
@@ -178,14 +158,13 @@ Quat quat_of(const std::array<float, 4>& v) {
     return {v[0], v[1], v[2], v[3]};
 }
 
-// A track's value as a model node track stores it.
 std::array<float, 4> sample_node(const scene3d::NodeTrack& track,
                                  const scene3d::ModelAnimation& clip, double time) {
     return scene3d::sample_track(track, time, clip.length, clip.loop);
 }
 
 std::uint64_t hash_id(std::string_view id) {
-    std::uint64_t hash = 14695981039346656037ULL; // FNV-1a
+    std::uint64_t hash = 14695981039346656037ULL;
     for (const char c : id) {
         hash = (hash ^ static_cast<unsigned char>(c)) * 1099511628211ULL;
     }
@@ -196,7 +175,7 @@ bool near(float a, float b) {
     return std::abs(a - b) <= 0.000001F;
 }
 
-} // namespace
+}
 
 struct TreePlayer::State {
     explicit State(asset::Assets& store) : assets(&store), libraries(store) {}
@@ -204,7 +183,7 @@ struct TreePlayer::State {
     asset::Assets* assets;
     LibraryCache libraries;
     std::map<std::string, LoadedTree, std::less<>> trees;
-    std::map<std::string, EntityCache, std::less<>> entities; // by entity ID
+    std::map<std::string, EntityCache, std::less<>> entities;
     std::set<std::string, std::less<>> warned;
 
     void warn_once(std::string_view id, const std::string& message) {
@@ -213,7 +192,6 @@ struct TreePlayer::State {
         }
     }
 
-    // The tree at a path, loading it the first time; the error says why it doesn't load.
     Result<LoadedTree*> tree(const std::string& path) {
         auto it = trees.find(path);
         if (it == trees.end()) {
@@ -234,8 +212,6 @@ struct TreePlayer::State {
         return &tree;
     }
 
-    // The model an animation from a model plays from, through the library it is in, or the
-    // library's model of its node tracks for an animation with them.
     static const scene3d::Model* clip_model(const LibraryCache::Entry& entry,
                                             const std::string& library_path,
                                             const Animation& animation) {
@@ -252,7 +228,6 @@ struct TreePlayer::State {
         return found != entry.models.end() && found->second ? &*found->second : nullptr;
     }
 
-    // The libraries of a tree, by name, loaded.
     std::vector<std::pair<const std::string*, LibraryCache::Entry*>>
     load_libraries(const world::AnimationGraph& tree, std::string_view id) {
         std::vector<std::pair<const std::string*, LibraryCache::Entry*>> out;
@@ -265,9 +240,6 @@ struct TreePlayer::State {
         return out;
     }
 
-    // Builds an entity's track table.
-    // A model node's rest is the drawn model's: a 3D track starts from the
-    // skeleton's bone rest, or else the clip model's.
     static void
     build(EntityCache& cache, const AnimationTreeResource& resource,
           const world::AnimationGraph& tree,
@@ -286,7 +258,6 @@ struct TreePlayer::State {
             }
             return {it->second, added};
         };
-        // RESET, in the library named "", gives value tracks their rest values.
         const Animation* reset = nullptr;
         for (const auto& [name, entry] : loaded) {
             if (name->empty() && entry != nullptr) {
@@ -309,7 +280,7 @@ struct TreePlayer::State {
                 std::set<int> unique;
                 for (const Track& track : animation.tracks) {
                     if (!track.node.empty()) {
-                        out.tracks.push_back(-1); // as the library's model of them, below
+                        out.tracks.push_back(-1);
                         continue;
                     }
                     if (track.path.empty()) {
@@ -392,7 +363,6 @@ struct TreePlayer::State {
                 table.animations.insert_or_assign(key, std::move(out));
             }
         }
-        // Filters name tracks of any kind.
         std::map<std::string, std::vector<int>, std::less<>> named;
         for (std::size_t i = 0; i < table.tracks.size(); ++i) {
             named[table.tracks[i].name].push_back(static_cast<int>(i));
@@ -431,7 +401,6 @@ struct TreePlayer::State {
         std::erase_if(entities, [](const auto& cache) { return !cache.second.used; });
     }
 
-    // Puts what an AnimationGraph reports back to what it reports while it plays nothing.
     static void clear_report(world::AnimationGraph& tree, bool with_state) {
         const world::AnimationGraph defaults;
         if (with_state) {
@@ -448,11 +417,9 @@ struct TreePlayer::State {
 
     void play(world::World& world, entt::entity entity, double tick_seconds) {
         auto& ecs = world.ecs();
-        // A copy, since a track may set the tree's own fields.
         world::AnimationGraph tree = ecs.get<world::AnimationGraph>(entity);
         const std::string id(world.id_of(entity));
         if (!tree.active || tree.root.empty()) {
-            // An inactive tree stops its audio tracks' sounds.
             stop_audio(world, entity, Mixer::Tree);
             auto& stored = ecs.get<world::AnimationGraph>(entity);
             clear_report(stored, true);
@@ -486,9 +453,8 @@ struct TreePlayer::State {
         if (const auto* instance = ecs.try_get<world::Model3D>(entity);
             instance != nullptr && scene3d::is_model_path(instance->mesh)) {
             key.model = instance->mesh;
-            // The Model3D reports a model that doesn't load.
             drawn = libraries.model(
-                instance->mesh, [](const std::string& /*message*/) {}, &key.model_version);
+                instance->mesh, [](const std::string& ) {}, &key.model_version);
         }
         if (!(cache.key == key)) {
             build(cache, resource, tree, loaded, world.components(), drawn);
@@ -496,7 +462,6 @@ struct TreePlayer::State {
         }
         const TreeTable& table = cache.table;
 
-        // What the tree keeps that this tree hasn't, as from another tree, goes.
         std::erase_if(tree.state, [&](const auto& entry) {
             const auto found =
                 std::ranges::find(source.parameters, entry.first, &TreeParameter::key);
@@ -537,14 +502,10 @@ struct TreePlayer::State {
             world.emit(signal.kind, id, std::move(data));
         }
         for (auto& [kind, data] : events) {
-            // data holds the source entity's ID and the key's data.
             world.emit(kind, data["source"].as_string(), std::move(data["data"]));
         }
     }
 
-    // An audio track plays one: a seek starts the
-    // stream of the key at or before the time from the middle, and playback the stream of the
-    // last key it passed.
     void play_audio_track(world::World& world, entt::entity entity, std::string_view id,
                           const world::AnimationGraph& tree, const std::string& target,
                           const std::string& animation_name, const Animation& animation,
@@ -577,9 +538,6 @@ struct TreePlayer::State {
         }
     }
 
-    // An animation track plays one: a seek moves the
-    // track's player to where the key at or before the time started its animation, and playback
-    // plays the animation of the last key it passed, or stops the player at "[stop]".
     void play_animation_track(world::World& world, entt::entity on, std::string_view id,
                               const Track& track, const Animation& animation,
                               const PlaybackInfo& info) {
@@ -594,8 +552,6 @@ struct TreePlayer::State {
                 warn_once(id, "target \"" + track.target + "\": " + sought.error().message);
                 return;
             }
-            // A seek within the tree's playback plays it from there, as does one from outside
-            // while it plays.
             auto* player = world.ecs().try_get<world::Animator>(on);
             if (sought.value() && player != nullptr && (player->playing || !info.external)) {
                 player->playing = true;
@@ -613,8 +569,6 @@ struct TreePlayer::State {
         }
     }
 
-    // The entity a track acts on: the tree's own, or the one its targets name; null, with a
-    // warning, when there is none.
     entt::entity entity_of(const world::World& world, entt::entity own, std::string_view id,
                            const world::AnimationGraph& tree, const std::string& target) {
         if (target.empty()) {
@@ -642,21 +596,18 @@ struct TreePlayer::State {
         return it->second;
     }
 
-    // Mixes the animations a tick plays into the entity's components, and reports
-    // what it played and the root motion.
     void mix(world::World& world, entt::entity entity, std::string_view id,
              const world::AnimationGraph& tree, EntityCache& cache, const TreeTick& tick,
              std::vector<std::pair<std::string, json::Value>>& events) {
         const TreeTable& table = cache.table;
         const std::size_t count = table.tracks.size();
-        // The track caches.
         struct Mixed {
             float total = 0.0F;
-            std::optional<std::vector<double>> value; // a value track's, as numbers
-            json::Value direct;                       // or a value that doesn't blend
+            std::optional<std::vector<double>> value;
+            json::Value direct;
             bool use_continuous = false;
             bool use_discrete = false;
-            scene3d::NodePose pose; // a model node's
+            scene3d::NodePose pose;
         };
         std::vector<Mixed> mixed(count);
         for (std::size_t i = 0; i < count; ++i) {
@@ -670,7 +621,6 @@ struct TreePlayer::State {
                 mixed[i].pose = track.rest;
             }
         }
-        // Each instance's weight for a track.
         const auto blend_of = [](const AnimationInstance& instance, int track) {
             const auto index = static_cast<std::size_t>(track);
             return index < instance.track_weights.size()
@@ -686,8 +636,6 @@ struct TreePlayer::State {
                 mixed[static_cast<std::size_t>(track)].total += blend_of(instance, track);
             }
         }
-        // As _blend_process: the weight a track counts with, normalized when the tree isn't
-        // deterministic; null when it doesn't count.
         const auto final_blend = [&](const AnimationInstance& instance,
                                      int track) -> std::optional<float> {
             float blend = blend_of(instance, track);
@@ -738,7 +686,6 @@ struct TreePlayer::State {
                     continue;
                 }
                 if (table.tracks[static_cast<std::size_t>(index)].kind == TrackKind::Audio) {
-                    // Counted even at no weight, so its streams' ends are watched.
                     float weight = blend_of(instance, index);
                     if (!tree.deterministic) {
                         const float total = mixed[static_cast<std::size_t>(index)].total;
@@ -795,7 +742,6 @@ struct TreePlayer::State {
                 if (!discrete) {
                     out.use_continuous = true;
                     if (!interpolatable(cached.init)) {
-                        // Set as it is, as the nearest key has it.
                         if (const Key* key = find_key(track, animation.length, time, true, false)) {
                             out.direct = key->value;
                             out.value.reset();
@@ -810,7 +756,6 @@ struct TreePlayer::State {
                         continue;
                     }
                     if (cached.angle && numbers->size() == 1) {
-                        // Angle blend: never more than half a turn from the rest value.
                         auto rot_a = static_cast<float>((*out.value)[0]);
                         auto rot_b = static_cast<float>((*numbers)[0]);
                         auto rot_init = static_cast<float>((*init)[0]);
@@ -837,7 +782,6 @@ struct TreePlayer::State {
                     }
                     continue;
                 }
-                // Discrete keys are set as playback passes them.
                 std::vector<const Key*> keys;
                 if (seeked) {
                     if (const Key* key =
@@ -860,7 +804,6 @@ struct TreePlayer::State {
                 }
             }
 
-            // The model's nodes: how much each counts, and the root motion track's motion.
             world::TreeAnimation report;
             report.animation = instance.name;
             report.time = time;
@@ -907,7 +850,6 @@ struct TreePlayer::State {
             playing.push_back(std::move(report));
         }
 
-        // As _blend_apply: value tracks set, those no animation plays back to their rest values.
         for (std::size_t i = 0; i < count; ++i) {
             const TreeTrack& track = table.tracks[i];
             if (track.kind != TrackKind::Value) {
@@ -958,8 +900,6 @@ struct TreePlayer::State {
         }
     }
 
-    // Root motion for one of an animation's tracks of the root motion node: its motion
-    // since the last tick added to the root motion, and its value to the node's pose.
     static void root_motion(const scene3d::ModelAnimation& clip, std::size_t index,
                             const Animation& animation, const PlaybackInfo& info, float blend,
                             bool calc_root, bool local, const scene3d::NodePose& rest,
@@ -985,7 +925,6 @@ struct TreePlayer::State {
             if (!backward ? is_less_approx(prev_time, start) : is_greater_approx(prev_time, end)) {
                 prev_time = wrap(prev_time);
             }
-            // For local root motion, the node's rotation at a time.
             const scene3d::NodeTrack* turn = nullptr;
             if (local && track.property == scene3d::NodeProperty::Position) {
                 for (const scene3d::NodeTrack& other : clip.tracks) {
@@ -1020,7 +959,6 @@ struct TreePlayer::State {
                     break;
                 }
             };
-            // Round a loop's end first.
             if (!backward ? is_greater_approx(prev_time, time) : is_less_approx(prev_time, time)) {
                 add(prev_time, !backward ? end : start);
                 prev_time = !backward ? start : end;
@@ -1054,7 +992,6 @@ struct TreePlayer::State {
         std::vector<scene3d::ClipSample> out;
         const std::string id(world.id_of(entity));
         for (const world::TreeAnimation& played : tree->playing) {
-            // "library/animation", or an animation of the library named "".
             const Animation* animation = nullptr;
             const scene3d::Model* model = nullptr;
             const std::string* library_path = nullptr;
@@ -1089,7 +1026,6 @@ struct TreePlayer::State {
             if (animation == nullptr || model == nullptr) {
                 continue;
             }
-            // An animation with node tracks plays from the library's model of them.
             const bool own = animation->from.model.empty();
             scene3d::ClipSample clip{.model = own ? *library_path : animation->from.model,
                                      .animation = own ? *animation_name : animation->from.animation,
@@ -1119,4 +1055,4 @@ std::optional<std::vector<scene3d::ClipSample>> TreePlayer::clips(const world::W
     return state_->clips(world, entity);
 }
 
-} // namespace slash::animation::detail
+}

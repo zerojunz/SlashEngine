@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/scene3d/collision.hpp"
 
 #include "model_internal.hpp"
@@ -23,9 +22,6 @@ namespace slash::scene3d {
 
 namespace {
 
-// Whether a name has the hint: a name without the trailing
-// digits, spaces and dots Blender adds to copies has the hint as "$hint" anywhere, or ends with
-// "-hint" or "_hint", in any case.
 std::size_t hinted_length(std::string_view name) {
     std::size_t length = name.size();
     while (length > 0) {
@@ -60,7 +56,6 @@ std::string without_hint(std::string_view name, std::string_view hint) {
     const std::string lower = lowered(what);
     const std::string hinted(hint);
     if (lower.find("$" + hinted) != std::string::npos) {
-        // Replaces the hint, matching case.
         const std::string needle = "$" + hinted;
         for (std::size_t at = what.find(needle); at != std::string::npos; at = what.find(needle)) {
             what.erase(at, needle.size());
@@ -75,7 +70,6 @@ std::string without_hint(std::string_view name, std::string_view hint) {
 
 enum class Hint : std::uint8_t { None, Trimesh, Convex, TrimeshOnly, ConvexOnly };
 
-// The hint on a mesh's node, in the order _pre_fix_node tests them.
 std::pair<Hint, std::string_view> hint_of(std::string_view name) {
     if (has_hint(name, "colonly")) {
         return {Hint::TrimeshOnly, "colonly"};
@@ -100,8 +94,6 @@ float dot(Vec3 a, Vec3 b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
 }
 
-// A hull's faces wound clockwise seen from outside, so each face's
-// (b - a) x (c - a) points in, toward the middle of its corners.
 void wind_inward(ModelCollision& hull) {
     if (hull.points.empty()) {
         return;
@@ -146,7 +138,6 @@ std::vector<float> flat(std::span<const Vec3> points) {
     return out;
 }
 
-// A part's triangles in the model's space, appended to points and indices.
 void add_part(const Model& model, const ModelPart& part, std::vector<Vec3>& points,
               std::vector<std::uint32_t>& indices) {
     if (part.mesh >= model.meshes.size()) {
@@ -163,7 +154,6 @@ void add_part(const Model& model, const ModelPart& part, std::vector<Vec3>& poin
     }
 }
 
-// Meshes no part draws any more, dropped, and parts' indices into the rest.
 void drop_unused_meshes(Model& model) {
     std::vector<std::size_t> remap(model.meshes.size(), model.meshes.size());
     for (const ModelPart& part : model.parts) {
@@ -226,7 +216,7 @@ std::shared_ptr<const std::vector<world::Collider3D>> shapes_of(const Model& mod
     return std::make_shared<const std::vector<world::Collider3D>>(collision_shapes(model));
 }
 
-} // namespace
+}
 
 void apply_import_hints(Model& model) {
     NameSet taken = node_names();
@@ -234,7 +224,6 @@ void apply_import_hints(Model& model) {
         taken.insert(node.name);
     }
     std::vector<bool> drawn(model.parts.size(), true);
-    // A node placing several parts is renamed once.
     std::map<int, std::string> renamed;
     for (std::size_t i = 0; i < model.parts.size(); ++i) {
         ModelPart& part = model.parts[i];
@@ -371,7 +360,6 @@ std::vector<world::Collider3D> collision_shapes(const Model& model) {
 std::shared_ptr<const std::vector<world::Collider3D>> model_shapes(const world::World& world,
                                                                    entt::entity entity) {
     const auto* mesh = world.ecs().try_get<world::Model3D>(entity);
-    // A broken piece of a model collides as its own hull, not the model's shapes.
     if (mesh == nullptr || mesh->mesh.empty() || !is_model_path(mesh->mesh) ||
         world.ecs().all_of<world::FracturePiece3D>(entity)) {
         return nullptr;
@@ -400,7 +388,6 @@ std::shared_ptr<const std::vector<world::Collider3D>> model_shapes(const world::
             return found->second.shapes;
         }
     }
-    // Models that are gone go with it.
     std::erase_if(cache->entries, [](const auto& entry) { return entry.second.model.expired(); });
     auto shapes = shapes_of(*held);
     cache->entries.insert_or_assign(held.get(), CollisionCache::Entry{held, shapes});
@@ -418,7 +405,7 @@ void install_model_collision(world::World& world, ModelLoader models) {
     cache->models = std::move(models);
     world.ecs().ctx().emplace<std::shared_ptr<CollisionCache>>(cache);
     world.add_memory_source("model_collision",
-                            [cache](const world::World& /*world*/) { return cache->memory(); });
+                            [cache](const world::World& ) { return cache->memory(); });
 }
 
 std::vector<ModelBody> model_bodies(const world::World& world) {
@@ -431,4 +418,4 @@ std::vector<ModelBody> model_bodies(const world::World& world) {
     return bodies;
 }
 
-} // namespace slash::scene3d
+}

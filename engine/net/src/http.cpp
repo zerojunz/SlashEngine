@@ -17,13 +17,11 @@
 #include <utility>
 #include <vector>
 
-// Requests from game code, and their replies handed back at tick starts.
 namespace slash::net {
 namespace {
 
 constexpr std::size_t kKeptFinished = 32;
 
-// Where replies land, from whatever thread the sender answers on.
 struct Mailbox {
     std::mutex mutex;
     std::vector<std::pair<std::uint64_t, HttpReply>> arrived;
@@ -72,7 +70,6 @@ bool equal_ignoring_case(std::string_view a, std::string_view b) {
 
 constexpr std::array<std::string_view, 6> kMethods{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"};
 
-// Why a request can't go, or "".
 std::string refusal(const HttpRequest& request) {
     if (!request.url.starts_with("http://") && !request.url.starts_with("https://")) {
         return "\"" + request.url + "\" is not an http:// or https:// URL";
@@ -84,7 +81,6 @@ std::string refusal(const HttpRequest& request) {
     return {};
 }
 
-// Hands each reply that arrived to its request's callback, in the order the requests were made.
 void deliver(world::World& world) {
     HttpState* state = state_of(world);
     if (state == nullptr) {
@@ -95,7 +91,7 @@ void deliver(world::World& world) {
     for (auto& [id, reply] : arrived) {
         const auto found = state->pending.find(id);
         if (found == state->pending.end()) {
-            continue; // cancelled
+            continue;
         }
         Pending pending = std::move(found->second);
         state->pending.erase(found);
@@ -111,11 +107,10 @@ void deliver(world::World& world) {
         if (pending.done) {
             pending.done(world, reply);
         }
-        // A callback may have installed HTTP again; state stays the same object.
     }
 }
 
-} // namespace
+}
 
 std::string_view HttpReply::header(std::string_view name) const {
     for (const auto& [key, value] : headers) {
@@ -135,7 +130,7 @@ void install_http(world::World& world, HttpSender sender) {
     state->sender = std::move(sender);
     world.ecs().ctx().emplace<Handle>(std::move(state));
     world.add_system(
-        "http", [](world::World& in_world, double /*tick_seconds*/) { deliver(in_world); },
+        "http", [](world::World& in_world, double ) { deliver(in_world); },
         {.doc = "Hands HTTP replies that arrived since the last tick to game code's callbacks.",
          .priority = -940});
 }
@@ -248,4 +243,4 @@ HttpSender HttpFakes::sender(HttpSender fallback) const {
     };
 }
 
-} // namespace slash::net
+}

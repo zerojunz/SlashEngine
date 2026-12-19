@@ -22,7 +22,6 @@ real_t dot(Vec2 a, Vec2 b) {
     return (a.x * b.x) + (a.y * b.y);
 }
 
-// A point's distance to the segment from a to b.
 real_t distance_to_segment(Vec2 point, Vec2 a, Vec2 b) {
     const Vec2 along = b - a;
     const real_t squared = dot(along, along);
@@ -43,7 +42,7 @@ Affine2D rest_affine(const Bone2D& bone) {
     return affine(rest);
 }
 
-} // namespace
+}
 
 std::vector<SkeletonBone2D> skeleton_bones_2d(const World& world, const Tree2D& tree,
                                               entt::entity skeleton) {
@@ -53,8 +52,6 @@ std::vector<SkeletonBone2D> skeleton_bones_2d(const World& world, const Tree2D& 
         return bones;
     }
     const Affine2D to_skeleton = tree.global_affine(skeleton).inverse();
-    // Depth first, so parents come before their children: each entity with the rest of the way
-    // from the skeleton to it and the nearest bone above it.
     struct Visit {
         entt::entity entity;
         Affine2D rest;
@@ -77,7 +74,6 @@ std::vector<SkeletonBone2D> skeleton_bones_2d(const World& world, const Tree2D& 
             continue;
         }
         const Transform2D& transform = ecs.get<const Transform2D>(entity);
-        // Another skeleton's bones are its own, and a top_level entity leaves its parent's space.
         if (transform.top_level || ecs.all_of<Skeleton2D>(entity)) {
             continue;
         }
@@ -95,7 +91,6 @@ std::vector<SkeletonBone2D> skeleton_bones_2d(const World& world, const Tree2D& 
         }
         push_children(entity, rest, below);
     }
-    // A bone of length 0 reaches to its first child bone, or kDefaultLength along its x axis.
     for (SkeletonBone2D& bone : bones) {
         if (ecs.get<const Bone2D>(bone.entity).length > 0.0F) {
             continue;
@@ -128,7 +123,7 @@ std::optional<Skin2D> skin_2d(const World& world, const Tree2D& tree, entt::enti
     if (root->show_rest_only) {
         return std::nullopt;
     }
-    std::unordered_map<entt::entity, Affine2D> moves; // each bone's rest to its pose
+    std::unordered_map<entt::entity, Affine2D> moves;
     for (const SkeletonBone2D& bone : skeleton_bones_2d(world, tree, skeleton)) {
         moves.emplace(bone.entity, bone.pose * bone.rest.inverse());
     }
@@ -211,7 +206,6 @@ std::vector<BoneWeights2D> auto_weights_2d(const World& world, const Tree2D& tre
             nearest[b] = {distance_to_segment(at, bones[b].rest.origin, bones[b].tip), b};
         }
         std::ranges::partial_sort(nearest, nearest.begin() + static_cast<std::ptrdiff_t>(keep));
-        // One pixel added keeps a point on a bone from dividing by zero.
         real_t total = 0.0F;
         std::vector<real_t> raw(keep);
         for (std::size_t k = 0; k < keep; ++k) {
@@ -234,4 +228,4 @@ std::vector<BoneWeights2D> auto_weights_2d(const World& world, const Tree2D& tre
     return out;
 }
 
-} // namespace slash::world
+}

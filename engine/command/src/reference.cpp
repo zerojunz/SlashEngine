@@ -1,4 +1,3 @@
-// The engine's reference pages, written from engine.describe.
 
 #include "slash/command/reference.hpp"
 
@@ -15,7 +14,6 @@ namespace {
 
 constexpr std::string_view kGenerated =
     "<!-- Written by `slash-cli docs` from engine.describe. Don't edit: run it again. -->\n\n";
-// How deep nested params and fields are listed.
 constexpr int kMaxDepth = 4;
 
 const json::Array& array_of(const json::Value& value, std::string_view key) {
@@ -24,7 +22,6 @@ const json::Array& array_of(const json::Value& value, std::string_view key) {
     return found != nullptr && found->is_array() ? found->as_array() : kEmpty;
 }
 
-// Text for a table cell: one line, its pipes escaped.
 std::string cell(std::string_view text) {
     std::string out;
     out.reserve(text.size());
@@ -40,7 +37,6 @@ std::string cell(std::string_view text) {
     return out;
 }
 
-// GitHub's anchor for a heading: lowercase, spaces as dashes, other punctuation left out.
 std::string anchor(std::string_view heading) {
     std::string out;
     for (const char c : heading) {
@@ -56,7 +52,6 @@ std::string anchor(std::string_view heading) {
 }
 
 std::string code(std::string_view text) {
-    // A backtick inside is shown with doubled ones around it, as Markdown allows.
     return text.find('`') == std::string_view::npos ? "`" + std::string(text) + "`"
                                                     : "`` " + std::string(text) + " ``";
 }
@@ -74,8 +69,6 @@ std::string number_text(const json::Value& value) {
     return text.data();
 }
 
-// A schema's type in words: its type or enum, its items for arrays, its def for a $ref (a link
-// to the section for_ref names), and its limits.
 std::string type_text(const json::Value& schema, std::string_view owner) {
     if (const json::Value* ref = schema.find("$ref"); ref != nullptr && ref->is_string()) {
         const std::string& target = ref->as_string();
@@ -157,8 +150,6 @@ bool is_required(const json::Value& schema, std::string_view name) {
     });
 }
 
-// A table row for each property of an object schema, then for the properties of objects in it
-// (an array's items as name[]), down to kMaxDepth.
 void property_rows(const json::Value& schema, const std::string& prefix, std::string_view owner,
                    bool with_required, int depth, std::string& out) {
     const json::Value* properties = schema.find("properties");
@@ -183,7 +174,6 @@ void property_rows(const json::Value& schema, const std::string& prefix, std::st
     }
 }
 
-// Each item sorted by its name.
 std::vector<const json::Value*> by_name(const json::Value& describe, std::string_view key) {
     std::vector<const json::Value*> out;
     for (const json::Value& item : array_of(describe, key)) {
@@ -203,7 +193,6 @@ std::string version_line(const json::Value& describe) {
     return version.empty() ? std::string() : " (SlashEngine " + version + ")";
 }
 
-// Links to each item's section, as one paragraph.
 std::string index_of(const std::vector<const json::Value*>& items) {
     std::string out;
     for (std::size_t i = 0; i < items.size(); ++i) {
@@ -235,7 +224,6 @@ std::string components_page(const json::Value& describe) {
             out += "\n| Field | Type | Default | Description |\n| --- | --- | --- | --- |\n";
             property_rows(*own, "", name, false, 0, out);
         }
-        // The structs its fields hold, each in a section of its own.
         for (const auto& [def, def_schema] : defs->as_object()) {
             if (def == name) {
                 continue;
@@ -342,7 +330,6 @@ std::string readme_page(const json::Value& describe) {
     return out;
 }
 
-// The paths of an object schema's properties with no description, as prefix + name.
 void undocumented_properties(const json::Value& schema, const std::string& prefix,
                              std::string_view kind, int depth, std::vector<std::string>& out) {
     const json::Value* properties = schema.find("properties");
@@ -362,7 +349,7 @@ void undocumented_properties(const json::Value& schema, const std::string& prefi
     }
 }
 
-} // namespace
+}
 
 std::vector<ReferencePage> reference_pages(const json::Value& describe) {
     return {
@@ -398,10 +385,9 @@ std::vector<std::string> undocumented(const json::Value& describe) {
             undocumented_properties(*params, name + ".", "param", 0, out);
         }
     }
-    // A struct that several components hold is listed once for each; keep one.
     std::ranges::sort(out);
     out.erase(std::unique(out.begin(), out.end()), out.end());
     return out;
 }
 
-} // namespace slash::command
+}

@@ -1,7 +1,5 @@
 #pragma once
 
-// Arrays of plain values kept as base64 of their bytes, as the lightmap and VoxelGI files hold
-// them.
 
 #include "slash/core/text.hpp"
 
@@ -12,7 +10,6 @@
 
 namespace slash::scene3d::detail {
 
-// The bytes of values as base64.
 template <typename T>
 std::string encode_values(const std::vector<T>& values) {
     std::string bytes(values.size() * sizeof(T), '\0');
@@ -22,7 +19,6 @@ std::string encode_values(const std::vector<T>& values) {
     return base64_encode(bytes);
 }
 
-// The values in base64 text, or nothing when it isn't base64 of whole values.
 template <typename T>
 std::optional<std::vector<T>> decode_values(const std::string& text) {
     const std::optional<std::string> bytes = base64_decode(text);
@@ -36,4 +32,4 @@ std::optional<std::vector<T>> decode_values(const std::string& text) {
     return out;
 }
 
-} // namespace slash::scene3d::detail
+}

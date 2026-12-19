@@ -23,7 +23,6 @@
 
 #include "fsr3.hlsl"
 
-// The level before.
 Texture2D<float4> level_before : register(t0, space2);
 SamplerState level_before_sampler : register(s0, space2);
 

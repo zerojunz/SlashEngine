@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "internal.hpp"
 
 #include "slash/core/text.hpp"
@@ -17,11 +16,9 @@
 #include <utility>
 #include <vector>
 
-// Themes and the default theme.
 namespace slash::ui {
 namespace {
 
-// Each control type and the type it is built on.
 constexpr std::array<std::pair<std::string_view, std::string_view>, 40> kTypes{{
     {"Widget", ""},
     {"Label", "Widget"},
@@ -61,7 +58,6 @@ constexpr std::array<std::pair<std::string_view, std::string_view>, 40> kTypes{{
     {"VFlowContainer", "FlowBox"},
     {"PanelBox", "Container"},
     {"ScrollBox", "Container"},
-    // Windows, not controls.
     {"PopupList", ""},
     {"TooltipPanel", ""},
 }};
@@ -69,7 +65,6 @@ constexpr std::array<std::pair<std::string_view, std::string_view>, 40> kTypes{{
 constexpr std::array<std::string_view, 6> kKinds{"colors",     "constants", "fonts",
                                                  "font_sizes", "icons",     "styles"};
 
-// A rounded rect with content margins and smooth corners.
 StyleBox flat_style(Vec4 color, std::array<float, 4> margins, int corner_radius,
                     bool draw_center = true, int border_width = 0) {
     StyleBox style;
@@ -89,9 +84,8 @@ StyleBox flat_style(Vec4 color, float margin, int corner_radius, bool draw_cente
                       border_width);
 }
 
-} // namespace
+}
 
-// The default theme, each type's own items.
 const std::map<std::string, ThemeItems, std::less<>>& own_defaults() {
     static const std::map<std::string, ThemeItems, std::less<>> kThemes = [] {
         constexpr int kSeparation = 4;
@@ -112,7 +106,6 @@ const std::map<std::string, ThemeItems, std::less<>>& own_defaults() {
         std::map<std::string, ThemeItems, std::less<>> themes;
         themes["BaseButton"].constants = {{"click_margin", 0}};
         ThemeItems& button = themes["Button"];
-        // The focus outline sits just outside the button, so it doesn't cover its content.
         StyleBox focus = flat_style(style_focus_color, kMargin, kCornerRadius, false, 2);
         focus.expand_margin.fill(2.0F);
         button.styles = {{"normal", flat_style(style_normal_color, kMargin, kCornerRadius)},
@@ -140,8 +133,6 @@ const std::map<std::string, ThemeItems, std::less<>>& own_defaults() {
                             {"line_spacing", 0}};
         button.fonts = {{"font", ""}};
         button.font_sizes = {{"font_size", text::kDefaultFontSize}};
-        // Check boxes and check buttons draw no box, only their text and an icon that shows
-        // whether they are on.
         const auto check_items = [&](std::array<float, 4> margins) {
             ThemeItems items;
             StyleBox empty;
@@ -186,7 +177,6 @@ const std::map<std::string, ThemeItems, std::less<>>& own_defaults() {
             {"unchecked_disabled_mirrored", "builtin:toggle_off_disabled_mirrored"}};
         check_button.colors.emplace("button_checked_color", white);
         check_button.colors.emplace("button_unchecked_color", white);
-        // Option buttons: wider margins, and an arrow at the end.
         ThemeItems& option = themes["Dropdown"];
         const std::array<float, 4> option_margins{2.0F * kMargin, kMargin, 2.0F * kMargin, kMargin};
         for (const auto& [state, color] :
@@ -212,7 +202,6 @@ const std::map<std::string, ThemeItems, std::less<>>& own_defaults() {
                             {"modulate_arrow", 0}};
         option.fonts = {{"font", ""}};
         option.font_sizes = {{"font_size", text::kDefaultFontSize}};
-        // Menu buttons are flat buttons, dimmer when disabled.
         ThemeItems& menu_button = themes["MenuButton"];
         menu_button.styles = button.styles;
         menu_button.colors = {{"font_color", control_font_color},
@@ -224,8 +213,6 @@ const std::map<std::string, ThemeItems, std::less<>>& own_defaults() {
         menu_button.constants = {{"h_separation", kSeparation}, {"outline_size", 0}};
         menu_button.fonts = {{"font", ""}};
         menu_button.font_sizes = {{"font_size", text::kDefaultFontSize}};
-        // Popup menus always have a border, so they stand out from what is under them, and
-        // separate items with a thin line.
         ThemeItems& popup = themes["PopupList"];
         StyleBox popup_panel =
             flat_style({0.25F, 0.25F, 0.25F, 1.0F}, kMargin, kCornerRadius, true, 2);
@@ -257,7 +244,6 @@ const std::map<std::string, ThemeItems, std::less<>>& own_defaults() {
         popup.fonts = {{"font", ""}, {"font_separator", ""}};
         popup.font_sizes = {{"font_size", text::kDefaultFontSize},
                             {"font_separator_size", text::kDefaultFontSize}};
-        // A line along the bottom tells a TextField from a Button.
         ThemeItems& line_edit = themes["TextField"];
         StyleBox line_normal = flat_style(style_normal_color, kMargin, kCornerRadius);
         line_normal.border_width[3] = 2;
@@ -300,7 +286,6 @@ const std::map<std::string, ThemeItems, std::less<>>& own_defaults() {
             {"line_spacing", 4}, {"outline_size", 0}, {"caret_width", 1}, {"wrap_offset", 10}};
         text_edit.fonts = {{"font", ""}};
         text_edit.font_sizes = {{"font_size", text::kDefaultFontSize}};
-        // CodeEditor: TextArea's, with its gutters' icons and colors.
         ThemeItems& code_edit = themes["CodeEditor"];
         code_edit.icons = {{"breakpoint", "builtin:breakpoint"},
                            {"bookmark", "builtin:bookmark"},
@@ -311,7 +296,6 @@ const std::map<std::string, ThemeItems, std::less<>>& own_defaults() {
                             {"line_number_color", {0.67F, 0.67F, 0.67F, 0.4F}},
                             {"word_highlighted_color", {0.8F, 0.9F, 0.9F, 0.15F}},
                             {"line_length_guideline_color", {0.3F, 0.5F, 0.8F, 0.1F}}};
-        // Scroll bars: a track and a rounded grabber, with no arrows.
         const StyleBox grabber = flat_style(style_progress_color, 4.0F, 10);
         const StyleBox grabber_highlight = flat_style(style_focus_color, 4.0F, 10);
         const StyleBox grabber_pressed =
@@ -340,7 +324,6 @@ const std::map<std::string, ThemeItems, std::less<>>& own_defaults() {
                                      : std::map<std::string, int, std::less<>>{
                                            {"padding_top", 0}, {"padding_bottom", 0}};
         }
-        // Scroll containers draw nothing of their own but a focus outline, if asked to.
         ThemeItems& scroll = themes["ScrollBox"];
         StyleBox empty_panel;
         empty_panel.type = StyleBox::Type::Empty;
@@ -351,7 +334,6 @@ const std::map<std::string, ThemeItems, std::less<>>& own_defaults() {
         scroll.constants = {{"scrollbar_margin_left", -1},  {"scrollbar_margin_top", -1},
                             {"scrollbar_margin_right", -1}, {"scrollbar_margin_bottom", -1},
                             {"scrollbar_h_separation", 0},  {"scrollbar_v_separation", 0}};
-        // Sliders: a track, the part of it before the grabber filled in, and a round grabber.
         for (const std::string_view type : {"HSlider", "VSlider"}) {
             ThemeItems& slider = themes[std::string(type)];
             slider.styles = {{"slider", flat_style(style_normal_color, kMargin, 4)},
@@ -377,7 +359,6 @@ const std::map<std::string, ThemeItems, std::less<>>& own_defaults() {
                            {"shadow_offset_y", 1}, {"shadow_outline_size", 1}};
         label.fonts = {{"font", ""}};
         label.font_sizes = {{"font_size", text::kDefaultFontSize}};
-        // Tooltips: a Label in a see-through panel.
         ThemeItems& tooltip_label = themes["TooltipLabel"];
         tooltip_label.colors = {{"font_color", control_font_color},
                                 {"font_shadow_color", {0.0F, 0.0F, 0.0F, 0.0F}},
@@ -415,8 +396,6 @@ const std::map<std::string, ThemeItems, std::less<>>& own_defaults() {
 
 const ThemeItems& optional_items(std::string_view type) {
     static const ThemeItems kNone;
-    // Button's hover_pressed style is used when a theme has one, else pressed is, and a state's
-    // _mirrored style in place of its own when the button lays out right to left.
     static const ThemeItems kButton = [] {
         ThemeItems items;
         StyleBox empty;
@@ -436,7 +415,6 @@ const ThemeItems& optional_items(std::string_view type) {
 
 namespace {
 
-// Adds the items of from that into doesn't have.
 void merge(ThemeItems& into, const ThemeItems& from) {
     into.colors.insert(from.colors.begin(), from.colors.end());
     into.constants.insert(from.constants.begin(), from.constants.end());
@@ -446,7 +424,6 @@ void merge(ThemeItems& into, const ThemeItems& from) {
     into.styles.insert(from.styles.begin(), from.styles.end());
 }
 
-// The names a kind of item has.
 std::vector<std::string_view> names_of(const ThemeItems& items, std::string_view kind) {
     std::vector<std::string_view> names;
     const auto add = [&](const auto& map) {
@@ -507,10 +484,8 @@ Vec4 vec4(const json::Value& value) {
         static_cast<float>(channels[2].as_double()), static_cast<float>(channels[3].as_double())};
 }
 
-} // namespace
+}
 
-// Why an icon's path is wrong: not a PNG, BMP, JPEG or KTX2 file in the project, nor a built-in
-// icon.
 std::string icon_path_error(const std::string& path) {
     if (path.empty()) {
         return "";
@@ -639,10 +614,6 @@ json::Value theme_schema() {
 
 namespace {
 
-// The theme with its types, and the types they are based on, named by the controls' current names,
-// and its style boxes' keys by their current names: `doc` itself when none has an old one, else
-// `copy`, which this fills. Where a type is given under both names, the current one's items are
-// kept.
 const json::Value& current_types(const json::Value& doc, json::Value& copy) {
     const json::Value* types = doc.find("types");
     if (types == nullptr || !types->is_object()) {
@@ -690,7 +661,7 @@ const json::Value& current_types(const json::Value& doc, json::Value& copy) {
     return copy;
 }
 
-} // namespace
+}
 
 std::vector<json::ValidationError> validate_theme(const json::Value& given) {
     json::Value copy;
@@ -711,7 +682,6 @@ std::vector<json::ValidationError> validate_theme(const json::Value& given) {
     const json::Object& all = types->as_object();
     for (const auto& [name, type] : all) {
         const std::string path = "/types/" + json::pointer_escape(name);
-        // Down the variations to the control type they lead to.
         std::string_view native;
         std::set<std::string_view> seen;
         std::string_view at = name;
@@ -860,7 +830,7 @@ void add_asset_types(asset::Assets& assets) {
     text::add_asset_types(assets);
     assets.add_type<render::Image>("texture",
                                    {render::kImageSuffixes.begin(), render::kImageSuffixes.end()},
-                                   [](std::string_view bytes, std::string_view /*path*/) {
+                                   [](std::string_view bytes, std::string_view ) {
                                        return render::decode_image(bytes);
                                    });
     assets.add_type<render::Image>("procedural_texture", {std::string(procedural::kTextureSuffix)},
@@ -868,7 +838,7 @@ void add_asset_types(asset::Assets& assets) {
                                        return procedural::load_texture(assets, path, text);
                                    });
     assets.add_type<Theme>("theme", {std::string(kThemeSuffix)},
-                           [](std::string_view text, std::string_view /*path*/) -> Result<Theme> {
+                           [](std::string_view text, std::string_view ) -> Result<Theme> {
                                auto doc = json::parse(text);
                                if (!doc) {
                                    return doc.error();
@@ -877,4 +847,4 @@ void add_asset_types(asset::Assets& assets) {
                            });
 }
 
-} // namespace slash::ui
+}

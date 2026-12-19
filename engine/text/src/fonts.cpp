@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "slash/platform/fonts.hpp"
 
@@ -21,7 +20,6 @@
 #include <utility>
 #include <vector>
 
-// FreeType's headers are included through macros, its documented way.
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include FT_GLYPH_H
@@ -36,7 +34,6 @@
 namespace slash::text {
 namespace {
 
-// Opens a scalable font face from bytes, which must outlive it: the face at index in a collection.
 bool open_face(FT_Library library, const std::string& bytes, FT_Face& face, FT_Long index = 0) {
     if (FT_New_Memory_Face(library, reinterpret_cast<const FT_Byte*>(bytes.data()),
                            static_cast<FT_Long>(bytes.size()), index, &face) != 0) {
@@ -51,27 +48,20 @@ bool open_face(FT_Library library, const std::string& bytes, FT_Face& face, FT_L
     return true;
 }
 
-// Atlas pages start at this size; a glyph too big for one gets a page of its own.
 constexpr std::uint32_t kPageSize = 1024;
-// Shaped paragraphs kept for reuse; the cache starts again when it fills.
 constexpr std::size_t kShapeCacheSize = 1024;
-// FreeType's 26.6 fixed point.
 constexpr double kUnitsPerPixel = 64.0;
-// How deep fallbacks of fallbacks go.
 constexpr int kMaxFallbackDepth = 64;
-// Installed fonts tried, one after another, for the characters of a run no font of its chain has.
 constexpr std::size_t kMaxSystemFaces = 4;
 
 bool ends_with(std::string_view text, std::string_view suffix) {
     return text.size() >= suffix.size() && text.substr(text.size() - suffix.size()) == suffix;
 }
 
-// The character at byte i of UTF-8 text; malformed bytes read as U+FFFD.
 char32_t char_at(std::string_view text, std::size_t i) {
     return next_utf8(text, i);
 }
 
-// The start of the character before byte i.
 std::size_t previous_char(std::string_view text, std::size_t i) {
     std::size_t at = i;
     while (at > 0) {
@@ -83,14 +73,11 @@ std::size_t previous_char(std::string_view text, std::size_t i) {
     return at;
 }
 
-// Whitespace that lines break after and justified lines stretch.
 bool is_space(char32_t c) {
     return c == U' ' || c == U'\t' || c == 0x1680U || (c >= 0x2000U && c <= 0x2006U) ||
            (c >= 0x2008U && c <= 0x200AU) || c == 0x205FU || c == 0x3000U;
 }
 
-// Unicode's Default_Ignorable_Code_Point characters, which draw nothing in any font: soft
-// hyphens, joiners, direction marks, variation selectors and the like.
 bool is_default_ignorable(char32_t c) {
     return c == 0xADU || c == 0x34FU || c == 0x61CU || c == 0x115FU || c == 0x1160U ||
            c == 0x17B4U || c == 0x17B5U || (c >= 0x180BU && c <= 0x180FU) ||
@@ -101,30 +88,24 @@ bool is_default_ignorable(char32_t c) {
            (c >= 0xE0000U && c <= 0xE0FFFU);
 }
 
-// Characters a font must have a glyph for to draw: not whitespace, controls or ignorables.
 bool is_graphic(char32_t c) {
     return !is_space(c) && c >= 0x20U && (c < 0x7FU || c >= 0xA0U) && !is_default_ignorable(c);
 }
 
-// The Unicode Bidirectional Algorithm's isolate controls, which rule L1 treats as whitespace.
 bool is_isolate(char32_t c) {
     return c >= 0x2066U && c <= 0x2069U;
 }
 
-// Characters that keep their neighbors on one line: no-break spaces and the word joiner.
 bool is_glue(char32_t c) {
     return c == 0xA0U || c == 0x202FU || c == 0x2007U || c == 0x2060U || c == 0xFEFFU;
 }
 
-// Ideographs, kana, Hangul and full-width forms, which lines may break between.
 bool is_cjk(char32_t c) {
     return (c >= 0x2E80U && c <= 0x2FFFU) || (c >= 0x3001U && c <= 0x9FFFU) ||
            (c >= 0xAC00U && c <= 0xD7AFU) || (c >= 0xF900U && c <= 0xFAFFU) ||
            (c >= 0xFF01U && c <= 0xFFEFU) || (c >= 0x20000U && c <= 0x3FFFFU);
 }
 
-// Characters a line may not start with (Japanese kinsoku shori): closing brackets, small kana
-// and punctuation.
 bool no_line_start(char32_t c) {
     constexpr std::u32string_view kClosing = U"!%),.:;?]}¢°’”‰′″℃、。々"
                                              U"〉》」』】〕〗〙〛〟ぁぃぅ"
@@ -135,7 +116,6 @@ bool no_line_start(char32_t c) {
     return kClosing.find(c) != std::u32string_view::npos;
 }
 
-// Characters a line may not end with: opening brackets.
 bool no_line_end(char32_t c) {
     constexpr std::u32string_view kOpening = U"([{‘“〈《「『【"
                                              U"〔〖〘〚〝（［"
@@ -148,8 +128,6 @@ bool is_letter(char32_t c) {
            (c >= 0xC0U && c != 0xD7U && c != 0xF7U && !is_space(c) && !is_glue(c) && !is_cjk(c));
 }
 
-// Whether a line may break between two characters: after spaces, after a hyphen inside a word,
-// and next to ideographs and kana unless a closing mark would start the line.
 bool may_break(char32_t before, char32_t after) {
     if (is_glue(before) || is_glue(after) || is_space(after)) {
         return false;
@@ -166,7 +144,6 @@ bool may_break(char32_t before, char32_t after) {
     return false;
 }
 
-// The byte length of a line break at byte i, or 0: "\r\n", "\n", "\r", U+0085, U+2028, U+2029.
 std::size_t line_break_at(std::string_view text, std::size_t i) {
     const char c = text[i];
     if (c == '\r') {
@@ -189,10 +166,10 @@ std::uint32_t to_u32(std::size_t value) {
 }
 
 struct Face {
-    std::shared_ptr<const FontData> data; // keeps the bytes FreeType and HarfBuzz read
+    std::shared_ptr<const FontData> data;
     FontSettings settings;
-    std::string path;    // the font file: a project path, "" for the default font, or installed
-    bool system = false; // installed on the machine
+    std::string path;
+    bool system = false;
     FT_Face ft = nullptr;
     hb_blob_t* blob = nullptr;
     hb_face_t* hb_face = nullptr;
@@ -216,7 +193,6 @@ struct Face {
     [[nodiscard]] bool msdf() const { return settings.multichannel_signed_distance_field; }
 };
 
-// A font path's files, as last loaded, and the face made from them.
 struct Source {
     asset::Handle<FontSettings> settings;
     asset::Handle<FontData> data;
@@ -231,34 +207,27 @@ struct Shelf {
     std::uint32_t x = 0;
 };
 
-// A run of a paragraph's text in one direction and script, shaped as one.
 struct Run {
     std::size_t start = 0;
     std::size_t end = 0;
-    std::uint8_t level = 0; // its bidi embedding level: odd goes right to left
+    std::uint8_t level = 0;
     hb_script_t script = HB_SCRIPT_COMMON;
 };
 
-// A paragraph shaped: its glyphs in the order of its text, each with its x offset only, and the
-// bidi embedding level of each of its bytes.
 struct Shaped {
     std::vector<Glyph> glyphs;
     std::vector<std::uint8_t> levels;
-    std::uint8_t base = 0; // the paragraph's level: 1 when it goes right to left
+    std::uint8_t base = 0;
 };
 
-// A font and its fallbacks, depth first, each face once.
 struct Chain {
     std::vector<std::uint32_t> faces;
-    bool system = false; // installed fonts may stand in when none of them has a character
+    bool system = false;
 };
 
-// What makes two shapings of a paragraph the same.
 using ShapeKey =
     std::tuple<std::vector<std::uint32_t>, bool, int, Direction, std::string, std::string>;
 
-// Whether a font is for a language or script, by its support overrides: the code, then a BCP 47
-// code's language alone ("zh" for "zh-Hant"), then "*"; yes when none is listed.
 bool supported(const std::map<std::string, bool, std::less<>>& overrides, std::string_view code) {
     if (overrides.empty() || code.empty()) {
         return true;
@@ -277,15 +246,12 @@ bool supported(const std::map<std::string, bool, std::less<>>& overrides, std::s
     return true;
 }
 
-// A script's ISO 15924 code, such as "Arab".
 std::string script_code(hb_script_t script) {
     std::array<char, 5> tag{};
     hb_tag_to_string(hb_script_to_iso15924_tag(script), tag.data());
     return {tag.data(), 4};
 }
 
-// Aligns tabs: each tab's advance reaches the next tab stop after the text
-// since the last tab, going through the paragraph in its direction.
 void align_tabs(Shaped& shaped, std::string_view text, const std::vector<float>& stops) {
     if (std::ranges::any_of(stops, [](float stop) { return stop <= 0.0F; })) {
         return;
@@ -310,17 +276,15 @@ void align_tabs(Shaped& shaped, std::string_view text, const std::vector<float>&
     }
 }
 
-// Glyphs sharing a cluster: what a line breaks between.
 struct Cluster {
-    std::size_t first = 0; // glyph
-    std::size_t last = 0;  // one past
-    std::size_t start = 0; // byte
+    std::size_t first = 0;
+    std::size_t last = 0;
+    std::size_t start = 0;
     float advance = 0.0F;
     bool space = false;
     bool may_break_before = false;
 };
 
-// The outline of a glyph as msdfgen shapes it.
 struct ShapeBuilder {
     msdfgen::Shape* shape = nullptr;
     msdfgen::Contour* contour = nullptr;
@@ -365,7 +329,6 @@ struct ShapeBuilder {
     }
 };
 
-// Coverage, or a 1-bit mask, as 8-bit alpha in rows from the top.
 std::vector<std::uint8_t> coverage(const FT_Bitmap& bitmap) {
     const std::uint32_t width = bitmap.width;
     const std::uint32_t rows = bitmap.rows;
@@ -387,28 +350,25 @@ std::vector<std::uint8_t> coverage(const FT_Bitmap& bitmap) {
     return out;
 }
 
-} // namespace
+}
 
 struct Fonts::Impl {
     asset::Assets* assets = nullptr;
     FT_Library library = nullptr;
     FT_Stroker stroker = nullptr;
     hb_buffer_t* buffer = nullptr;
-    hb_language_t default_language = nullptr; // "und", for text with no language
+    hb_language_t default_language = nullptr;
     std::vector<std::unique_ptr<Face>> faces;
     std::map<std::string, Source, std::less<>> sources;
     std::vector<AtlasPage> pages;
     std::vector<std::vector<Shelf>> shelves;
-    std::vector<std::uint32_t> page_bottoms; // where the next shelf of each page goes
+    std::vector<std::uint32_t> page_bottoms;
     std::map<std::tuple<std::uint32_t, std::uint32_t, int, int>, std::optional<GlyphImage>> glyphs;
     std::size_t glyph_images = 0;
     std::map<ShapeKey, Shaped> shaped;
     bool system_fallback = true;
-    // Installed font files by path, read when first needed; nullptr for one that didn't read.
     std::map<std::string, std::shared_ptr<const FontData>, std::less<>> system_files;
-    // Faces of installed fonts by file and index in it.
     std::map<std::pair<std::string, int>, std::uint32_t> system_faces;
-    // The installed face found for a character in a language and script, or nullopt for none.
     std::map<std::tuple<char32_t, std::string, std::string>, std::optional<std::uint32_t>>
         system_lookups;
 
@@ -416,7 +376,6 @@ struct Fonts::Impl {
         FT_Init_FreeType(&library);
         FT_Stroker_New(library, &stroker);
         buffer = hb_buffer_create();
-        // A fixed language, so shaping is the same whatever the machine's locale.
         default_language = hb_language_from_string("und", -1);
     }
     Impl(const Impl&) = delete;
@@ -449,7 +408,6 @@ struct Fonts::Impl {
         return to_u32(faces.size() - 1);
     }
 
-    // The face for a font path, made again when its files changed.
     Result<std::uint32_t> face_for(std::string_view path) {
         if (path.empty()) {
             auto found = sources.find(path);
@@ -516,7 +474,6 @@ struct Fonts::Impl {
         if (found != face.metrics.end()) {
             return found->second;
         }
-        // Distance fields scale the metrics of msdf_size.
         const int at = face.msdf() ? face.settings.msdf_size : size;
         set_size(face, at);
         const double scale = face.msdf() ? static_cast<double>(size) / at : 1.0;
@@ -529,8 +486,6 @@ struct Fonts::Impl {
         return out;
     }
 
-    // A font path's face followed by its fallbacks', depth first, each face once. A fallback
-    // that doesn't load fails the chain, naming the file that lists it.
     Result<void> add_to_chain(Chain& chain, std::string_view path, std::string_view listed_by,
                               std::vector<std::string>& visited, int depth) {
         if (std::ranges::find(visited, path) != visited.end()) {
@@ -571,8 +526,6 @@ struct Fonts::Impl {
         return chain;
     }
 
-    // A chain in the order its fonts are tried for a run: the first
-    // font, then fallbacks for the script and language, those for the script only, then the rest.
     [[nodiscard]] std::vector<std::uint32_t> ordered(const Chain& chain, std::string_view script,
                                                      std::string_view language) const {
         std::vector<std::uint32_t> out{chain.faces[0]};
@@ -592,7 +545,6 @@ struct Fonts::Impl {
         return out;
     }
 
-    // An installed font file's bytes, read once.
     std::shared_ptr<const FontData> system_file(const std::string& path) {
         if (const auto found = system_files.find(path); found != system_files.end()) {
             return found->second;
@@ -605,8 +557,6 @@ struct Fonts::Impl {
         return data;
     }
 
-    // The face of an installed font file, or of a collection, that has a character: the most
-    // regular one (upright, weight nearest 400).
     std::optional<std::uint32_t> system_face_in(const std::string& path, char32_t character) {
         const std::shared_ptr<const FontData> data = system_file(path);
         if (!data) {
@@ -656,7 +606,6 @@ struct Fonts::Impl {
         return face.value();
     }
 
-    // The installed face the platform picks for a character in a language and script.
     std::optional<std::uint32_t> system_face(char32_t character, const std::string& language,
                                              const std::string& script) {
         const auto key = std::make_tuple(character, language, script);
@@ -676,8 +625,6 @@ struct Fonts::Impl {
         return out;
     }
 
-    // Glyphs of text[start, end) shaped with one face in one direction, in the order of the text,
-    // each with its x offset; the rest of the text is context for joining.
     std::vector<Glyph> shape_with(std::uint32_t face_id, int size, std::string_view text,
                                   std::size_t start, std::size_t end, bool rtl, hb_script_t script,
                                   hb_language_t lang) {
@@ -704,8 +651,6 @@ struct Fonts::Impl {
         unsigned int count = 0;
         const hb_glyph_info_t* infos = hb_buffer_get_glyph_infos(buffer, &count);
         const hb_glyph_position_t* positions = hb_buffer_get_glyph_positions(buffer, &count);
-        // Glyph images draw at whole pixels, so their advances are whole too,
-        // without subpixel positioning.
         const auto pixels = [round](hb_position_t value) {
             const double exact = static_cast<double>(value) / kUnitsPerPixel;
             return static_cast<float>(round ? std::round(exact) : exact);
@@ -724,14 +669,12 @@ struct Fonts::Impl {
             glyph.rtl = rtl;
             out.push_back(glyph);
         }
-        // Right-to-left runs come out in display order; lines break in text order.
         if (rtl) {
             std::ranges::reverse(out);
         }
         return out;
     }
 
-    // What one run's shaping needs to know.
     struct RunContext {
         std::string_view text;
         int size = 0;
@@ -740,14 +683,11 @@ struct Fonts::Impl {
         hb_language_t lang = nullptr;
         std::string language;
         std::string script_code;
-        std::vector<std::uint32_t> fonts; // tried in order
+        std::vector<std::uint32_t> fonts;
         bool system = false;
-        std::vector<std::uint32_t> tried; // faces shaping text[start, end) now, outermost first
+        std::vector<std::uint32_t> tried;
     };
 
-    // Shapes text[start, end) with the run's fonts from the one at index on:
-    // _shape_run: characters a font has no glyph for are shaped again with the next font, then
-    // with installed fonts; what no font has is drawn with the first font's missing-glyph box.
     void shape_run(std::vector<Glyph>& out, RunContext& run, std::size_t start, std::size_t end,
                    std::size_t index) {
         std::optional<std::uint32_t> face;
@@ -768,7 +708,7 @@ struct Fonts::Impl {
         run.tried.push_back(*face);
         const std::vector<Glyph> shaped_glyphs =
             shape_with(*face, run.size, run.text, start, end, run.rtl, run.script, run.lang);
-        std::optional<std::size_t> failed; // where the characters this face lacks start
+        std::optional<std::size_t> failed;
         std::size_t g = 0;
         while (g < shaped_glyphs.size()) {
             std::size_t next = g;
@@ -799,8 +739,6 @@ struct Fonts::Impl {
         run.tried.pop_back();
     }
 
-    // The bidi embedding level of each byte of a paragraph, and the paragraph's own level, by the
-    // Unicode Bidirectional Algorithm (rules P2 to I2).
     static std::pair<std::vector<std::uint8_t>, std::uint8_t> bidi_levels(std::string_view text,
                                                                           Direction direction) {
         SBLevel request = SBLevelDefaultLTR;
@@ -814,7 +752,6 @@ struct Fonts::Impl {
         std::optional<std::uint8_t> base;
         const SBCodepointSequence sequence{SBStringEncodingUTF8, text.data(), text.size()};
         SBAlgorithmRef algorithm = SBAlgorithmCreate(&sequence);
-        // Information separators end bidi paragraphs too, so there may be more than one.
         std::size_t offset = 0;
         while (algorithm != nullptr && offset < text.size()) {
             SBParagraphRef paragraph =
@@ -837,8 +774,6 @@ struct Fonts::Impl {
         return {std::move(levels), base.value_or(fallback)};
     }
 
-    // A paragraph cut into runs of one level and one script (UAX #24, with brackets and marks
-    // joining the run they belong to).
     static std::vector<Run> runs_of(std::string_view text,
                                     const std::vector<std::uint8_t>& levels) {
         std::vector<Run> scripts;
@@ -875,7 +810,6 @@ struct Fonts::Impl {
         return out;
     }
 
-    // A paragraph's glyphs in the order of its text, clusters from its start, with its levels.
     const Shaped& shape(const Chain& chain, int size, std::string_view text,
                         const LayoutOptions& options) {
         ShapeKey key{chain.faces,       chain.system,     size,
@@ -909,12 +843,10 @@ struct Fonts::Impl {
         return shaped.emplace(std::move(key), std::move(out)).first->second;
     }
 
-    // Text shaped left to right with one face, for an ellipsis.
     std::vector<Glyph> shape_plain(std::uint32_t face_id, int size, std::string_view text) {
         return shape_with(face_id, size, text, 0, text.size(), false, HB_SCRIPT_COMMON,
                           default_language);
     }
-    // Breaks one paragraph's glyphs into lines and appends them to the layout.
     static void break_lines(TextLayout& layout, std::string_view text, std::size_t offset,
                             const std::vector<Glyph>& glyphs, bool rtl,
                             const LayoutOptions& options) {
@@ -964,7 +896,7 @@ struct Fonts::Impl {
 
         const bool wrap = options.autowrap != Autowrap::Off && options.width > 0.0F;
         std::size_t start = 0;
-        float width = 0.0F; // of the line so far, trailing spaces included
+        float width = 0.0F;
         std::size_t last_break = 0;
         std::size_t k = 0;
         while (k < clusters.size()) {
@@ -973,8 +905,6 @@ struct Fonts::Impl {
                 last_break = k;
             }
             if (wrap && !cluster.space && k > start && width + cluster.advance > options.width) {
-                // Arbitrary breaks here; word and word_smart at the last break between words,
-                // else word_smart breaks here too.
                 std::size_t at = 0;
                 if (options.autowrap != Autowrap::Arbitrary && last_break > start) {
                     at = last_break;
@@ -989,7 +919,6 @@ struct Fonts::Impl {
                     for (std::size_t j = start; j < k; ++j) {
                         width += clusters[j].advance;
                     }
-                    // Look at this cluster again, on the new line.
                     continue;
                 }
             }
@@ -999,12 +928,6 @@ struct Fonts::Impl {
         emit(start, clusters.size(), true);
     }
 
-    // Puts a line's glyphs in display order and sets where each draws, by the Unicode
-    // Bidirectional Algorithm's rules L1 and L2: whitespace at the line's end and before tabs
-    // takes the paragraph's level, then from the highest level down to the lowest odd one, each
-    // stretch of glyphs at that level or higher is reversed. A right-to-left line's trailing
-    // spaces end up at its left, out of its width, so its text starts at 0 as a left-to-right
-    // line's does.
     static void place(TextLayout& layout, const Line& line, std::string_view text,
                       std::size_t offset, const Shaped& shaped) {
         const auto begin = layout.glyphs.begin() + line.first;
@@ -1024,7 +947,6 @@ struct Fonts::Impl {
                 trailing = false;
             }
         }
-        // The spaces at the line's end, which its width leaves out.
         float hanging = 0.0F;
         for (std::uint32_t g = line.count; g > 0 && layout.glyphs[line.first + g - 1].space; --g) {
             hanging += layout.glyphs[line.first + g - 1].advance;
@@ -1061,7 +983,6 @@ struct Fonts::Impl {
         }
     }
 
-    // Space for a w x h image on a page of the given kind.
     std::pair<std::uint32_t, Shelf> allocate(std::uint32_t w, std::uint32_t h, bool msdf) {
         for (std::uint32_t p = 0; p < pages.size(); ++p) {
             const AtlasPage& page = pages[p];
@@ -1089,7 +1010,6 @@ struct Fonts::Impl {
         page.rgba.assign(static_cast<std::size_t>(page.width) * page.height * 4U, 0);
         page.msdf = msdf;
         if (!msdf) {
-            // White under coverage, so a draw's color tints it.
             for (std::size_t i = 0; i < page.rgba.size(); i += 4) {
                 page.rgba[i] = 255;
                 page.rgba[i + 1] = 255;
@@ -1102,7 +1022,6 @@ struct Fonts::Impl {
         return {to_u32(pages.size() - 1), Shelf{.y = 0, .height = h, .x = 0}};
     }
 
-    // Copies alpha in rows from the top into a glyph image page, inside a one-texel border.
     GlyphImage put_coverage(const std::vector<std::uint8_t>& alpha, std::uint32_t width,
                             std::uint32_t rows, int left, int top) {
         const std::uint32_t w = width + 2;
@@ -1160,7 +1079,6 @@ struct Fonts::Impl {
             return put_coverage(coverage(bitmap), bitmap.width, bitmap.rows,
                                 face.ft->glyph->bitmap_left, face.ft->glyph->bitmap_top);
         }
-        // The outline: a stroke a quarter of outline_size in pixels each side of the edge.
         FT_Stroker_Set(stroker, static_cast<FT_Fixed>(outline) * 16, FT_STROKER_LINECAP_BUTT,
                        FT_STROKER_LINEJOIN_ROUND, 0);
         FT_Glyph glyph = nullptr;
@@ -1180,7 +1098,6 @@ struct Fonts::Impl {
         return out;
     }
 
-    // A glyph's distance field, made from its outline at msdf_size.
     std::optional<GlyphImage> rasterize_msdf(Face& face, std::uint32_t index) {
         set_size(face, face.settings.msdf_size);
         if (FT_Load_Glyph(face.ft, index, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP) != 0 ||
@@ -1201,7 +1118,6 @@ struct Fonts::Impl {
         if (!shape.contours.empty() && shape.contours.back().edges.empty()) {
             shape.contours.pop_back();
         }
-        // PostScript outlines wind the other way.
         if (FT_Outline_Get_Orientation(&outline) == FT_ORIENTATION_POSTSCRIPT) {
             for (msdfgen::Contour& contour : shape.contours) {
                 contour.reverse();
@@ -1211,7 +1127,6 @@ struct Fonts::Impl {
         if (shape.contours.empty() || !shape.validate()) {
             return std::nullopt;
         }
-        // The field reaches half the range each way, so that much room goes round the outline.
         const double range = face.settings.msdf_pixel_range;
         const msdfgen::Shape::Bounds bounds = shape.getBounds(range / 2.0);
         const int w = static_cast<int>(std::ceil(bounds.r - bounds.l));
@@ -1231,7 +1146,6 @@ struct Fonts::Impl {
         const auto [p, at] = allocate(uw, uh, true);
         AtlasPage& page = pages[p];
         for (int y = 0; y < h; ++y) {
-            // The field's rows go up from the bottom of the bounds.
             const float* row = field(0, h - 1 - y);
             for (int x = 0; x < w; ++x) {
                 const std::size_t texel =
@@ -1304,7 +1218,6 @@ Result<TextLayout> Fonts::layout(std::string_view text, const LayoutOptions& opt
         i += length;
         start = i;
     }
-    // Lines are as tall as the tallest font drawn in them.
     layout.metrics = impl_->metrics(*impl_->faces[chain.value().faces[0]], options.font_size);
     std::vector<std::uint32_t> used;
     for (const Glyph& glyph : layout.glyphs) {
@@ -1362,16 +1275,12 @@ bool Fonts::trim(TextLayout& layout, std::size_t line_index, float width, Overru
     if (line.width <= width && !(force_ellipsis && add_dots)) {
         return false;
     }
-    // The line's glyphs from where its text starts: the left, or the right for a right-to-left
-    // line, which is cut at its left.
     const auto at = [&](std::uint32_t g) -> Glyph& {
         return layout.glyphs[line.first + (line.rtl ? line.count - 1 - g : g)];
     };
     std::vector<Glyph> dots;
     float dots_width = 0.0F;
     if (add_dots && line.count > 0) {
-        // The ellipsis from the line's first font that has it, then the layout's fonts in
-        // order; three dots where none has it.
         std::vector<std::uint32_t> faces{at(0).face};
         if (const auto chain = impl_->chain_for(layout.font); chain) {
             for (const std::uint32_t face : chain.value().faces) {
@@ -1403,7 +1312,6 @@ bool Fonts::trim(TextLayout& layout, std::size_t line_index, float width, Overru
     }
     const bool by_word = overrun == Overrun::TrimWord || overrun == Overrun::TrimWordEllipsis;
     const float room = width - dots_width;
-    // How many glyphs fit, and how many end at a word.
     std::uint32_t fit = 0;
     std::uint32_t word_fit = 0;
     float pen = 0.0F;
@@ -1422,7 +1330,6 @@ bool Fonts::trim(TextLayout& layout, std::size_t line_index, float width, Overru
     while (keep > 0 && at(keep - 1).space) {
         --keep;
     }
-    // Where the text cut off starts.
     std::uint32_t end_byte = line.end;
     for (std::uint32_t g = keep; g < line.count; ++g) {
         end_byte = std::min(end_byte, at(g).cluster);
@@ -1433,7 +1340,6 @@ bool Fonts::trim(TextLayout& layout, std::size_t line_index, float width, Overru
     }
     const auto begin = layout.glyphs.begin() + line.first;
     if (line.rtl) {
-        // The kept glyphs move left, after the ellipsis.
         const std::uint32_t cut = line.count - keep;
         float left = line.count > 0 ? begin->x : 0.0F;
         for (std::uint32_t g = 0; g < cut; ++g) {
@@ -1546,4 +1452,4 @@ Result<void> check_font_data(std::string_view bytes) {
     return {};
 }
 
-} // namespace slash::text
+}

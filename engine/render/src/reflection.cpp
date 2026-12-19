@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "reflection.hpp"
 
 #include "mesh_shading.hpp"
@@ -30,7 +29,6 @@ float dot(const Float3& a, const Float3& b) {
     return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]);
 }
 
-// What a cube's face looks along, and the directions its columns and rows run.
 struct FaceAxes {
     Float3 n;
     Float3 a;
@@ -47,19 +45,14 @@ Float3 mirror(const Float3& v) {
     return {v[0], v[1], -v[2]};
 }
 
-} // namespace
+}
 
 std::array<float, 16> probe_face_view(const std::array<float, 16>& transform,
                                       const std::array<float, 3>& origin_offset,
                                       std::uint32_t face) {
-    // The face's pixel at s, t (across its columns and rows) must hold what lies toward
-    // mirror(n + s a + t b) from the probe, and a camera sees (s, -t, -1) there: so the camera's
-    // x, y and z axes are mirror(a), mirror(-b) and mirror(-n) in the probe's space, a turn with
-    // no mirroring.
     const FaceAxes axes = face_axes(face);
     const std::array<Float3, 3> local{mirror(axes.a), mirror({-axes.b[0], -axes.b[1], -axes.b[2]}),
                                       mirror({-axes.n[0], -axes.n[1], -axes.n[2]})};
-    // The camera's axes and place in the world.
     std::array<Float3, 3> world{};
     for (std::size_t axis = 0; axis < 3; ++axis) {
         for (std::size_t row = 0; row < 3; ++row) {
@@ -74,7 +67,6 @@ std::array<float, 16> probe_face_view(const std::array<float, 16>& transform,
                       (transform.at(4 + row) * origin_offset[1]) +
                       (transform.at(8 + row) * origin_offset[2]) + transform.at(12 + row);
     }
-    // Its inverse: the axes as rows, and the place moved back.
     std::array<float, 16> out{};
     for (std::size_t axis = 0; axis < 3; ++axis) {
         for (std::size_t column = 0; column < 3; ++column) {
@@ -89,8 +81,6 @@ std::array<float, 16> probe_face_view(const std::array<float, 16>& transform,
 std::array<float, 16> probe_face_projection(const std::array<float, 3>& size,
                                             const std::array<float, 3>& origin_offset,
                                             float max_distance, std::uint32_t face) {
-    // The furthest of max_distance and each side drawn so far is kept, in the order +x, -x, +y, -y,
-    // +z, -z. Since our faces are mirrored along z, face +z is its -z.
     constexpr std::array<std::uint32_t, 6> kLastSide{0, 1, 2, 3, 5, 4};
     constexpr std::array<Float3, 6> kNormals{{{1.0F, 0.0F, 0.0F},
                                               {-1.0F, 0.0F, 0.0F},
@@ -150,7 +140,6 @@ SdfgiSettings sdfgi_settings_from_json(const json::Value& rendering) {
     if (found == nullptr || !found->is_object()) {
         return out;
     }
-    // Sets field to the setting's value when it is one of choices.
     const auto read = [&](std::string_view name, std::span<const std::uint32_t> choices,
                           std::uint32_t& field) {
         const json::Value* value = found->find(name);
@@ -173,7 +162,7 @@ SdfgiSettings sdfgi_settings_from_json(const json::Value& rendering) {
     return out;
 }
 
-} // namespace slash::render
+}
 
 namespace slash::render::detail {
 
@@ -188,7 +177,6 @@ Float3 normalized(const Float3& v) {
     return length > 0.0F ? Float3{v[0] / length, v[1] / length, v[2] / length} : v;
 }
 
-// rows times (v, w).
 Float3 local(const std::array<Float4, 3>& rows, const Float3& v, float w) {
     Float3 out{};
     for (std::size_t i = 0; i < 3; ++i) {
@@ -198,13 +186,12 @@ Float3 local(const std::array<Float4, 3>& rows, const Float3& v, float w) {
     return out;
 }
 
-// A probe's cube read along a direction in its space: the cube holds it mirrored along z.
 Float3 sample_probe(const CubeImage& cube, const Float3& direction, float level) {
     const Float4 texel = cube.sample({direction[0], direction[1], -direction[2]}, level);
     return {texel[0], texel[1], texel[2]};
 }
 
-} // namespace
+}
 
 std::vector<MeshProbeUniforms> probe_uniforms(const Reflections3D& reflections) {
     std::vector<MeshProbeUniforms> out;
@@ -248,7 +235,6 @@ ProbeLight reflect_probes(std::span<const MeshProbeUniforms> probes,
     ProbeLight out;
     Float4& reflection_accum = out.reflection;
     Float4& ambient_accum = out.ambient;
-    // The reflection vector for probes: the reflection, bent toward the normal by roughness⁴.
     const float d = dot3(view, normal);
     Float3 ref_vec = normalized({(2.0F * d * normal[0]) - view[0], (2.0F * d * normal[1]) - view[1],
                                  (2.0F * d * normal[2]) - view[2]});
@@ -256,8 +242,6 @@ ProbeLight reflect_probes(std::span<const MeshProbeUniforms> probes,
     for (std::size_t i = 0; i < 3; ++i) {
         ref_vec.at(i) += (normal.at(i) - ref_vec.at(i)) * bend;
     }
-    // The cluster's words of probe bits are walked from the first, each from its highest bit: the
-    // frame's probes are largest first, so the smallest of each 32 is taken first.
     const std::size_t count = probes.size();
     for (std::size_t index = 0; index < ((count + 31) / 32) * 32; ++index) {
         const std::size_t at = ((index / 32) * 32) + (31 - (index % 32));
@@ -298,7 +282,6 @@ ProbeLight reflect_probes(std::span<const MeshProbeUniforms> probes,
                 for (std::size_t i = 0; i < 3; ++i) {
                     const float rbmax = (extents.at(i) - local_pos.at(i)) / nrdir.at(i);
                     const float rbmin = (-extents.at(i) - local_pos.at(i)) / nrdir.at(i);
-                    // A direction along an axis's walls never meets them (mesh.hlsl).
                     float rb = std::numeric_limits<float>::max();
                     if (nrdir.at(i) > 0.0F) {
                         rb = rbmax;
@@ -342,4 +325,4 @@ ProbeLight reflect_probes(std::span<const MeshProbeUniforms> probes,
     return out;
 }
 
-} // namespace slash::render::detail
+}

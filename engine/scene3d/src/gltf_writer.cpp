@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "model_internal.hpp"
 
 #include "slash/core/json.hpp"
@@ -23,7 +22,6 @@
 #include <utility>
 #include <vector>
 
-// Models written as glTF 2.0, as load_model reads them back.
 namespace slash::scene3d {
 namespace {
 
@@ -34,7 +32,6 @@ constexpr int kUnsignedByte = 5121;
 constexpr int kArrayBuffer = 34962;
 constexpr int kElementArrayBuffer = 34963;
 
-// sRGB to linear, for one channel.
 float srgb_to_linear(float c) {
     return c < 0.04045F
                ? c * (1.0F / 12.92F)
@@ -49,7 +46,6 @@ json::Array linear_color(const Vec4& srgb, bool alpha) {
     return out;
 }
 
-// A path relative to a folder, both project paths, as a URI: "../textures/a%20b.png".
 std::string relative_uri(std::string_view folder, std::string_view path) {
     std::vector<std::string_view> from;
     std::vector<std::string_view> to;
@@ -77,7 +73,6 @@ std::string relative_uri(std::string_view folder, std::string_view path) {
             relative += '/';
         }
     }
-    // Percent-encoded as RFC 3986 asks of a URI's path, leaving '/' and its unreserved marks.
     std::string uri;
     constexpr std::string_view kHex = "0123456789ABCDEF";
     for (const char c : relative) {
@@ -106,7 +101,6 @@ json::Array numbers(const Vec3& v) {
     return {v.x, v.y, v.z};
 }
 
-// The glTF path of what a track moves.
 std::string path_of(NodeProperty property) {
     switch (property) {
     case NodeProperty::Position:
@@ -119,7 +113,6 @@ std::string path_of(NodeProperty property) {
     return "scale";
 }
 
-// Whether every vertex of a mesh has its joints and weights, so a skin can deform it.
 bool weighted(const ModelMesh& mesh) {
     return std::ranges::all_of(mesh.surfaces, [](const ModelSurface& surface) {
         return surface.weights.size() == surface.vertices.size();
@@ -128,15 +121,14 @@ bool weighted(const ModelMesh& mesh) {
 
 struct Writer {
     const Model& model;
-    std::string folder; // the file's folder, which image paths are relative to
+    std::string folder;
     json::Value document;
     std::string bin;
-    std::map<std::string, int, std::less<>> image_paths;    // by project path
-    std::map<int, int> model_images;                        // by index in the model
-    std::map<std::tuple<int, int, int, int>, int> samplers; // by filters and wraps
-    std::map<std::pair<int, int>, int> textures;            // by image and sampler
+    std::map<std::string, int, std::less<>> image_paths;
+    std::map<int, int> model_images;
+    std::map<std::tuple<int, int, int, int>, int> samplers;
+    std::map<std::pair<int, int>, int> textures;
     std::vector<std::string> extensions;
-    // A .glb file's: every image in the buffer, those beside the model read with read.
     const ModelReader* read = nullptr;
 
     void uses(std::string_view extension) {
@@ -154,7 +146,6 @@ struct Writer {
         return static_cast<int>(list.size()) - 1;
     }
 
-    // Bytes as a buffer view, at a multiple of four as accessors need; target 0 for none.
     int view(std::string_view bytes, int target) {
         while (bin.size() % 4 != 0) {
             bin.push_back('\0');
@@ -186,8 +177,6 @@ struct Writer {
         return add("accessors", std::move(out));
     }
 
-    // An image in the buffer, as a .glb file holds it: a PNG or JPEG file as it is, anything
-    // else as a PNG.
     Result<int> embedded(const ModelImage& in) {
         std::string bytes;
         std::string mime = "image/png";
@@ -234,7 +223,6 @@ struct Writer {
         return index;
     }
 
-    // An image, by its index in the model or by the path of a file a material names.
     Result<int> image(const ModelImage& in) {
         if (read != nullptr) {
             if (const auto it = image_paths.find(in.path);
@@ -262,7 +250,6 @@ struct Writer {
         return add("images", std::move(out));
     }
 
-    // The material's filter and repeat, as glTF's sampler.
     int sampler(const world::Surface3D& standard) {
         const std::string& filter = standard.filter;
         const bool nearest = filter.starts_with("nearest");
@@ -288,8 +275,6 @@ struct Writer {
         return index;
     }
 
-    // A texture of one of the model's images, or of a file a material names, sampled as the
-    // material says; nullopt for neither.
     Result<std::optional<int>> texture(int model_image, const std::string& path,
                                        const world::Surface3D& standard) {
         Result<int> source = -1;
@@ -322,7 +307,6 @@ struct Writer {
         return std::optional<int>(index);
     }
 
-    // Material serialization, undoing what material_of reads.
     Result<json::Value> material(const ModelMaterial& in) {
         const world::Surface3D& standard = in.standard;
         json::Value out = json::Object{};
@@ -349,7 +333,6 @@ struct Writer {
             }
             pbr["baseColorTexture"] = std::move(view);
         }
-        // glTF's metallic and roughness share one image, read from its blue and green.
         const bool shared =
             standard.metallic_texture_channel == "blue" &&
             standard.roughness_texture_channel == "green" &&
@@ -384,7 +367,6 @@ struct Writer {
                 return emission.error();
             }
             if (const std::optional<int> index = emission.value()) {
-                // The texture is the emission.
                 out["emissiveTexture"]["index"] = *index;
                 out["emissiveFactor"] = json::Array{1.0, 1.0, 1.0};
             } else {
@@ -412,8 +394,6 @@ struct Writer {
         return out;
     }
 
-    // A collision shape's triangles as a mesh of positions only, placed by where, in glTF's
-    // counter-clockwise order, read back by their node's hint.
     int collision_mesh(const ModelCollision& collision, const world::Affine3D& where) {
         std::vector<float> positions;
         positions.reserve(collision.points.size() * 3);
@@ -449,9 +429,6 @@ struct Writer {
         return add("meshes", std::move(mesh));
     }
 
-    // The model's skins, their joints the nodes of the same index, and its animations, a
-    // channel and a sampler per track; an animation that loops without a name that says so
-    // takes the "-loop" hint.
     void skins_and_animations() {
         for (const ModelSkin& in : model.skins) {
             json::Value skin = json::Object{};
@@ -520,9 +497,6 @@ struct Writer {
         }
     }
 
-    // An animation's blend shape tracks as a weights channel for each node, its shapes sampled
-    // together at every time any of them has a key; shapes without a track hold their mesh's
-    // weight.
     void blend_channels(const ModelAnimation& in, json::Array& channels, json::Array& keyframes) {
         std::map<std::size_t, std::vector<const BlendShapeTrack*>> by_node;
         for (const BlendShapeTrack& track : in.blend_tracks) {
@@ -583,8 +557,6 @@ struct Writer {
         }
     }
 
-    // An accessor of `count` zero vectors that holds no data: glTF reads an accessor with no
-    // bufferView as zeros. A position accessor needs its bounds, which are zero too.
     int zero_accessor(std::size_t count, bool bounds) {
         json::Value out = json::Object{};
         out["componentType"] = kFloat;
@@ -597,10 +569,6 @@ struct Writer {
         return add("accessors", std::move(out));
     }
 
-    // A surface's morph targets, shapes of them (its mesh's count), each with its position
-    // offsets (zero where it has none) and its normal and tangent offsets where it has them. A
-    // target with no offsets, a shape the surface lacks or one that moves nothing, is an accessor
-    // with no data, shared by every such target of the surface.
     json::Value targets(const ModelSurface& surface, std::size_t shapes) {
         const std::size_t count = surface.vertices.size();
         json::Value out = json::Array{};
@@ -668,8 +636,6 @@ struct Writer {
         return out;
     }
 
-    // A surface as a primitive of triangles, its corners back in glTF's counter-clockwise order,
-    // with shapes morph targets (its mesh's blend shapes; 0 for none).
     json::Value primitive(const ModelSurface& surface, std::size_t shapes = 0) {
         const std::size_t count = surface.vertices.size();
         std::vector<float> positions;
@@ -702,16 +668,14 @@ struct Writer {
         attributes["NORMAL"] = accessor(normals, 3, kFloat, "VEC3", kArrayBuffer);
         attributes["TANGENT"] = accessor(tangents, 4, kFloat, "VEC4", kArrayBuffer);
         attributes["TEXCOORD_0"] = accessor(uvs, 2, kFloat, "VEC2", kArrayBuffer);
-        // Corner colors only where they count, in a material that multiplies them in.
         const bool colored = surface.material >= 0 &&
                              static_cast<std::size_t>(surface.material) < model.materials.size() &&
                              model.materials[static_cast<std::size_t>(surface.material)]
                                  .standard.vertex_color_use_as_albedo;
         if (colored) {
             attributes["COLOR_0"] =
-                accessor(colors, 4, kUnsignedByte, "VEC4", kArrayBuffer, /*normalized=*/true);
+                accessor(colors, 4, kUnsignedByte, "VEC4", kArrayBuffer, true);
         }
-        // Joints and weights, a second set where a vertex has more than four.
         if (count > 0 && surface.weights.size() == count) {
             const bool eight = std::ranges::any_of(surface.weights, [](const VertexWeights& w) {
                 return w.weights[4] != 0.0F || w.weights[5] != 0.0F || w.weights[6] != 0.0F ||
@@ -755,7 +719,6 @@ struct Writer {
     }
 };
 
-// The import hint a written collision shape's node takes, by whether its node draws too.
 std::string hint_of(const ModelCollision& collision, bool drawn) {
     if (drawn) {
         return collision.convex ? "-convcol" : "-col";
@@ -763,8 +726,6 @@ std::string hint_of(const ModelCollision& collision, bool drawn) {
     return collision.convex ? "-convcolonly" : "-colonly";
 }
 
-// The glTF document of a model and its buffer's bytes, which a .gltf file holds in a data URI
-// and a .glb file after the document; with read, every image goes in the buffer.
 Result<std::pair<json::Value, std::string>> document_of(const Model& model, std::string_view path,
                                                         const ModelReader* read) {
     const std::size_t slash = path.rfind('/');
@@ -788,7 +749,6 @@ Result<std::pair<json::Value, std::string>> document_of(const Model& model, std:
         }
         writer.add("materials", std::move(material).value());
     }
-    // Meshes with triangles to draw, by their index in the model.
     std::vector<int> meshes(model.meshes.size(), -1);
     for (std::size_t i = 0; i < model.meshes.size(); ++i) {
         json::Value primitives = json::Array{};
@@ -806,7 +766,6 @@ Result<std::pair<json::Value, std::string>> document_of(const Model& model, std:
             mesh["name"] = in.name;
         }
         mesh["primitives"] = std::move(primitives);
-        // Blend shapes' weights, and their names as Blender's exporter writes them.
         if (!in.blend_shapes.empty()) {
             json::Array weights;
             json::Array names;
@@ -823,10 +782,8 @@ Result<std::pair<json::Value, std::string>> document_of(const Model& model, std:
         return part.mesh < meshes.size() ? meshes[part.mesh] : -1;
     };
     json::Array roots;
-    // Collision shapes that go on nodes of their own, as roots, in the model's space.
     std::vector<const ModelCollision*> loose;
     if (!model.nodes.empty()) {
-        // Each node, then a child for each part past its first, since a glTF node has one mesh.
         std::vector<json::Value> nodes(model.nodes.size(), json::Value(json::Object{}));
         for (std::size_t i = 0; i < model.nodes.size(); ++i) {
             const ModelNode& in = model.nodes[i];
@@ -872,9 +829,6 @@ Result<std::pair<json::Value, std::string>> document_of(const Model& model, std:
                 static_cast<int>(model.nodes.size() + extra.size()));
             extra.push_back(std::move(more));
         }
-        // Collision from a node's hint goes back on its node as the hint: a node that draws
-        // takes "-col" or "-convcol" and makes it again of what it draws, and one that doesn't
-        // takes "-colonly" or "-convcolonly" and a mesh of the shape where the node is.
         std::vector<world::Affine3D> globals;
         std::vector<bool> hinted(model.nodes.size(), false);
         for (const ModelCollision& collision : model.collision) {
@@ -920,8 +874,6 @@ Result<std::pair<json::Value, std::string>> document_of(const Model& model, std:
         }
         writer.skins_and_animations();
     } else {
-        // A model without nodes, as an OBJ model: a node for each part, where it puts it, with
-        // the hint of the collision its part made.
         std::vector<bool> placed(model.collision.size(), false);
         for (const ModelPart& part : model.parts) {
             const int mesh = mesh_of(part);
@@ -991,7 +943,7 @@ void append_u32(std::string& out, std::uint32_t value) {
     }
 }
 
-} // namespace
+}
 
 Result<std::string> write_gltf(const Model& model, std::string_view path) {
     auto made = document_of(model, path, nullptr);
@@ -1006,8 +958,6 @@ Result<std::string> write_glb(const Model& model, std::string_view path, const M
     if (!made) {
         return made.error();
     }
-    // The GLB container: a header, then the JSON chunk padded with spaces and the binary chunk
-    // padded with zeros, each to four bytes.
     std::string text = json::write(made.value().first, json::Style::Compact);
     while (text.size() % 4 != 0) {
         text.push_back(' ');
@@ -1033,4 +983,4 @@ Result<std::string> write_glb(const Model& model, std::string_view path, const M
     return out;
 }
 
-} // namespace slash::scene3d
+}

@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/canvas/debug_draw.hpp"
 
 #include "entity_order.hpp"
@@ -23,7 +22,6 @@ std::uint8_t to_byte(float channel) {
     return static_cast<std::uint8_t>(std::lround(std::clamp(channel, 0.0F, 1.0F) * 255.0F));
 }
 
-// Twice the signed area of a, b, c: above 0 when they turn one way, below 0 the other.
 float cross(Vec2 a, Vec2 b, Vec2 c) {
     return ((b.x - a.x) * (c.y - a.y)) - ((b.y - a.y) * (c.x - a.x));
 }
@@ -36,7 +34,6 @@ float length(Vec2 v) {
     return std::sqrt((v.x * v.x) + (v.y * v.y));
 }
 
-// Color helpers.
 Vec4 opaque(Vec4 color) {
     return {color.x, color.y, color.z, 1.0F};
 }
@@ -47,17 +44,14 @@ Vec4 darkened(Vec4 color, float amount) {
     return {color.x * (1.0F - amount), color.y * (1.0F - amount), color.z * (1.0F - amount),
             color.w};
 }
-// The gray Collider2D draws a disabled shape with: Color::get_v in every channel.
 Vec4 grayed(Vec4 color) {
     const float value = std::max({color.x, color.y, color.z});
     return {value, value, value, color.w * 0.5F};
 }
 
-// Where a shape's points go: as physics2d places them in the body (moved and turned by the
-// shape's position and rotation, then scaled), then by the body's transform.
 struct Place {
     Vec2 position;
-    Vec2 shape_axis{1.0F, 0.0F}; // cos and sin of the shape's rotation
+    Vec2 shape_axis{1.0F, 0.0F};
     Vec2 scale{1.0F, 1.0F};
     Vec2 origin;
     Vec2 body_axis{1.0F, 0.0F};
@@ -66,11 +60,9 @@ struct Place {
         const Vec2 turned = position + rotate(shape_axis, local);
         return origin + rotate(body_axis, {turned.x * scale.x, turned.y * scale.y});
     }
-    // Radii scale by the larger axis, as physics2d's do.
     [[nodiscard]] float radius(float value) const {
         return value * std::max(std::abs(scale.x), std::abs(scale.y));
     }
-    // The shape's +x and +y in the world, unscaled.
     [[nodiscard]] Vec2 x_axis() const { return rotate(body_axis, shape_axis); }
     [[nodiscard]] Vec2 y_axis() const { return rotate(x_axis(), {0.0F, 1.0F}); }
 };
@@ -96,7 +88,6 @@ public:
         triangle(a, c, d, color);
     }
 
-    // Fills a simple polygon, as canvas_item_add_polygon.
     void fill(std::span<const Vec2> points, Vec4 color) {
         const std::vector<std::uint32_t> triangles = triangulate(points);
         for (std::size_t i = 0; i + 2 < triangles.size(); i += 3) {
@@ -105,7 +96,6 @@ public:
         }
     }
 
-    // A line one pixel wide.
     void hairline(Vec2 a, Vec2 b, Vec4 color) {
         const Vec2 along = b - a;
         const float span = length(along);
@@ -116,14 +106,12 @@ public:
         quad(a + side, b + side, b - side, a - side, color);
     }
 
-    // The closed outline of a polygon, as a polyline with its last segment.
     void outline(std::span<const Vec2> points, Vec4 color) {
         for (std::size_t i = 0; i < points.size(); ++i) {
             hairline(points[i], points[(i + 1) % points.size()], color);
         }
     }
 
-    // A line width wide in a shape's own space, as canvas_item_add_line with a width.
     void line(const Place& place, Vec2 a, Vec2 b, float width, Vec4 color) {
         const Vec2 along = b - a;
         const float span = length(along);
@@ -138,8 +126,6 @@ private:
     std::vector<render::Vertex2D>* out_;
 };
 
-// The arrow Collider2D and PolygonCollider2D draw for one-way collision: a line from
-// their origin 20 pixels down +y, then a tip 8 pixels long.
 void arrow(Painter& paint, const Place& place, float width, Vec4 color) {
     constexpr Vec2 kLineTo{0.0F, 20.0F};
     constexpr float kTip = 8.0F;
@@ -152,7 +138,6 @@ void arrow(Painter& paint, const Place& place, float width, Vec4 color) {
 constexpr int kRoundPoints = 24;
 constexpr float kTurnStep = 2.0F * std::numbers::pi_v<float> / static_cast<float>(kRoundPoints);
 
-// CircleShape2D::draw's points.
 std::vector<Vec2> circle_points(const Place& place, float radius) {
     const Vec2 center = place({});
     const float r = place.radius(radius);
@@ -165,7 +150,6 @@ std::vector<Vec2> circle_points(const Place& place, float radius) {
     return points;
 }
 
-// CapsuleShape2D::_get_points: half circles round both ends, starting at the bottom.
 std::vector<Vec2> capsule_points(const Place& place, float radius, float height) {
     const float half = std::max(0.0F, (height * 0.5F) - radius);
     const Vec2 top = place({0.0F, -half});
@@ -192,7 +176,6 @@ std::vector<Vec2> capsule_points(const Place& place, float radius, float height)
     return points;
 }
 
-// The convex hull of points, by Andrew's monotone chain, without collinear points.
 std::vector<Vec2> convex_hull(std::vector<Vec2> points) {
     std::ranges::sort(points, [](Vec2 a, Vec2 b) { return a.x != b.x ? a.x < b.x : a.y < b.y; });
     const auto [first, last] = std::ranges::unique(points);
@@ -266,7 +249,7 @@ void draw_polygon(Painter& paint, const PolygonCollider2D& polygon, const Place&
     }
 }
 
-} // namespace
+}
 
 CollisionShapes collision_shapes(const world::World& world, const TransformOf& transform_of,
                                  Vec4 color) {
@@ -290,7 +273,6 @@ CollisionShapes collision_shapes(const world::World& world, const TransformOf& t
         return transform;
     };
 
-    // Tile map layers' polygons, filled, as TileMapLayer::_physics_draw_cell_debug draws them.
     std::vector<entt::entity> layers;
     for (const auto entity : ecs.view<const world::TileLayer2D>()) {
         if (ecs.get<world::TileLayer2D>(entity).collision_enabled) {
@@ -357,7 +339,6 @@ std::vector<std::uint32_t> triangulate(std::span<const Vec2> points) {
     if (area == 0.0) {
         return triangles;
     }
-    // Turns the polygon's way are convex.
     const float way = area > 0.0 ? 1.0F : -1.0F;
     const auto turn = [&](std::uint32_t a, std::uint32_t b, std::uint32_t c) {
         return cross(points[a], points[b], points[c]) * way;
@@ -373,7 +354,6 @@ std::vector<std::uint32_t> triangulate(std::span<const Vec2> points) {
             const std::uint32_t c = left[(i + 1) % count];
             const float bend = turn(a, b, c);
             if (bend == 0.0F) {
-                // A point in line with its neighbors, or on one, adds nothing.
                 left.erase(left.begin() + static_cast<std::ptrdiff_t>(i));
                 cut = true;
                 break;
@@ -381,7 +361,6 @@ std::vector<std::uint32_t> triangulate(std::span<const Vec2> points) {
             if (bend < 0.0F) {
                 continue;
             }
-            // An ear: no other point inside or on it.
             const bool ear = std::ranges::none_of(left, [&](std::uint32_t other) {
                 const Vec2 p = points[other];
                 if (p == points[a] || p == points[b] || p == points[c]) {
@@ -407,4 +386,4 @@ std::vector<std::uint32_t> triangulate(std::span<const Vec2> points) {
     return triangles;
 }
 
-} // namespace slash::canvas
+}

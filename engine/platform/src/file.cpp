@@ -37,13 +37,13 @@
 namespace slash::platform {
 namespace {
 
-SDL_EnumerationResult SDLCALL collect_name(void* userdata, const char* /*dirname*/,
+SDL_EnumerationResult SDLCALL collect_name(void* userdata, const char* ,
                                            const char* name) {
     static_cast<std::vector<std::string>*>(userdata)->emplace_back(name);
     return SDL_ENUM_CONTINUE;
 }
 
-} // namespace
+}
 
 Result<std::string> read_file(std::string_view path) {
     const std::string name(path);
@@ -122,7 +122,6 @@ Result<std::string> read_file_from(std::string_view path, std::uint64_t offset) 
         }
         done += read;
     }
-    // A file that shrank while it was read ends early; what was read is what there was.
     const bool failed = !sought || (done < take && SDL_GetIOStatus(stream) == SDL_IO_STATUS_ERROR);
     std::string message = failed ? "could not read \"" + name + "\": " + SDL_GetError() : "";
     SDL_CloseIO(stream);
@@ -151,7 +150,6 @@ Result<std::string> read_file_in(std::string_view folder, std::string_view path)
         return text;
     }
     std::string message = "no such file";
-    // Files of the same type are the likely meant ones: "con.prefab.json" for "coin.prefab.json".
     const std::size_t name = path.rfind('/') == std::string_view::npos ? 0 : path.rfind('/') + 1;
     const std::size_t dot = path.find('.', name);
     const std::string_view suffix = dot == std::string_view::npos ? "" : path.substr(dot);
@@ -229,10 +227,8 @@ Result<void> append_file(std::string_view path, std::string_view contents) {
 
 Result<void> write_private_file(std::string_view path, std::string_view contents) {
     const std::string name(path);
-    // Named for this process, as others may replace the same file at once.
     const std::string temporary =
         name + "." + std::to_string(process_id()) + "." + std::to_string(SDL_GetTicksNS()) + ".tmp";
-    // Made empty and closed to its owner before the secret goes in.
     if (auto made = write_file(temporary, {}); !made) {
         return made;
     }
@@ -347,11 +343,11 @@ Result<void> create_parent_folder(std::string_view path) {
 }
 
 #if defined(__EMSCRIPTEN__)
-Result<std::intptr_t> open_for_lock(const std::string& /*name*/) {
+Result<std::intptr_t> open_for_lock(const std::string& ) {
     return std::intptr_t{0};
 }
 
-Result<bool> lock_handle(std::intptr_t handle, std::string_view /*name*/, bool /*wait*/) {
+Result<bool> lock_handle(std::intptr_t handle, std::string_view , bool ) {
     (void)handle;
     return true;
 }
@@ -436,7 +432,7 @@ Result<bool> lock_handle(std::intptr_t handle, std::string_view name, bool wait)
 }
 #endif
 
-} // namespace
+}
 
 FileLock::~FileLock() {
     release();
@@ -464,7 +460,6 @@ void FileLock::release() noexcept {
         return;
     }
 #if defined(__EMSCRIPTEN__)
-    // The web has no cross-process file lock; the dummy handle is just dropped.
 #elif defined(_WIN32)
     CloseHandle(reinterpret_cast<HANDLE>(handle_));
 #else
@@ -596,4 +591,4 @@ std::string executable_path() {
 #endif
 }
 
-} // namespace slash::platform
+}

@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/scene3d/skin_tool.hpp"
 
 #include <algorithm>
@@ -16,8 +15,6 @@ namespace {
 
 constexpr int kNone = -1;
 
-// A disjoint set: union by rank, its elements and sets
-// listed in the order they were first inserted, as an insertion-ordered HashMap lists them.
 class DisjointSet {
 public:
     void insert(std::size_t x) {
@@ -88,15 +85,14 @@ bool has(const std::vector<std::size_t>& list, std::size_t x) {
     return std::ranges::find(list, x) != list.end();
 }
 
-// A node as SkinTool sees it, a GLTFNode.
 struct Node {
     int parent = kNone;
     std::vector<std::size_t> children;
     int height = 0;
-    int key = 0;        // its index in the file, which it sorts by
-    bool joint = false; // a joint of some skin
+    int key = 0;
+    bool joint = false;
     bool mesh = false;
-    bool skinned = false; // a mesh a skin deforms
+    bool skinned = false;
     int skeleton = kNone;
 };
 
@@ -136,7 +132,6 @@ public:
         }
     }
 
-    // SkinTool::_expand_skin, _determine_skeletons and the bone order of _create_skeletons.
     std::vector<std::vector<std::size_t>> skeletons() {
         for (Skin& skin : skins_) {
             expand_skin(skin);
@@ -163,7 +158,6 @@ private:
         std::ranges::sort(list, {}, [this](std::size_t i) { return nodes_[i].key; });
     }
 
-    // _find_highest_node: the first of the subset nearest the root.
     [[nodiscard]] std::size_t highest(const std::vector<std::size_t>& subset) const {
         std::size_t best = subset.front();
         for (const std::size_t i : subset) {
@@ -174,7 +168,6 @@ private:
         return best;
     }
 
-    // Adds a node above a skin's joints to it: to its joints if it is another skin's joint.
     void add_parent(Skin& skin, std::size_t parent) const {
         if (nodes_[parent].joint && !has(skin.joints, parent)) {
             skin.joints.push_back(parent);
@@ -183,7 +176,6 @@ private:
         }
     }
 
-    // _capture_nodes_for_multirooted_skin: the nodes up to where a skin's separate trees meet.
     void capture_multirooted(Skin& skin) const {
         DisjointSet sets;
         for (const std::size_t joint : skin.joints) {
@@ -217,7 +209,7 @@ private:
             if (!same) {
                 for (std::size_t& root : roots) {
                     if (nodes_[root].parent < 0) {
-                        return; // trees under different scene roots never meet
+                        return;
                     }
                     const auto parent = static_cast<std::size_t>(nodes_[root].parent);
                     add_parent(skin, parent);
@@ -227,8 +219,6 @@ private:
         }
     }
 
-    // Captures the nodes in a skin, with the test of a joint's place in the list (> 0, so the
-    // first joint doesn't count).
     bool capture_in_skin(Skin& skin, std::size_t index) const {
         bool found = false;
         for (const std::size_t child : nodes_[index].children) {
@@ -268,7 +258,6 @@ private:
         skin.roots = std::move(roots);
     }
 
-    // _recurse_children: a node and those under it, but skinned meshes with no children.
     void recurse_children(std::size_t index, std::set<std::size_t>& all,
                           std::set<std::size_t>& visited) const {
         if (!visited.insert(index).second) {
@@ -283,8 +272,6 @@ private:
         }
     }
 
-    // _check_if_parent_needs_to_become_joint: the nodes of the skeleton between a joint and the
-    // joint above it.
     void parents_become_joints(const std::vector<std::size_t>& skeleton_nodes, std::size_t index,
                                std::vector<std::size_t>& non_joints) const {
         const int parent = nodes_[index].parent;
@@ -298,13 +285,11 @@ private:
         }
     }
 
-    // _determine_skeletons, turning no non-joint descendants into bones as glTF files and FBX
-    // files of naming version 2 do: each skeleton's joints.
     std::vector<std::vector<std::size_t>> determine_skeletons() {
         DisjointSet sets;
         for (const Skin& skin : skins_) {
             std::set<std::size_t> visited;
-            std::set<std::size_t> all; // ordered by index
+            std::set<std::size_t> all;
             for (const std::size_t i : skin.joints) {
                 all.insert(i);
                 recurse_children(i, all, visited);
@@ -327,8 +312,6 @@ private:
             }
         }
 
-        // Joins sets whose tops are siblings, or one under another, in a loop that
-        // stops at the set itself.
         {
             std::vector<std::vector<std::size_t>> groups;
             std::vector<std::size_t> tops;
@@ -364,7 +347,6 @@ private:
                     joints.push_back(i);
                 }
             }
-            // _reparent_non_joint_skeleton_subtrees.
             for (const std::size_t i : non_joints) {
                 nodes_[i].joint = true;
                 joints.push_back(i);
@@ -374,8 +356,6 @@ private:
         return out;
     }
 
-    // _determine_skeleton_roots, then _create_skeletons' walk: depth first, roots and children
-    // by their index in the file.
     [[nodiscard]] std::vector<std::size_t> bone_order(int skeleton) const {
         DisjointSet sets;
         for (std::size_t i = 0; i < nodes_.size(); ++i) {
@@ -415,7 +395,7 @@ private:
     std::vector<Skin> skins_;
 };
 
-} // namespace
+}
 
 std::vector<ModelSkeleton> model_skeletons(const Model& model) {
     if (model.skins.empty()) {
@@ -428,10 +408,7 @@ std::vector<ModelSkeleton> model_skeletons(const Model& model) {
         out[i].bones = bones[i];
     }
 
-    // Where GLTFDocument::_generate_scene_node puts each Skeleton3D: under the scene node of
-    // the parent of the first of its bones the walk reaches, named "Skeleton3D" as add_child
-    // names it beside another of that name.
-    std::map<std::string, std::set<std::string>> skeleton_names; // by parent path
+    std::map<std::string, std::set<std::string>> skeleton_names;
     const auto join = [](const std::string& parent, const std::string& name) {
         return parent.empty() ? name : parent + "/" + name;
     };
@@ -445,7 +422,6 @@ std::vector<ModelSkeleton> model_skeletons(const Model& model) {
                 skeleton = node.skeleton;
                 ModelSkeleton& made = out[static_cast<std::size_t>(skeleton)];
                 if (parent_skeleton != skeleton && made.path.empty()) {
-                    // A skeleton right under another's bone hangs from a BoneSocket3D.
                     const std::string under =
                         parent_skeleton >= 0 ? join(parent_path, "BoneSocket3D") : parent_path;
                     std::set<std::string>& taken = skeleton_names[under];
@@ -458,7 +434,6 @@ std::vector<ModelSkeleton> model_skeletons(const Model& model) {
                 }
                 path = made.path;
             } else {
-                // A node under a bone hangs from a BoneSocket3D named after it.
                 const bool attached = parent_skeleton >= 0 && !node.skinned;
                 path = join(attached ? join(parent_path, name) : parent_path, name);
             }
@@ -474,4 +449,4 @@ std::vector<ModelSkeleton> model_skeletons(const Model& model) {
     return out;
 }
 
-} // namespace slash::scene3d
+}

@@ -1,13 +1,3 @@
-# Copies the engine's notices into a game's data, so every export ships them as the licenses ask:
-# the engine's own LICENSE, THIRD_PARTY.md and the license file of each dependency the build
-# fetched, under licenses/slashengine/ (SDK packages' licenses go beside it, in
-# licenses/<package>/). export/CMakeLists.txt runs it when it configures a game; the
-# "export_notices" test runs it on the dev build's dependencies.
-#
-#   cmake -DROOT=<engine checkout> -DOUT=<data>/licenses/slashengine
-#         -DSOURCES=<name>=<fetched source>|... -P stage_notices.cmake
-#
-# It fails when a fetched dependency's license file isn't where cmake/dependencies.json says.
 
 cmake_minimum_required(VERSION 3.25)
 

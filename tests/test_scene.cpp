@@ -57,7 +57,7 @@ struct Tuning {
 };
 SLASH_COMPONENT(Tuning, weights, extra)
 
-} // namespace demo
+}
 
 namespace json = slash::json;
 namespace world = slash::world;
@@ -86,7 +86,7 @@ json::Value parse(const std::string& text) {
     return parsed.value();
 }
 
-} // namespace
+}
 
 TEST_CASE("saving writes only fields that differ from their defaults") {
     const auto registry = make_registry();
@@ -151,7 +151,6 @@ TEST_CASE("a saved scene loads back into an identical world") {
     CHECK(first.ecs().all_of<demo::Enemy>(pet));
 
     const json::Value saved = world::save_scene(first);
-    // A struct in a component leaves out its fields equal to their defaults, as components do.
     CHECK(
         *saved.find("entities")->find("pet")->find("components")->find("Loadout")->find("stats") ==
         parse(R"([{"name": "speed", "value": 7}, {"name": "luck"}])"));
@@ -173,7 +172,7 @@ TEST_CASE("assign changes only the fields it is given") {
     auto failed = registry.find("Health")->assign(game, player, parse(R"({"max": "x"})"), path);
     REQUIRE_FALSE(failed.ok());
     CHECK(path == "/max");
-    CHECK(game.ecs().get<demo::Health>(player).max == 30.0F); // unchanged
+    CHECK(game.ecs().get<demo::Health>(player).max == 30.0F);
 }
 
 TEST_CASE("maps and JSON values save, load and validate") {
@@ -198,7 +197,6 @@ TEST_CASE("maps and JSON values save, load and validate") {
                ->find("Tuning") ==
           parse(R"({"extra": [1, "x", null], "weights": {"a": 1.0, "b/c": 2.5}})"));
 
-    // A map is replaced whole, and its errors point inside it.
     REQUIRE(tuning.assign(game, entity, parse(R"({"weights": {"c": 3}})"), path).ok());
     CHECK(game.ecs().get<demo::Tuning>(entity).weights ==
           std::map<std::string, float>{{"c", 3.0F}});
@@ -207,7 +205,6 @@ TEST_CASE("maps and JSON values save, load and validate") {
     REQUIRE_FALSE(bad.ok());
     CHECK(path == "/weights/b~1c");
 
-    // The defaults, an empty map and null, are left out of saved scenes.
     game.ecs().get<demo::Tuning>(entity) = {};
     CHECK(*world::save_scene(game)
                .find("entities")
@@ -311,7 +308,6 @@ TEST_CASE("restore_scene puts back fields that systems moved outside their range
     game.ecs().emplace<demo::Health>(hero, demo::Health{.current = -20.0F});
     const json::Value saved = world::save_scene(game);
 
-    // A scene file with that value is invalid, but a world saved that way restores exactly.
     World copy(registry);
     CHECK_FALSE(world::load_scene(copy, saved).ok());
     REQUIRE(world::restore_scene(copy, saved, game.prefab_links()).ok());
@@ -326,8 +322,6 @@ TEST_CASE("diff_scenes lists what changed by entity ID") {
         "grunt": {"components": {"Enemy": {}}},
         "door": {}
     }})");
-    // The player's rotation goes back to its default, its health changes and it gains a velocity;
-    // the grunt and the door are unchanged, and a crate appears.
     const json::Value after = parse(R"({"format": 1, "entities": {
         "player": {"components": {"Transform2D": {"position": [1, 2]}, "Velocity": {}}},
         "grunt": {"components": {"Enemy": {}}},
@@ -410,7 +404,6 @@ TEST_CASE("headless runs of the same scene are deterministic") {
 
 namespace {
 
-// Reads prefab files from memory.
 world::FileReader memory_files(std::map<std::string, std::string, std::less<>> files) {
     return [files = std::move(files)](std::string_view path) -> slash::Result<std::string> {
         const auto it = files.find(path);
@@ -424,20 +417,18 @@ world::FileReader memory_files(std::map<std::string, std::string, std::less<>> f
 const std::string kEnemyPrefab = R"({"format": 1, "components": {
     "Health": {"current": 50, "max": 50}, "Enemy": {}, "Transform2D": {"rotation": 1}}})";
 
-// The first error loading a scene, as "path: message", or "" if it loads.
 std::string load_error(const world::ComponentRegistry& registry, const json::Value& scene,
                        const world::FileReader& reader) {
     const auto errors = world::validate_scene(registry, scene, reader);
     return errors.empty() ? std::string() : errors.front().path + ": " + errors.front().message;
 }
 
-} // namespace
+}
 
 TEST_CASE("an entity extends a prefab and overrides its fields") {
     const auto registry = make_registry();
     World world(registry);
     world.set_file_reader(memory_files({{"prefabs/enemy.prefab.json", kEnemyPrefab}}));
-    // grunt overrides one field, sets another back to its default and drops a component.
     const json::Value scene = parse(R"({"format": 1, "entities": {
         "grunt": {"extends": "prefabs/enemy.prefab.json",
                   "components": {"Health": {"current": 20, "max": 100}, "Transform2D": null}},
@@ -455,10 +446,8 @@ TEST_CASE("an entity extends a prefab and overrides its fields") {
     CHECK(world.ecs().get<Transform2D>(plain).rotation == 1.0F);
     REQUIRE(world.prefab_of(grunt) != nullptr);
     CHECK(world.prefab_of(grunt)->path == "prefabs/enemy.prefab.json");
-    // Every instance shares one copy of the prefab.
     CHECK(world.prefab_of(grunt)->base == world.prefab_of(plain)->base);
 
-    // Saving writes only what differs from the prefab.
     CHECK(world::save_scene(world) == scene);
 
     world.ecs().get<demo::Health>(plain).current = 50.0F;
@@ -578,7 +567,6 @@ TEST_CASE("diff_scenes compares entities through their prefabs") {
           parse(R"({"changed": {"e": {"Health": {"current": 20.0}, "Transform2D": null}}})"));
     CHECK(world::diff_scenes(registry, before, before, prefabs, prefabs) ==
           json::Value(json::Object{}));
-    // The prefab's components count as changes for an entity that starts extending it.
     const json::Value plain = parse(R"({"format": 1, "entities": {"e": {}}})");
     CHECK(world::diff_scenes(registry, plain, before, {}, prefabs) ==
           parse(R"({"changed": {"e": {"Enemy": {}, "Health": {"current": 50.0, "max": 50.0},
@@ -607,7 +595,6 @@ TEST_CASE("reload_prefabs updates instances and keeps their overrides") {
                 .ok());
     CHECK(world::reload_prefabs(world).changed.empty());
 
-    // The base prefab changes: every instance down the chain picks it up.
     files["base.prefab.json"] =
         R"({"format": 1, "components": {"Health": {"max": 300}, "Velocity": {"linear": [1, 0]}}})";
     world::PrefabReload reload = world::reload_prefabs(world);
@@ -619,11 +606,9 @@ TEST_CASE("reload_prefabs updates instances and keeps their overrides") {
     CHECK(world.ecs().get<demo::Velocity>(boss).linear.x == 1.0F);
     CHECK(world.ecs().get<demo::Health>(world.find("twin")).current == 150.0F);
     CHECK(world.prefab_of(boss)->base == world.prefab_of(world.find("twin"))->base);
-    // Saving still writes only the overrides.
     CHECK(*world::save_scene(world).find("entities")->find("boss") ==
           parse(R"({"extends": "boss.prefab.json", "components": {"Health": {"current": 99.0}}})"));
 
-    // Fields and components the prefab drops go back to their defaults or away.
     files["boss.prefab.json"] = R"({"format": 1, "extends": "base.prefab.json"})";
     files["base.prefab.json"] = R"({"format": 1, "components": {"Health": {}}})";
     reload = world::reload_prefabs(world);
@@ -633,7 +618,6 @@ TEST_CASE("reload_prefabs updates instances and keeps their overrides") {
     CHECK_FALSE(world.ecs().all_of<demo::Enemy>(boss));
     CHECK_FALSE(world.ecs().all_of<demo::Velocity>(boss));
 
-    // A prefab that no longer loads leaves its instances alone.
     files["boss.prefab.json"] = "{";
     reload = world::reload_prefabs(world);
     CHECK(reload.changed.empty());
@@ -644,7 +628,6 @@ TEST_CASE("reload_prefabs updates instances and keeps their overrides") {
 
 namespace {
 
-// A player scene: a root with a sprite and a gun in its space, and a sound outside it.
 const std::string kPlayerScene = R"({"format": 1, "root": "player", "entities": {
     "player": {"components": {"Transform2D": {"children": ["sprite", "gun"]},
                               "Health": {"max": 50}}},
@@ -660,14 +643,12 @@ std::vector<std::string> entity_ids(const World& world) {
     return ids;
 }
 
-} // namespace
+}
 
 TEST_CASE("an entity extends a scene and brings the scene's entities") {
     const auto registry = make_registry();
     World world(registry);
     world.set_file_reader(memory_files({{"player.scene.json", kPlayerScene}}));
-    // hero moves, its gun follows from further away, it leaves out the sound, and the camera
-    // follows its sprite.
     const json::Value scene = parse(R"({"format": 1, "entities": {
         "camera": {"components": {"Follow": {"target": "hero/sprite"}}},
         "hero": {"extends": "player.scene.json",
@@ -684,14 +665,12 @@ TEST_CASE("an entity extends a scene and brings the scene's entities") {
     CHECK(world.prefab_of(hero)->path == "player.scene.json");
     CHECK(world.prefab_of(gun) == nullptr);
     CHECK(world.ecs().get<demo::Health>(hero).max == 50.0F);
-    // References inside the scene name the instance's entities.
     CHECK(world.ecs().get<Transform2D>(hero).children == std::vector<entt::entity>{sprite, gun});
     CHECK(world.ecs().get<demo::Follow>(gun).target == hero);
     CHECK(world.ecs().get<demo::Follow>(gun).distance == 3.0F);
     CHECK(world.ecs().get<demo::Follow>(world.find("camera")).target == sprite);
     CHECK(world::Tree2D(world).global(sprite).position == Vec2{100.0F, 42.0F});
 
-    // Saving writes only what differs from the scene, and the parts left out.
     CHECK(world::save_scene(world) == scene);
     world.ecs().get<Transform2D>(sprite).position = {0.0F, -10.0F};
     world.ecs().get<Transform2D>(hero).children = {sprite};
@@ -705,7 +684,6 @@ TEST_CASE("an entity extends a scene and brings the scene's entities") {
         "hero/sfx": null,
         "hero/sprite": {"components": {"Transform2D": {"position": [0.0, -10.0]}}}})"));
 
-    // The instance's entities go with it.
     world.destroy(hero);
     CHECK(entity_ids(world) == std::vector<std::string>{"camera"});
 }
@@ -722,7 +700,6 @@ TEST_CASE("instantiate_prefab makes an instance of a scene") {
     CHECK(world::save_scene(world) ==
           parse(R"({"format": 1, "entities": {"hero": {"extends": "player.scene.json"}}})"));
 
-    // A second instance needs its own IDs; a taken one fails and changes nothing.
     const auto twin = world.create("twin").value();
     REQUIRE(world.create_part("twin/gun").ok());
     const auto made = world::instantiate_prefab(world, twin, "player.scene.json");
@@ -746,7 +723,6 @@ TEST_CASE("scenes instance scenes") {
             "arm": {"extends": "gun.scene.json", "components": {"Transform2D": {"rotation": 1}}},
             "arm/muzzle": {"components": {"Transform2D": {"position": [12, 0]}}}}})"},
     }));
-    // The scene an instance extends holds its own instances' entities under their IDs.
     const auto resolved = world::resolve_prefab(world, "player.scene.json");
     REQUIRE(resolved.ok());
     CHECK(*resolved.value() == parse(R"({"root": "player", "entities": {
@@ -858,7 +834,6 @@ TEST_CASE("instanced scenes diff, restore and reload") {
     const world::PrefabLinks links = world.prefab_links();
     CHECK(links.size() == 1);
 
-    // A diff sees the entities an instance brings through the scene in the links.
     const json::Value after = parse(R"({"format": 1, "entities": {
         "hero": {"extends": "player.scene.json"},
         "hero/gun": {"components": {"Follow": {"distance": 3.0}}},
@@ -868,7 +843,6 @@ TEST_CASE("instanced scenes diff, restore and reload") {
           parse(R"({"removed": ["hero/sprite"],
                     "changed": {"hero/gun": {"Follow": {"distance": 3.0}}}})"));
 
-    // A copy restores from the links after the file changes.
     world.ecs().get<demo::Follow>(world.find("hero/gun")).distance = 5.0F;
     const json::Value saved = world::save_scene(world);
     files["player.scene.json"] = "{";
@@ -878,8 +852,6 @@ TEST_CASE("instanced scenes diff, restore and reload") {
     CHECK(copy.ecs().get<demo::Follow>(copy.find("hero/gun")).distance == 5.0F);
     CHECK(world::save_scene(copy) == saved);
 
-    // The scene changes: the sprite moves, the gun goes, a shield comes. The instance keeps
-    // leaving out the sound.
     files["player.scene.json"] = R"({"format": 1, "root": "player", "entities": {
         "player": {"components": {"Transform2D": {"children": ["sprite", "shield"]},
                                   "Health": {"max": 50}}},

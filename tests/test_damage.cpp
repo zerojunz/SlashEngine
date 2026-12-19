@@ -1,5 +1,3 @@
-// Damage profiles (.damage.json): materials, resistances and damage states, fracture patterns,
-// linked pieces and the load through them, and bodies breaking by them in 3D and 2D.
 
 #include "slash/asset/assets.hpp"
 #include "slash/canvas/canvas.hpp"
@@ -47,7 +45,6 @@ world::DamageProfile profile_of(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// A world with files in memory, drawing (for the cuts), both physics and its events.
 struct Scene {
     std::map<std::string, std::string, std::less<>> files;
     asset::Assets assets{asset::FileSource{
@@ -137,7 +134,7 @@ constexpr std::string_view kCrate2D = R"({
                   "color": [0.6, 0.4, 0.2, 1]},
     "Destructible2D": {"profile": "crate.damage.json"}})";
 
-} // namespace
+}
 
 TEST_CASE("damage: profiles fill what they leave out from their material") {
     const world::DamageProfile glass = profile_of(R"({"format": 1, "material": "glass"})");
@@ -152,13 +149,12 @@ TEST_CASE("damage: profiles fill what they leave out from their material") {
         "states": [{"below": 0.75, "tint": [0.8, 0.8, 0.8, 1]}, {"below": 0.3}]})");
     CHECK(door.health == doctest::Approx(80.0));
     CHECK(world::damage_taken(door, 1.0F, "fire") == doctest::Approx(3.0));
-    CHECK(world::damage_taken(door, 1.0F, "pierce") == doctest::Approx(0.6)); // wood's, kept
+    CHECK(world::damage_taken(door, 1.0F, "pierce") == doctest::Approx(0.6));
     CHECK(world::damage_state(door, 80.0F) == 0);
     CHECK(world::damage_state(door, 50.0F) == 1);
     CHECK(world::damage_state(door, 10.0F) == 2);
     CHECK(door.states.front().tinted);
 
-    // Every material makes a profile, and the schema holds every file to its names.
     for (const std::string& material : world::damage_materials()) {
         json::Value doc;
         doc["format"] = 1;
@@ -194,7 +190,7 @@ TEST_CASE("damage: a profile extends another as a merge patch") {
     CHECK(wall.material == "brick");
     CHECK(wall.health == doctest::Approx(300.0));
     CHECK(wall.anchors == "ends");
-    CHECK(wall.connected); // brick's default
+    CHECK(wall.connected);
     files["loop.damage.json"] = R"({"format": 1, "extends": "loop.damage.json"})";
     CHECK_FALSE(
         world::resolve_damage(parse(R"({"format": 1, "extends": "loop.damage.json"})"), read).ok());
@@ -223,7 +219,6 @@ TEST_CASE("damage: fracture patterns place their sites the same on every machine
         CHECK(point[2] <= 0.1);
     }
 
-    // An impact gathers most of its sites near where it hit.
     cut.pattern = "impact";
     cut.at = {0.8F, 0.8F, 0.0F};
     cut.fine = 0.3F;
@@ -232,7 +227,6 @@ TEST_CASE("damage: fracture patterns place their sites the same on every machine
         impact.points, [](const auto& p) { return std::hypot(p[0] - 0.8, p[1] - 0.8) <= 0.31; });
     CHECK(near >= 6);
 
-    // Slices are nearly even along the longest axis (a meter apart here, a little off).
     cut.pattern = "slices";
     cut.cells = 4;
     const world::FractureSites slices =
@@ -248,7 +242,6 @@ TEST_CASE("damage: fracture patterns place their sites the same on every machine
         CHECK(xs[i] - xs[i - 1] < 1.45);
     }
 
-    // Clusters join sub-cells into pieces; flat cuts stay in their plane.
     cut.pattern = "clusters";
     cut.cells = 5;
     const world::FractureSites clusters = world::fracture_sites(cut, low, high, true);
@@ -259,7 +252,6 @@ TEST_CASE("damage: fracture patterns place their sites the same on every machine
         CHECK(point[2] == doctest::Approx(-0.1));
     }
 
-    // A level's cut seeds by its level and the hit, so pieces break apart differently.
     const world::DamageProfile stone = profile_of(R"({"format": 1, "material": "stone"})");
     const world::FractureCut first = world::damage_cut(stone, {}, 0, 3);
     const world::FractureCut again = world::damage_cut(stone, {}, 1, 3);
@@ -269,7 +261,6 @@ TEST_CASE("damage: fracture patterns place their sites the same on every machine
 }
 
 TEST_CASE("damage: the load through linked pieces breaks the links too weak for it") {
-    // A column of three 1 kN blocks on an anchored base, linked by 0.1 m^2 faces.
     std::vector<world::StressPiece> column(4);
     for (std::size_t i = 0; i < column.size(); ++i) {
         column[i].center = {0.0F, static_cast<float>(i), 0.0F};
@@ -284,9 +275,8 @@ TEST_CASE("damage: the load through linked pieces breaks the links too weak for 
     const world::StressResult held = world::settle_stress(column, 20000.0F, 10.0F, up);
     CHECK(held.broken.empty());
     CHECK(std::ranges::none_of(held.falls, [](bool f) { return f; }));
-    CHECK(held.loads[1] == doctest::Approx(3000.0)); // what stands on the lowest link
+    CHECK(held.loads[1] == doctest::Approx(3000.0));
 
-    // Hung from the anchor instead (no compression bonus), the same links give way.
     for (auto& piece : column) {
         piece.center.y = -piece.center.y;
     }
@@ -297,7 +287,6 @@ TEST_CASE("damage: the load through linked pieces breaks the links too weak for 
     CHECK(hung.falls[3]);
     CHECK_FALSE(hung.falls[0]);
 
-    // A bridge held at both ends: its middle hangs from both sides.
     std::vector<world::StressPiece> bridge(5);
     for (std::size_t i = 0; i < bridge.size(); ++i) {
         bridge[i].center = {static_cast<float>(i), 0.0F, 0.0F};
@@ -330,7 +319,6 @@ TEST_CASE("damage: a 3D wall shows its damage, then breaks where it is hit") {
     CHECK(first.value().health == doctest::Approx(60.0));
     CHECK(first.value().state == 0);
     CHECK_FALSE(first.value().broke);
-    // Stone shrugs off fire.
     auto fire = physics3d::damage_body(scene.world, wall, 100.0F, "fire", std::nullopt);
     REQUIRE(fire.ok());
     CHECK(fire.value().dealt == doctest::Approx(0.0));
@@ -339,7 +327,7 @@ TEST_CASE("damage: a 3D wall shows its damage, then breaks where it is hit") {
     CHECK(second.value().state == 1);
     const auto& material = scene.world.ecs().get<world::Surface3D>(wall);
     CHECK(material.albedo_color.x == doctest::Approx(0.4));
-    CHECK(scene.count("damaged") == 2); // the fire did nothing
+    CHECK(scene.count("damaged") == 2);
 
     auto last = physics3d::damage_body(scene.world, wall, 60.0F, "explosive", Vec3{0, 1, 0.15F});
     REQUIRE(last.ok());
@@ -347,7 +335,6 @@ TEST_CASE("damage: a 3D wall shows its damage, then breaks where it is hit") {
     CHECK(last.value().pieces.size() >= 2);
     CHECK((scene.world.find("wall") == entt::null));
     CHECK(scene.count("broken") == 1);
-    // Its pieces are Destructibles of the next level, with less health.
     const auto pieces = scene.pieces<world::FracturePiece3D>();
     REQUIRE(!pieces.empty());
     const auto& piece = scene.world.ecs().get<world::Destructible3D>(pieces.front());
@@ -382,8 +369,6 @@ TEST_CASE("damage: a linked 3D wall stands until the load through its pieces bre
     CHECK(anchored > 0);
     CHECK(scene.count("collapsed") == 0);
 
-    // Weakened past what the pieces weigh, all but what the ground holds comes down at the
-    // next settle.
     scene.files["wall.damage.json"] = R"({"format": 1, "material": "concrete", "health": 10,
         "fracture": {"pattern": "voronoi", "pieces": 10, "levels": 1, "fine": 0.4},
         "connected": true, "anchors": "bottom", "strength": 1})";
@@ -408,7 +393,7 @@ TEST_CASE("damage: an explosion damages every 3D Destructible in reach, less wit
     REQUIRE(reports.size() == 1);
     CHECK(reports.front().id == "wall");
     CHECK(reports.front().dealt > 0.0F);
-    CHECK(reports.front().dealt < 150.0F); // stone takes 1.5 times, less a meter off
+    CHECK(reports.front().dealt < 150.0F);
 }
 
 TEST_CASE("damage: a 2D crate breaks into polygons that cover it") {
@@ -423,7 +408,7 @@ TEST_CASE("damage: a 2D crate breaks into polygons that cover it") {
     CHECK_FALSE(light.value().broke);
     auto burn = physics2d::damage_body_2d(scene.world, crate, 10.0F, "fire", std::nullopt);
     REQUIRE(burn.ok());
-    CHECK(burn.value().broke); // wood takes fire twice over
+    CHECK(burn.value().broke);
     CHECK((scene.world.find("crate") == entt::null));
     const auto pieces = scene.pieces<world::FracturePiece2D>();
     REQUIRE(pieces.size() >= 2);

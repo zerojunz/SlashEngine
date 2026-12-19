@@ -1,5 +1,3 @@
-// Vehicles: .vehicle.json recipes, the drivetrain, the models and 2D side views they make, the
-// vehicles systems that drive them in 3D and 2D, and the vehicle.* commands.
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
 #include "slash/command/session.hpp"
@@ -129,14 +127,13 @@ double speed_of(const slash::Vec3& v) {
     return std::sqrt(static_cast<double>((v.x * v.x) + (v.y * v.y) + (v.z * v.z)));
 }
 
-} // namespace
+}
 
 TEST_CASE("vehicle recipes fill in each kind's wheels, seats and physics") {
     const world::VehicleRecipe car = recipe_of(kCar);
     CHECK(car.kind == "car");
     CHECK(car.wheels.size() == 4);
     CHECK(std::ranges::count_if(car.wheels, [](const auto& w) { return w.steer; }) == 2);
-    // A front differential drives the front wheels.
     for (const world::VehicleWheel& wheel : car.wheels) {
         CHECK(wheel.drive == (wheel.position.z > 0.0F));
     }
@@ -178,19 +175,15 @@ TEST_CASE("the drivetrain shifts up, limits revs, reverses and eases the steerin
     const world::VehicleRecipe car = recipe_of(kCar);
     world::DriveState state;
     const world::DriveInput full{.throttle = 1.0F, .steer = 1.0F};
-    // From a standstill it pulls in first gear.
     world::DriveOutput out =
         world::drive_step(car.physics, state, full, 0.0F, 0.0F, 0.35F, 1.0F / 60.0F);
     CHECK(state.gear == 1);
     CHECK(out.force > 1000.0F);
-    // The wheels turn toward the steer at steer_speed.
     CHECK(out.steer == doctest::Approx(car.physics.steer_speed / 60.0F));
-    // Spinning fast, it shifts up and has no torque while it shifts.
     out = world::drive_step(car.physics, state, full, 1600.0F, 20.0F, 0.35F, 1.0F / 60.0F);
     CHECK(state.gear == 2);
     out = world::drive_step(car.physics, state, full, 1600.0F, 20.0F, 0.35F, 1.0F / 60.0F);
     CHECK(out.force == 0.0F);
-    // Throttle back while rolling forward brakes; once stopped it takes reverse.
     world::DriveState rolling;
     out = world::drive_step(car.physics, rolling, {.throttle = -1.0F}, 300.0F, 5.0F, 0.35F,
                             1.0F / 60.0F);
@@ -200,7 +193,6 @@ TEST_CASE("the drivetrain shifts up, limits revs, reverses and eases the steerin
                             1.0F / 60.0F);
     CHECK(rolling.gear == -1);
     CHECK(out.force < 0.0F);
-    // The torque curve's peak.
     CHECK(world::torque_share(car.physics.engine, 0.5F) == doctest::Approx(1.0F));
 }
 
@@ -214,8 +206,7 @@ TEST_CASE("vehicle models have a body, seats, doors and collision") {
     CHECK(node("seat_driver"));
     CHECK(node("door_driver"));
     const scene3d::Model plane = scene3d::build_vehicle(recipe_of(kPlane));
-    CHECK(plane.collision.size() == 2); // the body and the wings
-    // 2D side views: one wheel per axle.
+    CHECK(plane.collision.size() == 2);
     const world::VehicleSideView side = world::vehicle_side_view(recipe_of(kTruck));
     CHECK(side.wheels.size() == 3);
     CHECK(!side.body.empty());
@@ -231,7 +222,6 @@ TEST_CASE("a 3D car drives, steers, brakes and carries its driver") {
         "CharacterMover3D": {},
         "Collider3D": {"shape": "capsule", "radius": 0.3, "height": 1.8}}})");
     project.ok("step", R"({"ticks": 60})");
-    // It settles on its wheels.
     CHECK((project.world().find("car_wheel_0") != entt::null));
     const auto& body = project.get<world::RigidBody3D>("car");
     CHECK(body.mass == doctest::Approx(1200.0F));
@@ -250,7 +240,6 @@ TEST_CASE("a 3D car drives, steers, brakes and carries its driver") {
     project.ok("step", R"({"ticks": 300})");
     CHECK(std::abs(project.get<world::Vehicle3D>("car").drive.speed) < 0.5F);
 
-    // Turning left (toward +x) at speed.
     const float x0 = project.get<world::Transform3D>("car").position.x;
     project.get<world::Vehicle3D>("car").controls = {.throttle = 0.6F, .steer = 1.0F};
     project.ok("step", R"({"ticks": 120})");
@@ -264,7 +253,6 @@ TEST_CASE("boats float and planes fly") {
         "Vehicle3D": {"recipe": "vehicles/boat.vehicle.json"}}})");
     project.ok("step", R"({"ticks": 300})");
     const float y = project.get<world::Transform3D>("boat").position.y;
-    // It floats with its hull at about its draft under the water.
     CHECK(y > -0.9F);
     CHECK(y < 0.2F);
     project.get<world::Vehicle3D>("boat").controls.throttle = 1.0F;
@@ -279,7 +267,6 @@ TEST_CASE("boats float and planes fly") {
                       "controls": {"throttle": 1}}}})");
     project.ok("step", R"({"ticks": 180})");
     const auto& plane = project.get<world::RigidBody3D>("plane");
-    // Its wings hold it up: it falls far less than it would without them.
     CHECK(project.get<world::Transform3D>("plane").position.y > 70.0F);
     CHECK(speed_of(plane.linear_velocity) > 30.0);
 }
@@ -292,14 +279,12 @@ TEST_CASE("a 2D car rolls on sprung wheels and a 2D boat floats") {
     project.ok("vehicle.place", R"({"recipe": "vehicles/car.vehicle.json", "id": "car",
                                     "at": [0, -20]})");
     project.ok("step", R"({"ticks": 90})");
-    // Its pieces, wheels and joints.
     CHECK((project.world().find("car_body") != entt::null));
     CHECK((project.world().find("car_collision") != entt::null));
     CHECK((project.world().find("car_wheel_1") != entt::null));
     CHECK((project.world().find("car_wheel_0_groove") != entt::null));
     CHECK((project.world().find("car_wheel_0_spring") != entt::null));
     CHECK(project.get<world::Polygon2D>("car_wheel_0").polygon.size() == 20);
-    // It rests on its wheels a little above the ground's top at y = 0.
     const float rest = project.get<world::Transform2D>("car").position.y;
     CHECK(rest < 5.0F);
     CHECK(rest > -40.0F);
@@ -312,7 +297,6 @@ TEST_CASE("a 2D car rolls on sprung wheels and a 2D boat floats") {
 
     project.ok("vehicle.place", R"({"recipe": "vehicles/boat.vehicle.json", "id": "boat",
                                     "at": [-3000, 200]})");
-    // No ground under the boat: it floats on water at y = 0.
     project.world().destroy(project.world().find("ground"));
     project.ok("step", R"({"ticks": 300})");
     const float y = project.get<world::Transform2D>("boat").position.y;
@@ -334,7 +318,6 @@ TEST_CASE("characters get in, ride, get out and are hit by vehicles") {
     CHECK(entered.find("seat")->as_string() == "driver");
     CHECK(project.get<world::CharacterMover3D>("dana").collision_layer == 0);
     CHECK(project.get<world::VehicleRider>("dana").seat == "driver");
-    // A second rider takes the next seat; the driver's is taken.
     project.ok("entity.create", R"({"id": "sam", "components": {
         "Transform3D": {"position": [-3, 0, 0]}}})");
     CHECK(!project
@@ -344,7 +327,6 @@ TEST_CASE("characters get in, ride, get out and are hit by vehicles") {
     project.ok("vehicle.control", R"({"vehicle": "car", "action": "enter", "rider": "sam"})");
     project.ok("vehicle.control", R"({"vehicle": "car", "action": "drive", "throttle": 1})");
     project.ok("step", R"({"ticks": 120})");
-    // She rides along in her seat.
     const float car_z = project.get<world::Transform3D>("car").position.z;
     CHECK(car_z > 5.0F);
     CHECK(std::abs(project.get<world::Transform3D>("dana").position.z - car_z) < 2.0F);
@@ -355,7 +337,6 @@ TEST_CASE("characters get in, ride, get out and are hit by vehicles") {
     CHECK(project.get<world::CharacterMover3D>("dana").collision_layer == 2);
     CHECK(!project.world().ecs().all_of<world::VehicleRider>(project.world().find("dana")));
 
-    // Someone in its way is hit, pushed and hurt.
     const float ahead = project.get<world::Transform3D>("car").position.z + 12.0F;
     project.ok("entity.create", R"({"id": "walker", "components": {
         "Transform3D": {"position": [0, 0.9, )" +
@@ -383,7 +364,6 @@ TEST_CASE("vehicle.tune changes one vehicle and vehicle.check holds it to its de
     CHECK(tuned.find("physics")->find("mass")->as_double() == doctest::Approx(1500.0));
     project.ok("step", R"({"ticks": 2})");
     CHECK(project.get<world::RigidBody3D>("car").mass == doctest::Approx(1500.0F));
-    // A patch that breaks the recipe is refused and changes nothing.
     const command::Reply bad = project.call(
         "vehicle.tune", R"({"vehicle": "car", "physics": {"gears": {"ratios": [1, 2]}}})");
     CHECK(!bad.ok);
@@ -398,7 +378,6 @@ TEST_CASE("vehicle.tune changes one vehicle and vehicle.check holds it to its de
     CHECK(measures.find("braking_distance")->find("value")->as_double() > 5.0);
     CHECK(measures.find("turning_radius")->find("value")->as_double() > 2.0);
     CHECK(checked.find("passed")->as_bool());
-    // Detuned past its design, it fails.
     project.ok("vehicle.tune", R"({"vehicle": "car", "physics": {"engine": {"max_torque": 40}}})");
     const json::Value slow = project.ok("vehicle.check", R"({"vehicle": "car"})");
     CHECK(!slow.find("passed")->as_bool());
@@ -406,7 +385,6 @@ TEST_CASE("vehicle.tune changes one vehicle and vehicle.check holds it to its de
 }
 
 TEST_CASE("custom centers of mass move where bodies balance") {
-    // A plank on a point: with its center of mass off to one side, it tips that way.
     Project project("vehicle_center_of_mass");
     project.ok("entity.create", R"({"id": "plank", "components": {
         "Transform3D": {"position": [0, 2, 0]},
@@ -417,7 +395,6 @@ TEST_CASE("custom centers of mass move where bodies balance") {
         "StaticBody3D": {},
         "Collider3D": {"shape": "box", "size": [0.2, 0.2, 2]}}})");
     project.ok("step", R"({"ticks": 120})");
-    // Tipped down on +x: turned negative about z.
     CHECK(project.get<world::Transform3D>("plank").rotation.z < -0.2F);
 
     Project flat("vehicle_center_of_mass_2d", R"({"format": 1, "entities": {}})");
@@ -430,7 +407,6 @@ TEST_CASE("custom centers of mass move where bodies balance") {
         "StaticBody2D": {},
         "Collider2D": {"size": [10, 10]}}})");
     flat.ok("step", R"({"ticks": 120})");
-    // y is down: tipping down on +x turns it clockwise, positive.
     CHECK(flat.get<world::Transform2D>("plank").rotation > 0.2F);
 }
 
@@ -460,26 +436,21 @@ TEST_CASE("agents build vehicles of their own parts") {
     auto built = scene3d::load_vehicle_model(kBuggy, read);
     REQUIRE_MESSAGE(built.ok(), built.error().message);
     const scene3d::Model& buggy = built.value();
-    // Drawn in the body's paint and trim and the lamp's own color; the body's box isn't drawn.
     const auto material = [&](std::string_view name) {
         return std::ranges::any_of(buggy.materials, [&](const auto& m) { return m.name == name; });
     };
     CHECK(material("paint"));
     CHECK(material("trim"));
     CHECK(material("lamp"));
-    // The body's collision box, the tub's and the sidecar's own.
     CHECK(buggy.collision.size() == 3);
     CHECK(std::ranges::any_of(buggy.nodes, [](const auto& n) { return n.name == "seat_driver"; }));
-    // The sidecar's model is placed beside it: its nodes come under the body.
     CHECK(buggy.parts.size() >= 2);
-    // A missing model part fails to load and is reported where it is named.
     constexpr std::string_view kLost = R"({"format": 1, "kind": "car",
         "parts": [{"name": "crate", "model": "props/crate.glb"}]})";
     CHECK(!scene3d::load_vehicle_model(kLost, read).ok());
     const auto lost = scene3d::check_vehicle_model(kLost, read);
     CHECK(std::ranges::any_of(lost, [](const auto& e) { return e.path == "/parts/0/model"; }));
 
-    // From the side, each shape part is a piece of its own; the body's box isn't drawn.
     const world::VehicleSideView side = world::vehicle_side_view(recipe_of(kBuggy));
     const auto piece = [&](std::string_view name) {
         return std::ranges::find_if(side.body, [&](const auto& p) { return p.name == name; });
@@ -489,8 +460,7 @@ TEST_CASE("agents build vehicles of their own parts") {
     CHECK(piece("tub")->points.size() == 4);
     REQUIRE(piece("lamp") != side.body.end());
     CHECK(piece("lamp")->color.y == doctest::Approx(0.9F));
-    CHECK(piece("sidecar") == side.body.end()); // models aren't drawn in 2D
-    // The tub is 3.6 meters long, seen along z.
+    CHECK(piece("sidecar") == side.body.end());
     float low = 100.0F;
     float high = -100.0F;
     for (const slash::Vec2 p : piece("tub")->points) {
@@ -499,8 +469,6 @@ TEST_CASE("agents build vehicles of their own parts") {
     }
     CHECK(high - low == doctest::Approx(3.6F).epsilon(0.001));
 
-    // Parts are checked: names taken twice or by the vehicle's own pieces, a part that is both a
-    // shape and a model, and a color of its own named without one.
     const auto errors = world::validate_vehicle(parse(R"({"format": 1, "kind": "car", "parts": [
         {"name": "fin"}, {"name": "fin"}, {"name": "wheel_2"},
         {"name": "box", "shape": "box", "model": "a.glb"}, {"name": "chrome", "material": "chrome"}
@@ -532,7 +500,6 @@ TEST_CASE("vehicle.design fits a recipe an agent wrote to its targets and writes
           doctest::Approx(38.0).epsilon(0.15));
     CHECK(designed.find("test_drives")->as_int() >= 1);
     CHECK(!designed.find("fitted")->as_object().empty());
-    // The file holds what was fitted and the targets as its design, so vehicle.check passes it.
     auto text = slash::platform::read_file(project.root + "/vehicles/van.vehicle.json");
     REQUIRE(text.ok());
     const json::Value file = parse(text.value());
@@ -541,13 +508,11 @@ TEST_CASE("vehicle.design fits a recipe an agent wrote to its targets and writes
     const json::Value checked =
         project.ok("vehicle.check", R"({"recipe": "vehicles/van.vehicle.json"})");
     CHECK(checked.find("passed")->as_bool());
-    // A recipe that breaks the schema is refused where it breaks.
     const command::Reply bad = project.call("vehicle.design", R"({
         "path": "vehicles/bad.vehicle.json",
         "recipe": {"format": 1, "kind": "car", "parts": [{"name": "body"}]}})");
     CHECK(!bad.ok);
     CHECK(bad.message.find("/recipe/parts/0/name") != std::string::npos);
-    // Undo takes the written file away again.
     project.ok("undo");
     CHECK(!std::filesystem::exists(project.root + "/vehicles/van.vehicle.json"));
 }

@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "procedural.hpp"
 
 #include "slash/asset/assets.hpp"
@@ -32,7 +31,6 @@ namespace {
 constexpr std::int64_t kMaxPixels = 256;
 constexpr std::string_view kPng = ".png";
 
-// A byte average rounded to two decimals, with no ".0" on whole ones.
 json::Value short_mean(double value) {
     const double out = std::round(value * 100.0) / 100.0;
     if (out == std::floor(out)) {
@@ -41,8 +39,6 @@ json::Value short_mean(double value) {
     return out;
 }
 
-// A texture graph made with the params' "parameters", its output by name ("" for the first),
-// and every output's name.
 Reply bake_graph(Session& session, const json::Value& doc, std::string_view output,
                  const json::Value& params, std::string_view at, render::Image& image,
                  json::Array& names) {
@@ -107,7 +103,6 @@ Reply texture_generate(Session& session, const json::Value& params) {
     render::Image made;
     asset::Handle<render::Image> loaded;
     const render::Image* image = nullptr;
-    // A graph, given inline or as a file: made here, so parameters and an output can be named.
     std::optional<json::Value> graph;
     std::string output =
         params.find("output") != nullptr ? params.find("output")->as_string() : std::string();
@@ -239,9 +234,8 @@ Reply texture_generate(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-} // namespace
+}
 
-// Each channel's [min, mean, max] over the image, 0 to 255.
 json::Value channel_stats(const render::Image& image) {
     constexpr std::array<std::string_view, 4> kChannels{"r", "g", "b", "a"};
     const std::size_t count = image.pixels.size() / 4;
@@ -265,8 +259,6 @@ json::Value channel_stats(const render::Image& image) {
     return out;
 }
 
-// How far apart, on average per channel, neighboring pixels are inside the image and across its
-// edges when it repeats: a texture tiles without seams when "x" and "y" are near "inside".
 json::Value wrap_differences(const render::Image& image) {
     const auto width = static_cast<std::size_t>(image.width);
     const auto height = static_cast<std::size_t>(image.height);
@@ -300,10 +292,6 @@ json::Value wrap_differences(const render::Image& image) {
     return out;
 }
 
-// Text drawn with the project's fonts, as a graph's image node or a stack's decal asks: white
-// glyph coverage under its color, centered on "at" in a width x height image, or on an image just
-// its size (with a two-pixel margin) when they are 0. Fonts installed on the machine are left
-// out, so it draws the same everywhere.
 Result<render::Image> draw_text_stamp(Session& session, const json::Value& settings,
                                       std::uint32_t width, std::uint32_t height) {
     text::Fonts* shared = ui::fonts(session.world());
@@ -388,7 +376,6 @@ Result<render::Image> draw_text_stamp(Session& session, const json::Value& setti
                 std::min(static_cast<int>(out.height), static_cast<int>(std::ceil(y0 + h)));
             for (int y = from_y; y < to_y; ++y) {
                 for (int x = from_x; x < to_x; ++x) {
-                    // The glyph texel under this pixel's center.
                     const auto tx = static_cast<int>(
                         std::floor(((static_cast<float>(x) + 0.5F) - x0) / placed.scale));
                     const auto ty = static_cast<int>(
@@ -433,8 +420,6 @@ Result<render::Image> draw_text_stamp(Session& session, const json::Value& setti
     return out;
 }
 
-// Reads what a graph names from the project: text files, and images decoded as texture paths
-// are (a graph's images may be other graphs' outputs).
 procedural::GraphReader graph_reader(Session& session) {
     auto read = [&session](std::string_view file) -> Result<std::string> {
         auto resolved = session.resolve_path(std::string(file));
@@ -482,7 +467,6 @@ std::optional<Reply> read_noise_source(Session& session, const json::Value& valu
                            "expected a .texture.json file of a noise texture, or noise settings "
                            "as an object");
     }
-    // Read as text: the asset of a .texture.json path is its image.
     auto resolved = session.resolve_path(file);
     auto text =
         resolved ? platform::read_file(resolved.value()) : Result<std::string>(resolved.error());
@@ -531,7 +515,6 @@ std::vector<float> sample_noise_source(const NoiseSource& source, int x, int y, 
             values.push_back(value);
         }
     }
-    // In floats rather than bytes.
     for (float& value : values) {
         if (source.normalize) {
             value = high == low ? 0.0F : std::clamp((value - low) / (high - low), 0.0F, 1.0F);
@@ -581,4 +564,4 @@ void register_procedural_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

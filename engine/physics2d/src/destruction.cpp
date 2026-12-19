@@ -1,8 +1,3 @@
-// 2D destruction, as physics3d's (Chaos's geometry collections and connection graph are the model):
-// a Destructible2D's outline is cut into cells (world::fracture_sites) with Clipper2, and each
-// piece becomes a RigidBody2D with a PolygonCollider2D and a Polygon2D drawing its part of the
-// body's look (FracturePiece2D). Health, damage states, levels of pieces, linked standing pieces
-// and their stress follow the body's .damage.json profile as in 3D, with y down.
 
 #include "space.hpp"
 
@@ -41,7 +36,7 @@ using world::FracturePiece2D;
 using world::Transform2D;
 using Polygon = std::vector<Vec2>;
 
-constexpr int kClipperPrecision = 3; // decimals of a pixel Clipper2 keeps
+constexpr int kClipperPrecision = 3;
 constexpr float kPixelsPerMeter = 64.0F;
 
 real_t area_of(const Polygon& polygon) {
@@ -84,8 +79,6 @@ std::pair<Vec2, Vec2> bounds_of(const Polygon& polygon) {
     return {low, high};
 }
 
-// The outline a body breaks along, in its own space: its PolygonCollider2D's, its
-// Collider2D's or its Sprite2D's region, counterclockwise as Clipper2 likes it.
 std::optional<Polygon> outline_of(const world::World& world, entt::entity entity) {
     const auto& ecs = world.ecs();
     Polygon out;
@@ -153,11 +146,10 @@ Polygon to_polygon(const Clipper2Lib::PathD& path) {
     return out;
 }
 
-// One piece of a cut outline.
 struct Piece2D {
     Polygon polygon;
     std::vector<std::size_t> sites;
-    std::vector<std::pair<std::size_t, float>> neighbors; // other piece, pixels of shared edge
+    std::vector<std::pair<std::size_t, float>> neighbors;
 };
 
 std::vector<Piece2D> cut_outline(const Polygon& outline, const world::FractureCut& cut) {
@@ -173,7 +165,6 @@ std::vector<Piece2D> cut_outline(const Polygon& outline, const world::FractureCu
     };
     const Vec2 size = high - low;
     const real_t pad = 1.0F + (0.1F * std::max(size.x, size.y));
-    // Each point's cell: a box around the outline cut by the bisectors with every other point.
     const auto cell_of = [&](std::size_t i) {
         Polygon cell{{low.x - pad, low.y - pad},
                      {high.x + pad, low.y - pad},
@@ -246,7 +237,6 @@ std::vector<Piece2D> cut_outline(const Polygon& outline, const world::FractureCu
             out.push_back({.polygon = std::move(polygon), .sites = group, .neighbors = {}});
         }
     }
-    // Edges on a bisector between two pieces' points are shared.
     const real_t eps = 0.01F + (1e-4F * std::max(size.x, size.y));
     for (std::size_t piece = 0; piece < out.size(); ++piece) {
         std::vector<float> lengths(out.size(), 0.0F);
@@ -292,18 +282,16 @@ std::vector<Piece2D> cut_outline(const Polygon& outline, const world::FractureCu
     return out;
 }
 
-// What the groups of standing pieces need: settling again after a link or piece went.
 struct DestructionState2D {
     std::set<std::string> unsettled;
     bool started = false;
-    // Breaks that waited for the next tick's budget, in the order they came.
     struct Pending {
         std::string id;
         std::optional<Vec2> at;
         float push = 0.0F;
     };
     std::vector<Pending> pending;
-    int budget = -1; // pieces breaks may still cut this step; below 0 while no step runs
+    int budget = -1;
 };
 
 DestructionState2D& state_of(world::World& world) {
@@ -333,7 +321,6 @@ const world::DamageProfile* profile_of(const world::World& world,
     return keep.get();
 }
 
-// A PNG file's size from its header, for a sprite's texture whose region isn't set.
 std::optional<Vec2> png_size(const world::World& world, const std::string& path) {
     asset::Assets* assets = asset::assets_of(world.ecs());
     if (assets == nullptr || !path.ends_with(".png")) {
@@ -353,8 +340,6 @@ std::optional<Vec2> png_size(const world::World& world, const std::string& path)
     return Vec2{static_cast<real_t>(word(16)), static_cast<real_t>(word(20))};
 }
 
-// The look a piece draws: the body's Polygon2D with its outline (its texture coordinates mapped
-// as the body's were), or its Sprite2D's texture over it.
 std::optional<world::Polygon2D> look_of(const world::World& world, entt::entity entity,
                                         const Polygon& piece) {
     const auto& ecs = world.ecs();
@@ -365,10 +350,6 @@ std::optional<world::Polygon2D> look_of(const world::World& world, entt::entity 
         out.vertex_colors.clear();
         out.uv.clear();
         if (polygon->uv.size() >= 3 && polygon->uv.size() == polygon->polygon.size()) {
-            // The body's mapping from places to texture coordinates, as an affine fit (exact for
-            // the rectangles and turned shapes most are), from three of its corners.
-            // Three corners as far apart as can be: the first, the one farthest from it and
-            // the one farthest off the line through both, so a dented outline still fits.
             const std::vector<Vec2>& points = polygon->polygon;
             std::size_t i1 = 1;
             std::size_t i2 = points.size() - 1;
@@ -439,7 +420,6 @@ std::optional<world::Polygon2D> look_of(const world::World& world, entt::entity 
     return std::nullopt;
 }
 
-// The ID a piece takes: the body's, then "_" and its number, or the next free one after it.
 Result<entt::entity> create_piece(world::World& world, std::string_view body, std::size_t number) {
     if (body.empty()) {
         return world.create();
@@ -455,7 +435,6 @@ Result<entt::entity> create_piece(world::World& world, std::string_view body, st
     }
 }
 
-// Takes a piece out of its neighbors' links and marks its group to settle again.
 void unlink_from_neighbors(world::World& world, const std::string& id,
                            const FracturePiece2D& piece) {
     auto& ecs = world.ecs();
@@ -525,7 +504,6 @@ void show_state(world::World& world, entt::entity entity, const world::DamagePro
     }
 }
 
-// How far a point is from an outline: 0 inside it, else to its nearest edge.
 real_t outside_by(const Polygon& outline, Vec2 p) {
     bool inside = false;
     real_t nearest = 1e30F;
@@ -547,7 +525,6 @@ real_t outside_by(const Polygon& outline, Vec2 p) {
     return inside ? 0.0F : nearest;
 }
 
-// The nearest point of an outline's edges to a point.
 Vec2 nearest_on(const Polygon& outline, Vec2 p) {
     Vec2 best = outline.front();
     real_t best_d2 = 1e30F;
@@ -569,7 +546,6 @@ Vec2 nearest_on(const Polygon& outline, Vec2 p) {
     return best;
 }
 
-// A circle as a polygon, made with the engine's sines.
 Polygon circle(Vec2 center, real_t radius) {
     constexpr int kAround = 24;
     Polygon out;
@@ -582,9 +558,6 @@ Polygon circle(Vec2 center, real_t radius) {
     return out;
 }
 
-// What is left of outlines with holes cut into them, as simple outlines: each hole opened to the
-// outline it is in by a slot a pixel wide, leftward from its leftmost corner, so a body keeps one
-// outline Box2D and drawing take; largest first.
 std::vector<Polygon> open_holes(Clipper2Lib::PathsD paths) {
     constexpr int kTries = 16;
     for (int attempt = 0; attempt < kTries; ++attempt) {
@@ -606,8 +579,6 @@ std::vector<Polygon> open_holes(Clipper2Lib::PathsD paths) {
                                         {left->x + half, left->y - half},
                                         {left->x + half, left->y + half},
                                         {reach - 1.0, left->y + half}}};
-        // The slot runs out of the outline only through what lies left of the hole, which it
-        // opens to the outside.
         paths =
             Clipper2Lib::Difference(paths, slot, Clipper2Lib::FillRule::NonZero, kClipperPrecision);
     }
@@ -621,8 +592,6 @@ std::vector<Polygon> open_holes(Clipper2Lib::PathsD paths) {
     return out;
 }
 
-// An outline with a dent pushed into it: its edges near the hit split to a third of the dent's
-// radius, then each corner within it moved along direction by depth (1 - (d/r)^2)^2.
 Polygon dented(const Polygon& outline, Vec2 at, Vec2 direction, real_t radius, real_t depth) {
     Polygon fine;
     const real_t step = std::max<real_t>(radius / 3.0F, 0.5F);
@@ -632,7 +601,6 @@ Polygon dented(const Polygon& outline, Vec2 at, Vec2 direction, real_t radius, r
         fine.push_back(a);
         const Vec2 ab = b - a;
         const real_t length = std::sqrt((ab.x * ab.x) + (ab.y * ab.y));
-        // Only edges that pass near the dent are split.
         const real_t len2 = length * length;
         const real_t t =
             len2 > 0.0F
@@ -659,7 +627,7 @@ Polygon dented(const Polygon& outline, Vec2 at, Vec2 direction, real_t radius, r
     return fine;
 }
 
-} // namespace
+}
 
 void set_tile_carver(world::World& world, TileCarver carver) {
     world.ecs().ctx().insert_or_assign<TileCarver>(std::move(carver));
@@ -675,7 +643,6 @@ std::string deform_body_2d(world::World& world, entt::entity entity,
         return {};
     }
     const bool explosive = kind == "explosive";
-    // A tile map layer loses the cells a blast reaches.
     if (ecs.all_of<world::TileLayer2D>(entity)) {
         const auto* carver = ecs.ctx().find<TileCarver>();
         if (!explosive || deform.carve <= 0.0F || carver == nullptr || !*carver) {
@@ -719,7 +686,6 @@ std::string deform_body_2d(world::World& world, entt::entity entity,
                                        Clipper2Lib::FillRule::NonZero, kClipperPrecision);
         done = "carve";
     } else if (kind == "pierce" && deform.hole > 0.0F) {
-        // A hole the bullet's size, just inside where it went in.
         const real_t radius =
             std::min(dealt * deform.hole, deform.max_hole) * kPixelsPerMeter / scale;
         left = Clipper2Lib::Difference(
@@ -734,7 +700,6 @@ std::string deform_body_2d(world::World& world, entt::entity entity,
             std::min(dealt * deform.dent, deform.max_dent) * kPixelsPerMeter / scale, 0.45F * thin);
         const Polygon made =
             dented(*outline, surface, along, deform.dent_radius * kPixelsPerMeter / scale, depth);
-        // A dent that folds the outline over itself is cleaned up as what it covers.
         left = Clipper2Lib::Union(Clipper2Lib::PathsD{to_path(made)},
                                   Clipper2Lib::FillRule::NonZero, kClipperPrecision);
         done = "dent";
@@ -745,7 +710,6 @@ std::string deform_body_2d(world::World& world, entt::entity entity,
     if (parts.empty()) {
         return {};
     }
-    // The largest part stays the body; the rest fall away as debris.
     const real_t total = area_of(*outline);
     auto look = look_of(world, entity, parts.front());
     for (std::size_t i = 1; i < parts.size(); ++i) {
@@ -779,7 +743,6 @@ std::string deform_body_2d(world::World& world, entt::entity entity,
                                                           .links = {},
                                                           .anchored = false});
     }
-    // The body's own outline is what is left, drawn as before.
     if (auto* rigid = ecs.try_get<world::RigidBody2D>(entity);
         rigid != nullptr && total > 0.0F && rigid->center_of_mass_mode == "auto") {
         rigid->mass =
@@ -1000,12 +963,11 @@ Result<std::vector<entt::entity>> break_body_2d(world::World& world, entt::entit
         if (profile->anchors == "ends") {
             return plo.x <= low.x + eps || phi.x >= high.x - eps;
         }
-        return phi.y >= high.y - eps; // y points down
+        return phi.y >= high.y - eps;
     };
     const real_t mean = total / static_cast<real_t>(pieces.size());
     std::vector<bool> loose(pieces.size(), !connected);
     if (connected && from.has_value()) {
-        // The pieces near the hit come loose, and the one hit at least.
         std::size_t nearest = 0;
         real_t nearest_distance = 1e30F;
         for (std::size_t i = 0; i < pieces.size(); ++i) {
@@ -1049,7 +1011,6 @@ Result<std::vector<entt::entity>> break_body_2d(world::World& world, entt::entit
         body.mass = std::max(static_cast<float>(mass * share), 0.001F);
         const Vec2 at = global.apply(middle);
         const Vec2 arm = at - global.origin;
-        // A point turning clockwise (y down) at angular radians a second moves along (-y, x).
         body.linear_velocity = linear + Vec2{-arm.y * angular, arm.x * angular};
         body.angular_velocity = angular;
         if (push != 0.0F && loose[i]) {
@@ -1096,7 +1057,6 @@ Result<std::vector<entt::entity>> break_body_2d(world::World& world, entt::entit
                 }
             }
         }
-        // What the broken piece was linked to holds the new pieces that touch it.
         const auto eps = static_cast<float>(0.01F * std::max<real_t>({size.x, size.y, 1.0F}));
         for (const world::FractureLink& link : parent_links) {
             const entt::entity other = world.find(link.piece);
@@ -1136,11 +1096,8 @@ Result<std::vector<entt::entity>> break_body_2d(world::World& world, entt::entit
 
 namespace {
 
-// How hard each point of damage dealt hits a ragdoll's bone, in kilogram-pixels per second.
 constexpr float kHitImpulse = 2.0F * kPixelsPerMeter;
 
-// What a Destructible2D is on: a thing that breaks, someone or something living, which dies, or
-// a vehicle, which is wrecked.
 enum class BodyKind : std::uint8_t { Thing, Living, Vehicle };
 
 BodyKind kind_of(const entt::registry& ecs, entt::entity entity) {
@@ -1177,7 +1134,6 @@ Transform2D placed_at(Vec2 position, float rotation) {
     return out;
 }
 
-// A one-shot burst of particles, as 3D's: pixels drawn size across.
 std::string leave_particles(world::World& world, std::string_view body, std::string_view what,
                             const world::ParticleEffect& effect, Vec2 at, Vec2 out, float scale) {
     const auto amount = static_cast<int>(
@@ -1231,7 +1187,6 @@ std::string leave_particles(world::World& world, std::string_view body, std::str
     return std::string(world.id_of(made));
 }
 
-// What one EffectSet leaves at a place, as 3D's: a decal is a Sprite2D turned along out.
 std::vector<std::string> leave_effects(world::World& world, std::string_view body,
                                        const world::EffectSet& set, Vec2 at, Vec2 out,
                                        float scale) {
@@ -1251,7 +1206,6 @@ std::vector<std::string> leave_effects(world::World& world, std::string_view bod
     if (!set.decal.texture.empty()) {
         if (const entt::entity decal = create_effect(world, body, "decal"); decal != entt::null) {
             Transform2D place = placed_at(at, slash::atan2(out.y, out.x));
-            // Its texture's size is unknown here: scale it to size across from 64 pixels.
             const float across = set.decal.size * kPixelsPerMeter / 64.0F;
             place.scale = {across, across};
             ecs.emplace<Transform2D>(decal, place);
@@ -1285,7 +1239,6 @@ std::vector<std::string> leave_effects(world::World& world, std::string_view bod
     }
     if (!set.vfx.empty()) {
         if (const entt::entity vfx = create_effect(world, body, "vfx"); vfx != entt::null) {
-            // Its x along the way out.
             ecs.emplace<Transform2D>(vfx, placed_at(at, slash::atan2(out.y, out.x)));
             world::VisualEffect2D effect;
             effect.recipe = set.vfx;
@@ -1298,7 +1251,6 @@ std::vector<std::string> leave_effects(world::World& world, std::string_view bod
     return made;
 }
 
-// Where a body's effects go when nothing says: the middle of its outline, else its place.
 Vec2 middle_of(const world::World& world, entt::entity entity) {
     const world::Tree2D tree(world);
     const Transform2D place = tree.global(entity);
@@ -1311,7 +1263,6 @@ Vec2 middle_of(const world::World& world, entt::entity entity) {
     return place.position;
 }
 
-// Hits the bone of a Ragdoll2D nearest a point, as hard as the damage it took.
 void hit_ragdoll_at(world::World& world, entt::entity entity, Vec2 at, Vec2 way, float dealt) {
     const std::map<std::string, entt::entity> bones = ragdoll_bones(world, entity);
     if (bones.empty()) {
@@ -1334,7 +1285,6 @@ void hit_ragdoll_at(world::World& world, entt::entity entity, Vec2 at, Vec2 way,
     }
 }
 
-// A living body with no health left dies; a vehicle with none is wrecked.
 void finish(world::World& world, entt::entity entity, BodyKind kind, std::string_view by) {
     auto& ecs = world.ecs();
     json::Value data;
@@ -1360,7 +1310,6 @@ void finish(world::World& world, entt::entity entity, BodyKind kind, std::string
     world.emit("killed", world.id_of(entity), std::move(data));
 }
 
-// Whether a break may cut its pieces now, as 3D's.
 bool may_cut(world::World& world, const world::DamageProfile* profile,
              const Destructible2D& destructible) {
     DestructionState2D& state = state_of(world);
@@ -1403,7 +1352,7 @@ Result<void> break_now(world::World& world, entt::entity entity,
     return {};
 }
 
-} // namespace
+}
 
 Result<DamageReport2D> damage_body_2d(world::World& world, entt::entity entity, float amount,
                                       std::string_view kind, std::optional<Vec2> at, float push,
@@ -1547,7 +1496,6 @@ std::vector<DamageReport2D> damage_area_2d(world::World& world, Vec2 center, flo
         const Vec2 d = place.position - center;
         float distance = std::sqrt((d.x * d.x) + (d.y * d.y));
         if (world.ecs().all_of<world::TileLayer2D>(entity)) {
-            // A blast reaches a layer where it would take cells out, all of it at once.
             distance = radius + 1.0F;
             std::shared_ptr<const world::DamageProfile> keep;
             const world::DamageProfile* profile =
@@ -1633,12 +1581,10 @@ std::vector<std::string> settle_group_2d(world::World& world, std::string_view g
             middle = world::affine(place).apply(centroid_of(polygon->polygon));
         }
         stress[i].center = {middle.x, middle.y, 0.0F};
-        // Newtons, from kilograms and the gravity in pixels a second squared.
         stress[i].weight =
             ecs.get<const world::RigidBody2D>(entity).mass * gravity / kPixelsPerMeter;
         stress[i].anchored = piece.anchored;
         for (const world::FractureLink& link : piece.links) {
-            // A pixel of edge holds a 64th of what a square meter does.
             stress[i].links.emplace_back(index.at(link.piece), link.area / kPixelsPerMeter);
         }
     }
@@ -1789,6 +1735,6 @@ void break_and_age_2d(world::World& world, Space& space, float seconds) {
     }
 }
 
-} // namespace detail
+}
 
-} // namespace slash::physics2d
+}

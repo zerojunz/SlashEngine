@@ -108,8 +108,6 @@ json::Value test_json(const services::TestSettings& test) {
     return out;
 }
 
-// A name in the game's list of achievements or leaderboards, or the error for a misspelled one
-// at path.
 template <typename Item>
 std::optional<Reply> check_name(const std::vector<Item>& items, const std::string& name,
                                 std::string_view what, const std::string& path) {
@@ -128,7 +126,6 @@ std::optional<Reply> check_name(const std::vector<Item>& items, const std::strin
     return param_error(code::kNotFound, path, message);
 }
 
-// The games calls services.test makes as the game's code would, in this order.
 std::optional<Reply> call_games(world::World& world, const json::Value& params) {
     if (const json::Value* sign = params.find("sign_in"); sign != nullptr && sign->as_bool()) {
         if (auto done = services::sign_in(world); !done) {
@@ -289,7 +286,6 @@ Reply test_services(world::World& world, const json::Value& params) {
     if (const json::Value* outcome = params.find("complete_pending"); outcome != nullptr) {
         (void)services::complete_pending(world, parse_state(outcome->as_string()));
     }
-    // As the game would call them, in this order.
     using Call = Result<void> (*)(world::World&, std::string_view);
     for (const auto& [key, call] :
          std::array<std::pair<const char*, Call>, 5>{{{"load", &services::load_ad},
@@ -324,8 +320,6 @@ Reply test_services(world::World& world, const json::Value& params) {
 }
 
 Reply services_test(Session& session, const json::Value& params) {
-    // The session snapshots only commands that change entities, so this one puts the services
-    // back itself when part of it fails.
     world::World& world = session.world();
     const services::Snapshot before = services::save(world);
     Reply reply = test_services(world, params);
@@ -383,7 +377,7 @@ json::Value online_test_json(const services::OnlineTestSettings& test) {
     return out;
 }
 
-Reply online_state(Session& session, const json::Value& /*params*/) {
+Reply online_state(Session& session, const json::Value& ) {
     json::Value out = services::online_state_json(session.world());
     if (const services::OnlineTestSettings* test = services::online_test_settings(session.world());
         test != nullptr) {
@@ -458,10 +452,8 @@ Reply online_test(Session& session, const json::Value& params) {
     }
     const bool restarted = test != before;
     if (restarted) {
-        // A new test service: the player logs in again, and requests wait for that.
         services::use_test_online(world, test);
     }
-    // As the game would call them, in this order.
     const auto fail = [](const Error& error, std::string_view at) {
         return param_error(error, std::string(at));
     };
@@ -546,7 +538,7 @@ Reply online_test(Session& session, const json::Value& params) {
     return Reply::success(std::move(out));
 }
 
-} // namespace
+}
 
 void register_services_commands(Registry& registry) {
     using enum Capability;
@@ -720,4 +712,4 @@ void register_services_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

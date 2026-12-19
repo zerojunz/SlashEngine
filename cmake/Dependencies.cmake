@@ -1,20 +1,13 @@
-# Third-party dependencies. Each is pinned in dependencies.json, with its repository, exact tag,
-# license and the hash of its license file, and listed in THIRD_PARTY.md; only permissive
-# licenses are allowed (see docs/design.md). The "licenses" test checks all of that, so add a
-# dependency with slash_add_dependency, never with CPMAddPackage or FetchContent directly.
 
 include(CPM)
 
 file(READ ${CMAKE_CURRENT_LIST_DIR}/dependencies.json SLASH_DEPENDENCY_MANIFEST)
 set(SLASH_DEPENDENCIES "")
 
-# Fetches a dependency at the repository and tag dependencies.json pins; other arguments go to
-# CPMAddPackage. A macro, so CPM's <name>_SOURCE_DIR and <name>_ADDED reach the caller.
 macro(slash_add_dependency name)
     string(JSON _slash_repository GET "${SLASH_DEPENDENCY_MANIFEST}" dependencies ${name}
         repository)
     string(JSON _slash_tag GET "${SLASH_DEPENDENCY_MANIFEST}" dependencies ${name} tag)
-    # A project that tags no releases is pinned to a commit, which a shallow clone can't reach.
     string(LENGTH "${_slash_tag}" _slash_tag_length)
     if(_slash_tag_length EQUAL 40 AND _slash_tag MATCHES "^[0-9a-f]+$")
         set(_slash_shallow FALSE)
@@ -28,14 +21,9 @@ macro(slash_add_dependency name)
         GIT_SHALLOW ${_slash_shallow}
         ${ARGN})
     list(APPEND SLASH_DEPENDENCIES ${name})
-    # Where each one's source is, for exports to ship its license (cmake/stage_notices.cmake).
     set_property(GLOBAL APPEND PROPERTY SLASH_DEPENDENCY_SOURCES "${name}=${${name}_SOURCE_DIR}")
 endmacro()
 
-# Vulkan shaders see 16 KiB of each uniform push, as the other backends see all of it, MetalFX
-# gets Metal's objects, ray tracing turns on Vulkan's ray query features and gets Vulkan's,
-# Metal's and Direct3D 12's buffers, and an OpenXR runtime picks the GPU and makes Vulkan's
-# instance and device or names Metal's (cmake/patches).
 slash_add_dependency(SDL3
     SYSTEM TRUE
     PATCH_COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_LIST_DIR}/patches/sdl-vulkan-uniform-range.cmake
@@ -60,8 +48,6 @@ endif()
 
 slash_add_dependency(EnTT SYSTEM TRUE)
 
-# JSON reader used by slash::json. The engine writes JSON itself so it controls the canonical
-# layout; yyjson only parses and formats numbers.
 slash_add_dependency(yyjson
     SYSTEM TRUE
     OPTIONS
@@ -72,9 +58,6 @@ slash_add_dependency(yyjson
         "YYJSON_DISABLE_NON_STANDARD ON"
         "YYJSON_READER_DEPTH_LIMIT 256")
 
-# 2D physics. Box2D builds single-threaded and deterministic: its own CMake turns off
-# floating-point contraction, and SIMD stays off on the web, since browsers before 2021 (Chrome
-# 91, Firefox 89, Safari 16.4) have no WebAssembly SIMD.
 if(EMSCRIPTEN)
     set(_slash_box2d_simd "BOX2D_DISABLE_SIMD ON")
 else()
@@ -92,12 +75,6 @@ slash_add_dependency(box2d
         "BOX2D_AVX2 OFF"
         ${_slash_box2d_simd})
 
-# 3D physics, with Jolt Physics. It builds deterministic on every platform, with
-# floating-point contraction off, and with no x86 instruction sets past SSE2 (as Box2D above),
-# since games run on machines from 2020 on. Its debug renderer, profiler, object streams, GPU
-# compute and floating-point exceptions stay out, and it takes this project's compiler flags and
-# runtime library rather than its own. A double-precision engine (SLASH_PRECISION) builds it with
-# double-precision positions.
 if(SLASH_PRECISION STREQUAL "double")
     set(_slash_jolt_double ON)
 else()
@@ -140,9 +117,6 @@ slash_add_dependency(JoltPhysics
         "TARGET_SAMPLES OFF"
         "TARGET_VIEWER OFF")
 
-# The Tracy profiler's client, in builds configured with SLASH_PROFILER=tracy (see
-# slash/core/profile.hpp). It collects only while a profiler is connected, listens on the loopback
-# interface only and doesn't announce itself on the network.
 if(SLASH_PROFILER STREQUAL "tracy")
     slash_add_dependency(tracy
         SYSTEM TRUE
@@ -154,10 +128,6 @@ if(SLASH_PROFILER STREQUAL "tracy")
             "TRACY_STATIC ON")
 endif()
 
-# TLS for httplib's client, so engine/ai reaches hosted models' https:// APIs. Its library
-# only, built here rather than with its own CMake, which needs the test framework submodule.
-# Not on the web, where browsers make requests. Mbed TLS is Apache-2.0 OR GPL-2.0-or-later;
-# SlashEngine uses it under Apache-2.0.
 if(NOT EMSCRIPTEN)
     slash_add_dependency(mbedtls DOWNLOAD_ONLY TRUE GIT_SUBMODULES "")
     if(mbedtls_ADDED)
@@ -165,42 +135,28 @@ if(NOT EMSCRIPTEN)
         add_library(slash_mbedtls STATIC ${_slash_mbedtls_sources})
         target_include_directories(slash_mbedtls SYSTEM PUBLIC ${mbedtls_SOURCE_DIR}/include)
         target_include_directories(slash_mbedtls PRIVATE ${mbedtls_SOURCE_DIR}/library)
-        # Windows' random numbers come from BCryptGenRandom.
         target_link_libraries(slash_mbedtls PRIVATE $<$<PLATFORM_ID:Windows>:bcrypt>)
     endif()
 endif()
 
-# HTTP server and client: the localhost REST mirror and MCP over HTTP, engine/ai's requests to
-# models and the importer's to AssetRipper. Header-only, without compression or exceptions.
-# Every target gets it with the same TLS setting, since httplib's classes differ with and
-# without it.
 slash_add_dependency(httplib DOWNLOAD_ONLY TRUE)
 if(httplib_ADDED)
     find_package(Threads REQUIRED)
     add_library(slash_httplib INTERFACE)
     target_include_directories(slash_httplib SYSTEM INTERFACE ${httplib_SOURCE_DIR})
-    # httplib calls Windows 10's API (CreateFile2 and others), as old as games support, which
-    # llvm-mingw's headers hide unless asked for.
     target_compile_definitions(slash_httplib INTERFACE CPPHTTPLIB_NO_EXCEPTIONS
         $<$<PLATFORM_ID:Windows>:_WIN32_WINNT=0x0A00>)
     target_link_libraries(slash_httplib INTERFACE
         Threads::Threads $<$<PLATFORM_ID:Windows>:ws2_32>)
     if(TARGET slash_mbedtls)
         target_compile_definitions(slash_httplib INTERFACE CPPHTTPLIB_MBEDTLS_SUPPORT)
-        # On Windows, httplib reads the system's root certificates with crypt32.
         target_link_libraries(slash_httplib INTERFACE slash_mbedtls
             $<$<PLATFORM_ID:Windows>:crypt32>)
-        # On macOS and iOS, engine/ai asks the platform whether it trusts a server's chain
-        # (Security's SecTrust) instead of httplib copying the keychain's roots for each client.
         target_compile_definitions(slash_httplib INTERFACE
             CPPHTTPLIB_DISABLE_MACOSX_AUTOMATIC_ROOT_CERTIFICATES)
     endif()
 endif()
 
-# Fonts and text: FreeType rasterizes glyphs with its auto-hinter, HarfBuzz shapes
-# text (with its own OpenType font functions, so it needs no FreeType inside), and msdfgen makes
-# multichannel signed distance fields for fonts that scale. FreeType reads TrueType and OpenType
-# outlines only: no compressed or color fonts, so no zlib, bzip2, PNG or Brotli.
 slash_add_dependency(freetype
     SYSTEM TRUE
     OPTIONS
@@ -211,7 +167,6 @@ slash_add_dependency(freetype
         "FT_DISABLE_BROTLI ON"
         "SKIP_INSTALL_ALL ON")
 
-# HarfBuzz's single-file build, src/harfbuzz.cc, with no platform font backends.
 slash_add_dependency(harfbuzz DOWNLOAD_ONLY TRUE)
 if(harfbuzz_ADDED)
     add_library(slash_harfbuzz STATIC ${harfbuzz_SOURCE_DIR}/src/harfbuzz.cc)
@@ -221,8 +176,6 @@ if(harfbuzz_ADDED)
     endif()
 endif()
 
-# The Unicode Bidirectional Algorithm, so right-to-left and left-to-right text mix in one line, and
-# script runs (UAX #24) for shaping. Its single-file build, with no text editing API.
 slash_add_dependency(SheenBidi DOWNLOAD_ONLY TRUE)
 if(SheenBidi_ADDED)
     add_library(slash_sheenbidi STATIC ${SheenBidi_SOURCE_DIR}/Source/SheenBidi.c)
@@ -234,7 +187,6 @@ if(SheenBidi_ADDED)
     endif()
 endif()
 
-# msdfgen's core only: the shape and distance field code, with no PNG, SVG or font import.
 slash_add_dependency(msdfgen DOWNLOAD_ONLY TRUE)
 if(msdfgen_ADDED)
     file(GLOB _slash_msdfgen_sources ${msdfgen_SOURCE_DIR}/core/*.cpp)
@@ -243,21 +195,12 @@ if(msdfgen_ADDED)
     target_compile_definitions(slash_msdfgen PUBLIC MSDFGEN_PUBLIC= MSDFGEN_USE_CPP11)
 endif()
 
-# The default font: Roboto Regular, built into the engine (cmake/embed.cmake),
-# so text draws before a game adds fonts of its own. Version 2 is Apache 2.0; later ones are not.
 slash_add_dependency(roboto DOWNLOAD_ONLY TRUE)
 
-# Audio decoding: WAV and MP3 with miniaudio's decoders and Ogg Vorbis with
-# stb_vorbis from its extras. engine/audio builds them (src/miniaudio.c) with no device backends,
-# threads or engine, since SDL plays the sound and the engine mixes it.
 slash_add_dependency(miniaudio DOWNLOAD_ONLY TRUE)
 
-# Loudness as EBU R 128 measures it, for audio.analyze: libebur128, which engine/audio builds from
-# its one source file with the BSD queue.h it carries, the same on every platform.
 slash_add_dependency(libebur128 DOWNLOAD_ONLY TRUE)
 
-# Networking over reliable UDP: upstream ENet, built here from its
-# C files (engine/net). Browsers have no UDP sockets, so the web has none.
 if(NOT EMSCRIPTEN)
     slash_add_dependency(enet DOWNLOAD_ONLY TRUE)
     if(enet_ADDED)
@@ -275,7 +218,6 @@ if(NOT EMSCRIPTEN)
             target_compile_definitions(slash_enet PRIVATE _WINSOCK_DEPRECATED_NO_WARNINGS
                 _CRT_SECURE_NO_WARNINGS)
         elseif(NOT APPLE)
-            # What ENet's own build finds on Linux and Android; unix.c sets Apple's itself.
             target_compile_definitions(slash_enet PRIVATE HAS_FCNTL=1 HAS_POLL=1
                 HAS_GETADDRINFO=1 HAS_GETNAMEINFO=1 HAS_INET_PTON=1 HAS_INET_NTOP=1
                 HAS_MSGHDR_FLAGS=1 HAS_SOCKLEN_T=1)
@@ -283,9 +225,6 @@ if(NOT EMSCRIPTEN)
     endif()
 endif()
 
-# WebSocket framing (engine/net), over TCP sockets made with ENet's
-# socket calls; not on the web, where the browser's WebSocket connects. Its handshake hashes
-# with Mbed TLS's SHA-1.
 if(NOT EMSCRIPTEN)
     slash_add_dependency(wslay DOWNLOAD_ONLY TRUE)
     if(wslay_ADDED)
@@ -296,7 +235,6 @@ if(NOT EMSCRIPTEN)
         list(TRANSFORM _slash_wslay_sources PREPEND ${wslay_SOURCE_DIR}/lib/)
         add_library(slash_wslay STATIC ${_slash_wslay_sources})
         target_include_directories(slash_wslay SYSTEM PUBLIC ${wslay_SOURCE_DIR}/lib/includes)
-        # The version its configure step would write into wslayver.h.
         target_compile_definitions(slash_wslay PUBLIC WSLAY_VERSION="1.1.1")
         if(WIN32)
             target_compile_definitions(slash_wslay PRIVATE HAVE_WINSOCK2_H=1)
@@ -305,15 +243,11 @@ if(NOT EMSCRIPTEN)
             target_compile_definitions(slash_wslay PRIVATE HAVE_ARPA_INET_H=1 HAVE_NETINET_IN_H=1)
         endif()
         if(MSVC)
-            # MSVC has no ssize_t, which wslay's callbacks return.
             target_compile_definitions(slash_wslay PUBLIC ssize_t=ptrdiff_t)
         endif()
     endif()
 endif()
 
-# SCTP over DTLS for WebRTC data channels (WebRtcPeerConnection), in userland with no sockets of
-# its own (AF_CONN only) and no threads of its own: the engine drives its timers. Not on the web,
-# where browsers have WebRTC.
 if(NOT EMSCRIPTEN)
     slash_add_dependency(usrsctp
         SYSTEM TRUE
@@ -328,11 +262,6 @@ if(NOT EMSCRIPTEN)
             "sctp_build_fuzzer OFF")
 endif()
 
-# The Khronos OpenXR loader, which finds the headset's runtime (engine/xr), built from its
-# sources: on Windows, Linux, macOS and Android, with
-# jsoncpp. On Android it asks the runtime broker for the active runtime through JNI (jnipp and
-# Collabora's android-jni-wrappers, which throw, so only there it keeps exceptions). iOS has none
-# and the web has WebXR instead.
 if(NOT EMSCRIPTEN AND NOT IOS)
     slash_add_dependency(OpenXR-SDK DOWNLOAD_ONLY TRUE)
     if(OpenXR-SDK_ADDED)
@@ -378,7 +307,6 @@ if(NOT EMSCRIPTEN AND NOT IOS)
                 ${_slash_openxr}/src/external/android-jni-wrappers/wrap/android.net.cpp)
             target_include_directories(slash_openxr PRIVATE ${_slash_openxr}/src/external/jnipp
                 ${_slash_openxr}/src/external/android-jni-wrappers)
-            # The JNI calls throw, and the loader catches them where it asks the broker.
             target_compile_definitions(slash_openxr PUBLIC XR_OS_ANDROID XR_USE_PLATFORM_ANDROID)
             target_compile_options(slash_openxr PRIVATE -fexceptions)
             target_link_libraries(slash_openxr PRIVATE android log)
@@ -398,10 +326,6 @@ if(NOT EMSCRIPTEN AND NOT IOS)
     endif()
 endif()
 
-# AV1 video, decoded by dav1d (engine/video) on every platform. Its own build is Meson's, so its
-# C files are built here, without assembly so frames come out the same everywhere (dav1d is
-# bit exact either way), with the config.h its Meson build would write: 8- and 16-bit pixels,
-# no logging, one decoding thread unless asked.
 slash_add_dependency(dav1d DOWNLOAD_ONLY TRUE)
 if(dav1d_ADDED)
     set(_slash_dav1d_config ${CMAKE_BINARY_DIR}/dav1d-config)
@@ -448,12 +372,10 @@ if(dav1d_ADDED)
     set(_slash_dav1d_includes ${_slash_dav1d_config} ${dav1d_SOURCE_DIR}
         ${dav1d_SOURCE_DIR}/include ${dav1d_SOURCE_DIR}/include/dav1d)
     if(MSVC)
-        # MSVC's C has no <stdatomic.h>; dav1d carries one over its intrinsics.
         list(APPEND _slash_dav1d_includes ${dav1d_SOURCE_DIR}/include/compat/msvc)
     endif()
     add_library(slash_dav1d STATIC ${_slash_dav1d_sources})
     foreach(bitdepth IN ITEMS 8 16)
-        # The templates once for each pixel size, as dav1d's build compiles them.
         add_library(slash_dav1d_${bitdepth} OBJECT ${_slash_dav1d_bitdepth_sources})
         target_compile_definitions(slash_dav1d_${bitdepth} PRIVATE BITDEPTH=${bitdepth})
         target_include_directories(slash_dav1d_${bitdepth} PRIVATE ${_slash_dav1d_includes})
@@ -482,9 +404,6 @@ if(dav1d_ADDED)
     endif()
 endif()
 
-# The Opus sound in WebM and Matroska videos (engine/video), with its own CMake build: fixed
-# point and no intrinsics, so it decodes with integer math only and the same samples come out on
-# every platform, and without the deep-learning extras (DRED, OSCE), whose models a clone lacks.
 slash_add_dependency(opus
     SYSTEM TRUE
     OPTIONS
@@ -507,36 +426,17 @@ if(opus_ADDED)
     endif()
 endif()
 
-# 3D models: cgltf parses .gltf and .glb files and MikkTSpace makes
-# the tangents a model leaves out (engine/scene3d); stb_image decodes
-# the JPEG textures models carry, which SDL can't (engine/render, beside PNG and BMP).
 slash_add_dependency(cgltf DOWNLOAD_ONLY TRUE)
 slash_add_dependency(mikktspace DOWNLOAD_ONLY TRUE)
 slash_add_dependency(stb DOWNLOAD_ONLY TRUE)
-# Noise: FastNoiseLite (engine/procedural builds its one header with
-# no fused multiply-adds; it calls libm only for sqrtf, so noise is the same everywhere).
 slash_add_dependency(FastNoiseLite DOWNLOAD_ONLY TRUE)
-# FBX models, read with ufbx (engine/scene3d builds its one
-# source file).
 slash_add_dependency(ufbx DOWNLOAD_ONLY TRUE)
-# Lightmap UVs, unwrapped with xatlas
-# (engine/scene3d builds it through src/xatlas_build.cpp, which makes its charts the same
-# everywhere).
 slash_add_dependency(xatlas DOWNLOAD_ONLY TRUE)
-# Mesh LODs, simplified with meshoptimizer 1.0
-# (engine/scene3d builds its simplifier with no fused multiply-adds, so LODs are the same
-# everywhere).
 slash_add_dependency(meshoptimizer DOWNLOAD_ONLY TRUE)
-# Convex decomposition, with V-HACD 4.1: meshes into collision hulls
-# (engine/scene3d builds its one header through src/vhacd_build.cpp; the patch makes its hulls the
-# same everywhere).
 slash_add_dependency(vhacd
     DOWNLOAD_ONLY TRUE
     PATCH_COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_LIST_DIR}/patches/vhacd-deterministic.cmake)
 
-# Baking navigation meshes (engine/navigation): Recast voxelizes 3D geometry into
-# polygons, and Clipper2 and PolyPartition merge, cut and split 2D outlines. No fused multiply-adds,
-# so bakes give the same polygons on every platform.
 slash_add_dependency(recastnavigation DOWNLOAD_ONLY TRUE)
 if(recastnavigation_ADDED)
     file(GLOB _slash_recast_sources ${recastnavigation_SOURCE_DIR}/Recast/Source/*.cpp)
@@ -554,8 +454,6 @@ if(Clipper2_ADDED)
         ${Clipper2_SOURCE_DIR}/CPP/Clipper2Lib/include)
     target_compile_options(slash_clipper2 PRIVATE
         $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>)
-    # Its headers use std::back_inserter without including <iterator>, which newer libc++ (as in
-    # llvm-mingw) no longer brings in through <algorithm>.
     target_compile_options(slash_clipper2 PUBLIC
         "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:SHELL:-include iterator>")
 endif()
@@ -567,9 +465,6 @@ if(polypartition_ADDED)
         $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>)
 endif()
 
-# CSG shapes (engine/scene3d/src/csg.cpp): Manifold's booleans, built without its threads
-# (MANIFOLD_PAR -1) or cross sections, and with no fused
-# multiply-adds, so a shape has the same triangles on every platform.
 slash_add_dependency(manifold DOWNLOAD_ONLY TRUE)
 if(manifold_ADDED)
     add_library(slash_manifold STATIC
@@ -595,17 +490,9 @@ if(manifold_ADDED)
         "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-w;-ffp-contract=off>" $<$<CXX_COMPILER_ID:MSVC>:/bigobj>)
 endif()
 
-# Compressed textures, BC7 and ASTC 4x4, which GPUs sample as they are: engine/render builds the
-# decoders, bc7enc_rdo's bc7decomp.cpp and astc-encoder without its compressor, for devices that
-# can't sample a format (the software device, or a GPU without it). Tools and tests also build
-# the encoders, bc7enc.cpp and astc-encoder's compressor (slash::texture_encoder).
 slash_add_dependency(bc7enc_rdo DOWNLOAD_ONLY TRUE)
 slash_add_dependency(astc-encoder DOWNLOAD_ONLY TRUE)
 
-# Reading exported games back into projects (tools/importer): libwebp decodes the WebP images
-# Godot stores imported textures as, zstd the compressed GDScript tokens and resources, and brotli
-# Unity's compressed web builds. Tools only, decoders only: games never link them. The tests link
-# the tools' libraries too, except in a web build, which has only the drawing tests.
 if((SLASH_BUILD_TOOLS OR SLASH_BUILD_TESTS) AND NOT EMSCRIPTEN)
     slash_add_dependency(libwebp
         SYSTEM TRUE
@@ -630,12 +517,9 @@ if((SLASH_BUILD_TOOLS OR SLASH_BUILD_TESTS) AND NOT EMSCRIPTEN)
             ${zstd_SOURCE_DIR}/lib/decompress/*.c)
         add_library(slash_zstd STATIC ${_slash_zstd_sources})
         target_include_directories(slash_zstd SYSTEM PUBLIC ${zstd_SOURCE_DIR}/lib)
-        # The C decoder everywhere, without the x86-64 assembly one, and no multithreading.
         target_compile_definitions(slash_zstd PRIVATE ZSTD_DISABLE_ASM ZSTD_MULTITHREAD=0)
     endif()
 
-    # OpenEXR heightmaps for terrain.import, read with tinyexr, its zlib
-    # stb_image's (cmake/tinyexr_zlib.c) rather than the miniz it brings.
     slash_add_dependency(tinyexr DOWNLOAD_ONLY TRUE)
     if(tinyexr_ADDED)
         add_library(slash_tinyexr STATIC ${tinyexr_SOURCE_DIR}/tinyexr.cc
@@ -657,9 +541,6 @@ if((SLASH_BUILD_TOOLS OR SLASH_BUILD_TESTS) AND NOT EMSCRIPTEN)
         target_include_directories(slash_brotli SYSTEM PUBLIC ${brotli_SOURCE_DIR}/c/include)
     endif()
 
-    # A game's own shaders, compiled by the tools (tools/shader_compiler): glslang turns HLSL into
-    # SPIR-V, and SPIRV-Cross turns that into MSL and GLSL ES (and the ray shaders into HLSL for
-    # Direct3D 12, in slash-ray-msl). Games get the compiled code, never the compilers.
     slash_add_dependency(glslang
         SYSTEM TRUE
         EXCLUDE_FROM_ALL TRUE
@@ -688,14 +569,9 @@ if((SLASH_BUILD_TOOLS OR SLASH_BUILD_TESTS) AND NOT EMSCRIPTEN)
             "SPIRV_CROSS_SHARED OFF"
             "SPIRV_CROSS_SKIP_INSTALL ON")
 
-    # WGSL for WebGPU: Tint, from Dawn, reads the same SPIR-V and writes WGSL. Dawn's CMake builds
-    # only Tint with every backend off, on its pinned Abseil (Tint's number parsing) and
-    # SPIRV-Tools (its SPIR-V reader); its own submodules aren't fetched ("CMakeLists.txt" names
-    # no submodule, and an empty list never reaches git through CPM).
     slash_add_dependency(SPIRV-Headers DOWNLOAD_ONLY TRUE)
     slash_add_dependency(SPIRV-Tools DOWNLOAD_ONLY TRUE)
     slash_add_dependency(abseil-cpp DOWNLOAD_ONLY TRUE)
-    # Without debug info: Tint's would add hundreds of megabytes to each tool and example.
     foreach(lang C CXX)
         foreach(config DEBUG RELWITHDEBINFO)
             set(slash_flags_${lang}_${config} "${CMAKE_${lang}_FLAGS_${config}}")
@@ -703,7 +579,6 @@ if((SLASH_BUILD_TOOLS OR SLASH_BUILD_TESTS) AND NOT EMSCRIPTEN)
                 "${CMAKE_${lang}_FLAGS_${config}}")
         endforeach()
     endforeach()
-    # Xcode 15's clang needs a deduction guide in Tint (cmake/patches).
     slash_add_dependency(dawn
         SYSTEM TRUE
         EXCLUDE_FROM_ALL TRUE
@@ -755,15 +630,10 @@ if((SLASH_BUILD_TOOLS OR SLASH_BUILD_TESTS) AND NOT EMSCRIPTEN)
         endforeach()
     endforeach()
 
-    # Playing scores into stems (soundtrack.render): TinySoundFont plays SoundFont 2 instruments
-    # (engine/soundtrack builds it), and libvorbis, on libogg, encodes the stems as Ogg Vorbis,
-    # built here from their sources without their own CMake, which looks for an installed libogg.
-    # Tools only: games play the stems, never the scores.
     slash_add_dependency(TinySoundFont DOWNLOAD_ONLY TRUE)
     slash_add_dependency(libogg DOWNLOAD_ONLY TRUE)
     slash_add_dependency(libvorbis DOWNLOAD_ONLY TRUE)
     if(libogg_ADDED AND libvorbis_ADDED)
-        # ogg/config_types.h is otherwise written by libogg's configure step.
         set(_slash_ogg_config ${CMAKE_BINARY_DIR}/_deps/ogg-config)
         file(WRITE ${_slash_ogg_config}/ogg/config_types.h.new
             "#ifndef __CONFIG_TYPES_H__\n#define __CONFIG_TYPES_H__\n#include <stdint.h>\n"
@@ -810,12 +680,6 @@ if((SLASH_BUILD_TOOLS OR SLASH_BUILD_TESTS) AND NOT EMSCRIPTEN)
         endif()
     endif()
 
-    # Lossy AV1 video (slash::video_encoder): libaom's encoder, for the tools and tests to make
-    # clips the engine's own palette encoder can't. Games only decode, with dav1d. libaom's own
-    # CMake writes its compiler flags into the cache, where every other target would get them,
-    # so it builds as a project of its own, from a custom command: generic C (no assembly, so no NASM), one thread, 8-bit,
-    # without its decoder, apps, examples or tests, and optimized even in Debug builds, with the C
-    # runtime the rest of the build links. It needs Perl, which Git for Windows carries.
     slash_add_dependency(libaom DOWNLOAD_ONLY TRUE)
     if(libaom_ADDED)
         find_program(PERL_EXECUTABLE perl PATHS "$ENV{ProgramFiles}/Git/usr/bin")
@@ -858,12 +722,9 @@ if((SLASH_BUILD_TOOLS OR SLASH_BUILD_TESTS) AND NOT EMSCRIPTEN)
                 list(APPEND _slash_aom_args -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL)
             endif()
         else()
-            # No fused multiply-adds, which arm64 compilers would emit and x86-64 ones not.
             list(APPEND _slash_aom_args -DCMAKE_C_FLAGS=-ffp-contract=off
                 -DCMAKE_CXX_FLAGS=-ffp-contract=off)
         endif()
-        # Configured and built when its library is first needed, and again when these settings
-        # (and so the command) change. Not ExternalProject: nothing is downloaded here.
         add_custom_command(OUTPUT ${_slash_aom_library}
             COMMAND ${CMAKE_COMMAND} -G ${CMAKE_GENERATOR} -S ${libaom_SOURCE_DIR}
                 -B ${_slash_aom_build} ${_slash_aom_args}
@@ -881,15 +742,10 @@ if((SLASH_BUILD_TOOLS OR SLASH_BUILD_TESTS) AND NOT EMSCRIPTEN)
     endif()
 endif()
 
-# Linux exports build SDL's Wayland support against the glibc 2.31 sysroot's Wayland 1.18, whose
-# headers only fit protocol code from a wayland-scanner as old, and macOS has none at all. So the
-# tools build Wayland 1.18's scanner, on expat, into slash-cli and slash-mcp, which run it as
-# "slash-cli wayland-scanner" (tools/exporter). Windows machines don't build Linux games.
 if((SLASH_BUILD_TOOLS OR SLASH_BUILD_TESTS) AND NOT WIN32 AND NOT EMSCRIPTEN)
     slash_add_dependency(expat DOWNLOAD_ONLY TRUE)
     slash_add_dependency(wayland DOWNLOAD_ONLY TRUE)
     if(expat_ADDED AND wayland_ADDED)
-        # What expat's and Wayland's configure steps would write.
         set(_slash_scanner_config ${CMAKE_BINARY_DIR}/_deps/wayland-scanner-config)
         if(APPLE)
             set(_slash_expat_entropy "#define HAVE_ARC4RANDOM_BUF 1\n")
@@ -922,21 +778,13 @@ if((SLASH_BUILD_TOOLS OR SLASH_BUILD_TESTS) AND NOT WIN32 AND NOT EMSCRIPTEN)
             ${wayland_SOURCE_DIR}/src/wayland-util.c)
         target_include_directories(slash_wayland_scanner BEFORE PRIVATE ${_slash_scanner_config}
             ${_slash_expat} ${wayland_SOURCE_DIR}/src)
-        # The scanner's main() becomes a function slash-cli calls.
         target_compile_definitions(slash_wayland_scanner PRIVATE HAVE_EXPAT_CONFIG_H XML_STATIC
             HAVE_LIBXML=0 HAVE_STRNDUP=1 main=slash_wayland_scanner_main)
         target_compile_options(slash_wayland_scanner PRIVATE -w)
     endif()
 endif()
 
-# AccessKit, which hands the controls' accessibility tree to the system's screen reader
-# (engine/accessibility): accesskit-c's Rust crates,
-# built by cargo from its Cargo.lock into a static library for Windows, macOS and Linux. Games
-# and tools leave it out where cargo, or Rust's standard library for the target, isn't installed
-# (`rustup target add <triple>` adds one); Android and iOS come later. The crates' licenses are
-# checked by the crate_licenses test.
 option(SLASH_ACCESSKIT "Build AccessKit's screen reader adapters where cargo is installed" ON)
-# accesskit-c's rust-version: its crates are Rust 2024.
 set(SLASH_RUST_MINIMUM 1.87)
 if(SLASH_ACCESSKIT AND NOT EMSCRIPTEN AND NOT ANDROID AND NOT IOS AND
    (WIN32 OR APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
@@ -957,7 +805,6 @@ if(SLASH_ACCESSKIT AND NOT EMSCRIPTEN AND NOT ANDROID AND NOT IOS AND
                 "Rust ${SLASH_RUST_MINIMUM} or later is needed (rustc ${_slash_rustc_version})")
         endif()
     endif()
-    # Rust's names for the CPUs and system this build makes code for: two for a universal Mac.
     set(_slash_rust_targets "")
     if(APPLE)
         set(_slash_rust_arches ${CMAKE_OSX_ARCHITECTURES})
@@ -985,7 +832,6 @@ if(SLASH_ACCESSKIT AND NOT EMSCRIPTEN AND NOT ANDROID AND NOT IOS AND
         elseif(MSVC)
             list(APPEND _slash_rust_targets ${_slash_arch}-pc-windows-msvc)
         elseif(WIN32 AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-            # llvm-mingw.
             list(APPEND _slash_rust_targets ${_slash_arch}-pc-windows-gnullvm)
         elseif(WIN32)
             list(APPEND _slash_rust_targets ${_slash_arch}-pc-windows-gnu)
@@ -1016,8 +862,6 @@ if(SLASH_ACCESSKIT AND NOT EMSCRIPTEN AND NOT ANDROID AND NOT IOS AND
         set(_slash_accesskit ${accesskit-c_SOURCE_DIR})
         set(_slash_accesskit_out ${CMAKE_BINARY_DIR}/accesskit)
         file(GLOB _slash_accesskit_rust CONFIGURE_DEPENDS ${_slash_accesskit}/src/*.rs)
-        # Only the static library: a cdylib would need a linker for the target. Without debug
-        # information, which makes it ten times the size; panics abort, as its profile says.
         set(_slash_cargo_env CARGO_TARGET_DIR=${_slash_accesskit_out}
             CARGO_PROFILE_RELEASE_DEBUG=false)
         if(APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET)
@@ -1025,12 +869,9 @@ if(SLASH_ACCESSKIT AND NOT EMSCRIPTEN AND NOT ANDROID AND NOT IOS AND
         endif()
         if(MSVC AND NOT CMAKE_MSVC_RUNTIME_LIBRARY MATCHES "DLL$" AND
            DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
-            # Exports link the C runtime statically, so Rust's standard library does too.
             list(APPEND _slash_cargo_env "RUSTFLAGS=-Ctarget-feature=+crt-static")
         endif()
         if(MSVC AND EXISTS "${CMAKE_LINKER}")
-            # MSVC's linker by its path, for the build scripts and macros too: a shell with Git's
-            # tools first in PATH (as CI's exports run) finds coreutils' link before it.
             foreach(_slash_msvc_arch IN ITEMS X86_64 AARCH64)
                 list(APPEND _slash_cargo_env
                     "CARGO_TARGET_${_slash_msvc_arch}_PC_WINDOWS_MSVC_LINKER=${CMAKE_LINKER}")
@@ -1057,7 +898,6 @@ if(SLASH_ACCESSKIT AND NOT EMSCRIPTEN AND NOT ANDROID AND NOT IOS AND
         endforeach()
         list(LENGTH _slash_accesskit_libs _slash_accesskit_count)
         if(_slash_accesskit_count GREATER 1)
-            # One library for every CPU of a universal Mac.
             set(_slash_accesskit_lib ${_slash_accesskit_out}/universal/libaccesskit.a)
             add_custom_command(OUTPUT ${_slash_accesskit_lib}
                 COMMAND ${CMAKE_COMMAND} -E make_directory ${_slash_accesskit_out}/universal
@@ -1072,9 +912,6 @@ if(SLASH_ACCESSKIT AND NOT EMSCRIPTEN AND NOT ANDROID AND NOT IOS AND
         add_dependencies(slash_accesskit slash_accesskit_build)
         target_include_directories(slash_accesskit SYSTEM INTERFACE ${_slash_accesskit}/include)
         target_link_libraries(slash_accesskit INTERFACE ${_slash_accesskit_lib})
-        # What Rust's standard library and AccessKit's crates link to (rustc
-        # --print native-static-libs). The windows crates name their DLLs' functions themselves.
-        # Newer standard libraries wait on locks with WaitOnAddress, from synchronization.lib.
         if(WIN32)
             target_link_libraries(slash_accesskit INTERFACE kernel32 ntdll userenv ws2_32 dbghelp
                 synchronization)
@@ -1082,8 +919,6 @@ if(SLASH_ACCESSKIT AND NOT EMSCRIPTEN AND NOT ANDROID AND NOT IOS AND
                 target_link_libraries(slash_accesskit INTERFACE unwind)
             endif()
             if(MSVC)
-                # Rust's standard library asks for the release C runtime; debug builds have
-                # their own.
                 target_link_options(slash_accesskit INTERFACE
                     "$<$<CONFIG:Debug>:/NODEFAULTLIB:libcmt.lib;/NODEFAULTLIB:msvcrt.lib>")
             endif()
@@ -1092,7 +927,6 @@ if(SLASH_ACCESSKIT AND NOT EMSCRIPTEN AND NOT ANDROID AND NOT IOS AND
                 "-framework Foundation" objc)
         else()
             find_package(Threads REQUIRED)
-            # libgcc_s, for unwinding, comes with every C++ link.
             target_link_libraries(slash_accesskit INTERFACE Threads::Threads ${CMAKE_DL_LIBS} m
                 rt util)
         endif()

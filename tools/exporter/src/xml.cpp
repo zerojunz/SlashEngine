@@ -8,7 +8,6 @@
 namespace slash::exporter {
 namespace {
 
-// Deeper documents are refused rather than recursed into.
 constexpr int kMaxDepth = 256;
 
 bool space(char c) {
@@ -47,7 +46,6 @@ void append_utf8(std::uint32_t code, std::string& out) {
     }
 }
 
-// A character reference's code point: "#65" or "#x41".
 std::optional<std::uint32_t> character_reference(std::string_view entity) {
     const bool hex = entity.starts_with("#x");
     const std::string_view digits = entity.substr(hex ? 2 : 1);
@@ -128,7 +126,6 @@ private:
         return false;
     }
 
-    // Moves past end, which must come after the current position.
     bool skip_past(std::string_view end, std::string_view what) {
         const std::size_t found = text_.find(end, at_);
         if (found == std::string_view::npos) {
@@ -138,7 +135,6 @@ private:
         return true;
     }
 
-    // White space, comments, processing instructions and a DOCTYPE between elements.
     bool skip_misc() {
         while (true) {
             skip_space();
@@ -170,7 +166,6 @@ private:
         return std::string(text_.substr(start, at_ - start));
     }
 
-    // Character data at start with its entities replaced. An error is reported where it is.
     bool decode(std::size_t start, std::size_t end, std::string& out) {
         const std::string_view raw = text_.substr(start, end - start);
         const auto fail_at = [&](std::size_t offset, std::string message) {
@@ -218,7 +213,7 @@ private:
             return fail_bool("elements are nested more than " + std::to_string(kMaxDepth) +
                              " deep");
         }
-        ++at_; // '<'
+        ++at_;
         out.name = name();
         if (out.name.empty()) {
             return fail_bool("expected an element name after '<'");
@@ -321,7 +316,6 @@ void write_element(const XmlElement& element, int depth, std::string& out) {
     const std::string pad(static_cast<std::size_t>(depth) * 4, ' ');
     out += pad + "<" + element.name;
     for (const auto& [name, value] : element.attributes) {
-        // Elements with several attributes put each on its own line, as Android Studio does.
         if (element.attributes.size() > 1) {
             out += "\n" + pad + "    ";
         } else {
@@ -348,7 +342,7 @@ void write_element(const XmlElement& element, int depth, std::string& out) {
     out += pad + "</" + element.name + ">\n";
 }
 
-} // namespace
+}
 
 const std::string* XmlElement::attribute(std::string_view attribute_name) const {
     const auto found =
@@ -403,4 +397,4 @@ std::string xml_escaped(std::string_view text) {
     return out;
 }
 
-} // namespace slash::exporter
+}

@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "slash/animation/tree.hpp"
 
@@ -37,7 +36,6 @@ constexpr std::array<std::string_view, 3> kSwitchModes = {"immediate", "sync", "
 constexpr std::array<std::string_view, 3> kAdvanceModes = {"disabled", "enabled", "auto"};
 constexpr std::string_view kStart = "Start";
 constexpr std::string_view kEnd = "End";
-// The most points a blend space holds.
 constexpr std::size_t kMaxBlendPoints = 64;
 
 template <std::size_t N>
@@ -100,7 +98,6 @@ bool is_root_type(std::string_view type) {
     return std::ranges::find(kRootTypes, type) != kRootTypes.end();
 }
 
-// The inputs of a node type with fixed inputs.
 std::vector<std::string> fixed_inputs(TreeNodeType type) {
     switch (type) {
     case TreeNodeType::OneShot:
@@ -146,7 +143,6 @@ TreeNodeType type_of(std::string_view name) {
     return static_cast<TreeNodeType>(index_of(kTypes, name));
 }
 
-// The schema of one node type; children refer to "#/$defs/node" or "#/$defs/root_node".
 json::Value node_schema(TreeNodeType type) {
     json::Value out;
     out["type"] = "object";
@@ -447,7 +443,6 @@ TreeCurve curve_of(const json::Value& node, std::string_view key) {
     return out;
 }
 
-// Checks a document the schema accepted, collecting every error.
 class Checker {
 public:
     explicit Checker(const json::Value& doc) : doc_(doc) {}
@@ -463,8 +458,6 @@ private:
         errors_.push_back({std::move(path), std::move(message)});
     }
 
-    // Variables are named as expressions name them, once each, by a name no constant, operator
-    // or root parameter has.
     void check_variables() {
         const auto check = [&](const std::string& name, const std::string& at) {
             static constexpr std::array<std::string_view, 12> kWords{
@@ -496,7 +489,6 @@ private:
         }
     }
 
-    // An advance expression parses and reads only the tree's variables.
     void check_expression(const json::Value& transition, const std::string& at) {
         const std::string text = string_of(transition, "advance_expression", "");
         if (text.empty()) {
@@ -536,7 +528,6 @@ private:
         }
     }
 
-    // in_machine: the node is a state machine's state.
     void check_node(const json::Value& node, const std::string& at, bool in_machine) {
         const TreeNodeType type = type_of(node.find("type")->as_string());
         check_curve(node, "fadein_curve", at);
@@ -581,7 +572,6 @@ private:
             }
             return message;
         };
-        // Who each node's result goes to; a node's result may go to only one.
         std::map<std::string, std::string, std::less<>> fed;
         const auto connect = [&](const std::string& from, const std::string& to,
                                  const std::string& to_at) {
@@ -638,8 +628,7 @@ private:
         } else {
             connect(output, "", at + "/output");
         }
-        // A loop would never end.
-        std::map<std::string, int, std::less<>> marks; // 1 visiting, 2 done
+        std::map<std::string, int, std::less<>> marks;
         std::function<bool(const std::string&)> visit = [&](const std::string& name) {
             int& mark = marks[name];
             if (mark == 1) {
@@ -790,7 +779,6 @@ private:
             }
             check_node(*node, state_at + "/node", true);
         }
-        // How many transitions go into and out of each state.
         std::map<std::string, int, std::less<>> into;
         std::map<std::string, int, std::less<>> out_of;
         std::set<std::pair<std::string, std::string>> seen;
@@ -839,8 +827,6 @@ private:
                 ++out_of[from];
             }
         }
-        // A grouped state machine's transitions from its Start and to its End stand for those
-        // into and out of it, one for one.
         for (const auto& [name, state] : states) {
             const json::Value* node = state.find("node");
             if (node == nullptr || node->find("type")->as_string() != "StateMachine" ||
@@ -873,10 +859,9 @@ private:
 
     const json::Value& doc_;
     std::vector<json::ValidationError> errors_;
-    std::set<std::string, std::less<>> variable_names_; // variables' and triggers'
+    std::set<std::string, std::less<>> variable_names_;
 };
 
-// A checked transition's advance expression.
 Expression expression_of(const json::Value& transition) {
     const std::string text = string_of(transition, "advance_expression", "");
     if (text.empty()) {
@@ -886,7 +871,6 @@ Expression expression_of(const json::Value& transition) {
     return parsed ? std::move(parsed).value() : Expression();
 }
 
-// Builds the flat list of nodes from a checked document.
 class Builder {
 public:
     explicit Builder(AnimationTreeResource& out) : out_(out) {}
@@ -1017,7 +1001,6 @@ private:
             made_output.inputs.push_back(by_name.at(node.find("output")->as_string()));
         }
         out_.nodes[static_cast<std::size_t>(index)].children.push_back(output);
-        // Connections, now every node has its index.
         for (const auto& [child_index, child] : made) {
             TreeNode& to = out_.nodes[static_cast<std::size_t>(child_index)];
             const json::Value* inputs = child->find("inputs");
@@ -1067,7 +1050,6 @@ private:
         }
     }
 
-    // Its states by name, Start and End among them, and their nodes.
     void add_state_machine(int index, const json::Value& node) {
         const std::string base = out_.nodes[static_cast<std::size_t>(index)].path;
         std::map<std::string, MachineState, std::less<>> states;
@@ -1199,8 +1181,6 @@ void add_parameters(const AnimationTreeResource& tree, int index, std::vector<Tr
     }
 }
 
-// The error in a path of states from a state machine, or "": its states, then those of the grouped
-// state machines it goes into.
 std::string check_state_path(const AnimationTreeResource& tree, int machine,
                              const std::string& path) {
     std::string walked;
@@ -1248,7 +1228,6 @@ std::string check_state_path(const AnimationTreeResource& tree, int machine,
     }
 }
 
-// The tree a checked document describes.
 AnimationTreeResource build(const json::Value& doc) {
     AnimationTreeResource tree;
     Builder(tree).add(*doc.find("root"), "", "", -1);
@@ -1263,7 +1242,7 @@ AnimationTreeResource build(const json::Value& doc) {
     return tree;
 }
 
-} // namespace
+}
 
 std::string_view tree_node_type_name(TreeNodeType type) {
     if (type == TreeNodeType::Output) {
@@ -1310,7 +1289,6 @@ std::vector<json::ValidationError> validate_tree(const json::Value& doc) {
     if (!errors.empty() || (doc.find("variables") == nullptr && doc.find("triggers") == nullptr)) {
         return errors;
     }
-    // Variables are parameters of their own, so none can share a name with the root's.
     AnimationTreeResource tree = build(doc);
     std::vector<TreeParameter> root;
     add_parameters(tree, 0, root);
@@ -1482,7 +1460,7 @@ std::vector<json::ValidationError> check_trees(const json::Value& as_written,
         }
         const json::Value* root = component->find("root");
         if (root == nullptr || !root->is_string() || root->as_string().empty()) {
-            return; // checked in the prefab or scene it comes from
+            return;
         }
         const std::string& path = root->as_string();
         if (!path.ends_with(kTreeSuffix)) {
@@ -1495,7 +1473,6 @@ std::vector<json::ValidationError> check_trees(const json::Value& as_written,
             errors.push_back({at + "/root", path + ": " + tree.error().message});
             return;
         }
-        // The animations of its libraries, by their names in the tree.
         std::map<std::string, const Animation*, std::less<>> animations;
         std::set<std::string, std::less<>> tracks;
         std::set<std::string, std::less<>> nodes_moved;
@@ -1557,8 +1534,6 @@ std::vector<json::ValidationError> check_trees(const json::Value& as_written,
                 }
             }
         }
-        // A deterministic tree sets value tracks no animation plays to their RESET values, or to
-        // zero without one.
         const json::Value* deterministic = component->find("deterministic");
         if (deterministic == nullptr || !deterministic->is_bool() || deterministic->as_bool()) {
             const auto reset = animations.find("RESET");
@@ -1595,7 +1570,6 @@ std::vector<json::ValidationError> check_trees(const json::Value& as_written,
         }
         const std::vector<std::string_view> animation_names = detail::names_of(animations);
         const std::vector<std::string_view> track_names(tracks.begin(), tracks.end());
-        // The nodes' animations and filters, by the JSON Pointer of the node in the tree file.
         const AnimationTreeResource& resource = tree.value();
         const std::function<std::string(int)> pointer_of = [&](int index) -> std::string {
             const TreeNode& node = resource.nodes[static_cast<std::size_t>(index)];
@@ -1716,4 +1690,4 @@ std::vector<json::ValidationError> check_trees(const json::Value& as_written,
     return errors;
 }
 
-} // namespace slash::animation
+}

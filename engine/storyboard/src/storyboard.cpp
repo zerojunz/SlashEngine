@@ -22,7 +22,6 @@ using enum FieldType;
 
 using json::property;
 
-// A style entry's capture: what style.mark measured and how, which style.check repeats.
 json::Value capture_schema() {
     json::Value schema =
         property("object", "How style.mark captured it, which style.check repeats.");
@@ -53,7 +52,6 @@ json::Value settings_schema() {
                               "project's rendering settings.");
 }
 
-// face_rules' controls: each sculpt control's lowest and highest value.
 json::Value face_controls_schema() {
     json::Value range;
     range["type"] = "array";
@@ -361,7 +359,6 @@ json::Value field_schema(const Field& field) {
     return schema;
 }
 
-// Each field of a kind, the common ones first.
 template <typename Visit>
 void for_each_field(const Kind& kind, Visit&& visit) {
     for (const Field& field : common_fields()) {
@@ -405,7 +402,6 @@ bool contains_text(const json::Value& value, std::string_view needle) {
     }
 }
 
-// A query or brief result: the ID, the version and every field, or only name and summary.
 json::Value entry_item(const std::string& id, const json::Value& entry, bool full) {
     json::Value item;
     item["id"] = id;
@@ -424,7 +420,6 @@ json::Value entry_item(const std::string& id, const json::Value& entry, bool ful
     return item;
 }
 
-// Every string in an entry's Text and Texts fields, with its path inside the entry.
 template <typename Visit>
 void for_each_text(const Kind& kind, const json::Value& entry, Visit&& visit) {
     for_each_field(kind, [&](const Field& field) {
@@ -445,7 +440,6 @@ void for_each_text(const Kind& kind, const json::Value& entry, Visit&& visit) {
     });
 }
 
-// Each value of an entry's Paths fields, with its path inside the entry.
 template <typename Visit>
 void for_each_link(const Kind& kind, const json::Value& entry, Visit&& visit) {
     for_each_field(kind, [&](const Field& field) {
@@ -463,7 +457,7 @@ void for_each_link(const Kind& kind, const json::Value& entry, Visit&& visit) {
 
 bool links_to(const Kind& kind, const json::Value& entry, std::string_view target) {
     bool found = false;
-    for_each_link(kind, entry, [&](const std::string& link, const std::string& /*path*/) {
+    for_each_link(kind, entry, [&](const std::string& link, const std::string& ) {
         found = found || covers(link, target);
     });
     if (found) {
@@ -474,7 +468,6 @@ bool links_to(const Kind& kind, const json::Value& entry, std::string_view targe
     });
 }
 
-// Each string in one of an entry's list fields.
 template <typename Visit>
 void for_each_string(const json::Value& entry, std::string_view field, Visit&& visit) {
     const json::Value* list = entry.find(field);
@@ -493,7 +486,6 @@ bool is_word_char(char c) {
     return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || byte >= 0x80;
 }
 
-// Whether lowered text has word as a whole word.
 bool has_word(std::string_view text, std::string_view word) {
     if (word.empty()) {
         return false;
@@ -517,7 +509,7 @@ std::string pad(std::int64_t value, std::size_t width) {
     return text;
 }
 
-} // namespace
+}
 
 const std::vector<std::string_view>& files() {
     static const std::vector<std::string_view> kFiles = {"style", "world",    "story",     "design",
@@ -724,7 +716,6 @@ std::string format_file(const json::Object& entries) {
 }
 
 std::string version(const json::Value& entry) {
-    // FNV-1a over the compact text, folded to 32 bits.
     std::uint64_t hash = 14695981039346656037ULL;
     for (const char c : json::write(entry, json::Style::Compact)) {
         hash ^= static_cast<unsigned char>(c);
@@ -837,7 +828,7 @@ EditResult apply_edits(json::Object& entries, const json::Value& edits) {
     struct Done {
         std::string base;
         std::string id;
-        const json::Value* set = nullptr; // nullptr for a removal
+        const json::Value* set = nullptr;
     };
     std::vector<Done> done;
 
@@ -915,7 +906,6 @@ EditResult apply_edits(json::Object& entries, const json::Value& edits) {
 
     for (const Done& item : done) {
         if (item.set != nullptr) {
-            // References in the fields this edit sets; removals below catch the rest.
             for (const Reference& reference : references(*kind_of(item.id), next.at(item.id))) {
                 const std::string field = reference.path.substr(1, reference.path.find('/', 1) - 1);
                 if (item.set->find(field) == nullptr) {
@@ -1002,8 +992,8 @@ json::Array query(const json::Object& entries, const Query& query) {
 CheckResult check(const json::Object& entries,
                   const std::function<bool(std::string_view path)>& exists) {
     struct Avoided {
-        std::string word;    // lowered
-        std::string written; // as the term gives it
+        std::string word;
+        std::string written;
         std::string term;
         std::string name;
     };
@@ -1042,7 +1032,6 @@ CheckResult check(const json::Object& entries,
                     {file, pointer + path, "links to " + quoted(link) + ", which does not exist"});
             }
         });
-        // A term may mention the words it warns about.
         if (kind.name == "term") {
             continue;
         }
@@ -1165,8 +1154,6 @@ void check_textures(const json::Object& entries, const std::vector<std::string>&
         if (kind == nullptr || (kind->name != "palette" && kind->name != "budget")) {
             continue;
         }
-        // A palette checks only what it links: painted art, normal maps and light textures rarely
-        // keep to one.
         const bool palette = kind->name == "palette";
         const bool everywhere =
             !palette && entry.find("links") == nullptr && entry.find("refs") == nullptr;
@@ -1226,14 +1213,13 @@ void check_textures(const json::Object& entries, const std::vector<std::string>&
         if (covering.empty()) {
             continue;
         }
-        // Pixels off every covering palette, by color, with where each color is first seen.
         struct Off {
             std::uint32_t x = 0;
             std::uint32_t y = 0;
         };
         std::unordered_map<std::uint32_t, Off> off;
         std::size_t off_pixels = 0;
-        std::unordered_map<std::uint32_t, bool> seen; // whether each color seen is in a palette
+        std::unordered_map<std::uint32_t, bool> seen;
         const std::size_t count = std::size_t{texture->width} * texture->height;
         for (std::size_t i = 0; i < count && (i * 4) + 3 < texture->pixels.size(); ++i) {
             const std::uint8_t* pixel = &texture->pixels[i * 4];
@@ -1271,7 +1257,6 @@ void check_textures(const json::Object& entries, const std::vector<std::string>&
             }
             names += covering[i].id;
         }
-        // The first few colors in the order they appear, each with the nearest palette color.
         std::vector<std::pair<std::uint32_t, Off>> first(off.begin(), off.end());
         std::ranges::sort(first, [](const auto& a, const auto& b) {
             return std::pair(a.second.y, a.second.x) < std::pair(b.second.y, b.second.x);
@@ -1326,7 +1311,7 @@ Brief brief(const json::Object& entries, const std::vector<std::string>& ids,
             const std::vector<std::string>& paths) {
     const auto links_any = [&](const Kind& kind, const json::Value& entry) {
         bool found = false;
-        for_each_link(kind, entry, [&](const std::string& link, const std::string& /*path*/) {
+        for_each_link(kind, entry, [&](const std::string& link, const std::string& ) {
             found = found || std::ranges::any_of(paths, [&](const std::string& path) {
                         return covers(link, path);
                     });
@@ -1355,7 +1340,6 @@ Brief brief(const json::Object& entries, const std::vector<std::string>& ids,
             chosen.insert(id);
         }
     }
-    // A cue's theme in full: its key, tempo, instruments and mood are what its music is made from.
     for (const auto& [id, entry] : entries) {
         if (chosen.contains(id) && kind_of(id)->name == "cue") {
             if (const std::string theme = string_at(entry, "theme"); entries.contains(theme)) {
@@ -1363,7 +1347,6 @@ Brief brief(const json::Object& entries, const std::vector<std::string>& ids,
             }
         }
     }
-    // Open work and live decisions about the paths or any of those; finished ones are history.
     const std::set<std::string, std::less<>> direct = chosen;
     for (const auto& [id, entry] : entries) {
         const Kind* kind = kind_of(id);
@@ -1467,4 +1450,4 @@ std::string format_time(std::int64_t unix_seconds) {
            ":" + pad((seconds / 60) % 60, 2) + ":" + pad(seconds % 60, 2) + "Z";
 }
 
-} // namespace slash::storyboard
+}

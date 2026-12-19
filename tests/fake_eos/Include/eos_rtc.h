@@ -1,7 +1,5 @@
 #pragma once
 
-// Part of the fake EOS SDK (see eos_sdk.h): the RTC interface, which holds the voice rooms of
-// lobbies made with bEnableRTCRoom. It exists only when the platform was made with RTCOptions.
 
 #include "eos_sdk.h"
 
@@ -13,9 +11,9 @@ using EOS_HRTCAudio = EOS_RTCAudioHandle*;
 namespace fake_eos {
 inline EOS_RTCHandle rtc_handle;
 inline EOS_RTCAudioHandle rtc_audio_handle;
-} // namespace fake_eos
+}
 
-inline EOS_HRTC EOS_Platform_GetRTCInterface(EOS_HPlatform /*platform*/) {
+inline EOS_HRTC EOS_Platform_GetRTCInterface(EOS_HPlatform ) {
     return fake_eos::state.rtc ? &fake_eos::rtc_handle : nullptr;
 }
 

@@ -96,7 +96,7 @@ std::optional<command::Reply> story_entries(command::Session& session, const jso
     return std::nullopt;
 }
 
-} // namespace detail
+}
 
 namespace {
 
@@ -142,7 +142,7 @@ json::Value message_schema() {
     return schema;
 }
 
-Reply ai_providers(Session& session, const json::Value& /*params*/) {
+Reply ai_providers(Session& session, const json::Value& ) {
     auto config = load_config(session.options().project_root);
     if (!config) {
         return Reply::failure(config.error());
@@ -238,7 +238,7 @@ Reply ai_complete(Session& session, const json::Value& params) {
         }
         request.messages.push_back(std::move(user));
     }
-    std::map<std::string, std::string> commands; // tool name to command
+    std::map<std::string, std::string> commands;
     if (const json::Value* tools = params.find("tools"); tools != nullptr) {
         std::vector<std::string> names;
         for (const json::Value& name : tools->as_array()) {
@@ -293,7 +293,6 @@ Reply ai_complete(Session& session, const json::Value& params) {
             item["arguments"] = call.arguments;
             out["tool_calls"].push_back(std::move(item));
         }
-        // Passed back in messages, with each call's result as a tool message, to continue.
         out["message"] = to_json(reply.message);
     }
     if (!reply.output.is_null()) {
@@ -310,7 +309,7 @@ Reply ai_complete(Session& session, const json::Value& params) {
     return Reply::success(std::move(out));
 }
 
-} // namespace
+}
 
 Result<std::vector<ToolSpec>> command_tools(const command::Registry& registry,
                                             std::span<const std::string> names) {
@@ -419,4 +418,4 @@ void register_commands(command::Registry& registry) {
     detail::register_paint_draft(registry);
 }
 
-} // namespace slash::ai
+}

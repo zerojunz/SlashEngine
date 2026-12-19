@@ -1,10 +1,4 @@
-# Compiles a game's own HLSL shaders for every backend, with glslang, SPIRV-Cross and Tint, and
-# installs the compiler that render::compile_shader uses. Used by slash-cli, slash-mcp and exports;
-# games never link it.
 
-# The engine's shaders a game's are written into: canvas.hlsl for canvas shaders, mesh.hlsl, the
-# tonemap.hlsl it includes and shadow.hlsl for spatial ones; and the texture graph ops live graphs
-# include (procedural::texture_graph_shader).
 set(_slash_embedded_hlsl "")
 foreach(entry IN ITEMS canvas:kCanvasHlsl mesh:kMeshHlsl tonemap:kTonemapHlsl shadow:kShadowHlsl
                        texture_graph_common:kTextureGraphCommonHlsl
@@ -36,8 +30,6 @@ target_link_libraries(slash_shader_compiler
     PRIVATE glslang::glslang glslang::glslang-default-resource-limits glslang::SPIRV
             spirv-cross-core spirv-cross-glsl spirv-cross-msl tint_api SPIRV-Tools-opt)
 slash_target_warnings(slash_shader_compiler)
-# SPIRV-Tools' optimizer runs over each live texture graph's shaders (shader_compiler.cpp's
-# optimized); built without optimization it takes minutes over one, so Debug builds optimize it.
 if(NOT MSVC)
     foreach(target IN ITEMS SPIRV-Tools-opt SPIRV-Tools-static SPIRV-Tools)
         if(TARGET ${target})
@@ -49,9 +41,6 @@ if(NOT MSVC)
     endforeach()
 endif()
 
-# Compiles the canvas shaders the engine builds in, written as a game's are, into a header
-# engine/render commits (src/shader_header.cpp). The shaders target runs it, beside the HLSL
-# shaders' own compiles, and tests/test_render.cpp checks the header against the shaders.
 add_executable(slash-shader-header src/shader_header.cpp)
 target_link_libraries(slash-shader-header PRIVATE slash::platform slash::shader_compiler)
 slash_target_warnings(slash-shader-header)
@@ -64,17 +53,12 @@ add_custom_target(fsr_shaders
     VERBATIM)
 add_dependencies(shaders fsr_shaders)
 
-# Compiles the GLSL compute shaders that trace rays into the MSL the GPU device runs on Metal and
-# the HLSL it runs on Direct3D 12 (as DXIL, cmake/compile_ray_dxil.cmake), into headers
-# engine/render commits (src/ray_msl.cpp). tests/test_ray_tracing.cpp checks each
-# header against its shader.
 add_executable(slash-ray-msl src/ray_msl.cpp)
 target_link_libraries(slash-ray-msl PRIVATE glslang::glslang
     glslang::glslang-default-resource-limits glslang::SPIRV spirv-cross-core spirv-cross-msl
     spirv-cross-hlsl)
 slash_target_warnings(slash-ray-msl)
 set(_slash_ray_msl_commands "")
-# Each with its passes, the values of its specialization constant kPass.
 foreach(entry IN ITEMS ray_shadows:RayShadows:1 ray_light:RayLight:5 lightmap_light:LightmapLight:5)
     string(REPLACE ":" ";" parts ${entry})
     list(GET parts 0 shader)

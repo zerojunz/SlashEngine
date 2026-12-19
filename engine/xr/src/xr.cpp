@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "slash/xr/xr.hpp"
 
@@ -70,7 +69,6 @@ float dot(Vec3 a, Vec3 b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
 }
 
-// The vector with -0 made 0, so placed transforms don't save as -0.
 Vec3 unsigned_zeros(Vec3 v) {
     return {v.x + 0.0F, v.y + 0.0F, v.z + 0.0F};
 }
@@ -79,7 +77,6 @@ bool is_identity(const world::Affine3D& transform) {
     return transform == world::Affine3D{};
 }
 
-// The basis split into a rotation and a scale.
 world::Transform3D placed(world::Transform3D transform, const world::Affine3D& to) {
     const float sign = dot(cross(to.x, to.y), to.z) < 0.0F ? -1.0F : 1.0F;
     transform.position = unsigned_zeros(to.origin);
@@ -99,7 +96,6 @@ json::Value vec3_json(Vec3 v) {
     return json::Array{v.x, v.y, v.z};
 }
 
-// A transform as position and, when it turns, rotation in Transform3D's Euler angles.
 void put_transform(json::Value& out, const world::Affine3D& transform) {
     out["position"] = vec3_json(transform.origin);
     const Vec3 rotation = unsigned_zeros(world::euler(world::orthonormalized(transform)));
@@ -141,7 +137,6 @@ std::string_view node_type(const world::World& world, entt::entity entity) {
     return "XRCamera3D";
 }
 
-// The XR nodes, in tree order, then those outside the tree in the order they were made.
 std::vector<entt::entity> xr_nodes(const world::World& world, const world::Tree3D& tree) {
     const auto& ecs = world.ecs();
     const auto is_node = [&](entt::entity entity) {
@@ -156,7 +151,6 @@ std::vector<entt::entity> xr_nodes(const world::World& world, const world::Tree3
     return nodes;
 }
 
-// The current XROrigin3D: the one with current set, else the first.
 entt::entity current_origin(const world::World& world, const world::Tree3D& tree) {
     entt::entity first = entt::null;
     for (const entt::entity entity : tree.order()) {
@@ -172,7 +166,6 @@ entt::entity current_origin(const world::World& world, const world::Tree3D& tree
     return first;
 }
 
-// The blend shapes of the model an entity's Model3D draws, each name once.
 std::vector<std::string> blend_shape_names(const world::World& world,
                                            const world::Model3D& instance) {
     std::vector<std::string> names;
@@ -194,8 +187,6 @@ std::vector<std::string> blend_shape_names(const world::World& world,
     return names;
 }
 
-// XRFace3D's _update_face_blends, its mapping (_get_blend_data) made from the target's
-// model each time, so a changed model or target is followed at once.
 void drive_faces(world::World& world, const std::map<std::string, Tracker, std::less<>>& trackers) {
     auto& ecs = world.ecs();
     for (const entt::entity entity : ecs.view<world::XRFace3D>()) {
@@ -221,7 +212,7 @@ void drive_faces(world::World& world, const std::map<std::string, Tracker, std::
     }
 }
 
-} // namespace
+}
 
 std::string_view tracker_type_name(TrackerType type) {
     for (const auto& [each, name] : kTrackerTypes) {
@@ -293,7 +284,6 @@ Server& server(world::World& world) {
 
 void Server::route(world::World& world) {
     auto& ecs = world.ecs();
-    // XR nodes are Node3Ds: they are placed by their Transform3D.
     std::vector<entt::entity> missing;
     for (const entt::entity entity : ecs.view<world::XRController3D>()) {
         if (!ecs.all_of<world::Transform3D>(entity)) {
@@ -353,7 +343,6 @@ void Server::route(world::World& world) {
         };
         const auto tracker = data.trackers.find(bound->tracker);
         if (tracker == data.trackers.end()) {
-            // _unbind_tracker
             state.generation = 0;
             set_tracking(false);
             state.tracker = bound->tracker;
@@ -364,7 +353,6 @@ void Server::route(world::World& world) {
         const std::uint64_t generation = data.generations[bound->tracker];
         if (state.generation != generation || state.tracker != bound->tracker ||
             state.pose != bound->pose) {
-            // _bind_tracker: the pose as it is now.
             state.generation = generation;
             state.tracker = bound->tracker;
             state.pose = bound->pose;
@@ -442,7 +430,6 @@ void Server::run(world::World& world) {
             data.world_scale = world.ecs().get<world::XROrigin3D>(origin).world_scale;
         }
     }
-    // XRServer::_process
     for (const std::shared_ptr<Interface>& interface : interfaces) {
         if (interface->is_initialized()) {
             interface->process(world);
@@ -462,7 +449,7 @@ void Server::signal(Signal signal) {
     data.signals.push_back(std::move(signal));
 }
 
-} // namespace detail
+}
 
 using detail::Server;
 using detail::server;
@@ -478,7 +465,6 @@ void install(world::World& world, const Settings& settings) {
     made->data.settings = settings;
     ctx.emplace<std::shared_ptr<Server>>(made);
     Server* raw = made.get();
-    // Replays start from the trackers the interfaces start with.
     world.add_reset([raw](world::World& w) {
         const Settings kept = raw->data.settings;
         raw->data = detail::Data{};
@@ -488,7 +474,7 @@ void install(world::World& world, const Settings& settings) {
         }
         raw->data.signals.clear();
     });
-    world.add_memory_source("xr", [raw](const world::World& /*world*/) {
+    world.add_memory_source("xr", [raw](const world::World& ) {
         world::MemoryPart part{"xr", 0, {}, {}};
         std::uint64_t poses = 0;
         for (const auto& [name, tracker] : raw->data.trackers) {
@@ -504,7 +490,7 @@ void install(world::World& world, const Settings& settings) {
         return part;
     });
     world.add_system(
-        "xr", [raw](world::World& w, double /*tick_seconds*/) { raw->run(w); },
+        "xr", [raw](world::World& w, double ) { raw->run(w); },
         {.doc = "Has each XR interface update its trackers and places the XR nodes by their "
                 "poses.",
          .priority = -850});
@@ -546,27 +532,19 @@ void center_on_hmd(world::World& world, RotationMode rotation_mode, bool keep_he
         return;
     }
     if (s.primary->play_area_mode() == PlayArea::Stage) {
-        // center_on_hmd is not available in this mode
         return;
     }
-    // clear our current reference frame or we'll end up double adjusting it
     s.data.reference_frame = {};
-    // requesting our EYE_MONO transform should return our current HMD position
     world::Affine3D frame = s.primary->camera_transform(world);
     if (rotation_mode == RotationMode::ResetButKeepTilt) {
-        // take the Y out of our Z
         frame.z = normalized({frame.z.x, 0.0F, frame.z.z});
-        // Y is straight up
         frame.y = {0.0F, 1.0F, 0.0F};
-        // and X is our cross reference
         frame.x = normalized(cross(frame.y, frame.z));
     } else if (rotation_mode == RotationMode::DontResetRotation) {
-        // remove our rotation, we're only interesting in centering on position
         frame.x = {1.0F, 0.0F, 0.0F};
         frame.y = {0.0F, 1.0F, 0.0F};
         frame.z = {0.0F, 0.0F, 1.0F};
     }
-    // don't negate our height
     if (keep_height) {
         frame.origin.y = 0.0F;
     }
@@ -781,9 +759,7 @@ void set_profile(world::World& world, std::string_view tracker, std::string_view
 
 world::Affine3D adjusted_transform(const world::World& world, const Pose& pose) {
     world::Affine3D adjusted = pose.transform;
-    // apply world scale
     adjusted.origin = adjusted.origin * world_scale(world);
-    // apply reference frame
     return reference_frame(world) * adjusted;
 }
 
@@ -855,7 +831,6 @@ bool is_button_pressed(const world::World& world, entt::entity node, std::string
     if (!input) {
         return false;
     }
-    // Variant's booleanize: anything but zero.
     if (const bool* pressed = std::get_if<bool>(&*input)) {
         return *pressed;
     }
@@ -1144,7 +1119,7 @@ struct Saved {
     std::optional<TestInterface::State> test;
 };
 
-} // namespace
+}
 
 Snapshot save(const world::World& world) {
     const Server* s = server_of(world);
@@ -1176,4 +1151,4 @@ void restore(world::World& world, const Snapshot& snapshot) {
     }
 }
 
-} // namespace slash::xr
+}

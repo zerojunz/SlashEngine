@@ -1,8 +1,3 @@
-// Backends written in Java (slash/services/bridges.hpp), called through JNI. The game's thread
-// is attached to the Java VM by SDL; reports come back on any thread through Reports.report, a
-// native method registered when the first backend starts.
-//
-// Only Android builds compile it (engine/services/CMakeLists.txt); the guard keeps tools that read
 // every source, such as clang-tidy, from compiling it elsewhere.
 #ifdef __ANDROID__
 
@@ -29,8 +24,6 @@ namespace {
 
 constexpr const char* kReportsClass = "org.slashengine.services.Reports";
 
-// Reports by the handle a Java Reports object holds, so a report made after its backend is gone
-// finds nothing instead of a dangling pointer.
 struct Handles {
     std::mutex mutex;
     std::map<std::int64_t, std::weak_ptr<Reports>> reports;
@@ -67,7 +60,6 @@ JNIEnv* env() {
     return static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
 }
 
-// Logs and clears a pending Java exception; true if there was one.
 bool failed(JNIEnv* jni, std::string_view what) {
     if (jni->ExceptionCheck() == JNI_FALSE) {
         return false;
@@ -91,7 +83,6 @@ std::string text(JNIEnv* jni, jstring value) {
     return out;
 }
 
-// A local reference to a Java string, deleted when it goes.
 class JavaString {
 public:
     JavaString(JNIEnv* jni, std::string_view value) : jni_(jni) {
@@ -114,8 +105,6 @@ private:
     jstring string_ = nullptr;
 };
 
-// A class from the game's APK, through the activity's class loader, which threads SDL didn't
-// start from Java also reach. A global reference, or null.
 jclass load_class(JNIEnv* jni, const std::string& name) {
     auto* activity = static_cast<jobject>(SDL_GetAndroidActivity());
     if (activity == nullptr) {
@@ -152,7 +141,6 @@ Reward reward_of(std::string type, double amount) {
     return {.type = std::move(type), .amount = amount};
 }
 
-// A JSON number as a whole number: a fractional one is cut, one out of range is 0.
 std::int64_t as_integer(const json::Value& value) {
     if (value.is_int()) {
         return value.as_int();
@@ -261,7 +249,6 @@ void report_purchase(Reports& reports, const std::string& text) {
                       .error = string_at(item, "error")});
 }
 
-// The games service's reports: the leaderboard, achievement or player's ID comes as placement.
 void report_games(Reports& reports, const std::string& kind, const std::string& name,
                   std::string message) {
     if (kind == "signed_in") {
@@ -287,8 +274,7 @@ void report_games(Reports& reports, const std::string& kind, const std::string& 
     }
 }
 
-// Reports.report(long handle, String kind, String placement, String text, double amount).
-void JNICALL native_report(JNIEnv* jni, jclass /*reports_class*/, jlong handle, jstring kind_value,
+void JNICALL native_report(JNIEnv* jni, jclass , jlong handle, jstring kind_value,
                            jstring placement_value, jstring text_value, jdouble amount) {
     const std::shared_ptr<Reports> reports = find_handle(handle);
     if (reports == nullptr) {
@@ -320,7 +306,6 @@ void JNICALL native_report(JNIEnv* jni, jclass /*reports_class*/, jlong handle, 
     }
 }
 
-// The Reports class with its native method registered, and its constructor.
 struct ReportsClass {
     jclass java_class = nullptr;
     jmethodID constructor = nullptr;
@@ -350,8 +335,6 @@ std::string consent_text(Consent consent) {
     return std::string(consent_name(consent));
 }
 
-// A Java method's arguments and the signature they make, the strings local references that
-// outlive the call.
 class JavaArgs {
 public:
     explicit JavaArgs(JNIEnv* jni) : jni_(jni) {}
@@ -397,7 +380,6 @@ private:
     std::vector<std::unique_ptr<JavaString>> strings_;
 };
 
-// One Java object implementing one of the interfaces, and its methods.
 class JavaObject {
 public:
     explicit JavaObject(std::string class_name)
@@ -422,7 +404,6 @@ public:
         }
     }
 
-    // Makes the object and calls its start; false if it couldn't be made.
     bool start(const std::shared_ptr<Reports>& reports) {
         reports_ = reports;
         JNIEnv* jni = env();
@@ -473,10 +454,8 @@ public:
     }
 
     [[nodiscard]] std::string_view name() const { return name_; }
-    // Where to report for a backend that couldn't start.
     [[nodiscard]] std::shared_ptr<Reports> reports() const { return reports_.lock(); }
 
-    // Calls a void method with any arguments.
     void call(const char* method_name, const JavaArgs& args) {
         JNIEnv* jni = env();
         if (jni == nullptr || object_ == nullptr) {
@@ -491,7 +470,6 @@ public:
         (void)failed(jni, method_name);
     }
 
-    // Calls a void method whose parameters are all strings.
     template <typename... Texts>
     void call(const char* method_name, const Texts&... texts) {
         JNIEnv* jni = env();
@@ -507,7 +485,6 @@ public:
         if (id == nullptr) {
             return;
         }
-        // Each argument a local reference that outlives the call.
         const std::array<std::unique_ptr<JavaString>, sizeof...(Texts)> args{
             std::make_unique<JavaString>(jni, texts)...};
         call_with(jni, id, args, std::make_index_sequence<sizeof...(Texts)>{});
@@ -518,7 +495,7 @@ private:
     template <std::size_t N, std::size_t... I>
     void call_with(JNIEnv* jni, jmethodID id,
                    const std::array<std::unique_ptr<JavaString>, N>& args,
-                   std::index_sequence<I...> /*indices*/) {
+                   std::index_sequence<I...> ) {
         jni->CallVoidMethod(object_, id, args[I]->get()...);
     }
 
@@ -564,7 +541,6 @@ public:
     void move(const AdUnit& unit) override { call_banner("moveBanner", unit); }
 
 private:
-    // A banner's calls, which take its position for the format.
     void call_banner(const char* method_name, const AdUnit& unit) {
         if (started_) {
             object_.call(method_name, unit.placement, unit.id,
@@ -644,7 +620,6 @@ public:
     }
     void fetch_products(std::span<const Product> catalog) override {
         if (!started_) {
-            // A store that can't start is unavailable, as with none.
             if (const auto reports = object_.reports(); reports != nullptr) {
                 reports->products_failed("the store's Java backend could not start");
             }
@@ -774,7 +749,7 @@ private:
     bool started_ = false;
 };
 
-} // namespace
+}
 
 std::unique_ptr<AdsBackend> java_ads_backend(std::string_view class_name) {
     return std::make_unique<JavaAds>(class_name);
@@ -792,6 +767,6 @@ std::unique_ptr<GamesBackend> java_games_backend(std::string_view class_name) {
     return std::make_unique<JavaGames>(class_name);
 }
 
-} // namespace slash::services
+}
 
-#endif // __ANDROID__
+#endif

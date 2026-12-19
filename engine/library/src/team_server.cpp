@@ -17,11 +17,9 @@
 namespace slash::library {
 namespace {
 
-// Room for a large image or sound, in base64, and its record.
 constexpr std::size_t kMaxBodyBytes = std::size_t{96} * 1024 * 1024;
 constexpr int kMaxPort = 65535;
 
-// 128 random bits as 32 hex digits.
 std::string random_token() {
     constexpr std::string_view kHex = "0123456789abcdef";
     std::random_device device;
@@ -36,7 +34,6 @@ std::string random_token() {
     return token;
 }
 
-// Compares in time that depends only on the length, so the token can't be guessed byte by byte.
 bool same_secret(std::string_view a, std::string_view b) {
     if (a.size() != b.size()) {
         return false;
@@ -60,7 +57,6 @@ TeamAnswer error_answer(int status, std::string message) {
     return {status, std::move(body)};
 }
 
-// Keeps each port to one listener, as the command server does.
 void exclusive_port(socket_t sock) {
 #ifdef _WIN32
     httplib::set_socket_opt(sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, 1);
@@ -69,7 +65,7 @@ void exclusive_port(socket_t sock) {
 #endif
 }
 
-} // namespace
+}
 
 struct TeamServer::Impl {
     Library library;
@@ -77,7 +73,7 @@ struct TeamServer::Impl {
     std::string url;
     httplib::Server http;
     std::thread listener;
-    std::mutex writes; // put and feedback read a record, change it and write it back
+    std::mutex writes;
 
     explicit Impl(std::string dir) : library(std::move(dir)) {}
 
@@ -86,7 +82,6 @@ struct TeamServer::Impl {
         http.set_read_timeout(std::chrono::seconds(60));
         http.set_write_timeout(std::chrono::seconds(60));
         http.set_pre_routing_handler([this](const httplib::Request& req, httplib::Response& res) {
-            // Teammates' tools send no Origin; a web page does, and has no business here.
             if (req.has_header("Origin")) {
                 send(res, error_answer(403, "requests from web pages are not allowed"));
                 return httplib::Server::HandlerResponse::Handled;
@@ -103,7 +98,7 @@ struct TeamServer::Impl {
             }
             return httplib::Server::HandlerResponse::Unhandled;
         });
-        http.set_error_handler([](const httplib::Request& /*req*/, httplib::Response& res) {
+        http.set_error_handler([](const httplib::Request& , httplib::Response& res) {
             if (res.body.empty()) {
                 send(res, error_answer(res.status, "the library server answers POST "
                                                    "/v1/library/<op>"));
@@ -178,4 +173,4 @@ void TeamServer::stop() {
     }
 }
 
-} // namespace slash::library
+}

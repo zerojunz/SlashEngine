@@ -120,7 +120,7 @@ struct Engine {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("keys are read as agents write them and named as audio.analyze names them") {
     const auto key = [](std::string_view text) {
@@ -146,23 +146,19 @@ TEST_CASE("the test generator makes music in the key and tempo asked, in bars th
     CHECK(boss.model == "test");
     CHECK(boss.bpm == 140);
     CHECK(boss.key == "D minor");
-    // Six bars of four beats come nearest ten seconds at 140 bpm.
     library::Record record;
     REQUIRE(library::describe_file(boss.data, "boss.wav", record).ok());
     CHECK(record.seconds == doctest::Approx(24 * 60.0 / 140).epsilon(0.001));
     CHECK(record.sample_rate == 22050);
-    // What it asked for is what it measures, and its end joins its start cleanly.
     const slash::audio::Analysis heard = analyze(boss.data, true);
     REQUIRE(heard.bpm);
     CHECK(*heard.bpm == doctest::Approx(140).epsilon(0.01));
     CHECK(heard.key == "D minor");
     REQUIRE(heard.loop);
     CHECK_FALSE(heard.loop->clicks);
-    // The same on every machine: integer math only.
     CHECK(make(music("tense boss fight", 140, "D minor", 10)).data == boss.data);
     CHECK(slash::sha256_hex(boss.data).substr(0, 16) == "271c4d013eed8b8e");
 
-    // With nothing asked: four bars at 120 bpm in C major, or A minor for a dark prompt.
     const library::Generated calm = make(music("calm village"));
     CHECK(calm.bpm == 120);
     CHECK(calm.key == "C major");
@@ -170,9 +166,8 @@ TEST_CASE("the test generator makes music in the key and tempo asked, in bars th
     CHECK(make(music("sad farewell")).key == "A minor");
     library::GenerateRequest waltz = music("waltz", 90);
     waltz.bar_beats = 3;
-    CHECK(make(waltz).data.size() == 44 + (2 * 22050 * 8)); // 12 beats at 90 bpm
+    CHECK(make(waltz).data.size() == 44 + (2 * 22050 * 8));
 
-    // Refined faster and higher, shorter, or varied when the prompt says none of those.
     library::Record parent;
     parent.generator = "test";
     parent.bpm = 140;
@@ -211,8 +206,6 @@ TEST_CASE("describe_music keeps an author's facts and measures a generator's mus
         return std::move(notes).value();
     };
 
-    // An author's own tempo and key, which the sound agrees with: half its beat, its relative
-    // major.
     library::Record track;
     CHECK(described({.bpm = 70, .beat_count = 0, .bar_beats = 4, .key = "F major"}, true, track)
               .empty());
@@ -222,7 +215,6 @@ TEST_CASE("describe_music keeps an author's facts and measures a generator's mus
     CHECK(track.bar_beats == 4);
     CHECK(track.key == "F major");
 
-    // An author's facts stay, but the measures that disagree are said.
     library::Record wrong;
     CHECK(
         described({.bpm = 100, .beat_count = 30, .bar_beats = 0, .key = "e major"}, true, wrong) ==
@@ -233,7 +225,6 @@ TEST_CASE("describe_music keeps an author's facts and measures a generator's mus
     CHECK(wrong.beat_count == 30);
     CHECK(wrong.key == "E major");
 
-    // A generator's music is what it measures, whatever was asked.
     library::Record asked;
     CHECK(
         described({.bpm = 100, .beat_count = 0, .bar_beats = 0, .key = "E major"}, false, asked) ==
@@ -267,7 +258,6 @@ TEST_CASE("asset.generate makes music with its settings, from a storyboard theme
           parse(R"({"format": 1, "source": "music/harbor.wav", "bpm": 96, "beat_count": 12,
                     "bar_beats": 3, "loop_mode": "forward"})"));
 
-    // The theme went into the request and the tags.
     json::Value info = engine.call("asset.info", R"({"id": ")" + id + R"("})");
     CHECK(compact(info["tags"]) == R"(["theme/harbor"])");
     CHECK(info["request"]["prompt"] ==
@@ -278,7 +268,6 @@ TEST_CASE("asset.generate makes music with its settings, from a storyboard theme
     CHECK(info["description"] == "The harbor at dawn.");
     CHECK(info["generator"] == "test");
 
-    // Found again by its key, and made once.
     json::Value found =
         engine.call("asset.search", R"({"type": "music", "text": "harbor G major"})");
     REQUIRE(found["assets"].as_array().size() == 1);
@@ -286,7 +275,6 @@ TEST_CASE("asset.generate makes music with its settings, from a storyboard theme
     json::Value again = engine.call("asset.generate", params);
     CHECK(again["reused"].as_bool());
 
-    // A slower version keeps the meter, and loops as asked.
     json::Value slower = engine.call("asset.refine", R"({"id": ")" + id + R"(", "prompt": "slower",
         "path": "music/harbor_night.wav", "loop": true})");
     slower.as_object().erase("id");
@@ -345,7 +333,6 @@ TEST_CASE("asset.add takes a composer's track with its stems, and asset.use play
     CHECK(compact(added) == R"({"beat_count":24,"bpm":140,"key":"D minor","seconds":10.286,)"
                             R"("stems":["drums","pads"],"type":"music"})");
 
-    // Each stem is music of its own, timed as the track and linked to it.
     json::Value info = engine.call("asset.info", R"({"id": ")" + id + R"("})");
     const std::string drums_id = slash::sha256_hex(drums.data).substr(0, 12);
     CHECK(compact(info["stems"]) == R"([{"id":")" + drums_id + R"(","name":"drums"},{"id":")" +
@@ -363,7 +350,6 @@ TEST_CASE("asset.add takes a composer's track with its stems, and asset.use play
               .as_array()
               .size() == 3);
 
-    // Another project plays the stems together, each with its settings.
     write(root / "sequel" / "project.json", R"({"format": 1, "name": "Sequel"})");
     const Engine sequel(root, "sequel");
     json::Value used = sequel.call("asset.use", R"({"id": ")" + id +
@@ -383,7 +369,6 @@ TEST_CASE("asset.add takes a composer's track with its stems, and asset.use play
     CHECK(sources["assets"]["music/boss/drums.wav"]["author"] == "Ana");
     CHECK(sources["assets"]["music/boss.wav"]["license"] == "CC-BY-4.0");
 
-    // The mix alone, its settings kept where they don't say otherwise.
     write(root / "sequel" / "music" / "mix.audio.json",
           R"({"format": 1, "source": "music/mix.wav", "loop_mode": "forward", "loop_begin": 10})");
     CHECK(compact(sequel.call("asset.use",
@@ -393,7 +378,6 @@ TEST_CASE("asset.add takes a composer's track with its stems, and asset.use play
           parse(R"({"format": 1, "source": "music/mix.wav", "bpm": 140, "beat_count": 24,
                     "loop_mode": "forward", "loop_begin": 10})"));
 
-    // An author's tempo stays, with what the sound measures said.
     json::Value disagree = engine.call("asset.add", R"({"path": "music/stems/pads.wav",
         "description": "Pads.", "type": "music", "bpm": 100})");
     CHECK(compact(disagree["problems"]) == R"(["it measures 140 bpm, not the 100 bpm given"])");

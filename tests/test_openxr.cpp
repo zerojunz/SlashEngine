@@ -40,7 +40,6 @@ TEST_CASE("openxr: the default action map") {
     });
     REQUIRE(touch != map.profiles.end());
     CHECK(touch->extension.empty());
-    // x on the left hand, a on the right.
     const auto ax = std::ranges::find_if(touch->bindings, [](const xr::MapBinding& binding) {
         return binding.action == "ax_button";
     });
@@ -66,8 +65,6 @@ void set_env(const char* name, const std::string& value) {
 #endif
 }
 
-// A world with an XR origin, a head and two controllers, its OpenXR runtime the stand-in playing
-// the script.
 struct OpenXRRig {
     std::filesystem::path folder;
     world::ComponentRegistry components;
@@ -144,7 +141,7 @@ frame 6 /user/hand/right/input/aim/pose lost
 frame 9 exit
 )";
 
-} // namespace
+}
 
 TEST_CASE("openxr: a runtime's session runs, tracking the head and hands by the action map") {
     REQUIRE(xr::openxr_available());
@@ -162,7 +159,6 @@ TEST_CASE("openxr: a runtime's session runs, tracking the head and hands by the 
     CHECK(xr::find_tracker(*rig.world, "head") != nullptr);
     CHECK(xr::find_tracker(*rig.world, "left_hand")->hand == xr::Hand::Left);
 
-    // The session goes from ready to focused at the first tick, and frames are waited for.
     rig.step(4);
     CHECK(rig.saw("session_begun"));
     CHECK(rig.saw("session_focussed"));
@@ -183,7 +179,6 @@ TEST_CASE("openxr: a runtime's session runs, tracking the head and hands by the 
     REQUIRE(right->poses.contains("grip"));
     check_near(right->poses.at("grip").transform.origin, {0.2F, 1.1F, -0.25F});
 
-    // The head and each eye, 64 mm apart, each seeing further out than in.
     const std::vector<xr::View> views = xr::views(*rig.world);
     REQUIRE(views.size() == 2);
     check_near(views[0].transform.origin, {-0.032F, 1.7F, 0.0F});
@@ -195,18 +190,15 @@ TEST_CASE("openxr: a runtime's session runs, tracking the head and hands by the 
     REQUIRE(area.size() == 4);
     check_near(area[0], {-1.5F, 0.0F, -1.0F});
 
-    // Haptics reach the runtime by the action's binding on the tracker's hand.
     xr::trigger_haptic_pulse(*rig.world, rig.right, "haptic", 0.0, 0.5, 0.1, 0.0);
     CHECK(rig.log().find("haptic /user/hand/right/output/haptic 100000000 0 0.5") !=
           std::string::npos);
 
-    // A lost pose leaves the node where it was and says so.
     rig.events.clear();
     rig.step(3);
     CHECK(rig.saw("tracking_changed"));
     CHECK_FALSE(xr::has_tracking_data(*rig.world, rig.right));
 
-    // The runtime stops the session: it ends, and the instance is told to exit.
     rig.step(3);
     CHECK(rig.saw("session_stopping"));
     CHECK(rig.saw("instance_exiting"));
@@ -217,7 +209,6 @@ TEST_CASE("openxr: a runtime's session runs, tracking the head and hands by the 
     CHECK(log.find("instance 1.1 XR_EXT_local_floor XR_EXT_palm_pose XR_MND_headless") !=
           std::string::npos);
     CHECK(log.find("suggest /interaction_profiles/oculus/touch_controller") != std::string::npos);
-    // Profiles whose extension the runtime lacks are left out.
     CHECK(log.find("pico4") == std::string::npos);
     CHECK(log.find("end frame 4 layers 0") != std::string::npos);
     openxr->uninitialize(*rig.world);
@@ -238,7 +229,6 @@ TEST_CASE("openxr: local_floor is the stage's height under local where the runti
 
 TEST_CASE("openxr: runtimes that can't start a session say why") {
     {
-        // Without headless sessions, a session needs a render device to draw with.
         OpenXRRig rig("graphics", "extensions XR_EXT_palm_pose\n", {.enabled = true});
         const auto started = xr::use_openxr_interface(*rig.world);
         REQUIRE_FALSE(started.ok());
@@ -257,16 +247,10 @@ TEST_CASE("openxr: runtimes that can't start a session say why") {
 
 namespace {
 
-// Draws a world into the stand-in's headset with driver for three frames, as Game::draw_headset
-// does, and checks each eye's probed pixels, which the runtime logs, against what the device
-// drew there. Eyes are 64x64 pixels; an orange post 2 m ahead shows left of the left eye's
-// center and right of the right eye's, over a blue background. Its half-bright green tells a
-// copy that converts to sRGB a second time from one that doesn't.
 void draw_into_headset(const std::string& driver, const std::string& extensions,
                        const std::string& session, const std::string& format) {
     CAPTURE(driver);
     const std::string name = "drawing_" + driver;
-    // The assets outlive the world that uses them.
     asset::Assets assets{asset::folder_source("openxr_" + name)};
     OpenXRRig rig(name, "extensions " + extensions + R"( XR_EXT_palm_pose
 view_size 64 64
@@ -292,7 +276,6 @@ frame 0 head 0 1.7 0 0 0 0 1
                        "Surface3D": {"shading_mode": "unshaded",
                                               "albedo_color": [1, 0.5, 0, 1]}})");
 
-    // The runtime has its say in the device, then the session draws with it.
     const auto prepared = xr::prepare_openxr_device(*rig.world, driver);
     REQUIRE_MESSAGE(prepared.ok(), (prepared.ok() ? std::string() : prepared.error().message));
     CHECK(prepared.value().driver == driver);
@@ -317,7 +300,6 @@ frame 0 head 0 1.7 0 0 0 0 1
     CHECK_FALSE(info->headless);
     CHECK(info->graphics == driver);
     CHECK(openxr->render_target_size() == Vec2i{64, 64});
-    // What the device drew at each probe, in each eye.
     std::vector<std::string> expected;
     {
         canvas::CanvasRenderer renderer(*device.value(), assets);
@@ -360,14 +342,12 @@ frame 0 head 0 1.7 0 0 0 0 1
 
     const std::string log = rig.log();
     CHECK(log.find("create session " + session) != std::string::npos);
-    // The runtime's first format is one the device doesn't copy into; then sRGB RGBA.
     CHECK(log.find("swapchain 64x64 format " + format) != std::string::npos);
     CHECK(log.find("layers 1") != std::string::npos);
-    // The post is in each eye where that eye sees it, and the background around it, as drawn.
     REQUIRE(expected.size() == 4);
-    CHECK(expected[0].starts_with("eye 0 38 32 255 1")); // orange, half-bright green
-    CHECK(expected[1].ends_with(" 0 0 255 255"));        // left eye at 26: background
-    CHECK(expected[2].ends_with(" 0 0 255 255"));        // right eye at 38: background
+    CHECK(expected[0].starts_with("eye 0 38 32 255 1"));
+    CHECK(expected[1].ends_with(" 0 0 255 255"));
+    CHECK(expected[2].ends_with(" 0 0 255 255"));
     CHECK(expected[3].starts_with("eye 1 26 32 255 1"));
     for (const std::string& line : expected) {
         CHECK_MESSAGE(log.find(line + "\n") != std::string::npos, line);
@@ -376,17 +356,14 @@ frame 0 head 0 1.7 0 0 0 0 1
     CHECK(log.find("unreadable") == std::string::npos);
 }
 
-} // namespace
+}
 
 TEST_CASE("openxr: a game draws each eye into the runtime's swapchains") {
-    // Vulkan: the runtime makes the instance and the device.
     draw_into_headset("vulkan", "XR_KHR_vulkan_enable2", "vulkan", "43");
 #if defined(__linux__)
-    // OpenGL on EGL, where tests make their contexts.
     draw_into_headset("opengl", "XR_KHR_opengl_enable XR_MNDX_egl_enable", "egl", "35907");
 #endif
 #if defined(__APPLE__)
-    // Metal: the runtime names the MTLDevice, and the session takes its command queue.
     draw_into_headset("metal", "XR_KHR_metal_enable", "metal", "71");
 #endif
 }
@@ -423,7 +400,6 @@ TEST_CASE("openxr: xr.set switches a session between the test headset and the ru
         };
         REQUIRE(call("scene.open", R"({"path": "main.scene.json"})").ok);
 
-        // The switch is a command of its own.
         const command::Reply mixed = call("xr.set", R"({"interface": "openxr", "ipd": 0.06})");
         REQUIRE_FALSE(mixed.ok);
         CHECK(mixed.data.find("path")->as_string() == "/interface");
@@ -444,7 +420,6 @@ TEST_CASE("openxr: xr.set switches a session between the test headset and the ru
         CHECK(state.value.find("trackers")->find("right_hand")->find("profile")->as_string() ==
               "/interaction_profiles/oculus/touch_controller");
 
-        // Back to the test headset: the runtime's session and instance end.
         REQUIRE(call("xr.set", R"({"interface": "test"})").ok);
         const command::Reply back = call("xr.state", "{}");
         for (const json::Value& entry : back.value.find("interfaces")->as_array()) {
@@ -453,7 +428,6 @@ TEST_CASE("openxr: xr.set switches a session between the test headset and the ru
         }
     }
     {
-        // Closed before the folder goes: Windows won't remove a file that is open.
         std::ifstream file(root / "log.txt");
         std::stringstream log;
         log << file.rdbuf();
@@ -480,8 +454,6 @@ TEST_CASE("openxr: the runtime is found without an instance, and headless games 
         return game.value()->summary();
     };
 
-    // No runtime: a game with no window starts no headset, and says why there is none. (The
-    // loader keeps a runtime it finds loaded, so this comes first.)
     xr::set_openxr_runtime(std::filesystem::absolute(root / "no_runtime.json").string());
     const auto missing = xr::openxr_runtime_extensions();
     REQUIRE_FALSE(missing.ok());
@@ -491,7 +463,6 @@ TEST_CASE("openxr: the runtime is found without an instance, and headless games 
     CHECK_FALSE(summary.find("xr")->find("runtime")->as_bool());
     CHECK(summary.find("xr")->find("error")->as_string() == missing.error().message);
 
-    // The stand-in's extensions, and the loader's own.
     xr::set_openxr_runtime(SLASH_FAKE_OPENXR);
     const auto found = xr::openxr_runtime_extensions();
     REQUIRE_MESSAGE(found.ok(), (found.ok() ? std::string() : found.error().message));

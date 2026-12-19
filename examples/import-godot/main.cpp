@@ -1,16 +1,3 @@
-// Importing a Godot game: project.import converts a Godot 4 project into this one.
-//
-// godot/ holds "Coin Run", a small Godot 4 platformer as Godot saves it: project.godot, two
-// scenes (the level instances the player scene), a SpriteFrames resource, an AnimationPlayer, a
-// tile set, a theme, a bus layout, interactive music and three GDScript files. One call converts
-// it. Its scenes become .scene.json files beside the originals, its sprite frames .frames.json
-// files, its animation library a .anim.json file, its tile set a .tileset.json file, its theme a
-// .theme.json file, its buses a .bus_layout.json file, its music and a sound's loop .audio.json
-// files, its window, physics, rendering, GUI, audio and input settings project.json, and each
-// script a C++ skeleton and a storyboard task to port it, since SlashEngine games are plain C++
-// (examples/import-godot-scripts ports one). The report lists what didn't convert, and why. Games
-// ship PNG and sound files made in other tools; this example makes its textures and sounds in code,
-// so the repository holds no images or sounds.
 
 #include "slash/audio/audio.hpp"
 #include "slash/command/builtin.hpp"
@@ -41,7 +28,6 @@ namespace json = slash::json;
 namespace render = slash::render;
 namespace world = slash::world;
 
-// Writes an opaque texture in one color.
 void write_texture(const std::string& path, std::uint32_t width, std::uint32_t height,
                    std::array<std::uint8_t, 3> color) {
     render::Image image{.width = width, .height = height, .pixels = {}};
@@ -58,7 +44,6 @@ void write_texture(const std::string& path, std::uint32_t width, std::uint32_t h
     }
 }
 
-// Writes a second of a square wave, made without libm so it is the same everywhere.
 void write_sound(const std::string& path, int hz, float amplitude) {
     constexpr int kRate = 44100;
     std::vector<audio::Frame> frames(kRate);
@@ -79,8 +64,6 @@ void print_file(const std::string& path) {
 struct Agent {
     world::ComponentRegistry components;
     command::Registry commands;
-    // The game's own C++ code. Until it is built, the components of the skeletons the import
-    // writes are stand-ins that keep the values scenes give them.
     slash::gameplay::Host code{components, slash::gameplay::library_path(".")};
     std::unique_ptr<command::Session> session;
 
@@ -94,7 +77,6 @@ struct Agent {
         session = std::make_unique<command::Session>(components, commands, options);
     }
 
-    // Prints the call as an agent would make it, then the reply.
     void call(std::string_view name, std::string_view params) const {
         const json::Value value = json::parse(params).value();
         std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -105,7 +87,7 @@ struct Agent {
     }
 };
 
-} // namespace
+}
 
 int main() {
     if (!slash::platform::create_directories("godot/art").ok()) {
@@ -121,13 +103,9 @@ int main() {
     write_sound("godot/audio/chase.wav", 330, 0.5F);
 
     const Agent agent;
-    // A dry run first: what the import would write, writing nothing.
     agent.call("project.import", R"({"source": "godot", "dry_run": true})");
     agent.call("project.import", R"({"source": "godot"})");
 
-    // The level, the player's sprite frames, the coin's animations, the platforms' tile set, the
-    // theme, the buses, the music, the loop calm.wav's import settings give it and the project's
-    // settings.
     print_file("godot/main.scene.json");
     print_file("godot/player_frames.frames.json");
     print_file("godot/main_animation_library_coin.anim.json");
@@ -138,7 +116,6 @@ int main() {
     print_file("godot/audio/calm.wav.audio.json");
     print_file("project.json");
 
-    // The converted level opens and runs; the coin spins and bobs, and glints each loop.
     agent.call("scene.open", R"({"path": "godot/main.scene.json"})");
     agent.call("events.subscribe", R"({"kinds": ["glint"]})");
     agent.call("step", R"({"ticks": 25})");

@@ -1,4 +1,3 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/procedural/noise.hpp"
 
 #include "json_fields.hpp"
@@ -11,7 +10,6 @@
 
 namespace slash::procedural {
 
-// Two of FastNoiseLite's objects: one for the noise and one for the domain warp.
 struct Noise::Impl {
     FastNoiseLite noise;
     FastNoiseLite warp;
@@ -61,7 +59,6 @@ constexpr std::array<EnumName<DomainWarpFractal>, 3> kWarpFractals{{
     {DomainWarpFractal::Independent, "independent"},
 }};
 
-// The domain warp fractal type as FastNoiseLite's enum.
 FastNoiseLite::FractalType warp_fractal(DomainWarpFractal type) {
     switch (type) {
     case DomainWarpFractal::Progressive:
@@ -74,7 +71,6 @@ FastNoiseLite::FractalType warp_fractal(DomainWarpFractal type) {
     return FastNoiseLite::FractalType_None;
 }
 
-// FastNoiseLite's objects set up from the settings.
 void configure(FastNoiseLite& noise, FastNoiseLite& warp, const NoiseSettings& s) {
     noise.SetNoiseType(static_cast<FastNoiseLite::NoiseType>(s.noise_type));
     noise.SetSeed(s.seed);
@@ -101,7 +97,7 @@ void configure(FastNoiseLite& noise, FastNoiseLite& warp, const NoiseSettings& s
     warp.SetFractalGain(s.domain_warp_fractal_gain);
 }
 
-} // namespace
+}
 
 Noise::Noise() : Noise(NoiseSettings{}) {}
 
@@ -124,8 +120,6 @@ Noise::Noise(Noise&&) noexcept = default;
 Noise& Noise::operator=(Noise&&) noexcept = default;
 Noise::~Noise() = default;
 
-// The 1D noise: the offset added, warped in x alone, then 2D noise at y 0, which adds the offset
-// and warps again. FastNoiseLite::get_noise_1d does both twice, so this does too.
 float Noise::get_noise_1d(float x) const {
     x += settings_.offset.x;
     if (settings_.domain_warp_enabled) {
@@ -310,4 +304,4 @@ json::Value noise_to_json(const NoiseSettings& s) {
     return out;
 }
 
-} // namespace slash::procedural
+}

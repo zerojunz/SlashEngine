@@ -1,7 +1,3 @@
-// The graphics extensions OpenXR sessions draw with (Vulkan, D3D12 and OpenGL): each function
-// names the reference function it follows.
-// Metal's follows the extension's specification in the same shape.
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "openxr_graphics.hpp"
 
 #include <vulkan/vulkan_core.h>
@@ -9,18 +5,14 @@
 #if defined(_WIN32)
 #include <d3d12.h>
 #define XR_USE_GRAPHICS_API_D3D12
-#if !defined(XR_USE_PLATFORM_WIN32) // the loader's target defines it for what links it
+#if !defined(XR_USE_PLATFORM_WIN32)
 #define XR_USE_PLATFORM_WIN32
 #endif
 #elif defined(__ANDROID__)
-// Android is Linux too, so it comes first. The loader's build defines XR_USE_PLATFORM_ANDROID,
-// whose declarations name JNI's types.
 #include <EGL/egl.h>
 #include <jni.h>
 #define XR_USE_GRAPHICS_API_OPENGL_ES
 #elif defined(__linux__)
-// EGL's types, from the headers SDL carries, without X11's; and the few of Xlib and GLX the Xlib
-// binding names, as handles of their size, so building needs neither's headers.
 #define EGL_NO_X11
 #include <EGL/egl.h>
 struct XlibDisplay;
@@ -52,7 +44,6 @@ T made(XrStructureType type) {
     return value;
 }
 
-// An instance function of the extension, or null.
 template <typename F>
 F instance_call(XrInstance instance, const char* name) {
     PFN_xrVoidFunction function = nullptr;
@@ -67,7 +58,6 @@ Error failed(const std::string& what, XrResult result) {
                       "OpenXR: " + what + " [XrResult " + std::to_string(result) + "]");
 }
 
-// The images of a swapchain, each turned into the pointer the device takes.
 template <typename Image, typename ToPointer>
 Result<std::vector<void*>> enumerate_images(XrSwapchain swapchain, XrStructureType type,
                                             ToPointer to_pointer) {
@@ -91,10 +81,9 @@ Result<std::vector<void*>> enumerate_images(XrSwapchain swapchain, XrStructureTy
 }
 
 #if defined(_WIN32) || defined(__linux__) || defined(__ANDROID__)
-// The formats of the two OpenGL drivers.
 std::vector<std::int64_t> gl_formats() {
-    constexpr std::int64_t kSrgb8Alpha8 = 0x8C43; // GL_SRGB8_ALPHA8
-    constexpr std::int64_t kRgba8 = 0x8058;       // GL_RGBA8
+    constexpr std::int64_t kSrgb8Alpha8 = 0x8C43;
+    constexpr std::int64_t kRgba8 = 0x8058;
     return {kSrgb8Alpha8, kRgba8};
 }
 #endif
@@ -106,7 +95,6 @@ public:
     }
     [[nodiscard]] std::string_view driver() const override { return "vulkan"; }
 
-    // OpenXRVulkanExtension::check_graphics_api_support, and the VulkanHooks it installs.
     Result<void> prepare(XrInstance instance, XrSystemId system,
                          render::XrDeviceHooks& hooks) override {
         instance_ = instance;
@@ -129,7 +117,6 @@ public:
         if (const XrResult result = requirements(instance, system, &needed); XR_FAILED(result)) {
             return failed("the runtime's Vulkan requirements couldn't be read", result);
         }
-        // SDL makes a Vulkan 1.0 instance at least, which every runtime takes.
         hooks.create_vulkan_instance = [this](const void* info, void* procs, void** made_instance) {
             auto create =
                 made<XrVulkanInstanceCreateInfoKHR>(XR_TYPE_VULKAN_INSTANCE_CREATE_INFO_KHR);
@@ -168,9 +155,8 @@ public:
         return {};
     }
 
-    // OpenXRVulkanExtension::set_session_create_and_get_next_pointer.
     Result<const void*> binding(const render::NativeDevice& device,
-                                const std::set<std::string, std::less<>>& /*enabled*/) override {
+                                const std::set<std::string, std::less<>>& ) override {
         binding_ = made<XrGraphicsBindingVulkan2KHR>(XR_TYPE_GRAPHICS_BINDING_VULKAN2_KHR);
         binding_.instance = static_cast<VkInstance>(device.instance);
         binding_.physicalDevice = static_cast<VkPhysicalDevice>(device.physical_device);
@@ -184,12 +170,10 @@ public:
         return {VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM};
     }
 
-    // OpenXRVulkanExtension::get_swapchain_image_data.
     Result<std::vector<void*>> images(XrSwapchain swapchain) override {
         return enumerate_images<XrSwapchainImageVulkan2KHR>(
             swapchain, XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR,
             [](const XrSwapchainImageVulkan2KHR& image) {
-                // A pointer on 64-bit machines, a 64-bit number on others.
                 return reinterpret_cast<void*>(image.image); // NOLINT(*-reinterpret-cast)
             });
     }
@@ -212,7 +196,6 @@ public:
     }
     [[nodiscard]] std::string_view driver() const override { return "d3d12"; }
 
-    // OpenXRD3D12Extension::check_graphics_api_support: the adapter the headset is on.
     Result<void> prepare(XrInstance instance, XrSystemId system,
                          render::XrDeviceHooks& hooks) override {
         const auto requirements = instance_call<PFN_xrGetD3D12GraphicsRequirementsKHR>(
@@ -225,19 +208,18 @@ public:
         if (const XrResult result = requirements(instance, system, &needed); XR_FAILED(result)) {
             return failed("the runtime's Direct3D 12 requirements couldn't be read", result);
         }
-        // SDL makes its device at feature level 11_0, which every runtime takes.
         hooks.d3d12_adapter = static_cast<std::int64_t>(
             (static_cast<std::uint64_t>(static_cast<std::uint32_t>(needed.adapterLuid.HighPart))
              << 32U) |
             needed.adapterLuid.LowPart);
         if (hooks.d3d12_adapter == 0) {
-            hooks.d3d12_adapter = 1; // a LUID of 0 would ask for SDL's choice
+            hooks.d3d12_adapter = 1;
         }
         return {};
     }
 
     Result<const void*> binding(const render::NativeDevice& device,
-                                const std::set<std::string, std::less<>>& /*enabled*/) override {
+                                const std::set<std::string, std::less<>>& ) override {
         binding_ = made<XrGraphicsBindingD3D12KHR>(XR_TYPE_GRAPHICS_BINDING_D3D12_KHR);
         binding_.device = static_cast<ID3D12Device*>(device.device);
         binding_.queue = static_cast<ID3D12CommandQueue*>(device.queue);
@@ -248,7 +230,6 @@ public:
         return {DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_UNORM};
     }
 
-    // OpenXRD3D12Extension::get_swapchain_image_data.
     Result<std::vector<void*>> images(XrSwapchain swapchain) override {
         return enumerate_images<XrSwapchainImageD3D12KHR>(
             swapchain, XR_TYPE_SWAPCHAIN_IMAGE_D3D12_KHR,
@@ -276,10 +257,8 @@ public:
     }
     [[nodiscard]] std::string_view driver() const override { return "opengl"; }
 
-    // OpenXROpenGLExtension::check_graphics_api_support: the runtime's OpenGL versions, which
-    // OpenXR asks for before a session. The device's context is OpenGL 3.3 core or later.
     Result<void> prepare(XrInstance instance, XrSystemId system,
-                         render::XrDeviceHooks& /*hooks*/) override {
+                         render::XrDeviceHooks& ) override {
         const auto requirements = instance_call<PFN_xrGetOpenGLGraphicsRequirementsKHR>(
             instance, "xrGetOpenGLGraphicsRequirementsKHR");
         if (requirements == nullptr) {
@@ -298,8 +277,6 @@ public:
         return {};
     }
 
-    // OpenXROpenGLExtension::set_session_create_and_get_next_pointer, by the window system the
-    // context is on.
     Result<const void*>
     binding(const render::NativeDevice& device,
             [[maybe_unused]] const std::set<std::string, std::less<>>& enabled) override {
@@ -343,12 +320,10 @@ public:
 
     [[nodiscard]] std::vector<std::int64_t> formats() const override { return gl_formats(); }
 
-    // OpenXROpenGLExtension::get_swapchain_image_data.
     Result<std::vector<void*>> images(XrSwapchain swapchain) override {
         return enumerate_images<XrSwapchainImageOpenGLKHR>(
             swapchain, XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_KHR,
             [](const XrSwapchainImageOpenGLKHR& image) {
-                // A texture's name, carried as native images are.
                 return reinterpret_cast<void*>( // NOLINT(performance-no-int-to-ptr)
                     std::uintptr_t{image.image});
             });
@@ -375,10 +350,8 @@ public:
     }
     [[nodiscard]] std::string_view driver() const override { return "opengl_es"; }
 
-    // OpenXROpenGLExtension::check_graphics_api_support under ANDROID_ENABLED: the runtime's
-    // OpenGL ES versions. The device's context is OpenGL ES 3.0 or later.
     Result<void> prepare(XrInstance instance, XrSystemId system,
-                         render::XrDeviceHooks& /*hooks*/) override {
+                         render::XrDeviceHooks& ) override {
         const auto requirements = instance_call<PFN_xrGetOpenGLESGraphicsRequirementsKHR>(
             instance, "xrGetOpenGLESGraphicsRequirementsKHR");
         if (requirements == nullptr) {
@@ -397,10 +370,8 @@ public:
         return {};
     }
 
-    // OpenXROpenGLExtension::set_session_create_and_get_next_pointer under ANDROID_ENABLED: the
-    // context's EGL display, config and context.
     Result<const void*> binding(const render::NativeDevice& device,
-                                const std::set<std::string, std::less<>>& /*enabled*/) override {
+                                const std::set<std::string, std::less<>>& ) override {
         if (device.gl != render::NativeDevice::GlSystem::Egl) {
             return make_error(ErrorCode::PlatformFailure,
                               "OpenXR: the OpenGL ES context isn't EGL's");
@@ -415,12 +386,10 @@ public:
 
     [[nodiscard]] std::vector<std::int64_t> formats() const override { return gl_formats(); }
 
-    // OpenXROpenGLExtension::get_swapchain_image_data under ANDROID_ENABLED.
     Result<std::vector<void*>> images(XrSwapchain swapchain) override {
         return enumerate_images<XrSwapchainImageOpenGLESKHR>(
             swapchain, XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR,
             [](const XrSwapchainImageOpenGLESKHR& image) {
-                // A texture's name, carried as native images are.
                 return reinterpret_cast<void*>( // NOLINT(performance-no-int-to-ptr)
                     std::uintptr_t{image.image});
             });
@@ -433,8 +402,6 @@ private:
 #endif
 
 #if defined(__APPLE__)
-// XR_KHR_metal_enable, written like the other graphics extensions: the runtime names the
-// MTLDevice, the session takes the device's command queue, and swapchains are MTLTextures.
 class Metal final : public OpenXRGraphics {
 public:
     [[nodiscard]] std::string_view extension() const override {
@@ -442,7 +409,6 @@ public:
     }
     [[nodiscard]] std::string_view driver() const override { return "metal"; }
 
-    // The device the runtime draws with, which SDL then makes its own.
     Result<void> prepare(XrInstance instance, XrSystemId system,
                          render::XrDeviceHooks& hooks) override {
         const auto requirements = instance_call<PFN_xrGetMetalGraphicsRequirementsKHR>(
@@ -463,15 +429,15 @@ public:
     }
 
     Result<const void*> binding(const render::NativeDevice& device,
-                                const std::set<std::string, std::less<>>& /*enabled*/) override {
+                                const std::set<std::string, std::less<>>& ) override {
         binding_ = made<XrGraphicsBindingMetalKHR>(XR_TYPE_GRAPHICS_BINDING_METAL_KHR);
         binding_.commandQueue = device.queue;
         return static_cast<const void*>(&binding_);
     }
 
     [[nodiscard]] std::vector<std::int64_t> formats() const override {
-        constexpr std::int64_t kRgba8UnormSrgb = 71; // MTLPixelFormatRGBA8Unorm_sRGB
-        constexpr std::int64_t kRgba8Unorm = 70;     // MTLPixelFormatRGBA8Unorm
+        constexpr std::int64_t kRgba8UnormSrgb = 71;
+        constexpr std::int64_t kRgba8Unorm = 70;
         return {kRgba8UnormSrgb, kRgba8Unorm};
     }
 
@@ -487,7 +453,7 @@ private:
 };
 #endif
 
-} // namespace
+}
 
 std::unique_ptr<OpenXRGraphics> make_metal_graphics() {
 #if defined(__APPLE__)
@@ -525,4 +491,4 @@ std::unique_ptr<OpenXRGraphics> make_d3d12_graphics() {
 #endif
 }
 
-} // namespace slash::xr::detail
+}

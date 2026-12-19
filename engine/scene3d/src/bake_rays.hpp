@@ -1,10 +1,5 @@
-// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #pragma once
 
-// What scene3d's CPU bakes share with the GPU's bake shader (engine/render/shaders/
-// lightmap_light.comp): GLSL's vector math, its random numbers and ray directions, the bounding
-// volume hierarchy whose nearest hits the shader's ray queries match, and rasterizing into texels
-// as GPUs do. The lightmapper (lightmapper.cpp) and the mesh map baker (mesh_maps.cpp) use them.
 
 #include "slash/core/jobs.hpp"
 #include "slash/core/math.hpp"
@@ -21,9 +16,8 @@
 
 namespace slash::scene3d::bake {
 
-inline constexpr float kPi = std::numbers::pi_v<float>; // as lm_compute.glsl's PI
+inline constexpr float kPi = std::numbers::pi_v<float>;
 
-// ---- Vectors, as GLSL's
 
 inline float dot(Vec3 a, Vec3 b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
@@ -37,13 +31,11 @@ inline float length(Vec3 v) {
     return std::sqrt(dot(v, v));
 }
 
-// A unit vector; the zero vector stays zero, where GLSL's would be NaN.
 inline Vec3 normalize(Vec3 v) {
     const float l = length(v);
     return l > 0.0F ? Vec3{v.x / l, v.y / l, v.z / l} : Vec3{};
 }
 
-// ---- Random numbers, as lm_compute.glsl's
 
 // https://www.reedbeta.com/blog/hash-functions-for-gpu-rendering/
 inline std::uint32_t hash(std::uint32_t value) {
@@ -56,7 +48,6 @@ inline std::uint32_t random_seed(std::uint32_t x, std::uint32_t y, std::uint32_t
     return hash(x ^ hash(y ^ hash(z)));
 }
 
-// From 0 to 1.
 inline float randomize(std::uint32_t& value) {
     value = hash(value);
     return static_cast<float>(value) / 4294967296.0F;
@@ -71,7 +62,7 @@ inline Vec3 hemisphere_cosine_weighted_direction(std::uint32_t& noise) {
 
 inline Vec3 sphere_uniform_direction(std::uint32_t& noise) {
     const float theta = 2.0F * kPi * randomize(noise);
-    const float z = 1.0F - (2.0F * randomize(noise)); // cos(phi), phi = acos(z)
+    const float z = 1.0F - (2.0F * randomize(noise));
     const float sin_phi = std::sqrt(std::max(0.0F, (1.0F - z) * (1.0F + z)));
     const Vec2 cs = slash::cos_sin(theta);
     return {sin_phi * cs.x, sin_phi * cs.y, z};
@@ -85,12 +76,11 @@ inline Vec3 ray_dir_from_normal(Vec3 normal, std::uint32_t& noise) {
     return (tangent * h.x) + (bitangent * h.y) + (normal * h.z);
 }
 
-// ---- The scene
 
 struct Vertex {
     Vec3 position;
     Vec3 normal;
-    std::array<float, 2> uv{}; // in the atlas, from 0 to 1
+    std::array<float, 2> uv{};
 };
 
 struct Triangle {
@@ -103,7 +93,6 @@ struct Triangle {
 
 enum class Hit : std::uint8_t { Miss, Front, Back };
 
-// The nearest triangle a ray hits, as lm_compute.glsl's trace_ray finds it in its grid.
 class Bvh {
 public:
     Bvh(const std::vector<Vertex>& vertices, const std::vector<Triangle>& triangles)
@@ -127,9 +116,6 @@ public:
         Vec3 barycentric;
     };
 
-    // The nearest hit from from toward to, no nearer than bias: a front face's distance less the
-    // bias, so it wins over a back face in its plane, and its side as the triangle's cull mode
-    // makes it.
     [[nodiscard]] Result trace(Vec3 from, Vec3 to, float bias) const {
         Result out;
         if (nodes_.empty()) {
@@ -148,7 +134,6 @@ public:
                 continue;
             }
             if (node.count == 0) {
-                // The nearer child last, so it comes off the stack first.
                 const std::uint32_t left = node.first;
                 const std::uint32_t right = node.first + 1;
                 const bool right_first = axis_of(dir, node.axis) < 0.0F;
@@ -167,8 +152,8 @@ private:
     struct Node {
         Vec3 min;
         Vec3 max;
-        std::uint32_t first = 0; // a leaf's first triangle in order_, or an inner node's children
-        std::uint32_t count = 0; // a leaf's triangles; 0 for an inner node
+        std::uint32_t first = 0;
+        std::uint32_t count = 0;
         int axis = 0;
     };
 
@@ -207,7 +192,6 @@ private:
         return true;
     }
 
-    // Builds the subtree of order_[begin, end) into the node at slot, its children after it.
     void build(std::uint32_t slot, std::uint32_t begin, std::uint32_t end) {
         Vec3 lo{1e30F, 1e30F, 1e30F};
         Vec3 hi{-1e30F, -1e30F, -1e30F};
@@ -233,7 +217,6 @@ private:
         if (extent.x >= extent.y && extent.x >= extent.z) {
             axis = 0;
         }
-        // Ordered by centroid, then index: one order on every platform.
         std::sort(order_.begin() + begin, order_.begin() + end,
                   [&](std::uint32_t a, std::uint32_t b) {
                       const float ca = axis_of(centroid((*triangles_)[a]), axis);
@@ -251,7 +234,6 @@ private:
 
     static Vec3 centroid(const Triangle& t) { return (t.min + t.max) * 0.5F; }
 
-    // lm_compute.glsl's ray_hits_triangle and the rest of trace_ray's test of one triangle.
     void test(std::uint32_t index, Vec3 from, Vec3 dir, float max_distance, float bias, float& best,
               Result& out) const {
         const Triangle& triangle = (*triangles_)[index];
@@ -273,7 +255,6 @@ private:
         barycentric.z = dot(i, e0);
         barycentric.x = 1.0F - (barycentric.z + barycentric.y);
         float distance = dot(triangle_normal, e2);
-        // As lm_compute.glsl tests it, so a NaN distance misses too.
         const bool inside = distance > bias && distance < max_distance && barycentric.x >= 0.0F &&
                             barycentric.y >= 0.0F && barycentric.z >= 0.0F;
         if (!inside) {
@@ -316,7 +297,6 @@ inline void for_each(jobs::Pool* pool, std::size_t count,
     }
 }
 
-// ---- Rasterizing, as the GPU does ----
 
 struct Point2 {
     float x = 0.0F;
@@ -331,14 +311,10 @@ inline Point2 minus(Point2 a, Point2 b) {
     return {a.x - b.x, a.y - b.y};
 }
 
-// Whether a texel center exactly on an edge belongs to the triangle: one of the two triangles
-// sharing an edge takes it, as GPUs' top-left rule makes sure.
 inline bool owns_edge(Point2 edge) {
     return edge.y < 0.0F || (edge.y == 0.0F && edge.x > 0.0F);
 }
 
-// Calls fill(x, y, barycentrics) for each texel of a width by height grid whose center is inside
-// the triangle s, given in texels.
 template <typename F>
 void fill_triangle(const std::array<Point2, 3>& s, int width, int height, F&& fill) {
     const float area = cross2(minus(s[1], s[0]), minus(s[2], s[0]));
@@ -354,7 +330,6 @@ void fill_triangle(const std::array<Point2, 3>& s, int width, int height, F&& fi
     const int x1 = std::min(width - 1, static_cast<int>(std::floor(hi_x - 0.5F)));
     const int y0 = std::max(0, static_cast<int>(std::ceil(lo_y - 0.5F)));
     const int y1 = std::min(height - 1, static_cast<int>(std::floor(hi_y - 0.5F)));
-    // The edge opposite each corner, turned the way the triangle winds.
     std::array<Point2, 3> edges{minus(s[2], s[1]), minus(s[0], s[2]), minus(s[1], s[0])};
     for (Point2& e : edges) {
         e = {e.x * sign, e.y * sign};
@@ -377,8 +352,6 @@ void fill_triangle(const std::array<Point2, 3>& s, int width, int height, F&& fi
     }
 }
 
-// Calls plot(x, y, t) for each texel a line from a to b (in texels) crosses along its longer
-// axis, t of the way from a, as GPUs draw lines.
 template <typename F>
 void draw_line(Point2 a, Point2 b, int width, int height, F&& plot) {
     const float dx = b.x - a.x;
@@ -411,4 +384,4 @@ inline Vec3 lerp_barycentric(Vec3 a, Vec3 b, float t) {
     return a + ((b - a) * t);
 }
 
-} // namespace slash::scene3d::bake
+}

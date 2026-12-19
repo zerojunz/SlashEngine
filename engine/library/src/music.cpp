@@ -17,9 +17,7 @@ namespace {
 
 constexpr std::array<std::string_view, 12> kPitchNames{"C",  "C#", "D",  "Eb", "E",  "F",
                                                        "F#", "G",  "Ab", "A",  "Bb", "B"};
-// Tempos within 3% of each other, or of twice or half, are the same beat counted differently.
 constexpr double kTempoTolerance = 0.03;
-// Beats within a tenth of a whole number fill the sound, as music made to loop does.
 constexpr double kWholeBeat = 0.1;
 
 double rounded(double value, double places) {
@@ -41,13 +39,10 @@ bool same_tempo(double a, double b, double ratio) {
     return std::abs((a / b) - ratio) <= kTempoTolerance * ratio;
 }
 
-// Whether two tempos are the same beat, or one counts it twice as often.
 bool related_tempo(double a, double b) {
     return same_tempo(a, b, 1.0) || same_tempo(a, b, 2.0) || same_tempo(a, b, 0.5);
 }
 
-// Whether two keys share their notes: the same key, or its relative major or minor, which a
-// measure often names instead.
 bool related_key(Key a, Key b) {
     if (a.minor == b.minor) {
         return a.tonic == b.tonic;
@@ -57,7 +52,7 @@ bool related_key(Key a, Key b) {
     return (major.tonic + 9) % 12 == minor.tonic;
 }
 
-} // namespace
+}
 
 std::optional<Key> parse_key(std::string_view text) {
     while (!text.empty() && text.front() == ' ') {
@@ -69,7 +64,7 @@ std::optional<Key> parse_key(std::string_view text) {
     if (text.empty()) {
         return std::nullopt;
     }
-    constexpr std::array<int, 7> kNatural{9, 11, 0, 2, 4, 5, 7}; // A to G
+    constexpr std::array<int, 7> kNatural{9, 11, 0, 2, 4, 5, 7};
     const char letter = text.front();
     const char upper =
         letter >= 'a' && letter <= 'g' ? static_cast<char>(letter - 'a' + 'A') : letter;
@@ -180,4 +175,4 @@ Result<std::vector<std::string>> describe_music(std::string_view data, std::stri
     return notes;
 }
 
-} // namespace slash::library
+}
