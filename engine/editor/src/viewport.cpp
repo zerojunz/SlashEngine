@@ -171,7 +171,6 @@ void Editor::set_tool(Tool tool) {
     sync_overlay();
 }
 
-
 void Editor::wake_camera() {
     if (camera_.active) {
         return;
@@ -253,7 +252,6 @@ void Editor::zoom_at(Vec2 point, float steps) {
     camera_.distance =
         static_cast<float>(std::clamp(camera_.distance / std::pow(kZoomStep, steps), 0.05, 1.0e5));
 }
-
 
 void Editor::frame_drawn(const canvas::FrameContents& contents, asset::Assets& assets) {
     const world::World& game = session_->world();
@@ -510,7 +508,6 @@ void Editor::sync_overlay() {
         }
     }
 }
-
 
 bool Editor::handle_viewport(const input::Event& event) {
     using input::EventType;

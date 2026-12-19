@@ -405,7 +405,6 @@ Result<json::Object> load_entries(Session& session) {
     return std::move(loaded.value().entries);
 }
 
-
 Reply style_mark(Session& session, const json::Value& params) {
     const std::string name = string_at(params, "name");
     const std::string id = std::string(kKind) + name;
@@ -546,7 +545,6 @@ Reply style_mark(Session& session, const json::Value& params) {
     result["fingerprint"] = storyboard::to_json(fingerprint);
     return Reply::success(std::move(result));
 }
-
 
 void flatten(const json::Value& value, const std::string& at,
              std::map<std::string, std::string>& out) {

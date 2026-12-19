@@ -237,7 +237,6 @@ std::vector<std::shared_ptr<const SourceFile>> read_project(const std::string& r
     return files;
 }
 
-
 bool is_stop_word(std::string_view word) {
     static const std::set<std::string_view> kStopWords = {
         "a",    "an",   "and",  "are",   "as",    "at",   "be",   "by",   "can",  "do",
@@ -310,7 +309,6 @@ std::string lower(std::string_view text) {
                            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return out;
 }
-
 
 struct Entry {
     std::string name;
@@ -584,7 +582,6 @@ private:
     double entries_;
 };
 
-
 class Includes {
 public:
     Includes(const std::vector<std::shared_ptr<const SourceFile>>& headers,
@@ -777,7 +774,6 @@ json::Array examples_of(const Entry& entry, const std::vector<const SourceFile*>
     }
     return out;
 }
-
 
 json::Value result_of(const Entry& entry, json::Array examples) {
     json::Value out;

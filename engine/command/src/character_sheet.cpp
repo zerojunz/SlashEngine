@@ -157,7 +157,6 @@ int stamp_height(Sheet& s, float size) {
     return drawn ? drawn.value().height : to_int(std::ceil(size * 1.5F));
 }
 
-
 Result<render::Image> body_3d(Sheet& s, float turn, sheet::Rect cell) {
     const Vec2 viewport = frame_for(cell, s.body_aspect);
     return portrait::draw(
@@ -213,7 +212,6 @@ Result<render::Image> head_2d(Sheet& s, const Shapes& shapes, int side) {
         },
         viewport);
 }
-
 
 Result<void> draw_title(Sheet& s, std::string_view name, const world::CharacterRecipe& recipe,
                         sheet::Rect row) {

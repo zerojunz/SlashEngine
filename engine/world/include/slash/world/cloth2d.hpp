@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include "slash/core/math.hpp"
 #include "slash/world/components.hpp"
 #include "slash/world/tree2d.hpp"

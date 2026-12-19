@@ -85,7 +85,6 @@ std::string field(std::string_view name) {
     return std::string(kField) + "/" + std::string(name);
 }
 
-
 struct Sources {
     std::shared_ptr<const render::Gray16> heights;
     std::shared_ptr<const render::Image> splat;
@@ -506,7 +505,6 @@ std::vector<float> erode(const std::vector<float>& heights, int resolution,
     return out;
 }
 
-
 float brush_value(const BrushDab& dab, int x, int z) {
     const float dx = static_cast<float>(x) - dab.center.x;
     const float dz = static_cast<float>(z) - dab.center.y;
@@ -532,7 +530,6 @@ float from_byte(std::uint8_t v) {
 }
 
 }
-
 
 void add_heightmap_type(asset::Assets& assets) {
     assets.add_type<render::Gray16>(
@@ -1057,7 +1054,6 @@ std::vector<Problem> check_terrains(const world::World& world) {
     }
     return problems;
 }
-
 
 std::vector<float> generate_heights(const TerrainNoise& noise, int resolution,
                                     const std::vector<float>* additive) {

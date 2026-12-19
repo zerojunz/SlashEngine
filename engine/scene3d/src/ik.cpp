@@ -31,7 +31,6 @@ namespace {
 constexpr float kCmpEpsilon = 0.00001F;
 constexpr double kPi = std::numbers::pi;
 
-
 float dot(Vec3 a, Vec3 b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
 }
@@ -98,7 +97,6 @@ Vec3 any_perpendicular(Vec3 v) {
 
 using detail::acos_of;
 
-
 float length_squared(const Quat& q) {
     return (q.x * q.x) + (q.y * q.y) + (q.z * q.z) + (q.w * q.w);
 }
@@ -157,7 +155,6 @@ Quat basis_rotation(Vec3 x, Vec3 y, Vec3 z) {
 Vec3 basis_xform_inv(const world::Affine3D& basis, Vec3 v) {
     return {dot(basis.x, v), dot(basis.y, v), dot(basis.z, v)};
 }
-
 
 Vec3 limit_length(Vec3 origin, Vec3 destination, float length) {
     return origin + (normalized(destination - origin) * length);
@@ -277,7 +274,6 @@ constexpr std::array<std::string_view, 12> kTransitions{"linear", "sine",   "qui
                                                         "circ",   "bounce", "back",    "spring"};
 constexpr std::array<std::string_view, 4> kEases{"in", "out", "in_out", "out_in"};
 
-
 class Bones {
 public:
     Bones(const Model& model, std::vector<NodePose>& pose) : model_(&model), pose_(&pose) {}
@@ -362,7 +358,6 @@ struct SolverInfo {
     float length = 0.0F;
     bool made = false;
 };
-
 
 struct TwoBone {
     const world::TwoBoneIKSetting* setting = nullptr;
@@ -574,7 +569,6 @@ bool descends(const Bones& bones, int bone, int ancestor) {
     }
     return false;
 }
-
 
 enum class Solver : std::uint8_t { Fabrik, Ccd, Jacobian };
 
@@ -996,7 +990,6 @@ std::vector<int> chain_joints(const Bones& bones, int root, int end) {
     std::ranges::reverse(out);
     return out;
 }
-
 
 enum class Kind : std::uint8_t { TwoBone, Fabrik, Ccd, Jacobian, CopyTransform, LookAt, Simulator };
 constexpr std::array<std::string_view, 7> kKindNames{

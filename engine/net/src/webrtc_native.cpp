@@ -150,7 +150,6 @@ bool start_enet() {
     return initialized;
 }
 
-
 class NativeConnection;
 
 std::recursive_mutex& sctp_mutex() {
@@ -190,7 +189,6 @@ void tick_sctp() {
         usrsctp_handle_timers(static_cast<std::uint32_t>(elapsed));
     }
 }
-
 
 class NativeConnection final : public WebRtcPeerConnection::Impl, public DataChannelBackend {
 public:
@@ -615,7 +613,6 @@ private:
         return initialize({});
     }
 
-
     std::uint64_t random64() {
         std::array<unsigned char, 8> bytes{};
         (void)mbedtls_ctr_drbg_random(&random_, bytes.data(), bytes.size());
@@ -677,7 +674,6 @@ private:
         sdp += "a=max-message-size:" + std::to_string(kMaxDataChannelMessage) + "\r\n";
         return sdp;
     }
-
 
     void add_stun_server(std::string_view url) {
         if (!starts_with(url, "stun:")) {
@@ -798,7 +794,6 @@ private:
         return nullptr;
     }
 
-
     void send_to(const stun::Address& address, std::span<const std::uint8_t> bytes) {
         if (socket_ == ENET_SOCKET_NULL) {
             return;
@@ -841,7 +836,6 @@ private:
             }
         }
     }
-
 
     [[nodiscard]] std::uint32_t local_priority() const {
         return candidate_priority(kTypePeerReflexive, 65535);
@@ -1087,7 +1081,6 @@ private:
         }
     }
 
-
     static int dtls_send(void* context, const unsigned char* bytes, std::size_t size) {
         auto* self = static_cast<NativeConnection*>(context);
         if (!self->selected_) {
@@ -1216,7 +1209,6 @@ private:
         close_channels();
     }
 
-
     void start_sctp_association() {
         start_sctp();
         usrsctp_register_address(this);
@@ -1228,7 +1220,7 @@ private:
             return;
         }
         usrsctp_set_non_blocking(sctp_socket_, 1);
-        struct linger off {};
+        struct linger off{};
         off.l_onoff = 1;
         off.l_linger = 0;
         usrsctp_setsockopt(sctp_socket_, SOL_SOCKET, SO_LINGER, &off, sizeof(off));

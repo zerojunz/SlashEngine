@@ -147,7 +147,6 @@ struct OnlineTestSettings {
     friend bool operator==(const OnlineTestSettings&, const OnlineTestSettings&) = default;
 };
 
-
 enum class OnlineStatus : std::uint8_t { LoggedOut, LoggingIn, LoggedIn, Failed };
 [[nodiscard]] std::string_view online_status_name(OnlineStatus status);
 [[nodiscard]] std::string_view access_name(LobbyAccess access);

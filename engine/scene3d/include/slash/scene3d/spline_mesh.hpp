@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include "slash/core/result.hpp"
 #include "slash/scene3d/model.hpp"
 #include "slash/scene3d/surface.hpp"

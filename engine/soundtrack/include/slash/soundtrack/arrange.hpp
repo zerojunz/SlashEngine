@@ -15,7 +15,7 @@ inline constexpr std::string_view kSoundtrackPath = "music/soundtrack.audio.json
 struct ArrangeOptions {
     std::string out{kSoundtrackPath};
     std::vector<std::string> cues{}; // NOLINT(readability-redundant-member-init)
-    std::string initial{}; // NOLINT(readability-redundant-member-init)
+    std::string initial{};           // NOLINT(readability-redundant-member-init)
 };
 
 struct ArrangeProblem {

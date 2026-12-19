@@ -31,7 +31,7 @@ struct GenerateRequest {
     std::string parent_data{}; // NOLINT(readability-redundant-member-init)
     const Record* image = nullptr;
     std::string image_data{}; // NOLINT(readability-redundant-member-init)
-    std::string rig{}; // NOLINT(readability-redundant-member-init)
+    std::string rig{};        // NOLINT(readability-redundant-member-init)
     std::string script{};     // NOLINT(readability-redundant-member-init)
     json::Value parameters{}; // NOLINT(readability-redundant-member-init)
     std::string folder{};     // NOLINT(readability-redundant-member-init)

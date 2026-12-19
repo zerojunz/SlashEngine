@@ -94,7 +94,6 @@ std::string slug(std::string_view description, std::string_view fallback) {
 
 }
 
-
 void Editor::open_palette(bool open) {
     palette_open_ = open;
     if (open) {
@@ -426,7 +425,6 @@ void Editor::apply_palette_events() {
         }
     }
 }
-
 
 void Editor::show_assets(bool shown) {
     assets_shown_ = shown;

@@ -205,7 +205,7 @@ struct ShapeKey {
 
         friend bool operator==(const Model&, const Model&) = default;
     };
-    std::vector<Model> models{}; // NOLINT(readability-redundant-member-init)
+    std::vector<Model> models{};          // NOLINT(readability-redundant-member-init)
     std::optional<Vec3> center_of_mass{}; // NOLINT(readability-redundant-member-init)
 
     friend bool operator==(const ShapeKey&, const ShapeKey&) = default;

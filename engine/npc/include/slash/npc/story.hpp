@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include "slash/core/json.hpp"
 #include "slash/core/json_schema.hpp"
 #include "slash/core/result.hpp"
@@ -43,7 +42,6 @@ struct Branch {
     friend bool operator==(const Branch&, const Branch&) = default;
 };
 
-
 struct Objective {
     std::string id;
     std::string text;
@@ -82,7 +80,6 @@ struct Quest {
 [[nodiscard]] std::vector<json::ValidationError> validate_quest(const json::Value& doc);
 [[nodiscard]] Result<Quest> parse_quest(const json::Value& doc);
 
-
 struct DialogueChoice {
     std::string text;
     std::vector<NamedCondition> when;
@@ -117,7 +114,6 @@ struct Dialogue {
 [[nodiscard]] json::Value dialogue_schema();
 [[nodiscard]] std::vector<json::ValidationError> validate_dialogue(const json::Value& doc);
 [[nodiscard]] Result<Dialogue> parse_dialogue(const json::Value& doc);
-
 
 [[nodiscard]] int story_fact(const world::World& world, entt::entity log, std::string_view fact);
 void set_story_fact(world::World& world, entt::entity log, std::string_view fact, int value);
@@ -157,7 +153,6 @@ struct LineView {
     std::vector<std::string> choices;
 };
 [[nodiscard]] Result<LineView> current_line(world::World& world, entt::entity listener);
-
 
 struct StoryProblem {
     std::string file;

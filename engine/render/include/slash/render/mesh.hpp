@@ -800,7 +800,7 @@ struct Scene3D {
     std::optional<Fsr2Scaling> fsr2{}; // NOLINT(readability-redundant-member-init)
     bool frame_generation = false;
     std::string frame_generator;
-    std::optional<ProbeCapture> capture{}; // NOLINT(readability-redundant-member-init)
+    std::optional<ProbeCapture> capture{};   // NOLINT(readability-redundant-member-init)
     std::optional<PathTrace3D> path_trace{}; // NOLINT(readability-redundant-member-init)
     RayTracing3D ray_tracing;
     std::vector<CompositorEffect3D> effects;

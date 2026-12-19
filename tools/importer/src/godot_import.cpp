@@ -79,7 +79,6 @@ constexpr std::array<std::string_view, 4> kCastShadows{"off", "on", "double_side
 constexpr std::string_view kNoDetailLayers =
     "grass and other detail layers (HTerrainDetailLayer) don't convert yet";
 
-
 std::string strip_res(std::string_view path) {
     constexpr std::string_view kRes = "res://";
     if (path.starts_with(kRes)) {
@@ -294,7 +293,6 @@ bool euler_keys(double a, double b, const std::function<Quaternion(double)>& tru
     }
     return close;
 }
-
 
 struct GodotCell {
     int x = 0;
@@ -514,7 +512,6 @@ std::optional<json::Value> custom_data_value(const Value& value, canvas::CustomD
     }
     return std::nullopt;
 }
-
 
 struct ExtResource {
     std::string type;
@@ -979,7 +976,6 @@ bool built_in_property(std::string_view name) {
            name.starts_with("focus_") || contains(kBuiltIn, name);
 }
 
-
 const std::vector<std::string_view>* enum_names(std::string_view component,
                                                 std::string_view field) {
     static const std::map<std::string, std::vector<std::string_view>, std::less<>> kNames{
@@ -1027,7 +1023,6 @@ std::string size_flags(std::int64_t flags) {
     }
     return expand ? "expand" : "shrink_begin";
 }
-
 
 std::string key_name(std::int64_t code) {
     constexpr std::int64_t kSpecial = std::int64_t{1} << 22;
@@ -1181,7 +1176,6 @@ json::Value input_binding(const Value& event, std::string& why) {
     return nullptr;
 }
 
-
 struct ScriptOutline {
     std::string extends;
     std::string class_name;
@@ -1247,7 +1241,6 @@ struct ScriptRecord {
     json::Array connections;
 };
 
-
 constexpr std::array<std::string_view, 3> kWavLoopModes{"forward", "pingpong", "backward"};
 constexpr std::array<std::string_view, 3> kPlaybackModes{"random_no_repeats", "random",
                                                          "sequential"};
@@ -1294,7 +1287,6 @@ std::optional<WavLoop> wav_smpl_loop(std::string_view bytes) {
     }
     return std::nullopt;
 }
-
 
 class GodotImporter {
 public:
@@ -1366,7 +1358,6 @@ public:
     }
 
 private:
-
     [[nodiscard]] Result<std::string> read(const std::string& file) const {
         if (unpacked_ != nullptr) {
             const auto it = unpacked_->find(file);
@@ -1690,7 +1681,6 @@ private:
         }
         return "no SlashEngine equivalent yet";
     }
-
 
     void convert_project(const std::vector<Section>& settings,
                          const std::optional<std::string>& existing) {
@@ -2834,7 +2824,6 @@ private:
         }
     }
 
-
     static bool is_audio_stream_type(std::string_view type) {
         return type == "AudioStreamRandomizer" || type == "AudioStreamPlaylist" ||
                type == "AudioStreamSynchronized" || type == "AudioStreamInteractive" ||
@@ -3194,7 +3183,6 @@ private:
         }
         return playable;
     }
-
 
     struct TileSetFile {
         std::string path;
@@ -4081,7 +4069,6 @@ private:
             extra.emplace_back(std::move(id), std::move(entity));
         }
     }
-
 
     std::string theme_file(const TextFile& file, const Section& resource, const std::string& base) {
         const std::string key = file.path + "#" + base;
@@ -5722,7 +5709,6 @@ private:
         return false;
     }
 
-
     void place_3d(const Value& value, json::Value& transform, const Node& node) {
         const auto numbers = value.is_call("Transform3D") ? value.numbers() : std::nullopt;
         const auto placement = numbers ? decompose_transform(*numbers) : std::nullopt;
@@ -6290,7 +6276,6 @@ private:
         }
         resource_fields(*section, *owner, "OccluderInstance3D", out, node);
     }
-
 
     float bake_exposure(const Node& node) {
         const Property* attributes = node.find("camera_attributes");
@@ -6986,7 +6971,6 @@ private:
         };
     }
 
-
     struct LibraryFile {
         std::string path;
         std::set<std::string> targets;
@@ -7527,7 +7511,6 @@ private:
         const ModelInfo* info = model_info(model);
         return info != nullptr ? &info->names : nullptr;
     }
-
 
     struct BoneSource {
         const Node* owner = nullptr;
@@ -8307,7 +8290,6 @@ private:
         });
     }
 
-
     static bool is_hterrain_script(std::string_view script) {
         return script.ends_with("zylann.hterrain/hterrain.gd");
     }
@@ -9025,7 +9007,6 @@ private:
         tracks.push_back(std::move(out));
         targets.insert(node_path);
     }
-
 
     [[nodiscard]] world::FileReader asset_files() const {
         return [this](std::string_view path) -> Result<std::string> {
@@ -10623,7 +10604,6 @@ private:
         ++scenes_;
     }
 
-
     [[nodiscard]] std::string script_resource(std::string_view reference) const {
         std::string path = strip_res(reference);
         if (const auto uid = uids_.find(path); uid != uids_.end()) {
@@ -10728,7 +10708,6 @@ private:
             },
             problems_);
     }
-
 
     void write_tasks(const std::optional<std::string>& existing) {
         std::vector<PortTask> tasks;

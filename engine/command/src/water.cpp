@@ -60,7 +60,6 @@ std::string_view kind_name(world::WaterRecipe::Kind kind) {
     return "lake";
 }
 
-
 Reply water_place(Session& session, const json::Value& params) {
     world::World& world = session.world();
     auto& ecs = world.ecs();
@@ -199,7 +198,6 @@ Reply water_place(Session& session, const json::Value& params) {
     result["period"] = rounded(period);
     return Reply::success(std::move(result));
 }
-
 
 Reply water_sample(Session& session, const json::Value& params) {
     world::World& world = session.world();

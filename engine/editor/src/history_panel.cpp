@@ -1049,7 +1049,6 @@ void Editor::apply_history_events() {
     }
 }
 
-
 void Editor::show_history_snapshots(bool shown) {
     if (shown == history_snapshots_ || history_off_) {
         return;

@@ -491,7 +491,6 @@ void start_games(world::World& world, State& state) {
     }
 }
 
-
 void start(world::World& world, State& state) {
     state.ads.clear();
     for (const Placement& placement : state.settings.placements) {
@@ -941,7 +940,6 @@ bool valid_event_name(std::string_view name) {
            });
 }
 
-
 void Reports::add(Report report) {
     const std::scoped_lock lock(mutex_);
     queue_.push_back(std::move(report));
@@ -1076,7 +1074,6 @@ std::vector<Report> Reports::take() {
     return out;
 }
 
-
 std::string_view state_name(PurchaseState state) {
     return kStates.at(static_cast<std::size_t>(state));
 }
@@ -1105,7 +1102,6 @@ std::string_view span_name(TimeSpan span) {
 std::string_view collection_name(Collection collection) {
     return kCollections.at(static_cast<std::size_t>(collection));
 }
-
 
 void install(world::World& world, Settings settings) {
     if (State* state = state_of(world); state != nullptr) {
@@ -1307,7 +1303,6 @@ const Settings* settings(const world::World& world) {
     return state != nullptr ? &state->settings : nullptr;
 }
 
-
 Result<void> load_ad(world::World& world, std::string_view name) {
     State* state = state_of(world);
     if (state == nullptr) {
@@ -1437,7 +1432,6 @@ bool is_ad_loaded(const world::World& world, std::string_view placement) {
     return ad_status(world, placement) == AdStatus::Loaded;
 }
 
-
 Result<void> log_event(world::World& world, std::string_view name, const json::Value& params) {
     State* state = state_of(world);
     if (state == nullptr) {
@@ -1539,7 +1533,6 @@ void flush_analytics(world::World& world) {
         analytics->flush();
     }
 }
-
 
 Result<void> buy(world::World& world, std::string_view id) {
     State* state = state_of(world);
@@ -1682,7 +1675,6 @@ std::vector<Purchase> unfinished(const world::World& world) {
     const State* state = state_of(world);
     return state != nullptr ? state->unfinished : std::vector<Purchase>{};
 }
-
 
 Result<void> sign_in(world::World& world) {
     State* state = state_of(world);
@@ -1890,7 +1882,6 @@ Result<void> show_leaderboards(world::World& world, std::string_view leaderboard
     return show_games_ui(world, *state, found, false);
 }
 
-
 void set_consent(world::World& world, ConsentState consent) {
     State* state = state_of(world);
     if (state == nullptr || consent == state->consent) {
@@ -1963,7 +1954,6 @@ void request_platform_tracking(std::function<void(TrackingStatus status)> done) 
 
 }
 #endif
-
 
 std::span<const ServiceEvent> events(const world::World& world) {
     const State* state = state_of(world);

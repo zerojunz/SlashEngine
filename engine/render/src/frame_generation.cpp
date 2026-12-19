@@ -246,7 +246,6 @@ float normalized_dot3(const Float3& v0, const Float3& v1) {
     return dot3(a, b);
 }
 
-
 struct LumaLevel {
     const std::uint8_t* pixels = nullptr;
     int width = 0;
@@ -563,7 +562,6 @@ Vectors scale(const Vectors& vectors, const std::array<std::uint32_t, 2>& size,
     }
     return out;
 }
-
 
 struct Constants {
     Int2 render{};
@@ -1153,8 +1151,7 @@ private:
     }
 
     void interpolated_color(const Int2& pos, Float3& color, float& in_painting) const {
-        const Float2 uv =
-            div2(add2(to_float(pos), {0.5F, 0.5F}), to_float(k_.display));
+        const Float2 uv = div2(add2(to_float(pos), {0.5F, 0.5F}), to_float(k_.display));
         const Entry game = game_vector(uv);
         const Entry flow = flow_entry(uv);
         const std::array<float, 2> mask = sample_linear<2>(uv, k_.render, [&](const Int2& at) {

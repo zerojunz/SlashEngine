@@ -58,7 +58,6 @@ struct MeshLibrary {
 
 void add_mesh_library_type(asset::Assets& assets);
 
-
 inline constexpr int kOrientations = 24;
 
 [[nodiscard]] world::Affine3D orientation_basis(int orientation);
@@ -98,7 +97,6 @@ void encode_grid_cells(const GridCells& cells, world::BlockMap3D& map);
                                              int orientation);
 
 [[nodiscard]] Vec3i octant_of(const world::BlockMap3D& map, Vec3i cell);
-
 
 struct GridSurface {
     MeshSurface mesh;

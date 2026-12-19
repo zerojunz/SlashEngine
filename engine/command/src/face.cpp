@@ -67,7 +67,6 @@ std::string text_of(const json::Value& value, std::string_view name) {
     return found != nullptr && found->is_string() ? found->as_string() : std::string();
 }
 
-
 Vec3 cross(Vec3 a, Vec3 b) {
     return {(a.y * b.z) - (a.z * b.y), (a.z * b.x) - (a.x * b.z), (a.x * b.y) - (a.y * b.x)};
 }
@@ -250,7 +249,6 @@ Apart apart(const Measures& a, const Measures& b) {
     return {.shape = most_apart(a.depth, b.depth), .profile = most_apart(a.profile, b.profile)};
 }
 
-
 struct Rules {
     std::string id;
     json::Value entry;
@@ -389,7 +387,6 @@ bool in_palette(const Rules& rules, Vec4 color) {
     });
 }
 
-
 struct Face {
     std::string path;
     std::string pointer;
@@ -508,7 +505,6 @@ Cast read_cast(Session& session, const std::vector<std::string>& files) {
     }
     return out;
 }
-
 
 void check_rules(const Face& face, const Rules& rules, std::vector<json::Value>& errors) {
     const world::CharacterFace& f = face.face;
@@ -673,7 +669,6 @@ Reply face_check(Session& session, const json::Value& params) {
     }
     return Reply::success(std::move(result));
 }
-
 
 struct Random {
     std::uint64_t state;
@@ -1590,7 +1585,6 @@ Reply face_generate(Session& session, const json::Value& params) {
     }
     return Reply::success(std::move(result));
 }
-
 
 Reply face_portrait(Session& session, const json::Value& params) {
     const std::string& path = params.find("face")->as_string();

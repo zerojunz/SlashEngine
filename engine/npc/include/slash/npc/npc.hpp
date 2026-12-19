@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include "slash/asset/assets.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/json_schema.hpp"

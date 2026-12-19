@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include "slash/core/result.hpp"
 #include "slash/world/vehicle.hpp"
 #include "slash/world/world.hpp"

@@ -21,7 +21,6 @@
 namespace slash::importer::godot {
 namespace {
 
-
 constexpr std::string_view kPackMagic = "GDPC";
 constexpr std::uint32_t kPackDirEncrypted = 1U << 0U;
 constexpr std::uint32_t kPackRelativeBase = 1U << 1U;
@@ -164,7 +163,6 @@ Result<Pack> read_pack(std::string_view bytes) {
     }
     return pack;
 }
-
 
 enum class DataFormat : std::uint8_t { Image, Png, Webp, BasisUniversal };
 
@@ -440,7 +438,6 @@ Result<std::string> texture_png(std::string_view bytes) {
     }
     return render::encode_png(pixels);
 }
-
 
 void put_u16(std::string& out, std::uint32_t value) {
     out += static_cast<char>(value & 0xFFU);
@@ -793,7 +790,6 @@ Result<std::string> data_file(std::string_view bytes) {
     }
     return data;
 }
-
 
 bool is_binary_resource(std::string_view bytes) {
     return bytes.starts_with("RSRC") || bytes.starts_with("RSCC");

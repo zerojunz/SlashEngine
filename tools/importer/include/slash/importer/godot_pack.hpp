@@ -12,7 +12,6 @@
 
 namespace slash::importer::godot {
 
-
 struct UnpackedGame {
     std::map<std::string, std::string> files;
     json::Value report;
@@ -21,7 +20,6 @@ struct UnpackedGame {
 [[nodiscard]] Result<UnpackedGame> unpack_game(std::string_view bytes);
 
 [[nodiscard]] Result<std::string> detokenize_gdscript(std::string_view bytes, int tab_size = 4);
-
 
 struct TokenOptions {
     std::uint32_t version = 101;
@@ -49,7 +47,7 @@ struct PackOptions {
     std::uint32_t patch = 0;
     std::uint32_t flags = 0;
     std::map<std::string, std::uint32_t> file_flags{}; // NOLINT(readability-redundant-member-init)
-    std::string executable{}; // NOLINT(readability-redundant-member-init)
+    std::string executable{};                          // NOLINT(readability-redundant-member-init)
 };
 
 [[nodiscard]] std::string write_pack(const std::map<std::string, std::string>& files,
@@ -58,7 +56,7 @@ struct PackOptions {
 struct ExportOptions {
     bool binary_resources = true;
     bool script_tokens = true;
-    TokenOptions tokens{};        // NOLINT(readability-redundant-member-init)
+    TokenOptions tokens{}; // NOLINT(readability-redundant-member-init)
 };
 
 [[nodiscard]] Result<std::map<std::string, std::string>>

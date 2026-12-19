@@ -415,7 +415,7 @@ struct MeshPixel {
     Float3 lightmap{};
     const Image* voxel_gi = nullptr;
     std::optional<GameSurface> game{}; // NOLINT(readability-redundant-member-init): left out
-    GameLight game_light{}; // NOLINT(readability-redundant-member-init): left out
+    GameLight game_light{};            // NOLINT(readability-redundant-member-init): left out
     float alpha_hash = 0.0F;
 
     [[nodiscard]] static constexpr std::array<Float4, kMeshTextures> white_texels() {

@@ -62,7 +62,6 @@ std::uint32_t ring_size(double milliseconds, int mix_rate) {
     return 1U << static_cast<unsigned>(bits);
 }
 
-
 enum class Kind : std::uint8_t { Number, Integer, Boolean };
 
 struct Setting {
@@ -112,7 +111,6 @@ private:
     std::span<const Setting> settings_;
 };
 
-
 constexpr std::array kAmplify{
     number("volume_db", -80, 24, 0, "Gain in dB."),
 };
@@ -130,7 +128,6 @@ public:
 private:
     float volume_;
 };
-
 
 constexpr std::string_view kCutoffDoc = "Frequency in Hz the filter acts at.";
 constexpr std::string_view kResonanceDoc = "How much frequencies near the cutoff are boosted.";
@@ -191,7 +188,6 @@ private:
     int stages_ = 1;
     std::array<std::array<Filter::Processor, 4>, 2> processors_;
 };
-
 
 constexpr std::array<double, 6> kBands6{32, 100, 320, 1e3, 3200, 10e3};
 constexpr std::array<double, 10> kBands10{31.25, 62.5, 125, 250, 500, 1e3, 2e3, 4e3, 8e3, 16e3};
@@ -321,7 +317,6 @@ private:
     std::vector<Band> bands_;
 };
 
-
 constexpr std::array kDelay{
     number("dry", 0, 1, 1, "How much of the sound passes through unchanged."),
     boolean("tap1_active", true, "Whether the first echo plays."),
@@ -433,7 +428,6 @@ private:
     std::uint32_t feedback_buffer_pos_ = 0;
     Frame h_{};
 };
-
 
 constexpr std::array kReverb{
     number("predelay_msec", 20, 500, 150, "Milliseconds before the first reflection."),
@@ -685,7 +679,6 @@ private:
     std::vector<float> tmp_dst_ = std::vector<float>(Reverb::kInputBufferMaxSize);
 };
 
-
 constexpr std::array kChorus{
     Setting{"voice_count", Kind::Integer, 1, 4, 2, "How many of the voices play."},
     number("dry", 0, 1, 1, "How much of the sound passes through unchanged."),
@@ -825,7 +818,6 @@ private:
     std::array<std::uint64_t, 4> cycles_{};
 };
 
-
 constexpr std::array kPhaser{
     number("range_min_hz", 10, 10000, 440, "The lowest frequency the notches sweep to."),
     number("range_max_hz", 10, 10000, 1600, "The highest frequency the notches sweep to."),
@@ -896,7 +888,6 @@ private:
     Frame h_{};
     std::array<std::array<AllpassDelay, 6>, 2> allpass_;
 };
-
 
 constexpr std::array<std::string_view, 5> kDistortionModes{"clip", "atan", "lofi", "overdrive",
                                                            "waveshape"};
@@ -986,7 +977,6 @@ private:
     std::array<float, 2> h_{};
 };
 
-
 constexpr std::array kCompressor{
     number("threshold", -60, 0, 0, "Level in dB above which the sound is compressed."),
     number("ratio", 1, 48, 4, "How much sound above the threshold is reduced."),
@@ -1063,7 +1053,6 @@ private:
     float averatio_ = 0;
     float runratio_ = 0;
 };
-
 
 constexpr std::array kHardLimiter{
     number("pre_gain_db", -24, 24, 0, "Gain in dB before limiting."),
@@ -1154,7 +1143,6 @@ private:
     std::vector<float> gain_buckets_;
 };
 
-
 constexpr std::array kPanner{
     number("pan", -1, 1, 0, "From -1 (all left) to 1 (all right)."),
 };
@@ -1175,7 +1163,6 @@ public:
 private:
     float pan_;
 };
-
 
 constexpr std::array kStereoEnhance{
     number("pan_pullout", 0, 4, 1, "How far apart left and right are pushed; 1 for unchanged."),
@@ -1308,7 +1295,7 @@ public:
           syn_magn_(static_cast<std::size_t>(fft_size)) {}
 
     void shift(float pitch_shift, long samples, long fft_frame_size, long osamp, float sample_rate,
-               const Frame* in, Frame* out, float Frame::*channel) {
+               const Frame* in, Frame* out, float Frame::* channel) {
         constexpr double kPi = std::numbers::pi;
         const long fft_frame_size2 = fft_frame_size / 2;
         const long step_size = fft_frame_size / osamp;
@@ -1464,7 +1451,6 @@ private:
     SmbPitchShift right_;
 };
 
-
 constexpr std::array kSpectrumAnalyzer{
     number("buffer_length", 0.1, 4, 2, "Seconds of analyses kept; only the newest is read."),
     Setting{"fft_size", Kind::Integer, 256, 4096, 1024, kFftSizeDoc},
@@ -1476,7 +1462,6 @@ constexpr std::array kCapture{
 };
 
 constexpr std::array<std::string_view, 2> kRecordFormats{"8_bits", "16_bits"};
-
 
 using Make = std::unique_ptr<EffectInstance> (*)(const Params&, MixContext&);
 
@@ -1734,7 +1719,6 @@ json::Value effect_schema() {
     return schema;
 }
 
-
 SpectrumAnalyzerInstance::SpectrumAnalyzerInstance(int fft_size, int mix_rate)
     : fft_size_(fft_size), mix_rate_(static_cast<float>(mix_rate)),
       temporal_fft_(static_cast<std::size_t>(fft_size) * 8),
@@ -1804,7 +1788,6 @@ Frame SpectrumAnalyzerInstance::magnitude_for_frequency_range(float from_hz, flo
     return out;
 }
 
-
 CaptureInstance::CaptureInstance(float buffer_length_seconds, int mix_rate) {
     const float target = static_cast<float>(mix_rate) * buffer_length_seconds;
     auto size = static_cast<std::uint32_t>(std::clamp(target, 1.0F, static_cast<float>(1 << 26)));
@@ -1869,7 +1852,6 @@ std::vector<Frame> CaptureInstance::get_buffer(int frames) {
 void CaptureInstance::clear_buffer() {
     read_ = write_;
 }
-
 
 void RecordInstance::process(const Frame* src, Frame* dst, int frames) {
     std::copy_n(src, frames, dst);

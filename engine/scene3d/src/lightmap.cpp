@@ -43,7 +43,6 @@ constexpr float kPi = std::numbers::pi_v<float>;
 constexpr std::uint32_t kEnvironmentWidth = 128;
 constexpr std::uint32_t kEnvironmentHeight = 64;
 
-
 json::Value count_schema(std::string_view description, std::int64_t minimum) {
     json::Value out;
     out["type"] = "integer";
@@ -383,7 +382,6 @@ std::size_t lightmap_bytes(const LightmapData& data) {
              (probes.bsp.capacity() * sizeof(LightmapBspNode));
     return bytes;
 }
-
 
 float srgb_to_linear(float c) {
     if (c <= 0.04045F) {

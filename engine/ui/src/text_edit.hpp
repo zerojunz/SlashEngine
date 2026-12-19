@@ -126,7 +126,6 @@ public:
     EditArea(EditArea&&) noexcept;
     EditArea& operator=(EditArea&&) = delete;
 
-
     [[nodiscard]] int line_count() const { return static_cast<int>(lines_.size()); }
     [[nodiscard]] const std::u32string& line(int line) const;
     [[nodiscard]] int length(int line) const { return static_cast<int>(this->line(line).size()); }
@@ -144,12 +143,10 @@ public:
     [[nodiscard]] const std::u32string& shown(int line) const;
     [[nodiscard]] bool using_placeholder() const;
 
-
     [[nodiscard]] std::vector<int> word_breaks(int line) const;
     [[nodiscard]] int next_character(int line, int column) const;
     [[nodiscard]] int previous_character(int line, int column) const;
     [[nodiscard]] text::Direction dominant_direction(int line, int from, int to) const;
-
 
     [[nodiscard]] bool wrapping() const { return wrapping_; }
     [[nodiscard]] int wrap_count(int line) const;
@@ -157,7 +154,6 @@ public:
     [[nodiscard]] const std::vector<std::pair<int, int>>& wrap_ranges(int line) const;
     [[nodiscard]] const text::ShapedLine& row(int line, int wrap_index) const;
     [[nodiscard]] int total_rows() const;
-
 
     [[nodiscard]] int line_height() const;
     [[nodiscard]] int visible_line_count() const;
@@ -180,13 +176,11 @@ public:
     void set_line_as_last_visible(int line, int wrap_index);
     void adjust_viewport_to_caret(const TextEditState& state, bool maximize_selection = false);
 
-
     [[nodiscard]] int gutter_width(std::size_t gutter) const;
     [[nodiscard]] int gutters_room() const { return gutters_width_ + gutter_padding_; }
     [[nodiscard]] int text_start() const;
     [[nodiscard]] std::pair<int, int> gutter_at(Vec2 point) const;
     [[nodiscard]] int line_number_digits() const;
-
 
     [[nodiscard]] std::pair<int, int> line_column_at(Vec2 point, bool clamp_line, bool clamp_column,
                                                      bool mid_grapheme) const;
@@ -194,7 +188,6 @@ public:
     [[nodiscard]] int char_pos_for_line(int x, int line, int wrap_index, bool mid_grapheme) const;
     [[nodiscard]] const StyleBox& style() const;
     [[nodiscard]] Vec2 minimum_size() const;
-
 
     struct Draw {
         std::vector<Box> under;
@@ -304,7 +297,6 @@ private:
                                                const TextEditState* state, const EditArea& area,
                                                TextEditState& fallback);
 
-
 struct TextEditSignal {
     std::string kind;
     int from_line = 0;
@@ -323,7 +315,6 @@ struct TextEditContext {
     std::vector<TextEditSignal>* signals = nullptr;
     world::CodeEditor* code = nullptr;
 };
-
 
 void sync_text_edit(const TextEditContext& context, world::TextArea& edit, TextEditState& state,
                     EditArea& area);

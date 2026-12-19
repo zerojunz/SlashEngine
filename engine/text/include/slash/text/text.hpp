@@ -109,7 +109,7 @@ struct LayoutOptions {
     Autowrap autowrap = Autowrap::Off;
     float width = 0.0F;
     Direction direction = Direction::Auto;
-    std::string language{}; // NOLINT(readability-redundant-member-init)
+    std::string language{};         // NOLINT(readability-redundant-member-init)
     std::vector<float> tab_stops{}; // NOLINT(readability-redundant-member-init)
 };
 
@@ -123,7 +123,6 @@ struct Glyph {
     bool space = false;
     bool rtl = false;
 };
-
 
 struct Line {
     std::uint32_t first = 0;
@@ -206,7 +205,6 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-
 
 [[nodiscard]] std::vector<std::uint32_t> character_breaks(std::u32string_view text);
 

@@ -261,7 +261,6 @@ struct Builder {
     }
 };
 
-
 float activation_of(const FleshMuscle& m, const FleshSettings& settings, real_t ratio) {
     float manual = settings.activation;
     if (settings.muscles != nullptr) {

@@ -857,6 +857,5 @@ EMSCRIPTEN_KEEPALIVE void slash_ai_fetch_end(int id, int failed, int message_siz
         fetch.done(std::move(fetch.response));
     }
 }
-
 }
 #endif

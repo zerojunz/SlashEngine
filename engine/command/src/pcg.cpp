@@ -105,7 +105,6 @@ float number_of(const json::Value& node, std::string_view key, float fallback) {
     return value != nullptr ? static_cast<float>(value->as_double()) : fallback;
 }
 
-
 struct Loaded {
     json::Value doc;
     PcgGraph graph;
@@ -701,7 +700,6 @@ std::optional<Reply> over_budget(const Loaded& loaded, const Evaluated& done) {
     return std::nullopt;
 }
 
-
 struct Bindings {
     const PcgPoint* point = nullptr;
     bool flat = false;
@@ -1133,7 +1131,6 @@ Reply pcg_run(Session& session, const json::Value& params) {
     add_warnings(out, done.warnings);
     return Reply::success(std::move(out));
 }
-
 
 float covered_area(const std::array<float, 4>& bounds) {
     return std::max(0.0F, bounds[2] - bounds[0]) * std::max(0.0F, bounds[3] - bounds[1]);

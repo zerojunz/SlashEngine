@@ -471,7 +471,6 @@ constexpr std::array<ProfileBone, 56> kHumanoid{{
 }};
 // NOLINTEND(modernize-use-std-numbers)
 
-
 class Pattern {
 public:
     explicit Pattern(std::string_view text) {

@@ -23,7 +23,6 @@
 #include <utility>
 #include <vector>
 
-
 namespace asset = slash::asset;
 namespace command = slash::command;
 namespace input = slash::input;

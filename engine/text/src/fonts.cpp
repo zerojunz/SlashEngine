@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <ft2build.h>
 #include <map>
 #include <memory>
 #include <optional>
@@ -20,8 +21,6 @@
 #include <tuple>
 #include <utility>
 #include <vector>
-
-#include <ft2build.h>
 #include FT_FREETYPE_H
 #include FT_GLYPH_H
 #include FT_OUTLINE_H

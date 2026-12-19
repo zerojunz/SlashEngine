@@ -18,7 +18,6 @@ namespace slash::navigation::detail {
 inline constexpr float kCmpEpsilon = 0.00001F;
 inline constexpr float kFloatMax = std::numeric_limits<float>::max();
 
-
 inline float dot(Vec3 a, Vec3 b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
 }
@@ -94,7 +93,6 @@ private:
     std::uint64_t state_ = 0;
     std::uint64_t increment_ = 0;
 };
-
 
 enum class OwnerType : std::uint8_t { Region, Link };
 
@@ -179,7 +177,6 @@ struct Link : Base {
     Vec3 end_position;
 };
 
-
 struct MapBuild {
     bool use_edge_connections = true;
     float edge_connection_margin = 0.25F;
@@ -246,7 +243,6 @@ struct Map {
 };
 
 void build_map(Map& map, const MapBuild& build);
-
 
 enum class PostProcessing : std::uint8_t { CorridorFunnel, EdgeCentered, None };
 

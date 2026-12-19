@@ -3357,7 +3357,7 @@ private:
         SDL_GPUShader* shadow_vertex = nullptr;
         SDL_GPUShader* shadow = nullptr;
         std::vector<std::pair<SDL_GPUTextureFormat, SDL_GPUGraphicsPipeline*>> effect_pipelines;
-        std::string hash{};   // NOLINT(readability-redundant-member-init): shader_hash, in keys
+        std::string hash{}; // NOLINT(readability-redundant-member-init): shader_hash, in keys
         bool retired = false;
     };
 

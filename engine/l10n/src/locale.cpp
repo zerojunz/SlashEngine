@@ -14,7 +14,6 @@
 namespace slash::l10n {
 namespace {
 
-
 constexpr std::array<std::pair<std::string_view, std::string_view>, 4> kLocaleRenames{{
     {"in", "id"},
     {"iw", "he"},

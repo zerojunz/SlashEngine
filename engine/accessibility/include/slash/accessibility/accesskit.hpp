@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include "slash/accessibility/accessibility.hpp"
 
 #include <accesskit.h>

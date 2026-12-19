@@ -392,7 +392,6 @@ MotionSettings motion_settings(const world::MotionMatcher3D& matcher) {
             .frame_rate = 30.0F};
 }
 
-
 struct MotionMatching::State {
     struct Built {
         std::shared_ptr<const Model> model;

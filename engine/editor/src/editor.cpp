@@ -488,7 +488,6 @@ void Editor::drop_from(std::string_view prefix, std::size_t from) {
     }
 }
 
-
 bool Editor::editing_text() const {
     const entt::entity focus = ui::focus_owner(world_);
     return focus != entt::null && world_.ecs().any_of<world::TextField, world::TextArea>(focus);
@@ -701,7 +700,6 @@ bool Editor::handle(const input::Event& event) {
     }
 }
 
-
 Result<void> Editor::begin_play() {
     end_drag(false);
     if (!attached_.empty()) {
@@ -781,7 +779,6 @@ Result<void> Editor::select(std::vector<std::string> ids) {
     sync_inspector();
     return {};
 }
-
 
 command::Reply Editor::undo_or_redo(std::string_view which) {
     if (prompting()) {
@@ -948,7 +945,6 @@ json::Value Editor::state() const {
     }
     return out;
 }
-
 
 void Editor::layout_panels(Vec2 window) {
     window_ = window;

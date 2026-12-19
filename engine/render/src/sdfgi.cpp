@@ -258,7 +258,6 @@ std::uint32_t probe_parity(const SdfgiCascade& cascade, std::uint32_t size,
     return parity;
 }
 
-
 constexpr float kCellEdge = 1.0F / 1024.0F;
 
 bool triangle_overlaps_cell(const std::array<Float3, 3>& v) {
@@ -607,7 +606,6 @@ void voxelize(SdfgiCascade& cascade, std::uint32_t size, float y_mult, const Pat
     cascade.light.assign(grid.cells(), 0U);
 }
 
-
 }
 
 std::vector<SdfgiLight> sdfgi_lights(const Scene3D& scene, float y_mult) {
@@ -921,7 +919,6 @@ void light_cells(SdfgiState& state, std::size_t index, const SdfgiCascadePlan& p
     });
 }
 
-
 std::uint32_t pack_history(std::int32_t low, std::int32_t high) {
     return (static_cast<std::uint32_t>(low) & 0xFFFFU) | (static_cast<std::uint32_t>(high) << 16U);
 }
@@ -1166,7 +1163,6 @@ void scroll_probes(SdfgiCascade& cascade, const std::array<std::int32_t, 3>& pro
 }
 
 }
-
 
 void make_sdfgi_occlusion(SdfgiCascade& cascade, std::uint32_t size, jobs::Pool* pool) {
     const Grid grid{size};

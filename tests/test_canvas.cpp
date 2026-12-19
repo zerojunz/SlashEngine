@@ -910,7 +910,6 @@ TEST_CASE("a material with its shader compiled in draws where nothing can compil
     slash::shader_compiler::install();
 }
 
-
 TEST_CASE("cast_shadows keeps the nearest occluder at each angle of a point light") {
     render::Light light;
     light.position = {0.0F, 0.0F};

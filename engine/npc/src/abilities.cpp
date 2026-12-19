@@ -52,7 +52,6 @@ std::vector<std::string> keys_of(const json::Value* object) {
                                                     : std::vector<std::string>{};
 }
 
-
 json::Value string_list(std::string_view doc) {
     json::Value list;
     list["type"] = "array";
@@ -189,7 +188,6 @@ json::Value ability_schema() {
     return schema;
 }
 
-
 std::vector<std::string> strings_of(const json::Value& object, std::string_view key) {
     std::vector<std::string> out;
     if (const json::Value* list = object.find(key); list != nullptr && list->is_array()) {
@@ -229,7 +227,6 @@ std::vector<std::string> bounds_of(const json::Value& attribute) {
     }
     return out;
 }
-
 
 float distance(Vec3 a, Vec3 b) {
     const Vec3 d = a - b;

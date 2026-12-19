@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include "slash/command/session.hpp"
 #include "slash/core/result.hpp"
 

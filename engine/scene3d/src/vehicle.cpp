@@ -133,8 +133,7 @@ Model build_vehicle(const VehicleRecipe& recipe, const Model* body,
             box({-b.width * 1.2F, waist - 0.08F, -half}, {b.width * 1.2F, waist, -half + chord},
                 paint);
             box({-0.05F, waist, -half},
-                {0.05F, b.height + ((b.height - low) * 0.4F), -half + (chord * 0.8F)},
-                paint);
+                {0.05F, b.height + ((b.height - low) * 0.4F), -half + (chord * 0.8F)}, paint);
         }
     }
     if (kind == "tracked") {

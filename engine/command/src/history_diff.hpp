@@ -59,8 +59,7 @@ struct SnapshotSide {
     std::map<std::string, std::string, std::less<>> files;
     std::optional<history::SnapshotWorld> world;
     std::optional<std::string> world_missing;
-    std::function<Result<std::optional<std::string>>(const std::string& path)>
-        read;
+    std::function<Result<std::optional<std::string>>(const std::string& path)> read;
 };
 
 [[nodiscard]] Result<SnapshotSide> snapshot_side(const history::Store& store,

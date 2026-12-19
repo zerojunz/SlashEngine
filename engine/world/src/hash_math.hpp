@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include "slash/core/hash.hpp"
 #include "slash/core/math.hpp"
 

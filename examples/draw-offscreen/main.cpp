@@ -41,8 +41,7 @@ int main() {
                                                            .render_target = true})
                                          .value();
     const std::vector<std::uint8_t> checker_texels{
-        255, 255, 255, 255, 0,   0,   0,   255,
-        0,   0,   0,   255, 255, 255, 255, 255,
+        255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255,
     };
     const render::TextureId checker = device
                                           ->create_texture({.width = 2,

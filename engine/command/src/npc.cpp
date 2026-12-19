@@ -249,7 +249,6 @@ Reply perception_noise(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-
 void put_attributes(json::Value& out, const world::AbilitySystem& system, std::string_view key) {
     json::Value values = json::Object{};
     for (const auto& [name, value] : system.attributes) {

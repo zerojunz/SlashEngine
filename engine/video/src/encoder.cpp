@@ -24,7 +24,6 @@ namespace {
 constexpr int kMaxWidth = 4096;
 constexpr int kMaxHeight = 2304;
 
-
 constexpr std::uint16_t kPartitionCdf[3][4][9] = {
     {{20137, 21547, 23078, 29566, 29837, 30261, 30524, 30892, 31724},
      {6732, 7490, 9497, 27944, 28250, 28515, 28969, 29630, 30104},
@@ -135,7 +134,6 @@ int bit_count(unsigned value) {
 int floor_log2(unsigned value) {
     return bit_count(value) - 1;
 }
-
 
 class BitWriter {
 public:
@@ -263,7 +261,6 @@ private:
     int cnt_ = -9;
 };
 
-
 struct Pair {
     int u = 0;
     int v = 0;
@@ -332,7 +329,6 @@ std::vector<T> choose_palette(std::vector<T> values) {
     centers.erase(std::unique(centers.begin(), centers.end()), centers.end());
     return centers;
 }
-
 
 class FrameWriter {
 public:

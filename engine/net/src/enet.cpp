@@ -342,8 +342,8 @@ void ENetPeer::poll() {
                 }
             } else if (event.type == ENET_EVENT_TYPE_CONNECT) {
                 const auto id = static_cast<int>(event.data);
-                if (is_refusing_new_connections() ||
-                    event.data < 2 || event.data > 0x7FFFFFFFU || s.peers.contains(id)) {
+                if (is_refusing_new_connections() || event.data < 2 || event.data > 0x7FFFFFFFU ||
+                    s.peers.contains(id)) {
                     enet_peer_disconnect_now(event.peer, 0);
                 } else {
                     s.peers[id] = event.peer;

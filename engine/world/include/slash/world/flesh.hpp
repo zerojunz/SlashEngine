@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include "slash/core/math.hpp"
 #include "slash/world/character.hpp"
 #include "slash/world/components.hpp"
@@ -113,7 +112,6 @@ struct Anatomy {
 
 [[nodiscard]] Anatomy make_anatomy(const CharacterRecipe& recipe, const BodyFrames& frames);
 
-
 struct FleshMuscle {
     std::string name;
     std::string kind;
@@ -216,7 +214,6 @@ struct FleshBinding {
 [[nodiscard]] FleshBinding bind_skin(const FleshBody& body, std::span<const SkinPoint> skin,
                                      float fat);
 void skin_offsets(const FleshState& state, const FleshBinding& binding, std::vector<Vec3>& out);
-
 
 void add_flesh_2d_system(World& world);
 [[nodiscard]] const std::vector<Vec2>* flesh_offsets_2d(const World& world, entt::entity entity);

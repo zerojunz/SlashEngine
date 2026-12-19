@@ -567,7 +567,6 @@ TEST_CASE("navigation settings come from project.json's navigation_2d and naviga
                .empty());
 }
 
-
 namespace {
 
 entt::entity floor_and_pillar(Scene& scene) {
@@ -584,7 +583,7 @@ std::size_t triangles(const navigation::SourceGeometry3D& geometry) {
 }
 
 template <typename V, typename T>
-T lowest(const std::vector<V>& points, T V::*axis) {
+T lowest(const std::vector<V>& points, T V::* axis) {
     T out = points.front().*axis;
     for (const V& point : points) {
         out = std::min(out, point.*axis);
@@ -593,7 +592,7 @@ T lowest(const std::vector<V>& points, T V::*axis) {
 }
 
 template <typename V, typename T>
-T highest(const std::vector<V>& points, T V::*axis) {
+T highest(const std::vector<V>& points, T V::* axis) {
     T out = points.front().*axis;
     for (const V& point : points) {
         out = std::max(out, point.*axis);

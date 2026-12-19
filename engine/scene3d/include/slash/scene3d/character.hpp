@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include "slash/core/json_schema.hpp"
 #include "slash/core/result.hpp"
 #include "slash/scene3d/model.hpp"

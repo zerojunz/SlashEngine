@@ -22,7 +22,6 @@ class World;
 
 namespace slash::services {
 
-
 enum class AdFormat : std::uint8_t { Banner, Interstitial, Rewarded };
 
 enum class BannerPosition : std::uint8_t {
@@ -157,7 +156,6 @@ struct Settings {
 [[nodiscard]] std::string_view consent_name(Consent consent);
 [[nodiscard]] std::string_view tracking_name(TrackingStatus status);
 [[nodiscard]] std::string_view sort_order_name(SortOrder order);
-
 
 enum class PurchaseState : std::uint8_t { Purchased, Pending, Cancelled, Failed, Restored };
 
@@ -392,7 +390,6 @@ struct TestSettings {
 
     friend bool operator==(const TestSettings&, const TestSettings&) = default;
 };
-
 
 void install(world::World& world, Settings settings = {});
 void merge_backends(Backends& into, Backends from, std::string_view source);

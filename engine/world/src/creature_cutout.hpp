@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include "slash/world/world.hpp"
 
 #include <string>

@@ -107,7 +107,6 @@ json::Array triple(const V3& v) {
     return json::Array{tidy_number(v[0]), tidy_number(v[1]), tidy_number(v[2])};
 }
 
-
 const json::Value* member(const json::Value& value, std::string_view key) {
     return value.is_object() ? value.find(key) : nullptr;
 }
@@ -154,7 +153,6 @@ const json::Array& items(const json::Value& value, std::string_view key) {
     const json::Value* found = member(value, key);
     return found != nullptr && found->is_array() ? found->as_array() : kNone;
 }
-
 
 using unreal_text::text_tree;
 using unreal_text::trimmed;
@@ -298,7 +296,6 @@ const json::Value& value_field(const json::Value& node) {
     return node;
 }
 
-
 struct Axes {
     std::array<std::size_t, 3> axis{0, 2, 1};
     V3 sign{1, 1, 1};
@@ -341,7 +338,6 @@ std::vector<Axes> candidate_axes() {
     } while (std::ranges::next_permutation(order).found);
     return out;
 }
-
 
 struct KeyName {
     std::string_view unreal;
@@ -538,7 +534,6 @@ std::vector<Push> pushes_of(std::string_view key) {
     return out;
 }
 
-
 struct NativeClass {
     std::string name;
     std::string parent;
@@ -645,7 +640,6 @@ std::string script_path(const NativeClass& cls) {
     }
     return "/Script/" + cls.module + "." + name;
 }
-
 
 constexpr std::array<std::string_view, 16> kSkippedActors{"WorldSettings",
                                                           "DefaultPhysicsVolume",
@@ -760,7 +754,6 @@ private:
         }
     }
 
-
     void add_file(std::string path, std::string contents) {
         plan_.files.emplace_back(std::move(path), std::move(contents));
     }
@@ -790,7 +783,6 @@ private:
         return content_path(level, world::kSceneSuffix);
     }
 
-
     void read_configs() {
         const auto read = [&](std::string_view name) {
             auto text = platform::read_file((root_ / "Config" / name).string());
@@ -800,7 +792,6 @@ private:
         game_ini_ = read("DefaultGame.ini");
         input_ini_ = read("DefaultInput.ini");
     }
-
 
     void read_meshes() {
         const json::Value* meshes = member(export_, "meshes");
@@ -960,7 +951,6 @@ private:
         }
     }
 
-
     void read_materials() {
         for (const json::Value& package : items(export_, "world_aligned_materials")) {
             if (package.is_string()) {
@@ -1105,7 +1095,6 @@ private:
         return path;
     }
 
-
     void write_animations() {
         const json::Value* animations = member(export_, "animations");
         if (animations == nullptr || !animations->is_object()) {
@@ -1143,7 +1132,6 @@ private:
         }
     }
 
-
     void write_sounds() {
         const json::Value* sounds = member(export_, "sounds");
         if (sounds == nullptr || !sounds->is_object()) {
@@ -1172,7 +1160,6 @@ private:
             ++converted_sounds_;
         }
     }
-
 
     [[nodiscard]] M3 facing() const {
         const M3& m = axes_matrix_;
@@ -1245,7 +1232,6 @@ private:
         }
         return out;
     }
-
 
     struct Entity {
         json::Object components;
@@ -1500,7 +1486,6 @@ private:
             level.entities[id].components.erase("StaticBody3D");
         }
     }
-
 
     static constexpr double kLandscapeLow = -256.0;
     static constexpr double kLandscapeHigh = 32767.0 / 128.0;
@@ -1978,7 +1963,6 @@ private:
         }
         problems_.add("component " + cls, where, "it has no counterpart yet");
     }
-
 
     struct NiagaraInput {
         json::Value value;
@@ -3093,7 +3077,6 @@ private:
         };
     }
 
-
     json::Value convert_project(const std::optional<std::string>& existing) {
         constexpr std::string_view kGeneral = "/Script/EngineSettings.GeneralProjectSettings";
         std::string name = game_ini_.value(kGeneral, "ProjectName");
@@ -3335,7 +3318,6 @@ private:
         add_file("project.json", json::write(project) + "\n");
     }
 
-
     Skeletons& skeletons() {
         SLASH_ASSERT(skeletons_.has_value(), "the skeletons are made before they are used");
         return *skeletons_;
@@ -3524,7 +3506,6 @@ private:
             problems_);
     }
 
-
     [[nodiscard]] std::vector<std::string> users_of(std::string_view class_path,
                                                     bool package) const {
         std::vector<std::string> out;
@@ -3691,7 +3672,6 @@ private:
         }
         return out;
     }
-
 
     void write_report() {
         json::Value report;

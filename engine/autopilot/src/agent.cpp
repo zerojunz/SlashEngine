@@ -337,7 +337,6 @@ private:
         }
     }
 
-
     void ask(std::string op, json::Value args,
              std::function<void(bool ok, const json::Value& value)> done) {
         steps_.push_back({.op = std::move(op), .args = std::move(args), .done = std::move(done)});
@@ -380,7 +379,6 @@ private:
             }
         });
     }
-
 
     void hello(const json::Value& frame) {
         project_ = string_at(frame, "project");
@@ -518,7 +516,6 @@ private:
         }
         act(calls);
     }
-
 
     void act(const std::vector<ai::ToolCall>& calls) {
         phase_ = Phase::Acting;
@@ -887,7 +884,6 @@ private:
         }
         return out;
     }
-
 
     void finish(const json::Value& report) {
         const std::string outcome = string_at(report, "outcome");

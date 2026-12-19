@@ -51,7 +51,7 @@ DIRECTIVE_RE = re.compile(
     r"|\bpylint:\s*\w"
     r"|\beslint-(?:disable|enable)(?:-next-line|-line)?\b"
     r"|\bprettier-ignore\b"
-    r"|\bshellcheck\s+\w"
+    r"|^\s*#\s*shellcheck\s+(?:disable|enable|source|shell)="
     r"|\bpragma:\s*no\s+cover\b"
     r"|\bfmt:\s*(?:off|on|skip)\b"
     r"|\bisort:\s*\w"
@@ -65,11 +65,12 @@ DIRECTIVE_RE = re.compile(
     r"|^\s*#\s*-\*-\s*coding[:=]\s*[-\w.]+\s*-\*-"
     r"|@ts-(?:ignore|expect-error|nocheck)\b"
     r"|^\s*(?://|#)\s*(?:profile|passes):\s*\S+"
-    r"|^\s*#(?:,|:\s)\s*"
-    r"|\bMSVC\s+warning\b"
+    r"|^\s*#(?:Requires|region|endregion)\b"
     r")",
     re.IGNORECASE,
 )
+
+PO_DIRECTIVE_RE = re.compile(r"^\s*#(?:,|:\s)")
 
 C_FAMILY_EXTS = {
     ".cpp", ".hpp", ".h", ".c", ".cc", ".cxx", ".m", ".mm",
@@ -761,10 +762,14 @@ def process_ps1(content: str):
             tokens.append(("code", content[start:i], start))
             continue
         if ch == "#":
-            start = i
-            nl = content.find("\n", i)
-            i = n if nl == -1 else nl
-            tokens.append(("comment", content[start:i], start))
+            if i == 0 or content[i - 1] in " \t\r\n;(){}|&":
+                start = i
+                nl = content.find("\n", i)
+                i = n if nl == -1 else nl
+                tokens.append(("comment", content[start:i], start))
+                continue
+            tokens.append(("code", ch, i))
+            i += 1
             continue
         start = i
         i += 1
@@ -911,7 +916,7 @@ def find_sh_comment_positions(lines):
                 quote_stack.pop()
                 i += 1
                 continue
-            if mode is None and arith_depth == 0 and line[i:i + 2] == "<<":
+            if mode in (None, "cmd") and arith_depth == 0 and line[i:i + 2] == "<<":
                 j = i + 2
                 strip_t = False
                 if j < ln and line[j] == "-":
@@ -978,36 +983,37 @@ def process_sh(content: str):
 
 def process_yaml(content: str):
     lines = content.splitlines(keepends=True)
-    c_positions = []
+    c_positions = [-1] * len(lines)
     block_indent = None
-    heredoc_delim = None
-    heredoc_strip_tabs = False
+    block_is_shell = False
+    block_indices = []
+    block_inner_lines = []
 
-    for line in lines:
+    def flush_block():
+        nonlocal block_indent, block_is_shell, block_indices, block_inner_lines
+        if block_is_shell and block_indices:
+            sh_positions = find_sh_comment_positions(block_inner_lines)
+            for (line_i, indent), sp in zip(block_indices, sh_positions):
+                if sp != -1:
+                    c_positions[line_i] = indent + sp
+        block_indent = None
+        block_is_shell = False
+        block_indices = []
+        block_inner_lines = []
+
+    for idx, line in enumerate(lines):
         stripped_eol = line.rstrip("\r\n")
         if block_indent is not None:
             if stripped_eol.strip(" \t") == "":
-                c_positions.append(-1)
+                block_indices.append((idx, 0))
+                block_inner_lines.append("\n")
                 continue
             cur_indent = len(stripped_eol) - len(stripped_eol.lstrip(" "))
             if cur_indent <= block_indent:
-                block_indent = None
-                heredoc_delim = None
+                flush_block()
             else:
-                if heredoc_delim is not None:
-                    inner = stripped_eol[cur_indent:]
-                    check = inner.lstrip("\t") if heredoc_strip_tabs else inner
-                    if check == heredoc_delim:
-                        heredoc_delim = None
-                    c_positions.append(-1)
-                    continue
-                inner = stripped_eol[cur_indent:]
-                m_hd = re.search(r"""(?<!<)<<(-?)[ \t]*(?:'([^']+)'|"([^"]+)"|\\?([A-Za-z_][A-Za-z0-9_]*))""", inner)
-                if m_hd and "$((" not in inner[:m_hd.start()]:
-                    heredoc_delim = m_hd.group(2) or m_hd.group(3) or m_hd.group(4)
-                    heredoc_strip_tabs = m_hd.group(1) == "-"
-                sh_pos = find_sh_comment_positions([inner + "\n"])[0]
-                c_positions.append(-1 if sh_pos == -1 else cur_indent + sh_pos)
+                block_indices.append((idx, cur_indent))
+                block_inner_lines.append(stripped_eol[cur_indent:] + "\n")
                 continue
 
         in_sq = False
@@ -1039,10 +1045,16 @@ def process_yaml(content: str):
                     pos = i
                     break
             i += 1
-        c_positions.append(pos)
+        c_positions[idx] = pos
         code_part = stripped_eol if pos == -1 else stripped_eol[:pos].rstrip(" \t")
-        if re.search(r":\s*[|>][+-]?\d*$", code_part):
+        m_blk = re.search(r"([A-Za-z0-9_-]+):\s*[|>][+-]?\d*$", code_part)
+        if m_blk:
             block_indent = len(code_part) - len(code_part.lstrip(" "))
+            block_is_shell = m_blk.group(1) == "run"
+            block_indices = []
+            block_inner_lines = []
+    if block_indent is not None:
+        flush_block()
 
     keep_lines = set()
     idx = 0
@@ -1117,7 +1129,8 @@ def process_simple_lines(content: str, kind: str):
             continue
         comment_text = line[pos:].rstrip("\r\n")
         is_shebang = idx == 0 and pos == 0 and comment_text.startswith("#!")
-        if is_shebang or idx in keep_lines or is_kept_single(comment_text):
+        is_po_dir = kind == "po" and bool(PO_DIRECTIVE_RE.match(comment_text))
+        if is_shebang or is_po_dir or idx in keep_lines or is_kept_single(comment_text):
             out_lines.append(line)
             continue
         removed.append((idx + 1, comment_text))

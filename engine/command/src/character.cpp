@@ -121,7 +121,6 @@ Result<world::CharacterRecipe> read_recipe(const std::string& path,
     return world::parse_character(doc.value(), read);
 }
 
-
 void check_rules(const Look& look, const Rules& rules, std::vector<json::Value>& errors) {
     const world::CharacterRecipe& recipe = look.recipe;
     const double height = recipe.body.height;
@@ -262,7 +261,6 @@ Reply character_check(Session& session, const json::Value& params) {
     }
     return Reply::success(std::move(result));
 }
-
 
 struct Random {
     std::uint64_t state;
@@ -835,7 +833,6 @@ Reply character_generate(Session& session, const json::Value& params) {
     }
     return Reply::success(std::move(result));
 }
-
 
 Reply character_place(Session& session, const json::Value& params) {
     world::World& world = session.world();

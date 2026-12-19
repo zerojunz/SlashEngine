@@ -338,7 +338,6 @@ std::shared_ptr<const Region> build_region(const RegionSource& source, Vec3 merg
     return region;
 }
 
-
 bool Heap::less(const NavigationPoly* a, const NavigationPoly* b) {
     const float f_cost_a = a->total_travel_cost();
     const float f_cost_b = b->total_travel_cost();
@@ -423,7 +422,6 @@ bool Heap::shift_down(std::uint32_t index) {
     }
     return false;
 }
-
 
 void build_map(Map& map, const MapBuild& build) {
     map.up = build.up;
@@ -620,7 +618,6 @@ void build_map(Map& map, const MapBuild& build) {
         map.poly_to_id[&polygon] = polygon_id++;
     }
 }
-
 
 namespace {
 

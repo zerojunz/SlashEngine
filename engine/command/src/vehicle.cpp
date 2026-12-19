@@ -96,7 +96,6 @@ json::Value vec2(Vec2 v) {
     return json::Array{rounded(v.x), rounded(v.y)};
 }
 
-
 Reply vehicle_place(Session& session, const json::Value& params) {
     world::World& world = session.world();
     const std::string path = params.find("recipe")->as_string();
@@ -186,7 +185,6 @@ Reply vehicle_place(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-
 Reply vehicle_control(Session& session, const json::Value& params) {
     world::World& world = session.world();
     const std::string id = params.find("vehicle")->as_string();
@@ -263,7 +261,6 @@ Reply vehicle_control(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-
 Reply vehicle_tune(Session& session, const json::Value& params) {
     world::World& world = session.world();
     const std::string id = params.find("vehicle")->as_string();
@@ -326,7 +323,6 @@ Reply vehicle_tune(Session& session, const json::Value& params) {
     result["physics"] = std::move(physics);
     return Reply::success(std::move(result));
 }
-
 
 struct Measures {
     std::optional<float> top_speed;
@@ -624,7 +620,6 @@ Reply vehicle_check(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-
 constexpr std::array<std::string_view, 4> kMeasures{"top_speed", "acceleration", "braking_distance",
                                                     "turning_radius"};
 
@@ -865,7 +860,6 @@ Reply vehicle_design(Session& session, const json::Value& params) {
     }
     return Reply::success(std::move(result));
 }
-
 
 json::Value state_of(const world::World& world, const Found& found) {
     const auto& ecs = world.ecs();

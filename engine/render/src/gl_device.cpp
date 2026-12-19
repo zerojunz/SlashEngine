@@ -356,7 +356,6 @@ bool version_matches(GlApi api, std::string_view version) {
 constexpr std::string_view kEsVersionLine = "#version 300 es";
 constexpr std::string_view kDesktopVersionLine = "#version 330 core";
 
-
 struct Varying {
     std::size_t line = 0;
     std::size_t end = 0;

@@ -161,7 +161,6 @@ struct Multiplayer::State {
         return peer->put_packet(packet);
     }
 
-
     void update_status() {
         const ConnectionStatus status = peer->connection_status();
         if (last_status != status) {
@@ -498,7 +497,6 @@ struct Multiplayer::State {
         network_process();
     }
 
-
     void clear_cache() {
         peers_info.clear();
         nodes_cache.clear();
@@ -698,7 +696,6 @@ struct Multiplayer::State {
         }
         return world.find(found->second);
     }
-
 
     [[nodiscard]] bool has_component(entt::entity entity, std::string_view component) const {
         if (component.empty()) {
@@ -931,7 +928,6 @@ struct Multiplayer::State {
         return {};
     }
 
-
     static constexpr std::uint8_t kInvalidSceneId = 0xFF;
     static constexpr unsigned kCmdFlag0Shift = 3;
     static constexpr std::uint32_t kPathNetIdFlag = 0x80000000U;
@@ -1104,7 +1100,6 @@ struct Multiplayer::State {
         sync.watchers.clear();
     }
 
-
     Result<json::Array> get_state(const std::vector<std::string>& props,
                                   std::string_view root) const {
         const entt::entity entity = world.find(root);
@@ -1151,7 +1146,6 @@ struct Multiplayer::State {
         }
         return out;
     }
-
 
     [[nodiscard]] bool is_visible_to(std::string_view sync_id, int peer_id) const {
         const auto settings = sync_settings.find(sync_id);
@@ -1305,7 +1299,6 @@ struct Multiplayer::State {
         peer->set_transfer_mode(reliable ? TransferMode::Reliable : TransferMode::Unreliable);
         return send_command(to, packet);
     }
-
 
     int make_object_cache(const std::string& entity) {
         NodeCache& cache = nodes_cache[entity];
@@ -1636,7 +1629,6 @@ struct Multiplayer::State {
         forget_gone();
         world.emit("despawned", id, json::Object{{"spawner", spawner}});
     }
-
 
     void on_replication_start(const std::string& sync_id, SyncState& sync) {
         TrackedNode& node = track(sync.root);

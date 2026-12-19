@@ -2,7 +2,6 @@
 
 #include <doctest/doctest.h>
 
-
 TEST_CASE("FixedStep runs whole ticks and carries the remainder") {
     slash::FixedStep step(4.0);
     CHECK(step.tick_seconds() == 0.25);

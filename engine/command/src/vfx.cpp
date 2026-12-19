@@ -74,7 +74,6 @@ Result<std::shared_ptr<const world::VfxRecipe>> recipe_at(Session& session,
     return world::load_vfx(session.world(), path);
 }
 
-
 Reply vfx_play(Session& session, const json::Value& params) {
     world::World& world = session.world();
     auto& ecs = world.ecs();
@@ -195,7 +194,6 @@ Reply vfx_play(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-
 struct EffectView {
     std::string recipe;
     float time = 0.0F;
@@ -308,7 +306,6 @@ Reply vfx_state(Session& session, const json::Value& params) {
     }
     return Reply::success(std::move(result));
 }
-
 
 std::vector<std::string> recipe_warnings(const world::World& world, const world::VfxRecipe& recipe,
                                          const json::Value& parameters) {
@@ -489,7 +486,6 @@ Reply vfx_check(Session& session, const json::Value& params) {
     }
     return Reply::success(std::move(result));
 }
-
 
 json::Value sample_of(const world::World& world, entt::entity effect, bool flat, double t) {
     const auto& ecs = world.ecs();

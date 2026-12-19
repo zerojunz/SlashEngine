@@ -48,7 +48,6 @@ std::pair<float, float> surface_of(std::string_view material) {
     return {0.9F, 0.0F};
 }
 
-
 constexpr std::array<std::string_view, 2> kSides{"Left", "Right"};
 constexpr std::array<std::string_view, 4> kFingers{"Index", "Middle", "Ring", "Little"};
 constexpr std::array<std::string_view, 3> kPhalanges{"Proximal", "Intermediate", "Distal"};

@@ -77,7 +77,6 @@ std::optional<Reply> read_point(const json::Value* given, bool flat, const std::
     return std::nullopt;
 }
 
-
 Reply fluid_place(Session& session, const json::Value& params) {
     world::World& world = session.world();
     auto& ecs = world.ecs();
@@ -179,7 +178,6 @@ Reply fluid_place(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-
 Reply fluid_pour(Session& session, const json::Value& params) {
     world::World& world = session.world();
     auto& ecs = world.ecs();
@@ -250,7 +248,6 @@ Reply fluid_pour(Session& session, const json::Value& params) {
     result["id"] = id;
     return Reply::success(std::move(result));
 }
-
 
 json::Value fluid_summary(const world::World& world, entt::entity entity, bool flat,
                           const std::string& recipe_path, const json::Value& overrides,
@@ -366,7 +363,6 @@ Reply fluid_state(Session& session, const json::Value& params) {
     result["fluids"] = std::move(fluids);
     return Reply::success(std::move(result));
 }
-
 
 entt::entity build_stage(world::World& world, const std::string& path,
                          const world::FluidRecipe& recipe) {

@@ -19,7 +19,6 @@
 namespace slash::importer {
 namespace {
 
-
 bool is_space(char c) {
     return c == ' ' || c == '\t' || c == '\r';
 }
@@ -210,20 +209,40 @@ std::optional<std::string> string_literal(std::string_view text) {
     return out;
 }
 
-
-constexpr auto kKeywords = std::to_array<std::string_view>(
-    {"alignas", "alignof", "and", "and_eq", "asm", "auto", "bitand", "bitor", "bool", "break",
-     "case", "catch", "char", "char8_t", "char16_t", "char32_t", "class", "compl", "concept",
-     "const", "consteval", "constexpr", "constinit", "const_cast", "continue", "co_await",
-     "co_return", "co_yield", "decltype", "default", "delete", "do", "double", "dynamic_cast",
-     "else", "enum", "explicit", "export", "extern", "false", "float", "for", "friend", "goto",
-     "if", "inline", "int", "long", "mutable", "namespace", "new", "noexcept", "not", "not_eq",
-     "nullptr", "operator", "or", "or_eq", "private", "protected", "public", "register",
-     "reinterpret_cast", "requires", "return", "short", "signed", "sizeof", "static",
-     "static_assert", "static_cast", "struct", "switch", "template", "this", "thread_local",
-     "throw", "true", "try", "typedef", "typeid", "typename", "union", "unsigned", "using",
-     "virtual", "void", "volatile", "wchar_t", "while", "xor", "xor_eq",
-     "std", "slash", "entt", "imported", "World", "run", "NULL"});
+constexpr auto kKeywords =
+    std::to_array<std::string_view>({"alignas",       "alignof",     "and",
+                                     "and_eq",        "asm",         "auto",
+                                     "bitand",        "bitor",       "bool",
+                                     "break",         "case",        "catch",
+                                     "char",          "char8_t",     "char16_t",
+                                     "char32_t",      "class",       "compl",
+                                     "concept",       "const",       "consteval",
+                                     "constexpr",     "constinit",   "const_cast",
+                                     "continue",      "co_await",    "co_return",
+                                     "co_yield",      "decltype",    "default",
+                                     "delete",        "do",          "double",
+                                     "dynamic_cast",  "else",        "enum",
+                                     "explicit",      "export",      "extern",
+                                     "false",         "float",       "for",
+                                     "friend",        "goto",        "if",
+                                     "inline",        "int",         "long",
+                                     "mutable",       "namespace",   "new",
+                                     "noexcept",      "not",         "not_eq",
+                                     "nullptr",       "operator",    "or",
+                                     "or_eq",         "private",     "protected",
+                                     "public",        "register",    "reinterpret_cast",
+                                     "requires",      "return",      "short",
+                                     "signed",        "sizeof",      "static",
+                                     "static_assert", "static_cast", "struct",
+                                     "switch",        "template",    "this",
+                                     "thread_local",  "throw",       "true",
+                                     "try",           "typedef",     "typeid",
+                                     "typename",      "union",       "unsigned",
+                                     "using",         "virtual",     "void",
+                                     "volatile",      "wchar_t",     "while",
+                                     "xor",           "xor_eq",      "std",
+                                     "slash",         "entt",        "imported",
+                                     "World",         "run",         "NULL"});
 
 std::string member_name(std::string_view name) {
     while (name.size() > 1 && name.front() == '_') {
@@ -259,7 +278,6 @@ std::string unique_name(std::string base, std::set<std::string>& taken) {
     taken.insert(base);
     return base;
 }
-
 
 struct Mapped {
     std::string type{};    // NOLINT(readability-redundant-member-init)
@@ -799,7 +817,6 @@ std::optional<std::string> initializer(const Translated& value, const std::strin
     }
     return std::nullopt;
 }
-
 
 struct Line {
     int number = 0;
@@ -1516,7 +1533,6 @@ std::string_view engine_name(ScriptSource source) {
 }
 
 namespace {
-
 
 constexpr std::size_t kNone = std::string_view::npos;
 
@@ -3081,7 +3097,6 @@ Script read_csharp(std::string_view path, std::string_view text, ScriptSource so
 }
 
 namespace {
-
 
 enum class Call : std::uint8_t {
     None,

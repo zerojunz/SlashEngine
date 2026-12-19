@@ -15,7 +15,6 @@
 #include <string_view>
 #include <vector>
 
-
 namespace asset = slash::asset;
 namespace ui = slash::ui;
 namespace world = slash::world;

@@ -203,7 +203,6 @@ std::string doc_before(std::string_view text, std::size_t at) {
     return join(lines, " ");
 }
 
-
 struct Mapped {
     std::string type;
     FieldKind kind = FieldKind::Value;

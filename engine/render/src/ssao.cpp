@@ -215,7 +215,6 @@ float depth_pass(const SsaoUniforms& u, const SsaoInputs& inputs, int x, int y) 
     return values[0];
 }
 
-
 struct GatherTextures {
     std::array<const SsaoImage*, 4> depth{};
     const SsaoImage* normals = nullptr;
@@ -453,7 +452,6 @@ Float2 gather_pass(const SsaoUniforms& u, const GatherTextures& t, SsaoPass pass
     return {occlusion, pack_edges(edges)};
 }
 
-
 float importance_generate(const SsaoUniforms& u, std::span<const SsaoImage* const> slices, int x,
                           int y) {
     float low = 1.0F;
@@ -497,7 +495,6 @@ float importance_row(const SsaoImage& importance, int y) {
     }
     return sum;
 }
-
 
 Float4 unpack_edges(float packed, float sharpness) {
     const auto bits = static_cast<std::uint32_t>(packed * 255.5F);
@@ -551,7 +548,6 @@ Float2 blur_pass(const SsaoUniforms& u, const SsaoImage& source, SsaoPass pass, 
     }
     return {sum / sum_weight, packed};
 }
-
 
 float interleave_pass(const SsaoUniforms& u, std::span<const SsaoImage* const> slices,
                       SsaoPass pass, int x, int y) {

@@ -63,7 +63,6 @@ std::size_t index_of(BodyPart part) {
     return static_cast<std::size_t>(part);
 }
 
-
 struct End {
     BodyPart part;
     float t;
@@ -372,7 +371,6 @@ Vec3 end_point(const PartFrame& f, const End& end, real_t out_sign) {
     return lerp(f.head, f.tail, end.t) + (f.front * (end.f * f.depth)) +
            (f.out * (end.o * out_sign * f.width));
 }
-
 
 struct BoneMaker {
     const BodyFrames& frames;

@@ -33,7 +33,6 @@ constexpr std::int64_t kDefaultSize = 512;
 
 std::atomic<render::RenderDevice*> g_graph_device{nullptr};
 
-
 struct OpSpec {
     std::string_view name;
     GraphOp op;
@@ -402,7 +401,6 @@ json::Value top_schema() {
     return schema;
 }
 
-
 bool is_identifier(std::string_view name) {
     if (name.empty() || (name.front() >= '0' && name.front() <= '9')) {
         return false;
@@ -455,7 +453,6 @@ int channel_index(std::string_view name) {
     const std::size_t at = name.size() == 1 ? kNames.find(name.front()) : std::string_view::npos;
     return at == std::string_view::npos ? -1 : static_cast<int>(at);
 }
-
 
 class Graph {
 public:
@@ -541,7 +538,6 @@ public:
     }
 
 private:
-
     void read_parameters(const json::Object& overrides) {
         if (const json::Value* parameters = doc_.find("parameters"); parameters != nullptr) {
             for (const auto& [name, value] : parameters->as_object()) {
@@ -686,7 +682,6 @@ private:
         }
     }
 
-
     void link(const std::string& at, const json::Value& value) {
         if (!value.is_string()) {
             errors_.push_back({at, "expected a node's name"});
@@ -824,7 +819,6 @@ private:
                      "interpolation_color_space \"srgb\")"});
         }
     }
-
 
     void check_outputs(const json::Value& outputs) {
         std::set<std::string, std::less<>> seen;

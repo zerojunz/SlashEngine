@@ -335,8 +335,7 @@ std::string normalized(std::string path) {
 }
 
 bool is_absolute(std::string_view path) {
-    return path.starts_with('/') || path.starts_with('\\') ||
-           (path.size() > 1 && path[1] == ':');
+    return path.starts_with('/') || path.starts_with('\\') || (path.size() > 1 && path[1] == ':');
 }
 
 TeamAnswer answer(int status, json::Object body) {

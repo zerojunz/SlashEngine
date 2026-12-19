@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include "slash/scene3d/gridmap.hpp"
 
 #include <vector>

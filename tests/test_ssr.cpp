@@ -273,9 +273,8 @@ TEST_CASE("SSR's uniforms are its push constants and scene data") {
 }
 
 TEST_CASE("SSR's pyramid keeps the nearest depth") {
-    const std::vector<float> depth{0.1F, 0.2F, 0.3F, 0.4F, 0.9F,
-                                   0.5F, 0.1F, 0.1F, 0.2F, 0.1F,
-                                   0.1F, 0.1F, 0.8F, 0.1F, 0.1F};
+    const std::vector<float> depth{0.1F, 0.2F, 0.3F, 0.4F, 0.9F, 0.5F, 0.1F, 0.1F,
+                                   0.2F, 0.1F, 0.1F, 0.1F, 0.8F, 0.1F, 0.1F};
     const render::Ssr3D ssr{.enabled = true};
     const detail::SsrPlan plan = detail::ssr_plan(ssr.settings, 5, 3);
     REQUIRE(sized(plan.size, 2, 1));

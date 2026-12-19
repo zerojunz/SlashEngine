@@ -33,7 +33,6 @@ constexpr float kSlopeSlack = 1.0e-5F;
 constexpr float kPi = std::numbers::pi_v<float>;
 constexpr float kDegrees = kPi / 180.0F;
 
-
 struct OpInfo {
     std::string_view name;
     std::string_view kind;
@@ -78,7 +77,6 @@ const OpInfo* op_info(std::string_view op) {
     }
     return nullptr;
 }
-
 
 float dot(Vec3 a, Vec3 b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
@@ -183,7 +181,6 @@ private:
     float size_;
     std::map<std::pair<std::int64_t, std::int64_t>, std::vector<Vec2>> cells_;
 };
-
 
 json::Value number(std::string_view description) {
     json::Value field;
@@ -651,7 +648,6 @@ Result<PcgGraph> parse_pcg(const json::Value& doc) {
     return graph;
 }
 
-
 std::uint32_t pcg_hash(std::uint32_t a, std::uint32_t b, std::uint32_t c) {
     const auto mix = [](std::uint32_t h) {
         h ^= h >> 16U;
@@ -669,7 +665,6 @@ std::uint32_t pcg_hash(std::uint32_t a, std::uint32_t b, std::uint32_t c) {
 float pcg_unit(std::uint32_t seed, std::uint32_t salt) {
     return static_cast<float>(pcg_hash(seed, salt) >> 8U) * (1.0F / 16777216.0F);
 }
-
 
 std::vector<PcgPoint> pcg_grid(const std::array<float, 4>& area, float spacing, float jitter,
                                std::uint32_t seed, bool flat) {

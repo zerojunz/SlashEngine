@@ -28,7 +28,6 @@
 #include <utility>
 #include <vector>
 
-
 namespace accessibility = slash::accessibility;
 namespace command = slash::command;
 namespace json = slash::json;

@@ -78,7 +78,6 @@ std::uint64_t tick_of(const json::Value& value, std::string_view key = "tick") {
     return found != nullptr ? static_cast<std::uint64_t>(found->as_int()) : 0;
 }
 
-
 struct Run {
     std::uint64_t tick = 0;
     std::uint64_t count = 0;
@@ -316,7 +315,6 @@ Result<std::string> replay_file(const Session& session, std::string_view path) {
     return session.resolve_path(path);
 }
 
-
 json::Value tick_schema(std::string_view description) {
     json::Value schema = property("integer", description);
     schema["minimum"] = 0;
@@ -338,7 +336,6 @@ json::Value hash_schema(std::string_view description) {
     schema["maxLength"] = static_cast<std::int64_t>(kHashDigits);
     return schema;
 }
-
 
 void add_error(std::vector<json::ValidationError>& errors, std::string path, std::string message) {
     errors.push_back({std::move(path), std::move(message)});
@@ -437,7 +434,6 @@ void validate_timeline(const json::Array& timeline, std::uint64_t start, std::ui
         }
     }
 }
-
 
 using SharedPrefabs = std::map<std::string, std::shared_ptr<const json::Value>, std::less<>>;
 

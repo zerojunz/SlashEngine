@@ -23,7 +23,7 @@
 namespace slash::world {
 
 struct FieldMeta {
-    std::string doc{};                        // NOLINT(readability-redundant-member-init)
+    std::string doc{}; // NOLINT(readability-redundant-member-init)
     std::optional<double> min = std::nullopt;
     std::optional<double> max = std::nullopt;
     std::vector<std::string> choices{}; // NOLINT(readability-redundant-member-init)

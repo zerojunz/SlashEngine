@@ -44,7 +44,6 @@ bool bool_arg(const json::Value& args, std::string_view key, bool fallback) {
     return found != nullptr && found->is_bool() ? found->as_bool() : fallback;
 }
 
-
 double r2(double x) {
     if (!std::isfinite(x)) {
         return x;
@@ -183,7 +182,6 @@ void Rect2::merge(const Rect2& other) {
         add(other.high);
     }
 }
-
 
 namespace {
 
@@ -613,7 +611,6 @@ Look::Body Look::body2(entt::entity entity) const {
     return body;
 }
 
-
 json::Value find(const Look& look, const json::Value& args) {
     const json::Value* cls_value = args.find("class");
     std::string cls = cls_value != nullptr && cls_value->is_string() ? cls_value->as_string() : "";
@@ -699,7 +696,6 @@ json::Value transforms(const Look& look, const json::Value& args) {
     result["objects"] = std::move(objects);
     return result;
 }
-
 
 Answer pose(const Look& look) {
     const entt::entity p = look.player();
@@ -821,7 +817,6 @@ Answer movement(const Look& look) {
     out["sources"] = std::move(sources);
     return Answer::success(std::move(out));
 }
-
 
 namespace {
 
@@ -1258,7 +1253,6 @@ Answer view(Look& look, const json::Value& args) {
     result["omitted"] = kOmitted;
     return Answer::success(std::move(result));
 }
-
 
 namespace {
 

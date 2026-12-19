@@ -82,7 +82,6 @@ struct TrackStream {
     PolyphonicPlayback::StreamId stream = PolyphonicPlayback::kInvalidId;
 };
 
-
 using Request = Snapshot::Request;
 
 constexpr std::string_view kVideoPlayer = "Video";

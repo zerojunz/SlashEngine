@@ -84,7 +84,6 @@ json::Value spread(const std::vector<double>& values) {
     return out;
 }
 
-
 struct Target {
     std::string entity;
     animation::Target field;
@@ -205,7 +204,6 @@ void set_in_prefab(json::Value& components, const animation::Target& field, json
     *node = std::move(value);
 }
 
-
 struct Condition {
     detail::Selection selection;
     bool none = false;
@@ -304,7 +302,6 @@ private:
     std::vector<std::int64_t> left_;
     std::map<std::string_view, float> held_;
 };
-
 
 struct Varied {
     std::string key;
@@ -479,7 +476,6 @@ std::optional<Reply> parse_plan(Session& host, const json::Value& params, Plan& 
     }
     return std::nullopt;
 }
-
 
 struct Run {
     std::size_t combination = 0;
@@ -656,7 +652,6 @@ void play(const Plan& plan, Run& run) {
         run.measured.push_back(read(world, target));
     }
 }
-
 
 json::Value summarize_measure(const std::vector<const std::optional<json::Value>*>& values) {
     std::vector<double> numbers;
@@ -837,7 +832,6 @@ Reply playtest_run(Session& host, const json::Value& params) {
     result["results"] = std::move(results);
     return Reply::success(std::move(result));
 }
-
 
 json::Value integer_schema(std::string_view description, std::int64_t minimum) {
     json::Value schema = property("integer", description);

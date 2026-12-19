@@ -499,9 +499,7 @@ render::Image hair_shell_image() {
             const float u = world::hair_unit(hash);
             const std::size_t at = ((static_cast<std::size_t>(y) * kSize) + x) * 4;
             image.pixels[at + 3] =
-                u < 0.55F
-                    ? static_cast<std::uint8_t>(40 + (world::hair_hash(hash) % 216U))
-                    : 0;
+                u < 0.55F ? static_cast<std::uint8_t>(40 + (world::hair_hash(hash) % 216U)) : 0;
         }
     }
     return image;

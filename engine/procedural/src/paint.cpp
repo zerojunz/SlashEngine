@@ -51,7 +51,6 @@ bool is_color_channel(std::string_view channel) {
     return channel == "albedo" || channel == "normal" || channel == "emission";
 }
 
-
 template <std::size_t N>
 json::Value names_field(const std::array<std::string_view, N>& names,
                         std::string_view description) {
@@ -293,7 +292,6 @@ json::Value layer_schema() {
     return schema;
 }
 
-
 struct Builtin {
     std::string_view name;
     std::string_view text;
@@ -372,7 +370,6 @@ constexpr std::array<Builtin, 5> kBuiltins{{
   ]
 })"},
 }};
-
 
 void check_names(const json::Value& doc, std::vector<json::ValidationError>& errors) {
     const json::Value* layers = doc.find("layers");
@@ -588,7 +585,6 @@ void check_flavours(const json::Value& doc, std::vector<json::ValidationError>& 
     }
 }
 
-
 Result<std::string> read_text(const GraphReader& reader, std::string_view path) {
     if (const std::optional<std::string_view> builtin = builtin_paint(path)) {
         return std::string(*builtin);
@@ -619,7 +615,6 @@ json::Value* layer_named(json::Array& layers, std::string_view name) {
     }
     return nullptr;
 }
-
 
 float clamp01(float v) {
     return std::clamp(v, 0.0F, 1.0F);
@@ -954,7 +949,6 @@ public:
     }
 
 private:
-
     std::string add(json::Value node, const std::string& origin) {
         std::string name = "n" + std::to_string(next_++);
         nodes_[name] = std::move(node);
@@ -1006,7 +1000,6 @@ private:
         }
         return add(std::move(node), origin);
     }
-
 
     std::string source(const std::string& key, const std::function<std::vector<float>()>& make,
                        const std::string& origin) {
@@ -1071,7 +1064,6 @@ private:
         }
         return std::nullopt;
     }
-
 
     [[nodiscard]] bool painted(std::size_t at) const { return surface_.covered[at] != 0; }
 
@@ -1139,7 +1131,6 @@ private:
         each_row(rows, run);
         return out;
     }
-
 
     Result<const Baked*> bake_graph(const json::Value& layer, const json::Value& graph,
                                     const std::string& at) {
@@ -1235,7 +1226,6 @@ private:
         }
         return &baked_.emplace(key, std::move(out)).first->second;
     }
-
 
     Result<std::string> mask_of(const json::Value& given, const std::string& at) {
         const bool many = given.is_array();
@@ -1807,7 +1797,6 @@ private:
         }
         return out;
     }
-
 
     void build_bases() {
         const json::Value* base = stack_.find("base");

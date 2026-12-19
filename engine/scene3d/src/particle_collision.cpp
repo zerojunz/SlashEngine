@@ -196,7 +196,6 @@ std::size_t gather_triangles(const world::World& world, const world::Tree3D& tre
     return meshes;
 }
 
-
 float sign_of(float v) {
     if (v > 0.0F) {
         return 1.0F;

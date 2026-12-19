@@ -228,7 +228,6 @@ Float4 sample_hdr(const HdrImage& image, float u, float v) {
     return color;
 }
 
-
 float glow_place(int n, float size) {
     const bool odd = (n & 1) != 0;
     const auto even = static_cast<float>(odd ? n - 1 : n);
@@ -253,7 +252,6 @@ void add4(Float4& a, const Float4& b, float weight) {
         a.at(i) += b.at(i) * weight;
     }
 }
-
 
 float w0(float a) {
     return (1.0F / 6.0F) * ((a * ((a * (-a + 3.0F)) - 3.0F)) + 1.0F);
@@ -419,7 +417,6 @@ void reduce_luminance(const ForwardPostUniforms& uniforms, float previous, Lumin
         }
     }
 }
-
 
 constexpr std::array<std::uint32_t, 4> kDofSamples{6, 12, 12, 24};
 constexpr std::array<float, 4> kDofCircleScale{8.0F, 4.0F, 1.0F, 0.5F};

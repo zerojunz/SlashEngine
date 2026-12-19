@@ -254,7 +254,6 @@ auto* bar_status(State& state, std::string_view id) {
     return bar == Bar::Horizontal ? &found->second.h : &found->second.v;
 }
 
-
 enum class Filter : std::uint8_t { Stop, Pass, Ignore };
 enum class Focus : std::uint8_t { None, Click, All };
 
@@ -370,7 +369,6 @@ private:
     std::unordered_map<entt::entity, entt::entity> parents_;
 };
 
-
 bool is_pressed(const input::Event& event) {
     switch (event.type) {
     case input::EventType::Key:
@@ -473,7 +471,6 @@ ButtonStatus& status_of(const world::World& world, GuiState& state, entt::entity
     return found->second;
 }
 
-
 constexpr double kTripleClickSeconds = 0.6;
 constexpr float kTripleClickTolerance = 5.0F;
 
@@ -541,7 +538,6 @@ public:
     [[nodiscard]] bool editing() const { return s_.editing; }
     [[nodiscard]] const Field* field() const { return field_ ? &*field_ : nullptr; }
 
-
     bool start_editing(bool show_keyboard) {
         if (!edit_.editable || s_.editing) {
             return false;
@@ -592,7 +588,6 @@ public:
         }
     }
 
-
     void cancel_ime() {
         if (s_.ime_text.empty()) {
             return;
@@ -627,7 +622,6 @@ public:
         shape();
         set_caret_column(caret());
     }
-
 
     void set_caret_column(int column) {
         edit_.caret_column = std::clamp(column, 0, length());
@@ -733,7 +727,6 @@ public:
         set_caret_column(caret());
     }
 
-
     void deselect() { s_.selection = {}; }
 
     void selection_fill_at_caret() {
@@ -807,7 +800,6 @@ public:
         return text_.substr(static_cast<std::size_t>(selection.begin),
                             static_cast<std::size_t>(selection.end - selection.begin));
     }
-
 
     void insert_text_at_caret(std::u32string inserted) {
         if (edit_.max_length > 0) {
@@ -932,7 +924,6 @@ public:
         }
     }
 
-
     void copy_text() {
         if (s_.selection.enabled && !edit_.secret) {
             set_clipboard(world_, to_utf8(selected_text()));
@@ -963,7 +954,6 @@ public:
             s_.text_changed_dirty = true;
         }
     }
-
 
     void text_changed() {
         emit_text_change();
@@ -1089,7 +1079,6 @@ void line_edit_focus_exit(world::World& world, GuiState& state, const std::strin
     }
 }
 
-
 void emit_text_edit(world::World& world, GuiState& state, const std::string& id,
                     const std::vector<TextEditSignal>& signals) {
     for (const TextEditSignal& signal : signals) {
@@ -1165,7 +1154,6 @@ void text_edit_focus_exited(world::World& world, GuiState& state, const std::str
     emit_text_edit(world, state, id, signals);
 }
 
-
 void button_focus_exit(world::World& world, GuiState& state, const std::string& id) {
     const auto found = state.buttons.find(id);
     if (found == state.buttons.end()) {
@@ -1206,7 +1194,6 @@ void grab(world::World& world, GuiState& state, const std::string& id, bool hide
     line_edit_focus_enter(world, state, id);
     text_edit_focus_entered(world, state, id);
 }
-
 
 void unpress_group(world::World& world, GuiState& state, entt::entity entity) {
     const std::optional<Base> base = base_of(world, entity);
@@ -1254,7 +1241,6 @@ void set_toggled(world::World& world, GuiState& state, entt::entity entity, bool
     }
     emit(world, state, "toggled", std::string(world.id_of(entity)), pressed);
 }
-
 
 enum class PopupKind : std::uint8_t { None, Menu, Option, MenuButton };
 
@@ -1466,7 +1452,6 @@ void fire(world::World& world, GuiState& state, entt::entity entity, bool by_mou
     emit(world, state, "pressed", id);
 }
 
-
 constexpr double kRepeatRate = 1.0 / 20.0;
 
 void set_slider_value(world::World& world, GuiState& state, entt::entity entity, double value,
@@ -1581,10 +1566,8 @@ void repeat_sliders(world::World& world, GuiState& state, double tick_seconds) {
     }
 }
 
-
 constexpr double kPageDivisor = 8.0;
-constexpr float kDeceleration =
-    1000.0F;
+constexpr float kDeceleration = 1000.0F;
 constexpr double kSpeedSample = 0.1;
 
 bool approx(double a, double b) {
@@ -1753,7 +1736,6 @@ bool shortcut_matches(const input::Map* map, const std::vector<json::Value>& sho
     });
 }
 
-
 struct Rect2 {
     Vec2 position;
     Vec2 size;
@@ -1796,7 +1778,6 @@ Rect2 global_rect(const Placed& placed) {
     const Vec2 scale{std::hypot(t.a, t.b), (det < 0.0F ? -1.0F : 1.0F) * std::hypot(t.c, t.d)};
     return {{t.tx, t.ty}, {placed.size.x * scale.x, placed.size.y * scale.y}};
 }
-
 
 std::string strip_edges(std::string_view text) {
     const auto blank = [](char c) { return static_cast<unsigned char>(c) <= ' '; };
@@ -1853,7 +1834,6 @@ void begin_drag(world::World& world, GuiState& state) {
         world.emit("drag_begin", state.drag.from, json::Object{{"data", state.drag.data}});
     }
 }
-
 
 struct Target {
     entt::entity entity = entt::null;
@@ -3897,7 +3877,6 @@ private:
         }
     }
 
-
     [[nodiscard]] std::pair<std::string, std::string> find_tooltip(const std::string& control,
                                                                    bool popup, Vec2 point) const {
         if (popup) {
@@ -4019,7 +3998,6 @@ private:
         tooltip.owner = std::move(owner);
         state_.popups_changed = true;
     }
-
 
     void start_drag(Vec2 point) {
         DragStatus& drag = state_.drag;
@@ -4439,7 +4417,6 @@ private:
             return;
         }
     }
-
 
     [[nodiscard]] entt::entity next_control(entt::entity from) const {
         const entt::entity up = parent(from);
@@ -5040,7 +5017,6 @@ void run(world::World& world, double tick_seconds) {
 
 }
 
-
 void install_gui(world::World& world) {
     if (state_of(world) != nullptr) {
         return;
@@ -5321,7 +5297,6 @@ void restore(world::World& world, const Snapshot& snapshot) {
     *state = *static_cast<const GuiState*>(snapshot.data.get());
 }
 
-
 void show_tooltip(world::World& world, entt::entity control) {
     GuiState* state = state_of(world);
     text::Fonts* found = fonts(world);
@@ -5452,7 +5427,6 @@ std::optional<Drag> drag(const world::World& world) {
                 .preview = world.find(status.preview),
                 .preview_text = status.preview_text};
 }
-
 
 const EditState* edit_state(const world::World& world, entt::entity entity) {
     const GuiState* state = state_of(world);

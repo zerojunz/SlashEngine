@@ -14,7 +14,6 @@
 #include <string_view>
 #include <utility>
 
-
 namespace command = slash::command;
 namespace json = slash::json;
 namespace ui = slash::ui;

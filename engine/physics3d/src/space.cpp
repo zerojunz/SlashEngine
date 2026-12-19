@@ -453,7 +453,6 @@ std::optional<OwnForces> own_forces(const entt::registry& registry, entt::entity
     return std::nullopt;
 }
 
-
 Layers::Layers() {
     collisions_.push_back(0);
     by_collision_.emplace(0, JPH::ObjectLayer{0});
@@ -518,7 +517,6 @@ bool Layers::ShouldCollide(JPH::ObjectLayer a, JPH::ObjectLayer b) const {
     const auto [broad_b, layer_b, mask_b] = from_object_layer(b);
     return (mask_a & layer_b) != 0 || (mask_b & layer_a) != 0;
 }
-
 
 JPH::ValidateResult ContactListener::OnContactValidate(const JPH::Body& a, const JPH::Body& b,
                                                        JPH::RVec3Arg /*base_offset*/,
@@ -653,7 +651,6 @@ void Space::note_contact(Body& a, Body& b) {
         b.contacts.insert(a.entity);
     }
 }
-
 
 void set_up_jolt() {
     static std::once_flag once;

@@ -44,7 +44,6 @@ constexpr float kPi = std::numbers::pi_v<float>;
 
 using detail::builtin_components;
 
-
 enum class Kind : std::uint8_t { Number, Integer, Boolean, Vector, Polygon, Choice, Path };
 
 struct Field {
@@ -161,7 +160,6 @@ const ShapeKind& shape_kind(std::string_view name) {
         std::ranges::find_if(kinds, [&](const ShapeKind& kind) { return kind.name == name; });
     return found == kinds.end() ? kinds.front() : *found;
 }
-
 
 json::Value component_limits(std::string_view component, std::string_view field) {
     json::Value out;
@@ -460,7 +458,6 @@ json::Value make_schema(bool loose) {
     return schema;
 }
 
-
 bool is_expression(const json::Value& value) {
     return value.is_string() && value.as_string().starts_with('=');
 }
@@ -617,7 +614,6 @@ private:
     std::vector<std::string> stack_;
 };
 
-
 using detail::normalized_or_zero;
 
 Vec3 cross(Vec3 a, Vec3 b) {
@@ -739,7 +735,6 @@ std::shared_ptr<const Model> beveled_cylinder(float radius, float height, int si
     };
     return hull_model(points, inner, segments == 1 || !smooth);
 }
-
 
 world::Affine3D transform_of(const json::Value& object) {
     world::Transform3D transform;

@@ -674,8 +674,7 @@ struct Writer {
                              model.materials[static_cast<std::size_t>(surface.material)]
                                  .standard.vertex_color_use_as_albedo;
         if (colored) {
-            attributes["COLOR_0"] =
-                accessor(colors, 4, kUnsignedByte, "VEC4", kArrayBuffer, true);
+            attributes["COLOR_0"] = accessor(colors, 4, kUnsignedByte, "VEC4", kArrayBuffer, true);
         }
         if (count > 0 && surface.weights.size() == count) {
             const bool eight = std::ranges::any_of(surface.weights, [](const VertexWeights& w) {

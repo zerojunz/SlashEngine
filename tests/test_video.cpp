@@ -22,8 +22,7 @@ using namespace slash;
 
 namespace {
 
-render::Image image_of(std::uint32_t width, std::uint32_t height,
-                       const auto& color ) {
+render::Image image_of(std::uint32_t width, std::uint32_t height, const auto& color) {
     render::Image image;
     image.width = width;
     image.height = height;

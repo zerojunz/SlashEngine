@@ -106,7 +106,6 @@ private:
     std::size_t canvas_ = 0;
 };
 
-
 struct Area {
     float x = 0.0F;
     float y = 0.0F;
@@ -487,7 +486,6 @@ void draw_line(Drawer& drawer, const Box& box, const Placed& placed, Vec4 tint) 
     }
 }
 
-
 struct Segment {
     float d0 = 0.0F;
     float d1 = 0.0F;
@@ -724,7 +722,6 @@ void draw_label_passes(Drawer& drawer, DrawList& list, text::Fonts& fonts, const
     }
     draw_label_pass(drawer, list, fonts, label, placed, tint, Pass::Text, clip);
 }
-
 
 struct Corner {
     float x = 0.0F;

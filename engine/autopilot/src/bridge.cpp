@@ -36,7 +36,6 @@ using detail::Answer;
 using detail::Look;
 using detail::r2;
 
-
 namespace {
 
 std::string home_folder() {
@@ -129,7 +128,6 @@ bool default_share() {
     return share != nullptr && share->is_bool() && share->as_bool();
 }
 
-
 namespace {
 
 class WebSocketTransport final : public Transport {
@@ -206,7 +204,6 @@ Connector websocket_connector(std::string url, std::string token) {
         return connect_websocket(find_url(url), find_token(token));
     };
 }
-
 
 namespace {
 
@@ -619,7 +616,6 @@ double unix_time() {
 
 }
 
-
 struct Bridge::State {
     static constexpr double kTapSeconds = 0.05;
     static constexpr std::uint64_t kTapFrames = 2;
@@ -713,7 +709,6 @@ struct Bridge::State {
 
     [[nodiscard]] bool asks_run() const { return options.run.is_object(); }
 
-
     void send(const json::Value& frame) const {
         if (transport != nullptr && connected) {
             transport->send(json::write(frame, json::Style::Compact));
@@ -780,7 +775,6 @@ struct Bridge::State {
         }
         return h;
     }
-
 
     void schedule() {
         transport.reset();
@@ -904,7 +898,6 @@ struct Bridge::State {
         }
     }
 
-
     std::string write_report(const json::Value& run_result, const json::Value* files) const {
         std::string dir = options.report_dir;
         if (dir.empty()) {
@@ -985,7 +978,6 @@ struct Bridge::State {
             connected = false;
         }
     }
-
 
     world::World& world() { return session.world(); }
 
@@ -1353,7 +1345,6 @@ struct Bridge::State {
         return std::nullopt;
     }
 
-
     [[nodiscard]] std::string find_scene(const std::string& name) const {
         const std::string& root = session.options().project_root;
         if (name.ends_with(".scene.json") && platform::exists(root + "/" + name)) {
@@ -1459,7 +1450,6 @@ struct Bridge::State {
         out["controls"] = controls(session.world());
         return out;
     }
-
 
     std::optional<Answer> ui_act(const json::Value& id, const json::Value& args) {
         std::string control_id = string_arg(args, "id");
@@ -1621,7 +1611,6 @@ struct Bridge::State {
         }
     }
 
-
     [[nodiscard]] std::string no_picture() const {
         if (!options.media) {
             return "pictures are off for this game (--autopilot-no-media)";
@@ -1733,7 +1722,6 @@ struct Bridge::State {
         send(frame);
         ++frames_sent;
     }
-
 
     void install_log_watch() {
         previous_sink = log::sink();
@@ -2001,7 +1989,6 @@ struct Bridge::State {
         finding(std::move(f));
     }
 
-
     void handle_request(const json::Value& frame) {
         json::Value id;
         if (const json::Value* given = frame.find("id"); given != nullptr) {
@@ -2117,7 +2104,6 @@ struct Bridge::State {
         }
         return Answer::failure("unknown op " + op);
     }
-
 
     void poll(double tick_seconds) {
         const double t = now();

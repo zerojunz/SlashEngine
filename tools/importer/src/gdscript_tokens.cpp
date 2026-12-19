@@ -479,7 +479,6 @@ Result<std::string> detokenize_gdscript(std::string_view bytes, int tab_size) {
 
 namespace {
 
-
 std::u32string utf32(std::string_view text) {
     std::u32string out;
     for (std::size_t i = 0; i < text.size();) {

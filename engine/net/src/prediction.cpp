@@ -471,8 +471,7 @@ void Multiplayer::update_prediction(double seconds) {
             continue;
         }
         const std::deque<Prediction::Snapshot>& snapshots = known->second.snapshots;
-        const double at =
-            predict.interpolation > 0.0F ? p.view : snapshots.back().tick;
+        const double at = predict.interpolation > 0.0F ? p.view : snapshots.back().tick;
         const Prediction::Snapshot* before = &snapshots.front();
         const Prediction::Snapshot* after = nullptr;
         for (const Prediction::Snapshot& snapshot : snapshots) {

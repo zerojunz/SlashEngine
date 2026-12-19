@@ -72,7 +72,6 @@ std::uint64_t cell_key(const VoxelGICell& cell) {
     return cell_key(p[0], p[1], p[2]);
 }
 
-
 json::Value make_schema() {
     json::Value schema;
     schema["$schema"] = "https://json-schema.org/draft/2020-12/schema";
@@ -229,7 +228,6 @@ std::size_t voxel_gi_bytes(const VoxelGIData& data) {
            (data.level_counts.capacity() * sizeof(std::uint32_t));
 }
 
-
 float srgb_to_linear(float c) {
     if (c < 0.04045F) {
         return c * (1.0F / 12.92F);
@@ -311,7 +309,6 @@ std::vector<std::array<float, 3>> bake_texture(const render::Image* image,
     }
     return out;
 }
-
 
 constexpr std::uint32_t kChildEmpty = kVoxelGIEmpty;
 
@@ -731,7 +728,6 @@ private:
     std::vector<Cell> cells_;
 };
 
-
 constexpr float kBig = 1e20F;
 
 void edt(float* f, std::size_t stride, int n, std::vector<float>& d, std::vector<int>& v,
@@ -781,7 +777,6 @@ void run(jobs::Pool* pool, std::size_t count, const std::function<void(std::size
         }
     }
 }
-
 
 struct LitCell {
     Vec3 pos;
@@ -1221,7 +1216,6 @@ private:
     std::vector<Vec3> outputs_;
 };
 
-
 Box placed_box(std::span<const render::Vertex3D> vertices, const world::Affine3D& transform) {
     Box local;
     bool first = true;
@@ -1386,7 +1380,6 @@ private:
     float exposure_;
     std::vector<Problem>& problems_;
 };
-
 
 constexpr int kOversample = 4;
 constexpr int kMultiplier = 1 << kOversample;

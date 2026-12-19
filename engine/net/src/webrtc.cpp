@@ -9,7 +9,6 @@
 
 namespace slash::net {
 
-
 WebRtcDataChannel::WebRtcDataChannel(std::shared_ptr<State> state) : state_(std::move(state)) {}
 
 WebRtcDataChannel::~WebRtcDataChannel() = default;
@@ -105,7 +104,6 @@ Result<void> check_data_channel_options(std::string_view label, const DataChanne
     return {};
 }
 
-
 WebRtcPeerConnection::WebRtcPeerConnection() : impl_(make_webrtc_backend()) {}
 
 WebRtcPeerConnection::~WebRtcPeerConnection() {
@@ -178,7 +176,6 @@ void WebRtcPeerConnection::set_on_ice_candidate(IceCandidateCallback callback) {
 void WebRtcPeerConnection::set_on_data_channel(DataChannelCallback callback) {
     impl_->on_data_channel = std::move(callback);
 }
-
 
 namespace {
 

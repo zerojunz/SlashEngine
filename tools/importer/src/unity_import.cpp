@@ -496,7 +496,6 @@ std::int64_t import_id(std::string_view type, std::string_view name, int index) 
     return static_cast<std::int64_t>(xxh64(key));
 }
 
-
 json::Value key_binding(std::string_view key, bool physical) {
     json::Value binding;
     binding["type"] = "key";
@@ -772,7 +771,6 @@ json::Value control_binding(std::string_view path, std::string& why) {
     return nullptr;
 }
 
-
 std::string trim_text(std::string_view text) {
     const auto first = text.find_first_not_of(" \t\r");
     if (first == std::string_view::npos) {
@@ -896,7 +894,6 @@ ScriptOutline outline_csharp(std::string_view text) {
     return outline;
 }
 
-
 class UnityImporter {
 public:
     UnityImporter(std::string source, std::string prefix, bool copy_assets)
@@ -959,7 +956,6 @@ public:
     }
 
 private:
-
     struct Asset {
         std::string path;
         Node meta;
@@ -1216,7 +1212,6 @@ private:
             problems_.add("unreadable file", file, bytes.error().message);
         }
     }
-
 
     using Outline = std::vector<std::array<double, 2>>;
 
@@ -1477,7 +1472,6 @@ private:
         return &it->second;
     }
 
-
     struct Material {
         double friction = kDefaultFriction;
         double bounce = 0.0;
@@ -1505,7 +1499,6 @@ private:
         materials_[guid] = material;
         return material;
     }
-
 
     struct MixerFile {
         std::string path;
@@ -2020,7 +2013,6 @@ private:
         add_file(bus_layout_, json::write(doc) + "\n");
         bus_groups_ = std::move(groups);
     }
-
 
     struct Component {
         std::int64_t id = 0;
@@ -2969,7 +2961,6 @@ private:
         return true;
     }
 
-
     struct Place3D {
         std::array<double, 3> position{};
         Quaternion rotation{0.0, 0.0, 0.0, 1.0};
@@ -3748,7 +3739,6 @@ private:
         return nullptr;
     }
 
-
     struct Piece {
         std::string component;
         json::Value fields;
@@ -4019,7 +4009,6 @@ private:
     }
 
     using Color = std::array<double, 4>;
-
 
     static constexpr std::uint32_t kLightTextureSize = 256;
 
@@ -4647,7 +4636,6 @@ private:
         }
         return out;
     }
-
 
     static Color color_at(const Node& body, std::string_view key, Color fallback = {1, 1, 1, 1}) {
         const Node* node = body.path(key);
@@ -6411,7 +6399,6 @@ private:
         return rect_control(transform->body, parent, ignored);
     }
 
-
     [[nodiscard]] world::Affine2D placed(const Expanded& file, int index) const {
         world::Affine2D out;
         for (int at = index, depth = 0; at >= 0 && depth < 256;
@@ -6601,7 +6588,6 @@ private:
                                    std::move(added));
         }
     }
-
 
     struct TileMapParts {
         const Component* tilemap = nullptr;
@@ -7580,7 +7566,6 @@ private:
         }
     }
 
-
     struct CurveKey {
         double time = 0.0;
         double value = 0.0;
@@ -8420,7 +8405,6 @@ private:
             converted.push_back(std::move(track));
         }
     }
-
 
     struct Avatar {
         std::map<std::string, int> bones;
@@ -10340,7 +10324,6 @@ private:
         }
     }
 
-
     struct ScriptUse {
         std::string scene;
         std::string entity;
@@ -10696,7 +10679,6 @@ private:
         report_scenes_[file.path] = std::move(record);
         ++(extension_of(file.path) == ".prefab" ? prefabs_ : scenes_);
     }
-
 
     static constexpr Quaternion kHalfTurn{0.0, 1.0, 0.0, 0.0};
 
@@ -11066,7 +11048,6 @@ private:
         }
         return std::int64_t{1} << layer;
     }
-
 
     struct TerrainFields {
         json::Value fields;
@@ -11574,7 +11555,6 @@ private:
         return out;
     }
 
-
     const scene3d::Model* model_file(const Asset& asset, const std::string& where) {
         auto [it, inserted] = models_.try_emplace(asset.path);
         std::optional<scene3d::Model>& model = it->second;
@@ -11930,7 +11910,6 @@ private:
             out.components[name] = std::move(fields);
         }
     }
-
 
     struct Spread {
         double min = 0.0;
@@ -12335,9 +12314,8 @@ private:
         const Node* bursts = emits ? emission.get("m_Bursts") : nullptr;
         for (const Node& item : bursts != nullptr ? bursts->items : std::vector<Node>{}) {
             const Node* count = item.get("countCurve");
-            const double particles_in = count != nullptr
-                                            ? spread_of(count, 30.0).max
-                                            : item.number_at("maxCount", 30.0);
+            const double particles_in =
+                count != nullptr ? spread_of(count, 30.0).max : item.number_at("maxCount", 30.0);
             const std::int64_t cycles = item.integer_at("cycleCount", 1);
             burst += particles_in * static_cast<double>(std::max<std::int64_t>(cycles, 1));
             bursts_at_start = bursts_at_start && item.number_at("time") == 0.0 && cycles == 1;
@@ -13102,7 +13080,6 @@ private:
         out.added.emplace_back("reflection_probe", std::move(parts));
     }
 
-
     std::optional<json::Value> collider_shape(const Component& collider, const Context& ctx) {
         const Node& body = collider.body;
         json::Value shape = json::Object{};
@@ -13408,7 +13385,6 @@ private:
         }
     }
 
-
     struct MaterialFile {
         std::string path;
         ObjectRef shader;
@@ -13675,7 +13651,6 @@ private:
         }
     }
 
-
     std::optional<std::pair<std::string, json::Value>> sky_material(const ObjectRef& ref,
                                                                     const std::string& where) {
         const auto procedural = [&](const MaterialFile* file) {
@@ -13863,7 +13838,6 @@ private:
         };
     }
 
-
     json::Value convert_project(const std::optional<std::string>& existing) {
         std::string name = player_.string_at("productName");
         if (name.empty()) {
@@ -13994,7 +13968,6 @@ private:
         }
         add_file("project.json", json::write(project) + "\n");
     }
-
 
     static void bind(json::Value& project, const std::string& action, json::Value binding) {
         json::Value& events = project["input"][action]["events"];
@@ -14221,7 +14194,6 @@ private:
                               "vector");
         }
     }
-
 
     void write_tasks(const std::optional<std::string>& existing) {
         std::vector<PortTask> tasks;

@@ -26,7 +26,6 @@ using world::Affine3D;
 
 constexpr float kCmpEpsilon = 0.00001F;
 
-
 float dot(Vec3 a, Vec3 b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
 }
@@ -133,7 +132,6 @@ Affine3D reference_pose(const ProfileBone& bone) {
     out.origin = bone.origin;
     return out;
 }
-
 
 struct Skeleton {
     std::vector<std::size_t> nodes;

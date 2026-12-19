@@ -33,7 +33,6 @@ using world::Affine3D;
 constexpr float kTau = 2.0F * std::numbers::pi_v<float>;
 constexpr int kObstacleCirclePoints = 12;
 
-
 void add_vertex(SourceGeometry3D& out, Vec3 point) {
     out.vertices.push_back(point.x);
     out.vertices.push_back(point.y);
@@ -311,7 +310,6 @@ void parse_3d(const world::World& world, asset::Assets& assets, const world::Tre
         }
     }
 }
-
 
 std::vector<Vec2> convex_hull(std::vector<Vec2> points) {
     std::sort(points.begin(), points.end(),

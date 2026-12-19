@@ -216,7 +216,6 @@ private:
     std::map<std::pair<std::int64_t, std::int64_t>, std::vector<Vec2>> cells_;
 };
 
-
 json::Value number(float fallback, std::string_view description) {
     return detail::number_field(fallback, description);
 }

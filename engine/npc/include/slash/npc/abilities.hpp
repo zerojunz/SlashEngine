@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include "slash/core/json.hpp"
 #include "slash/core/json_schema.hpp"
 #include "slash/core/result.hpp"
@@ -68,8 +67,7 @@ struct EffectDef {
 
 struct AbilityDef {
     enum class Target : std::uint8_t { Self, Other };
-    std::map<std::string, float, std::less<>>
-        cost;
+    std::map<std::string, float, std::less<>> cost;
     float cooldown = 0.0F;
     Target target = Target::Self;
     float range = 0.0F;

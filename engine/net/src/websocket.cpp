@@ -731,7 +731,6 @@ struct WebSocketPeer::State {
         close_reason.clear();
     }
 
-
     static ssize_t recv_callback(wslay_event_context_ptr context, std::uint8_t* data,
                                  std::size_t length, int /*flags*/, void* user) {
         auto* self = static_cast<State*>(user);
@@ -849,7 +848,6 @@ struct WebSocketPeer::State {
         last_heartbeat = ticks_msec();
         ready_state = WebSocketState::Open;
     }
-
 
     bool read_handshake() {
         while (true) {
@@ -1585,7 +1583,6 @@ Result<SelfSignedCertificate> generate_self_signed_certificate(std::string_view 
 #endif
 }
 
-
 WebSocketPeer::WebSocketPeer() : state_(std::make_unique<State>()) {}
 
 WebSocketPeer::~WebSocketPeer() = default;
@@ -1706,7 +1703,6 @@ int WebSocketPeer::max_queued_packets() const {
 void WebSocketPeer::set_heartbeat_interval(double seconds) {
     state_->heartbeat_interval_msec = static_cast<std::uint64_t>(std::max(seconds, 0.0) * 1000.0);
 }
-
 
 struct WebSocketMultiplayerPeer::State {
     struct PendingPeer {

@@ -120,7 +120,6 @@ struct Light {
     bool static_bake = false;
 };
 
-
 using Rgba = std::array<float, 4>;
 
 template <typename T>
@@ -187,7 +186,6 @@ Vec3 rgb(const Rgba& c) {
 
 constexpr std::array<Vec3, 3> kCorners{Vec3{1.0F, 0.0F, 0.0F}, Vec3{0.0F, 1.0F, 0.0F},
                                        Vec3{0.0F, 0.0F, 1.0F}};
-
 
 struct MeshInstance {
     const LightmapMesh* source = nullptr;
@@ -372,7 +370,6 @@ void put_bits(std::uint32_t* out, Vec3 point) {
     out[1] = slash::bit_cast<std::uint32_t>(v.y);
     out[2] = slash::bit_cast<std::uint32_t>(v.z);
 }
-
 
 class Baker {
 public:

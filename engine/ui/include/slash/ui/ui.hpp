@@ -494,7 +494,6 @@ struct DrawList {
 [[nodiscard]] DrawList draw_calls(const Layout& layout, const world::World& world,
                                   text::Fonts& fonts);
 
-
 struct UiEvent {
     std::string kind;
     std::string id;
@@ -524,7 +523,6 @@ bool grab_focus(world::World& world, entt::entity control);
 void release_focus(world::World& world);
 [[nodiscard]] entt::entity hovered(const world::World& world);
 
-
 [[nodiscard]] std::vector<world::PopupMenuItem> popup_items(const world::World& world,
                                                             entt::entity owner);
 [[nodiscard]] int item_id(const world::PopupMenuItem& item, std::size_t index);
@@ -532,7 +530,6 @@ bool open_popup(world::World& world, entt::entity owner);
 bool close_popup(world::World& world, entt::entity owner);
 [[nodiscard]] std::vector<entt::entity> open_popups(const world::World& world);
 bool select_item(world::World& world, entt::entity owner, int index);
-
 
 void show_tooltip(world::World& world, entt::entity control);
 void cancel_tooltip(world::World& world);
@@ -565,7 +562,6 @@ struct Drag {
     std::string preview_text;
 };
 [[nodiscard]] std::optional<Drag> drag(const world::World& world);
-
 
 [[nodiscard]] bool is_editing(const world::World& world, entt::entity line_edit);
 [[nodiscard]] std::optional<std::pair<int, int>> selection(const world::World& world,

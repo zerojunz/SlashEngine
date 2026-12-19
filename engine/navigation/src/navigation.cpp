@@ -311,7 +311,6 @@ State* find_state(const world::World& world) {
     return found != nullptr ? found->get() : nullptr;
 }
 
-
 struct Placement {
     world::Affine2D affine_2d;
     world::Affine3D affine_3d;
@@ -807,7 +806,6 @@ State* synced(world::World& world) {
     return state;
 }
 
-
 detail::PathTask task_of(Vec3 start, Vec3 target, const PathOptions& options) {
     detail::PathTask task;
     task.start_position = start;
@@ -848,7 +846,6 @@ Path<Vec3> run_query(const MapState& m, Vec3 start, Vec3 target, const PathOptio
     out.length = task.path_length;
     return out;
 }
-
 
 json::Value point_json(Map kind, Vec3 point) {
     if (kind == Map::TwoD) {
@@ -1090,7 +1087,6 @@ void drop_stale_agents(const world::World& world, State& state) {
         return !world.valid(entry.first) || !world.ecs().all_of<NavObstacle3D>(entry.first);
     });
 }
-
 
 rvo::V2 ground(Vec3 point) {
     return {static_cast<float>(point.x), static_cast<float>(point.z)};
@@ -1443,7 +1439,6 @@ void step(world::World& world, State& state, double tick_seconds) {
     AvoidanceStep(world, state, Map::ThreeD).run(static_cast<float>(tick_seconds));
 }
 
-
 struct SavedAgent {
     AgentState state;
     std::vector<std::string> owners;
@@ -1495,7 +1490,6 @@ world::MemoryPart memory_of(const State& state) {
 }
 
 }
-
 
 json::Value settings_schema(Map map) {
     const MapSettings defaults = map == Map::TwoD ? Settings{}.map_2d : Settings{}.map_3d;
@@ -1605,7 +1599,6 @@ void set_settings(world::World& world, const Settings& settings) {
         state->settings = settings;
     }
 }
-
 
 std::string_view postprocessing_name(Postprocessing postprocessing) {
     switch (postprocessing) {
@@ -1719,7 +1712,6 @@ MapInfo map_info(world::World& world, Map map) {
 void sync(world::World& world) {
     (void)synced(world);
 }
-
 
 void set_target_position(world::World& world, entt::entity agent, Vec2 position) {
     if (!has_agent(world, Map::TwoD, agent)) {
@@ -1901,7 +1893,6 @@ AgentInfo agent_info(world::World& world, entt::entity agent) {
     return out;
 }
 
-
 Snapshot save(const world::World& world) {
     const State* state = find_state(world);
     if (state == nullptr) {
@@ -1978,7 +1969,6 @@ void restore(world::World& world, const Snapshot& snapshot) {
     restore_obstacles(saved.obstacles_2d, state->obstacles_2d);
     restore_obstacles(saved.obstacles_3d, state->obstacles_3d);
 }
-
 
 std::vector<json::ValidationError> check_scene(const json::Value& as_written,
                                                const world::FileReader& reader) {

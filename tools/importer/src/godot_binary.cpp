@@ -349,7 +349,6 @@ Result<std::string> decompress_rscc(ByteReader& reader) {
     return out;
 }
 
-
 struct ExtResource {
     std::string type;
     std::string path;
@@ -825,7 +824,6 @@ private:
         return section;
     }
 
-
     struct NodeData {
         std::int32_t parent = -1;
         std::int32_t owner = -1;
@@ -1082,7 +1080,6 @@ private:
     std::vector<IntResource> internals_;
     std::vector<std::string> sub_types_;
 };
-
 
 std::string marshalled_string(ByteReader& reader) {
     const std::uint32_t size = reader.u32();

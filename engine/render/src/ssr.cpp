@@ -194,7 +194,6 @@ float depth_at(const SsrUniforms& u, const SsrInputs& inputs, int x, int y) {
     return inputs.depth[at_index(cx, cy, width)];
 }
 
-
 std::vector<std::array<int, 2>> footprint(std::uint32_t flags) {
     std::vector<std::array<int, 2>> out{{0, 0}, {1, 0}, {0, 1}, {1, 1}};
     const bool odd_width = (flags & kSsrOddWidth) != 0U;
@@ -244,7 +243,6 @@ float hiz_pass(const SsrUniforms& u, const SsrImage& source, int x, int y) {
     }
     return depth;
 }
-
 
 struct TraceTextures {
     const SsrImage* normals = nullptr;
@@ -459,7 +457,6 @@ Traced trace_pass(const SsrUniforms& u, const TraceTextures& tex, int x, int y) 
     return out;
 }
 
-
 float filter_weight(const SsrUniforms& u, const Float4& color) {
     const float floor_weight = saturate(static_cast<float>(u.options[1]) * 0.2F);
     return floor_weight + ((1.0F - floor_weight) * color[3]);
@@ -499,7 +496,6 @@ Float4 filter_rows(const SsrUniforms& u, const SsrImage& source, int x, int row)
 Float4 filter_columns(const SsrUniforms& u, const SsrImage& rows, int x, int y) {
     return gaussian(u, [&](int k) { return texel4(rows, x, y + kFilterBorder + k); });
 }
-
 
 std::vector<const SsrImage*> color_levels(std::span<const SsrImage> textures,
                                           std::uint32_t levels) {

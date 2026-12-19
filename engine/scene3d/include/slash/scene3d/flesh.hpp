@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include "slash/scene3d/skeleton.hpp"
 #include "slash/world/flesh.hpp"
 #include "slash/world/world.hpp"

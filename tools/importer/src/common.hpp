@@ -18,7 +18,6 @@
 
 namespace slash::importer {
 
-
 [[nodiscard]] std::string lowercase(std::string_view text);
 [[nodiscard]] std::size_t extension_start(std::string_view path);
 [[nodiscard]] std::string extension_of(std::string_view path);
@@ -49,11 +48,9 @@ bool remove_pointer(json::Value& root, std::string_view pointer);
 [[nodiscard]] bool pointer_within(const std::vector<std::string>& pointers,
                                   std::string_view pointer);
 
-
 [[nodiscard]] inline Error invalid_argument(std::string message) {
     return Error{.code = ErrorCode::InvalidArgument, .message = std::move(message)};
 }
-
 
 [[nodiscard]] inline bool is_identifier_char(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
@@ -92,7 +89,6 @@ bool remove_pointer(json::Value& root, std::string_view pointer);
     return binding;
 }
 
-
 [[nodiscard]] double tidy_number(double value);
 
 using Quaternion = std::array<double, 4>;
@@ -101,7 +97,6 @@ using Quaternion = std::array<double, 4>;
 [[nodiscard]] std::array<double, 3> quaternion_euler(const Quaternion& q);
 [[nodiscard]] Quaternion euler_quaternion(const std::array<double, 3>& euler);
 
-
 struct Existing {
     std::optional<std::string> project;
     std::optional<std::string> work;
@@ -109,7 +104,6 @@ struct Existing {
 };
 
 [[nodiscard]] std::string gameplay_folder(const std::optional<std::string>& project);
-
 
 class Problems {
 public:
@@ -126,7 +120,6 @@ private:
     static constexpr std::size_t kAlso = 8;
     std::map<std::string, Entry> entries_;
 };
-
 
 struct PortTask {
     std::string link;

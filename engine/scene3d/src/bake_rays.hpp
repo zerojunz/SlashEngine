@@ -1,7 +1,6 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #pragma once
 
-
 #include "slash/core/jobs.hpp"
 #include "slash/core/math.hpp"
 #include "slash/render/mesh.hpp"
@@ -19,7 +18,6 @@ namespace slash::scene3d::bake {
 
 inline constexpr float kPi = std::numbers::pi_v<float>;
 
-
 inline float dot(Vec3 a, Vec3 b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
 }
@@ -36,7 +34,6 @@ inline Vec3 normalize(Vec3 v) {
     const float l = length(v);
     return l > 0.0F ? Vec3{v.x / l, v.y / l, v.z / l} : Vec3{};
 }
-
 
 // https://www.reedbeta.com/blog/hash-functions-for-gpu-rendering/
 inline std::uint32_t hash(std::uint32_t value) {
@@ -76,7 +73,6 @@ inline Vec3 ray_dir_from_normal(Vec3 normal, std::uint32_t& noise) {
     const Vec3 h = hemisphere_cosine_weighted_direction(noise);
     return (tangent * h.x) + (bitangent * h.y) + (normal * h.z);
 }
-
 
 struct Vertex {
     Vec3 position;
@@ -297,7 +293,6 @@ inline void for_each(jobs::Pool* pool, std::size_t count,
         task(i);
     }
 }
-
 
 struct Point2 {
     float x = 0.0F;

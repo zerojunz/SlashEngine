@@ -37,7 +37,6 @@ struct Transform3D {
 };
 SLASH_COMPONENT(Transform3D, position, rotation, scale, visible, top_level, children)
 
-
 struct Model3D {
     std::string mesh;
     std::uint32_t layers = 1;
@@ -132,7 +131,6 @@ struct Skeleton3D {
     friend bool operator==(const Skeleton3D&, const Skeleton3D&) = default;
 };
 SLASH_COMPONENT(Skeleton3D, bone_positions, bone_rotations, bone_scales, show_rest_only)
-
 
 struct TwoBoneIKSetting {
     std::string root_bone;
@@ -956,8 +954,7 @@ struct Environment3D {
     float volumetric_fog_gi_inject = 1.0F;
     float volumetric_fog_sky_affect = 1.0F;
     float volumetric_fog_temporal_reprojection_amount = 0.9F;
-    std::string field_lighting_y_scale =
-        "75_percent";
+    std::string field_lighting_y_scale = "75_percent";
     float field_lighting_bounce_feedback = 0.5F;
     std::uint32_t field_lighting_cascades = 4;
     float field_lighting_min_cell_size = 0.2F;
@@ -1034,7 +1031,6 @@ SLASH_COMPONENT(CameraLens, exposure_sensitivity, exposure_multiplier, auto_expo
                 dof_blur_near_distance, dof_blur_near_transition, dof_blur_amount,
                 chromatic_aberration, lens_flare, lens_flare_ghosts, lens_flare_dispersal,
                 lens_flare_halo, vignette, film_grain, motion_blur, motion_blur_max)
-
 
 struct CurvePoint2D {
     Vec2 position;
@@ -1118,7 +1114,6 @@ struct SplineMesh3D {
 };
 SLASH_COMPONENT(SplineMesh3D, mesh, path, forward_axis, mode, start, end, start_scale, end_scale,
                 start_roll, end_roll, layers, cast_shadow)
-
 
 struct SolidGroup3D {
     std::string operation = "union";
@@ -1261,7 +1256,6 @@ struct SolidMesh3D {
 };
 SLASH_COMPONENT(SolidMesh3D, mesh, flip_faces, operation, calculate_tangents, use_collision,
                 collision_layer, collision_mask, layers, cast_shadow)
-
 
 struct GridFloor {
     int y = 0;
@@ -1630,7 +1624,6 @@ struct Parallax2D {
 SLASH_COMPONENT(Parallax2D, scroll_scale, scroll_offset, repeat_size, autoscroll, repeat_times,
                 limit_begin, limit_end, follow_viewport, ignore_camera_scroll, screen_offset)
 
-
 struct Collider2D {
     std::string shape = "rectangle";
     Vec2 size{20.0F, 20.0F};
@@ -1815,7 +1808,6 @@ struct TrackJoint2D {
 };
 SLASH_COMPONENT(TrackJoint2D, body_a, body_b, disable_collision, length, initial_offset)
 
-
 struct Collider3D {
     std::string shape = "box";
     Vec3 size{1.0F, 1.0F, 1.0F};
@@ -1964,7 +1956,6 @@ SLASH_COMPONENT(Zone3D, collision_layer, collision_mask, detects, detectable, pr
                 angular_damp, wind_force_magnitude, wind_attenuation_factor, wind_source_path,
                 bus_override, audio_bus_name, reverb_bus_enabled, reverb_bus_name,
                 reverb_bus_amount, reverb_bus_uniformity)
-
 
 struct PinJoint3D {
     entt::entity body_a{entt::null};
@@ -3076,8 +3067,7 @@ struct PhysicsField2D {
     bool enabled = true;
     std::string type = "radial_force";
     float magnitude = 640.0F;
-    std::string shape =
-        "sphere";
+    std::string shape = "sphere";
     float radius = 320.0F;
     Vec2 size{640.0F, 640.0F};
     std::string falloff = "none";
@@ -3089,7 +3079,6 @@ struct PhysicsField2D {
 };
 SLASH_COMPONENT(PhysicsField2D, enabled, type, magnitude, shape, radius, size, falloff,
                 collision_mask, noise_frequency, particles)
-
 
 struct NavArea2D {
     std::string navmesh;
@@ -3359,7 +3348,6 @@ struct Conversation {
 };
 SLASH_COMPONENT(Conversation, dialogue, line, speaker, said)
 
-
 struct ActiveEffect {
     std::string set;
     std::string effect;
@@ -3388,7 +3376,6 @@ struct AbilitySystem {
 };
 SLASH_COMPONENT(AbilitySystem, set, abilities, base, tags, effects, cooldowns, attributes, owned,
                 invalid, enabled)
-
 
 struct GradientPoint {
     float offset = 0.0F;
@@ -3763,7 +3750,6 @@ struct ParticleColliderHeight3D {
 SLASH_COMPONENT(ParticleColliderHeight3D, layer_filter, size, resolution, update_mode,
                 follow_camera_enabled, heightfield_mask)
 
-
 struct SoundPlayer {
     std::string stream;
     float volume_db = 0.0F;
@@ -3871,7 +3857,6 @@ struct SubtitleDisplay {
 SLASH_COMPONENT(SubtitleDisplay, captions, speaker_names, max_lines)
 
 void register_builtin_components(ComponentRegistry& registry);
-
 
 struct Widget {
     std::vector<entt::entity> children;
@@ -3997,8 +3982,7 @@ struct Picture {
 SLASH_COMPONENT(Picture, texture, expand_mode, stretch_mode, flip_h, flip_v)
 
 struct Video {
-    std::string
-        stream;
+    std::string stream;
     bool playing = false;
     bool autoplay = false;
     bool paused = false;
@@ -4085,7 +4069,6 @@ struct ScrollBar {
 SLASH_COMPONENT(ScrollBar, min_value, max_value, step, page, value, rounded, allow_greater,
                 allow_lesser, custom_step, vertical)
 
-
 struct Button {
     std::vector<std::string> button_mask{"left"};
     std::vector<json::Value> shortcut;
@@ -4099,7 +4082,7 @@ struct Button {
     std::string press_on = "release";
     std::string button_group;
     std::string text_direction = "auto";
-    std::string language{};              // NOLINT(readability-redundant-member-init)
+    std::string language{}; // NOLINT(readability-redundant-member-init)
     bool flat = false;
     bool clip_text = false;
     bool expand_icon = false;
@@ -4280,7 +4263,7 @@ struct TextField {
     bool secret = false;
     std::string secret_character = "\u2022";
     std::string text_direction = "auto";
-    std::string language{};              // NOLINT(readability-redundant-member-init)
+    std::string language{}; // NOLINT(readability-redundant-member-init)
 
     friend bool operator==(const TextField&, const TextField&) = default;
 };
@@ -4350,7 +4333,7 @@ struct TextArea {
     std::string search_text;
     std::vector<std::string> search_flags;
     std::string text_direction = "auto";
-    std::string language{};                 // NOLINT(readability-redundant-member-init)
+    std::string language{}; // NOLINT(readability-redundant-member-init)
     std::vector<TextEditGutter> gutters;
 
     friend bool operator==(const TextArea&, const TextArea&) = default;
@@ -4399,7 +4382,6 @@ SLASH_COMPONENT(CodeEditor, gutters_draw_breakpoints_gutter, gutters_draw_bookma
                 gutters_draw_executing_lines, gutters_draw_line_numbers,
                 gutters_zero_pad_line_numbers, gutters_line_numbers_min_digits,
                 line_length_guidelines, breakpointed_lines, bookmarked_lines, executing_lines)
-
 
 struct StackBox {
     std::string alignment = "begin";

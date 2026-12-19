@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include "slash/core/json.hpp"
 #include "slash/core/result.hpp"
 #include "slash/platform/process.hpp"

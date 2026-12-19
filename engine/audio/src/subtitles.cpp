@@ -257,7 +257,6 @@ std::string seconds_text(double value) {
     return json::write(json::Value(std::round(value * 100.0) / 100.0), json::Style::Compact);
 }
 
-
 struct Source {
     std::string file;
     asset::Handle<SubtitleFile> handle;

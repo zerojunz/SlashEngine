@@ -892,10 +892,9 @@ TEST_CASE("the software device covers the pixels a GPU does") {
         return Vertex2D{.x = x, .y = y, .u = 0.0F, .v = 0.0F, .rgba = {255, 255, 255, 255}};
     };
     const std::vector<Vertex2D> triangles{
-        corner(0.3F, 0.2F), corner(7.9F, 1.1F), corner(2.2F, 7.6F),
-        corner(5.5F, 0.5F), corner(7.5F, 7.5F), corner(5.5F, 7.5F),
-        corner(1.0F, 4.5F), corner(1.0F, 7.0F), corner(4.0F, 4.5F),
-        corner(6.1F, 0.1F), corner(6.3F, 0.1F), corner(6.2F, 3.9F),
+        corner(0.3F, 0.2F), corner(7.9F, 1.1F), corner(2.2F, 7.6F), corner(5.5F, 0.5F),
+        corner(7.5F, 7.5F), corner(5.5F, 7.5F), corner(1.0F, 4.5F), corner(1.0F, 7.0F),
+        corner(4.0F, 4.5F), corner(6.1F, 0.1F), corner(6.3F, 0.1F), corner(6.2F, 3.9F),
     };
     image = render(*device, target.value(), black, {{TextureId::None, triangles}});
     auto gpu = gpu_device();

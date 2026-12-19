@@ -24,7 +24,6 @@ std::string res_path(std::string_view path) {
     return path.starts_with("res://") ? std::string(path) : "res://" + std::string(path);
 }
 
-
 struct MathType {
     std::string_view name;
     std::size_t count;
@@ -224,7 +223,6 @@ NodePathParts node_path_parts(std::string_view text) {
     return parts;
 }
 
-
 void marshal_string(ByteWriter& out, std::string_view text) {
     out.u32(static_cast<std::uint32_t>(text.size()));
     out.bytes(text);
@@ -355,7 +353,6 @@ Result<std::string> encode_variant(const Value& value) {
 }
 
 namespace {
-
 
 class ScenePacker {
 public:
@@ -573,7 +570,6 @@ private:
     std::vector<Value> editables_;
     std::int64_t base_scene_ = -1;
 };
-
 
 constexpr std::uint32_t kGodotMinor = 5;
 constexpr std::uint32_t kCompressedBlockSize = 4096;
@@ -919,7 +915,6 @@ private:
     std::vector<std::string> strings_;
     std::map<std::string, std::uint32_t> string_ids_;
 };
-
 
 constexpr std::uint32_t kTextureFlags = 0x0D000000;
 constexpr std::uint32_t kTextureVersion = 1;

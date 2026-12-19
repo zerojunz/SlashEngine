@@ -62,7 +62,6 @@ json::Value decimal(float value) {
     return std::round(static_cast<double>(value) * 1e6) / 1e6;
 }
 
-
 struct ThemeLink {
     const Theme* theme = nullptr;
     std::string path;
@@ -166,7 +165,7 @@ public:
 
 private:
     template <typename T, typename Overrides, typename Default>
-    T find(std::map<std::string, T, std::less<>> ThemeItems::*member, const std::string& name,
+    T find(std::map<std::string, T, std::less<>> ThemeItems::* member, const std::string& name,
            const Overrides& overrides, Default theme_default, T fallback, std::string* from) const {
         if (const auto found = overrides.find(name); found != overrides.end()) {
             if (from != nullptr) {
@@ -214,7 +213,6 @@ private:
     std::vector<std::string_view> types_;
     bool variation_found_ = false;
 };
-
 
 struct LabelWork {
     const world::Label* label = nullptr;
@@ -447,7 +445,6 @@ void finish_label(text::Fonts& fonts, LabelWork& work, Vec2 size, bool rtl) {
         }
     }
 }
-
 
 struct CheckWork {
     std::string icon;
@@ -695,7 +692,6 @@ Vec2 button_minimum(const ButtonWork& work) {
     }
     return minimum;
 }
-
 
 Transform local_transform(const world::Widget& control, Vec2 position) {
     const Vec2 cs = control.rotation == 0.0F ? Vec2{1.0F, 0.0F} : cos_sin(control.rotation);
@@ -1224,7 +1220,6 @@ struct Builder {
         }
         return &links.emplace_back(ThemeLink{.theme = loaded, .path = path, .parent = nullptr});
     }
-
 
     [[nodiscard]] std::string shown_text(const Node& node, const std::string& text) const {
         return node.translate && !text.empty() ? l10n::tr(world, text) : text;
@@ -1854,7 +1849,6 @@ struct Builder {
         return visible;
     }
 
-
     int flow_lines(const Node& node, int length, std::vector<FlowLine>* lines) const {
         const bool vertical = node.flow->vertical;
         int ofs_main = 0;
@@ -2121,7 +2115,6 @@ struct Builder {
         }
         return minimum;
     }
-
 
     void fit(std::size_t kid, Rect rect, bool rtl) {
         Node& child = nodes[kid];
@@ -2660,7 +2653,6 @@ struct Builder {
             static_cast<float>(std::max(v_range.max - v_range.page - v_range.min, 0.0))};
     }
 
-
     void place(Node& node) {
         const world::Widget& control = *node.control;
         const Node* up = node.parent != kNone ? &nodes[node.parent] : nullptr;
@@ -2767,7 +2759,6 @@ struct Builder {
         }
         sort(node, placed.size);
     }
-
 
     static Box texture_box(const Node& node, Vec2 texture, Vec2 size) {
         const world::Picture& rect = *node.texture_rect;
@@ -3450,7 +3441,6 @@ struct Builder {
             boxes.push_back(std::move(over));
         }
     }
-
 
     template <typename Item>
     void check_item_icons(entt::entity entity, std::string_view type,

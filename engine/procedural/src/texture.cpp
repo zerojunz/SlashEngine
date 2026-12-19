@@ -50,7 +50,6 @@ constexpr std::array<EnumName<GradientRepeat>, 3> kRepeats{{
     {GradientRepeat::Mirror, "mirror"},
 }};
 
-
 json::Value base_schema(std::string_view type, std::string_view description) {
     json::Value schema;
     schema["type"] = "object";
@@ -117,7 +116,6 @@ json::Value gradient_2d_schema() {
     p["gradient"] = gradient_schema();
     return schema;
 }
-
 
 std::uint8_t alpha_blend(std::uint8_t bg, std::uint8_t fg, int alpha) {
     const int a = alpha + 1;

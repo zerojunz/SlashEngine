@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include "face_brief.hpp"
 
 #include "slash/core/math.hpp"

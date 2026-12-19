@@ -12,7 +12,6 @@
 
 namespace slash::importer::unity {
 
-
 const Node* Node::get(std::string_view key) const {
     if (kind != Kind::Map) {
         return nullptr;
@@ -143,7 +142,6 @@ std::optional<ObjectRef> object_ref_at(const Node& node, std::string_view dotted
 
 namespace {
 
-
 struct Line {
     int indent = 0;
     std::string_view content;
@@ -192,7 +190,6 @@ std::size_t key_end(std::string_view content) {
     }
     return std::string_view::npos;
 }
-
 
 std::string utf8(std::uint32_t code) {
     std::string out;
@@ -423,7 +420,6 @@ bool balanced(std::string_view text) {
     }
     return depth <= 0 && quote == 0;
 }
-
 
 class BlockParser {
 public:

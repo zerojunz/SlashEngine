@@ -105,7 +105,6 @@ std::int64_t count(const json::Value& report, std::string_view key) {
     return report.find(key)->as_int();
 }
 
-
 std::string ctex(std::uint32_t width, std::uint32_t height, std::uint32_t data_format,
                  std::uint32_t format, std::string_view data) {
     std::string out = "GST2";

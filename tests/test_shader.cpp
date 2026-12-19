@@ -169,7 +169,6 @@ std::string images_match(const render::Image& got, const render::Image& want) {
 
 }
 
-
 TEST_CASE("a game's shader compiles for every backend and the CPU") {
     const render::ShaderSource source{.path = "shaders/sway.hlsl",
                                       .code = R"(// Sways and tints.
@@ -330,7 +329,6 @@ TEST_CASE("a game's shader compiles with Windows' HLSL compiler") {
     }
 }
 #endif
-
 
 TEST_CASE("a shader material gives its params slots in name order and the time the last constant") {
     const canvas::CanvasMaterial dissolve = material(R"({
@@ -528,7 +526,6 @@ void fragment() {
     REQUIRE(colors.ok());
     CHECK(near(colors.value()[2], {0.0F, 0.5F, 0.45F, 0.5F}));
 }
-
 
 TEST_CASE("every device draws a game's shader as the software device does") {
     const render::CompiledShader shader =

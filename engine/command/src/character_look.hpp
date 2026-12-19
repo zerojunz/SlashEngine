@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include "model_export.hpp"
 #include "portrait.hpp"
 
@@ -106,7 +105,6 @@ struct SpriteRequest {
 
 [[nodiscard]] Result<SpriteSheet> draw_sprites(Session& session, const SpriteJob& job,
                                                const SpriteRequest& request, std::string& at);
-
 
 [[nodiscard]] Result<BuiltGlb> character_glb(Session& host, const std::string& recipe_path,
                                              const std::string& out, std::string& at);

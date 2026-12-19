@@ -33,7 +33,7 @@ struct ClipSample {
     double time = 0.0;
     float weight = 1.0F;
     std::map<std::string, float> node_weights{}; // NOLINT(readability-redundant-member-init)
-    std::shared_ptr<const Model> source{}; // NOLINT(readability-redundant-member-init)
+    std::shared_ptr<const Model> source{};       // NOLINT(readability-redundant-member-init)
 
     friend bool operator==(const ClipSample&, const ClipSample&) = default;
 };

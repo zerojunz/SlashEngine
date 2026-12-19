@@ -2,7 +2,6 @@
 
 #pragma once
 
-
 #include "slash/asset/assets.hpp"
 #include "slash/scene3d/skeleton.hpp"
 #include "slash/world/world.hpp"

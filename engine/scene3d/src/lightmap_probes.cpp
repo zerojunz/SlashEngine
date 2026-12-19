@@ -48,7 +48,6 @@ int truncate(float v) {
     return static_cast<int>(v);
 }
 
-
 struct Octree {
     Vec3i offset;
     int size = 0;
@@ -317,7 +316,6 @@ bool in_sphere(Vec3 a, Vec3 b, Vec3 c, Vec3 d, Vec3 e) {
     return inside == orientation;
 }
 
-
 constexpr int kGrid = 16;
 constexpr float kQuantization = 65536.0;
 
@@ -406,7 +404,6 @@ bool simplex_is_coplanar(std::span<const Point> points, const std::array<std::ui
     }
     return false;
 }
-
 
 struct BspSimplex {
     std::array<std::uint32_t, 4> vertices{};

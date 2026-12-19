@@ -19,7 +19,6 @@ class Session;
 
 namespace slash::autopilot::detail {
 
-
 inline constexpr float kScale = 100.0F;
 inline constexpr double kDegrees = 57.29577951308232;
 
@@ -135,7 +134,6 @@ private:
     mutable std::unordered_map<entt::entity, Box3> mesh_boxes_;
 };
 
-
 struct Answer {
     bool ok = true;
     json::Value value;
@@ -194,14 +192,11 @@ struct Watch {
 void watch_tick(const Look& look, Watch& watch, double t);
 [[nodiscard]] json::Value watch_finish(const Watch& watch);
 
-
 [[nodiscard]] json::Value screen(command::Session& session, const json::Value& args);
 [[nodiscard]] json::Array ui_list(command::Session& session);
 [[nodiscard]] std::optional<Vec2> control_center(command::Session& session, entt::entity control);
 
-
 [[nodiscard]] Answer rc(command::Session& session, std::string_view verb, const json::Value* body);
-
 
 inline constexpr std::string_view kCodexPrefix = ".godot/autopilot_codex/";
 [[nodiscard]] json::Value codex_manifest(command::Session& session, std::string_view project);

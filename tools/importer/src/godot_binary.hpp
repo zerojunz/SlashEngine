@@ -14,7 +14,6 @@
 
 namespace slash::importer::godot {
 
-
 inline Value make_kind(Value::Kind kind) {
     Value value;
     value.kind = kind;
@@ -47,7 +46,6 @@ inline Value byte_array(std::string_view bytes) {
     }
     return out;
 }
-
 
 // NOLINTNEXTLINE(performance-enum-size)
 enum : std::uint32_t {
@@ -126,7 +124,6 @@ constexpr std::int32_t kFlagPathPropertyIsNode = 1 << 30;
 constexpr std::int32_t kFlagMask = (1 << 24) - 1;
 constexpr std::int32_t kPackedSceneVersion = 3;
 constexpr std::int32_t kConnectPersist = 2;
-
 
 // NOLINTNEXTLINE(performance-enum-size): a value's header stores it in 32 bits
 enum class VariantType : std::uint32_t {

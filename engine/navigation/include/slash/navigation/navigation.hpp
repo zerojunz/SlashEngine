@@ -79,7 +79,6 @@ struct NavigationPolygon {
 
 void add_asset_types(asset::Assets& assets);
 
-
 struct SourceGeometry3D {
     std::vector<float> vertices;
     std::vector<int> indices;
@@ -157,7 +156,6 @@ enum class Map : std::uint8_t { TwoD, ThreeD };
 void install(world::World& world, asset::Assets& assets, const Settings& settings = {});
 void set_settings(world::World& world, const Settings& settings);
 
-
 enum class Postprocessing : std::uint8_t { CorridorFunnel, EdgeCentered, None };
 [[nodiscard]] std::string_view postprocessing_name(Postprocessing postprocessing);
 [[nodiscard]] bool postprocessing_from_name(std::string_view name, Postprocessing& out);
@@ -224,7 +222,6 @@ struct MapInfo {
 [[nodiscard]] MapInfo map_info(world::World& world, Map map);
 
 void sync(world::World& world);
-
 
 void set_target_position(world::World& world, entt::entity agent, Vec2 position);
 void set_target_position(world::World& world, entt::entity agent, Vec3 position);

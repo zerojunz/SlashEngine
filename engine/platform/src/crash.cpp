@@ -26,9 +26,9 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#include <windows.h>
 #include <csignal>
 #include <process.h>
+#include <windows.h>
 #define SLASH_CRASH_WINDOWS 1
 #elif !defined(__EMSCRIPTEN__)
 #include <csignal>
@@ -542,7 +542,7 @@ void set_handlers() {
     stack.ss_sp = h.stack.data();
     stack.ss_size = h.stack.size();
     sigaltstack(&stack, nullptr);
-    struct sigaction action {};
+    struct sigaction action{};
     action.sa_sigaction = on_signal;
     action.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigemptyset(&action.sa_mask);

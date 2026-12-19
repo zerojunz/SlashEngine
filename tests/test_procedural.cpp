@@ -368,8 +368,7 @@ TEST_CASE(".texture.json files validate, format and load as textures") {
     CHECK(paths == std::vector<std::string>{"/fill", "/gradient/points/0/color",
                                             "/gradient/points/0/offset", "/width"});
     CHECK_FALSE(procedural::parse_texture(parse(R"({"type": "noise"})")).ok());
-    CHECK(procedural::texture_schema().find("oneOf")->as_array().size() ==
-          4);
+    CHECK(procedural::texture_schema().find("oneOf")->as_array().size() == 4);
 
     const json::Value doc = parse(R"({"format": 1, "type": "noise", "width": 128,
         "seamless": true, "noise": {"noise_type": "perlin"},

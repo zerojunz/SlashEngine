@@ -34,16 +34,16 @@ enum class FieldType : std::uint8_t {
 struct Field {
     std::string_view name{}; // NOLINT(readability-redundant-member-init)
     FieldType type = FieldType::Text;
-    std::string_view doc{}; // NOLINT(readability-redundant-member-init)
-    std::string_view ref_kind{}; // NOLINT(readability-redundant-member-init)
+    std::string_view doc{};                  // NOLINT(readability-redundant-member-init)
+    std::string_view ref_kind{};             // NOLINT(readability-redundant-member-init)
     std::vector<std::string_view> choices{}; // NOLINT(readability-redundant-member-init)
     json::Value (*schema)() = nullptr;
 };
 
 struct Kind {
-    std::string_view name{}; // NOLINT(readability-redundant-member-init)
-    std::string_view file{}; // NOLINT(readability-redundant-member-init)
-    std::string_view doc{};  // NOLINT(readability-redundant-member-init)
+    std::string_view name{};     // NOLINT(readability-redundant-member-init)
+    std::string_view file{};     // NOLINT(readability-redundant-member-init)
+    std::string_view doc{};      // NOLINT(readability-redundant-member-init)
     std::vector<Field> fields{}; // NOLINT(readability-redundant-member-init)
 };
 

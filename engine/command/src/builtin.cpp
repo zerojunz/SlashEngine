@@ -156,7 +156,6 @@ constexpr std::int64_t kMaxLightMask = (std::int64_t{1} << 20) - 1;
 constexpr std::int64_t kMinZIndex = -4096;
 constexpr std::int64_t kMaxZIndex = 4096;
 
-
 json::Value id_property(std::string_view description) {
     json::Value schema = property("string", description);
     schema["minLength"] = 1;
@@ -180,13 +179,11 @@ json::Value no_params() {
     return schema;
 }
 
-
 std::int64_t integer(const json::Value& params, std::string_view key, std::int64_t fallback) {
     const json::Value* value = params.find(key);
     return value != nullptr && value->is_number() ? static_cast<std::int64_t>(value->as_double())
                                                   : fallback;
 }
-
 
 template <typename Range>
 void add_hint(std::string& message, std::string_view name, const Range& candidates) {
@@ -223,7 +220,6 @@ std::string item_path(std::string_view base, std::size_t index) {
 std::string member_path(std::string_view base, std::string_view key) {
     return std::string(base) + "/" + json::pointer_escape(key);
 }
-
 
 json::Value component_schema(const ComponentType& type) {
     world::SchemaBuilder builder;
@@ -286,7 +282,6 @@ json::Value components_json(const world::World& world, entt::entity entity,
     return out;
 }
 
-
 Result<std::string> scene_file(const Session& session, std::string_view path) {
     if (!path.ends_with(world::kSceneSuffix) || path.size() == world::kSceneSuffix.size()) {
         return make_error(ErrorCode::InvalidArgument,
@@ -306,7 +301,6 @@ json::Value errors_json(const std::vector<json::ValidationError>& errors) {
     }
     return items;
 }
-
 
 Reply engine_describe(Session& session, const json::Value& params) {
     const bool full = flag(params, "full");
@@ -561,7 +555,6 @@ Reply schema_get(Session& session, const json::Value& params) {
     return Reply::success(command->params);
 }
 
-
 Reply scene_get(Session& session, const json::Value& /*params*/) {
     json::Value result;
     result["path"] = session.scene_path();
@@ -671,7 +664,6 @@ Reply scene_save(Session& session, const json::Value& params) {
     }
     return Reply::success(std::move(result));
 }
-
 
 Reply entity_create(Session& session, const json::Value& params) {
     world::World& world = session.world();
@@ -812,7 +804,6 @@ Reply entity_get(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-
 Reply prefab_save(Session& session, const json::Value& params) {
     const std::string id = string_at(params, "id");
     const entt::entity entity = session.world().find(id);
@@ -877,7 +868,6 @@ Reply prefab_save(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-
 Reply asset_list(Session& session, const json::Value& params) {
     const std::string type = string_at(params, "type");
     std::map<std::string, std::size_t, std::less<>> instances;
@@ -908,7 +898,6 @@ Reply asset_list(Session& session, const json::Value& params) {
     result["assets"] = std::move(assets);
     return Reply::success(std::move(result));
 }
-
 
 template <std::size_t N>
 std::array<float, N> floats(const json::Value& array) {
@@ -1032,7 +1021,6 @@ Reply material_eval(Session& session, const json::Value& params) {
     result["colors"] = std::move(out);
     return Reply::success(std::move(result));
 }
-
 
 json::Value short_number(double value) {
     constexpr double kWhole = 1.0e15;
@@ -1425,7 +1413,6 @@ Reply animation_set_parameters(Session& session, const json::Value& params) {
     result["changed"] = std::move(changed);
     return Reply::success(std::move(result));
 }
-
 
 constexpr std::int64_t kMaxTileCells = 65536;
 
@@ -1833,7 +1820,6 @@ Reply tilemap_convert(Session& session, const json::Value& params) {
     }
     return Reply::success(std::move(result));
 }
-
 
 json::Value point_value(Vec2 point) {
     return rounded(json::Array{point.x, point.y});
@@ -2318,7 +2304,6 @@ Reply physics_gravity(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-
 struct EvalParticle {
     Vec2 position;
     float rotation = 0.0F;
@@ -2581,7 +2566,6 @@ Reply particles_eval(Session& session, const json::Value& params) {
     }
     return Reply::success(std::move(result));
 }
-
 
 json::Array line_texts(const text::TextLayout& layout, std::string_view source, std::size_t first,
                        std::size_t last, const std::vector<std::size_t>& trimmed = {},
@@ -3651,7 +3635,6 @@ Reply path_get(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-
 constexpr std::int64_t kMaxGridCells = 65536;
 
 struct GridTarget {
@@ -4376,7 +4359,6 @@ Reply ui_clipboard(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-
 const input::Map& input_map(const Session& session) {
     const input::Map* map = input::map(session.world());
     SLASH_ASSERT(map != nullptr, "sessions install input");
@@ -4503,7 +4485,6 @@ Reply input_actions(Session& session, const json::Value& params) {
     result["actions"] = std::move(actions);
     return Reply::success(std::move(result));
 }
-
 
 constexpr double kMaxCaptureSeconds = 10.0;
 constexpr std::int64_t kDefaultCaptureSlices = 10;
@@ -5277,7 +5258,6 @@ Reply audio_set_bus(Session& session, const json::Value& params) {
     return Reply::success(bus_json(session.world(), server, bus));
 }
 
-
 json::Value color_value(double channel) {
     constexpr double kScale = 1000.0;
     return short_number(std::round(channel * kScale) / kScale);
@@ -5451,7 +5431,6 @@ Reply light_sample(Session& session, const json::Value& params) {
     }
     return Reply::success(std::move(result));
 }
-
 
 constexpr double kMinCaptureScale = 0.05;
 constexpr double kMaxCaptureScale = 4.0;
@@ -5647,7 +5626,6 @@ Reply frame_capture(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-
 Reply canvas_convert(Session& session, const json::Value& params) {
     const world::World& world = session.world();
     entt::entity in = entt::null;
@@ -5674,7 +5652,6 @@ Reply canvas_convert(Session& session, const json::Value& params) {
     }
     return Reply::success(std::move(result));
 }
-
 
 constexpr std::int64_t kDefaultSummaryLimit = 100;
 constexpr std::int64_t kMaxMapCells = 160;
@@ -6046,7 +6023,6 @@ Reply frame_summary(Session& session, const json::Value& params) {
     }
     return Reply::success(std::move(result));
 }
-
 
 std::optional<Reply> load_storyboard(Session& session, json::Object& entries) {
     auto loaded = storyboard::load(
@@ -6429,7 +6405,6 @@ Reply storyboard_edit(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-
 Reply component_set(Session& session, const json::Value& params) {
     world::World& world = session.world();
     const std::string id = string_at(params, "id");
@@ -6498,7 +6473,6 @@ Reply component_remove(Session& session, const json::Value& params) {
     result["removed"] = std::move(removed);
     return Reply::success(std::move(result));
 }
-
 
 std::vector<std::string> split_field(std::string_view field) {
     std::vector<std::string> segments;
@@ -6690,7 +6664,6 @@ Reply world_query(Session& session, const json::Value& params) {
     return Reply::success(select(session.world(), selection));
 }
 
-
 class MusicTimeline {
 public:
     static constexpr std::size_t kMaxEntries = 100;
@@ -6855,7 +6828,6 @@ Reply batch(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-
 std::string snapshot_name(const json::Value& params, std::string_view key) {
     const std::string name = string_at(params, key);
     return name.empty() ? std::string(kDefaultSnapshot) : name;
@@ -6918,7 +6890,6 @@ Reply world_restore(Session& session, const json::Value& params) {
     result["entities"] = session.world().size();
     return Reply::success(std::move(result));
 }
-
 
 std::vector<std::string> strings(const json::Value& params, std::string_view key) {
     std::vector<std::string> out;
@@ -6987,7 +6958,6 @@ Reply events_unsubscribe(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-
 int level_rank(std::string_view level) {
     constexpr std::array<std::string_view, 4> kLevels{"debug", "info", "warn", "error"};
     const auto index = std::ranges::distance(kLevels.begin(), std::ranges::find(kLevels, level));
@@ -7016,7 +6986,6 @@ Reply log_tail(Session& session, const json::Value& params) {
     result["lines"] = std::move(lines);
     return Reply::success(std::move(result));
 }
-
 
 json::Value where_schema() {
     json::Value op = property("string", "Comparison; \"==\" if left out. Ordering operators "

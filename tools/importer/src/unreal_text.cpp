@@ -120,7 +120,6 @@ json::Value text_tree(std::string_view text) {
 
 namespace {
 
-
 struct Object {
     std::string cls;
     std::string path;
@@ -232,7 +231,6 @@ Document read_t3d(std::string_view text) {
     return doc;
 }
 
-
 std::string number_text(float value) {
     return json::write(json::Value(value), json::Style::Compact);
 }
@@ -325,7 +323,6 @@ std::map<std::string, std::string> parameter_values(const json::Value& store) {
     }
     return out;
 }
-
 
 class Graph {
 public:

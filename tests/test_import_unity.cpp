@@ -133,7 +133,6 @@ json::Value unsupported(const json::Value& report, std::string_view what) {
     return nullptr;
 }
 
-
 constexpr std::string_view kHeader = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n";
 constexpr std::string_view kSource = "  m_ObjectHideFlags: 0\n"
                                      "  m_CorrespondingSourceObject: {fileID: 0}\n"
@@ -608,12 +607,9 @@ void write_tiles(const fs::path& folder) {
     scene += transform(3101, 3100, "{x: 0, y: 0, z: 0}", 3001);
     scene += component(
         1839735485, "Tilemap", 3102, 3100,
-        "  m_Tiles:\n" + tile_cell(0, 0, 0, 0, 0, 0, kCell) +
-            tile_cell(1, 0, 0, 0, 0, 1, kCell) +
-            tile_cell(2, 0, 1, 1, 0, 0, kSprite) +
-            tile_cell(-1, 0, 1, 1, 1, 0, kSprite) +
-            tile_cell(2, 1, 1, 1, 2, 0, kSprite) +
-            tile_cell(0, 1, 2, 2, 0, 0, kNone) +
+        "  m_Tiles:\n" + tile_cell(0, 0, 0, 0, 0, 0, kCell) + tile_cell(1, 0, 0, 0, 0, 1, kCell) +
+            tile_cell(2, 0, 1, 1, 0, 0, kSprite) + tile_cell(-1, 0, 1, 1, 1, 0, kSprite) +
+            tile_cell(2, 1, 1, 1, 2, 0, kSprite) + tile_cell(0, 1, 2, 2, 0, 0, kNone) +
             tile_cell(1, 1, 0, 0, 0, 0, kNone) +
             "  m_AnimatedTiles: {}\n  m_TileAssetArray:\n"
             "  - m_RefCount: 3\n    m_Data: " +
@@ -1842,7 +1838,6 @@ void write_lights(const fs::path& folder) {
     write(folder / "Assets/Scenes/Night.unity.meta", meta("a3000000000000000000000000000004"));
 }
 
-
 constexpr std::string_view kBuiltinExtra = "0000000000000000e000000000000000";
 constexpr std::string_view kBuiltinSprites = "0000000000000000f000000000000000";
 constexpr std::string_view kWoodPng = "a4000000000000000000000000000001";
@@ -2098,7 +2093,6 @@ fs::path make_project(const fs::path& folder) {
     write_prefabs(folder);
     return folder;
 }
-
 
 constexpr std::string_view kPropsObj = "a5000000000000000000000000000001";
 constexpr std::int64_t kBarrelMesh = -8458169340473882849;
@@ -5123,7 +5117,6 @@ TEST_CASE("Unity terrains become HTerrains: heights, layers, alpha maps and hole
           doctest::Approx(hill_height(5, 40) / 32766.0 * 100.0).epsilon(0.001));
 }
 
-
 namespace {
 
 constexpr std::string_view kArmFbx = "a7000000000000000000000000000001";
@@ -5334,7 +5327,6 @@ TEST_CASE("Unity 3D animation: Animators move Transform3D, and on a model's inst
     CHECK(unsupported(report, "Animator root motion").find("where")->as_string() ==
           "Assets/Scenes/Shed.unity: Arm");
 }
-
 
 namespace {
 

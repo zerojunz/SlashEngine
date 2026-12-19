@@ -56,7 +56,6 @@ instantiate_all(const std::vector<std::shared_ptr<const Stream>>& streams, int m
     return playbacks;
 }
 
-
 class PlaylistPlayback final : public Playback {
 public:
     PlaylistPlayback(std::vector<std::shared_ptr<const Stream>> streams,
@@ -290,7 +289,6 @@ private:
     float fade_time_;
 };
 
-
 class SynchronizedPlayback final : public Playback {
 public:
     SynchronizedPlayback(const std::vector<std::shared_ptr<const Stream>>& streams,
@@ -475,7 +473,6 @@ private:
     std::vector<std::shared_ptr<const Stream>> streams_;
     std::vector<float> volumes_db_;
 };
-
 
 struct Interactive {
     std::vector<std::shared_ptr<const Stream>> streams;

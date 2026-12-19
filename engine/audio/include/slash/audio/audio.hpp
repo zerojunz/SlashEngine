@@ -44,7 +44,6 @@ using Volumes = std::array<Frame, kMaxChannels>;
 [[nodiscard]] float db_to_linear(float db);
 [[nodiscard]] float linear_to_db(float linear);
 
-
 struct Sound {
     enum class Format : std::uint8_t { Wav, Vorbis, Mp3 };
     Format format = Format::Wav;
@@ -151,7 +150,6 @@ struct StreamFile {
 [[nodiscard]] std::vector<json::ValidationError> validate_stream_file(const json::Value& doc);
 [[nodiscard]] Result<StreamFile> parse_stream_file(const json::Value& doc);
 
-
 struct EffectSlot {
     std::string type;
     json::Value params;
@@ -176,7 +174,6 @@ struct BusLayout {
 [[nodiscard]] json::Value bus_layout_schema();
 [[nodiscard]] std::vector<json::ValidationError> validate_bus_layout(const json::Value& doc);
 [[nodiscard]] Result<BusLayout> parse_bus_layout(const json::Value& doc);
-
 
 class EffectInstance;
 class GeneratorPlayback;
@@ -387,7 +384,6 @@ private:
     BusListener bus_listener_;
     Input input_;
 };
-
 
 struct Settings {
     std::string bus_layout;

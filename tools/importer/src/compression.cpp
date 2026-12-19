@@ -374,8 +374,7 @@ Result<std::string> gunzip(std::string_view bytes) {
                 2 + (static_cast<std::uint8_t>(member[start]) |
                      (static_cast<std::size_t>(static_cast<std::uint8_t>(member[start + 1])) << 8));
         }
-        for (const std::uint8_t text :
-             {std::uint8_t{0x08}, std::uint8_t{0x10}}) {
+        for (const std::uint8_t text : {std::uint8_t{0x08}, std::uint8_t{0x10}}) {
             if ((flags & text) != 0) {
                 const std::size_t end = member.find('\0', start);
                 if (end == std::string_view::npos) {

@@ -23,7 +23,6 @@ constexpr float kCmpEpsilon = 0.00001F;
 constexpr float kUnitEpsilon = 0.001F;
 constexpr int kBakeStages = 10;
 
-
 bool is_zero_approx(float v) {
     return std::abs(v) < kCmpEpsilon;
 }
@@ -67,7 +66,6 @@ float cubic(float from, float to, float pre, float post, float weight) {
 float acos(float v) {
     return slash::atan2(std::sqrt(std::max(0.0F, 1.0F - (v * v))), v);
 }
-
 
 float dot(Vec2 a, Vec2 b) {
     return (a.x * b.x) + (a.y * b.y);
@@ -122,7 +120,6 @@ Vec2 slerp(Vec2 from, Vec2 to, float weight) {
     return rotated(from, angle * weight) * (result_length / from_length);
 }
 
-
 float dot(Vec3 a, Vec3 b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
 }
@@ -168,7 +165,6 @@ Vec3 cubic(Vec3 from, Vec3 to, Vec3 pre, Vec3 post, float weight) {
     return {cubic(from.x, to.x, pre.x, post.x, weight), cubic(from.y, to.y, pre.y, post.y, weight),
             cubic(from.z, to.z, pre.z, post.z, weight)};
 }
-
 
 Affine3D axis_angle(Vec3 axis, float angle) {
     const Vec3 sq{axis.x * axis.x, axis.y * axis.y, axis.z * axis.z};
@@ -394,7 +390,6 @@ std::pair<V, float> closest(const std::vector<V>& points, const std::vector<floa
 
 }
 
-
 Curve2D::Curve2D(const std::vector<CurvePoint2D>& points, float bake_interval) {
     if (points.empty()) {
         return;
@@ -466,7 +461,6 @@ Vec2 Curve2D::closest_point(Vec2 to) const {
 float Curve2D::closest_offset(Vec2 to) const {
     return closest(points_, distances_, to).second;
 }
-
 
 Curve3D::Curve3D(const std::vector<CurvePoint3D>& points, bool closed, float bake_interval,
                  bool up_vector_enabled)
@@ -632,7 +626,6 @@ float Curve3D::closest_offset(Vec3 to) const {
     return closest(points_, distances_, to).second;
 }
 
-
 float wrap_progress(float progress, float length, bool loop) {
     if (loop && length != 0.0F) {
         float wrapped = std::fmod(progress, length);
@@ -709,7 +702,6 @@ Transform3D follow(const SplineFollower3D& follower, const Curve3D& curve,
     return out;
 }
 
-
 namespace {
 
 struct PathCache {
@@ -741,7 +733,7 @@ std::shared_ptr<const Curve3D> bake(const Spline3D& path) {
 }
 
 template <typename Path, typename Map>
-auto cached(const World& world, entt::entity entity, Map PathCache::*map) {
+auto cached(const World& world, entt::entity entity, Map PathCache::* map) {
     using Curve = decltype(bake(std::declval<const Path&>()));
     if (!world.valid(entity)) {
         return Curve{};

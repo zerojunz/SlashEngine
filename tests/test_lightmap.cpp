@@ -293,8 +293,7 @@ TEST_CASE("project.json's rendering.lightmaps sets bakes' rays and passes") {
             "region_size": 64},
         "probe_capture": {"update_speed": 2.5}}})")
                                       .value();
-    CHECK(json::validate(*rendering.find("lightmaps"), scene3d::lightmapping_schema()).size() ==
-          1);
+    CHECK(json::validate(*rendering.find("lightmaps"), scene3d::lightmapping_schema()).size() == 1);
     const scene3d::LightmappingSettings settings = scene3d::lightmapping_settings(rendering);
     CHECK(settings.ray_count == std::array<std::uint32_t, 4>{8, 16, 4096, 2048});
     CHECK(settings.probe_ray_count == std::array<std::uint32_t, 4>{16, 256, 512, 8192});

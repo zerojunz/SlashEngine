@@ -59,7 +59,6 @@ Vec2f transform_vector(const std::array<float, 6>& t, Vec2f v) {
     return {(t[0] * v.x) + (t[2] * v.y), (t[1] * v.x) + (t[3] * v.y)};
 }
 
-
 Vec4 graph_random(std::uint32_t number, std::uint32_t seed) {
     const std::uint32_t base = hash(number + 1U + seed) ^ 0x68E31DA4U;
     const auto unit = [&](std::uint32_t i) {

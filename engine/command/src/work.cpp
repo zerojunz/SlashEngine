@@ -377,7 +377,6 @@ json::Value short_params(const json::Value& params) {
     return brief(params);
 }
 
-
 Settings read_settings(std::string_view project_root) {
     Settings settings;
     auto text = platform::read_file(join(project_root, "project.json"));
@@ -409,7 +408,6 @@ Settings read_settings(std::string_view project_root) {
     }
     return settings;
 }
-
 
 std::string format_time(std::int64_t unix_milliseconds) {
     return slash::format_utc_time(unix_milliseconds);
@@ -501,7 +499,6 @@ Result<std::int64_t> parse_duration(std::string_view text) {
     }
     return number * unit;
 }
-
 
 Journal::Journal(JournalOptions options) : options_(std::move(options)) {}
 
@@ -717,7 +714,6 @@ void Journal::flush() {
     write(std::move(line));
 }
 
-
 std::vector<JournalFile> list_journals(std::string_view project_root) {
     std::vector<JournalFile> journals;
     const std::string folder = join(project_root, kFolder);
@@ -783,7 +779,6 @@ Result<std::vector<json::Value>> read_journal(std::string_view project_root, std
     }
     return lines;
 }
-
 
 json::Value SessionEntry::to_json() const {
     json::Value value;
@@ -905,7 +900,6 @@ std::string pick_session(std::string_view project_root, std::string_view id) {
     }
     return {};
 }
-
 
 namespace {
 
@@ -1063,7 +1057,6 @@ Result<std::int64_t> parse_since(std::string_view text) {
     }
     return system_now() - stretch.value();
 }
-
 
 json::Value digest(std::string_view project_root, std::int64_t since, std::string_view session) {
     std::vector<std::string> ids;
@@ -1393,7 +1386,6 @@ json::Value digest(std::string_view project_root, std::int64_t since, std::strin
     return result;
 }
 
-
 void register_work_commands(Registry& registry) {
     json::Value session_param;
     session_param["type"] = "string";
@@ -1692,7 +1684,6 @@ void register_work_commands(Registry& registry) {
                 return Reply::success(std::move(result));
             },
     });
-
 
     const auto watchers_only = [](Session& session, std::string_view name) -> std::optional<Reply> {
         if (session.watching()) {

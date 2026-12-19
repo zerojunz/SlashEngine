@@ -88,8 +88,7 @@ void print_balls(const world::World& world) {
         const slash::Vec2 at = world.ecs().get<world::Transform2D>(ball).position;
         const slash::Vec2 velocity = world.ecs().get<world::RigidBody2D>(ball).linear_velocity;
         std::printf("  %-10.*s at (%.1f, %.1f), moving (%.1f, %.1f)\n", static_cast<int>(id.size()),
-                    id.data(), at.x, at.y, velocity.x + 0.0F,
-                    velocity.y + 0.0F);
+                    id.data(), at.x, at.y, velocity.x + 0.0F, velocity.y + 0.0F);
     }
 }
 

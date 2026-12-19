@@ -836,7 +836,6 @@ Reply paint_edit(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-
 Vec3 looking(Vec3 from, Vec3 to) {
     const Vec3 d{to.x - from.x, to.y - from.y, to.z - from.z};
     const float across = std::sqrt((d.x * d.x) + (d.z * d.z));

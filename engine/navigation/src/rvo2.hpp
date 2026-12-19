@@ -42,7 +42,6 @@ inline float sqr(float a) {
     return a * a;
 }
 
-
 struct V2 {
     float x = 0.0F;
     float y = 0.0F;
@@ -164,7 +163,6 @@ private:
     std::vector<std::pair<float, std::size_t>> obstacle_neighbors_;
     std::vector<Line> orca_lines_;
 };
-
 
 struct V3 {
     float x = 0.0F;

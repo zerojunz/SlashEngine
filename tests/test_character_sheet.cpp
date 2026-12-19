@@ -163,7 +163,6 @@ slash::Result<slash::render::Image> draw_body(Project& project, float turn,
         kTall);
 }
 
-
 bool contains(const json::Value& list, std::string_view word) {
     if (!list.is_array()) {
         return false;
@@ -624,7 +623,6 @@ TEST_CASE("character sheet: a brief leans the build") {
           file_json(project, "characters/heavy.character.json")["body"]["build"].as_double());
 }
 
-
 TEST_CASE("character sheet: a height word before a colored feature or a mark is about the face") {
     Project project("generate_feature_words_project", kFiles);
     for (const std::string_view brief :
@@ -718,7 +716,6 @@ TEST_CASE("character sheet: two names with one brief and seed get different face
     };
     CHECK(patch_of(a) != patch_of(b));
 }
-
 
 namespace {
 
@@ -1190,7 +1187,6 @@ TEST_CASE("character.sheet: a caped, groomed and armed knight draws every row") 
           from_behind("characters/plain.character.json").pixels);
 }
 
-
 namespace {
 
 std::string sheet_batch(std::string_view name, std::string_view brief, std::string_view recipe) {
@@ -1265,7 +1261,6 @@ TEST_CASE("character.sheet: a stage's read failure names the file it couldn't re
     CHECK(reply.message.find("/recipe") != std::string::npos);
     CHECK(reply.message.find(missing) != std::string::npos);
 }
-
 
 namespace {
 
@@ -1344,7 +1339,6 @@ TEST_CASE("character.sheet: the title row shows the seed a recipe records") {
     const int height = static_cast<int>(plain.height);
     CHECK(marked_in(with_seed, 0, height) > marked_in(plain, 0, height));
 }
-
 
 namespace {
 
@@ -1546,7 +1540,6 @@ TEST_CASE("model.export: undo takes the file away, and a repeat leaves it alone"
     CHECK(at(listed, "hash").as_string() ==
           slash::sha256_hex(bytes_at(project, "props/crate.glb")).substr(0, 12));
 }
-
 
 namespace {
 
@@ -1968,7 +1961,6 @@ TEST_CASE("character.sheet: a sprites param adds the sprites to an export that l
     CHECK(exists_at(project, kFarmerAtlas));
     CHECK(exists_at(project, kFarmerFrames));
 }
-
 
 namespace {
 

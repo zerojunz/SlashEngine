@@ -482,7 +482,6 @@ Reply creature_state(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-
 Quat turn_about(Vec3 axis, float angle) {
     const auto [c, s] = cos_sin(angle * 0.5F);
     return {axis.x * s, axis.y * s, axis.z * s, c};

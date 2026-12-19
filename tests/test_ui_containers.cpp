@@ -21,7 +21,6 @@
 #include <utility>
 #include <vector>
 
-
 namespace asset = slash::asset;
 namespace canvas = slash::canvas;
 namespace json = slash::json;

@@ -65,7 +65,7 @@ struct ModelSurface {
     std::vector<std::uint32_t> indices;
     int material = -1;
     std::vector<VertexWeights> weights;
-    std::vector<SurfaceLod> lods{}; // NOLINT(readability-redundant-member-init)
+    std::vector<SurfaceLod> lods{};                // NOLINT(readability-redundant-member-init)
     std::vector<SurfaceBlendShape> blend_shapes{}; // NOLINT(readability-redundant-member-init)
 };
 

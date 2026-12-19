@@ -83,7 +83,6 @@ void run_frame_generation(std::span<const std::uint8_t> current, std::uint32_t w
                           std::uint32_t height, const FramePrepared& prepared, bool reset,
                           FrameGenerationHistory& history, std::span<std::uint8_t> out);
 
-
 enum class FrameGenerationPass : std::uint8_t {
     ClearWords = 0,
     ClearAtoms,

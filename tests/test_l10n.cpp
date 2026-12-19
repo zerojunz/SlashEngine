@@ -22,7 +22,6 @@
 #include <utility>
 #include <vector>
 
-
 namespace command = slash::command;
 namespace json = slash::json;
 namespace l10n = slash::l10n;

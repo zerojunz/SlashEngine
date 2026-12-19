@@ -131,7 +131,6 @@ const std::string* lookup(const State& state, const Get& get) {
     return found;
 }
 
-
 constexpr std::array<std::string_view, 52> kAccented{
     "Å", "ß", "Ç", "Ð", "É", "F́", "Ĝ", "Ĥ", "Ĩ", "Ĵ", "ĸ", "Ł", "Ḿ", "й", "Ö", "Ṕ", "Q́", "Ř",
     "Ŝ", "Ŧ", "Ũ", "Ṽ", "Ŵ", "X́", "Ÿ", "Ž", "á", "ḅ", "ć", "d́", "é", "f́", "ǵ", "h̀", "í", "ǰ",

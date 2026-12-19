@@ -82,7 +82,6 @@ inline float rand_m1_p1(std::uint32_t& seed) {
     return (rand_from_seed(seed) * 2.0F) - 1.0F;
 }
 
-
 using Coord = std::array<float, 4>;
 
 inline float dot4(const Coord& a, const Coord& b) {

@@ -143,7 +143,7 @@ struct ShapeInfo {
     bool one_way = false;
     float one_way_margin = 1.0F;
     b2Vec2 one_way_up{0.0F, -1.0F};
-    std::optional<Vec2i> cell{};    // NOLINT(readability-redundant-member-init): a tile's cell
+    std::optional<Vec2i> cell{}; // NOLINT(readability-redundant-member-init): a tile's cell
 };
 
 struct ShapeSource {

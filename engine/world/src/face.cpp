@@ -383,7 +383,6 @@ Result<CharacterFace> parse_resolved(const json::Value& source, const FileReader
     return face;
 }
 
-
 real_t clamp01(real_t x) {
     return std::clamp<real_t>(x, 0.0F, 1.0F);
 }
@@ -1306,7 +1305,6 @@ std::vector<real_t> latitudes(std::size_t rings, real_t seam) {
     out[nearest] = seam;
     return out;
 }
-
 
 Vec4 mix4(Vec4 a, Vec4 b, real_t t) {
     const auto f = static_cast<float>(t);

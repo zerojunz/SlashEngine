@@ -190,7 +190,6 @@ CaretPair carets_of(const text::ShapedLine& row, int position, float ascent) {
 
 }
 
-
 std::vector<std::u32string> split_lines(std::string_view text) {
     std::vector<std::u32string> lines(1);
     for (const char32_t c : to_utf32(text)) {
@@ -213,7 +212,6 @@ std::string join_lines(const std::vector<std::u32string>& lines) {
     }
     return to_utf8(all);
 }
-
 
 namespace {
 
@@ -413,7 +411,6 @@ SelectionRange selection_range(const TextEditState::Caret& caret) {
     }
     return range;
 }
-
 
 struct EditArea::LineData {
     std::string utf8;
@@ -689,7 +686,6 @@ bool EditArea::using_placeholder() const {
     return lines_.size() == 1 && lines_.front().empty() && ime_.front().empty();
 }
 
-
 std::vector<int> EditArea::word_breaks(int line) const {
     std::vector<int> words;
     const LineData& d = data(line);
@@ -749,7 +745,6 @@ text::Direction EditArea::dominant_direction(int line, int from, int to) const {
     }
     return ltr > rtl ? text::Direction::Ltr : text::Direction::Rtl;
 }
-
 
 int EditArea::wrap_count(int line) const {
     if (line < 0 || line >= line_count()) {
@@ -825,7 +820,6 @@ bool EditArea::update_wrap_at_column() {
     set_line_as_first_visible(first, first_visible_wrap_);
     return true;
 }
-
 
 int EditArea::line_height() const {
     int height = 0;
@@ -1127,7 +1121,6 @@ void EditArea::adjust_viewport_to_caret(const TextEditState& state, bool maximiz
     set_h_scroll(col);
 }
 
-
 int EditArea::gutter_width(std::size_t gutter) const {
     const TextEditGutterView& g = view_->gutters.at(gutter);
     switch (g.kind) {
@@ -1194,7 +1187,6 @@ int EditArea::line_number_digits() const {
     }
     return std::max(view_->code ? view_->code->line_numbers_min_digits : 1, digits);
 }
-
 
 std::pair<int, int> EditArea::line_column_at(Vec2 point, bool clamp_line, bool clamp_column,
                                              bool mid_grapheme) const {
@@ -1292,7 +1284,6 @@ Vec2 EditArea::minimum_size() const {
     }
     return size;
 }
-
 
 EditArea::BarPlace EditArea::bar_place(bool vertical) const {
     const Vec2 vmin = v_scroll_min();

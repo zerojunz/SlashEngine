@@ -12,8 +12,8 @@ namespace slash::importer {
 struct ImportOptions {
     std::string source;
     std::string destination;
-    std::string unpack_to{}; // NOLINT(readability-redundant-member-init)
-    std::string assetripper{}; // NOLINT(readability-redundant-member-init)
+    std::string unpack_to{};     // NOLINT(readability-redundant-member-init)
+    std::string assetripper{};   // NOLINT(readability-redundant-member-init)
     std::string unreal_editor{}; // NOLINT(readability-redundant-member-init)
 };
 

@@ -78,7 +78,6 @@ std::optional<Reply> read_point(const json::Value* given, bool flat, const std::
     return std::nullopt;
 }
 
-
 Reply grains_place(Session& session, const json::Value& params) {
     world::World& world = session.world();
     auto& ecs = world.ecs();
@@ -239,7 +238,6 @@ Reply grains_place(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-
 json::Value grains_summary(const world::World& world, entt::entity entity, bool flat,
                            const std::string& recipe_path, std::size_t points) {
     json::Value out;
@@ -330,7 +328,6 @@ Reply grains_state(Session& session, const json::Value& params) {
     result["grains"] = std::move(bodies);
     return Reply::success(std::move(result));
 }
-
 
 entt::entity build_stage(world::World& world, const std::string& path,
                          const world::GrainsRecipe& recipe, json::Value overrides) {

@@ -20,7 +20,6 @@
 #include <utility>
 #include <vector>
 
-
 namespace accessibility = slash::accessibility;
 namespace command = slash::command;
 namespace json = slash::json;
@@ -185,14 +184,13 @@ TEST_CASE("TalkBack's actions run on the controls they name") {
     CHECK(accessibility::android_changes(sent, sent) == json::Value(json::Object{}));
 
     const std::string queued =
-        std::string("[") +
-        "{\"node\": \"" + s.text_id("volume") + "\", \"action\": \"scroll_forward\"}, " +
-        "{\"node\": \"" + s.text_id("name") + "\", \"action\": \"set_text\", \"text\": \"Ada\"}, " +
-        "{\"node\": \"" + s.text_id("news") + "\", \"action\": \"click\"}, " +
-        "{\"node\": \"" + s.text_id("log") + "\", \"action\": \"scroll_forward\"}, " +
-        "{\"node\": \"1\", \"action\": \"click\"}, " + "{\"node\": \"" + s.text_id("title") +
-        "\", \"action\": \"click\"}, " + "{\"node\": \"" + s.text_id("name") +
-        "\", \"action\": \"set_progress\", \"value\": 3}, " + "{\"node\": \"" +
+        std::string("[") + "{\"node\": \"" + s.text_id("volume") +
+        "\", \"action\": \"scroll_forward\"}, " + "{\"node\": \"" + s.text_id("name") +
+        "\", \"action\": \"set_text\", \"text\": \"Ada\"}, " + "{\"node\": \"" + s.text_id("news") +
+        "\", \"action\": \"click\"}, " + "{\"node\": \"" + s.text_id("log") +
+        "\", \"action\": \"scroll_forward\"}, " + "{\"node\": \"1\", \"action\": \"click\"}, " +
+        "{\"node\": \"" + s.text_id("title") + "\", \"action\": \"click\"}, " + "{\"node\": \"" +
+        s.text_id("name") + "\", \"action\": \"set_progress\", \"value\": 3}, " + "{\"node\": \"" +
         s.text_id("volume") + "\", \"action\": \"set_progress\"}, " +
         "{\"node\": \"99999999\", \"action\": \"click\"}]";
     const std::vector<accessibility::Request> requests =

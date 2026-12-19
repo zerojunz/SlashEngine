@@ -118,7 +118,6 @@ struct TerrainBody {
 
 [[nodiscard]] std::vector<Problem> check_terrains(const world::World& world);
 
-
 struct TerrainNoise {
     int seed = 0;
     Vec2 offset;

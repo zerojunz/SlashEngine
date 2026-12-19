@@ -884,7 +884,6 @@ Reply foliage_harvest(Session& session, const json::Value& params) {
                            " of there");
 }
 
-
 struct Sway {
     Vec2 along{};
     Vec2 across{};

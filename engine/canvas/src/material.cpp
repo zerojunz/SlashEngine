@@ -1347,7 +1347,6 @@ private:
                 .swizzle = render::kIdentitySwizzle};
     }
 
-
     void count_uses(const Ref& ref) {
         if (ref.source != Source::Node) {
             return;

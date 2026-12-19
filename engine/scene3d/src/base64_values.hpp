@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include "slash/core/text.hpp"
 
 #include <cstring>

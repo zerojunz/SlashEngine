@@ -269,10 +269,10 @@ struct Material3D {
     float transmittance_depth = 0.1F;
     float transmittance_boost = 0.0F;
     MeshBlendShading mesh_blend{}; // NOLINT(readability-redundant-member-init): may be left out
-    TerrainShading terrain{}; // NOLINT(readability-redundant-member-init): may be left out
-    LightmapShading lightmap{}; // NOLINT(readability-redundant-member-init): may be left out
-    LightmapCapture capture{}; // NOLINT(readability-redundant-member-init): may be left out
-    VoxelGIShading voxel_gi{}; // NOLINT(readability-redundant-member-init): may be left out
+    TerrainShading terrain{};      // NOLINT(readability-redundant-member-init): may be left out
+    LightmapShading lightmap{};    // NOLINT(readability-redundant-member-init): may be left out
+    LightmapCapture capture{};     // NOLINT(readability-redundant-member-init): may be left out
+    VoxelGIShading voxel_gi{};     // NOLINT(readability-redundant-member-init): may be left out
     ShaderId shader = ShaderId::None;
     std::array<std::array<float, 4>, 32> shader_constants{};
     // NOLINTNEXTLINE(readability-redundant-member-init): may be left out
@@ -301,8 +301,8 @@ struct Vertex2D {
 struct Frame {
     TextureId target = TextureId::None;
     Color clear;
-    std::optional<Mat4> view{}; // NOLINT(readability-redundant-member-init): may be left out
-    Lighting lighting{};        // NOLINT(readability-redundant-member-init): may be left out
+    std::optional<Mat4> view{};     // NOLINT(readability-redundant-member-init): may be left out
+    Lighting lighting{};            // NOLINT(readability-redundant-member-init): may be left out
     std::optional<Scene3D> scene{}; // NOLINT(readability-redundant-member-init): may be left out
 };
 

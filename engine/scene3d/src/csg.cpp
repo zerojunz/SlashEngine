@@ -35,7 +35,6 @@ using detail::cross;
 using detail::equal_approx;
 using detail::normalized;
 
-
 Vec3 plane_normal(Vec3 a, Vec3 b, Vec3 c) {
     return normalized(cross(a - c, a - b));
 }
@@ -159,7 +158,6 @@ bool snip(const std::vector<Vec2>& contour, int u, int v, int w, int n, const st
     }
     return true;
 }
-
 
 struct Face {
     std::array<Vec3, 3> vertices{};
@@ -745,7 +743,6 @@ Brush own_brush(const CsgNode& node, std::vector<Problem>& problems) {
         },
         node.shape);
 }
-
 
 enum Property : std::uint8_t { PositionX, PositionY, PositionZ, Invert, Smooth, UvX, UvY, Count };
 constexpr std::array<std::size_t, 3> kOrder = {0, 2, 1};

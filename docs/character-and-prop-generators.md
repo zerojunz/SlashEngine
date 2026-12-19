@@ -201,7 +201,7 @@ The props are drawn in side and top-down 2D, and everything is exported as `.glb
 
 - [commands.md](reference/commands.md) gets a Props section, `character.sheet` and `model.export`.
 - [scene-format.md](reference/scene-format.md) covers characters’ built-in animations.
-- The design, the roadmap, the reference pages and the examples index get an entry. AGENTS.md is an index and stays as it is.
+- The design, the roadmap, the reference pages and the examples index get an entry.
 
 ## Decisions
 

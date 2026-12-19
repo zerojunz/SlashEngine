@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include "rig_builder.hpp"
 
 #include "slash/world/flesh.hpp"

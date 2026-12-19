@@ -183,7 +183,6 @@ Reply physics_debug(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-
 constexpr std::string_view kAnimSuffix = ".anim.json";
 constexpr double kTwoPi = 6.283185307179586;
 

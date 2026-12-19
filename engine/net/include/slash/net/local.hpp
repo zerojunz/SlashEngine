@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include "slash/net/peer.hpp"
 
 #include <cstdint>

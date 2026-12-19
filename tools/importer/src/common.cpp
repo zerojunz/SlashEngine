@@ -33,7 +33,6 @@ std::optional<std::size_t> pointer_index(std::string_view part) {
 
 }
 
-
 std::string lowercase(std::string_view text) {
     std::string out(text);
     for (char& c : out) {
@@ -240,7 +239,6 @@ bool remove_pointer(json::Value& root, std::string_view pointer) {
     return false;
 }
 
-
 double tidy_number(double value) {
     const double rounded = std::round(value * 1e6) / 1e6;
     return rounded == 0.0 ? 0.0 : rounded;
@@ -323,7 +321,6 @@ std::string gameplay_folder(const std::optional<std::string>& project) {
     return "src";
 }
 
-
 void Problems::add(const std::string& what, const std::string& where, const std::string& why) {
     Entry& entry = entries_[what];
     if (entry.count++ == 0) {
@@ -363,7 +360,6 @@ json::Array Problems::to_json() const {
     }
     return out;
 }
-
 
 PortTasks write_port_tasks(const std::optional<std::string>& existing,
                            const std::vector<PortTask>& tasks) {

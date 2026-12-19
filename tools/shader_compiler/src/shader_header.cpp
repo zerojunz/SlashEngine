@@ -115,7 +115,8 @@ void write_pieces(std::string& out, const std::string& name, std::string_view te
 std::string header(const std::vector<Entry>& entries, const std::vector<CompiledShader>& shaders,
                    std::string_view name_space) {
     std::string out = "// clang-format off\n#pragma once\n\n#include "
-                      "\"slash/render/shader.hpp\"\n\n#include <cstdint>\n#include <iterator>\n\nnamespace " +
+                      "\"slash/render/shader.hpp\"\n\n#include <cstdint>\n#include <iterator>\n\n"
+                      "namespace " +
                       std::string(name_space) + " {\n";
     for (std::size_t s = 0; s < entries.size(); ++s) {
         const std::string& name = entries[s].name;

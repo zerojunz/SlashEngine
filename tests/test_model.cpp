@@ -1316,12 +1316,9 @@ TEST_CASE("FBX textures are found where the loader looks, and those that aren't 
     (void)material;
     file.connect(30, 20);
     const std::vector<std::pair<std::string, std::string>> textures{
-        {"carried.png", "carried.png"},
-        {"/home/art/up.png", "../shared/up.png"},
-        {"C:\\art\\metal.png", ""},
-        {"gone.png", "gone.png"},
-        {"bark.tga", "bark.tga"},
-        {"broken.png", "broken.png"},
+        {"carried.png", "carried.png"}, {"/home/art/up.png", "../shared/up.png"},
+        {"C:\\art\\metal.png", ""},     {"gone.png", "gone.png"},
+        {"bark.tga", "bark.tga"},       {"broken.png", "broken.png"},
     };
     const std::array<const char*, 6> slots{"DiffuseColor",     "NormalMap",     "EmissiveColor",
                                            "TransparentColor", "SpecularColor", "Bump"};

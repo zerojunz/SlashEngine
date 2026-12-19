@@ -63,7 +63,6 @@ struct Inherited {
                                   entt::entity entity);
 [[nodiscard]] int z_index(int own, bool relative, const Inherited& from_parents);
 
-
 struct FramePiece {
     const std::uint8_t* pixels = nullptr;
     std::uint32_t width = 0;
@@ -120,8 +119,8 @@ struct CanvasOptions {
     double time = 0.0;
     bool collisions = false;
     std::optional<render::PathTrace3D> path_trace{}; // NOLINT(readability-redundant-member-init)
-    std::optional<scene3d::CameraView> view3d{}; // NOLINT(readability-redundant-member-init)
-    std::optional<world::Affine2D> view2d{}; // NOLINT(readability-redundant-member-init)
+    std::optional<scene3d::CameraView> view3d{};     // NOLINT(readability-redundant-member-init)
+    std::optional<world::Affine2D> view2d{};         // NOLINT(readability-redundant-member-init)
     bool cull_clusters = true;
     const world::World* overlay = nullptr;
     FrameContents* contents = nullptr;
@@ -408,8 +407,8 @@ struct CaptureOptions {
     bool collisions = false;
     std::uint32_t frames = 1;
     std::optional<render::PathTrace3D> path_trace{}; // NOLINT(readability-redundant-member-init)
-    std::optional<Vec2> viewport{}; // NOLINT(readability-redundant-member-init)
-    std::optional<scene3d::CameraView> view3d{}; // NOLINT(readability-redundant-member-init)
+    std::optional<Vec2> viewport{};                  // NOLINT(readability-redundant-member-init)
+    std::optional<scene3d::CameraView> view3d{};     // NOLINT(readability-redundant-member-init)
     bool cull_clusters = true;
 };
 
@@ -437,7 +436,6 @@ struct Capture {
 
 [[nodiscard]] Result<Capture> capture(world::World& world, asset::Assets& assets,
                                       const CaptureOptions& options = {});
-
 
 inline constexpr float kShownShare = 0.25F;
 inline constexpr float kHardToSee = 1.5F;

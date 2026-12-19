@@ -16,7 +16,7 @@ class World;
 namespace slash::net {
 
 struct HttpRequest {
-    std::string url;            // http:// or https://, with any query string
+    std::string url; // http:// or https://, with any query string
     std::string method = "GET";
     std::vector<std::pair<std::string, std::string>> headers;
     std::string body;

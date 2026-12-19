@@ -393,8 +393,8 @@ int main(int argc, char** argv) {
         << pieces(code, delimiter) << ")" << delimiter << "\";\n\n";
     if (hlsl) {
         out << "inline constexpr int k" << name << "HlslSlots[][2] = {" << table
-            << "};\n\ninline constexpr std::uint32_t k" << name
-            << "HlslSamplers = " << samplers << ";\n\n";
+            << "};\n\ninline constexpr std::uint32_t k" << name << "HlslSamplers = " << samplers
+            << ";\n\n";
     } else {
         out << "inline constexpr int k" << name << "MslIds[][2] = {" << table << "};\n\n";
     }

@@ -169,8 +169,7 @@ Result<std::string> ask(world::World& world, std::string_view role, Request requ
     item.number = state->next_request++;
     item.id = "ai_" + std::to_string(item.number);
     item.role = std::string(role);
-    item.call =
-        std::make_unique<Call>(std::move(provider).value(), std::move(request), true);
+    item.call = std::make_unique<Call>(std::move(provider).value(), std::move(request), true);
     std::string id = item.id;
     state->asked.push_back(std::move(item));
     return id;

@@ -24,7 +24,6 @@ using slash::platform::Config;
 using slash::platform::Platform;
 using slash::platform::RunOptions;
 
-
 TEST_CASE("headless platform starts without a window") {
     auto platform = Platform::create(Config{.headless = true});
     REQUIRE(platform.ok());

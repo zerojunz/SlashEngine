@@ -1250,7 +1250,6 @@ private:
         return mind;
     }
 
-
     struct NextInfo {
         std::string node;
         double xfade = 0.0;

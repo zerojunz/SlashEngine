@@ -61,8 +61,7 @@ struct Tracker {
     TrackerType type = TrackerType::Head;
     std::string name;
     std::string description;
-    std::string
-        profile;
+    std::string profile;
     Hand hand = Hand::Unknown;
     std::map<std::string, Pose, std::less<>> poses;
     std::map<std::string, Input, std::less<>> inputs;

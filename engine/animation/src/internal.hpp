@@ -2,7 +2,6 @@
 
 #pragma once
 
-
 #include "slash/animation/animation.hpp"
 #include "slash/asset/assets.hpp"
 #include "slash/core/math.hpp"

@@ -585,7 +585,6 @@ Result<const Lobby*> in_lobby(const world::World& world, std::string_view id) {
 
 }
 
-
 void OnlineReports::add(OnlineReport report) {
     const std::scoped_lock lock(mutex_);
     queue_.push_back(std::move(report));
@@ -665,7 +664,6 @@ std::vector<OnlineReport> OnlineReports::take() {
     return std::exchange(queue_, {});
 }
 
-
 std::string_view online_status_name(OnlineStatus status) {
     return kStatuses[static_cast<std::size_t>(status)];
 }
@@ -682,7 +680,6 @@ std::optional<LobbyAccess> parse_access(std::string_view name) {
     }
     return std::nullopt;
 }
-
 
 namespace detail {
 

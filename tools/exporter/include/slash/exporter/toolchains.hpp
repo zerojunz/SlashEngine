@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include "slash/core/result.hpp"
 #include "slash/exporter/presets.hpp"
 

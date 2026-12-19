@@ -40,7 +40,6 @@ bool in_range(int line, int column, int from_line, int from_column, int to_line,
                              (line == to_line && column == to_column));
 }
 
-
 void start_action(TextEditState& s, EditAction action);
 
 void push_current_op(TextEditState& s) {
@@ -133,7 +132,6 @@ void clear_redo(TextEditState& s) {
     s.undo_stack_pos = -1;
 }
 
-
 class Editor {
 public:
     Editor(const TextEditContext& context, world::TextArea& edit, TextEditState& state,
@@ -161,7 +159,6 @@ public:
         edit_.scroll_vertical = area_.v_scroll();
         edit_.scroll_horizontal = area_.h_scroll();
     }
-
 
     bool gui_input(const input::Event& event, Vec2 local, Vec2 relative) {
         const double prev_v = area_.v_scroll();
@@ -322,7 +319,6 @@ public:
     }
 
 private:
-
     void sync() {
         if (s_.known && s_.known_text == edit_.text) {
             if (edit_.caret_line != s_.caret.line || edit_.caret_column != s_.caret.column) {
@@ -352,7 +348,6 @@ private:
         }
     }
 
-
     void defer(std::string_view kind) {
         if (quiet_) {
             return;
@@ -380,7 +375,6 @@ private:
         }
     }
     void caret_changed() { defer("caret_changed"); }
-
 
     std::pair<int, int> base_insert_text(int line, int column, std::u32string_view text) {
         const auto [end_line, end_column] = area_.insert(line, column, text);
@@ -546,7 +540,6 @@ private:
         offset_carets_after(next_line, next_column, from_line, from_column);
         end_complex(s_);
     }
-
 
     [[nodiscard]] bool has_selection() const { return s_.caret.selection.active; }
     void deselect() { s_.caret.selection.active = false; }
@@ -783,7 +776,6 @@ private:
 
     void show_virtual_keyboard() { s_.show_keyboard = edit_.virtual_keyboard_enabled; }
 
-
     void update_ime_text() {
         const int line = s_.caret.line;
         if (!s_.ime_text.empty()) {
@@ -803,7 +795,6 @@ private:
         s_.ime_selection_length = 0;
         update_ime_text();
     }
-
 
     void selection_mode_update() {
         switch (s_.selecting_mode) {
@@ -914,7 +905,6 @@ private:
         s_.caret.selection.active = true;
     }
 
-
     void gutter_clicked(int line, int gutter, bool shift) {
         const TextEditGutterView& clicked =
             area_.view().gutters.at(static_cast<std::size_t>(gutter));
@@ -1003,7 +993,6 @@ private:
     [[nodiscard]] static bool has(const std::vector<int>& lines, int line) {
         return std::ranges::find(lines, line) != lines.end();
     }
-
 
     void mouse_pressed(const input::Event& event, Vec2 mpos, Vec2 local) {
         const input::Modifiers& held = event.modifiers;
@@ -1246,7 +1235,6 @@ private:
         }
         selection_mode_update();
     }
-
 
     [[nodiscard]] bool is_action(const input::Event& event, std::string_view action) const {
         return context_.map != nullptr && context_.map->find_event(action, event, true).has_value();

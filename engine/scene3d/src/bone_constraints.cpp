@@ -180,7 +180,6 @@ NodePose rest_of(const Model& model, int bone) {
     return {.position = node.position, .rotation = node.rotation, .scale = node.scale};
 }
 
-
 struct LookAt {
     const world::BoneLookAt3D* m = nullptr;
     int forward_axis = 4;
@@ -299,7 +298,6 @@ struct LookAt {
 Quat interpolate_via_rest(const Quat& from, const Quat& to, float weight, const Quat& rest) {
     return normalized(from * slerp(Quat{}, inverse(rest) * to, weight));
 }
-
 
 float symmetrize_angle(float angle) {
     const float a = fposmod(angle, kTau);
