@@ -176,8 +176,8 @@ std::vector<Bone> skeleton(const CharacterMeasures& m, const world::CharacterFac
     bone("Head").head = {0.0F, base, 0.0F};
     bone("Jaw").head = {0.0F, base + (hh * 0.42F), hr * 0.1F};
     const world::FaceEyes eyes = world::face_eyes(face, world::character_head(m));
-    // Arms hang 12 degrees out from straight down.
-    const Vec2 out = cos_sin(0.2094395F);
+    // Arms hang 12 degrees out from straight down (the rest the cycles are measured from).
+    const Vec2 out = cos_sin(world::kRestArmOut);
     for (const std::string_view side_name : kSides) {
         const real_t side = side_sign(side_name);
         const std::string name(side_name);
@@ -1022,19 +1022,29 @@ constexpr std::array<HandPose, 4> kHandPoses{{
 constexpr float kJawOpenDegrees = 22.0F;
 constexpr float kRadians = 0.017453292519943295F;
 
+// A bone's rotation in its parent when turned by turn in the model's space about its head: its
+// rest, then the turn brought into its own frame.
+Quat bend_rotation(const Model& model, const std::vector<Bone>& bones, std::size_t index,
+                   const Quat& turn) {
+    const Quat frame = decompose(bones[index].turn).rotation;
+    return normalized(
+        multiply(model.nodes[index].rotation, multiply(inverse(frame), multiply(turn, frame))));
+}
+
+std::array<float, 4> key_of(const Quat& q) {
+    return {static_cast<float>(q.x), static_cast<float>(q.y), static_cast<float>(q.z),
+            static_cast<float>(q.w)};
+}
+
 // A key turning a bone by turn in the model's space about its head: its rest in its parent, then
 // the turn brought into its own frame.
 NodeTrack bend_track(const Model& model, const std::vector<Bone>& bones, std::size_t index,
                      const Quat& turn) {
-    const Quat frame = decompose(bones[index].turn).rotation;
-    const Quat rotation = normalized(
-        multiply(model.nodes[index].rotation, multiply(inverse(frame), multiply(turn, frame))));
     NodeTrack track;
     track.node = index;
     track.property = NodeProperty::Rotation;
     track.times = {0.0F};
-    track.values = {{static_cast<float>(rotation.x), static_cast<float>(rotation.y),
-                     static_cast<float>(rotation.z), static_cast<float>(rotation.w)}};
+    track.values = {key_of(bend_rotation(model, bones, index, turn))};
     return track;
 }
 
@@ -1078,6 +1088,110 @@ void add_clips(Model& model, const std::vector<Bone>& bones) {
     jaw.tracks.push_back(bend_track(model, bones, bone_index(bones, "Jaw"),
                                     turn_about({1.0F, 0.0F, 0.0F}, kJawOpenDegrees * kRadians)));
     model.animations.push_back(std::move(jaw));
+}
+
+// The loops every character plays: idle (2 s) and walk (1 s), a key every eighth of the loop and
+// the end equal to the start, as the angles world::cycle_angles gives (which the cut-out's cycles
+// read too). The character faces +z, so a leg swings forward about -x (a knee bends back about
+// the same axis, the other way), and the left side is +x. The arms hang half as far out as at
+// rest, swaying in idle and swinging against the legs in the walk.
+constexpr int kCycleKeys = world::kCycleKeys;
+
+// What one bone does at each key (0 to 7; key 8 is key 0), as a turn in the model's space.
+template <typename Turn>
+NodeTrack cycle_track(const Model& model, const std::vector<Bone>& bones, std::string_view name,
+                      double length, const Turn& turn) {
+    const std::size_t index = bone_index(bones, name);
+    NodeTrack track;
+    track.node = index;
+    track.property = NodeProperty::Rotation;
+    for (int k = 0; k < kCycleKeys; ++k) {
+        const float phase = static_cast<float>(k) / static_cast<float>(kCycleKeys);
+        track.times.push_back(static_cast<float>(length * static_cast<double>(k) / kCycleKeys));
+        track.values.push_back(key_of(bend_rotation(model, bones, index, turn(phase))));
+    }
+    track.times.push_back(static_cast<float>(length));
+    track.values.push_back(track.values.front());
+    return track;
+}
+
+constexpr Vec3 kForward{-1.0F, 0.0F, 0.0F}; // the axis a swing forward turns about
+
+Quat swing(float radians) {
+    return turn_about(kForward, radians);
+}
+
+// An arm held out_radians from straight down, then swung forward by swing_radians. The rest holds
+// it world::kRestArmOut out.
+Quat arm_turn(float side, float out_radians, float swing_radians) {
+    return multiply(swing(swing_radians),
+                    turn_about({0.0F, 0.0F, 1.0F}, side * (out_radians - world::kRestArmOut)));
+}
+
+// A clip's angles at a share of its loop.
+world::CycleAngles angles_of(std::string_view clip, float phase) {
+    return world::cycle_angles(clip, phase).value_or(world::CycleAngles{});
+}
+
+world::CycleSide side_angles(std::string_view clip, bool left, float phase) {
+    const world::CycleAngles angles = angles_of(clip, phase);
+    return left ? angles.left : angles.right;
+}
+
+void add_cycles(Model& model, const std::vector<Bone>& bones, float height) {
+    ModelAnimation idle;
+    idle.name = "idle";
+    idle.length = world::cycle_length(idle.name);
+    idle.loop = true;
+    ModelAnimation walk;
+    walk.name = "walk";
+    walk.length = world::cycle_length(walk.name);
+    walk.loop = true;
+    const auto breathe = [](float phase) { return swing(angles_of("idle", phase).spine); };
+    idle.tracks.push_back(cycle_track(model, bones, "Spine", idle.length, breathe));
+    idle.tracks.push_back(cycle_track(model, bones, "Chest", idle.length, breathe));
+    for (const std::string_view side : kSides) {
+        const auto sign = static_cast<float>(side_sign(side));
+        const bool left = sign > 0.0F;
+        const std::string prefix(side);
+        const auto arm = [&](std::string_view clip) {
+            return [clip, sign, left](float phase) {
+                const world::CycleSide angles = side_angles(clip, left, phase);
+                return arm_turn(sign, angles.arm_out, angles.upper_arm);
+            };
+        };
+        idle.tracks.push_back(
+            cycle_track(model, bones, prefix + "UpperArm", idle.length, arm("idle")));
+        walk.tracks.push_back(
+            cycle_track(model, bones, prefix + "UpperLeg", walk.length, [left](float phase) {
+                return swing(side_angles("walk", left, phase).upper_leg);
+            }));
+        walk.tracks.push_back(
+            cycle_track(model, bones, prefix + "LowerLeg", walk.length, [left](float phase) {
+                return swing(side_angles("walk", left, phase).lower_leg);
+            }));
+        walk.tracks.push_back(
+            cycle_track(model, bones, prefix + "UpperArm", walk.length, arm("walk")));
+    }
+    model.animations.push_back(std::move(idle));
+    // The hips sink at each contact and rise to their rest as the legs pass.
+    const std::size_t hips = bone_index(bones, "Hips");
+    NodeTrack bob;
+    bob.node = hips;
+    bob.property = NodeProperty::Position;
+    for (int k = 0; k < kCycleKeys; ++k) {
+        const float phase = static_cast<float>(k) / static_cast<float>(kCycleKeys);
+        bob.times.push_back(static_cast<float>(walk.length * static_cast<double>(k) / kCycleKeys));
+        const Vec3 at = model.nodes[hips].position;
+        bob.values.push_back(
+            {static_cast<float>(at.x),
+             static_cast<float>(at.y) + (height * angles_of("walk", phase).hip_dip),
+             static_cast<float>(at.z)});
+    }
+    bob.times.push_back(static_cast<float>(walk.length));
+    bob.values.push_back(bob.values.front());
+    walk.tracks.push_back(std::move(bob));
+    model.animations.push_back(std::move(walk));
 }
 
 void fill_triangle(Silhouette& out, std::array<Vec2, 3> corners) {
@@ -1190,6 +1304,7 @@ Result<Model> build_character(const CharacterRecipe& recipe, const ModelReader& 
     }
     out.model.skins.push_back(std::move(skin));
     add_clips(out.model, bones);
+    add_cycles(out.model, bones, m.top);
 
     if (!form.empty()) {
         add_anatomy(world::make_anatomy(recipe, world::body_frames_3d(m)), bones, out,

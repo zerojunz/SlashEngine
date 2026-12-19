@@ -70,7 +70,7 @@ as `entity.get`, reject it as an unknown param.
 | Hair | [`hair.get`](#hairget) |
 | Damage | [`damage.apply`](#damageapply), [`damage.state`](#damagestate), [`damage.check`](#damagecheck) |
 | Animations | [`animation.eval`](#animationeval), [`animation.seek`](#animationseek), [`motion_matching.get`](#motion_matchingget) |
-| Models | [`model.inspect`](#modelinspect), [`model.cleanup`](#modelcleanup), [`model.bake_maps`](#modelbake_maps), [`model.retarget`](#modelretarget), [`spline_mesh.get`](#spline_meshget), [`skeleton.get`](#skeletonget), [`skeleton.bind`](#skeletonbind), [`solid.get`](#csgget) |
+| Models | [`model.inspect`](#modelinspect), [`model.cleanup`](#modelcleanup), [`model.bake_maps`](#modelbake_maps), [`model.retarget`](#modelretarget), [`model.export`](#modelexport), [`spline_mesh.get`](#spline_meshget), [`skeleton.get`](#skeletonget), [`skeleton.bind`](#skeletonbind), [`solid.get`](#csgget) |
 | Paths | [`path.get`](#pathget) |
 | Grid maps | [`blockmap.set`](#gridmapset), [`blockmap.get`](#gridmapget) |
 | Terrains | [`terrain.generate`](#terraingenerate), [`terrain.import`](#terrainimport), [`terrain.brush`](#terrainbrush), [`terrain.get`](#terrainget) |
@@ -1216,7 +1216,8 @@ from `seed` and keeps the one whose outline and colors are least like the projec
 characters, writing it to `out` (default `characters/<name>.character.json`) with undo. Returns
 `out`, its `height`, its `clothing` and its `nearest` other character with how far apart their
 `silhouette` and `color` are; a `warning` says none was as far apart as the rules ask. The same
-name, seed and project make the same file. Needs: `read`, `edit`, `filesystem`.
+name, seed and project make the same file, which records the call's `seed` (0 when it gave none)
+as its `seed`, for the record: building ignores it. Needs: `read`, `edit`, `filesystem`.
 
 A `brief` (at most 512 characters) says the character in words, as
 [`face.generate`](#facegenerate)'s does the face. Height words (`tall`, `short`, `towering`,
@@ -1253,42 +1254,105 @@ order), and `ignored`, the words nothing read.
 ### character.sheet
 
 Draws a `.character.json` `recipe`'s model sheet into one PNG, `<out>/<slug(name)>.sheet.png`,
-and stages it with undo (the same bytes for the same recipe and project; a dry run writes nothing
-and still lists the file). It draws the recipe, and the files it names, as the session reads them, so
-in a `batch` its turnaround, palette and callouts draw what an earlier `character.generate` staged;
-the 2D cut-out (the `cutout` row and the cut-out heads of `expressions`) reads the recipe from disk
-for now, so draw those rows after the batch has written a new recipe. `name` is set in the title row and slugged for the file (each run of
+then its sprite sheet, its model as a `.glb`, a scene of it and prefabs of it, and stages them with
+undo (the same bytes for the same recipe and project; a dry run draws and builds everything,
+writes nothing and still lists the files, and one `undo` takes back every file a call wrote). It
+draws and builds the recipe, and the files it names, as the session reads them, so in a `batch`
+every row (the 3D views and the 2D cut-out alike), the sprites and the `.glb` are of what an
+earlier `character.generate` staged. `name` is set in the title row and slugged for the file (each run of
 characters but letters and digits, a non-ASCII byte included, is one `_`); it defaults to the
 recipe's file name without its folder and `.character.json`, so `hero.old.character.json` is
 named "hero.old" and writes `hero_old.sheet.png` (the dot is one of the characters slugged to
 `_`, so it never takes the place of `hero.character.json`'s `hero.sheet.png`). `out` is a folder, default the recipe's. `size` is
 `[width, height]`, each 256 to 4096 (default `[2048, 1536]`), and `background` a color, `[r, g, b]`
-or `[r, g, b, a]` from 0 to 1 (default `[0.95, 0.94, 0.91, 1]`). `export` lists what to write; the
-only entry so far is `"sheet"`, the default. Every cell is drawn with a clear background and shows
-the sheet's own.
+or `[r, g, b, a]` from 0 to 1 (default `[0.95, 0.94, 0.91, 1]`). `export` lists what to write, by
+default all four, in this order:
+
+| Output | Files | What they hold |
+| --- | --- | --- |
+| `"sheet"` | `<slug>.sheet.png` | The model sheet below. |
+| `"sprites"` | `<slug>.png`, `<slug>.frames.json` | The sprite sheet below. A `sprites` param adds them to an `export` that leaves them out. |
+| `"glb"` | `<slug>.glb` | The model as `model.export` writes it: skins, the character's own animations (`idle-loop`, `walk-loop`, its hand poses) and blend shapes, some 8 to 10 MB. |
+| `"prefabs"` | `<slug>.scene.json`, `<slug>_2d.prefab.json`, `<slug>_sprites.prefab.json` | A scene holding the character as `character.place` puts it in 3D (ID the slug, cut to 53 characters so its children's IDs fit in 64, at the origin, and the scene's `root`), which another scene's entity `"extends"` to instance it, its twist bones' child included; a prefab of its 2D cut-out (`Transform2D` and a `Character2D` naming the recipe); and, only when the sprites are written, a prefab of the sprites (`Transform2D`, a `Flipbook2D` playing the first animation drawn, the first of `animations` facing the viewer with 4 or 8 directions, so `idle` by default or `idle_s`, and a `Sprite2D`). |
+
+The two 2D prefabs show the character at one size, standing on the entity's origin: the cut-out's
+`pixels_per_meter` is the sprites' (given, or the default for the given or default `cell`, written
+sprites or not), and the sprite prefab's `Sprite2D.offset` puts the frames' ground line on the
+origin, `(0, -(cell / 2 - round(0.05 * cell)))` from the side or three quarters and none from the
+top, with `filter` `"nearest"` for `pixel_art`. A full call writes some 10 MB and draws every row
+and 16 sprite frames; list less in `export`, such as `["sheet"]`, to write less. A `.glb` whose
+`out` is outside the project fails at `out` before anything is drawn. Every cell is drawn with a clear background and shows the
+sheet's own.
 
 `views` picks the rows (default all, in this order); a row left out gives its space to the rest:
 
 | View | Row | Draws |
 | --- | --- | --- |
-| `title` | 6% | The name, role, faction (when set) and height in meters. |
+| `title` | 6% | The name, role, faction (when set), height in meters and, when the recipe records one, its seed. |
 | `turnaround` | 46% | The full body from the front, three quarters, the side and the back, in 3D, beside a ruler marked every 0.5 m (labels on whole meters). All four share one scale, set by how far the model reaches (props and capes included), so a long sword makes the figures smaller. |
 | `cutout` | 30%, shared | The 2D cut-out facing right, then left. |
 | `expressions` | 30%, shared | Neutral, smile, anger, surprise and blink: each a 3D head close-up above the cut-out's head, moved by the ARKit shapes that expression names. |
 | `palette` | 18%, shared | The recipe's main colors, largest share first, as swatches with their share and hex code; a swatch has a red corner when a `character_rules` palette covering the recipe lacks the color. |
 | `callouts` | 18%, shared | The outfit by layer (the recipe's order, inner to outer) with each garment's material, and the props by point (a character with no props has no props column, and the outfit takes the row). The text is sized from the height its stamps measure, down to 9 pixels; lines that still don't fit end with a line `+N more` rather than being dropped. |
 
+`sprites` draws the character's animations frame by frame into a sprite sheet beside the
+model sheet: `<out>/<slug(name)>.png`, an atlas of equal cells, and `<out>/<slug(name)>.frames.json`
+naming them (one animation per name, the atlas's `hframes` and `vframes`, `fps` and `loop` true),
+which a `Flipbook2D` plays as it is. Its fields, all optional:
+
+| Field | Default | What it sets |
+| --- | --- | --- |
+| `animations` | `["idle", "walk"]` | The animations to draw, in order: the loops every character plays, a model's own clips (its hand poses and `jaw_open` too) or an `animation_library`'s. |
+| `from` | `"cutout"` | `"cutout"` draws the 2D cut-out facing right, `"model"` the 3D model through an orthographic camera, so a meter is the same number of pixels in every frame. |
+| `animation_library` | none | A `.anim.json` file whose animations to draw. With the cut-out, its tracks name the cut-out's bones (`upper_leg_front`, `chest`) as targets; with the model, it plays on the model as an `Animator`'s library, and its tracks on the character's own rotation replace the facing. |
+| `view` | `"side"` | Model only: `"side"` (level), `"three_quarter"` (pitched 30 degrees down) or `"top"` (straight down). |
+| `directions` | 1 | Model only: 1 (facing right), 4 or 8. With 4, each animation is drawn four ways, named with `_s` (toward the viewer), `_e` (right), `_n` and `_w`; with 8, then `_se`, `_ne`, `_nw` and `_sw` too (`walk_s`, `walk_ne`). |
+| `frames` | 8 | Frames an animation, 2 to 32, sampled at `i * length / frames`, so a loop's last frame leads back into its first. |
+| `fps` | 8 | Frames a second the `.frames.json` plays. |
+| `cell` | 128 | A frame's width and height in pixels, 32 to 512. |
+| `pixels_per_meter` | the figure fills 90% of a cell | The scale, the same for every animation. The default measures the figure with what it wears on its head (the rest cut-out's highest point: a hat, hood, helmet or hair), and never less than the top of its head. |
+| `pixel_art` | none (smooth frames) | `{"colors": 2 to 64 (default 32), "outline": true}`: every frame of the sheet is held to one palette taken from all of them, with no half-transparent pixels, and each figure's edge is drawn in the palette's darkest color. |
+
+The atlas lays the frames out left to right and down, `frames` to a row (fewer where a row would
+pass 8192 pixels), an animation's facings in the order above and the animations in the order of
+`animations`; a sheet that would be over 8192 pixels tall fails at `/sprites/cell` before anything
+is drawn. Within one animation every frame
+has one scale and one horizontal place, the middle of all its frames' extent, so the figure
+doesn't slide in its cell. From the side or three quarters each frame stands its lowest opaque
+pixel on one ground line, 5% of the cell above its bottom, so the feet stay planted as the body
+bobs; from the top, every frame keeps one place, centered on them all. Cells are clear (alpha 0)
+around the figure. A figure wider than its cell, or taller than the cell less that 5%, is cut at
+the cell's edge. The whole sheet is drawn on one stage: the model (or cut-out) is built once, each
+facing turns the figure under a camera and lights that stay put, so every facing is lit alike
+from the viewer's side.
+
+The reply adds `sprites` (`animations`, the names in the `.frames.json`; `frames`, `cell`,
+`columns` and `rows`, and `clipped`, the animations with a frame cut at its cell's edge, left out
+when none is) and `glb` (`triangles`, the `animations` the file holds, and `left_out`, `["hair"]`
+for a recipe whose groom a `Hair3D` grows, left out when nothing is), and `files` lists the files
+in the order of the table above. The
+`sprites` param is checked before anything is drawn, the sheet included: an animation the source
+lacks fails at its place in `/sprites/animations` with the closest name (a model's clips are
+checked once its stage has built it); `view` or `directions` with the cut-out fails at its place,
+as they are the model's; and a library that can't be read, or whose animation comes `from` a
+model that doesn't load, fails at `/sprites/animation_library`.
+
 Returns `sheet` (the file), `width`, `height`, `rows` (the views drawn), `palette` (`hex`, `share`
 and `in_palette`, false when any covering rule's palette lacks the color) and `files` (`path`,
-`bytes` and `hash`, the first 12 hex digits of the PNG's SHA-256). A misspelt view fails at its
-place in `views` with the closest name. Needs: `read`, `edit`, `filesystem`.
+`bytes` and `hash`, the first 12 hex digits of the file's SHA-256); without the sheet, only
+`sprites` and `glb` (each when written) and `files`. A misspelt view fails at its place in `views` with the closest
+name. Needs: `read`, `edit`, `filesystem`.
 
 ```json
 {"recipe": "characters/mira_vale.character.json"}
 ```
 
 ```json
-{"recipe": "characters/mira_vale.character.json", "name": "Mira", "out": "art/sheets", "views": ["title", "turnaround", "palette"], "size": [1024, 768]}
+{"recipe": "characters/mira_vale.character.json", "name": "Mira", "out": "art/sheets", "export": ["sheet"], "views": ["title", "turnaround", "palette"], "size": [1024, 768]}
+```
+
+```json
+{"recipe": "characters/mira_vale.character.json", "export": ["sprites"], "sprites": {"from": "model", "view": "three_quarter", "directions": 8, "animations": ["walk"], "frames": 6, "cell": 96, "pixel_art": {"colors": 24}}}
 ```
 
 ### character.check
@@ -2090,6 +2154,45 @@ with the closest name; and a bone mapped twice at `/bone_map`.
 and foot), `unmapped` the skeleton's bones no profile bone names, and `moved_aside` the nodes
 renamed to make way, by their new names; each only when there are any. `motion_scale` is the
 hips' height, by which animations' positions scale when they play on another model.
+
+### model.export
+
+Writes a model as one `.glb` file with its nodes, meshes, materials, images, skins and animations,
+so another tool can open it: any model file, a character, creature or vehicle recipe, or a recipe's
+variant (`props/crate.model.json::broken`). A generated character leaves the engine this way, with
+its rig and its idle, walk, hand-pose and jaw clips.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `path` | string | | The model: a `.gltf`, `.glb`, `.obj`, `.fbx`, `.blend`, USD or Alembic file, a `.model.json` file, a `.character.json`, `.creature.json` or `.vehicle.json` recipe, or a recipe's variant after `::` |
+| `out` | string | `path`'s file as a `.glb`, with a variant's name before the extension | The `.glb` file to write, not the model's own |
+
+Needs: `read`, `edit`, `filesystem`. Undo takes the file back; writing the same bytes again changes
+nothing (`unchanged`), and a dry run writes nothing and lists the file it would. A `path` that isn't
+a model, or doesn't load, is refused at `/path`, and an `out` that isn't a `.glb` file, leaves the
+project or is the model's own file at `/out` (a `.glb` given with no `out` is its own file: give
+another `out`, so an artist's file isn't rewritten). In a `batch`, the model is built from what the
+batch has staged, so a recipe an earlier command (such as `character.generate`) wrote is the one
+exported, not the file on disk; nothing is loaded into the session's assets.
+
+```json
+{"path": "characters/ada.character.json"}
+```
+
+```json
+{"animations":["relaxed_left","fist_left","grip_left","point_left","relaxed_right","fist_right","grip_right","point_right","jaw_open","idle-loop","walk-loop"],"bytes":8119136,"files":[{"bytes":8119136,"hash":"af2645a50d20","path":"characters/ada.glb"}],"left_out":[],"nodes":71,"out":"characters/ada.glb","skins":1,"triangles":34472}
+```
+
+The reply describes the file, read back from what was written: `triangles`, `nodes` and `skins` are
+counts, `bytes` its size and `files` what was written (`path`, `bytes` and the first 12 hex digits
+of its SHA-256 `hash`). `animations` names the animations as the file holds them: a looping one is
+written with `-loop` on its name (`idle-loop`, `walk-loop`), as Godot's importer expects, so other
+tools loop it, and SlashEngine's own reader loops a clip named that way too. `left_out` names what
+the model's entity would draw that a model file can't hold: `["hair"]` for a character recipe that
+names a groom, whose strands a `Hair3D` grows when the character is placed (the file keeps
+the scalp; a recipe's `::skeleton` and `::muscles` forms draw no hair). A character's expression
+shapes are blend shapes in the file, which makes it large (about 8 MB for a character with a head
+and teeth): a shape a surface doesn't move is written as an accessor with no data, as glTF allows.
 
 ### spline_mesh.get
 

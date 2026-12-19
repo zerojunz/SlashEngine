@@ -1982,6 +1982,104 @@ TEST_CASE("glTF morph targets load as blend shapes") {
     CHECK(copy.value().animations[0].blend_tracks[1].values == std::vector<float>{0.0F, 0.5F});
 }
 
+TEST_CASE("write_gltf gives morph targets with no offsets accessors with no data") {
+    MemoryFiles files;
+    files.files["face.gltf"] = slash::test::face().gltf();
+    const auto loaded = load(files, "face.gltf");
+    REQUIRE_MESSAGE(loaded.ok(), error_of(loaded));
+    // A second surface of the mesh has none of the mesh's shapes, and a third has them with
+    // normal and tangent offsets that are all zero.
+    scene3d::Model model = loaded.value();
+    scene3d::ModelSurface bare = model.meshes.at(0).surfaces.at(0);
+    bare.blend_shapes.clear();
+    model.meshes.at(0).surfaces.push_back(bare);
+    scene3d::ModelSurface still = bare;
+    const std::vector<std::array<float, 3>> zeros(still.vertices.size(),
+                                                  std::array<float, 3>{0.0F, 0.0F, 0.0F});
+    scene3d::SurfaceBlendShape unmoved;
+    unmoved.normals = zeros;
+    unmoved.tangents = zeros;
+    still.blend_shapes.assign(2, unmoved);
+    model.meshes.at(0).surfaces.push_back(still);
+
+    const auto written = scene3d::write_gltf(model, "copy.gltf");
+    REQUIRE_MESSAGE(written.ok(), error_of(written));
+    const auto document = json::parse(written.value());
+    REQUIRE(document.ok());
+    // What a key of an object holds (const values have no operator[]).
+    const auto at = [](const json::Value& value, std::string_view key) -> const json::Value& {
+        const json::Value* found = value.find(key);
+        REQUIRE(found != nullptr);
+        return *found;
+    };
+    const json::Array& accessors = at(document.value(), "accessors").as_array();
+    const json::Array& primitives =
+        at(document.value().find("meshes")->as_array().at(0), "primitives").as_array();
+    REQUIRE(primitives.size() == 3);
+    const auto position_of = [&](const json::Value& target) -> const json::Value& {
+        return accessors.at(static_cast<std::size_t>(at(target, "POSITION").as_int()));
+    };
+    const json::Array& shaped = at(primitives[0], "targets").as_array();
+    REQUIRE(shaped.size() == 2);
+    for (const json::Value& target : shaped) {
+        CHECK(position_of(target).find("bufferView") != nullptr);
+    }
+    const json::Array& empty = at(primitives[1], "targets").as_array();
+    REQUIRE(empty.size() == 2);
+    for (const json::Value& target : empty) {
+        const json::Value& accessor = position_of(target);
+        CHECK(accessor.find("bufferView") == nullptr);
+        CHECK(at(accessor, "count").as_int() == static_cast<std::int64_t>(bare.vertices.size()));
+        CHECK(at(accessor, "min").as_array().size() == 3);
+        CHECK(at(accessor, "max").as_array().size() == 3);
+    }
+    // Both zero targets share one accessor.
+    CHECK(at(empty[0], "POSITION").as_int() == at(empty[1], "POSITION").as_int());
+    // Zero normal and tangent offsets share one accessor with no data too.
+    const json::Array& unturned = at(primitives[2], "targets").as_array();
+    REQUIRE(unturned.size() == 2);
+    const std::int64_t zero_offsets = at(unturned[0], "NORMAL").as_int();
+    for (const json::Value& target : unturned) {
+        for (const std::string_view attribute : {"NORMAL", "TANGENT"}) {
+            INFO(attribute);
+            CHECK(at(target, attribute).as_int() == zero_offsets);
+        }
+    }
+    const json::Value& offsets = accessors.at(static_cast<std::size_t>(zero_offsets));
+    CHECK(offsets.find("bufferView") == nullptr);
+    CHECK(at(offsets, "count").as_int() == static_cast<std::int64_t>(still.vertices.size()));
+
+    // Read back, the shaped surface has its offsets and the other zeros.
+    files.files["copy.gltf"] = written.value();
+    const auto copy = load(files, "copy.gltf");
+    REQUIRE_MESSAGE(copy.ok(), error_of(copy));
+    const scene3d::ModelMesh& mesh = copy.value().meshes.at(0);
+    REQUIRE(mesh.surfaces.size() == 3);
+    const scene3d::ModelSurface& original = loaded.value().meshes.at(0).surfaces.at(0);
+    REQUIRE(mesh.surfaces[0].blend_shapes.size() == 2);
+    for (std::size_t k = 0; k < 2; ++k) {
+        REQUIRE(mesh.surfaces[0].blend_shapes[k].positions.size() == original.vertices.size());
+        for (std::size_t i = 0; i < original.vertices.size(); ++i) {
+            CHECK(near(mesh.surfaces[0].blend_shapes[k].positions[i],
+                       original.blend_shapes[k].positions[i]));
+        }
+        REQUIRE(mesh.surfaces[1].blend_shapes.size() == 2);
+        for (const std::array<float, 3>& offset : mesh.surfaces[1].blend_shapes[k].positions) {
+            CHECK(near(offset, std::array<float, 3>{0.0F, 0.0F, 0.0F}));
+        }
+        // The zero normal and tangent offsets read back as zeros, one a vertex.
+        REQUIRE(mesh.surfaces[2].blend_shapes.size() == 2);
+        const scene3d::SurfaceBlendShape& read = mesh.surfaces[2].blend_shapes[k];
+        CHECK(read.normals.size() == mesh.surfaces[2].vertices.size());
+        CHECK(read.tangents.size() == mesh.surfaces[2].vertices.size());
+        for (const auto* list : {&read.normals, &read.tangents}) {
+            for (const std::array<float, 3>& offset : *list) {
+                CHECK(near(offset, std::array<float, 3>{0.0F, 0.0F, 0.0F}));
+            }
+        }
+    }
+}
+
 TEST_CASE("Model3D's blend shapes and animations move the vertices of the model it draws") {
     Scene scene;
     slash::animation::install(scene.world, scene.assets);

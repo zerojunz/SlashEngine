@@ -5871,6 +5871,7 @@ from 0.5 to 1.5.
 | `format` | required | `1` |
 | `extends` | | A `.character.json` file this one changes, as a JSON Merge Patch: objects merge, other values (`clothing` and `props` included) replace; at most 8 deep |
 | `name`, `role`, `faction` | `""`, `"npc"`, `""` | Who it is, `"player"` or `"npc"`, and a storyboard faction's ID |
+| `seed` | none | A whole number from 0: the seed `character.generate` made it with, for the record. Building ignores it, and `character.sheet` shows it in its title row. A recipe that `extends` another takes its seed, as it takes any field it doesn't set |
 | `body` | | `height` (`1.75` meters to the top of the head, 0.4 to 3), `build` (`0.5`, 0 slight to 1 heavy), `head`, `neck`, `shoulders`, `hips`, `arms`, `legs` (`1`), `skin`, `muscle` (`0.5`, 0 to 1: how big its muscles are) and `fat` (`0.3`, 0 to 1: how thick the fat over them is, which softens how much they show) |
 | `face` | | A [face](#faces): a `.face.json` file's fields inline, with `from` naming a `.face.json` file they are a merge patch over |
 | `vfx` | `{}` | Effects it plays: a `.vfx.json` recipe by world event about it ([effects from the tools](#effects-from-the-tools)) |
@@ -5910,7 +5911,17 @@ cloth, and only one prop may be at a point; `scene validate` reports each at its
   at rest, which `BoneSocket3D` follows by name.
 - **Its animations** are hand poses and the jaw, one key each, to play or blend over others:
   `relaxed_left`, `fist_left`, `grip_left` and `point_left` (and `_right`), which curl the
-  fingers and thumb toward the palm, and `jaw_open`.
+  fingers and thumb toward the palm, and `jaw_open`; and two loops, `idle` (2 s) and `walk`
+  (1 s), each with a key every eighth of the loop and its end equal to its start. The model
+  faces +z, and the left side is +x. In `idle` the spine and chest breathe 2° back and forth and
+  the arms, hanging 6° out from the body, sway 2°. In `walk` the left leg is farthest forward a
+  quarter of the way through and the right half a loop behind (the upper legs swing ±25°); each
+  knee bends back 0 to 40° only while its leg swings forward; the upper arms swing ±20° against
+  the legs on their side; and the hips sink 2% of the height at each contact and rise to their
+  rest as the legs pass, twice a loop. A `.glb` of the character, written by
+  [`model.export`](commands.md#modelexport) or by [`character.sheet`](commands.md#charactersheet),
+  holds the loops as `idle-loop` and `walk-loop`, so they loop when the file is loaded, and
+  `character.sheet` also draws both as sprite frames.
 - **The 2D cut-out** is seen from the side, facing right (`flip_h` faces left): bones `pelvis`,
   `chest`, `head` (its outline the face sculpt's profile, with an ear, eye, brow and upper lip)
   with its `jaw` (the chin below the lips' seam, lower lip and beard) and `eye` (the iris), and
@@ -5924,6 +5935,13 @@ cloth, and only one prop may be at a point; `scene validate` reports each at its
   iris moves toward the entity looked at, the jaw turns down (0.4 radians open) and the fingers
   curl back toward the palm (`"open"`, `"relaxed"`, `"grip"`, `"fist"`, or `"point"` with the
   index straight), turned the way it faces; unset, they go back to rest. Props draw only in 3D.
+  `world::cutout_cycle(recipe, "idle" or "walk", seconds)` gives the same two loops for the
+  cut-out, as the rotations (radians, counterclockwise, a hanging limb swinging forward is
+  positive) and the pelvis's rise (meters) of its bones, seen from the model's right side (the
+  `_front` limbs are the model's right ones), from the angles in `world::cycle_angles` that the
+  3D clips are keyed by too. A track in an `Animator`'s library with a `target` mapped to a part
+  (`"targets": {"leg": "<id>_upper_leg_front"}`) turns it with `Transform2D/rotation` as it does
+  any entity.
 
 - **Its anatomy** is a skeleton and muscles under the skin, after Chaos Flesh, sized by the
   recipe's measures and its body's `muscle` and `fat`, the same in both dimensions. The bones are

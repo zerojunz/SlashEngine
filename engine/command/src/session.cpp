@@ -1376,6 +1376,10 @@ Result<std::optional<std::string>> Session::read_disk(std::string_view path) con
     if (!file) {
         return file.error();
     }
+    // A file given to the session is read as if it were written, as the asset loader reads it.
+    if (auto given = options_.files.find(path); given != options_.files.end()) {
+        return std::optional<std::string>(given->second);
+    }
     if (!platform::exists(file.value())) {
         return std::optional<std::string>();
     }
@@ -1424,6 +1428,20 @@ Result<void> Session::stage_remove(std::string_view path) {
     file.value()->append.clear();
     file.value()->remove = true;
     return {};
+}
+
+std::map<std::string, std::string, std::less<>> Session::staged_texts() const {
+    std::map<std::string, std::string, std::less<>> texts;
+    if (!staging_) {
+        return texts;
+    }
+    for (const auto& [path, file] : staged_) {
+        if (file.remove || !file.text) {
+            continue;
+        }
+        texts.emplace(path, *file.text + file.append);
+    }
+    return texts;
 }
 
 Result<void> Session::stage_append(std::string_view path, std::string_view text) {

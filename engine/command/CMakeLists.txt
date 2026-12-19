@@ -10,6 +10,7 @@ add_library(slash_command
     src/paint.cpp
     src/staging.cpp
     src/model_cleanup.cpp
+    src/model_export.cpp
     src/code.cpp
     src/navigation.cpp
     src/npc.cpp
@@ -22,7 +23,9 @@ add_library(slash_command
     src/skeleton2d.cpp
     src/character.cpp
     src/character_brief.cpp
+    src/character_prefabs.cpp
     src/character_sheet.cpp
+    src/character_sprites.cpp
     src/face.cpp
     src/animation_layers.cpp
     src/creature.cpp
@@ -79,8 +82,8 @@ if(TARGET slash_tinyexr)
 endif()
 # Placing is the same everywhere, as the navigation geometry it reads, and so are
 # lighting.check's measures, generated characters, faces and creatures, and character sheets'
-# portraits and layout.
+# portraits, layout and sprite frames.
 set_source_files_properties(src/place.cpp src/lighting.cpp src/character.cpp src/character_brief.cpp src/character_sheet.cpp src/face.cpp src/creature.cpp
-    src/animation_layers.cpp src/skeleton2d.cpp src/portrait.cpp
+    src/animation_layers.cpp src/skeleton2d.cpp src/portrait.cpp src/character_sprites.cpp src/character_prefabs.cpp
     src/sheet.cpp PROPERTIES
     COMPILE_OPTIONS "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>")

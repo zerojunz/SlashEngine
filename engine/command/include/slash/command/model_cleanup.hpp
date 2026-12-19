@@ -8,8 +8,8 @@
 
 namespace slash::command {
 
-// Adds model.cleanup, over slash/scene3d/cleanup.hpp, and model.retarget, over
-// slash/scene3d/humanoid.hpp.
+// Adds model.cleanup, over slash/scene3d/cleanup.hpp, model.retarget, over
+// slash/scene3d/humanoid.hpp, and model.export.
 void register_model_cleanup_commands(Registry& registry);
 
 // What a cleanup is asked to do, read from model.cleanup's params.

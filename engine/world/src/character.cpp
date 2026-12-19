@@ -48,6 +48,7 @@ constexpr std::string_view kSchema = R"({
     "name": {"type": "string", "description": "Who it is, for checks and reports."},
     "role": {"enum": ["player", "npc"], "description": "Default npc."},
     "faction": {"type": "string", "description": "A storyboard faction's ID (faction/...)."},
+    "seed": {"type": "integer", "minimum": 0, "description": "The seed character.generate made it with. Building ignores it."},
     "body": {
       "type": "object", "additionalProperties": false,
       "description": "The build. Proportions are 1 for an average adult's.",
@@ -609,6 +610,9 @@ Result<CharacterRecipe> parse_character(const json::Value& source, const FileRea
     read(doc, "name", recipe.name);
     read(doc, "role", recipe.role);
     read(doc, "faction", recipe.faction);
+    if (const json::Value* seed = doc.find("seed"); seed != nullptr) {
+        recipe.seed = seed->as_int();
+    }
     if (const json::Value* body = doc.find("body"); body != nullptr) {
         CharacterBody& b = recipe.body;
         read(*body, "height", b.height);
@@ -1380,6 +1384,130 @@ float color_difference(Vec4 a, Vec4 b) {
     const Vec3 y = oklab(b);
     const Vec3f d = to_float(x - y);
     return 100.0F * std::sqrt((d.x * d.x) + (d.y * d.y) + (d.z * d.z));
+}
+
+namespace {
+
+constexpr float kRadians = 0.017453292519943295F;
+// The arms hang half as far out in the cycles as at rest.
+constexpr float kCycleArmOut = 0.5F * kRestArmOut;
+// The hips sink this share of the height at each contact of the walk.
+constexpr float kHipDipShare = 0.02F;
+
+// The sine and cosine of a share of a loop (1 is a whole turn).
+struct Wave {
+    float sin = 0.0F;
+    float cos = 0.0F;
+};
+Wave wave(float phase) {
+    const Vec2f cs = cos_sin(phase * 6.2831853F);
+    return {.sin = cs.y, .cos = cs.x};
+}
+
+// Angles are worked out in degrees and turned to radians once, in the same order everywhere.
+float swing_of(float degrees) {
+    return degrees * kRadians;
+}
+
+CycleAngles idle_angles(float phase) {
+    // The spine and chest breathe 2 degrees back and forth; the arms sway 2 degrees about
+    // hanging 6 degrees out, as the chest rises.
+    const Wave w = wave(phase);
+    CycleAngles angles;
+    angles.spine = swing_of(-2.0F * w.sin);
+    for (CycleSide* side : {&angles.left, &angles.right}) {
+        side->arm_out = kCycleArmOut + swing_of(2.0F * w.sin);
+    }
+    return angles;
+}
+
+CycleAngles walk_angles(float phase) {
+    // The left leg is farthest forward a quarter of the way through; the right is half a loop
+    // behind, and each arm swings against the leg on its side. A knee bends back 0 to 40 degrees
+    // while its leg swings forward, so the foot clears the ground.
+    const Wave w = wave(phase);
+    CycleAngles angles;
+    const auto fill = [&](CycleSide& side, float sign) {
+        side.upper_leg = swing_of(sign * 25.0F * w.sin);
+        side.lower_leg = -swing_of(40.0F * std::max(0.0F, sign * w.cos));
+        side.upper_arm = swing_of(-sign * 20.0F * w.sin);
+        side.arm_out = kCycleArmOut;
+    };
+    fill(angles.left, 1.0F);
+    fill(angles.right, -1.0F);
+    // The hips sink at each contact (a quarter and three quarters through) and rise to their
+    // rest as the legs pass.
+    angles.hip_dip = kHipDipShare * (0.5F * (wave(phase * 2.0F).cos - 1.0F));
+    return angles;
+}
+
+} // namespace
+
+float cycle_length(std::string_view clip) {
+    if (clip == "idle") {
+        return 2.0F;
+    }
+    return clip == "walk" ? 1.0F : 0.0F;
+}
+
+std::optional<CycleAngles> cycle_angles(std::string_view clip, float phase) {
+    if (clip == "idle") {
+        return idle_angles(phase);
+    }
+    if (clip == "walk") {
+        return walk_angles(phase);
+    }
+    return std::nullopt;
+}
+
+std::vector<CutoutPose> cutout_cycle(const CharacterRecipe& recipe, std::string_view clip,
+                                     float time) {
+    const float length = cycle_length(clip);
+    if (length <= 0.0F) {
+        return {};
+    }
+    // The two keys the time falls between, and how far along the line between them; a time that
+    // isn't finite counts as 0.
+    const float phase = std::isfinite(time) ? time / length : 0.0F;
+    const float at = (phase - std::floor(phase)) * static_cast<float>(kCycleKeys);
+    const float key = std::floor(at);
+    const float along = at - key;
+    const int first = static_cast<int>(key) % kCycleKeys;
+    const int second = (first + 1) % kCycleKeys;
+    const auto keyed = [&](int k) {
+        return cycle_angles(clip, static_cast<float>(k) / static_cast<float>(kCycleKeys))
+            .value_or(CycleAngles{});
+    };
+    const CycleAngles a = keyed(first);
+    const CycleAngles b = keyed(second);
+    const auto line = [along](float from, float to) { return from + ((to - from) * along); };
+    const float height = character_measures(recipe).top;
+    std::vector<CutoutPose> poses;
+    poses.push_back({.bone = "pelvis",
+                     .rotation = 0.0F,
+                     .offset = {0.0F, line(a.hip_dip, b.hip_dip) * height}});
+    // The spine and the chest above it, both turning, are the cut-out's one chest.
+    poses.push_back({.bone = "chest", .rotation = 2.0F * line(a.spine, b.spine), .offset = {}});
+    // Seen from the model's right side: the near limbs are its right ones, the far its left.
+    const auto limbs = [&](std::string_view tag, bool left) {
+        const CycleSide& from = left ? a.left : a.right;
+        const CycleSide& to = left ? b.left : b.right;
+        const std::string name(tag);
+        poses.push_back({.bone = "upper_leg" + name,
+                         .rotation = line(from.upper_leg, to.upper_leg),
+                         .offset = {}});
+        poses.push_back({.bone = "lower_leg" + name,
+                         .rotation = line(from.lower_leg, to.lower_leg),
+                         .offset = {}});
+        poses.push_back({.bone = "upper_arm" + name,
+                         .rotation = line(from.upper_arm, to.upper_arm),
+                         .offset = {}});
+        // The forearm hangs from the arm, as in 3D.
+        poses.push_back({.bone = "lower_arm" + name, .rotation = 0.0F, .offset = {}});
+    };
+    limbs("_back", true);
+    limbs("_front", false);
+    return poses;
 }
 
 } // namespace slash::world

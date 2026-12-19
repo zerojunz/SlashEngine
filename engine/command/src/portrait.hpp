@@ -47,6 +47,25 @@ struct View3D {
 // below.
 [[nodiscard]] Result<void> stage_3d(Session& stage, const View3D& view, Vec2 viewport);
 
+// What a sprite's 3D stage shows: the recipe's whole body through an orthographic camera, so a
+// meter is the same number of pixels at any depth and in every frame.
+struct SpriteView3D {
+    // The .character.json file to draw, as the stage's session reads it.
+    std::string recipe;
+    // Radians about the character's up axis, as View3D's: 0 the front, pi/2 its left side.
+    float turn = 0.0F;
+    // Radians the camera looks down: 0 level, pi/2 straight down.
+    float pitch = 0.0F;
+    float pixels_per_meter = 100.0F;
+    // As View3D's: give an alpha of 0 or 1.
+    Vec4 background{0.0F, 0.0F, 0.0F, 0.0F};
+};
+
+// Makes the stage for model sprites: an orthographic camera aimed at the middle of the height,
+// stage_3d's lights and environment for a body turned as far, and the character as "subject",
+// standing at the origin.
+[[nodiscard]] Result<void> stage_sprite_3d(Session& stage, const SpriteView3D& view, Vec2 viewport);
+
 // The narrowest frame (width over height) in which stage_3d's Body framing shows the model, a
 // cape or a sword turned to the side included, without backing the camera off, so the figure
 // stays as large as its height allows. In a narrower frame it backs off to fit the width. Zero
@@ -76,5 +95,28 @@ struct View3D {
 [[nodiscard]] Result<render::Image> draw(Session& host, const Files& files,
                                          const std::function<Result<void>(Session&)>& stage,
                                          Vec2 viewport);
+
+// What draw_frames draws on one stage: `groups` runs of `count` frames, such as a sprite sheet's
+// animations seen each way.
+struct FrameRun {
+    // Fills the stage, once.
+    std::function<Result<void>(Session&)> stage;
+    // Readies the stage for a group's frames, given its number from 0: which way the subject
+    // faces and what it plays.
+    std::function<Result<void>(Session&, int)> start_group;
+    // Poses a frame of the group started last, given its number from 0.
+    std::function<Result<void>(Session&, int)> pose;
+    // Takes a group's frames, given its number, once they are drawn.
+    std::function<Result<void>(int, const std::vector<render::Image>&)> take;
+    int groups = 1;
+    int count = 0;
+};
+
+// Many frames of one stage: makes it as draw does (with `files` read in place of what is on disk)
+// and has `run.stage` fill it once, then for each group has `start_group` ready it, `pose` pose
+// each of its frames before drawing it, and `take` its frames. The stage, and the models it
+// loads, are made once however many groups and frames there are.
+[[nodiscard]] Result<void> draw_frames(Session& host, const Files& files, const FrameRun& run,
+                                       Vec2 viewport);
 
 } // namespace slash::command::portrait

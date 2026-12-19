@@ -53,6 +53,21 @@ constexpr float kFeetRise = 0.06F / kBodyView;
 constexpr float kCutoutAspect = 0.6F;
 
 constexpr std::string_view kSheetSuffix = ".sheet.png";
+constexpr std::string_view kSpritesSuffix = ".png";
+constexpr std::string_view kFramesSuffix = ".frames.json";
+constexpr std::string_view kGlbSuffix = ".glb";
+constexpr std::string_view kSceneSuffix = ".scene.json";
+constexpr std::string_view kCutoutPrefabSuffix = "_2d.prefab.json";
+constexpr std::string_view kSpritePrefabSuffix = "_sprites.prefab.json";
+// What export writes, in the order the files are listed.
+constexpr std::array<std::string_view, 4> kOutputs{"sheet", "sprites", "glb", "prefabs"};
+// The longest entity ID a world takes.
+constexpr std::size_t kMaxId = 64;
+// The longest suffix character.place adds to the ID of a child it makes (an eye's look modifier),
+// which the 3D character's own ID leaves room for, so each child's ID is one a world takes.
+constexpr std::string_view kLongestChildSuffix = "_look_right";
+// The longest ID the 3D character, the scene's root, is given.
+constexpr std::size_t kMaxCharacterId = kMaxId - kLongestChildSuffix.size();
 constexpr std::array<std::string_view, 6> kViews{"title",       "turnaround", "cutout",
                                                  "expressions", "palette",    "callouts"};
 
@@ -254,6 +269,9 @@ Result<void> draw_title(Sheet& s, std::string_view name, const world::CharacterR
         details += "  /  " + recipe.faction;
     }
     details += "  /  " + meters_text(recipe.body.height);
+    if (recipe.seed) {
+        details += "  /  seed " + std::to_string(*recipe.seed);
+    }
     // Details in a smaller size, standing on the name's bottom edge.
     const int x = title.value().x + title.value().width + to_int(big * 0.4F);
     const int stamp = stamp_height(s, small);
@@ -504,81 +522,22 @@ bool wants(const std::vector<std::string>& views, std::string_view name) {
     return std::ranges::find(views, name) != views.end();
 }
 
-Reply character_sheet(Session& session, const json::Value& params) {
-    const std::string& path = params.find("recipe")->as_string();
-    if (!world::is_character_path(path)) {
-        return param_error(code::kInvalidParams, "/recipe",
-                           quoted(path) + " isn't a .character.json file");
-    }
-    // Every file read is kept, so the figures are drawn from the text the command saw: a recipe
-    // (or a face, groom or prop model it names) that an earlier command of a batch staged is
-    // not on disk yet.
-    portrait::Files files;
-    const scene3d::ModelReader project = project_reader(session);
-    const scene3d::ModelReader read = [&](std::string_view file) -> Result<std::string> {
-        auto text = project(file);
-        if (text) {
-            files[std::string(file)] = text.value();
-        }
-        return text;
-    };
-    auto text = read(path);
-    if (!text) {
-        return param_error(code::kNotFound, "/recipe", text.error().message);
-    }
-    if (const auto problems = scene3d::check_character_model(text.value(), read);
-        !problems.empty()) {
-        return param_error(code::kInvalidParams, "/recipe",
-                           quoted(path) + problems.front().path + ": " + problems.front().message);
-    }
-    auto doc = json::parse(text.value());
-    if (!doc) {
-        return param_error(doc.error(), "/recipe");
-    }
-    auto parsed = world::parse_character(doc.value(), read);
-    if (!parsed) {
-        return param_error(parsed.error(), "/recipe");
-    }
-    const world::CharacterRecipe& recipe = parsed.value();
+// A written file as the reply's `files` lists it: its path, its size in bytes and the start of
+// its SHA-256.
+json::Value file_entry(const std::string& path, const std::string& bytes) {
+    json::Value entry;
+    entry["path"] = path;
+    entry["bytes"] = static_cast<std::int64_t>(bytes.size());
+    entry["hash"] = sha256_hex(bytes).substr(0, 12);
+    return entry;
+}
 
-    const std::size_t last_slash = path.rfind('/');
-    std::string folder = last_slash == std::string::npos ? "" : path.substr(0, last_slash);
-    std::string name = recipe_stem(path);
-    if (const json::Value* given = params.find("name"); given != nullptr) {
-        name = given->as_string();
-    }
-    if (const json::Value* given = params.find("out"); given != nullptr) {
-        folder = given->as_string();
-    }
-    while (folder.ends_with('/')) {
-        folder.pop_back();
-    }
-    const std::string file = (folder.empty() || folder == "." ? "" : folder + "/") + slug(name) +
-                             std::string(kSheetSuffix);
-    if (auto full = session.resolve_path(file); !full) {
-        return param_error(full.error(), "/out");
-    }
-
-    std::vector<std::string> views = names_in(params.find("views"));
-    if (params.find("views") == nullptr) {
-        views.assign(kViews.begin(), kViews.end());
-    }
-    // A misspelt view fails at its place and names the closest, as a schema's enum would if it
-    // suggested one.
-    for (std::size_t i = 0; i < views.size(); ++i) {
-        if (std::ranges::find(kViews, views[i]) != kViews.end()) {
-            continue;
-        }
-        std::string list;
-        for (const std::string_view view : kViews) {
-            list += (list.empty() ? "" : ", ") + quoted(view);
-        }
-        std::string message = "expected one of " + list + ", got " + quoted(views[i]);
-        if (const std::string_view hint = closest_match(views[i], kViews); !hint.empty()) {
-            message += "; did you mean " + quoted(hint) + "?";
-        }
-        return param_error(code::kInvalidParams, "/views/" + std::to_string(i), message);
-    }
+// Draws the model sheet `params` asks for with the views given and stages it at `file`: the
+// reply's sheet, width, height, rows and palette, and the file in `files`.
+Reply draw_sheet(Session& session, const json::Value& params, const std::vector<std::string>& views,
+                 const std::string& path, const world::CharacterRecipe& recipe,
+                 const portrait::Files& files, const scene3d::ModelReader& read,
+                 const std::string& name, const std::string& file) {
     int width = 2048;
     int height = 1536;
     if (const json::Value* given = params.find("size"); given != nullptr) {
@@ -704,8 +663,7 @@ Reply character_sheet(Session& session, const json::Value& params) {
     if (!png) {
         return Reply::failure(png.error());
     }
-    const auto bytes = static_cast<std::int64_t>(png.value().size());
-    const std::string hash = sha256_hex(png.value()).substr(0, 12);
+    json::Value written = file_entry(file, png.value());
     if (auto staged = stage_with_undo(session, file, std::move(png).value()); !staged) {
         return Reply::failure(staged.error());
     }
@@ -730,11 +688,238 @@ Reply character_sheet(Session& session, const json::Value& params) {
         colors.push_back(std::move(item));
     }
     result["palette"] = std::move(colors);
-    json::Value written;
-    written["path"] = file;
-    written["bytes"] = bytes;
-    written["hash"] = hash;
     result["files"] = json::Array{std::move(written)};
+    return Reply::success(std::move(result));
+}
+
+Reply character_sheet(Session& session, const json::Value& params) {
+    const std::string& path = params.find("recipe")->as_string();
+    if (!world::is_character_path(path)) {
+        return param_error(code::kInvalidParams, "/recipe",
+                           quoted(path) + " isn't a .character.json file");
+    }
+    // Every file read is kept, so the figures are drawn from the text the command saw: a recipe
+    // (or a face, groom or prop model it names) that an earlier command of a batch staged is
+    // not on disk yet.
+    portrait::Files files;
+    const scene3d::ModelReader project = project_reader(session);
+    const scene3d::ModelReader read = [&](std::string_view file) -> Result<std::string> {
+        auto text = project(file);
+        if (text) {
+            files[std::string(file)] = text.value();
+        }
+        return text;
+    };
+    auto text = read(path);
+    if (!text) {
+        return param_error(code::kNotFound, "/recipe", text.error().message);
+    }
+    if (const auto problems = scene3d::check_character_model(text.value(), read);
+        !problems.empty()) {
+        return param_error(code::kInvalidParams, "/recipe",
+                           quoted(path) + problems.front().path + ": " + problems.front().message);
+    }
+    auto doc = json::parse(text.value());
+    if (!doc) {
+        return param_error(doc.error(), "/recipe");
+    }
+    auto parsed = world::parse_character(doc.value(), read);
+    if (!parsed) {
+        return param_error(parsed.error(), "/recipe");
+    }
+    const world::CharacterRecipe& recipe = parsed.value();
+
+    const std::size_t last_slash = path.rfind('/');
+    std::string folder = last_slash == std::string::npos ? "" : path.substr(0, last_slash);
+    std::string name = recipe_stem(path);
+    if (const json::Value* given = params.find("name"); given != nullptr) {
+        name = given->as_string();
+    }
+    if (const json::Value* given = params.find("out"); given != nullptr) {
+        folder = given->as_string();
+    }
+    while (folder.ends_with('/')) {
+        folder.pop_back();
+    }
+    // Every file shares a name: <out>/<slug>.sheet.png, .png, .frames.json, .glb, .scene.json,
+    // _2d.prefab.json and _sprites.prefab.json.
+    const std::string stem = (folder.empty() || folder == "." ? "" : folder + "/") + slug(name);
+    const std::string file = stem + std::string(kSheetSuffix);
+    if (auto full = session.resolve_path(file); !full) {
+        return param_error(full.error(), "/out");
+    }
+
+    std::vector<std::string> views = names_in(params.find("views"));
+    if (params.find("views") == nullptr) {
+        views.assign(kViews.begin(), kViews.end());
+    }
+    // A misspelt view fails at its place and names the closest, as a schema's enum would if it
+    // suggested one.
+    for (std::size_t i = 0; i < views.size(); ++i) {
+        if (std::ranges::find(kViews, views[i]) != kViews.end()) {
+            continue;
+        }
+        std::string list;
+        for (const std::string_view view : kViews) {
+            list += (list.empty() ? "" : ", ") + quoted(view);
+        }
+        std::string message = "expected one of " + list + ", got " + quoted(views[i]);
+        if (const std::string_view hint = closest_match(views[i], kViews); !hint.empty()) {
+            message += "; did you mean " + quoted(hint) + "?";
+        }
+        return param_error(code::kInvalidParams, "/views/" + std::to_string(i), message);
+    }
+    // What to write: what export lists (everything by default), and the sprites when the sprites
+    // param is given.
+    std::vector<std::string> outputs = names_in(params.find("export"));
+    if (params.find("export") == nullptr) {
+        outputs.assign(kOutputs.begin(), kOutputs.end());
+    }
+    const json::Value* sprites = params.find("sprites");
+    const bool make_sheet = wants(outputs, "sheet");
+    const bool make_sprites = sprites != nullptr || wants(outputs, "sprites");
+    const bool make_glb = wants(outputs, "glb");
+    const bool make_prefabs = wants(outputs, "prefabs");
+    const std::string glb_file = stem + std::string(kGlbSuffix);
+    if (make_glb) {
+        if (auto out = check_export_out(session, path, glb_file); !out) {
+            return param_error(out.error(), "/out");
+        }
+    }
+    // A sprites error points inside the param; one with no pointer is the recipe's, or a file's
+    // it names, when a stage couldn't read it.
+    const auto sprites_error = [](const Error& error, const std::string& at) {
+        if (!at.empty()) {
+            return param_error(error, "/sprites" + at);
+        }
+        if (error.code == ErrorCode::NotFound) {
+            return param_error(error, "/recipe");
+        }
+        return Reply::failure(error);
+    };
+    // The sprites are read and checked before the sheet is drawn, so a bad sprites param fails
+    // without drawing anything.
+    SpriteJob job{.recipe_path = path,
+                  .recipe = recipe,
+                  .files = files,
+                  .texture = stem + std::string(kSpritesSuffix)};
+    SpriteRequest request;
+    if (make_sprites) {
+        const json::Value defaults = json::Object{};
+        std::string at;
+        auto read_back = read_sprites(session, job, sprites != nullptr ? *sprites : defaults, at);
+        if (!read_back) {
+            return sprites_error(read_back.error(), at);
+        }
+        request = std::move(read_back).value();
+    }
+
+    json::Value result = json::Object{};
+    json::Array written;
+    // Stages a file with its undo and lists it.
+    const auto stage_and_list = [&](const std::string& target, std::string bytes) -> Result<void> {
+        json::Value entry = file_entry(target, bytes);
+        if (auto staged = stage_with_undo(session, target, std::move(bytes)); !staged) {
+            return staged.error();
+        }
+        written.push_back(std::move(entry));
+        return {};
+    };
+    if (make_sheet) {
+        Reply drawn = draw_sheet(session, params, views, path, recipe, files, read, name, file);
+        if (!drawn.ok) {
+            return drawn;
+        }
+        for (const json::Value& entry : drawn.value["files"].as_array()) {
+            written.push_back(entry);
+        }
+        result = std::move(drawn.value);
+    }
+    std::string first_animation;
+    if (make_sprites) {
+        // The sheet may have read more of the files the recipe names.
+        job.files = files;
+        std::string at;
+        auto drawn = draw_sprites(session, job, request, at);
+        if (!drawn) {
+            return sprites_error(drawn.error(), at);
+        }
+        SpriteSheet& sheet = drawn.value();
+        if (auto staged = stage_and_list(job.texture, std::move(sheet.png)); !staged) {
+            return Reply::failure(staged.error());
+        }
+        if (auto staged =
+                stage_and_list(stem + std::string(kFramesSuffix), std::move(sheet.frames));
+            !staged) {
+            return Reply::failure(staged.error());
+        }
+        // The sprite prefab plays the first animation drawn: the first asked for, facing the
+        // viewer when there are 4 or 8 directions.
+        first_animation = sheet.summary["animations"].as_array().front().as_string();
+        result["sprites"] = std::move(sheet.summary);
+    }
+    if (make_glb) {
+        std::string at;
+        auto built = character_glb(session, path, glb_file, at);
+        if (!built) {
+            return at.empty() ? Reply::failure(built.error()) : param_error(built.error(), at);
+        }
+        const ExportedGlb& info = built.value().info;
+        json::Value glb;
+        glb["triangles"] = info.triangles;
+        glb["animations"] = json::Array(info.animations.begin(), info.animations.end());
+        if (!info.left_out.empty()) {
+            glb["left_out"] = json::Array(info.left_out.begin(), info.left_out.end());
+        }
+        if (auto staged = stage_and_list(glb_file, std::move(built.value().bytes)); !staged) {
+            return Reply::failure(staged.error());
+        }
+        result["glb"] = std::move(glb);
+    }
+    if (make_prefabs) {
+        // The 3D character is placed under its slug, which a scene instancing it extends.
+        std::string id = slug(name);
+        if (id.size() > kMaxCharacterId) {
+            id.resize(kMaxCharacterId);
+            while (id.ends_with('_')) {
+                id.pop_back();
+            }
+        }
+        auto scene = character_scene(session, path, id);
+        if (!scene) {
+            return Reply::failure(scene.error());
+        }
+        if (auto staged =
+                stage_and_list(stem + std::string(kSceneSuffix), std::move(scene).value());
+            !staged) {
+            return Reply::failure(staged.error());
+        }
+        // The cut-out is drawn at the sprites' scale, so both prefabs show the character at one
+        // size, written sprites or not.
+        const float pixels_per_meter = make_sprites
+                                           ? request.pixels_per_meter
+                                           : default_pixels_per_meter(recipe, request.cell);
+        const std::string cutout_file = stem + std::string(kCutoutPrefabSuffix);
+        auto cutout = cutout_prefab(session, path, pixels_per_meter, cutout_file);
+        if (!cutout) {
+            return Reply::failure(cutout.error());
+        }
+        if (auto staged = stage_and_list(cutout_file, std::move(cutout).value()); !staged) {
+            return Reply::failure(staged.error());
+        }
+        if (make_sprites) {
+            const std::string sprite_file = stem + std::string(kSpritePrefabSuffix);
+            auto sprite = sprite_prefab(session, stem + std::string(kFramesSuffix), first_animation,
+                                        request, sprite_file);
+            if (!sprite) {
+                return Reply::failure(sprite.error());
+            }
+            if (auto staged = stage_and_list(sprite_file, std::move(sprite).value()); !staged) {
+                return Reply::failure(staged.error());
+            }
+        }
+    }
+    result["files"] = std::move(written);
     return Reply::success(std::move(result));
 }
 
@@ -758,16 +943,24 @@ void register_character_sheet_command(Registry& registry) {
     background["items"] = json::Object{{"type", "number"}, {"minimum", 0}, {"maximum", 1}};
     background["minItems"] = 3;
     background["maxItems"] = 4;
-    json::Value outputs = property("array", "What to write: sheet (the PNG). Default [sheet].");
-    outputs["items"] = json::Object{{"type", "string"}, {"enum", json::Array{"sheet"}}};
+    json::Value outputs = property(
+        "array", "What to write: sheet (.sheet.png), sprites (.png, .frames.json), glb (the 3D "
+                 "model, about 10 MB), prefabs (.scene.json of the 3D character, _2d.prefab.json "
+                 "of its cut-out and, with sprites, _sprites.prefab.json). Default all; list "
+                 "fewer to write less. A sprites param adds sprites.");
+    outputs["items"] = json::Object{{"type", "string"},
+                                    {"enum", json::Array{"sheet", "sprites", "glb", "prefabs"}}};
     outputs["minItems"] = 1;
     registry.add({
         .name = "character.sheet",
         .description = "Draws a .character.json recipe's model sheet into one PNG: title, 3D "
                        "turnaround beside a height ruler, 2D cut-out facing both ways, five "
                        "expressions in 3D and 2D, palette swatches (marked when a character_rules "
-                       "palette lacks the color) and callouts for outfit layers and props. Same "
-                       "recipe, same bytes. Returns the file, its rows and palette.",
+                       "palette lacks the color) and callouts for outfit layers and props; then a "
+                       "sprite atlas and its .frames.json, the model as a .glb, a scene to "
+                       "instance in 3D and prefabs of the cut-out and the sprites, standing on "
+                       "their origin at one size. Same recipe, same bytes. Returns the files, "
+                       "the sheet's rows and palette.",
         .capabilities = {Read, Edit, Filesystem},
         .effect = Effect::Edit,
         .params = params_schema(
@@ -778,7 +971,8 @@ void register_character_sheet_command(Registry& registry) {
              {"views", std::move(views)},
              {"size", std::move(size)},
              {"background", std::move(background)},
-             {"export", std::move(outputs)}},
+             {"export", std::move(outputs)},
+             {"sprites", sprites_property()}},
             {"recipe"}),
         .handler = character_sheet,
     });

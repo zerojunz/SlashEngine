@@ -1,5 +1,6 @@
 {"jsonrpc":"2.0","id":1,"method":"scene.open","params":{"path":"main.scene.json"}}
 {"jsonrpc":"2.0","id":2,"method":"character.generate","params":{"name":"Old Brann","seed":2,"brief":"a tall, stern old soldier with a scar, in a red coat and boots"}}
 {"jsonrpc":"2.0","id":3,"method":"character.sheet","params":{"recipe":"characters/old_brann.character.json","name":"Old Brann"}}
-{"jsonrpc":"2.0","id":4,"method":"character.sheet","params":{"recipe":"characters/old_brann.character.json","name":"Brann small","views":["title","palette"],"size":[512,256]}}
-{"jsonrpc":"2.0","id":5,"method":"character.sheet","params":{"recipe":"characters/old_brann.character.json","views":["turnaround","cutouts"]}}
+{"jsonrpc":"2.0","id":4,"method":"character.sheet","params":{"recipe":"characters/old_brann.character.json","name":"Brann small","export":["sheet"],"views":["title","palette"],"size":[512,256]}}
+{"jsonrpc":"2.0","id":5,"method":"character.sheet","params":{"recipe":"characters/old_brann.character.json","export":["sheet"],"views":["turnaround","cutouts"]}}
+{"jsonrpc":"2.0","id":6,"method":"model.export","params":{"path":"props/stool.model.json","out":"props/stool.glb"}}

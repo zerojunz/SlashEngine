@@ -1197,6 +1197,27 @@ TEST_CASE("a file changed on disk while a command ran is not overwritten") {
     std::filesystem::remove_all(root);
 }
 
+TEST_CASE("a session reads the files it was given in place of the disk") {
+    const std::string root = "command_given_files_project";
+    REQUIRE(slash::platform::create_directories(root).ok());
+    REQUIRE(slash::platform::write_file(root + "/b.txt", "on disk").ok());
+    command::SessionOptions options;
+    options.project_root = root;
+    options.files = {{"a.txt", "given"}, {"b.txt", "given over the disk"}};
+    Engine engine(options);
+    // Given, with no such file on the disk, and given over one that is.
+    CHECK_FALSE(slash::platform::exists(root + "/a.txt"));
+    CHECK(engine.session->read_project_file("a.txt").value() == "given");
+    CHECK(engine.session->read_project_file("b.txt").value() == "given over the disk");
+    // A file not given comes from the disk as before, and one nowhere is absent.
+    REQUIRE(slash::platform::write_file(root + "/c.txt", "disk").ok());
+    CHECK(engine.session->read_project_file("c.txt").value() == "disk");
+    CHECK_FALSE(engine.session->read_project_file("d.txt").value().has_value());
+    // A path outside the project is refused even where a file is given for it.
+    CHECK_FALSE(engine.session->read_project_file("../a.txt").ok());
+    std::filesystem::remove_all(root);
+}
+
 TEST_CASE("step advances the simulation and undo reverts it") {
     Engine engine;
     engine.ok("entity.create", R"({"id": "ball", "components": {"Transform2D": {}}})");

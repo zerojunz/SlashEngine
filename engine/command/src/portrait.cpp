@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstddef>
 #include <string_view>
+#include <vector>
 
 namespace slash::command::portrait {
 namespace {
@@ -88,6 +89,55 @@ float body_radius(Session& stage, const std::string& recipe) {
     return std::sqrt((across_x * across_x) + (across_z * across_z));
 }
 
+// Where a stage's lights shine from and toward.
+struct Lighting {
+    Vec3 center;
+    Vec3 key_from;
+    Vec3 fill_from;
+};
+
+// A whole body's lights for a camera turned by `round` (the turn's cosine and sine): the key from
+// the camera's side and above, the fill from the other side.
+Lighting body_lighting(real_t height, Vec2f round) {
+    const Vec3 c{0.0F, height * 0.5F, 0.0F};
+    // Sun lights shine by their direction alone. A whole body takes its key light from further
+    // round toward the camera's side than a head does (the turn's whole share, not 0.6 of it), so
+    // a turned figure stays lit down its front.
+    const real_t scale = height * 0.5F;
+    return {.center = c,
+            .key_from = {c.x + (round.y * scale) + (0.5F * scale), c.y + (0.7F * scale),
+                         c.z + (round.x * scale) + (0.4F * scale)},
+            .fill_from = {c.x - (0.7F * scale), c.y + (0.1F * scale), c.z + (0.5F * scale)}};
+}
+
+// The stage's key and fill lights and its environment, over the background's color.
+Result<void> add_lights(Session& stage, const Lighting& lights, Vec4 background) {
+    const Vec3 c = lights.center;
+    if (auto made =
+            create(stage, "key",
+                   json::Object{{"SunLight3D", json::Object{{"light_energy", 1.1}}},
+                                {"Transform3D",
+                                 json::Object{{"rotation", vec3(looking(lights.key_from, c))}}}});
+        !made) {
+        return made;
+    }
+    if (auto made =
+            create(stage, "fill",
+                   json::Object{{"SunLight3D", json::Object{{"light_energy", 0.35}}},
+                                {"Transform3D",
+                                 json::Object{{"rotation", vec3(looking(lights.fill_from, c))}}}});
+        !made) {
+        return made;
+    }
+    return create(
+        stage, "environment",
+        json::Object{{"Environment3D",
+                      json::Object{{"background_mode", "color"},
+                                   {"background_color", color_of(background)},
+                                   {"ambient_light_source", "color"},
+                                   {"ambient_light_color", json::Array{0.35, 0.35, 0.38, 1.0}}}}});
+}
+
 // The margin a body's reach is fitted with, which perspective needs: what is nearer the camera
 // looks bigger.
 constexpr float kReachMargin = 1.08F;
@@ -109,8 +159,6 @@ Result<void> stage_3d(Session& stage, const View3D& view, Vec2 viewport) {
     real_t reach = 0;
     Vec3 target{};
     Vec3 eye{};
-    Vec3 key_from{};
-    Vec3 fill_from{};
     if (view.framing == Framing::Head) {
         const world::HeadShape head = world::character_head(measures.value());
         c = head.center;
@@ -132,16 +180,12 @@ Result<void> stage_3d(Session& stage, const View3D& view, Vec2 viewport) {
         target = c;
         eye = {c.x + (round.y * reach), c.y, c.z + (round.x * reach)};
     }
-    key_from = {c.x + (round.y * 0.6F) + 0.5F, c.y + 0.7F, c.z + (round.x * 0.6F) + 0.4F};
-    fill_from = {c.x - 0.7F, c.y + 0.1F, c.z + 0.5F};
+    Lighting lights{
+        .center = c,
+        .key_from = {c.x + (round.y * 0.6F) + 0.5F, c.y + 0.7F, c.z + (round.x * 0.6F) + 0.4F},
+        .fill_from = {c.x - 0.7F, c.y + 0.1F, c.z + 0.5F}};
     if (view.framing == Framing::Body) {
-        // Sun lights shine by their direction alone. A whole body takes its key light from
-        // further round toward the camera's side than a head does (the turn's whole share, not
-        // 0.6 of it), so a turned figure stays lit down its front.
-        const real_t scale = measures.value().top * 0.5F;
-        key_from = {c.x + (round.y * scale) + (0.5F * scale), c.y + (0.7F * scale),
-                    c.z + (round.x * scale) + (0.4F * scale)};
-        fill_from = {c.x - (0.7F * scale), c.y + (0.1F * scale), c.z + (0.5F * scale)};
+        lights = body_lighting(measures.value().top, round);
     }
     if (auto made = create(
             stage, "camera",
@@ -151,30 +195,8 @@ Result<void> stage_3d(Session& stage, const View3D& view, Vec2 viewport) {
         !made) {
         return made;
     }
-    if (auto made = create(
-            stage, "key",
-            json::Object{{"SunLight3D", json::Object{{"light_energy", 1.1}}},
-                         {"Transform3D", json::Object{{"rotation", vec3(looking(key_from, c))}}}});
-        !made) {
-        return made;
-    }
-    if (auto made = create(
-            stage, "fill",
-            json::Object{{"SunLight3D", json::Object{{"light_energy", 0.35}}},
-                         {"Transform3D", json::Object{{"rotation", vec3(looking(fill_from, c))}}}});
-        !made) {
-        return made;
-    }
-    if (auto made = create(
-            stage, "environment",
-            json::Object{
-                {"Environment3D",
-                 json::Object{{"background_mode", "color"},
-                              {"background_color", color_of(view.background)},
-                              {"ambient_light_source", "color"},
-                              {"ambient_light_color", json::Array{0.35, 0.35, 0.38, 1.0}}}}});
-        !made) {
-        return made;
+    if (auto lit = add_lights(stage, lights, view.background); !lit) {
+        return lit;
     }
     json::Value mesh = json::Object{{"mesh", view.recipe}};
     if (!view.expressions.empty()) {
@@ -182,6 +204,48 @@ Result<void> stage_3d(Session& stage, const View3D& view, Vec2 viewport) {
     }
     return create(stage, "subject",
                   json::Object{{"Model3D", std::move(mesh)}, {"Transform3D", json::Object{}}});
+}
+
+Result<void> stage_sprite_3d(Session& stage, const SpriteView3D& view, Vec2 viewport) {
+    auto measures = measures_of(stage, view.recipe);
+    if (!measures) {
+        return measures.error();
+    }
+    if (!(view.pixels_per_meter > 0.0F) || !(viewport.y > 0.0F)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a sprite is drawn at more than 0 pixels a meter, in a frame of some "
+                          "height");
+    }
+    const real_t height = measures.value().top;
+    const Vec3 c{0.0F, height * 0.5F, 0.0F};
+    const Vec2f round = cos_sin(view.turn);
+    const Vec2f down = cos_sin(view.pitch);
+    // An orthographic camera sees as much at any distance: this one stands well clear of the
+    // figure and what it holds, looking at the middle of its height.
+    constexpr real_t kDistance = 10.0F;
+    const Vec3 eye{c.x + (down.x * round.y * kDistance), c.y + (down.y * kDistance),
+                   c.z + (down.x * round.x * kDistance)};
+    if (auto made = create(
+            stage, "camera",
+            json::Object{
+                {"Camera3D",
+                 json::Object{{"current", true},
+                              {"projection", "orthogonal"},
+                              {"keep_aspect", "height"},
+                              {"size", static_cast<double>(viewport.y / view.pixels_per_meter)}}},
+                {"Transform3D",
+                 json::Object{{"position", vec3(eye)},
+                              {"rotation", json::Array{static_cast<double>(-view.pitch),
+                                                       static_cast<double>(view.turn), 0.0}}}}});
+        !made) {
+        return made;
+    }
+    if (auto lit = add_lights(stage, body_lighting(height, round), view.background); !lit) {
+        return lit;
+    }
+    return create(stage, "subject",
+                  json::Object{{"Model3D", json::Object{{"mesh", view.recipe}}},
+                               {"Transform3D", json::Object{}}});
 }
 
 float body_aspect(const Session& host, const std::string& recipe, const Files& files) {
@@ -287,6 +351,40 @@ Result<render::Image> draw(Session& host, const Files& files,
         return captured.error();
     }
     return std::move(captured.value().image);
+}
+
+Result<void> draw_frames(Session& host, const Files& files, const FrameRun& run, Vec2 viewport) {
+    SessionOptions options = stage_options_with_network(host);
+    for (const auto& [path, text] : files) {
+        options.files[path] = text;
+    }
+    Session session(host.components(), host.commands(), options);
+    if (auto built = run.stage(session); !built) {
+        return built;
+    }
+    canvas::CaptureOptions capture;
+    capture.viewport = viewport;
+    for (int g = 0; g < run.groups; ++g) {
+        if (auto started = run.start_group(session, g); !started) {
+            return started;
+        }
+        std::vector<render::Image> frames;
+        frames.reserve(static_cast<std::size_t>(std::max(run.count, 0)));
+        for (int i = 0; i < run.count; ++i) {
+            if (auto posed = run.pose(session, i); !posed) {
+                return posed;
+            }
+            auto captured = canvas::capture(session.world(), session.assets(), capture);
+            if (!captured) {
+                return captured.error();
+            }
+            frames.push_back(std::move(captured.value().image));
+        }
+        if (auto taken = run.take(g, frames); !taken) {
+            return taken;
+        }
+    }
+    return {};
 }
 
 } // namespace slash::command::portrait

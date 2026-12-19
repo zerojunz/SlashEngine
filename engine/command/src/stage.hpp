@@ -10,6 +10,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 
 // What commands that run something on a stage of their own, or bake on a device, set up: the
 // entities they name, the sessions they make and the calls they make in them.
@@ -48,6 +49,17 @@ inline SessionOptions stage_options(const Session& host) {
     options.history = nullptr;
     std::erase(options.capabilities, Capability::Build);
     std::erase(options.capabilities, Capability::Network);
+    return options;
+}
+
+// stage_options, with the text the host's running command (or its batch) has staged and not yet
+// written (Session::staged_texts) given as files over the host's own: a stage made with it
+// reads a recipe an earlier command of the batch wrote, not what is on disk.
+inline SessionOptions stage_options_seeing(const Session& host) {
+    SessionOptions options = stage_options(host);
+    for (auto& [path, text] : host.staged_texts()) {
+        options.files.insert_or_assign(path, std::move(text));
+    }
     return options;
 }
 
