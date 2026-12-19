@@ -342,9 +342,13 @@ json::Value prop_schema() {
     properties["ranges"]["description"] =
         "A kind: the parameters a brief's words and the seed move, each between low and high.";
     properties["slots"]["type"] = "object";
-    properties["slots"]["additionalProperties"] = text("The material word the slot starts as.");
+    properties["slots"]["additionalProperties"] = json::Object{
+        {"type", json::Array{"string", "null"}},
+        {"description",
+         "The material word the slot starts as, or null to keep the recipe's own material."}};
     properties["slots"]["description"] =
-        "A kind: its materials, by name in the recipe's materials, with the word each is made of.";
+        "A kind: its materials, by name in the recipe's materials, with the word each is made of "
+        "(or null to keep the recipe's own material).";
     properties["extras"]["type"] = "object";
     properties["extras"]["additionalProperties"]["$ref"] = "#/$defs/Part";
     properties["extras"]["description"] =

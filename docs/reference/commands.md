@@ -1445,7 +1445,8 @@ given); a recipe made of parts has `{seed, brief}` when it had a brief and none 
 
 `save_kind` (`^[a-z0-9_]+$`) also writes `props/kinds/<save_kind>.model.json`: the recipe with its
 materials inline (without its `variants`) and a `prop` block with `group: "project"`, the kind's (else the first
-material's) `primary`, each material's word as `slots`, `ranges` of every numeric parameter a
+material's) `primary`, each material's word as `slots` (`null` when the slot had no word, so using
+the kind later keeps its inline material unless a brief names one), `ranges` of every numeric parameter a
 quarter either way of its value, the source kind's `words` the brief used (with their `extras`)
 and `checks.max_triangles` (the source kind's, else the storyboard's budget, else twice the
 triangles, at least 1000). A kind that doesn't parse fails at `/save_kind`.

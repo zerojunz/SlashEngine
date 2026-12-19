@@ -672,8 +672,8 @@ Result<PropKind> parse_prop_kind(std::string name, const json::Value& recipe) {
         if (std::ranges::find(materials, slot) == materials.end()) {
             return invalid(at, lacks("material", slot, materials));
         }
-        if (!word.is_string() || word.as_string().empty()) {
-            return invalid(at, "must be a material word, such as \"wood\"");
+        if (!word.is_null() && (!word.is_string() || word.as_string().empty())) {
+            return invalid(at, "must be a material word, such as \"wood\", or null");
         }
     }
     if (const json::Value* primary = prop->find("primary"); primary != nullptr) {

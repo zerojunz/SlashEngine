@@ -1440,7 +1440,7 @@ word that removes parts doesn't move them: `top` of a chest with no lid is where
 | `group` | `containers`, `furniture`, `fixtures`, `nature`, or `project` for a kind an agent saved |
 | `primary` | The slot a material or color word with no slot after it applies to (keys of a JSON object sort, so a kind names it) |
 | `ranges` | Parameters a brief and the seed move, each `[low, high]` with low not above high; the parameter's value must lie in it |
-| `slots` | Materials of the recipe a brief may change, each with the material word it starts as |
+| `slots` | Materials of the recipe a brief may change, each with the material word it starts as, or `null` to keep the recipe's own material |
 | `extras` | Top-level parts a word's `add` puts in; `parse_prop_kind` checks each as a part of the recipe (an unknown parameter or material is refused at `/prop/extras/<name>/...`) |
 | `brief` | A recipe a kind or parts made: the brief it was read from (not a kind's field) |
 | `words` | Phrases a brief may use, in lowercase words with one space between them: `lean` puts parameters at a fraction (0 to 1) of their range, `add` copies parts from `extras`, `remove` drops top-level parts (and the points that sit on them), `count` sets a parameter from the number written before the phrase ("three shelves", "3 shelves") |

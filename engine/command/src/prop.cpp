@@ -453,7 +453,17 @@ void make_slot(Materials& out, const std::string& prefix, const std::string& slo
     out.words[slot] = word;
 }
 
-// The word a slot is made of: the brief's, else the kind's.
+// Writes a material given inline as a file of its own, with no word recorded for it.
+void inline_slot(Materials& out, const std::string& prefix, const std::string& slot,
+                 const json::Value& given) {
+    json::Value file = given;
+    file["format"] = 1;
+    const std::string path = material_path(prefix, slot);
+    out.files[slot] = {path, json::write(file)};
+    out.refs[slot] = path;
+}
+
+// The word a slot is made of: the brief's, else the kind's (a null or empty slot has none).
 std::optional<std::string> word_for(const scene3d::PropWish& wish, const json::Value* kind_slots,
                                     const std::string& slot) {
     if (const auto given = wish.slot_materials.find(slot); given != wish.slot_materials.end()) {
@@ -461,7 +471,7 @@ std::optional<std::string> word_for(const scene3d::PropWish& wish, const json::V
     }
     if (kind_slots != nullptr) {
         if (const json::Value* word = kind_slots->find(slot);
-            word != nullptr && word->is_string()) {
+            word != nullptr && word->is_string() && !word->as_string().empty()) {
             return word->as_string();
         }
     }
@@ -515,11 +525,16 @@ std::optional<Made> make_from_kind(Session& session, const Plan& plan, const jso
         made.doc["prop"]["brief"] = plan.brief;
     }
     const json::Value* slots = slots_of(kind.value());
-    // A material no slot names stays in the recipe as the kind wrote it.
+    const std::string prefix = plan.prefix + plan.stem + "_";
+    // A material no slot names stays in the recipe as the kind wrote it; an inline one is written
+    // as a file of its own, with no word so later saves keep it too.
     for (const std::string& slot : keys_of(made.doc.find("materials"))) {
         if (const auto word = word_for(made.wish, slots, slot)) {
-            make_slot(made.materials, plan.prefix + plan.stem + "_", slot, *word,
-                      plan.board.palette, plan.seed);
+            make_slot(made.materials, prefix, slot, *word, plan.board.palette, plan.seed);
+            made.doc["materials"][slot] = made.materials.refs[slot];
+        } else if (const json::Value* given = made.doc["materials"].find(slot);
+                   given != nullptr && given->is_object() && given->find("extends") == nullptr) {
+            inline_slot(made.materials, prefix, slot, *given);
             made.doc["materials"][slot] = made.materials.refs[slot];
         }
     }
@@ -560,14 +575,9 @@ std::optional<Made> make_from_parts(const Plan& plan, const json::Value& params,
             make_slot(made.materials, prefix, slot, *word, plan.board.palette, plan.seed);
             made.doc["materials"][slot] = made.materials.refs[slot];
         } else if (given.is_object() && given.find("extends") == nullptr) {
-            // A material as given is written as a file of its own.
-            json::Value file = given;
-            file["format"] = 1;
-            const std::string path = material_path(prefix, slot);
-            made.materials.files[slot] = {path, json::write(file)};
-            made.materials.refs[slot] = path;
-            made.materials.words[slot] = "painted";
-            made.doc["materials"][slot] = path;
+            // A material as given is written as a file of its own, with no word.
+            inline_slot(made.materials, prefix, slot, given);
+            made.doc["materials"][slot] = made.materials.refs[slot];
         }
     }
     return made;
@@ -620,7 +630,6 @@ std::optional<Made> make_from_recipe(Session& session, const Plan& plan, const j
         if (const std::optional<std::string>& contents = text.value(); contents) {
             made.materials.files[slot] = {path, *contents};
             made.materials.refs[slot] = path;
-            made.materials.words[slot] = "painted";
         } else {
             make_slot(made.materials, prefix, slot, "painted", plan.board.palette, plan.seed);
         }
@@ -736,13 +745,13 @@ Result<json::Value> saved_kind(const std::string& name, const Made& made, const 
     json::Value slot_words = json::Object{};
     for (const std::string& slot : slots) {
         const auto word = made.materials.words.find(slot);
-        std::string chosen = word != made.materials.words.end() ? word->second : "painted";
-        if (word == made.materials.words.end() && made.kind) {
-            if (const auto given = word_for(made.wish, slots_of(*made.kind), slot)) {
-                chosen = *given;
-            }
+        std::optional<std::string> chosen;
+        if (word != made.materials.words.end()) {
+            chosen = word->second;
+        } else if (made.kind) {
+            chosen = word_for(made.wish, slots_of(*made.kind), slot);
         }
-        slot_words[slot] = chosen;
+        slot_words[slot] = chosen ? json::Value(*chosen) : json::Value();
     }
     prop["slots"] = std::move(slot_words);
     std::string primary = slots.empty() ? std::string() : slots.front();
@@ -846,9 +855,11 @@ json::Value variant_form(const Plan& plan, const Made& made, const scene3d::Prop
         }
     }
     const json::Value* slots = slots_of(kind);
-    for (const auto& [slot, was] : made.materials.words) {
+    for (const auto& entry : made.materials.files) {
+        const std::string& slot = entry.first;
         const auto word = word_for(wish, slots, slot);
-        if (!word || *word == was) {
+        const auto was = made.materials.words.find(slot);
+        if (!word || (was != made.materials.words.end() && *word == was->second)) {
             continue;
         }
         json::Value material = scene3d::prop_material(*word, plan.board.palette, plan.seed);

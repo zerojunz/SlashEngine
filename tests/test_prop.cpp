@@ -369,6 +369,9 @@ TEST_CASE("parse_prop_kind refuses a kind whose words or slots name what the rec
               recipe["prop"].as_object().erase("group");
           }).starts_with("/prop/group:"));
     CHECK(refused([](json::Value& recipe) {
+              recipe["prop"]["slots"]["body"] = "";
+          }).starts_with("/prop/slots/body: must be a material word"));
+    CHECK(refused([](json::Value& recipe) {
               recipe["prop"].as_object().erase("slots");
           }).starts_with("/prop/slots:"));
     CHECK(refused([](json::Value& recipe) {
@@ -1170,7 +1173,8 @@ TEST_CASE("prop.generate builds a wheelbarrow from parts, with collision, and sa
           doctest::Approx(1.1 * 0.75));
     CHECK(saved["materials"]["tray"]["albedo_color"].as_array()[2].as_double() ==
           doctest::Approx(0.6));
-    CHECK(saved["prop"]["slots"]["tray"].as_string() == "painted");
+    CHECK(saved["prop"]["slots"]["tray"].is_null());
+    CHECK(saved["prop"]["slots"]["frame"].is_null());
     auto kind = scene3d::parse_prop_kind("wheelbarrow", saved);
     REQUIRE_MESSAGE(kind.ok(), (kind.ok() ? "" : kind.error().message));
     json::Value again = project.ok(
@@ -1413,6 +1417,59 @@ TEST_CASE("prop.generate: save_kind of a recipe saves its material files inline"
     CHECK(saved["materials"]["body"].is_object());
     CHECK(saved["materials"]["body"].find("format") == nullptr);
     CHECK(saved["materials"]["body"].find("albedo_color") != nullptr);
+}
+
+TEST_CASE("prop.generate: a saved kind keeps its explicit materials when no brief names them") {
+    Project project("prop_generate_saved_kind_materials");
+    json::Value request = parse(kBarrow);
+    request["save_kind"] = "wheelbarrow";
+    request["export"] = json::Array{"recipe"};
+    command::Reply saved = project.session->call("prop.generate", request);
+    REQUIRE_MESSAGE(saved.ok, saved.message);
+    const std::optional<std::string> tray =
+        project.text("props/barrow_tray.standard_material.json");
+    const std::optional<std::string> frame =
+        project.text("props/barrow_frame.standard_material.json");
+    REQUIRE(tray.has_value());
+    REQUIRE(frame.has_value());
+
+    project.ok("prop.generate",
+               R"({"name": "Barrow Two", "kind": "wheelbarrow", "seed": 2, "export": ["recipe"]})");
+    CHECK(project.text("props/barrow_two_tray.standard_material.json") == tray);
+    CHECK(project.text("props/barrow_two_frame.standard_material.json") == frame);
+}
+
+TEST_CASE("prop.generate: a brief overrides one slot of a saved kind and keeps the other") {
+    Project project("prop_generate_saved_kind_brief_override");
+    json::Value request = parse(kBarrow);
+    request["save_kind"] = "wheelbarrow";
+    request["export"] = json::Array{"recipe"};
+    command::Reply saved = project.session->call("prop.generate", request);
+    REQUIRE_MESSAGE(saved.ok, saved.message);
+    const std::optional<std::string> tray =
+        project.text("props/barrow_tray.standard_material.json");
+    const std::optional<std::string> frame =
+        project.text("props/barrow_frame.standard_material.json");
+    REQUIRE(tray.has_value());
+    REQUIRE(frame.has_value());
+
+    // Override a named non-primary slot; the other keeps its saved material.
+    json::Value overridden =
+        project.ok("prop.generate", R"({"name": "Iron Barrow", "kind": "wheelbarrow", "seed": 2,
+            "brief": "an iron tray", "export": ["recipe"]})");
+    CHECK(overridden["understood"] == parse(R"(["iron tray"])"));
+    CHECK(project.text("props/iron_barrow_tray.standard_material.json") ==
+          json::write(scene3d::prop_material("iron", {}, 2)));
+    CHECK(project.text("props/iron_barrow_frame.standard_material.json") == frame);
+
+    // Override the primary slot ("frame", first by name); the other keeps its saved material.
+    json::Value primary =
+        project.ok("prop.generate", R"({"name": "Wood Barrow", "kind": "wheelbarrow", "seed": 3,
+            "brief": "a wood wheelbarrow", "export": ["recipe"]})");
+    CHECK(primary["understood"] == parse(R"(["wood"])"));
+    CHECK(project.text("props/wood_barrow_tray.standard_material.json") == tray);
+    CHECK(project.text("props/wood_barrow_frame.standard_material.json") ==
+          json::write(scene3d::prop_material("wood", {}, 3)));
 }
 
 TEST_CASE(

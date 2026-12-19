@@ -22,7 +22,8 @@
 //   group    containers, furniture, fixtures, nature, or "project" for a kind an agent saved.
 //   primary  the slot a material or color word with no slot after it applies to.
 //   ranges   parameters a brief and the seed may move, each [low, high].
-//   slots    the recipe's materials a brief may change, each with the material word it starts as.
+//   slots    the recipe's materials a brief may change, each with the material word it starts as,
+//            or null to keep the recipe's own material.
 //   extras   parts a word's "add" puts in.
 //   words    phrases a brief may use: "lean" puts parameters at a fraction of their range, "add"
 //            copies parts from extras, "remove" drops top-level parts, "count" sets a parameter
