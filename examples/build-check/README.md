@@ -10,8 +10,8 @@ linking or loading anything, and returns every error and warning as data. The pr
 2. A change to `bank.hpp` makes the next check compile both files again, since both include it.
 3. A misspelled field and an unused variable in `src/game.cpp`: only that file is compiled. The
    error comes back with its file, line and column and the compiler's fix, as edits:
-   `"fix": [{"column": 32, "end_column": 37, "line": 18, "text": "income"}]` (replace columns
-   32 up to 37 of line 18 with `income`). The warning has its message too.
+   `"fix": [{"column": 53, "end_column": 58, "line": 16, "text": "income"}]` (replace columns
+   53 up to 58 of line 16 with `income`). The warning has its message too.
 4. The agent applies the fix from the data, removes the variable and checks again: `"ok": true`.
 5. `gameplay.build` only links the objects the checks compiled and swaps the code in; the scene
    then runs with it.
