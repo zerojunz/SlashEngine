@@ -251,6 +251,14 @@ TEST_CASE("position smoothing closes a share of the gap each tick") {
     check_near(shown(camera, state, at({500, 300}), {500, 300}), {80, 45});
     check_near(shown(camera, state, at({620, 300}), {501.6667F, 300}), {80, 45});
     CHECK(state.camera_pos.x == doctest::Approx(520.0F));
+
+    camera = {};
+    camera.position_smoothing_enabled = true;
+    camera.position_smoothing_speed = 100.0F;
+    state = {};
+    check_near(shown(camera, state, at({0, 0}), {0, 0}), {80, 45});
+    check_near(shown(camera, state, at({100, 0}), {100, 0}, 0.1F), {80, 45});
+    CHECK(state.smoothed_camera_pos.x == doctest::Approx(100.0F));
 }
 
 TEST_CASE("drag margins let the entity move before the camera follows") {
@@ -277,6 +285,11 @@ TEST_CASE("rotation smoothing turns the view a share of the way each tick") {
     state.camera_angle = 3.0F;
     (void)world::camera_transform(camera, state, at({0, 0}, -3.0F), kScreen, 0.1F);
     CHECK(state.camera_angle == doctest::Approx(3.0F + (((2.0F * kPi) - 6.0F) * 0.5F)));
+
+    camera.rotation_smoothing_speed = 100.0F;
+    state.camera_angle = 0.0F;
+    (void)world::camera_transform(camera, state, at({0, 0}, 0.5F), kScreen, 0.1F);
+    CHECK(state.camera_angle == doctest::Approx(0.5F));
 }
 
 TEST_CASE("the first enabled Camera2D in drawing order is current, and the system moves it on") {

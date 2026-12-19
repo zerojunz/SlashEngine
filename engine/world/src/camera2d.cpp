@@ -147,7 +147,11 @@ Affine2D camera_transform(const Camera2D& camera, CameraState& state, const Tran
         }
 
         if (camera.position_smoothing_enabled) {
-            const float c = camera.position_smoothing_speed * delta;
+            /* Departs from Godot's Camera2D::get_camera_transform
+               (https://github.com/godotengine/godot/blob/master/scene/2d/camera_2d.cpp), which
+               doesn't clamp speed * delta: a step longer than 1 / speed would overshoot, so it
+               snaps to the target. */
+            const float c = std::clamp(camera.position_smoothing_speed * delta, 0.0F, 1.0F);
             Vec2& smoothed = state.smoothed_camera_pos;
             smoothed = {((camera_pos.x - smoothed.x) * c) + smoothed.x,
                         ((camera_pos.y - smoothed.y) * c) + smoothed.y};
@@ -163,8 +167,9 @@ Affine2D camera_transform(const Camera2D& camera, CameraState& state, const Tran
     Vec2 screen_offset = half_screen;
     if (!camera.ignore_rotation) {
         if (camera.rotation_smoothing_enabled) {
-            state.camera_angle = lerp_angle(state.camera_angle, global.rotation,
-                                            camera.rotation_smoothing_speed * delta);
+            state.camera_angle =
+                lerp_angle(state.camera_angle, global.rotation,
+                           std::clamp(camera.rotation_smoothing_speed * delta, 0.0F, 1.0F));
         } else {
             state.camera_angle = global.rotation;
         }
