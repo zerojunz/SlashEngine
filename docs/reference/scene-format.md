@@ -1501,7 +1501,8 @@ material of the slot's name, the first with no mask so no texel is left unpainte
 layer. The layer sets `age` only for an age word, and `rust`, `moss` or `dust` to 1 for `rusty`,
 `mossy` or `dusty`; what it leaves out takes the weather layer's defaults. A recipe builds one
 material for slots whose materials are equal, named for the first, so slots that share a word need
-materials that differ if each is to have its own mask.
+materials that differ if each is to have its own mask; `prop.generate` leaves out the layers that
+mask a material its model lacks before it bakes.
 
 #### Skeletons and model animations
 

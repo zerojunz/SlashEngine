@@ -1,18 +1,26 @@
 #include "slash/command/prop.hpp"
 
 #include "character_look.hpp"
+#include "model_export.hpp"
+#include "paint_bake.hpp"
 #include "params.hpp"
+#include "stage.hpp"
 #include "staging.hpp"
 #include "values.hpp"
 
+#include "slash/command/model_cleanup.hpp"
 #include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/sha256.hpp"
 #include "slash/core/text.hpp"
 #include "slash/platform/file.hpp"
+#include "slash/scene3d/material.hpp"
 #include "slash/scene3d/model.hpp"
 #include "slash/scene3d/prop.hpp"
+#include "slash/scene3d/recipe.hpp"
 #include "slash/storyboard/storyboard.hpp"
+#include "slash/world/components.hpp"
+#include "slash/world/world.hpp"
 
 #include <algorithm>
 #include <array>
@@ -21,6 +29,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <span>
@@ -31,8 +40,10 @@
 #include <vector>
 
 // prop.generate: a prop's model recipe, and a .standard_material.json file for each of its
-// materials, made from a kind of prop, from parts, or from a recipe it made before. Built with
-// -ffp-contract=off, so the collision box and the palette colors are the same everywhere.
+// materials, made from a kind of prop, from parts, or from a recipe it made before; its variants
+// (forms of the recipe), its .glb file (painted, with textures baked from a weathering stack, when
+// the brief reads a condition word) and its 3D prefab. Built with -ffp-contract=off, so the
+// collision box and the palette colors are the same everywhere.
 namespace slash::command {
 using namespace character;
 namespace {
@@ -42,6 +53,9 @@ constexpr std::string_view kMaterialSuffix = ".standard_material.json";
 constexpr std::string_view kKindFolder = "props/kinds/";
 constexpr std::string_view kDefaultOut = "props";
 constexpr std::string_view kCollisionPart = "collision-convcolonly";
+constexpr std::string_view kGlbSuffix = ".glb";
+constexpr std::string_view kPaintSuffix = ".paint.json";
+constexpr std::string_view kPrefabSuffix = ".prefab.json";
 // What a kind's ranges make of a saved parameter: a quarter either way.
 constexpr double kRangeShare = 0.25;
 
@@ -276,10 +290,26 @@ struct Pointer {
     Source source = Source::Kind;
     // The parts the params gave; any problem further along is in what the command added.
     std::size_t given_parts = 0;
+    // The variants' names, in the order the params gave them: a problem in a form is at its index.
+    std::vector<std::string> variants{}; // NOLINT(readability-redundant-member-init)
 
     [[nodiscard]] Reply operator()(std::string_view at, const std::string& message) const {
         const std::string prefixed =
             (at.empty() ? std::string() : std::string(at) + ": ") + message;
+        constexpr std::string_view kForms = "/variants/";
+        if (at.starts_with(kForms)) {
+            const std::string_view rest = at.substr(kForms.size());
+            const std::string_view name = rest.substr(0, rest.find('/'));
+            const auto found = std::ranges::find(variants, name);
+            if (found != variants.end()) {
+                return param_error(code::kInvalidParams,
+                                   std::string(kForms) +
+                                       std::to_string(std::distance(variants.begin(), found)) +
+                                       std::string(rest.substr(name.size())),
+                                   message);
+            }
+            return param_error(code::kInvalidParams, "/variants", prefixed);
+        }
         if (source == Source::Kind) {
             return param_error(code::kInvalidParams, "/kind", prefixed);
         }
@@ -743,6 +773,314 @@ Result<json::Value> saved_kind(const std::string& name, const Made& made, const 
     return out;
 }
 
+// ---- variants ----
+
+// A variant as the reply lists it: its name and what its brief made of.
+struct Variant {
+    std::string name;
+    std::vector<std::string> understood;
+    std::vector<std::string> ignored;
+};
+
+std::vector<std::string> part_names(const json::Value& doc) {
+    std::vector<std::string> out;
+    if (const json::Value* parts = doc.find("parts"); parts != nullptr && parts->is_array()) {
+        for (const json::Value& part : parts->as_array()) {
+            if (const json::Value* name = part.find("name"); name != nullptr && name->is_string()) {
+                out.push_back(name->as_string());
+            }
+        }
+    }
+    return out;
+}
+
+std::string joined(const std::vector<std::string>& words) {
+    std::string out;
+    for (const std::string& word : words) {
+        out += (out.empty() ? "" : " ") + word;
+    }
+    return out;
+}
+
+// The brief of a variant laid over the base's: its leans, counts, removes and slot materials.
+// Its add and condition words are not in `own`, which is read from the words kept.
+scene3d::PropWish laid_over(const scene3d::PropWish& base, const scene3d::PropWish& own) {
+    scene3d::PropWish wish = base;
+    for (const auto& [name, fraction] : own.leans) {
+        wish.leans.insert_or_assign(name, fraction);
+    }
+    for (const auto& [name, count] : own.counts) {
+        wish.counts.insert_or_assign(name, count);
+    }
+    for (const std::string& name : own.remove) {
+        if (std::ranges::find(wish.remove, name) == wish.remove.end()) {
+            wish.remove.push_back(name);
+        }
+    }
+    for (const auto& [slot, word] : own.slot_materials) {
+        wish.slot_materials.insert_or_assign(slot, word);
+    }
+    return wish;
+}
+
+// The form of a variant: the difference its recipe makes over the base's. A form can only change
+// parameters and materials and remove parts.
+json::Value variant_form(const Plan& plan, const Made& made, const scene3d::PropKind& kind,
+                         const scene3d::PropWish& wish, const json::Value& variant) {
+    json::Value form = json::Object{};
+    const json::Value* base_parameters = made.doc.find("parameters");
+    const json::Value* parameters = variant.find("parameters");
+    if (parameters != nullptr && parameters->is_object()) {
+        for (const auto& [name, value] : parameters->as_object()) {
+            const json::Value* was =
+                base_parameters != nullptr ? base_parameters->find(name) : nullptr;
+            if (was == nullptr || !(*was == value)) {
+                form["parameters"][name] = value;
+            }
+        }
+    }
+    const std::vector<std::string> kept = part_names(variant);
+    for (const std::string& name : part_names(made.doc)) {
+        if (std::ranges::find(kept, name) == kept.end()) {
+            form["parts"][name] = json::Value();
+        }
+    }
+    const json::Value* slots = slots_of(kind);
+    for (const auto& [slot, was] : made.materials.words) {
+        const auto word = word_for(wish, slots, slot);
+        if (!word || *word == was) {
+            continue;
+        }
+        json::Value material = scene3d::prop_material(*word, plan.board.palette, plan.seed);
+        material.as_object().erase("format");
+        // The form is laid over the base's material, which may have what this one leaves at its
+        // default, so the fields a material file leaves out are written.
+        for (const auto& [field, fallback] :
+             {std::pair<std::string_view, double>{"roughness", 1.0}, {"metallic", 0.0}}) {
+            if (material.find(field) == nullptr) {
+                material[std::string(field)] = fallback;
+            }
+        }
+        form["materials"][slot] = std::move(material);
+    }
+    return form;
+}
+
+// The variants the params list, each a form of the recipe made as the brief says. A variant
+// whose words lean nothing draws the parameters again with seed + 1 + its index. The forms are
+// put in the recipe; nothing is built here.
+std::optional<std::vector<Variant>> make_variants(const Plan& plan, const json::Value& params,
+                                                  Made& made, Reply& failed) {
+    std::vector<Variant> out;
+    const json::Array& briefs = params.find("variants")->as_array();
+    for (std::size_t i = 0; i < briefs.size(); ++i) {
+        const std::string& brief = briefs[i].as_string();
+        const std::string at = "/variants/" + std::to_string(i);
+        if (!has_letter_or_digit(brief)) {
+            failed = param_error(code::kInvalidParams, at, "a variant needs a letter or a digit");
+            return std::nullopt;
+        }
+        Variant variant;
+        variant.name = slug(brief);
+        for (std::size_t before = 0; before < out.size(); ++before) {
+            if (out[before].name == variant.name) {
+                failed = param_error(code::kInvalidParams, at,
+                                     quoted(brief) + " makes the variant " + quoted(variant.name) +
+                                         " that /variants/" + std::to_string(before) + " made");
+                return std::nullopt;
+            }
+        }
+        json::Value form = json::Object{};
+        if (made.kind) {
+            const scene3d::PropWish read = scene3d::read_prop_brief(brief, *made.kind);
+            // A form can't add parts, and a variant shares the base's paint, so the phrases that
+            // add or age are left out; the rest are read again alone.
+            std::vector<std::string> kept;
+            for (const std::string& phrase : read.understood) {
+                const scene3d::PropWish alone = scene3d::read_prop_brief(phrase, *made.kind);
+                if (!alone.add.empty() || alone.condition) {
+                    variant.ignored.push_back(phrase);
+                } else {
+                    variant.understood.push_back(phrase);
+                    kept.push_back(phrase);
+                }
+            }
+            variant.ignored.insert(variant.ignored.end(), read.ignored.begin(), read.ignored.end());
+            const scene3d::PropWish own = scene3d::read_prop_brief(joined(kept), *made.kind);
+            const scene3d::PropWish wish = laid_over(made.wish, own);
+            const bool leans = !own.leans.empty() || !own.counts.empty();
+            const std::uint64_t seed = leans ? plan.seed : plan.seed + 1 + i;
+            auto recipe = scene3d::make_prop_recipe(*made.kind, wish, seed);
+            if (!recipe) {
+                failed = param_error(recipe.error(), at);
+                return std::nullopt;
+            }
+            form = variant_form(plan, made, *made.kind, wish, recipe.value());
+        } else {
+            // A prop made of parts has no kind to read a brief for: its words mean nothing.
+            const scene3d::PropWish read = scene3d::read_prop_brief(
+                brief, stand_in_kind(plan.stem, keys_of(made.doc.find("materials"))));
+            variant.ignored = read.understood;
+            variant.ignored.insert(variant.ignored.end(), read.ignored.begin(), read.ignored.end());
+        }
+        made.doc["variants"][variant.name] = std::move(form);
+        out.push_back(std::move(variant));
+    }
+    return out;
+}
+
+json::Value variants_value(const std::vector<Variant>& variants) {
+    json::Array out;
+    for (const Variant& variant : variants) {
+        json::Value entry;
+        entry["name"] = variant.name;
+        entry["understood"] = text_list(variant.understood);
+        entry["ignored"] = text_list(variant.ignored);
+        out.push_back(std::move(entry));
+    }
+    return out;
+}
+
+// ---- the .glb, its paint and the prefab ----
+
+// What export asks for.
+struct Exports {
+    bool glb = true;
+    bool prefab = true;
+};
+
+// A file made and not yet staged, as the reply lists it.
+using FileEntry = std::pair<std::string, std::string>;
+
+// The slots' materials as prop_paint takes them.
+std::map<std::string, json::Value> slot_documents(const Materials& materials) {
+    std::map<std::string, json::Value> out;
+    for (const auto& [slot, file] : materials.files) {
+        if (auto doc = json::parse(file.bytes); doc) {
+            out[slot] = std::move(doc).value();
+        }
+    }
+    return out;
+}
+
+// The stack without the layers that mask a material the model lacks: recipes merge the surfaces
+// whose materials are equal into one named after the first slot, and a mask naming another
+// material fails the bake. The slot that merged away has the same fields, so nothing is lost.
+json::Value pruned_stack(const json::Value& stack, const scene3d::Model& model) {
+    json::Value out = stack;
+    json::Value* layers = out.find("layers");
+    if (layers == nullptr || !layers->is_array()) {
+        return out;
+    }
+    std::erase_if(layers->as_array(), [&model](const json::Value& layer) {
+        const json::Value* mask = layer.find("mask");
+        const json::Value* name = mask != nullptr ? mask->find("material") : nullptr;
+        return name != nullptr && name->is_string() &&
+               std::ranges::none_of(model.materials, [&](const scene3d::ModelMaterial& material) {
+                   return material.name == name->as_string();
+               });
+    });
+    return out;
+}
+
+// What painting a model made: the files, and where a problem is.
+struct Painted {
+    std::vector<FileEntry> files;
+    std::string at;
+    std::optional<Error> error;
+};
+
+// The model at `path`, cleaned up for painting (every surface unwrapped into one atlas, convex
+// collision), baked with `stack` over it into textures and a material named <stem>_..., its
+// surfaces given that material, and written as the .glb `out`. The textures are read back from
+// what the bake made, since none is staged yet.
+Painted paint_model(Session& session, Session& stage, const std::string& path,
+                    const json::Value& stack, bool prune, const std::string& stem,
+                    const std::string& out) {
+    Painted painted;
+    const auto fail = [&painted](std::string at, const Error& error) {
+        painted.at = std::move(at);
+        painted.error = error;
+        return std::move(painted);
+    };
+    auto loaded = stage.assets().load<scene3d::Model>(path);
+    if (!loaded) {
+        return fail("/export", loaded.error());
+    }
+    scene3d::Model model = *loaded.value();
+    CleanupRequest request;
+    request.options.replace_uvs = true;
+    request.options.collision = "convex";
+    scene3d::CleanupReport report;
+    if (const Reply cleaned = clean_up(request, model, "", "", report); !cleaned.ok) {
+        return fail("/export", make_error(ErrorCode::InvalidArgument, cleaned.message));
+    }
+    auto baked = bake_paint(session, model, prune ? pruned_stack(stack, model) : stack, stem);
+    if (!baked) {
+        return fail("/brief", baked.error());
+    }
+    std::optional<json::Value> material;
+    for (PaintBakeFile& file : baked.value()) {
+        if (file.path.ends_with(scene3d::kStandardMaterialSuffix)) {
+            if (auto doc = json::parse(file.bytes); doc) {
+                material = std::move(doc).value();
+            }
+        }
+        painted.files.emplace_back(std::move(file.path), std::move(file.bytes));
+    }
+    if (!material) {
+        return fail("/brief", make_error(ErrorCode::Unknown, "the bake made no material"));
+    }
+    auto surface = scene3d::parse_standard_material(*material);
+    if (!surface) {
+        return fail("/brief", surface.error());
+    }
+    // Every surface draws the baked material, which holds the paint of every slot.
+    model.materials.clear();
+    model.images.clear();
+    scene3d::ModelMaterial baked_material;
+    baked_material.name = stem;
+    baked_material.standard = std::move(surface).value();
+    model.materials.push_back(std::move(baked_material));
+    for (scene3d::ModelMesh& mesh : model.meshes) {
+        for (scene3d::ModelSurface& each : mesh.surfaces) {
+            each.material = 0;
+        }
+    }
+    const scene3d::ModelReader project = project_reader(session);
+    const scene3d::ModelReader reader = [&painted, &project](std::string_view file) {
+        for (const FileEntry& made : painted.files) {
+            if (made.first == file) {
+                return Result<std::string>(made.second);
+            }
+        }
+        return project(file);
+    };
+    auto glb = scene3d::write_glb(model, out, reader);
+    if (!glb) {
+        return fail("/export", glb.error());
+    }
+    painted.files.emplace_back(out, std::move(glb).value());
+    return painted;
+}
+
+// The text of the prop's prefab: one entity with a Transform3D and a Model3D drawing `mesh`.
+// The recipe's collision part makes physics3d give it a static body.
+Result<std::string> prop_prefab(const Session& session, const std::string& mesh,
+                                const std::string& file) {
+    world::World scratch(session.components());
+    auto made = scratch.create("prop");
+    if (!made) {
+        return made.error();
+    }
+    auto& ecs = scratch.ecs();
+    ecs.emplace<world::Transform3D>(made.value());
+    world::Model3D model;
+    model.mesh = mesh;
+    ecs.emplace<world::Model3D>(made.value(), std::move(model));
+    return prefab_text(session, scratch, made.value(), file);
+}
+
 Reply prop_generate(Session& session, const json::Value& params) {
     const json::Value* kind_param = params.find("kind");
     const json::Value* parts_param = params.find("parts");
@@ -794,6 +1132,24 @@ Reply prop_generate(Session& session, const json::Value& params) {
                                    "a recipe keeps the brief and seed it was made with");
             }
         }
+    }
+    if (plan.source == Source::Recipe && params.find("variants") != nullptr) {
+        return param_error(code::kInvalidParams, "/variants",
+                           "edit the recipe's variants instead: they are forms in the recipe");
+    }
+    Exports exports;
+    if (const json::Value* listed = params.find("export"); listed != nullptr) {
+        const auto names = [&listed](std::string_view name) {
+            return std::ranges::any_of(listed->as_array(), [name](const json::Value& each) {
+                return each.is_string() && each.as_string() == name;
+            });
+        };
+        if (!names("recipe")) {
+            return param_error(code::kInvalidParams, "/export",
+                               "export always includes recipe: the other files are made from it");
+        }
+        exports.glb = names("glb");
+        exports.prefab = names("prefab");
     }
     plan.brief = brief;
     plan.seed = params.find("seed") != nullptr
@@ -888,6 +1244,14 @@ Reply prop_generate(Session& session, const json::Value& params) {
     if (!made) {
         return failed;
     }
+    std::vector<Variant> variants;
+    if (params.find("variants") != nullptr) {
+        auto made_variants = make_variants(plan, params, *made, failed);
+        if (!made_variants) {
+            return failed;
+        }
+        variants = std::move(*made_variants);
+    }
 
     // The files it names that this command writes are read from here, as the build needs them.
     std::map<std::string, std::string> pending;
@@ -905,7 +1269,12 @@ Reply prop_generate(Session& session, const json::Value& params) {
     // Checked and built, with the collision a recipe of parts lacks fit to what it builds.
     const std::size_t given_parts =
         made->doc.find("parts") != nullptr ? made->doc.find("parts")->as_array().size() : 0;
-    const Pointer pointer{plan.source, given_parts};
+    std::vector<std::string> variant_names;
+    variant_names.reserve(variants.size());
+    for (const Variant& variant : variants) {
+        variant_names.push_back(variant.name);
+    }
+    const Pointer pointer{plan.source, given_parts, std::move(variant_names)};
     auto built = build_recipe(made->doc, plan.recipe_path, read, pointer, failed);
     if (!built) {
         return failed;
@@ -950,15 +1319,18 @@ Reply prop_generate(Session& session, const json::Value& params) {
     }
 
     // Every file's bytes, before any is staged.
-    std::vector<std::pair<std::string, std::string>> output;
+    std::vector<FileEntry> output;
     output.emplace_back(plan.recipe_path,
                         plan.source == Source::Recipe ? saved_text : json::write(made->doc));
     for (const auto& [slot, file] : made->materials.files) {
         output.emplace_back(file.path, file.bytes);
     }
     if (const json::Value* save = params.find("save_kind"); save != nullptr) {
+        // A kind keeps no variants: they are this prop's forms.
+        json::Value kind_doc = made->doc;
+        kind_doc.as_object().erase("variants");
         auto kind =
-            saved_kind(save->as_string(), *made, made->doc, summary.triangles, plan.board, read);
+            saved_kind(save->as_string(), *made, kind_doc, summary.triangles, plan.board, read);
         if (!kind) {
             return param_error(kind.error(), "/save_kind");
         }
@@ -966,6 +1338,97 @@ Reply prop_generate(Session& session, const json::Value& params) {
                                 std::string(kRecipeSuffix),
                             json::write(kind.value()));
     }
+
+    // The files that follow are made on a stage that reads what this command has made and not
+    // staged yet, so the model they load is the recipe as it will be written.
+    SessionOptions stage_files = stage_options_seeing(session);
+    for (const auto& [path, bytes] : output) {
+        stage_files.files.insert_or_assign(path, bytes);
+    }
+    Session stage(session.components(), session.commands(), std::move(stage_files));
+    const std::string stem_path = plan.prefix + plan.stem;
+    const std::string paint_path = stem_path + std::string(kPaintSuffix);
+    const std::string glb_path = stem_path + std::string(kGlbSuffix);
+
+    // The paint stack: one an agent tuned, with recipe, else the brief's own when it reads a
+    // condition word.
+    std::optional<json::Value> stack;
+    std::string paint_text;
+    if (plan.source == Source::Recipe) {
+        auto text = session.read_project_file(paint_path);
+        if (!text) {
+            return param_error(text.error(), "/recipe");
+        }
+        if (const std::optional<std::string>& contents = text.value(); contents) {
+            auto doc = json::parse(*contents);
+            if (!doc) {
+                return param_error(
+                    make_error(ErrorCode::InvalidArgument, paint_path + ": " + doc.error().message),
+                    "/recipe");
+            }
+            stack = std::move(doc).value();
+            paint_text = *contents;
+        }
+    }
+    const bool tuned = stack.has_value();
+    // Painted: the brief read a condition word, or the stack is one an agent has. The stack and
+    // the textures are files of the .glb, so they are made only when it is.
+    const bool painted = tuned || made->wish.condition.has_value();
+    if (!stack && painted && exports.glb) {
+        stack = scene3d::prop_paint(made->wish, plan.recipe_path, slot_documents(made->materials));
+        if (stack) {
+            auto base = stage.assets().load<scene3d::Model>(plan.recipe_path);
+            if (!base) {
+                return param_error(base.error(), "/brief");
+            }
+            stack = pruned_stack(*stack, *base.value());
+            paint_text = json::write(*stack);
+        }
+    }
+    if (stack && exports.glb) {
+        output.emplace_back(paint_path, paint_text);
+    }
+
+    // The .glb of the recipe and, when painted, of each variant, drawn with the paint's textures.
+    std::string mesh = plan.recipe_path;
+    if (exports.glb) {
+        if (stack) {
+            std::vector<std::pair<std::string, std::string>> models{{plan.recipe_path, stem_path}};
+            for (const std::string& form : scene3d::recipe_forms(made->doc, "variants")) {
+                std::string path = plan.recipe_path;
+                path += "::";
+                path += form;
+                std::string stem = stem_path;
+                stem += ".";
+                stem += form;
+                models.emplace_back(std::move(path), std::move(stem));
+            }
+            for (const auto& [path, stem] : models) {
+                Painted done = paint_model(session, stage, path, *stack, !tuned, stem,
+                                           stem + std::string(kGlbSuffix));
+                if (done.error) {
+                    return param_error(*done.error, done.at);
+                }
+                std::ranges::move(done.files, std::back_inserter(output));
+            }
+            mesh = glb_path;
+        } else {
+            auto glb = build_glb(stage, plan.recipe_path, glb_path);
+            if (!glb) {
+                return param_error(glb.error(), "/export");
+            }
+            output.emplace_back(glb_path, std::move(glb.value().bytes));
+        }
+    }
+    if (exports.prefab) {
+        const std::string prefab_path = stem_path + std::string(kPrefabSuffix);
+        auto prefab = prop_prefab(session, mesh, prefab_path);
+        if (!prefab) {
+            return param_error(prefab.error(), "/export");
+        }
+        output.emplace_back(prefab_path, std::move(prefab).value());
+    }
+
     json::Array written;
     for (const auto& [path, bytes] : output) {
         written.push_back(file_entry(path, bytes));
@@ -990,6 +1453,14 @@ Reply prop_generate(Session& session, const json::Value& params) {
     result["size"] = vector_value(
         to_float(Vec3{box.max.x - box.min.x, box.max.y - box.min.y, box.max.z - box.min.z}), false);
     result["triangles"] = static_cast<std::int64_t>(summary.triangles);
+    result["painted"] = painted;
+    if (plan.source == Source::Recipe) {
+        // The forms the recipe has: what they understood was the author's own.
+        for (const std::string& form : scene3d::recipe_forms(made->doc, "variants")) {
+            variants.push_back({form, {}, {}});
+        }
+    }
+    result["variants"] = variants_value(variants);
     result["files"] = std::move(written);
     return Reply::success(std::move(result));
 }
@@ -1015,10 +1486,24 @@ void register_prop_commands(Registry& registry) {
     parts["minItems"] = 1;
     json::Value points = property("array", "With parts: attachment points, as the recipe's.");
     points["items"] = json::Object{{"type", "object"}};
-    json::Value exported = property("array", "What to write: recipe (the .model.json and its "
-                                             "material files). Default [\"recipe\"].");
-    exported["items"] = json::Object{{"type", "string"}, {"enum", json::Array{"recipe"}}};
+    json::Value exported =
+        property("array", "What to write: recipe (the .model.json and its material files, always "
+                          "included), glb (the model as a .glb; painted when the brief reads a "
+                          "condition word, with baked textures and a .glb for each variant) and "
+                          "prefab (a 3D prefab of it). Default all three.");
+    exported["items"] =
+        json::Object{{"type", "string"}, {"enum", json::Array{"recipe", "glb", "prefab"}}};
     exported["minItems"] = 1;
+    json::Value variants = property("array", "Up to 8 briefs, each a word or phrase such as "
+                                             "\"broken\" or \"small\": each is a variant of "
+                                             "the recipe, a form named after its slug "
+                                             "(<recipe>::<name>) that changes parameters, "
+                                             "materials and removes parts. A variant that leans "
+                                             "no parameter is the base drawn again with another "
+                                             "seed. Not with recipe.");
+    variants["items"] = json::Object{{"type", "string"}, {"minLength", 1}};
+    variants["minItems"] = 1;
+    variants["maxItems"] = 8;
     registry.add({
         .name = "prop.generate",
         .description =
@@ -1028,8 +1513,10 @@ void register_prop_commands(Registry& registry) {
             "collision box fit to them) or recipe (a prop made before, to make its material "
             "files again). A brief (\"a tall weathered oak crate with iron bands\") moves a "
             "kind's parameters and materials; the same kind, brief and seed make the same "
-            "bytes. Returns the files, what the brief understood and ignored, size and "
-            "triangles.",
+            "bytes. Also writes the prop's .glb (painted with baked textures when the brief "
+            "says it is weathered, rusty, old and so on) and a 3D prefab, and variants "
+            "(briefs such as \"broken\") as forms of the recipe. Returns the files, what the "
+            "brief understood and ignored, size, triangles, painted and the variants.",
         .capabilities = {Read, Edit, Filesystem},
         .effect = Effect::Edit,
         .params = params_schema(
@@ -1051,6 +1538,7 @@ void register_prop_commands(Registry& registry) {
              {"seed", std::move(seed)},
              {"out", text_property("The folder to write to. Default props.")},
              {"save_kind", std::move(save_kind)},
+             {"variants", std::move(variants)},
              {"export", std::move(exported)}},
             {}),
         .handler = prop_generate,

@@ -1446,11 +1446,49 @@ materials inline and a `prop` block with `group: "project"`, the kind's (else th
 material's) `primary`, each material's word as `slots`, `ranges` of every numeric parameter a
 quarter either way of its value, the source kind's `words` the brief used (with their `extras`)
 and `checks.max_triangles` (the source kind's, else the storyboard's budget, else twice the
-triangles, at least 1000). A kind that doesn't parse fails at `/save_kind`. `export` lists what to
-write (`recipe`, the default: the recipe and its material files).
+triangles, at least 1000). A kind that doesn't parse fails at `/save_kind`.
+
+`export` lists what to write: `recipe` (the recipe and its material files, always included: a list
+without it fails at `/export`), `glb` and `prefab`; the default is all three.
+
+- **`glb`** writes `<out>/<name>.glb`, the recipe's model as `model.export` writes it. When the
+  brief reads a condition word (`weathered`, `old`, `rusty`, `mossy`, `dusty` and the rest of the
+  [prop kinds](scene-format.md#prop-kinds)' list) the prop is **painted** and the reply says
+  `painted: true`: it also writes `<out>/<name>.paint.json`, a [paint stack](scene-format.md#prop-kinds) with a
+  base layer for each material and a weathering layer, built over the recipe; the recipe is
+  cleaned up with `replace_uvs` (every surface unwrapped into one atlas, so the paint covers each
+  part once) and convex collision, baked with `paint.bake`'s code at 512 pixels into
+  `<out>/<name>_<output>.png` textures and `<out>/<name>.standard_material.json`, and written with
+  its surfaces drawing that material, so the `.glb` holds the textures. Materials that the recipe
+  merges (a table whose legs and top are both oak) have one surface, so the stack's layers that
+  mask a material the model lacks are left out. Running `paint.bake` on the `.paint.json` file by
+  itself bakes over the recipe's own texture coordinates, which overlap; `prop.generate` with
+  `recipe` is the way to bake it again.
+- **`prefab`** writes `<out>/<name>.prefab.json`: one entity with a `Transform3D` and a `Model3D`
+  drawing `<out>/<name>.glb` when painted, else the recipe. The recipe's collision part gives it a
+  static body in physics3d. Extend it from a scene with `entity.create`'s `extends`.
+
+`variants` (up to 8 briefs, each a word or phrase such as `"broken"` or `"small"`, not with
+`recipe`) writes each as a form of the recipe, `variants.<slug>` (`props/crate.model.json::small`),
+the difference its words make over the base: parameters, materials and parts it removes (a form
+can't add parts). A variant whose words lean no parameter and set no count is the base's unleaned
+parameters drawn again with `seed + 1 + its index`, so plain names give seeded forms. The words
+of a variant that add a part or name a condition are `ignored` (variants share the base's paint);
+a prop made of `parts` has no kind to read a brief for, so every word of its variants is ignored
+and its forms are empty. Two variants with the same slug fail at `/variants/<index>`. A painted
+prop also writes a `.glb` for each variant, `<out>/<name>.<variant>.glb`, baked with the same
+stack, its textures `<out>/<name>.<variant>_<output>.png`. The recipe's variants are edited in the
+recipe: `recipe` makes the `.glb` of each form it has.
+
+With `recipe`, a `<name>.paint.json` that exists is baked as it is (an agent may have tuned it)
+and never rewritten; without one, the stack is made from the recipe's recorded brief when it
+reads a condition word, and the prop is not painted otherwise. A bake that fails is reported at
+`/brief` with the bake's message. A dry run builds every file, the bakes included, and stages none.
+A painted `glb` takes a few seconds in a debug build (a 512 bake each).
 
 Returns `recipe`, `kind` (when it has one), `understood` and `ignored` (the brief's words), `size`
-(the model's bounds, `[x, y, z]`), `triangles` and `files`, each `{path, bytes, hash}`. Errors
+(the model's bounds, `[x, y, z]`), `triangles`, `painted`, `variants` (each `{name, understood,
+ignored}`, in the order given) and `files`, each `{path, bytes, hash}`. Errors
 point into the params: a `parts` error at the recipe's pointer (`/parts/0/sizee`, with the closest
 field named; `/parameters/...`, `/materials/...`, `/points/...`), more than 4096 shapes, a recipe
 that builds to nothing (parts that only collide say so) and one over its triangle budget at
@@ -1466,6 +1504,10 @@ with its undo, so one `undo` puts each back or removes it, and `dry_run` lists t
 ```json
 {"name": "Wheelbarrow", "save_kind": "wheelbarrow",
  "parts": [{"name": "tray", "shape": "box", "size": [1.1, 0.25, 0.7], "position": [0, 0.5, 0]}]}
+```
+
+```json
+{"name": "Crate", "kind": "crate", "brief": "a weathered oak crate", "variants": ["broken", "small"]}
 ```
 
 ```json

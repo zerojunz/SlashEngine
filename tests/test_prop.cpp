@@ -1515,3 +1515,335 @@ TEST_CASE("prop.generate: a project kind wins over a built-in one of the same na
         project.ok("prop.generate", R"({"name": "Made", "kind": "crate", "export": ["recipe"]})");
     CHECK(made["triangles"].as_int() == 12);
 }
+
+// ---- prop.generate: variants, painted .glb files and the prefab ----
+
+namespace {
+
+// A model file of the project, or a recipe's form ("props/crate.model.json::small"), built as the
+// project's files say.
+scene3d::Model load_in(Project& project, const std::string& path) {
+    const std::string file = path.substr(0, path.find("::"));
+    const std::optional<std::string> bytes = project.text(file);
+    REQUIRE_MESSAGE(bytes.has_value(), file);
+    auto model =
+        scene3d::load_model(*bytes, path, [&](std::string_view name) -> slash::Result<std::string> {
+            const auto text = project.text(name);
+            if (!text) {
+                return slash::make_error(slash::ErrorCode::NotFound, "no file");
+            }
+            return *text;
+        });
+    REQUIRE_MESSAGE(model.ok(), (model.ok() ? "" : model.error().message));
+    return std::move(model).value();
+}
+
+// The total area the model's triangles take in texture space: more than 1 where charts overlap,
+// as the box faces of a recipe do (each is a whole 0..1 square).
+double uv_area(const scene3d::Model& model) {
+    double area = 0.0;
+    for (const scene3d::ModelMesh& mesh : model.meshes) {
+        for (const scene3d::ModelSurface& surface : mesh.surfaces) {
+            for (std::size_t i = 0; i + 2 < surface.indices.size(); i += 3) {
+                const auto& a = surface.vertices[surface.indices[i]].uv;
+                const auto& b = surface.vertices[surface.indices[i + 1]].uv;
+                const auto& c = surface.vertices[surface.indices[i + 2]].uv;
+                area +=
+                    std::abs(((b[0] - a[0]) * (c[1] - a[1])) - ((c[0] - a[0]) * (b[1] - a[1]))) /
+                    2.0;
+            }
+        }
+    }
+    return area;
+}
+
+double height_of(const scene3d::Model& model) {
+    const scene3d::Bounds bounds = scene3d::summarize(model).bounds;
+    return static_cast<double>(bounds.max.y - bounds.min.y);
+}
+
+bool lists(const std::vector<std::string>& paths, std::string_view path) {
+    return contains(paths, path);
+}
+
+std::vector<std::string> names_in(const json::Value& list, std::string_view field) {
+    std::vector<std::string> out;
+    for (const json::Value& word : list.find(field)->as_array()) {
+        out.push_back(word.as_string());
+    }
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("prop.generate: variants are forms of the recipe, and the unpainted files follow") {
+    Project project("prop_generate_variants");
+    json::Value made = project.ok("prop.generate",
+                                  R"({"name": "Crate", "kind": "crate", "seed": 1,
+        "brief": "a crate", "variants": ["broken", "small"]})");
+    CHECK_FALSE(made["painted"].as_bool());
+    const std::vector<std::string> paths = paths_of(made);
+    CHECK(lists(paths, "props/crate.model.json"));
+    CHECK(lists(paths, "props/crate.glb"));
+    CHECK(lists(paths, "props/crate.prefab.json"));
+    // Unpainted: no texture, no paint stack, no .glb of a variant.
+    for (const std::string& path : paths) {
+        CHECK_MESSAGE(!path.ends_with(".png"), path);
+    }
+    CHECK_FALSE(lists(paths, "props/crate.paint.json"));
+    CHECK_FALSE(lists(paths, "props/crate.small.glb"));
+
+    // Each variant is a form of the recipe, listed in the order given.
+    const json::Value recipe = project.file("props/crate.model.json");
+    CHECK(recipe.find("variants")->find("broken") != nullptr);
+    CHECK(recipe.find("variants")->find("small") != nullptr);
+    const json::Array& listed = made["variants"].as_array();
+    REQUIRE(listed.size() == 2);
+    CHECK(listed[0].find("name")->as_string() == "broken");
+    CHECK(listed[1].find("name")->as_string() == "small");
+    CHECK(contains(names_in(listed[1], "understood"), "small"));
+    // "small" leans the size down, so its form builds smaller than the base.
+    const scene3d::Model base = load_in(project, "props/crate.model.json");
+    const scene3d::Model small = load_in(project, "props/crate.model.json::small");
+    CHECK(height_of(small) < height_of(base));
+    // "broken" leans nothing, so it is the base drawn again with another seed: a form that builds.
+    (void)load_in(project, "props/crate.model.json::broken");
+
+    // The .glb holds the recipe's model, and the prefab names the recipe (no paint).
+    const scene3d::Model glb = load_in(project, "props/crate.glb");
+    CHECK(height_of(glb) == doctest::Approx(height_of(base)).epsilon(0.01));
+    const json::Value prefab = project.file("props/crate.prefab.json");
+    CHECK(prefab.find("components")->find("Model3D")->find("mesh")->as_string() ==
+          "props/crate.model.json");
+    CHECK(prefab.find("components")->find("Transform3D") != nullptr);
+}
+
+TEST_CASE("prop.generate: the prefab opens and its collision makes a static body") {
+    Project project("prop_generate_prefab");
+    json::Value made =
+        project.ok("prop.generate", R"({"name": "Lantern", "kind": "lantern", "seed": 2})");
+    CHECK_FALSE(made["painted"].as_bool());
+    const json::Value prefab = project.file("props/lantern.prefab.json");
+    CHECK(prefab.find("components")->find("Model3D")->find("mesh")->as_string() ==
+          "props/lantern.model.json");
+    project.ok("entity.create", R"({"id": "lamp", "extends": "props/lantern.prefab.json"})");
+    project.ok("step", R"({"ticks": 2})");
+    json::Value hit = project.ok("physics.raycast", R"({"from": [0, 5, 0], "to": [0, -5, 0]})");
+    REQUIRE(hit.find("hit") != nullptr);
+    CHECK(hit["hit"]["id"].as_string() == "lamp");
+}
+
+TEST_CASE("prop.generate: export lists what to write, and always includes the recipe") {
+    Project project("prop_generate_export");
+    command::Reply reply = project.call("prop.generate", R"({"name": "Crate", "kind": "crate",
+        "export": ["glb", "prefab"]})");
+    REQUIRE_FALSE(reply.ok);
+    CHECK(reply.data["path"].as_string() == "/export");
+    CHECK(reply.message.find("always includes recipe") != std::string::npos);
+    CHECK(project.text("props/crate.model.json") == std::nullopt);
+
+    json::Value only = project.ok("prop.generate", R"({"name": "Crate", "kind": "crate",
+        "export": ["recipe", "glb"]})");
+    const std::vector<std::string> paths = paths_of(only);
+    CHECK(lists(paths, "props/crate.glb"));
+    CHECK_FALSE(lists(paths, "props/crate.prefab.json"));
+}
+
+TEST_CASE("prop.generate: a variant's add word is ignored, and two that slug alike fail") {
+    Project project("prop_generate_variant_words");
+    json::Value made = project.ok("prop.generate", R"({"name": "Crate", "kind": "crate",
+        "brief": "a crate", "variants": ["iron bands", "tall weathered", "wide"],
+        "export": ["recipe"]})");
+    const json::Array& listed = made["variants"].as_array();
+    REQUIRE(listed.size() == 3);
+    // An add word and a condition word are ignored: a form can't add parts, and a variant shares
+    // the base's paint.
+    CHECK(contains(names_in(listed[0], "ignored"), "iron bands"));
+    CHECK_FALSE(contains(names_in(listed[0], "understood"), "iron bands"));
+    CHECK(contains(names_in(listed[1], "understood"), "tall"));
+    CHECK(contains(names_in(listed[1], "ignored"), "weathered"));
+    CHECK(contains(names_in(listed[2], "understood"), "wide"));
+    // The base recipe keeps its parts; the variant adds none.
+    const json::Value recipe = project.file("props/crate.model.json");
+    CHECK(recipe.find("variants")->find("iron_bands")->find("parts") == nullptr);
+
+    command::Reply twice = project.call("prop.generate", R"({"name": "Crate2", "kind": "crate",
+        "variants": ["Small", "small"], "export": ["recipe"]})");
+    REQUIRE_FALSE(twice.ok);
+    CHECK(twice.data["path"].as_string() == "/variants/1");
+    CHECK(project.text("props/crate2.model.json") == std::nullopt);
+}
+
+TEST_CASE("prop.generate: a weathered crate is painted, with a baked .glb for each variant") {
+    Project project("prop_generate_painted");
+    json::Value made = project.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
+        "brief": "a weathered oak crate with iron bands", "variants": ["broken"]})");
+    CHECK(made["painted"].as_bool());
+    const std::vector<std::string> paths = paths_of(made);
+    for (const char* path :
+         {"props/crate.model.json", "props/crate.paint.json", "props/crate_albedo.png",
+          "props/crate.standard_material.json", "props/crate.glb", "props/crate.broken.glb",
+          "props/crate.broken_albedo.png", "props/crate.broken.standard_material.json",
+          "props/crate.prefab.json"}) {
+        CHECK_MESSAGE(lists(paths, path), path);
+        CHECK_MESSAGE(project.text(path).has_value(), path);
+    }
+    // The prefab draws the painted .glb.
+    CHECK(project.file("props/crate.prefab.json")["components"]["Model3D"]["mesh"].as_string() ==
+          "props/crate.glb");
+    // The .glb holds its textures and unwrapped texture coordinates that overlap nowhere; the
+    // recipe's own overlap.
+    const scene3d::Model glb = load_in(project, "props/crate.glb");
+    REQUIRE_FALSE(glb.materials.empty());
+    CHECK(glb.materials.front().albedo_image >= 0);
+    CHECK_FALSE(glb.images.empty());
+    CHECK(uv_area(glb) <= doctest::Approx(1.0).epsilon(0.01));
+    CHECK(uv_area(load_in(project, "props/crate.model.json")) > 1.5);
+    // The variant's .glb is its own model, painted too.
+    const scene3d::Model broken = load_in(project, "props/crate.broken.glb");
+    CHECK_FALSE(broken.images.empty());
+    // The stack names the recipe it was made for, and layers the slots' paint under the weather.
+    json::Value stack = project.file("props/crate.paint.json");
+    CHECK(stack["model"].as_string() == "props/crate.model.json");
+    CHECK(stack["layers"].as_array().back()["name"].as_string() == "weather");
+
+    // One undo removes the lot.
+    project.ok("undo");
+    for (const std::string& path : paths) {
+        CHECK_MESSAGE(project.text(path) == std::nullopt, path);
+    }
+}
+
+TEST_CASE("prop.generate: recipe bakes again byte for byte and keeps an edited paint file") {
+    Project project("prop_generate_repaint");
+    json::Value made = project.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
+        "brief": "a rusty oak crate", "export": ["recipe", "glb"]})");
+    REQUIRE(made["painted"].as_bool());
+    const std::string glb = *project.text("props/crate.glb");
+    // The files are gone; the recipe stays and makes them again, the same bytes.
+    REQUIRE(std::filesystem::remove(project.root + "/props/crate.glb"));
+    REQUIRE(std::filesystem::remove(project.root + "/props/crate_albedo.png"));
+    json::Value again = project.ok("prop.generate", R"({"recipe": "props/crate.model.json",
+        "export": ["recipe", "glb"]})");
+    CHECK(hashes_of(again) == hashes_of(made));
+    CHECK(*project.text("props/crate.glb") == glb);
+    CHECK(again["painted"].as_bool());
+    CHECK(again["variants"].as_array().empty());
+
+    // Variants are the recipe's own to edit.
+    command::Reply refused = project.call("prop.generate", R"({"recipe": "props/crate.model.json",
+        "variants": ["wide"]})");
+    REQUIRE_FALSE(refused.ok);
+    CHECK(refused.data["path"].as_string() == "/variants");
+
+    // An agent tunes the paint file; the bake uses it as it is and leaves it alone.
+    json::Value stack = project.file("props/crate.paint.json");
+    REQUIRE(stack["layers"].as_array().back().find("weather")->find("rust") != nullptr);
+    stack["layers"].as_array().back()["weather"]["rust"] = 0;
+    const std::string edited = json::write(stack);
+    REQUIRE(slash::platform::write_file(project.root + "/props/crate.paint.json", edited).ok());
+    project.ok("prop.generate", R"({"recipe": "props/crate.model.json",
+        "export": ["recipe", "glb"]})");
+    CHECK(*project.text("props/crate.paint.json") == edited);
+    CHECK(*project.text("props/crate.glb") != glb);
+}
+
+TEST_CASE("prop.generate: a dry run of a painted prop builds every file and writes none") {
+    Project project("prop_generate_painted_dry");
+    json::Value dry = project.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
+        "brief": "a dusty crate", "dry_run": true})");
+    json::Value listed = dry["result"];
+    const std::vector<std::string> paths = paths_of(listed);
+    CHECK(lists(paths, "props/crate_albedo.png"));
+    CHECK(lists(paths, "props/crate.glb"));
+    for (const std::string& path : paths) {
+        CHECK_MESSAGE(project.text(path) == std::nullopt, path);
+    }
+}
+
+TEST_CASE("prop.generate: slots that merge into one material still bake") {
+    Project project("prop_generate_merged_slots");
+    json::Value made = project.ok("prop.generate", R"({"name": "Table", "kind": "table", "seed": 1,
+        "brief": "a weathered table", "export": ["recipe", "glb"]})");
+    CHECK(made["painted"].as_bool());
+    const scene3d::Model model = load_in(project, "props/table.model.json");
+    std::vector<std::string> names;
+    for (const scene3d::ModelMaterial& material : model.materials) {
+        names.push_back(material.name);
+    }
+    // The legs and the top are both wood, so the recipe has one surface of them; the stack that
+    // was baked masks no material the model lacks.
+    CHECK(names.size() == 1);
+    json::Value stack = project.file("props/table.paint.json");
+    for (const json::Value& layer : stack["layers"].as_array()) {
+        const json::Value* mask = layer.find("mask");
+        if (mask != nullptr && mask->find("material") != nullptr) {
+            CHECK_MESSAGE(contains(names, mask->find("material")->as_string()),
+                          mask->find("material")->as_string());
+        }
+    }
+    CHECK(project.text("props/table.glb").has_value());
+}
+
+TEST_CASE("prop.generate: every kind's words make variants that build") {
+    for (const scene3d::PropKind& kind : scene3d::builtin_prop_kinds()) {
+        CAPTURE(kind.name);
+        Project project("prop_generate_kind_variants");
+        json::Array variants;
+        for (const std::string& word : words_of_kind(kind)) {
+            if (variants.size() < 8) {
+                variants.emplace_back(word);
+            }
+        }
+        for (const char* word : {"small", "large", "tall"}) {
+            if (variants.size() < 8) {
+                variants.emplace_back(std::string(word));
+            }
+        }
+        json::Value request = json::Object{};
+        request["name"] = kind.name;
+        request["kind"] = kind.name;
+        request["variants"] = std::move(variants);
+        request["export"] = json::Array{"recipe"};
+        command::Reply reply = project.session->call("prop.generate", request);
+        CHECK_MESSAGE(reply.ok, reply.message);
+        if (!reply.ok) {
+            continue;
+        }
+        const std::string recipe = "props/" + kind.name + ".model.json";
+        for (const json::Value& entry : reply.value["variants"].as_array()) {
+            const scene3d::Model form =
+                load_in(project, recipe + "::" + entry.find("name")->as_string());
+            CHECK(scene3d::summarize(form).triangles > 0);
+        }
+    }
+}
+
+TEST_CASE("prop.generate: a variant's material word is a form that changes the base's material") {
+    Project project("prop_generate_variant_material");
+    project.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
+        "brief": "an oak crate", "variants": ["red"], "export": ["recipe"]})");
+    const json::Value recipe = project.file("props/crate.model.json");
+    // The base's material is a path; the form's is written over it with what the new material
+    // leaves at its default, so the base's roughness doesn't show through.
+    CHECK(recipe.find("materials")->find("body")->is_string());
+    const json::Value* form = recipe.find("variants")->find("red")->find("materials")->find("body");
+    REQUIRE(form != nullptr);
+    CHECK(form->find("albedo_color") != nullptr);
+    CHECK(form->find("roughness") != nullptr);
+    CHECK(form->find("metallic") != nullptr);
+    CHECK(form->find("format") == nullptr);
+    const scene3d::Model red = load_in(project, "props/crate.model.json::red");
+    const scene3d::Model base = load_in(project, "props/crate.model.json");
+    const auto albedo = [](const scene3d::Model& model, std::string_view name) {
+        for (const scene3d::ModelMaterial& material : model.materials) {
+            if (material.name == name) {
+                return material.standard.albedo_color;
+            }
+        }
+        FAIL("no material " << name);
+        return slash::Vec4{};
+    };
+    CHECK(albedo(red, "body").x > albedo(red, "body").y * 2);
+    CHECK(albedo(red, "body").x > albedo(base, "body").x);
+}

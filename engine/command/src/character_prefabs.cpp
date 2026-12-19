@@ -19,10 +19,7 @@
 // exported, and nothing is loaded into the host's assets. Built with -ffp-contract=off, like the
 // sheet.
 namespace slash::command::character {
-namespace {
 
-// One entity of a scratch world as a prefab file's text, checked as it would load. A prefab that
-// wouldn't load is the command's own error, so it names the file.
 Result<std::string> prefab_text(const Session& session, const world::World& scratch,
                                 entt::entity entity, const std::string& file) {
     const json::Value prefab = world::save_prefab(scratch, entity);
@@ -34,8 +31,6 @@ Result<std::string> prefab_text(const Session& session, const world::World& scra
     }
     return json::write(prefab) + "\n";
 }
-
-} // namespace
 
 Result<BuiltGlb> character_glb(Session& host, const std::string& recipe_path,
                                const std::string& out, std::string& at) {
