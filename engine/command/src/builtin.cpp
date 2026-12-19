@@ -2377,6 +2377,11 @@ Reply particles_eval_3d(Session& session, entt::entity entity, const json::Value
                 return param_error(code::kInvalidArgument, "/id",
                                    quoted(id) + "'s particle_rules: " + loaded.error().message);
             }
+            if (!loaded.value()->unsupported_3d.empty()) {
+                return param_error(code::kInvalidArgument, "/id",
+                                   quoted(id) +
+                                       "'s particle_rules: " + loaded.value()->unsupported_3d);
+            }
             process = loaded.value()->space;
         }
         const float lifetime = std::max(gpu.lifetime, 0.001F);
