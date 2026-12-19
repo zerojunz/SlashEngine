@@ -125,6 +125,15 @@ constexpr std::array<AgeWord, 5> kAgeWords{
     {{"new", 0.0F}, {"worn", 0.4F}, {"weathered", 0.6F}, {"old", 0.7F}, {"ancient", 0.9F}}};
 constexpr std::array<std::string_view, 3> kWeatherWords{"rusty", "mossy", "dusty"};
 
+const AgeWord* age_word(std::string_view word) {
+    for (const AgeWord& entry : kAgeWords) {
+        if (entry.word == word) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
 template <typename Range>
 bool has_word(const Range& range, std::string_view word) {
     return std::ranges::find(range, word) != std::ranges::end(range);
@@ -368,8 +377,7 @@ std::optional<Effect> table_effect(std::vector<Token>& tokens, std::size_t i, co
             token.state = State::Ignored;
             return std::nullopt;
         }
-    } else if (const auto age = std::ranges::find(kAgeWords, word, &AgeWord::word);
-               age != kAgeWords.end()) {
+    } else if (const AgeWord* age = age_word(word); age != nullptr) {
         effect.condition = token.word;
         effect.age = age->age;
     } else if (has_word(kWeatherWords, word)) {
