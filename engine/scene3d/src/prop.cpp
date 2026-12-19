@@ -6,6 +6,7 @@
 #include "slash/core/json.hpp"
 #include "slash/core/log.hpp"
 #include "slash/core/text.hpp"
+#include "slash/scene3d/recipe.hpp"
 
 #include <algorithm>
 #include <array>
@@ -249,11 +250,12 @@ bool is_silent(std::string_view word, const PropKind& kind) {
 }
 
 float clamped_count(float number, const Ranges& ranges, const std::string& parameter) {
-    double value = number;
+    double value = std::round(static_cast<double>(number));
+    // Clamped after rounding, so a bound that isn't a whole number is never left.
     if (const auto found = ranges.find(parameter); found != ranges.end()) {
         value = std::clamp(value, found->second.low, found->second.high);
     }
-    return static_cast<float>(std::round(value));
+    return static_cast<float>(value);
 }
 
 // The parameters a size word puts at an end of their range in a kind, if it has them.
@@ -545,6 +547,55 @@ Result<void> check_names(const json::Value& meaning, std::string_view field, std
     return {};
 }
 
+// The index in "/parts/<index>/...", or none for a pointer elsewhere.
+std::optional<std::size_t> part_index_of(std::string_view pointer, std::string_view& rest) {
+    constexpr std::string_view kPrefix = "/parts/";
+    if (!pointer.starts_with(kPrefix)) {
+        return std::nullopt;
+    }
+    pointer.remove_prefix(kPrefix.size());
+    std::size_t length = 0;
+    std::size_t index = 0;
+    while (length < pointer.size() && pointer[length] >= '0' && pointer[length] <= '9') {
+        index = (index * 10) + static_cast<std::size_t>(pointer[length] - '0');
+        ++length;
+    }
+    if (length == 0) {
+        return std::nullopt;
+    }
+    rest = pointer.substr(length);
+    return index;
+}
+
+// Checks the extras as the parts a word adds: the recipe with every extra appended to its parts
+// and no prop block, validated with no files. The first error in an extra is reported at
+// /prop/extras/<name> and the rest of its pointer. (validate_model_recipe skips the prop block,
+// so an extra that names a missing parameter or material would pass otherwise.)
+Result<void> check_extras(const json::Value& recipe, const json::Object& extras) {
+    json::Value copy = recipe;
+    copy.as_object().erase("prop");
+    json::Value* parts = copy.find("parts");
+    if (parts == nullptr || !parts->is_array()) {
+        return {};
+    }
+    const std::size_t first = parts->as_array().size();
+    std::vector<std::string> names;
+    for (const auto& [name, part] : extras) {
+        names.push_back(name);
+        parts->as_array().push_back(part);
+    }
+    for (const json::ValidationError& error : validate_model_recipe(copy)) {
+        std::string_view rest;
+        const std::optional<std::size_t> index = part_index_of(error.path, rest);
+        if (index.has_value() && *index >= first && *index - first < names.size()) {
+            return invalid("/prop/extras/" + json::pointer_escape(names[*index - first]) +
+                               std::string(rest),
+                           error.message);
+        }
+    }
+    return {};
+}
+
 Result<void> check_word(const json::Value& recipe, const json::Value& prop, const Ranges& ranges,
                         const std::string& phrase, const json::Value& meaning) {
     const std::string at = "/prop/words/" + json::pointer_escape(phrase);
@@ -574,7 +625,7 @@ Result<void> check_word(const json::Value& recipe, const json::Value& prop, cons
             }
         }
     }
-    std::vector<std::string> extras = keys_of(prop.find("extras"));
+    const std::vector<std::string> extras = keys_of(prop.find("extras"));
     if (auto added = check_names(meaning, "add", "extra", extras, at); !added) {
         return added;
     }
@@ -599,7 +650,7 @@ Result<void> check_word(const json::Value& recipe, const json::Value& prop, cons
 
 Result<PropKind> parse_prop_kind(std::string name, const json::Value& recipe) {
     if (name.empty()) {
-        return invalid("", "a kind needs a name");
+        return make_error(ErrorCode::InvalidArgument, "a kind needs a name");
     }
     const json::Value* prop = prop_block(recipe);
     if (prop == nullptr) {
@@ -625,7 +676,7 @@ Result<PropKind> parse_prop_kind(std::string name, const json::Value& recipe) {
         }
     }
     if (const json::Value* primary = prop->find("primary"); primary != nullptr) {
-        if (!primary->is_string() || !slots->find(primary->as_string())) {
+        if (!primary->is_string() || slots->find(primary->as_string()) == nullptr) {
             return invalid("/prop/primary", "must name one of the slots");
         }
     }
@@ -648,6 +699,11 @@ Result<PropKind> parse_prop_kind(std::string name, const json::Value& recipe) {
             }
             const double low = range.as_array()[0].as_double();
             const double high = range.as_array()[1].as_double();
+            if (low > high) {
+                return invalid(at, "low " + json::write(range.as_array()[0]) +
+                                       " must not be above high " +
+                                       json::write(range.as_array()[1]));
+            }
             if (low > value->as_double() || value->as_double() > high) {
                 return invalid(at, "the parameter's value " + json::write(*value) +
                                        " must be between low and high");
@@ -664,13 +720,16 @@ Result<PropKind> parse_prop_kind(std::string name, const json::Value& recipe) {
                 return invalid("/prop/extras/" + json::pointer_escape(extra), "must be a part");
             }
         }
+        if (const auto checked = check_extras(recipe, extras->as_object()); !checked) {
+            return checked.error();
+        }
     }
     if (const json::Value* words = prop->find("words"); words != nullptr) {
         if (!words->is_object()) {
             return invalid("/prop/words", "must be an object of words");
         }
         for (const auto& [phrase, meaning] : words->as_object()) {
-            if (auto checked = check_word(recipe, *prop, ranges, phrase, meaning); !checked) {
+            if (const auto checked = check_word(recipe, *prop, ranges, phrase, meaning); !checked) {
                 return checked.error();
             }
         }
@@ -717,6 +776,10 @@ double rounded(double value) {
     return std::round(value * 1000.0) / 1000.0;
 }
 
+bool is_whole(double value) {
+    return std::floor(value) == value;
+}
+
 } // namespace
 
 Result<json::Value> make_prop_recipe(const PropKind& kind, const PropWish& wish,
@@ -735,8 +798,9 @@ Result<json::Value> make_prop_recipe(const PropKind& kind, const PropWish& wish,
         if (value == nullptr) {
             continue;
         }
-        // A parameter written as a whole number stays whole: a count of shelves.
-        const bool whole = value->is_int();
+        // A parameter is a whole number (a count of shelves) when its value and both ends of its
+        // range are written as whole numbers; one with a fractional end is drawn as a real.
+        const bool whole = value->is_int() && is_whole(range.low) && is_whole(range.high);
         double number =
             whole ? std::min(std::floor(range.low + (draw * (range.high - range.low + 1))),
                              range.high)
@@ -745,12 +809,18 @@ Result<json::Value> make_prop_recipe(const PropKind& kind, const PropWish& wish,
             number = range.low + (static_cast<double>(lean->second) * (range.high - range.low));
         }
         if (const auto count = wish.counts.find(name); count != wish.counts.end()) {
-            number = std::clamp(static_cast<double>(count->second), range.low, range.high);
+            // Rounded, then held in the range, so a fractional end is never left.
+            number =
+                std::clamp(std::round(static_cast<double>(count->second)), range.low, range.high);
         }
         *value = whole ? json::Value(static_cast<std::int64_t>(std::llround(number)))
                        : json::Value(rounded(number));
     }
-    json::Array& parts = out.find("parts")->as_array();
+    json::Value* written = out.find("parts");
+    if (written == nullptr || !written->is_array()) {
+        return invalid("/parts", "the kind's recipe has no parts");
+    }
+    json::Array& parts = written->as_array();
     const json::Value* extras = prop->find("extras");
     for (const std::string& name : wish.add) {
         const json::Value* extra = extras != nullptr ? extras->find(name) : nullptr;

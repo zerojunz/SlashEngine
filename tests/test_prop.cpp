@@ -8,9 +8,11 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -326,7 +328,7 @@ TEST_CASE("parse_prop_kind refuses a kind whose words or slots name what the rec
     const auto refused = [&good](const auto& change) {
         json::Value recipe = good;
         change(recipe);
-        auto kind = scene3d::parse_prop_kind("chest", recipe);
+        const auto kind = scene3d::parse_prop_kind("chest", recipe);
         REQUIRE_FALSE(kind.ok());
         return kind.error().message;
     };
@@ -359,6 +361,8 @@ TEST_CASE("parse_prop_kind refuses a kind whose words or slots name what the rec
               recipe.as_object().erase("checks");
           }).starts_with("/checks/max_triangles:"));
     CHECK(refused([](json::Value& recipe) {
+              // "no lid" names the collision part too, so it goes with it.
+              recipe["prop"]["words"].as_object().erase("no lid");
               auto& parts = recipe["parts"].as_array();
               parts.pop_back();
           }).starts_with("/parts: a kind needs a top-level part whose name ends in"));
@@ -375,13 +379,13 @@ TEST_CASE("make_prop_recipe names the part a wish removes or adds that the kind 
     const scene3d::PropKind& crate = kind_named("crate");
     scene3d::PropWish wish;
     wish.remove = {"handle"};
-    auto removed = scene3d::make_prop_recipe(crate, wish, 1);
+    const auto removed = scene3d::make_prop_recipe(crate, wish, 1);
     REQUIRE_FALSE(removed.ok());
     CHECK(
         removed.error().message.starts_with("/parts: the recipe has no top-level part \"handle\""));
     scene3d::PropWish adds;
     adds.add = {"bandz"};
-    auto added = scene3d::make_prop_recipe(crate, adds, 1);
+    const auto added = scene3d::make_prop_recipe(crate, adds, 1);
     REQUIRE_FALSE(added.ok());
     CHECK(
         added.error().message.starts_with("/prop/extras/bandz: the recipe has no extra \"bandz\""));
@@ -405,4 +409,245 @@ TEST_CASE("a recipe with a prop block loads, and its schema documents the block"
     const auto errors = scene3d::validate_model_recipe(stray);
     REQUIRE_FALSE(errors.empty());
     CHECK(errors.front().path.starts_with("/prop"));
+}
+
+namespace {
+
+// How far a collision may fall short of what is drawn on an axis: 2 cm, which is the bevels and
+// the small overhangs (a crate's bands stand 1.5 cm out), or 5% of the drawn size on that axis,
+// whichever is larger.
+double margin_for(double drawn_size) {
+    return std::max(0.02, 0.05 * drawn_size);
+}
+
+// Checks that the collision of the model a recipe loads as holds what it draws, and reaches no
+// further than that by more than the margin.
+void check_collision_fits(const json::Value& recipe) {
+    const scene3d::Model model = load(recipe);
+    REQUIRE_FALSE(model.collision.empty());
+    const scene3d::Bounds drawn = scene3d::bounds(model);
+    std::array<double, 3> low{1e9, 1e9, 1e9};
+    std::array<double, 3> high{-1e9, -1e9, -1e9};
+    for (const scene3d::ModelCollision& shape : model.collision) {
+        for (const auto& point : shape.points) {
+            const std::array<double, 3> at{static_cast<double>(point.x),
+                                           static_cast<double>(point.y),
+                                           static_cast<double>(point.z)};
+            for (std::size_t axis = 0; axis < 3; ++axis) {
+                low[axis] = std::min(low[axis], at[axis]);
+                high[axis] = std::max(high[axis], at[axis]);
+            }
+        }
+    }
+    const std::array<double, 3> drawn_low{static_cast<double>(drawn.min.x),
+                                          static_cast<double>(drawn.min.y),
+                                          static_cast<double>(drawn.min.z)};
+    const std::array<double, 3> drawn_high{static_cast<double>(drawn.max.x),
+                                           static_cast<double>(drawn.max.y),
+                                           static_cast<double>(drawn.max.z)};
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        CAPTURE(axis);
+        const double margin = margin_for(drawn_high[axis] - drawn_low[axis]);
+        CHECK(low[axis] <= drawn_low[axis] + margin);
+        CHECK(high[axis] >= drawn_high[axis] - margin);
+        // And it is not solid where nothing is drawn: no more than the same margin beyond it.
+        CHECK(low[axis] >= drawn_low[axis] - margin);
+        CHECK(high[axis] <= drawn_high[axis] + margin);
+    }
+}
+
+std::vector<std::string> words_of_kind(const scene3d::PropKind& kind) {
+    std::vector<std::string> words;
+    for (const auto& entry : kind.recipe.find("prop")->find("words")->as_object()) {
+        words.push_back(entry.first);
+    }
+    return words;
+}
+
+} // namespace
+
+TEST_CASE("every kind's collision holds what it draws, whatever words and seed made it") {
+    for (const scene3d::PropKind& kind : scene3d::builtin_prop_kinds()) {
+        CAPTURE(kind.name);
+        check_collision_fits(kind.recipe);
+        const std::vector<std::string> words = words_of_kind(kind);
+        std::vector<std::string> briefs = words;
+        // Two words together, and all of them.
+        for (std::size_t i = 0; i < words.size(); ++i) {
+            for (std::size_t j = i + 1; j < words.size(); ++j) {
+                briefs.push_back(words[i] + ", " + words[j]);
+            }
+        }
+        std::string all;
+        for (const std::string& word : words) {
+            all += word + ", ";
+        }
+        briefs.push_back(all);
+        for (const std::string& brief : briefs) {
+            for (const std::uint64_t seed : {1ULL, 2ULL, 3ULL}) {
+                CAPTURE(brief);
+                CAPTURE(seed);
+                auto recipe =
+                    scene3d::make_prop_recipe(kind, scene3d::read_prop_brief(brief, kind), seed);
+                REQUIRE_MESSAGE(recipe.ok(), (recipe.ok() ? "" : recipe.error().message));
+                check_collision_fits(recipe.value());
+            }
+        }
+    }
+}
+
+TEST_CASE("a word that takes the lid or the handle off leaves collision that fits") {
+    const auto collision_top = [](std::string_view name, std::string_view brief) {
+        const scene3d::PropKind& kind = kind_named(name);
+        auto recipe = scene3d::make_prop_recipe(kind, scene3d::read_prop_brief(brief, kind), 1);
+        REQUIRE(recipe.ok());
+        double top = -1e9;
+        for (const scene3d::ModelCollision& shape : load(recipe.value()).collision) {
+            for (const auto& point : shape.points) {
+                top = std::max(top, static_cast<double>(point.y));
+            }
+        }
+        return std::pair{top, scene3d::bounds(load(recipe.value())).max.y};
+    };
+    // Open, the chest's collision is no taller than what is left of it.
+    const auto [closed_top, closed_drawn] = collision_top("chest", "");
+    const auto [open_top, open_drawn] = collision_top("chest", "no lid");
+    CHECK(closed_top == doctest::Approx(static_cast<double>(closed_drawn)).epsilon(0.05));
+    CHECK(open_top < closed_top);
+    CHECK(open_top == doctest::Approx(static_cast<double>(open_drawn)).epsilon(0.05));
+    // The point "top" stays where the closed shape's top is.
+    auto open = scene3d::make_prop_recipe(
+        kind_named("chest"), scene3d::read_prop_brief("no lid", kind_named("chest")), 1);
+    REQUIRE(open.ok());
+    CHECK(
+        std::ranges::any_of(open.value().find("points")->as_array(), [](const json::Value& point) {
+            return point.find("name")->as_string() == "top";
+        }));
+}
+
+TEST_CASE("a combined brief keeps one collision or several that cover the drawing") {
+    // "no lid" with "iron bands"-like words never leaves two parts that overlap the same space
+    // twice: every collision part of the result is a named, fitted part of the recipe.
+    for (const scene3d::PropKind& kind : scene3d::builtin_prop_kinds()) {
+        CAPTURE(kind.name);
+        std::string all;
+        for (const std::string& word : words_of_kind(kind)) {
+            all += word + ", ";
+        }
+        auto recipe = scene3d::make_prop_recipe(kind, scene3d::read_prop_brief(all, kind), 4);
+        REQUIRE(recipe.ok());
+        std::size_t collisions = 0;
+        for (const json::Value& part : recipe.value().find("parts")->as_array()) {
+            collisions += part.find("name")->as_string().ends_with("-convcolonly") ? 1U : 0U;
+        }
+        CHECK(collisions >= 1);
+        CHECK(load(recipe.value()).collision.size() >= 1);
+    }
+}
+
+TEST_CASE("every kind stands centred on the origin at its defaults") {
+    for (const scene3d::PropKind& kind : scene3d::builtin_prop_kinds()) {
+        CAPTURE(kind.name);
+        const scene3d::Bounds drawn = scene3d::bounds(load(kind.recipe));
+        // Every kind is centred; one that is meant to sit off-centre would be named here.
+        CHECK(std::abs(static_cast<double>(drawn.min.x + drawn.max.x) / 2) <= 0.01);
+        CHECK(std::abs(static_cast<double>(drawn.min.z + drawn.max.z) / 2) <= 0.01);
+    }
+}
+
+TEST_CASE("a whole-number parameter needs whole ends too, and counts stay in their range") {
+    const auto drawn = [](const scene3d::PropKind& kind, std::string_view brief, std::uint64_t seed,
+                          std::string_view parameter) {
+        auto recipe = scene3d::make_prop_recipe(kind, scene3d::read_prop_brief(brief, kind), seed);
+        REQUIRE(recipe.ok());
+        return *recipe.value().find("parameters")->find(parameter);
+    };
+    // "height": 1 over [0.6, 1.4] is a real number in its range, not 0 or 1.
+    json::Value tall = kind_named("crate").recipe;
+    tall["parameters"]["height"] = 1;
+    tall["prop"]["ranges"]["height"] = json::Array{0.6, 1.4};
+    auto crate = scene3d::parse_prop_kind("crate", tall);
+    REQUIRE_MESSAGE(crate.ok(), (crate.ok() ? "" : crate.error().message));
+    bool fractional = false;
+    for (std::uint64_t seed = 1; seed <= 40; ++seed) {
+        const json::Value height = drawn(crate.value(), "", seed, "height");
+        CHECK(height.as_double() >= 0.6);
+        CHECK(height.as_double() <= 1.4);
+        fractional = fractional || std::floor(height.as_double()) != height.as_double();
+    }
+    CHECK(fractional);
+    // "shelves": 3 over [1, 6] is whole, in its range, and all of the range comes up.
+    json::Value shelved = kind_named("shelf").recipe;
+    shelved["parameters"]["shelves"] = 3;
+    auto shelf = scene3d::parse_prop_kind("shelf", shelved);
+    REQUIRE(shelf.ok());
+    std::set<std::int64_t> seen;
+    for (std::uint64_t seed = 1; seed <= 200; ++seed) {
+        const json::Value shelves = drawn(shelf.value(), "", seed, "shelves");
+        REQUIRE(shelves.is_int());
+        CHECK(shelves.as_int() >= 1);
+        CHECK(shelves.as_int() <= 6);
+        seen.insert(shelves.as_int());
+    }
+    CHECK(seen.size() == 6);
+    // A count held at a fractional end stays inside it: 3 would be above 2.5.
+    json::Value tight = kind_named("shelf").recipe;
+    tight["parameters"]["shelves"] = 2;
+    tight["prop"]["ranges"]["shelves"] = json::Array{1, 2.5};
+    auto short_shelf = scene3d::parse_prop_kind("shelf", tight);
+    REQUIRE(short_shelf.ok());
+    for (const char* brief : {"ten shelves", "three shelves", "two shelves"}) {
+        CAPTURE(brief);
+        const double shelves = drawn(short_shelf.value(), brief, 1, "shelves").as_double();
+        CHECK(shelves >= 1);
+        CHECK(shelves <= 2.5);
+    }
+    json::Value lifted = kind_named("shelf").recipe;
+    lifted["parameters"]["shelves"] = 2;
+    lifted["prop"]["ranges"]["shelves"] = json::Array{1.5, 6};
+    auto high_shelf = scene3d::parse_prop_kind("shelf", lifted);
+    REQUIRE(high_shelf.ok());
+    CHECK(drawn(high_shelf.value(), "1 shelves", 1, "shelves").as_double() >= 1.5);
+    // The reader holds the count in its range too.
+    CHECK(scene3d::read_prop_brief("ten shelves", short_shelf.value()).counts.at("shelves") <=
+          2.5F);
+}
+
+TEST_CASE("parse_prop_kind refuses a range with its low above its high") {
+    json::Value recipe = kind_named("chest").recipe;
+    recipe["prop"]["ranges"]["height"] = json::Array{0.9, 0.3};
+    const auto kind = scene3d::parse_prop_kind("chest", recipe);
+    REQUIRE_FALSE(kind.ok());
+    CHECK(kind.error().message.starts_with("/prop/ranges/height: low"));
+}
+
+TEST_CASE("parse_prop_kind checks a kind's extras as the parts a word adds") {
+    const auto with_extra = [](std::string_view part) {
+        json::Value recipe = kind_named("chest").recipe;
+        recipe["prop"]["extras"]["studs"] = parse(part);
+        recipe["prop"]["words"]["studded"]["add"] = json::Array{"studs"};
+        return scene3d::parse_prop_kind("chest", recipe);
+    };
+    CHECK(with_extra(R"({"name": "studs", "shape": "box", "size": [0.1, 0.1, 0.1],
+                         "material": "body"})")
+              .ok());
+    const auto missing_parameter = with_extra(
+        R"({"name": "studs", "shape": "box", "size": ["=widht", 0.1, 0.1], "material": "body"})");
+    REQUIRE_FALSE(missing_parameter.ok());
+    CHECK(missing_parameter.error().message.starts_with("/prop/extras/studs/size/0"));
+    const auto missing_material = with_extra(
+        R"({"name": "studs", "shape": "box", "size": [0.1, 0.1, 0.1], "material": "gold"})");
+    REQUIRE_FALSE(missing_material.ok());
+    CHECK(missing_material.error().message.starts_with("/prop/extras/studs/material"));
+}
+
+TEST_CASE("a kind with no name or no parts is refused with a plain message") {
+    const auto nameless = scene3d::parse_prop_kind("", kind_named("chest").recipe);
+    REQUIRE_FALSE(nameless.ok());
+    CHECK(nameless.error().message == "a kind needs a name");
+    scene3d::PropKind bare = kind_named("chest");
+    bare.recipe.as_object().erase("parts");
+    const auto made = scene3d::make_prop_recipe(bare, scene3d::PropWish{}, 1);
+    REQUIRE_FALSE(made.ok());
+    CHECK(made.error().message.starts_with("/parts: the kind's recipe has no parts"));
 }

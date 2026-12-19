@@ -1413,6 +1413,11 @@ vary by and which words of a brief move it. The engine ships 16 (`slash::scene3d
 and nature (`rock`, `stump`). Each stands on y = 0 with its origin at the middle of its footprint, has
 the points `top` and `ground`, a `checks.max_triangles` budget and a top-level part whose name ends in
 `-convcolonly`, its collision (load_model turns it into the model's collision and leaves it undrawn).
+A word that adds or removes parts also swaps the collision for one that fits what is drawn: it
+`remove`s `collision-convcolonly` and `add`s an extra named `collision_<what>-convcolonly` (an open
+chest's is as tall as its body, a hanging sign's are its post and its board), or only adds one where the
+base collision stays right (a lamp post's `double`). The points belong to the kind's whole shape, and a
+word that removes parts doesn't move them: `top` of a chest with no lid is where its lid's top would be.
 
 ```json
 "prop": {
@@ -1434,9 +1439,9 @@ the points `top` and `ground`, a `checks.max_triangles` budget and a top-level p
 | --- | --- |
 | `group` | `containers`, `furniture`, `fixtures`, `nature`, or `project` for a kind an agent saved |
 | `primary` | The slot a material or color word with no slot after it applies to (keys of a JSON object sort, so a kind names it) |
-| `ranges` | Parameters a brief and the seed move, each `[low, high]`; the parameter's value must lie in it |
+| `ranges` | Parameters a brief and the seed move, each `[low, high]` with low not above high; the parameter's value must lie in it |
 | `slots` | Materials of the recipe a brief may change, each with the material word it starts as |
-| `extras` | Top-level parts a word's `add` puts in |
+| `extras` | Top-level parts a word's `add` puts in; `parse_prop_kind` checks each as a part of the recipe (an unknown parameter or material is refused at `/prop/extras/<name>/...`) |
 | `words` | Phrases a brief may use, in lowercase words with one space between them: `lean` puts parameters at a fraction (0 to 1) of their range, `add` copies parts from `extras`, `remove` drops top-level parts (and the points that sit on them), `count` sets a parameter from the number written before the phrase ("three shelves", "3 shelves") |
 | `kind`, `seed` | In a recipe a kind made: the kind's name and the seed it was drawn with. The only fields such a recipe keeps |
 
@@ -1457,10 +1462,11 @@ understood nor ignored.
 | Weather, kept in order | `rusty`, `mossy`, `dusty` |
 
 A count phrase takes the number word (`one` to `twelve`) or digits (1 to 99) right before it,
-clamped to the parameter's range. `make_prop_recipe(kind, wish, seed)` then draws every ranged
+rounded and held in the parameter's range. `make_prop_recipe(kind, wish, seed)` then draws every ranged
 parameter in name order with splitmix64 seeded from the hash of the kind's name xor the seed, so a lean
 moves no other draw, puts leaned and counted parameters where the wish says, rounds to 0.001 (a
-parameter written as a whole number stays whole), adds and removes parts, and writes the recipe with a
+parameter is drawn as a whole number, a count of shelves, only when its value and both ends of its
+range are whole numbers, and is then drawn in [low, high]; otherwise it is a real in its range), adds and removes parts, and writes the recipe with a
 `prop` block of just `kind` and `seed`: the same kind, brief and seed always make the same file.
 
 #### Skeletons and model animations

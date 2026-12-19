@@ -27,7 +27,10 @@
 //            copies parts from extras, "remove" drops top-level parts, "count" sets a parameter
 //            from the number written before the word ("three shelves", "3 shelves").
 // A kind has at least one top-level part named "...-convcolonly", which is its collision
-// (apply_import_hints in model.hpp), and checks.max_triangles.
+// (apply_import_hints in model.hpp), and checks.max_triangles. A word that adds or removes parts
+// also swaps the collision for one that fits what is drawn. The points belong to the kind's whole
+// shape: a word that removes parts doesn't move them, so "top" of a chest with no lid is where the
+// lid's top would be.
 namespace slash::scene3d {
 
 // A prop kind: its name ("crate", "lamp_post"), its group and the recipe as written, prop block
@@ -88,8 +91,12 @@ struct PropWish {
 // range, counts as written, the others drawn in their range (all of them, in name order, so a
 // lean never moves another parameter's draw) from splitmix64 seeded with the hash of the kind's
 // name xor seed * 0x9e3779b97f4a7c15, rounded to 0.001; then the wish's extras added and parts
-// removed (and points that name a removed part). The "prop" block becomes {kind, seed}. Fails at
-// the pointer of a part the wish adds or removes that the kind lacks.
+// removed (and points that name a removed part). A parameter is drawn as a whole number only when
+// its value and both ends of its range are whole numbers (counts are rounded, then held in the
+// range). The "prop" block becomes {kind, seed}; JSON holds numbers as doubles, so a seed above
+// INT64_MAX is not recorded exactly (seeds that come through JSON params can't reach it). Fails at
+// the pointer of a part the wish adds or removes that the kind lacks, or when the kind has no
+// parts.
 [[nodiscard]] Result<json::Value> make_prop_recipe(const PropKind& kind, const PropWish& wish,
                                                    std::uint64_t seed);
 

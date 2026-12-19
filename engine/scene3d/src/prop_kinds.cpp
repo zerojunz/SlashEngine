@@ -313,9 +313,9 @@ constexpr std::string_view kChest = R"json({
     {
       "material": "trim",
       "name": "lock",
-      "position": [0, "=height * 0.62", "=depth / 2 + 0.03"],
+      "position": [0, "=height * 0.62", "=depth / 2 + 0.015"],
       "shape": "box",
-      "size": [0.08, 0.1, 0.03]
+      "size": [0.08, 0.1, 0.02]
     },
     {
       "material": "body",
@@ -336,6 +336,15 @@ constexpr std::string_view kChest = R"json({
     }
   ],
   "prop": {
+    "extras": {
+      "collision_open-convcolonly": {
+        "material": "body",
+        "name": "collision_open-convcolonly",
+        "position": [0, "=height * 0.31", 0],
+        "shape": "box",
+        "size": ["=width", "=height * 0.62", "=depth"]
+      }
+    },
     "group": "containers",
     "primary": "body",
     "ranges": {
@@ -349,7 +358,8 @@ constexpr std::string_view kChest = R"json({
     },
     "words": {
       "no lid": {
-        "remove": ["lid", "lid_straps", "lock"]
+        "add": ["collision_open-convcolonly"],
+        "remove": ["lid", "lid_straps", "lock", "collision-convcolonly"]
       }
     }
   }
@@ -416,10 +426,10 @@ constexpr std::string_view kSack = R"json({
       "sides": 8
     },
     {
-      "height": "=height",
+      "height": "=height * 0.99 + radius * 0.24",
       "material": "body",
       "name": "collision-convcolonly",
-      "position": [0, "=height / 2", 0],
+      "position": [0, "=(height * 0.99 + radius * 0.24) / 2", 0],
       "radius": "=radius",
       "shape": "cylinder",
       "sides": 10
@@ -551,6 +561,17 @@ constexpr std::string_view kPot = R"json({
     }
   ],
   "prop": {
+    "extras": {
+      "collision_open-convcolonly": {
+        "height": "=height",
+        "material": "body",
+        "name": "collision_open-convcolonly",
+        "position": [0, "=height / 2", 0],
+        "radius": "=radius",
+        "shape": "cylinder",
+        "sides": 12
+      }
+    },
     "group": "containers",
     "primary": "body",
     "ranges": {
@@ -563,7 +584,8 @@ constexpr std::string_view kPot = R"json({
     },
     "words": {
       "no lid": {
-        "remove": ["lid"]
+        "add": ["collision_open-convcolonly"],
+        "remove": ["lid", "collision-convcolonly"]
       }
     }
   }
@@ -807,12 +829,12 @@ constexpr std::string_view kChair = R"json({
       "arm_posts": {
         "array": {
           "count": 2,
-          "position": ["=width", 0, 0]
+          "position": ["=width - 0.05", 0, 0]
         },
         "height": 0.2,
         "material": "body",
         "name": "arm_posts",
-        "position": ["=-width / 2", "=seat + 0.1", "=depth * 0.3"],
+        "position": ["=-width / 2 + 0.025", "=seat + 0.1", "=depth * 0.3"],
         "radius": 0.015,
         "shape": "cylinder",
         "sides": 6
@@ -820,11 +842,11 @@ constexpr std::string_view kChair = R"json({
       "armrests": {
         "array": {
           "count": 2,
-          "position": ["=width", 0, 0]
+          "position": ["=width - 0.05", 0, 0]
         },
         "material": "body",
         "name": "armrests",
-        "position": ["=-width / 2", "=seat + 0.2", 0.02],
+        "position": ["=-width / 2 + 0.025", "=seat + 0.2", 0.02],
         "shape": "box",
         "size": [0.05, 0.04, "=depth * 0.8"]
       }
@@ -916,6 +938,15 @@ constexpr std::string_view kStool = R"json({
   ],
   "prop": {
     "extras": {
+      "collision_padded-convcolonly": {
+        "height": "=height + 0.06",
+        "material": "seat",
+        "name": "collision_padded-convcolonly",
+        "position": [0, "=(height + 0.06) / 2", 0],
+        "radius": "=radius",
+        "shape": "cylinder",
+        "sides": 12
+      },
       "cushion": {
         "height": 0.06,
         "material": "cushion",
@@ -938,7 +969,8 @@ constexpr std::string_view kStool = R"json({
     },
     "words": {
       "padded": {
-        "add": ["cushion"]
+        "add": ["cushion", "collision_padded-convcolonly"],
+        "remove": ["collision-convcolonly"]
       }
     }
   }
@@ -1230,7 +1262,7 @@ constexpr std::string_view kLampPost = R"json({
       "material": "post",
       "name": "collision-convcolonly",
       "position": [0, "=height / 2 + 0.15", 0],
-      "radius": 0.15,
+      "radius": "=max(radius * 2.6, 0.16)",
       "shape": "cylinder",
       "sides": 8
     }
@@ -1257,6 +1289,13 @@ constexpr std::string_view kLampPost = R"json({
         "position": [0, "=height - 0.25", 0],
         "shape": "box",
         "size": [0.7, 0.04, 0.04]
+      },
+      "collision_arm-convcolonly": {
+        "material": "post",
+        "name": "collision_arm-convcolonly",
+        "position": [0, "=height - 0.2975", 0],
+        "shape": "box",
+        "size": [0.94, 0.355, 0.24]
       },
       "side_caps": {
         "array": {
@@ -1298,7 +1337,7 @@ constexpr std::string_view kLampPost = R"json({
     },
     "words": {
       "double": {
-        "add": ["arm", "side_lamps", "side_caps"]
+        "add": ["arm", "side_lamps", "side_caps", "collision_arm-convcolonly"]
       }
     }
   }
@@ -1403,6 +1442,17 @@ constexpr std::string_view kLantern = R"json({
     }
   ],
   "prop": {
+    "extras": {
+      "collision_bare-convcolonly": {
+        "height": "=height * 0.7 + 0.09",
+        "material": "frame",
+        "name": "collision_bare-convcolonly",
+        "position": [0, "=(height * 0.7 + 0.09) / 2", 0],
+        "radius": "=radius * 1.3",
+        "shape": "cylinder",
+        "sides": 10
+      }
+    },
     "group": "fixtures",
     "primary": "frame",
     "ranges": {
@@ -1415,7 +1465,8 @@ constexpr std::string_view kLantern = R"json({
     },
     "words": {
       "no handle": {
-        "remove": ["handle"]
+        "add": ["collision_bare-convcolonly"],
+        "remove": ["handle", "collision-convcolonly"]
       }
     }
   }
@@ -1432,7 +1483,7 @@ constexpr std::string_view kSign = R"json({
       "albedo_color": [0.55, 0.38, 0.22, 1.0],
       "roughness": 0.8
     },
-    "iron": {
+    "metal": {
       "albedo_color": [0.2, 0.2, 0.22, 1.0],
       "metallic": 1.0,
       "roughness": 0.45
@@ -1450,7 +1501,7 @@ constexpr std::string_view kSign = R"json({
     {
       "material": "post",
       "name": "post",
-      "position": [0, "=height / 2", 0],
+      "position": [0, "=height / 2", -0.025],
       "shape": "box",
       "size": [0.1, "=height", 0.1]
     },
@@ -1459,7 +1510,7 @@ constexpr std::string_view kSign = R"json({
       "bevel_segments": 1,
       "material": "board",
       "name": "board",
-      "position": [0, "=height - 0.4", 0.075],
+      "position": [0, "=height - 0.4", 0.05],
       "shape": "box",
       "size": ["=width", 0.45, 0.05]
     },
@@ -1484,9 +1535,9 @@ constexpr std::string_view kSign = R"json({
   "prop": {
     "extras": {
       "arm": {
-        "material": "iron",
+        "material": "metal",
         "name": "arm",
-        "position": ["=(width + 0.15) / 2", "=height - 0.1", 0],
+        "position": ["=(width + 0.15) / 2", "=height - 0.1", -0.025],
         "shape": "box",
         "size": ["=width + 0.15", 0.04, 0.04]
       },
@@ -1496,19 +1547,33 @@ constexpr std::string_view kSign = R"json({
           "position": ["=width - 0.2", 0, 0]
         },
         "height": 0.06,
-        "material": "iron",
+        "material": "metal",
         "name": "chains",
-        "position": ["=0.2", "=height - 0.145", 0],
+        "position": ["=0.2", "=height - 0.145", -0.025],
         "radius": 0.008,
         "shape": "cylinder",
         "sides": 4
+      },
+      "collision_board-convcolonly": {
+        "material": "board",
+        "name": "collision_board-convcolonly",
+        "position": ["=(width + 0.2) / 2", "=height - 0.3525", -0.025],
+        "shape": "box",
+        "size": ["=width + 0.1", 0.545, 0.05]
+      },
+      "collision_post-convcolonly": {
+        "material": "post",
+        "name": "collision_post-convcolonly",
+        "position": [0, "=height / 2", -0.025],
+        "shape": "box",
+        "size": [0.1, "=height", 0.1]
       },
       "hanging_board": {
         "bevel": 0.01,
         "bevel_segments": 1,
         "material": "board",
         "name": "hanging_board",
-        "position": ["=0.1 + width / 2", "=height - 0.4", 0],
+        "position": ["=0.1 + width / 2", "=height - 0.4", -0.025],
         "shape": "box",
         "size": ["=width", 0.45, 0.05]
       }
@@ -1521,13 +1586,13 @@ constexpr std::string_view kSign = R"json({
     },
     "slots": {
       "board": "wood",
-      "iron": "iron",
+      "metal": "iron",
       "post": "wood"
     },
     "words": {
       "hanging": {
-        "add": ["arm", "hanging_board", "chains"],
-        "remove": ["board"]
+        "add": ["arm", "hanging_board", "chains", "collision_post-convcolonly", "collision_board-convcolonly"],
+        "remove": ["board", "collision-convcolonly"]
       }
     }
   }
@@ -1588,9 +1653,9 @@ constexpr std::string_view kFenceSegment = R"json({
     {
       "material": "body",
       "name": "collision-convcolonly",
-      "position": [0, "=height / 2", 0],
+      "position": [0, "=(height + 0.05) / 2", 0],
       "shape": "box",
-      "size": ["=length", "=height", 0.15]
+      "size": ["=length", "=height + 0.05", "=post"]
     }
   ],
   "points": [
@@ -1648,7 +1713,7 @@ constexpr std::string_view kRock = R"json({
       "position": [0, "=height / 2", 0],
       "radius": "=radius",
       "shape": "cylinder",
-      "sides": 7
+      "sides": 8
     },
     {
       "bevel": "=height * 0.15",
@@ -1656,8 +1721,8 @@ constexpr std::string_view kRock = R"json({
       "height": "=height * 0.7",
       "material": "body",
       "name": "lump",
-      "position": ["=radius * 0.5", "=height * 0.35", "=radius * 0.2"],
-      "radius": "=radius * 0.55",
+      "position": ["=radius * 0.6", "=height * 0.35", "=radius * 0.3"],
+      "radius": "=radius * 0.5",
       "rotation": [0, 0.5, 0],
       "shape": "cylinder",
       "sides": 6
@@ -1668,9 +1733,9 @@ constexpr std::string_view kRock = R"json({
       "height": "=height * 0.6",
       "material": "body",
       "name": "lump_back",
-      "position": ["=-radius * 0.45", "=height * 0.3", "=-radius * 0.3"],
+      "position": ["=-radius * 0.6", "=height * 0.3", "=-radius * 0.3"],
       "radius": "=radius * 0.5",
-      "rotation": [0, 1.1, 0],
+      "rotation": [0, 0.5, 0],
       "shape": "cylinder",
       "sides": 6
     },
@@ -1770,9 +1835,9 @@ constexpr std::string_view kStump = R"json({
       "material": "bark",
       "name": "collision-convcolonly",
       "position": [0, "=height / 2", 0],
-      "radius": "=radius * 1.1",
+      "radius": "=radius * 1.25",
       "shape": "cylinder",
-      "sides": 10
+      "sides": 12
     }
   ],
   "points": [
@@ -1787,6 +1852,15 @@ constexpr std::string_view kStump = R"json({
   ],
   "prop": {
     "extras": {
+      "collision_rooted-convcolonly": {
+        "height": "=height",
+        "material": "bark",
+        "name": "collision_rooted-convcolonly",
+        "position": [0, "=height / 2", 0],
+        "radius": "=radius * 1.4",
+        "shape": "cylinder",
+        "sides": 12
+      },
       "roots": {
         "array": {
           "count": 3,
@@ -1794,7 +1868,7 @@ constexpr std::string_view kStump = R"json({
         },
         "material": "bark",
         "name": "roots",
-        "position": ["=radius * 1.1", 0.03, 0],
+        "position": ["=radius * 1.1", "=radius * 0.07 + 0.04", 0],
         "rotation": [0, 0, -0.2],
         "shape": "box",
         "size": ["=radius * 0.7", 0.07, 0.1]
@@ -1812,7 +1886,8 @@ constexpr std::string_view kStump = R"json({
     },
     "words": {
       "roots": {
-        "add": ["roots"]
+        "add": ["roots", "collision_rooted-convcolonly"],
+        "remove": ["collision-convcolonly"]
       }
     }
   }
