@@ -1671,10 +1671,17 @@ std::size_t overlapping_texels(const scene3d::Model& model) {
                 const double high_x = std::max({uv[0][0], uv[1][0], uv[2][0]});
                 const double low_y = std::min({uv[0][1], uv[1][1], uv[2][1]});
                 const double high_y = std::max({uv[0][1], uv[1][1], uv[2][1]});
-                for (auto y = static_cast<std::size_t>(std::max(0.0, std::floor(low_y)));
-                     y <= static_cast<std::size_t>(std::min<double>(kSize - 1, high_y)); ++y) {
-                    for (auto x = static_cast<std::size_t>(std::max(0.0, std::floor(low_x)));
-                         x <= static_cast<std::size_t>(std::min<double>(kSize - 1, high_x)); ++x) {
+                const double from_y = std::max(0.0, std::floor(low_y));
+                const double to_y = std::min<double>(kSize - 1, std::floor(high_y));
+                const double from_x = std::max(0.0, std::floor(low_x));
+                const double to_x = std::min<double>(kSize - 1, std::floor(high_x));
+                if (!(from_y <= to_y) || !(from_x <= to_x)) {
+                    continue;
+                }
+                for (auto y = static_cast<std::size_t>(from_y); y <= static_cast<std::size_t>(to_y);
+                     ++y) {
+                    for (auto x = static_cast<std::size_t>(from_x);
+                         x <= static_cast<std::size_t>(to_x); ++x) {
                         const double px = static_cast<double>(x) + 0.5;
                         const double py = static_cast<double>(y) + 0.5;
                         const double w1 = (((px - uv[0][0]) * (uv[2][1] - uv[0][1])) -
