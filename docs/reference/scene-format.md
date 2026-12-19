@@ -1217,6 +1217,7 @@ a recipe and `slash-cli scene format` writes it in canonical form.
 | `points` | array | `[]` | Attachment points, as below |
 | `variants`, `quality` | object | `{}` | Named forms of the recipe, as [below](#variants-and-quality-tiers) |
 | `checks` | object | `{}` | What the model must be: size, pivot, triangles and names, as [below](#model-checks) |
+| `prop` | object | none | A prop kind's words and ranges, or the kind and seed a recipe was made from, as [below](#prop-kinds); building the model ignores it |
 
 Every number in a part, and every parameter, can be a string starting with `=`: an expression
 over the parameters (`"=width / 2"`, `"=sin(angle) * r"`). A name
@@ -1402,6 +1403,65 @@ included, gets checks when it goes into the asset library (`asset.add`'s `checks
 them with every version and in the project's `library.json`, where `asset.check` and `test.run`
 check the project's copy again. [examples/model-checks](../../examples/model-checks/) breaks a
 stool and a lamp.
+
+##### Prop kinds
+
+A prop kind is a recipe with a `prop` block, which says what a crate, a chair or a lamp post may
+vary by and which words of a brief move it. The engine ships 16 (`slash::scene3d::builtin_prop_kinds`,
+`engine/scene3d/src/prop_kinds.cpp`): containers (`crate`, `barrel`, `chest`, `sack`, `pot`), furniture
+(`table`, `chair`, `stool`, `shelf`, `bed`), fixtures (`lamp_post`, `lantern`, `sign`, `fence_segment`)
+and nature (`rock`, `stump`). Each stands on y = 0 with its origin at the middle of its footprint, has
+the points `top` and `ground`, a `checks.max_triangles` budget and a top-level part whose name ends in
+`-convcolonly`, its collision (load_model turns it into the model's collision and leaves it undrawn).
+
+```json
+"prop": {
+  "group": "containers",
+  "primary": "body",
+  "ranges": {"width": [0.5, 1.2], "height": [0.4, 1.1]},
+  "slots": {"body": "wood", "trim": "iron"},
+  "extras": {"bands": {"name": "bands", "shape": "box", "...": "..."}},
+  "words": {
+    "tall":       {"lean": {"height": 1}},
+    "iron bands": {"add": ["bands"]},
+    "no lid":     {"remove": ["lid"]},
+    "shelves":    {"count": "shelves"}
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `group` | `containers`, `furniture`, `fixtures`, `nature`, or `project` for a kind an agent saved |
+| `primary` | The slot a material or color word with no slot after it applies to (keys of a JSON object sort, so a kind names it) |
+| `ranges` | Parameters a brief and the seed move, each `[low, high]`; the parameter's value must lie in it |
+| `slots` | Materials of the recipe a brief may change, each with the material word it starts as |
+| `extras` | Top-level parts a word's `add` puts in |
+| `words` | Phrases a brief may use, in lowercase words with one space between them: `lean` puts parameters at a fraction (0 to 1) of their range, `add` copies parts from `extras`, `remove` drops top-level parts (and the points that sit on them), `count` sets a parameter from the number written before the phrase ("three shelves", "3 shelves") |
+| `kind`, `seed` | In a recipe a kind made: the kind's name and the seed it was drawn with. The only fields such a recipe keeps |
+
+A brief is read in lowercase words, splitting at anything that is not a letter or a digit
+(`slash::scene3d::read_prop_brief`). The kind's own phrases come first, longest first, then the
+shared tables below, word by word. When two words set the same thing the later one wins and both
+count as understood ("tall short" leans `height` to 0). A word of no table goes into `ignored`,
+once; the stop words (`a`, `an`, `the`, `with`, `and`, `of`, `in`, `on`, `some`, `very`), the kind's
+own name and its words and plurals ("crate", "crates", "lamp", "post") and punctuation are neither
+understood nor ignored.
+
+| Table | Words |
+| --- | --- |
+| Sizes, a lean on the parameters of that name the kind has (a word with none is ignored) | `tall` height 1, `short` height 0, `squat` height 0 and width 1, `wide` width 1, `narrow` width 0, `long` depth 1 (length 1 when the kind has a length and no depth), `small` and `large` every one of height, width, depth, radius and length at 0 or 1, `round` radius 1 |
+| Materials, for the slot named right after the word ("iron trim"), else the `primary` one | `wood`, `oak`, `pine`, `iron`, `brass`, `stone`, `marble`, `cloth`, `wicker`, `painted` |
+| Colors, as a material word, the slot's word becoming the color itself (painted in it) | `red`, `orange`, `yellow`, `green`, `blue`, `purple`, `white`, `black`, `grey`, `gray`, `brown` |
+| Age, the wish's age | `new` 0, `worn` 0.4, `weathered` 0.6, `old` 0.7, `ancient` 0.9 |
+| Weather, kept in order | `rusty`, `mossy`, `dusty` |
+
+A count phrase takes the number word (`one` to `twelve`) or digits (1 to 99) right before it,
+clamped to the parameter's range. `make_prop_recipe(kind, wish, seed)` then draws every ranged
+parameter in name order with splitmix64 seeded from the hash of the kind's name xor the seed, so a lean
+moves no other draw, puts leaned and counted parameters where the wish says, rounds to 0.001 (a
+parameter written as a whole number stays whole), adds and removes parts, and writes the recipe with a
+`prop` block of just `kind` and `seed`: the same kind, brief and seed always make the same file.
 
 #### Skeletons and model animations
 
