@@ -2084,7 +2084,7 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     float3 diffuse = diffuse_buffer.Load(int3(pixel, 0)).rgb;
     return float4(strength > 0.0 ? base.rgb - diffuse : (float3)0.0, 0.0);
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

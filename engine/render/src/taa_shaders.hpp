@@ -3197,7 +3197,7 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     float3 color_resolved = reinhard_inverse(lerp(color_history, color_input, blend_factor));
     return float4(color_resolved, 1.0);
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

@@ -5804,7 +5804,7 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
     particle.userdata.x = float(count);
     particles[slot] = particle;
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

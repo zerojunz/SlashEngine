@@ -1372,7 +1372,7 @@ Prepared fs_main(float4 position : SV_Position) {
     result.current_luma = float4(RGBToLuma(fRgb), 0.0, 0.0, 0.0);
     return result;
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

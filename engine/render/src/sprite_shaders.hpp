@@ -348,7 +348,7 @@ SamplerState sprite_sampler : register(s0, space2);
 float4 fs_main(VertexOutput input) : SV_Target0 {
     return sprite_texture.Sample(sprite_sampler, input.uv) * input.color;
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

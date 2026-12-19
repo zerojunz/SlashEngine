@@ -1,6 +1,5 @@
 
 #include "slash/accessibility/mobile.hpp"
-
 #include "slash/core/log.hpp"
 #include "slash/ui/ui.hpp"
 
@@ -8,14 +7,13 @@
 #include <SDL3/SDL_properties.h>
 #include <SDL3/SDL_video.h>
 
+#import <UIKit/UIKit.h>
 #include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
-
-#import <UIKit/UIKit.h>
 
 namespace slash::accessibility {
 namespace {
@@ -111,16 +109,16 @@ UIAccessibilityTraits traits_of(const std::vector<std::string>& names) {
         return NO;
     }
     switch (direction) {
-        case UIAccessibilityScrollDirectionUp:
-        case UIAccessibilityScrollDirectionNext:
-            return self.gestures->ask(self.node, "scroll_down");
-        case UIAccessibilityScrollDirectionDown:
-        case UIAccessibilityScrollDirectionPrevious:
-            return self.gestures->ask(self.node, "scroll_up");
-        case UIAccessibilityScrollDirectionLeft:
-            return self.gestures->ask(self.node, "scroll_right");
-        case UIAccessibilityScrollDirectionRight:
-            return self.gestures->ask(self.node, "scroll_left");
+    case UIAccessibilityScrollDirectionUp:
+    case UIAccessibilityScrollDirectionNext:
+        return self.gestures->ask(self.node, "scroll_down");
+    case UIAccessibilityScrollDirectionDown:
+    case UIAccessibilityScrollDirectionPrevious:
+        return self.gestures->ask(self.node, "scroll_up");
+    case UIAccessibilityScrollDirectionLeft:
+        return self.gestures->ask(self.node, "scroll_right");
+    case UIAccessibilityScrollDirectionRight:
+        return self.gestures->ask(self.node, "scroll_left");
     }
     return NO;
 }

@@ -23947,7 +23947,7 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
     }
     particles[index] = particle;
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

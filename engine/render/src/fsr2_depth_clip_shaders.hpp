@@ -3302,7 +3302,7 @@ Clipped fs_main(float4 position : SV_Position) {
     result.reactive = float4(0.0, max(fTemporalMotionDifference, fMotionDivergence), 0.0, 0.0);
     return result;
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

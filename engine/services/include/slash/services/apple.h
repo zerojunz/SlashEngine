@@ -79,9 +79,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)loadAchievements:(NSArray<NSDictionary<NSString*, id>*>*)achievements;
 - (void)unlock:(NSString*)achievement achievementID:(NSString*)achievementID;
 - (void)setSteps:(int)steps
-              of:(int)total
-     achievement:(NSString*)achievement
-   achievementID:(NSString*)achievementID;
+               of:(int)total
+      achievement:(NSString*)achievement
+    achievementID:(NSString*)achievementID;
 - (void)submitScore:(int64_t)score
         leaderboard:(NSString*)leaderboard
       leaderboardID:(NSString*)leaderboardID;

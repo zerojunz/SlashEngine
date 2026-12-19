@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include <cstdint>
 #include <cstring>
 #include <deque>
@@ -644,8 +643,7 @@ void EOS_Leaderboards_QueryLeaderboardRanks(
 }
 
 inline std::uint32_t EOS_Leaderboards_GetLeaderboardRecordCount(
-    EOS_HLeaderboards /*leaderboards*/, const EOS_Leaderboards_GetLeaderboardRecordCountOptions*
-    ) {
+    EOS_HLeaderboards /*leaderboards*/, const EOS_Leaderboards_GetLeaderboardRecordCountOptions*) {
     return static_cast<std::uint32_t>(fake_eos::state.loaded.size());
 }
 

@@ -4654,7 +4654,7 @@ float4 fs_main(VertexOutput input) : SV_Target0 {
     }
     return shade_canvas_pixel(pixel, registers[0], normal_texel, normal_used, shine, shine_used);
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

@@ -310,7 +310,7 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     return float4((float)(packed & 0xFFu), (float)((packed >> 8u) & 0xFFu),
                   (float)((packed >> 16u) & 0xFFu), (float)(packed >> 24u)) / 255.0;
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

@@ -1557,7 +1557,7 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
     }
     moved[i] = float4(next, phase);
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

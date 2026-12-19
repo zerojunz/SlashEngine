@@ -2632,7 +2632,7 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
     }
     store(address + 48u, packed);
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

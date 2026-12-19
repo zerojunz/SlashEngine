@@ -1510,7 +1510,7 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     }
     return float4(fLock, 0.0, 0.0, 0.0);
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

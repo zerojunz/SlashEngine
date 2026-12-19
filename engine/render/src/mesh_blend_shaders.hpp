@@ -4977,7 +4977,7 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     }
     return finish(color, world_buffer.Load(int3(mirrored, 0)), weight);
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

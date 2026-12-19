@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include "eos_sdk.h"
 
 struct EOS_RTCHandle {};

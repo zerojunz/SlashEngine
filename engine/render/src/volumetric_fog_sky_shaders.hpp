@@ -468,7 +468,7 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     float affect = volumetric_fog.w;
     return float4(seen.rgb * affect, 1.0 - affect + affect * seen.a);
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on
