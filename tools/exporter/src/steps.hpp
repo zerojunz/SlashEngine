@@ -63,6 +63,24 @@ bool sign_nested(const std::filesystem::path& frameworks, const std::vector<std:
 [[nodiscard]] std::optional<std::filesystem::path>
 framework_binary(const std::filesystem::path& entry);
 
+// The file to inspect and rewrite, and the @rpath install name it should carry.
+struct InstallNameTarget {
+    std::filesystem::path file;
+    std::string install_name;
+};
+
+// Resolves symlinks for framework binaries inside frameworks so otool and install_name_tool act
+// on the real file that the @rpath install name refers to, falling back to binary otherwise.
+[[nodiscard]] InstallNameTarget install_name_for(const std::filesystem::path& binary,
+                                                 const std::filesystem::path& frameworks);
+
+// Gives each dylib or framework an SDK package put in a Mac app's Frameworks folder an @rpath
+// install name and points the game at it, so libraries made to sit beside the executable
+// (@loader_path) or at a vendor's install path load from Frameworks.
+bool fix_install_names(const std::filesystem::path& frameworks,
+                       const std::filesystem::path& executable,
+                       const platform::ProcessOptions& process, Failure& failure);
+
 // Whether an XCFramework Info.plist library entry satisfies the architecture required for platform
 // and arch. Returns true when SupportedArchitectures is absent so minimal plists still match.
 [[nodiscard]] bool xcframework_matches_arch(const json::Value& library, std::string_view platform,
