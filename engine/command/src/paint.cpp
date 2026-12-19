@@ -5,8 +5,6 @@
 #include "slash/procedural/paint.hpp"
 
 #include "paint_bake.hpp"
-#include "slash/core/log.hpp"
-#include <chrono>
 
 #include "procedural.hpp"
 #include "stage.hpp"
@@ -44,16 +42,7 @@
 
 namespace slash::command {
 
-namespace {
-void timing_tick(const char* step, const std::string& what = "") {
-    static const auto start = std::chrono::steady_clock::now();
-    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                        std::chrono::steady_clock::now() - start)
-                        .count();
-    slash::log::info("TIMING", {{"step", std::string(step)}, {"what", what},
-                                {"ms", static_cast<double>(ms)}});
-}
-} // namespace
+void timing_tick(const char* step, const std::string& what = "");
 
 namespace {
 

@@ -1,6 +1,5 @@
 #include "slash/command/prop.hpp"
 #include "slash/core/log.hpp"
-#include <chrono>
 
 
 #include "character_look.hpp"
@@ -49,16 +48,7 @@
 // collision box and the palette colors are the same everywhere.
 namespace slash::command {
 
-namespace {
-void timing_tick(const char* step, const std::string& what = "") {
-    static const auto start = std::chrono::steady_clock::now();
-    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                        std::chrono::steady_clock::now() - start)
-                        .count();
-    slash::log::info("TIMING", {{"step", std::string(step)}, {"what", what},
-                                {"ms", static_cast<double>(ms)}});
-}
-} // namespace
+void timing_tick(const char* step, const std::string& what = "");
 
 using namespace character;
 namespace {
@@ -1766,3 +1756,14 @@ void register_prop_commands(Registry& registry) {
 }
 
 } // namespace slash::command
+
+#include <chrono>
+
+void slash::command::timing_tick(const char* step, const std::string& what) {
+    static const auto start = std::chrono::steady_clock::now();
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - start)
+                        .count();
+    slash::log::info("TIMING", {{"step", std::string(step)}, {"what", what},
+                                {"ms", static_cast<double>(ms)}});
+}
