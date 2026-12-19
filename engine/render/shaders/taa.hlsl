@@ -145,18 +145,18 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     float3 color_input = load_color(pos_screen);
     float3 color_history = sample_catmull_rom_9(uv_reprojected, resolution);
 
-    // get_closest_pixel_velocity_3x3: the motion of the neighbor of least depth. With reversed
-    // depth, that is the farthest.
-    float min_depth = 1.0;
-    int2 min_pos = pos_screen;
+    // Departs from Godot's get_closest_pixel_velocity_3x3, which takes the least depth: under
+    // reversed depth (1 near, 0 far) that is the farthest, so this takes the greatest, the nearest.
+    float max_depth = 0.0;
+    int2 max_pos = pos_screen;
     [unroll] for (uint i = 0u; i < 9u; ++i) {
         float depth = load_depth(pos_screen + kOffsets3x3[i]);
-        if (depth < min_depth) {
-            min_depth = depth;
-            min_pos = pos_screen + kOffsets3x3[i];
+        if (depth > max_depth) {
+            max_depth = depth;
+            max_pos = pos_screen + kOffsets3x3[i];
         }
     }
-    float2 velocity_closest = load_velocity(min_pos);
+    float2 velocity_closest = load_velocity(max_pos);
 
     // clip_history_3x3: variance clipping to the neighborhood, its box shrinking with motion.
     float3 color_avg = float3(0.0, 0.0, 0.0);

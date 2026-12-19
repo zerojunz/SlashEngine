@@ -208,18 +208,18 @@ Float3 resolve_pixel(const Frame& frame, const TaaUniforms& uniforms, int x, int
     Float3 color_input = frame.color(x, y);
     Float3 color_history = sample_catmull_rom_9(frame, uv_reprojected, resolution);
 
-    // get_closest_pixel_velocity_3x3: the motion of the neighbor of least depth. With reversed
-    // depth, that is the farthest.
-    float min_depth = 1.0F;
-    std::array<int, 2> min_pos{x, y};
+    // Departs from Godot's get_closest_pixel_velocity_3x3, which takes the least depth: under
+    // reversed depth (1 near, 0 far) that is the farthest, so this takes the greatest, the nearest.
+    float max_depth = 0.0F;
+    std::array<int, 2> max_pos{x, y};
     for (const auto& offset : kOffsets3x3) {
         const float depth = frame.depth(x + offset[0], y + offset[1]);
-        if (depth < min_depth) {
-            min_depth = depth;
-            min_pos = {x + offset[0], y + offset[1]};
+        if (depth > max_depth) {
+            max_depth = depth;
+            max_pos = {x + offset[0], y + offset[1]};
         }
     }
-    const Float2 velocity_closest = frame.velocity(min_pos[0], min_pos[1]);
+    const Float2 velocity_closest = frame.velocity(max_pos[0], max_pos[1]);
 
     // clip_history_3x3: variance clipping to the neighborhood, its box shrinking with motion.
     Float3 color_avg{0.0F, 0.0F, 0.0F};
