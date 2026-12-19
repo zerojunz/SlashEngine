@@ -23,6 +23,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
 #include <numbers>
@@ -203,6 +204,36 @@ TEST_CASE("primitive meshes have their corners, normals, texture coordinates and
     CHECK(torus.error().message ==
           "a TorusGeometry's inner_radius and outer_radius can't be the same");
     CHECK(scene3d::make_mesh(world::TorusGeometry{}).value().vertices.size() == 65 * 33);
+}
+
+TEST_CASE("make_mesh rejects zero-radius and zero-height primitives instead of dividing by zero") {
+    const auto sphere_zero_radius = scene3d::make_mesh(world::SphereGeometry{.radius = 0.0F});
+    REQUIRE_FALSE(sphere_zero_radius.ok());
+    CHECK(sphere_zero_radius.error().message.find("radius") != std::string::npos);
+
+    const auto sphere_zero_height = scene3d::make_mesh(world::SphereGeometry{.height = 0.0F});
+    REQUIRE_FALSE(sphere_zero_height.ok());
+    CHECK(sphere_zero_height.error().message.find("height") != std::string::npos);
+
+    const auto sphere_nan_radius = scene3d::make_mesh(
+        world::SphereGeometry{.radius = std::numeric_limits<float>::quiet_NaN()});
+    REQUIRE_FALSE(sphere_nan_radius.ok());
+    CHECK(sphere_nan_radius.error().message.find("radius") != std::string::npos);
+
+    const auto cylinder_zero_height = scene3d::make_mesh(world::CylinderGeometry{.height = 0.0F});
+    REQUIRE_FALSE(cylinder_zero_height.ok());
+    CHECK(cylinder_zero_height.error().message.find("height") != std::string::npos);
+
+    const auto capsule_zero_radius = scene3d::make_mesh(world::CapsuleGeometry{.radius = 0.0F});
+    REQUIRE_FALSE(capsule_zero_radius.ok());
+    CHECK(capsule_zero_radius.error().message.find("radius") != std::string::npos);
+
+    const auto capsule_zero_height = scene3d::make_mesh(world::CapsuleGeometry{.height = 0.0F});
+    REQUIRE_FALSE(capsule_zero_height.ok());
+    CHECK(capsule_zero_height.error().message.find("height") != std::string::npos);
+
+    const auto cone = scene3d::make_mesh(world::CylinderGeometry{.top_radius = 0.0F});
+    CHECK(cone.ok());
 }
 
 TEST_CASE("Transform3D trees place, hide and order entities") {
