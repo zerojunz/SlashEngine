@@ -27,10 +27,10 @@
 //            copies parts from extras, "remove" drops top-level parts, "count" sets a parameter
 //            from the number written before the word ("three shelves", "3 shelves").
 // A kind has at least one top-level part named "...-convcolonly", which is its collision
-// (apply_import_hints in model.hpp), and checks.max_triangles. A word that adds or removes parts
-// also swaps the collision for one that fits what is drawn. The points belong to the kind's whole
-// shape: a word that removes parts doesn't move them, so "top" of a chest with no lid is where the
-// lid's top would be.
+// (apply_import_hints in model.hpp), and checks.max_triangles. A word whose parts the base
+// collision no longer fits swaps it for one that does. The points belong to the kind's whole shape:
+// a word that removes parts doesn't move them, so "top" of a chest with no lid is where the lid's
+// top would be.
 namespace slash::scene3d {
 
 // A prop kind: its name ("crate", "lamp_post"), its group and the recipe as written, prop block

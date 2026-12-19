@@ -313,7 +313,7 @@ constexpr std::string_view kChest = R"json({
     {
       "material": "trim",
       "name": "lock",
-      "position": [0, "=height * 0.62", "=depth / 2 + 0.015"],
+      "position": [0, "=height * 0.62", "=depth / 2 + 0.005"],
       "shape": "box",
       "size": [0.08, 0.1, 0.02]
     },
@@ -831,10 +831,10 @@ constexpr std::string_view kChair = R"json({
           "count": 2,
           "position": ["=width - 0.05", 0, 0]
         },
-        "height": 0.2,
+        "height": "=min(seat + 0.2, height - 0.04) - 0.02 - seat",
         "material": "body",
         "name": "arm_posts",
-        "position": ["=-width / 2 + 0.025", "=seat + 0.1", "=depth * 0.3"],
+        "position": ["=-width / 2 + 0.025", "=seat + (min(seat + 0.2, height - 0.04) - 0.02 - seat) / 2", "=depth * 0.3"],
         "radius": 0.015,
         "shape": "cylinder",
         "sides": 6
@@ -846,7 +846,7 @@ constexpr std::string_view kChair = R"json({
         },
         "material": "body",
         "name": "armrests",
-        "position": ["=-width / 2 + 0.025", "=seat + 0.2", 0.02],
+        "position": ["=-width / 2 + 0.025", "=min(seat + 0.2, height - 0.04)", 0.02],
         "shape": "box",
         "size": [0.05, 0.04, "=depth * 0.8"]
       }
@@ -1418,11 +1418,11 @@ constexpr std::string_view kLantern = R"json({
       "sides": 10
     },
     {
-      "height": "=height + 0.12",
+      "height": "=height * 0.7 + 0.18",
       "material": "frame",
       "name": "collision-convcolonly",
-      "position": [0, "=height / 2 + 0.06", 0],
-      "radius": "=radius * 1.1",
+      "position": [0, "=(height * 0.7 + 0.18) / 2", 0],
+      "radius": "=radius * 1.3",
       "shape": "cylinder",
       "sides": 8
     }
@@ -1716,7 +1716,7 @@ constexpr std::string_view kRock = R"json({
       "sides": 8
     },
     {
-      "bevel": "=height * 0.15",
+      "bevel": "=min(height * 0.15, radius * 0.45)",
       "bevel_segments": 1,
       "height": "=height * 0.7",
       "material": "body",
@@ -1728,7 +1728,7 @@ constexpr std::string_view kRock = R"json({
       "sides": 6
     },
     {
-      "bevel": "=height * 0.15",
+      "bevel": "=min(height * 0.15, radius * 0.45)",
       "bevel_segments": 1,
       "height": "=height * 0.6",
       "material": "body",

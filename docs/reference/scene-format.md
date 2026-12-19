@@ -1413,7 +1413,7 @@ vary by and which words of a brief move it. The engine ships 16 (`slash::scene3d
 and nature (`rock`, `stump`). Each stands on y = 0 with its origin at the middle of its footprint, has
 the points `top` and `ground`, a `checks.max_triangles` budget and a top-level part whose name ends in
 `-convcolonly`, its collision (load_model turns it into the model's collision and leaves it undrawn).
-A word that adds or removes parts also swaps the collision for one that fits what is drawn: it
+A word whose parts the base collision no longer fits swaps it for one that does: it
 `remove`s `collision-convcolonly` and `add`s an extra named `collision_<what>-convcolonly` (an open
 chest's is as tall as its body, a hanging sign's are its post and its board), or only adds one where the
 base collision stays right (a lamp post's `double`). The points belong to the kind's whole shape, and a

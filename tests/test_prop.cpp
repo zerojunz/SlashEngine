@@ -496,6 +496,70 @@ TEST_CASE("every kind's collision holds what it draws, whatever words and seed m
     }
 }
 
+namespace {
+
+// The names of a kind's ranged parameters.
+std::vector<std::string> ranged_parameters(const scene3d::PropKind& kind) {
+    std::vector<std::string> names;
+    for (const auto& entry : kind.recipe.find("prop")->find("ranges")->as_object()) {
+        names.push_back(entry.first);
+    }
+    return names;
+}
+
+} // namespace
+
+TEST_CASE(
+    "every kind's collision fits and builds with its parameters at the ends of their ranges") {
+    // Each brief is the bare kind or one word alone. A kind with at most 6 ranged parameters is
+    // built at every corner of its ranges (a lean of 0 or 1 for each); a kind with more, with each
+    // parameter at each end and the rest at their defaults, and 32 seeded draws.
+    for (const scene3d::PropKind& kind : scene3d::builtin_prop_kinds()) {
+        CAPTURE(kind.name);
+        const std::vector<std::string> names = ranged_parameters(kind);
+        std::vector<std::string> briefs = words_of_kind(kind);
+        briefs.emplace_back("");
+        for (const std::string& brief : briefs) {
+            CAPTURE(brief);
+            const scene3d::PropWish base = scene3d::read_prop_brief(brief, kind);
+            const auto check = [&](const scene3d::PropWish& wish, std::uint64_t seed) {
+                auto recipe = scene3d::make_prop_recipe(kind, wish, seed);
+                REQUIRE_MESSAGE(recipe.ok(), (recipe.ok() ? "" : recipe.error().message));
+                REQUIRE_MESSAGE(
+                    scene3d::build_model_recipe(recipe.value()).ok(),
+                    (scene3d::build_model_recipe(recipe.value()).ok()
+                         ? ""
+                         : scene3d::build_model_recipe(recipe.value()).error().message));
+                check_collision_fits(recipe.value());
+            };
+            if (names.size() <= 6) {
+                for (std::uint32_t corner = 0; corner < (1U << names.size()); ++corner) {
+                    scene3d::PropWish wish = base;
+                    for (std::size_t i = 0; i < names.size(); ++i) {
+                        wish.leans[names[i]] = ((corner >> i) & 1U) != 0U ? 1.0F : 0.0F;
+                    }
+                    CAPTURE(corner);
+                    check(wish, 1);
+                }
+            } else {
+                for (const std::string& name : names) {
+                    for (const float lean : {0.0F, 1.0F}) {
+                        scene3d::PropWish wish = base;
+                        wish.leans[name] = lean;
+                        CAPTURE(name);
+                        CAPTURE(lean);
+                        check(wish, 1);
+                    }
+                }
+                for (std::uint64_t seed = 1; seed <= 32; ++seed) {
+                    CAPTURE(seed);
+                    check(base, seed);
+                }
+            }
+        }
+    }
+}
+
 TEST_CASE("a word that takes the lid or the handle off leaves collision that fits") {
     const auto collision_top = [](std::string_view name, std::string_view brief) {
         const scene3d::PropKind& kind = kind_named(name);
@@ -526,8 +590,8 @@ TEST_CASE("a word that takes the lid or the handle off leaves collision that fit
 }
 
 TEST_CASE("a combined brief keeps one collision or several that cover the drawing") {
-    // "no lid" with "iron bands"-like words never leaves two parts that overlap the same space
-    // twice: every collision part of the result is a named, fitted part of the recipe.
+    // A kind with every one of its words still has at least one collision part, and the model
+    // loads with collision (how well it fits is the test above's).
     for (const scene3d::PropKind& kind : scene3d::builtin_prop_kinds()) {
         CAPTURE(kind.name);
         std::string all;
