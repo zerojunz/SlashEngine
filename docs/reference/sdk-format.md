@@ -103,8 +103,8 @@ instead.
 | --- | --- | --- |
 | `include` | All | Header folders the game's code is compiled with |
 | `defines` | All | `NAME` or `NAME=value`; values may use `${KEY}` |
-| `libraries` | All | Static libraries, shared libraries and Windows import libraries (`.lib`) to link. Shared libraries ship where the loader finds them: beside a Linux game (found through `$ORIGIN`), in a Mac app's `Contents/Frameworks` (given an `@rpath` install name, rewriting every distinct non-`@rpath/` install name across all architectures of a universal binary and leaving `@rpath/` names alone), in an iOS app's `Frameworks` and in the APK's `lib/<abi>`. Linux and Android link them by file name, so a library without a SONAME still loads. A `.dll` here is an error: link its `.lib` and list the DLL in `files`. The web takes static libraries only, built with Emscripten |
-| `frameworks` | macOS, iOS | `.framework` or `.xcframework` folders; an `.xcframework`'s slice for the build is picked from its `Info.plist` by `SupportedPlatform`, `SupportedPlatformVariant` and, when present, `SupportedArchitectures` (universal Mac builds and the iOS Simulator need both `arm64` and `x86_64`). Dynamic ones are embedded in `Frameworks`, given an `@rpath` install name on macOS (for every architecture of a universal binary, leaving `@rpath/` names alone and resolving versioned framework symlinks), and signed before the app |
+| `libraries` | All | Static libraries, shared libraries and Windows import libraries (`.lib`) to link. Shared libraries ship where the loader finds them: beside a Linux game (found through `$ORIGIN`), in a Mac app's `Contents/Frameworks` (given an `@rpath` install name, which the app's executable is relinked to for every architecture of a universal binary; names already under `@rpath/` are left alone), in an iOS app's `Frameworks` and in the APK's `lib/<abi>`. Linux and Android link them by file name, so a library without a SONAME still loads. A `.dll` here is an error: link its `.lib` and list the DLL in `files`. The web takes static libraries only, built with Emscripten |
+| `frameworks` | macOS, iOS | `.framework` or `.xcframework` folders; an `.xcframework`'s slice for the build is picked from its `Info.plist` by `SupportedPlatform`, `SupportedPlatformVariant` and, when present, `SupportedArchitectures` (universal Mac builds and the iOS Simulator need both `arm64` and `x86_64`). Dynamic ones are embedded in `Frameworks`, given an `@rpath` install name on macOS as `libraries` are (set on the file a versioned framework's symlink points at), and signed before the app |
 | `system_libraries` | All | Libraries of the system or compiler, by name: `ws2_32`, `dl`, `c++` |
 | `system_frameworks` | macOS, iOS | Apple's frameworks by name: `StoreKit`, `GameKit` |
 | `link_options` | All | Linker options, such as `-ObjC` |
@@ -159,7 +159,9 @@ need, as Gradle resolves an app's dependencies, and pins each file in `sdk.lock.
 - `compile` and `runtime` dependencies are followed; `test`, `provided`, `system` and optional
   ones are not, and exclusions apply below the dependency that names them.
 - A range takes the newest release in it that a repository's `maven-metadata.xml` lists.
-- Where a module is asked for in several versions, the newest wins. Where a module is asked for with several classifiers (including classified and unclassified dependencies, root or transitive), each one is locked and fetched as its own artifact.
+- Where a module is asked for in several versions, the newest wins.
+- Where a module is asked for with several classifiers, or with and without one, each file is
+  locked and fetched as an artifact of its own.
 - A file's type is the one its dependency names, else its POM's `packaging`; a `.jar` and an
   `.aar` stand in for each other where a POM says the wrong one. BOMs and other `pom` modules
   bring their dependencies and no file.
