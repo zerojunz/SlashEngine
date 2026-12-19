@@ -1229,7 +1229,7 @@ TEST_CASE("prop.generate: a misspelt part field is named at its pointer with the
         "prop.generate", R"({"name": "Bad", "parts": [{"shape": "box", "sizee": [1, 1, 1]}]})");
     REQUIRE_FALSE(reply.ok);
     CHECK(reply.data["path"].as_string() == "/parts/0/sizee");
-    CHECK(reply.message.find("size") != std::string::npos);
+    CHECK(reply.message.find("did you mean \"size\"") != std::string::npos);
     CHECK(project.text("props/bad.model.json") == std::nullopt);
     CHECK(project.text("props/bad_x.standard_material.json") == std::nullopt);
 }
@@ -1412,6 +1412,98 @@ TEST_CASE("prop.generate: save_kind of a recipe saves its material files inline"
     CHECK(saved["materials"]["body"].is_object());
     CHECK(saved["materials"]["body"].find("format") == nullptr);
     CHECK(saved["materials"]["body"].find("albedo_color") != nullptr);
+}
+
+TEST_CASE(
+    "prop.generate: parts that only collide say they draw nothing, not that a subtraction did") {
+    Project project("prop_generate_collision_only");
+    command::Reply reply = project.call("prop.generate", R"({"name": "Ghost", "export": ["recipe"],
+        "parts": [{"name": "box-colonly", "shape": "box", "size": [1, 1, 1]}]})");
+    REQUIRE_FALSE(reply.ok);
+    CHECK(reply.data["path"].as_string() == "/parts");
+    CHECK(reply.message.find("draws nothing") != std::string::npos);
+    CHECK(reply.message.find("every part only collides") != std::string::npos);
+    CHECK(reply.message.find("subtracts") == std::string::npos);
+    CHECK(project.text("props/ghost.model.json") == std::nullopt);
+}
+
+TEST_CASE("prop.generate: a recipe keeps the brief and seed it was made with") {
+    constexpr std::string_view kPlain =
+        R"({"format": 1, "parts": [{"name": "b", "shape": "box", "size": [1, 1, 1]},
+            {"name": "c-colonly", "shape": "box", "size": [1, 1, 1]}]})";
+    Project project("prop_generate_recipe_keeps", {{"props/plain.model.json", kPlain}});
+    project.ok("prop.generate", kCrate);
+    for (const char* recipe : {"props/crate.model.json", "props/plain.model.json"}) {
+        for (const char* field : {"brief", "seed"}) {
+            json::Value request = json::Object{};
+            request["recipe"] = std::string(recipe);
+            request[field] = std::string(field) == "brief" ? json::Value("a red crate")
+                                                           : json::Value(std::int64_t{3});
+            command::Reply reply = project.session->call("prop.generate", request);
+            REQUIRE_FALSE(reply.ok);
+            CHECK_MESSAGE(reply.data["path"].as_string() == std::string("/") + field, recipe, " ",
+                          field);
+            CHECK(reply.message.find("keeps the brief and seed it was made with") !=
+                  std::string::npos);
+        }
+    }
+}
+
+TEST_CASE("prop.generate: a kind saved earlier in the batch is offered for a misspelt one") {
+    Project project("prop_generate_batch_typo");
+    command::Reply reply = project.call("batch", R"({"commands": [
+        {"command": "prop.generate", "params": {"name": "Plank", "save_kind": "plank_kind",
+            "parts": [{"name": "plank", "shape": "box", "size": [1, 0.1, 0.2],
+                       "position": [0, 0.05, 0]}], "export": ["recipe"]}},
+        {"command": "prop.generate", "params": {"name": "Plank Two", "kind": "plank_kynd",
+            "export": ["recipe"]}}]})");
+    REQUIRE_FALSE(reply.ok);
+    CHECK(reply.message.find("did you mean \"plank_kind\"") != std::string::npos);
+}
+
+TEST_CASE("prop.generate: a project kind on disk is offered for a misspelt one") {
+    Project project("prop_generate_disk_typo");
+    project.ok("prop.generate", R"({"name": "Plank", "save_kind": "plank_kind",
+        "parts": [{"name": "plank", "shape": "box", "size": [1, 0.1, 0.2]}],
+        "export": ["recipe"]})");
+    command::Reply reply =
+        project.call("prop.generate", R"({"name": "Two", "kind": "plank_kynd"})");
+    REQUIRE_FALSE(reply.ok);
+    CHECK(reply.data["path"].as_string() == "/kind");
+    CHECK(reply.message.find("did you mean \"plank_kind\"") != std::string::npos);
+}
+
+TEST_CASE("prop.generate: the shape limit reached at a later part is pointed at /parts") {
+    Project project("prop_generate_shape_limit_deep");
+    // Five parts of a thousand copies: the recipe's own error is at the part that crosses 4096
+    // (/parts/4), and the command points it at /parts as it does the one for 4097 parts.
+    json::Array parts;
+    for (int i = 0; i < 5; ++i) {
+        parts.push_back(parse(R"({"shape": "box", "size": [0.1, 0.1, 0.1],
+            "array": {"count": 1000, "position": [0.2, 0, 0]}})"));
+    }
+    json::Value request = json::Object{};
+    request["name"] = "Deep";
+    request["parts"] = std::move(parts);
+    command::Reply reply = project.session->call("prop.generate", request);
+    REQUIRE_FALSE(reply.ok);
+    CHECK(reply.data["path"].as_string() == "/parts");
+    CHECK(reply.message.find("makes more than 4096 shapes") != std::string::npos);
+    CHECK(project.text("props/deep.model.json") == std::nullopt);
+}
+
+TEST_CASE("prop.generate: a save_kind that parse_prop_kind refuses fails at /save_kind and "
+          "stages nothing") {
+    Project project("prop_generate_save_kind_refused");
+    // The kind's range rounds to 0.001 either way of 0.0001, so it is [0, 0] and misses the value.
+    command::Reply reply = project.call("prop.generate", R"({"name": "Odd", "save_kind": "odd",
+        "export": ["recipe"], "parameters": {"w": 0.0001},
+        "parts": [{"name": "plank", "shape": "box", "size": ["=w + 1", 0.1, 0.2]}]})");
+    REQUIRE_FALSE(reply.ok);
+    CHECK(reply.data["path"].as_string() == "/save_kind");
+    CHECK(reply.message.find("must be between low and high") != std::string::npos);
+    CHECK(project.text("props/odd.model.json") == std::nullopt);
+    CHECK(project.text("props/kinds/odd.model.json") == std::nullopt);
 }
 
 TEST_CASE("prop.generate: a project kind wins over a built-in one of the same name") {

@@ -1444,7 +1444,7 @@ word that removes parts doesn't move them: `top` of a chest with no lid is where
 | `extras` | Top-level parts a word's `add` puts in; `parse_prop_kind` checks each as a part of the recipe (an unknown parameter or material is refused at `/prop/extras/<name>/...`) |
 | `brief` | A recipe a kind or parts made: the brief it was read from (not a kind's field) |
 | `words` | Phrases a brief may use, in lowercase words with one space between them: `lean` puts parameters at a fraction (0 to 1) of their range, `add` copies parts from `extras`, `remove` drops top-level parts (and the points that sit on them), `count` sets a parameter from the number written before the phrase ("three shelves", "3 shelves") |
-| `kind`, `seed` | In a recipe a kind made: the kind's name and the seed it was drawn with. The only fields such a recipe keeps |
+| `kind`, `seed` | In a recipe a kind made: the kind's name and the seed it was drawn with (with `brief`, the only fields such a recipe keeps). A recipe made from parts keeps `seed` and `brief` too, since its brief-driven material files are made from both |
 
 A brief is read in lowercase words, splitting at anything that is not a letter or a digit
 (`slash::scene3d::read_prop_brief`). The kind's own phrases come first, longest first, then the
@@ -1472,7 +1472,7 @@ range are whole numbers, and is then drawn in [low, high]; otherwise it is a rea
 
 `prop_material(word, palette, seed)` (`slash/scene3d/prop.hpp`) writes the `.standard_material.json`
 document for a material word of those tables; a word in no table is plain `painted`, since a project
-kind's slot may hold any word. Albedo is linear RGB:
+kind's slot may hold any word. Albedo is sRGB in [0, 1], as `albedo_color` is, and so are the palette's colors:
 
 | Word | Albedo | Roughness | Metallic |
 | --- | --- | --- | --- |

@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +26,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -164,20 +166,31 @@ Board board_for(Session& session, std::string_view path) {
 
 // ---- kinds ----
 
-// The project's kinds, by name: the files of props/kinds/.
+// The kind a file of props/kinds/ is, if it is one.
+void add_kind_named(std::vector<std::string>& out, std::string_view path) {
+    if (path.starts_with(kKindFolder) && path.ends_with(kRecipeSuffix) &&
+        path.size() > kKindFolder.size() + kRecipeSuffix.size()) {
+        const std::string name(path.substr(kKindFolder.size(), path.size() - kKindFolder.size() -
+                                                                   kRecipeSuffix.size()));
+        if (is_file_word(name) && std::ranges::find(out, name) == out.end()) {
+            out.push_back(name);
+        }
+    }
+}
+
+// The project's kinds, by name: the files of props/kinds/ and those an earlier command of the
+// batch staged there.
 std::vector<std::string> project_kinds(Session& session) {
     std::vector<std::string> out;
-    auto listed = platform::list_files(session.options().project_root, [](std::string_view folder) {
-        return folder != "build/" && folder != "storyboard/";
-    });
-    if (!listed) {
-        return out;
-    }
-    for (const std::string& path : listed.value()) {
-        if (path.starts_with(kKindFolder) && path.ends_with(kRecipeSuffix)) {
-            out.push_back(path.substr(kKindFolder.size(),
-                                      path.size() - kKindFolder.size() - kRecipeSuffix.size()));
+    const std::string folder = session.options().project_root + "/" +
+                               std::string(kKindFolder.substr(0, kKindFolder.size() - 1));
+    if (auto listed = platform::list_folder(folder); listed) {
+        for (const platform::FolderListing::File& file : listed.value().files) {
+            add_kind_named(out, std::string(kKindFolder) + file.name);
         }
+    }
+    for (const auto& entry : session.staged_texts()) {
+        add_kind_named(out, entry.first);
     }
     return out;
 }
@@ -192,8 +205,8 @@ Result<scene3d::PropKind> find_kind(Session& session, const std::string& name) {
         if (!text) {
             return text.error();
         }
-        if (text.value()) {
-            auto doc = json::parse(*text.value());
+        if (const std::optional<std::string>& contents = text.value(); contents) {
+            auto doc = json::parse(*contents);
             if (!doc) {
                 return make_error(ErrorCode::InvalidArgument, path + ": " + doc.error().message);
             }
@@ -278,16 +291,17 @@ struct Pointer {
             if (at == own ||
                 (at.starts_with(own) && at.size() > own.size() && at[own.size()] == '/')) {
                 if (own == "/parts" && at.size() > own.size()) {
-                    const std::string index(at.substr(own.size() + 1));
-                    const std::size_t end = index.find('/');
-                    const std::string digits = index.substr(0, end);
-                    if (!digits.empty() &&
-                        std::ranges::all_of(digits,
-                                            [](unsigned char c) { return std::isdigit(c); }) &&
-                        std::stoull(digits) >= given_parts) {
+                    // The index the recipe's pointer names, if it is one.
+                    const std::string_view index = at.substr(own.size() + 1);
+                    std::size_t number = 0;
+                    const auto [end, error] =
+                        std::from_chars(index.data(), index.data() + index.size(), number);
+                    if (error == std::errc() && end != index.data() && number >= given_parts) {
                         break;
                     }
                 }
+                // recipe.cpp's own wording of the shape limit, which is the command's to point at
+                // /parts (a test pins it).
                 if (message.starts_with("makes more than ")) {
                     break;
                 }
@@ -342,6 +356,18 @@ std::optional<std::size_t> emptied_part(const json::Value& doc, const std::strin
     return std::nullopt;
 }
 
+// Whether every top-level part only collides, so the recipe draws nothing.
+bool only_collides(const json::Value& doc) {
+    const json::Value* parts = doc.find("parts");
+    if (parts == nullptr || !parts->is_array() || parts->as_array().empty()) {
+        return false;
+    }
+    return std::ranges::all_of(parts->as_array(), [](const json::Value& part) {
+        const json::Value* name = part.find("name");
+        return name != nullptr && name->is_string() && is_collision_name(name->as_string());
+    });
+}
+
 bool has_collision(const json::Value& doc) {
     const json::Value* parts = doc.find("parts");
     if (parts == nullptr || !parts->is_array()) {
@@ -355,12 +381,12 @@ bool has_collision(const json::Value& doc) {
 
 // A box fit to the model's bounds, as a part that collides only.
 json::Value collision_part(const scene3d::Bounds& bounds) {
-    constexpr float kThinnest = 0.001F;
+    constexpr auto kThinnest = static_cast<real_t>(0.001);
     const Vec3 size{std::max(bounds.max.x - bounds.min.x, kThinnest),
                     std::max(bounds.max.y - bounds.min.y, kThinnest),
                     std::max(bounds.max.z - bounds.min.z, kThinnest)};
-    const Vec3 centre{(bounds.min.x + bounds.max.x) / 2.0F, (bounds.min.y + bounds.max.y) / 2.0F,
-                      (bounds.min.z + bounds.max.z) / 2.0F};
+    const Vec3 centre{(bounds.min.x + bounds.max.x) / 2, (bounds.min.y + bounds.max.y) / 2,
+                      (bounds.min.z + bounds.max.z) / 2};
     json::Value part;
     part["name"] = std::string(kCollisionPart);
     part["shape"] = "box";
@@ -558,11 +584,11 @@ std::optional<Made> make_from_recipe(Session& session, const Plan& plan, const j
         // painted when that is gone.
         auto text = session.read_project_file(path);
         if (!text) {
-            failed = Reply::failure(text.error());
+            failed = param_error(text.error(), "/recipe");
             return std::nullopt;
         }
-        if (text.value()) {
-            made.materials.files[slot] = {path, *text.value()};
+        if (const std::optional<std::string>& contents = text.value(); contents) {
+            made.materials.files[slot] = {path, *contents};
             made.materials.refs[slot] = path;
             made.materials.words[slot] = "painted";
         } else {
@@ -749,13 +775,24 @@ Reply prop_generate(Session& session, const json::Value& params) {
         }
     }
     Plan plan;
-    plan.source = kind_param != nullptr    ? Source::Kind
-                  : parts_param != nullptr ? Source::Parts
-                                           : Source::Recipe;
+    plan.source = Source::Recipe;
+    if (kind_param != nullptr) {
+        plan.source = Source::Kind;
+    } else if (parts_param != nullptr) {
+        plan.source = Source::Parts;
+    }
     for (const std::string_view field : {"parameters", "materials", "points"}) {
         if (plan.source != Source::Parts && params.find(field) != nullptr) {
             return param_error(code::kInvalidParams, "/" + std::string(field),
                                std::string(field) + " go with parts");
+        }
+    }
+    if (plan.source == Source::Recipe) {
+        for (const std::string_view field : {"brief", "seed"}) {
+            if (params.find(field) != nullptr) {
+                return param_error(code::kInvalidParams, "/" + std::string(field),
+                                   "a recipe keeps the brief and seed it was made with");
+            }
         }
     }
     plan.brief = brief;
@@ -804,18 +841,17 @@ Reply prop_generate(Session& session, const json::Value& params) {
             return param_error(doc.error(), "/recipe");
         }
         saved = std::move(doc).value();
+        // The brief and seed it was made with; none when its prop block holds none.
+        plan.brief.clear();
+        plan.seed = 0;
         if (const json::Value* prop = saved->find("prop"); prop != nullptr) {
             if (const json::Value* seed = prop->find("seed"); seed != nullptr && seed->is_int()) {
                 plan.seed = static_cast<std::uint64_t>(seed->as_int());
             }
-            plan.brief.clear();
             if (const json::Value* from = prop->find("brief");
                 from != nullptr && from->is_string()) {
                 plan.brief = from->as_string();
             }
-        } else {
-            plan.brief.clear();
-            plan.seed = 0;
         }
     } else {
         const json::Value* name = params.find("name");
@@ -874,8 +910,13 @@ Reply prop_generate(Session& session, const json::Value& params) {
     if (!built) {
         return failed;
     }
-    if (built->summary.triangles == 0) {
+    const scene3d::ModelSummary summary = built->summary;
+    if (summary.triangles == 0) {
         if (plan.source == Source::Parts) {
+            if (only_collides(made->doc)) {
+                return param_error(code::kInvalidParams, "/parts",
+                                   "draws nothing: every part only collides");
+            }
             if (const auto part = emptied_part(made->doc, plan.recipe_path, read)) {
                 return param_error(code::kInvalidParams, "/parts/" + std::to_string(*part),
                                    "builds to nothing: what it subtracts leaves no surface");
@@ -884,7 +925,7 @@ Reply prop_generate(Session& session, const json::Value& params) {
         return pointer("", "the recipe builds to nothing");
     }
     if (plan.source == Source::Parts && !has_collision(made->doc)) {
-        made->doc["parts"].as_array().push_back(collision_part(built->summary.bounds));
+        made->doc["parts"].as_array().push_back(collision_part(summary.bounds));
         const Pointer collision{Source::Parts, given_parts};
         auto model = scene3d::load_model(json::write(made->doc), plan.recipe_path, read);
         if (!model) {
@@ -903,10 +944,9 @@ Reply prop_generate(Session& session, const json::Value& params) {
             most = limit->as_int();
         }
     }
-    if (most && static_cast<std::int64_t>(built->summary.triangles) > *most) {
-        return pointer("", "builds " + std::to_string(built->summary.triangles) +
-                               " triangles, over the " + std::to_string(*most) + " that " +
-                               budget_by + " allows");
+    if (most && static_cast<std::int64_t>(summary.triangles) > *most) {
+        return pointer("", "builds " + std::to_string(summary.triangles) + " triangles, over the " +
+                               std::to_string(*most) + " that " + budget_by + " allows");
     }
 
     // Every file's bytes, before any is staged.
@@ -917,8 +957,8 @@ Reply prop_generate(Session& session, const json::Value& params) {
         output.emplace_back(file.path, file.bytes);
     }
     if (const json::Value* save = params.find("save_kind"); save != nullptr) {
-        auto kind = saved_kind(save->as_string(), *made, made->doc, built->summary.triangles,
-                               plan.board, read);
+        auto kind =
+            saved_kind(save->as_string(), *made, made->doc, summary.triangles, plan.board, read);
         if (!kind) {
             return param_error(kind.error(), "/save_kind");
         }
@@ -946,10 +986,10 @@ Reply prop_generate(Session& session, const json::Value& params) {
     }
     result["understood"] = text_list(made->wish.understood);
     result["ignored"] = text_list(made->wish.ignored);
-    const scene3d::Bounds& box = built->summary.bounds;
-    result["size"] =
-        vector_value({box.max.x - box.min.x, box.max.y - box.min.y, box.max.z - box.min.z}, false);
-    result["triangles"] = static_cast<std::int64_t>(built->summary.triangles);
+    const scene3d::Bounds& box = summary.bounds;
+    result["size"] = vector_value(
+        to_float(Vec3{box.max.x - box.min.x, box.max.y - box.min.y, box.max.z - box.min.z}), false);
+    result["triangles"] = static_cast<std::int64_t>(summary.triangles);
     result["files"] = std::move(written);
     return Reply::success(std::move(result));
 }

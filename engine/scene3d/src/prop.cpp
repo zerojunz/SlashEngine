@@ -854,7 +854,7 @@ Result<json::Value> make_prop_recipe(const PropKind& kind, const PropWish& wish,
 
 namespace {
 
-// What a material word looks like: linear albedo, roughness and metallic.
+// What a material word looks like: sRGB albedo (as albedo_color), roughness and metallic.
 struct Look {
     std::array<double, 3> albedo;
     double roughness;

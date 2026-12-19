@@ -1425,7 +1425,7 @@ giving `old_lantern`; a name with none fails at `/name`). Give exactly one of:
   `-convcolonly`.
 - `recipe`: a prop recipe made before. It stays as it is, and the material files it names under
   its own name are made again from the `prop` block it was written with (`kind`, `seed` and
-  `brief`). `name` and `out` may be left out, and stand for the file's name and folder; if given
+  `brief`), so a `brief` or `seed` given with it fails at `/brief` or `/seed`. `name` and `out` may be left out, and stand for the file's name and folder; if given
   they must match, or fail at `/name` or `/out`.
 
 A `brief` (`"a tall weathered oak crate with iron bands"`) moves the kind's parameters, parts and
@@ -1433,7 +1433,7 @@ material words, as the [prop kinds](scene-format.md#prop-kinds) page says; with 
 the material, color and condition words (a size word is `ignored`), and a color or material word
 with no slot after it applies to the first material by name. A material the brief names is written
 as `prop_material` makes it; any other of `parts` is written as given (a material given as a path
-is kept as that path). A brief with none of `kind`, `parts` and `recipe` fails: "a brief alone
+is kept as that path, and one that `extends` another stays inline in the recipe and gets no file). A brief with none of `kind`, `parts` and `recipe` fails: "a brief alone
 needs a kind, parts, or ai.recipe or ai.model". The palette of the storyboard's `palette/` entries
 whose links cover the recipe's path moves the colors, and the first triangle `budget` entry
 covering it, else the recipe's `checks.max_triangles`, is the most it may build. `seed` (default 0,
@@ -1453,8 +1453,8 @@ Returns `recipe`, `kind` (when it has one), `understood` and `ignored` (the brie
 (the model's bounds, `[x, y, z]`), `triangles` and `files`, each `{path, bytes, hash}`. Errors
 point into the params: a `parts` error at the recipe's pointer (`/parts/0/sizee`, with the closest
 field named; `/parameters/...`, `/materials/...`, `/points/...`), more than 4096 shapes, a recipe
-that builds to nothing and one over its triangle budget at `/parts` (at the part that subtracts too
-much, when it can be named), the same for a `kind` at `/kind` and a `recipe` at `/recipe`, each
+that builds to nothing (parts that only collide say so) and one over its triangle budget at
+`/parts` (at the part that subtracts too much, when it can be named), the same for a `kind` at `/kind` and a `recipe` at `/recipe`, each
 message starting with the recipe's own pointer. A failure writes nothing; every file is staged
 with its undo, so one `undo` puts each back or removes it, and `dry_run` lists them. Needs:
 `read`, `edit`, `filesystem`.

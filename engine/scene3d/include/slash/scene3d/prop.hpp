@@ -107,7 +107,10 @@ struct PropWish {
 // scaled by up to 4% either way from splitmix64 seeded with the hash of the word xor seed *
 // 0x9e3779b97f4a7c15, rounded to 0.001. When the palette has a color within an Oklab difference of
 // 0.12 (world::color_difference, which counts that times 100) of the albedo, the nearest such color
-// replaces it. Fields equal to their defaults (metallic 0, roughness 1) are left out.
+// replaces it. The palette's colors are sRGB in [0, 1], the space albedo_color is written in (the
+// table's albedos are too, and a palette color is written as it is); world::oklab, which
+// measures the difference, linearises its input. Fields equal to their defaults (metallic 0,
+// roughness 1) are left out.
 [[nodiscard]] json::Value prop_material(std::string_view material_word,
                                         std::span<const Vec4> palette, std::uint64_t seed);
 

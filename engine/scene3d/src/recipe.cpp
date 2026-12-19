@@ -319,13 +319,14 @@ json::Value prop_schema() {
     prop["type"] = "object";
     prop["additionalProperties"] = false;
     prop["description"] =
-        "A prop kind's words and ranges, or in a recipe a kind made, the kind and seed it came "
-        "from. Building the model ignores it.";
+        "A prop kind's words and ranges, or in a recipe prop.generate made, the kind, seed and "
+        "brief it came from. Building the model ignores it.";
     json::Value& properties = prop["properties"];
     properties["kind"] = text("A recipe a kind made: the kind's name.");
     properties["seed"]["type"] = "integer";
     properties["seed"]["minimum"] = 0;
-    properties["seed"]["description"] = "A recipe a kind made: the seed its parameters came from.";
+    properties["seed"]["description"] =
+        "A recipe prop.generate made: the seed its parameters and materials came from.";
     properties["brief"] = text("A recipe a kind or parts made: the brief it was read from.");
     properties["group"] = text("A kind: its group, such as containers or furniture.");
     properties["primary"] =
