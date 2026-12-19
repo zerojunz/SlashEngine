@@ -29,14 +29,11 @@ PathD path_of(const std::vector<Vec2>& outline) {
     return path;
 }
 
-// A polygon tree's outlines and holes as polypartition takes them: outlines counterclockwise, holes
-// clockwise.
 void add_polytree_items(std::list<TPPLPoly>& polygons, const Clipper2Lib::PolyPathD& item) {
     TPPLPoly polygon;
     polygon.Init(static_cast<long>(item.Polygon().size()));
     int j = 0;
     for (const Clipper2Lib::PointD& point : item.Polygon()) {
-        // Through float, as the points are floats.
         polygon[j].x = static_cast<float>(point.x);
         polygon[j].y = static_cast<float>(point.y);
         ++j;
@@ -58,7 +55,7 @@ Clipper2Lib::RectD rect_of(Vec2 position, Vec2 size, Vec2 offset, double border)
             position.x + size.x + offset.x - border, position.y + size.y + offset.y - border};
 }
 
-} // namespace
+}
 
 Result<NavigationPolygon> bake(const NavigationPolygon& settings,
                                const SourceGeometry2D& geometry) {
@@ -77,7 +74,6 @@ Result<NavigationPolygon> bake(const NavigationPolygon& settings,
     for (const std::vector<Vec2>& outline : geometry.traversable_outlines) {
         traversable.push_back(path_of(outline));
     }
-    // Projected obstructions that don't carve go with the others, turned counterclockwise.
     const auto projected = [&](bool carve) {
         PathsD paths;
         for (const SourceGeometry2D::Obstruction& obstruction : geometry.projected_obstructions) {
@@ -100,7 +96,6 @@ Result<NavigationPolygon> bake(const NavigationPolygon& settings,
 
     const bool has_rect = settings.baking_rect_size.x > 0.0F && settings.baking_rect_size.y > 0.0F;
     if (has_rect) {
-        // The clip to the rect has its corners cut to whole pixels.
         const Vec2 offset = settings.baking_rect_offset;
         const Vec2 position = settings.baking_rect_position;
         const Vec2 size = settings.baking_rect_size;
@@ -112,8 +107,6 @@ Result<NavigationPolygon> bake(const NavigationPolygon& settings,
         obstructions = Clipper2Lib::RectClip(rect, obstructions);
     }
 
-    // Merge the traversable outlines, then the obstructions, which have no holes since they are
-    // solid, and take one from the other.
     const PathsD no_clips;
     using Clipper2Lib::FillRule;
     traversable = Clipper2Lib::Union(traversable, no_clips, FillRule::NonZero);
@@ -124,7 +117,6 @@ Result<NavigationPolygon> bake(const NavigationPolygon& settings,
             Clipper2Lib::InflatePaths(solution, -settings.agent_radius,
                                       Clipper2Lib::JoinType::Miter, Clipper2Lib::EndType::Polygon);
     }
-    // Carving obstructions are taken out as they are, after the agent radius.
     if (const PathsD carved = projected(true); !carved.empty()) {
         solution = Clipper2Lib::Difference(solution, carved, FillRule::NonZero);
     }
@@ -158,7 +150,6 @@ Result<NavigationPolygon> bake(const NavigationPolygon& settings,
         return Error{ErrorCode::InvalidArgument, "the outlines could not be split into triangles"};
     }
 
-    // Each point once, in the order they first come.
     std::map<std::pair<float, float>, int> points;
     for (TPPLPoly& polygon : out_polygons) {
         std::vector<int>& indices = out.polygons.emplace_back();
@@ -176,4 +167,4 @@ Result<NavigationPolygon> bake(const NavigationPolygon& settings,
     return out;
 }
 
-} // namespace slash::navigation
+}

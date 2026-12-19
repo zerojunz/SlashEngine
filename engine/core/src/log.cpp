@@ -13,7 +13,6 @@
 namespace slash::log {
 namespace {
 
-// Logs go to stderr, or to logcat on Android, where apps have no stderr to read.
 void default_sink([[maybe_unused]] Level level, std::string_view line) {
 #ifdef __ANDROID__
     int priority = ANDROID_LOG_INFO;
@@ -59,7 +58,7 @@ void append_value(std::string& out, const Field::Value& value) {
         out += std::to_string(*integer);
     } else if (const auto* real = std::get_if<double>(&value)) {
         if (!std::isfinite(*real)) {
-            out += "null"; // JSON has no NaN or infinity
+            out += "null";
             return;
         }
         char buffer[32];
@@ -70,7 +69,7 @@ void append_value(std::string& out, const Field::Value& value) {
     }
 }
 
-} // namespace
+}
 
 std::string_view to_string(Level level) noexcept {
     switch (level) {
@@ -179,4 +178,4 @@ void write(Level level, std::string_view message, std::initializer_list<Field> f
     state().sink(level, line);
 }
 
-} // namespace slash::log
+}

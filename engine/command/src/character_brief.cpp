@@ -14,7 +14,6 @@
 #include <utility>
 #include <vector>
 
-// Built with -ffp-contract=off, so a brief's colors are the same everywhere.
 namespace slash::command {
 namespace {
 
@@ -23,7 +22,6 @@ struct Number {
     float value;
 };
 
-// How tall and how heavy a word leans a character, 0 to 1 over the allowed range.
 constexpr std::array<Number, 14> kHeights{{{"towering", 1.0F},
                                            {"giant", 1.0F},
                                            {"tall", 0.85F},
@@ -62,7 +60,6 @@ struct Named {
     std::string_view value;
 };
 
-// Garment kinds (world::garment_kinds) by the words that name them.
 constexpr std::array<Named, 41> kGarments{
     {{"shirt", "shirt"},       {"blouse", "shirt"},    {"tunic", "shirt"},   {"jacket", "jacket"},
      {"jerkin", "jacket"},     {"vest", "jacket"},     {"coat", "coat"},     {"overcoat", "coat"},
@@ -96,7 +93,6 @@ constexpr std::array<ColorWord, 25> kColors{
      {"gray", {0.5F, 0.5F, 0.52F, 1.0F}},     {"silver", {0.75F, 0.77F, 0.8F, 1.0F}},
      {"bronze", {0.65F, 0.42F, 0.2F, 1.0F}}}};
 
-// A word before a color that darkens or lightens it: its mix toward black (negative) or white.
 constexpr std::array<Number, 5> kShades{
     {{"dark", -0.45F}, {"light", 0.45F}, {"pale", 0.6F}, {"bright", 0.0F}, {"deep", -0.3F}}};
 
@@ -119,8 +115,6 @@ std::optional<std::string_view> garment_of(std::string_view word) {
     return std::nullopt;
 }
 
-// A word that names a part of a person: what the word before it is then about ("short beard",
-// "blue eyes", "broad nose"), and not the person's height or clothes.
 bool is_body_part(std::string_view word) {
     static constexpr std::array<std::string_view, 12> kParts{
         "hair",  "beard",   "skin",      "mustache", "moustache", "eyebrows",
@@ -133,15 +127,11 @@ enum class Kind : std::uint8_t { Other, Height, Build, Garment, Color, Shade };
 struct Token {
     Kind kind = Kind::Other;
     float number = 0.0F;
-    std::string_view kind_name; // a garment's kind
+    std::string_view kind_name;
     Vec4 color;
-    // A height or build word that is about a face feature or a mark that follows: the face
-    // reader gets it, and it counts as understood if the face reader took no phrase from it.
     bool about_face = false;
 };
 
-// Hair and skin tones the color table has no entry for: colors in front of a feature, as the
-// others are.
 bool is_tone_word(std::string_view word) {
     static constexpr std::array<std::string_view, 8> kTones{
         "blond", "blonde", "auburn", "ginger", "raven", "chestnut", "platinum", "hazel"};
@@ -157,12 +147,8 @@ std::optional<Vec4> color_of(std::string_view word) {
     return std::nullopt;
 }
 
-// What each word is to this reader.
 std::vector<Token> classify(const std::vector<std::string>& words) {
     std::vector<Token> tokens(words.size());
-    // Whether the word at i is about a face feature or a mark noun that follows it, past the
-    // colors and shades between ("short grey hair", "a small scar"). A mark's adjective
-    // ("scarred") is the person's, so "a tall scarred veteran" is tall.
     const auto blocked = [&](std::size_t i) {
         std::size_t next = i + 1;
         while (next < words.size() && (color_of(words[next]) || number_of(kShades, words[next]) ||
@@ -207,8 +193,6 @@ Vec4 shaded(Vec4 color, float shade) {
             static_cast<float>(rounded(mix(color.z))), color.w};
 }
 
-// An entry of the face reader's lists as the brief's word it starts at, searching on from where
-// the last one was found.
 std::size_t position_of(const std::string& entry, const std::vector<std::size_t>& face_positions,
                         const std::vector<std::string>& face_words, std::size_t& cursor) {
     const std::string first = entry.substr(0, entry.find(' '));
@@ -221,16 +205,14 @@ std::size_t position_of(const std::string& entry, const std::vector<std::size_t>
     return face_positions.empty() ? 0 : face_positions.back() + 1;
 }
 
-} // namespace
+}
 
 CharacterWish read_character_brief(std::string_view brief) {
     CharacterWish wish;
     const std::vector<std::string> words = brief_words(brief);
     const std::vector<Token> tokens = classify(words);
-    // The words this reader doesn't take, for the face reader, and where each was.
     std::vector<std::string> face_words;
     std::vector<std::size_t> face_positions;
-    // Understood words with their place in the brief.
     std::vector<std::pair<std::size_t, std::string>> understood;
     const auto understand = [&](std::size_t at) {
         const bool seen = std::ranges::any_of(
@@ -240,7 +222,7 @@ CharacterWish read_character_brief(std::string_view brief) {
         }
     };
     std::optional<float> shade;
-    std::vector<Vec4> pending; // color words with only filler and colors since
+    std::vector<Vec4> pending;
     const auto drop_pending = [&] {
         wish.colors.insert(wish.colors.end(), pending.begin(), pending.end());
         pending.clear();
@@ -284,8 +266,6 @@ CharacterWish read_character_brief(std::string_view brief) {
             break;
         case Kind::Other:
             if (is_face_filler_word(words[i]) && !is_face_feature_word(words[i])) {
-                // Filler keeps a color waiting for its garment, and goes on to the face reader
-                // between the words it may modify.
                 face_words.push_back(words[i]);
                 face_positions.push_back(i);
                 continue;
@@ -310,7 +290,7 @@ CharacterWish read_character_brief(std::string_view brief) {
     const Wish& face = wish.face;
     wish.face_understood = !face.understood.empty();
     std::size_t cursor = 0;
-    std::vector<std::size_t> taken; // the brief's words the face reader's entries start at
+    std::vector<std::size_t> taken;
     for (const std::string& entry : face.understood) {
         const std::size_t at = position_of(entry, face_positions, face_words, cursor);
         taken.push_back(at);
@@ -320,8 +300,6 @@ CharacterWish read_character_brief(std::string_view brief) {
             understood.emplace_back(at, entry);
         }
     }
-    // "short grey hair", "a small scar": a height or build word about the face is a word read,
-    // even though the face reader makes nothing of it alone.
     for (std::size_t i = 0; i < words.size(); ++i) {
         if (tokens[i].about_face && std::ranges::find(taken, i) == taken.end()) {
             understand(i);
@@ -333,8 +311,6 @@ CharacterWish read_character_brief(std::string_view brief) {
         wish.understood.push_back(std::move(text));
     }
     for (const std::string& entry : face.ignored) {
-        // A word one reader understood (the first "red" of "a red coat and red eyes") isn't
-        // ignored by the other.
         if (std::ranges::find(wish.ignored, entry) == wish.ignored.end() &&
             std::ranges::find(wish.understood, entry) == wish.understood.end()) {
             wish.ignored.push_back(entry);
@@ -343,4 +319,4 @@ CharacterWish read_character_brief(std::string_view brief) {
     return wish;
 }
 
-} // namespace slash::command
+}

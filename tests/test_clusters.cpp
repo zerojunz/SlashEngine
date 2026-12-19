@@ -28,7 +28,6 @@ using Float3 = std::array<float, 3>;
 
 namespace {
 
-// Whether light (its index in the clusters) may reach tile (x, y), and the slice range there.
 bool reaches(const render::detail::LightClusters& clusters, std::uint32_t x, std::uint32_t y,
              std::uint32_t light) {
     const std::size_t cell = ((std::size_t{y} * clusters.tiles_across) + x) *
@@ -42,7 +41,6 @@ std::uint32_t slice_range(const render::detail::LightClusters& clusters, std::ui
     return clusters.cells.at(cell + clusters.words + slice);
 }
 
-// A floor of side 10 around the origin, facing up, its corners clockwise from above.
 std::vector<Vertex3D> floor_vertices() {
     const auto corner = [](float x, float z) {
         return Vertex3D{.position = {x, 0.0F, z},
@@ -57,8 +55,6 @@ std::vector<Vertex3D> floor_vertices() {
 constexpr std::uint32_t kSize = 128;
 constexpr int kGrid = 10;
 
-// The floor seen from above with a dim sun and a grid of 100 small lamps, one per square of the
-// floor, each a color of its own: more than Compatibility's 64.
 render::Scene3D lamp_grid(RenderMethod method) {
     render::Scene3D scene;
     scene.method = method;
@@ -82,7 +78,6 @@ render::Scene3D lamp_grid(RenderMethod method) {
     return scene;
 }
 
-// The pixel the point of the floor under lamp i (from 0) is drawn at.
 std::array<std::uint32_t, 2> under_lamp(const render::Scene3D& scene, int i) {
     const Float3 floor{-4.5F + static_cast<float>(i % kGrid), 0.0F,
                        -4.5F + static_cast<float>(i / kGrid)};
@@ -120,13 +115,11 @@ Image draw(RenderDevice& device, const render::Scene3D& scene) {
     return image.value();
 }
 
-// The sum of a pixel's color channels.
 int brightness(const Image& image, std::array<std::uint32_t, 2> at) {
     const std::size_t i = ((std::size_t{at[1]} * image.width) + at[0]) * 4;
     return image.pixels.at(i) + image.pixels.at(i + 1) + image.pixels.at(i + 2);
 }
 
-// How many pixels differ by more than 2 in a channel, and the most any does.
 std::pair<int, int> differences(const Image& a, const Image& b) {
     REQUIRE(a.pixels.size() == b.pixels.size());
     int differing = 0;
@@ -142,7 +135,7 @@ std::pair<int, int> differences(const Image& a, const Image& b) {
     return {differing, worst};
 }
 
-} // namespace
+}
 
 TEST_CASE("clusters hold each light in the tiles and depth slices its range reaches") {
     render::Scene3D scene;
@@ -150,11 +143,8 @@ TEST_CASE("clusters hold each light in the tiles and depth slices its range reac
     scene.projection = render::perspective(90.0F, 1.0F, 0.1F, 100.0F);
     scene.lights = {
         {.type = LightType::Directional},
-        // Ahead, 10 away: the four tiles around the middle, 3.125 units of depth a slice.
         {.type = LightType::Omni, .position = {0.0F, 0.0F, -10.0F}, .range = 1.0F},
-        // Behind the camera: nowhere.
         {.type = LightType::Omni, .position = {0.0F, 0.0F, 5.0F}, .range = 1.0F},
-        // Around the camera's eye: every tile.
         {.type = LightType::Spot, .position = {0.0F, 0.0F, -0.5F}, .range = 2.0F},
     };
     const render::detail::LightClusters clusters = render::detail::build_clusters(scene, 128, 128);
@@ -165,7 +155,6 @@ TEST_CASE("clusters hold each light in the tiles and depth slices its range reac
     CHECK(clusters.uniform()[0] == 4.0F);
     CHECK(clusters.uniform()[1] == 1.0F);
     CHECK(clusters.uniform()[2] == clusters.slices_per_depth);
-    // Only the omni and spot lights, nearest first.
     REQUIRE(clusters.lights.size() == 3);
     CHECK(clusters.lights[0].position[2] == 5.0F);
     CHECK(clusters.lights[1].position[2] == -0.5F);
@@ -179,8 +168,6 @@ TEST_CASE("clusters hold each light in the tiles and depth slices its range reac
             CHECK(reaches(clusters, x, y, 2) == (x >= 1 && x <= 2 && y >= 1 && y <= 2));
         }
     }
-    // The spot light reaches from the eye to slice 0; the omni light from 8.999 to 11.001,
-    // slices 2 and 3. Each slice holds the range of lights from its first to one past its last.
     CHECK(slice_range(clusters, 1, 1, 0) == (1U | (2U << 16U)));
     CHECK(slice_range(clusters, 1, 1, 1) == 0);
     CHECK(slice_range(clusters, 1, 1, 2) == (2U | (3U << 16U)));
@@ -188,8 +175,6 @@ TEST_CASE("clusters hold each light in the tiles and depth slices its range reac
     CHECK(slice_range(clusters, 1, 1, 4) == 0);
     CHECK(slice_range(clusters, 0, 0, 2) == 0);
 
-    // Compatibility puts every light in the uniforms, the clustered renderer
-    // only the directional ones.
     CHECK(render::detail::mesh_scene_uniforms(scene).camera[3] == 1.0F);
     scene.method = RenderMethod::Compatibility;
     CHECK(render::detail::mesh_scene_uniforms(scene).camera[3] == 4.0F);
@@ -205,7 +190,6 @@ TEST_CASE("the clustered renderer lights every pixel as the compatibility render
     const auto [differing, worst] =
         differences(draw(*device, forward), draw(*device, compatibility));
     CAPTURE(worst);
-    // Only the order the lights are added in differs.
     CHECK(differing == 0);
     CHECK(worst <= 1);
 }
@@ -218,11 +202,9 @@ TEST_CASE("the clustered renderer draws every lamp; the compatibility renderer a
     const auto software = render::create_software_device();
     const Image all = draw(*software, forward);
     const Image first = draw(*software, compatibility);
-    // The scene's 64 lights are the sun and the first 63 lamps.
     const std::array<std::uint32_t, 2> lit = under_lamp(forward, 62);
     const std::array<std::uint32_t, 2> unlit = under_lamp(forward, 63);
     const std::array<std::uint32_t, 2> last = under_lamp(forward, 99);
-    // Without its lamp, a square of the floor has only the sun and the ambient light.
     const int dark = brightness(first, unlit);
     const auto near_dark = [&](int value) { return std::abs(value - dark) <= 6; };
     CHECK(brightness(all, lit) > dark + 100);

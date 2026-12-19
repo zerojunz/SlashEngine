@@ -1,5 +1,3 @@
-// Hair and fur over a model's skin, as Unreal's Groom: grooms grown over a model's section,
-// guide strands carried by its skin, and strands, cards and shells made into triangles.
 #include "slash/scene3d/hair.hpp"
 
 #include "small_helpers.hpp"
@@ -47,7 +45,6 @@ Vec4 times(Vec4 a, Vec4 b) {
     return {a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w};
 }
 
-// A blend of transforms, weight by weight, as linear blend skinning blends joints.
 world::Affine3D blend(std::span<const std::pair<std::uint32_t, float>> weights,
                       std::span<const world::Affine3D> moves) {
     world::Affine3D out{.x = {}, .y = {}, .z = {}, .origin = {}};
@@ -66,7 +63,6 @@ world::Affine3D blend(std::span<const std::pair<std::uint32_t, float>> weights,
     return total > 0.0F ? out : world::Affine3D{};
 }
 
-// How each of the section's joints has moved from rest, in the model's space.
 std::vector<world::Affine3D> joint_moves(const world::World& world, const world::Tree3D& tree,
                                          entt::entity entity, const ClothSection& section) {
     const std::vector<world::Affine3D> now = cloth_joints(world, tree, entity, section);
@@ -77,7 +73,6 @@ std::vector<world::Affine3D> joint_moves(const world::World& world, const world:
     return out;
 }
 
-// A point in a triangle from two numbers in [0, 1), spread evenly over it.
 Vec3 bary_of(float r1, float r2) {
     const float s = std::sqrt(r1);
     return {1.0F - s, s * (1.0F - r2), s * r2};
@@ -106,7 +101,6 @@ HairRoot root_at(const ClothSection& section, std::uint32_t triangle, Vec3 bary)
     const Vec3 face = cross(section.positions[corners[1]] - section.positions[corners[0]],
                             section.positions[corners[2]] - section.positions[corners[0]]);
     root.normal = normalized(normal, normalized(face, {0.0F, 1.0F, 0.0F}));
-    // The four heaviest joints, adding up to 1.
     std::vector<std::pair<float, std::uint32_t>> order;
     order.reserve(joints.size());
     for (const auto& [joint, weight] : joints) {
@@ -165,8 +159,6 @@ Result<Loaded> groom_of(const world::World& world, const world::Hair3D& hair) {
     return Loaded{.groom = loaded.value().groom, .version = loaded.value().version};
 }
 
-// The groomed points of a guide from its root, as 2D hair grows them: out along the normal,
-// turning toward comb by the tip as lift lets it.
 void groom_points(const world::Groom& groom, const HairRoot& root, real_t size,
                   std::vector<Vec3>& out) {
     const int segments = std::clamp(groom.segments, 1, 32);
@@ -187,7 +179,7 @@ void groom_points(const world::Groom& groom, const HairRoot& root, real_t size,
     }
 }
 
-} // namespace
+}
 
 std::string hair_key(const world::World& world, entt::entity entity) {
     const auto* hair = world.ecs().try_get<const world::Hair3D>(entity);
@@ -252,7 +244,6 @@ Result<std::shared_ptr<const HairGrowth3D>> grow(const world::World& world, entt
     growth->key = hair_key(world, entity);
     growth->points = std::clamp(groom.segments, 1, 32) + 1;
     const ClothSection& s = *growth->section;
-    // Each triangle's area at rest, added up, to pick triangles by area.
     std::vector<real_t> running;
     for (std::size_t t = 0; t + 2 < s.indices.size(); t += 3) {
         const Vec3 a = s.positions[s.indices[t]];
@@ -271,7 +262,6 @@ Result<std::shared_ptr<const HairGrowth3D>> grow(const world::World& world, entt
             found - running.begin(), static_cast<std::ptrdiff_t>(running.size()) - 1));
         return static_cast<std::uint32_t>(index * 3);
     };
-    // Guides, spread over the surface by area, each where hair grows (red of the length map).
     const int guides = std::clamp(groom.guides, 1, 1024);
     std::vector<float> guide_sizes;
     for (int g = 0; g < guides; ++g) {
@@ -307,7 +297,6 @@ Result<std::shared_ptr<const HairGrowth3D>> grow(const world::World& world, entt
         }
         return best;
     };
-    // The strands drawn.
     const auto wanted = static_cast<std::size_t>(std::clamp<real_t>(
         std::round(groom.density * growth->area), 0.0F, static_cast<float>(groom.max_strands)));
     for (std::size_t i = 0; i < wanted; ++i) {
@@ -350,7 +339,7 @@ Result<std::shared_ptr<const HairGrowth3D>> grow(const world::World& world, entt
     return std::shared_ptr<const HairGrowth3D>(std::move(growth));
 }
 
-} // namespace
+}
 
 Result<std::shared_ptr<const HairGrowth3D>> hair_growth(const world::World& world,
                                                         entt::entity entity) {
@@ -403,7 +392,6 @@ void hair_ribbons(const HairGrowth3D& growth, std::span<const Vec3> guides,
     }
     const bool cards = groom.render == "cards";
     std::vector<Vec3> points;
-    // A ribbon along points, width across at each, facing toward face (or eye when face is null).
     const auto ribbon = [&](std::span<const Vec3> along, const Vec3* face, Vec4 tint) {
         const auto base = static_cast<std::uint32_t>(vertices.size());
         const std::size_t count = along.size();
@@ -419,7 +407,6 @@ void hair_ribbons(const HairGrowth3D& growth, std::span<const Vec3> guides,
             }
             const real_t width =
                 cards ? groom.card_width : groom.width + ((groom.tip_width - groom.width) * t);
-            // Facing out: across the ribbon, then back along it.
             Vec3 normal = normalized(cross(across, way), toward);
             if (dot(normal, toward) < 0.0F) {
                 normal = normal * -1.0F;
@@ -512,9 +499,7 @@ render::Image hair_shell_image() {
             const float u = world::hair_unit(hash);
             const std::size_t at = ((static_cast<std::size_t>(y) * kSize) + x) * 4;
             image.pixels[at + 3] =
-                u < 0.55F
-                    ? static_cast<std::uint8_t>(40 + (world::hair_hash(hash) % 216U)) // its height
-                    : 0;
+                u < 0.55F ? static_cast<std::uint8_t>(40 + (world::hair_hash(hash) % 216U)) : 0;
         }
     }
     return image;
@@ -540,4 +525,4 @@ std::vector<Problem> check_hair(const world::World& world) {
     return problems;
 }
 
-} // namespace slash::scene3d
+}

@@ -1,5 +1,3 @@
-// Compressed texture formats: names, decoding BC7 and ASTC 4x4 blocks as GPUs decode them, and
-// KTX2 files, Khronos' container for textures in the formats GPUs take.
 
 #include "checks.hpp"
 
@@ -23,25 +21,21 @@
 namespace slash::render {
 namespace {
 
-constexpr std::uint32_t kBlock = 4;      // texels on each side of a block
-constexpr std::size_t kBlockTexels = 16; // texels a block holds
-constexpr std::size_t kBlockBytes = 16;  // bytes a block takes in BC7 and ASTC 4x4
-constexpr std::size_t kTexelBytes = 4;   // bytes an RGBA8 texel takes
+constexpr std::uint32_t kBlock = 4;
+constexpr std::size_t kBlockTexels = 16;
+constexpr std::size_t kBlockBytes = 16;
+constexpr std::size_t kTexelBytes = 4;
 
-// KTX2's identifier, then its header and index: the Vulkan format, sizes, counts, the
-// supercompression scheme and where the data format descriptor and key/value data are.
 constexpr std::array<std::uint8_t, 12> kKtx2Identifier{0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32,
                                                        0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A};
 constexpr std::size_t kKtx2HeaderBytes = 80;
 constexpr std::size_t kKtx2LevelBytes = 24;
-// The Vulkan formats KTX2 names textures by.
 constexpr std::uint32_t kVkRgba8Unorm = 37;
 constexpr std::uint32_t kVkRgba8Srgb = 43;
 constexpr std::uint32_t kVkBc7Unorm = 145;
 constexpr std::uint32_t kVkBc7Srgb = 146;
 constexpr std::uint32_t kVkAstc4x4Unorm = 157;
 constexpr std::uint32_t kVkAstc4x4Srgb = 158;
-// Khronos Data Format colour models.
 constexpr std::uint32_t kDfModelRgbsda = 1;
 constexpr std::uint32_t kDfModelBc7 = 134;
 constexpr std::uint32_t kDfModelAstc = 162;
@@ -79,7 +73,6 @@ struct AstcContextDeleter {
 };
 using AstcContext = std::unique_ptr<astcenc_context, AstcContextDeleter>;
 
-// One decoding context a thread, as astc-encoder asks: making one builds tables.
 Result<astcenc_context*> astc_decoder() {
     thread_local AstcContext context;
     if (context == nullptr) {
@@ -109,8 +102,6 @@ Result<std::vector<std::uint8_t>> decode_bc7(std::uint32_t width, std::uint32_t 
     for (std::uint32_t by = 0; by < height / kBlock; ++by) {
         for (std::uint32_t bx = 0; bx < across; ++bx) {
             const std::size_t block = (std::size_t{by} * across) + bx;
-            // An invalid block decodes as transparent black, as GPUs decode it. (color_rgba's
-            // default constructor leaves it unset.)
             if (!bc7decomp::unpack_bc7(blocks.data() + (block * kBlockBytes), texels.data())) {
                 texels.fill(bc7decomp::color_rgba(0, 0, 0, 0));
             }
@@ -147,37 +138,31 @@ Result<std::vector<std::uint8_t>> decode_astc(std::uint32_t width, std::uint32_t
     return rgba;
 }
 
-// The Khronos data format descriptor KTX2 files carry: one basic block, describing RGBA8's four
-// channels or a compressed format's one 128-bit block.
 std::string data_format_descriptor(TextureFormat format) {
     const bool compressed = is_compressed(format);
     const std::uint32_t samples = compressed ? 1 : 4;
     const std::uint32_t block_size = 24 + (16 * samples);
     std::string out;
-    write32(out, 4 + block_size);           // dfdTotalSize
-    write32(out, 0);                        // vendor 0 (Khronos), descriptor type 0 (basic)
-    write32(out, 2U | (block_size << 16U)); // version 2, then the block's size
+    write32(out, 4 + block_size);
+    write32(out, 0);
+    write32(out, 2U | (block_size << 16U));
     std::uint32_t model = kDfModelRgbsda;
     if (format == TextureFormat::Bc7) {
         model = kDfModelBc7;
     } else if (format == TextureFormat::Astc4x4) {
         model = kDfModelAstc;
     }
-    // Model, BT.709 primaries, linear transfer, straight alpha.
     write32(out, model | (1U << 8U) | (1U << 16U));
-    // Texel block dimensions less one: 4x4 for blocks, 1x1 for RGBA8.
     write32(out, compressed ? 3U | (3U << 8U) : 0U);
-    write32(out, compressed ? kBlockBytes : kTexelBytes); // bytes in plane 0
-    write32(out, 0);                                      // planes 4 to 7
+    write32(out, compressed ? kBlockBytes : kTexelBytes);
+    write32(out, 0);
     if (compressed) {
-        // The block's 128 bits as one sample, its channel 0 (BC7 color, ASTC data).
         write32(out, 127U << 16U);
         write32(out, 0);
         write32(out, 0);
         write32(out, 0xFFFFFFFFU);
         return out;
     }
-    // R, G, B and A, a byte each; channel 15 is alpha.
     constexpr std::array<std::uint32_t, 4> kChannels{0, 1, 2, 15};
     for (std::uint32_t i = 0; i < 4; ++i) {
         write32(out, (i * 8U) | (7U << 16U) | (kChannels.at(i) << 24U));
@@ -188,7 +173,6 @@ std::string data_format_descriptor(TextureFormat format) {
     return out;
 }
 
-// Half-float RGBA as RGBA8: each channel clamped to 0..1, rounded to the nearest of 255 steps.
 std::vector<std::uint8_t> decode_half(std::span<const std::uint8_t> texels) {
     std::vector<std::uint8_t> rgba(texels.size() / 2);
     for (std::size_t i = 0; i < rgba.size(); ++i) {
@@ -199,7 +183,7 @@ std::vector<std::uint8_t> decode_half(std::span<const std::uint8_t> texels) {
     return rgba;
 }
 
-} // namespace
+}
 
 std::string_view texture_format_name(TextureFormat format) {
     switch (format) {
@@ -300,7 +284,6 @@ Result<Image> decode_ktx2(std::string_view bytes) {
         return ktx2_error("its levels are supercompressed (scheme " +
                           std::to_string(supercompression) + ")");
     }
-    // The first level, the full-size one, is listed first.
     const std::uint64_t offset = read64(bytes, kKtx2HeaderBytes);
     const std::uint64_t length = read64(bytes, kKtx2HeaderBytes + 8);
     if (offset > bytes.size() || length > bytes.size() - offset) {
@@ -356,25 +339,24 @@ Result<std::string> encode_ktx2(const Image& image) {
     }
     const std::string dfd = data_format_descriptor(image.block_format);
     const std::size_t dfd_offset = kKtx2HeaderBytes + kKtx2LevelBytes;
-    // Levels start on a multiple of the block size and of 4.
     const std::size_t align = compressed ? kBlockBytes : kTexelBytes;
     const std::size_t data_offset = ((dfd_offset + dfd.size() + align - 1) / align) * align;
 
     std::string out(reinterpret_cast<const char*>(kKtx2Identifier.data()), kKtx2Identifier.size());
     write32(out, vk_format);
-    write32(out, 1); // typeSize: bytes a component takes, 1 for these formats
+    write32(out, 1);
     write32(out, image.width);
     write32(out, image.height);
-    write32(out, 0); // pixelDepth
-    write32(out, 0); // layerCount
-    write32(out, 1); // faceCount
-    write32(out, 1); // levelCount
-    write32(out, 0); // supercompressionScheme
+    write32(out, 0);
+    write32(out, 0);
+    write32(out, 1);
+    write32(out, 1);
+    write32(out, 0);
     write32(out, static_cast<std::uint32_t>(dfd_offset));
     write32(out, static_cast<std::uint32_t>(dfd.size()));
-    write32(out, 0); // no key/value data
     write32(out, 0);
-    write64(out, 0); // no supercompression global data
+    write32(out, 0);
+    write64(out, 0);
     write64(out, 0);
     write64(out, data_offset);
     write64(out, texels.size());
@@ -385,4 +367,4 @@ Result<std::string> encode_ktx2(const Image& image) {
     return out;
 }
 
-} // namespace slash::render
+}

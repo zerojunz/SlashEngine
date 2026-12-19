@@ -1,37 +1,3 @@
-// A stand-in OpenXR runtime, so the OpenXR interface's tests and the openxr-runtime example run
-// without a headset. The Khronos loader finds it through the manifest xr::set_openxr_runtime (or
-// XR_RUNTIME_JSON) names, as it would any runtime. It is a headless one (XR_MND_headless): a head
-// and two controllers moved by a script, the file FAKE_OPENXR_SCRIPT names, one line a command:
-//
-//   extensions XR_MND_headless XR_EXT_palm_pose    the extensions it offers (these by default)
-//   spaces view local stage local_floor            its reference spaces (these by default)
-//   bounds 3 2                                     the stage's size in meters
-//   local_height 1.6                               how far above the floor the LOCAL space is
-//   profile /interaction_profiles/oculus/touch_controller   the controllers it has
-//   frame 0 head 0 1.7 0 0 0 0 1                   from frame 0, the head's position and turn
-//   frame 2 /user/hand/right/input/aim/pose 0.2 1.2 -0.3 0 0 0 1
-//   frame 3 /user/hand/right/input/trigger/value 0.8
-//   frame 3 /user/hand/right/input/a/click 1
-//   frame 4 /user/hand/right/input/thumbstick 0.5 -0.5
-//   frame 5 /user/hand/left/input/grip/pose lost   untracked from then on
-//   frame 6 recenter stage                         the stage moved
-//   frame 9 exit                                   the runtime asks the session to stop
-//
-//   view_size 64 64                                each eye's recommended image size
-//   probe 37 32                                    a pixel to read back from each eye's image
-//
-// Offered XR_KHR_vulkan_enable2 (extensions XR_KHR_vulkan_enable2 ...), it also takes sessions
-// that draw with Vulkan: it makes the instance and device the application asks for, gives it
-// swapchains of Vulkan images, and at each ended frame with a projection layer reads the probed
-// pixels back from the images the layer shows. Offered XR_KHR_opengl_enable and, on Linux,
-// XR_MNDX_egl_enable, it does the same for OpenGL contexts on EGL, with textures made in the
-// application's context, which is current when it calls. Offered XR_KHR_metal_enable on macOS,
-// it names the system's MTLDevice, takes the session's command queue and hands out MTLTextures
-// (fake_openxr_metal.mm).
-//
-// Frames are counted by xrWaitFrame from 1; a value holds until a later frame changes it. What
-// the application did goes to the file FAKE_OPENXR_LOG names, a line a call: instance, session
-// begin and end, suggested bindings, haptics, ended frames and the probed pixels.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -43,8 +9,6 @@
 #include <map>
 #include <vulkan/vulkan_core.h>
 
-// openxr_platform.h's Win32 parts (XR_USE_PLATFORM_WIN32, which the loader's target sets) name
-// LARGE_INTEGER, IUnknown, HDC and HGLRC.
 #if defined(_WIN32)
 #include <unknwn.h>
 #include <windows.h>
@@ -76,7 +40,6 @@
 #endif
 
 #if defined(__APPLE__)
-// fake_openxr_metal.mm, outside the anonymous namespace so they link to it.
 void* fake_metal_device();
 std::vector<void*> fake_metal_textures(void* device, std::uint32_t width, std::uint32_t height,
                                        std::int64_t format, int count);
@@ -87,10 +50,8 @@ bool fake_metal_read(void* queue, void* texture, std::uint32_t width, std::uint3
 
 namespace {
 
-// An environment variable, or "" when it isn't set.
 std::string environment(const char* name) {
 #if defined(_MSC_VER)
-    // MSVC deprecates getenv.
     char* value = nullptr;
     std::size_t size = 0;
     if (_dupenv_s(&value, &size, name) != 0 || value == nullptr) {
@@ -105,8 +66,6 @@ std::string environment(const char* name) {
 #endif
 }
 
-// Copies text into a fixed buffer of size chars, cut short if it must be, always ended by a
-// null (MSVC deprecates strncpy).
 void copy_text(char* out, std::size_t size, const std::string& text) {
     const std::size_t length = std::min(text.size(), size - 1);
     std::memcpy(out, text.data(), length);
@@ -142,7 +101,7 @@ V3 rotate(const Q& q, const V3& v) {
     const Q r = mul(mul(q, Q{v.x, v.y, v.z, 0.0F}), conj(q));
     return {r.x, r.y, r.z};
 }
-Pose compose(const Pose& a, const Pose& b) { // a then b in a's space
+Pose compose(const Pose& a, const Pose& b) {
     const V3 moved = rotate(a.q, b.p);
     return {mul(a.q, b.q), {a.p.x + moved.x, a.p.y + moved.y, a.p.z + moved.z}};
 }
@@ -159,7 +118,6 @@ XrPosef to_xr(const Pose& pose) {
     return {{pose.q.x, pose.q.y, pose.q.z, pose.q.w}, {pose.p.x, pose.p.y, pose.p.z}};
 }
 
-// A value an input path has: a pose, a number, two numbers or lost tracking.
 struct Value {
     enum class Kind : std::uint8_t { Number, Pair, Pose, Lost } kind = Kind::Number;
     float a = 0.0F;
@@ -169,7 +127,7 @@ struct Value {
 
 struct Change {
     std::uint64_t frame = 0;
-    std::string path; // "head", an input path, "recenter" or "exit"
+    std::string path;
     Value value;
     std::string word;
 };
@@ -188,37 +146,33 @@ struct ActionObject {
     std::string name;
 };
 
-// A swapchain of Vulkan images, handed out in turn.
 struct SwapchainObject {
     std::int64_t format = 0;
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     std::vector<VkImage> images;
     std::vector<VkDeviceMemory> memory;
-    std::vector<std::uint32_t> textures; // an OpenGL session's
-    std::vector<void*> metal_textures;   // a Metal session's id<MTLTexture>s, retained
+    std::vector<std::uint32_t> textures;
+    std::vector<void*> metal_textures;
     std::uint32_t next = 0;
     std::deque<std::uint32_t> acquired;
-    std::int64_t released = -1; // the image last released, which layers show
+    std::int64_t released = -1;
 };
 
-// An OpenGL session's context's functions.
 struct OpenGl {
-    bool requirements = false; // xrGetOpenGLGraphicsRequirementsKHR was called
+    bool requirements = false;
     bool session = false;
     PFN_xrVoidFunction (*get_proc_address)(const char*) = nullptr;
 };
 
-// A Metal session's device, the runtime's, and its command queue, the application's.
 struct Metal {
-    bool requirements = false; // xrGetMetalGraphicsRequirementsKHR was called
+    bool requirements = false;
     void* device = nullptr;
     void* queue = nullptr;
 };
 
-// The Vulkan objects a drawing session uses, the application's.
 struct Vulkan {
-    bool requirements = false; // xrGetVulkanGraphicsRequirements2KHR was called
+    bool requirements = false;
     PFN_vkGetInstanceProcAddr procs = nullptr;
     VkInstance instance = VK_NULL_HANDLE;
     VkPhysicalDevice physical = VK_NULL_HANDLE;
@@ -228,7 +182,6 @@ struct Vulkan {
 };
 
 struct Runtime {
-    // The script.
     std::vector<std::string> extensions{"XR_MND_headless", "XR_EXT_palm_pose",
                                         "XR_EXT_local_floor"};
     std::vector<XrReferenceSpaceType> spaces{
@@ -244,7 +197,6 @@ struct Runtime {
     std::uint32_t view_height = 1024;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> probes;
 
-    // The state.
     bool instance = false;
     XrVersion api_version = 0;
     std::set<std::string> enabled;
@@ -253,7 +205,6 @@ struct Runtime {
     std::map<std::uint64_t, SpaceObject> space_objects;
     std::map<std::uint64_t, ActionObject> actions;
     std::map<std::uint64_t, std::string> action_sets;
-    // Suggested bindings: profile path -> (action, binding path).
     std::map<XrPath, std::vector<std::pair<std::uint64_t, XrPath>>> suggested;
     bool attached = false;
     bool session = false;
@@ -364,7 +315,6 @@ void read_script() {
 
 template <typename H>
 H handle(std::uint64_t id) {
-    // A handle is a pointer or a number, by platform.
     if constexpr (std::is_pointer_v<H>) {
         return reinterpret_cast<H>(static_cast<std::uintptr_t>(id));
     } else {
@@ -401,7 +351,6 @@ XrPath path_of(const std::string& text) {
     return r.paths.size() - 1;
 }
 
-// Applies the script's changes up to the current frame.
 void apply_changes() {
     Runtime& r = rt();
     while (r.applied < r.changes.size() && r.changes[r.applied].frame <= r.frame) {
@@ -427,7 +376,6 @@ void apply_changes() {
     }
 }
 
-// Where a reference space's origin is in the stage.
 Pose reference_origin(XrReferenceSpaceType type) {
     Runtime& r = rt();
     switch (type) {
@@ -440,7 +388,6 @@ Pose reference_origin(XrReferenceSpaceType type) {
     }
 }
 
-// The binding path an action has on a top-level path in the current profile, if bound.
 std::string bound_path(std::uint64_t action, XrPath subaction) {
     Runtime& r = rt();
     const auto found = r.suggested.find(path_of(r.profile));
@@ -456,7 +403,6 @@ std::string bound_path(std::uint64_t action, XrPath subaction) {
     return {};
 }
 
-// Where a space is in the stage, or nothing when it isn't tracked.
 bool space_pose(std::uint64_t id, Pose& out) {
     Runtime& r = rt();
     const auto found = r.space_objects.find(id);
@@ -477,7 +423,6 @@ bool space_pose(std::uint64_t id, Pose& out) {
     return true;
 }
 
-// The current input's value at an action's binding.
 const Value* action_value(std::uint64_t action, XrPath subaction) {
     const std::string path = bound_path(action, subaction);
     const auto found = rt().inputs.find(path);
@@ -856,13 +801,11 @@ XrResult XRAPI_CALL begin_frame(XrSession /*session*/, const XrFrameBeginInfo* /
     return rt().running ? XR_SUCCESS : XR_ERROR_SESSION_NOT_RUNNING;
 }
 
-// A Vulkan function of the application's instance or device.
 template <typename F>
 F vk(const char* name) {
     return reinterpret_cast<F>(rt().vulkan.procs(rt().vulkan.instance, name));
 }
 
-// An OpenGL function of the application's context.
 template <typename F>
 F gl(const char* name) {
     return reinterpret_cast<F>(rt().gl.get_proc_address(name));
@@ -923,7 +866,6 @@ XrResult XRAPI_CALL create_vulkan_instance(XrInstance /*instance*/,
     return XR_SUCCESS;
 }
 
-// The first GPU, as a runtime names the one its headset is on.
 XrResult XRAPI_CALL vulkan_graphics_device(XrInstance /*instance*/,
                                            const XrVulkanGraphicsDeviceGetInfoKHR* info,
                                            VkPhysicalDevice* physical) {
@@ -958,7 +900,6 @@ XrResult XRAPI_CALL create_vulkan_device(XrInstance /*instance*/,
     return XR_SUCCESS;
 }
 
-// A memory type of bits with the properties, or the first of bits.
 std::uint32_t memory_type(std::uint32_t bits, VkMemoryPropertyFlags wanted) {
     const auto properties =
         vk<PFN_vkGetPhysicalDeviceMemoryProperties>("vkGetPhysicalDeviceMemoryProperties");
@@ -977,7 +918,6 @@ std::uint32_t memory_type(std::uint32_t bits, VkMemoryPropertyFlags wanted) {
     return fallback;
 }
 
-// Records commands into a command buffer of its own and waits until the queue has run them.
 template <typename Record>
 bool run_commands(const Record& record) {
     const Vulkan& v = rt().vulkan;
@@ -1032,18 +972,13 @@ void move_image(VkCommandBuffer commands, VkImage image, VkImageLayout from, VkI
         nullptr, 0, nullptr, 1, &barrier);
 }
 
-// B8G8R8A8_SRGB first, which the application can't copy into, then the RGBA8 formats.
 constexpr std::array<std::int64_t, 3> kSwapchainFormats{
     VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM};
 
-// GL_RGBA16F first, which the application can't copy into, then GL_SRGB8_ALPHA8 and GL_RGBA8.
 constexpr std::array<std::int64_t, 3> kGlSwapchainFormats{0x881A, 0x8C43, 0x8058};
 
-// MTLPixelFormatRGBA16Float first, which the application can't copy into, then
-// MTLPixelFormatRGBA8Unorm_sRGB and MTLPixelFormatRGBA8Unorm.
 constexpr std::array<std::int64_t, 3> kMetalSwapchainFormats{115, 71, 70};
 
-// The formats of the session's API.
 std::span<const std::int64_t> swapchain_formats() {
     if (rt().gl.session) {
         return kGlSwapchainFormats;
@@ -1095,7 +1030,6 @@ void free_swapchain(SwapchainObject& swapchain) {
     swapchain.memory.clear();
 }
 
-// Three images in the layout the application draws to, as runtimes hand them out.
 XrResult XRAPI_CALL create_swapchain(XrSession /*session*/, const XrSwapchainCreateInfo* info,
                                      XrSwapchain* made) {
     Runtime& r = rt();
@@ -1111,7 +1045,6 @@ XrResult XRAPI_CALL create_swapchain(XrSession /*session*/, const XrSwapchainCre
     swapchain.width = info->width;
     swapchain.height = info->height;
     if (r.gl.session) {
-        // Three textures, made in the application's context, which is current.
         using GlImage = void (*)(std::uint32_t, int, int, int, int, int, std::uint32_t,
                                  std::uint32_t, const void*);
         swapchain.textures.resize(3);
@@ -1307,9 +1240,6 @@ XrResult XRAPI_CALL release_swapchain_image(XrSwapchain made,
     return XR_SUCCESS;
 }
 
-// Reads the probed pixels of a swapchain's last released image and logs them as "eye N x y r g
-// b a".
-// Logs the probed pixels of an image read back as RGBA or BGRA rows, from the top or the bottom.
 void log_pixels(std::uint32_t eye, const SwapchainObject& swapchain, const std::uint8_t* pixels,
                 bool bgra, bool bottom_up) {
     for (const auto& [x, y] : rt().probes) {
@@ -1326,8 +1256,6 @@ void log_pixels(std::uint32_t eye, const SwapchainObject& swapchain, const std::
     }
 }
 
-// An OpenGL image's pixels, read through a framebuffer of the application's context; its rows
-// go from the bottom up, as OpenGL's do.
 void log_gl_probes(std::uint32_t eye, const SwapchainObject& swapchain) {
     using GlRead = void (*)(int, int, int, int, std::uint32_t, std::uint32_t, void*);
     using GlAttach = void (*)(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, int);
@@ -1456,7 +1384,6 @@ XrResult XRAPI_CALL locate_views(XrSession /*session*/, const XrViewLocateInfo* 
         state->viewStateFlags = 0;
         return XR_SUCCESS;
     }
-    // Eyes 64 mm apart, each seeing 50 degrees out, 40 in and 45 up and down.
     const Pose head = compose(rt().stage_shift, rt().head);
     for (uint32_t eye = 0; eye < 2; ++eye) {
         const Pose offset{{}, {eye == 0 ? -0.032F : 0.032F, 0.0F, 0.0F}};
@@ -1565,7 +1492,6 @@ XrResult XRAPI_CALL get_boolean(XrSession /*session*/, const XrActionStateGetInf
                                 XrActionStateBoolean* state) {
     const Value* value = action_value(id_of(info->action), info->subactionPath);
     state->isActive = value != nullptr ? XR_TRUE : XR_FALSE;
-    // A number bound to a button is pressed past half way, as runtimes convert them.
     state->currentState = value != nullptr && value->a > 0.5F ? XR_TRUE : XR_FALSE;
     state->changedSinceLastSync = XR_FALSE;
     state->lastChangeTime = 0;
@@ -1694,7 +1620,6 @@ XrResult XRAPI_CALL get_instance_proc_addr(XrInstance instance, const char* name
         {"xrReleaseSwapchainImage", reinterpret_cast<PFN_xrVoidFunction>(&release_swapchain_image)},
     };
     const auto found = kFunctions.find(name);
-    // Before an instance only these three may be asked for.
     const bool before =
         found != kFunctions.end() &&
         (found->first == "xrEnumerateInstanceExtensionProperties" ||
@@ -1707,7 +1632,7 @@ XrResult XRAPI_CALL get_instance_proc_addr(XrInstance instance, const char* name
     return XR_SUCCESS;
 }
 
-} // namespace
+}
 
 FAKE_EXPORT XrResult XRAPI_CALL xrNegotiateLoaderRuntimeInterface(
     const XrNegotiateLoaderInfo* loader, XrNegotiateRuntimeRequest* request) {

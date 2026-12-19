@@ -27,7 +27,7 @@ json::Value pointer_value(const history::WorldChange& change, std::string_view e
     return *value;
 }
 
-} // namespace
+}
 
 TEST_CASE("test_history_diff a moved entity gives one pointer with both values") {
     const json::Value before = parse(

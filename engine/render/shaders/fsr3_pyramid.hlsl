@@ -24,7 +24,6 @@
 
 #include "fsr3.hlsl"
 
-// The prepare inputs pass's farthest depths, motion vectors and luma, and the frame before's luma.
 Texture2D<float4> farthest_depth : register(t0, space2);
 Texture2D<float4> dilated_motion : register(t1, space2);
 Texture2D<float4> current_luma : register(t2, space2);
@@ -74,8 +73,6 @@ void SortSet(inout SampleSet fSet) {
     CompareSwap(fSet, 2, 3);
 }
 
-// AMD's walk through both sorted sets, which moves b on from the a it has just moved. On the last
-// step a can pass the end before b reads it, which changes nothing after: the read is kept inside.
 float ComputeMinimumDifference(SampleSet fSet0, SampleSet fSet1) {
     float fMinDiff = FSR3UPSCALER_FP16_MAX - 1.0;
     int a = 0;
@@ -100,7 +97,6 @@ float ComputeMinimumDifference(SampleSet fSet0, SampleSet fSet1) {
     return fMinDiff * float(fMinDiff < (FSR3UPSCALER_FP16_MAX - 1.0));
 }
 
-// AMD raises each luma to fShadingChangeSamplePow, which is 1.
 SampleSet GetCurrentLumaBilinearSamples(float2 fUv) {
     float2 fUvJittered = fUv + Jitter() / float2(RenderSize());
     int2 iBasePos = int2(floor(fUvJittered * float2(RenderSize())));
@@ -115,7 +111,6 @@ SampleSet GetCurrentLumaBilinearSamples(float2 fUv) {
 
 float ComputeDiff(float2 fUv, float2 fMotionVector) {
     SampleSet fCurrentSamples = GetCurrentLumaBilinearSamples(fUv);
-    // GetPreviousLumaBilinearSamples
     float2 fUvJittered = fUv + PreviousFrameJitter() / float2(PreviousFrameRenderSize());
     float2 fReprojectedUv = fUvJittered + fMotionVector;
     if (!IsUvInside(fReprojectedUv)) {
@@ -132,7 +127,6 @@ float ComputeDiff(float2 fUv, float2 fMotionVector) {
     return ComputeMinimumDifference(fCurrentSamples, fPreviousSamples);
 }
 
-// The shading change pyramid's source texel: the signed luma difference and its sign.
 float2 ShadingChangeSource(int2 iPxPos) {
     int2 iPxSamplePos = ClampLoad(iPxPos, int2(0, 0), RenderSize());
     float2 fDilatedMotionVector = LoadDilatedMotionVector(iPxSamplePos);
@@ -146,8 +140,6 @@ struct Level {
     float4 shading_change : SV_Target1;
 };
 
-// SpdReduceLoadSourceImage: the four source texels from (0, 0), (0, 1), (1, 0) and (1, 1),
-// averaged in that order.
 Level fs_main(float4 position : SV_Position) {
     int2 iBase = int2(position.xy) * 2;
     const int2 iOffsets[4] = {int2(0, 0), int2(0, 1), int2(1, 0), int2(1, 1)};

@@ -1,6 +1,3 @@
-// texture.inspect, texture.edit and texture.check: reading, changing and checking texture graphs
-// (.texture.json files of "type": "graph") as text, so an agent tunes one without looking at it;
-// texture.from_blender: a Blender material's shader nodes as a graph.
 
 #include "procedural.hpp"
 #include "values.hpp"
@@ -37,7 +34,6 @@ constexpr std::array<std::string_view, 8> kMeasures{"value", "r",   "g",    "b",
                                                     "a",     "low", "high", "contrast"};
 constexpr std::string_view kTiles = "tiles";
 
-// Rounded to three decimals, whole numbers without ".0".
 json::Value short_number(double value) {
     const double out = std::round(value * 1000.0) / 1000.0;
     if (out == std::floor(out)) {
@@ -46,9 +42,6 @@ json::Value short_number(double value) {
     return out;
 }
 
-// Whether an image tiles across one axis: the step from its last column (or row) to its first is
-// no larger than the largest step between neighbors inside it, plus one level, so a brick wall
-// whose edges fall on joints tiles and noise cut off at the edge doesn't.
 bool tiles(const render::Image& image, bool across) {
     const auto width = static_cast<std::size_t>(image.width);
     const auto height = static_cast<std::size_t>(image.height);
@@ -75,9 +68,6 @@ bool tiles(const render::Image& image, bool across) {
     return step(lines - 1, 0) <= largest + 1.0;
 }
 
-// What texture.check holds an output to, each from 0 to 1: its mean luminance ("value"), each
-// channel's mean, the darkest and brightest luminance, its contrast (the luminance's standard
-// deviation) and whether it tiles (see `tiles`).
 json::Value measure(const render::Image& image) {
     const std::size_t count = image.pixels.size() / 4;
     std::array<double, 4> sums{};
@@ -113,13 +103,11 @@ json::Value measure(const render::Image& image) {
     return out;
 }
 
-// A graph file's document, read from the project (staged text first).
 struct GraphFile {
     std::optional<std::string> text;
     json::Value doc;
 };
 
-// Reads a graph file, or the reply to fail with; at is the param naming it.
 std::optional<Reply> read_graph(Session& session, const std::string& path, std::string_view at,
                                 bool may_be_missing, GraphFile& out) {
     if (!path.ends_with(procedural::kTextureSuffix)) {
@@ -153,7 +141,6 @@ std::optional<Reply> read_graph(Session& session, const std::string& path, std::
     return std::nullopt;
 }
 
-// The first of a graph's errors as a reply, pointing into the file.
 Reply graph_errors(const std::string& file, std::string_view at,
                    const std::vector<json::ValidationError>& errors) {
     const json::ValidationError& first = errors.front();
@@ -165,7 +152,6 @@ Reply graph_errors(const std::string& file, std::string_view at,
                  : ""));
 }
 
-// Every output of a graph, baked, by name.
 Result<std::vector<std::pair<std::string, render::Image>>> bake_all(Session& session,
                                                                     const json::Value& doc) {
     auto compiled = procedural::compile_texture_graph(doc, graph_reader(session));
@@ -183,7 +169,6 @@ Result<std::vector<std::pair<std::string, render::Image>>> bake_all(Session& ses
     return out;
 }
 
-// What changed between two graph documents: each parameter, node and output list, by pointer.
 json::Array changes(const json::Value& before, const json::Value& after) {
     json::Array out;
     const auto keys_of = [](const json::Value& doc) {
@@ -268,7 +253,6 @@ Reply texture_edit(Session& session, const json::Value& params) {
     const json::Value& patch = *params.find("patch");
     json::Value doc = world::merge_patch(read.doc, patch);
     if (!read.text) {
-        // A new graph: its format and type may go without saying.
         if (doc.find("format") == nullptr) {
             doc["format"] = 1;
         }
@@ -290,7 +274,6 @@ Reply texture_edit(Session& session, const json::Value& params) {
         }
         return Reply::invalid_params(errors);
     }
-    // What it reads (what it extends, its images) must be there, and the graph must compile.
     std::optional<std::vector<std::pair<std::string, render::Image>>> baked;
     const json::Value* measure_param = params.find("measure");
     if (measure_param == nullptr || measure_param->as_bool()) {
@@ -334,7 +317,6 @@ Reply texture_edit(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// Holds one graph's outputs to its "expect"; adds what breaks it to errors.
 void check_expect(const std::string& file, const json::Value& expect,
                   const std::vector<std::pair<std::string, render::Image>>& baked,
                   json::Array& errors) {
@@ -408,9 +390,6 @@ void check_expect(const std::string& file, const json::Value& expect,
     }
 }
 
-// A Blender material's shader nodes as a texture graph: read from the .blend file by running
-// Blender (with the build capability), or from a dump its script wrote, then written by
-// texture.edit, which checks and measures it.
 Reply texture_from_blender(Session& session, const json::Value& params) {
     const std::string& out = params.find("out")->as_string();
     if (!procedural::is_texture_path(out) || out.find("::") != std::string::npos) {
@@ -475,7 +454,6 @@ Reply texture_from_blender(Session& session, const json::Value& params) {
                                                                          : code::kInvalidArgument,
                            at, converted.error().message);
     }
-    // texture.edit writes it whole: what an older file had that the graph leaves out goes.
     json::Value patch = converted.value().graph;
     auto before = session.read_project_file(out);
     const std::optional<std::string> had_text = before ? before.value() : std::nullopt;
@@ -486,7 +464,6 @@ Reply texture_from_blender(Session& session, const json::Value& params) {
                     patch[key] = json::Value();
                 }
             }
-            // Nodes it had are replaced, not merged.
             if (const json::Value* had = old.value().find("nodes"); had != nullptr) {
                 for (const auto& [key, value] : had->as_object()) {
                     if (patch.find("nodes")->find(key) == nullptr) {
@@ -568,7 +545,7 @@ Reply texture_check(Session& session, const json::Value& params) {
             if (named) {
                 return *failed;
             }
-            continue; // another kind of .texture.json, or one texture.generate reports on
+            continue;
         }
         ++checked;
         std::vector<json::ValidationError> invalid = procedural::validate_texture_graph(read.doc);
@@ -593,8 +570,6 @@ Reply texture_check(Session& session, const json::Value& params) {
         }
     }
 
-    // The graphs' first outputs, the textures their bare paths name, against the storyboard's
-    // palettes and budgets that cover them.
     if (!graphs.empty()) {
         auto loaded = storyboard::load(
             [&session](std::string_view path) { return session.read_project_file(path); });
@@ -643,7 +618,7 @@ Reply texture_check(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-} // namespace
+}
 
 void register_texture_tools(Registry& registry) {
     using enum Capability;
@@ -736,4 +711,4 @@ void register_texture_tools(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

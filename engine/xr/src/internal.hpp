@@ -12,8 +12,6 @@
 
 namespace slash::xr::detail {
 
-// A tracker's signal, kept until the xr system sends
-// it to the XR nodes following the tracker.
 struct Signal {
     enum class Kind : std::uint8_t {
         PoseChanged,
@@ -26,12 +24,10 @@ struct Signal {
     };
     Kind kind = Kind::PoseChanged;
     std::string tracker;
-    std::string name; // the pose, input or profile
+    std::string name;
     Input value;
 };
 
-// What an XR node keeps between ticks: the tracker it is bound to (by its
-// generation, which goes up each time a tracker is added) and whether its pose is tracked.
 struct NodeState {
     std::string tracker;
     std::string pose;
@@ -39,7 +35,6 @@ struct NodeState {
     bool tracking = false;
 };
 
-// The server's state sessions save and put back.
 struct Data {
     Settings settings;
     float world_scale = 1.0F;
@@ -49,16 +44,14 @@ struct Data {
     std::map<std::string, std::uint64_t, std::less<>> generations;
     std::uint64_t next_generation = 1;
     std::vector<Signal> signals;
-    std::map<std::string, NodeState, std::less<>> nodes; // by entity ID
+    std::map<std::string, NodeState, std::less<>> nodes;
 };
 
-// A world's XRServer.
 struct Server {
     Data data;
     std::vector<std::shared_ptr<Interface>> interfaces;
     Interface* primary = nullptr;
     TestInterface* test = nullptr;
-    // Set while the engine sets the server up, before anything listens: its events are not news.
     bool quiet = false;
 
     void run(world::World& world);
@@ -70,4 +63,4 @@ struct Server {
 [[nodiscard]] Server* server_of(const world::World& world);
 [[nodiscard]] Server& server(world::World& world);
 
-} // namespace slash::xr::detail
+}

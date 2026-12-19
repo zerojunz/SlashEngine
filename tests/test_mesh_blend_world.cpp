@@ -27,7 +27,6 @@ namespace render = slash::render;
 namespace scene3d = slash::scene3d;
 namespace world = slash::world;
 
-// A red box sunk into a green floor, both unshaded, seen from above and in front.
 struct Crossing {
     asset::Assets assets{asset::FileSource{
         .read = [](std::string_view) -> slash::Result<std::string> {
@@ -79,7 +78,6 @@ struct Crossing {
     }
 };
 
-// How many pixels of a and b differ in a channel by more than 2.
 std::size_t differing(const render::Image& a, const render::Image& b) {
     std::size_t count = 0;
     for (std::size_t i = 0; i + 3 < a.pixels.size(); i += 4) {
@@ -93,31 +91,27 @@ std::size_t differing(const render::Image& a, const render::Image& b) {
     return count;
 }
 
-} // namespace
+}
 
 TEST_CASE("MeshBlend3D blends an entity's meshes into the blending meshes they cross") {
     Crossing crossing;
     const render::Image plain = crossing.capture();
-    // One blending entity has nothing to blend with.
     crossing.blend(crossing.floor, {});
     CHECK(differing(crossing.capture(), plain) == 0);
     crossing.blend(crossing.box, {.profile = "large"});
     const render::Image blended = crossing.capture();
     CHECK(differing(blended, plain) > 20);
-    // A wider blend reaches further.
     crossing.blend(crossing.box, {.profile = "large", .size = 0.4F});
     crossing.blend(crossing.floor, {.size = 0.4F});
     const render::Image wide = crossing.capture();
     CHECK(differing(wide, plain) > differing(blended, plain));
 
-    // In one group, or on layers the other doesn't blend with, they don't blend.
     crossing.blend(crossing.floor, {.group = 3});
     crossing.blend(crossing.box, {.group = 3});
     CHECK(differing(crossing.capture(), plain) == 0);
     crossing.blend(crossing.floor, {.blend_layers = 2});
     crossing.blend(crossing.box, {.blend_mask = 1});
     CHECK(differing(crossing.capture(), plain) == 0);
-    // Disabled, without strength or with a profile the project doesn't have, nor does one.
     crossing.blend(crossing.floor, {});
     crossing.blend(crossing.box, {.enabled = false});
     CHECK(differing(crossing.capture(), plain) == 0);
@@ -126,7 +120,6 @@ TEST_CASE("MeshBlend3D blends an entity's meshes into the blending meshes they c
     crossing.blend(crossing.box, {.profile = "huge"});
     CHECK(differing(crossing.capture(), plain) == 0);
 
-    // The project's settings turn it off, and add profiles.
     crossing.blend(crossing.box, {.profile = "moss"});
     canvas::Settings settings = canvas::settings(crossing.world);
     settings.mesh_blend.profiles.push_back({.name = "moss", .size = 0.2F});

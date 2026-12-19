@@ -1,5 +1,3 @@
-// Backends written in Objective-C (slash/services/bridges.hpp and apple.h), called through the
-// Objective-C runtime. Built with ARC.
 
 #import "slash/services/apple.h"
 
@@ -47,7 +45,6 @@ std::string text_field(NSDictionary* dictionary, NSString* key) {
     return to_std(string);
 }
 
-// A number in a dictionary, or 0.
 int64_t number_field(NSDictionary* dictionary, NSString* key) {
     id value = dictionary[key];
     if (![value isKindOfClass:[NSNumber class]]) {
@@ -64,7 +61,6 @@ services::Score score_of(NSDictionary* dictionary) {
             .value = number_field(dictionary, @"score")};
 }
 
-// A parameter object as Foundation values: strings, numbers and booleans by name.
 NSDictionary<NSString*, id>* to_dictionary(const json::Value& params) {
     NSMutableDictionary<NSString*, id>* out = [NSMutableDictionary dictionary];
     if (!params.is_object()) {
@@ -92,14 +88,13 @@ NSString* consent_text(services::Consent consent) {
     return to_ns(services::consent_name(consent));
 }
 
-} // namespace
+}
 
 @interface SlashServiceReports ()
 - (instancetype)initWithReports:(const std::shared_ptr<services::Reports>&)reports;
 @end
 
 @implementation SlashServiceReports {
-    // Weak, so a report made after the backend is gone is dropped.
     std::weak_ptr<services::Reports> _reports;
 }
 
@@ -285,14 +280,12 @@ NSString* consent_text(services::Consent consent) {
 
 namespace {
 
-// An object of the class a backend names, made at start, and its name.
 template <typename Object>
 class ObjcObject {
 public:
     ObjcObject(std::string_view class_name, Protocol* protocol)
         : class_name_(class_name), name_(class_name), protocol_(protocol) {}
 
-    // Makes the object; false if the class isn't linked or doesn't conform.
     bool make() {
         Class found = NSClassFromString(to_ns(class_name_));
         if (found == nil) {
@@ -441,7 +434,6 @@ public:
             [object_.get() setUserProperty:to_ns(property) value:to_ns(value)];
         }
     }
-    // Not "id", which Objective-C++ reads as a type.
     void set_user_id(std::string_view user) override {
         if (object_.get() != nil && [object_.get() respondsToSelector:@selector(setUserID:)]) {
             [object_.get() setUserID:to_ns(user)];
@@ -610,7 +602,7 @@ private:
     std::weak_ptr<services::Reports> reports_;
 };
 
-} // namespace
+}
 
 namespace slash::services {
 
@@ -648,9 +640,8 @@ TrackingStatus tracking_of(ATTrackingManagerAuthorizationStatus status) {
     }
 }
 
-} // namespace
+}
 
-// App Tracking Transparency came in iOS 14 and macOS 11, the oldest systems games run on.
 bool tracking_available() {
     return true;
 }
@@ -667,6 +658,6 @@ void request_platform_tracking(std::function<void(TrackingStatus status)> done) 
     }];
 }
 
-} // namespace detail
+}
 
-} // namespace slash::services
+}

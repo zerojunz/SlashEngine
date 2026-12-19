@@ -1,8 +1,3 @@
-/*
- * A plugin written in C against slash_plugin.h alone, as any plugin is: an Orbit component that
- * moves its entity's Transform2D round a circle, and the system that does it. The plugins example
- * loads it as a library; tests/test_plugin.cpp loads it as one and links it in.
- */
 #include "slash/plugin/slash_plugin.h"
 
 #include <math.h>
@@ -12,12 +7,12 @@
 typedef struct Orbit {
     float center[2];
     float radius;
-    float speed; /* radians a second; ui_accept reverses it */
+    float speed;
     float angle;
     int32_t laps;
     uint8_t active;
     char label[24];
-    SlashEntity notify; /* the entity lap events are about, or none for this one */
+    SlashEntity notify;
 } Orbit;
 
 static SlashLog slash_log;

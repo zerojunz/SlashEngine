@@ -64,14 +64,11 @@ Float4 transform(const Mat4& m, const Float4& v) {
     return out;
 }
 
-// The inverse of a matrix, in doubles; the identity for one that has none.
 DMat4 inverse(const Mat4& m) {
     DMat4 a{};
     for (std::size_t i = 0; i < 16; ++i) {
         a.at(i) = m.at(i);
     }
-    // Gauss-Jordan elimination with partial pivoting, on rows of [a | identity], a read
-    // row-major from the column-major matrix.
     std::array<std::array<double, 8>, 4> rows{};
     for (std::size_t row = 0; row < 4; ++row) {
         for (std::size_t column = 0; column < 4; ++column) {
@@ -124,27 +121,23 @@ Double4 transform(const DMat4& m, const Double4& v) {
     return out;
 }
 
-// A point through a matrix, divided by w.
 Float3 project(const DMat4& m, const Double4& v) {
     const Double4 out = transform(m, v);
     return {static_cast<float>(out[0] / out[3]), static_cast<float>(out[1] / out[3]),
             static_cast<float>(out[2] / out[3])};
 }
 
-// An orthonormal basis, as a node's columns: x right, y up, z back.
 struct Basis {
     Float3 x{1.0F, 0.0F, 0.0F};
     Float3 y{0.0F, 1.0F, 0.0F};
     Float3 z{0.0F, 0.0F, 1.0F};
 };
 
-// A light's basis: its z is against direction and its y as near up as can be, as its node's.
 Basis light_basis(const Light3D& light) {
     Basis b;
     b.z = scale(normalize(light.direction), -1.0F);
     Float3 up = sub(light.up, scale(b.z, dot3(light.up, b.z)));
     if (!(length(up) > 1e-6F)) {
-        // An up along the light, or none: any square to it.
         up = std::abs(b.z[1]) < 0.9F ? Float3{0.0F, 1.0F, 0.0F} : Float3{1.0F, 0.0F, 0.0F};
         up = sub(up, scale(b.z, dot3(up, b.z)));
     }
@@ -153,7 +146,6 @@ Basis light_basis(const Light3D& light) {
     return b;
 }
 
-// The world to the space of a camera turned by basis at origin: its inverse transform.
 Mat4 view_of(const Basis& basis, const Float3& origin) {
     const std::array<Float3, 3> axes{basis.x, basis.y, basis.z};
     Mat4 m{};
@@ -167,8 +159,6 @@ Mat4 view_of(const Basis& basis, const Float3& origin) {
     return m;
 }
 
-// An orthogonal projection (left, right, bottom, top, 0, far) for a camera centered on the box,
-// with reversed depth.
 Mat4 ortho_box(float half_x, float half_y, float far) {
     Mat4 m{};
     m[0] = 1.0F / half_x;
@@ -179,8 +169,6 @@ Mat4 ortho_box(float half_x, float half_y, float far) {
     return m;
 }
 
-// Clip space to a rect of an atlas size texels across: x and y become its texture coordinates
-// (from its top left) times w.
 Mat4 atlas_matrix(const AtlasRect& rect, std::uint32_t size) {
     const auto s = static_cast<float>(size);
     const auto w = static_cast<float>(rect.width);
@@ -195,7 +183,6 @@ Mat4 atlas_matrix(const AtlasRect& rect, std::uint32_t size) {
     return m;
 }
 
-// Math::snapped.
 float snapped(float value, float step) {
     return std::floor((value / step) + 0.5F) * step;
 }
@@ -215,8 +202,6 @@ float taps(ShadowQuality quality) {
     return 13.0F;
 }
 
-// What a camera sees: its frustum's corners on the near and far planes, in its own space, the
-// depths of those planes, the way back to the world, and whether it is orthogonal.
 struct CameraFrustum {
     std::array<Float3, 4> near_corners{};
     std::array<Float3, 4> far_corners{};
@@ -232,7 +217,6 @@ CameraFrustum camera_frustum(const Scene3D& scene) {
     constexpr std::array<std::array<double, 2>, 4> kCorners{
         {{-1.0, -1.0}, {1.0, -1.0}, {1.0, 1.0}, {-1.0, 1.0}}};
     for (std::size_t i = 0; i < 4; ++i) {
-        // Reversed depth: the near plane at 1, the far one at 0.
         out.near_corners.at(i) =
             project(unproject, {kCorners.at(i)[0], kCorners.at(i)[1], 1.0, 1.0});
         out.far_corners.at(i) =
@@ -249,7 +233,6 @@ CameraFrustum camera_frustum(const Scene3D& scene) {
     return out;
 }
 
-// The eight corners of the view between depths from and to, in the world.
 std::array<Float3, 8> slice(const CameraFrustum& camera, float from, float to) {
     std::array<Float3, 8> out{};
     const float span = camera.far - camera.near;
@@ -265,7 +248,6 @@ std::array<Float3, 8> slice(const CameraFrustum& camera, float from, float to) {
     return out;
 }
 
-// LightStorage::_get_directional_shadow_rect.
 AtlasRect directional_rect(std::uint32_t size, std::size_t count, std::size_t index) {
     std::uint32_t split_h = 1;
     std::uint32_t split_v = 1;
@@ -289,13 +271,12 @@ std::size_t cascades(DirectionalShadowMode mode) {
     case DirectionalShadowMode::Parallel2Splits:
         return 2;
     case DirectionalShadowMode::Parallel4Splits:
-    case DirectionalShadowMode::Virtual: // past the first virtual light
+    case DirectionalShadowMode::Virtual:
         break;
     }
     return 4;
 }
 
-// A directional light's cascades: passes into rect of the atlas, and their uniforms.
 void plan_directional(const Scene3D& scene, const CameraFrustum& camera, std::size_t index,
                       int slot, const AtlasRect& rect, std::uint32_t size, ShadowPlan& plan) {
     const Light3D& light = scene.lights[index];
@@ -317,7 +298,6 @@ void plan_directional(const Scene3D& scene, const CameraFrustum& camera, std::si
     }
     distances.at(splits) = max_distance;
 
-    // get_directional_light_shadow_size: the larger side of a cascade's share.
     AtlasRect cascade_rect = rect;
     if (splits == 2) {
         cascade_rect.height /= 2;
@@ -341,9 +321,8 @@ void plan_directional(const Scene3D& scene, const CameraFrustum& camera, std::si
         for (const Float3& point : endpoints) {
             radius = std::max(radius, length(sub(point, center)));
         }
-        radius *= texture_size / (texture_size - 2.0F); // a texel more on each side
+        radius *= texture_size / (texture_size - 2.0F);
         const float z_min_cam = dot3(basis.z, center) - radius;
-        // Snapping to whole texels keeps edges still as the camera moves.
         const float unit = radius * 4.0F / texture_size;
         const float x_max_cam = snapped(dot3(basis.x, center) + radius, unit);
         const float x_min_cam = snapped(dot3(basis.x, center) - radius, unit);
@@ -383,13 +362,10 @@ void plan_directional(const Scene3D& scene, const CameraFrustum& camera, std::si
     }
     out.params = {-out.splits[3] * std::min(light.shadow_fade_start, 0.999F), -out.splits[3],
                   light.shadow_opacity, static_cast<float>(splits)};
-    // Then the transmittance's bias, a hundredth of each cascade's depth per unit.
     out.options = {splits > 1 && light.shadow_blend_splits ? 1.0F : 0.0F,
                    1.0F / static_cast<float>(size), light.shadow_transmittance_bias / 100.0F, 0.0F};
 }
 
-// Whether a convex polygon (its corners in order) and the square from low to high overlap: no
-// axis of the square's or the polygon's edges separates them.
 bool overlaps(std::span<const std::array<float, 2>> polygon, std::array<float, 2> low,
               std::array<float, 2> high) {
     const std::array<std::array<float, 2>, 4> square{
@@ -424,7 +400,6 @@ bool overlaps(std::span<const std::array<float, 2>> polygon, std::array<float, 2
     return true;
 }
 
-// The convex hull of points, its corners in order (Andrew's monotone chain).
 std::vector<std::array<float, 2>> hull(std::vector<std::array<float, 2>> points) {
     std::ranges::sort(points);
     const auto turn = [](const std::array<float, 2>& o, const std::array<float, 2>& a,
@@ -450,13 +425,6 @@ std::vector<std::array<float, 2>> hull(std::vector<std::array<float, 2>> points)
     return out;
 }
 
-// A virtual directional light's clipmap: kVirtualShadowLevels squares round the camera, the last
-// reaching the light's max distance and each before it half as wide, each kVirtualShadowPages
-// pages across and centered on whole pages so they stay still as the camera moves. The pages the
-// view reaches that the level before doesn't wholly cover take tiles of rect, nearer levels and
-// pages first, each drawn as a pass of its own a border wider than the page; pages past the tiles
-// there are aren't drawn, and points there fall through to the next level. The pages drawn take
-// the tiles in page order, so that the page table needs only a bit a page and a count a word.
 void plan_virtual(const Scene3D& scene, const CameraFrustum& camera, std::size_t index, int slot,
                   const AtlasRect& rect, std::uint32_t size, ShadowPlan& plan) {
     const Light3D& light = scene.lights[index];
@@ -472,7 +440,6 @@ void plan_virtual(const Scene3D& scene, const CameraFrustum& camera, std::size_t
         max_distance = std::min(light.shadow_max_distance, max_distance);
     }
     max_distance = std::max(max_distance, camera.near + 0.001F);
-    // The view as the light sees it, across.
     const std::array<Float3, 8> view = slice(camera, camera.near, max_distance);
     std::vector<std::array<float, 2>> seen;
     seen.reserve(view.size());
@@ -483,7 +450,6 @@ void plan_virtual(const Scene3D& scene, const CameraFrustum& camera, std::size_t
     const Float3 eye = project(camera.to_world, {0.0, 0.0, 0.0, 1.0});
     const std::array<float, 2> eye_at{dot3(basis.x, eye), dot3(basis.y, eye)};
 
-    // The tiles of rect, row by row.
     const std::uint32_t first_column = rect.x / tile;
     const std::uint32_t first_row = rect.y / tile;
     const std::uint32_t columns = ((rect.x + rect.width) / tile) - first_column;
@@ -510,7 +476,6 @@ void plan_virtual(const Scene3D& scene, const CameraFrustum& camera, std::size_t
         out.normal_bias.at(level) = light.shadow_normal_bias * (page / interior);
         out.splits.at(level) = half;
 
-        // The pages to draw, nearest the camera first.
         struct Wanted {
             std::uint32_t x = 0;
             std::uint32_t y = 0;
@@ -519,14 +484,13 @@ void plan_virtual(const Scene3D& scene, const CameraFrustum& camera, std::size_t
         std::vector<Wanted> wanted;
         for (std::uint32_t py = 0; py < kPages; ++py) {
             for (std::uint32_t px = 0; px < kPages; ++px) {
-                // u runs along x and v against y, as atlas_matrix lays them out.
                 const float x0 = center[0] - half + (static_cast<float>(px) * page);
                 const float y1 = center[1] + half - (static_cast<float>(py) * page);
                 const std::array<float, 2> low{x0, y1 - page};
                 const std::array<float, 2> high{x0 + page, y1};
                 if (level > 0 && low[0] >= inner_low[0] && low[1] >= inner_low[1] &&
                     high[0] <= inner_high[0] && high[1] <= inner_high[1]) {
-                    continue; // the level before covers it
+                    continue;
                 }
                 if (!overlaps(footprint, low, high)) {
                     continue;
@@ -536,7 +500,6 @@ void plan_virtual(const Scene3D& scene, const CameraFrustum& camera, std::size_t
                 wanted.push_back({.x = px, .y = py, .distance = (dx * dx) + (dy * dy)});
             }
         }
-        // The nearest as many as there are tiles left, then in page order.
         std::ranges::stable_sort(wanted, {}, &Wanted::distance);
         wanted.resize(std::min(wanted.size(), tiles - next));
         std::ranges::sort(wanted, {}, [](const Wanted& w) { return (w.y * kPages) + w.x; });
@@ -569,13 +532,11 @@ void plan_virtual(const Scene3D& scene, const CameraFrustum& camera, std::size_t
     }
     out.params = {-max_distance * std::min(light.shadow_fade_start, 0.999F), -max_distance,
                   light.shadow_opacity, static_cast<float>(kVirtualShadowLevels)};
-    // A texel's share of the atlas, as a cascade's; then the transmittance's bias.
     out.options = {0.0F, 1.0F / static_cast<float>(size), light.shadow_transmittance_bias / 100.0F,
                    1.0F};
     uniforms.virtual_shadow = {
         static_cast<float>(slot + 1), static_cast<float>(tile) / static_cast<float>(size),
         static_cast<float>(columns), static_cast<float>(first_column + (first_row * 256))};
-    // Each word's pages drawn before it.
     std::uint32_t before = 0;
     for (std::size_t word = 0; word < kVirtualShadowWords; ++word) {
         uniforms.virtual_first.at(word / 8).at((word % 8) / 2) |= before << (16U * (word % 2));
@@ -584,8 +545,6 @@ void plan_virtual(const Scene3D& scene, const CameraFrustum& camera, std::size_t
     }
 }
 
-// An omni or spot light's passes into tiles of the positional atlas, from first, and its
-// uniforms.
 void plan_positional(const Scene3D& scene, std::size_t index, int slot, std::uint32_t tile,
                      std::uint32_t grid, std::size_t& next_tile, std::uint32_t size,
                      ShadowPlan& plan) {
@@ -599,7 +558,6 @@ void plan_positional(const Scene3D& scene, std::size_t index, int slot, std::uin
     const bool omni = light.type == LightType::Omni;
     const auto s = static_cast<float>(size);
 
-    // The cube's faces, each turned with the light.
     static constexpr std::array<Float3, 6> kNormals{{{1.0F, 0.0F, 0.0F},
                                                      {-1.0F, 0.0F, 0.0F},
                                                      {0.0F, -1.0F, 0.0F},
@@ -623,7 +581,6 @@ void plan_positional(const Scene3D& scene, std::size_t index, int slot, std::uin
     for (std::size_t face = 0; face < faces; ++face) {
         Basis turned = basis;
         if (omni) {
-            // Basis::looking_at(normal, up), then turned with the light.
             const Float3 z = scale(kNormals.at(face), -1.0F);
             const Float3 x = normalize(cross(kUps.at(face), z));
             const Float3 y = cross(z, x);
@@ -646,7 +603,6 @@ void plan_positional(const Scene3D& scene, std::size_t index, int slot, std::uin
         pass.caster_mask = light.shadow_caster_mask;
         out.faces.at(face) = multiply(atlas_matrix(rect, size),
                                       multiply(pass.uniforms.projection, pass.uniforms.view));
-        // Taps stay half a texel inside the tile, so filtering never reads its neighbors.
         out.rects.at(face) = {(static_cast<float>(rect.x) + 0.5F) / s,
                               (static_cast<float>(rect.y) + 0.5F) / s,
                               (static_cast<float>(rect.x + tile) - 0.5F) / s,
@@ -654,15 +610,13 @@ void plan_positional(const Scene3D& scene, std::size_t index, int slot, std::uin
         plan.passes.push_back(pass);
     }
     out.light = view_of(basis, position);
-    // Only the matrix's first three rows place points (an omni light's face is picked by them),
-    // so its last row's first lane carries the transmittance's bias.
     out.light[3] = light.shadow_transmittance_bias;
     out.params = {light.shadow_normal_bias * 10.0F / static_cast<float>(tile), light.shadow_opacity,
                   1.0F / s, static_cast<float>(faces)};
     out.position = {position[0], position[1], position[2], radius};
 }
 
-} // namespace
+}
 
 std::array<double, 16> inverse_matrix(const Mat4& m) {
     return inverse(m);
@@ -764,7 +718,6 @@ std::optional<VirtualShadowHit> virtual_shadow_at(const MeshShadowUniforms& unif
                                                   const Float3& bias) {
     const MeshDirectionalShadowUniforms& s = uniforms.directional.at(slot);
     const float tile = uniforms.virtual_shadow[1];
-    // The border's share of a tile.
     const float border = static_cast<float>(kVirtualShadowBorder) * s.options[1] / tile;
     constexpr auto kPages = static_cast<float>(kVirtualShadowPages);
     for (std::size_t level = 0; level < kVirtualShadowLevels; ++level) {
@@ -772,7 +725,6 @@ std::optional<VirtualShadowHit> virtual_shadow_at(const MeshShadowUniforms& unif
         const Float4 at = transform(s.matrices.at(level), {p[0], p[1], p[2], 1.0F});
         const float u = at[0] / at[3];
         const float v = at[1] / at[3];
-        // Outside the square, or not a number.
         const bool held = u >= 0.0F && u < 1.0F && v >= 0.0F && v < 1.0F;
         if (!held) {
             continue;
@@ -795,7 +747,7 @@ std::optional<VirtualShadowHit> virtual_shadow_at(const MeshShadowUniforms& unif
         const auto columns = static_cast<std::uint32_t>(uniforms.virtual_shadow[2]);
         const auto first = static_cast<std::uint32_t>(uniforms.virtual_shadow[3]);
         const std::uint32_t tile_column = (first & 0xFFU) + (t % columns);
-        const std::uint32_t tile_row = (first >> 8U) + (t / columns); // whole rows of tiles
+        const std::uint32_t tile_row = (first >> 8U) + (t / columns);
         const auto column = static_cast<float>(tile_column);
         const auto row = static_cast<float>(tile_row);
         const float inside = 1.0F - (2.0F * border);
@@ -828,7 +780,6 @@ bool shadow_pass_draws(const ShadowPass& pass, const MeshDraw& draw, const Bound
                                             (i & 2U) != 0 ? bounds.high[1] : bounds.low[1],
                                             (i & 4U) != 0 ? bounds.high[2] : bounds.low[2], 1.0F});
     }
-    // Outside a plane when every corner is.
     const std::array<float (*)(const Float4&), 5> planes{
         [](const Float4& v) { return v[3] - v[0]; }, [](const Float4& v) { return v[3] + v[0]; },
         [](const Float4& v) { return v[3] - v[1]; }, [](const Float4& v) { return v[3] + v[1]; },
@@ -863,15 +814,12 @@ Float4 shadow_clip(const MeshShadowPassUniforms& pass, const Float4& world) {
     Float3 v{seen[0], seen[1], seen[2]};
     const float bias = pass.options[0];
     if (pass.options[1] != 0.0F) {
-        // An omni light's: away from the light by the bias, as its linear depth would be.
         v = add(v, scale(v, bias / std::max(length(v), 1e-6F)));
     } else {
-        // normalize(v) * bias / length(v).
         v = add(v, scale(v, bias / std::max(dot3(v, v), 1e-12F)));
     }
     Float4 clip = transform(pass.projection, {v[0], v[1], v[2], 1.0F});
     if (pass.options[2] != 0.0F) {
-        // The pancake: casters nearer the light than the near plane stay on it.
         clip[2] = std::min(clip[2], clip[3] * 0.9999F);
     }
     return clip;
@@ -879,7 +827,6 @@ Float4 shadow_clip(const MeshShadowPassUniforms& pass, const Float4& world) {
 
 namespace {
 
-// Filters the four texels around a point bilinearly, each fetched by clamped column and row.
 template <class Fetch>
 float bilinear_atlas(std::uint32_t size, float u, float v, const Fetch& fetch) {
     const auto s = static_cast<float>(size);
@@ -901,7 +848,7 @@ float bilinear_atlas(std::uint32_t size, float u, float v, const Fetch& fetch) {
     return top + ((bottom - top) * fy);
 }
 
-} // namespace
+}
 
 float ShadowAtlas::compare(float u, float v, float reference) const {
     if (size == 0) {
@@ -933,7 +880,7 @@ bool shadow_keeps(const MeshSurfaceUniforms& surface, const Float4& albedo_texel
     return !(alpha < threshold);
 }
 
-} // namespace slash::render::detail
+}
 
 namespace slash::render {
 
@@ -977,4 +924,4 @@ ShadowSettings shadow_settings_from_json(const json::Value& rendering) {
     return out;
 }
 
-} // namespace slash::render
+}

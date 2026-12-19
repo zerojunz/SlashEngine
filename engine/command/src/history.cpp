@@ -37,7 +37,6 @@
 namespace slash::command {
 namespace {
 
-// The most entity IDs and file paths a change summary lists.
 constexpr std::size_t kListedNames = 20;
 
 json::Value string_param(std::string_view description) {
@@ -116,7 +115,6 @@ struct Summary {
             paths.emplace_back(path);
         }
         out["files"] = std::move(paths);
-        // How many there are, when the list stops short of them.
         if (files.size() > kListedNames) {
             out["file_count"] = static_cast<std::int64_t>(files.size());
         }
@@ -179,7 +177,6 @@ Summary summarize(const history::Change& change, const history::ShortIds& ids) {
     return summary;
 }
 
-// One side of a file edit: the bytes, or why there are none.
 struct FileSide {
     enum class State : std::uint8_t { Absent, Missing, Present };
     State state = State::Absent;
@@ -207,14 +204,12 @@ Result<FileSide> read_file_side(const history::Store& store, const json::Value& 
     return out;
 }
 
-// A file's size, or null where the side doesn't exist or its object is gone.
 json::Value side_bytes(const FileSide& side) {
     return side.state == FileSide::State::Present
                ? json::Value(static_cast<std::int64_t>(side.bytes.size()))
                : json::Value();
 }
 
-// The first 8 hex digits of each snapshot ID an entry's restores names.
 json::Array short_snapshot_ids(const json::Value& restores) {
     json::Array out;
     for (const json::Value& item : restores.as_array()) {
@@ -291,7 +286,6 @@ Result<json::Value> entry_json(const history::Store& store, const history::Entry
             info["before_bytes"] = side_bytes(before.value());
             info["after_bytes"] = side_bytes(after.value());
             if (full) {
-                // Only a side line_diff would read as text: never raw binary or a huge file.
                 if (before.value().state == FileSide::State::Present &&
                     history::is_diffable_text(before.value().bytes)) {
                     info["before"] = before.value().bytes;
@@ -320,8 +314,6 @@ std::string mode_name(history::Settings::Mode mode) {
     return "off";
 }
 
-// Where a history.log page of snapshots starts: the index after the one `before` names (a full ID,
-// a unique prefix of 4 or more hex digits, or "start"), or the newest when it is empty.
 struct SnapshotStart {
     bool ok = false;
     Reply failure;
@@ -382,7 +374,6 @@ SnapshotStart snapshot_page_start(const std::vector<history::SnapshotInfo>& snap
     return result;
 }
 
-// A snapshot or dropped world as history.log lists it and history.show names it.
 json::Object snapshot_item(const history::SnapshotInfo& info, const history::ShortIds& ids) {
     json::Object item;
     item["id"] = ids.of(info.id);
@@ -411,8 +402,6 @@ json::Object snapshot_item(const history::SnapshotInfo& info, const history::Sho
     return item;
 }
 
-// history.log with snapshots: the snapshots and dropped worlds, newest first. limit, since and
-// before page them; client, entity and path, which filter changes, don't apply.
 Reply list_snapshot_infos(history::Recorder& recorder, const json::Value& params) {
     for (const char* filter : {"client", "entity", "path"}) {
         if (params.find(filter) != nullptr) {
@@ -514,7 +503,6 @@ Reply history_log(Session& session, const json::Value& params) {
     if (const json::Value* given = params.find("limit"); given != nullptr && given->is_number()) {
         limit = static_cast<std::size_t>(given->as_int());
     }
-    // Newest first: from the change before `before`, else from the newest.
     std::size_t start = all.size();
     if (const json::Value* before = params.find("before");
         before != nullptr && before->is_string()) {
@@ -543,7 +531,6 @@ Reply history_log(Session& session, const json::Value& params) {
         }
         return true;
     };
-    // Only as many changes are summed up as the page needs, and one more to know there are more.
     json::Array changes_out;
     std::string last_id;
     bool more = false;
@@ -583,7 +570,6 @@ Reply history_show(Session& session, const json::Value& params) {
                            "give id (a change or entry) or snapshot, not both");
     }
     if (snapshot_value != nullptr) {
-        // What applies only to a change is refused unless it is its default, as frame is with id.
         if (const json::Value* full = params.find("full");
             full != nullptr && full->is_bool() && full->as_bool()) {
             return param_error(
@@ -617,7 +603,6 @@ Reply history_show(Session& session, const json::Value& params) {
     const IdResolution resolved = resolve_id(all, ids, raw);
     if (!resolved.ok) {
         Reply failed = resolved.failure;
-        // A snapshot's name given as id: say how to ask for it.
         if (!resolved.ambiguous && names_snapshot(recorder->store(), raw)) {
             failed.message += "; that is a snapshot: pass it as snapshot";
         }
@@ -670,13 +655,10 @@ Reply history_status(Session& session, const json::Value& /*params*/) {
     out["changes"] = static_cast<std::int64_t>(all.size());
     out["entries"] = change_log.value()->entry_count;
     out["snapshots"] = static_cast<std::int64_t>(snapshots.value());
-    // bytes() takes the logs' sizes from the stats read_change_log made just above, so it stays
-    // right after it; called with no logs() before, it stats the logs itself.
     out["bytes"] = static_cast<std::int64_t>(store.bytes());
     json::Value open;
     if (const std::optional<std::int64_t> number = recorder->open_change(); number.has_value()) {
         const std::int64_t wanted = *number;
-        // The open change is this writer's newest, so it is found from the back.
         for (const history::Change& change : std::views::reverse(all)) {
             if (change.writer == recorder->writer() && change.number == wanted) {
                 const Summary summary = summarize(change, ids);
@@ -702,8 +684,6 @@ Reply history_label(Session& session, const json::Value& params) {
     const json::Value* text_value = params.find("text");
     const std::string text =
         text_value != nullptr && text_value->is_string() ? text_value->as_string() : std::string();
-    // The calling client's latest change, as the session records its entries: an outside edit
-    // scanned just now may be the open change, and is not what the agent means.
     const std::string client = session.history_client();
     auto labeled = recorder->label_client(text, client);
     if (!labeled) {
@@ -749,8 +729,6 @@ Reply history_snapshot(Session& session, const json::Value& params) {
     if (const json::Value* given = params.find("frame"); given != nullptr && given->is_bool()) {
         with_frame = given->as_bool();
     }
-    // The world is kept when there is one to keep: a scene is open, or the world has edits. A bare
-    // session's empty world would otherwise replace the one a later restore finds open.
     const bool keeps_world = !session.scene_path().empty() || session.unsaved();
     if (keeps_world) {
         input.world =
@@ -801,8 +779,6 @@ std::int64_t entry_number(const history::Entry& entry) {
     return n != nullptr && n->is_int() ? n->as_int() : 0;
 }
 
-// The project as it is now for the revert planner: this session's open scene (or another
-// session's unsaved world marker) and project files read through the session's staging.
 history::RevertSource revert_now(Session& session) {
     history::RevertSource now;
     now.scene = [&session](const std::string& scene) -> Result<json::Value> {
@@ -841,7 +817,6 @@ history::RevertSource revert_now(Session& session) {
     return now;
 }
 
-// Reads prefab files a scene or prefab names while formatting a reverted file.
 world::FileReader project_reader(Session& session) {
     return [&session](std::string_view path) -> Result<std::string> {
         auto text = session.read_project_file(path);
@@ -925,7 +900,6 @@ Reply history_revert(Session& session, const json::Value& params) {
     if (recorder == nullptr) {
         return failure;
     }
-    // A batch that replaced the world acts on a world no entry or undo step records yet.
     if (session.world_replaced_in_call()) {
         return Reply::failure(code::kConflict,
                               "history.revert can't follow a command that replaced the world in "
@@ -959,9 +933,6 @@ Reply history_revert(Session& session, const json::Value& params) {
         targets.push_back(entry->id);
     }
 
-    // Another session's unsaved world is not this session's "" world: name it so its edits
-    // never block this session's, and reading it fails as another session's unsaved world. This
-    // session's own lines from a world it has since replaced are named apart too.
     const history::Writer self = recorder->writer();
     const std::int64_t replaced_from = session.unsaved_world_from();
     std::vector<history::Change> changes = all;
@@ -989,8 +960,6 @@ Reply history_revert(Session& session, const json::Value& params) {
     }
     history::RevertPlan& plan = planned.value();
     const std::string& open_scene = session.scene_path();
-    // Prefabs are read as the revert leaves them: one this revert puts back, changes or removes
-    // comes from the plan, the rest from the project.
     const world::FileReader project = project_reader(session);
     const world::FileReader reader = [&plan,
                                       &project](std::string_view path) -> Result<std::string> {
@@ -1006,10 +975,6 @@ Reply history_revert(Session& session, const json::Value& params) {
         }
         return project(path);
     };
-    // A closed scene this revert puts back both through world edits and through a restore's
-    // write of its file is written once, from the file edit, when the two agree. When they don't
-    // (older edits of the scene reverted along with the restore, or a restore over unsaved edits
-    // since left), only the open scene can take both, the world and the file: a `scene` conflict.
     std::set<std::string, std::less<>> written_by_file;
     for (const history::FileEdit& edit : plan.files) {
         const auto by_world = plan.scenes.find(edit.path);
@@ -1021,7 +986,7 @@ Reply history_revert(Session& session, const json::Value& params) {
                 world::format_scene(session.components(), json::write(by_world->second), reader);
             auto from_file = world::format_scene(session.components(), *edit.after, reader);
             if (!from_world || !from_file) {
-                continue; // writing it reports the error
+                continue;
             }
             if (from_world.value() == from_file.value()) {
                 written_by_file.insert(edit.path);
@@ -1056,7 +1021,6 @@ Reply history_revert(Session& session, const json::Value& params) {
 
     const std::vector<history::OpenScene> open =
         history::open_scenes(recorder->options().project_root);
-    // Another writer session with the scene open means the revert must not write it.
     const auto refuse_if_open_elsewhere = [&](const std::string& scene) -> std::optional<Reply> {
         for (const history::OpenScene& writer : open) {
             if (writer.scene == scene && writer.session != self.session) {
@@ -1083,8 +1047,6 @@ Reply history_revert(Session& session, const json::Value& params) {
         }
     }
     bool mirrors_open_scene = false;
-    // A restore's own edit of the open scene's file, next to its world edits: the world comes from
-    // them, the file is written, and the world is saved when it matches the file.
     bool rewrites_open_scene = false;
     if (!open_scene.empty()) {
         for (const history::FileEdit& edit : plan.files) {
@@ -1103,7 +1065,6 @@ Reply history_revert(Session& session, const json::Value& params) {
                                       "this session has unsaved edits to " + open_scene +
                                           ", which this revert rewrites; save or reopen it first");
             }
-            // The batch's own edits and replacements aren't in `unsaved()` until it ends.
             if (session.world_edited_in_call() || session.world_replaced_in_call()) {
                 return Reply::failure(code::kConflict,
                                       "an earlier command in this call changed the project; a "
@@ -1149,8 +1110,6 @@ Reply history_revert(Session& session, const json::Value& params) {
             json::Value(std::move(data)));
     }
 
-    // Format everything before staging anything, so a file that can't be read or formatted
-    // changes nothing.
     struct PendingFile {
         std::string path;
         std::optional<std::string> before;
@@ -1189,7 +1148,6 @@ Reply history_revert(Session& session, const json::Value& params) {
         if (edit.path.ends_with(".scene.json")) {
             auto formatted = world::format_scene(session.components(), text, reader);
             if (!formatted) {
-                // Formatting loads the scene, so the open scene's text fails here first.
                 if (mirrors_open_scene && edit.path == open_scene) {
                     return would_not_load(formatted.error().message);
                 }
@@ -1231,8 +1189,6 @@ Reply history_revert(Session& session, const json::Value& params) {
         }
         session.add_undo_file(write.path, write.before, write.after);
     }
-    // Load the new world on a scratch world that reads through the staged files, so a prefab this
-    // revert puts back is found, then put it in place: restoring reads no files and can't fail.
     if (auto current = plan.scenes.find(open_scene); current != plan.scenes.end()) {
         const Session::SavedWorld saved = session.save();
         world::World scratch(session.components());
@@ -1244,8 +1200,6 @@ Reply history_revert(Session& session, const json::Value& params) {
         session.restore(Session::SavedWorld{world::save_scene(scratch), scratch.prefab_links()});
     }
     if (rewritten_scene.has_value()) {
-        // The world is the file's when they match, as after a save; else it is unsaved, even
-        // when this revert left the world itself as it was.
         world::World scratch(session.components());
         scratch.set_file_reader(project_reader(session));
         auto loaded = world::load_scene(scratch, *rewritten_scene);
@@ -1296,7 +1250,6 @@ Reply history_revert(Session& session, const json::Value& params) {
     return Reply::success(json::Value(std::move(result)));
 }
 
-// Short IDs for a list of snapshots.
 history::ShortIds snapshot_short_ids(const std::vector<history::SnapshotInfo>& snapshots) {
     std::vector<std::string> all_ids;
     all_ids.reserve(snapshots.size());
@@ -1306,7 +1259,6 @@ history::ShortIds snapshot_short_ids(const std::vector<history::SnapshotInfo>& s
     return history::ShortIds(std::move(all_ids));
 }
 
-// Whether `raw` names a snapshot as history.restore names them.
 bool names_snapshot(const history::Store& store, std::string_view raw) {
     const auto listed = history::list_snapshots(store);
     if (!listed) {
@@ -1316,11 +1268,8 @@ bool names_snapshot(const history::Store& store, std::string_view raw) {
     return resolve_snapshot(listed.value(), ids, raw, "/id").ok;
 }
 
-// The most files history.show lists for a snapshot; file_count says how many it holds.
 constexpr std::size_t kShownSnapshotFiles = 100;
 
-// history.show with a snapshot: the history.log item, its first files and, with frame, the
-// picture (history.restore's naming: ID, prefix, start, exact label, dropped worlds too).
 Reply show_snapshot(history::Recorder& recorder, const json::Value& params) {
     const history::Store& store = recorder.store();
     const auto listed = history::list_snapshots(store);
@@ -1398,7 +1347,6 @@ Reply history_restore(Session& session, const json::Value& params) {
     }
     const history::Store& store = recorder->store();
 
-    // Which snapshot (Decision 5), and which paths.
     const auto listed = history::list_snapshots(store);
     if (!listed) {
         return Reply::failure(listed.error());
@@ -1432,8 +1380,6 @@ Reply history_restore(Session& session, const json::Value& params) {
     }
     const json::Value& manifest = loaded_manifest.value();
 
-    // The files to put back. A dropped world has none, and its empty file list is no snapshot
-    // of the project.
     history::RestorePlan plan;
     if (!info.dropped) {
         const auto now_hashes = recorder->tracked_hashes(false);
@@ -1450,8 +1396,6 @@ Reply history_restore(Session& session, const json::Value& params) {
         plan = std::move(planned).value();
     }
 
-    // Hot reload doesn't reload an open scene, so another session with a scene open that this
-    // restore writes would save its old world over it: refuse, naming the session.
     const history::Writer self = recorder->writer();
     for (const history::OpenScene& open : history::open_scenes(recorder->options().project_root)) {
         if (open.scene.empty() || open.session == self.session) {
@@ -1471,8 +1415,6 @@ Reply history_restore(Session& session, const json::Value& params) {
         }
     }
 
-    // What the world becomes (Decisions 13 and 14), settled before anything is staged: the scene
-    // file the opened scene had before is the base its entry's diff starts from.
     const json::Value* world_entry = manifest.find("world");
     const bool has_world = world_entry != nullptr && world_entry->is_object();
     const std::string open_scene = session.scene_path();
@@ -1497,21 +1439,17 @@ Reply history_restore(Session& session, const json::Value& params) {
     };
     enum class WorldAction : std::uint8_t { Keep, Open, Reload, MarkUnsaved };
     WorldAction action = WorldAction::Keep;
-    std::string reload_text; // the open scene's file as this restore writes it
+    std::string reload_text;
     if (has_world && paths.empty()) {
         action = WorldAction::Open;
         target_scene = json::string_at(*world_entry, "scene");
         const json::Value* unsaved = world_entry->find("unsaved");
         target_unsaved = unsaved != nullptr && unsaved->is_bool() && unsaved->as_bool();
-        // A manifest from a teammate or by hand could name any path as the world's scene, and the
-        // next scene.save would write there.
         if (!target_scene.empty()) {
             std::string problem = history::restore_path_problem(target_scene);
             if (problem.empty() && !target_scene.ends_with(".scene.json")) {
                 problem = "the path is not a .scene.json file";
             }
-            // The history never tracks these paths, so a scene saved there could never be
-            // restored or reverted; the store's own folder is one of them.
             if (problem.empty() && recorder->ignored(target_scene)) {
                 problem = "the history ignores that path";
             }
@@ -1551,8 +1489,6 @@ Reply history_restore(Session& session, const json::Value& params) {
         session.add_undo_file(edit.path, edit.before, edit.after);
     }
 
-    // The world is loaded on a scratch world that reads through the staged files, so a prefab
-    // this restore writes is the one the world uses.
     const auto load = [&](const json::Value& scene) -> Result<Session::SavedWorld> {
         world::World scratch(session.components());
         scratch.set_file_reader(project_reader(session));
@@ -1908,7 +1844,7 @@ Reply history_diff(Session& session, const json::Value& params) {
     return Reply::success(json::Value(std::move(result)));
 }
 
-} // namespace
+}
 
 void register_history_commands(Registry& registry) {
     json::Value id_param =
@@ -2155,7 +2091,6 @@ void register_history_commands(Registry& registry) {
 
 namespace {
 
-// The short form of a snapshot's ID among the store's snapshots.
 Result<std::string> short_snapshot(const history::Store& store, std::string_view id) {
     const auto listed = history::list_snapshots(store);
     if (!listed) {
@@ -2164,7 +2099,7 @@ Result<std::string> short_snapshot(const history::Store& store, std::string_view
     return snapshot_short_ids(listed.value()).of(id);
 }
 
-} // namespace
+}
 
 std::size_t label_length(std::string_view label) {
     std::size_t length = 0;
@@ -2247,9 +2182,6 @@ Reply restore_project(Session& session, std::string_view snapshot,
         data["host"] = first.host;
         return Reply::failure(code::kConflict, std::move(message), json::Value(std::move(data)));
     }
-    // A dropped world has no files: restoring it only opens it in this session, which ends with
-    // the process. Refused before the dry run, whose own refusals (such as paths a dropped world
-    // lacks) would point elsewhere; a name that resolves to nothing is left to the dry run.
     const auto listed = history::list_snapshots(recorder->store());
     if (!listed) {
         return Reply::failure(listed.error());
@@ -2266,8 +2198,6 @@ Reply restore_project(Session& session, std::string_view snapshot,
     if (!paths.empty()) {
         params["paths"] = json::Array(paths.begin(), paths.end());
     }
-    // A dry run says which snapshot the name means, so the one kept first can carry its label,
-    // and refuses what a real restore would, before anything is kept.
     json::Object dry_params = params;
     dry_params["dry_run"] = true;
     Reply planned = session.call("history.restore", json::Value(std::move(dry_params)));
@@ -2277,7 +2207,6 @@ Reply restore_project(Session& session, std::string_view snapshot,
     if (dry_run) {
         return planned;
     }
-    // A dry run's reply holds the command's own under "result".
     const json::Value* plan = planned.value.find("result");
     std::string label = plan != nullptr ? json::string_at(*plan, "label") : std::string();
     if (label.empty()) {
@@ -2300,7 +2229,6 @@ Reply restore_project(Session& session, std::string_view snapshot,
     }
     Reply restored = session.call("history.restore", json::Value(std::move(params)));
     if (!restored.ok) {
-        // The snapshot is kept; say so rather than leave it unmentioned.
         restored.message += "; the project as it was is kept as snapshot ";
         restored.message += kept_id.value();
         restored.data["kept"] = kept_id.value();
@@ -2310,4 +2238,4 @@ Reply restore_project(Session& session, std::string_view snapshot,
     return restored;
 }
 
-} // namespace slash::command
+}

@@ -15,7 +15,6 @@
 namespace slash::debug {
 namespace {
 
-// Whether entity is ancestor or under it, by a tree's parent links.
 template <typename Tree>
 bool under(const Tree& tree, entt::entity entity, entt::entity ancestor) {
     for (entt::entity at = entity; at != entt::null; at = tree.parent(at)) {
@@ -26,7 +25,6 @@ bool under(const Tree& tree, entt::entity entity, entt::entity ancestor) {
     return false;
 }
 
-// Whether a point is in a triangle, either way round.
 bool in_triangle(float x, float y, const render::Vertex2D& a, const render::Vertex2D& b,
                  const render::Vertex2D& c) {
     const auto side = [&](const render::Vertex2D& p, const render::Vertex2D& q) {
@@ -38,7 +36,6 @@ bool in_triangle(float x, float y, const render::Vertex2D& a, const render::Vert
     return (ab >= 0.0F && bc >= 0.0F && ca >= 0.0F) || (ab <= 0.0F && bc <= 0.0F && ca <= 0.0F);
 }
 
-// Whether a frame item covers a point: one of its triangles does.
 bool covers(const canvas::FrameItem& item, float x, float y) {
     for (const canvas::FramePiece& piece : item.pieces) {
         const std::vector<render::Vertex2D>& v = piece.vertices;
@@ -81,8 +78,6 @@ Vec3 unit(Vec3 v) {
     return Vec3{static_cast<real_t>(x / l), static_cast<real_t>(y / l), static_cast<real_t>(z / l)};
 }
 
-// How far along the ray it enters the box (0 when it starts inside), or nothing when it misses:
-// the slab test.
 std::optional<double> enters(const Placement::Ray& ray, Vec3 min, Vec3 max) {
     double near = 0.0;
     double far = std::numeric_limits<double>::max();
@@ -111,7 +106,7 @@ std::optional<double> enters(const Placement::Ray& ray, Vec3 min, Vec3 max) {
     return near;
 }
 
-} // namespace
+}
 
 void ScreenRect::add(float x, float y) {
     min_x = std::min(min_x, x);
@@ -266,13 +261,11 @@ std::optional<Placement::Ray> Placement::ray(Vec2 point) const {
     const double y = 1.0 - (2.0 * static_cast<double>(point.y) / static_cast<double>(viewport_.y));
     Ray out;
     if (projection[11] != 0.0F) {
-        // Perspective: from the eye, through the point on the plane one unit ahead.
         out.from = camera_->eye.origin;
         out.toward = camera_->eye.basis(
             Vec3{static_cast<real_t>((x + projection[8]) / projection[0]),
                  static_cast<real_t>((y + projection[9]) / projection[5]), real_t{-1}});
     } else {
-        // Orthographic: straight ahead, from the point on the camera's plane.
         out.from = camera_->eye.apply(
             Vec3{static_cast<real_t>((x - projection[12]) / projection[0]),
                  static_cast<real_t>((y - projection[13]) / projection[5]), real_t{0}});
@@ -289,7 +282,6 @@ entt::entity Placement::pick(Vec2 point) const {
     const world::World& world = *world_;
     const float x = to_float(point.x);
     const float y = to_float(point.y);
-    // What drew last is on top.
     if (contents_ != nullptr) {
         for (const canvas::FrameItem& item : std::views::reverse(contents_->items)) {
             if (item.entity != entt::null && world.valid(item.entity) &&
@@ -298,8 +290,6 @@ entt::entity Placement::pick(Vec2 point) const {
             }
         }
     }
-    // The 3D shape the ray through the point enters first; of two it enters together, the
-    // smaller, such as a crate standing on a floor.
     entt::entity nearest = entt::null;
     if (const std::optional<Ray> through = ray(point)) {
         double nearest_at = std::numeric_limits<double>::max();
@@ -329,7 +319,6 @@ entt::entity Placement::pick(Vec2 point) const {
     if (nearest != entt::null) {
         return nearest;
     }
-    // An entity that drew nothing, by its origin.
     for (const std::string_view id : world.ids()) {
         const entt::entity entity = world.find(id);
         if (!world.ecs().any_of<world::Transform2D, world::Transform3D>(entity)) {
@@ -342,4 +331,4 @@ entt::entity Placement::pick(Vec2 point) const {
     return entt::null;
 }
 
-} // namespace slash::debug
+}

@@ -24,83 +24,61 @@ constexpr int kFormat = 1;
 constexpr std::size_t kHashLength = 64;
 constexpr char kCodecIdentity = '0';
 constexpr char kCodecZlib = 'z';
-// A 'z' object is the codec byte, the raw size as 8 bytes little-endian, then the zlib stream.
 constexpr std::size_t kZlibHeader = 1 + 8;
-// Larger objects stay raw: reading one inflates into a buffer of its declared size, and a store
-// synced from elsewhere must not be able to declare gigabytes. Also well inside stb's int maths.
 constexpr std::size_t kMaxCompressedObject = std::size_t{64} * 1024 * 1024;
 
 using detail::join_path;
 
-// How many bytes before where a log was read to are kept, to tell that the log is still the one
-// that was read when it has grown.
 constexpr std::size_t kAnchorBytes = 64;
-// A folder's modification time this close to when it was listed can't rule out a later change.
 constexpr std::int64_t kDefaultMarginMs = 2000;
-// How long a listing is trusted while its folder's time stays: past it the folder is listed again,
-// so a file system that doesn't move a folder's time, or a tool that sets it back, hides a change
-// for no longer.
 constexpr std::int64_t kDefaultLifetimeMs = 30'000;
 constexpr std::int64_t kNanosPerMilli = 1'000'000;
 
-// Where the reading of one writer's log got to. The lines go to whoever asked for them (logs());
-// only where they end is kept.
 struct LogCache {
-    platform::FileStamp stamp; // as of the last stat
-    std::uint64_t offset = 0;  // after the last whole line
-    std::string anchor;        // the bytes before offset, at most kAnchorBytes
-    std::uint64_t epoch = 0;   // new whenever the log is read whole
-    std::size_t lines = 0;     // the whole lines of JSON read in this epoch
+    platform::FileStamp stamp;
+    std::uint64_t offset = 0;
+    std::string anchor;
+    std::uint64_t epoch = 0;
+    std::size_t lines = 0;
 };
 
-// A folder's modification time when it was last listed, and when that was.
 struct FolderSeen {
     std::int64_t modified = 0;
     std::int64_t listed_at = 0;
 };
 
-// The names one folder of logs held when it was listed.
 struct Listed {
     FolderSeen seen;
-    std::vector<std::string> names; // its subfolders ("logs/"), or its files ("logs/<machine>/")
+    std::vector<std::string> names;
 };
 
-// What was found in one folder of the store.
 struct FolderTotal {
     FolderSeen seen;
-    std::uint64_t bytes = 0; // its files' sizes, but where files grow
+    std::uint64_t bytes = 0;
     std::vector<std::string> folders;
-    std::vector<std::string> files; // kept only where files grow, to size them again
+    std::vector<std::string> files;
 };
 
-// What snapshot_count keeps of one manifest.
 struct SnapshotCache {
     platform::FileStamp stamp;
     bool valid = false;
 };
 
-// Everything a Store keeps between calls.
 struct CacheState {
     Store::Stats stats;
     std::int64_t margin_ns = kDefaultMarginMs * kNanosPerMilli;
     std::int64_t lifetime_ns = kDefaultLifetimeMs * kNanosPerMilli;
-    std::uint64_t version = 0;            // up whenever a log's lines or the writers change
-    std::map<std::string, LogCache> logs; // by writer key
-    // Whether every log's stamp is the one the last logs() or whole_logs() took, and no bytes() or
-    // append came since.
+    std::uint64_t version = 0;
+    std::map<std::string, LogCache> logs;
     bool log_sizes_fresh = false;
     std::shared_ptr<ChangeLog> changes;
-    std::uint64_t changes_version = 0;          // the version `changes` was made from; 0 for none
-    std::map<std::string, Listed> log_folders;  // "logs/" and each "logs/<machine>/"
-    std::map<std::string, FolderTotal> folders; // by path under the store, "" for it
-    std::optional<FolderSeen> snapshots_folder; // when snapshots/ was last listed
-    std::map<std::string, SnapshotCache> snapshots; // by file name
+    std::uint64_t changes_version = 0;
+    std::map<std::string, Listed> log_folders;
+    std::map<std::string, FolderTotal> folders;
+    std::optional<FolderSeen> snapshots_folder;
+    std::map<std::string, SnapshotCache> snapshots;
 };
 
-// Whether a folder last listed as `seen` can't have changed since, now that its time is
-// `modified` and the clock says `now`: its time hasn't moved, was far enough before the listing
-// that a change in the same tick of the file system's clock would have moved it, and the listing
-// is younger than the state's lifetime.
 bool unchanged_since(const CacheState& state, const FolderSeen& seen, std::int64_t modified,
                      std::int64_t now) {
     return seen.modified == modified && seen.modified + state.margin_ns <= seen.listed_at &&
@@ -123,15 +101,12 @@ std::int64_t now_nanos() {
         .count();
 }
 
-// Parses the whole lines of data from `start` on into `lines`; returns where the first byte that
-// isn't in a whole line is. A line that isn't JSON is one cut off before the append that healed
-// it; skipped quietly, since every read meets it again.
 std::size_t parse_lines(std::string_view data, std::size_t start, std::vector<json::Value>& lines,
                         std::uint64_t& parsed) {
     while (start < data.size()) {
         const std::size_t end = data.find('\n', start);
         if (end == std::string_view::npos) {
-            break; // A last line still being written, without its newline.
+            break;
         }
         ++parsed;
         auto line = json::parse(data.substr(start, end - start));
@@ -148,7 +123,6 @@ std::string anchor_before(std::string_view data, std::size_t end) {
     return std::string(data.substr(end - take, take));
 }
 
-// An object larger than this is compressed only if its first kCompressionProbe bytes are.
 constexpr std::size_t kCompressionProbe = std::size_t{64} * 1024;
 
 bool is_hash(std::string_view hash) {
@@ -157,7 +131,6 @@ bool is_hash(std::string_view hash) {
            });
 }
 
-// Whether a zlib stream of bytes, with the object header, saves at least a tenth of them.
 bool compresses(std::string_view bytes) {
     int compressed_size = 0;
     unsigned char* compressed =
@@ -184,7 +157,6 @@ std::string random_hex(std::size_t digits) {
     return out;
 }
 
-// Writes a file whole to a temporary name in the same folder, then moves it into place.
 Result<void> write_atomic(const std::string& path, std::string_view contents) {
     const std::size_t separator = path.find_last_of('/');
     const std::string folder =
@@ -211,14 +183,14 @@ Result<void> ensure_folder(const std::string& path) {
     return {};
 }
 
-} // namespace
+}
 
 std::string Writer::key() const {
     return machine + "/" + session;
 }
 
 struct Store::Cache {
-    std::mutex mutex; // a leaf: only file reads and stats run under it
+    std::mutex mutex;
     CacheState state;
 };
 
@@ -238,7 +210,7 @@ Store::~Store() = default;
 
 Store::Cache& Store::cache() const {
     if (cache_ == nullptr) {
-        cache_ = std::make_unique<Cache>(); // first use, a copy, or a store that was moved from
+        cache_ = std::make_unique<Cache>();
     }
     return *cache_;
 }
@@ -272,8 +244,6 @@ Result<Store> Store::open(std::string dir) {
                                   " is not supported; expected format " + std::to_string(kFormat));
         }
     } else {
-        // Written whole and moved into place, so a second process opening a new store at the
-        // same moment reads either no file or the whole one.
         auto written =
             write_atomic(format_path, json::write(json::Value(json::Object{{"format", kFormat}}),
                                                   json::Style::Compact) +
@@ -310,10 +280,6 @@ Result<std::string> Store::put(std::string_view bytes) {
         return ensured.error();
     }
     std::string contents;
-    // A zlib stream is kept when it saves at least a tenth of the object's bytes; anything else
-    // (incompressible data, an empty object, or one over kMaxCompressedObject) stays raw. An
-    // object over kCompressionProbe is first judged by its start, so a large file that won't
-    // shrink (an image, a sound) isn't deflated whole for nothing.
     if (!bytes.empty() && bytes.size() <= kMaxCompressedObject &&
         (bytes.size() <= kCompressionProbe || compresses(bytes.substr(0, kCompressionProbe)))) {
         int compressed_size = 0;
@@ -386,7 +352,6 @@ Result<std::string> Store::get(std::string_view hash) const {
         return make_error(ErrorCode::PlatformFailure,
                           "history object " + std::string(hash) + " has an unknown codec");
     }
-    // Both codecs are checked against the name, so a damaged copy never reads as good bytes.
     if (sha256_hex(out) != hash) {
         return make_error(ErrorCode::PlatformFailure,
                           "history object " + std::string(hash) + " does not match its hash");
@@ -415,8 +380,6 @@ Result<void> Store::append(const Writer& writer, const json::Value& line) {
     const std::string path = join_path(folder, writer.session + ".jsonl");
     const std::string key = writer.key();
     std::string chunk;
-    // Only this writer's session appends to its log, so after the first look its end is known:
-    // each later append needn't read the whole file again.
     if (!clean_logs_.contains(key) && platform::exists(path)) {
         auto contents = platform::read_file(path);
         if (!contents) {
@@ -430,7 +393,6 @@ Result<void> Store::append(const Writer& writer, const json::Value& line) {
     chunk += '\n';
     auto appended = platform::append_file(path, chunk);
     {
-        // The log grew past the size logs() last saw, so bytes() stats it again.
         Cache& kept = cache();
         const std::lock_guard lock(kept.mutex);
         kept.state.log_sizes_fresh = false;
@@ -438,15 +400,13 @@ Result<void> Store::append(const Writer& writer, const json::Value& line) {
     if (appended) {
         clean_logs_.insert(key);
     } else {
-        clean_logs_.erase(key); // Part of the line may have been written.
+        clean_logs_.erase(key);
     }
     return appended;
 }
 
 namespace {
 
-// Reads on from where `entry` ended, if the bytes before that are still the ones that were read,
-// putting the lines read into `logged`. False when they aren't, so the caller reads the log whole.
 Result<bool> extend_log(CacheState& state, LogCache& entry, const std::string& path,
                         const platform::FileStamp& stamp, Store::LoggedWriter& logged) {
     const std::size_t kept = entry.anchor.size();
@@ -472,15 +432,12 @@ Result<bool> extend_log(CacheState& state, LogCache& entry, const std::string& p
     return true;
 }
 
-// Forgets a log that is no longer there.
 void forget_log(CacheState& state, const std::string& key) {
     if (state.logs.erase(key) > 0) {
         ++state.version;
     }
 }
 
-// Brings the cache of one log up to date with its file, putting the lines read into `logged`;
-// false when there is no file. With `whole`, the log is read whole whatever its stamp.
 Result<bool> refresh_log(CacheState& state, const std::string& path, const std::string& key,
                          bool whole, Store::LoggedWriter& logged) {
     const std::optional<platform::FileStamp> stamp = stat_file(state.stats, path);
@@ -495,13 +452,11 @@ Result<bool> refresh_log(CacheState& state, const std::string& path, const std::
             logged.start = entry.lines;
             return true;
         }
-        // Logs only grow, so one that grew, or whose time alone moved, is read on from where it was
-        // once the bytes before that are the ones read. One that shrank was rewritten.
         if (stamp->size >= entry.stamp.size) {
             auto extended = extend_log(state, entry, path, *stamp, logged);
             if (!extended) {
                 if (!platform::exists(path)) {
-                    forget_log(state, key); // removed since the stat
+                    forget_log(state, key);
                     return false;
                 }
                 return extended.error();
@@ -514,7 +469,7 @@ Result<bool> refresh_log(CacheState& state, const std::string& path, const std::
     auto text = platform::read_file(path);
     if (!text) {
         if (!platform::exists(path)) {
-            forget_log(state, key); // removed since the stat
+            forget_log(state, key);
             return false;
         }
         return text.error();
@@ -528,7 +483,7 @@ Result<bool> refresh_log(CacheState& state, const std::string& path, const std::
     fresh.lines = logged.lines.size();
     fresh.anchor = anchor_before(data, static_cast<std::size_t>(fresh.offset));
     fresh.stamp = *stamp;
-    fresh.epoch = ++state.version; // unique, as the version only goes up
+    fresh.epoch = ++state.version;
     logged.epoch = fresh.epoch;
     state.logs.insert_or_assign(key, std::move(fresh));
     return true;
@@ -538,8 +493,6 @@ std::string log_path(const std::string& dir, const Writer& writer) {
     return join_path(join_path(dir, "logs/" + writer.machine), writer.session + ".jsonl");
 }
 
-// The names in one folder of logs (its subfolders, or with `files` its files), taken from the last
-// listing while the folder's time hasn't moved, and kept in `next`; null when there is no folder.
 Result<const std::vector<std::string>*>
 names_in(CacheState& state, std::map<std::string, Listed>& next, const std::string& dir,
          const std::string& relative, bool files, std::int64_t now) {
@@ -555,7 +508,7 @@ names_in(CacheState& state, std::map<std::string, Listed>& next, const std::stri
     auto listing = platform::list_folder(path);
     if (!listing) {
         if (!platform::exists(path)) {
-            return static_cast<const std::vector<std::string>*>(nullptr); // removed since the stat
+            return static_cast<const std::vector<std::string>*>(nullptr);
         }
         return listing.error();
     }
@@ -572,11 +525,7 @@ names_in(CacheState& state, std::map<std::string, Listed>& next, const std::stri
     return &next.insert_or_assign(relative, std::move(listed)).first->second.names;
 }
 
-// Every writer with a log, sorted by key. A log is created, removed or renamed only in its
-// machine's folder, and a machine's folder only in logs/, so each is listed again only when its
-// time moved.
 Result<std::vector<Writer>> list_writers(CacheState& state, const std::string& dir) {
-    // The time is taken before any listing, so a change after one is never taken for older.
     const std::int64_t now = now_nanos();
     std::map<std::string, Listed> next;
     std::vector<Writer> out;
@@ -609,9 +558,8 @@ Result<std::vector<Writer>> list_writers(CacheState& state, const std::string& d
     return out;
 }
 
-// Every writer's log brought up to date (see Store::logs), or with `whole` read whole.
 Result<Store::Logs> read_logs(CacheState& state, const std::string& dir, bool whole) {
-    state.log_sizes_fresh = false; // until every log's stamp is this call's
+    state.log_sizes_fresh = false;
     auto listed = list_writers(state, dir);
     if (!listed) {
         return listed.error();
@@ -631,7 +579,6 @@ Result<Store::Logs> read_logs(CacheState& state, const std::string& dir, bool wh
             live.insert(std::move(key));
         }
     }
-    // A log that was removed no longer counts.
     for (auto it = state.logs.begin(); it != state.logs.end();) {
         if (live.contains(it->first)) {
             ++it;
@@ -645,7 +592,7 @@ Result<Store::Logs> read_logs(CacheState& state, const std::string& dir, bool wh
     return out;
 }
 
-} // namespace
+}
 
 Result<std::vector<json::Value>> Store::read_log(const Writer& writer) const {
     const std::string path = log_path(dir_, writer);
@@ -700,8 +647,6 @@ Result<std::optional<std::int64_t>> Store::last_n(const Writer& writer) const {
     if (!platform::exists(path)) {
         return std::optional<std::int64_t>{};
     }
-    // Entries are short, so the last one is nearly always in the first window; the window grows
-    // until it reaches the start of a line, or of the file.
     std::size_t window = 4096;
     while (true) {
         auto tail = platform::read_file_tail(path, window);
@@ -710,12 +655,11 @@ Result<std::optional<std::int64_t>> Store::last_n(const Writer& writer) const {
         }
         const std::string& data = tail.value();
         const bool whole = data.size() < window;
-        // A last line without its newline is still being written, so lines end at a newline.
         std::size_t end = data.rfind('\n');
         while (end != std::string::npos) {
             const std::size_t previous = end == 0 ? std::string::npos : data.rfind('\n', end - 1);
             if (previous == std::string::npos && !whole) {
-                break; // This line may start before the window.
+                break;
             }
             const std::size_t start = previous == std::string::npos ? 0 : previous + 1;
             auto parsed = json::parse(std::string_view(data.data() + start, end - start));
@@ -759,12 +703,7 @@ Result<void> Store::put_snapshot(std::string_view id, const json::Value& manifes
 
 namespace {
 
-// Brings what snapshot_count keeps up to date with the folder. Manifests are only ever written
-// whole under a temporary name and renamed into place, which moves the folder's time, so the
-// folder is listed again only when its time moved, and a manifest is read again only when its
-// file's stamp differs from the one it was read at.
 Result<void> refresh_snapshots(CacheState& state, const std::string& folder) {
-    // The time is taken before the listing, so a change after it is never taken for older.
     const std::int64_t now = now_nanos();
     const std::optional<std::int64_t> modified = stat_folder(state.stats, folder);
     if (!modified) {
@@ -804,13 +743,12 @@ Result<void> refresh_snapshots(CacheState& state, const std::string& folder) {
         auto text = platform::read_file(path);
         if (!text) {
             if (!platform::exists(path)) {
-                continue; // removed since it was listed
+                continue;
             }
             return text.error();
         }
         present.insert(file.name);
         ++state.stats.manifests_parsed;
-        // Manifests are written whole, so one that isn't JSON isn't a snapshot of ours.
         state.snapshots.insert_or_assign(
             file.name, SnapshotCache{.stamp = *stamp, .valid = json::parse(text.value()).ok()});
     }
@@ -821,7 +759,7 @@ Result<void> refresh_snapshots(CacheState& state, const std::string& folder) {
     return {};
 }
 
-} // namespace
+}
 
 Result<std::vector<json::Value>> Store::snapshots() const {
     const std::string folder = join_path(dir_, "snapshots");
@@ -848,7 +786,7 @@ Result<std::vector<json::Value>> Store::snapshots() const {
         }
         auto parsed = json::parse(text.value());
         if (!parsed) {
-            continue; // Manifests are written whole, so this one isn't a snapshot of ours.
+            continue;
         }
         Snapshot snapshot;
         snapshot.id = file.substr(0, file.size() - 5);
@@ -882,15 +820,12 @@ Result<std::size_t> Store::snapshot_count() const {
 
 namespace {
 
-// The size of a file in a folder where files grow (under logs/): a log's is the size the last
-// logs() stat'd, while no bytes() or append came since; anything else is stat'd.
 std::uint64_t growing_file_size(CacheState& state, const std::string& relative,
                                 const std::string& path, const std::string& file) {
     constexpr std::string_view kLogs = "logs/";
     constexpr std::string_view kExtension = ".jsonl";
     if (state.log_sizes_fresh && relative.size() > kLogs.size() && relative.starts_with(kLogs) &&
         file.size() > kExtension.size() && file.ends_with(kExtension)) {
-        // relative is "logs/<machine>/", so the key is "<machine>/<session>".
         std::string key = relative.substr(kLogs.size());
         key += file.substr(0, file.size() - kExtension.size());
         if (const auto found = state.logs.find(key); found != state.logs.end()) {
@@ -901,9 +836,6 @@ std::uint64_t growing_file_size(CacheState& state, const std::string& relative,
     return stamp.has_value() ? stamp->size : 0;
 }
 
-// The size of one folder of the store and what is in it, listing it again only when its
-// modification time moved or is too near the last listing to be trusted. Logs are the one place
-// files grow without moving their folder's time, so their sizes are taken again every time.
 std::uint64_t measure_folder(CacheState& state, std::map<std::string, FolderTotal>& next,
                              const std::string& dir, const std::string& relative, bool growing,
                              std::int64_t now) {
@@ -952,17 +884,16 @@ std::uint64_t measure_folder(CacheState& state, std::map<std::string, FolderTota
     return sum;
 }
 
-} // namespace
+}
 
 std::uint64_t Store::bytes() const {
     Cache& kept = cache();
     const std::lock_guard lock(kept.mutex);
     CacheState& state = kept.state;
     std::map<std::string, FolderTotal> next;
-    // The time is taken before any listing, so a change after one is never taken for older.
     const std::uint64_t total = measure_folder(state, next, dir_, "", false, now_nanos());
     state.folders = std::move(next);
-    state.log_sizes_fresh = false; // a later call stats the logs again
+    state.log_sizes_fresh = false;
     return total;
 }
 
@@ -990,7 +921,6 @@ const std::string& Store::dir() const noexcept {
 
 namespace {
 
-// machine.json's ID, or why it can't be read.
 Result<std::string> read_machine_id(const std::string& path) {
     auto text = platform::read_file(path);
     if (!text) {
@@ -1008,12 +938,10 @@ Result<std::string> read_machine_id(const std::string& path) {
     return machine->as_string();
 }
 
-} // namespace
+}
 
 Result<std::string> machine_id(std::string_view folder) {
     const std::string path = join_path(folder, "machine.json");
-    // Written whole and moved into place, so an ID once made is read without a lock, even from a
-    // folder this process may not write to (a sandbox).
     if (platform::exists(path)) {
         return read_machine_id(path);
     }
@@ -1023,8 +951,6 @@ Result<std::string> machine_id(std::string_view folder) {
             return made.error();
         }
     }
-    // Two processes starting at once must agree on one ID: the first makes it under the lock and
-    // the other reads it.
     auto lock = platform::lock_file(join_path(folder, "machine.lock"));
     if (!lock) {
         return lock.error();
@@ -1041,4 +967,4 @@ Result<std::string> machine_id(std::string_view folder) {
     return id;
 }
 
-} // namespace slash::history
+}

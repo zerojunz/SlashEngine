@@ -90,7 +90,6 @@ Float3 lerp3(const Float3& a, const Float3& b, float t) {
 Float4 lerp4(const Float4& a, const Float4& b, float t) {
     return {lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t), lerp(a[3], b[3], t)};
 }
-// AMD's ffxPow for x of 0 or more: 0 to any power is 0.
 float power_of(float x, float y) {
     return x <= 0.0F ? 0.0F : slash::exp(y * slash::ln(x));
 }
@@ -103,7 +102,6 @@ float sign_of(float x) {
     }
     return x < 0.0F ? -1.0F : 0.0F;
 }
-// round(x) > 1 as AMD's passes test it: a half rounded either way gives the same answer.
 bool rounds_above_one(float x) {
     return std::floor(x + 0.5F) > 1.0F;
 }
@@ -141,7 +139,6 @@ float dot2(const Float2& a, const Float2& b) {
     return (a[0] * b[0]) + (a[1] * b[1]);
 }
 
-// A texel value as a GPU stores it in a texture of 8-bit unorms.
 float round_unorm8(float value) {
     return std::nearbyint(saturate(value) * 255.0F) / 255.0F;
 }
@@ -177,7 +174,6 @@ float reconstructed_depth_mv_px_threshold(float nearest_depth_in_meters) {
 bool is_uv_inside(const Float2& uv) {
     return (uv[0] >= 0.0F && uv[0] <= 1.0F) && (uv[1] >= 0.0F && uv[1] <= 1.0F);
 }
-// FSR 3's ClampLoad: inside the texture whatever the offset.
 Int2 clamp_load(const Int2& sample, const Int2& offset, const Int2& size) {
     return {std::max(0, std::min(sample[0] + offset[0], size[0] - 1)),
             std::max(0, std::min(sample[1] + offset[1], size[1] - 1))};
@@ -195,7 +191,6 @@ Float2 clamp_uv(const Float2& uv, const Int2& texture_size, const Int2& resource
 bool is_on_screen(const Int2& pos, const Int2& size) {
     return pos[0] >= 0 && pos[1] >= 0 && pos[0] < size[0] && pos[1] < size[1];
 }
-// ffx_fsr3upscaler_sample.h's ClampCoord: at least one texel in from the edges.
 Int2 clamp_coord(const Int2& sample, const Int2& offset, const Int2& size) {
     Int2 r{std::max(1, std::min(sample[0] + offset[0], size[0] - 2)),
            std::max(1, std::min(sample[1] + offset[1], size[1] - 2))};
@@ -209,7 +204,6 @@ Float2 jittered_uv(const Float2& uv, const Float2& jitter, const Int2& size) {
     return {uv[0] + (jitter[0] / static_cast<float>(size[0])),
             uv[1] + (jitter[1] / static_cast<float>(size[1]))};
 }
-// A texel at uv of a texture of size, as int2(uv * size) truncates it.
 Int2 truncated(const Float2& uv, const Int2& size) {
     return {static_cast<int>(uv[0] * static_cast<float>(size[0])),
             static_cast<int>(uv[1] * static_cast<float>(size[1]))};
@@ -223,7 +217,6 @@ std::size_t index_of(const Int2& pos, const Int2& size) {
            static_cast<std::size_t>(pos[0]);
 }
 
-// A texture of the passes, rows top to bottom, its loads kept inside it.
 struct Plane {
     Int2 size{};
     std::size_t channels = 4;
@@ -251,7 +244,6 @@ struct Plane {
         const std::size_t i = at(p);
         return {data[i], data[i + 1], data[i + 2]};
     }
-    // FSR3_LINEAR_SAMPLE: filtered linearly at uv with clamped edges.
     [[nodiscard]] Float4 linear(const Float2& uv) const {
         const float px = (uv[0] * static_cast<float>(size[0])) - 0.5F;
         const float py = (uv[1] * static_cast<float>(size[1])) - 0.5F;
@@ -294,7 +286,6 @@ float lanczos2_approx_sq(float x2) {
     return (((25.0F / 16.0F) * a * a) - ((25.0F / 16.0F) - 1.0F)) * (b * b);
 }
 
-// FSR3_LANCZOS2_SAMPLE in fsr3.hlsl.
 Float4 lanczos2_sample(const Plane& plane, const Float2& uv) {
     Float2 px{(uv[0] * static_cast<float>(plane.size[0])) - 0.5F,
               (uv[1] * static_cast<float>(plane.size[1])) - 0.5F};
@@ -350,7 +341,6 @@ BilinearSamplingData bilinear_sampling_data(const Float2& uv, const Int2& size) 
     return data;
 }
 
-// The uniforms as the shaders read them, with fsr3.hlsl's accessors.
 struct Constants {
     Int2 render{};
     Int2 display{};
@@ -393,7 +383,6 @@ struct Constants {
     }
 };
 
-// fsr3_prepare.hlsl.
 struct Prepared {
     std::vector<float> dilated_depth;
     std::vector<float> dilated_motion;
@@ -421,7 +410,6 @@ Prepared prepare_pass(const Constants& k, const Plane& depth, const Plane& motio
     out.luma.resize(pixels(k.render));
     for (int y = 0; y < k.render[1]; ++y) {
         for (int x = 0; x < k.render[0]; ++x) {
-            // FindDepthExtents
             Int2 nearest{x, y};
             float nearest_depth = depth.r(nearest);
             float farthest = nearest_depth;
@@ -448,8 +436,6 @@ Prepared prepare_pass(const Constants& k, const Plane& depth, const Plane& motio
     return out;
 }
 
-// fsr3_reconstruct.hlsl: the nearest depths moved to where they were in the frame before, as bits,
-// the nearest kept.
 std::vector<std::uint32_t> reconstruct_pass(const Constants& k, const Plane& dilated_depth,
                                             const Plane& dilated_motion) {
     std::vector<std::uint32_t> reconstructed(pixels(k.render), 0U);
@@ -552,7 +538,6 @@ float compute_diff(const Constants& k, const Plane& luma, const Plane& previous_
     return compute_minimum_difference(current, previous);
 }
 
-// fsr3_pyramid.hlsl: the farthest depths and the shading change pyramid's first level.
 struct Pyramid {
     std::vector<float> farthest_depth;
     std::vector<float> level;
@@ -571,7 +556,6 @@ Pyramid pyramid_pass(const Constants& k, const Plane& farthest_depth, const Plan
             for (const Int2& offset : kOffsets) {
                 const Int2 pos{(x * 2) + offset[0], (y * 2) + offset[1]};
                 depth_sum += farthest_depth.r(clamp_load(pos, {0, 0}, k.render));
-                // ShadingChangeSource
                 const Int2 sample = clamp_load(pos, {0, 0}, k.render);
                 const float diff = compute_diff(k, luma, previous_luma, uv_of(sample, k.render),
                                                 dilated_motion.rg(sample));
@@ -586,7 +570,6 @@ Pyramid pyramid_pass(const Constants& k, const Plane& farthest_depth, const Plan
     return out;
 }
 
-// fsr3_reduce.hlsl: the level after level_before.
 std::vector<float> reduce_pass(const Constants& k, int level, const Plane& level_before) {
     const Int2 size = k.level_size(level);
     std::vector<float> out(pixels(size) * 2);
@@ -605,7 +588,6 @@ std::vector<float> reduce_pass(const Constants& k, int level, const Plane& level
     return out;
 }
 
-// fsr3_shading_change.hlsl.
 std::vector<float> shading_change_pass(const Constants& k, const std::array<Plane, 3>& levels) {
     std::vector<float> out(pixels(k.half));
     for (int y = 0; y < k.half[1]; ++y) {
@@ -626,7 +608,6 @@ std::vector<float> shading_change_pass(const Constants& k, const std::array<Plan
     return out;
 }
 
-// fsr3_reactivity.hlsl.
 struct Reactivity {
     std::vector<float> masks;
     std::vector<float> accumulation;
@@ -716,7 +697,6 @@ Reactivity reactivity_pass(const Constants& k, const ReactivityInputs& in) {
                 std::max(compute_motion_divergence(k, *in.dilated_motion, *in.dilated_depth, uv,
                                                    motion, dilated_depth),
                          0.0F);
-            // UpdateAccumulation
             const Float2 reprojected{uv[0] + motion[0], uv[1] + motion[1]};
             float accumulation = 0.0F;
             if (is_uv_inside(reprojected)) {
@@ -739,7 +719,6 @@ Reactivity reactivity_pass(const Constants& k, const ReactivityInputs& in) {
     return out;
 }
 
-// fsr3_lock.hlsl's ComputeThinFeatureConfidence.
 float thin_feature_confidence(const Constants& k, const Plane& luma, const Int2& pos) {
     constexpr std::array<Int2, 9> kOffsets{{
         {0, 0},
@@ -795,7 +774,6 @@ float thin_feature_confidence(const Constants& k, const Plane& luma, const Int2&
     return 1.0F - (luma_min / luma_max);
 }
 
-// fsr3_lock.hlsl.
 std::vector<float> lock_pass(const Constants& k, const Plane& luma) {
     std::vector<float> out(pixels(k.display), 0.0F);
     for (int y = 0; y < k.render[1]; ++y) {
@@ -813,7 +791,6 @@ std::vector<float> lock_pass(const Constants& k, const Plane& luma) {
     return out;
 }
 
-// fsr3_instability.hlsl.
 struct Instability {
     std::vector<float> luma_history;
     std::vector<float> instability;
@@ -847,7 +824,6 @@ Instability instability_pass(const Constants& k, const Plane& dilated_motion, co
                     for (std::size_t c = 0; c < 4; ++c) {
                         history.at(c) = (sampled.at(c) * 1.0F) * k.exposure;
                     }
-                    // ComputeLumaInstabilityFactor
                     float instability = 0.0F;
                     const float diffs0 = current - history[0];
                     const float similarity0 = min_divided_by_max(current, history[0], 1.0F);
@@ -883,7 +859,6 @@ Instability instability_pass(const Constants& k, const Plane& dilated_motion, co
     return out;
 }
 
-// fsr3_accumulate.hlsl.
 struct AccumulateInputs {
     const Plane* color = nullptr;
     const Plane* dilated_motion = nullptr;
@@ -933,7 +908,6 @@ public:
     Accumulator(const Constants& k, const AccumulateInputs& in) : k_(k), in_(in) {}
 
     [[nodiscard]] Float4 run(const Int2& hr) const {
-        // InitPassData
         const Float2 hr_uv = uv_of(hr, k_.display);
         const Float2 lr_uv_jittered = jittered_uv(hr_uv, k_.jitter, k_.render);
         const Float2 lr_uv_hw = clamp_uv(lr_uv_jittered, k_.render, k_.render);
@@ -955,7 +929,6 @@ public:
 
         Float3 history_color{0.0F, 0.0F, 0.0F};
         float lock = 0.0F;
-        // ReprojectHistoryColor
         if (existing && !new_sample) {
             const Float4 reprojected = lanczos2_sample(*in_.history, reprojected_hr_uv);
             history_color = {reprojected[0], reprojected[1], reprojected[2]};
@@ -965,7 +938,6 @@ public:
             lock = reprojected[3];
         }
 
-        // UpdateLockStatus
         lock *= new_sample ? 0.0F : 1.0F;
         const float lifetime_decrease_factor =
             std::max(saturate(shading_change), std::max(reactive, disocclusion));
@@ -979,20 +951,17 @@ public:
         lock = std::max(0.0F, lock - lifetime_decrease);
         lock *= is_uv_inside({hr_uv[0] - motion[0], hr_uv[1] - motion[1]}) ? 1.0F : 0.0F;
 
-        // ComputeBaseAccumulationWeight
         float history_weight = accumulation;
         history_weight = std::min(
             history_weight, lerp(history_weight, 0.15F,
                                  saturate(std::max(0.0F, (velocity * kVelocityFactor) / 0.5F))));
 
-        // ComputeUpsampledColorAndWeight
         RectificationBox box;
         Float3 upsampled_color{0.0F, 0.0F, 0.0F};
         float upsampled_weight = 0.0F;
         upsample(hr, {disocclusion, shading_change, accumulation}, history_weight, box,
                  upsampled_color, upsampled_weight);
 
-        // RectifyHistory
         const float velocity_factor = saturate(velocity / 20.0F);
         const float distance_factor = saturate(0.75F - (farthest_in_meters / 20.0F));
         const float accumulation_factor = 1.0F - accumulation;
@@ -1016,7 +985,6 @@ public:
             history_color = lerp3(final_clamped, history_color, saturate(contribution));
         }
 
-        // Accumulate
         history_weight *= history_weight > kFp16Min ? 1.0F : 0.0F;
         history_weight = std::max(kEpsilon, history_weight + upsampled_weight);
         upsampled_color = rgb_to_ycocg(tonemap(ycocg_to_rgb(upsampled_color)));
@@ -1063,7 +1031,6 @@ private:
                 const Int2 cr = col_row(row, col);
                 const Int2 src{src_input[0] + offset_tl[0] + cr[0],
                                src_input[1] + offset_tl[1] + cr[1]};
-                // LoadPreparedColor
                 const Float3 rgb = mul3(
                     max3({0.0F, 0.0F, 0.0F}, in_.color->rgb(clamp_load(src, {0, 0}, k_.render))),
                     k_.exposure);
@@ -1128,14 +1095,13 @@ private:
     const AccumulateInputs& in_;
 };
 
-} // namespace
+}
 
 Fsr3Uniforms fsr3_uniforms(const Fsr2Frame& frame, const std::array<float, 2>& previous_jitter) {
     Fsr3Uniforms u;
     u.fsr2 = fsr2_uniforms(frame);
     u.fsr2.options[0] = 0;
     u.fsr2.options[1] = 0;
-    // In render pixels with y down, as FSR 2's jitter.
     u.previous = {previous_jitter[0] * static_cast<float>(frame.render_width) * 0.5F,
                   -previous_jitter[1] * static_cast<float>(frame.render_height) * 0.5F, 0.0F, 0.0F};
     return u;
@@ -1166,7 +1132,6 @@ void run_fsr3(const Fsr3Uniforms& uniforms, const Fsr2Inputs& inputs, Fsr3Histor
     }
     const Plane color{.size = k.render, .channels = 4, .data = inputs.color};
     const Plane depth{.size = k.render, .channels = 1, .data = inputs.depth};
-    // LoadInputMotionVector with the derived motion vectors, as FSR 2's.
     std::vector<float> loaded(inputs.motion.begin(), inputs.motion.end());
     for (int y = 0; y < k.render[1]; ++y) {
         for (int x = 0; x < k.render[0]; ++x) {
@@ -1247,4 +1212,4 @@ void run_fsr3(const Fsr3Uniforms& uniforms, const Fsr2Inputs& inputs, Fsr3Histor
     history.luma_history = instability.luma_history;
 }
 
-} // namespace slash::render::detail
+}

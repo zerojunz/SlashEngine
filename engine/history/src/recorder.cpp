@@ -36,7 +36,6 @@ std::int64_t days_from_civil(std::int64_t year, std::int64_t month, std::int64_t
     return (era * 146097) + doe - 719468;
 }
 
-// Parses "YYYY-MM-DDTHH:MM:SS.mmmZ" back to Unix milliseconds, for reopening a writer's log.
 std::optional<std::int64_t> parse_utc_time(std::string_view text) {
     if (text.size() != 24 || text[4] != '-' || text[7] != '-' || text[10] != 'T' ||
         text[13] != ':' || text[16] != ':' || text[19] != '.' || text[23] != 'Z') {
@@ -68,7 +67,7 @@ std::optional<std::int64_t> parse_utc_time(std::string_view text) {
     return (seconds * 1000) + *millis;
 }
 
-} // namespace
+}
 
 Result<std::unique_ptr<Recorder>> Recorder::open(RecorderOptions options) {
     if (options.writer.machine.empty() || options.writer.session.empty()) {
@@ -121,10 +120,6 @@ Result<std::unique_ptr<Recorder>> Recorder::open(RecorderOptions options) {
         }
     }
     recorder->last_change_ = last_change;
-    // The last change stays open only while it would for a session that never closed (a burst of
-    // `slash-cli call`s from one agent is one change); after the idle time the next entry starts
-    // a new one. A log ending on a held change that isn't the last written (a prompt's, after an
-    // outside edit) leaves none open, as release() does.
     if (has_entry && parsed_time && recorder->now() - last_ms <= kChangeIdleMs &&
         last_entry_change == last_change && last_change > 0) {
         recorder->open_change_ = last_change;
@@ -132,11 +127,6 @@ Result<std::unique_ptr<Recorder>> Recorder::open(RecorderOptions options) {
         recorder->last_entry_ms_ = last_ms;
     }
 
-    // The first open stores every tracked file as the "start" snapshot; a machine that has none
-    // of its own index (a teammate's synced store) indexes the files as they are. Storing the
-    // files can take a while in a large project, so it runs without the index lock (objects are
-    // written whole, so two sessions storing one at once is harmless); the manifest and index are
-    // written under it, each only if no other session wrote one meanwhile.
     const std::string index_file = join_path(recorder->state_dir(), "index.json");
     const bool has_start = recorder->store_.has_snapshot("start");
     if (!has_start || !platform::exists(index_file)) {
@@ -276,7 +266,6 @@ Result<std::map<std::string, std::string>> Recorder::index_all(FileIndex& index,
     std::map<std::string, std::string> hashes;
     for (const std::string& path : files.value()) {
         const std::string full = project_path(path);
-        // The stamp comes before the bytes, so a file changed in between looks changed next scan.
         const auto stamp = platform::file_stamp(full);
         if (!stamp) {
             continue;
@@ -301,8 +290,6 @@ std::int64_t Recorder::now() const {
 }
 
 Result<json::Value> Recorder::take_seen() {
-    // Listing the store's logs and statting each costs more the more sessions there are, so it is
-    // done at most once a second; a "seen" that lags by a second only claims less than was seen.
     const std::int64_t time = now();
     if (seen_checked_ && time >= seen_checked_ms_ && time - seen_checked_ms_ < kSeenRefreshMs) {
         return seen_;
@@ -331,7 +318,6 @@ Result<json::Value> Recorder::take_seen() {
             continue;
         }
         if (!cache.stamp.has_value() || !(*cache.stamp == *stamp)) {
-            // Only the end of the log: logs only grow, and the last numbered line is near it.
             auto last = store_.last_n(writer);
             if (!last) {
                 return last.error();
@@ -343,7 +329,7 @@ Result<json::Value> Recorder::take_seen() {
             seen[key] = *cache.n;
         }
     }
-    seen_cache_ = std::move(listed); // Writers no longer listed are dropped.
+    seen_cache_ = std::move(listed);
     seen_ = json::Value(std::move(seen));
     seen_checked_ = true;
     seen_checked_ms_ = time;
@@ -430,8 +416,6 @@ Result<std::string> Recorder::record_entry(const EntryInput& input,
     if (!seen) {
         return seen.error();
     }
-    // Only the writers that moved since this writer's last entry (every one, for its first since
-    // it opened), so an entry's size doesn't grow with the writers that sit still.
     json::Object moved;
     for (const auto& [key, last] : seen.value().as_object()) {
         const auto written = seen_written_.find(key);
@@ -443,7 +427,6 @@ Result<std::string> Recorder::record_entry(const EntryInput& input,
         body["seen"] = json::Value(moved);
     }
     if (!input.world.empty()) {
-        // Filled in place: GCC 13 takes a json::Value moved into a Result for uninitialized.
         json::Value world = input.world.to_json();
         if (auto inlined = inline_world(world); !inlined) {
             return inlined.error();
@@ -510,7 +493,6 @@ Result<std::string> Recorder::record_entry(const EntryInput& input,
         seen_written_[key] = last.as_int();
     }
     next_n_ = n;
-    // A held change can be older than changes written meanwhile, so the newest number is kept.
     last_change_ = std::max(last_change_, change_no);
     if (held) {
         held_change_ = change_no;
@@ -526,8 +508,6 @@ Result<std::string> Recorder::record(const EntryInput& input) {
     if (paused_) {
         return std::string{};
     }
-    // Edits to ignored paths (build output, captures under .slash/) are left out, so an entry
-    // that held only those, with no change to the world, has nothing to keep.
     const bool any_file = std::ranges::any_of(
         input.files, [this](const FileEdit& edit) { return !ignored(edit.path); });
     if (!any_file && !input.files.empty() && input.world.empty()) {
@@ -536,7 +516,6 @@ Result<std::string> Recorder::record(const EntryInput& input) {
     if (!any_file) {
         return record_entry(input, nullptr);
     }
-    // The entry and the index move together, so a scan never finds a recorded edit.
     auto lock = platform::lock_file(join_path(state_dir(), "index.lock"));
     if (!lock) {
         return lock.error();
@@ -550,8 +529,6 @@ Result<std::string> Recorder::record(const EntryInput& input) {
 }
 
 Result<FileIndex> Recorder::load_index() {
-    // open() always leaves an index, so one gone since (a cleaned .slash folder) is made again
-    // from the files as they are rather than read as empty, which would make every file new.
     std::string problem = "the file index is missing";
     if (platform::exists(join_path(state_dir(), "index.json"))) {
         auto loaded = FileIndex::load(state_dir());
@@ -597,10 +574,6 @@ void Recorder::update_index(const std::vector<FileEdit>& edits,
             index.value().files().erase(edit.path);
             continue;
         }
-        // The stamp is trusted only for the bytes the entry holds: another writer may have
-        // replaced the file since, even at the same size. The stamp comes before the bytes, so
-        // a write after the read changes the stamp; an entry with no stamp has the next scan
-        // look.
         bool same = stamp->size == edit.after->size();
         if (same) {
             auto bytes = platform::read_file(project_path(edit.path));
@@ -619,10 +592,6 @@ Result<std::vector<std::string>> Recorder::scan_outside() {
     if (paused_) {
         return std::vector<std::string>{};
     }
-    // A scan before a command never waits: when another session holds the lock (recording,
-    // scanning or storing a start snapshot), this look finds nothing and the next, a second
-    // later, tries again. A snapshot waits (and holds the lock to its end), since bytes no
-    // entry explains would be kept in it.
     auto tried = platform::try_lock_file(join_path(state_dir(), "index.lock"));
     if (!tried) {
         return tried.error();
@@ -630,8 +599,6 @@ Result<std::vector<std::string>> Recorder::scan_outside() {
     if (!tried.value().has_value()) {
         return std::vector<std::string>{};
     }
-    // `tried` holds the lock until this returns. Loaded inside it: another session may have
-    // moved the index on.
     auto loaded = load_index();
     if (!loaded) {
         return loaded.error();
@@ -676,7 +643,6 @@ Result<std::vector<std::string>> Recorder::scan_locked(FileIndex& index, std::si
         }
         const std::string hash = sha256_hex(bytes.value());
         if (indexed != index.files().end() && indexed->second.hash == hash) {
-            // Touched, not changed (or read again for want of a stamp).
             dirty = index.set(path, *stamp, hash, clock) || dirty;
             continue;
         }
@@ -762,7 +728,7 @@ json::Value label_line(std::int64_t change, const std::string& text, std::int64_
     return {std::move(line)};
 }
 
-} // namespace
+}
 
 Result<std::int64_t> Recorder::label_client(const std::string& text, std::string_view client) {
     const auto found = client_latest_.find(client);
@@ -788,7 +754,6 @@ void Recorder::hold(std::string client) {
 }
 
 void Recorder::release() noexcept {
-    // open_change_ is already the last change written (the held one, if it was), or none.
     held_client_.reset();
     held_change_.reset();
 }
@@ -843,4 +808,4 @@ std::optional<std::int64_t> Recorder::open_change() const noexcept {
     return open_change_;
 }
 
-} // namespace slash::history
+}

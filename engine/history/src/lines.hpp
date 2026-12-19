@@ -7,7 +7,6 @@
 #include <utility>
 #include <vector>
 
-// Line splitting and Myers' line matching shared by the line diff and the three-way merge.
 namespace slash::history::detail {
 
 struct Line {
@@ -41,8 +40,6 @@ struct Op {
     bool newline = true;
 };
 
-// Myers' trace grows with the square of the edit distance; past this many edits, a block is
-// replaced whole, which is still a valid diff and keeps memory bounded.
 inline constexpr int kMaxEditDistance = 2048;
 
 inline std::vector<Op> myers(const std::vector<Line>& a, std::size_t a0, std::size_t a1,
@@ -159,7 +156,6 @@ inline std::vector<Op> myers(const std::vector<Line>& a, std::size_t a0, std::si
     return reversed;
 }
 
-// The matched index pairs of a longest common subsequence of `a` and `b`, in increasing order.
 inline std::vector<std::pair<std::size_t, std::size_t>> match_lines(const std::vector<Line>& a,
                                                                     const std::vector<Line>& b) {
     std::size_t prefix = 0;
@@ -195,4 +191,4 @@ inline std::vector<std::pair<std::size_t, std::size_t>> match_lines(const std::v
     return pairs;
 }
 
-} // namespace slash::history::detail
+}

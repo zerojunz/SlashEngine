@@ -35,8 +35,6 @@ Loop::Loop(Platform& platform, const RunOptions& options)
 
 void Loop::apply_frame_cap() const {
 #ifdef __EMSCRIPTEN__
-    // The browser calls each frame, at the display's rate unless SDL is told another rate, and
-    // waiting inside a frame would freeze the page. So on the web the cap is that rate.
     SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, std::to_string(options_.max_fps).c_str());
 #endif
 }
@@ -68,13 +66,11 @@ bool Loop::frame(const TickFn& on_tick) {
 double Loop::pace() {
     double now = platform_->now_seconds();
 #ifdef __EMSCRIPTEN__
-    return now; // see apply_frame_cap
+    return now;
 #else
     if (options_.max_fps == 0) {
         return now;
     }
-    // Aim each frame one period after the last aim, but never more than a period
-    // behind or ahead of now, so a stall doesn't cause a burst of fast frames after it.
     const double period = 1.0 / options_.max_fps;
     next_frame_ += period;
     if (now < next_frame_) {
@@ -115,7 +111,6 @@ void Loop::wait_frame_part(std::uint32_t parts) {
 
 FrameStats Loop::frame_stats() const {
     FrameStats stats;
-    // The first frame has no frame before it to measure from.
     stats.frames = frame_start_ >= 0.0 ? frames_ + 1 : 0;
     stats.catch_up_frames = catch_up_frames_;
     const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(frames_, frame_ms_.size()));
@@ -169,9 +164,8 @@ void Loop::request_quit() noexcept {
 RunStats run(Loop& loop, const TickFn& on_tick, const FrameFn& on_frame) {
     while (loop.frame(on_tick)) {
         if (on_frame) {
-            on_frame(); // a renderer waits for the display here, unless V-Sync is off
+            on_frame();
         } else if (loop.real_time() && loop.max_fps() == 0) {
-            // Nothing paces the frames, so yield instead of spinning.
             SDL_Delay(1);
         }
     }
@@ -191,4 +185,4 @@ Result<RunStats> run(Platform& platform, const RunOptions& options, const TickFn
     return run(loop.value(), on_tick, on_frame);
 }
 
-} // namespace slash::platform
+}

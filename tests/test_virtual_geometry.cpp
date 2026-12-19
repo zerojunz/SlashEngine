@@ -1,5 +1,3 @@
-// Virtualized geometry's cluster hierarchies: built once, then cut for a view so detail follows
-// distance across one surface, with no cracks between parts drawn at different depths.
 
 #include "gltf.hpp"
 
@@ -41,9 +39,6 @@ namespace scene3d = slash::scene3d;
 
 namespace {
 
-// A bumpy ground 40 meters square of 128 x 128 quads: plenty to simplify, with a rim that stays
-// put (an open edge is locked). ripple is how high the bumps between
-// corners go.
 scene3d::ModelSurface bumpy_ground(float ripple_height = 0.02F) {
     slash::world::PlaneGeometry plane;
     plane.size = {40.0F, 40.0F};
@@ -56,7 +51,6 @@ scene3d::ModelSurface bumpy_ground(float ripple_height = 0.02F) {
     for (slash::render::Vertex3D& vertex : surface.vertices) {
         const float x = vertex.position[0];
         const float z = vertex.position[2];
-        // A smooth swell plus ripples, from integer steps so it is the same everywhere.
         const float swell = 1.5F * (1.0F - ((x * x) + (z * z)) / 800.0F);
         const int cx = static_cast<int>(std::lround(x * 3.2F));
         const int cz = static_cast<int>(std::lround(z * 3.2F));
@@ -69,7 +63,6 @@ scene3d::ModelSurface bumpy_ground(float ripple_height = 0.02F) {
 
 using Corner = std::array<float, 3>;
 
-// Each edge of the triangles, by its two corners' places, and how many triangles use it.
 std::map<std::pair<Corner, Corner>, int> edges_of(const scene3d::ModelSurface& surface,
                                                   const std::vector<std::uint32_t>& indices) {
     std::map<std::pair<Corner, Corner>, int> edges;
@@ -91,7 +84,6 @@ bool on_rim(const Corner& a, const Corner& b) {
     return (at(a[0]) && at(b[0]) && a[0] == b[0]) || (at(a[2]) && at(b[2]) && a[2] == b[2]);
 }
 
-// The area the triangles cover seen from above, which a cut must keep: 40 x 40.
 double area_from_above(const scene3d::ModelSurface& surface,
                        const std::vector<std::uint32_t>& indices) {
     double area = 0.0;
@@ -107,7 +99,6 @@ double area_from_above(const scene3d::ModelSurface& surface,
     return area;
 }
 
-// The same, counting triangles wound the other way (folded over) as taking area away.
 double signed_area_from_above(const scene3d::ModelSurface& surface,
                               const std::vector<std::uint32_t>& indices) {
     double area = 0.0;
@@ -131,7 +122,6 @@ scene3d::ClusterView view_from(float distance) {
             .scale = 1.0F};
 }
 
-// A surface as a glTF model.
 std::string surface_gltf(const scene3d::ModelSurface& ground) {
     std::vector<float> positions;
     std::vector<float> normals;
@@ -141,7 +131,6 @@ std::string surface_gltf(const scene3d::ModelSurface& ground) {
     }
     std::vector<std::uint16_t> indices;
     indices.reserve(ground.indices.size());
-    // glTF's front faces wind counterclockwise, the engine's clockwise: each triangle turned.
     for (std::size_t t = 0; t + 2 < ground.indices.size(); t += 3) {
         for (const std::size_t k : {std::size_t{0}, std::size_t{2}, std::size_t{1}}) {
             indices.push_back(static_cast<std::uint16_t>(ground.indices.at(t + k)));
@@ -161,12 +150,10 @@ std::string surface_gltf(const scene3d::ModelSurface& ground) {
     return out.gltf();
 }
 
-// The bumpy ground as a glTF model.
 std::string ground_gltf() {
     return surface_gltf(bumpy_ground());
 }
 
-// A ball 20 meters across, of 128 x 64 quads.
 scene3d::ModelSurface big_ball() {
     slash::world::SphereGeometry ball;
     ball.radius = 10.0F;
@@ -180,7 +167,7 @@ scene3d::ModelSurface big_ball() {
     return out;
 }
 
-} // namespace
+}
 
 TEST_CASE("a cluster hierarchy holds the surface's triangles, then coarser and coarser groups") {
     const scene3d::ModelSurface ground = bumpy_ground();
@@ -195,7 +182,6 @@ TEST_CASE("a cluster hierarchy holds the surface's triangles, then coarser and c
             finest += cluster.indices.size() / 3;
             CHECK(cluster.depth == 0);
         } else {
-            // Errors only grow toward the coarse end, so a cut is well defined.
             const auto& refined = hierarchy.groups.at(static_cast<std::size_t>(cluster.refined));
             const auto& own = hierarchy.groups.at(static_cast<std::size_t>(cluster.group));
             CHECK(refined.simplified.error <= own.simplified.error);
@@ -204,13 +190,11 @@ TEST_CASE("a cluster hierarchy holds the surface's triangles, then coarser and c
     }
     CHECK(finest == hierarchy.source_triangles);
 
-    // The coarsest groups are never simplified further.
     const auto coarsest = std::ranges::count_if(hierarchy.groups, [](const auto& group) {
         return group.simplified.error == std::numeric_limits<float>::max();
     });
     CHECK(coarsest > 0);
 
-    // The same surface makes the same hierarchy.
     const scene3d::ClusterHierarchy again = scene3d::build_cluster_hierarchy(ground);
     REQUIRE(again.clusters.size() == hierarchy.clusters.size());
     for (std::size_t i = 0; i < again.clusters.size(); ++i) {
@@ -232,22 +216,17 @@ TEST_CASE("a view's cut follows distance and covers the surface once, with no cr
         CHECK(triangles <= last);
         last = triangles;
 
-        // Seen from above, the cut covers the ground once, with no folds.
         CHECK(area_from_above(ground, indices) == doctest::Approx(1600.0).epsilon(1e-6));
-        // Every edge inside the rim joins two triangles: parts drawn at different depths meet.
         for (const auto& [edge, uses] : edges_of(ground, indices)) {
             if (!on_rim(edge.first, edge.second)) {
                 CHECK(uses == 2);
             }
         }
     }
-    // Up close the ground draws with all its triangles; from far away with a few clusters.
     CHECK(scene3d::cluster_indices(hierarchy, scene3d::select_clusters(hierarchy, view_from(0.0F)))
               .size() >= ground.indices.size() / 2);
     CHECK(last < 2000U);
 
-    // A view from above the near corner, allowing two pixels, draws that corner finer than the far
-    // one: count the triangles by where their middles are.
     scene3d::ClusterView corner = view_from(0.0F);
     corner.camera = {-20.0F, 3.0F, -20.0F};
     corner.threshold = 2.0F;
@@ -269,8 +248,6 @@ TEST_CASE("a view's cut follows distance and covers the surface once, with no cr
 }
 
 TEST_CASE("a jagged surface's hierarchy keeps no folds of a triangle over itself") {
-    // Bumps as high as the quads are wide, where the simplifier can fold a triangle back over
-    // another; those pairs are taken out, so cuts still cover the ground once.
     const scene3d::ModelSurface ground = bumpy_ground(0.15F);
     const scene3d::ClusterHierarchy hierarchy = scene3d::build_cluster_hierarchy(ground);
     std::map<std::array<std::uint32_t, 3>, int> wound;
@@ -283,7 +260,6 @@ TEST_CASE("a jagged surface's hierarchy keeps no folds of a triangle over itself
             if (back) {
                 std::swap(corners[1], corners[2]);
             }
-            // Clusters of one simplification share a refined group; one of each way is a fold.
             const int way = back ? 2 : 1;
             int& seen = wound[corners];
             CHECK((seen & (3 - way)) == 0);
@@ -300,7 +276,6 @@ TEST_CASE("a jagged surface's hierarchy keeps no folds of a triangle over itself
 }
 
 TEST_CASE("a virtualized Model3D draws the clusters its distance needs") {
-    // A world drawn at 320x320 through a camera at the origin looking down -z, the ground below.
     std::map<std::string, std::string, std::less<>> files{{"ground.gltf", ground_gltf()}};
     slash::asset::Assets assets{slash::asset::FileSource{
         .read = [&](std::string_view path) -> slash::Result<std::string> {
@@ -337,17 +312,14 @@ TEST_CASE("a virtualized Model3D draws the clusters its distance needs") {
         CHECK(captured.value().meshes == 1);
         return captured.value().clusters;
     };
-    // Not virtualized, it draws as a model: no clusters.
     CHECK(drawn() == 0);
     world.ecs().get<slash::world::Model3D>(ground).virtualized = true;
     const std::size_t near = drawn();
     CHECK(near > 1);
-    // Far away, the same ground is cut into fewer, coarser clusters.
     world.ecs().get<slash::world::Transform3D>(ground).position = {0.0F, -3.0F, -2000.0F};
     const std::size_t far = drawn();
     CHECK(far > 0);
     CHECK(far < near);
-    // Brought back, it is cut as before.
     world.ecs().get<slash::world::Transform3D>(ground).position = {0.0F, -3.0F, -25.0F};
     CHECK(drawn() == near);
 }
@@ -380,8 +352,6 @@ TEST_CASE("a cluster's cone faces its triangles' way and culls only clusters see
         return V{(a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]),
                  (a[0] * b[1]) - (a[1] * b[0])};
     };
-    // A triangle's front, by the side its corners' normals take (so whichever way the engine
-    // winds them).
     const auto front_of = [&](const std::vector<std::uint32_t>& indices, std::size_t t) {
         const V a = position(indices.at(t));
         const V n = cross(sub(position(indices.at(t + 1)), a), sub(position(indices.at(t + 2)), a));
@@ -393,7 +363,6 @@ TEST_CASE("a cluster's cone faces its triangles' way and culls only clusters see
         return dot(n, normals) >= 0.0 ? n : V{-n[0], -n[1], -n[2]};
     };
 
-    // Each cone's axis leans the way its triangles face: out of the ball.
     std::size_t coned = 0;
     for (const scene3d::Cluster& cluster : hierarchy.clusters) {
         if (cluster.depth != 0 || cluster.cone.cutoff >= 1.0F) {
@@ -410,8 +379,6 @@ TEST_CASE("a cluster's cone faces its triangles' way and culls only clusters see
     }
     CHECK(coned > 4);
 
-    // Seen from 10 meters along +z, the clusters culled as seen from behind are on the far side,
-    // and every triangle of them faces away (or, at the poles, has no area).
     scene3d::ClusterView view = view_from(10.0F);
     view.camera = {0.0F, 0.0F, 10.0F};
     const scene3d::ClusterCulling back{.planes = {}, .back_faces = true};
@@ -428,12 +395,10 @@ TEST_CASE("a cluster's cone faces its triangles' way and culls only clusters see
         }
     }
     CHECK(culled > hierarchy.clusters.size() / 4);
-    // Turned off, nothing is culled that way.
     CHECK(std::ranges::none_of(hierarchy.clusters, [&](const scene3d::Cluster& cluster) {
         return scene3d::cluster_culled(cluster, view, {});
     }));
 
-    // A plane culls just the clusters whose spheres lie wholly beyond it: here x > 0 is out.
     const scene3d::ClusterCulling left{.planes = {{-1.0F, 0.0F, 0.0F, 0.0F}}, .back_faces = false};
     std::size_t beyond = 0;
     for (const scene3d::Cluster& cluster : hierarchy.clusters) {
@@ -442,7 +407,6 @@ TEST_CASE("a cluster's cone faces its triangles' way and culls only clusters see
         beyond += out ? 1 : 0;
     }
     CHECK(beyond > 0);
-    // Scaled up in the world, the same spheres reach further, and fewer lie beyond it.
     view.scale = 1000.0F;
     CHECK(std::ranges::none_of(hierarchy.clusters, [&](const scene3d::Cluster& cluster) {
         return scene3d::cluster_culled(cluster, view, left);
@@ -451,7 +415,6 @@ TEST_CASE("a cluster's cone faces its triangles' way and culls only clusters see
 
 namespace {
 
-// The software device, counting the meshes made and the indices replaced.
 class CountingDevice final : public slash::render::RenderDevice {
 public:
     using Id = slash::render::TextureId;
@@ -541,7 +504,7 @@ private:
     std::unique_ptr<slash::render::RenderDevice> inner_ = slash::render::create_software_device();
 };
 
-} // namespace
+}
 
 TEST_CASE(
     "a virtualized Model3D keeps its cut's meshes, sending only indices when the cut changes") {
@@ -598,7 +561,6 @@ TEST_CASE(
         device.destroy_texture(target.value());
         return std::move(image).value();
     };
-    // The view as a renderer on a device of its own draws it, every mesh new.
     const auto fresh = [&] {
         CountingDevice other;
         slash::canvas::CanvasRenderer clean(other, assets);
@@ -610,20 +572,16 @@ TEST_CASE(
     CountingDevice device;
     slash::canvas::CanvasRenderer renderer(device, assets);
     const slash::render::Image near_view = draw_on(device, renderer);
-    // The ground's own mesh, its cut, and the part of the cut the camera sees, which reaches past
-    // the view.
     const std::size_t made = device.meshes_made;
     CHECK(made == 3);
     CHECK(device.indices_replaced == 0);
     CHECK(renderer.clusters_culled() > 0);
     const std::size_t near_clusters = renderer.clusters_drawn();
 
-    // Drawn again as it is, nothing is sent.
     CHECK(draw_on(device, renderer).pixels == near_view.pixels);
     CHECK(device.meshes_made == made);
     CHECK(device.indices_replaced == 0);
 
-    // A different cut and different clusters in view: the meshes stay and their indices change.
     place.position = {0.0F, -3.0F, -2000.0F};
     const slash::render::Image far_view = draw_on(device, renderer);
     CHECK(device.meshes_made == made);
@@ -632,22 +590,18 @@ TEST_CASE(
     CHECK(far_view.pixels == fresh().pixels);
     CHECK(far_view.pixels != near_view.pixels);
 
-    // And back: the first cut's pixels again, with no mesh made.
     place.position = {0.0F, -3.0F, -25.0F};
     CHECK(draw_on(device, renderer).pixels == near_view.pixels);
     CHECK(device.meshes_made == made);
     CHECK(renderer.clusters_drawn() == near_clusters);
 }
 
-// Times what a cut costs. The times are reported, never asserted on: they differ between machines
-// and runs. The checks are on what was timed, so the measurement is of work that happened.
 TEST_CASE("virtualized geometry reports what building a hierarchy and changing a cut cost") {
     using Clock = std::chrono::steady_clock;
     const auto milliseconds = [](Clock::time_point from, Clock::time_point to) {
         return std::chrono::duration<double, std::milli>(to - from).count();
     };
 
-    // Building the hierarchy of the sphere big_ball makes (128 segments, 64 rings).
     const scene3d::ModelSurface ball = big_ball();
     const Clock::time_point build_start = Clock::now();
     const scene3d::ClusterHierarchy hierarchy = scene3d::build_cluster_hierarchy(ball);
@@ -663,8 +617,6 @@ TEST_CASE("virtualized geometry reports what building a hierarchy and changing a
                       {"triangles", hierarchy.source_triangles},
                       {"clusters", hierarchy.clusters.size()}});
 
-    // One cut change through the renderer: the camera moves, the cut is selected and culled and
-    // its indices sent to the device, as a frame's draw does.
     std::map<std::string, std::string, std::less<>> files{{"ball.gltf", surface_gltf(ball)}};
     slash::asset::Assets assets{slash::asset::FileSource{
         .read = [&](std::string_view path) -> slash::Result<std::string> {
@@ -712,7 +664,6 @@ TEST_CASE("virtualized geometry reports what building a hierarchy and changing a
     options.pixel_width = 160;
     options.pixel_height = 120;
     options.interpolation = 1.0;
-    // The first draw makes the hierarchy and the meshes; it is not what is timed.
     REQUIRE(renderer.draw(world, options).ok());
     const std::size_t near_clusters = renderer.clusters_drawn();
     const std::size_t meshes = device.meshes_made;
@@ -765,7 +716,6 @@ TEST_CASE("a virtualized Model3D leaves out the clusters the camera can't see") 
     const entt::entity camera = world.create("camera").value();
     world.ecs().emplace<slash::world::Transform3D>(camera);
     world.ecs().emplace<slash::world::Camera3D>(camera);
-    // A low sun casting shadows, so clusters out of view still shade what is in it.
     const entt::entity sun = world.create("sun").value();
     world.ecs().emplace<slash::world::Transform3D>(sun).rotation = {-0.3F, 1.2F, 0.0F};
     world.ecs().emplace<slash::world::SunLight3D>(sun).shadow_enabled = true;
@@ -791,38 +741,30 @@ TEST_CASE("a virtualized Model3D leaves out the clusters the camera can't see") 
         CHECK(culled.meshes == whole.meshes);
         return culled;
     };
-    // The ground reaches past both sides of the view near the camera: those clusters are culled,
-    // and the frame (shadows included) is the same.
     const slash::canvas::Capture seen = same_pixels();
     CHECK(seen.culled > 0);
     CHECK(seen.clusters > 0);
 
-    // A ball seen from outside: the clusters on its far side face away.
     world.ecs().get<slash::world::Model3D>(ground).mesh = "ball.gltf";
     world.ecs().get<slash::world::Transform3D>(ground).position = {0.0F, 0.0F, -16.0F};
     const slash::canvas::Capture outside = same_pixels();
     CHECK(outside.culled > 0);
-    // From its middle, the camera sees only its backs, which its material culls: every cluster is
-    // left out of the camera's draw, which still casts.
     world.ecs().get<slash::world::Transform3D>(ground).position = {0.0F, 0.0F, 0.0F};
     const slash::canvas::Capture backs = same_pixels();
     CHECK(backs.clusters == 0);
     CHECK(backs.culled > 0);
     CHECK(backs.meshes == 1);
-    // Casting no shadow, it isn't drawn at all.
     world.ecs().get<slash::world::Model3D>(ground).cast_shadow = "off";
     CHECK(capture(true).meshes == 0);
     world.ecs().get<slash::world::Model3D>(ground).cast_shadow = "on";
     world.ecs().get<slash::world::Model3D>(ground).mesh = "ground.gltf";
 
-    // Behind an occluder, with occlusion culling on, the far clusters are culled too.
     world.ecs().get<slash::world::Transform3D>(ground).position = {0.0F, -3.0F, -25.0F};
     const entt::entity wall = world.create("wall").value();
     world.ecs().emplace<slash::world::Transform3D>(wall).position = {0.0F, 0.0F, -12.0F};
     auto& occluder = world.ecs().emplace<slash::world::Occluder3D>(wall);
     occluder.shape = "quad";
     occluder.size = {80.0F, 30.0F, 1.0F};
-    // Occluders draw nothing: a wall where it is hides what it hides.
     world.ecs().emplace<slash::world::Model3D>(wall);
     world.ecs().emplace<slash::world::BoxGeometry>(wall).size = {80.0F, 30.0F, 0.2F};
     slash::canvas::Settings settings = slash::canvas::settings(world);
@@ -837,7 +779,6 @@ TEST_CASE("a cluster page file reads back the hierarchy, its pages loaded as vie
     const scene3d::ClusterHierarchy hierarchy = scene3d::build_cluster_hierarchy(ground);
     const auto file =
         std::make_shared<const std::vector<std::uint8_t>>(scene3d::write_cluster_pages(hierarchy));
-    // The same hierarchy writes the same bytes.
     CHECK(scene3d::write_cluster_pages(hierarchy) == *file);
 
     const auto index = scene3d::read_cluster_page_index(scene3d::cluster_pages_in_memory(file));
@@ -855,7 +796,6 @@ TEST_CASE("a cluster page file reads back the hierarchy, its pages loaded as vie
         CHECK(skeleton.clusters[c].cone.cutoff == hierarchy.clusters[c].cone.cutoff);
     }
 
-    // With no pool limit, a view's pages load over a few updates until its cut is the full one.
     auto opened = scene3d::ClusterStreamer::open(scene3d::cluster_pages_in_memory(file),
                                                  {.pool_bytes = 0, .max_page_loads = 8});
     REQUIRE(opened.ok());
@@ -893,7 +833,6 @@ TEST_CASE("streamed cuts cover the surface once while pages load and drop within
     scene3d::ClusterStreamer streamer = std::move(opened).value();
     const std::size_t roots = streamer.stats().resident_bytes;
 
-    // A camera walking over the ground from one corner to the other and back, low down.
     std::size_t most_pending = 0;
     for (int step = 0; step <= 80; ++step) {
         CAPTURE(step);
@@ -903,8 +842,6 @@ TEST_CASE("streamed cuts cover the surface once while pages load and drop within
         const std::vector<std::uint32_t> cut = streamer.select(view);
         const std::vector<std::uint32_t> indices =
             scene3d::cluster_indices(streamer.hierarchy(), cut);
-        // Whatever has loaded, the cut covers the ground once, its parts meeting. (Coarse cuts
-        // can turn a sliver over without folding it onto its twin, hence the signed area.)
         CHECK(signed_area_from_above(ground, indices) == doctest::Approx(1600.0).epsilon(1e-6));
         for (const auto& [edge, uses] : edges_of(ground, indices)) {
             if (!on_rim(edge.first, edge.second)) {
@@ -916,14 +853,12 @@ TEST_CASE("streamed cuts cover the surface once while pages load and drop within
         CHECK(stats.resident_bytes <= std::max(settings.pool_bytes, roots));
         most_pending = std::max(most_pending, stats.pending_pages);
     }
-    // The pool can't hold every page the walk needs, so pages were dropped and loaded again.
     const scene3d::ClusterStreamingStats stats = streamer.stats();
     CHECK(file->size() > settings.pool_bytes * 2);
     CHECK(stats.evictions > 0);
     CHECK(stats.loads > stats.resident_pages);
     CHECK(most_pending > 0);
 
-    // Far away, the few pages a cut needs are loaded and it is the full cut.
     const scene3d::ClusterView far = view_from(600.0F);
     for (int k = 0; k < 4; ++k) {
         static_cast<void>(streamer.select(far));
@@ -960,13 +895,10 @@ TEST_CASE("a broken cluster page file is refused") {
     renamed[0] = 'X';
     CHECK_FALSE(opens(renamed));
     std::vector<std::uint8_t> later = bytes;
-    later[4] = 2; // version 2
+    later[4] = 2;
     CHECK_FALSE(opens(later));
-    // Cut off inside the index, and inside the coarsest groups' pages.
     CHECK_FALSE(opens({bytes.begin(), bytes.begin() + 100}));
     CHECK_FALSE(opens({bytes.begin(), bytes.end() - 4}));
-    // A cluster in no group: the first one's group field, after its header, counts, bounds,
-    // cone and refined group.
     std::vector<std::uint8_t> linked = bytes;
     const std::size_t group = 16 + 4 + 8 + 4 + (12 * 4) + 4;
     for (std::size_t k = 0; k < 4; ++k) {
@@ -1013,12 +945,10 @@ TEST_CASE("a virtualized Model3D streams its cluster pages with a pool") {
         REQUIRE(captured.ok());
         return std::move(captured).value();
     };
-    // Without a pool, every page is loaded: none are counted.
     const slash::canvas::Capture whole = capture();
     CHECK(whole.pages == 0);
     CHECK(whole.pending_pages == 0);
 
-    // With one, the first frame draws from the coarsest pages and asks for the rest.
     slash::canvas::Settings settings = slash::canvas::settings(world);
     settings.cluster_streaming = {.pool_bytes = 4 * 1024 * 1024, .max_page_loads = 4};
     slash::canvas::set_settings(world, settings);
@@ -1026,7 +956,6 @@ TEST_CASE("a virtualized Model3D streams its cluster pages with a pool") {
     CHECK(first.pages > 0);
     CHECK(first.pending_pages > 0);
     CHECK(first.clusters < whole.clusters);
-    // Frame by frame the cut fills in until it is the same as without streaming.
     std::size_t frames = 1;
     slash::canvas::Capture now = first;
     while (now.pending_pages > 0 || now.clusters != whole.clusters) {
@@ -1043,7 +972,6 @@ TEST_CASE("a cluster page file whose cluster refines its own group is refused") 
     REQUIRE(!hierarchy.clusters.empty());
     REQUIRE(hierarchy.clusters[0].group == 0);
     std::vector<std::uint8_t> bytes = scene3d::write_cluster_pages(hierarchy);
-    // The first cluster's refined group, just before its group field, set to its own group.
     const std::size_t refined = 16 + 4 + 8 + 4 + (12 * 4);
     for (std::size_t k = 0; k < 4; ++k) {
         bytes[refined + k] = 0;

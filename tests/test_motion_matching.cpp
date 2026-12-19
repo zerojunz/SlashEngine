@@ -57,7 +57,6 @@ json::Value parse(std::string_view text) {
     return std::move(value).value();
 }
 
-// The animation the search finds best for a path, with no pose to match.
 std::string best_for(const animation::MotionDatabase& database, const scene3d::Model& model,
                      Vec3 velocity, Vec3 facing) {
     const auto query = animation::motion_query(database, model, std::nullopt, velocity, facing);
@@ -66,7 +65,7 @@ std::string best_for(const animation::MotionDatabase& database, const scene3d::M
     return database.animations[database.frames[found.front().frame].animation];
 }
 
-} // namespace
+}
 
 TEST_CASE("a motion database samples every frame whose path it knows") {
     const scene3d::Model model = walker();
@@ -76,26 +75,22 @@ TEST_CASE("a motion database samples every frame whose path it knows") {
     CHECK(database.animations == std::vector<std::string>{"Idle-loop", "Walk-loop", "Run-loop",
                                                           "StrafeLeft-loop", "StrafeRight-loop",
                                                           "TurnLeft"});
-    // Looping ones at 30 a second; TurnLeft, 1.8 seconds that don't loop, up to 0.6 before its
-    // end, where its path runs out.
     CHECK(database.frames.size() == 60 + 30 + 18 + 30 + 30 + 37);
     CHECK(database.dimensions == (3 * 6) + (3 * 4));
     CHECK(database.pose_dimensions == 18);
     CHECK(database.features.size() == database.frames.size() * database.dimensions);
 
-    // The path of a walk: 1.5 meters a second along the root's +z.
     const auto features =
         animation::motion_features(database, model, {.animation = 1, .time = 0.9});
     REQUIRE(features.size() == 30);
     CHECK(features[18] == doctest::Approx(0.0F).epsilon(1e-4));
-    CHECK(features[19] == doctest::Approx(0.3F).epsilon(1e-4)); // round the loop's end
-    CHECK(features[21] == doctest::Approx(1.0F));               // still facing +z
+    CHECK(features[19] == doctest::Approx(0.3F).epsilon(1e-4));
+    CHECK(features[21] == doctest::Approx(1.0F));
     CHECK(features[27] == doctest::Approx(0.9F).epsilon(1e-4));
 
     const auto moved = animation::root_motion(database, model, {.animation = 1, .time = 0.9}, 0.2);
     CHECK(moved.position.z == doctest::Approx(0.3));
     const auto turned = animation::root_motion(database, model, {.animation = 5, .time = 0.0}, 5.0);
-    // A quarter turn left, and no further past the end of an animation that doesn't loop.
     CHECK(turned.rotation.y == doctest::Approx(std::sqrt(0.5)).epsilon(1e-3));
 }
 
@@ -111,7 +106,6 @@ TEST_CASE("motion matching finds the animation for the path asked") {
     CHECK(best_for(database, model, {-1.5F, 0.0F, 0.0F}, {0.0F, 0.0F, 1.0F}) == "StrafeRight-loop");
     CHECK(best_for(database, model, {}, {1.0F, 0.0F, 0.0F}) == "TurnLeft");
 
-    // With the pose, the walk goes on from where it is.
     const auto query = animation::motion_query(database, model,
                                                animation::MotionPoint{.animation = 1, .time = 0.5},
                                                {0.0F, 0.0F, 1.5F}, {});
@@ -124,7 +118,6 @@ TEST_CASE("motion matching finds the animation for the path asked") {
     CHECK(frame.time == doctest::Approx(0.5).epsilon(0.05));
     CHECK(found[0].pose_cost <= found[0].cost);
 
-    // Only the path counts without a pose.
     const auto path_only = animation::motion_search(database, query, 1, false);
     CHECK(path_only.front().pose_cost == 0.0F);
 }
@@ -184,10 +177,8 @@ TEST_CASE("a MotionMatcher3D plays the animation its path asks for and reports r
     CHECK(matcher().invalid.empty());
     CHECK(matcher().animation == "Walk-loop");
     CHECK(matcher().blend == 1.0F);
-    // A tick's walk: 1.5 meters a second at 60 ticks a second.
     CHECK(matcher().root_motion_position.z == doctest::Approx(0.025).epsilon(1e-3));
 
-    // The root stays at rest; the feet move.
     reply = call("skeleton.get", R"({"id": "walker", "bones": ["Root", "LeftFoot"]})");
     REQUIRE_MESSAGE(reply.ok, reply.message);
     const json::Array& bones = reply.value["bones"].as_array();
@@ -197,8 +188,6 @@ TEST_CASE("a MotionMatcher3D plays the animation its path asks for and reports r
     placed = bones[1];
     CHECK(json::write(placed["position"], json::Style::Compact) != "[0.15,0.1,0]");
 
-    // Asked to run, it walks on: the walk's pose matches its own so well that it outweighs the
-    // path. The search says so.
     reply = call("component.set",
                  R"({"id": "walker", "components": {"MotionMatcher3D": {"velocity": [0, 0, 4]}}})");
     REQUIRE_MESSAGE(reply.ok, reply.message);
@@ -210,7 +199,6 @@ TEST_CASE("a MotionMatcher3D plays the animation its path asks for and reports r
     json::Value best = reply.value["matches"].as_array().front();
     CHECK(best["pose_cost"].as_double() < best["cost"].as_double() / 10);
 
-    // With the path counting more, it blends from the walk to the run.
     reply = call("component.set", R"({"id": "walker", "components": {"MotionMatcher3D": {
         "trajectory_weight": 2}}})");
     REQUIRE_MESSAGE(reply.ok, reply.message);

@@ -11,14 +11,9 @@
 namespace slash::storyboard {
 namespace {
 
-// Pixels at least this opaque are measured.
 constexpr std::uint8_t kOpaque = 128;
-// Colors closer than this to a swatch's first color join it, in 0 to 255 RGB.
 constexpr double kJoin = 48.0;
-// Swatches smaller than this share are left out.
 constexpr double kSmallest = 0.005;
-// A pixel is on an edge where |gx| + |gy| of the Sobel filter over luma reaches this: a step of
-// about a sixth of the range.
 constexpr int kEdge = 160;
 
 double round4(double value) {
@@ -27,7 +22,6 @@ double round4(double value) {
 }
 
 int luma(const std::uint8_t* pixel) {
-    // Rec. 709's weights in 256ths: 54 + 183 + 19.
     return (54 * pixel[0] + 183 * pixel[1] + 19 * pixel[2] + 128) >> 8;
 }
 
@@ -61,7 +55,6 @@ struct Group {
 };
 
 std::vector<Swatch> palette_of(std::span<const std::uint8_t> rgba, std::size_t pixels) {
-    // Colors in bins of 16 levels a channel, then bins gathered into swatches by the most used.
     std::map<std::uint32_t, Group> bins;
     for (std::size_t i = 0; i + 3 < rgba.size(); i += 4) {
         if (rgba[i + 3] < kOpaque) {
@@ -121,7 +114,6 @@ std::vector<Swatch> palette_of(std::span<const std::uint8_t> rgba, std::size_t p
     return out;
 }
 
-// Each edge pixel's width: the shorter of the runs of edge pixels across and down it.
 double line_weight_of(const std::vector<std::uint8_t>& edge, std::uint32_t width,
                       std::uint32_t height) {
     std::vector<std::uint32_t> across(edge.size(), 0);
@@ -182,7 +174,7 @@ std::string number_text(double value) {
     return json::write(json::Value(round4(value)));
 }
 
-} // namespace
+}
 
 Fingerprint fingerprint(std::span<const std::uint8_t> rgba, std::uint32_t width,
                         std::uint32_t height) {
@@ -191,7 +183,7 @@ Fingerprint fingerprint(std::span<const std::uint8_t> rgba, std::uint32_t width,
     if (rgba.size() < count * 4) {
         return out;
     }
-    std::vector<int> lumas(count, -1); // -1 where a pixel isn't measured
+    std::vector<int> lumas(count, -1);
     std::array<std::uint64_t, 256> histogram{};
     std::uint64_t sum = 0;
     std::uint64_t squares = 0;
@@ -222,7 +214,6 @@ Fingerprint fingerprint(std::span<const std::uint8_t> rgba, std::uint32_t width,
     const auto nd = static_cast<double>(n);
     out.palette = palette_of(rgba.first(count * 4), out.pixels);
 
-    // The percentiles: the first luma whose share of pixels at or below it reaches each.
     constexpr std::array<std::pair<std::uint64_t, std::uint64_t>, 3> kPercentiles = {
         {{1, 20}, {1, 2}, {19, 20}}};
     for (std::size_t p = 0; p < kPercentiles.size(); ++p) {
@@ -241,7 +232,6 @@ Fingerprint fingerprint(std::span<const std::uint8_t> rgba, std::uint32_t width,
     out.saturation = round4(static_cast<double>(saturation) / nd / 255.0);
     out.warmth = round4(static_cast<double>(warmth) / nd / 255.0);
 
-    // Edges and flat areas, where the pixels around are measured too.
     const auto at = [&](std::uint32_t x, std::uint32_t y) {
         return lumas[(std::size_t{y} * width) + x];
     };
@@ -538,7 +528,6 @@ std::string describe_look(const Fingerprint& fingerprint) {
         }
         words.push_back(std::move(colors));
     }
-    // A word for where a measure sits: below low, above high, or between.
     const auto band = [](double value, double low, double high, std::string_view below,
                          std::string_view between, std::string_view above) {
         if (value < low) {
@@ -565,4 +554,4 @@ std::string describe_look(const Fingerprint& fingerprint) {
     return out;
 }
 
-} // namespace slash::storyboard
+}

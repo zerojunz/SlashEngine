@@ -19,4 +19,4 @@ Result<bool> stage_with_undo(Session& session, const std::string& file, std::str
     return true;
 }
 
-} // namespace slash::command
+}

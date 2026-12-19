@@ -16,7 +16,6 @@
 namespace slash::command::mcp {
 namespace {
 
-// MCP's own code for an unknown resource.
 constexpr int kResourceNotFound = -32002;
 
 constexpr std::string_view kInstructions =
@@ -47,7 +46,6 @@ constexpr std::string_view kInstructions =
 - Navigation: NavArea2D and 3D place .navmesh2d.json and .navmesh.json files of convex polygons (schema_get kinds "navmesh2d", "navmesh"), a TileLayer2D's cells are regions of its tiles' navigation outlines, and NavLink2D and 3D join two points, such as a ladder's ends. navigation_path finds a path. A NavAgent2D or 3D finds one to its target_position while gameplay code moves it; navigation_agent shows its progress. Agents with avoidance_enabled steer round each other and NavObstacle2D and 3D: gameplay code sets the agent's velocity and moves it at the safe velocity in its velocity_computed event.
 - NPCs plan, as F.E.A.R.'s goal-oriented action planning: a .npc.json brain (schema_get kind "npc") names facts, goals (when, want, priority) and actions (needs, effects, cost, and do: wait, go_to an entity or emit an event). An NpcAgent names its brain and keeps its facts, goal and plan; gameplay code answers an emit action's event by setting facts. npc_plan shows what an agent would choose and why; npc_draft has a model write or revise a brain from a brief and storyboard entries, checked before it is written.
 )"
-    // MSVC takes string literals of at most 16380 bytes, so the text comes in pieces.
     R"(- Solid shapes (constructive solid geometry): solid shapes in a solid shape's Transform3D children add to it, cut it or intersect it by their operation, in order; only the root draws the result, and with use_collision it is a static body. solid_get returns a root's triangles, volume and problems.
 - Spline2D and Spline3D are Bezier curves; a SplineFollower2D or SplineFollower3D in a path's Transform children sits progress along it, turned along it. Set progress, or animate SplineFollower3D/progress. A SolidExtrusion3D in mode "path" pushes its polygon along its path_node's Spline3D: rails, pipes, roads. path_get samples a curve and finds its nearest point.
 - A BlockMap3D places items of a .blocks.json library (schema_get kind blocks) in cells written as legend keys and rows per floor, "name:orientation" for one of 24 turns. Change cells with blockmap_set (cells or a box), read them with blockmap_get; physics_raycast names the cell it hits.
@@ -75,7 +73,7 @@ struct Resource {
     std::string_view title;
     std::string_view description;
     std::string_view mime_type;
-    std::string_view command; // the command that reads it, so capabilities apply
+    std::string_view command;
 };
 
 constexpr std::array<Resource, 3> kResources{{
@@ -87,8 +85,6 @@ constexpr std::array<Resource, 3> kResources{{
      "log.tail"},
 }};
 
-// What a watching agent needs (slash-mcp --watch): everything it reads, the plan, and steering.
-// work.checkpoint is left out, since a watcher takes none.
 constexpr std::array<std::string_view, 11> kWatchCommands{
     "work.view",    "work.digest", "work.feed",  "work.timeline", "work.report", "work.checkpoints",
     "work.compare", "work.plan",   "work.pause", "work.resume",   "work.note"};
@@ -104,8 +100,6 @@ constexpr std::string_view kWatchInstructions =
     "unless "
     "given another \"session\"; work_digest without one covers every session.";
 
-// Kept to the commands nearly every session uses, so the tools fit every client and cost few
-// tokens; the bench's setup counts them.
 constexpr std::array<std::string_view, 48> kCoreCommands{
     "engine.describe",
     "schema.get",
@@ -161,7 +155,6 @@ bool has(const Command& command, Capability capability) {
     return std::ranges::find(command.capabilities, capability) != command.capabilities.end();
 }
 
-// A command's group: its name up to the first dot ("ui" for ui.layout), or the whole name.
 std::string_view group_of(std::string_view command) {
     return command.substr(0, command.find('.'));
 }
@@ -173,7 +166,7 @@ json::Value text_content(std::string text) {
     return block;
 }
 
-} // namespace
+}
 
 std::string tool_name(std::string_view command) {
     std::string name(command);
@@ -233,7 +226,6 @@ std::string Server::handle(std::string_view message) {
 
 Reply Server::dispatch(std::string_view method, const json::Value& params) {
     if (method == "initialize") {
-        // The client's name says who made a change, e.g. in the storyboard journal.
         if (const json::Value* info = params.find("clientInfo"); info != nullptr) {
             if (const json::Value* name = info->find("name");
                 name != nullptr && name->is_string()) {
@@ -298,12 +290,10 @@ json::Value Server::definition(const std::string& name, const Command& command) 
     tool["inputSchema"] = command.params;
     tool["annotations"]["readOnlyHint"] = read_only;
     if (!read_only) {
-        // Edits can be undone; replacing the scene, writing files or building cannot.
         tool["annotations"]["destructiveHint"] = command.effect == Effect::Replace ||
                                                  has(command, Capability::Filesystem) ||
                                                  has(command, Capability::Build);
     }
-    // Only commands that reach the network, such as ai.complete, leave the project.
     tool["annotations"]["openWorldHint"] = has(command, Capability::Network);
     return tool;
 }
@@ -386,7 +376,6 @@ Reply Server::load_tools(const json::Value& arguments) {
             if (!item.is_string()) {
                 return Reply::failure(code::kInvalidParams, "must be a string", path_data(at));
             }
-            // A tool name ("ui_layout") names its command too.
             std::string wanted_name = item.as_string();
             if (k == 1) {
                 if (const auto tool = tools_.find(wanted_name); tool != tools_.end()) {
@@ -416,7 +405,6 @@ Reply Server::load_tools(const json::Value& arguments) {
 
     json::Value result;
     if (!asked) {
-        // The directory: each group's commands, by name only; loading gives the rest.
         json::Value directory = json::Object{};
         for (const auto& [name, command] : tools_) {
             json::Value& group = directory[std::string(group_of(command->name))];
@@ -449,12 +437,9 @@ Reply Server::load_tools(const json::Value& arguments) {
 
 namespace {
 
-// Failures are tool results rather than protocol errors, so the model sees them and can
-// correct its call.
 json::Value tool_result(Reply reply) {
     json::Value result;
     if (reply.ok) {
-        // A frame.capture image goes to the model as an image rather than as base64 text.
         std::string png;
         if (const json::Value* image = reply.value.is_object() ? reply.value.find("png") : nullptr;
             image != nullptr && image->is_string()) {
@@ -489,7 +474,7 @@ json::Value tool_result(Reply reply) {
     return result;
 }
 
-} // namespace
+}
 
 Reply Server::call_tool(const json::Value& params) {
     const json::Value* name = params.find("name");
@@ -503,7 +488,6 @@ Reply Server::call_tool(const json::Value& params) {
     }
     auto tool = tools_.find(name->as_string());
     if (tool == tools_.end()) {
-        // A command's old name ("csg_get") finds its tool by its current one.
         for (const world::NameAlias& alias : world::command_aliases()) {
             if (tool_name(alias.old_name) == name->as_string()) {
                 tool = tools_.find(tool_name(alias.name));
@@ -582,4 +566,4 @@ Reply Server::read_resource(const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-} // namespace slash::command::mcp
+}

@@ -25,19 +25,17 @@ namespace {
 namespace fs = std::filesystem;
 using detail::display;
 
-// The longest itch.io project and channel names: generous, but enough to catch a pasted URL.
 constexpr std::int64_t kMaxStoreName = 128;
 
 using json::property;
 
-// One build a publish pushes: a preset and the channel it goes to.
 struct Build {
     Preset preset;
-    std::string channel;       // itch.io's
-    std::string depot;         // Steam's
-    std::string artifact;      // the Epic Games Store's
-    std::string build_version; // the Epic Games Store's: the version and the platform
-    fs::path output;           // relative to the project, as presets name it
+    std::string channel;
+    std::string depot;
+    std::string artifact;
+    std::string build_version;
+    fs::path output;
 };
 
 PublishResult fail(std::string step, std::string message, json::Value details = {},
@@ -55,7 +53,6 @@ PublishResult fail(std::string step, std::string message, json::Value details = 
     return result;
 }
 
-// Where an export of the preset puts its game, relative to the project.
 fs::path output_of(const Preset& preset) {
     if (!preset.output.empty()) {
         return {preset.output};
@@ -72,7 +69,6 @@ std::string store_names() {
     return names;
 }
 
-// The command that pushes a build's output, with butler as its program.
 std::vector<std::string> push_command(const std::string& butler, const std::string& project,
                                       const Build& build, const std::string& version,
                                       const fs::path& output) {
@@ -88,7 +84,6 @@ json::Value command_json(const std::vector<std::string>& command) {
     return out;
 }
 
-// The builds a publish to itch.io pushes, in order.
 Result<std::vector<Build>> itch_builds(const ItchStore& itch, const Presets& presets,
                                        const std::vector<std::string>& targets) {
     std::vector<std::string> names = targets;
@@ -140,8 +135,6 @@ Result<std::vector<Build>> itch_builds(const ItchStore& itch, const Presets& pre
     return builds;
 }
 
-// A store's upload tool: the program the variable names, else the first of names on PATH;
-// missing is the error to give when neither is there.
 Result<std::string> find_tool(std::string_view variable, std::initializer_list<const char*> names,
                               std::string missing) {
     if (std::string configured = detail::environment(variable); !configured.empty()) {
@@ -159,7 +152,6 @@ Result<std::string> find_tool(std::string_view variable, std::initializer_list<c
     return make_error(ErrorCode::NotFound, std::move(missing));
 }
 
-// butler's program: SLASH_BUTLER_PATH's, else butler on PATH.
 Result<std::string> find_butler() {
     return find_tool(kButlerPath, {"butler"},
                      "uploading to itch.io needs butler, itch.io's upload tool, which isn't on "
@@ -167,7 +159,6 @@ Result<std::string> find_butler() {
                          std::string(kButlerPath) + " to its program");
 }
 
-// Whether text is 1 or more of the characters allowed, each a letter, a digit or one of extra.
 bool name_of(std::string_view text, std::string_view extra) {
     return !text.empty() && std::ranges::all_of(text, [extra](char c) {
         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
@@ -175,14 +166,11 @@ bool name_of(std::string_view text, std::string_view extra) {
     });
 }
 
-// export_presets.json's stores.<store>, or null.
 const json::Value* store_section(const json::Value& presets, std::string_view store) {
     const json::Value* stores = presets.find("stores");
     return stores == nullptr ? nullptr : stores->find(store);
 }
 
-// The value a depot or artifact map holds for a target's name, its preset or its platform, in
-// that order; empty when none.
 std::string by_preset_or_platform(const std::map<std::string, std::string, std::less<>>& map,
                                   const std::string& name, const Preset& preset) {
     for (const std::string& key : {name, preset.name, preset.platform}) {
@@ -193,14 +181,12 @@ std::string by_preset_or_platform(const std::map<std::string, std::string, std::
     return {};
 }
 
-// What every store's publish reads first: the presets, where builds go, and the version.
 struct Loaded {
     Presets presets;
     Stores stores;
     std::string version;
 };
 
-// Reads options.project's presets, stores and version into loaded; a failure, or nothing.
 std::optional<PublishResult> load(const PublishOptions& options, Loaded& loaded) {
     const fs::path project_dir(options.project);
     const std::string presets_path = (project_dir / std::string(kPresetsFile)).string();
@@ -233,8 +219,6 @@ std::optional<PublishResult> load(const PublishOptions& options, Loaded& loaded)
     return std::nullopt;
 }
 
-// Exports a build's preset when options.build is on, recording the export in item, then checks
-// its output is there; a failure, or nothing.
 std::optional<PublishResult> export_build(const Build& build, const PublishOptions& options,
                                           json::Value& item, json::Array& pushed) {
     if (options.build) {
@@ -267,7 +251,6 @@ std::optional<PublishResult> export_build(const Build& build, const PublishOptio
     return std::nullopt;
 }
 
-// The folder publish keeps its logs and scripts in, made if missing.
 fs::path publish_dir(const PublishOptions& options) {
     const fs::path dir = fs::path(options.project) / ".slash" / "publish";
     std::error_code error;
@@ -370,7 +353,6 @@ PublishResult publish_itch(const PublishOptions& options, const Loaded& loaded) 
     return result;
 }
 
-// The builds a publish to Steam uploads, in order, each with its depot.
 Result<std::vector<Build>> steam_builds(const SteamStore& steam, const Presets& presets,
                                         const std::vector<std::string>& targets) {
     std::vector<std::string> names = targets;
@@ -417,7 +399,6 @@ Result<std::vector<Build>> steam_builds(const SteamStore& steam, const Presets& 
     return builds;
 }
 
-// steamcmd's program: SLASH_STEAMCMD_PATH's, else steamcmd (or steamcmd.sh) on PATH.
 Result<std::string> find_steamcmd() {
     return find_tool(kSteamcmdPath, {"steamcmd", "steamcmd.sh"},
                      "uploading to Steam needs steamcmd, Valve's command-line Steam client, which "
@@ -426,7 +407,6 @@ Result<std::string> find_steamcmd() {
                          std::string(kSteamcmdPath) + " to its program");
 }
 
-// text as a quoted VDF string.
 std::string vdf_string(std::string_view text) {
     std::string out = "\"";
     for (const char c : text) {
@@ -439,14 +419,10 @@ std::string vdf_string(std::string_view text) {
     return out;
 }
 
-// Where publish steam writes its app build script, relative to the project.
 fs::path steam_script_path(const SteamStore& steam) {
     return fs::path(".slash") / "publish" / "steam" / ("app_build_" + steam.app + ".vdf");
 }
 
-// The app build script steamcmd runs: every build's output, each in its depot. Paths are relative
-// to the script, which lives three folders down in the project, so the script reads the same
-// wherever the project is.
 std::string steam_script(const SteamStore& steam, const std::vector<Build>& builds,
                          const std::string& version) {
     std::string out = "\"AppBuild\"\n{\n";
@@ -470,14 +446,11 @@ std::string steam_script(const SteamStore& steam, const std::vector<Build>& buil
     return out;
 }
 
-// The command that runs a Steam app build script, signed in as user.
 std::vector<std::string> steam_command(const std::string& steamcmd, const std::string& user,
                                        const std::string& script) {
     return {steamcmd, "+login", user, "+run_app_build", script, "+quit"};
 }
 
-// The build id steamcmd reports on success ("Successfully finished AppID 480 build (BuildID
-// 123)."), "" when the output doesn't say the build finished.
 std::string steam_build_id(std::string_view output) {
     constexpr std::string_view kFinished = "Successfully finished AppID";
     constexpr std::string_view kBuildId = "(BuildID ";
@@ -559,7 +532,6 @@ PublishResult publish_steam(const PublishOptions& options, const Loaded& loaded)
         return result;
     }
 
-    // Steam takes every depot in one app build, so every export comes first.
     json::Array pushed;
     for (std::size_t i = 0; i < builds.value().size(); ++i) {
         if (std::optional<PublishResult> failed =
@@ -602,9 +574,6 @@ PublishResult publish_steam(const PublishOptions& options, const Loaded& loaded)
     return result;
 }
 
-// The builds a publish to the Epic Games Store uploads, in order, each with its artifact and the
-// build version Epic gets: the game's version and the platform, since an artifact takes each
-// version once whatever its platform.
 Result<std::vector<Build>> epic_builds(const EpicStore& epic, const Presets& presets,
                                        const std::vector<std::string>& targets,
                                        const std::string& version) {
@@ -654,7 +623,6 @@ Result<std::vector<Build>> epic_builds(const EpicStore& epic, const Presets& pre
     return builds;
 }
 
-// BuildPatchTool's program: SLASH_BUILDPATCHTOOL_PATH's, else BuildPatchTool on PATH.
 Result<std::string> find_build_patch_tool() {
     return find_tool(kBuildPatchToolPath, {"BuildPatchTool"},
                      "uploading to the Epic Games Store needs BuildPatchTool, Epic's upload "
@@ -663,7 +631,6 @@ Result<std::string> find_build_patch_tool() {
                          std::string(kBuildPatchToolPath) + " to its program");
 }
 
-// The program a build's players launch, relative to its output: what Epic's launcher runs.
 std::string epic_app_launch(const Build& build, const std::string& binary) {
     if (build.preset.platform == "macos") {
         return binary + ".app/Contents/MacOS/" + binary;
@@ -671,8 +638,6 @@ std::string epic_app_launch(const Build& build, const std::string& binary) {
     return binary + ".exe";
 }
 
-// What every BuildPatchTool command starts with: the program, the game's ids and the client's
-// credentials, the secret named by its variable so it never shows in a command line.
 std::vector<std::string> epic_command(const std::string& tool, const EpicStore& epic,
                                       const Build& build, const std::string& client) {
     return {tool,
@@ -683,8 +648,6 @@ std::vector<std::string> epic_command(const std::string& tool, const EpicStore& 
             "-ClientSecretEnvVar=" + std::string(kEpicClientSecret)};
 }
 
-// The command that uploads a build's output, read from root, with cloud as BuildPatchTool's
-// working folder.
 std::vector<std::string> epic_upload(const std::string& tool, const EpicStore& epic,
                                      const Build& build, const std::string& client,
                                      const std::string& binary, const fs::path& root,
@@ -697,7 +660,6 @@ std::vector<std::string> epic_upload(const std::string& tool, const EpicStore& e
     return command;
 }
 
-// The command that labels an uploaded build, which sets it live in the label's sandbox.
 std::vector<std::string> epic_label(const std::string& tool, const EpicStore& epic,
                                     const Build& build, const std::string& client) {
     std::vector<std::string> command = epic_command(tool, epic, build, client);
@@ -848,7 +810,6 @@ PublishResult publish_epic(const PublishOptions& options, const Loaded& loaded) 
     return result;
 }
 
-// text with each secret in it replaced, so a tool's output can't carry a password on.
 std::string redacted(std::string text, std::initializer_list<std::string_view> secrets) {
     for (const std::string_view secret : secrets) {
         if (secret.empty()) {
@@ -862,8 +823,6 @@ std::string redacted(std::string text, std::initializer_list<std::string_view> s
     return text;
 }
 
-// The builds a publish to GOG uploads, in order: the presets named, else stores.gog.presets,
-// else every preset GOG takes; one per platform, since a platform has one build at a time.
 Result<std::vector<Build>> gog_builds(const GogStore& gog, const Presets& presets,
                                       const std::vector<std::string>& targets) {
     std::vector<std::string> names = targets.empty() ? gog.presets : targets;
@@ -905,8 +864,6 @@ Result<std::vector<Build>> gog_builds(const GogStore& gog, const Presets& preset
     return builds;
 }
 
-// GOG's Pipeline Builder: SLASH_GOG_PIPELINE_BUILDER_PATH's, else GOGGalaxyPipelineBuilder on
-// PATH.
 Result<std::string> find_pipeline_builder() {
     return find_tool(kGogPipelineBuilderPath, {"GOGGalaxyPipelineBuilder"},
                      "uploading to GOG needs GOG's Pipeline Builder, which isn't on PATH: "
@@ -914,13 +871,10 @@ Result<std::string> find_pipeline_builder() {
                          std::string(kGogPipelineBuilderPath) + " to its program");
 }
 
-// Where publish gog writes a build's Pipeline Builder project, relative to the project.
 fs::path gog_project_path(const Build& build) {
     return fs::path(".slash") / "publish" / "gog" / (build.preset.name + ".json");
 }
 
-// The Pipeline Builder project that builds and uploads a build: the game's product, with one
-// depot holding the build's output (folder) and the task that starts the game.
 json::Value gog_project(const GogStore& gog, const Build& build, const std::string& name,
                         const std::string& binary, const std::string& version,
                         const std::string& folder) {
@@ -961,8 +915,6 @@ json::Value gog_project(const GogStore& gog, const Build& build, const std::stri
     return out;
 }
 
-// The command that builds and uploads a Pipeline Builder project, signed in as user, setting it
-// live on the store's branch when it has one.
 std::vector<std::string> gog_command(const std::string& builder, const GogStore& gog,
                                      const std::string& project, const std::string& version,
                                      const std::string& user, const std::string& password,
@@ -1063,7 +1015,6 @@ PublishResult publish_gog(const PublishOptions& options, const Loaded& loaded) {
         if (std::optional<PublishResult> failed = export_build(build, options, item, pushed)) {
             return std::move(*failed);
         }
-        // The file an upload writes names the output by its absolute path.
         const fs::path file =
             fs::absolute(fs::path(options.project) / gog_project_path(build), error);
         fs::create_directories(file.parent_path(), error);
@@ -1108,13 +1059,10 @@ PublishResult publish_gog(const PublishOptions& options, const Loaded& loaded) {
     return result;
 }
 
-// Whether text is 1 or more digits, as Steam's ids are.
 bool digits(std::string_view text) {
     return !text.empty() && std::ranges::all_of(text, [](char c) { return c >= '0' && c <= '9'; });
 }
 
-// The platform a store section's key builds for: its preset's, or the key's when it names a
-// platform; nothing when it names neither.
 std::optional<std::string> platform_of(const json::Value& presets, const std::string& key) {
     const json::Value* section = presets.find("presets");
     if (const json::Value* preset = section == nullptr ? nullptr : section->find(key);
@@ -1127,7 +1075,6 @@ std::optional<std::string> platform_of(const json::Value& presets, const std::st
     return std::nullopt;
 }
 
-// stores.steam's checks: digit ids, depots naming Windows, macOS or Linux builds, a branch name.
 void validate_steam(const json::Value& presets, std::vector<json::ValidationError>& errors) {
     const json::Value* steam = store_section(presets, "steam");
     if (steam == nullptr) {
@@ -1161,8 +1108,6 @@ void validate_steam(const json::Value& presets, std::vector<json::ValidationErro
     }
 }
 
-// stores.epic's checks: the ids' forms, artifacts naming Windows or macOS builds, and a label
-// with the sandbox it sets the build live in.
 void validate_epic(const json::Value& presets, std::vector<json::ValidationError>& errors) {
     const json::Value* epic = store_section(presets, "epic");
     if (epic == nullptr) {
@@ -1203,8 +1148,6 @@ void validate_epic(const json::Value& presets, std::vector<json::ValidationError
     }
 }
 
-// stores.gog's checks: a digit product id, presets GOG takes, language codes and a private
-// branch.
 void validate_gog(const json::Value& presets, std::vector<json::ValidationError>& errors) {
     const json::Value* gog = store_section(presets, "gog");
     if (gog == nullptr) {
@@ -1255,7 +1198,7 @@ void validate_gog(const json::Value& presets, std::vector<json::ValidationError>
     }
 }
 
-} // namespace
+}
 
 json::Value stores_schema() {
     json::Value project = property("string", "The game's itch.io project as \"user/game\", from "
@@ -1536,4 +1479,4 @@ PublishResult publish_game(const PublishOptions& options) {
     return publish_itch(options, loaded);
 }
 
-} // namespace slash::exporter
+}

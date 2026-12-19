@@ -15,7 +15,7 @@ bool contains(const std::vector<GraphResource>& list, GraphResource resource) {
     return std::ranges::find(list, resource) != list.end();
 }
 
-} // namespace
+}
 
 GraphResource FrameGraph::import(std::string_view name) {
     resources_.push_back({.name = std::string(name), .transient = false, .shape = {}});
@@ -45,7 +45,6 @@ Result<CompiledGraph> FrameGraph::compile() const {
             }
         }
     }
-    // A transient resource read before any pass wrote it would read whatever the allocation held.
     {
         std::vector<bool> written(resource_count, false);
         for (const Pass& pass : passes_) {
@@ -62,8 +61,6 @@ Result<CompiledGraph> FrameGraph::compile() const {
         }
     }
 
-    // Culling, from the last pass back: a pass is kept when it has side effects, writes an
-    // imported resource, or writes what a kept pass after it reads.
     std::vector<bool> kept(passes_.size(), false);
     std::vector<bool> needed(resource_count, false);
     for (std::size_t i = passes_.size(); i-- > 0;) {
@@ -82,8 +79,6 @@ Result<CompiledGraph> FrameGraph::compile() const {
     }
 
     CompiledGraph compiled;
-    // Groups: compute passes next to each other share one while none touches what an earlier one
-    // in the group writes, or writes what an earlier one reads.
     std::vector<GraphResource> group_reads;
     std::vector<GraphResource> group_writes;
     bool open_compute = false;
@@ -121,8 +116,6 @@ Result<CompiledGraph> FrameGraph::compile() const {
         ++compiled.groups;
     }
 
-    // Each transient resource's first and last group among the kept passes. Lifetimes count in
-    // groups, since passes merged into one device pass run with no barrier between them.
     std::vector<std::uint32_t> first(resource_count, kNone);
     std::vector<std::uint32_t> last(resource_count, 0);
     for (const CompiledPass& at : compiled.passes) {
@@ -139,7 +132,7 @@ Result<CompiledGraph> FrameGraph::compile() const {
     std::ranges::stable_sort(order,
                              [&](GraphResource a, GraphResource b) { return first[a] < first[b]; });
     compiled.slots.assign(resource_count, kNone);
-    std::vector<std::uint32_t> free_after; // each allocation's last group in use
+    std::vector<std::uint32_t> free_after;
     for (const GraphResource resource : order) {
         const Resource& made = resources_[resource];
         if (!made.transient) {
@@ -147,7 +140,7 @@ Result<CompiledGraph> FrameGraph::compile() const {
             continue;
         }
         if (first[resource] == kNone) {
-            continue; // only culled passes touch it
+            continue;
         }
         compiled.transient_bytes += made.shape.bytes;
         std::uint32_t slot = kNone;
@@ -225,4 +218,4 @@ void FrameGraphReport::add(const FrameGraphReport& other) {
     allocated_bytes += other.allocated_bytes;
 }
 
-} // namespace slash::render::detail
+}

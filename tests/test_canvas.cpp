@@ -40,7 +40,6 @@ using slash::test::drawing_devices;
 
 namespace {
 
-// Files in memory; editing one gives it a new stamp, so poll() reloads it.
 struct MemoryFiles {
     std::map<std::string, std::string, std::less<>> files;
     std::map<std::string, std::int64_t, std::less<>> edits;
@@ -79,7 +78,6 @@ json::Value parse(std::string_view text) {
 
 using Rgba = std::array<std::uint8_t, 4>;
 
-// A PNG of one color per frame, frames side by side, each size x size.
 std::string strip_png(const std::vector<Rgba>& frames, std::uint32_t size) {
     render::Image image;
     image.width = size * static_cast<std::uint32_t>(frames.size());
@@ -96,7 +94,6 @@ std::string strip_png(const std::vector<Rgba>& frames, std::uint32_t size) {
     return png.value();
 }
 
-// A world with the built-in components, the canvas asset types and its system.
 struct Scene {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -131,7 +128,7 @@ std::string first_error(const json::Value& doc) {
     return errors.empty() ? "(valid)" : errors.front().path + ": " + errors.front().message;
 }
 
-} // namespace
+}
 
 TEST_CASE("images round-trip through PNG, and other bytes are refused") {
     const std::string png = strip_png({{255, 0, 0, 255}, {0, 0, 255, 128}}, 2);
@@ -184,7 +181,7 @@ TEST_CASE("sprite frames files are checked, and frame numbers need a sheet") {
     CHECK(idle.frames[0].frame == 3);
     CHECK(idle.frames[1].texture == "idle.png");
     CHECK(idle.frames[1].hframes == 1);
-    CHECK(idle.fps == doctest::Approx(5.0)); // the default
+    CHECK(idle.fps == doctest::Approx(5.0));
     CHECK_FALSE(idle.loop);
 }
 
@@ -198,9 +195,8 @@ TEST_CASE("Flipbook2D plays its animation on the entity's Sprite2D") {
     const entt::entity hero = scene.create(
         "hero", R"({"Flipbook2D": {"sprite_frames": "hero.frames.json", "animation": "walk"}})");
 
-    // Ticks of 1/20 s at 10 frames per second: a new frame every other tick.
     scene.world.step(0.05);
-    REQUIRE(scene.world.ecs().all_of<world::Sprite2D>(hero)); // added for it
+    REQUIRE(scene.world.ecs().all_of<world::Sprite2D>(hero));
     CHECK(scene.sprite(hero).texture == "hero.png");
     CHECK(scene.sprite(hero).columns == 4);
     CHECK(scene.sprite(hero).frame == 0);
@@ -210,16 +206,14 @@ TEST_CASE("Flipbook2D plays its animation on the entity's Sprite2D") {
     for (int i = 0; i < 6; ++i) {
         scene.world.step(0.05);
     }
-    CHECK(scene.player(hero).frame == 0); // looped
+    CHECK(scene.player(hero).frame == 0);
     CHECK(scene.sprite(hero).frame == 0);
 
-    // Backwards, wrapping to the last frame.
     scene.world.ecs().get<world::Flipbook2D>(hero).speed_scale = -1.0F;
     scene.world.ecs().get<world::Flipbook2D>(hero).frame_progress = 0.0F;
     scene.world.step(0.05);
     CHECK(scene.player(hero).frame == 3);
 
-    // An animation that doesn't loop stops on its last frame and says so.
     auto& player = scene.world.ecs().get<world::Flipbook2D>(hero);
     player = {.sprite_frames = "hero.frames.json",
               .animation = "jump",
@@ -235,7 +229,7 @@ TEST_CASE("Flipbook2D plays its animation on the entity's Sprite2D") {
     CHECK(scene.player(hero).frame_progress == doctest::Approx(1.0));
     CHECK(scene.sprite(hero).texture == "jump_1.png");
     CHECK(scene.sprite(hero).columns == 1);
-    REQUIRE(events.size() == 2); // entity.created, then the finish
+    REQUIRE(events.size() == 2);
     CHECK(events.back().kind == "animation_finished");
     CHECK(events.back().id == "hero");
     CHECK(events.back().data == parse(R"({"animation": "jump"})"));
@@ -254,7 +248,6 @@ TEST_CASE("an Flipbook2D that can't play leaves its sprite alone") {
     CHECK(scene.sprite(typo).texture == "still.png");
     CHECK(scene.sprite(missing).texture.empty());
     CHECK(scene.player(typo).frame == 0);
-    // Once the file is fixed, it plays.
     scene.files.write("gone.frames.json",
                       R"({"format": 1, "animations": {"default": {"frames": ["b.png"]}}})");
     scene.world.step(0.05);
@@ -267,7 +260,6 @@ TEST_CASE("sprite_quad places a sprite's frame") {
     at.position = {100.0F, 50.0F};
     auto quad = canvas::sprite_quad(sprite, at, 32, 16);
     REQUIRE(quad.ok());
-    // Centered: top left, top right, bottom left, ..., bottom right.
     CHECK(quad.value()[0].x == doctest::Approx(84.0F));
     CHECK(quad.value()[0].y == doctest::Approx(42.0F));
     CHECK(quad.value()[4].x == doctest::Approx(116.0F));
@@ -275,7 +267,6 @@ TEST_CASE("sprite_quad places a sprite's frame") {
     CHECK(quad.value()[0].u == doctest::Approx(0.0F));
     CHECK(quad.value()[4].u == doctest::Approx(1.0F));
 
-    // The third frame of a 2x2 sheet, uncentered, offset, flipped and tinted.
     sprite.columns = 2;
     sprite.rows = 2;
     sprite.frame = 2;
@@ -289,13 +280,12 @@ TEST_CASE("sprite_quad places a sprite's frame") {
     CHECK(quad.value()[0].y == doctest::Approx(52.0F));
     CHECK(quad.value()[4].x == doctest::Approx(117.0F));
     CHECK(quad.value()[4].y == doctest::Approx(60.0F));
-    CHECK(quad.value()[0].u == doctest::Approx(0.5F)); // flipped: the right edge on the left
+    CHECK(quad.value()[0].u == doctest::Approx(0.5F));
     CHECK(quad.value()[1].u == doctest::Approx(0.0F));
     CHECK(quad.value()[0].v == doctest::Approx(0.5F));
     CHECK(quad.value()[4].v == doctest::Approx(1.0F));
     CHECK(quad.value()[0].rgba == Rgba{255, 128, 0, 255});
 
-    // A region, then frames inside it.
     sprite = {};
     sprite.region = {8.0F, 0.0F, 16.0F, 8.0F};
     sprite.columns = 2;
@@ -308,7 +298,6 @@ TEST_CASE("sprite_quad places a sprite's frame") {
     CHECK(quad.value()[4].v == doctest::Approx(0.5F));
     CHECK(quad.value()[4].x == doctest::Approx(8.0F));
 
-    // Scaled by 2 and turned a quarter clockwise: right becomes down.
     sprite = {};
     sprite.centered = false;
     world::Transform2D turned;
@@ -337,7 +326,7 @@ TEST_CASE("interpolate blends transforms and turns the short way") {
     from.rotation = 3.0F;
     world::Transform2D to;
     to.position = {10.0F, 20.0F};
-    to.rotation = -3.0F; // 0.28 radians on from 3.0, past pi
+    to.rotation = -3.0F;
     to.scale = {3.0F, 1.0F};
     const world::Transform2D half = canvas::interpolate(from, to, 0.5);
     CHECK(half.position.x == doctest::Approx(5.0F));
@@ -364,7 +353,6 @@ TEST_CASE("the canvas draws visible sprites, skips broken ones and reloads textu
                                   "frame": 1}})");
     scene.create("no_transform", R"({"Sprite2D": {"texture": "red.png"}})");
 
-    // The null device has no window, so a window frame only checks and counts the sprites.
     REQUIRE(renderer.draw(scene.world, {}).ok());
     CHECK(renderer.sprites_drawn() == 2);
     CHECK(device->stats().frames == 0);
@@ -376,12 +364,10 @@ TEST_CASE("the canvas draws visible sprites, skips broken ones and reloads textu
     options.target = target.value();
     REQUIRE(renderer.draw(scene.world, options).ok());
     CHECK(renderer.sprites_drawn() == 2);
-    // The target, then one texture per filter: two textures, so two GPU draws.
     CHECK(device->stats().textures == 3);
     CHECK(device->stats().draws == 2);
     CHECK(device->stats().triangles == 4);
 
-    // A changed file updates the texture in place.
     scene.files.write("red.png", strip_png({{0, 255, 0, 255}}, 4));
     REQUIRE(scene.assets.poll().size() == 1);
     REQUIRE(renderer.draw(scene.world, options).ok());
@@ -391,7 +377,6 @@ TEST_CASE("the canvas draws visible sprites, skips broken ones and reloads textu
 
 namespace {
 
-// The texture times the vertex color, mixed toward a flash color by "flash".
 constexpr std::string_view kFlashMaterial = R"({
   "color": {"op": "vec4", "args": [
     {"op": "mix", "args": ["base.rgb", "flash_color.rgb", "flash"]}, "base.a"]},
@@ -405,7 +390,6 @@ constexpr std::string_view kFlashMaterial = R"({
   }
 })";
 
-// Warnings logged while it lives.
 struct Warnings {
     std::vector<std::string> lines;
     Warnings() {
@@ -427,7 +411,7 @@ struct Warnings {
     Warnings& operator=(Warnings&&) = delete;
 };
 
-} // namespace
+}
 
 TEST_CASE("the canvas draws each visible Emitter2D's live particles") {
     Scene scene;
@@ -442,7 +426,6 @@ TEST_CASE("the canvas draws each visible Emitter2D's live particles") {
                                "explosiveness": 1, "visible": false}})");
     scene.create("missing", R"({"Transform2D": {}, "Emitter2D": {"amount": 6,
                                 "explosiveness": 1, "texture": "gone.png"}})");
-    // Nothing has been emitted before the first tick.
     REQUIRE(renderer.draw(scene.world, {}).ok());
     CHECK(renderer.particles_drawn() == 0);
     scene.world.step(1.0 / 60.0);
@@ -450,7 +433,6 @@ TEST_CASE("the canvas draws each visible Emitter2D's live particles") {
     CHECK(renderer.particles_drawn() == 7);
     CHECK(renderer.sprites_drawn() == 0);
 
-    // One draw per emitter, two triangles per particle.
     auto target = device->create_texture(
         {.width = 8, .height = 8, .filter = render::Filter::Linear, .render_target = true});
     REQUIRE(target.ok());
@@ -497,8 +479,6 @@ TEST_CASE("sprites draw with their materials, and a broken material leaves its s
     Warnings warnings;
     REQUIRE(renderer.draw(scene.world, options).ok());
     CHECK(renderer.sprites_drawn() == 4);
-    // Plain, then the two flashing sprites in one batch, then the noisy one: three draws. The
-    // noise texture is made alongside the target and red.png.
     CHECK(device->stats().draws == 3);
     CHECK(device->stats().textures == 3);
     REQUIRE(warnings.lines.size() == 3);
@@ -509,7 +489,6 @@ TEST_CASE("sprites draw with their materials, and a broken material leaves its s
                           R"(you mean \"color\"?")"));
     CHECK(warnings.logged(R"("material":"gone.material.json")"));
 
-    // Each problem is told once, and a fixed file draws on the next frame.
     REQUIRE(renderer.draw(scene.world, options).ok());
     CHECK(warnings.lines.size() == 3);
     scene.files.write("bad.material.json", R"({"format": 1, "color": "color"})");
@@ -539,22 +518,19 @@ Rgba pixel(const render::Image& image, std::uint32_t x, std::uint32_t y) {
     return {image.pixels[at], image.pixels[at + 1], image.pixels[at + 2], image.pixels[at + 3]};
 }
 
-} // namespace
+}
 
 TEST_CASE("sprites draw where the world puts them, in z order, on the software device and a GPU") {
     for (const auto& device : drawing_devices()) {
         CAPTURE(slash::render::backend_name(device->backend()));
         Scene scene;
-        // Two 8x8 frames: red, then blue.
         scene.files.write("sheet.png", strip_png({{255, 0, 0, 255}, {0, 0, 255, 255}}, 8));
         scene.create("red", R"({"Transform2D": {"position": [16, 16]},
                             "Sprite2D": {"texture": "sheet.png", "hframes": 2,
                                          "texture_filter": "nearest", "z_index": 1}})");
-        // Blue, drawn under red where they overlap, mirrored and twice as big.
         scene.create("blue", R"({"Transform2D": {"position": [24, 24], "scale": [2, 2]},
                              "Sprite2D": {"texture": "sheet.png", "hframes": 2, "frame": 1,
                                           "texture_filter": "nearest", "flip_h": true}})");
-        // Half-transparent white over the bottom right corner.
         scene.create("tint", R"({"Transform2D": {"position": [40, 40]},
                              "Sprite2D": {"texture": "sheet.png", "hframes": 2, "centered": false,
                                           "texture_filter": "nearest",
@@ -570,18 +546,16 @@ TEST_CASE("sprites draw where the world puts them, in z order, on the software d
         CHECK(renderer.sprites_drawn() == 3);
         auto image = device->read_texture(target.value());
         REQUIRE(image.ok());
-        CHECK(pixel(image.value(), 16, 16) == Rgba{255, 0, 0, 255}); // red on top of blue
+        CHECK(pixel(image.value(), 16, 16) == Rgba{255, 0, 0, 255});
         CHECK(pixel(image.value(), 12, 12) == Rgba{255, 0, 0, 255});
-        CHECK(pixel(image.value(), 30, 30) == Rgba{0, 0, 255, 255}); // blue spans 16..32
-        CHECK(pixel(image.value(), 10, 10) == Rgba{0, 0, 0, 255});   // outside both
+        CHECK(pixel(image.value(), 30, 30) == Rgba{0, 0, 255, 255});
+        CHECK(pixel(image.value(), 10, 10) == Rgba{0, 0, 0, 255});
         CHECK(pixel(image.value(), 34, 34) == Rgba{0, 0, 0, 255});
-        // Red at half alpha over black, from 40 to 48.
         const Rgba tinted = pixel(image.value(), 44, 44);
         CHECK(tinted[0] >= 126);
         CHECK(tinted[0] <= 129);
         CHECK(tinted[2] == 0);
 
-        // Halfway between ticks, a sprite is halfway between where it was and where it is.
         scene.create("mover", R"({"Transform2D": {"position": [4, 44]},
                               "Sprite2D": {"texture": "sheet.png", "hframes": 2, "frame": 1,
                                            "texture_filter": "nearest", "z_index": 9}})");
@@ -591,14 +565,13 @@ TEST_CASE("sprites draw where the world puts them, in z order, on the software d
         REQUIRE(renderer.draw(scene.world, options).ok());
         image = device->read_texture(target.value());
         REQUIRE(image.ok());
-        CHECK(pixel(image.value(), 15, 44) == Rgba{0, 0, 255, 255}); // spans 8..16 at x = 12
+        CHECK(pixel(image.value(), 15, 44) == Rgba{0, 0, 255, 255});
         CHECK(pixel(image.value(), 17, 44) == Rgba{0, 0, 0, 255});
         CHECK(pixel(image.value(), 7, 44) == Rgba{0, 0, 0, 255});
     }
 }
 
 TEST_CASE("sprites draw from KTX2 files, compressed where the device samples their blocks") {
-    // The drawing devices decode what they don't sample; the null device samples everything.
     std::vector<std::unique_ptr<render::RenderDevice>> devices = drawing_devices();
     devices.push_back(render::create_null_device());
     const std::array<Rgba, 4> colors{
@@ -637,7 +610,6 @@ TEST_CASE("sprites draw from KTX2 files, compressed where the device samples the
                 CHECK(pixel(image.value(), 10, 10) == colors[3]);
             }
 
-            // The file changed to RGBA8 texels: the texture is made again, in that format.
             render::Image plain{.width = 8, .height = 8, .pixels = {}};
             for (std::size_t i = 0; i < 64; ++i) {
                 plain.pixels.insert(plain.pixels.end(), {0, 0, 0, 255});
@@ -676,7 +648,6 @@ TEST_CASE("capture draws the viewport on the software device, at any scale") {
     CHECK(pixel(full.value().image, 15, 15) == Rgba{255, 0, 0, 255});
     CHECK(pixel(full.value().image, 40, 15) == Rgba{0, 0, 255, 255});
 
-    // Half size: the sprite spans 6..10, and the project's nearest filter keeps it sharp.
     auto half = canvas::capture(scene.world, scene.assets, {.scale = 0.5F});
     REQUIRE(half.ok());
     CHECK(half.value().image.width == 32);
@@ -695,12 +666,10 @@ TEST_CASE("particles draw their frame, color and scale on the software device an
         CAPTURE(slash::render::backend_name(device->backend()));
         Scene scene;
         scene.files.write("sheet.png", strip_png({{255, 0, 0, 255}, {0, 0, 255, 255}}, 8));
-        // A white pixel scaled to 8x8 and colored green.
         scene.create("green", R"({"Transform2D": {"position": [12, 12]},
                               "Emitter2D": {"amount": 1, "gravity": [0, 0],
                                                  "scale_amount_min": 8, "scale_amount_max": 8,
                                                  "color": [0, 1, 0, 1]}})");
-        // The second frame of the sheet, picked by anim_offset.
         scene.create("blue", R"({"Transform2D": {"position": [36, 36]},
                              "Emitter2D": {"amount": 1, "gravity": [0, 0],
                                                 "texture": "sheet.png", "hframes": 2,
@@ -719,10 +688,10 @@ TEST_CASE("particles draw their frame, color and scale on the software device an
         CHECK(renderer.particles_drawn() == 2);
         auto image = device->read_texture(target.value());
         REQUIRE(image.ok());
-        CHECK(pixel(image.value(), 9, 9) == Rgba{0, 255, 0, 255}); // spans 8..16
+        CHECK(pixel(image.value(), 9, 9) == Rgba{0, 255, 0, 255});
         CHECK(pixel(image.value(), 15, 15) == Rgba{0, 255, 0, 255});
         CHECK(pixel(image.value(), 17, 12) == Rgba{0, 0, 0, 255});
-        CHECK(pixel(image.value(), 33, 33) == Rgba{0, 0, 255, 255}); // spans 32..40
+        CHECK(pixel(image.value(), 33, 33) == Rgba{0, 0, 255, 255});
         CHECK(pixel(image.value(), 41, 36) == Rgba{0, 0, 0, 255});
     }
 }
@@ -735,14 +704,12 @@ TEST_CASE("materials color a sprite's pixels on the software device and a GPU, a
         scene.files.write("red.png", strip_png({{255, 0, 0, 255}}, 8));
         scene.files.write("stripes.png", strip_png({{0, 255, 0, 255}, {0, 0, 255, 255}}, 1));
         scene.files.write("flash.material.json", std::string(kFlashMaterial));
-        // The stripes, four times across the sprite.
         scene.files.write("tiles.material.json", R"({
       "color": {"op": "texture", "args": ["stripes", {"op": "mul", "args": ["uv", 4]}]},
       "format": 1,
       "params": {"stripes": {"type": "texture", "value": "stripes.png", "repeat": true,
                              "filter": "nearest"}}
     })");
-        // Gray, as bright as the fraction of a second.
         scene.files.write("clock.material.json", R"({
       "color": {"op": "vec4", "args": [{"op": "vec3", "args": [{"op": "fract", "args": ["time"]}]},
                                        1]},
@@ -784,7 +751,6 @@ TEST_CASE("materials color a sprite's pixels on the software device and a GPU, a
         CHECK(pixel(image.value(), 26, 8) == Rgba{0, 255, 0, 255});
         CHECK(near(pixel(image.value(), 8, 24), {64, 64, 64, 255}));
 
-        // A new flash color, from the file.
         std::string blue(kFlashMaterial);
         blue.replace(blue.find("[1, 1, 1, 1]"), 12, "[0, 0, 1, 1]");
         scene.files.write("flash.material.json", blue);
@@ -804,7 +770,6 @@ TEST_CASE("a game's shaders draw lit on the software device and a GPU, and reloa
         Scene scene;
         scene.files.write("white.png", strip_png({{255, 255, 255, 255}}, 8));
         scene.files.write("shaders/tint.hlsl", "void fragment() {\n    COLOR *= tint;\n}\n");
-        // Facing right, toward the lamp.
         scene.files.write("shaders/bump.hlsl",
                           "void fragment() {\n    NORMAL_MAP = float3(1.0, 0.5, 0.5);\n}\n");
         scene.files.write("tint.material.json", R"({"format": 1, "light_mode": "unshaded",
@@ -834,14 +799,11 @@ TEST_CASE("a game's shaders draw lit on the software device and a GPU, and reloa
         CHECK(renderer.sprites_drawn() == 3);
         auto image = device->read_texture(target.value());
         REQUIRE(image.ok());
-        // The sprite's param, unshaded.
         CHECK(pixel(image.value(), 8, 8) == Rgba{0, 255, 0, 255});
-        // The bumped sprite faces the lamp, so it is lit more than the flat one beside it.
         const Rgba bumped = pixel(image.value(), 18, 24);
         const Rgba flat = pixel(image.value(), 10, 24);
         CHECK(int{bumped[0]} > int{flat[0]} + 40);
         CHECK(int{flat[0]} >= 64);
-        // Every device shades the same pixels as the software device.
         std::vector<Rgba> grid;
         for (std::uint32_t y = 2; y < 32; y += 4) {
             for (std::uint32_t x = 2; x < 32; x += 4) {
@@ -859,14 +821,12 @@ TEST_CASE("a game's shaders draw lit on the software device and a GPU, and reloa
             }
         }
 
-        // An edit to the shader file draws on the next frame.
         scene.files.write("shaders/tint.hlsl", "void fragment() {\n    COLOR *= tint * 0.5;\n}\n");
         REQUIRE(scene.assets.poll().size() == 1);
         REQUIRE(renderer.draw(scene.world, options).ok());
         image = device->read_texture(target.value());
         REQUIRE(image.ok());
-        CHECK(pixel(image.value(), 8, 8) == Rgba{0, 64, 0, 255}); // half green, half see-through
-        // A mistake leaves the sprite out with its file and line, until it is fixed.
+        CHECK(pixel(image.value(), 8, 8) == Rgba{0, 64, 0, 255});
         scene.files.write("shaders/tint.hlsl", "void fragment() {\n    COLOR *= tnt;\n}\n");
         REQUIRE(scene.assets.poll().size() == 1);
         REQUIRE(renderer.draw(scene.world, options).ok());
@@ -892,7 +852,6 @@ TEST_CASE("a canvas shader reads the wind at its node as WIND, on every device")
             "shader": "shaders/windy.hlsl"})");
         scene.create("grass", R"({"Transform2D": {"position": [8, 8]},
             "Sprite2D": {"texture": "white.png", "material": "windy.material.json"}})");
-        // A steady 100 px/s breeze along +x, and none in y.
         scene.create("breeze", R"({"Transform2D": {}, "WindSource2D": {"strength": 100,
             "min_gust_amount": 0, "max_gust_amount": 0, "turbulence": 0}})");
         auto target = device->create_texture(
@@ -951,26 +910,20 @@ TEST_CASE("a material with its shader compiled in draws where nothing can compil
     slash::shader_compiler::install();
 }
 
-// ---- Lights ----
-
 TEST_CASE("cast_shadows keeps the nearest occluder at each angle of a point light") {
     render::Light light;
     light.position = {0.0F, 0.0F};
     light.shadow_far = 100.0F;
-    // Two walls to the right: the nearer one, 30 away, hides the farther one where they overlap.
     const std::vector<canvas::OccluderEdge> edges{{.a = {50.0F, -10.0F}, .b = {50.0F, 10.0F}},
                                                   {.a = {30.0F, -2.0F}, .b = {30.0F, 2.0F}}};
     const auto row = canvas::cast_shadows(light, edges, 0.0F);
     REQUIRE(row.size() == render::kShadowMapWidth);
-    // Columns go round from -pi, so pi is column 0 again.
     const auto depth_at = [&](float x, float y) {
         const auto column = static_cast<std::size_t>(render::shadow_coord(light, {x, y}).column);
         return render::decode_shadow_depth(row.at(column % render::kShadowMapWidth));
     };
     CHECK(depth_at(80.0F, 0.0F) == doctest::Approx(0.3).epsilon(0.001));
-    // Past the near wall's ends, the far wall: 50 / cos(angle) away.
     CHECK(depth_at(80.0F, 8.0F) == doctest::Approx(std::hypot(50.0F, 5.0F) / 100.0F).epsilon(0.01));
-    // Beyond both, and on the other side of the light, nothing.
     CHECK(depth_at(80.0F, 30.0F) == 2.0F);
     CHECK(depth_at(-80.0F, 0.0F) == 2.0F);
 }
@@ -978,16 +931,13 @@ TEST_CASE("cast_shadows keeps the nearest occluder at each angle of a point ligh
 TEST_CASE("cast_shadows gives a directional light a row across its direction") {
     render::Light sun;
     sun.kind = render::LightKind::Directional;
-    sun.position = {0.0F, 1.0F}; // down the screen
-    // A ledge 20 wide at y = 50; shadows reach 100 past it.
+    sun.position = {0.0F, 1.0F};
     const std::vector<canvas::OccluderEdge> edges{{.a = {-10.0F, 50.0F}, .b = {10.0F, 50.0F}}};
     const auto row = canvas::cast_shadows(sun, edges, 100.0F);
     REQUIRE(row.size() == render::kShadowMapWidth);
-    // The row spans the ledge, a pixel more each side, and depths go 100 past it.
     CHECK(sun.shadow_span == doctest::Approx(22.0));
     CHECK(sun.shadow_far == doctest::Approx(100.0));
     CHECK(sun.shadow_reach == doctest::Approx(1.0));
-    // Under the ledge, the row holds the ledge's depth, above the point's.
     const render::ShadowCoord under = render::shadow_coord(sun, {0.0F, 80.0F});
     REQUIRE(under.column >= 0.0F);
     REQUIRE(under.column < static_cast<float>(render::kShadowMapWidth));
@@ -995,7 +945,6 @@ TEST_CASE("cast_shadows gives a directional light a row across its direction") {
         render::decode_shadow_depth(row.at(static_cast<std::size_t>(under.column)));
     CHECK(stored == doctest::Approx(render::shadow_coord(sun, {0.0F, 50.0F}).depth).epsilon(0.001));
     CHECK(under.depth == doctest::Approx(0.3));
-    // Beside it, off the row, which the shader reads as no shadow.
     CHECK(render::shadow_coord(sun, {30.0F, 80.0F}).column < 0.0F);
 }
 
@@ -1014,7 +963,6 @@ TEST_CASE("collect_lighting gathers lights, the ambient color and shadow rows, a
     };
     std::vector<canvas::LightProblem> problems;
 
-    // Nothing to light, or only a disabled light: draws stay unshaded.
     scene.create("off", R"({"Transform2D": {}, "PointLight2D": {"enabled": false}})");
     CHECK_FALSE(canvas::collect_lighting(scene.world, images, {}, problems).lit);
     CHECK(problems.empty());
@@ -1022,7 +970,6 @@ TEST_CASE("collect_lighting gathers lights, the ambient color and shadow rows, a
     scene.create("dark", R"({"AmbientTint2D": {"color": [0.1, 0.2, 0.3, 1]}})");
     const entt::entity second =
         scene.create("darker", R"({"AmbientTint2D": {"color": [0, 0, 0, 1]}})");
-    // A lamp turned a quarter turn and stretched: its texture still centers on it.
     const entt::entity lamp =
         scene.create("lamp", R"({"Transform2D": {"position": [100, 50], "rotation": 1.5707964,
                                      "scale": [2, 1]},
@@ -1041,14 +988,13 @@ TEST_CASE("collect_lighting gathers lights, the ambient color and shadow rows, a
         scene.create("typo", R"({"Transform2D": {}, "PointLight2D": {"blend_mode": "mul"}})");
     const entt::entity bad_cull = scene.create("bad_cull", R"({"Transform2D": {}, "Occluder2D": {
                        "polygon": [[0, 0], [1, 0]], "cull_mode": "both"}})");
-    // A wall between the lamp and the bottom of the screen.
     const entt::entity wall =
         scene.create("wall", R"({"Transform2D": {"position": [100, 60]}, "Occluder2D": {
                    "polygon": [[-5, 0], [5, 0]], "closed": false}})");
 
     canvas::SceneLighting lighting = canvas::collect_lighting(scene.world, images, {}, problems);
     CHECK(lighting.lit);
-    REQUIRE(lighting.canvases.size() == 1); // with no canvases given, the world's alone
+    REQUIRE(lighting.canvases.size() == 1);
     CHECK(lighting.canvases[0].lit);
     CHECK(lighting.canvases[0].ambient == std::array{0.1F, 0.2F, 0.3F, 1.0F});
     REQUIRE(lighting.lights.size() == 2);
@@ -1065,14 +1011,12 @@ TEST_CASE("collect_lighting gathers lights, the ambient color and shadow rows, a
     };
     CHECK(uv(100.0F, 50.0F)[0] == doctest::Approx(0.5));
     CHECK(uv(100.0F, 50.0F)[1] == doctest::Approx(0.5));
-    // 40 pixels square, stretched 2x along the light's x, which points down the screen.
     CHECK(uv(100.0F, 90.0F)[0] == doctest::Approx(1.0).epsilon(0.001));
     CHECK(uv(120.0F, 50.0F)[1] == doctest::Approx(0.0).epsilon(0.001));
     CHECK(lighting.lights[1].entity == sun);
     CHECK(lighting.lights[1].light.kind == render::LightKind::Directional);
-    CHECK(lighting.lights[1].light.height == 1.0F); // clamped
+    CHECK(lighting.lights[1].light.height == 1.0F);
     CHECK(lighting.lights[1].light.shadow_filter == render::ShadowFilter::Pcf13);
-    // Both lights see the wall, so each has a row.
     CHECK(lighting.shadow_rows == 2);
     CHECK(point.shadow_row == 0);
     CHECK(lighting.lights[1].light.shadow_row == 1);
@@ -1089,8 +1033,6 @@ TEST_CASE("collect_lighting gathers lights, the ambient color and shadow rows, a
     CHECK(messages[typo].find("\"mul\"") != std::string::npos);
     CHECK(messages[bad_cull].find("\"both\"") != std::string::npos);
 
-    // Culling and masks decide which occluders cast. Seen from the lamp, the wall runs
-    // counterclockwise on screen, so culling counterclockwise edges leaves the lamp unshadowed.
     auto& occluder = scene.world.ecs().get<world::Occluder2D>(wall);
     occluder.cull_mode = "counter_clockwise";
     problems.clear();
@@ -1100,12 +1042,11 @@ TEST_CASE("collect_lighting gathers lights, the ambient color and shadow rows, a
     lighting = canvas::collect_lighting(scene.world, images, {}, problems);
     CHECK(lighting.lights[0].light.shadow_row == 0);
     occluder.cull_mode = "disabled";
-    occluder.light_layers = 2; // the lights' shadow_item_cull_mask is 1
+    occluder.light_layers = 2;
     lighting = canvas::collect_lighting(scene.world, images, {}, problems);
     CHECK(lighting.shadow_rows == 0);
     occluder.light_layers = 1;
 
-    // The cache gives the same rows, and casts again when an occluder moves.
     canvas::ShadowCache cache;
     const canvas::SceneLighting first =
         canvas::collect_lighting(scene.world, images, {}, problems, &cache);
@@ -1136,12 +1077,11 @@ TEST_CASE("pack_light_atlas places each light texture once, with room around it"
     };
     std::vector<canvas::SceneLight> lights(4);
     lights[0].texture = "blue.png";
-    lights[1].texture = ""; // the default light
+    lights[1].texture = "";
     lights[2].texture = "blue.png";
-    lights[3].light.kind = render::LightKind::Directional; // needs no texture
+    lights[3].light.kind = render::LightKind::Directional;
     auto atlas = canvas::pack_light_atlas(lights, images);
     REQUIRE(atlas.ok());
-    // 128x128 and 4x4 with a pixel between them fit in 256 across.
     CHECK(atlas.value().width == 256);
     CHECK(lights[0].light.atlas_rect == lights[2].light.atlas_rect);
     CHECK(lights[0].light.atlas_rect != lights[1].light.atlas_rect);
@@ -1150,7 +1090,6 @@ TEST_CASE("pack_light_atlas places each light texture once, with room around it"
         return render::sample_image(atlas.value(), render::Filter::Linear, false,
                                     rect[0] + (u * rect[2]), rect[1] + (v * rect[3]));
     };
-    // Filtering at a texture's edges never reads its neighbors.
     for (const float u : {0.0F, 0.5F, 1.0F}) {
         CHECK(at(lights[0].light, u, u) == std::array{0.0F, 0.0F, 1.0F, 1.0F});
     }
@@ -1177,9 +1116,8 @@ TEST_CASE("the canvas counts lights and shadows, and makes their textures only w
     options.target = target.value();
     REQUIRE(renderer.draw(scene.world, options).ok());
     CHECK(renderer.lights_drawn() == 0);
-    CHECK(device->stats().textures == 2); // the target and red.png
+    CHECK(device->stats().textures == 2);
 
-    // A lamp with shadows and a wall: the light atlas and the shadow map join them.
     scene.create("lamp", R"({"Transform2D": {"position": [4, 4]},
                              "PointLight2D": {"shadow_enabled": true}})");
     const entt::entity wall =
@@ -1196,12 +1134,10 @@ TEST_CASE("the canvas counts lights and shadows, and makes their textures only w
     CHECK(warnings.logged(R"("id":"gone")"));
     CHECK(warnings.logged("a light can't shine"));
 
-    // Nothing changed: no new textures, and no new warnings.
     REQUIRE(renderer.draw(scene.world, options).ok());
     CHECK(device->stats().textures == 4);
     CHECK(warnings.lines.size() == 1);
 
-    // No occluder, no shadow map; no lights, no atlas.
     scene.world.ecs().remove<world::Occluder2D>(wall);
     REQUIRE(renderer.draw(scene.world, options).ok());
     CHECK(renderer.shadows_drawn() == 0);
@@ -1221,7 +1157,6 @@ TEST_CASE("lights shade sprites on the software device and a GPU, as their masks
         scene.files.write("white.png", strip_png({{255, 255, 255, 255}}, 8));
         scene.files.write("flat.material.json", R"({"format": 1, "light_mode": "unshaded"})");
         scene.create("dark", R"({"AmbientTint2D": {"color": [0.5, 0.5, 0.5, 1]}})");
-        // A red light over the right half: 16 across and, stretched, 32 down.
         scene.create("lamp", R"({"Transform2D": {"position": [24, 16], "scale": [1, 2]},
                              "PointLight2D": {"texture": "white.png", "texture_scale": 2,
                                               "color": [1, 0, 0, 1], "shadow_enabled": true}})");
@@ -1252,12 +1187,11 @@ TEST_CASE("lights shade sprites on the software device and a GPU, as their masks
             }
             return true;
         };
-        CHECK(near(pixel(image.value(), 4, 4), {128, 128, 128, 255}));   // ambient only
-        CHECK(pixel(image.value(), 4, 20) == Rgba{255, 255, 255, 255});  // unshaded
-        CHECK(near(pixel(image.value(), 20, 4), {255, 128, 128, 255}));  // ambient plus red
-        CHECK(near(pixel(image.value(), 20, 24), {128, 128, 128, 255})); // not on the light's mask
+        CHECK(near(pixel(image.value(), 4, 4), {128, 128, 128, 255}));
+        CHECK(pixel(image.value(), 4, 20) == Rgba{255, 255, 255, 255});
+        CHECK(near(pixel(image.value(), 20, 4), {255, 128, 128, 255}));
+        CHECK(near(pixel(image.value(), 20, 24), {128, 128, 128, 255}));
 
-        // A wall just under the lamp shadows everything below it.
         scene.world.ecs().get<world::Sprite2D>(masked).light_layers = 1;
         scene.create("wall", R"({"Transform2D": {"position": [24, 17]}, "Occluder2D": {
                              "polygon": [[-16, 0], [16, 0]], "closed": false}})");
@@ -1278,9 +1212,7 @@ TEST_CASE("lights shade sprites on the software device and a GPU, as their masks
 TEST_CASE("triangulate fills simple polygons wound either way, and nothing without an area") {
     const std::vector<slash::Vec2> square{{0, 0}, {10, 0}, {10, 10}, {0, 10}};
     CHECK(canvas::triangulate(square).size() == 6);
-    // An L, both ways round: 6 points make 4 triangles covering its area.
     std::vector<slash::Vec2> ell{{0, 0}, {20, 0}, {20, 10}, {10, 10}, {10, 20}, {0, 20}};
-    // The area the triangles cover, and whether each has some.
     const auto area = [](const std::vector<slash::Vec2>& points) {
         const std::vector<std::uint32_t> triangles = canvas::triangulate(points);
         float total = 0.0F;
@@ -1299,10 +1231,8 @@ TEST_CASE("triangulate fills simple polygons wound either way, and nothing witho
     std::ranges::reverse(ell);
     CHECK(canvas::triangulate(ell).size() == 12);
     CHECK(area(ell) == doctest::Approx(300.0F));
-    // A point in line with its neighbors, or on another, makes no empty triangle.
     CHECK(area({{0, 0}, {5, 0}, {10, 0}, {10, 10}, {0, 10}}) == doctest::Approx(100.0F));
     CHECK(area({{0, 0}, {10, 0}, {10, 0}, {10, 10}, {0, 10}}) == doctest::Approx(100.0F));
-    // No area: a line, a bow tie whose halves cancel, too few points.
     CHECK(canvas::triangulate(std::vector<slash::Vec2>{{0, 0}, {5, 5}, {10, 10}}).empty());
     CHECK(
         canvas::triangulate(std::vector<slash::Vec2>{{0, 0}, {10, 10}, {10, 0}, {0, 10}}).empty());
@@ -1320,7 +1250,6 @@ TEST_CASE("collision_shapes draws each shape the way the debug view does") {
     const slash::Vec4 debug = canvas::kCollisionColor;
     const Rgba fill = rgba(debug);
     const Rgba edge = rgba({debug.x, debug.y, debug.z, 1.0F});
-    // The box of a run of vertices.
     struct Box {
         float left = 1e9F;
         float top = 1e9F;
@@ -1357,8 +1286,6 @@ TEST_CASE("collision_shapes draws each shape the way the debug view does") {
     }
 
     SUBCASE("shapes are placed as physics places them: moved, turned, then scaled") {
-        // The shape sits 10 right of the body; the body is turned a quarter turn and doubled
-        // across, so the shape ends up 20 below it, 20 high and 10 wide.
         scene.create("body", R"({"Transform2D": {"position": [100, 50], "rotation": 1.5707964,
                                                  "scale": [2, 1]},
                              "Collider2D": {"size": [10, 10], "position": [10, 0]}})");
@@ -1378,7 +1305,6 @@ TEST_CASE("collision_shapes draws each shape the way the debug view does") {
                                                   "height": 30}})");
         const canvas::CollisionShapes drawn = canvas::collision_shapes(scene.world);
         CHECK(drawn.shapes == 2);
-        // 22 triangles and 24 edges, then 24 triangles and 26 edges.
         constexpr std::size_t kCircle = (22 * 3) + (24 * 6);
         constexpr std::size_t kCapsule = (24 * 3) + (26 * 6);
         REQUIRE(drawn.vertices.size() == kCircle + kCapsule);
@@ -1396,7 +1322,6 @@ TEST_CASE("collision_shapes draws each shape the way the debug view does") {
     SUBCASE("a segment is a line 3 wide, and a polygon shape fills its convex hull") {
         scene.create("rail", R"({"Collider2D": {"shape": "segment", "a": [0, 10],
                                                       "b": [40, 10]}})");
-        // The middle point is inside the hull, so a triangle is left.
         scene.create("wedge", R"({"Collider2D": {"shape": "polygon",
                                     "points": [[0, 0], [30, 0], [10, 5], [0, 30]]}})");
         const canvas::CollisionShapes drawn = canvas::collision_shapes(scene.world);
@@ -1415,7 +1340,6 @@ TEST_CASE("collision_shapes draws each shape the way the debug view does") {
         REQUIRE(drawn.vertices.size() == 6 + 24 + 6 + 3);
         CHECK(drawn.vertices[0].rgba == rgba({0.7F, 0.7F, 0.7F, 0.21F}));
         CHECK(drawn.vertices[6].rgba == rgba({0.7F, 0.7F, 0.7F, 1.0F}));
-        // The arrow: the color inverted, darkened a quarter, from the origin down to a tip at 28.
         const slash::Vec4 tip{(1.0F - debug.x) * 0.75F, (1.0F - debug.y) * 0.75F,
                               (1.0F - debug.z) * 0.75F, debug.w};
         CHECK(drawn.vertices[30].rgba == rgba(tip));
@@ -1437,7 +1361,6 @@ TEST_CASE("collision_shapes draws each shape the way the debug view does") {
         REQUIRE(drawn.vertices.size() == 12 + (6 * 6) + 6 + 3);
         CHECK(drawn.vertices[0].rgba == fill);
         CHECK(drawn.vertices[12].rgba == rgba({0.9F, 0.2F, 0.0F, 1.0F}));
-        // Its arrow is the color made opaque, 3 wide.
         CHECK(drawn.vertices[48].rgba == edge);
         const Box arrow = box_of(std::span(drawn.vertices).subspan(48, 6));
         CHECK(arrow.left == 8.5F);
@@ -1461,10 +1384,8 @@ TEST_CASE("collision_shapes draws each shape the way the debug view does") {
         CHECK(drawn.shapes == 3);
         REQUIRE(drawn.vertices.size() == 6 + 6 + 3 + (3 * 6));
         CHECK(box_of(std::span(drawn.vertices).first(6)).left == 100.0F);
-        // The second entity's shape, then its polygon.
         CHECK(box_of(std::span(drawn.vertices).subspan(6, 6)).top == 3.5F);
         CHECK(drawn.vertices[12].rgba == fill);
-        // With no Transform2D, an entity's shapes sit at the origin.
         CHECK(box_of(std::span(drawn.vertices).subspan(6, 6)).left == 0.0F);
     }
 }
@@ -1478,7 +1399,6 @@ TEST_CASE("capture and the canvas draw collision shapes over the world only when
     settings.clear_color = {.r = 0.0F, .g = 0.0F, .b = 0.0F, .a = 1.0F};
     canvas::set_settings(scene.world, settings);
     scene.files.write("white.png", strip_png({{255, 255, 255, 255}}, 8));
-    // A white sprite under the right half of the box: shapes draw over sprites.
     scene.create("box", R"({"Transform2D": {"position": [16.5, 16.5]},
                         "Collider2D": {"size": [20, 10]}})");
     scene.create("wall", R"({"Transform2D": {"position": [24, 16]},
@@ -1500,10 +1420,8 @@ TEST_CASE("capture and the canvas draw collision shapes over the world only when
     auto shown = canvas::capture(scene.world, scene.assets, {.collisions = true});
     REQUIRE(shown.ok());
     CHECK(shown.value().shapes == 1);
-    // The fill is 42% of (0, 0.6, 0.7) over black, and over the white sprite.
     CHECK(near(pixel(shown.value().image, 12, 16), {0, 64, 75, 255}));
     CHECK(near(pixel(shown.value().image, 24, 16), {148, 212, 223, 255}));
-    // The outline is opaque, one pixel wide along x = 6.5; the pixel left of it is clear.
     CHECK(near(pixel(shown.value().image, 6, 16), {0, 153, 179, 255}));
     CHECK(pixel(shown.value().image, 5, 16) == Rgba{0, 0, 0, 255});
 }
@@ -1518,7 +1436,6 @@ TEST_CASE("collision shapes draw over sprites, and an overlay's controls over ev
                             "Collider2D": {"size": [20, 10]}})");
         scene.create("wall", R"({"Transform2D": {"position": [24, 16]},
                              "Sprite2D": {"texture": "white.png", "z_index": 5}})");
-        // The game's control, and the overlay's over it in the bottom right corner.
         scene.create("hud", R"({"Widget": {"offset_left": 32, "offset_top": 32,
                                             "offset_right": 48, "offset_bottom": 48},
                             "ColorFill": {"color": [1, 0, 0, 1]}})");
@@ -1557,14 +1474,13 @@ TEST_CASE("collision shapes draw over sprites, and an overlay's controls over ev
         CHECK(pixel(image.value(), 36, 36) == Rgba{255, 0, 0, 255});
         CHECK(pixel(image.value(), 44, 44) == Rgba{0, 0, 255, 255});
 
-        // Between ticks, shapes move with their entities.
         renderer.before_tick(scene.world);
         scene.world.ecs().get<world::Transform2D>(scene.world.find("box")).position.y = 32.5F;
         options.interpolation = 0.5;
         REQUIRE(renderer.draw(scene.world, options).ok());
         image = device->read_texture(target.value());
         REQUIRE(image.ok());
-        CHECK(near(pixel(image.value(), 12, 26), {0, 64, 75, 255})); // y spans 19.5..29.5
+        CHECK(near(pixel(image.value(), 12, 26), {0, 64, 75, 255}));
         CHECK(pixel(image.value(), 12, 16) == Rgba{0, 0, 0, 255});
     }
 }

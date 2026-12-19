@@ -1,13 +1,5 @@
 name: DXIL shaders
 
-# Builds Microsoft's DXC from the source cmake/dependencies.json pins and compiles the Direct3D 12
-# ray tracing shaders' HLSL (engine/render/src/*_hlsl.hpp) to signed DXIL with
-# cmake/compile_ray_dxil.cmake, so no one needs DXC on their machine.
-#
-# - On a pull request that changes them, it checks the committed DXIL is what DXC makes.
-# - Run by hand on a branch, it commits the DXIL it made onto that branch's head and pushes the
-#   commit to the branch "dxil-shaders", for the branch's author to cherry-pick:
-#   git fetch origin dxil-shaders && git cherry-pick FETCH_HEAD
 
 on:
   pull_request:
@@ -31,7 +23,7 @@ jobs:
     name: Compile DXIL with DXC
     runs-on: ubuntu-24.04
     permissions:
-      contents: write # to push the branch "dxil-shaders" when run by hand
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -64,11 +56,8 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y ninja-build
           git clone --depth 1 --branch "$TAG" "$REPOSITORY" "$RUNNER_TEMP/dxc-src"
-          # DXC turns SPIR-V code generation on for every build off Windows, so it needs SPIRV-Headers
-          # and SPIRV-Tools besides DirectX-Headers.
           git -C "$RUNNER_TEMP/dxc-src" submodule update --init --depth 1 \
             external/DirectX-Headers external/SPIRV-Headers external/SPIRV-Tools
-          # The licence reviewed when it was pinned, as the licenses test checks the others'.
           hash=$(tr -d '\r' < "$RUNNER_TEMP/dxc-src/$LICENSE_FILE" | sha256sum | cut -d' ' -f1)
           if [ "$hash" != "$LICENSE_SHA256" ]; then
             echo "DXC's licence at $TAG is not the reviewed text (sha256 $hash)"; exit 1
@@ -77,7 +66,6 @@ jobs:
             -C "$RUNNER_TEMP/dxc-src/cmake/caches/PredefinedParams.cmake" \
             -DCMAKE_BUILD_TYPE=Release -DSPIRV_BUILD_TESTS=OFF \
             -DHLSL_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_TESTS=OFF -DCLANG_INCLUDE_TESTS=OFF
-          # dxc, its libdxcompiler, and libdxil, the validator that signs what it makes.
           ninja -C "$RUNNER_TEMP/dxc-build" dxc dxildll
           mkdir -p dxc
           cp "$RUNNER_TEMP/dxc-build/bin/dxc" dxc/
@@ -88,7 +76,6 @@ jobs:
           export LD_LIBRARY_PATH="$PWD/dxc"
           dxc/dxc --version
           cmake -DDXC="$PWD/dxc/dxc" -DROOT="$PWD" -P cmake/compile_ray_dxil.cmake
-          # A new shader's DXIL is a new file, which git diff sees only once it is added.
           git add --intent-to-add -- engine/render/src/*_dxil.hpp
 
       - name: Check the committed DXIL

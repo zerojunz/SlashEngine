@@ -1,5 +1,3 @@
-// physics.debug, physics' visual debugger (contacts, joints and fields per step), and
-// physics.cache, simulations recorded as animations and played back, in 3D and 2D.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -113,7 +111,7 @@ double number(const json::Value& value, std::size_t index) {
     return value.as_array()[index].as_double();
 }
 
-} // namespace
+}
 
 TEST_CASE("physics.debug records 3D contacts, joints, fields and sleeping bodies per step") {
     Project project("physics_debug_3d_project", kScene3D);
@@ -123,12 +121,11 @@ TEST_CASE("physics.debug records 3D contacts, joints, fields and sleeping bodies
     project.steps(60);
 
     const json::Value all = project.ok("physics.debug", R"({"ticks": [0, 1000]})");
-    REQUIRE(all.find("steps")->as_array().size() == 30); // the last 30 kept
+    REQUIRE(all.find("steps")->as_array().size() == 30);
     const json::Value& step = all.find("steps")->as_array().back();
     CHECK(step.find("dimensions")->as_int() == 3);
     CHECK(step.find("awake")->as_int() + step.find("sleeping")->as_int() == 3);
 
-    // The crate rests on the floor: the normal points from the crate (a) down into the floor.
     const json::Value crate = project.ok("physics.debug", R"({"id": "crate"})");
     const json::Value& last = crate.find("steps")->as_array()[0];
     REQUIRE(last.find("contacts") != nullptr);
@@ -140,7 +137,6 @@ TEST_CASE("physics.debug records 3D contacts, joints, fields and sleeping bodies
     CHECK(contact.find("depth")->as_double() >= 0.0);
     CHECK(last.find("joints") == nullptr);
 
-    // The lamp hangs from its chain: the joint holds up its weight and barely stretches.
     const json::Value lamp = project.ok("physics.debug", R"({"id": "lamp"})");
     const json::Value& hanging = lamp.find("steps")->as_array()[0];
     REQUIRE(hanging.find("joints") != nullptr);
@@ -150,9 +146,8 @@ TEST_CASE("physics.debug records 3D contacts, joints, fields and sleeping bodies
     CHECK(joint.find("a")->as_string() == "lamp");
     CHECK(joint.find("b") == nullptr);
     CHECK(joint.find("stretch")->as_double() < 0.05);
-    CHECK(joint.find("force")->as_double() > 5.0); // swinging: at least part of 2 kg's weight
+    CHECK(joint.find("force")->as_double() > 5.0);
 
-    // The gust pushes the ball inside its box.
     const json::Value ball = project.ok("physics.debug", R"({"id": "ball", "last": 1})");
     const json::Value& pushed = ball.find("steps")->as_array()[0];
     REQUIRE(pushed.find("fields") != nullptr);
@@ -178,7 +173,6 @@ TEST_CASE("physics.debug records 2D contacts with their impulses and joints") {
     CHECK(contact.find("a")->as_string() == "crate");
     CHECK(contact.find("b")->as_string() == "floor");
     CHECK(contact.find("point")->as_array().size() == 2);
-    // y grows down the screen: from the crate down into the floor.
     CHECK(number(*contact.find("normal"), 1) == doctest::Approx(1.0).epsilon(0.01));
     CHECK(contact.find("impulse")->as_double() > 0.0);
 
@@ -191,7 +185,6 @@ TEST_CASE("physics.debug records 2D contacts with their impulses and joints") {
 
 TEST_CASE("physics.cache records a 3D fall as an animation that plays it back the same") {
     Project project("physics_cache_3d_project", kScene3D);
-    // Where the crate starts, to play the recording back from.
     project.ok("world.snapshot");
     CHECK(*project.ok("physics.cache", R"({"record": ["crate", "ball"]})").find("recording") ==
           parse(R"(["ball", "crate"])"));
@@ -204,14 +197,10 @@ TEST_CASE("physics.cache records a 3D fall as an animation that plays it back th
     CHECK(saved.find("out")->as_string() == "anims/fall.anim.json");
     CHECK(*saved.find("bodies") == parse(R"(["ball", "crate"])"));
     CHECK(saved.find("length")->as_double() == doctest::Approx(1.5));
-    // Keys only where the motion bends: fewer than a key a tick for each of the 4 tracks moving.
     CHECK(saved.find("keys")->as_int() < 4 * 91);
     CHECK(slash::platform::read_file(project.root + "/anims/fall.anim.json").ok());
-    // Saving stopped the recording.
     project.fails("physics.cache", R"({"save": "anims/again.anim.json"})");
 
-    // Back at the start, the floor's player plays the fall: the crate lands where it did,
-    // frozen as a kinematic body.
     project.ok("world.restore");
     project.ok("component.set", R"({"id": "floor", "components": {"Animator": {
         "library": "anims/fall.anim.json", "animation": "fall", "playing": true,

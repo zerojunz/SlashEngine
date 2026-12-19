@@ -111,8 +111,6 @@ constexpr std::string_view kSchema = R"({
 
 constexpr std::array<std::string_view, 4> kEmitters = {"Emitter3D", "Emitter2D", "GpuEmitter3D",
                                                        "GpuEmitter2D"};
-// The most seconds a part's liquid lingers after its layer ends, its particles still falling
-// and settling.
 constexpr float kFluidLinger = 10.0F;
 constexpr std::array<std::string_view, 5> kLights = {"PointLight3D", "SpotLight3D", "SunLight3D",
                                                      "PointLight2D", "SunLight2D"};
@@ -123,7 +121,6 @@ bool is_one_of(std::string_view name, std::span<const std::string_view> names) {
     return std::ranges::find(names, name) != names.end();
 }
 
-// Every expression in a value, with the JSON Pointer of each.
 void expressions(const json::Value& value, const std::string& at,
                  std::vector<std::pair<std::string, std::string>>& out) {
     if (value.is_string() && value.as_string().starts_with('=')) {
@@ -140,11 +137,10 @@ void expressions(const json::Value& value, const std::string& at,
     }
 }
 
-// A whole number as an integer, so integer fields take it.
 json::Value tidy_number(json::Value value) {
     if (value.is_number() && !value.is_integral()) {
         const double x = value.as_double();
-        constexpr double kLimit = 9007199254740992.0; // 2^53
+        constexpr double kLimit = 9007199254740992.0;
         if (std::isfinite(x) && std::abs(x) < kLimit && std::floor(x) == x) {
             return static_cast<std::int64_t>(x);
         }
@@ -171,8 +167,6 @@ struct VfxCache {
 };
 using VfxCacheHolder = std::shared_ptr<VfxCache>;
 
-// The value of a part of a field ("a" of a color, "y" of a vector, a number of an array, a key
-// of an object), made where it is missing.
 json::Value* part_of(json::Value& node, std::string_view part) {
     if (node.is_array()) {
         std::size_t index = 0;
@@ -209,7 +203,6 @@ std::vector<std::string_view> split(std::string_view path) {
     return parts;
 }
 
-// Sets a component's field, or a part of one, by a curve's path.
 Result<void> set_path(World& world, entt::entity entity, std::string_view path,
                       const json::Value& value) {
     const std::vector<std::string_view> parts = split(path);
@@ -259,8 +252,6 @@ float shake_noise(double x, std::uint32_t seed) {
     return ((a + ((b - a) * eased)) * 2.0F) - 1.0F;
 }
 
-// What the system keeps between ticks outside components: the camera offsets shakes last wrote,
-// so they come off again, and the effects whose recipe failed, so each says so once.
 struct VfxState {
     entt::entity camera_3d = entt::null;
     Vec2 written_3d;
@@ -281,7 +272,6 @@ VfxState& state_of(World& world) {
     return *ctx.get<VfxStateHolder>();
 }
 
-// An effect, 3D or 2D, read and written through one shape.
 struct Effect {
     entt::entity entity = entt::null;
     bool flat = false;
@@ -309,15 +299,12 @@ Effect effect_of(entt::entity entity, const T& effect, bool flat) {
             .free_on_finish = effect.free_on_finish};
 }
 
-// The parts playing each effect's layers, by effect ID.
 struct Part {
     entt::entity entity = entt::null;
     std::string layer;
     int cycle = 0;
 };
 
-// Ends a layer's part: particles stop emitting and linger until their last has gone; anything
-// else goes now.
 void end_part(World& world, entt::entity entity, std::vector<entt::entity>& gone) {
     auto& ecs = world.ecs();
     auto& part = ecs.get<VfxPart>(entity);
@@ -339,8 +326,6 @@ void end_part(World& world, entt::entity entity, std::vector<entt::entity>& gone
         stop["emitting"] = false;
         (void)type->assign(world, entity, stop, at);
     }
-    // Fluid emitters stop pouring; a fluid of the part's own lingers while its particles last
-    // (a gas's lifetime, or kFluidLinger seconds), going sooner once they are gone.
     if (auto* emitter = ecs.try_get<FluidEmitter3D>(entity); emitter != nullptr) {
         emitter->enabled = false;
     }
@@ -365,7 +350,6 @@ void end_part(World& world, entt::entity entity, std::vector<entt::entity>& gone
     }
 }
 
-// The entity a new part plays as: "<effect>_<layer>", numbered past those taken.
 Result<entt::entity> make_part_entity(World& world, std::string_view effect,
                                       std::string_view layer) {
     const std::string base = std::string(effect) + "_" + std::string(layer);
@@ -388,7 +372,6 @@ Vec3 vec3_of(const json::Value& value) {
     return out;
 }
 
-// Plays one layer as a new entity under the effect.
 Result<entt::entity> spawn_part(World& world, const Effect& effect, const VfxLayer& layer,
                                 const json::Value& parameters, float detail, int cycle) {
     auto components = vfx_components(layer, parameters, detail);
@@ -410,7 +393,6 @@ Result<entt::entity> spawn_part(World& world, const Effect& effect, const VfxLay
     }
     const entt::entity entity = made.value();
     auto& ecs = world.ecs();
-    // The emitters' seeds follow the effect's and the cycle's, so cycles differ but repeat.
     json::Value fields = std::move(components).value();
     for (const std::string_view name : kEmitters) {
         if (json::Value* emitter = fields.find(name); emitter != nullptr) {
@@ -440,7 +422,7 @@ Result<entt::entity> spawn_part(World& world, const Effect& effect, const VfxLay
         entity, VfxPart{.effect = id, .layer = layer.name, .cycle = cycle, .linger = -1.0F});
     const bool control = fields.find("Widget") != nullptr;
     if (control) {
-        return entity; // a screen flash or overlay: placed on the screen, not in the world
+        return entity;
     }
     if (effect.flat) {
         Transform2D place;
@@ -484,7 +466,6 @@ Result<entt::entity> spawn_part(World& world, const Effect& effect, const VfxLay
     return entity;
 }
 
-// The distance from the current camera to the effect.
 float camera_distance(const World& world, const Effect& effect) {
     if (effect.flat) {
         const Tree2D tree(world);
@@ -517,7 +498,6 @@ void write_back(World& world, const Effect& effect) {
     }
 }
 
-// Moves one effect on a tick and keeps its layers' parts in step with its time.
 void run_effect(World& world, Effect effect,
                 std::unordered_map<std::string, std::vector<Part>>& parts_by_effect,
                 std::vector<entt::entity>& gone, std::vector<entt::entity>& freed,
@@ -546,15 +526,12 @@ void run_effect(World& world, Effect effect,
     const float detail =
         vfx_detail(recipe, camera_distance(world, effect) / std::max(effect.lod_bias, 0.001F));
     if (!effect.playing) {
-        // Stopped: what still plays ends, its particles finishing.
         if (!parts.empty()) {
             for (const Part& part : parts) {
                 end_part(world, part.entity, gone);
             }
             return;
         }
-        // Finished one-shots, and loops stopped once started, that asked to go do once their
-        // last particles have.
         const bool done = recipe.loop ? effect.time > 0.0F : effect.time >= recipe.duration;
         if (effect.free_on_finish && done) {
             freed.push_back(effect.entity);
@@ -633,7 +610,6 @@ void run_effect(World& world, Effect effect,
     write_back(world, effect);
 }
 
-// Shakes the current cameras by the enabled CameraShakes, taking off what was added last tick.
 void shake_cameras(World& world, double tick_seconds) {
     VfxState& state = state_of(world);
     state.seconds += tick_seconds;
@@ -652,7 +628,6 @@ void shake_cameras(World& world, double tick_seconds) {
         return Vec2{shake_noise(phase, seed) * strength,
                     shake_noise(phase + 57.0, seed ^ 0x9E3779B9U) * strength};
     };
-    // 3D: the current Camera3D's h_offset and v_offset.
     {
         const Tree3D tree(world);
         const entt::entity camera = current_camera(world, tree);
@@ -683,7 +658,6 @@ void shake_cameras(World& world, double tick_seconds) {
         state.camera_3d = camera;
         state.applied_3d = offset;
     }
-    // 2D: the current Camera2D's offset.
     {
         const Tree2D tree(world);
         const entt::entity camera = current_camera(world, tree);
@@ -712,8 +686,6 @@ void shake_cameras(World& world, double tick_seconds) {
     }
 }
 
-// The point an event's data names ([x, y] or [x, y, z]) in "position", or "at" as grains' events
-// say it, if it names one.
 std::optional<Vec3> event_position(const json::Value& data) {
     const json::Value* position = data.is_object() ? data.find("position") : nullptr;
     if (position == nullptr && data.is_object()) {
@@ -743,8 +715,6 @@ std::optional<Vec3> event_position(const json::Value& data) {
     return out;
 }
 
-// Plays what the tools' recipes say the last tick's events play, at most kMaxHooks a tick, and
-// keeps each vehicle's "running" effect going while its throttle is open.
 void play_hooks(World& world) {
     constexpr std::size_t kMaxHooks = 16;
     auto& ecs = world.ecs();
@@ -764,7 +734,6 @@ void play_hooks(World& world) {
         return tree3->global(entity).origin;
     };
     std::size_t played = 0;
-    // A copy: playing makes entities, and events stay the tick's.
     const std::vector<Event> events(world.events().begin(), world.events().end());
     for (const Event& event : events) {
         if (played >= kMaxHooks) {
@@ -798,8 +767,6 @@ void play_hooks(World& world) {
             ++played;
         }
     }
-    // Running vehicles: <vehicle>_running follows the vehicle while its throttle is open, then
-    // stops and lets its particles finish.
     const auto keep_running = [&]<typename Vehicle, typename Effect>(bool flat) {
         std::vector<std::pair<entt::entity, bool>> vehicles;
         for (const auto [entity, vehicle] : ecs.view<const Vehicle>().each()) {
@@ -840,7 +807,6 @@ void play_hooks(World& world) {
                 playing.free_on_finish = false;
                 playing.time = 0.0F;
             }
-            // Only its place: the effect's children are its parts.
             if (flat) {
                 const Transform2D global = tree2->global(entity);
                 auto& placed = ecs.get_or_emplace<Transform2D>(effect);
@@ -865,13 +831,11 @@ void play_hooks(World& world) {
 void run(World& world, double tick_seconds) {
     play_hooks(world);
     auto& ecs = world.ecs();
-    // Each effect's parts, and parts lingering or left by an effect that went.
     std::unordered_map<std::string, std::vector<Part>> parts_by_effect;
     std::vector<entt::entity> gone;
     for (const auto [entity, part] : ecs.view<VfxPart>().each()) {
         if (part.linger >= 0.0F) {
             part.linger -= static_cast<float>(tick_seconds);
-            // A lingering fluid goes with its last particle.
             const FluidParticles* left =
                 ecs.any_of<Fluid3D, Fluid2D>(entity) ? fluid_particles(world, entity) : nullptr;
             const bool drained =
@@ -885,7 +849,7 @@ void run(World& world, double tick_seconds) {
         }
         const entt::entity effect = world.find(part.effect);
         if (effect == entt::null || !ecs.any_of<VisualEffect3D, VisualEffect2D>(effect)) {
-            gone.push_back(entity); // its effect went: it goes too, as a node under one would
+            gone.push_back(entity);
             continue;
         }
         parts_by_effect[part.effect].push_back(
@@ -907,7 +871,7 @@ void run(World& world, double tick_seconds) {
     }
     for (Effect& effect : effects) {
         if (!effect.playing && lingering.contains(std::string(world.id_of(effect.entity)))) {
-            continue; // waits for its last particles before it may be freed
+            continue;
         }
         run_effect(world, std::move(effect), parts_by_effect, gone, freed, tick_seconds);
     }
@@ -917,7 +881,6 @@ void run(World& world, double tick_seconds) {
         if (!world.valid(entity)) {
             continue;
         }
-        // Off its effect's children first, so the effect lists no entity that has gone.
         if (const entt::entity effect = world.find(ecs.get<const VfxPart>(entity).effect);
             effect != entt::null) {
             if (auto* place = ecs.try_get<Transform3D>(effect); place != nullptr) {
@@ -933,7 +896,6 @@ void run(World& world, double tick_seconds) {
         if (!world.valid(entity)) {
             continue;
         }
-        // Off whatever it was played under, so no parent lists an entity that has gone.
         for (auto [parent, place] : ecs.view<Transform3D>().each()) {
             std::erase(place.children, entity);
         }
@@ -945,7 +907,7 @@ void run(World& world, double tick_seconds) {
     shake_cameras(world, tick_seconds);
 }
 
-} // namespace
+}
 
 bool is_vfx_path(std::string_view path) {
     return path.ends_with(kVfxSuffix);
@@ -1288,7 +1250,6 @@ Result<json::Value> vfx_curve_value(const VfxCurve& curve, float t, float length
     if (curve.ease == "smooth") {
         w = w * w * (3.0F - (2.0F * w));
     }
-    // Numbers, and arrays of numbers (colors, vectors), blend; anything else steps.
     const auto blend = [w](const json::Value& x, const json::Value& y) -> json::Value {
         const double from = x.as_double();
         const double to = y.as_double();
@@ -1540,4 +1501,4 @@ CameraShakeOffsets camera_shake_offsets(const World& world) {
     return {.camera_3d = (*held)->applied_3d, .camera_2d = (*held)->applied_2d};
 }
 
-} // namespace slash::world
+}

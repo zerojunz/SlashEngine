@@ -1,8 +1,3 @@
-// The muscles of physical bones, SlashEngine's own after Unreal's physical animation drives: each
-// simulating SimulatedBone3D with a drive turns toward where the animated pose puts it (relative to
-// its parent bone's body, or in the world) and, in the world, moves toward that place. Each is a
-// spring and damper taken as acceleration and stepped implicitly, so stiff muscles stay stable at
-// any tick rate and a body's mass doesn't change how it moves.
 
 #include "space.hpp"
 
@@ -18,8 +13,6 @@ namespace slash::physics3d::detail {
 
 namespace {
 
-// The rotation that turns from to to, as a vector along its axis as long as its angle in
-// radians: the shorter way round.
 JPH::Vec3 turn_between(JPH::QuatArg from, JPH::QuatArg to) {
     JPH::Quat delta = (to * from.Conjugated()).Normalized();
     if (delta.GetW() < 0.0F) {
@@ -33,15 +26,12 @@ JPH::Vec3 turn_between(JPH::QuatArg from, JPH::QuatArg to) {
     return axis * (2.0F * slash::atan2(sine, delta.GetW()) / sine);
 }
 
-// A velocity relative to the target's after a tick of a spring of stiffness and a damper of
-// damping on it, stepped implicitly: (v + dt k x) / (1 + dt c + dt^2 k).
 JPH::Vec3 sprung(JPH::Vec3Arg velocity, JPH::Vec3Arg offset, float stiffness, float damping,
                  float seconds) {
     const float denominator = 1.0F + (seconds * damping) + (seconds * seconds * stiffness);
     return (velocity + (offset * (seconds * stiffness))) / denominator;
 }
 
-// A change of velocity held to at most limit times the tick (0: no limit).
 JPH::Vec3 limited(JPH::Vec3Arg change, float limit, float seconds) {
     if (limit <= 0.0F) {
         return change;
@@ -51,7 +41,7 @@ JPH::Vec3 limited(JPH::Vec3Arg change, float limit, float seconds) {
     return size > most ? change * (most / size) : change;
 }
 
-} // namespace
+}
 
 void Space::apply_drives(const world::World& world, float seconds) {
     const world::PhysicalBoneTargets* targets = world::physical_bone_targets(world);
@@ -61,7 +51,6 @@ void Space::apply_drives(const world::World& world, float seconds) {
     JPH::BodyInterface& interface = system_->GetBodyInterfaceNoLock();
     const JPH::BodyLockInterfaceNoLock& locks = system_->GetBodyLockInterfaceNoLock();
     const entt::registry& registry = world.ecs();
-    // In the order components were made, the same in every session.
     for (const entt::entity entity : registry.view<const world::SimulatedBone3D>()) {
         const auto& bone = registry.get<const world::SimulatedBone3D>(entity);
         const world::PhysicalBoneDrive& drive = bone.drive;
@@ -81,9 +70,6 @@ void Space::apply_drives(const world::World& world, float seconds) {
         interface.ActivateBody(found->id);
         const JPH::Quat aim = rotation_of(target->second);
 
-        // Local drives turn the body toward its pose in its parent bone's body, pushing the
-        // parent back as a muscle does, so a chain of them can hold weight; a bone whose parent
-        // body doesn't simulate turns in the world.
         JPH::Quat desired = aim;
         JPH::Body* parent_body = nullptr;
         if (drive.space == "local") {
@@ -116,8 +102,6 @@ void Space::apply_drives(const world::World& world, float seconds) {
             if (parent_body == nullptr) {
                 jolt->SetAngularVelocity(jolt->GetAngularVelocity() + change);
             } else {
-                // The angular impulse that changes the two bodies' relative turning by change,
-                // given to one and taken from the other.
                 const JPH::Mat44 both =
                     jolt->GetInverseInertia() + parent_body->GetInverseInertia();
                 if (std::abs(both.GetDeterminant3x3()) > 1.0e-12F) {
@@ -128,7 +112,6 @@ void Space::apply_drives(const world::World& world, float seconds) {
                 }
             }
         }
-        // Pinning toward the pose's place in the world, so each body holds its own weight.
         if (drive.position_strength > 0.0F || drive.velocity_strength > 0.0F) {
             const JPH::Vec3 linear = jolt->GetLinearVelocity();
             const JPH::Vec3 offset =
@@ -142,4 +125,4 @@ void Space::apply_drives(const world::World& world, float seconds) {
     }
 }
 
-} // namespace slash::physics3d::detail
+}

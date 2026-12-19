@@ -20,7 +20,6 @@ Word floats(Vec4 v) {
     return floats(v.x, v.y, v.z, v.w);
 }
 
-// Sixteen values in four words, the ones past values zero.
 void pack_sixteen(std::span<const float> values, std::vector<Word>& out) {
     for (std::size_t word = 0; word < 4; ++word) {
         Word packed{};
@@ -32,7 +31,7 @@ void pack_sixteen(std::span<const float> values, std::vector<Word>& out) {
     }
 }
 
-} // namespace
+}
 
 void pack_curve_counts(std::span<const ParticleCurve* const> curves, std::size_t words,
                        std::vector<Word>& out) {
@@ -124,8 +123,6 @@ void pack_particle_process(const ParticleProcess& process, std::vector<Word>& ou
     out.push_back({static_cast<std::uint32_t>(process.collision_mode),
                    bits(process.collision_friction), bits(process.collision_bounce),
                    process.collision_use_scale ? 1U : 0U});
-    // The mode, the seconds between Constant emissions, the mode's amount and whether particles
-    // started keep the velocity.
     std::uint32_t amount = 1;
     if (process.sub_emitter_mode == SubEmitterMode::AtEnd) {
         amount = process.sub_emitter_amount_at_end;
@@ -141,7 +138,6 @@ void pack_particle_process(const ParticleProcess& process, std::vector<Word>& ou
 
     pack_curve_points(curves, out);
     pack_gradients(process.color_ramp, process.color_initial_ramp, out);
-    // A point with no normal stays still and one with no color is white, as in the CPU twin.
     for (std::size_t i = 0; i < process.emission_points.size(); ++i) {
         const Vec2f point = process.emission_points[i];
         const Vec2f normal =
@@ -153,7 +149,6 @@ void pack_particle_process(const ParticleProcess& process, std::vector<Word>& ou
     if (!graphs) {
         return;
     }
-    // A program without outputs runs nothing.
     const auto count = [](const ParticleProgram& graph, std::size_t size) {
         return graph.outputs == 0 ? 0U : static_cast<std::uint32_t>(size);
     };
@@ -177,7 +172,6 @@ void pack_particle_process(const ParticleProcess& process, std::vector<Word>& ou
 std::vector<std::uint32_t> pack_particle_shapes(std::span<const ParticleStep> steps,
                                                 std::span<const ParticleShape> shapes,
                                                 std::vector<Word>& out) {
-    // Only the shapes the steps name, which are together when the steps name them in order.
     std::size_t first = shapes.size();
     std::size_t end = 0;
     for (const ParticleStep& step : steps) {
@@ -240,4 +234,4 @@ DrawUniforms draw_uniforms(const ParticleDraw& look, std::uint32_t amount, std::
             .trail = {trail, look.trail_subdivisions, look.trail_steps, bits(look.step_delta)}};
 }
 
-} // namespace slash::render::detail
+}

@@ -1,10 +1,3 @@
-// A stand-in for GOG's Pipeline Builder, for the publish tests. "build-game <project.json>
-// --username <user> --password <password> --version <version> [--branch <branch>
-// [--branch_password <password>]]" reads the project as Pipeline Builder would: its platform, its
-// product's id, its depot's folder (which must hold files) and its primary task's path (which
-// must be in the folder). It appends "<user> <platform> <product> <version> <files> <task>
-// [<branch>]" to the file FAKE_PIPELINE_BUILDER_LOG names. FAKE_PIPELINE_BUILDER_FAIL makes the
-// upload fail, saying who signed in, password and all, as a careless tool's output might.
 
 #include <cstddef>
 #include <cstdio>
@@ -21,7 +14,6 @@ namespace {
 
 std::string environment(const char* name) {
 #if defined(_MSC_VER)
-    // MSVC deprecates getenv.
     char* value = nullptr;
     std::size_t size = 0;
     if (_dupenv_s(&value, &size, name) != 0 || value == nullptr) {
@@ -36,7 +28,6 @@ std::string environment(const char* name) {
 #endif
 }
 
-// The string value of the first "key": "value" in text, unescaped; "" if there is none.
 std::string field(const std::string& text, const std::string& key) {
     const std::size_t at = text.find('"' + key + '"');
     if (at == std::string::npos) {
@@ -58,7 +49,7 @@ int error(const std::string& message) {
     return 1;
 }
 
-} // namespace
+}
 
 int main(int argc, char** argv) {
     const std::vector<std::string> args(argv + 1, argv + argc);

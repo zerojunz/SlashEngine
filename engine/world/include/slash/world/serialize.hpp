@@ -21,13 +21,6 @@
 #include <utility>
 #include <vector>
 
-// Conversions between reflected C++ values and JSON, plus the JSON Schema of each type.
-//
-// Supported field types: bool, integers, float, double, std::string, Vec2, Vec3, Vec4 and Quat
-// (written as arrays of numbers), Vec2i and Vec3i (arrays of integers), entt::entity (written as
-// the target's ID, or null), std::vector of a supported type, std::map from std::string to a
-// supported type (written as an object, and replaced whole when read), json::Value (any JSON, as
-// written), and structs declared with SLASH_REFLECT or SLASH_COMPONENT (written as objects).
 namespace slash::world {
 
 namespace detail {
@@ -42,8 +35,6 @@ struct IsStringMap : std::false_type {};
 template <typename T, typename Compare, typename Allocator>
 struct IsStringMap<std::map<std::string, T, Compare, Allocator>> : std::true_type {};
 
-// Math types are written as fixed-length arrays of numbers, e.g. a Vec3 as [x, y, z]. Vec2, Vec3
-// and Quat hold real_t, Vec4 (colors) floats.
 template <typename T>
 struct FloatArray;
 template <>
@@ -63,7 +54,6 @@ struct FloatArray<Quat> {
     static constexpr std::array<real_t Quat::*, 4> kMembers{&Quat::x, &Quat::y, &Quat::z, &Quat::w};
 };
 
-// A default value of T, to compare fields against.
 template <typename T>
 const T& defaults_of() {
     static const T kValue{};
@@ -73,7 +63,6 @@ const T& defaults_of() {
 template <typename T>
 concept FloatArrayType = requires { FloatArray<T>::kMembers; };
 
-// Integer vectors are written as fixed-length arrays of integers, e.g. a Vec2i as [x, y].
 template <typename T>
 struct IntArray;
 template <>
@@ -101,18 +90,14 @@ inline void push_path(std::string& path, std::string_view key) {
     path += json::pointer_escape(key);
 }
 
-} // namespace detail
+}
 
-// Collects the "$defs" of a generated schema. Each reflected struct is defined once and
-// referenced as {"$ref": "#/$defs/<TypeName>"}.
 class SchemaBuilder {
 public:
     template <reflect::Reflected T>
     json::Value ref();
 
-    // The definition named name; it must already exist.
     [[nodiscard]] json::Value& definition(std::string_view name);
-    // Adds a definition no C++ type stands behind, and returns a $ref to it.
     json::Value define(std::string_view name, json::Value schema);
 
     [[nodiscard]] const json::Object& definitions() const noexcept { return definitions_; }
@@ -124,32 +109,21 @@ private:
     std::map<std::string, entt::id_type, std::less<>> owners_;
 };
 
-// Converts a value to JSON. Entity references are written as the target's ID.
 template <typename T>
 [[nodiscard]] json::Value to_json(const World& world, const T& value);
 
-// Reads JSON into out, changing only the fields present in an object. On failure the error says
-// what was wrong, and path (a JSON Pointer, relative to the value read) is left pointing at the
-// offending value. On success path is unchanged.
 template <typename T>
 [[nodiscard]] Result<void> from_json(World& world, const json::Value& json, T& out,
                                      std::string& path);
 
-// The JSON Schema for a type.
 template <typename T>
 [[nodiscard]] json::Value schema_of(SchemaBuilder& builder);
 
-// Maps one entity ID to another, as when an instanced scene's IDs become the instance's.
 using EntityRename = std::function<std::string(const std::string& id)>;
 
-// Renames the entity references in a value written as JSON for type T, which may leave out
-// fields, as saved components do. Values of the wrong shape are left alone.
 template <typename T>
 void rename_entities(json::Value& json, const EntityRename& rename);
 
-// The bytes a value of a supported type holds on the heap beyond its own size: long strings,
-// vectors, maps and JSON with what they hold, and the same within reflected structs. Memory
-// reports count with it (ComponentType::memory).
 template <typename T>
 std::size_t heap_bytes(const T& value);
 
@@ -189,9 +163,6 @@ json::Value to_json(const World& world, const T& value) {
     } else if constexpr (std::is_same_v<T, json::Value>) {
         return value;
     } else if constexpr (reflect::Reflected<T>) {
-        // A struct inside a component, such as a menu item, leaves out fields equal to their
-        // defaults, as saved components do. Components are written whole: saving leaves theirs
-        // out, against ComponentType::defaults.
         json::Object members;
         reflect::for_each_field<T>([&](const auto& field) {
             if constexpr (!reflect::Component<T>) {
@@ -219,8 +190,6 @@ Result<void> from_json(World& world, const json::Value& json, T& out, std::strin
         if (!json.is_integral()) {
             return detail::type_error("integer", json);
         }
-        // Integral doubles below this bound convert to int64 exactly; larger ones can't fit any
-        // integer type the engine reflects.
         constexpr double kLimit = 9.0e18;
         std::int64_t number = 0;
         bool in_range = false;
@@ -461,7 +430,7 @@ json::Value schema_of(SchemaBuilder& builder) {
         schema["type"] = "object";
         schema["additionalProperties"] = schema_of<typename T::mapped_type>(builder);
     } else if constexpr (std::is_same_v<T, json::Value>) {
-        schema = json::Object{}; // any JSON
+        schema = json::Object{};
     } else if constexpr (reflect::Reflected<T>) {
         schema = builder.ref<T>();
     } else {
@@ -480,7 +449,6 @@ json::Value SchemaBuilder::ref() {
         return reference(name);
     }
     owners_.emplace(std::string(name), owner);
-    // Reserve the name first so a type that contains itself (through a vector) terminates.
     definitions_[std::string(name)] = json::Object{};
     json::Value properties = json::Object{};
     reflect::for_each_field<T>([&](const auto& field) {
@@ -495,4 +463,4 @@ json::Value SchemaBuilder::ref() {
     return reference(name);
 }
 
-} // namespace slash::world
+}

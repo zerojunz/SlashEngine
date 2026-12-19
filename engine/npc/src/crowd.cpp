@@ -16,10 +16,8 @@ namespace slash::npc {
 
 namespace {
 
-// Each tier moves its agents every this many ticks: near, middle, far, culled.
 constexpr std::array<std::uint64_t, 4> kTierPeriods{1, 4, 16, 16};
 
-// A number from 0 to 1 that depends only on its inputs, the same on every platform.
 float hash01(std::uint32_t seed, std::uint32_t index, std::uint32_t salt) {
     std::uint32_t x = seed ^ (index * 0x9E3779B9U) ^ (salt * 0x85EBCA6BU);
     x ^= x >> 16U;
@@ -43,7 +41,6 @@ float flat_span(Vec3 v) {
     return static_cast<float>(std::sqrt((x * x) + (z * z)));
 }
 
-// The tier of an agent this far from the viewer: 0 near, 1 middle, 2 far, 3 culled.
 std::uint8_t tier_of(const world::Crowd3D& crowd, float away) {
     if (away > static_cast<float>(crowd.lod_distances.z)) {
         return 3;
@@ -68,13 +65,11 @@ void write3(std::vector<float>& agents, std::size_t at, Vec3 v) {
     agents[at + 2] = static_cast<float>(v.z);
 }
 
-// The speed of agent index: the crowd's, varied.
 float speed_of(const world::Crowd3D& crowd, std::size_t index) {
     const float vary = (hash01(crowd.seed, static_cast<std::uint32_t>(index), 1) * 2.0F) - 1.0F;
     return crowd.speed * std::max(0.0F, 1.0F + (vary * crowd.speed_variation));
 }
 
-// A random place in the crowd's box.
 Vec3 place_in_box(const world::Crowd3D& crowd, std::uint32_t index, std::uint32_t salt) {
     const auto side = [&](float extent, std::uint32_t axis) {
         return static_cast<real_t>(((hash01(crowd.seed, index, salt + axis) * 2.0F) - 1.0F) *
@@ -83,7 +78,6 @@ Vec3 place_in_box(const world::Crowd3D& crowd, std::uint32_t index, std::uint32_
     return {side(crowd.extents.x, 0), side(crowd.extents.y, 1), side(crowd.extents.z, 2)};
 }
 
-// The crowd system's view of one crowd for a tick.
 class Mover {
 public:
     Mover(world::World& world, entt::entity entity, world::Crowd3D& crowd,
@@ -96,7 +90,6 @@ public:
         cell_ = std::max(crowd.radius * 4.0F, 0.5F);
     }
 
-    // The next goal for agent index, which has reached arrivals goals so far.
     Vec3 next_goal(std::size_t index, std::uint64_t salt) const {
         const auto i = static_cast<std::uint32_t>(index);
         const auto s = static_cast<std::uint32_t>(salt);
@@ -108,8 +101,6 @@ public:
         return place_in_box(crowd_, i, 200U + (s * 3U));
     }
 
-    // The next corner on the way from a place to a goal: the navigation map's path's, or the
-    // goal itself.
     Vec3 corner_to(Vec3 from, Vec3 goal) {
         if (!crowd_.use_navigation) {
             return goal;
@@ -127,7 +118,6 @@ public:
         return path.points.empty() ? goal : to_local_.apply(path.points.back());
     }
 
-    // Makes or drops agents until there are count.
     void fill() {
         const auto wanted = static_cast<std::size_t>(std::max(crowd_.count, 0));
         std::vector<float>& agents = crowd_.agents;
@@ -152,7 +142,6 @@ public:
         }
     }
 
-    // Which tier each agent is in, by its distance from the viewer.
     std::vector<std::uint8_t> tiers(std::optional<Vec3> viewer) const {
         const std::size_t n = crowd_.agents.size() / kCrowdAgentFloats;
         std::vector<std::uint8_t> out(n, 0);
@@ -167,7 +156,6 @@ public:
         return out;
     }
 
-    // Moves the agents whose turn it is this tick.
     void step(double seconds, std::uint64_t tick, const std::vector<std::uint8_t>& tier) {
         std::vector<float>& agents = crowd_.agents;
         const std::size_t n = agents.size() / kCrowdAgentFloats;
@@ -184,7 +172,6 @@ public:
             Vec3 goal = read3(agents, at + 5);
             Vec3 corner = read3(agents, at + 8);
             const float speed = speed_of(crowd_, i);
-            // Arrived at the goal: pick another. At a corner: find the next.
             if (flat_span(goal - position) <= crowd_.arrive_distance) {
                 ++crowd_.arrived;
                 goal = next_goal(i, static_cast<std::uint64_t>(crowd_.arrived));
@@ -201,7 +188,6 @@ public:
             if (length > 1e-4F) {
                 desired = way * static_cast<real_t>(speed / length);
             }
-            // Steer apart from neighbours, the near ones harder; far tiers don't.
             Vec3 push{};
             if (crowd_.separation > 0.0F && tier[i] <= 1 && reach > 0.0F) {
                 visit_neighbours(position, [&](std::size_t other) {
@@ -215,7 +201,6 @@ public:
                         return;
                     }
                     if (d < 1e-4F) {
-                        // On top of each other: part by index.
                         const float angle = static_cast<float>(i) * 2.399963F;
                         const slash::Vec2f turn = slash::cos_sin(angle);
                         apart = {static_cast<real_t>(turn.x), 0.0F, static_cast<real_t>(turn.y)};
@@ -231,7 +216,6 @@ public:
                 velocity = velocity * static_cast<real_t>(speed * 1.5F / fast);
             }
             position = position + (velocity * static_cast<real_t>(dt));
-            // Follow the slope to the corner.
             if (length > 1e-4F) {
                 const auto rise = static_cast<float>(corner.y - position.y);
                 const float step = std::min(1.0F, flat_span(velocity) * dt / length);
@@ -243,7 +227,6 @@ public:
         }
     }
 
-    // Puts an instance per agent not culled in the entity's ModelInstances3D.
     void draw(entt::entity entity, const std::vector<std::uint8_t>& tier) {
         auto* instances = world_.ecs().try_get<world::ModelInstances3D>(entity);
         if (instances == nullptr) {
@@ -262,7 +245,6 @@ public:
             const float vz = agents[at + 4];
             world::MultiMeshInstance instance;
             instance.position = read3(agents, at);
-            // Models face -z: turn each to the way it walks.
             if ((vx * vx) + (vz * vz) > 1e-6F) {
                 instance.rotation.y = static_cast<real_t>(slash::atan2(-vx, -vz));
             }
@@ -314,7 +296,6 @@ private:
     std::unordered_map<std::int64_t, std::vector<std::size_t>> grid_;
 };
 
-// Where the viewer is: the crowd's, or the current camera's; none with neither.
 std::optional<Vec3> viewer_of(const world::World& world, const world::Crowd3D& crowd,
                               const world::Tree3D& tree) {
     entt::entity viewer = crowd.viewer;
@@ -328,7 +309,7 @@ std::optional<Vec3> viewer_of(const world::World& world, const world::Crowd3D& c
     return tree.global(viewer).origin;
 }
 
-} // namespace
+}
 
 CrowdAgent crowd_agent(const std::vector<float>& agents, std::size_t index) {
     const std::size_t at = index * kCrowdAgentFloats;
@@ -415,4 +396,4 @@ void install_crowds(world::World& world) {
          .priority = 963});
 }
 
-} // namespace slash::npc
+}

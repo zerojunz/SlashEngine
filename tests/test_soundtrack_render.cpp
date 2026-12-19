@@ -46,14 +46,12 @@ std::vector<soundtrack::Stem> render(const soundtrack::Score& score, bool loop =
     return std::move(stems).value();
 }
 
-// A score of one track playing one note for a beat at 120 beats a minute.
 soundtrack::Score one_note(std::string_view instrument, std::string_view note) {
     return score_of(R"({"format": 1, "tracks": [{"name": "t", "instrument": ")" +
                     std::string(instrument) + R"(", "bars": [")" + std::string(note) +
                     R"( r:3"]}]})");
 }
 
-// The frequency of the left channel between two times, from where it rises through zero.
 double frequency(std::span<const float> stereo, double from, double to) {
     const auto first = static_cast<std::size_t>(from * soundtrack::kRenderRate);
     const auto last = static_cast<std::size_t>(to * soundtrack::kRenderRate);
@@ -83,7 +81,7 @@ std::string read(const std::string& path) {
     return bytes.value();
 }
 
-} // namespace
+}
 
 TEST_CASE("the built-in sound bank plays every instrument and drum, in tune") {
     for (const std::string_view instrument : soundtrack::instrument_names()) {
@@ -99,7 +97,6 @@ TEST_CASE("the built-in sound bank plays every instrument and drum, in tune") {
         CHECK_MESSAGE(peak < -3.0, drum);
         CHECK_MESSAGE(peak > -40.0, drum);
     }
-    // A sine and a square wave, each at a pitch played from a different set of samples.
     for (const std::string_view instrument : {"ocarina", "lead_square"}) {
         CHECK(frequency(render(one_note(instrument, "A2"))[0].samples, 0.1, 0.4) ==
               doctest::Approx(110.0).epsilon(0.002));
@@ -108,7 +105,6 @@ TEST_CASE("the built-in sound bank plays every instrument and drum, in tune") {
         CHECK(frequency(render(one_note(instrument, "A6"))[0].samples, 0.1, 0.2) ==
               doctest::Approx(1760.0).epsilon(0.002));
     }
-    // The bank is made the same way every time.
     CHECK(soundtrack::builtin_sound_bank().starts_with("RIFF"));
     CHECK(soundtrack::builtin_sound_bank().substr(8, 4) == "sfbk");
 }
@@ -121,7 +117,6 @@ TEST_CASE("stems ring on after the score, or loop with what rings past the end a
             {"name": "bass", "instrument": "acoustic_bass", "pan": -1, "bars": ["A1:4"]}
         ]
     })");
-    // One bar of four beats at 120 is two seconds.
     constexpr std::size_t kLength = std::size_t{2} * soundtrack::kRenderRate;
 
     const auto ringing = render(score);
@@ -130,9 +125,7 @@ TEST_CASE("stems ring on after the score, or loop with what rings past the end a
     CHECK(ringing[0].samples.size() > 2 * kLength);
     CHECK(ringing[0].samples.size() <=
           2 * (kLength + static_cast<std::size_t>(soundtrack::kMaxTail * soundtrack::kRenderRate)));
-    // Before its note, the strings stem is silent.
     CHECK(soundtrack::peak_db(std::span(ringing[0].samples).first(2 * kLength / 2)) < -120.0);
-    // The bass, panned hard left, has nothing on the right.
     float right = 0.0F;
     for (std::size_t i = 1; i < ringing[1].samples.size(); i += 2) {
         right = std::max(right, std::abs(ringing[1].samples[i]));
@@ -141,14 +134,12 @@ TEST_CASE("stems ring on after the score, or loop with what rings past the end a
 
     const auto looping = render(score, true);
     REQUIRE(looping[0].samples.size() == 2 * kLength);
-    // The strings' release, past the end, now sounds at the start, continuing from the end.
     CHECK(soundtrack::peak_db(std::span(looping[0].samples).first(200)) > -60.0);
     const std::vector<float>& wrapped = looping[0].samples;
     const float step = std::abs(wrapped[0] - wrapped[wrapped.size() - 2]);
     const float before = std::abs(wrapped[wrapped.size() - 2] - wrapped[wrapped.size() - 4]);
     CHECK(step < 4.0F * before + 1e-4F);
 
-    // Only the tracks named.
     const std::vector<std::string> named = {"bass"};
     auto only = soundtrack::render_score(score, soundtrack::builtin_sound_bank(), {}, named);
     REQUIRE(only.ok());
@@ -166,7 +157,6 @@ TEST_CASE("stems encode as WAV and Ogg Vorbis files") {
     CHECK(wav.size() == 44 + 8);
     CHECK(wav.substr(0, 4) == "RIFF");
     CHECK(wav.substr(8, 8) == "WAVEfmt ");
-    // 0.5 is 16384, and 2 is clipped to 32767.
     CHECK(static_cast<std::uint8_t>(wav[46]) == 0x00);
     CHECK(static_cast<std::uint8_t>(wav[47]) == 0x40);
     CHECK(static_cast<std::uint8_t>(wav[50]) == 0xFF);
@@ -234,7 +224,6 @@ TEST_CASE("soundtrack.render writes stems a game plays and audio.analyze checks"
         R"({"format":1,"synchronized":[{"stream":"music/theme/bass_line.audio.json"},)"
         R"({"stream":"music/theme/keys.audio.json"},{"stream":"music/theme/drums.audio.json"}]})");
 
-    // What the stems sound like, measured as an agent would.
     reply = call("audio.analyze", R"({"path": "music/theme/bass_line.audio.json"})");
     REQUIRE_MESSAGE(reply.ok, reply.message);
     CHECK(reply.value["bpm"].as_double() == doctest::Approx(100.0).epsilon(0.01));
@@ -246,7 +235,6 @@ TEST_CASE("soundtrack.render writes stems a game plays and audio.analyze checks"
     CHECK(reply.value["bpm"].as_double() == doctest::Approx(100.0).epsilon(0.01));
     CHECK_FALSE(reply.value["loop"]["clicks"].as_bool());
 
-    // One track again, as WAV, with a SoundFont file; the other stems stay in the music.
     reply = call("soundtrack.render", R"({"path": "music/theme.score.json", "tracks": ["keys"],
                                           "format": "wav", "soundfont": "bank.sf2"})");
     REQUIRE_MESSAGE(reply.ok, reply.message);
@@ -258,7 +246,6 @@ TEST_CASE("soundtrack.render writes stems a game plays and audio.analyze checks"
           R"({"beat_count":16,"bpm":100,"format":1,"source":"music/theme/keys.wav"})");
     CHECK(read(root + "/music/theme.audio.json").find("drums.audio.json") != std::string::npos);
 
-    // A loud track says so.
     REQUIRE(slash::platform::write_file(root + "/music/loud.score.json", R"({
         "format": 1, "tracks": [{"name": "wall", "instrument": "lead_sawtooth", "velocity": 127,
             "bars": ["C3+E3+G3+C4+E4+G4+C5+E5+G5:4 ; C3+E3+G3+C4+E4+G4+C5+E5+G5:4"]}]
@@ -273,7 +260,6 @@ TEST_CASE("soundtrack.render writes stems a game plays and audio.analyze checks"
     CHECK(slash::platform::exists(root + "/build/loud/wall.wav"));
     CHECK(slash::platform::exists(root + "/build/loud.audio.json"));
 
-    // Mistakes.
     reply = call("soundtrack.render", R"({"path": "music/theme.score.json", "tracks": ["kyes"]})");
     REQUIRE_FALSE(reply.ok);
     CHECK(reply.message ==
@@ -293,7 +279,6 @@ TEST_CASE("soundtrack.render writes stems a game plays and audio.analyze checks"
 }
 
 TEST_CASE("a beat loop of many beats at a high rate loops at the beats' length") {
-    // Two seconds of a tone at 96 kHz; 400 beats at 24000 a minute last one second.
     constexpr int kRate = 96000;
     std::vector<float> samples(static_cast<std::size_t>(kRate) * 2 * 2);
     for (std::size_t i = 0; i < samples.size(); ++i) {
@@ -320,6 +305,5 @@ TEST_CASE("a beat loop of many beats at a high rate loops at the beats' length")
     for (int i = 0; i < 20; ++i) {
         REQUIRE(playback->mix(out.data(), 1.0F, 4096) == 4096);
     }
-    // 98304 frames in: past the first second, before the second's end.
     CHECK(playback->loop_count() == 1);
 }

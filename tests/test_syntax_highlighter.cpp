@@ -15,8 +15,6 @@
 #include <string_view>
 #include <vector>
 
-// SyntaxColors: the colors expected here follow the line highlighting step by step.
-
 namespace asset = slash::asset;
 namespace ui = slash::ui;
 namespace world = slash::world;
@@ -45,7 +43,6 @@ world::SyntaxColors highlighter() {
             .color_regions = {{"\" \"", kString}, {"#", kComment}, {"/* */", kBlock}}};
 }
 
-// One line's colors, from the region open before it; region becomes the one open after it.
 ui::ColorMap colors(std::u32string_view line, int& region) {
     const world::SyntaxColors h = highlighter();
     return ui::CodeHighlight(h, kFont).line(line, region);
@@ -55,22 +52,19 @@ ui::ColorMap colors(std::u32string_view line) {
     return colors(line, region);
 }
 
-} // namespace
+}
 
 TEST_CASE("keywords, function names, symbols and numbers take their colors") {
     CHECK(
         colors(U"if x(1)") ==
         ui::ColorMap{
             {0, kKeyword}, {2, kSymbol}, {3, kFunction}, {4, kSymbol}, {5, kNumber}, {6, kSymbol}});
-    // A space between a function's name and its bracket.
     CHECK(colors(U"foo (1)") ==
           ui::ColorMap{{0, kFunction}, {3, kSymbol}, {5, kNumber}, {6, kSymbol}});
-    // A keyword inside a longer word is no keyword, and digits in a word are no number.
     CHECK(colors(U"iffy x1") == ui::ColorMap{{0, kFont}, {4, kSymbol}, {5, kFont}});
 }
 
 TEST_CASE("numbers take hex digits, decimal points and exponents") {
-    // After a '.', a word is a member variable; 0x1F is one number and so is 2.5e3.
     CHECK(colors(U"a.b 0x1F 2.5e3") == ui::ColorMap{{0, kFont},
                                                     {1, kSymbol},
                                                     {2, kMember},
@@ -87,7 +81,6 @@ TEST_CASE("member keywords take their color, but not after a '.'") {
 
 TEST_CASE("strings color their escapes, and a region to the line's end colors the rest") {
     int region = -1;
-    // The backslash and the character it escapes are symbols; the comment runs to the end.
     CHECK(colors(U"x = \"a\\\"b\" # note", region) == ui::ColorMap{{0, kFont},
                                                                    {1, kSymbol},
                                                                    {4, kString},
@@ -103,12 +96,10 @@ TEST_CASE("a color region left open goes on into the lines after it") {
     CHECK(colors(U"x /* open", region) == ui::ColorMap{{0, kFont}, {1, kSymbol}, {2, kBlock}});
     const int block = region;
     CHECK(block != -1);
-    // An empty line keeps it open; the next line is in it up to its end key.
     CHECK(colors(U"", region).empty());
     CHECK(region == block);
     CHECK(colors(U"still */ y", region) == ui::ColorMap{{0, kBlock}, {8, kSymbol}, {9, kFont}});
     CHECK(region == -1);
-    // A whole line inside one.
     region = block;
     CHECK(colors(U"inside", region) == ui::ColorMap{{0, kBlock}});
     CHECK(region == block);
@@ -124,8 +115,6 @@ TEST_CASE("color region keys must be symbols, one region per start key") {
     CHECK(ui::color_region_error(h, "< x") == "color regions must end with a symbol");
     CHECK(ui::color_region_error(h, "") == "a color region needs a start key");
     CHECK(ui::color_region_error(h, "//").empty());
-    // Bad keys are left out and '"' keeps its first end key, so "'" doesn't end the string and
-    // the "//" inside it starts no comment.
     int region = -1;
     CHECK(ui::CodeHighlight(h, kFont).line(U"\"a' // b", region) == ui::ColorMap{{0, kString}});
     CHECK(region != -1);

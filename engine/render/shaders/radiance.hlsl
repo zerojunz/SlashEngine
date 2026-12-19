@@ -16,15 +16,11 @@ TextureCube<float4> source_cube : register(t0, space2);
 SamplerState source_sampler : register(s0, space2);
 
 cbuffer Filter : register(b0, space3) {
-    // The face, one over the level's size, the samples' weight, and how many samples (0 copies
-    // the source's level z, counted from the level its view starts at).
     float4 params;
-    float4 options; // 1 for a reflection probe's linear cube
-    float4 samples[128]; // around +z: a direction, then the source level it is sampled at
+    float4 options;
+    float4 samples[128];
 };
 
-// The direction a point of a face looks along, s and t from -1 to 1 across it: the table every
-// API selects cube faces by (cube_direction in src/sky.cpp).
 float3 face_direction(uint face, float2 st) {
     if (face == 0u) {
         return float3(1.0, -st.y, -st.x);

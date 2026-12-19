@@ -21,7 +21,6 @@ namespace {
 constexpr int kMaxWindowSide = 16384;
 constexpr double kMaxTickHz = 1000.0;
 
-// A property that is one of names, with the default at default_index.
 template <typename Names>
 json::Value enum_property(const Names& names, std::size_t default_index,
                           std::string_view description) {
@@ -36,7 +35,6 @@ json::Value enum_property(const Names& names, std::size_t default_index,
     return out;
 }
 
-// A number property between min and max.
 json::Value number_property(double value, double min, double max, std::string_view description) {
     json::Value out;
     out["type"] = "number";
@@ -47,7 +45,6 @@ json::Value number_property(double value, double min, double max, std::string_vi
     return out;
 }
 
-// Adds an error at pointer unless value is a path inside the project that ends with suffix.
 void check_project_path(std::vector<json::ValidationError>& errors, std::string pointer,
                         std::string_view value, std::string_view suffix = {}) {
     if (!is_project_path(value)) {
@@ -79,7 +76,6 @@ bool is_ascii_alnum(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
 }
 
-// Letters, digits and hyphens in at least two dot-separated parts, as Apple and Android require.
 bool valid_id(std::string_view id) {
     std::size_t parts = 0;
     std::size_t start = 0;
@@ -103,7 +99,6 @@ bool valid_id(std::string_view id) {
     return parts >= 2;
 }
 
-// "major.minor.patch" with each part a number of at most five digits.
 bool valid_version(std::string_view version) {
     std::size_t parts = 0;
     std::size_t digits = 0;
@@ -123,7 +118,6 @@ bool valid_version(std::string_view version) {
     return digits > 0 && parts == 2;
 }
 
-// rendering.scaling.
 json::Value scaling_schema() {
     const render::Scaling defaults;
     json::Value mode;
@@ -165,7 +159,6 @@ json::Value scaling_schema() {
     return scaling;
 }
 
-// rendering.depth_of_field: depth of field's blur.
 json::Value depth_of_field_schema() {
     const render::DepthOfFieldSettings defaults;
     json::Value jitter;
@@ -187,9 +180,6 @@ json::Value depth_of_field_schema() {
     return dof;
 }
 
-// rendering.ssao, ssr, volumetric_fog and subsurface, as the properties of an object: screen-space
-// ambient occlusion's quality, screen-space reflections' resolution, the fog's froxels and
-// subsurface scattering's blur.
 json::Value effects_schema() {
     const render::SsaoSettings defaults;
     json::Value quality =
@@ -290,7 +280,6 @@ json::Value effects_schema() {
     return out;
 }
 
-// rendering.mesh_blend: mesh blending's search, seams, debug views and profiles.
 json::Value mesh_blend_schema() {
     const render::MeshBlendSettings defaults;
     const auto count = [](std::uint32_t value, std::uint32_t max, std::string_view description) {
@@ -395,7 +384,6 @@ json::Value mesh_blend_schema() {
     return out;
 }
 
-// rendering.reflections.
 json::Value reflections_schema() {
     const render::ReflectionAtlasSettings defaults;
     json::Value size;
@@ -427,7 +415,6 @@ json::Value reflections_schema() {
     return out;
 }
 
-// rendering.voxel_lighting and field_lighting, as the properties of an object.
 json::Value global_illumination_schema() {
     json::Value quality;
     quality["enum"] = json::Array{"low", "high"};
@@ -469,7 +456,6 @@ json::Value global_illumination_schema() {
     return out;
 }
 
-// rendering.anti_aliasing.
 json::Value anti_aliasing_schema() {
     json::Value use_taa;
     use_taa["type"] = "boolean";
@@ -485,8 +471,6 @@ json::Value anti_aliasing_schema() {
     return out;
 }
 
-// rendering.virtual_geometry: how virtualized surfaces' cluster pages stream, as Unreal's Nanite
-// streaming pool.
 json::Value virtual_geometry_schema() {
     json::Value pool;
     pool["type"] = "integer";
@@ -510,7 +494,6 @@ json::Value virtual_geometry_schema() {
     return out;
 }
 
-// rendering.lod: when coarser LODs of models' surfaces draw.
 json::Value lod_schema() {
     json::Value threshold;
     threshold["type"] = "number";
@@ -527,7 +510,6 @@ json::Value lod_schema() {
     return out;
 }
 
-// rendering.ray_tracing: the ray-traced effects devices that trace rays draw.
 json::Value ray_tracing_schema() {
     json::Value shadows;
     shadows["type"] = "boolean";
@@ -629,7 +611,6 @@ json::Value ray_tracing_schema() {
     return out;
 }
 
-// rendering.occlusion_culling.
 json::Value occlusion_culling_schema() {
     json::Value use;
     use["type"] = "boolean";
@@ -658,7 +639,6 @@ json::Value occlusion_culling_schema() {
     return out;
 }
 
-// rendering.shadows: the 3D shadow atlases.
 json::Value shadows_schema() {
     const render::ShadowSettings defaults;
     json::Array qualities;
@@ -700,7 +680,6 @@ json::Value shadows_schema() {
     return out;
 }
 
-// rendering.physical_light_units.
 json::Value physical_light_units_schema() {
     json::Value units;
     units["type"] = "boolean";
@@ -712,7 +691,7 @@ json::Value physical_light_units_schema() {
     return units;
 }
 
-} // namespace
+}
 
 std::string Project::binary_name() const {
     std::string binary;
@@ -792,7 +771,7 @@ json::Value project_schema() {
     clear_color["items"]["maximum"] = 1;
     clear_color["minItems"] = 4;
     clear_color["maxItems"] = 4;
-    clear_color["default"] = json::Array{0.3, 0.3, 0.3, 1.0}; // Project{}.clear_color
+    clear_color["default"] = json::Array{0.3, 0.3, 0.3, 1.0};
     clear_color["description"] =
         "What the window shows behind everything, as [r, g, b, a] from 0 to 1.";
     json::Value driver;
@@ -1140,7 +1119,6 @@ json::Value project_schema() {
 }
 
 std::vector<json::ValidationError> validate_project(const json::Value& given) {
-    // Settings at their old places are checked where they are now.
     json::Value upgraded;
     const json::Value& project = world::current_settings(given, upgraded);
     std::vector<json::ValidationError> errors = json::validate(project, project_schema());
@@ -1195,7 +1173,6 @@ std::vector<json::ValidationError> validate_project(const json::Value& given) {
                     errors.push_back({"/rendering/scaling/mode", std::move(problem)});
                 }
             }
-            // The validator skips "pattern", so the upscaler's name is checked here.
             if (const json::Value* upscaler = scaling->find("upscaler");
                 upscaler != nullptr && !std::ranges::all_of(upscaler->as_string(), [](char c) {
                     return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
@@ -1571,4 +1548,4 @@ world::FileReader folder_reader(std::string folder) {
     };
 }
 
-} // namespace slash::runtime
+}

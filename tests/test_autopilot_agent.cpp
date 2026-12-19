@@ -49,7 +49,6 @@ std::string read(const fs::path& path) {
     return std::move(text).value();
 }
 
-// A player who walks right while D is held, and a HUD that counts more coins than there are.
 fs::path write_project(std::string_view name) {
     const fs::path root = fs::absolute(name);
     fs::remove_all(root);
@@ -64,7 +63,6 @@ fs::path write_project(std::string_view name) {
     return root;
 }
 
-// A model that answers from a script: each turn sees the request and gives the reply.
 using Turn = std::function<slash::Result<ai::Response>(const ai::Request&)>;
 
 class ScriptedModel final : public ai::Provider {
@@ -105,7 +103,6 @@ ai::Response calls(std::vector<ai::ToolCall> tools) {
     return response;
 }
 
-// The text of the tool result answering a call.
 std::string result_of(const ai::Request& request, std::string_view id) {
     for (const ai::Message& message : request.messages) {
         if (message.role == ai::Role::Tool && message.tool_call_id == id) {
@@ -116,7 +113,6 @@ std::string result_of(const ai::Request& request, std::string_view id) {
     return {};
 }
 
-// A game run by the built-in agent, as slash-cli run --autopilot-agent runs it.
 struct Game {
     world::ComponentRegistry components;
     command::Registry commands;
@@ -145,7 +141,6 @@ struct Game {
             *session, autopilot::agent_connector(std::move(agent)), std::move(options));
     }
 
-    // The game's loop until the run ends: the bridge before each tick, and ticks while playing.
     void play() {
         for (int frame = 0; frame < 100000 && !bridge->finished(); ++frame) {
             bridge->poll(kTick);
@@ -157,12 +152,11 @@ struct Game {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("autopilot agent: a model plays a run through the bridge and reports") {
     const fs::path root = write_project("autopilot_agent_verify");
     std::vector<Turn> turns;
-    // The first turn sees the brief: the request, the game and what is on screen.
     turns.emplace_back([](const ai::Request& request) {
         REQUIRE(request.messages.size() == 2);
         CHECK(request.messages[0].role == ai::Role::System);
@@ -177,7 +171,6 @@ TEST_CASE("autopilot agent: a model plays a run through the bridge and reports")
                       tool("c", "look", "{}"), tool("d", "screenshot", "{}"),
                       tool("e", "rc", R"({"verb": "call", "body": {"functionName": "step"}})")});
     });
-    // The second sees each tool's answer, the picture and what the detectors found.
     turns.emplace_back([](const ai::Request& request) {
         CHECK(result_of(request, "a").find("Coins 4/3") != std::string::npos);
         CHECK(result_of(request, "b") == R"({"held_seconds":1.0})");
@@ -212,7 +205,6 @@ TEST_CASE("autopilot agent: a model plays a run through the bridge and reports")
     CHECK(result.find("agent")->find("input_tokens")->as_int() == 200);
     CHECK(result.find("detector_findings")->size() >= 1);
     CHECK(result.find("direct_changes")->size() == 1);
-    // About a second of play: the hold, and the taps around it; none while the model thought.
     CHECK(result.find("agent")->find("play_seconds")->as_double() < 1.5);
     const std::string report = read(root / "report/report.md");
     CHECK(report.find("# Verify: The HUD counts every coin") != std::string::npos);
@@ -251,7 +243,6 @@ TEST_CASE("autopilot agent: turns and play time run out") {
                 CHECK_FALSE(result_of(request, "w0").starts_with("error: "));
             }
             if (i == 2) {
-                // The last turn may only report, and play time is up.
                 REQUIRE(request.tools.size() == 1);
                 CHECK(request.tools[0].name == "report");
                 CHECK(result_of(request, "w1").find("Call report now.") != std::string::npos);

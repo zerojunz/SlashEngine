@@ -1,10 +1,3 @@
-// Playtests and tuning sweeps: many headless runs of a game in one call.
-//
-// Is the jump high enough to clear the pit? A run or two by hand says little, since it depends on
-// when the player jumps. playtest.run plays many copies of the game at once, each with a value
-// from vary set, a bot pressing input actions, and end conditions, and answers with a summary per
-// value: how the runs ended, how many ticks they took, the events they emitted and the values
-// they ended with.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -27,8 +20,8 @@
 namespace game {
 
 struct Runner {
-    float speed = 192.0F;      // pixels per second while move_right is held
-    float jump_speed = 400.0F; // upward speed a jump starts with
+    float speed = 192.0F;
+    float jump_speed = 400.0F;
     float velocity_y = 0.0F;
     bool on_floor = true;
     int coins = 0;
@@ -40,7 +33,7 @@ struct Coin {
 };
 SLASH_COMPONENT(Coin, value)
 
-} // namespace game
+}
 
 namespace {
 
@@ -49,11 +42,10 @@ namespace input = slash::input;
 namespace json = slash::json;
 namespace world = slash::world;
 
-constexpr float kGravity = 1280.0F; // pixels per second squared, y down
-constexpr float kPitStart = 300.0F; // no floor from here...
-constexpr float kPitEnd = 420.0F;   // ...to here
+constexpr float kGravity = 1280.0F;
+constexpr float kPitStart = 300.0F;
+constexpr float kPitEnd = 420.0F;
 
-// Jumps, runs, falls and lands on the floor, which has a pit in it; picks up coins it touches.
 void run(world::World& w, double tick_seconds) {
     const auto seconds = static_cast<float>(tick_seconds);
     std::vector<entt::entity> taken;
@@ -71,7 +63,6 @@ void run(world::World& w, double tick_seconds) {
         const float before = at.y;
         runner.velocity_y += kGravity * seconds;
         at.y += runner.velocity_y * seconds;
-        // Lands only coming down onto the floor, not from inside the pit.
         const bool over_floor = at.x < kPitStart || at.x >= kPitEnd;
         runner.on_floor = over_floor && at.y >= 0.0F && before <= 0.0F;
         if (runner.on_floor) {
@@ -92,14 +83,12 @@ void run(world::World& w, double tick_seconds) {
     }
 }
 
-// The game's own code, as its SLASH_GAME_MODULE function would be. Every run gets its systems.
 void module(world::GameModule& code) {
     code.add_component<game::Runner>().set_doc("Runs right and jumps over the pit.");
     code.add_component<game::Coin>().set_doc("Picked up when touched.");
     code.add_system("run", run, {.doc = "Moves runners and picks up coins."});
 }
 
-// Prints the call as an agent would make it, then the reply.
 void call(command::Session& session, std::string_view name, std::string_view params) {
     const json::Value value = json::parse(params).value();
     std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -109,7 +98,7 @@ void call(command::Session& session, std::string_view name, std::string_view par
                   .c_str());
 }
 
-} // namespace
+}
 
 int main() {
     world::ComponentRegistry components;
@@ -120,11 +109,8 @@ int main() {
     command::SessionOptions options;
     options.capture_logs = false;
     options.gameplay = &code;
-    // The session, and each run, reads project.json's actions.
     command::Session session(components, commands, options);
 
-    // The level, with the game's components added and not saved: runs start from the world as
-    // it is now.
     call(session, "scene.open", R"({"path": "level.scene.json"})");
     call(session, "batch", R"({"commands": [
         {"command": "component.set", "params": {"id": "runner", "components": {"Runner": {}}}},
@@ -133,9 +119,6 @@ int main() {
          "params": {"id": "coin_2", "components": {"Coin": {"value": 5}}}},
         {"command": "component.set", "params": {"id": "coin_3", "components": {"Coin": {}}}}]})");
 
-    // Three jump speeds, sixteen runs of each, with a bot that holds move_right and jumps at
-    // random, differently in each run: 400 never clears the 120-pixel pit, and the higher the
-    // jump, the more runs clear it. Ticks are 1/64 s so every value is exact.
     call(session, "playtest.run", R"({"vary": {"runner/Runner/jump_speed": [400, 500, 600]},
         "runs": 16, "bot": [{"action": "move_right"}, {"action": "jump", "chance": 0.04}],
         "end": {"cleared": {"with": ["Runner"],
@@ -146,8 +129,6 @@ int main() {
                                "value": 64}]}},
         "ticks": 400, "tick_seconds": 0.015625, "measure": ["runner/Runner/coins"]})");
 
-    // A bot that jumps at the edge, in the 18 pixels before the pit, and plays the same every
-    // run. Now the only question is the jump.
     call(session, "playtest.run", R"({"vary": {"runner/Runner/jump_speed": [400, 500]},
         "bot": [{"action": "move_right"},
                 {"action": "jump", "when": {"with": ["Runner"], "where": [
@@ -165,11 +146,9 @@ int main() {
         "ticks": 400, "tick_seconds": 0.015625,
         "measure": ["runner/Transform2D/position/x", "*/Coin"]})");
 
-    // The runs had worlds of their own: this one is where it was.
     call(session, "entity.get", R"({"id": "runner", "components": ["Transform2D"],
         "omit_defaults": true})");
 
-    // A misspelled action is caught before anything runs.
     call(session, "playtest.run", R"({"bot": [{"action": "jmup"}]})");
     return 0;
 }

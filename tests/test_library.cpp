@@ -60,7 +60,6 @@ std::string read(const fs::path& path) {
     return std::move(text).value();
 }
 
-// A fresh folder for a test: name/project and name/library.
 fs::path fresh(std::string_view name) {
     const fs::path root = fs::absolute(name);
     fs::remove_all(root);
@@ -120,7 +119,7 @@ struct Engine {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("SHA-256 in pieces matches SHA-256 at once") {
     CHECK(slash::sha256_hex("abc") ==
@@ -158,7 +157,6 @@ TEST_CASE("library stores each asset once by the hash of its bytes") {
     CHECK(fs::exists(root / "library" / "files" / id.substr(0, 2) / (id + ".png")));
     CHECK(fs::exists(root / "library" / "assets" / id.substr(0, 2) / (id + ".json")));
 
-    // The same bytes again keep the first record, with the new tags added.
     record.description = "Something else.";
     record.tags = {"toy", "ball"};
     auto again = store.put(png.value().data, record);
@@ -166,7 +164,6 @@ TEST_CASE("library stores each asset once by the hash of its bytes") {
     CHECK(again.value().description == "A red ball.");
     CHECK(again.value().tags == std::vector<std::string>{"ball", "toy"});
 
-    // A prefix finds it; a bad, unknown or short one doesn't.
     auto found = store.get(id.substr(0, 8));
     REQUIRE(found.ok());
     CHECK(found.value().id == id);
@@ -199,7 +196,6 @@ TEST_CASE("library stores each asset once by the hash of its bytes") {
           ".model.json, .glb or .standard_material.json");
     CHECK_FALSE(library::describe_file("not a png", "broken.png", unknown).ok());
 
-    // Requests remember what they made.
     json::Value request = parse(R"({"prompt": "red ball", "type": "image"})");
     const std::string key = library::request_key("test", "test", request);
     CHECK(key.size() == 64);
@@ -255,7 +251,6 @@ TEST_CASE("test generator makes placeholders the same on every machine") {
     CHECK(first.value().model == "test");
     CHECK(first.value().seed == 0);
 
-    // A red circle on a transparent background.
     const slash::render::Image ball = decode(first.value().data);
     CHECK(ball.width == 32);
     CHECK(ball.height == 32);
@@ -264,7 +259,6 @@ TEST_CASE("test generator makes placeholders the same on every machine") {
     CHECK(middle[3] == 255);
     CHECK(middle[0] > middle[1] + 100);
 
-    // A box fills its corner area; a seed or a new prompt changes the image.
     const slash::render::Image crate =
         decode(generator->generate(image("crate", 32, 16)).value().data);
     CHECK(crate.width == 32);
@@ -275,7 +269,6 @@ TEST_CASE("test generator makes placeholders the same on every machine") {
     CHECK(generator->generate(seeded).value().data != first.value().data);
     CHECK(generator->generate(seeded).value().seed == 7);
 
-    // Refining: recolored, mirrored, or varied when it understands none of the prompt.
     library::Record parent;
     library::GenerateRequest blue = image("make it blue");
     blue.parent = &parent;
@@ -292,7 +285,6 @@ TEST_CASE("test generator makes placeholders the same on every machine") {
     vague.prompt = "more menacing";
     CHECK(generator->generate(vague).value().data != first.value().data);
 
-    // Sounds: a tone as long as asked, then refined higher and shorter.
     auto tone = generator->generate({.type = "sound", .prompt = "coin", .seconds = 0.25});
     REQUIRE(tone.ok());
     CHECK(tone.value().format == "wav");
@@ -348,13 +340,11 @@ TEST_CASE("asset.generate keeps assets, reuses exact repeats and offers close ma
     CHECK(json::write(made, json::Style::Compact) ==
           R"({"height":24,"id":")" + id + R"(","width":24})");
 
-    // The same request again calls no generator.
     CHECK(json::write(engine.call("asset.generate", R"({"prompt": "green slime sprite",
                                   "generator": "test", "width": 24, "tags": ["enemy"]})"),
                       json::Style::Compact) ==
           R"({"height":24,"id":")" + id + R"(","reused":true,"width":24})");
 
-    // A close request gets the match back as a candidate, and makes nothing until asked.
     json::Value close =
         engine.call("asset.generate", R"({"prompt": "slime sprite, green", "generator": "test"})");
     CHECK(json::write(close, json::Style::Compact) ==
@@ -372,7 +362,6 @@ TEST_CASE("asset.generate keeps assets, reuses exact repeats and offers close ma
     CHECK(sources["assets"]["art/slime.png"]["generator"] == "test");
     CHECK(sources["assets"]["art/slime.png"]["license"] == "CC0-1.0");
 
-    // A sound, written straight into the project.
     json::Value sound = engine.call("asset.generate",
                                     R"({"prompt": "laser zap", "type": "sound", "generator": "test",
                               "seconds": 0.2, "path": "sfx/zap.wav"})");
@@ -381,7 +370,6 @@ TEST_CASE("asset.generate keeps assets, reuses exact repeats and offers close ma
 
     json::Value found = engine.call("asset.search", R"({"text": "slime"})");
     REQUIRE(found["assets"].size() == 2);
-    // Both match every word, so they come by ID.
     const std::string forced_id = forced["id"].as_string();
     CHECK(found["assets"].as_array()[0]["id"] == (id < forced_id ? id : forced_id));
     json::Value sounds = engine.call("asset.search", R"({"type": "sound"})");
@@ -420,7 +408,6 @@ TEST_CASE("asset.refine makes versions that asset.info lists") {
     CHECK(root_info["children"] == parse(R"([")" + second_id + R"("])"));
     CHECK(root_info.find("versions") == nullptr);
 
-    // Refining the same way again reuses the version already made.
     CHECK(engine.call("asset.refine",
                       R"({"id": ")" + first + R"(", "prompt": "darker"})")["reused"] == true);
 }
@@ -444,7 +431,6 @@ TEST_CASE("asset.use and asset.add move files between the project and the librar
     CHECK(info["license"] == "CC-BY-4.0");
     CHECK(info.find("generator") == nullptr);
 
-    // Another project uses it.
     write(root / "other" / "project.json", R"({"format": 1, "name": "Other"})");
     const Engine other(root);
     command::SessionOptions options = other.session->options();
@@ -487,7 +473,6 @@ TEST_CASE("model recipes go into the library, and refining one changes its param
     CHECK(engine.call("asset.search", R"({"type": "model"})")["assets"].as_array()[0]["id"] ==
           first);
 
-    // A wider version, with no generator, linked to the first and copied into the project.
     json::Value wider = engine.call(
         "asset.refine", R"({"id": ")" + first +
                             R"(", "parameters": {"width": 2}, "path": "props/wide.model.json"})");
@@ -501,14 +486,12 @@ TEST_CASE("model recipes go into the library, and refining one changes its param
     CHECK(info["author"] == "Mira");
     CHECK(info["request"]["parameters"] == parse(R"({"width": 2})"));
     CHECK(info["versions"] == parse(R"([")" + first + R"("])"));
-    // What an agent needs to place it: the origin on its floor, and its part and point.
     CHECK(info["pivot"] == parse("[0.5, 0, 0.5]"));
     CHECK(info["parts"] == parse(R"(["crate"])"));
     CHECK(info["points"] == parse(R"(["lid"])"));
     CHECK(info.find("generator") == nullptr);
     CHECK(engine.call("asset.refine", R"({"id": ")" + first +
                                           R"(", "parameters": {"width": 2}})")["reused"] == true);
-    // Another project uses a version as any model file.
     CHECK(engine.call("asset.use",
                       R"({"id": ")" + first + R"(", "path": "props/again.model.json"})")["path"] ==
           "props/again.model.json");
@@ -530,18 +513,14 @@ TEST_CASE("model recipes go into the library, and refining one changes its param
               .data["path"] == "/seed");
     CHECK(engine.fail("asset.use", R"({"id": ")" + first + R"(", "path": "props/crate.json"})")
               .message == "/path: the asset is a .model.json file; name the path so");
-    // A generated model is made from a concept image.
     CHECK(engine.fail("asset.generate", R"({"prompt": "a chair", "type": "model"})").data["path"] ==
           "/image");
-    // Texture paths are a project's, so recipes that name them stay out of the library.
     write(root / "project" / "props" / "stone.model.json",
           R"({"format": 1, "materials": {"stone": {"albedo_texture": "stone.png"}},
               "parts": [{"shape": "sphere", "material": "stone"}]})");
     CHECK(
         engine.fail("asset.add", R"({"path": "props/stone.model.json", "description": "A ball."})")
             .message.starts_with("/path: /materials/stone/albedo_texture: "));
-    // A recipe taken from the library and edited goes back in as a new version of it, with
-    // what it was said to be.
     write(root / "project" / "props" / "again.model.json",
           R"({"format": 1, "parameters": {"width": 3},
               "parts": [{"name": "crate", "shape": "box", "size": ["=width", 1, 1]}]})");
@@ -552,13 +531,11 @@ TEST_CASE("model recipes go into the library, and refining one changes its param
     CHECK(info["description"] == "A wooden crate.");
     CHECK(info["license"] == "CC0-1.0");
     CHECK(info["author"] == "Mira");
-    // A file the library never gave needs saying what it is.
     write(root / "project" / "props" / "new.model.json",
           R"({"format": 1, "parts": [{"shape": "sphere"}]})");
     CHECK(engine.fail("asset.add", R"({"path": "props/new.model.json"})").data["path"] ==
           "/description");
 
-    // A .glb model goes in with its summary, if it holds everything it reads.
     slash::test::Gltf glb = slash::test::quad();
     glb.document["nodes"] = parse(R"([{"name": "Quad", "mesh": 0, "children": [1]},
                                       {"name": "Hook", "translation": [0, 1, 0]}])");
@@ -588,7 +565,6 @@ TEST_CASE("model recipes go into the library, and refining one changes its param
           "/path: the library keeps .glb files that hold their own buffers and images, and this "
           "one reads \"props/paint.png\"");
 
-    // An image's versions come from prompts, not parameters.
     const std::string icon =
         engine.call("asset.generate", R"({"prompt": "gem icon", "generator": "test"})")["id"]
             .as_string();
@@ -609,7 +585,6 @@ TEST_CASE("asset.refine rigs a figure with a generator and retargets it to the h
                                      "tags": ["character"]})")["id"]
             .as_string();
 
-    // An added figure has no generator, so one that rigs is named.
     CHECK(
         engine.fail("asset.refine", R"({"id": ")" + figure + R"(", "rig": "humanoid"})").message ==
         "providers.json names no generator that makes rigs; add one under \"generators\", or "
@@ -636,13 +611,11 @@ TEST_CASE("asset.refine rigs a figure with a generator and retargets it to the h
     CHECK(info["request"]["rig"] == "humanoid");
     CHECK(info["generator"] == "test");
 
-    // An exact repeat is the same asset, with no generator called.
     json::Value again = engine.call(
         "asset.refine", R"({"id": ")" + figure + R"(", "rig": "humanoid", "generator": "test"})");
     CHECK(again["id"] == rigged["id"]);
     CHECK(again["reused"] == true);
 
-    // Only .glb figures are rigged, as they are; a rigged one isn't rigged again.
     CHECK(engine
               .fail("asset.refine", R"({"id": ")" + figure +
                                         R"(", "rig": "humanoid", "generator": "test",
@@ -679,7 +652,6 @@ TEST_CASE("a recipe made of other model files goes into the library with them, a
         {"name": "sign", "model": "props/sign.glb", "position": [0, 2, 0]}]})";
     write(project / "props" / "stall.model.json", stall);
 
-    // The part files go in with the recipe, which names them by their library IDs.
     json::Value added = engine.call(
         "asset.add", R"({"path": "props/stall.model.json", "description": "A market stall.",
                          "license": "CC0-1.0", "author": "Mira"})");
@@ -704,7 +676,6 @@ TEST_CASE("a recipe made of other model files goes into the library with them, a
     CHECK(list["assets"]["props/crate.model.json"]["id"] == crate_record.id);
     CHECK(list["assets"]["props/sign.glb"]["license"] == "CC0-1.0");
 
-    // Using it copies its parts beside it; adding that copy again is the same asset.
     json::Value used = engine.call("asset.use", R"({"id": ")" + first +
                                                     R"(", "path": "market/stall.model.json"})");
     const std::string crate_copy = "market/parts/" + crate + ".model.json";
@@ -719,8 +690,6 @@ TEST_CASE("a recipe made of other model files goes into the library with them, a
     CHECK(again.find("parent") == nullptr);
     CHECK(again["model_parts"][crate_copy] == crate);
 
-    // A part changed and added again is a new version, and says which recipes use the old one,
-    // which asset.refine moves to it.
     write(project / "props" / "crate.model.json",
           R"({"format": 1, "parts": [{"name": "box", "shape": "box", "size": [1, 2, 1],
               "position": [0, 1, 0]}]})");
@@ -750,7 +719,6 @@ TEST_CASE("a recipe made of other model files goes into the library with them, a
               .message ==
           "/parts/" + crate + ": a model part is a model; \"" + icon + "\" is an image");
 
-    // Parts the library can't keep, and recipes that take in themselves.
     write(project / "props" / "lamp.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
     write(project / "props" / "lit.model.json",
           R"({"format": 1, "parts": [{"model": "props/lamp.obj"}]})");
@@ -764,7 +732,6 @@ TEST_CASE("a recipe made of other model files goes into the library with them, a
     CHECK(engine.fail("asset.add", R"({"path": "props/a.model.json", "description": "A loop."})")
               .message == "/path: \"props/a.model.json\" takes in itself through its model parts");
 
-    // A library recipe names library models, never a project's files.
     library::Record record;
     CHECK(library::describe_file(stall, "stall.model.json", record).error().message ==
           "a model part names \"props/crate.model.json\": the library keeps recipes whose model "
@@ -800,12 +767,10 @@ TEST_CASE("asset commands report bad params with their paths") {
     CHECK(engine.fail("asset.add", R"({"path": "missing.png", "description": "x"})").data["path"] ==
           "/path");
 
-    // Sessions that run tests leave the library alone.
     const Engine tests(root, false);
     CHECK(tests.fail("asset.generate", R"({"prompt": "x", "generator": "test"})").message ==
           "tests don't write files, so the library stays as it was");
 
-    // ai.providers lists the generators, never their keys.
     write(root / "project" / "providers.json",
           R"({"generators": {"art": {"type": "test", "api_key_env": "SLASH_TEST_UNSET_KEY"}}})");
     json::Value providers = engine.call("ai.providers", "{}");
@@ -834,7 +799,6 @@ TEST_CASE("asset.feedback ranks results, keeps rejected ones out of candidates a
     const std::string first = first_order.front();
     const std::string second = first_order.back();
 
-    // Rejecting the first moves it below the second.
     CHECK(json::write(engine.call("asset.feedback", R"({"id": ")" + first +
                                                         R"(", "verdict": "rejected",
                                                         "reason": "too dark to read."})"),
@@ -850,14 +814,12 @@ TEST_CASE("asset.feedback ranks results, keeps rejected ones out of candidates a
     CHECK(json::write(*info.find("feedback"), json::Style::Compact) ==
           R"([{"reason":"bright and readable","source":"playtest","verdict":"accepted"}])");
 
-    // A close request offers only the asset agents haven't rejected.
     json::Value close = engine.call("asset.generate", R"({"prompt": "a slime sprite",
         "generator": "test", "width": 8})");
     REQUIRE(close.find("candidates") != nullptr);
     REQUIRE(close["candidates"].as_array().size() == 1);
     CHECK(close["candidates"].as_array()[0].find("id")->as_string() == second);
 
-    // What earlier feedback said goes along with the prompt of the next one like it.
     json::Value next = engine.call("asset.generate", R"({"prompt": "slime sprite, blue",
         "generator": "test", "width": 8, "similar": false})");
     const json::Value next_info =
@@ -866,7 +828,6 @@ TEST_CASE("asset.feedback ranks results, keeps rejected ones out of candidates a
           "What worked before: bright and readable.\nAvoid what was wrong before: too dark to "
           "read.");
     CHECK(next_info.find("request")->find("prompt")->as_string() == "slime sprite, blue");
-    // context false sends the prompt alone.
     json::Value alone = engine.call("asset.generate", R"({"prompt": "slime sprite, red",
         "generator": "test", "width": 8, "similar": false, "context": false})");
     CHECK(engine.call("asset.info", R"({"id": ")" + alone["id"].as_string() + R"("})")
@@ -885,7 +846,6 @@ TEST_CASE("asset.generate sends the storyboard's style and checks images against
     }})");
     const Engine engine(root);
 
-    // Under art/, the palette applies: the prompt names it, and the red sprite breaks it.
     json::Value made = engine.call("asset.generate", R"({"prompt": "red slime sprite",
         "generator": "test", "width": 8, "path": "art/slime.png"})");
     REQUIRE(made.find("problems") != nullptr);
@@ -897,7 +857,6 @@ TEST_CASE("asset.generate sends the storyboard's style and checks images against
     CHECK(feedback.find("verdict")->as_string() == "rejected");
     CHECK(feedback.find("source")->as_string() == "storyboard.check");
 
-    // Outside art/ only the tone applies, and nothing is checked.
     json::Value elsewhere = engine.call("asset.generate", R"({"prompt": "blue gem icon",
         "generator": "test", "width": 8, "path": "ui/gem.png"})");
     CHECK(elsewhere.find("problems") == nullptr);
@@ -906,7 +865,6 @@ TEST_CASE("asset.generate sends the storyboard's style and checks images against
           "Style: Cozy pixel art with soft outlines.");
     CHECK(info.find("feedback") == nullptr);
 
-    // A palette the image fits records that it passed, once.
     write(root / "project" / "storyboard" / "style.json", R"({"format": 1, "entries": {
         "palette/art": {"name": "Art", "colors": {"sky": "#87ceeb"}, "tolerance": 255,
                         "links": ["art"]}
@@ -941,7 +899,6 @@ TEST_CASE("asset.generate keeps the look of the style references that govern its
 
 namespace {
 
-// A square image of one color, opaque inside a clear border a pixel wide.
 std::string square(int size, std::array<std::uint8_t, 3> color) {
     slash::render::Image image;
     image.width = static_cast<std::uint32_t>(size);
@@ -956,7 +913,7 @@ std::string square(int size, std::array<std::uint8_t, 3> color) {
     return slash::render::encode_png(image).value();
 }
 
-} // namespace
+}
 
 TEST_CASE("asset.check finds library images hard to see or drawn too small, and test.run records "
           "it as feedback") {
@@ -979,8 +936,6 @@ TEST_CASE("asset.check finds library images hard to see or drawn too small, and 
                         ->as_string();
     }
 
-    // The night level draws the slime dark on dark, the sign a fifth of its size and the heart,
-    // through a prefab, where it stands out. The title screen draws none of them.
     write(project / "prefabs" / "heart.prefab.json", R"({"format": 1, "components": {
         "Sprite2D": {"texture": "art/heart.png"}, "Transform2D": {}}})");
     write(project / "levels" / "night.scene.json", R"({"format": 1, "entities": {
@@ -1003,7 +958,6 @@ TEST_CASE("asset.check finds library images hard to see or drawn too small, and 
               R"(around it","path":"art/slime.png","scene":"levels/night.scene.json"}],)"
               R"("scenes":1})");
 
-    // What it found is each asset's feedback, recorded once however often it is checked.
     const json::Value tested = engine.call("test.run", "{}");
     CHECK(tested.find("assets")->as_array().size() == 2);
     const auto feedback = [&](const std::string& id) {
@@ -1022,7 +976,6 @@ TEST_CASE("asset.check finds library images hard to see or drawn too small, and 
               .find("id")
               ->as_string() == ids[1]);
 
-    // A brighter slime passes; asked for one scene that doesn't draw the assets, nothing is seen.
     write(project / "art" / "slime.png", square(10, {120, 220, 120}));
     CHECK(engine.call("asset.check", "{}").find("problems")->as_array().size() == 1);
     CHECK(feedback(ids[0]).ends_with(R"({"reason":"shows clearly in levels/night.scene.json",)"
@@ -1030,8 +983,6 @@ TEST_CASE("asset.check finds library images hard to see or drawn too small, and 
     CHECK(json::write(engine.call("asset.check", R"({"scenes": ["title.scene.json"], "ticks": 2})"),
                       json::Style::Compact) == R"({"checked":3,"problems":[],"scenes":1})");
 
-    // Sessions that write nothing record nothing, and test.run skips the check where it isn't
-    // allowed: here, with no read capability.
     const Engine reader(root, false);
     CHECK(reader.call("asset.check", "{}").find("problems")->as_array().size() == 1);
     CHECK(feedback(ids[2]).find("},{") == std::string::npos);
@@ -1098,8 +1049,6 @@ TEST_CASE("library models keep to the storyboard's triangle budget, and asset.st
     engine.call("asset.feedback",
                 R"({"id": ")" + dot + R"(", "verdict": "accepted", "reason": "clean edges"})");
 
-    // Used again, the model breaks the budget: asset.use says so and records it, and asset.check
-    // finds it in both places.
     json::Value used =
         engine.call("asset.use", R"({"id": ")" + sign + R"(", "path": "props/sign2.glb"})");
     CHECK(json::write(used["problems"], json::Style::Compact) ==
@@ -1122,8 +1071,6 @@ TEST_CASE("library models keep to the storyboard's triangle budget, and asset.st
     json::Value checked = engine.call("storyboard.check", "{}");
     CHECK(checked["errors"].as_array().size() == 2);
 
-    // The check's verdict isn't a person's: both assets were accepted, so asset.style drafts a
-    // palette from the dot, a texture budget, and a reference for each, once.
     json::Value style = engine.call("asset.style", "{}");
     CHECK(style["accepted"] == 2);
     CHECK(json::write(style["edits"], json::Style::Compact) ==
@@ -1167,8 +1114,6 @@ TEST_CASE("a library model keeps its checks, every version passes them, and asse
           parse(checks));
     CHECK(engine.call("asset.check", "{}")["problems"].as_array().empty());
 
-    // The project's copy loses its hook: asset.check and test.run say so, and the library won't
-    // keep it as a version unless the call gives it checks it passes.
     write(project / "props" / "sign.glb", slash::test::quad().glb());
     json::Array problems = engine.call("asset.check", "{}")["problems"].as_array();
     REQUIRE(problems.size() == 1);
@@ -1189,8 +1134,6 @@ TEST_CASE("a library model keeps its checks, every version passes them, and asse
 
 namespace {
 
-// An OpenAI-compatible chat server on the loopback interface that answers requests with its
-// replies in turn, the last again after the rest, keeping each request's body.
 class FakeVisionModel {
 public:
     explicit FakeVisionModel(std::string answer)
@@ -1243,13 +1186,12 @@ private:
     std::thread thread_;
 };
 
-// A box recipe with a lid one meter across, and a lid alone, which is open.
 constexpr std::string_view kChest = R"({"format": 1,
     "materials": {"oak": {"albedo_color": [0.6, 0.4, 0.2, 1]}},
     "parts": [{"name": "chest", "shape": "box", "material": "oak", "size": [1, 0.6, 0.6],
                "position": [0, 0.3, 0]}]})";
 
-} // namespace
+}
 
 TEST_CASE("asset.review checks a model, draws it round and records what a vision model saw") {
     const fs::path root = fresh("library_review");
@@ -1269,8 +1211,6 @@ TEST_CASE("asset.review checks a model, draws it round and records what a vision
                   R"({"path": "props/chest.model.json", "description": "An oak chest"})")["id"]
             .as_string();
 
-    // No providers.json yet: the checks and the views, and no model asked. The chest's 12
-    // triangles break the budget where it will go, so it is rejected, and that is its feedback.
     json::Value checked =
         engine.call("asset.review",
                     R"({"id": ")" + chest + R"(", "path": "props/chest2.model.json", "size": 64})");
@@ -1283,8 +1223,6 @@ TEST_CASE("asset.review checks a model, draws it round and records what a vision
           R"({"reason":"has 12 triangles; budget/props allows 4","source":"asset.review",)"
           R"("verdict":"rejected"})");
 
-    // A project model is reviewed where it is, and its views written; the sign is a quad, open
-    // all round.
     json::Value sign =
         engine.call("asset.review",
                     R"({"path": "props/sign.glb", "size": 64, "views": 2, "out": "review/sign"})");
@@ -1296,8 +1234,6 @@ TEST_CASE("asset.review checks a model, draws it round and records what a vision
     CHECK(view.height == 64);
     CHECK(sign.find("recorded") == nullptr);
 
-    // With a model to ask, it sees the views and the request, and problems it gives no real
-    // view for are left out.
     write(project / "providers.json", R"({"providers": {"local": {"type": "openai",
         "model": "vision-model", "url": ")" +
                                           vision.url() + R"("}}})");
@@ -1313,7 +1249,7 @@ TEST_CASE("asset.review checks a model, draws it round and records what a vision
     REQUIRE(bodies.size() == 1);
     const json::Array& messages = bodies[0].find("messages")->as_array();
     const json::Array& content = messages[1].find("content")->as_array();
-    CHECK(content.size() == 5); // the text and four views
+    CHECK(content.size() == 5);
     const std::string& asked = content.back().find("text")->as_string();
     CHECK(asked.find("Request: A chest with brass hinges") != std::string::npos);
     CHECK(asked.find("1 x 0.6 x 0.6 m, 12 triangles") != std::string::npos);
@@ -1321,7 +1257,6 @@ TEST_CASE("asset.review checks a model, draws it round and records what a vision
     info = engine.call("asset.info", R"({"id": ")" + chest + R"("})");
     CHECK(info["feedback"].as_array().back()["reason"] == "The lid has no hinges.");
 
-    // The same views are the same pixels, so a second look is the same request.
     engine.call("asset.review", R"({"id": ")" + chest +
                                     R"(", "request": "A chest with brass hinges", "size": 64,
                                     "record": false})");
@@ -1329,7 +1264,6 @@ TEST_CASE("asset.review checks a model, draws it round and records what a vision
     REQUIRE(again.size() == 2);
     CHECK(again[0] == again[1]);
 
-    // What can't be reviewed.
     CHECK(engine.fail("asset.review", "{}").message.find("give the library model") !=
           std::string::npos);
     CHECK(engine.fail("asset.review", R"({"path": "props/sign.glb", "record": true})").data ==
@@ -1361,8 +1295,6 @@ TEST_CASE("asset.generate makes a model from a concept image, reviewed until it 
                   R"({"prompt": "beep", "type": "sound", "generator": "test"})")["id"]
             .as_string();
 
-    // The test generator stands the image's shape on the ground, a meter across and a sixth of
-    // that deep, the image kept as its parent; a repeat calls no generator.
     const std::string asked = R"({"type": "model", "prompt": "a red ball", "image": ")" +
                               concept_image + R"(", "generator": "test"})";
     json::Value ball = engine.call("asset.generate", asked);
@@ -1375,8 +1307,6 @@ TEST_CASE("asset.generate makes a model from a concept image, reviewed until it 
     CHECK(info["generator"] == "test");
     CHECK(info["request"]["image"].as_string().starts_with(concept_image));
 
-    // The relief: the same image and prompt make the same bytes; thick is half its width deep,
-    // thin one cell; and an image with nothing on it makes nothing.
     const std::shared_ptr<library::Generator> generator = library::test_generator();
     auto png = generator->generate(image("red ball, transparent sprite", 32));
     REQUIRE(png.ok());
@@ -1405,8 +1335,6 @@ TEST_CASE("asset.generate makes a model from a concept image, reviewed until it 
     REQUIRE_FALSE(empty.ok());
     CHECK(empty.error().message.find("shows nothing to make a model of") != std::string::npos);
 
-    // Reviewed: the stand-in vision model finds the first too thin, so it is made again with
-    // that in the prompt, thick now, accepted and copied to path.
     FakeVisionModel vision(std::vector<std::string>{
         R"({"matches": false, "problems": [{"view": 1, "problem": "It is too thin; make it thick."}]})",
         R"({"matches": true, "problems": []})",
@@ -1434,7 +1362,6 @@ TEST_CASE("asset.generate makes a model from a concept image, reviewed until it 
     CHECK(info["feedback"].as_array().back()["verdict"] == "accepted");
     CHECK(vision.bodies().size() == 2);
 
-    // None accepted: the last is returned and nothing is copied.
     json::Value refused = engine.call(
         "asset.generate", R"({"type": "model", "prompt": "a red mushroom", "image": ")" +
                               concept_image + R"(", "generator": "test", "review": 1,
@@ -1444,7 +1371,6 @@ TEST_CASE("asset.generate makes a model from a concept image, reviewed until it 
     CHECK(refused["note"] == "no model made was accepted, so none was copied to path");
     CHECK_FALSE(fs::exists(project / "props" / "mushroom.glb"));
 
-    // What a model can't be made from.
     CHECK(engine.fail("asset.generate", R"({"type": "model", "prompt": "a ball"})").data ==
           parse(R"({"path": "/image"})"));
     const command::Reply sound = engine.fail(
@@ -1470,8 +1396,6 @@ TEST_CASE("asset.generate makes a tileable material that library recipes share")
     write(project / "project.json", R"({"format": 1, "name": "Yard"})");
     const Engine engine(root);
 
-    // The test generator draws rows of stones that don't tile; the material makes them tile,
-    // with normal and roughness maps, each kept with the image as its parent.
     json::Value cobble = engine.call(
         "asset.generate", R"({"type": "material", "prompt": "grey cobblestones", "generator":
                               "test", "width": 128, "tags": ["stone"],
@@ -1500,7 +1424,6 @@ TEST_CASE("asset.generate makes a tileable material that library recipes share")
     CHECK(info["width"] == 128);
     CHECK(engine.call("asset.search", R"({"type": "material"})")["assets"].size() == 1);
 
-    // The project's copy names its maps beside it.
     json::Value file = parse(read(project / "materials/cobble.standard_material.json"));
     CHECK(file["albedo_texture"] == "materials/cobble_albedo.png");
     CHECK(file["normal_texture"] == "materials/cobble_normal.png");
@@ -1508,8 +1431,6 @@ TEST_CASE("asset.generate makes a tileable material that library recipes share")
     CHECK(file["normal_enabled"] == true);
     CHECK(fs::exists(project / "materials/cobble_normal.png"));
 
-    // A recipe naming the material goes into the library with it; copied into another project
-    // path, it brings the material and its maps along.
     write(project / "props/wall.model.json",
           R"({"format": 1, "materials": {"cobble": {"extends":
               "materials/cobble.standard_material.json", "uv1_scale": [2, 2, 2]}},
@@ -1539,7 +1460,6 @@ TEST_CASE("asset.generate makes a tileable material that library recipes share")
         parse(read(project / ("town/parts/" + short_material + ".standard_material.json")));
     CHECK(part_file["albedo_texture"] == "town/parts/" + short_material + "_albedo.png");
 
-    // Made of a library image instead, the image is the albedo when it tiles already.
     json::Value flat = engine.call(
         "asset.generate", R"({"prompt": "plain green", "generator": "test", "width": 16})");
     json::Value felt = engine.call("asset.generate", R"({"type": "material", "prompt": "felt",
@@ -1548,7 +1468,6 @@ TEST_CASE("asset.generate makes a tileable material that library recipes share")
     CHECK(felt.find("image_seam") == nullptr);
     CHECK(felt["maps"]["albedo"] == flat["id"]);
 
-    // Mistakes.
     CHECK(engine.fail("asset.generate", R"({"type": "material", "prompt": "x", "height": 32})")
               .message == "/height: a material's image is square: give its width");
     CHECK(engine
@@ -1575,8 +1494,6 @@ TEST_CASE("asset.generate makes a tileable material that library recipes share")
 
 namespace {
 
-// A box as an OBJ file, as CAD tools write one: in centimeters with z up, width wide and deep
-// around the origin and height tall above it.
 std::string obj_box(int width, int height) {
     const std::string w = std::to_string(width / 2);
     const std::string h = std::to_string(height);
@@ -1590,7 +1507,7 @@ std::string obj_box(int width, int height) {
     return out + "f 1 4 3 2\nf 5 6 7 8\nf 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\nf 4 1 5 8\n";
 }
 
-} // namespace
+}
 
 TEST_CASE("asset.add imports models from other tools as .glb files, and edits as new versions") {
     const fs::path root = fresh("library_import");
@@ -1598,7 +1515,6 @@ TEST_CASE("asset.add imports models from other tools as .glb files, and edits as
     const fs::path project = root / "project";
     write(project / "props" / "crate.obj", obj_box(100, 80));
 
-    // An OBJ file in centimeters with z up goes in cleaned up, as a .glb file.
     json::Value crate =
         engine.call("asset.add", R"({"path": "props/crate.obj", "description": "A wooden crate.",
                          "tags": ["prop"], "author": "Ana",
@@ -1624,8 +1540,6 @@ TEST_CASE("asset.add imports models from other tools as .glb files, and edits as
           slash::sha256_hex(obj_box(100, 80)));
     CHECK(engine.call("asset.check", "{}")["problems"] == parse("[]"));
 
-    // The artist makes it taller: asset.check sees the change, and adding it again keeps a new
-    // version, cleaned up as the last one was and reviewed.
     write(project / "props" / "crate.obj", obj_box(100, 120));
     json::Value checked = engine.call("asset.check", "{}");
     REQUIRE(checked["problems"].as_array().size() == 1);
@@ -1649,7 +1563,6 @@ TEST_CASE("asset.add imports models from other tools as .glb files, and edits as
     CHECK(info["feedback"].as_array().at(0)["source"] == "asset.review");
     CHECK(engine.call("asset.check", "{}")["problems"] == parse("[]"));
 
-    // Another project takes the .glb file, which isn't a source.
     engine.call("asset.use",
                 R"({"id": ")" + taller["id"].as_string() + R"(", "path": "levels/crate.glb"})");
     list = parse(read(project / "library.json"));
@@ -1659,7 +1572,6 @@ TEST_CASE("asset.add imports models from other tools as .glb files, and edits as
     REQUIRE(model.ok());
     CHECK_FALSE(model.value().collision.empty());
 
-    // A .gltf file reading an image beside it goes in as a .glb file holding the image.
     slash::test::Gltf painted = slash::test::quad(0);
     painted.document["images"] = parse(R"([{"uri": "paint.png"}])");
     painted.document["textures"] = parse(R"([{"source": 0}])");
@@ -1676,7 +1588,6 @@ TEST_CASE("asset.add imports models from other tools as .glb files, and edits as
     CHECK(info["format"] == "glb");
     CHECK(info.find("cleanup") == nullptr);
 
-    // What can't be imported or cleaned up.
     write(project / "art" / "dot.png", square(4, {0, 0, 0}));
     CHECK(
         engine
@@ -1724,7 +1635,6 @@ TEST_CASE("asset.generate builds models with Blender scripts, kept with the scri
     write(project / "tools" / "crate.py", script);
     Engine engine(root);
 
-    // The script is a project file; Blender's stand-in builds a box as its params say.
     json::Value crate =
         engine.call("asset.generate", R"({"type": "model", "prompt": "a shipping crate",
                               "script": "tools/crate.py", "tags": ["prop"],
@@ -1743,7 +1653,6 @@ TEST_CASE("asset.generate builds models with Blender scripts, kept with the scri
     CHECK(info["parts"] == parse(R"(["Crate"])"));
     CHECK(info["description"] == "a shipping crate");
 
-    // The same script and parameters give the same asset, with no Blender run.
     json::Value again =
         engine.call("asset.generate", R"({"type": "model", "prompt": "a shipping crate",
                               "script": "tools/crate.py",
@@ -1752,7 +1661,6 @@ TEST_CASE("asset.generate builds models with Blender scripts, kept with the scri
     CHECK(again["id"] == first);
     CHECK(again["reused"] == true);
 
-    // A version with a parameter changed is built again with the script it was made with.
     write(project / "tools" / "crate.py", "raise ValueError('edited since')\n");
     json::Value taller =
         engine.call("asset.refine", R"({"id": ")" + first + R"(", "parameters": {"height": 1.5}})");
@@ -1763,11 +1671,9 @@ TEST_CASE("asset.generate builds models with Blender scripts, kept with the scri
     CHECK(info["request"]["parameters"] == parse(R"({"depth": 0.8, "height": 1.5,
                                                      "name": "Crate", "width": 1.2})"));
     CHECK(info["tags"] == parse(R"(["prop"])"));
-    // Refining back to the first parameters is the first asset.
     CHECK(engine.call("asset.refine", R"({"id": ")" + taller["id"].as_string() +
                                           R"(", "parameters": {"height": 0.6}})")["id"] == first);
 
-    // A script that raises fails with Blender's last lines; the edited file now does.
     command::Reply failed =
         engine.fail("asset.refine", R"({"id": ")" + first + R"(", "script": "tools/crate.py"})");
     CHECK(failed.message.starts_with("Blender couldn't run the script (exit code 1): "));
@@ -1775,7 +1681,6 @@ TEST_CASE("asset.generate builds models with Blender scripts, kept with the scri
     CHECK(failed.message.find("; its log is build-") != std::string::npos);
     CHECK(fs::exists(project / ".slash" / "blender"));
 
-    // What a script's model doesn't take, and who may run Blender.
     CHECK(engine.fail("asset.refine", R"({"id": ")" + first + R"(", "prompt": "make it taller"})")
               .message == "/prompt: a script built the model: give new parameters or a new script");
     CHECK(engine
@@ -1803,7 +1708,6 @@ TEST_CASE("asset.generate builds models with Blender scripts, kept with the scri
         command::SessionOptions options = reading.session->options();
         std::erase(options.capabilities, command::Capability::Build);
         command::Session session(reading.components, reading.commands, options);
-        // A repeat needs no Blender; a new script does.
         CHECK(session
                   .call("asset.generate", parse(R"({"type": "model", "prompt": "a shipping crate",
                               "script": )" + json::write(json::Value(script)) +

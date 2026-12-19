@@ -76,7 +76,6 @@ std::unique_ptr<history::Recorder> open_recorder(const std::string& root,
     return std::move(opened).value();
 }
 
-// Every entry line (lines with an "id") of every writer's log, oldest first.
 std::vector<json::Value> entries(const history::Store& store) {
     std::vector<json::Value> out;
     auto writers = store.writers();
@@ -103,14 +102,13 @@ std::vector<json::Value> outside_entries(const history::Store& store) {
     return out;
 }
 
-} // namespace
+}
 
 TEST_CASE("a file edited outside the engine is recorded once") {
     TempDir dir("history_outside_once");
     put(dir.path, "notes.txt", "one");
     put(dir.path, "levels/yard.scene.json", "{}\n");
     auto recorder = open_recorder(dir.path);
-    // Nothing changed since the history opened.
     auto none = recorder->scan_outside();
     REQUIRE(none.ok());
     CHECK(none.value().empty());
@@ -169,7 +167,6 @@ TEST_CASE("files a command writes are not outside edits") {
     TempDir dir("history_outside_own");
     put(dir.path, "notes.txt", "one");
     auto recorder = open_recorder(dir.path);
-    // The engine writes the file, then records it as its own edit.
     put(dir.path, "notes.txt", "two");
     history::EntryInput input;
     input.client = "agent";
@@ -186,8 +183,6 @@ TEST_CASE("a write after the engine's at the same size is still an outside edit"
     TempDir dir("history_outside_same_size");
     put(dir.path, "notes.txt", "one");
     auto recorder = open_recorder(dir.path);
-    // The engine wrote "two", then another writer put "six" (the same size) before the history
-    // indexed it: the index may not take the stamp for the engine's bytes.
     put(dir.path, "notes.txt", "six");
     history::EntryInput input;
     input.client = "agent";
@@ -205,9 +200,6 @@ TEST_CASE("a write after the engine's at the same size is still an outside edit"
     CHECK(pair->as_array()[1].as_string() == slash::sha256_hex("six"));
 }
 
-// File times are coarse (Windows keeps them to a tick of about 16 ms), so a second write of the
-// same size in the tick of the first leaves the stamp as it was. A time ahead of the history's
-// clock stands for the tick the history reads its clock in.
 namespace {
 
 std::filesystem::file_time_type ahead_of_clock() {
@@ -222,7 +214,7 @@ history::IndexedFile indexed(const std::string& root, const std::string& path) {
     return found->second;
 }
 
-} // namespace
+}
 
 TEST_CASE("the file index keeps a stamp only from before its clock") {
     history::FileIndex index("unused");
@@ -247,7 +239,6 @@ TEST_CASE("the file index's clock is the file system's and leaves no file behind
     const auto stamp = platform::file_stamp(dir.path + "/after.txt");
     REQUIRE(stamp.has_value());
     CHECK(stamp->modified >= *clock);
-    // list_files skips names starting with '.', as the clock's file's does.
     CHECK(std::filesystem::is_empty(dir.path + "/state"));
 }
 
@@ -258,7 +249,6 @@ TEST_CASE("a file written again in the tick the history indexed it in is an outs
     const auto tick = ahead_of_clock();
     std::filesystem::last_write_time(file, tick);
     auto recorder = open_recorder(dir.path);
-    // Written in the history's tick: the index keeps the hash but no stamp.
     CHECK(indexed(dir.path, "notes.txt") == history::IndexedFile{0, 0, slash::sha256_hex("one")});
     put(dir.path, "notes.txt", "two");
     std::filesystem::last_write_time(file, tick);
@@ -266,7 +256,6 @@ TEST_CASE("a file written again in the tick the history indexed it in is an outs
     REQUIRE(scanned.ok());
     CHECK(scanned.value() == std::vector<std::string>{"notes.txt"});
 
-    // Written before the history's clock, the file keeps its stamp.
     std::filesystem::last_write_time(file, std::filesystem::file_time_type::clock::now() -
                                                std::chrono::hours(1));
     CHECK(recorder->scan_outside().value().empty());
@@ -282,8 +271,6 @@ TEST_CASE("a write after the engine's in the same tick is an outside edit") {
     const std::string file = dir.path + "/notes.txt";
     put(dir.path, "notes.txt", "one");
     auto recorder = open_recorder(dir.path);
-    // The engine writes "two" and records it in one tick; another writer puts "six", the same
-    // size, in that tick too.
     const auto tick = ahead_of_clock();
     put(dir.path, "notes.txt", "two");
     std::filesystem::last_write_time(file, tick);
@@ -322,13 +309,11 @@ TEST_CASE("a damaged or missing index is made again, not read as empty") {
         } else {
             REQUIRE(platform::write_file(index, damaged).ok());
         }
-        // Made again from the files as they are: nothing looks new.
         auto scanned = recorder->scan_outside();
         REQUIRE(scanned.ok());
         CHECK(scanned.value().empty());
         CHECK(outside_entries(recorder->store()).empty());
     }
-    // And the index made again still knows each file's bytes.
     put(dir.path, "a.txt", "alpha, edited");
     auto scanned = recorder->scan_outside();
     REQUIRE(scanned.ok());
@@ -351,7 +336,6 @@ TEST_CASE("a paused recorder scans nothing and keeps its once-a-second pace") {
     CHECK(recorder->maybe_scan().value().empty());
     CHECK(outside_entries(recorder->store()).empty());
     recorder->resume();
-    // The paused look counted, so the next waits a second from it.
     CHECK(recorder->maybe_scan().value().empty());
     *clock += 1000;
     CHECK(recorder->maybe_scan().value().size() == 1);
@@ -369,7 +353,6 @@ TEST_CASE("two sessions see an outside edit once") {
     REQUIRE(b.ok());
     CHECK(a.value().size() + b.value().size() == 1);
 
-    // Both recorders read the one store: the edit is in it once.
     CHECK(outside_entries(first->store()).size() == 1);
     CHECK(outside_entries(second->store()).size() == 1);
 }
@@ -386,7 +369,6 @@ TEST_CASE("ignored folders and the store are never tracked") {
     put(dir.path, "build/x", "x2");
     put(dir.path, ".slash/y", "y2");
     put(dir.path, "node_modules/z", "z2");
-    // A shared store sits in a visible folder of the project.
     put(dir.path, "history/objects/ab/cd", "o");
     auto scanned = recorder->scan_outside();
     REQUIRE(scanned.ok());
@@ -424,7 +406,6 @@ TEST_CASE("the first open keeps every file as the start snapshot") {
     CHECK(recorder->store().get(hash).value() == binary);
     CHECK(recorder->store().get(json::string_at(*files, "a.txt")).value() == "alpha");
 
-    // A second open of the same project makes no second snapshot.
     auto reopened = open_recorder(dir.path, {"m1", "s2"});
     CHECK(reopened->store().snapshots().value().size() == 1);
 }
@@ -432,8 +413,9 @@ TEST_CASE("the first open keeps every file as the start snapshot") {
 TEST_CASE("a machine with no index builds one from the files as they are") {
     TempDir dir("history_outside_noindex");
     put(dir.path, "a.txt", "alpha");
-    { auto recorder = open_recorder(dir.path); }
-    // Another machine joins a shared history: the store has a snapshot, this machine no index.
+    {
+        auto recorder = open_recorder(dir.path);
+    }
     REQUIRE(platform::remove_file(dir.path + "/.slash/history-state/index.json").ok());
     put(dir.path, "a.txt", "alpha, changed while no history was open");
     auto recorder = open_recorder(dir.path, {"m2", "s1"});
@@ -469,7 +451,6 @@ TEST_CASE("maybe_scan looks at most once a second") {
     auto clock = std::make_shared<std::int64_t>(1795352703120);
     auto recorder = open_recorder(dir.path, {"m1", "s1"}, clock);
     put(dir.path, "a.txt", "beta");
-    // Opening just indexed everything, so a scan right after it waits.
     CHECK(recorder->maybe_scan().value().empty());
     *clock += 999;
     CHECK(recorder->maybe_scan().value().empty());
@@ -483,7 +464,6 @@ TEST_CASE("maybe_scan looks at most once a second") {
 
 namespace {
 
-// A session over a temp project with a history recorder, as the hosts make one.
 struct SavingSession {
     TempDir dir;
     slash::world::ComponentRegistry components;
@@ -503,7 +483,7 @@ struct SavingSession {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("scene.save is recorded, so the next scan finds no outside edit") {
     SavingSession s("history_outside_save");
@@ -531,7 +511,6 @@ TEST_CASE("scene.save is recorded, so the next scan finds no outside edit") {
     CHECK(scanned.value().empty());
     CHECK(outside_entries(s.recorder->store()).empty());
 
-    // Saving again records the change from the first save.
     REQUIRE(s.session->call("entity.create", json::Object{{"id", "barrel"}}).ok);
     REQUIRE(s.session->call("scene.save", json::Object{}).ok);
     std::size_t save_entries = 0;
@@ -581,7 +560,7 @@ TEST_CASE("a scan while another holds the index lock records nothing and doesn't
     std::optional<platform::FileLock> held(std::move(lock).value());
     auto scan = std::async(std::launch::async, [&recorder] { return recorder->maybe_scan(); });
     const bool finished = scan.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
-    held.reset(); // Lets a scan that waits go on, so the test ends either way.
+    held.reset();
     auto scanned = scan.get();
     CHECK(finished);
     REQUIRE(scanned.ok());
@@ -590,7 +569,6 @@ TEST_CASE("a scan while another holds the index lock records nothing and doesn't
         CHECK(outside_entries(recorder->store()).empty());
     }
 
-    // The look counted for the once-a-second pace; a second later the edit is found.
     *clock += 999;
     CHECK(recorder->maybe_scan().value().empty());
     *clock += 1;
@@ -614,7 +592,6 @@ TEST_CASE("polling assets finds no outside edit; the next command does") {
 
     put(dir.path, "notes.txt", "two");
     *clock += 1000;
-    // The run, edit and serve loops poll every few ticks: no scan there.
     session.poll_assets();
     CHECK(outside_entries(recorder->store()).empty());
     REQUIRE(session.call("entity.create", json::Object{{"id", "crate"}}).ok);
@@ -639,7 +616,6 @@ TEST_CASE("the first open stores files before it takes the index lock and keeps 
         options.writer = {"m1", "s1"};
         return history::Recorder::open(std::move(options));
     });
-    // The files reach the store while another process holds the lock.
     const std::string objects = dir.path + "/.slash/history/objects";
     bool stored = false;
     for (int tries = 0; tries < 500 && !stored; ++tries) {
@@ -652,7 +628,6 @@ TEST_CASE("the first open stores files before it takes the index lock and keeps 
         }
     }
     CHECK(stored);
-    // Another process makes the start snapshot meanwhile; the opener keeps it.
     {
         auto other = history::Store::open(dir.path + "/.slash/history");
         REQUIRE(other.ok());
@@ -679,7 +654,9 @@ TEST_CASE("the first open of a large project says it is storing files") {
     const slash::log::Sink previous = slash::log::sink();
     slash::log::set_sink(
         [&lines](slash::log::Level /*level*/, std::string_view line) { lines.emplace_back(line); });
-    { auto recorder = open_recorder(dir.path); }
+    {
+        auto recorder = open_recorder(dir.path);
+    }
     slash::log::set_sink(previous);
     bool said = false;
     for (const std::string& line : lines) {
@@ -690,13 +667,13 @@ TEST_CASE("the first open of a large project says it is storing files") {
     }
     CHECK(said);
 
-    // A store with its start snapshot but no index of this machine's makes no snapshot: it
-    // indexes the files without saying it is storing them for one.
     std::filesystem::remove(std::filesystem::path(dir.path) / ".slash/history-state/index.json");
     lines.clear();
     slash::log::set_sink(
         [&lines](slash::log::Level /*level*/, std::string_view line) { lines.emplace_back(line); });
-    { auto recorder = open_recorder(dir.path); }
+    {
+        auto recorder = open_recorder(dir.path);
+    }
     slash::log::set_sink(previous);
     CHECK(std::filesystem::exists(std::filesystem::path(dir.path) /
                                   ".slash/history-state/index.json"));

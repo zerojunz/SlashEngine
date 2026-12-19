@@ -11,27 +11,21 @@
 #include <string_view>
 #include <vector>
 
-// The icons of the default theme, drawn here from the same shapes:
-// rounded rects, circles, rings, a check mark and stroked lines, each in one color. Pixels are
-// covered by 8x8 samples each, with only exactly rounded math, so every machine draws them alike.
 namespace slash::ui {
 namespace {
 
-constexpr int kSamples = 8; // per pixel, each way
+constexpr int kSamples = 8;
 
 struct Shape {
     enum class Kind : std::uint8_t { Rect, Circle, Ring, Polygon, Stroke };
     Kind kind = Kind::Rect;
-    // Rect: x, y, width, height and corner radius. Circle and ring: center x, y, radius and,
-    // for a ring, inner radius. Stroke: half the line's width.
     std::array<float, 5> v{};
-    std::vector<Vec2> points; // Polygon; Stroke, the line's points, with round caps and joins
-    Vec4 color;               // straight, its alpha the SVG's fill-opacity
+    std::vector<Vec2> points;
+    Vec4 color;
 };
 
-// #1a1a1a and white, as the icons fill with them.
 constexpr float kDark = 26.0F / 255.0F;
-constexpr float kLight = 254.0F / 255.0F; // the slider grabbers' #fefefe
+constexpr float kLight = 254.0F / 255.0F;
 
 Vec4 dark(float alpha) {
     return {kDark, kDark, kDark, alpha};
@@ -73,7 +67,6 @@ bool inside(const Shape& shape, float x, float y) {
         return d <= v[2] * v[2] && (shape.kind == Shape::Kind::Circle || d >= v[3] * v[3]);
     }
     case Shape::Kind::Polygon: {
-        // Even-odd, as a ray to the right crosses the edges.
         bool in = false;
         const std::vector<Vec2>& p = shape.points;
         for (std::size_t i = 0, j = p.size() - 1; i < p.size(); j = i++) {
@@ -85,7 +78,6 @@ bool inside(const Shape& shape, float x, float y) {
         return in;
     }
     case Shape::Kind::Stroke: {
-        // Within half the width of a segment.
         const std::vector<Vec2>& p = shape.points;
         for (std::size_t i = 0; i + 1 < p.size(); ++i) {
             const float ex = p[i + 1].x - p[i].x;
@@ -108,14 +100,12 @@ bool inside(const Shape& shape, float x, float y) {
     return false;
 }
 
-// Draws shapes in order over a clear image, as an SVG renderer composites them.
 render::Image draw(std::uint32_t width, std::uint32_t height, const std::vector<Shape>& shapes) {
     render::Image image{.width = width, .height = height, .pixels = {}};
     image.pixels.resize(std::size_t{width} * height * 4);
     constexpr float kStep = 1.0F / static_cast<float>(kSamples);
     for (std::uint32_t py = 0; py < height; ++py) {
         for (std::uint32_t px = 0; px < width; ++px) {
-            // Premultiplied while compositing.
             std::array<float, 4> out{};
             for (const Shape& shape : shapes) {
                 int covered = 0;
@@ -152,7 +142,6 @@ render::Image draw(std::uint32_t width, std::uint32_t height, const std::vector<
 const std::map<std::string, render::Image, std::less<>>& icons() {
     static const std::map<std::string, render::Image, std::less<>> kIcons = [] {
         std::map<std::string, render::Image, std::less<>> out;
-        // checked.svg's check mark.
         const Shape check{.kind = Shape::Kind::Polygon,
                           .v = {},
                           .points = {{11.5F, 3.75F},
@@ -169,7 +158,6 @@ const std::map<std::string, render::Image, std::less<>>& icons() {
         out.emplace("checked_disabled", draw(16, 16, {box(white(0.37F)), check_disabled}));
         out.emplace("unchecked", draw(16, 16, {box(dark(0.5F))}));
         out.emplace("unchecked_disabled", draw(16, 16, {box(dark(0.25F))}));
-        // radio_checked.svg: a dark dot in a white ring, its stroke 3 wide on a circle of 5.5.
         const Shape ring{.kind = Shape::Kind::Ring,
                          .v = {8.0F, 8.0F, 7.0F, 4.0F, 0.0F},
                          .points = {},
@@ -181,7 +169,6 @@ const std::map<std::string, render::Image, std::less<>>& icons() {
         out.emplace("radio_unchecked", draw(16, 16, {circle(8.0F, 8.0F, 7.0F, dark(0.5F))}));
         out.emplace("radio_unchecked_disabled",
                     draw(16, 16, {circle(8.0F, 8.0F, 7.0F, dark(0.25F))}));
-        // The toggle switches: a track with a knob at the end that is on.
         const auto toggle = [](Vec4 track, float knob_x, Vec4 knob) {
             return draw(
                 32, 16,
@@ -195,7 +182,6 @@ const std::map<std::string, render::Image, std::less<>>& icons() {
         out.emplace("toggle_off_disabled", toggle(dark(0.25F), 8.0F, white(0.25F)));
         out.emplace("toggle_off_mirrored", toggle(dark(0.5F), 24.0F, white(0.5F)));
         out.emplace("toggle_off_disabled_mirrored", toggle(dark(0.25F), 24.0F, white(0.25F)));
-        // Slider grabbers and ticks.
         const auto grabber = [](float alpha) {
             return draw(16, 16, {circle(8.0F, 8.0F, 7.0F, {kLight, kLight, kLight, alpha})});
         };
@@ -204,7 +190,6 @@ const std::map<std::string, render::Image, std::less<>>& icons() {
         out.emplace("slider_grabber_disabled", grabber(0.37F));
         out.emplace("hslider_tick", draw(4, 8, {rect(1.0F, 0.0F, 2.0F, 8.0F, 0.0F, white(0.25F))}));
         out.emplace("vslider_tick", draw(8, 4, {rect(0.0F, 1.0F, 8.0F, 2.0F, 0.0F, white(0.25F))}));
-        // option_button_arrow.svg: a chevron stroked 2 wide in #b2b2b2 at 0.85.
         constexpr float kArrow = 178.0F / 255.0F;
         out.emplace("option_button_arrow",
                     draw(12, 12,
@@ -212,18 +197,14 @@ const std::map<std::string, render::Image, std::less<>>& icons() {
                            .v = {1.0F, 0.0F, 0.0F, 0.0F, 0.0F},
                            .points = {{2.0F, 4.0F}, {6.0F, 8.0F}, {10.0F, 4.0F}},
                            .color = {kArrow, kArrow, kArrow, 0.85F}}}));
-        // arrow_right.svg, CodeEditor's executing line: a chevron stroked 2 wide at 0.45.
         out.emplace("arrow_right", draw(16, 16,
                                         {{.kind = Shape::Kind::Stroke,
                                           .v = {1.0F, 0.0F, 0.0F, 0.0F, 0.0F},
                                           .points = {{6.0F, 11.0F}, {9.0F, 8.0F}, {6.0F, 5.0F}},
                                           .color = {kArrow, kArrow, kArrow, 0.45F}}}));
-        // breakpoint.svg: a #ff5d5d dot at 0.5.
         out.emplace(
             "breakpoint",
             draw(16, 16, {circle(8.0F, 8.0F, 7.0F, {1.0F, 93.0F / 255.0F, 93.0F / 255.0F, 0.5F})}));
-        // bookmark.svg: a ribbon filled at 0.85 in #fefffe, drawn twice and outlined, as its
-        // two paths are.
         const Vec4 ribbon{kLight, 1.0F, kLight, 0.85F};
         const std::vector<Vec2> outline{
             {14.5F, 1.5F}, {1.5F, 1.5F}, {1.5F, 14.5F}, {8.0F, 9.25F}, {14.5F, 14.5F}};
@@ -242,7 +223,7 @@ const std::map<std::string, render::Image, std::less<>>& icons() {
     return kIcons;
 }
 
-} // namespace
+}
 
 const render::Image* builtin_icon(std::string_view path) {
     if (!path.starts_with(kBuiltinPrefix)) {
@@ -263,4 +244,4 @@ const std::vector<std::string_view>& builtin_icon_names() {
     return kNames;
 }
 
-} // namespace slash::ui
+}

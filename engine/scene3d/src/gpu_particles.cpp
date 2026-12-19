@@ -25,32 +25,26 @@ namespace {
 using world::Affine3D;
 using world::GpuEmitter3D;
 
-// Meters the wind's attractor reaches from its emitter each way: past any particle's reach.
 constexpr float kWindReach = 1.0e6F;
 
-// A new number for each emitter made, in any world.
 std::uint64_t next_serial() {
     static std::atomic<std::uint64_t> serial{0};
     return ++serial;
 }
 
-// One GpuEmitter3D's state: the emitter and its particles, and the steps
-// kept. As canvas's GpuEmitter2D emitter, without sub-emitters or trails.
 struct Emitter {
     std::uint64_t serial = next_serial();
-    // The node, and what the component said when last seen.
     bool seen = false;
     bool emitting = false;
     bool one_shot = false;
     std::uint32_t amount = 1;
-    std::uint32_t restarts = 0; // one_shot restarts, which vary the seed
+    std::uint32_t restarts = 0;
     Vec3 previous_position;
     bool active = false;
     bool canceled = false;
     double time = 0.0;
     double emission_time = 0.0;
     double active_time = 0.0;
-    // The storage.
     bool storage_emitting = false;
     bool inactive = true;
     bool clear = true;
@@ -59,13 +53,10 @@ struct Emitter {
     float remainder = 0.0F;
     double phase = 0.0;
     std::uint32_t cycle = 0;
-    // Seconds since the storage started over, back to 0 every hour: the steps' time.
     double particle_time = 0.0;
-    // The steps kept are steps[start] on, the first of them step number first.
     std::vector<render::ParticleStep3D> steps;
     std::size_t start = 0;
     std::uint64_t first = 0;
-    // The particle lifetimes the steps kept after steps[start] cover.
     double covered = 0.0;
 
     [[nodiscard]] std::span<const render::ParticleStep3D> kept() const {
@@ -87,11 +78,7 @@ struct Emitter {
         covered = 0.0;
     }
 
-    // Keeps a step and as many before it as can still have made a live particle: a particle
-    // lives at most a lifetime, so a step more than a lifetime of steps before the last made none
-    // that live (with a hundredth to spare for rounding).
     void keep(const render::ParticleStep3D& step) {
-        // A step that moves nothing changes nothing.
         if (step.delta <= 0.0F && !step.clear) {
             return;
         }
@@ -110,7 +97,6 @@ struct Emitter {
             }
             drop_front();
         }
-        // Lets go of the room the steps dropped took.
         if (start > 64 && start * 2 > steps.size()) {
             steps.erase(steps.begin(), steps.begin() + static_cast<std::ptrdiff_t>(start));
             start = 0;
@@ -131,7 +117,6 @@ int fixed_fps_of(const GpuEmitter3D& settings) {
     return std::clamp(settings.fixed_rate, 0, 1000);
 }
 
-// GPUParticles3D::set_emitting.
 void set_emitting(Emitter& e, const GpuEmitter3D& settings, bool emitting, bool first) {
     if (emitting && emitting != e.emitting && !settings.use_fixed_seed && settings.one_shot &&
         !first) {
@@ -139,14 +124,12 @@ void set_emitting(Emitter& e, const GpuEmitter3D& settings, bool emitting, bool 
     }
     if (emitting && settings.one_shot) {
         if (!e.active && !e.emitting) {
-            // The last cycle ended.
             e.active = true;
             e.time = 0.0;
             e.canceled = false;
             e.emission_time = lifetime_of(settings);
             e.active_time = lifetime_of(settings) *
                             (2.0 - std::clamp(static_cast<double>(settings.burst), 0.0, 1.0));
-            // As GpuEmitter2D's: the storage starts over, so a burst always emits.
             e.restart = !first;
         } else {
             e.canceled = true;
@@ -156,7 +139,6 @@ void set_emitting(Emitter& e, const GpuEmitter3D& settings, bool emitting, bool 
     e.storage_emitting = emitting;
 }
 
-// The attractors and colliders an emitter's steps take, in the particles' space.
 struct Touching {
     std::vector<render::ParticleAttractor3D> attractors;
     std::vector<render::ParticleCollider3D> colliders;
@@ -170,7 +152,6 @@ public:
         : s_(settings), transform_(transform), velocity_(velocity), seed_(seed),
           touching_(touching) {}
 
-    // ParticlesStorage::_particles_process.
     void process(Emitter& e, double delta) const {
         const double new_phase = std::fmod(e.phase + (delta / lifetime_of(s_)), 1.0);
         if (e.clear) {
@@ -211,7 +192,6 @@ public:
         e.keep(step);
     }
 
-    // ParticlesStorage::update_particles, for a tick of seconds.
     void update(Emitter& e, double seconds) const {
         if (e.restart) {
             e.phase = 0.0;
@@ -224,14 +204,12 @@ public:
         }
         if (e.storage_emitting) {
             if (e.inactive) {
-                // Starts again from scratch.
                 e.phase = 0.0;
                 e.clear = true;
             }
             e.inactive = false;
             e.inactive_time = 0.0F;
         } else {
-            // The storage waits 1.2 lifetimes for the last particles to die.
             e.inactive_time += s_.speed_scale * static_cast<float>(seconds);
             if (e.inactive_time > lifetime_of(s_) * 1.2) {
                 e.inactive = true;
@@ -250,7 +228,6 @@ public:
         const float time_scale = std::max(s_.speed_scale, 0.0F);
         if (fixed_fps > 0) {
             const float frame_time = 1.0F / static_cast<float>(fixed_fps);
-            // Fewer than 10 ticks a second runs slower rather than stall.
             const float delta = std::clamp(static_cast<float>(seconds), 0.0F, 0.1F);
             float todo = e.remainder + (delta * time_scale);
             while (todo >= frame_time || e.clear) {
@@ -272,13 +249,10 @@ private:
     const Touching& touching_;
 };
 
-// One tick of an emitter: the node's part, which may set the component's emitting, then the
-// storage's. Returns whether a one_shot finished.
 bool tick(Emitter& e, GpuEmitter3D& settings, const Affine3D& transform, std::string_view id,
           double seconds, const Touching& touching = {}) {
     const std::uint32_t amount = amount_of(settings);
     if (!e.seen) {
-        // As a node made with these properties: emitting set last.
         e.seen = true;
         e.amount = amount;
         e.one_shot = settings.one_shot;
@@ -286,14 +260,12 @@ bool tick(Emitter& e, GpuEmitter3D& settings, const Affine3D& transform, std::st
         set_emitting(e, settings, settings.emitting, true);
     } else {
         if (amount != e.amount) {
-            // ParticlesStorage::particles_set_amount: the particles go.
             e.amount = amount;
             e.drop_all();
             e.phase = 0.0;
             e.clear = true;
         }
         if (settings.one_shot != e.one_shot) {
-            // GPUParticles3D::set_one_shot.
             e.one_shot = settings.one_shot;
             if (e.emitting && !settings.one_shot) {
                 e.restart = true;
@@ -303,7 +275,6 @@ bool tick(Emitter& e, GpuEmitter3D& settings, const Affine3D& transform, std::st
             set_emitting(e, settings, settings.emitting, false);
         }
     }
-    // NOTIFICATION_INTERNAL_PROCESS.
     bool finished = false;
     if (settings.one_shot) {
         e.time += seconds;
@@ -317,7 +288,6 @@ bool tick(Emitter& e, GpuEmitter3D& settings, const Affine3D& transform, std::st
         }
     }
     settings.emitting = e.emitting;
-    // GpuEmitter3D's velocity, from where it was the tick before.
     Vec3 velocity;
     if (seconds > 0.0) {
         const auto per_second = static_cast<float>(1.0 / seconds);
@@ -329,13 +299,11 @@ bool tick(Emitter& e, GpuEmitter3D& settings, const Affine3D& transform, std::st
     return finished;
 }
 
-// An axis-aligned box, by its corners.
 struct Box3 {
     Vec3 low;
     Vec3 high;
 };
 
-// A box in an entity's space placed by its transform.
 Box3 placed(const Affine3D& transform, Vec3 position, Vec3 size) {
     Box3 out{transform.origin, transform.origin};
     const std::array<Vec3, 3> axes{transform.x, transform.y, transform.z};
@@ -353,7 +321,6 @@ Box3 placed(const Affine3D& transform, Vec3 position, Vec3 size) {
     return out;
 }
 
-// Whether boxes intersect: boxes that only touch don't.
 bool intersects(const Box3& a, const Box3& b) {
     return a.low.x < b.high.x && b.low.x < a.high.x && a.low.y < b.high.y && b.low.y < a.high.y &&
            a.low.z < b.high.z && b.low.z < a.high.z;
@@ -367,7 +334,6 @@ float dot_of(Vec3 a, Vec3 b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
 }
 
-// Basis::get_scale: the axes' lengths, negative when the basis mirrors.
 Vec3 scale_of(const Affine3D& t) {
     const float determinant = (t.x.x * ((t.y.y * t.z.z) - (t.z.y * t.y.z))) -
                               (t.y.x * ((t.x.y * t.z.z) - (t.z.y * t.x.z))) +
@@ -381,7 +347,6 @@ Vec3 scale_of(const Affine3D& t) {
     return Vec3{length_of(t.x), length_of(t.y), length_of(t.z)} * sign;
 }
 
-// An attractor in the world, as the gpu_particles_3d system found it this tick.
 struct FoundAttractor {
     render::AttractorShape3D shape = render::AttractorShape3D::Sphere;
     Affine3D transform;
@@ -395,7 +360,6 @@ struct FoundAttractor {
     std::shared_ptr<const render::ParticleField3D> field;
 };
 
-// An attractor component's shape and settings; attractors() sets the rest.
 template <typename Attractor>
 FoundAttractor found_of(render::AttractorShape3D shape, const Attractor& attractor) {
     FoundAttractor out;
@@ -407,8 +371,6 @@ FoundAttractor found_of(render::AttractorShape3D shape, const Attractor& attract
     return out;
 }
 
-// The attractor as an emitter's steps take it (ParticlesStorage::_particles_process): in the
-// particles' space, its basis made orthonormal and its size scaled.
 render::ParticleAttractor3D for_particles(const FoundAttractor& found,
                                           const Affine3D* to_particles) {
     const Affine3D to_collider =
@@ -432,11 +394,8 @@ render::ParticleAttractor3D for_particles(const FoundAttractor& found,
     return out;
 }
 
-// The wind as an attractor of the emitter's steps: a box far bigger than any world, pushing
-// every particle in it along the wind by its speed, so the devices need nothing new.
 render::ParticleAttractor3D wind_attractor(Vec3 push, Vec3 at) {
     const float speed = std::sqrt((push.x * push.x) + (push.y * push.y) + (push.z * push.z));
-    // The box's z points against the wind, as an attractor pushes along -z.
     const Vec3 z = push * (-1.0F / speed);
     const Vec3 up = std::abs(z.y) < 0.99F ? Vec3{0.0F, 1.0F, 0.0F} : Vec3{1.0F, 0.0F, 0.0F};
     Vec3 x{(up.y * z.z) - (up.z * z.y), (up.z * z.x) - (up.x * z.z), (up.x * z.y) - (up.y * z.x)};
@@ -457,7 +416,6 @@ render::ParticleAttractor3D wind_attractor(Vec3 push, Vec3 at) {
     return out;
 }
 
-// A collider in the world, as the gpu_particles_3d system found it this tick.
 struct FoundCollider {
     render::ColliderShape3D shape = render::ColliderShape3D::Sphere;
     Affine3D transform;
@@ -469,7 +427,6 @@ struct FoundCollider {
     std::shared_ptr<const render::ParticleHeightField3D> heights;
 };
 
-// The collider as an emitter's steps take it, as for_particles places attractors.
 render::ParticleCollider3D collider_for_particles(const FoundCollider& found,
                                                   const Affine3D* to_particles) {
     const Affine3D to_collider =
@@ -485,7 +442,6 @@ render::ParticleCollider3D collider_for_particles(const FoundCollider& found,
         out.extents = {static_cast<float>(found.extents.x * scale.x),
                        static_cast<float>(found.extents.y * scale.y),
                        static_cast<float>(found.extents.z * scale.z)};
-        // SDFs take no scale that isn't uniform.
         out.scale = (scale.x + scale.y + scale.z) * 0.333333333333F;
         out.sdf = found.sdf;
         out.heights = found.heights;
@@ -493,15 +449,12 @@ render::ParticleCollider3D collider_for_particles(const FoundCollider& found,
     return out;
 }
 
-// An SDF of one cell 1 m from everything, which SDFs without a texture read (the default
-// white 3D texture).
 std::shared_ptr<const render::ParticleSdf3D> far_sdf() {
     static const auto kFar = std::make_shared<const render::ParticleSdf3D>(
         render::ParticleSdf3D{.width = 1, .height = 1, .depth = 1, .distances = {0x3C00}});
     return kFar;
 }
 
-// A field of one white texel, which vector fields without a texture read.
 std::shared_ptr<const render::ParticleField3D> white_field() {
     static const auto kWhite =
         std::make_shared<const render::ParticleField3D>(render::ParticleField3D{
@@ -509,8 +462,6 @@ std::shared_ptr<const render::ParticleField3D> white_field() {
     return kWhite;
 }
 
-// What an entity's emitter is kept under: its ID, which outlives the entity handles that restoring
-// a copy of the world (a failed command, a dry run, undo) hands out anew.
 std::string key_of(const world::World& world, entt::entity entity) {
     const std::string_view id = world.id_of(entity);
     return id.empty() ? "#" + std::to_string(entt::to_integral(entity)) : std::string(id);
@@ -521,31 +472,25 @@ struct GpuParticleSystem3D {
     ImageLoader images;
     SdfLoader sdfs;
     ModelLoader models;
-    // Each SDF's distances by texture and slices, made again when the texture changes.
     struct Sdf {
         std::shared_ptr<const render::Gray16> texture;
         std::shared_ptr<const render::ParticleSdf3D> sdf;
     };
     std::map<std::tuple<std::string, int, int>, Sdf> sdf_cache;
     std::set<std::tuple<std::string, int, int>> sdf_warned;
-    // Each height field's heights by entity ID, with what they were drawn for.
     struct Heights {
         Affine3D transform;
         world::ParticleColliderHeight3D settings;
         std::shared_ptr<const render::ParticleHeightField3D> heights;
     };
     std::map<std::string, Heights, std::less<>> height_fields;
-    // Each vector field's texels by texture and slices, made again when the image changes.
     struct Field {
         std::shared_ptr<const render::Image> image;
         std::shared_ptr<const render::ParticleField3D> field;
     };
     std::map<std::tuple<std::string, int, int>, Field> fields;
-    // The textures that couldn't be used, warned about once.
     std::set<std::tuple<std::string, int, int>> warned;
 
-    // A vector field's texels: its texture cut into slices, or white without one or when it
-    // can't be read or cut.
     std::shared_ptr<const render::ParticleField3D>
     field_of(const world::ParticleFlowField3D& attractor) {
         if (attractor.texture.empty()) {
@@ -582,7 +527,6 @@ struct GpuParticleSystem3D {
         return made;
     }
 
-    // Every attractor visible in the tree, in the order entities are stored.
     std::vector<FoundAttractor> attractors(const world::World& world, const world::Tree3D& tree) {
         std::vector<FoundAttractor> found;
         const auto& ecs = world.ecs();
@@ -616,8 +560,6 @@ struct GpuParticleSystem3D {
         return found;
     }
 
-    // An SDF's distances: its texture cut into slices, or 1 everywhere without one or when it
-    // can't be read or cut.
     std::shared_ptr<const render::ParticleSdf3D>
     sdf_of(const world::ParticleColliderSdf3D& collider) {
         if (collider.texture.empty()) {
@@ -654,9 +596,6 @@ struct GpuParticleSystem3D {
         return made;
     }
 
-    // Steps each height field with follow_camera_enabled after the current Camera3D by the
-    // length of its x and z axes, as ParticleColliderHeight3D's internal process
-    // does; whether any moved.
     static bool follow_camera(world::World& world) {
         auto& ecs = world.ecs();
         bool moved = false;
@@ -682,7 +621,6 @@ struct GpuParticleSystem3D {
             const float z_len = length_of(global.z);
             Vec3 origin = global.origin;
             const auto step = [&](Vec3 axis, float len) {
-                // A step too small to reach the camera soon stays put.
                 constexpr int kMostSteps = 65536;
                 if (!(len > 0.0F) || !(std::abs(dot_of(axis, eye - origin)) / len < kMostSteps)) {
                     return;
@@ -699,7 +637,6 @@ struct GpuParticleSystem3D {
             if (origin == global.origin) {
                 continue;
             }
-            // Moved in its parent's space by as much as it moved in the world.
             Vec3 by = origin - global.origin;
             if (const entt::entity parent = tree.transform_parent(entity); parent != entt::null) {
                 const Affine3D inverse = tree.global(parent).inverse();
@@ -712,8 +649,6 @@ struct GpuParticleSystem3D {
         return moved;
     }
 
-    // A height field's heights, drawn again when it moved (or every tick with update_mode
-    // "always") or its settings changed.
     std::shared_ptr<const render::ParticleHeightField3D>
     heights_of(const world::World& world, const world::Tree3D& tree, entt::entity entity,
                const world::ParticleColliderHeight3D& settings, const Affine3D& transform) {
@@ -738,7 +673,6 @@ struct GpuParticleSystem3D {
         return drawn;
     }
 
-    // Every collider visible in the tree, in the order entities are stored.
     std::vector<FoundCollider> colliders(const world::World& world, const world::Tree3D& tree) {
         std::vector<FoundCollider> found;
         const auto& ecs = world.ecs();
@@ -816,8 +750,6 @@ struct GpuParticleSystem3D {
         for (const entt::entity entity : ecs.view<GpuEmitter3D>()) {
             auto& component = ecs.get<GpuEmitter3D>(entity);
             const Affine3D transform = tree.global(entity);
-            // The attractors whose bounds touch its visibility box and whose layer_filter shares a
-            // bit with its layers; at most 32, and 7 fields.
             paired.attractors.clear();
             paired.colliders.clear();
             const auto* simulation = ecs.try_get<world::ParticleSimulation3D>(entity);
@@ -844,7 +776,6 @@ struct GpuParticleSystem3D {
                 paired.attractors.push_back(
                     for_particles(attractor, component.local_space ? &to_particles : nullptr));
             }
-            // The wind where the emitter is, with its wind_influence, in the particles' space.
             if (component.wind_influence > 0.0F && !wind.empty() &&
                 paired.attractors.size() < render::kMaxParticleAttractors3D) {
                 Vec3 push = wind.at(transform.origin, wind_time) * component.wind_influence;
@@ -857,8 +788,6 @@ struct GpuParticleSystem3D {
                     paired.attractors.push_back(wind_attractor(push, at));
                 }
             }
-            // The colliders, paired the same way; at most 32, SDFs sharing the vector fields'
-            // 7 textures, and the first height field.
             bool height_field = false;
             for (const FoundCollider& collider : found_colliders) {
                 if (paired.colliders.size() >= render::kMaxParticleColliders3D) {
@@ -889,7 +818,6 @@ struct GpuParticleSystem3D {
         }
     }
 
-    // The steps kept to replay; the particles themselves are on the device.
     [[nodiscard]] world::MemoryPart memory() const {
         world::MemoryPart part{"gpu_particles_3d", 0, {}, {}};
         std::uint64_t amount = 0;
@@ -920,7 +848,7 @@ struct GpuParticleSystem3D {
     }
 };
 
-} // namespace
+}
 
 render::ParticleTransform particle_transform(const Affine3D& affine) {
     return {static_cast<float>(affine.x.x),      static_cast<float>(affine.x.y),
@@ -938,8 +866,6 @@ Result<render::ParticleField3D> particle_field(const render::Image& image, int s
     }
     const auto across = static_cast<std::uint32_t>(slices_horizontal);
     const auto down = static_cast<std::uint32_t>(slices_vertical);
-    // ResourceImporterLayeredTexture: each slice is the image's size over the slices, rounded
-    // down, cut left to right, then top to bottom.
     render::ParticleField3D field;
     field.width = image.width / across;
     field.height = image.height / down;
@@ -1042,7 +968,6 @@ void add_gpu_particles_system(world::World& world, ImageLoader images, SdfLoader
                    "ParticleColliderSphere3D", "ParticleColliderBox3D", "ParticleColliderSdf3D",
                    "ParticleColliderHeight3D", "Camera3D", "Model3D", "BlockMap3D", "Terrain3D",
                    "WindSource3D", "csg"},
-         // Height fields that follow the camera move.
          .writes = {"GpuEmitter3D", "Transform3D", "assets"}});
 }
 
@@ -1102,7 +1027,6 @@ std::vector<render::Particle3D> run_steps_3d(std::uint32_t amount,
     if (steps.empty()) {
         return particles;
     }
-    // The first step kept starts the system over, as a renderer's new system does.
     std::vector<render::ParticleStep3D> run(steps.begin(), steps.end());
     run.front().clear = true;
     render::process_particles_3d(particles, process, run);
@@ -1172,7 +1096,6 @@ simulate_gpu(const GpuEmitter3D& settings, const Affine3D& transform,
     for (std::int64_t i = 0; i < ticks; ++i) {
         const std::uint64_t before = e.first + e.kept().size();
         tick(e, copy, transform, id, step, touching);
-        // Runs the steps this tick made as they come, so none drop before they run.
         const std::uint64_t after = e.first + e.kept().size();
         if (e.amount != particles.size()) {
             particles.assign(e.amount, render::Particle3D{});
@@ -1190,4 +1113,4 @@ simulate_gpu(const GpuEmitter3D& settings, const Affine3D& transform,
                              e.kept().back().system_phase);
 }
 
-} // namespace slash::scene3d
+}

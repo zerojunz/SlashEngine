@@ -57,7 +57,7 @@ TEST_CASE("a task no thread has taken runs on the thread that waits for it") {
     const jobs::TaskId queued = pool.add_task([&] { ran_on = pool.thread_index(); });
     CHECK_FALSE(pool.is_task_completed(queued));
     pool.wait_for_task_completion(queued);
-    CHECK(ran_on == 0); // this thread, not the pool's busy worker
+    CHECK(ran_on == 0);
     release = true;
     pool.wait_for_task_completion(blocker);
 }
@@ -105,7 +105,6 @@ TEST_CASE("parallel_for nests and numbers the threads running it") {
     CHECK(std::accumulate(seen.begin(), seen.end(), 0, [](int sum, const std::atomic<int>& n) {
               return sum + n.load();
           }) == 800);
-    // A thread outside the pool is number 0.
     CHECK(pool.thread_index() == 0);
 }
 
@@ -123,7 +122,6 @@ TEST_CASE("threading.max_threads sets the shared pool's threads") {
     CHECK(jobs::parse_max_threads(json::parse(R"({"max_threads": 4})").value()) == 4);
     CHECK(jobs::parse_max_threads(json::Object{}) == -1);
 
-    // Once the shared pool runs, only its own count takes.
     const int running = jobs::shared().thread_count();
     CHECK(jobs::configure(running));
     CHECK_FALSE(jobs::configure(running == 0 ? 1 : 0));

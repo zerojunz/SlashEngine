@@ -59,7 +59,7 @@ struct Engine {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("outline_cpp reads declarations, macros, calls and comments without compiling") {
     const command::CppOutline outline = command::outline_cpp(R"cpp(// The player.
@@ -149,7 +149,6 @@ SLASH_GAME_MODULE(game) {
     CHECK(move->signature == "void move(slash::world::World& world, double)");
     CHECK(std::ranges::binary_search(move->body_identifiers, "event"));
 
-    // Members keep their class; one defined outside it is named with it.
     const command::CppSymbol* jump = symbol(outline, "jump");
     REQUIRE(jump != nullptr);
     CHECK_FALSE(jump->definition);
@@ -161,12 +160,10 @@ SLASH_GAME_MODULE(game) {
     const command::CppSymbol* player = symbol(outline, "Player");
     CHECK(player->kind == "class");
     CHECK(player->signature == "class Player : public Base");
-    // Data members keep their access and initializer.
     REQUIRE(player->fields.size() == 1);
     CHECK(player->fields[0].declaration == "int speed_ = 0");
     CHECK(player->fields[0].access == "private");
     CHECK(symbol(outline, "Player::jump")->definition);
-    // A constructor's signature leaves out its member initializers.
     const auto constructor = std::ranges::find_if(outline.symbols, [](const auto& item) {
         return item.name == "Player" && item.kind == "function";
     });
@@ -176,7 +173,7 @@ SLASH_GAME_MODULE(game) {
     CHECK(symbol(outline, "twice")->signature == "template <typename T> T twice(T value)");
     CHECK(symbol(outline, "c_function") != nullptr);
     CHECK(symbol(outline, "kLambda") == nullptr);
-    CHECK(symbol(outline, "x") == nullptr); // in the #define
+    CHECK(symbol(outline, "x") == nullptr);
     REQUIRE(outline.defines.size() == 1);
     CHECK(outline.defines[0].name == "HELPER");
     CHECK(outline.defines[0].params == "(x)");
@@ -297,7 +294,6 @@ void Player::jump() {}
     options.project_root = root;
     Engine engine(options);
 
-    // Every part, systems aside, which also hold the engine's own.
     const json::Value map = engine.ok("project.map", R"({"sections": ["scenes", "prefabs",
         "sources", "components", "events", "actions"]})");
     CHECK(map == parse(R"({
@@ -331,7 +327,6 @@ void Player::jump() {}
             "src/player.hpp": {"functions": {"Player::jump": 9, "move_player": 5}, "lines": 12,
                                "types": {"Player": 7}}}})"));
 
-    // The game's systems are listed where their functions are, even before the code is built.
     json::Value systems = engine.ok("project.map", R"({"find": "e", "sections": ["systems"]})");
     CHECK(systems == parse(R"({"project": {"main_scene": "scenes/main.scene.json", "name": "Coins",
         "sources": ["src"]}, "systems": [
@@ -343,11 +338,9 @@ void Player::jump() {}
     systems = engine.ok("project.map", R"({"find": "collect", "sections": ["systems"]})");
     CHECK(*systems.find("systems") == parse(R"([{"components": ["Wallet"], "doc": "Collects coins.",
         "name": "collect", "priority": 20, "source": "src/game.cpp:10"}])"));
-    // Without a filter the engine's systems come too, in the order they run, by name and priority.
     const json::Value all = engine.ok("project.map", R"({"sections": ["systems"]})");
     CHECK(all.find("systems")->size() > 2);
 
-    // What uses a file: the prefab that draws it, and what it touches.
     CHECK(engine.ok("project.map", R"({"paths": ["art/coin.png"]})") == parse(R"({
         "components": {"Sprite2D": {"prefabs": ["prefabs/coin.prefab.json"]},
                        "Transform2D": {"prefabs": ["prefabs/coin.prefab.json"]}},
@@ -355,7 +348,6 @@ void Player::jump() {}
                                                  "uses": ["art/coin.png"]}},
         "project": {"main_scene": "scenes/main.scene.json", "name": "Coins", "sources": ["src"]}})"));
 
-    // Where a name is: each list keeps only what matches.
     const json::Value coin = engine.ok("project.map", R"({"find": "Coin_Coll"})");
     CHECK(*coin.find("events") == parse(R"({"coin_collected": {"emitted": ["src/game.cpp:13"],
         "read": ["src/player.cpp:10"]}})"));

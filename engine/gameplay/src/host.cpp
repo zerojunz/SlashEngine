@@ -35,7 +35,6 @@ json::Value names_json(const std::vector<std::string>& names) {
     return out;
 }
 
-// Whether the code changed a type's fields, or what one holds.
 bool same_fields(const std::vector<std::string>& before, const json::Value& defaults_before,
                  const world::ComponentType& after) {
     if (!std::ranges::equal(before, after.fields())) {
@@ -59,7 +58,7 @@ std::string random_name() {
     return text.data();
 }
 
-} // namespace
+}
 
 std::string library_path(std::string_view project_root) {
     if (project_root.empty() || project_root == ".") {
@@ -102,7 +101,6 @@ Load Host::attach(world::World& world) {
                  "a gameplay host's world must use the host's component types");
     worlds_.push_back(&world);
     if (worlds_.size() > 1) {
-        // The code is in already: the world only needs its systems.
         for (const world::GameModule::SystemEntry& system : systems_) {
             world.add_system(system.name, system.run, system.options);
         }
@@ -198,8 +196,6 @@ Load Host::load_library() {
     if (!bytes) {
         return fail(bytes.error().message);
     }
-    // A copy under a name of its own: loaders hand back the library they already hold for a path,
-    // and the next build may write the file while this one is loaded.
     const std::size_t slash = library_.find_last_of("/\\");
     const std::string folder =
         (slash == std::string::npos ? std::string() : library_.substr(0, slash + 1)) + "loaded";
@@ -209,8 +205,6 @@ Load Host::load_library() {
     if (auto made = platform::create_directories(folder); !made) {
         return fail(made.error().message);
     }
-    // Copies left from before: Windows won't remove a library while it is loaded, so each is
-    // removed once no program holds it.
     if (auto old = platform::list_files(folder, [](std::string_view) { return false; })) {
         for (const std::string& name : old.value()) {
             std::string path = folder;
@@ -238,8 +232,6 @@ Load Host::load_library() {
         library.unload();
         return fail("the gameplay library has no SLASH_GAME_MODULE function");
     }
-    // On Windows, the engine's functions are bound now (cmake/gameplay/delay_load.cpp), so a
-    // library calling one this program doesn't export is refused before any of its code runs.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
     const auto bind = reinterpret_cast<const char* (*)()>(library.symbol("slash_game_bind"));
     if (bind != nullptr) {
@@ -263,7 +255,6 @@ Load Host::load_library() {
     }
     Load load;
     {
-        // The module holds functions from the library, so it goes before the library might.
         world::GameModule module;
         entry(module);
         load = install(module, platform::image_of(reinterpret_cast<const void*>(entry)));
@@ -292,7 +283,6 @@ Load Host::install(world::GameModule& module, const void* image) {
         });
     };
 
-    // Check everything first, so code that can't go in changes nothing.
     if (!module.errors().empty()) {
         load.error = module.errors().front();
         if (module.errors().size() > 1) {
@@ -320,7 +310,6 @@ Load Host::install(world::GameModule& module, const void* image) {
         }
     }
 
-    // What the old types hold, world by world and entity by entity.
     struct Kept {
         world::World* world;
         entt::entity entity;
@@ -338,7 +327,6 @@ Load Host::install(world::GameModule& module, const void* image) {
         const world::ComponentType* type = components_->find(name);
         old_types[name] = {{type->fields().begin(), type->fields().end()}, type->defaults()};
     }
-    // The old code's types go, and the stand-ins the new code's types replace.
     std::vector<std::string> replaced = types_;
     for (const std::string& name : stand_ins_) {
         if (staged.find(name) != nullptr) {
@@ -362,8 +350,6 @@ Load Host::install(world::GameModule& module, const void* image) {
             }
         }
         std::vector<entt::id_type> ids = type_pools;
-        // The old code may have kept components of types it never registered. Those can't be
-        // kept, but their storage, which runs the old code, must go with it.
         if (image_ != nullptr) {
             for (const auto [id, pool] : ecs.storage()) {
                 if (platform::image_of(&pool.info()) == image_ &&
@@ -379,7 +365,6 @@ Load Host::install(world::GameModule& module, const void* image) {
         pools.emplace_back(world, std::move(ids));
     }
 
-    // Swap the code.
     for (auto& [world, ids] : pools) {
         for (const world::GameModule::SystemEntry& system : systems_) {
             world->remove_system(system.name);
@@ -407,7 +392,6 @@ Load Host::install(world::GameModule& module, const void* image) {
     }
     image_ = image;
 
-    // Put back each value the new types still take.
     for (Kept& entry : kept) {
         const world::ComponentType* type = components_->find(entry.type);
         if (type == nullptr) {
@@ -459,4 +443,4 @@ Load Host::install(world::GameModule& module, const void* image) {
     return load;
 }
 
-} // namespace slash::gameplay
+}

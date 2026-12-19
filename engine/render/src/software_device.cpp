@@ -1,9 +1,3 @@
-// The software device: draws frames on the CPU into render-target textures, as the GPU device's
-// shaders would, with their CPU twins (run_program, shade, shade_mesh, distance_field_coverage
-// and sample_image). Triangles are rasterized as GPUs do: vertices snapped to 1/256 of a pixel,
-// pixels covered at their centers by the top-left rule, and attributes interpolated linearly (or,
-// for meshes, perspective-correct, after clipping to the near and far planes), so edges fall on
-// the same pixels as on a GPU.
 
 #include "checks.hpp"
 #include "compositor.hpp"
@@ -61,7 +55,6 @@ using detail::check_pixels;
 using detail::check_texture_desc;
 using detail::check_vertices;
 
-// Vertex positions snap to this many steps per pixel, as GPUs' 8 bits of subpixel precision.
 constexpr std::int64_t kSubpixel = 256;
 
 using Float4 = std::array<float, 4>;
@@ -69,14 +62,11 @@ using Float4 = std::array<float, 4>;
 struct Texture {
     TextureDesc desc;
     Image image;
-    std::vector<detail::CubeImage> cubes; // a reflection atlas's, which has no image
-    detail::FloatImage floats;            // a half-float texture's texels, beside image's bytes
-    // When its texels were last written, counting every texture's writes: what a path-traced
-    // still sees changes with it.
+    std::vector<detail::CubeImage> cubes;
+    detail::FloatImage floats;
     std::uint64_t written = 0;
 };
 
-// A run of draws with the same texture and material, as the GPU device batches them.
 struct Batch {
     TextureId texture = TextureId::None;
     Material material;
@@ -84,17 +74,12 @@ struct Batch {
     std::size_t count = 0;
 };
 
-// A vertex on the target: where it lands in 1/256 pixels, and what the shader reads from it.
 struct ScreenVertex {
     std::int64_t x = 0;
     std::int64_t y = 0;
-    // u, v, r, g, b, a, then the position lights are placed by.
     std::array<double, 8> varying{};
 };
 
-// A mesh on the CPU: its vertices, every three indices a triangle (its own, then its LODs', where
-// ranges says), and the box around it. Once update_mesh moves its vertices, previous holds them
-// as the last frame with TAA that drew the mesh saw them, until another such frame draws it.
 struct SoftwareMesh {
     std::vector<Vertex3D> vertices;
     std::vector<std::uint32_t> indices;
@@ -103,32 +88,21 @@ struct SoftwareMesh {
     std::vector<Vertex3D> previous;
     bool moved = false;
 
-    // The triangles a draw of lod draws.
     [[nodiscard]] std::span<const std::uint32_t> triangles(std::uint32_t lod) const {
         const detail::IndexRange range = ranges.at(lod);
         return std::span(indices).subspan(range.first, range.count);
     }
 };
 
-// A mesh corner in clip space, with what the fragment stage reads from it: world position,
-// normal, tangent, binormal, texture coordinate, color and lightmap coordinate (the first 20,
-// which shading reads), then where it is in clip space without TAA's jitter and where it was in
-// the frame before, which TAA's prepass reads, then its place on the mesh, which alpha hash reads.
 struct ClipVertex {
     Float4 clip{};
     std::array<float, 31> varying{};
 };
-// Where TAA's prepass values start in ClipVertex::varying.
 constexpr std::size_t kMotionVaryings = 20;
-// And where the place on the mesh starts.
 constexpr std::size_t kObjectVaryings = 28;
 
-// The 3D corners are clipped to x and y within this many times w, where GPUs would use their
-// guard band, so that every corner lands near enough the target for edge() not to overflow.
 constexpr float kGuardBand = 256.0F;
 
-// A vertex as the vertex stage leaves it: a game's vertex() may move it and change its texture
-// coordinate and color.
 struct ShadedVertex {
     float x = 0.0F;
     float y = 0.0F;
@@ -137,23 +111,19 @@ struct ShadedVertex {
     std::array<double, 4> color{};
 };
 
-// A game's shader on the CPU.
 struct SoftwareShader {
     ShaderType type = ShaderType::Canvas;
     std::optional<ShaderVm> vertex;
-    ShaderVm fragment;             // a spatial shader's gives a mesh's surface (cpu_spatial)
-    std::optional<ShaderVm> light; // a spatial shader's light(), if it has one
+    ShaderVm fragment;
+    std::optional<ShaderVm> light;
     bool normal_used = false;
     bool specular_used = false;
 };
 
-// The signed doubled area of a, b, p, positive when p is right of a to b on a y-down target.
 std::int64_t edge(const ScreenVertex& a, const ScreenVertex& b, std::int64_t px, std::int64_t py) {
     return ((b.x - a.x) * (py - a.y)) - ((b.y - a.y) * (px - a.x));
 }
 
-// Whether an edge of a triangle with positive area is a top or left edge, whose pixel centers
-// count as inside.
 bool top_left(const ScreenVertex& a, const ScreenVertex& b) {
     const std::int64_t dy = b.y - a.y;
     return dy < 0 || (dy == 0 && b.x > a.x);
@@ -167,9 +137,6 @@ std::uint8_t to_byte(float value) {
     return static_cast<std::uint8_t>(std::lround(clamp01(value) * 255.0F));
 }
 
-// Where a frame's sky and meshes draw: the frame's target, in bytes, or for the clustered renderer
-// the world's texture of half floats, which keeps colors past 1 and below 0 as the GPU devices'
-// does.
 struct WorldTarget {
     Image* bytes = nullptr;
     detail::HdrImage* hdr = nullptr;
@@ -189,7 +156,6 @@ struct WorldTarget {
         }
         return color;
     }
-    // Rounded to bytes, or to half floats, as a GPU writes them.
     void store(std::size_t pixel, const Float4& color) const {
         for (std::size_t i = 0; i < 4; ++i) {
             if (bytes != nullptr) {
@@ -201,17 +167,12 @@ struct WorldTarget {
     }
 };
 
-// A target's frame before, which SSR reflects: at SSR's size, the camera it was seen from, and
-// whether it holds one yet.
 struct SsrHistory {
     detail::SsrImage image;
     detail::SsrCamera camera;
     bool primed = false;
 };
 
-// A target's frames before for TAA: how many it drew with TAA, which picks the next jitter, the
-// last one's camera without its jitter, its result and its motion vectors, and whether it holds
-// one yet.
 struct TaaHistory {
     std::uint64_t frames = 0;
     Mat4 view_projection{};
@@ -220,44 +181,30 @@ struct TaaHistory {
     bool primed = false;
 };
 
-// A target's frames before for FSR 2 or FSR 3: what the passes keep, the clock that picks the
-// next jitter, the last frame's camera without its jitter and its jitter (which FSR 3 reads), and
-// the sizes they were drawn at.
 struct Fsr2State {
     detail::Fsr2History history;
     detail::Fsr3History history3;
     detail::Fsr2Clock clock;
     Mat4 view_projection{};
     std::array<float, 2> jitter{};
-    std::array<std::uint32_t, 4> sizes{}; // the render size, then the display size
+    std::array<std::uint32_t, 4> sizes{};
     bool fsr3 = false;
-    // The game's temporal upscaler named added, made as temporal, which runs in place of FSR 2,
-    // and what it wrote last.
     std::string added;
     std::unique_ptr<TemporalUpscaler> temporal;
     std::vector<float> output;
 };
 
-// A target's volumetric fog: its clock and the last frame's density, which the next reprojects.
 struct FogState {
     detail::FogClock clock;
     std::vector<Float4> density;
 };
 
-// A target's path-traced frames: what their paths saw (path_scene_key and the textures'
-// writes), how many samples each pixel has summed, and the sums.
 struct PathState {
     std::uint64_t key = 0;
     std::uint32_t samples = 0;
     std::vector<float> sums;
 };
 
-// A target's frames for frame generation: how many it has drawn since it began keeping them, the
-// last one's prepare pass (made from its prepass, or from its camera alone when it drew no
-// meshes with frame generation), its camera, the frame the last generated frame was made from and
-// what the passes keep.
-// A target's camera in the frame before, for motion blur: where the sky was, and where meshes were
-// when nothing else (TAA, FSR 2, frame generation) keeps it.
 struct MotionBlurState {
     Mat4 view_projection{};
     bool primed = false;
@@ -266,14 +213,11 @@ struct MotionBlurState {
 struct FrameGenerationState {
     std::uint64_t frames = 0;
     detail::FramePrepared prepared;
-    bool prepared_now = false; // set by draw_meshes for the frame being drawn
+    bool prepared_now = false;
     Mat4 view_projection{};
     bool primed = false;
     std::uint64_t generated_from = 0;
     detail::FrameGenerationHistory history;
-    // For the game's frame generator (RenderDevice::generate_frames): the one made (added names
-    // it), and the last frame's depth and motion vectors at the render size (kept_width x
-    // kept_height; empty for a frame that drew no meshes for it), with its camera.
     std::string added;
     std::unique_ptr<FrameGenerator> generator;
     std::uint32_t kept_width = 0;
@@ -285,8 +229,6 @@ struct FrameGenerationState {
     Mat4 camera = detail::kNoCamera;
 };
 
-// A target's game denoiser (denoiser.hpp): the one made (added names it), the size its history is
-// at, and whether a failure of it was logged.
 struct DenoiserState {
     std::string added;
     std::unique_ptr<Denoiser> denoiser;
@@ -295,8 +237,6 @@ struct DenoiserState {
     bool failed = false;
 };
 
-// A ray-traced pass's values for a game's denoiser: channels of them a pixel, from first of the
-// stride a pixel holds.
 struct NoisyPass {
     std::vector<float>* values = nullptr;
     std::size_t stride = 0;
@@ -304,16 +244,12 @@ struct NoisyPass {
     std::size_t channels = 0;
 };
 
-// A frame's camera with FSR 2, for draw_meshes: its jitter, the camera the frame before was seen
-// from without its jitter, and where the prepass's motion vectors go.
 struct Fsr2Camera {
     std::array<float, 2> jitter{};
     Mat4 previous{};
     std::vector<float>* velocity = nullptr;
 };
 
-// The GPU device's blend states (gpu_device.cpp), on a straight-alpha source color clamped to 0
-// to 1 and the target's color.
 Float4 blend(BlendMode mode, const Float4& src, const Float4& dst) {
     Float4 out{};
     const float sa = src[3];
@@ -359,7 +295,6 @@ public:
 
     [[nodiscard]] Backend backend() const override { return Backend::Software; }
 
-    // It samples RGBA8 and half floats, and decodes compressed texels as a GPU would.
     [[nodiscard]] bool supports(TextureFormat format) const override {
         return format == TextureFormat::Rgba8 || format == TextureFormat::Rgba16F;
     }
@@ -410,12 +345,11 @@ public:
         keep_floats(it->second, texels);
         it->second.written = ++writes_;
         if (radiance_key_ && radiance_key_->texture == texture) {
-            radiance_key_.reset(); // drawn from the old texels
+            radiance_key_.reset();
         }
         return {};
     }
 
-    // A half-float texture keeps its texels as floats too, which its lightmaps are sampled from.
     static void keep_floats(Texture& texture, std::span<const std::uint8_t> texels) {
         if (texture.desc.format != TextureFormat::Rgba16F) {
             return;
@@ -425,7 +359,7 @@ public:
         floats.height = texture.desc.height;
         floats.rgba.assign(std::size_t{floats.width} * floats.height * 4, 0.0F);
         if (texels.size() != floats.rgba.size() * 2) {
-            return; // made empty: transparent black
+            return;
         }
         for (std::size_t i = 0; i < floats.rgba.size(); ++i) {
             floats.rgba[i] = half_to_float(
@@ -438,7 +372,6 @@ public:
         if (it == textures_.end()) {
             return;
         }
-        // The frame being built may still draw with it, so it goes once the frame is drawn.
         if (in_frame_) {
             retired_[texture] = std::move(it->second);
         }
@@ -528,7 +461,6 @@ public:
             !made) {
             return made;
         }
-        // As the GPU device, each draw of particles is a draw of its own.
         break_batch_ = true;
         auto drawn = draw(texture, particle_vertices_, material);
         break_batch_ = true;
@@ -611,7 +543,6 @@ public:
         if (it == meshes_.end()) {
             return;
         }
-        // The frame being built may draw it still.
         if (in_frame_) {
             retired_meshes_[mesh] = std::move(it->second);
         }
@@ -673,7 +604,6 @@ public:
                 return make_error(ErrorCode::InvalidArgument,
                                   "a capture frame draws into its atlas; its target is None");
             }
-            // A capture draws the world alone: no SSAO, SSR, probes or post passes.
             frame_ = frame;
             Scene3D& scene = *frame_.scene;
             scene.method = RenderMethod::ForwardPlus;
@@ -704,8 +634,6 @@ public:
             !checked) {
             return checked.error();
         }
-        // The frames before are kept only while the target's frames draw SSR (not traced), or
-        // TAA.
         if (!frame.scene || !detail::uses_ssr(*frame.scene) ||
             detail::ray_reflection(*frame.scene)) {
             forget_ssr_history(frame.target);
@@ -713,11 +641,9 @@ public:
         if (!frame.scene || !detail::uses_taa(*frame.scene)) {
             forget_taa_history(frame.target);
         }
-        // A target's SDFGI is kept while its frames have it; a probe's capture leaves it be.
         if (!frame.scene || (!frame.scene->sdfgi.enabled && !frame.scene->capture)) {
             forget(sdfgi_states_, frame.target);
         }
-        // A target's reservoirs are kept while its frames light with them.
         if (!frame.scene || (!frame.scene->ray_tracing.many_lights && !frame.scene->capture)) {
             forget(restir_states_, frame.target);
         }
@@ -835,15 +761,10 @@ public:
                       target.pixels.begin() + static_cast<std::ptrdiff_t>(i));
         }
         if (frame_.scene && frame_.scene->path_trace) {
-            // Paths traced through the sky and meshes give linear colors, which the clustered
-            // renderer's post passes draw over the target.
             const detail::HdrImage world =
                 path_trace(*frame_.scene, frame_.target, target.width, target.height);
             forward_post(frame_.scene->post, world, target);
         } else if (frame_.scene && frame_.scene->method == RenderMethod::ForwardPlus) {
-            // The sky and meshes draw linear colors into a texture of half floats cleared to the
-            // clear color, and the clustered renderer's post passes draw that over the target. With
-            // FSR 2 they draw at the render size, and FSR 2 upscales them to the target's.
             const Scene3D& scene = *frame_.scene;
             const bool fsr2 = detail::uses_fsr2(scene);
             const std::array<std::uint32_t, 2> size =
@@ -872,7 +793,6 @@ public:
                                                          : fsr2_state->view_projection,
                                          .velocity = &velocity};
             }
-            // The sky is seen through TAA's jitter or FSR 2's, as the meshes.
             std::array<float, 2> sky_jitter = fsr2_camera.jitter;
             if (detail::uses_taa(scene) && !mesh_draws_.empty()) {
                 sky_jitter = detail::taa_jitter(taa_history(frame_.target, size[0], size[1]).frames,
@@ -884,14 +804,12 @@ public:
                                     fsr2_state != nullptr ? &fsr2_camera : nullptr);
             } else {
                 if (detail::uses_taa(scene)) {
-                    // TAA blends frames that draw meshes; one without starts it again.
                     for (auto& [id, history] : taa_histories_) {
                         if (id == frame_.target) {
                             history.primed = false;
                         }
                     }
                 }
-                // The effects over the sky alone, at every point in turn.
                 const std::vector<float> cleared(std::size_t{size[0]} * size[1], 0.0F);
                 for (const EffectCallback point :
                      {EffectCallback::PreOpaque, EffectCallback::PostOpaque,
@@ -902,7 +820,6 @@ public:
             }
             depth.resize(std::size_t{size[0]} * size[1], 0.0F);
             if (fsr2_state != nullptr) {
-                // A frame with no meshes is all sky.
                 velocity.resize(std::size_t{size[0]} * size[1] * 2, detail::kInvalidMotion);
                 world = upscale_fsr2(scene, *fsr2_state, fsr2_camera, world, depth, velocity,
                                      target.width, target.height);
@@ -918,8 +835,6 @@ public:
             }
             forward_post(scene.post, world, target);
         } else if (frame_.scene && detail::post_processes(frame_.scene->post)) {
-            // The sky and meshes draw untonemapped over a copy of the cleared target, and the
-            // post passes draw that over the target.
             Image world = target;
             draw_sky(*frame_.scene, {.bytes = &world, .hdr = nullptr});
             if (!mesh_draws_.empty()) {
@@ -940,7 +855,6 @@ public:
                        target);
         }
         count_frame(target);
-        // A frame with TAA, FSR 2 or frame generation saw its meshes' vertices as they are now.
         if (frame_.scene && detail::uses_motion_vectors(*frame_.scene)) {
             for (const detail::MeshDraw& draw : mesh_draws_) {
                 if (const auto found = meshes_.find(draw.mesh); found != meshes_.end()) {
@@ -983,7 +897,6 @@ public:
         if (state.prepared.width == 0) {
             state.prepared = still_frame(shown.width, shown.height, nullptr, nullptr);
         }
-        // Frames are generated between two the target drew one after the other.
         const bool reset = state.frames == 0 || state.generated_from + 1 != state.frames;
         detail::run_frame_generation(shown.pixels, shown.width, shown.height, state.prepared, reset,
                                      state.history, made.image.pixels);
@@ -1122,14 +1035,12 @@ public:
         Stats stats = stats_;
         stats.textures = static_cast<std::uint32_t>(textures_.size());
         for (const auto& [id, texture] : textures_) {
-            // Compressed texels are kept decoded.
             stats.texture_bytes += texture.image.pixels.size();
         }
         return stats;
     }
 
 private:
-    // A texture as the shader binds it: None, or one gone, is white.
     struct Bound {
         const Image* image = nullptr;
         Filter filter = Filter::Linear;
@@ -1143,7 +1054,6 @@ private:
         }
     };
 
-    // The state kept for a target, made empty when it has none.
     template <class States>
     static auto& state_for(States& states, TextureId target) {
         for (auto& [id, state] : states) {
@@ -1159,7 +1069,6 @@ private:
         std::erase_if(states, [&](const auto& entry) { return entry.first == target; });
     }
 
-    // The textures of a shader's slots, the binding clamped to the last one used.
     template <std::size_t N>
     static ShaderVm::Textures textures_over(const std::array<Bound, N>* slots, std::size_t last) {
         const auto slot = [slots, last](std::uint32_t binding) -> const Bound& {
@@ -1194,7 +1103,6 @@ private:
             }};
     }
 
-    // A half-float world of this size, cleared to the frame's color.
     [[nodiscard]] detail::HdrImage cleared_world(std::uint32_t width, std::uint32_t height) const {
         detail::HdrImage world{.width = width, .height = height, .pixels = {}};
         world.pixels.resize(std::size_t{width} * height * 4);
@@ -1206,7 +1114,6 @@ private:
         return world;
     }
 
-    // Writes a corner's varyings up to its second texture coordinate; returns where the next goes.
     static std::size_t put_corner_varyings(ClipVertex& out, const detail::MeshCorner& corner) {
         std::size_t at = 0;
         const auto put = [&](std::span<const float> values) {
@@ -1224,7 +1131,6 @@ private:
         return at;
     }
 
-    // A live texture, or one destroyed during this frame.
     Texture* find(TextureId texture) {
         if (const auto it = textures_.find(texture); it != textures_.end()) {
             return &it->second;
@@ -1243,7 +1149,6 @@ private:
         return {.image = &found->image, .filter = found->desc.filter, .repeat = repeat};
     }
 
-    // A vertex as it is drawn, before any vertex().
     static ShadedVertex shaded(const Vertex2D& vertex) {
         constexpr double kByte = 255.0;
         return {.x = vertex.x,
@@ -1254,7 +1159,6 @@ private:
                           vertex.rgba[3] / kByte}};
     }
 
-    // Where a vertex lands on a target of this size, or nullopt behind the viewer.
     static std::optional<ScreenVertex> to_screen(const ShadedVertex& vertex, const Mat4& view,
                                                  const Image& target) {
         const float x = vertex.x;
@@ -1267,7 +1171,6 @@ private:
         }
         const double sx = (static_cast<double>(cx / cw) + 1.0) * 0.5 * target.width;
         const double sy = (1.0 - static_cast<double>(cy / cw)) * 0.5 * target.height;
-        // Far enough for any 2D draw, near enough that edge() can't overflow.
         constexpr double kLimit = 4.0e6;
         if (!(std::abs(sx) < kLimit) || !(std::abs(sy) < kLimit)) {
             return std::nullopt;
@@ -1281,7 +1184,6 @@ private:
         return out;
     }
 
-    // A game's shader, if there is one by that ID, live or destroyed during this frame.
     SoftwareShader* find_shader(ShaderId shader) {
         if (const auto it = shaders_.find(shader); it != shaders_.end()) {
             return it->second.get();
@@ -1320,7 +1222,6 @@ private:
         }
         if (material.shader != ShaderId::None) {
             shader.game = find_shader(material.shader);
-            // The constants, then the texel size, as cpu_shader lays them out.
             const std::size_t constants =
                 std::min(material.program.constants.size(), cpu_shader::kConstants);
             std::memcpy(shader.uniforms.data(), material.program.constants.data(),
@@ -1344,7 +1245,6 @@ private:
         }
     }
 
-    // What one batch's pixels are shaded with.
     struct Shader {
         const Material* material = nullptr;
         std::array<Bound, kMaterialTextureSlots> slots{};
@@ -1353,14 +1253,12 @@ private:
         Bound atlas;
         Bound shadows;
         std::array<float, 2> texel{};
-        // A game's shader, and the uniform buffer it reads.
         SoftwareShader* game = nullptr;
         std::array<std::byte, cpu_shader::kUniformBytes> uniforms{};
 
         [[nodiscard]] ShaderVm::Textures textures() const { return textures_over(&slots, 3); }
     };
 
-    // Runs a game's vertex() on each corner, four at a time.
     static void run_vertex(ShaderVm& vm, const Shader& shader, std::vector<ShadedVertex>& corners) {
         const std::array<std::span<const std::byte>, 1> uniforms{shader.uniforms};
         const ShaderVm::Textures textures = shader.textures();
@@ -1392,14 +1290,11 @@ private:
         }
     }
 
-    // ddx and ddy of each attribute, constant over a triangle.
     struct Derivatives {
         std::array<float, 8> dx{};
         std::array<float, 8> dy{};
     };
 
-    // A triangle ready to rasterize: its corners with positive area, the pixels whose centers
-    // can be inside, the top-left rule's biases and how its attributes change per pixel.
     struct Triangle {
         ScreenVertex a;
         ScreenVertex b;
@@ -1412,9 +1307,6 @@ private:
         std::array<std::int64_t, 3> bias{};
         Derivatives slopes;
 
-        // Whether the pixel's center is inside, and its attributes there when it is. With
-        // outside, outside pixels get them too, as a GPU extrapolates them for the pixels of a
-        // 2x2 quad that a triangle misses.
         bool at(std::int64_t px, std::int64_t py, std::array<float, 8>& varying,
                 bool outside = false) const {
             const std::int64_t sx = (px * kSubpixel) + (kSubpixel / 2);
@@ -1449,9 +1341,7 @@ private:
         }
         const std::int64_t width = target.width;
         const std::int64_t height = target.height;
-        // The pixels whose centers can be inside.
         const auto first_pixel = [](std::int64_t lowest) {
-            // The first pixel whose center, at (i + 0.5) * kSubpixel, is at or past lowest.
             const std::int64_t shifted = lowest - (kSubpixel / 2);
             return shifted <= 0 ? -((-shifted) / kSubpixel)
                                 : ((shifted + kSubpixel - 1) / kSubpixel);
@@ -1466,7 +1356,6 @@ private:
         }
         out.bias = {top_left(b, c) ? 0 : 1, top_left(c, a) ? 0 : 1, top_left(a, b) ? 0 : 1};
 
-        // How each attribute changes per pixel across and down, for ddx and ddy.
         const auto area_px = static_cast<double>(area) / static_cast<double>(kSubpixel);
         const std::array<double, 3> dx{static_cast<double>(b.y - c.y) / area_px,
                                        static_cast<double>(c.y - a.y) / area_px,
@@ -1511,7 +1400,6 @@ private:
         }
     }
 
-    // A game's fragment() runs on 2x2 quads of pixels, as GPUs run it, so ddx and ddy work.
     void rasterize_quads(const Triangle& triangle, const Shader& shader, Image& target) {
         const Material& material = *shader.material;
         const std::array<std::span<const std::byte>, 1> uniforms{shader.uniforms};
@@ -1578,7 +1466,6 @@ private:
         }
     }
 
-    // Blends a pixel's color into the target.
     static void write(const Shader& shader, Image& target, std::int64_t px, std::int64_t py,
                       const Float4& color) {
         const std::size_t at =
@@ -1595,7 +1482,6 @@ private:
         }
     }
 
-    // fs_main in shaders/material.hlsl, or the sprite shader's texture times color.
     [[nodiscard]] Float4 shade_pixel(const Shader& shader, const std::array<float, 8>& varying,
                                      const Derivatives& slopes,
                                      std::array<float, 2> frag_coord) const {
@@ -1617,7 +1503,6 @@ private:
         } else {
             const Float4 sampled = shader.slots[0].sample(u, v);
             if (material.field.pixel_range > 0.0F) {
-                // field_coverage: the target pixels per texel, from how u and v change.
                 const float across =
                     1.0F / std::max(std::abs(slopes.dx[0]) + std::abs(slopes.dy[0]), 1.0e-8F);
                 const float down =
@@ -1649,8 +1534,6 @@ private:
         return light(shader, color, varying, slopes, normal, shine);
     }
 
-    // shade_canvas_pixel in shaders/canvas.hlsl: a color shaded by the frame's lights, with a
-    // normal map's texel and a specular color and shininess when the draw has them.
     [[nodiscard]] Float4 light(const Shader& shader, const Float4& color,
                                const std::array<float, 8>& varying, const Derivatives& slopes,
                                const std::optional<Float4>& normal_texel,
@@ -1659,7 +1542,6 @@ private:
         if (shading.mode == LightMode::Unshaded) {
             return color;
         }
-        // Where the pixel is in the lights' coordinates, and how that changes across the screen.
         std::array<float, 2> position{varying[6], varying[7]};
         std::array<float, 2> position_dx{slopes.dx[6], slopes.dx[7]};
         std::array<float, 2> position_dy{slopes.dy[6], slopes.dy[7]};
@@ -1677,7 +1559,6 @@ private:
         ShadePixel pixel{
             .position = position, .color = color, .normal = std::nullopt, .specular = shine};
         if (normal_texel) {
-            // The texture's u and v axes in the frame, from how both change across the screen.
             std::array<float, 2> u_axis{1.0F, 0.0F};
             std::array<float, 2> v_axis{0.0F, 1.0F};
             const float det = (slopes.dx[0] * slopes.dy[1]) - (slopes.dy[0] * slopes.dx[1]);
@@ -1718,7 +1599,6 @@ private:
             });
     }
 
-    // A live mesh, or one destroyed during this frame.
     const SoftwareMesh& find_mesh(MeshId mesh) const {
         if (const auto it = meshes_.find(mesh); it != meshes_.end()) {
             return it->second;
@@ -1726,51 +1606,34 @@ private:
         return retired_meshes_.at(mesh);
     }
 
-    // What one mesh draw's pixels are shaded with.
     struct MeshShader {
         const Material3D* material = nullptr;
         detail::MeshSurfaceUniforms surface;
         const detail::MeshSceneUniforms* scene = nullptr;
         const detail::MeshMaps* maps = nullptr;
-        std::array<Bound, detail::kMeshTextures> slots{}; // mesh_texture_slots' textures
-        const detail::FloatImage* lightmap = nullptr;     // the material's lightmap, if any
-        const Image* voxel_gi = nullptr; // its VoxelGIs' atlas, when it traces some
-        // A game's spatial shader, which gives each pixel's surface, and its uniforms.
-        // Initialized, as most initializers leave them out.
+        std::array<Bound, detail::kMeshTextures> slots{};
+        const detail::FloatImage* lightmap = nullptr;
+        const Image* voxel_gi = nullptr;
         SoftwareShader* game = nullptr;
         SpatialUniforms game_uniforms{}; // NOLINT(readability-redundant-member-init)
     };
 
-    // Where a pass rasterizes: a rect of a depth buffer stride texels across, onto which clip
-    // space's x and y map as a viewport maps them, and the faces it culls. Each pixel is drawn
-    // where it is nearer than the buffer, as the GPU's GREATER depth test draws it.
     struct MeshRaster {
         std::span<float> depth;
         std::uint32_t stride = 0;
         detail::AtlasRect viewport;
         CullMode cull = CullMode::Back;
-        // A draw with a game's spatial shader, whose fragment() runs on 2x2 quads of pixels, as
-        // GPUs run it, so ddx and ddy work.
         const MeshShader* game = nullptr;
-        // Whether pixels as near as the buffer's pass too, as the subsurface pass's do.
         bool equal = false;
-        // An alpha-hashed draw's alpha_hash_scale, whose pixels get their threshold from their
-        // quad's derivatives of the place on the mesh, as GPUs' coarse ddx and ddy give them; 0
-        // for other draws.
         float hash_scale = 0.0F;
     };
 
-    // A pixel of a triangle: its corners, their perspective-correct shares and whether the
-    // triangle faces the camera.
     struct MeshFragment {
         std::array<const ClipVertex*, 3> corners{};
         std::array<double, 3> shares{};
         double total = 0.0;
         bool front = true;
-        // The surface a game's spatial shader gave it, when its draw has one. Initialized, as
-        // most initializers leave it out.
         std::optional<detail::GameSurface> game{}; // NOLINT(readability-redundant-member-init)
-        // Alpha hash's threshold, in a draw that hashes.
         float alpha_hash = 0.0F;
 
         [[nodiscard]] float varying(std::size_t k) const {
@@ -1788,11 +1651,6 @@ private:
         }
     };
 
-    // The frame's meshes: first into the shadow maps of the lights that cast shadows, then onto
-    // the target in the order mesh_draw_order gives, over a depth buffer cleared to 0, the far
-    // plane.
-    // post.hlsl's passes on the CPU: glow's filter, downsampling and upsampling through its four
-    // textures, then the post pass from world over target.
     void post_process(const PostProcess& post, const Image& world, Image& target) {
         const Image none;
         const Image* lut = &none;
@@ -1823,8 +1681,6 @@ private:
                               world, post.glow ? levels[0] : none, *lut, target);
     }
 
-    // Depth of field's passes on the CPU, from the world and the depth buffer, as the GPU devices
-    // draw them before the rest: the result is the world the rest draw from.
     static detail::HdrImage depth_of_field(const Scene3D& scene, const detail::HdrImage& world,
                                            std::span<const float> depth,
                                            detail::PostSize depth_size) {
@@ -1833,7 +1689,7 @@ private:
         if (plan.empty()) {
             return world;
         }
-        std::array<detail::HdrImage, 5> textures; // Sized, Secondary, Half0, Half1, Out
+        std::array<detail::HdrImage, 5> textures;
         const auto texture = [&](detail::DofTexture which) -> detail::HdrImage& {
             return textures.at(static_cast<std::size_t>(which) - 1);
         };
@@ -1853,9 +1709,6 @@ private:
         return std::move(texture(detail::DofTexture::Out));
     }
 
-    // Motion blur's pass on the CPU, after depth of field, from the prepass's motion vectors and
-    // the camera's move since the target's frame before; the result is the world the rest draw
-    // from.
     detail::HdrImage motion_blur(const Scene3D& scene, const detail::HdrImage& world,
                                  std::span<const float> depth, detail::PostSize depth_size) {
         MotionBlurState& state = motion_blur_state(frame_.target);
@@ -1871,8 +1724,6 @@ private:
         return out;
     }
 
-    // forward_post.hlsl's passes on the CPU: with auto exposure the luminance passes, then glow's
-    // levels, each from the one before, then the tonemap pass from world over target.
     void forward_post(const PostProcess& post, const detail::HdrImage& world, Image& target) {
         const float luminance = post.auto_exposure ? measure_brightness(post, world) : 1.0F;
         const Image none;
@@ -1902,9 +1753,6 @@ private:
             world, levels, *lut, target, luminance);
     }
 
-    // Auto exposure's luminance passes over the world, as the GPU devices draw them into their
-    // luminance textures: the frame's brightness, moved from the last frame's unless this is the
-    // first frame of its size or of its auto exposure version.
     float measure_brightness(const PostProcess& post, const detail::HdrImage& world) {
         const bool set = !brightness_ || brightness_->width != world.width ||
                          brightness_->height != world.height ||
@@ -1936,8 +1784,6 @@ private:
         return brightness_->value;
     }
 
-    // sky.hlsl on the CPU: every pixel of the target, from its view direction through the
-    // camera moved by jitter in clip space, before the meshes.
     void draw_sky(const Scene3D& scene, const WorldTarget& target,
                   const std::array<float, 2>& jitter = {}) {
         if (!detail::sky_draws(scene)) {
@@ -1964,7 +1810,6 @@ private:
         }
     }
 
-    // Whether a texture can be drawn with or sampled: known, and not a reflection atlas.
     bool usable(TextureId id) const {
         const auto it = textures_.find(id);
         return it != textures_.end() && it->second.desc.cubes == 0;
@@ -1979,9 +1824,6 @@ private:
         return cube;
     }
 
-    // A capture frame's face: the sky and meshes drawn linear into the raw cube, as the GPU
-    // devices draw them into theirs in half floats. After the sixth face, the atlas's cube is the
-    // raw cube's levels, filtered.
     void draw_capture(const Scene3D& scene, const ProbeCapture& capture) {
         Texture& atlas = textures_.at(capture.atlas);
         const std::uint32_t size = atlas.desc.width;
@@ -2007,8 +1849,6 @@ private:
         }
     }
 
-    // The scene's radiance, drawn again only when what it is drawn from changed, or nullptr when
-    // its meshes aren't lit by it.
     const detail::CubeImage* radiance(const Scene3D& scene) {
         if (!detail::radiance_used(scene)) {
             return nullptr;
@@ -2026,10 +1866,6 @@ private:
         return &radiance_;
     }
 
-    // Draws the scene's compositor effects at a point over the target's world: each reads the
-    // world as it is (copied), the depth buffer and, when it asks, the prepass's normals and
-    // roughness (as the GPU stores them, RGBA8 over 255), and writes the world's new color as
-    // half floats, as the GPU devices' RGBA16F world.
     void run_effects(const Scene3D& scene, const WorldTarget& target, EffectCallback point,
                      std::span<const float> depth, std::span<const float> normals) {
         const std::vector<const CompositorEffect3D*> effects = detail::effects_at(scene, point);
@@ -2082,13 +1918,6 @@ private:
         }
     }
 
-    // Draws the frame's meshes over target and returns the depth buffer: a float a pixel, rows top
-    // to bottom. With SSAO, SSR, TAA or FSR 2, the clustered renderer's prepass draws the opaque
-    // meshes' depth and normals first, from which the SSAO passes make the occlusion the meshes are
-    // shaded with and the SSR passes their reflections of the frame before, and with TAA or FSR 2
-    // their motion vectors, with which the TAA pass blends the frame, drawn with its camera
-    // jittered, with the target's frames before; FSR 2's camera (fsr2) is jittered by the caller,
-    // which gets the motion vectors and upscales the frame.
     std::vector<float> draw_meshes(const Scene3D& scene, const WorldTarget& target,
                                    const Fsr2Camera* fsr2 = nullptr) {
         const detail::ShadowPlan plan = detail::plan_shadows(scene, kMaxTextureSize);
@@ -2127,8 +1956,6 @@ private:
                               .restir_samples = 0};
 
         std::vector<float> depth(std::size_t{target.width()} * target.height(), 0.0F);
-        // TAA's frame: the next jitter, from the camera the target's frame before was seen from
-        // (this one's, for its first).
         const bool taa = target.hdr != nullptr && detail::uses_taa(scene);
         TaaHistory* taa_history = nullptr;
         const Mat4 view_projection = multiply(scene.projection, scene.camera);
@@ -2141,13 +1968,10 @@ private:
         } else if (fsr2 != nullptr) {
             camera = detail::taa_camera_uniforms(scene, fsr2->jitter, fsr2->previous);
         }
-        // Frame generation takes the prepass's depth and motion vectors, from the camera the
-        // motion vectors were drawn from (the target's frame before's, for TAA's and FSR 2's).
         FrameGenerationState* generation =
             target.hdr != nullptr && detail::uses_frame_generation(scene)
                 ? &frame_generation_state(frame_.target)
                 : nullptr;
-        // Motion blur's, where nothing else keeps the camera before.
         const bool blurred = target.hdr != nullptr && detail::uses_motion_blur(scene);
         const MotionBlurState* blur = blurred && !taa && fsr2 == nullptr && generation == nullptr
                                           ? &motion_blur_state(frame_.target)
@@ -2171,7 +1995,6 @@ private:
         if (clustered) {
             detail::set_cluster_uniforms(*lights, clusters, &decal_atlas, scene.decals.filter);
         }
-        // Volumetric fog's passes, then the sky (drawn already) seen through it.
         detail::FogVolume fog;
         if (clustered && detail::uses_volumetric_fog(scene)) {
             FogState& state = fog_state(frame_.target);
@@ -2211,15 +2034,12 @@ private:
                 }
             }
         }
-        // The clustered renderer's reflection probes, read from their atlas's cubes.
         const std::vector<detail::MeshProbeUniforms> probes =
             detail::probe_uniforms(scene.reflections);
         if (lights->reflections[0] > 0.0F) {
             maps.probes = probes;
             maps.probe_cubes = &textures_.at(scene.reflections.atlas).cubes;
         }
-        // The camera's passes leave out the draws the GPU devices' mesh_cull.hlsl culls, by its
-        // CPU twin.
         const Mat4 seen_from = multiply(scene.projection, scene.camera);
         std::vector<std::size_t> order;
         for (const std::size_t i : detail::mesh_draw_order(
@@ -2231,14 +2051,10 @@ private:
                 detail::box_in_view(multiply(seen_from, draw.transform), bounds.low, bounds.high)) {
                 order.push_back(i);
             } else if (draw.shadows != ShadowCasting::ShadowsOnly) {
-                // Shadows-only draws are never in the camera's passes, so they aren't culled.
                 ++stats_.meshes_culled;
             }
         }
         std::vector<ClipVertex> corners;
-        // Draws the meshes in order over buffer, the opaque pass's alone for the prepass and
-        // the blended pass's alone after the subsurface scattering, with shade(shader, fragment,
-        // at) for each pixel nearer than the buffer, keeping its depth where shade returns true.
         const auto draw_some = [&](std::span<float> buffer, bool opaque, bool transparent,
                                    const auto& shade) {
             for (const std::size_t index : order) {
@@ -2254,7 +2070,6 @@ private:
         const auto draw_all = [&](std::span<float> buffer, bool prepass, const auto& shade) {
             draw_some(buffer, true, !prepass, shade);
         };
-        // The color pass: the meshes' colors over the target.
         const auto shade_color = [&](const MeshShader& shader, const MeshFragment& fragment,
                                      std::size_t at) {
             const Material3D& material = *shader.material;
@@ -2263,7 +2078,7 @@ private:
                                                 {static_cast<std::uint32_t>(at % target.width()),
                                                  static_cast<std::uint32_t>(at / target.width())});
             if (!color) {
-                return false; // discarded, as by the alpha scissor
+                return false;
             }
             write_mesh_pixel(material, blended, *color, target, at);
             return !blended;
@@ -2274,8 +2089,6 @@ private:
         SsrHistory* history = nullptr;
         const detail::SsrCamera seen = detail::ssr_camera(scene);
         const std::size_t pixels = std::size_t{target.width()} * target.height();
-        // The meshes that scatter light under their surface, again where they are seen, into a
-        // texture of half floats, which is blurred across and down and added to the world.
         const auto scatter_under_surfaces = [&](std::span<float> buffer) {
             std::vector<float> light(pixels * 4, 0.0F);
             bool scattered = false;
@@ -2314,8 +2127,6 @@ private:
                 }
             }
         };
-        // The blending meshes again where they are seen, writing their slots in the frame's table,
-        // then the blend over the world (mesh_blend.hlsl's CPU twin) from a copy of it.
         const auto blend_meshes = [&](std::span<float> buffer) {
             std::vector<detail::MeshBlendDraw> blend_draws;
             std::vector<std::size_t> blend_at;
@@ -2327,7 +2138,7 @@ private:
                 }
                 if (const SoftwareShader* game = find_shader(draw.material.shader);
                     game != nullptr && game->vertex.has_value()) {
-                    continue; // a game's vertex() places corners the slots pass wouldn't
+                    continue;
                 }
                 const detail::Bounds& bounds = find_mesh(draw.mesh).bounds;
                 blend_draws.push_back(detail::mesh_blend_draw(draw.material, bounds.low,
@@ -2349,8 +2160,6 @@ private:
                 draw_mesh(
                     draw, camera, *lights, maps, buffer, target,
                     [&](const MeshShader& shader, const MeshFragment& fragment, std::size_t at) {
-                        // The prepass's stage cuts what alpha scissor, alpha hash and a
-                        // terrain's holes cut, but nothing of a game's shader.
                         if (shader.material->shader == ShaderId::None &&
                             !shade_mesh_pixel(shader, fragment,
                                               {static_cast<std::uint32_t>(at % target.width()),
@@ -2377,15 +2186,8 @@ private:
                                   blended[(at * 4) + 3]});
             }
         };
-        // The color pass over buffer: with subsurface scattering, Gaussian splats or compositor
-        // effects, the opaque meshes, then those that scatter light under their surface again
-        // where they are seen, into a texture of half floats, which is blurred across and down
-        // and added to the world, then the splats blended over what is in front of them, then
-        // the blended meshes, each effect drawn over the world at its point (without them when
-        // with_effects is false, for SSR's first frame).
         const bool splats = target.hdr != nullptr && !scene.splats.clouds.empty();
         const bool effects = target.hdr != nullptr && detail::uses_effects(scene);
-        // The prepass's normals and roughness, which effects that ask read.
         detail::SsaoImage normals{
             .width = target.width(), .height = target.height(), .channels = 4, .values = {}};
         const auto effects_at = [&](EffectCallback point, std::span<const float> buffer) {
@@ -2442,15 +2244,11 @@ private:
         std::vector<float> ray_light;
         std::vector<float> sdfgi_light;
         std::vector<float> restir;
-        // SDFGI, in the clustered renderer and not in a reflection probe's captures (which draw
-        // without GI buffers).
         const bool sdfgi = clustered && scene.sdfgi.enabled && !scene.capture;
         const std::optional<detail::RayGI> gi =
             clustered ? detail::ray_gi(scene) : std::optional<detail::RayGI>{};
         const std::vector<detail::RayShadowLight> traced =
             clustered ? detail::ray_shadow_lights(scene) : std::vector<detail::RayShadowLight>{};
-        // ReSTIR for the omni and spot lights, in the clustered renderer and not in a probe's
-        // captures.
         const std::optional<detail::ManyLights> many =
             clustered && !scene.capture && !clusters.lights.empty() ? detail::many_lights(scene)
                                                                     : std::nullopt;
@@ -2458,7 +2256,6 @@ private:
             detail::effects_need_normals(scene)) {
             prepass_depth.assign(pixels, 0.0F);
             if (motion) {
-                // FSR 2 works the sky's motion vectors out from the depth.
                 velocity.assign(pixels * 2, fsr2 != nullptr ? detail::kInvalidMotion : 0.0F);
             }
             normals.values.assign(pixels * 4, 0.0F);
@@ -2473,7 +2270,6 @@ private:
                          if (!value) {
                              return false;
                          }
-                         // As the GPU stores them in its RGBA bytes.
                          for (std::size_t c = 0; c < 4; ++c) {
                              normals.values[(at * 4) + c] =
                                  static_cast<float>(
@@ -2481,7 +2277,6 @@ private:
                                  255.0F;
                          }
                          if (motion) {
-                             // As the GPU stores them in its two half floats.
                              const auto varying = [&](std::size_t k) {
                                  return fragment.varying(kMotionVaryings + k);
                              };
@@ -2493,13 +2288,10 @@ private:
                          }
                          return true;
                      });
-            // The environment's SSAO, traced by rays where the project asks.
             const std::optional<detail::RayOcclusion> occlusion = detail::ray_occlusion(scene);
-            // And its SSR.
             const std::optional<detail::RayReflection> reflection =
                 ssr ? detail::ray_reflection(scene) : std::nullopt;
             if (!traced.empty() || occlusion || reflection || gi || sdfgi || many) {
-                // Rays from each pixel the prepass drew, through every mesh the frame draws.
                 const std::vector<detail::PathMesh> meshes = path_meshes();
                 const detail::PathScene paths =
                     detail::build_path_scene(scene, meshes, target.width(), target.height(),
@@ -2523,7 +2315,6 @@ private:
                     ray_reflections = detail::run_ray_reflections(
                         paths, bindings, *reflection, rays, prepass_depth, normals.values, pool_);
                 }
-                // The game's denoiser takes the ambient light as traced, unsmoothed.
                 const std::optional<DenoiserInfo> denoiser =
                     !scene.capture ? choose_denoiser(scene.ray_tracing.denoiser, *this)
                                    : std::nullopt;
@@ -2558,8 +2349,6 @@ private:
                                  passes);
                 }
                 if (sdfgi) {
-                    // The cascades follow the camera and are made from the frame's triangles, then
-                    // each pixel takes their probes' light.
                     detail::SdfgiState& state = sdfgi_state(frame_.target);
                     const detail::Float3 eye{lights->camera[0], lights->camera[1],
                                              lights->camera[2]};
@@ -2591,8 +2380,6 @@ private:
                 maps.ssr = ray_reflections;
                 maps.ao_width = target.width();
             } else if (ssr) {
-                // SSR reflects the frame before, which a target's first frame draws first
-                // without it, over the sky alone.
                 history = &ssr_history(frame_.target, scene.ssr.settings, target.width(),
                                        target.height());
                 if (!history->primed) {
@@ -2650,20 +2437,12 @@ private:
         return depth;
     }
 
-    // target's frames for frame generation, made empty when it has none.
-    // The prepass's results a game's denoiser takes beside the passes: a float a pixel of depth,
-    // four of normals and roughness, and two of motion (none where the frame draws none).
     struct DenoiseGuides {
         std::span<const float> depth;
         std::span<const float> normals;
         std::span<const float> motion;
     };
 
-    // Hands the frame's ray-traced passes to the game's denoiser as four floats a pixel (shadows'
-    // two halves, the occlusion, the reflections, then the ambient light; an empty texture for a
-    // pass not traced), with the guides as they are, then takes back what it wrote, as the GPU
-    // stores half floats. Where it
-    // fails the passes keep their values, and the failure is logged once.
     void denoise_rays(const DenoiserInfo& info, const Scene3D& scene, std::uint32_t width,
                       std::uint32_t height, const DenoiseGuides& guides,
                       std::span<const NoisyPass, 5> passes) {
@@ -2757,8 +2536,6 @@ private:
         return state_for(frame_generation_states_, target);
     }
 
-    // Keeps a frame's prepass for the game's frame generator, at width x height: its depth and
-    // motion vectors.
     static void keep_for_generator(FrameGenerationState& state, std::span<const float> depth,
                                    std::span<const float> motion, std::uint32_t width,
                                    std::uint32_t height) {
@@ -2769,8 +2546,6 @@ private:
         state.kept_now = true;
     }
 
-    // The prepare pass of a frame of width x height that drew no meshes for frame generation:
-    // nothing near, moved only as its camera turned (scene's, else none).
     static detail::FramePrepared still_frame(std::uint32_t width, std::uint32_t height,
                                              const Scene3D* scene, const Mat4* previous) {
         const std::size_t pixels = std::size_t{width} * height;
@@ -2790,8 +2565,6 @@ private:
             width, height);
     }
 
-    // Counts a frame drawn into target for frame generation, when the frame asks for it or the
-    // target has generated frames before.
     void count_frame(const Image& shown) {
         FrameGenerationState* state = nullptr;
         for (auto& [id, kept] : frame_generation_states_) {
@@ -2827,9 +2600,6 @@ private:
         }
     }
 
-    // target's frames before for FSR 2, FSR 3 (fsr3) or the game's temporal upscaler named added,
-    // at sizes (the render size, then the display size), made empty when it has none or they were
-    // drawn at other sizes or by another.
     Result<Fsr2State*> fsr2_state(TextureId target, const std::array<std::uint32_t, 4>& sizes,
                                   bool fsr3, const std::string& added) {
         fsr3 = fsr3 && added.empty();
@@ -2863,9 +2633,6 @@ private:
         return found;
     }
 
-    // FSR 2's passes, or FSR 3's: world, drawn at the render size with camera's jitter, upscaled
-    // to width x height with its depth and motion vectors and the target's frames before, which
-    // keep it with the camera it was seen from without the jitter, and the jitter.
     static detail::HdrImage upscale_fsr2(const Scene3D& scene, Fsr2State& state,
                                          const Fsr2Camera& camera, const detail::HdrImage& world,
                                          std::span<const float> depth,
@@ -2898,9 +2665,6 @@ private:
         return out;
     }
 
-    // The game's temporal upscaler in place of FSR 2, as the GPU device runs it: given the dilate
-    // pass's motion vectors and the CPU's copies of the textures, it writes out, which starts as
-    // what it wrote last and is stored as half floats.
     static void upscale_temporal(const Scene3D& scene, Fsr2State& state,
                                  const detail::Fsr2Frame& frame, const detail::Fsr2Inputs& inputs,
                                  detail::HdrImage& out) {
@@ -2939,8 +2703,6 @@ private:
         out.pixels = state.output;
     }
 
-    // target's frames before for TAA at width x height, made empty when it has none or they were
-    // drawn at another size.
     TaaHistory& taa_history(TextureId target, std::uint32_t width, std::uint32_t height) {
         for (auto& [id, history] : taa_histories_) {
             if (id == target) {
@@ -2953,7 +2715,6 @@ private:
         return taa_histories_.emplace_back(target, TaaHistory{}).second;
     }
 
-    // The path tracer's textures: each draw's slots and the sky's, as the device binds them.
     class PathBindings final : public detail::PathTextures {
     public:
         std::vector<std::array<Bound, detail::kMeshTextures>> slots;
@@ -2965,12 +2726,10 @@ private:
             return slots[draw].at(slot).sample(uv[0], uv[1]);
         }
         [[nodiscard]] Float4 sky(bool radiance, std::array<float, 2> coords) const override {
-            // The sky repeats around its panorama, as draw_sky samples it.
             return (radiance ? radiance_texture : sky_texture).sample(coords[0], coords[1]);
         }
     };
 
-    // The frame's meshes as rays meet them: each draw's vertices and the triangles of its LOD.
     std::vector<detail::PathMesh> path_meshes() {
         std::vector<detail::PathMesh> meshes;
         meshes.reserve(mesh_draws_.size());
@@ -2982,8 +2741,6 @@ private:
         return meshes;
     }
 
-    // The frame's draws' textures and the sky's, as rays sample them, with key (when given)
-    // changed by which textures they are and how often each was written.
     void bind_path_textures(const Scene3D& scene, PathBindings& bindings,
                             std::uint64_t* key = nullptr) {
         const auto mix_in = [&](TextureId id) {
@@ -3011,9 +2768,6 @@ private:
         mix_in(detail::radiance_texture(scene));
     }
 
-    // Traces a path-traced frame's paths into target's sums and returns their average, linear, as
-    // the clustered renderer's world texture holds it. The sums start over when what the paths see
-    // changes.
     detail::HdrImage path_trace(const Scene3D& scene, TextureId target, std::uint32_t width,
                                 std::uint32_t height) {
         const std::vector<detail::PathMesh> meshes = path_meshes();
@@ -3048,14 +2802,10 @@ private:
 
     PathState& path_state(TextureId target) { return state_for(path_states_, target); }
 
-    // target's volumetric fog, made empty when it has none.
     FogState& fog_state(TextureId target) { return state_for(fog_states_, target); }
 
     void forget_taa_history(TextureId target) { forget(taa_histories_, target); }
 
-    // TAA's pass: world, drawn with the frame's jitter, blended with the history by its depth and
-    // motion vectors (a target's first frame is kept as it is), then kept as the history with the
-    // camera it was seen from without the jitter.
     static void resolve_taa(detail::HdrImage& world, std::span<const float> depth,
                             std::vector<float> velocity, TaaHistory& history,
                             const Mat4& view_projection) {
@@ -3077,8 +2827,6 @@ private:
         ++history.frames;
     }
 
-    // target's frame before for SSR with settings at width x height, made empty when it has
-    // none or it was kept at another size.
     SsrHistory& ssr_history(TextureId target, const SsrSettings& settings, std::uint32_t width,
                             std::uint32_t height) {
         const detail::PostSize size = detail::ssr_plan(settings, width, height).size;
@@ -3093,17 +2841,14 @@ private:
         return ssr_histories_.emplace_back(target, SsrHistory{}).second;
     }
 
-    // target's ReSTIR reservoirs, made empty when it has none.
     detail::RestirState& restir_state(TextureId target) {
         return state_for(restir_states_, target);
     }
 
-    // target's SDFGI, made empty when it has none.
     detail::SdfgiState& sdfgi_state(TextureId target) { return state_for(sdfgi_states_, target); }
 
     void forget_ssr_history(TextureId target) { forget(ssr_histories_, target); }
 
-    // Keeps world's colors, seen from camera, as history for the next frame's reflections.
     static void keep_last_frame(const Scene3D& scene, const detail::HdrImage& world,
                                 SsrHistory& history, const detail::SsrCamera& camera) {
         history.image =
@@ -3112,8 +2857,6 @@ private:
         history.primed = true;
     }
 
-    // Draws one mesh over buffer, as draw_meshes' passes do, with shade(shader, fragment, at) for
-    // each pixel nearer than the buffer.
     template <typename Shade>
     void draw_mesh(const detail::MeshDraw& draw, const detail::MeshCameraUniforms& camera,
                    const detail::MeshSceneUniforms& lights, const detail::MeshMaps& maps,
@@ -3191,8 +2934,6 @@ private:
         }
     }
 
-    // A shadow pass: the meshes it draws, depth only, into its rect of an atlas size texels
-    // across, as shaders/shadow.hlsl draws them.
     void draw_shadow_pass(const detail::ShadowPass& pass, std::vector<float>& atlas,
                           std::uint32_t size) {
         std::vector<ClipVertex> corners;
@@ -3211,8 +2952,6 @@ private:
             const bool scissor = (surface.options[0] & detail::kMeshAlphaScissor) != 0;
             const MaterialTexture first = detail::mesh_texture_slots(material)[0];
             const Bound albedo = bound(first.texture, first.repeat);
-            // A game's spatial shader places the corners with its vertex() and cuts the holes
-            // with its fragment(), as shadow.hlsl's GAME_SHADER; its pixels are never turned.
             Material3D unturned = material;
             unturned.cull = CullMode::Back;
             MeshShader shader{.material = &unturned, .surface = surface};
@@ -3281,14 +3020,11 @@ private:
         }
     }
 
-    // Clips a triangle to the near plane (z <= w), the far plane (z >= 0) and the guard band,
-    // as GPUs clip, and draws what is left as a fan of triangles.
     template <typename Shade>
     void clip_and_draw(const std::array<ClipVertex, 3>& triangle, const MeshRaster& raster,
                        const Shade& shade) const {
         std::vector<ClipVertex> polygon(triangle.begin(), triangle.end());
         std::vector<ClipVertex> clipped;
-        // Each plane as how far inside a corner is, 0 or more inside.
         const std::array<float (*)(const Float4&), 6> planes{
             [](const Float4& c) { return c[3] - c[2]; },
             [](const Float4& c) { return c[2]; },
@@ -3332,8 +3068,6 @@ private:
         }
     }
 
-    // A clipped corner on the target: where it lands in 1/256 pixels, its depth, and 1 / w for
-    // perspective-correct interpolation.
     struct MeshScreenVertex {
         ScreenVertex at;
         float z = 0.0F;
@@ -3359,8 +3093,6 @@ private:
         return out;
     }
 
-    // Draws a triangle's pixels that are nearer than the depth buffer with shade(fragment, at),
-    // at being the pixel's place in the buffer, and keeps their depth where shade returns true.
     template <typename Shade>
     void rasterize_mesh(const ClipVertex& va, const ClipVertex& vb, const ClipVertex& vc,
                         const MeshRaster& raster, const Shade& shade) const {
@@ -3371,7 +3103,6 @@ private:
         if (area == 0) {
             return;
         }
-        // Clockwise on the target, which is positive area on a y-down target, faces the camera.
         const bool front = area > 0;
         if ((raster.cull == CullMode::Back && !front) ||
             (raster.cull == CullMode::Front && front)) {
@@ -3400,8 +3131,6 @@ private:
         const bool top_left_c = top_left(a.at, b.at);
         MeshFragment fragment{.corners = {a.source, b.source, c.source}, .front = front};
         if (raster.game != nullptr) {
-            // A game's shader runs on each 2x2 quad a pixel of the triangle is in; the quad's
-            // other pixels only help its derivatives.
             for (std::int64_t qy = y0 & ~std::int64_t{1}; qy <= y1; qy += 2) {
                 for (std::int64_t qx = x0 & ~std::int64_t{1}; qx <= x1; qx += 2) {
                     std::array<MeshFragment, 4> quad{fragment, fragment, fragment, fragment};
@@ -3474,7 +3203,6 @@ private:
                 if (!nearer) {
                     continue;
                 }
-                // Perspective-correct: each corner's share over its w.
                 fragment.shares = {ba * a.inv_w, bb * b.inv_w, bc * c.inv_w};
                 fragment.total = fragment.shares[0] + fragment.shares[1] + fragment.shares[2];
                 if (raster.hash_scale > 0.0F) {
@@ -3488,9 +3216,6 @@ private:
         }
     }
 
-    // Alpha hash's threshold at a pixel of a triangle: the place on the mesh there, and its
-    // derivatives across and down its 2x2 quad from the quad's top left pixel, as GPUs' coarse
-    // derivatives, the quad's other pixels found where the triangle's plane reaches them.
     static float hash_threshold(const MeshScreenVertex& a, const MeshScreenVertex& b,
                                 const MeshScreenVertex& c, std::int64_t area, std::int64_t px,
                                 std::int64_t py, const MeshFragment& fragment, float scale) {
@@ -3521,22 +3246,16 @@ private:
             {down[0] - corner[0], down[1] - corner[1], down[2] - corner[2]}, scale);
     }
 
-    // A draw's MeshRaster::hash_scale: its alpha_hash_scale when it hashes, else 0.
     static float hash_scale(const detail::MeshSurfaceUniforms& surface) {
         return (surface.options[0] & detail::kMeshAlphaHash) != 0
                    ? detail::same_bits<float>(surface.options[1])
                    : 0.0F;
     }
 
-    // A game's spatial shader's texture params, its material's first slots.
-    // The functions hold the shader by address, so it must outlive them.
     static ShaderVm::Textures game_textures(const MeshShader& shader) {
         return textures_over(&shader.slots, kSpatialShaderTextures - 1);
     }
 
-    // Runs a game's spatial shader's vertex() on each of a mesh's corners, four at a time, as
-    // mesh.hlsl's game_vertex: where it puts each in the world, and where it put it in the frame
-    // before (from the mesh's corners then, when it moved), with that frame's model and time.
     static void game_corners(const MeshShader& shader, const SoftwareMesh& mesh, bool moved,
                              std::vector<detail::GameCorner>& now,
                              std::vector<detail::Float3>& before) {
@@ -3597,8 +3316,6 @@ private:
         }
     }
 
-    // What game_surface reads at a fragment of a draw with a game's spatial shader, at pixel x, y
-    // (render::cpu_spatial).
     static void surface_inputs(const MeshShader& shader, const MeshFragment& fragment,
                                std::int64_t x, std::int64_t y,
                                std::array<Float4, ShaderVm::kLocations>& in) {
@@ -3614,8 +3331,6 @@ private:
                                           static_cast<float>(y) + 0.5F, 0.0F, 1.0F};
     }
 
-    // Runs a game's spatial shader's light() for one light at a fragment, as add_light in
-    // shaders/mesh.hlsl calls game_light: one invocation, so its ddx and ddy are 0.
     static bool game_light(const MeshShader& shader, ShaderVm& module, const MeshFragment& fragment,
                            std::array<std::uint32_t, 2> at, const detail::GameLightInput& light,
                            detail::Float3& diffuse, detail::Float3& specular, float& alpha) {
@@ -3646,9 +3361,6 @@ private:
         return true;
     }
 
-    // Runs a game's spatial shader on a quad of a triangle's fragments, its top left pixel at qx,
-    // qy, as mesh.hlsl's game_surface: each fragment gets the surface it gives, or none where it
-    // discards.
     static void game_surfaces(const MeshShader& shader, std::int64_t qx, std::int64_t qy,
                               std::array<MeshFragment, 4>& quad) {
         ShaderVm::Lanes lanes;
@@ -3675,9 +3387,6 @@ private:
         }
     }
 
-    // fs_main in shaders/mesh.hlsl, through its CPU twin, at a pixel of the target.
-    // What the fragment stage reads at a pixel of a draw, with the surface a game's shader gave
-    // it, if any.
     static detail::MeshPixel mesh_pixel(const MeshShader& shader, const MeshFragment& fragment,
                                         std::array<std::uint32_t, 2> at) {
         const std::array<float, 20> varying = fragment.varyings();
@@ -3723,8 +3432,6 @@ private:
         return detail::shade_mesh(shader.surface, *shader.scene, *shader.maps, pixel, subsurface);
     }
 
-    // Writes a mesh pixel as the GPU device's mesh pipelines do: opaque ones replace the pixel,
-    // alpha ones blend into it. A target of bytes clamps the color first; half floats keep it.
     static void write_mesh_pixel(const Material3D& material, bool blended, const Float4& color,
                                  const WorldTarget& target, std::size_t at) {
         Float4 src = color;
@@ -3743,9 +3450,8 @@ private:
     std::vector<detail::MeshDraw> mesh_draws_;
     std::optional<detail::RadianceKey> radiance_key_;
     detail::CubeImage radiance_;
-    detail::CubeImage capture_raw_;       // the faces captured so far
-    detail::DecalAtlasCache decal_atlas_; // the clustered renderer's decals' textures
-    // Each target's frame before, which SSR reflects.
+    detail::CubeImage capture_raw_;
+    detail::DecalAtlasCache decal_atlas_;
     std::vector<std::pair<TextureId, SsrHistory>> ssr_histories_;
     std::vector<std::pair<TextureId, TaaHistory>> taa_histories_;
     std::vector<std::pair<TextureId, Fsr2State>> fsr2_states_;
@@ -3755,18 +3461,15 @@ private:
     std::vector<std::pair<TextureId, PathState>> path_states_;
     std::vector<std::pair<TextureId, FrameGenerationState>> frame_generation_states_;
     std::vector<std::pair<TextureId, MotionBlurState>> motion_blur_states_;
-    // The motion vectors the frame's prepass drew for motion blur (empty when it drew none).
     std::vector<float> blur_motion_;
     std::vector<std::pair<TextureId, DenoiserState>> denoiser_states_;
-    std::uint64_t writes_ = 0; // texture writes so far, for Texture::written
+    std::uint64_t writes_ = 0;
     jobs::Pool* pool_ = nullptr;
     std::unordered_map<ShaderId, std::shared_ptr<SoftwareShader>> shaders_;
     std::unordered_map<ShaderId, std::shared_ptr<SoftwareShader>> retired_shaders_;
     std::uint32_t next_shader_ = 1;
     detail::CpuParticles particles_;
     std::vector<Vertex2D> particle_vertices_;
-    // Auto exposure's last measured brightness, for frames of its size and version, as the GPU
-    // devices keep it in a texture with their clustered renderer textures.
     struct Brightness {
         std::uint32_t width = 0;
         std::uint32_t height = 0;
@@ -3778,15 +3481,15 @@ private:
     Frame frame_;
     std::vector<Vertex2D> vertices_;
     std::vector<Batch> batches_;
-    bool break_batch_ = false; // the next draw starts a batch
+    bool break_batch_ = false;
     VsyncMode vsync_ = VsyncMode::Enabled;
     Stats stats_;
 };
 
-} // namespace
+}
 
 std::unique_ptr<RenderDevice> create_software_device(jobs::Pool* pool) {
     return std::make_unique<SoftwareDevice>(pool);
 }
 
-} // namespace slash::render
+}

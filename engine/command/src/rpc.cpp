@@ -23,7 +23,6 @@ json::Value error_response(const json::Value& id, int error_code, std::string me
     return response;
 }
 
-// Handles one request object. Returns nothing for a notification.
 std::optional<json::Value> handle_one(const json::Value& request, const Method& method) {
     const json::Value null_id;
     if (!request.is_object()) {
@@ -69,7 +68,7 @@ std::optional<json::Value> handle_one(const json::Value& request, const Method& 
     return response;
 }
 
-} // namespace
+}
 
 std::string handle(std::string_view message, const Method& method) {
     auto parsed = json::parse(message);
@@ -103,4 +102,4 @@ std::string handle(Session& session, std::string_view message) {
     });
 }
 
-} // namespace slash::command::rpc
+}

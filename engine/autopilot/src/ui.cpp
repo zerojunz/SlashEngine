@@ -1,6 +1,3 @@
-// What the player reads and can click on screen, after the Godot addon's lib/ui.gd (Autopilot,
-// Apache 2.0): texts of the controls shown, and the buttons, check boxes, option buttons, sliders
-// and text fields an agent can work, with where each one's middle is in the window.
 
 #include "slash/ui/ui.hpp"
 
@@ -18,14 +15,12 @@ namespace slash::autopilot::detail {
 
 namespace {
 
-// The window's controls as laid out now.
 ui::Layout layout_of(const world::World& world) {
     text::Fonts* fonts = ui::fonts(world);
     SLASH_ASSERT(fonts != nullptr, "sessions install ui");
     return ui::layout(world, *fonts, ui::settings(world).viewport);
 }
 
-// Whether a control shows: visible, not cut away by a clip and at least partly in the window.
 bool shows(const ui::Placed& placed, Vec2 viewport) {
     if (!placed.visible) {
         return false;
@@ -40,8 +35,6 @@ bool shows(const ui::Placed& placed, Vec2 viewport) {
     return middle.x >= 0.0F && middle.y >= 0.0F && middle.x <= viewport.x && middle.y <= viewport.y;
 }
 
-// The layer a control draws in, as the addon names a control's owner: its CanvasLayer's ID, or
-// "Screen".
 std::string owner_of(const world::World& world, const ui::Layout& layout,
                      const ui::Placed& placed) {
     if (placed.canvas < layout.canvases.size() &&
@@ -54,7 +47,6 @@ std::string owner_of(const world::World& world, const ui::Layout& layout,
     return "Screen";
 }
 
-// The lines a label shows, joined with newlines.
 std::string shown_text(const ui::LabelText& label) {
     std::string out;
     const std::size_t last = std::min(label.last, label.gutters_from);
@@ -88,7 +80,7 @@ const world::Button* button_of(const world::World& world, entt::entity entity) {
     return nullptr;
 }
 
-} // namespace
+}
 
 json::Value screen(command::Session& session, const json::Value& args) {
     const world::World& world = session.world();
@@ -118,7 +110,6 @@ json::Value screen(command::Session& session, const json::Value& args) {
         }
         texts[owner_of(world, layout, placed) + "." + std::string(id)] = std::move(text);
     }
-    // The items of open popup menus read as the menu's texts.
     for (const ui::PopupView& popup : layout.popups) {
         const std::string_view id = world.id_of(popup.owner);
         for (std::size_t i = 0; i < popup.items.size(); ++i) {
@@ -172,7 +163,6 @@ json::Array ui_list(command::Session& session) {
             label = button->text;
             enabled = !button->disabled;
         } else if (const world::Button* button = button_of(world, e); button != nullptr) {
-            // A toggle button reads as a check box, as the addon's kind_of.
             const bool toggle = button->toggles && !ecs.all_of<world::MenuButton>(e);
             item["kind"] = toggle ? "checkbox" : "button";
             if (toggle) {
@@ -247,4 +237,4 @@ std::optional<Vec2> control_center(command::Session& session, entt::entity contr
     return placed->transform.apply(placed->size * 0.5F);
 }
 
-} // namespace slash::autopilot::detail
+}

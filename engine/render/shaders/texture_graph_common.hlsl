@@ -1,6 +1,3 @@
-// What texture graph passes share that reads nothing of a pass: shaders/texture_graph.hlsl's
-// compute passes and live graphs (procedural::texture_graph_shader), which include
-// texture_graph_ops.hlsl once a pass. run_texture_graph in src/texture_graph.cpp is the CPU twin.
 
 #ifndef SLASH_TEXTURE_GRAPH_COMMON
 #define SLASH_TEXTURE_GRAPH_COMMON
@@ -11,8 +8,6 @@ static const float kTgTurn = 6.28318530717958647692;
 static const uint kTgRampAt = 16u;
 static const uint kTgRampPoints = 6u;
 
-// v wrapped into 0 to n - 1 (n > 0), with % taken only of numbers that aren't negative: GLSL
-// leaves it undefined for those, and Mesa's OpenGL gives other numbers there.
 int tg_wrap_int(int v, int n) {
     return v >= 0 ? v % n : n - 1 - (-(v + 1)) % n;
 }

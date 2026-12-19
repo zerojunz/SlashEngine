@@ -1,24 +1,9 @@
 #!/usr/bin/env bash
-# check-owner-name.sh: fail if the owner's name appears in the repo or in a pull request.
-#
-# Rule (the owner, 20 Nov 2026): never write the owner's name (first name, full name, username, or a
-# possessive of them) in code, comments, tests, docs, commit messages, PR titles, PR bodies or PR comments.
-# Write "the owner" instead; test data uses a neutral name such as "Player".
-#
-# Usage:
-#   scripts/check-owner-name.sh                 check tracked files (git grep, whole words, case-sensitive)
-#   scripts/check-owner-name.sh --pr            also check PR_TITLE, PR_BODY and the commit messages, author
-#                                               and committer names and e-mails in BASE_SHA..HEAD_SHA (set by
-#                                               CI from the pull_request event)
-#   scripts/check-owner-name.sh --text FILE     check one text file (e.g. a PR body draft) and nothing else
-# Exempt: third-party licence texts and author lists (other people who share the name). Extra exempt
-# pathspecs, one per line, go in .owner-name-exempt at the repo root.
-# The pattern is assembled from pieces so that this file never contains the name itself.
 set -uo pipefail
 
 first="D""an"; full="D""aniel"; user="d""aniellee"; mail="d""anlee"; host="d""aniels-macbook"
 PAT="${first}|${full} ?Lee|${full}Lee|${user}"
-PAT_ANY="${mail}|${host}"   # matched anywhere, also inside longer words (e-mail local part, host name)
+PAT_ANY="${mail}|${host}"
 
 exempt=(':(exclude)**/licenses/**' ':(exclude)**/AUTHORS' ':(exclude)**/AUTHORS.*' ':(exclude)**/COPYING*'
         ':(exclude)**/Copyright' ':(exclude)**/LICENSE' ':(exclude)**/LICENSE.*' ':(exclude)**/THIRD_PARTY*'
@@ -29,7 +14,7 @@ if [ -f "$root/.owner-name-exempt" ]; then
 fi
 
 fail=0
-scan_text() {   # $1 label, stdin text
+scan_text() {
   local hits
   local t; t=$(cat)
   hits=$( { printf '%s\n' "$t" | grep -n -w -E "$PAT"; printf '%s\n' "$t" | grep -n -i -E "$PAT_ANY"; } | sort -t: -k1,1n -u || true)
@@ -55,7 +40,6 @@ else
     printf '%s\n' "${PR_BODY:-}" | scan_text "the PR body"
     if [ -n "${BASE_SHA:-}" ] && [ -n "${HEAD_SHA:-}" ]; then
       git -C "$root" log --format='%H %B' "$BASE_SHA..$HEAD_SHA" 2>/dev/null | scan_text "commit messages ($BASE_SHA..$HEAD_SHA)"
-      # Authors and committers by hash only: the log mustn't repeat the name it found.
       authors=$(git -C "$root" log --format='%h %an <%ae> %cn <%ce>' "$BASE_SHA..$HEAD_SHA" 2>/dev/null \
         | { grep -w -E "$PAT"; git -C "$root" log --format='%h %an <%ae> %cn <%ce>' "$BASE_SHA..$HEAD_SHA" \
             | grep -i -E "$PAT_ANY"; } | cut -d' ' -f1 | sort -u || true)

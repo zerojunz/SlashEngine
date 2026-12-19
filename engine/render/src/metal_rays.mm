@@ -1,5 +1,3 @@
-// Ray tracing on Metal (gpu_rays.hpp): the shaders' MSL, made by slash-ray-msl with their set 0
-// as an argument buffer, run with Metal's own encoders in SDL's command buffers. Built with ARC.
 #include "gpu_rays.hpp"
 #include "lightmap_light_msl.hpp"
 #include "native.hpp"
@@ -23,8 +21,6 @@ namespace slash::render::detail {
 
 namespace {
 
-// Frames whose rays can be in flight at once, each with its own argument buffers, uniforms and
-// top-level structure; a frame waits for the GPU when all are busy.
 constexpr std::size_t kSlots = 4;
 
 Error metal_error(const std::string& what, NSError* error) {
@@ -36,42 +32,35 @@ Error metal_error(const std::string& what, NSError* error) {
     return Error{ErrorCode::PlatformFailure, message};
 }
 
-// A binding's place in a shader's argument buffer, and its sampler's, from the ids slash-ray-msl
-// gave them (k<Name>MslIds, by binding).
 template <std::size_t N>
 NSUInteger id_of(const int (&ids)[N][2], std::size_t binding, std::size_t which = 0) {
     return static_cast<NSUInteger>(ids[binding][which]);
 }
 
-// A mesh's bottom-level structure, with the copies of its triangles it was built from.
 struct MeshStructure {
     std::uint64_t version = 0;
     id<MTLAccelerationStructure> built = nil;
     id<MTLBuffer> vertices = nil;
     id<MTLBuffer> indices = nil;
     std::uint32_t triangles = 0;
-    std::uint64_t used = 0; // the frame that last used it
+    std::uint64_t used = 0;
 };
 
-// What one frame's rays use that the next may not change while they run.
 struct Slot {
-    // Set while the command buffer it was recorded into runs; a buffer never submitted leaves
-    // it set, which free_slot gets past after waiting for the GPU.
     std::shared_ptr<std::atomic<bool>> busy = std::make_shared<std::atomic<bool>>(false);
-    id<MTLBuffer> arguments = nil;       // the shadows' shader's argument buffer
-    id<MTLBuffer> uniforms = nil;        // a RayShadowsUniforms
-    id<MTLBuffer> layers = nil;          // a uint a draw
-    id<MTLBuffer> instances = nil;       // a user ID instance descriptor a draw
-    id<MTLBuffer> scratch = nil;         // the top level's build's
-    id<MTLBuffer> light_arguments = nil; // the light's shader's
-    id<MTLBuffer> light_frame = nil;     // a RayLightFrame
-    id<MTLBuffer> draw_records = nil;    // a RayDrawRecord a draw
-    id<MTLBuffer> light_records = nil;   // a RayLightRecord a light
+    id<MTLBuffer> arguments = nil;
+    id<MTLBuffer> uniforms = nil;
+    id<MTLBuffer> layers = nil;
+    id<MTLBuffer> instances = nil;
+    id<MTLBuffer> scratch = nil;
+    id<MTLBuffer> light_arguments = nil;
+    id<MTLBuffer> light_frame = nil;
+    id<MTLBuffer> draw_records = nil;
+    id<MTLBuffer> light_records = nil;
     id<MTLAccelerationStructure> top = nil;
-    NSArray<id<MTLAccelerationStructure>>* bottoms = nil; // what top instances
+    NSArray<id<MTLAccelerationStructure>>* bottoms = nil;
 };
 
-// Made only on macOS 13 or later (make_metal_rays), where buffers have GPU addresses.
 class MetalRaysImpl final : public GpuRays {
 public:
     MetalRaysImpl(SDL_GPUDevice* sdl, id<MTLDevice> device) : sdl_(sdl), device_(device) {}
@@ -81,13 +70,9 @@ public:
     MetalRaysImpl(MetalRaysImpl&&) = delete;
     MetalRaysImpl& operator=(MetalRaysImpl&&) = delete;
 
-    // Metal's objects are released by ARC; the GPU is done with them first.
     ~MetalRaysImpl() override { SDL_WaitForGPUIdle(sdl_); }
 
     Result<void> init() {
-        // The prepass's texels, read whole; the draws' textures, filtered and wrapped as their
-        // draws sample them, at their first level as the software device's rays sample them;
-        // and the sky's radiance.
         point_ = make_sampler(MTLSamplerMinMagFilterNearest, MTLSamplerAddressModeClampToEdge);
         for (std::size_t i = 0; i < texture_samplers_.size(); ++i) {
             texture_samplers_.at(i) = make_sampler(
@@ -134,12 +119,10 @@ public:
             return Error{ErrorCode::PlatformFailure,
                          "the frame's command buffer has no Metal command buffer"};
         }
-        // Whether rays from the camera's side are traced, which shade what they meet.
         const bool lit = (work.reflection || work.gi || work.paths) && work.lighting != nullptr;
         ++frame_;
         Slot& slot = free_slot();
         release_unused();
-        // The slot is the GPU's until the command buffer has run, whatever is recorded into it.
         slot.busy->store(true);
         std::shared_ptr<std::atomic<bool>> busy = slot.busy;
         [buffer addCompletedHandler:^(id<MTLCommandBuffer> /*done*/) {
@@ -153,10 +136,6 @@ public:
                          "the prepass's textures have no Metal textures"};
         }
 
-        // The meshes' structures: built again for meshes that are new or changed, from copies
-        // of their buffers. Without rays from the camera's side only the draws that cast shadows
-        // take part. Metal tracks SDL's buffers, so the copies wait for the passes that wrote
-        // them, and the builds and traces for the copies.
         std::vector<const MeshStructure*> placed;
         placed.reserve(draws.size());
         std::vector<std::pair<MeshStructure*, const RayDraw*>> to_build;
@@ -188,8 +167,6 @@ public:
             found->second.used = frame_;
             placed.push_back(&found->second);
         }
-        // A path-traced target's sums, kept from frame to frame, started over at zero when
-        // asked; other frames bind a buffer the shader leaves alone.
         id<MTLBuffer> sums = nil;
         if (lit && work.paths) {
             const NSUInteger bytes = NSUInteger{frame.width} * frame.height * 16;
@@ -229,13 +206,12 @@ public:
             return built;
         }
 
-        // The frame's instances, a draw each, and its top-level structure.
         std::vector<MTLAccelerationStructureUserIDInstanceDescriptor> instances;
         std::vector<std::uint32_t> layers;
-        std::vector<std::size_t> instanced; // each instance's draw
+        std::vector<std::size_t> instanced;
         NSMutableArray<id<MTLAccelerationStructure>>* bottoms = [NSMutableArray array];
         std::map<const MeshStructure*, std::uint32_t> bottom_index;
-        bool every_layer = true; // every draw that casts shadows does for every light
+        bool every_layer = true;
         for (std::size_t i = 0; i < draws.size(); ++i) {
             if (placed[i] == nullptr) {
                 continue;
@@ -272,8 +248,6 @@ public:
         }
 
         id<MTLComputeCommandEncoder> compute = [buffer computeCommandEncoder];
-        // Everything the argument buffers reach, and the meshes' copies the light's shader reads
-        // at their GPU addresses.
         [compute useResource:slot.top usage:MTLResourceUsageRead];
         for (id<MTLAccelerationStructure> bottom in slot.bottoms) {
             [compute useResource:bottom usage:MTLResourceUsageRead];
@@ -312,7 +286,6 @@ public:
             return made.error();
         }
 
-        // The inputs, in memory the CPU and GPU share; the outputs, cleared.
         LightmapInputs given;
         lightmap_inputs(trace, given);
         std::array<id<MTLBuffer>, 10> in{};
@@ -326,7 +299,6 @@ public:
                 std::memcpy(in.at(i).contents, input.data, input.bytes);
             }
         }
-        // light_source, accum, probe sums.
         const std::array<std::size_t, 3> output_bytes{texel_bytes, texel_bytes, probe_bytes};
         std::array<id<MTLBuffer>, 3> out{};
         for (std::size_t i = 0; i < out.size(); ++i) {
@@ -344,7 +316,6 @@ public:
             return Error{ErrorCode::PlatformFailure, "making a bake's buffers failed"};
         }
 
-        // One bottom-level structure of every triangle, and a top-level one with it once.
         MTLAccelerationStructureTriangleGeometryDescriptor* geometry =
             [MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
         geometry.vertexBuffer = in[0];
@@ -352,7 +323,7 @@ public:
         geometry.indexBuffer = in[1];
         geometry.indexType = MTLIndexTypeUInt32;
         geometry.triangleCount = trace.triangles.size();
-        geometry.opaque = NO; // so the shader tests each triangle as the CPU does
+        geometry.opaque = NO;
         MTLPrimitiveAccelerationStructureDescriptor* bottom =
             [MTLPrimitiveAccelerationStructureDescriptor descriptor];
         bottom.geometryDescriptors = @[ geometry ];
@@ -394,8 +365,6 @@ public:
                                         descriptor:bottom
                                      scratchBuffer:scratch
                                scratchBufferOffset:0];
-                // The top level's build waits for the bottom's, which Metal tracks, and reuses
-                // its scratch.
                 [builds buildAccelerationStructure:top_structure
                                         descriptor:top
                                      scratchBuffer:scratch
@@ -407,7 +376,6 @@ public:
             return set_up.error();
         }
 
-        // The argument buffer: the structure, Params, the inputs and the outputs, by binding.
         const auto& ids = shaders::kLightmapLightMslIds;
         [bake_encoder_ setArgumentBuffer:arguments offset:0];
         [bake_encoder_ setAccelerationStructure:top_structure atIndex:id_of(ids, 0)];
@@ -472,7 +440,6 @@ private:
                                     options:MTLResourceStorageModeShared];
     }
 
-    // Grows buffer to hold bytes, in shared or private memory.
     bool fit(id<MTLBuffer> __strong& buffer, std::size_t bytes, MTLResourceOptions options) {
         if (buffer != nil && buffer.length >= bytes) {
             return true;
@@ -486,8 +453,6 @@ private:
         return buffer != nil;
     }
 
-    // The library of a shader's MSL, and a pipeline of its main0 for each value of its kPass
-    // constant (or one without), with the encoder of its argument buffer. Made once.
     Result<void> make_pipelines(const char* source, bool passes,
                                 id<MTLComputePipelineState> __strong* pipelines, std::size_t count,
                                 id<MTLArgumentEncoder> __strong& encoder, const char* what) {
@@ -496,7 +461,6 @@ private:
         }
         MTLCompileOptions* options = [MTLCompileOptions new];
         options.languageVersion = MTLLanguageVersion3_0;
-        // The CPU twins' math, unfused and exact.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
         options.fastMathEnabled = NO;
@@ -558,15 +522,12 @@ private:
             }
             SDL_WaitForGPUIdle(sdl_);
         }
-        // Recorded into a command buffer that was never submitted: nothing uses it.
         Slot& slot = slots_.at(next_slot_);
         next_slot_ = (next_slot_ + 1) % kSlots;
         slot.busy = std::make_shared<std::atomic<bool>>(false);
         return slot;
     }
 
-    // Lets go of meshes' structures no frame in flight can use: those replaced or unused for as
-    // many frames as there are slots.
     void release_unused() {
         for (auto it = meshes_.begin(); it != meshes_.end();) {
             if (it->second.used + (2 * kSlots) < frame_) {
@@ -603,7 +564,6 @@ private:
         MeshStructure out;
         out.version = draw.version;
         out.triangles = draw.index_count / 3;
-        // Read by the structure's build, and by the light's shader at their addresses.
         const NSUInteger vertex_bytes = NSUInteger{draw.vertex_count} * sizeof(Vertex3D);
         const NSUInteger index_bytes = NSUInteger{draw.index_count} * sizeof(std::uint32_t);
         out.vertices = [device_ newBufferWithLength:vertex_bytes
@@ -626,7 +586,6 @@ private:
         return out;
     }
 
-    // Builds the bottom-level structures of meshes copied this frame.
     Result<void> build_meshes(id<MTLAccelerationStructureCommandEncoder> builds,
                               std::span<const std::pair<MeshStructure*, const RayDraw*>> meshes) {
         if (meshes.empty()) {
@@ -643,7 +602,7 @@ private:
             geometry.indexBuffer = mesh->indices;
             geometry.indexType = MTLIndexTypeUInt32;
             geometry.triangleCount = mesh->triangles;
-            geometry.opaque = NO; // so rays can ask which draw casts for which light
+            geometry.opaque = NO;
             MTLPrimitiveAccelerationStructureDescriptor* descriptor =
                 [MTLPrimitiveAccelerationStructureDescriptor descriptor];
             descriptor.geometryDescriptors = @[ geometry ];
@@ -671,8 +630,6 @@ private:
         return {};
     }
 
-    // Builds slot's top-level structure over instances, and fills its draws' layers. A frame
-    // without instances gets one that no ray meets, so the shaders always have a structure.
     Result<void> build_top(id<MTLAccelerationStructureCommandEncoder> builds, Slot& slot,
                            std::vector<MTLAccelerationStructureUserIDInstanceDescriptor>& instances,
                            std::span<const std::uint32_t> layers,
@@ -724,7 +681,6 @@ private:
         return {};
     }
 
-    // A structure of one triangle with no area, built once.
     Result<void> empty_structure(id<MTLAccelerationStructureCommandEncoder> builds) {
         if (empty_ != nil) {
             return {};
@@ -766,8 +722,6 @@ private:
         return {};
     }
 
-    // The visibilities of the lights with ray slots and the ambient occlusion, into targets'
-    // first three outputs.
     Result<void> trace_shadows(id<MTLComputeCommandEncoder> compute, Slot& slot,
                                const RayWork& work, const RayShadowFrame& frame,
                                const RayTargets& targets, id<MTLTexture> depth,
@@ -781,8 +735,6 @@ private:
                 return Error{ErrorCode::PlatformFailure, "a texture rays use has no Metal texture"};
             }
         }
-        // By binding: the structure, depth, normals, two visibilities, the uniforms, the draws'
-        // layers and the occlusion.
         const auto& ids = shaders::kRayShadowsMslIds;
         [shadows_encoder_ setArgumentBuffer:slot.arguments offset:0];
         [shadows_encoder_ setAccelerationStructure:slot.top atIndex:id_of(ids, 0)];
@@ -807,9 +759,6 @@ private:
         return {};
     }
 
-    // The reflections and the ambient light, into targets' last three outputs: the draws each
-    // instance stands for as records the shader shades them by, their textures, the lights and
-    // the environment.
     Result<void> trace_light(id<MTLComputeCommandEncoder> compute, Slot& slot,
                              std::span<const RayDraw> draws,
                              std::span<const MeshStructure* const> placed,
@@ -870,9 +819,6 @@ private:
             samplers.at(i) = texture_samplers_.at(used[i].second);
         }
 
-        // By binding: the structure, depth, normals, the reflections, the frame, the draws, the
-        // lights, the environment, the textures, the ambient light as traced and as smoothed,
-        // the paths' sums and the background.
         const auto& ids = shaders::kRayLightMslIds;
         [light_encoder_ setArgumentBuffer:slot.light_arguments offset:0];
         [light_encoder_ setAccelerationStructure:slot.top atIndex:id_of(ids, 0)];
@@ -922,7 +868,6 @@ private:
             [compute setComputePipelineState:light_pipelines_.at(pass)];
             dispatch_frame(compute, frame);
         };
-        // The smoothing reads what each pixel's neighbors traced, and the average the sums.
         const auto wait = [&] {
             [compute memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
         };
@@ -949,7 +894,6 @@ private:
             threadsPerThreadgroup:MTLSizeMake(kRayGroupSize, kRayGroupSize, 1)];
     }
 
-    // Records into a command buffer of its own, submits it and waits for it.
     template <typename F>
     Result<void> run_commands(F&& record) {
         SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(sdl_);
@@ -1009,7 +953,7 @@ private:
     NSArray<id<MTLBuffer>>* empty_buffers_ = nil;
 };
 
-} // namespace
+}
 
 std::unique_ptr<GpuRays> make_metal_rays(SDL_GPUDevice* device) {
     if (@available(macOS 13.0, *)) {
@@ -1037,4 +981,4 @@ std::unique_ptr<GpuRays> make_metal_rays(SDL_GPUDevice* device) {
     return nullptr;
 }
 
-} // namespace slash::render::detail
+}

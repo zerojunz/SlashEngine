@@ -79,8 +79,6 @@ bool near(Vec3 a, Vec3 b, float tolerance = 1e-3F) {
     return std::sqrt((d.x * d.x) + (d.y * d.y) + (d.z * d.z)) < tolerance;
 }
 
-// An arm of four bones a meter long, straight up from the origin: Shoulder, Elbow, Wrist, then
-// Hand at its end, under a Rig node beside a quad mesh.
 std::string arm_model() {
     slash::test::Gltf out = slash::test::quad();
     out.document["nodes"] = parse(R"([
@@ -95,8 +93,6 @@ std::string arm_model() {
     return out.gltf();
 }
 
-// A world with the built-in components, models, the animation and modifier systems and 3D
-// physics.
 struct Scene {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -129,7 +125,6 @@ struct Scene {
         }
     }
 
-    // Where an entity is in the world.
     [[nodiscard]] world::Affine3D global(std::string_view id) const {
         return world::Tree3D(world).global(world.find(id));
     }
@@ -147,7 +142,7 @@ struct Scene {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("a bone attachment goes where its bone is posed, carrying what hangs under it") {
     Scene scene;
@@ -160,13 +155,10 @@ TEST_CASE("a bone attachment goes where its bone is posed, carrying what hangs u
     CHECK(scene.problems().empty());
     scene.step();
 
-    // Its Transform3D is the hand's in the arm's space, so it is at the hand in the world.
     CHECK(near(scene.transform("grip").position, {0.0F, 3.0F, 0.0F}));
     CHECK(near(scene.global("grip").origin, {0.0F, 4.0F, 0.0F}));
     CHECK(near(scene.global("sword").origin, {0.0F, 4.5F, 0.0F}));
 
-    // The shoulder turned a quarter turn about z by a Skeleton3D lays the arm along +x, and the
-    // grip turns with the hand.
     scene.world.ecs().emplace<world::Skeleton3D>(arm).bone_rotations["Shoulder"] = {0.0F, 0.0F,
                                                                                     -kQuarterTurn};
     scene.step();
@@ -175,13 +167,11 @@ TEST_CASE("a bone attachment goes where its bone is posed, carrying what hangs u
     CHECK(near(grip.basis({0.0F, 1.0F, 0.0F}), {1.0F, 0.0F, 0.0F}));
     CHECK(near(scene.global("sword").origin, {3.5F, 1.0F, 0.0F}));
 
-    // Physics finds the sword where the hand put it this tick.
     scene.step();
     const auto hit = physics3d::raycast(scene.world, {3.5F, 3.0F, 0.0F}, {3.5F, -1.0F, 0.0F});
     REQUIRE(hit.has_value());
     CHECK(hit->entity == scene.world.find("sword"));
 
-    // A bone's scale scales it.
     scene.world.ecs().get<world::Skeleton3D>(arm).bone_scales["Hand"] = {2.0F, 2.0F, 2.0F};
     scene.step();
     CHECK(near(scene.transform("grip").scale, {2.0F, 2.0F, 2.0F}));
@@ -212,7 +202,6 @@ TEST_CASE("skeleton_entity follows a model from anywhere in the world") {
         "children": ["held"]}})");
     scene.step();
     CHECK(near(scene.global("shield").origin, {3.0F, 0.0F, 0.0F}));
-    // Under a parent of its own, its Transform3D is what puts it at the bone in the world.
     CHECK(near(scene.global("held").origin, {5.0F, 0.0F, 0.0F}));
     CHECK(near(scene.transform("held").position, {2.5F, -2.5F, 0.0F}));
 }
@@ -240,7 +229,6 @@ TEST_CASE("bone attachments are checked against their models, with did you mean"
               "no model file: name the entity whose Model3D draws the model",
           });
 
-    // Ones that can't follow stay where they are.
     scene.step();
     CHECK(near(scene.transform("typo").position, {0.0F, 0.0F, 0.0F}));
     CHECK(near(scene.transform("loose").position, {0.0F, 0.0F, 0.0F}));

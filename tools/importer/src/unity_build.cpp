@@ -28,10 +28,8 @@ namespace fs = std::filesystem;
 constexpr std::string_view kWebDataMagic{"UnityWebData1.0\0", 16};
 constexpr std::string_view kBrotliComment = "UnityWeb Compressed Content (brotli)";
 constexpr std::string_view kListening = "Now listening on: http://";
-// How long loading or exporting a build may take.
 constexpr auto kRipTimeout = std::chrono::hours(4);
 
-// AssetRipper failed, rather than the build.
 Error ripper_failure(std::string message) {
     return Error{.code = ErrorCode::PlatformFailure, .message = std::move(message)};
 }
@@ -52,7 +50,6 @@ std::uint64_t little(std::string_view bytes, std::size_t at, std::size_t size) {
     return value;
 }
 
-// The text up to a NUL at at, or nullopt if there is none within limit bytes.
 std::optional<std::string_view> c_string(std::string_view bytes, std::size_t at,
                                          std::size_t limit = 64) {
     if (at >= bytes.size()) {
@@ -65,7 +62,6 @@ std::optional<std::string_view> c_string(std::string_view bytes, std::size_t at,
     return bytes.substr(at, end - at);
 }
 
-// Whether text looks like a Unity version, such as 2021.3.5f1 or 5.6.7f1.
 bool unity_version(std::string_view text) {
     if (text.empty() || text.front() < '0' || text.front() > '9') {
         return false;
@@ -75,7 +71,6 @@ bool unity_version(std::string_view text) {
            });
 }
 
-// The first size bytes of a file, or fewer if it is shorter.
 std::string read_head(const fs::path& path, std::size_t size) {
     std::ifstream in(path, std::ios::binary);
     std::string bytes(size, '\0');
@@ -94,7 +89,6 @@ bool is_folder(const fs::path& path) {
     return fs::is_directory(path, error);
 }
 
-// The entries of a folder, sorted, or none if it can't be read.
 std::vector<fs::path> entries(const fs::path& folder) {
     std::vector<fs::path> out;
     std::error_code error;
@@ -105,7 +99,6 @@ std::vector<fs::path> entries(const fs::path& folder) {
     return out;
 }
 
-// The names in a zip file's central directory, or nullopt if it isn't a zip file.
 std::optional<std::vector<std::string>> zip_names(const fs::path& path) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) {
@@ -124,7 +117,6 @@ std::optional<std::vector<std::string>> zip_names(const fs::path& path) {
     std::uint64_t directory_at = little(tail, end + 16, 4);
     if ((directory_size == 0xFFFFFFFFU || directory_at == 0xFFFFFFFFU) && end >= 20 &&
         tail.compare(end - 20, 4, std::string_view("PK\x06\x07", 4)) == 0) {
-        // ZIP64: the locator names the ZIP64 end of central directory record.
         std::string record(56, '\0');
         in.seekg(static_cast<std::streamoff>(little(tail, end - 20 + 8, 8)));
         in.read(record.data(), static_cast<std::streamsize>(record.size()));
@@ -164,7 +156,6 @@ bool is_data_folder(const fs::path& folder) {
            is_file(folder / "mainData");
 }
 
-// mono or il2cpp, by what a data folder and the build around it hold.
 std::string scripting_backend(const fs::path& data, const fs::path& root) {
     if (is_folder(data / "il2cpp_data") ||
         is_file(data / "Managed" / "Metadata" / "global-metadata.dat") ||
@@ -207,7 +198,6 @@ Build from_data(const fs::path& data) {
     return build;
 }
 
-// The length of a web build file's compression suffix (.gz, .br or .unityweb), or 0.
 std::size_t compression_suffix(std::string_view name) {
     for (const std::string_view suffix : {".gz", ".br", ".unityweb"}) {
         if (name.ends_with(suffix)) {
@@ -222,7 +212,6 @@ bool is_web_data_name(std::string_view name) {
     return name.ends_with(".data") || name.ends_with(".datagz");
 }
 
-// A web build whose files are in folder (Build/, or Release/ before Unity 5.6).
 std::optional<Build> web_build(const fs::path& folder) {
     Build build;
     for (const fs::path& entry : entries(folder)) {
@@ -275,7 +264,6 @@ std::optional<Build> find_in_folder(const fs::path& folder, int depth) {
         }
     }
     if (depth > 0) {
-        // A folder holding the game's .app, or an unzipped .ipa's Payload/Game.app.
         for (const fs::path& child : children) {
             if (child.extension() == ".app" || child.filename() == "Payload") {
                 if (auto build = find_in_folder(child, depth - 1)) {
@@ -287,7 +275,6 @@ std::optional<Build> find_in_folder(const fs::path& folder, int depth) {
     return std::nullopt;
 }
 
-// An .apk or .ipa file made with Unity, by the player data its zip holds.
 std::optional<Build> package_build(const fs::path& file, std::string_view extension) {
     const auto names = zip_names(file);
     if (!names) {
@@ -308,7 +295,6 @@ std::optional<Build> package_build(const fs::path& file, std::string_view extens
     build.root = file;
     build.platform = apk ? "android" : "ios";
     build.package = true;
-    // iOS builds are always IL2CPP.
     if (!apk || std::ranges::any_of(*names, [](const std::string& name) {
             return name.ends_with("/libil2cpp.so") ||
                    name.ends_with("Metadata/global-metadata.dat");
@@ -322,7 +308,6 @@ std::optional<Build> package_build(const fs::path& file, std::string_view extens
     return build;
 }
 
-// Whether bytes start with gzip's or Unity's brotli's signature.
 bool gzip_bytes(std::string_view bytes) {
     return bytes.size() >= 2 && static_cast<unsigned char>(bytes[0]) == 0x1F &&
            static_cast<unsigned char>(bytes[1]) == 0x8B;
@@ -332,7 +317,6 @@ bool unity_brotli(std::string_view bytes) {
     return bytes.substr(0, 64).find(kBrotliComment) != std::string_view::npos;
 }
 
-// A web build's file decompressed, by its contents, then its name's suffix.
 Result<std::string> decompress_file(std::string_view name, std::string_view bytes) {
     if (gzip_bytes(bytes)) {
         return gunzip(bytes);
@@ -343,7 +327,6 @@ Result<std::string> decompress_file(std::string_view name, std::string_view byte
     return std::string(bytes);
 }
 
-// The first file in a build that holds a UnityFS bundle marked encrypted, by a name to report.
 std::optional<std::string> encrypted_file(const Build& build,
                                           const std::vector<WebFile>& web_files) {
     for (const WebFile& file : web_files) {
@@ -361,7 +344,6 @@ std::optional<std::string> encrypted_file(const Build& build,
             candidates.push_back(streaming / file);
         }
     }
-    // Android keeps StreamingAssets in assets/ beside bin/Data.
     if (build.platform == "android") {
         const fs::path assets = build.data.parent_path().parent_path();
         if (auto files = platform::list_files(
@@ -406,7 +388,6 @@ Result<std::string> find_assetripper(const UnpackOptions& options) {
     return (*folder / exporter::assetripper_program()).string();
 }
 
-// The version AssetRipper's --version prints ("AssetRipper.GUI.Web 2.0.0+1ac666f"), or "".
 std::string assetripper_version(const std::string& program) {
     auto run = platform::run_process({program, "--version"});
     if (!run || run.value().exit_code != 0) {
@@ -422,7 +403,6 @@ std::string assetripper_version(const std::string& program) {
     return text.substr(space + 1, end == std::string::npos ? end : end - space - 1);
 }
 
-// The last lines a program printed, for an error message.
 std::string last_lines(const std::string& output, std::size_t count = 12) {
     std::size_t at = output.size();
     while (at > 0 && (output[at - 1] == '\n' || output[at - 1] == '\r')) {
@@ -437,7 +417,6 @@ std::string last_lines(const std::string& output, std::size_t count = 12) {
     return output.substr(at == 0 ? 0 : at + 1, end - (at == 0 ? 0 : at + 1));
 }
 
-// AssetRipper running headless, serving its web interface on this machine.
 class Ripper {
 public:
     static Result<Ripper> start(const std::string& program, const fs::path& work,
@@ -480,7 +459,6 @@ public:
         }
     }
 
-    // POSTs a form with one Path field, as AssetRipper's pages do.
     Result<void> post(const std::string& path, const fs::path& value) {
         httplib::Client client(host_, port_);
         client.set_connection_timeout(std::chrono::seconds(10));
@@ -514,12 +492,10 @@ private:
     int port_ = 0;
 };
 
-// Whether an assembly is one of Unity's own: its engine modules and packages.
 bool unity_assembly(std::string_view name) {
     return name == "UnityEngine" || name.starts_with("UnityEngine.") || name.starts_with("Unity.");
 }
 
-// Files Unity writes as YAML that can name scripts.
 bool yaml_file(std::string_view extension) {
     static constexpr std::array<std::string_view, 12> kExtensions{
         ".unity",  ".prefab", ".asset", ".controller", ".overridecontroller",
@@ -528,7 +504,6 @@ bool yaml_file(std::string_view extension) {
     return contains(kExtensions, extension);
 }
 
-// The GUID in a .meta file's text, or "".
 std::string meta_guid(std::string_view meta) {
     const std::size_t at = meta.find("\nguid: ");
     if (at == std::string_view::npos || at + 7 + 32 > meta.size()) {
@@ -537,19 +512,16 @@ std::string meta_guid(std::string_view meta) {
     return std::string(meta.substr(at + 7, 32));
 }
 
-// What becomes of a script AssetRipper wrote: package scripts get their package's GUID, Unity's
-// other scripts are named in the objects that use them, as Unity 6 names a package script.
 struct ScriptFixes {
-    std::map<std::string, std::string> guids;       // old GUID: package GUID
-    std::map<std::string, std::string> identifiers; // old GUID: "Assembly::Namespace.Class"
+    std::map<std::string, std::string> guids;
+    std::map<std::string, std::string> identifiers;
 };
 
-// A YAML file's text with its script references fixed, or nullopt if nothing changed.
 std::optional<std::string> fix_scripts(std::string_view text, const ScriptFixes& fixes) {
     std::string out;
     out.reserve(text.size());
     bool changed = false;
-    std::string identifier; // for the current document's m_EditorClassIdentifier
+    std::string identifier;
     std::size_t at = 0;
     while (at < text.size()) {
         std::size_t end = text.find('\n', at);
@@ -587,8 +559,6 @@ std::optional<std::string> fix_scripts(std::string_view text, const ScriptFixes&
     return out;
 }
 
-// Tidies AssetRipper's project so it converts as one made in Unity would, and counts what it
-// holds into report.
 Result<void> tidy(const fs::path& project, json::Value& report) {
     const fs::path assets = project / "Assets";
     auto files = platform::list_files(assets.string());
@@ -597,7 +567,7 @@ Result<void> tidy(const fs::path& project, json::Value& report) {
     }
     Problems problems;
     ScriptFixes fixes;
-    std::vector<std::string> drop; // Unity's assemblies' script folders
+    std::vector<std::string> drop;
     int scripts = 0;
     int scenes = 0;
     int prefabs = 0;
@@ -676,7 +646,6 @@ Result<void> tidy(const fs::path& project, json::Value& report) {
     report["prefabs"] = prefabs;
     report["scripts"] = scripts;
     report["package_scripts"] = package_scripts;
-    // The files that came back, besides Unity's metadata and the scripts dropped above.
     report["files"] = static_cast<std::int64_t>(
         std::ranges::count_if(files.value(), [&drop](const std::string& file) {
             return !file.ends_with(".meta") &&
@@ -688,7 +657,7 @@ Result<void> tidy(const fs::path& project, json::Value& report) {
     return {};
 }
 
-} // namespace
+}
 
 std::optional<Build> find_build(const fs::path& source) {
     if (is_folder(source)) {
@@ -701,7 +670,6 @@ std::optional<Build> find_build(const fs::path& source) {
     if (extension == ".apk" || extension == ".ipa") {
         return package_build(source, extension);
     }
-    // A file in the build: its executable, a file in its data folder, or its web data.
     const fs::path parent = source.parent_path();
     if (auto build = find_in_folder(parent, 0)) {
         return build;
@@ -760,8 +728,6 @@ bool encrypted_bundle(std::string_view header) {
         return false;
     }
     const std::uint32_t flags = big_u32(header, at);
-    // Unity's own flags took 0x200 in 2020.3.34, 2021.3.2 and 2022.1.1; UnityCN marks its
-    // bundles with 0x200 before then and 0x1400 since.
     std::array<std::int64_t, 3> number{0, 0, 0};
     std::size_t part = 0;
     for (const char c : *revision) {
@@ -848,7 +814,6 @@ Result<UnpackedBuild> unpack_build(const Build& build, const UnpackOptions& opti
                      .message = "the build's asset bundles are encrypted (" + *encrypted +
                                 "), which nothing here decrypts"};
     }
-    // AssetRipper reads web builds only uncompressed, so they are staged in the work folder.
     if (!build.web_data.empty()) {
         const bool compressed = compression_suffix(build.web_data.filename().string()) != 0 ||
                                 std::ranges::any_of(build.web_files, [](const fs::path& file) {
@@ -939,4 +904,4 @@ Result<UnpackedBuild> unpack_build(const Build& build, const UnpackOptions& opti
     return unpacked;
 }
 
-} // namespace slash::importer::unity
+}

@@ -1,5 +1,3 @@
-// Crash reports (slash/platform/crash.hpp): a report written on demand and one a real fault
-// writes, then crash.analyze grouping reports and naming the cause in the game's sources.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -63,7 +61,6 @@ json::Value read_json(const std::string& path) {
     return parse(text.value());
 }
 
-// Restores whatever the test found: no handler.
 struct Uninstall {
     Uninstall() = default;
     Uninstall(const Uninstall&) = delete;
@@ -73,7 +70,7 @@ struct Uninstall {
     ~Uninstall() { platform::uninstall_crash_handler(); }
 };
 
-} // namespace
+}
 
 TEST_CASE("A crash report written on demand has the game, the stack and the last log lines") {
     platform::uninstall_crash_handler();
@@ -101,13 +98,11 @@ TEST_CASE("A crash report written on demand has the game, the stack and the last
     CHECK_FALSE(report.find("engine")->as_string().empty());
     CHECK_FALSE(report.find("platform")->as_string().empty());
     CHECK(report.find("time")->as_string().size() == 20);
-    // The last four lines, oldest first.
     const json::Array& lines = report.find("log")->as_array();
     REQUIRE(lines.size() == 4);
     CHECK(lines.front().as_string().find(R"("step":2)") != std::string::npos);
     CHECK(lines.back().as_string().find(R"("step":5)") != std::string::npos);
 #if !defined(__EMSCRIPTEN__)
-    // The stack starts in this test, which the test program holds.
     const json::Array& frames = report.find("frames")->as_array();
     REQUIRE_FALSE(frames.empty());
     CHECK(frames.front().find("module")->as_string().find("slash_tests") != std::string::npos);
@@ -124,7 +119,6 @@ TEST_CASE("A fault writes a crash report, then the process dies of it as it woul
     const pid_t child = fork();
     REQUIRE(child >= 0);
     if (child == 0) {
-        // The child dies of the fault, with no test framework's handler after ours.
         std::signal(SIGSEGV, SIG_DFL);
         std::signal(SIGBUS, SIG_DFL);
         platform::install_crash_handler(
@@ -179,7 +173,6 @@ TEST_CASE("A headless game catches crashes into the project's crash folder until
 
 namespace {
 
-// A report as a game writes one, with frames of (module, offset, symbol).
 std::string synthetic(std::string_view reason, std::string_view time, std::string_view version,
                       std::string_view frames) {
     return R"({"format": 1, "reason": ")" + std::string(reason) + R"(", "time": ")" +
@@ -188,7 +181,7 @@ std::string synthetic(std::string_view reason, std::string_view time, std::strin
            std::string(frames) + R"(], "log": ["one", "two"]})";
 }
 
-} // namespace
+}
 
 TEST_CASE("crash.analyze groups reports by cause and names the function in the game's code") {
     const std::string root = fresh("crash_analyze");
@@ -208,7 +201,6 @@ TEST_CASE("crash.analyze groups reports by cause and names the function in the g
                                                           "\n"
                                                           "} // namespace game\n")
                 .ok());
-    // A fault in the C library, called from the game's Enemy::update, twice; an abort once.
     const std::string fault =
         R"({"module": "/lib/libc.so.6", "offset": 1000, "symbol": "memcpy"},)"
         R"({"module": "/game/libgame.so", "offset": 2000, "symbol": "_ZN4game5Enemy6updateEf"},)"
@@ -253,7 +245,6 @@ TEST_CASE("crash.analyze groups reports by cause and names the function in the g
     CHECK(frames[0].find("module")->as_string() == "libc.so.6");
     CHECK(frames[2].find("offset")->as_int() == 3000);
 #if defined(__GNUC__) || defined(__clang__)
-    // Demangled, the frame names the function src/enemy.cpp defines.
     CHECK(frames[1].find("function")->as_string() == "game::Enemy::update(float)");
     const json::Value* cause = segv.find("cause");
     REQUIRE(cause != nullptr);
@@ -265,7 +256,6 @@ TEST_CASE("crash.analyze groups reports by cause and names the function in the g
     CHECK(abort_group.find("count")->as_int() == 1);
     CHECK(abort_group.find("cause") == nullptr);
 
-    // Another folder, and a limit.
     const json::Value one = session.call("crash.analyze", parse(R"({"limit": 1})")).value;
     CHECK(one.find("groups")->as_array().size() == 1);
     const json::Value none =
@@ -273,7 +263,6 @@ TEST_CASE("crash.analyze groups reports by cause and names the function in the g
     CHECK(none.find("reports")->as_int() == 0);
     CHECK(none.find("groups")->as_array().empty());
     CHECK_FALSE(session.call("crash.analyze", parse(R"({"folder": "../elsewhere"})")).ok);
-    // Naming frames from debug information needs a binary in the project.
     CHECK_FALSE(session.call("crash.analyze", parse(R"({"symbols": "build/missing"})")).ok);
 }
 

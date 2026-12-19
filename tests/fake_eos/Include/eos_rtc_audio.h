@@ -1,7 +1,5 @@
 #pragma once
 
-// Part of the fake EOS SDK (see eos_sdk.h): the RTC audio interface of a lobby's voice room. The
-// tests make members speak with fake_eos::speak and read back the mutes the glue asked for.
 
 #include "eos_rtc.h"
 #include "eos_sdk.h"
@@ -71,21 +69,18 @@ using EOS_RTCAudio_OnParticipantUpdatedCallback =
 
 namespace fake_eos {
 
-// What the fake RTC audio interface holds, beside fake_eos::state.
 struct Voice {
     std::vector<std::string>
-        calls; // "send <room> enabled|disabled", "receive <room> <user> on|off"
+        calls;
     std::uint64_t next_notification = 1;
     std::map<std::uint64_t,
              std::tuple<std::string, void*, EOS_RTCAudio_OnParticipantUpdatedCallback>>
-        participants; // by notification id: room, client data, callback
+        participants;
     std::deque<std::string> strings;
 };
 
 inline Voice voice;
 
-// A member starts or stops speaking in a room, as the tests make them; the glue hears it at the
-// next tick.
 inline void speak(const std::string& room, const std::string& user, bool speaking) {
     for (const auto& [id, entry] : voice.participants) {
         if (std::get<0>(entry) != room) {
@@ -101,7 +96,7 @@ inline void speak(const std::string& room, const std::string& user, bool speakin
     }
 }
 
-} // namespace fake_eos
+}
 
 template <typename Callback>
 void EOS_RTCAudio_UpdateSending(EOS_HRTCAudio /*audio*/,

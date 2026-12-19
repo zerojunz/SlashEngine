@@ -24,9 +24,6 @@
 
 #include "fsr3.hlsl"
 
-// The world, the prepare inputs pass's motion vectors, the luma instability, the farthest depths
-// at half size, the prepare reactivity pass's masks, the frame before's color and locks, and the
-// new locks.
 Texture2D<float4> input_color : register(t0, space2);
 Texture2D<float4> dilated_motion : register(t1, space2);
 Texture2D<float4> luma_instability : register(t2, space2);
@@ -134,10 +131,8 @@ void InitPassData(int2 iPxHrPos, out AccumulationPassCommonParams params,
     params.fHrUv = fHrUv;
     params.fLrUvJittered = fHrUv + Jitter() / float2(RenderSize());
     params.fLrUv_HwSampler = ClampUv(params.fLrUvJittered, RenderSize(), MaxRenderSize());
-    // GetMotionVector with motion vectors at the render size.
     params.fMotionVector = LoadDilatedMotionVector(int2(fHrUv * float2(RenderSize())));
     params.f4KVelocity = Get4KVelocity(params.fMotionVector);
-    // ComputeReprojectedUVs
     params.fReprojectedHrUv = params.fHrUv + params.fMotionVector;
     params.bIsExistingSample = IsUvInside(params.fReprojectedHrUv);
     float2 fLumaInstabilityUv_HW = ClampUv(fHrUv, RenderSize(), MaxRenderSize());
@@ -180,17 +175,13 @@ void UpdateLockStatus(AccumulationPassCommonParams params, inout AccumulationPas
     float fLifetimeDecreaseFactor = max(ffxSaturate(params.fShadingChange),
                                         max(params.fReactiveMask, params.fDisocclusion));
     data.fLock = max(0.0, data.fLock - fLifetimeDecreaseFactor * fLockMax);
-    // This frame's lock contribution.
     data.fLockContributionThisFrame =
         ffxSaturate(ffxSaturate(data.fLock - fLockThreshold) * (fLockMax - fLockThreshold));
     float fNewLockIntensity = LoadRwNewLocks(params.iPxHrPos) *
                               (1.0 - max(params.fShadingChange * 0.0, params.fReactiveMask));
     data.fLock = max(0.0, min(data.fLock + fNewLockIntensity, fLockMax));
-    // Ready for the next frame.
     float fLifetimeDecrease = (0.1 / JitterSequenceLength()) * (1.0 - fLifetimeDecreaseFactor);
     data.fLock = max(0.0, data.fLock - fLifetimeDecrease);
-    // A lock that will leave the screen next frame, by this one's motion, goes, so that locks
-    // aren't clamped to the edges.
     float2 fEstimatedUvNextFrame = params.fHrUv - params.fMotionVector;
     data.fLock *= float(IsUvInside(fEstimatedUvNextFrame) == true);
 }
@@ -210,15 +201,11 @@ float3 LoadPreparedColor(int2 iSamplePos) {
     return RGBToYCoCg(fRgb);
 }
 
-// The sliced Lanczos filter of two lobes over the 4x4 render pixels around the display pixel's
-// center, three by three of them toward it (the other slices gather over frames), with the box of
-// their colors the history is clamped to.
 void ComputeUpsampledColorAndWeight(AccumulationPassCommonParams params,
                                     inout AccumulationPassData data) {
     float2 fDstOutputPos = float2(params.iPxHrPos) + float2(0.5, 0.5);
     float2 fSrcOutputPos = fDstOutputPos * DownscaleFactor();
     int2 iSrcInputPos = int2(floor(fSrcOutputPos));
-    // The unjittered position of the sample at offset (0, 0).
     float2 fSrcUnjitteredPos = (float2(iSrcInputPos) + float2(0.5, 0.5)) - Jitter();
     float2 fBaseSampleOffset = float2(fSrcUnjitteredPos - fSrcOutputPos);
     int2 offsetTL;
@@ -240,14 +227,12 @@ void ComputeUpsampledColorAndWeight(AccumulationPassCommonParams params,
             ++iSampleIndex;
         }
     }
-    // HDR input: the first samples are tonemapped, through RGB so as not to desaturate them.
     if (bIsInitialSample) {
         for (iSampleIndex = 0; iSampleIndex < 9; ++iSampleIndex) {
             fSamples[iSampleIndex] = RGBToYCoCg(Tonemap(YCoCgToRGB(fSamples[iSampleIndex])));
         }
     }
 
-    // How much of each upsampled color this frame takes: ComputeMaxKernelWeight and the rest.
     float fKernelBiasMax = min(1.99, 1.0 + (1.0 / DownscaleFactor().x - 1.0));
     float fKernelBiasMin = max(1.0, ((1.0 + fKernelBiasMax) * 0.3));
     float fKernelBiasWeight = min(1.0 - params.fDisocclusion * 0.5,
@@ -264,7 +249,6 @@ void ComputeUpsampledColorAndWeight(AccumulationPassCommonParams params,
             int2 iSrcSamplePos = iSrcInputPos + offsetTL + sampleColRow;
             float fOnScreenFactor = float(IsOnScreen(iSrcSamplePos, RenderSize()));
             if (!bIsInitialSample) {
-                // GetUpsampleLanczosWeight with the approximate Lanczos.
                 float2 fSrcSampleOffsetBiased = fSrcSampleOffset * fKernelBias;
                 float fSampleWeight =
                     fOnScreenFactor *
@@ -272,7 +256,6 @@ void ComputeUpsampledColorAndWeight(AccumulationPassCommonParams params,
                 data.fUpsampledColor += fSamples[iSampleIndex] * fSampleWeight;
                 data.fUpsampledWeight += fSampleWeight;
             }
-            // The rectification box.
             const float fRectificationCurveBias = -2.3;
             float fSrcSampleOffsetSq = dot(fSrcSampleOffset, fSrcSampleOffset);
             float fBoxSampleWeight =
@@ -287,13 +270,11 @@ void ComputeUpsampledColorAndWeight(AccumulationPassCommonParams params,
 
     data.fUpsampledWeight *= float(data.fUpsampledWeight > FSR3UPSCALER_EPSILON);
     if (data.fUpsampledWeight > FSR3UPSCALER_EPSILON) {
-        // Normalized for deringing, which compares colors.
         data.fUpsampledColor = data.fUpsampledColor / data.fUpsampledWeight;
         data.fUpsampledWeight *= fAverageLanczosWeightPerFrame;
         data.fUpsampledColor =
             clamp(data.fUpsampledColor, data.clippingBox.aabbMin, data.clippingBox.aabbMax);
     }
-    // The first samples, tonemapped.
     if (bIsInitialSample) {
         data.fUpsampledColor = RGBToYCoCg(InverseTonemap(YCoCgToRGB(data.clippingBox.boxCenter)));
         data.fUpsampledWeight = 1.0;
@@ -321,8 +302,6 @@ void RectifyHistory(AccumulationPassCommonParams params, inout AccumulationPassD
         float3 fClampedHistoryColor = fTransformedHistoryColor / fLength;
         float3 fFinalClampedHistoryColor =
             (fClampedHistoryColor * fScaledBoxVec) + data.clippingBox.boxCenter;
-        // The history kept by how much of it is locked or flickering, where it has gathered
-        // frames and wasn't hidden.
         float fHistoryContribution =
             max(params.fLumaInstabilityFactor, data.fLockContributionThisFrame) *
             params.fAccumulation * (1.0 - params.fDisocclusion);
@@ -332,10 +311,8 @@ void RectifyHistory(AccumulationPassCommonParams params, inout AccumulationPassD
 }
 
 void Accumulate(inout AccumulationPassData data) {
-    // No invalid values where the accumulation and upsampled weight are 0.
     data.fHistoryWeight *= float(data.fHistoryWeight > FSR3UPSCALER_FP16_MIN);
     data.fHistoryWeight = max(FSR3UPSCALER_EPSILON, data.fHistoryWeight + data.fUpsampledWeight);
-    // HDR input: blended tonemapped, through RGB so as not to desaturate them.
     data.fUpsampledColor = RGBToYCoCg(Tonemap(YCoCgToRGB(data.fUpsampledColor)));
     data.fHistoryColor = RGBToYCoCg(Tonemap(YCoCgToRGB(data.fHistoryColor)));
     float fAlpha = ffxSaturate(data.fUpsampledWeight / data.fHistoryWeight);

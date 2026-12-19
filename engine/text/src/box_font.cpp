@@ -8,8 +8,6 @@
 #include <utility>
 #include <vector>
 
-// A TrueType font written byte by byte (OpenType's cmap, glyf, head, hhea, hmtx, loca, maxp,
-// name, OS/2 and post tables), whose glyphs are boxes.
 namespace slash::text {
 
 namespace {
@@ -25,7 +23,6 @@ constexpr int kBoxTop = 700;
 constexpr int kNotdefInset = 60;
 constexpr std::uint32_t kChecksumMagic = 0xB1B0AFBA;
 
-// Big-endian bytes.
 struct Writer {
     std::vector<std::uint8_t> bytes;
 
@@ -76,7 +73,6 @@ int advance_of(char32_t c) {
     return is_blank(c) ? kSpaceAdvance : kAdvance;
 }
 
-// One contour per box, clockwise for a filled one and counterclockwise for a hole.
 void box_contour(Writer& points_x, Writer& points_y, int& x, int& y, std::array<int, 4> box,
                  bool clockwise) {
     const auto [left, bottom, right, top] = box;
@@ -93,7 +89,6 @@ void box_contour(Writer& points_x, Writer& points_y, int& x, int& y, std::array<
     }
 }
 
-// A simple glyph of boxes: filled ones, or a hollow one for .notdef.
 std::vector<std::uint8_t> glyph(bool hollow) {
     Writer out;
     const int contours = hollow ? 2 : 1;
@@ -106,9 +101,9 @@ std::vector<std::uint8_t> glyph(bool hollow) {
     if (hollow) {
         out.u16(7);
     }
-    out.u16(0); // no instructions
+    out.u16(0);
     for (int i = 0; i < contours * 4; ++i) {
-        out.u8(0x01); // on the curve; x and y as 16-bit deltas
+        out.u8(0x01);
     }
     Writer xs;
     Writer ys;
@@ -140,9 +135,9 @@ void name_table(Writer& out, std::string_view family) {
     out.u16(6 + (12 * count));
     std::uint32_t offset = 0;
     for (const auto& [id, value] : names) {
-        out.u16(3);      // Windows
-        out.u16(1);      // Unicode BMP
-        out.u16(0x0409); // English
+        out.u16(3);
+        out.u16(1);
+        out.u16(0x0409);
         out.u16(id);
         const auto length = static_cast<std::uint32_t>(value.size() * 2);
         out.u16(length);
@@ -151,12 +146,12 @@ void name_table(Writer& out, std::string_view family) {
     }
     for (const auto& [id, value] : names) {
         for (const char c : value) {
-            out.u16(static_cast<std::uint8_t>(c)); // the names are ASCII
+            out.u16(static_cast<std::uint8_t>(c));
         }
     }
 }
 
-} // namespace
+}
 
 std::vector<std::uint8_t> box_font(std::u32string_view characters, std::string_view family) {
     std::vector<char32_t> chars(characters.begin(), characters.end());
@@ -169,27 +164,26 @@ std::vector<std::uint8_t> box_font(std::u32string_view characters, std::string_v
 
     std::vector<std::pair<std::string_view, std::vector<std::uint8_t>>> tables;
 
-    // OS/2, version 4.
     {
         Writer t;
         t.u16(4);
-        t.i16(kAdvance); // xAvgCharWidth
-        t.u16(400);      // usWeightClass
-        t.u16(5);        // usWidthClass
-        t.u16(0);        // fsType: installable
+        t.i16(kAdvance);
+        t.u16(400);
+        t.u16(5);
+        t.u16(0);
         for (const int value : {650, 650, 0, 0}) {
-            t.i16(value); // subscript size and offset
+            t.i16(value);
         }
         for (const int value : {650, 650, 0, 350}) {
-            t.i16(value); // superscript size and offset
+            t.i16(value);
         }
-        t.i16(50);   // yStrikeoutSize
-        t.i16(250);  // yStrikeoutPosition
-        t.i16(0);    // sFamilyClass
-        t.zeros(10); // panose
-        t.zeros(16); // ulUnicodeRange1-4
+        t.i16(50);
+        t.i16(250);
+        t.i16(0);
+        t.zeros(10);
+        t.zeros(16);
         t.tag("NONE");
-        t.u16(0x40); // fsSelection: regular
+        t.u16(0x40);
         const std::uint32_t first =
             chars.empty() ? 0 : std::min<std::uint32_t>(chars.front(), 0xFFFF);
         const std::uint32_t last_char =
@@ -201,26 +195,25 @@ std::vector<std::uint8_t> box_font(std::u32string_view characters, std::string_v
         t.i16(0);
         t.u16(static_cast<std::uint32_t>(kAscender));
         t.u16(static_cast<std::uint32_t>(-kDescender));
-        t.u32(1); // ulCodePageRange1: Latin 1
+        t.u32(1);
         t.u32(0);
-        t.i16(kBoxTop / 2); // sxHeight
-        t.i16(kBoxTop);     // sCapHeight
+        t.i16(kBoxTop / 2);
+        t.i16(kBoxTop);
         t.u16(0);
         t.u16(0x20);
         t.u16(1);
         tables.emplace_back("OS/2", std::move(t.bytes));
     }
 
-    // cmap: one format 12 subtable for Unicode, under both Unicode and Windows platform IDs.
     {
         Writer t;
         t.u16(0);
         t.u16(2);
-        t.u16(0); // Unicode
-        t.u16(4); // full repertoire
+        t.u16(0);
+        t.u16(4);
         t.u32(20);
-        t.u16(3);  // Windows
-        t.u16(10); // UCS-4
+        t.u16(3);
+        t.u16(10);
         t.u32(20);
         t.u16(12);
         t.u16(0);
@@ -235,7 +228,6 @@ std::vector<std::uint8_t> box_font(std::u32string_view characters, std::string_v
         tables.emplace_back("cmap", std::move(t.bytes));
     }
 
-    // glyf and loca (long offsets): .notdef, then a box per character, none for blanks.
     Writer glyf;
     Writer loca;
     loca.u32(0);
@@ -249,24 +241,23 @@ std::vector<std::uint8_t> box_font(std::u32string_view characters, std::string_v
     }
     tables.emplace_back("glyf", std::move(glyf.bytes));
 
-    // head; its checkSumAdjustment is filled in last.
     {
         Writer t;
         t.u32(0x00010000);
         t.u32(0x00010000);
-        t.u32(0);          // checkSumAdjustment
-        t.u32(0x5F0F3CF5); // magicNumber
-        t.u16(0x0003);     // flags: baseline at y 0, left side bearing at x 0
+        t.u32(0);
+        t.u32(0x5F0F3CF5);
+        t.u16(0x0003);
         t.u16(kUnitsPerEm);
-        t.zeros(16); // created and modified
+        t.zeros(16);
         t.i16(kBoxLeft);
         t.i16(0);
         t.i16(kBoxRight);
         t.i16(kBoxTop);
-        t.u16(0); // macStyle
-        t.u16(8); // lowestRecPPEM
-        t.i16(2); // fontDirectionHint
-        t.i16(1); // indexToLocFormat: long
+        t.u16(0);
+        t.u16(8);
+        t.i16(2);
+        t.i16(1);
         t.i16(0);
         tables.emplace_back("head", std::move(t.bytes));
     }
@@ -277,11 +268,11 @@ std::vector<std::uint8_t> box_font(std::u32string_view characters, std::string_v
         t.i16(kAscender);
         t.i16(kDescender);
         t.i16(0);
-        t.u16(kUnitsPerEm); // advanceWidthMax
-        t.i16(0);           // minLeftSideBearing
-        t.i16(0);           // minRightSideBearing
-        t.i16(kBoxRight);   // xMaxExtent
-        t.i16(1);           // caretSlopeRise
+        t.u16(kUnitsPerEm);
+        t.i16(0);
+        t.i16(0);
+        t.i16(kBoxRight);
+        t.i16(1);
         t.i16(0);
         t.i16(0);
         t.zeros(8);
@@ -307,11 +298,11 @@ std::vector<std::uint8_t> box_font(std::u32string_view characters, std::string_v
         Writer t;
         t.u32(0x00010000);
         t.u16(glyph_count);
-        t.u16(8); // maxPoints
-        t.u16(2); // maxContours
+        t.u16(8);
+        t.u16(2);
         t.u16(0);
         t.u16(0);
-        t.u16(2); // maxZones
+        t.u16(2);
         t.zeros(16);
         tables.emplace_back("maxp", std::move(t.bytes));
     }
@@ -324,10 +315,10 @@ std::vector<std::uint8_t> box_font(std::u32string_view characters, std::string_v
 
     {
         Writer t;
-        t.u32(0x00030000); // no glyph names
-        t.u32(0);          // italicAngle
-        t.i16(-100);       // underlinePosition
-        t.i16(50);         // underlineThickness
+        t.u32(0x00030000);
+        t.u32(0);
+        t.i16(-100);
+        t.i16(50);
         t.zeros(20);
         tables.emplace_back("post", std::move(t.bytes));
     }
@@ -366,4 +357,4 @@ std::vector<std::uint8_t> box_font(std::u32string_view characters, std::string_v
     return std::move(font.bytes);
 }
 
-} // namespace slash::text
+}

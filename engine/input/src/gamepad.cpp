@@ -8,7 +8,6 @@
 #include <string>
 #include <string_view>
 
-// Kinds of gamepad, and the labels and glyph names prompts show for bindings.
 namespace slash::input {
 namespace {
 
@@ -53,7 +52,6 @@ std::string_view family_name(Family family) {
     return "gamepad";
 }
 
-// "Left Stick Up" -> "left_stick_up", "D-pad Up" -> "dpad_up".
 std::string snake(std::string_view label) {
     std::string out;
     for (const char c : label) {
@@ -78,14 +76,13 @@ ButtonLabel labelled(std::string_view family, std::string_view label, std::strin
                 std::string(family) + "_" + (glyph.empty() ? snake(label) : std::string(glyph))};
 }
 
-// One label per family: gamepad, xbox, playstation, nintendo.
 using Labels = std::array<std::string_view, 4>;
 
 std::string_view pick(const Labels& labels, Family family) {
     return labels.at(static_cast<std::size_t>(family));
 }
 
-} // namespace
+}
 
 std::string_view gamepad_type_name(GamepadType type) {
     return kGamepadTypes.at(static_cast<std::size_t>(type));
@@ -121,7 +118,6 @@ std::string_view input_kind_name(InputKind kind) {
 ButtonLabel joy_button_label(GamepadType type, JoyButton button) {
     const Family family = family_of(type);
     const std::string_view prefix = family_name(family);
-    // The face buttons by where they sit: Nintendo's swap A and B, and X and Y, against Xbox's.
     switch (button) {
     case JoyButton::A:
         return labelled(prefix, pick({"South", "A", "Cross", "B"}, family));
@@ -281,4 +277,4 @@ std::optional<Prompt> action_prompt(const Map& map, std::string_view action, Inp
     return Prompt{.binding = *binding, .label = binding_label(*binding, type)};
 }
 
-} // namespace slash::input
+}

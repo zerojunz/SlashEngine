@@ -53,9 +53,6 @@
 namespace slash::canvas {
 namespace {
 
-// Plays Flipbook2D components. Its state is only a cache of loaded .frames.json files and
-// the warnings already logged, so a world's snapshot, undo or dry run is never out of step with
-// it.
 struct AnimationState {
     asset::Assets* assets = nullptr;
     struct Cached {
@@ -131,8 +128,6 @@ struct AnimationState {
         std::erase_if(cache, [](const auto& entry) { return !entry.second.used; });
     }
 
-    // Moves the animation on by one tick: a frame shows for duration / (fps * speed_scale)
-    // seconds, and an animation that doesn't loop stops on its last frame.
     static void advance(world::World& world, std::string_view id, world::Flipbook2D& player,
                         const Animation& animation, double tick_seconds) {
         const auto count = static_cast<std::int64_t>(animation.frames.size());
@@ -147,10 +142,8 @@ struct AnimationState {
             return duration > 0.0 && std::isfinite(duration) ? duration : 1.0;
         };
         std::int64_t frame = player.frame;
-        // How far into the frame, in frames at the animation's rate.
         double into = (player.frame_progress * length(frame)) + (tick_seconds * rate);
         if (animation.loop) {
-            // Whole loops change nothing; skip them.
             double total = 0.0;
             for (std::int64_t i = 0; i < count; ++i) {
                 total += length(i);
@@ -195,12 +188,11 @@ struct AnimationState {
     }
 };
 
-} // namespace
+}
 
 asset::FileSource with_texture_forms(const asset::FileSource& files,
                                      std::function<bool(render::TextureFormat)> samples) {
     using render::TextureFormat;
-    // The form to read in place of path, or "" to read path itself.
     auto form_of = [files, samples = std::move(samples)](std::string_view path) -> std::string {
         if (!render::is_image_path(path) || files.stamp(path)) {
             return {};
@@ -237,7 +229,6 @@ asset::FileSource with_texture_forms(const asset::FileSource& files,
 
 void add_asset_types(asset::Assets& assets) {
     scene3d::add_asset_types(assets);
-    // A texture's decoded texels; renderers keep a copy on the GPU too (perf.stats' gpu).
     assets.add_type<render::Image>(
         "texture", {render::kImageSuffixes.begin(), render::kImageSuffixes.end()},
         [](std::string_view bytes, std::string_view /*path*/) {
@@ -246,16 +237,12 @@ void add_asset_types(asset::Assets& assets) {
         [](const render::Image& image) {
             return sizeof(render::Image) + image.pixels.capacity() + image.blocks.capacity();
         });
-    // A procedural texture (.texture.json), made into pixels as it loads; a texture graph's
-    // output baked on the renderer's device, reloading when a file it names changes.
     assets.add_type<render::Image>(
         "procedural_texture", {std::string(procedural::kTextureSuffix)},
         [&assets](std::string_view text, std::string_view path) {
             return procedural::load_texture(assets, path, text);
         },
         [](const render::Image& image) { return sizeof(render::Image) + image.pixels.capacity(); });
-    // An Aseprite file is both: a texture (the sheet of its frames, a layer's after "::", or a
-    // slice's after "::slice/") and the animations its tags make over that sheet.
     const std::vector<std::string> aseprite{std::string(kAsepriteSuffix), std::string(kAseSuffix)};
     assets.add_type<render::Image>(
         "aseprite_texture", aseprite,
@@ -295,7 +282,6 @@ void add_asset_types(asset::Assets& assets) {
             }
             return parse_material(doc.value());
         });
-    // A game's shaders, as text: renderers compile them for the materials that name them.
     assets.add_type<std::string>("shader", {std::string(kShaderSuffix)},
                                  [](std::string_view text, std::string_view /*path*/) {
                                      return Result<std::string>(std::string(text));
@@ -320,8 +306,6 @@ void add_asset_types(asset::Assets& assets) {
         });
 }
 
-// Gives 2D physics each TileLayer2D's shapes, made again only when the layer's cells or its
-// tile set change.
 struct TileShapeCache {
     struct Entry {
         std::string tile_set;
@@ -344,7 +328,7 @@ struct TileShapeCache {
         if (found == sets.end()) {
             auto loaded = assets->load<TileSet>(layer->tile_set);
             if (!loaded) {
-                return nullptr; // the renderer, validation and exports report it
+                return nullptr;
             }
             found = sets.emplace(layer->tile_set, std::move(loaded).value()).first;
         }
@@ -364,7 +348,6 @@ struct TileShapeCache {
                  .shapes = cells ? std::make_shared<const std::vector<physics2d::TileShape>>(
                                        tile_shapes(*set, cells.value()))
                                  : std::make_shared<const std::vector<physics2d::TileShape>>()};
-        // Entries of layers that are gone.
         const std::size_t layers = world.ecs().view<const world::TileLayer2D>().size();
         if (entries.size() > (2 * layers) + 8) {
             std::erase_if(entries, [&](const auto& pair) {
@@ -376,8 +359,6 @@ struct TileShapeCache {
     }
 };
 
-// Gives 2D physics each Foliage2D's blocking instances as polygons, one a "cell" of [group,
-// instance], made again only when its instances or types change.
 struct FoliageShapeCache {
     struct Entry {
         world::Foliage2D foliage;
@@ -386,8 +367,6 @@ struct FoliageShapeCache {
     };
     std::unordered_map<entt::entity, Entry> entries;
 
-    // A type's collision as a polygon in an instance's space, before its offset: a circle and
-    // a capsule's ends of twelve sides a turn.
     static std::vector<Vec2> outline(const world::FoliageCollision& collision) {
         constexpr int kSides = 12;
         constexpr float kTurn = 6.28318530718F;
@@ -476,8 +455,6 @@ struct FoliageShapeCache {
     }
 };
 
-// An asset as a pointer that also keeps its handle, so the asset stays loaded, and loading it
-// again gives the same pointer, for as long as anything holds it.
 template <typename T>
 std::shared_ptr<const T> held(const asset::Handle<T>& handle) {
     auto holder = std::make_shared<std::pair<asset::Handle<T>, std::shared_ptr<const T>>>(
@@ -496,7 +473,6 @@ void add_systems(world::World& world, asset::Assets& assets) {
                                          }
                                          return tiles->shapes(w, entity);
                                      });
-    // Blasts carve tile map layers that are Destructible2Ds: the cells whose centers they reach.
     physics2d::set_tile_carver(world, [tiles](world::World& w, entt::entity entity, Vec2 center,
                                               float radius, bool apply) {
         auto* layer = w.ecs().try_get<world::TileLayer2D>(entity);
@@ -547,13 +523,9 @@ void add_systems(world::World& world, asset::Assets& assets) {
     world::add_character_system(world);
     world::add_flesh_2d_system(world);
     procedural::install_foliage(world);
-    // Fluids and smoke, which physics3d and physics2d let collide with their bodies.
     world::install_fluids(world);
-    // Sand, mud, snow, rubble and flesh as glued grains, colliding as the fluids do.
     world::install_grains(world);
-    // Lakes, oceans and rivers, which float physics3d's and physics2d's bodies.
     world::install_water(world);
-    // Grooms' length, density and color maps read through assets.
     world::install_hair(world);
     world::set_hair_image_reader(
         world, [&assets](const std::string& path) -> Result<world::HairImage> {
@@ -569,7 +541,6 @@ void add_systems(world::World& world, asset::Assets& assets) {
             out.version = found.value().version();
             return out;
         });
-    // Vector field attractors' textures read through assets.
     const scene3d::ImageLoader images =
         [&assets](const std::string& path) -> Result<std::shared_ptr<const render::Image>> {
         auto found = assets.load<render::Image>(path);
@@ -578,8 +549,6 @@ void add_systems(world::World& world, asset::Assets& assets) {
         }
         return held(found.value());
     };
-    // CSG roots and GridMaps keep their meshes, and models their collision shapes, until they
-    // change, models and mesh libraries read through assets.
     const scene3d::ModelLoader models =
         [&assets](const std::string& path) -> Result<std::shared_ptr<const scene3d::Model>> {
         auto found = assets.load<scene3d::Model>(path);
@@ -588,7 +557,6 @@ void add_systems(world::World& world, asset::Assets& assets) {
         }
         return held(found.value());
     };
-    // SDF colliders' textures too, and height fields draw models.
     const scene3d::SdfLoader sdfs =
         [&assets](const std::string& path) -> Result<std::shared_ptr<const render::Gray16>> {
         auto found = assets.load<render::Gray16>(path);
@@ -598,11 +566,9 @@ void add_systems(world::World& world, asset::Assets& assets) {
         return held(found.value());
     };
     scene3d::add_gpu_particles_system(world, images, sdfs, models);
-    // Grains collide with the particle colliders, SDFs read through assets.
     scene3d::install_grains_colliders(world, sdfs);
     scene3d::install_csg(world, models);
     scene3d::install_flesh(world, models);
-    // Grains3Ds with shape model fill their models' volumes.
     scene3d::install_grains_models(world, models);
     scene3d::install_model_collision(world, models);
     scene3d::install_foliage_collision(world);
@@ -615,7 +581,6 @@ void add_systems(world::World& world, asset::Assets& assets) {
             }
             return held(found.value());
         });
-    // Terrains keep their data until a map changes, the maps read through assets.
     scene3d::install_terrain(
         world,
         [&assets](const std::string& path) -> Result<std::shared_ptr<const render::Gray16>> {
@@ -629,7 +594,6 @@ void add_systems(world::World& world, asset::Assets& assets) {
 }
 
 void install(world::World& world, asset::Assets& assets) {
-    // Gameplay code makes textures and meshes into these (asset::Assets::put).
     asset::attach(world.ecs(), assets);
     add_asset_types(assets);
     add_systems(world, assets);
@@ -637,4 +601,4 @@ void install(world::World& world, asset::Assets& assets) {
     ui::install(world, assets, ui::settings(world));
 }
 
-} // namespace slash::canvas
+}

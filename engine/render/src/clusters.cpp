@@ -27,27 +27,23 @@ Float4 transform(const Mat4& m, const Float4& v) {
     return out;
 }
 
-// A light's sphere in the camera's space, and its place in the scene's lights.
 struct Sphere {
     std::size_t light = 0;
     Float3 center{};
-    float depth = 0.0F; // in front of the camera: -center's z
+    float depth = 0.0F;
     float radius = 0.0F;
 };
 
-// The tile a pixel coordinate falls in, clamped to tiles.
 std::uint32_t tile_of(float pixel, std::uint32_t tiles) {
     const float tile = std::floor(pixel / static_cast<float>(kClusterSize));
     return static_cast<std::uint32_t>(std::clamp(tile, 0.0F, static_cast<float>(tiles - 1)));
 }
 
-// The slice a view depth falls in, as the shader picks it.
 std::uint32_t slice_of(float depth, float slices_per_depth) {
     return static_cast<std::uint32_t>(
         std::clamp(depth * slices_per_depth, 0.0F, static_cast<float>(kClusterSlices - 1)));
 }
 
-// What an item reaches: a screen rect in pixels from the top left and a range of view depths.
 struct Reach {
     float left = 0.0F;
     float right = 0.0F;
@@ -57,14 +53,12 @@ struct Reach {
     float farthest = 0.0F;
 };
 
-// Sets an item's bit and slice ranges in every tile and slice it reaches, in the section of each
-// tile's cells that starts at offset and has words words of bits.
 void mark(LightClusters& out, std::size_t offset, std::uint32_t words, std::uint32_t index,
           const Reach& reach) {
     const auto w = static_cast<float>(out.width);
     const auto h = static_cast<float>(out.height);
     if (reach.right < 0.0F || reach.left > w || reach.bottom < 0.0F || reach.top > h) {
-        return; // off the screen
+        return;
     }
     const std::uint32_t tile_left = tile_of(reach.left, out.tiles_across);
     const std::uint32_t tile_right = tile_of(reach.right, out.tiles_across);
@@ -79,7 +73,6 @@ void mark(LightClusters& out, std::size_t offset, std::uint32_t words, std::uint
             out.cells[cell + (index / 32)] |= 1U << (index % 32);
             for (std::uint32_t slice = first_slice; slice <= last_slice; ++slice) {
                 std::uint32_t& range = out.cells[cell + words + slice];
-                // Items come in order, so the first to reach a slice is its lowest.
                 const std::uint32_t first = range == 0 ? index : range & 0xFFFFU;
                 range = first | ((index + 1) << 16U);
             }
@@ -87,8 +80,6 @@ void mark(LightClusters& out, std::size_t offset, std::uint32_t words, std::uint
     }
 }
 
-// The screen rect of points in the camera's space, or the whole screen when one is behind the
-// camera's eye.
 template <typename Points>
 void screen_rect(const Mat4& projection, const Points& points, float w, float h, Reach& reach) {
     reach.left = 0.0F;
@@ -117,11 +108,9 @@ void screen_rect(const Mat4& projection, const Points& points, float w, float h,
     reach.bottom = (1.0F - low_y) * 0.5F * h;
 }
 
-} // namespace
+}
 
 float far_plane(const Mat4& projection) {
-    // Both projections put the far plane at [14] / [10]; a projection with no depth term takes
-    // 4000.
     return projection[10] != 0.0F ? projection[14] / projection[10] : 4000.0F;
 }
 
@@ -144,7 +133,6 @@ LightClusters build_clusters(const Scene3D& scene, std::uint32_t width, std::uin
     const float far = far_plane(scene.projection);
     out.slices_per_depth = far > 0.0F ? static_cast<float>(kClusterSlices) / far : 0.0F;
 
-    // A camera matrix that scales stretches distances by up to its longest row.
     const Mat4& c = scene.camera;
     float stretch = 0.0F;
     for (std::size_t row = 0; row < 3; ++row) {
@@ -160,8 +148,6 @@ LightClusters build_clusters(const Scene3D& scene, std::uint32_t width, std::uin
         }
         const Float4 center =
             transform(c, {light.position[0], light.position[1], light.position[2], 1.0F});
-        // The range the shader divides by, rounded out by a thousandth so that float rounding
-        // never leaves out a pixel the light reaches.
         const float radius = (std::max(0.001F, light.range) * stretch * 1.001F) + 0.0001F;
         spheres.push_back({.light = i,
                            .center = {center[0], center[1], center[2]},
@@ -190,7 +176,6 @@ LightClusters build_clusters(const Scene3D& scene, std::uint32_t width, std::uin
         out.lights.push_back(mesh_light_uniforms(scene.lights[sphere.light], slots[sphere.light],
                                                  rays[sphere.light]));
         if (decal_atlas != nullptr) {
-            // Its projector's record after the decals, its place in shadow[1]'s higher bits.
             if (const std::optional<MeshDecalUniforms> record =
                     projector_record(scene.lights[sphere.light], *decal_atlas)) {
                 const std::size_t place = out.decals.size() - out.decal_count + 1;
@@ -202,9 +187,8 @@ LightClusters build_clusters(const Scene3D& scene, std::uint32_t width, std::uin
         Reach reach{.nearest = sphere.depth - sphere.radius,
                     .farthest = sphere.depth + sphere.radius};
         if (reach.farthest < 0.0F || reach.nearest > far) {
-            continue; // wholly behind the camera or past the far plane
+            continue;
         }
-        // The screen rect of the box around the sphere.
         std::array<Float4, 8> corners{};
         for (std::size_t corner = 0; corner < 8; ++corner) {
             const auto side = [&](std::size_t axis) {
@@ -216,8 +200,6 @@ LightClusters build_clusters(const Scene3D& scene, std::uint32_t width, std::uin
         screen_rect(scene.projection, corners, w, h, reach);
         mark(out, 0, out.words, static_cast<std::uint32_t>(k), reach);
     }
-    // Each decal reaches the screen rect and depths of its box's corners, padded by a pixel and a
-    // thousandth of their depth so that float rounding never leaves out a pixel inside it.
     for (std::size_t k = 0; k < decals.boxes.size(); ++k) {
         const Mat4& box = decals.boxes[k];
         std::array<Float4, 8> corners{};
@@ -247,4 +229,4 @@ LightClusters build_clusters(const Scene3D& scene, std::uint32_t width, std::uin
     return out;
 }
 
-} // namespace slash::render::detail
+}

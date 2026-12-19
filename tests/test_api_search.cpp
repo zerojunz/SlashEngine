@@ -33,7 +33,6 @@ void write(const fs::path& path, std::string_view text) {
     REQUIRE(slash::platform::write_file(path.string(), text).ok());
 }
 
-// An environment variable set for one test.
 struct ScopedVariable {
     std::string name;
     ScopedVariable(std::string variable, const std::string& value) : name(std::move(variable)) {
@@ -66,8 +65,6 @@ struct Engine {
     }
 };
 
-// A small engine: its public headers, a detail namespace and private members api.search leaves
-// out, and examples, one of which doesn't include the header it seems to call.
 void write_engine(const fs::path& engine) {
     write(engine / "export" / "CMakeLists.txt", "");
     write(engine / "engine" / "world" / "include" / "slash" / "world" / "world.hpp",
@@ -163,7 +160,7 @@ void tick(game::Player& player) {
 )cpp");
 }
 
-} // namespace
+}
 
 TEST_CASE("api.search finds the engine's and the project's C++ API with examples that use it") {
     const fs::path root = fs::absolute("api_search_test");
@@ -173,8 +170,6 @@ TEST_CASE("api.search finds the engine's and the project's C++ API with examples
     const ScopedVariable engine_dir("SLASH_ENGINE_DIR", (root / "engine").string());
     const Engine engine((root / "game").string());
 
-    // Words for what it does find it, with its declaration and a verified example; comments,
-    // strings and files that don't include its header aren't examples.
     CHECK(engine.search(R"({"query": "play a sound", "limit": 1})") == parse(R"j({"results": [{
         "name": "slash::audio::play_sound", "kind": "function",
         "signature": "void play_sound(world::World& world, std::string_view id, std::string_view path)",
@@ -186,7 +181,6 @@ TEST_CASE("api.search finds the engine's and the project's C++ API with examples
 }]
 })j"));
 
-    // Overloads come together. A member's example calls it on something named like its class.
     const json::Value volume = engine.search(R"({"query": "Mixer::set_volume", "limit": 1})");
     CHECK(volume.find("results")->as_array().at(0) == parse(R"j({
         "name": "slash::audio::Mixer::set_volume", "kind": "function",
@@ -202,7 +196,6 @@ TEST_CASE("api.search finds the engine's and the project's C++ API with examples
     CHECK(*find.find("results")->as_array().at(0).find("examples") ==
           parse(R"([{"at": "examples/steps/main.cpp:11", "code": "world.find(\"hero\");"}])"));
 
-    // A type lists its public fields and member functions.
     const json::Value mixer = engine.search(R"({"query": "LoopSettings", "limit": 1})");
     CHECK(mixer == parse(R"({"results": [{"name": "slash::audio::LoopSettings", "kind": "struct",
         "signature": "struct LoopSettings", "doc": "How a sound loops.",
@@ -214,14 +207,12 @@ TEST_CASE("api.search finds the engine's and the project's C++ API with examples
                .at(0)
                .find("members") == parse(R"(["set_volume"])"));
 
-    // Private members and detail namespaces are not the engine's API.
     CHECK(engine.search(R"({"query": "mix", "kind": "function"})")
               .find("results")
               ->as_array()
               .empty());
     CHECK(engine.search(R"({"query": "hidden_helper"})").find("results")->as_array().empty());
 
-    // Macros, with their parameters.
     CHECK(engine.search(R"({"query": "SLASH_SOUND", "limit": 1, "examples": 0})") ==
           parse(R"j({"results": [{"name": "SLASH_SOUND", "kind": "macro",
               "signature": "SLASH_SOUND(name)", "doc": "Names a sound for the mixer.",
@@ -230,8 +221,6 @@ TEST_CASE("api.search finds the engine's and the project's C++ API with examples
     }]
     })j"));
 
-    // The project's own code: a function declared in a header and defined in a source file,
-    // with the project's lines that call it.
     CHECK(engine.search(R"({"query": "jump", "in": ["project"]})") == parse(R"j({"results": [{
         "name": "game::Player::jump", "kind": "function", "signature": "void jump()",
         "doc": "Jumps if on the ground.", "at": "src/player.hpp:8", "defined": "src/player.cpp:4",
@@ -249,11 +238,9 @@ TEST_CASE("api.search finds the engine's and the project's C++ API with examples
               ->as_array()
               .empty());
 
-    // Nothing found: the closest name.
     CHECK(engine.search(R"({"query": "Mixxer"})") ==
           parse(R"({"did_you_mean": "Mixer", "results": []})"));
 
-    // Params are checked like any command's.
     const command::Reply bad = engine.session->call("api.search", parse(R"({"query": ""})"));
     CHECK_FALSE(bad.ok);
 }

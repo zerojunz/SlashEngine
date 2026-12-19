@@ -23,7 +23,7 @@ void place_view(Uniforms& uniforms, const RayShadowFrame& frame) {
     }
 }
 
-} // namespace
+}
 
 std::uint8_t ray_mask(const RayDraw& draw, bool lit) {
     std::uint8_t mask = draw.shadows != ShadowCasting::Off ? kRayCastMask : 0;
@@ -50,7 +50,6 @@ RayShadowsUniforms ray_shadows_uniforms(const RayWork& work, const RayShadowFram
                                  .mask = {light.caster_mask, 0, 0, 0}};
         every_mask = every_mask && light.caster_mask == 0xFFFFFFFFU;
     }
-    // Every draw casts for every light: rays need not ask which draw they meet.
     uniforms.options = {every_mask && every_layer ? 1U : 0U, 0, 0, 0};
     if (work.occlusion) {
         uniforms.options[1] = 1;
@@ -117,7 +116,6 @@ std::vector<RayLightRecord> ray_light_records(const RayLighting& lighting) {
                            .direction = light.uniforms.direction,
                            .color = light.uniforms.color,
                            .params = light.uniforms.params,
-                           // As direct_light in src/path_trace.cpp reads the layers it lights.
                            .masks = {static_cast<std::uint32_t>(light.uniforms.params[3]),
                                      light.caster_mask, light.shadow ? 1U : 0U, 0},
                            .shadow = {light.shadow_opacity, 0.0F, 0.0F, 0.0F}});
@@ -166,13 +164,11 @@ void lightmap_inputs(const LightmapTrace& trace, LightmapInputs& out) {
     out.triangles.resize(trace.triangles.size());
     for (std::size_t i = 0; i < out.triangles.size(); ++i) {
         const BakeTriangle& t = trace.triangles[i];
-        // CullMode's order is the shader's: back, front, none.
         out.triangles[i] = {t.slice, static_cast<std::uint32_t>(t.cull)};
     }
     out.lights.resize(trace.lights.size());
     for (std::size_t i = 0; i < out.lights.size(); ++i) {
         const BakeLight& l = trace.lights[i];
-        // LightType's order is the shader's: directional, omni, spot.
         const auto kind = static_cast<float>(l.type);
         out.lights[i] = {
             .position = {l.position[0], l.position[1], l.position[2], kind},
@@ -220,7 +216,6 @@ run_lightmap_passes(const LightmapTrace& trace, std::size_t light_count,
         params.space.at(c) = {trace.probe_space.at(c)[0], trace.probe_space.at(c)[1],
                               trace.probe_space.at(c)[2], 0.0F};
     }
-    // Each slice's texels a region at a time: the direct light, then each pass of bounces.
     const std::uint32_t slice_texels = trace.width * trace.height;
     const auto each_region = [&](std::size_t pass) -> Result<void> {
         for (std::uint32_t slice = 0; slice < trace.slices; ++slice) {
@@ -240,9 +235,6 @@ run_lightmap_passes(const LightmapTrace& trace, std::size_t light_count,
     if (trace.kind != BakeKind::Lightmap) {
         return each_region(trace.kind == BakeKind::MeshOcclusion ? 3 : 4);
     }
-    // The direct light's soft shadows give each anti-aliasing sample (kAaSamples in the shader) a
-    // place of its own in the light's disk, so that pass counts at least as many rays, as its
-    // twin on the CPU does.
     constexpr std::uint32_t kAaSamples = 16;
     params.counts[2] = std::max(trace.rays, kAaSamples);
     Result<void> direct = each_region(0);
@@ -298,4 +290,4 @@ LightmapTraced lightmap_traced(const LightmapTrace& trace, const void* light_sou
     return traced;
 }
 
-} // namespace slash::render::detail
+}

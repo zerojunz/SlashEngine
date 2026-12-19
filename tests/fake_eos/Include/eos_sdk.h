@@ -1,10 +1,5 @@
 #pragma once
 
-// A stand-in for the EOS SDK's headers, so the eos package's glue code compiles and runs in the
-// tests without Epic's SDK, which comes from the Epic Developer Portal. It declares only what the
-// glue calls, with the names and shapes Epic's public documentation gives, and plays Epic Online
-// Services from fake_eos::state: the tests set the player, achievements, stats and leaderboards
-// there, and read back what the glue did. eos_auth.h, eos_connect.h and the others include this.
 
 #include <cstdint>
 #include <cstring>
@@ -343,39 +338,35 @@ struct Achievement {
 };
 
 struct Record {
-    std::string user; // product user id
+    std::string user;
     std::string name;
     std::int32_t score = 0;
 };
 
-// What the fake EOS holds. The tests set the services up, then read back what the glue did.
 struct State {
-    // Set up by the tests.
-    bool configured = true;    // EOS_Platform_Create works (the package's keys were set)
-    bool kept_login = true;    // a persistent login from an earlier sign-in
-    bool portal_works = true;  // the player signs in on Epic's account portal
-    bool new_player = false;   // first time in the game: Connect needs a new product user
-    std::string exchange_code; // the launcher's code EOS accepts, if any
-    std::string player = "0002a4f1c8e7b5d3"; // the product user id
+    bool configured = true;
+    bool kept_login = true;
+    bool portal_works = true;
+    bool new_player = false;
+    std::string exchange_code;
+    std::string player = "0002a4f1c8e7b5d3";
     std::string name = "Player";
     std::map<std::string, Achievement> achievements;
-    std::map<std::string, std::int32_t> stats;               // the stats the game has, by name
-    std::map<std::string, std::vector<Record>> leaderboards; // ranked best first
+    std::map<std::string, std::int32_t> stats;
+    std::map<std::string, std::vector<Record>> leaderboards;
 
-    // Seen by the tests.
     bool initialized = false;
     bool platform = false;
-    bool rtc = false; // the platform was made with RTCOptions, so lobbies can have voice rooms
+    bool rtc = false;
     std::string product_id;
-    std::vector<std::string> logins;   // each Auth login's type, and the Connect login
-    std::vector<std::string> ingested; // "stat amount"
+    std::vector<std::string> logins;
+    std::vector<std::string> ingested;
 
-    // Inside the fake.
-    std::deque<std::function<void()>> queue; // callbacks the next tick runs
+    std::deque<std::function<void()>> queue;
     std::map<std::string, std::unique_ptr<EOS_ProductUserIdDetails>> users;
     EOS_EpicAccountIdDetails account{"epic-account"};
     EOS_ContinuanceTokenDetails continuance;
-    std::vector<Record> loaded; // the last leaderboard ranks query's records
+    std::vector<Record> loaded;
     std::string name_copy;
 };
 
@@ -393,7 +384,6 @@ inline EOS_ProductUserId user(const std::string& id) {
     return slot.get();
 }
 
-// Runs callback with info on the next tick, as EOS does.
 template <typename Info, typename Callback>
 void later(Info info, void* client, Callback callback) {
     info.ClientData = client;
@@ -407,7 +397,7 @@ inline EOS_AchievementsHandle achievements_handle;
 inline EOS_StatsHandle stats_handle;
 inline EOS_LeaderboardsHandle leaderboards_handle;
 
-} // namespace fake_eos
+}
 
 inline EOS_EResult EOS_Initialize(const EOS_InitializeOptions* options) {
     if (options->ProductName == nullptr || options->ProductName[0] == '\0') {
@@ -655,7 +645,7 @@ void EOS_Leaderboards_QueryLeaderboardRanks(
 
 inline std::uint32_t EOS_Leaderboards_GetLeaderboardRecordCount(
     EOS_HLeaderboards /*leaderboards*/, const EOS_Leaderboards_GetLeaderboardRecordCountOptions*
-    /*options*/) {
+    ) {
     return static_cast<std::uint32_t>(fake_eos::state.loaded.size());
 }
 

@@ -22,7 +22,7 @@ struct Message {
     TransferMode mode = TransferMode::Reliable;
     int channel = 0;
     std::vector<std::uint8_t> bytes{}; // NOLINT(readability-redundant-member-init)
-    int wait = 0;                      // polls of the receiver left before it arrives
+    int wait = 0;
 };
 
 struct Ports {
@@ -35,13 +35,13 @@ Ports& ports() {
     return instance;
 }
 
-} // namespace
+}
 
 struct LocalPeer::Inbox {
     std::deque<Message> travelling;
-    std::deque<Message> arrived; // packets only
+    std::deque<Message> arrived;
     std::vector<std::uint8_t> current;
-    std::set<int> clients; // a server's connected clients
+    std::set<int> clients;
 };
 
 struct LocalNetwork::Impl {
@@ -53,7 +53,6 @@ struct LocalNetwork::Impl {
 
     explicit Impl(const LocalLink& l) : link(l), random(l.seed) {}
 
-    // Puts a message on its way to a peer; one that has gone is dropped.
     void send(int to, Message message) {
         const auto found = peers.find(to);
         if (found == peers.end()) {
@@ -342,4 +341,4 @@ Result<void> LocalPeer::put_packet(std::span<const std::uint8_t> packet) {
     return {};
 }
 
-} // namespace slash::net
+}

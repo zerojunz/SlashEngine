@@ -25,16 +25,11 @@
 #include <string_view>
 #include <utility>
 
-// The skeleton modifiers: two bone, FABRIK, CCD and Jacobian IK, and joint limitation cones, line
-// for line where it can. Some values are kept in float and some in double. Angles go through
-// slash::atan2 and slash::cos_sin, not libm, so poses are the same on every platform.
 namespace slash::scene3d {
 namespace {
 
-constexpr float kCmpEpsilon = 0.00001F; // the epsilon for approximate comparisons
+constexpr float kCmpEpsilon = 0.00001F;
 constexpr double kPi = std::numbers::pi;
-
-// ---- Vector3 ----
 
 float dot(Vec3 a, Vec3 b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
@@ -102,14 +97,12 @@ Vec3 any_perpendicular(Vec3 v) {
 
 using detail::acos_of;
 
-// ---- Quaternion ----
-
 float length_squared(const Quat& q) {
     return (q.x * q.x) + (q.y * q.y) + (q.z * q.z) + (q.w * q.w);
 }
 
 bool is_normalized(const Quat& q) {
-    return std::abs(length_squared(q) - 1.0F) < 0.001F; // the epsilon for unit length
+    return std::abs(length_squared(q) - 1.0F) < 0.001F;
 }
 
 Quat operator*(const Quat& a, const Quat& b) {
@@ -122,7 +115,6 @@ Vec3 xform(const Quat& q, Vec3 v) {
     return v + (((uv * q.w) + cross(u, uv)) * 2.0F);
 }
 
-// Quaternion(axis, angle).
 Quat axis_angle(Vec3 axis, float angle) {
     const float d = length(axis);
     if (d == 0.0F) {
@@ -133,7 +125,6 @@ Quat axis_angle(Vec3 axis, float angle) {
     return {axis.x * s, axis.y * s, axis.z * s, cs.x};
 }
 
-// Quaternion(v0, v1), the shortest arc from one direction to another.
 Quat arc(Vec3 v0, Vec3 v1) {
     constexpr float kAlmostOne = 0.99999975F;
     const Vec3 n0 = normalized(v0);
@@ -157,17 +148,13 @@ float angle_to(const Quat& a, const Quat& b) {
     return acos_of((d * d * 2.0F) - 1.0F);
 }
 
-// Basis(x, y, z).get_rotation_quaternion(), for orthonormal columns.
 Quat basis_rotation(Vec3 x, Vec3 y, Vec3 z) {
     return decompose(world::Affine3D{.x = x, .y = y, .z = z, .origin = {}}).rotation;
 }
 
-// Basis::xform_inv: the basis's transpose times v.
 Vec3 basis_xform_inv(const world::Affine3D& basis, Vec3 v) {
     return {dot(basis.x, v), dot(basis.y, v), dot(basis.z, v)};
 }
-
-// ---- SkeletonModifier3D's helpers ----
 
 Vec3 limit_length(Vec3 origin, Vec3 destination, float length) {
     return origin + (normalized(destination - origin) * length);
@@ -230,7 +217,6 @@ Vec3 projected_normal(Vec3 a, Vec3 b, Vec3 point) {
     return normalized(point - h);
 }
 
-// A BoneDirection or SecondaryDirection's vector: zero for "none" and "from_parent".
 Vec3 direction_vector(std::string_view name, Vec3 custom) {
     if (name == "plus_x") {
         return {1.0F, 0.0F, 0.0F};
@@ -256,7 +242,6 @@ Vec3 direction_vector(std::string_view name, Vec3 custom) {
     return {};
 }
 
-// A RotationAxis's vector: zero for "all".
 Vec3 rotation_axis_vector(const world::ChainIKJoint& joint) {
     if (joint.rotation_axis == "x") {
         return {1.0F, 0.0F, 0.0F};
@@ -289,11 +274,6 @@ constexpr std::array<std::string_view, 12> kTransitions{"linear", "sine",   "qui
                                                         "circ",   "bounce", "back",    "spring"};
 constexpr std::array<std::string_view, 4> kEases{"in", "out", "in_out", "out_in"};
 
-// ---- A model's bones, as a Skeleton3D sees them ----
-
-// The bones of a model posed as pose, with their poses, rests and global poses in the model's
-// space, as Skeleton3D's get_bone_pose, get_bone_rest and get_bone_global_pose. Global poses are
-// worked out again after a bone is turned.
 class Bones {
 public:
     Bones(const Model& model, std::vector<NodePose>& pose) : model_(&model), pose_(&pose) {}
@@ -322,7 +302,6 @@ public:
     [[nodiscard]] Quat global_pose_rotation(int bone) {
         return decompose(global_pose(bone)).rotation;
     }
-    // The rotation of the global pose of a bone's parent; none for a root.
     [[nodiscard]] Quat parent_global_rotation(int bone) {
         const int p = parent(bone);
         return p >= 0 ? global_pose_rotation(p) : Quat{};
@@ -337,7 +316,6 @@ public:
         (*pose_)[static_cast<std::size_t>(bone)].rotation = rotation;
         dirty_ = true;
     }
-    // Skeleton3D::set_bone_global_pose: the pose that puts a bone there under its parent.
     void set_global_pose(int bone, const world::Affine3D& global) {
         const int p = parent(bone);
         const world::Affine3D local = p >= 0 ? global_pose(p).inverse() * global : global;
@@ -353,7 +331,6 @@ private:
     bool dirty_ = true;
 };
 
-// IKModifier3D::get_bone_axis: the way a bone points, in its rest's space.
 Vec3 bone_axis(Bones& bones, int end_bone, std::string_view direction, bool mutable_bone_axes) {
     if (direction == "from_parent" || direction.empty()) {
         const Vec3 origin =
@@ -363,7 +340,6 @@ Vec3 bone_axis(Bones& bones, int end_bone, std::string_view direction, bool muta
     return direction_vector(direction, {});
 }
 
-// IKModifier3D::get_local_pose_rotation.
 Quat local_pose_rotation(Bones& bones, int bone, const Quat& global_rotation) {
     const int p = bones.parent(bone);
     if (p < 0) {
@@ -372,19 +348,16 @@ Quat local_pose_rotation(Bones& bones, int bone, const Quat& global_rotation) {
     return inverse(bones.global_pose_rotation(p)) * global_rotation;
 }
 
-// IKModifier3DSolverInfo.
 struct SolverInfo {
     Quat current_lpose;
     Quat current_lrest;
     Quat current_gpose;
     Quat current_grest;
-    Vec3 current_vector; // in the model's space
-    Vec3 forward_vector; // in the bone's
+    Vec3 current_vector;
+    Vec3 forward_vector;
     float length = 0.0F;
-    bool made = false; // false for a bone with no length
+    bool made = false;
 };
-
-// ---- TwoBoneIK3D ----
 
 struct TwoBone {
     const world::TwoBoneIKSetting* setting = nullptr;
@@ -418,7 +391,6 @@ struct TwoBone {
         root_info.current_lpose = bones.pose_rotation(root);
         root_info.current_gpose = normalized(parent_gpose * root_info.current_lpose);
         parent_gpose = root_info.current_gpose;
-        // The middle joint's pose is relative to the root joint's.
         const Quat relative =
             inverse(bones.global_pose_rotation(root)) * bones.global_pose_rotation(middle);
         mid_info.current_lrest = relative;
@@ -428,8 +400,6 @@ struct TwoBone {
         cache_current_vectors();
     }
 
-    // Makes the bones' rotations from the chain's positions, rolled so the middle bone's
-    // pole_direction faces the pole.
     void cache_current_joint_rotations(Bones& bones, Vec3 pole_destination) {
         const Quat parent_gpose = bones.parent_global_rotation(root);
         root_info.current_lrest = bones.pose_rotation(root);
@@ -452,7 +422,6 @@ struct TwoBone {
         if (!pole_defined) {
             return;
         }
-        // The roll that puts the pole vector on the plane, on the side nearer the pole.
         const Vec3 pole_dir = projected_normal(root_pos, end_pos, pole_destination);
         if (is_zero_approx(pole_dir)) {
             return;
@@ -464,7 +433,6 @@ struct TwoBone {
             is_zero_approx(dot(n, k))) {
             return;
         }
-        // c0 cos(t) + c1 sin(t) + c2 = 0
         const double c0 = dot(n, k - (a * dot(k, a)));
         const double c1 = dot(n, cross(a, k));
         const double c2 = static_cast<double>(dot(n, a)) * static_cast<double>(dot(k, a));
@@ -492,8 +460,6 @@ struct TwoBone {
     }
 };
 
-// TwoBoneIK3D::_get_bone_global_rest: with mutable bone axes, the rest rotations down from the
-// root with the posed positions.
 world::Affine3D two_bone_global_rest(Bones& bones, int bone, int root, bool mutable_bone_axes) {
     if (!mutable_bone_axes) {
         return bones.global_rest(bone);
@@ -513,8 +479,6 @@ world::Affine3D two_bone_global_rest(Bones& bones, int bone, int root, bool muta
     return tr;
 }
 
-// Each bone's length and the way it points at rest. False when
-// a bone has no length, which clears the joints.
 bool update_bone_axis(TwoBone& tb, Bones& bones, bool mutable_bone_axes) {
     const world::TwoBoneIKSetting& s = *tb.setting;
     tb.root_info = {};
@@ -555,7 +519,6 @@ bool update_bone_axis(TwoBone& tb, Bones& bones, bool mutable_bone_axes) {
     return true;
 }
 
-// TwoBoneIK3D::_process_joints.
 void process_two_bone(TwoBone& tb, Bones& bones, Vec3 target, Vec3 pole_destination) {
     Vec3 destination = target;
     tb.root_pos = bones.global_pose(tb.root).origin;
@@ -565,12 +528,10 @@ void process_two_bone(TwoBone& tb, Bones& bones, Vec3 target, Vec3 pole_destinat
     }
     const double rd_len_sq = length_squared(root_to_destination);
     if (rd_len_sq >= tb.cached_length_sq) {
-        // Out of reach: straight.
         const Vec3 rd_nrm = normalized(root_to_destination);
         tb.mid_pos = tb.root_pos + (rd_nrm * tb.root_info.length);
         tb.end_pos = tb.mid_pos + (rd_nrm * tb.mid_info.length);
     } else {
-        // Too near to reach: pushed out to the nearest point it can.
         const double sub = static_cast<double>(tb.root_info.length) - tb.mid_info.length;
         if (rd_len_sq < sub * sub) {
             const Vec3 push_nrm = normalized(destination - tb.root_pos);
@@ -578,7 +539,6 @@ void process_two_bone(TwoBone& tb, Bones& bones, Vec3 target, Vec3 pole_destinat
             root_to_destination = destination - tb.root_pos;
         }
         tb.end_pos = destination;
-        // Bent: the middle where the circles around the root and the end meet, nearer the pole.
         const double l_chain = length(root_to_destination);
         const Vec3 u = normalized(root_to_destination);
         const Vec3 pole_vec = projected_normal(tb.root_pos, tb.end_pos, pole_destination);
@@ -601,7 +561,6 @@ void process_two_bone(TwoBone& tb, Bones& bones, Vec3 target, Vec3 pole_destinat
     bones.set_rotation(tb.middle, local_pose_rotation(bones, tb.middle, tb.mid_info.current_gpose));
 }
 
-// Whether a bone is below another (or is it).
 bool descends(const Bones& bones, int bone, int ancestor) {
     for (int b = bone; b >= 0; b = bones.parent(b)) {
         if (b == ancestor) {
@@ -611,13 +570,10 @@ bool descends(const Bones& bones, int bone, int ancestor) {
     return false;
 }
 
-// ---- ChainIK3D and IterateIK3D ----
-
 enum class Solver : std::uint8_t { Fabrik, Ccd, Jacobian };
 
-// One chain of an iterating solver and what it keeps from tick to tick.
 struct Chain {
-    world::ChainIKSetting setting; // as it was when made; a change makes it again
+    world::ChainIKSetting setting;
     bool mutable_bone_axes = true;
     std::size_t model_nodes = 0;
     int root = -1;
@@ -658,7 +614,6 @@ struct Chain {
         }
     }
 
-    // update_chain_coordinate_bw: moved unless that flips the bone before it.
     void update_bw(int index, Vec3 position) {
         const auto i = static_cast<std::size_t>(index);
         if (is_zero_approx(length(position - chain[i]))) {
@@ -682,7 +637,6 @@ struct Chain {
         cache_current_vector(index);
     }
 
-    // update_chain_coordinate_fw: moved unless that flips its own bone.
     void update_fw(int index, Vec3 position) {
         const auto i = static_cast<std::size_t>(index);
         if (is_zero_approx(length(position - chain[i]))) {
@@ -722,7 +676,6 @@ struct Chain {
         cache_current_vectors();
     }
 
-    // IterateIK3DSetting::init_joints.
     void init_joints(Bones& bones, bool mutable_axes) {
         chain.clear();
         for (std::size_t i = 0; i < joints.size(); ++i) {
@@ -752,7 +705,6 @@ struct Chain {
         init_current_joint_rotations(bones);
     }
 
-    // IterateIK3D::_update_bone_axis, with mutable bone axes: lengths from the posed positions.
     void update_bone_axis(Bones& bones, bool mutable_axes) {
         const int len = static_cast<int>(infos.size()) - 1;
         for (int j = 0; j < len; ++j) {
@@ -783,8 +735,6 @@ struct Chain {
         }
     }
 
-    // IterateIK3DSetting::cache_current_joint_rotations: the bones' rotations from the chain,
-    // each at most angular_delta_limit from what it was, then the chain from the rotations.
     void cache_current_joint_rotations(Bones& bones, double angular_delta_limit = kPi) {
         Quat parent_gpose = bones.parent_global_rotation(root);
         for (std::size_t i = 0; i < joints.size(); ++i) {
@@ -800,7 +750,6 @@ struct Chain {
             if (joint_settings[i].rotation_axis == "all") {
                 info.current_lpose = info.current_lrest * swing(arc(from, to), from);
             } else {
-                // Steadier near half a turn.
                 info.current_lpose =
                     info.current_lrest *
                     from_to_rotation_by_axis(from, to,
@@ -831,7 +780,6 @@ struct Chain {
     }
 };
 
-// IterateIK3DJointSetting::get_projected_rotation: a vector turned only about the joint's axis.
 Vec3 projected_rotation(const world::ChainIKJoint& joint, const Quat& offset, Vec3 vector) {
     const double almost_one = 1.0 - static_cast<double>(kCmpEpsilon);
     const Vec3 axis = normalized(rotation_axis_vector(joint));
@@ -847,7 +795,6 @@ Vec3 projected_rotation(const world::ChainIKJoint& joint, const Quat& offset, Ve
     return xform(offset, projected);
 }
 
-// JointLimitation3D::make_space: the cone's space, its axis along forward.
 Quat limitation_space(const world::ChainIKJoint& joint, Vec3 forward) {
     const double almost_one = 1.0 - static_cast<double>(kCmpEpsilon);
     const Quat offset = normalized(world::quaternion(joint.limitation_rotation_offset));
@@ -862,7 +809,6 @@ Quat limitation_space(const world::ChainIKJoint& joint, Vec3 forward) {
     return normalized(basis_rotation(axis_x, axis_y, axis_z) * offset);
 }
 
-// JointLimitationCone3D::_solve: a direction kept within the cone around +y.
 Vec3 cone_solve(float angle, Vec3 direction) {
     const Vec3 center_axis{0.0F, 1.0F, 0.0F};
     const float current_angle = angle_to(direction, center_axis);
@@ -883,7 +829,6 @@ Vec3 cone_solve(float angle, Vec3 direction) {
     return normalized(limited_dir);
 }
 
-// IterateIK3DJointSetting::get_limited_rotation: a vector kept within the joint's cone.
 Vec3 limited_rotation(const world::ChainIKJoint& joint, const Quat& offset, Vec3 vector,
                       Vec3 forward) {
     const Vec3 local_vector = xform_inv(offset, vector);
@@ -898,7 +843,6 @@ Vec3 limited_rotation(const world::ChainIKJoint& joint, const Quat& offset, Vec3
     return xform(offset, limited);
 }
 
-// The joint limits a solver applies after moving a bone's tail.
 template <typename Update>
 void constrain(Chain& c, int head, int tail, const Update& update) {
     const auto h = static_cast<std::size_t>(head);
@@ -918,7 +862,6 @@ bool has_length(const SolverInfo& info) {
     return info.made && !is_zero_approx(info.length);
 }
 
-// FABRIK3D::_solve_iteration.
 void solve_fabrik(Chain& c, Bones& bones, Vec3 destination) {
     const auto joint_size = static_cast<int>(c.joints.size());
     bool first = true;
@@ -966,7 +909,6 @@ void solve_fabrik(Chain& c, Bones& bones, Vec3 destination) {
     }
 }
 
-// CCDIK3D::_solve_iteration.
 void solve_ccd(Chain& c, Vec3 destination) {
     const auto joint_size = static_cast<int>(c.joints.size());
     const auto chain_size = static_cast<int>(c.chain.size());
@@ -994,7 +936,6 @@ void solve_ccd(Chain& c, Vec3 destination) {
     }
 }
 
-// JacobianIK3D::_solve_iteration.
 void solve_jacobian(Chain& c, Vec3 destination, double angular_delta_limit) {
     const auto joint_size = static_cast<int>(c.joints.size());
     const auto chain_size = static_cast<int>(c.chain.size());
@@ -1011,7 +952,6 @@ void solve_jacobian(Chain& c, Vec3 destination, double angular_delta_limit) {
         if (is_zero_approx(length_squared(axis))) {
             continue;
         }
-        // Clipped by angular_delta_limit, to stay steady.
         const double angle =
             std::min(static_cast<double>(length(axis)) /
                          std::max(static_cast<double>(kCmpEpsilon),
@@ -1038,8 +978,6 @@ void solve_jacobian(Chain& c, Vec3 destination, double angular_delta_limit) {
     }
 }
 
-// The bones from root down to end, as ChainIK3D::_update_joints finds them; empty when end isn't
-// under root.
 std::vector<int> chain_joints(const Bones& bones, int root, int end) {
     if (root < 0 || end < 0 || !descends(bones, end, root)) {
         return {};
@@ -1053,8 +991,6 @@ std::vector<int> chain_joints(const Bones& bones, int root, int end) {
     return out;
 }
 
-// ---- Modifiers in order ----
-
 enum class Kind : std::uint8_t { TwoBone, Fabrik, Ccd, Jacobian, CopyTransform, LookAt, Simulator };
 constexpr std::array<std::string_view, 7> kKindNames{
     "TwoBoneIK3D", "FabrikIK3D",   "CcdIK3D",         "JacobianIK3D",
@@ -1065,7 +1001,6 @@ struct Modifier {
     Kind kind = Kind::TwoBone;
 };
 
-// The fields every iterating solver shares.
 struct Iterating {
     const std::vector<world::ChainIKSetting>* settings = nullptr;
     double min_distance = 0.0;
@@ -1146,15 +1081,11 @@ std::vector<Modifier> modifiers_of(const world::World& world, entt::entity entit
     return out;
 }
 
-// What an entity is kept under: its ID, which outlives the handles restoring a copy of the world
-// hands out anew.
 std::string key_of(const world::World& world, entt::entity entity) {
     const std::string_view id = world.id_of(entity);
     return id.empty() ? "#" + std::to_string(entt::to_integral(entity)) : std::string(id);
 }
 
-// Every chain that carries on from tick to tick, by drawing entity, modifier entity, kind and
-// setting.
 struct ModifierState {
     std::map<std::string, Chain, std::less<>> chains;
     std::map<std::string, detail::LookAtState, std::less<>> looks;
@@ -1166,8 +1097,6 @@ std::string chain_key(const world::World& world, entt::entity drawn, const Modif
            std::string(kKindNames[static_cast<std::size_t>(m.kind)]) + "/" + std::to_string(index);
 }
 
-// How a pass runs the iterating solvers that carry on from tick to tick: stepping them (the
-// system) or showing where they were left.
 enum class Pass : std::uint8_t { Step, Show };
 
 struct Run {
@@ -1178,13 +1107,11 @@ struct Run {
     world::Affine3D inverse_place;
     const Placer* global = nullptr;
     Pass pass = Pass::Show;
-    double delta = 0.0;                  // stepping: the tick's seconds
-    ModifierState* state = nullptr;      // stepping: where chains are kept
-    const ModifierState* kept = nullptr; // showing: where they were left
+    double delta = 0.0;
+    ModifierState* state = nullptr;
+    const ModifierState* kept = nullptr;
     std::set<std::string>* seen = nullptr;
-    // Stepping: where the physical bones that follow the pose go.
     std::vector<std::pair<entt::entity, world::Affine3D>>* follows = nullptr;
-    // Stepping: where the animated pose puts each physical bone's body, for its drive.
     world::PhysicalBoneTargets* targets = nullptr;
 
     [[nodiscard]] std::optional<Vec3> where(entt::entity target) const {
@@ -1212,13 +1139,11 @@ void run_two_bone(const Run& run, const world::TwoBoneIK3D& modifier, Bones& bon
         if (!target || !pole || !update_bone_axis(tb, bones, modifier.mutable_bone_axes)) {
             continue;
         }
-        // First, to catch poses of bones above the chain.
         tb.cache_current_joint_rotations(bones, *pole);
         process_two_bone(tb, bones, *target, *pole);
     }
 }
 
-// IterateIK3D::_init_joints and _process_ik for one chain: false when the chain can't run.
 bool prepare_chain(Chain& c, const world::ChainIKSetting& s, const Iterating& it, Bones& bones,
                    const Model& model) {
     const bool dirty = c.joints.empty() || !(c.setting == s) ||
@@ -1252,7 +1177,6 @@ bool prepare_chain(Chain& c, const world::ChainIKSetting& s, const Iterating& it
     return !c.chain.empty();
 }
 
-// IterateIK3D::_process_joints.
 void process_chain(Chain& c, const Iterating& it, Solver solver, Bones& bones, Vec3 destination) {
     const double min_distance_squared = it.min_distance * it.min_distance;
     double distance_to_target_sq = std::numeric_limits<double>::infinity();
@@ -1324,7 +1248,6 @@ void run_iterating(const Run& run, const Modifier& m, const Iterating& it, Bones
             apply_chain(c, bones);
             continue;
         }
-        // Where the last tick left it, fitted to the pose under it now.
         if (run.kept == nullptr) {
             continue;
         }
@@ -1346,9 +1269,6 @@ void run_iterating(const Run& run, const Modifier& m, const Iterating& it, Bones
     }
 }
 
-// PhysicalBoneSimulator3D::_process_modification: the bones that simulate go where their bodies
-// are, parents first, and the bodies of the others follow their bones (PhysicalBone3D::
-// reset_to_rest_position) when stepping.
 void run_simulator(const Run& run, const Modifier& m, Bones& bones) {
     const auto& simulator = run.world->ecs().get<const world::BoneSimulation3D>(m.entity);
     std::vector<PhysicalBone> physical = physical_bones(*run.world, m.entity, run.model);
@@ -1360,8 +1280,6 @@ void run_simulator(const Run& run, const Modifier& m, Bones& bones) {
         return count;
     };
     std::ranges::stable_sort(physical, {}, depth);
-    // Where the pose as it stands puts each body, orthonormalized: before any
-    // simulated bone replaces it.
     const auto posed = [&](const PhysicalBone& b, const world::Affine3D& offset) {
         const world::Affine3D follow = run.place * bones.global_pose(b.bone) * offset;
         world::Affine3D unscaled =
@@ -1396,8 +1314,6 @@ void run_simulator(const Run& run, const Modifier& m, Bones& bones) {
     }
 }
 
-// A BoneLookAt3D: stepping carries its turn from tick to tick; showing starts from where the
-// last tick left it.
 void run_look_at(const Run& run, const Modifier& m, std::vector<NodePose>& pose) {
     const auto& c = run.world->ecs().get<const world::BoneLookAt3D>(m.entity);
     detail::LookAtPlaces places;
@@ -1429,7 +1345,6 @@ void run_copy_transform(const Run& run, const Modifier& m, std::vector<NodePose>
                                });
 }
 
-// Skeleton3D::_process_modifiers: each active modifier in order, influence of the way.
 void run_modifiers(const Run& run, std::vector<NodePose>& pose) {
     const auto& ecs = run.world->ecs();
     for (const Modifier& m : modifiers_of(*run.world, run.entity)) {
@@ -1473,7 +1388,6 @@ void run_modifiers(const Run& run, std::vector<NodePose>& pose) {
             run_iterating(run, m, *iterating(*run.world, m), bones);
         }
         if (influence < 1.0F) {
-            // Transform3D::interpolate_with on each bone it turned.
             for (std::size_t i = 0; i < pose.size(); ++i) {
                 if (old[i] == pose[i]) {
                     continue;
@@ -1488,7 +1402,7 @@ void run_modifiers(const Run& run, std::vector<NodePose>& pose) {
     }
 }
 
-} // namespace
+}
 
 bool has_modifiers(const world::World& world, entt::entity entity) {
     return !modifiers_of(world, entity).empty();
@@ -1556,8 +1470,6 @@ void add_modifier_system(world::World& world, ModelLoader load) {
                 if (!model || model.value()->nodes.empty()) {
                     continue;
                 }
-                // PhysicalBone3D::_start_physics_simulation and _stop_physics_simulation: a
-                // body that simulates is top_level, out of its parent's space.
                 for (const Modifier& m : modifiers) {
                     if (m.kind != Kind::Simulator) {
                         continue;
@@ -1593,7 +1505,6 @@ void add_modifier_system(world::World& world, ModelLoader load) {
             std::erase_if(state->looks,
                           [&](const auto& entry) { return !seen.contains(entry.first); });
             world::set_physical_bone_targets(w, std::move(targets));
-            // Then the bone attachments, where the bones ended up.
             place_attachments(w, load);
         },
         {.doc = "Steps the chains of FabrikIK3D, CcdIK3D and JacobianIK3D modifiers that aren't "
@@ -1636,7 +1547,6 @@ std::vector<ModifierProblem> check_modifiers(const world::World& world, entt::en
             }
             return message;
         };
-        // A bone name, checked against the model; its index, or -1.
         const auto bone = [&](const std::string& path, const std::string& name) {
             if (name.empty()) {
                 problem(path, "names no bone");
@@ -1837,7 +1747,6 @@ std::vector<ModifierProblem> check_stray_modifiers(const world::World& world) {
     add_all.template operator()<world::BoneCopy3D>();
     add_all.template operator()<world::BoneLookAt3D>();
     add_all.template operator()<world::BoneSimulation3D>();
-    // In the order entities were made, so reports read the same each time.
     std::ranges::sort(strays, {}, [](entt::entity entity) { return entt::to_entity(entity); });
     std::vector<ModifierProblem> out;
     for (const entt::entity entity : strays) {
@@ -1850,7 +1759,6 @@ std::vector<ModifierProblem> check_stray_modifiers(const world::World& world) {
                  "it on the Model3D's entity or in its Transform3D children"});
         }
     }
-    // Physical bones no simulator holds, which are static bodies that never move.
     std::set<entt::entity> held;
     for (const entt::entity entity : ecs.view<const world::BoneSimulation3D>()) {
         for (const PhysicalBone& b : physical_bones(world, entity, nullptr)) {
@@ -1872,4 +1780,4 @@ std::vector<ModifierProblem> check_stray_modifiers(const world::World& world) {
     return out;
 }
 
-} // namespace slash::scene3d
+}

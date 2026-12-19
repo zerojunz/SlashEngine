@@ -1,13 +1,3 @@
-// Gravity zones and conveyors: main.scene.json has two halves:
-//
-// - A factory: a conveyor belt (a StaticBody2D with constant_linear_velocity) carrying a crate
-//   off its end, and the hero walking against the belt at its speed, so it stays where it is.
-// - Space: an area that replaces gravity with none, a planet, and a second area of higher
-//   priority that pulls toward the planet's center. Rocks beside and below the planet fall onto
-//   it; a probe outside the pull floats.
-//
-// The hero's controls are a plain C++ system that adds the gravity where the hero is. Then the
-// program asks physics.gravity what pulls each body, as an agent would, and turns space off.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -29,9 +19,8 @@ namespace json = slash::json;
 namespace physics2d = slash::physics2d;
 namespace world = slash::world;
 
-constexpr float kWalkSpeed = 60.0F; // pixels per second, the belt's speed
+constexpr float kWalkSpeed = 60.0F;
 
-// Gravity off the floor, from the areas the hero is in, and walking left against the belt.
 void control_hero(world::World& world, double seconds) {
     const entt::entity hero = world.find("hero");
     auto& body = world.ecs().get<world::CharacterMover2D>(hero);
@@ -41,7 +30,6 @@ void control_hero(world::World& world, double seconds) {
     body.velocity.x = -kWalkSpeed;
 }
 
-// Prints the call as an agent would make it, then the reply.
 void call(command::Session& session, std::string_view name, std::string_view params) {
     const json::Value value = json::parse(params).value();
     std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -71,7 +59,7 @@ void print_tick(const world::World& world) {
     }
 }
 
-} // namespace
+}
 
 int main() {
     world::ComponentRegistry components;
@@ -83,19 +71,14 @@ int main() {
     command::Session session(components, commands, options);
 
     call(session, "scene.open", R"({"path": "main.scene.json"})");
-    // Gameplay systems run before the physics2d system, which steps at priority 950.
     session.world().add_system("control_hero", control_hero, {.doc = "Moves the hero."});
 
-    // Three seconds: the belt carries the crate off its end while the hero walks in place, and
-    // the rocks fall onto the planet.
     for (int second = 0; second < 3; ++second) {
         session.call("step", json::parse(R"({"ticks": 60})").value());
         print_tick(session.world());
     }
 
-    // What pulls each body, and through which areas, highest priority first.
     call(session, "physics.gravity", R"({"ids": ["hero", "rock_below", "probe"]})");
-    // The belt stays where it is: a ray down at its middle hits its top.
     call(session, "physics.raycast", R"({"from": [100, 150], "to": [100, 250]})");
 
     std::puts("-- with space's override off, the probe falls with the project's gravity");

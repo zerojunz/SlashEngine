@@ -16,7 +16,6 @@ using namespace slash;
 
 namespace {
 
-// Polls every peer until done says so, for up to five seconds of wall time (or the time given).
 bool poll_until(std::initializer_list<net::Peer*> peers, const std::function<bool()>& done,
                 std::chrono::milliseconds limit = std::chrono::seconds(5)) {
     const auto deadline = std::chrono::steady_clock::now() + limit;
@@ -43,7 +42,6 @@ struct Received {
     std::string text;
 };
 
-// Takes every waiting packet.
 void drain(net::Peer& peer, std::vector<Received>& into) {
     while (peer.available_packet_count() > 0) {
         Received received{peer.packet_peer(), peer.packet_channel(), peer.packet_mode(), {}};
@@ -54,7 +52,7 @@ void drain(net::Peer& peer, std::vector<Received>& into) {
     }
 }
 
-} // namespace
+}
 
 TEST_CASE("generate_unique_id gives client IDs") {
     for (int i = 0; i < 100; ++i) {
@@ -72,7 +70,7 @@ TEST_CASE("an offline peer is a connected server alone") {
     peer.poll();
     CHECK(peer.available_packet_count() == 0);
     CHECK(peer.get_packet().value().empty());
-    CHECK(peer.put_packet(bytes("hi")).ok()); // dropped
+    CHECK(peer.put_packet(bytes("hi")).ok());
     CHECK(peer.take_events().empty());
 }
 
@@ -132,7 +130,6 @@ TEST_CASE("ENet peers connect, send and disconnect") {
             drain(server, got);
             return got.size() == 3;
         }));
-        // Channels keep their own order, so look each packet up by its text.
         for (const Received& packet : got) {
             CHECK(packet.from == first.unique_id());
             if (packet.text == "hello") {
@@ -148,7 +145,6 @@ TEST_CASE("ENet peers connect, send and disconnect") {
             }
         }
 
-        // Past the channels the server allows.
         first.set_transfer_channel(5);
         CHECK_FALSE(first.put_packet(bytes("nowhere")).ok());
     }
@@ -198,8 +194,6 @@ TEST_CASE("ENet peers connect, send and disconnect") {
         server.set_refuse_new_connections(true);
         net::ENetPeer late;
         REQUIRE(late.create_client("127.0.0.1", port).ok());
-        // ENet completes the handshake before the server sees the client, so the client hears
-        // the server connect, then disconnect.
         bool joined = false;
         REQUIRE(poll_until({&server, &first, &second, &late}, [&] {
             for (const net::PeerEvent& event : server.take_events()) {
@@ -236,7 +230,6 @@ TEST_CASE("ENet peers check their arguments") {
     REQUIRE(peer.set_bind_ip("127.0.0.1").ok());
     REQUIRE(peer.create_server(0).ok());
     CHECK(peer.create_server(0).error().code == ErrorCode::Conflict);
-    // A client that isn't connected yet can't send.
     net::ENetPeer client;
     REQUIRE(client.create_client("127.0.0.1", peer.local_port()).ok());
     CHECK_FALSE(client.put_packet(bytes("early")).ok());

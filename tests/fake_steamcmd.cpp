@@ -1,10 +1,3 @@
-// A stand-in for Valve's steamcmd, for the publish tests. "+login <user> +run_app_build <script>
-// +quit" reads the app build script as steamcmd would: its AppID, ContentRoot (relative to the
-// script) and each depot's LocalPath, which must be a folder with files. It prints what it would
-// upload, then "Successfully finished AppID <app> build (BuildID 7654321)." as steamcmd does, and
-// appends a line to the file FAKE_STEAMCMD_LOG names: the user, the app, then each depot's id and
-// file count. FAKE_STEAMCMD_FAIL makes the build fail as steamcmd does when Steam refuses it,
-// with that text as the reason.
 
 #include <cstddef>
 #include <cstdio>
@@ -20,7 +13,6 @@ namespace {
 
 std::string environment(const char* name) {
 #if defined(_MSC_VER)
-    // MSVC deprecates getenv.
     char* value = nullptr;
     std::size_t size = 0;
     if (_dupenv_s(&value, &size, name) != 0 || value == nullptr) {
@@ -35,7 +27,6 @@ std::string environment(const char* name) {
 #endif
 }
 
-// The quoted strings of a VDF file, in order; braces are left out.
 std::vector<std::string> vdf_tokens(const std::string& text) {
     std::vector<std::string> tokens;
     for (std::size_t i = 0; i < text.size(); ++i) {
@@ -117,7 +108,7 @@ int run_app_build(const std::string& user, const std::filesystem::path& script) 
     return 0;
 }
 
-} // namespace
+}
 
 int main(int argc, char** argv) {
     const std::vector<std::string> args(argv, argv + argc);

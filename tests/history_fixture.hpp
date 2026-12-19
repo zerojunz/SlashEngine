@@ -23,7 +23,6 @@
 #include <utility>
 #include <vector>
 
-// Sessions over a temp project with a project history recorder, shared by the history tests.
 namespace history_fixture {
 
 namespace json = slash::json;
@@ -38,7 +37,6 @@ inline json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// A session over a temp project, with a history recorder on a fixed clock unless asked not to.
 struct HistorySession {
     std::string root;
     slash::world::ComponentRegistry components;
@@ -68,7 +66,6 @@ struct HistorySession {
             recorder = std::move(opened).value();
         }
         if (with_journal) {
-            // As the hosts run: they keep the work journal, which shares the world's diff.
             work::JournalOptions journal_options;
             journal_options.project_root = root;
             journal_options.host = "test";
@@ -115,7 +112,6 @@ struct HistorySession {
     }
 };
 
-// The strings an entry's field holds as an array, or an empty list when the field is absent.
 inline std::vector<std::string> listed(const json::Value& entry, std::string_view key) {
     const json::Value* value = entry.find(key);
     if (value == nullptr) {
@@ -130,7 +126,6 @@ inline std::vector<std::string> listed(const json::Value& entry, std::string_vie
     return out;
 }
 
-// A second session on the same project, with its own recorder writer.
 struct OtherSession {
     std::unique_ptr<history::Recorder> recorder;
     std::unique_ptr<command::Session> session;
@@ -151,4 +146,4 @@ struct OtherSession {
     }
 };
 
-} // namespace history_fixture
+}

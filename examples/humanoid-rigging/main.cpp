@@ -1,11 +1,3 @@
-// An unrigged figure rigged through the asset library: a boxy knight standing with its arms at its
-// sides goes in with asset.add, and asset.refine's rig has a generator give it a skeleton and skin,
-// retargeted to the humanoid skeleton before the library keeps it. A dancer rigged another way, in
-// a T-pose with a wave, then plays its wave on the knight.
-//
-// The test generator rigs here, placing the skeleton by a standing figure's proportions; with
-// Meshy's key in the environment, a "meshy-rig" generator in providers.json rigs it instead. The
-// models are made in code and written as .glb files, so none is committed.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -35,7 +27,6 @@ namespace json = slash::json;
 namespace scene3d = slash::scene3d;
 using slash::Vec3;
 
-// Prints the call as an agent would make it, then the reply.
 json::Value call(command::Session& session, std::string_view name, std::string_view params) {
     const json::Value value = json::parse(params).value();
     std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -46,7 +37,6 @@ json::Value call(command::Session& session, std::string_view name, std::string_v
     return reply.ok ? reply.value : json::Value();
 }
 
-// A box of a surface, its faces wound clockwise from outside.
 void add_box(scene3d::ModelSurface& surface, Vec3 low, Vec3 high) {
     const std::array<Vec3, 8> corner{{{low.x, low.y, low.z},
                                       {high.x, low.y, low.z},
@@ -78,7 +68,6 @@ void add_box(scene3d::ModelSurface& surface, Vec3 low, Vec3 high) {
     }
 }
 
-// A figure of boxes facing +z, scaled to a height, its arms out level or at its sides.
 scene3d::Model figure(float height, bool t_pose) {
     const float k = height / 1.8F;
     scene3d::Model model;
@@ -89,7 +78,7 @@ scene3d::Model figure(float height, bool t_pose) {
         add_box(surface, Vec3{x0, y0, -depth} * k, Vec3{x1, y1, depth} * k);
         add_box(surface, Vec3{-x1, y0, -depth} * k, Vec3{-x0, y1, depth} * k);
     };
-    box(0.03F, 0.0F, 0.15F, 0.9F, 0.07F); // legs
+    box(0.03F, 0.0F, 0.15F, 0.9F, 0.07F);
     if (t_pose) {
         box(0.18F, 1.38F, 0.8F, 1.48F, 0.05F);
     } else {
@@ -106,7 +95,7 @@ scene3d::Model figure(float height, bool t_pose) {
     return model;
 }
 
-} // namespace
+}
 
 int main() {
     const scene3d::ModelReader none = [](std::string_view) -> slash::Result<std::string> {
@@ -117,8 +106,6 @@ int main() {
         "game/source/knight.glb",
         scene3d::write_glb(figure(1.8F, false), "source/knight.glb", none).value());
 
-    // The dancer, 1.5 meters tall in a T-pose, rigged with the profile's bone names and a wave:
-    // the left arm raised 60 degrees and the hips bobbing up 10 centimeters.
     scene3d::Model dancer = scene3d::rig_humanoid(figure(1.5F, true)).value();
     scene3d::ModelAnimation wave;
     wave.name = "wave";
@@ -150,15 +137,12 @@ int main() {
     command::Registry commands;
     command::register_builtin_commands(commands);
     slash::library::register_commands(commands);
-    // The library would be ~/.slash/library; the example keeps its own.
     command::SessionOptions options;
     options.capture_logs = false;
     options.library_dir = "library";
     options.project_root = "game";
     command::Session game(components, commands, options);
 
-    // The knight goes into the library as it is, then is rigged: the reply says how many of the
-    // profile's bones it has, that none the profile needs is missing, and how high its hips are.
     const std::string knight =
         call(game, "asset.add",
              R"({"path": "source/knight.glb", "description": "A boxy knight, arms at its sides.",
@@ -172,12 +156,9 @@ int main() {
                 .as_string();
     call(game, "asset.info", R"({"id": ")" + rigged + R"("})");
 
-    // The dancer's own rig retargeted to the same skeleton.
     call(game, "model.retarget",
          R"({"path": "source/dancer.glb", "out": "characters/dancer.glb"})");
 
-    // The dancer's wave half way through, on the knight: its left arm rises as the dancer's does,
-    // and its hips bob in proportion to its height.
     call(game, "entity.create",
          R"({"id": "knight", "components": {"Transform3D": {},
              "Model3D": {"mesh": "characters/knight.glb"},
@@ -186,7 +167,6 @@ int main() {
     call(game, "skeleton.get",
          R"({"id": "knight", "bones": ["Hips", "LeftUpperArm", "LeftHand"]})");
 
-    // A model rigged already isn't rigged again.
     call(game, "asset.refine",
          R"({"id": ")" + rigged + R"(", "rig": "humanoid", "generator": "test"})");
     return 0;

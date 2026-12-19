@@ -37,7 +37,6 @@ Float3 sum(const Float3& a, const Float3& b) {
     return {a[0] + b[0], a[1] + b[1], a[2] + b[2]};
 }
 
-// A square of side size around center, facing normal, its corners clockwise seen from the front.
 std::vector<Vertex3D> quad(const Float3& center, const Float3& u, const Float3& up,
                            const Float3& normal, float size) {
     const auto corner = [&](float s, float t) {
@@ -54,7 +53,6 @@ std::vector<Vertex3D> quad(const Float3& center, const Float3& u, const Float3& 
     return {top_left, top_right, bottom_right, top_left, bottom_right, bottom_left};
 }
 
-// A cube of side 1 around the origin.
 std::vector<Vertex3D> cube() {
     struct Face {
         Float3 normal;
@@ -88,7 +86,6 @@ std::array<int, 4> pixel(const Image& image, std::uint32_t x, std::uint32_t y) {
             image.pixels.at(at + 3)};
 }
 
-// How many pixels of a and b differ by more than tolerance in a color channel.
 int differing(const Image& a, const Image& b, int tolerance) {
     int count = 0;
     for (std::uint32_t y = 0; y < a.height; ++y) {
@@ -106,8 +103,6 @@ int differing(const Image& a, const Image& b, int tolerance) {
     return count;
 }
 
-// A white floor two units across at y 0, a red wall standing at its left edge, a gray box on it
-// and a camera above in front, lit by a white sun from above, its shadows on.
 struct Room {
     RenderDevice& device;
     render::MeshId floor{};
@@ -154,7 +149,6 @@ struct Room {
     }
 };
 
-// Where a ray meets a triangle, in doubles, or a negative distance.
 double crossing(const Float3& origin, const Float3& direction, const Float3& a, const Float3& b,
                 const Float3& c) {
     const std::array<double, 3> e1{b[0] - a[0], b[1] - a[1], b[2] - a[2]};
@@ -182,10 +176,9 @@ double crossing(const Float3& origin, const Float3& direction, const Float3& a, 
     return dot(e2, q) / det;
 }
 
-} // namespace
+}
 
 TEST_CASE("the path tracer's hierarchy finds the triangle each ray meets first") {
-    // 300 small triangles strewn through a box, met from both sides.
     std::uint32_t state = 12345;
     const auto random = [&] {
         state = (state * 1664525U) + 1013904223U;
@@ -275,8 +268,6 @@ TEST_CASE("direct light alone path traces as the rasterizer lights it") {
     const Image drawn = shade(std::nullopt);
     const Image traced = shade(render::PathTrace3D{.samples = 16, .bounces = 0});
     CHECK(device->path_samples(target.value()) == 16);
-    // Inside the card, away from its edges, which the paths blur across their pixels; paths spread
-    // over each pixel where the rasterizer shades its middle, a step or two apart.
     for (std::uint32_t y = 3; y <= 4; ++y) {
         for (std::uint32_t x = 3; x <= 4; ++x) {
             const std::array<int, 4> a = pixel(drawn, x, y);
@@ -305,13 +296,11 @@ TEST_CASE("a path-traced still adds up samples over frames, the same on any numb
     const Image at_once = other.draw(render::PathTrace3D{.samples = 8, .bounces = 2});
     CHECK(shared->path_samples(other.target) == 8);
     CHECK(summed.pixels == at_once.pixels);
-    // Moving the sun starts the sums over.
     one.scene.lights[0].direction = {0.0F, -1.0F, -0.3F};
     static_cast<void>(one.draw(four));
     CHECK(alone->path_samples(one.target) == 4);
     static_cast<void>(one.draw(four));
     CHECK(alone->path_samples(one.target) == 8);
-    // A rasterized frame leaves them be.
     static_cast<void>(one.draw(std::nullopt));
     static_cast<void>(one.draw(four));
     CHECK(alone->path_samples(one.target) == 12);
@@ -320,8 +309,6 @@ TEST_CASE("a path-traced still adds up samples over frames, the same on any numb
 TEST_CASE("paths carry light from surface to surface and are shadowed by ray") {
     const auto device = render::create_software_device();
     Room room(*device, 32);
-    // The floor in the left third of the frame, beside the red wall: as red as it is green with
-    // direct light alone, and reddened by the wall's light when paths bounce.
     const Image direct = room.draw(render::PathTrace3D{.samples = 32, .bounces = 0});
     const Image bounced = room.draw(render::PathTrace3D{.samples = 32, .bounces = 3});
     int floor = 0;
@@ -342,7 +329,6 @@ TEST_CASE("paths carry light from surface to surface and are shadowed by ray") {
     CAPTURE(floor);
     CHECK(bounced_red > direct_red + (floor * 8));
 
-    // The box's shadow: floor the sun reaches only with shadows off.
     const Image shadowed = room.draw(render::PathTrace3D{.samples = 8, .bounces = 0});
     room.scene.lights[0].shadow = false;
     const Image unshadowed = room.draw(render::PathTrace3D{.samples = 8, .bounces = 0});
@@ -378,7 +364,6 @@ TEST_CASE("emitting surfaces light what is around them when paths bounce") {
         REQUIRE(device->end_frame().ok());
         return device->read_texture(room.target).value();
     };
-    // With no lights, the floor is black but for the glowing box's light that bounces off it.
     const Image dark = draw(0);
     const Image lit = draw(1);
     int glowing = 0;
@@ -423,7 +408,6 @@ TEST_CASE("devices that trace rays path trace as the software device does") {
         Room room(*device, 32);
         const render::PathTrace3D four{.samples = 4, .bounces = 2};
         if (!device->ray_tracing()) {
-            // Elsewhere a path-traced frame is drawn the raster way.
             CHECK(room.draw(four).pixels == room.draw(std::nullopt).pixels);
             CHECK(device->path_samples(room.target) == 0);
             continue;
@@ -433,10 +417,8 @@ TEST_CASE("devices that trace rays path trace as the software device does") {
         const Image summed = room.draw(four);
         CHECK(device->path_samples(room.target) == 8);
         const Image at_once = twin.draw(render::PathTrace3D{.samples = 8, .bounces = 2});
-        // The same paths, but for those a float's rounding sends another way.
         CHECK(differing(summed, at_once, 3) <= 8);
         CHECK(differing(summed, at_once, 40) <= 2);
-        // Moving the sun starts the sums over; a rasterized frame leaves them be.
         room.scene.lights[0].direction = {0.0F, -1.0F, -0.3F};
         twin.scene.lights[0].direction = room.scene.lights[0].direction;
         static_cast<void>(room.draw(four));

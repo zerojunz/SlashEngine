@@ -1,15 +1,3 @@
-// Custom data and occluders on tiles.
-//
-// dungeon.tileset.json has one occlusion layer and three custom data layers: damage (int), kind
-// (string) and speed (float). Its wall tile has an occluder over the whole cell and its pillar a
-// small octagon, so both cast shadows from lights with shadow_enabled. Its lava tile does 10 damage
-// and halves the speed; a tile that sets no value in a layer has the type's default.
-//
-// This program draws the atlas, lays a floor with lava in it, a wall and a pillar on a layer above
-// it, and asks what an agent would ask: what is under a few cells, how lit points beside and behind
-// the wall and the pillar are, and what color they draw. Then it turns the wall layer's occlusion
-// off and asks again. Games ship PNG files made in an image editor; this example draws its texture
-// in code, so the repository holds no images.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -37,7 +25,6 @@ namespace world = slash::world;
 
 using Rgba = std::array<std::uint8_t, 4>;
 
-// Four 16x16 tiles in a row: floor, wall, lava and pillar.
 void write_atlas() {
     constexpr std::array<Rgba, 4> kColors{
         {{110, 110, 120, 255}, {120, 80, 50, 255}, {255, 120, 0, 255}, {170, 170, 170, 255}}};
@@ -67,7 +54,6 @@ struct Agent {
         session = std::make_unique<command::Session>(components, commands, options);
     }
 
-    // Prints the call as an agent would make it, then the reply.
     void call(std::string_view name, std::string_view params) const {
         const json::Value value = json::parse(params).value();
         std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -78,10 +64,9 @@ struct Agent {
     }
 };
 
-// Open floor near the torch, behind the wall, past the wall's end and behind the pillar.
 constexpr std::string_view kPoints = R"({"points": [[40, 8], [100, 16], [100, 56], [56, 56]]})";
 
-} // namespace
+}
 
 int main() {
     write_atlas();

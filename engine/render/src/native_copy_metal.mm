@@ -1,4 +1,3 @@
-// Copies into an OpenXR swapchain's Metal texture (native_copy.hpp). Built with ARC.
 #include "native_copy.hpp"
 
 #import <Metal/Metal.h>
@@ -15,8 +14,6 @@ Result<void> copy_native_metal(void* commands, const NativeTexture& source,
         return make_error(ErrorCode::InvalidArgument, "Metal's copy needs a command buffer and "
                                                       "two textures");
     }
-    // A render target's bytes hold sRGB values already, so an sRGB swapchain image takes them as
-    // they are, through a view of its format without sRGB where the two differ.
     id<MTLTexture> into = to;
     if (to.pixelFormat == MTLPixelFormatRGBA8Unorm_sRGB &&
         from.pixelFormat == MTLPixelFormatRGBA8Unorm) {
@@ -45,4 +42,4 @@ Result<void> copy_native_metal(void* commands, const NativeTexture& source,
     return {};
 }
 
-} // namespace slash::render::detail
+}

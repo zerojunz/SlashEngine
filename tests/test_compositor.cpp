@@ -1,5 +1,3 @@
-// Compositor effects and pipeline files: a game's own screen passes, drawn over the 3D world at
-// points of a clustered renderer frame.
 
 #include "devices.hpp"
 
@@ -55,7 +53,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// A test shader compiled for every backend, once per source.
 render::CompiledShader compiled(const render::ShaderSource& source) {
     static std::vector<std::pair<render::ShaderSource, render::CompiledShader>> made;
     for (const auto& [from, shader] : made) {
@@ -69,7 +66,6 @@ render::CompiledShader compiled(const render::ShaderSource& source) {
     return made.back().second;
 }
 
-// A square of side size around center, facing normal, its corners clockwise from the front.
 std::vector<render::Vertex3D> quad(const Float3& center, const Float3& u, const Float3& up,
                                    const Float3& normal, float size) {
     const auto corner = [&](float s, float t) {
@@ -87,7 +83,6 @@ std::vector<render::Vertex3D> quad(const Float3& center, const Float3& u, const 
             corner(-1, 1), corner(1, -1), corner(-1, -1)};
 }
 
-// A cube of side 1 around the origin.
 std::vector<render::Vertex3D> cube() {
     struct Face {
         Float3 normal;
@@ -111,7 +106,6 @@ std::vector<render::Vertex3D> cube() {
     return out;
 }
 
-// A turn of degrees about the Y axis, then a move to (x, y, z).
 Mat4 placed(float degrees, float x, float y, float z) {
     const slash::Vec2 turn = slash::cos_sin(degrees * std::numbers::pi_v<float> / 180.0F);
     return {static_cast<float>(turn.x), 0, static_cast<float>(-turn.y), 0, 0, 1, 0, 0,
@@ -131,7 +125,6 @@ render::Scene3D lit_scene(render::RenderMethod method) {
     return scene;
 }
 
-// Tints what is drawn so far, the sky before the meshes at pre_opaque.
 render::ShaderSource tint() {
     return {.path = "shaders/tint.hlsl",
             .code = R"(void fragment() {
@@ -142,8 +135,6 @@ render::ShaderSource tint() {
             .params = {{.name = "shade", .components = 4, .slot = 0}}};
 }
 
-// Darkens edges found in the depth, and leans each pixel toward its normal: smooth, so devices'
-// rounding doesn't move them.
 render::ShaderSource outline() {
     return {.path = "shaders/outline.hlsl",
             .code = R"(void fragment() {
@@ -159,7 +150,6 @@ render::ShaderSource outline() {
             .params = {}};
 }
 
-// Blurs the screen a little, darkens toward the corners and multiplies by a texture param.
 render::ShaderSource vignette() {
     return {.path = "shaders/vignette.hlsl",
             .code = R"(void fragment() {
@@ -175,7 +165,6 @@ render::ShaderSource vignette() {
                        {.name = "paper", .components = 0, .slot = 0}}};
 }
 
-// The shaders made on a device, and a texture the vignette multiplies by.
 struct DeviceEffects {
     render::RenderDevice* device;
     std::array<render::ShaderId, 3> shaders{};
@@ -210,7 +199,6 @@ struct DeviceEffects {
     DeviceEffects(DeviceEffects&&) = delete;
     DeviceEffects& operator=(DeviceEffects&&) = delete;
 
-    // The three effects at the points given (tint, outline, vignette).
     [[nodiscard]] std::vector<render::CompositorEffect3D>
     effects(std::array<render::EffectCallback, 3> points) const {
         std::vector<render::CompositorEffect3D> out(3);
@@ -224,7 +212,6 @@ struct DeviceEffects {
     }
 };
 
-// A frame of a cube and a blended card over the clear color.
 render::Image draw(render::RenderDevice& device, const render::Scene3D& scene, bool meshes = true) {
     auto target = device.create_texture({.width = 64, .height = 64, .render_target = true});
     auto box = device.create_mesh(cube(), {});
@@ -255,7 +242,6 @@ render::Image draw(render::RenderDevice& device, const render::Scene3D& scene, b
     return image.value();
 }
 
-// How many pixels differ by more than 2 in a channel, and the first of them.
 std::pair<int, std::string> differences(const render::Image& got, const render::Image& want) {
     REQUIRE(got.width == want.width);
     REQUIRE(got.height == want.height);
@@ -285,7 +271,6 @@ std::array<int, 3> pixel(const render::Image& image, std::uint32_t x, std::uint3
 
 using render::EffectCallback;
 
-// The scenes every device draws: effects at each point, without meshes, and in Compatibility.
 std::vector<std::pair<std::string, render::Scene3D>> scenes(const DeviceEffects& effects) {
     std::vector<std::pair<std::string, render::Scene3D>> out;
     const auto with = [&](std::string name, std::array<EffectCallback, 3> points,
@@ -304,7 +289,7 @@ std::vector<std::pair<std::string, render::Scene3D>> scenes(const DeviceEffects&
     return out;
 }
 
-} // namespace
+}
 
 TEST_CASE("a compositor shader compiles into a screen pass and its CPU twin") {
     const render::CompiledShader shader = compiled(vignette());
@@ -312,7 +297,6 @@ TEST_CASE("a compositor shader compiles into a screen pass and its CPU twin") {
     CHECK_FALSE(shader.spirv_fragment.empty());
     CHECK_FALSE(shader.cpu_fragment.empty());
     CHECK_FALSE(shader.wgsl_fragment.empty());
-    // A param named as a screen built-in is refused.
     render::ShaderSource taken = tint();
     taken.params[0].name = "COLOR";
     CHECK_FALSE(shader_compiler::compile(taken).ok());
@@ -326,19 +310,15 @@ TEST_CASE("compositor effects change the frame at their points on the software d
     tinted.effects = {effects.effects(
         {EffectCallback::PreOpaque, EffectCallback::PreOpaque, EffectCallback::PreOpaque})[0]};
     const render::Image sky_only = draw(*software, tinted);
-    // pre_opaque tints the sky but not the cube drawn after it.
     CHECK(pixel(sky_only, 2, 2) != pixel(plain, 2, 2));
     CHECK(pixel(sky_only, 30, 28) == pixel(plain, 30, 28));
-    // post_transparent tints the cube too.
     tinted.effects[0].callback = EffectCallback::PostTransparent;
     const render::Image over_all = draw(*software, tinted);
     CHECK(pixel(over_all, 30, 28) != pixel(plain, 30, 28));
-    // A disabled frame: Compatibility draws no effects.
     render::Scene3D compatibility = lit_scene(render::RenderMethod::Compatibility);
     const render::Image compatible = draw(*software, compatibility);
     compatibility.effects = tinted.effects;
     CHECK(differences(draw(*software, compatibility), compatible).first == 0);
-    // Without meshes, every point draws over the clear color.
     tinted.effects[0].callback = EffectCallback::PostOpaque;
     CHECK(pixel(draw(*software, tinted, false), 30, 30) !=
           pixel(draw(*software, lit_scene(render::RenderMethod::ForwardPlus), false), 30, 30));
@@ -371,7 +351,6 @@ TEST_CASE("every device draws compositor effects as the software device does") {
         for (const auto& [name, scene] : scenes(effects)) {
             expected.push_back(draw(*software, scene));
         }
-        // The effects show: the frame with them isn't the frame without.
         CHECK(
             differences(expected[0], draw(*software, lit_scene(render::RenderMethod::ForwardPlus)))
                 .first > 1000);
@@ -384,7 +363,6 @@ TEST_CASE("every device draws compositor effects as the software device does") {
         const auto list = scenes(effects);
         for (std::size_t i = 0; i < list.size(); ++i) {
             CAPTURE(list.at(i).first);
-            // The OpenGL devices draw only as Compatibility, which draws no effects.
             const render::Image& want = opengl ? expected.back() : expected.at(i);
             const render::Image image = draw(*device, list.at(i).second);
             const auto [count, first] = differences(image, want);
@@ -461,7 +439,6 @@ TEST_CASE("a pipeline file turns passes off over the environment's") {
 
 namespace {
 
-// A world whose files are in a map, as a project folder's would be.
 struct Scene {
     std::map<std::string, std::string, std::less<>> files;
     asset::Assets assets{source()};
@@ -511,7 +488,7 @@ struct Scene {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("a Environment3D's or a Camera3D's compositor draws its pipeline file's effects") {
     Scene scene;
@@ -545,7 +522,6 @@ TEST_CASE("a Environment3D's or a Camera3D's compositor draws its pipeline file'
     env.compositor = "look.pipeline.json";
     const std::array<int, 3> graded = center();
     CHECK(graded[1] > graded[0] + 40);
-    // The camera's compositor takes the environment's place, and its code changes the effect.
     scene3d::add_compositor_code("night", [](const world::World&, scene3d::PipelineEffect& effect) {
         effect.material_params["tint"] = json::Value(json::Array{0.2, 0.2, 1.0});
     });
@@ -556,7 +532,6 @@ TEST_CASE("a Environment3D's or a Camera3D's compositor draws its pipeline file'
     scene3d::add_compositor_code("night", {});
     CHECK(center() == plain);
 
-    // A canvas material, or code no one registered, can't draw, as a problem says.
     scene.files["bad.pipeline.json"] = R"({"effects": [
         {"name": "flat", "material": "fx/flat.material.json"}]})";
     lens.compositor = "bad.pipeline.json";
@@ -568,13 +543,12 @@ TEST_CASE("a Environment3D's or a Camera3D's compositor draws its pipeline file'
 
 namespace {
 
-// The software device, counting the mesh draws and those that say where the mesh was before.
 class PreviousDevice final : public render::RenderDevice {
 public:
     using Id = render::TextureId;
 
-    std::size_t draws = 0; // meshes drawn
-    std::size_t moved = 0; // of them, with a previous transform
+    std::size_t draws = 0;
+    std::size_t moved = 0;
 
     [[nodiscard]] render::Backend backend() const override { return inner_->backend(); }
     [[nodiscard]] bool supports(render::TextureFormat format) const override {
@@ -654,7 +628,7 @@ private:
     std::unique_ptr<render::RenderDevice> inner_ = render::create_software_device();
 };
 
-} // namespace
+}
 
 TEST_CASE("a pipeline file's passes are off before the renderer gathers what they use") {
     Scene scene;
@@ -679,15 +653,12 @@ TEST_CASE("a pipeline file's passes are off before the renderer gathers what the
         return std::pair{frame->scene.decals.decals.size(),
                          frame->scene.volumetric_fog.volumes.size()};
     };
-    // Without a pipeline, and with one that leaves them on, the frame holds both.
     CHECK(gathered() == std::pair<std::size_t, std::size_t>{1, 1});
     lens.compositor = "on.pipeline.json";
     CHECK(gathered() == std::pair<std::size_t, std::size_t>{1, 1});
-    // With them off, the renderer never gathered them (not cleared afterward).
     lens.compositor = "off.pipeline.json";
     CHECK(gathered() == std::pair<std::size_t, std::size_t>{0, 0});
 
-    // TAA off by the pipeline keeps no previous transforms, though a mesh moves.
     const auto draw_twice = [&](PreviousDevice& recorder) {
         canvas::Settings settings = canvas::settings(scene.world);
         settings.use_taa = true;
@@ -717,7 +688,6 @@ TEST_CASE("a pipeline file's passes are off before the renderer gathers what the
     PreviousDevice on;
     draw_twice(on);
     CHECK(on.moved > 0);
-    // Motion blur needs them too, so a pipeline that turns TAA off still keeps them for it.
     scene.world.ecs().emplace<world::CameraLens>(camera).motion_blur = 0.5F;
     lens.compositor = "off.pipeline.json";
     PreviousDevice blurred;
@@ -731,12 +701,11 @@ TEST_CASE("a pipeline file that turns decals, fog volumes and TAA off draws as a
                                                  "taa": false})";
     const std::string effect = R"("effects": [{"name": "t", "material": "fx/time.material.json"}])";
     struct Look {
-        bool extras;          // a decal, a fog volume and fog, and TAA in the settings
-        const char* pipeline; // the camera's compositor
+        bool extras;
+        const char* pipeline;
         double time;
-        std::size_t frames = 3; // captures, the box moving between them
+        std::size_t frames = 3;
     };
-    // The last of three captures of a box moving right, in a fresh world.
     const auto look = [&](const Look& how) {
         Scene scene;
         scene.files["shaders/time.hlsl"] =
@@ -778,11 +747,8 @@ TEST_CASE("a pipeline file that turns decals, fog volumes and TAA off draws as a
         return last;
     };
     const auto plain = look({.extras = false, .pipeline = "effects.pipeline.json", .time = 2.0});
-    // With the extras on and only the effect in the pipeline, they change the pixels.
     CHECK(look({.extras = true, .pipeline = "effects.pipeline.json", .time = 2.0}) != plain);
-    // The pipeline turning them off draws what a world without them does.
     CHECK(look({.extras = true, .pipeline = "off.pipeline.json", .time = 2.0}) == plain);
-    // The effect reads the time the frame was asked for, in a world's first capture too.
     CHECK(look({.extras = false, .pipeline = "effects.pipeline.json", .time = 0.0}) != plain);
     CHECK(look({.extras = false, .pipeline = "effects.pipeline.json", .time = 2.0, .frames = 1}) !=
           look({.extras = false, .pipeline = "effects.pipeline.json", .time = 0.0, .frames = 1}));

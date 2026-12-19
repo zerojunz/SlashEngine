@@ -1,6 +1,3 @@
-// slash-mcp: serves SlashEngine to MCP clients such as Claude Code, Codex and Cursor over stdio.
-// Each line on stdin is one JSON-RPC message and each response is one line on stdout. Logs go to
-// stderr as JSON lines.
 
 #include "slash/ai/commands.hpp"
 #include "slash/command/builtin.hpp"
@@ -79,7 +76,6 @@ void send(const std::string& line) {
     std::fflush(stdout);
 }
 
-// Whether a forwarded message was a tools_load call that loaded tools.
 bool loaded_tools(std::string_view message, std::string_view response) {
     auto request = slash::json::parse(message);
     auto reply = slash::json::parse(response);
@@ -101,8 +97,6 @@ bool loaded_tools(std::string_view message, std::string_view response) {
            error != nullptr && error->is_bool() && !error->as_bool();
 }
 
-// A tools/call message with "session" set to the watched session where the call names none;
-// work.digest is left to cover every session. Other messages as they are.
 std::string with_session(const std::string& message, const std::string& session) {
     if (session.empty()) {
         return message;
@@ -133,7 +127,6 @@ std::string with_session(const std::string& message, const std::string& session)
     return slash::json::write(request, slash::json::Style::Compact);
 }
 
-// Reads the next line of standard input that is not blank, without its trailing carriage return.
 bool next_message(std::string& line) {
     while (std::getline(std::cin, line)) {
         if (!line.empty() && line.back() == '\r') {
@@ -146,8 +139,6 @@ bool next_message(std::string& line) {
     return false;
 }
 
-// slash-mcp --watch: the work tools over a session of its own that changes nothing, each call
-// looking at the watched session, which it reaches through its watch server.
 int serve_watcher(const std::string& project, const std::string& pinned) {
     slash::world::ComponentRegistry components;
     slash::world::register_builtin_components(components);
@@ -161,8 +152,6 @@ int serve_watcher(const std::string& project, const std::string& pinned) {
     slash::log::info("slash-mcp watching", {{"project", project}, {"session", pinned}});
     std::string line;
     while (next_message(line)) {
-        // The newest running session for each call, unless one was named, so a new agent's
-        // session is picked up.
         const std::string watched = pinned.empty() ? command::work::pick_session(project) : pinned;
         if (const std::string response = server.handle(with_session(line, watched));
             !response.empty()) {
@@ -172,15 +161,14 @@ int serve_watcher(const std::string& project, const std::string& pinned) {
     return kExitOk;
 }
 
-} // namespace
+}
 
 int main(int argc, char** argv) {
-    // export.run's Linux exports run this program as their wayland-scanner (tools/exporter).
     if (argc > 1 && std::string_view(argv[1]) == slash::exporter::kWaylandScanner) {
         return slash::exporter::run_wayland_scanner(argc - 1, argv + 1);
     }
-    slash::shader_compiler::install();       // for materials with a game's own shader
-    slash::server::install_work_forwarder(); // work tools reach other sessions
+    slash::shader_compiler::install();
+    slash::server::install_work_forwarder();
     const std::vector<std::string> args(argv + 1, argv + argc);
     command::SessionOptions options;
     std::string scene;
@@ -255,7 +243,6 @@ int main(int argc, char** argv) {
 
     std::string line;
     if (live) {
-        // The endpoint is read for every message, so a restarted game is picked up.
         slash::log::info("slash-mcp forwarding to the running game",
                          {{"project", options.project_root}});
         while (next_message(line)) {
@@ -264,7 +251,6 @@ int main(int argc, char** argv) {
             if (!response.empty()) {
                 send(response);
             }
-            // HTTP gives the game no way to tell the client its tools changed, so say it here.
             if (loaded_tools(line, response)) {
                 send(R"({"jsonrpc":"2.0","method":"notifications/tools/list_changed"})");
             }
@@ -283,27 +269,20 @@ int main(int argc, char** argv) {
     slash::library::register_commands(commands);
     slash::soundtrack::register_commands(commands);
     slash::video::register_commands(commands);
-    // The project's own C++ code, loaded again whenever gameplay.build rebuilds it.
     slash::gameplay::Host gameplay(components, slash::gameplay::library_path(options.project_root));
     options.gameplay = &gameplay;
-    // The project's plugins, loaded before its scenes open.
     slash::plugin::Plugins plugins(components);
     (void)slash::runtime::load_plugins(plugins, options.project_root);
     options.plugins = &plugins;
-    // The work journal, and the read-only server watchers attach to (slash-cli watch).
     slash::server::Work work(options.project_root, "slash-mcp");
     options.journal = work.journal();
     options.history = work.history();
     command::Session session(components, commands, options);
     work.watch(session);
-    // editor.open: the person opens the editor on this session whenever they ask.
     work.add_editor_command(commands);
-    // Until the code is built, its components are stand-ins, so its scenes still open.
     slash::runtime::add_stand_ins(gameplay, options.project_root);
 
     if (!scene.empty()) {
-        // Keep serving even if the scene is broken, so the agent can see the error in the log
-        // and fix the file.
         if (const command::Reply opened = command::open_or_new_scene(session, scene); !opened.ok) {
             slash::log::error("could not open the scene",
                               {{"path", scene}, {"detail", opened.message}});
@@ -314,7 +293,6 @@ int main(int argc, char** argv) {
     slash::log::info("slash-mcp ready",
                      {{"project", options.project_root}, {"tools", commands.commands().size()}});
 
-    // Watchers are served while the agent thinks, between its messages.
     slash::server::StdinLines input;
     constexpr std::chrono::milliseconds kWatchPoll{50};
     while (!input.ended()) {

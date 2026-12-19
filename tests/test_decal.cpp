@@ -43,7 +43,6 @@ json::Value parse(std::string_view text) {
 
 using Rgba = std::array<std::uint8_t, 4>;
 
-// An image whose texel at x, y is color(x, y).
 template <typename Color>
 std::shared_ptr<const Image> image_of(std::uint32_t width, std::uint32_t height, Color color) {
     auto image = std::make_shared<Image>();
@@ -59,7 +58,6 @@ std::shared_ptr<const Image> image_of(std::uint32_t width, std::uint32_t height,
     return image;
 }
 
-// A transparent black image, made quickly for big sizes.
 std::shared_ptr<const Image> blank(std::uint32_t width, std::uint32_t height) {
     auto image = std::make_shared<Image>();
     image->width = width;
@@ -77,7 +75,6 @@ Mat4 translation(float x, float y, float z) {
     return {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1};
 }
 
-// A floor of side 10 around the origin, facing up.
 std::vector<Vertex3D> floor_vertices() {
     const auto corner = [](float x, float z) {
         return Vertex3D{.position = {x, 0.0F, z},
@@ -91,10 +88,6 @@ std::vector<Vertex3D> floor_vertices() {
 
 constexpr std::uint32_t kSize = 96;
 
-// The floor seen at a slant, lit by a sun and ambient light, with a decal of 4 by 4 meters over
-// its middle: its albedo red on the left and blue on the right (transparent in its top rows), a
-// normal map of bumps, an ORM texture that makes its right half shinier and darker, and a green
-// emission dot. The slant makes far texels smaller than pixels, so mipmapped filters blend levels.
 render::Scene3D decal_scene(render::DecalFilter filter) {
     render::Scene3D scene;
     scene.camera = render::look_at({0.0F, 4.0F, 4.5F}, {0.0F, 0.0F, -0.5F}, {0.0F, 1.0F, 0.0F});
@@ -153,7 +146,6 @@ Rgba pixel(const Image& image, std::uint32_t x, std::uint32_t y) {
             image.pixels.at(at + 3)};
 }
 
-// The pixel a point of the world is drawn at.
 std::array<std::uint32_t, 2> seen_at(const render::Scene3D& scene, std::array<float, 3> point) {
     const auto apply = [](const Mat4& m, const std::array<float, 4>& v) {
         std::array<float, 4> out{};
@@ -170,7 +162,6 @@ std::array<std::uint32_t, 2> seen_at(const render::Scene3D& scene, std::array<fl
     return {static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y)};
 }
 
-// How many pixels differ by more than 2 in a channel, and the most any does.
 std::pair<int, int> differences(const Image& a, const Image& b) {
     REQUIRE(a.pixels.size() == b.pixels.size());
     int differing = 0;
@@ -186,11 +177,9 @@ std::pair<int, int> differences(const Image& a, const Image& b) {
     return {differing, worst};
 }
 
-} // namespace
+}
 
 TEST_CASE("the decal atlas lays textures out in one atlas") {
-    // Tallest first, then widest, each at the lowest, leftmost spot of a skyline 16 cells of 32
-    // texels across, the power of two past the widest; the atlas's height a power of two too.
     const detail::DecalAtlasLayout mixed =
         detail::layout_decal_atlas({{64, 64}, {32, 128}, {16, 16}, {100, 20}, {300, 40}});
     CHECK(mixed.width == 512);
@@ -202,7 +191,6 @@ TEST_CASE("the decal atlas lays textures out in one atlas") {
     CHECK(wide.height == 32);
     CHECK(wide.places == std::vector<Size>{{16, 16}});
 
-    // Equal textures fill rows of 8 cells, in order.
     const detail::DecalAtlasLayout rows =
         detail::layout_decal_atlas(std::vector<Size>(20, Size{8, 8}));
     CHECK(rows.width == 256);
@@ -211,7 +199,6 @@ TEST_CASE("the decal atlas lays textures out in one atlas") {
     CHECK(rows.places[8] == Size{16, 48});
     CHECK(rows.places[19] == Size{112, 80});
 
-    // With none, the atlas is a border across, so it has every level.
     const detail::DecalAtlasLayout none = detail::layout_decal_atlas({});
     CHECK(none.width == 32);
     CHECK(none.height == 32);
@@ -237,13 +224,11 @@ TEST_CASE("the decal atlas holds each texture once, its levels averaged, rects a
     const auto at = [&](std::size_t offset, std::uint32_t width, std::uint32_t x, std::uint32_t y) {
         return atlas.texels.at(offset + (y * width) + x);
     };
-    // Level 0: each texture at its place, transparent black around it.
     CHECK(at(0, 256, 16, 16) == word({10, 0, 7, 255}));
     CHECK(at(0, 256, 17, 17) == word({110, 255, 7, 255}));
     CHECK(at(0, 256, 48, 16) == word({1, 2, 3, 4}));
     CHECK(at(0, 256, 15, 16) == 0);
     CHECK(at(0, 256, 18, 16) == 0);
-    // Level 1: each 2x2 texels of level 0 averaged, rounded.
     CHECK(at(256 * 32, 128, 8, 8) == word({60, 128, 7, 255}));
     CHECK(at(256 * 32, 128, 24, 8) == word({0, 1, 1, 1}));
     CHECK(atlas.rect(a) == detail::Float4{16.0F / 256.0F, 0.5F, 2.0F / 256.0F, 2.0F / 32.0F});
@@ -251,7 +236,6 @@ TEST_CASE("the decal atlas holds each texture once, its levels averaged, rects a
     CHECK(atlas.rect(image_of(1, 1, [](std::uint32_t, std::uint32_t) { return Rgba{}; })) ==
           detail::Float4{});
 
-    // A device's cache packs it again only when the textures change.
     detail::DecalAtlasCache cache;
     CHECK(cache.update(decals));
     CHECK(cache.atlas().generation == 1);
@@ -260,7 +244,7 @@ TEST_CASE("the decal atlas holds each texture once, its levels averaged, rects a
     CHECK_FALSE(cache.update(decals));
     CHECK(cache.atlas().generation == 1);
     decals.decals[1].orm = b;
-    CHECK_FALSE(cache.update(decals)); // b is in it already
+    CHECK_FALSE(cache.update(decals));
     decals.decals[1].normal = image_of(4, 4, [](std::uint32_t, std::uint32_t) { return Rgba{}; });
     CHECK(cache.update(decals));
     CHECK(cache.atlas().generation == 2);
@@ -295,8 +279,6 @@ TEST_CASE("decals are checked: their numbers, their textures and the atlas they 
               .error()
               .message == "the decals' filter is not a known filter");
 
-    // A texture 2048 texels across fits; forty 16384 across take a row each, 32768 by 2048 texels
-    // with levels, past what the atlas holds.
     CHECK(render::check_decals({.decals = {{.albedo = blank(2048, 2048)}}}).ok());
     Decals3D strips;
     for (int i = 0; i < 10; ++i) {
@@ -320,18 +302,18 @@ TEST_CASE("decals are placed in the decal buffer") {
         return decal;
     };
     Decal3D sorted = at(-20.0F);
-    sorted.sorting_offset = 16.0F; // 4 meters on, nearer than the rest
+    sorted.sorting_offset = 16.0F;
     Decal3D normal_only = at(-3.0F);
     normal_only.albedo = nullptr;
-    normal_only.normal = texel; // draws nothing without an albedo or an emission
+    normal_only.normal = texel;
     Decal3D gone = at(-60.0F);
-    gone.distance_fade = true; // past 40 + 10 meters
+    gone.distance_fade = true;
     Decal3D fading = at(-45.0F);
     fading.distance_fade = true;
     fading.modulate = {0.5F, 1.0F, 0.0F, 0.8F};
     fading.emission_energy = 3.0F;
     Decal3D flat = at(-7.0F);
-    flat.transform[5] = 0.0F; // a box with no height has no inside
+    flat.transform[5] = 0.0F;
     Decal3D glowing = at(-30.0F);
     glowing.albedo = nullptr;
     glowing.emission = texel;
@@ -341,12 +323,10 @@ TEST_CASE("decals are placed in the decal buffer") {
     const detail::PlacedDecals placed = detail::place_decals(scene, atlas);
     REQUIRE(placed.uniforms.size() == 5);
     REQUIRE(placed.boxes.size() == 5);
-    // Nearest first, less the sorting offset: each box's corner at its z less half its size.
     const std::array<float, 5> corners{-21.0F, -6.0F, -11.0F, -31.0F, -46.0F};
     for (std::size_t i = 0; i < corners.size(); ++i) {
         CAPTURE(i);
         CHECK(placed.boxes[i][14] == corners.at(i));
-        // The box's middle is the middle of its space: x and z from 0 to 1, y from -1 to 1.
         const detail::MeshDecalUniforms& d = placed.uniforms[i];
         const float z = corners.at(i) + 1.0F;
         CHECK(d.rows[0][3] == doctest::Approx(0.5F));
@@ -354,8 +334,6 @@ TEST_CASE("decals are placed in the decal buffer") {
         CHECK((d.rows[2][2] * z) + d.rows[2][3] == doctest::Approx(0.5F));
         CHECK(d.normal == detail::Float4{0.0F, 1.0F, 0.0F, 0.0F});
     }
-    // Half faded, 5 meters into its 10: the albedo's alpha and the emission halved; its color
-    // linear.
     const detail::MeshDecalUniforms& faded = placed.uniforms[4];
     CHECK(faded.modulate[0] == doctest::Approx(0.214041F));
     CHECK(faded.modulate[1] == 1.0F);
@@ -364,11 +342,9 @@ TEST_CASE("decals are placed in the decal buffer") {
     CHECK(faded.params[2] == 0.3F);
     CHECK(faded.params[3] == 0.3F);
     CHECK(faded.rects[0] == atlas.rect(texel));
-    // Cull masks keep the 20 render layers.
     CHECK(placed.uniforms[0].options[0] == 0xFFFFFU);
     CHECK(placed.uniforms[3].options[0] == 0xFFFFFU);
 
-    // Compatibility draws none.
     scene.method = RenderMethod::Compatibility;
     CHECK(detail::place_decals(scene, atlas).uniforms.empty());
 }
@@ -378,7 +354,6 @@ TEST_CASE("clusters hold each decal in the tiles and depth slices its box reache
     render::Scene3D scene;
     scene.camera = render::look_at({0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, -1.0F}, {0.0F, 1.0F, 0.0F});
     scene.projection = render::perspective(90.0F, 1.0F, 0.1F, 100.0F);
-    // A box of 2 meters 10 ahead, around the middle of the screen; another behind the camera.
     Decal3D ahead{.albedo = texel};
     ahead.transform = translation(0.0F, 0.0F, -10.0F);
     Decal3D behind{.albedo = texel};
@@ -403,13 +378,11 @@ TEST_CASE("clusters hold each decal in the tiles and depth slices its box reache
             CHECK((bits & 2U) == 0);
         }
     }
-    // From 8.99 to 11.01 meters ahead: slices 2 and 3, each holding decal 0 alone.
     CHECK(clusters.cells.at(cell(1, 1) + 1 + 1) == 0);
     CHECK(clusters.cells.at(cell(1, 1) + 1 + 2) == (0U | (1U << 16U)));
     CHECK(clusters.cells.at(cell(1, 1) + 1 + 3) == (0U | (1U << 16U)));
     CHECK(clusters.cells.at(cell(1, 1) + 1 + 4) == 0);
 
-    // Without decals, the clusters keep their old size.
     scene.decals.decals.clear();
     const detail::LightClusters plain = detail::build_clusters(scene, 128, 128, &atlas);
     CHECK(plain.decal_words == 0);
@@ -439,8 +412,6 @@ TEST_CASE("decals change the albedo, normal, ORM and emission of what they cover
         CAPTURE(static_cast<int>(filter));
         const render::Scene3D scene = decal_scene(filter);
         const Image decaled = draw(*software, scene);
-        // Red on the decal's left, blue on its right (in front of the camera, at the bottom of
-        // its texture), the floor as it was outside the box and where the albedo is transparent.
         const Rgba left = pixel(decaled, seen_at(scene, {-1.0F, 0.0F, 1.0F})[0],
                                 seen_at(scene, {-1.0F, 0.0F, 1.0F})[1]);
         const Rgba right = pixel(decaled, seen_at(scene, {1.0F, 0.0F, 1.5F})[0],
@@ -452,13 +423,11 @@ TEST_CASE("decals change the albedo, normal, ORM and emission of what they cover
             const auto [x, y] = seen_at(scene, outside);
             CHECK(pixel(decaled, x, y) == pixel(plain, x, y));
         }
-        // The emission dot glows green in the middle.
         const auto [mx, my] = seen_at(scene, {0.0F, 0.0F, 0.0F});
         CHECK(pixel(decaled, mx, my)[1] > 200);
 
         for (auto& device : slash::test::hardware_devices()) {
             CAPTURE(render::backend_name(device->backend()));
-            // The OpenGL devices draw Compatibility, which has no decals.
             const bool opengl = device->backend() == render::Backend::OpenGl ||
                                 device->backend() == render::Backend::OpenGlEs;
             const auto [differing, worst] =
@@ -468,7 +437,6 @@ TEST_CASE("decals change the albedo, normal, ORM and emission of what they cover
         }
     }
 
-    // A decal draws only on meshes whose layers its cull mask shares, and Compatibility none.
     render::Scene3D masked = decal_scene(render::DecalFilter::LinearMipmaps);
     masked.decals.decals[0].cull_mask = 2;
     CHECK(draw(*software, masked).pixels == plain.pixels);

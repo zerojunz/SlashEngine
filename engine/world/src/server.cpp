@@ -9,7 +9,7 @@ struct DedicatedServer {
     bool on = false;
 };
 
-} // namespace
+}
 
 void set_dedicated_server(World& world, bool server) {
     world.ecs().ctx().insert_or_assign(DedicatedServer{.on = server});
@@ -20,4 +20,4 @@ bool is_dedicated_server(const World& world) {
     return found != nullptr && found->on;
 }
 
-} // namespace slash::world
+}

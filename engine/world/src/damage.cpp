@@ -157,7 +157,6 @@ constexpr std::string_view kSchema = R"({
   }
 })";
 
-// What each material starts from.
 constexpr std::string_view kDefaults = R"({
   "wood": {"health": 60, "resist": {"pierce": 0.6, "cut": 1.2, "fire": 2, "explosive": 1.2},
            "impact": {"threshold": 30, "damage": 0.5},
@@ -251,8 +250,6 @@ float number_or(const json::Value& object, std::string_view key, float fallback)
                                                     : fallback;
 }
 
-// PCG32 (O'Neill, pcg-random.org, Apache 2.0), as scene3d's fracture had it, so a voronoi cut
-// keeps the points it always had.
 class Random {
 public:
     Random(std::uint64_t seed, std::uint64_t stream) : increment_((stream << 1U) | 1U) {
@@ -267,7 +264,6 @@ public:
         const auto rotation = static_cast<std::uint32_t>(old >> 59U);
         return (shifted >> rotation) | (shifted << ((32U - rotation) & 31U));
     }
-    // From 0 up to 1, in steps of 2^-24.
     double unit() { return static_cast<double>(next() >> 8U) * (1.0 / 16777216.0); }
 
 private:
@@ -275,11 +271,10 @@ private:
     std::uint64_t increment_;
 };
 
-constexpr std::uint64_t kFractureStream = 0x66726163U; // "frac"
+constexpr std::uint64_t kFractureStream = 0x66726163U;
 
 using Point = std::array<double, 3>;
 
-// The axes of a box, longest first; ties keep x, y, z order.
 std::array<int, 3> axes_by_length(const Point& size) {
     std::array<int, 3> axes{0, 1, 2};
     std::ranges::stable_sort(axes, [&](int a, int b) {
@@ -298,7 +293,7 @@ struct DamageCache {
 };
 using DamageCacheHolder = std::shared_ptr<DamageCache>;
 
-} // namespace
+}
 
 bool is_damage_path(std::string_view path) {
     return path.ends_with(kDamageSuffix) && path.size() > kDamageSuffix.size();
@@ -330,7 +325,6 @@ json::Value damage_schema() {
 std::vector<json::ValidationError> validate_damage(const json::Value& doc) {
     std::vector<json::ValidationError> errors = json::validate(doc, damage_schema());
     if (!errors.empty()) {
-        // A misspelled kind of damage says which one was meant.
         if (const json::Value* resist = doc.find("resist");
             resist != nullptr && resist->is_object()) {
             for (const auto& [kind, value] : resist->as_object()) {
@@ -434,7 +428,7 @@ void read_effects(const json::Value& doc, EffectSet& out) {
     }
 }
 
-} // namespace
+}
 
 Result<DamageProfile> parse_damage(const json::Value& resolved) {
     if (const auto errors = validate_damage(resolved); !errors.empty()) {
@@ -563,7 +557,6 @@ Result<std::shared_ptr<const DamageProfile>> load_damage(const World& world, std
         std::string(path) + (patched ? "|" + json::write(overrides, json::Style::Compact) : "");
     DamageCache* cache = nullptr;
     if (assets != nullptr) {
-        // The cache lives in the world's context; a const world still keeps one.
         auto& ctx =
             const_cast<World&>(world).ecs().ctx(); // NOLINT(cppcoreguidelines-pro-type-const-cast)
         if (ctx.find<DamageCacheHolder>() == nullptr) {
@@ -657,7 +650,6 @@ FractureSites fracture_sites(const FractureCut& cut, Vec3 low, Vec3 high, bool f
     const double fine = cut.fine > 0.0F ? static_cast<double>(cut.fine) : 0.25 * largest;
     const std::array<int, 3> axes = axes_by_length(size);
     if (cut.pattern == "impact") {
-        // Two thirds of the points near the hit, nearer more often, the rest anywhere.
         const std::size_t near = ((count * 2) + 2) / 3;
         for (std::size_t i = 0; i < count; ++i) {
             if (i >= near) {
@@ -679,8 +671,6 @@ FractureSites fracture_sites(const FractureCut& cut, Vec3 low, Vec3 high, bool f
                 clamp_in({at[0] + (v[0] * reach), at[1] + (v[1] * reach), at[2] + (v[2] * reach)}));
         }
     } else if (cut.pattern == "radial") {
-        // Rings of spokes in the plane of the two longest axes, through the whole thickness, as
-        // a pane shatters: rings closer together near the hit.
         const std::size_t first = flat ? 0 : static_cast<std::size_t>(axes[0]);
         const std::size_t second = flat ? 1 : static_cast<std::size_t>(axes[1]);
         double reach = 0.0;
@@ -718,10 +708,8 @@ FractureSites fracture_sites(const FractureCut& cut, Vec3 low, Vec3 high, bool f
         for (std::size_t i = 0; i < count; ++i) {
             Point p = anywhere();
             if (splinters) {
-                // Across the grain anywhere, along it near the middle: cells run its length.
                 p[grain] = min[grain] + (size[grain] * (0.35 + (random.unit() * 0.3)));
             } else {
-                // Evenly along it, a little off: slabs across it.
                 for (std::size_t a = 0; a < 3; ++a) {
                     p[a] = min[a] + (size[a] * 0.5);
                 }
@@ -733,7 +721,6 @@ FractureSites fracture_sites(const FractureCut& cut, Vec3 low, Vec3 high, bool f
             out.points.push_back(p);
         }
     } else if (cut.pattern == "clusters") {
-        // Four small cells a piece, each joining the piece whose first cell is nearest.
         constexpr std::size_t kCellsAPiece = 4;
         for (std::size_t i = 0; i < count * kCellsAPiece; ++i) {
             out.points.push_back(anywhere());
@@ -779,7 +766,6 @@ StressResult settle_stress(const std::vector<StressPiece>& pieces, float strengt
     const std::size_t count = pieces.size();
     out.falls.assign(count, false);
     out.loads.assign(count, 0.0F);
-    // The links as lists of other piece and area, both ways.
     std::vector<std::vector<std::pair<std::size_t, float>>> links(count);
     for (std::size_t i = 0; i < count; ++i) {
         for (const auto& [other, area] : pieces[i].links) {
@@ -801,7 +787,6 @@ StressResult settle_stress(const std::vector<StressPiece>& pieces, float strengt
     constexpr int kUnreached = std::numeric_limits<int>::max();
     std::vector<int> depth(count, kUnreached);
     for (std::size_t round = 0; round <= count * 8; ++round) {
-        // How many links each piece is from an anchor, nearest first.
         std::ranges::fill(depth, kUnreached);
         std::vector<std::size_t> order;
         for (std::size_t i = 0; i < count; ++i) {
@@ -819,8 +804,6 @@ StressResult settle_stress(const std::vector<StressPiece>& pieces, float strengt
                 }
             }
         }
-        // Each piece's load, farthest first, goes down the links to the pieces one nearer an
-        // anchor, shared by their areas.
         std::vector<double> load(count, 0.0);
         for (std::size_t i = 0; i < count; ++i) {
             load[i] = pieces[i].weight;
@@ -872,4 +855,4 @@ StressResult settle_stress(const std::vector<StressPiece>& pieces, float strengt
     return out;
 }
 
-} // namespace slash::world
+}

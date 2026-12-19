@@ -1,11 +1,3 @@
-// A model made concept first: a cheap image is generated and checked, then a model is made from
-// it with the image kept as its parent, reviewed and made again with what was wrong until it is
-// accepted.
-//
-// The built-in test generator makes the image and the model (a relief of the image's shape), so
-// the example needs no key. The vision model asset.review asks is a stand-in on the loopback
-// interface; it can't see, so it judges from the size the request gives it, as a real model
-// would see a stool too thin to sit on.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -29,7 +21,6 @@ namespace {
 namespace command = slash::command;
 namespace json = slash::json;
 
-// Prints the call as an agent would make it, then the reply.
 json::Value call(command::Session& session, std::string_view name, std::string_view params) {
     const json::Value value = json::parse(params).value();
     std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -40,8 +31,6 @@ json::Value call(command::Session& session, std::string_view name, std::string_v
     return reply.ok ? reply.value : json::Value();
 }
 
-// An OpenAI-compatible chat server that reads the model's depth from the size in the request,
-// "W x H x D m", and wants a stool at least 30 cm deep.
 class VisionModel {
 public:
     VisionModel() {
@@ -99,7 +88,7 @@ private:
     std::thread thread_;
 };
 
-} // namespace
+}
 
 int main() {
     slash::world::ComponentRegistry components;
@@ -114,14 +103,12 @@ int main() {
         R"({"providers": {"local": {"type": "openai", "model": "vision-model", "url": ")" +
             vision.url() + R"("}}})");
 
-    // The library would be ~/.slash/library; the example keeps its own.
     command::SessionOptions options;
     options.capture_logs = false;
     options.library_dir = "library";
     options.project_root = "game";
     command::Session game(components, commands, options);
 
-    // A cheap concept first: the agent looks at it and accepts it before any model is made.
     const std::string concept_image =
         call(game, "asset.generate",
              R"({"prompt": "a round red mushroom cap with white spots, transparent sprite",
@@ -131,8 +118,6 @@ int main() {
          R"({"id": ")" + concept_image +
              R"(", "verdict": "accepted", "reason": "reads as a mushroom cap at a glance"})");
 
-    // The model from it, reviewed: the first is too thin, so it is made again with that in the
-    // prompt, accepted and copied into the project.
     const std::string stool =
         call(game, "asset.generate",
              R"({"type": "model", "prompt": "a mushroom stool for a forest cafe", "image": ")" +
@@ -141,7 +126,6 @@ int main() {
             .as_string();
     call(game, "asset.info", R"({"id": ")" + stool + R"("})");
 
-    // A model is always made from an image.
     call(game, "asset.generate", R"({"type": "model", "prompt": "a mushroom stool"})");
     return 0;
 }

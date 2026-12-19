@@ -1,10 +1,3 @@
-// 2D physics: main.scene.json has ground and walls (StaticBody2D), a hill whose outline is a
-// concave PolygonCollider2D, a one-way ledge, a crate (RigidBody2D), a lamp swinging on a
-// PinJoint2D, three coins (Zone2D) and the hero (CharacterMover2D).
-//
-// The hero's controls are plain C++ systems, as a game's would be: gravity, walking right, a jump
-// when a wall is in the way, and coins taken when the hero touches them. Then the program asks the
-// physics commands what is where, as an agent would.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -29,13 +22,11 @@ namespace json = slash::json;
 namespace physics2d = slash::physics2d;
 namespace world = slash::world;
 
-constexpr float kGravity = 980.0F;  // pixels per second squared
-constexpr float kWalkSpeed = 90.0F; // pixels per second
+constexpr float kGravity = 980.0F;
+constexpr float kWalkSpeed = 90.0F;
 constexpr float kJumpSpeed = 380.0F;
-constexpr float kFlag = 420.0F; // where the hero stops
+constexpr float kFlag = 420.0F;
 
-// Gravity off the floor, walking right to the flag, and a jump when a wall blocks the way. The
-// physics2d system moves the hero by its velocity after this.
 void control_hero(world::World& world, double seconds) {
     const entt::entity hero = world.find("hero");
     auto& body = world.ecs().get<world::CharacterMover2D>(hero);
@@ -49,7 +40,6 @@ void control_hero(world::World& world, double seconds) {
     }
 }
 
-// A coin the hero touches is taken.
 void take_coins(world::World& world, double /*seconds*/) {
     const entt::entity hero = world.find("hero");
     std::vector<entt::entity> taken;
@@ -65,7 +55,6 @@ void take_coins(world::World& world, double /*seconds*/) {
     }
 }
 
-// Prints the call as an agent would make it, then the reply.
 json::Value call(command::Session& session, std::string_view name, std::string_view params) {
     const json::Value value = json::parse(params).value();
     std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -86,7 +75,7 @@ void print_hero(const world::World& world) {
                 body.on_wall ? ", at a wall" : "");
 }
 
-} // namespace
+}
 
 int main() {
     world::ComponentRegistry components;
@@ -98,31 +87,23 @@ int main() {
     command::Session session(components, commands, options);
 
     call(session, "scene.open", R"({"path": "main.scene.json"})");
-    // Gameplay systems run before the physics2d system, which steps at priority 950.
     session.world().add_system("control_hero", control_hero, {.doc = "Moves the hero."});
     session.world().add_system("take_coins", take_coins, {.doc = "Takes coins the hero touches."});
     call(session, "events.subscribe", R"({"kinds": ["coin_taken"]})");
 
-    // Six seconds, a second at a time: the hero walks, jumps the crate and up through the ledge,
-    // climbs the hill and jumps up its step.
     for (int second = 0; second < 6; ++second) {
         session.call("step", json::parse(R"({"ticks": 60})").value());
         print_hero(session.world());
     }
     call(session, "events.read", R"({"subscription": "events_1"})");
 
-    // What is under the hero, and how far down? The ray starts inside the hero, which it
-    // wouldn't hit anyway, but exclude says so.
     call(session, "physics.raycast",
          R"({"from": [420, 189], "to": [420, 300], "exclude": ["hero"]})");
-    // What does the hero touch, and what is at a point?
     call(session, "physics.contacts", R"({"id": "hero"})");
     call(session, "physics.overlap", R"({"point": [150, 240]})");
-    // What would a 40-pixel box over the ledge overlap? The ledge, and the coin there was taken.
     call(session, "physics.overlap",
          R"({"shape": {"size": [40, 40]}, "position": [190, 175], "collide_with_areas": true})");
 
-    // The lamp swings, and its pin keeps it 40 pixels away.
     const world::World& world = session.world();
     const slash::Vec2 lamp = world.ecs().get<world::Transform2D>(world.find("lamp")).position;
     const slash::Vec2 pin = world.ecs().get<world::Transform2D>(world.find("lamp_pin")).position;

@@ -13,15 +13,10 @@
 #include <utility>
 #include <vector>
 
-// The navigation map and its path queries. Everything is in 3D: a 2D map's points are (x, 0, y), so
-// the two share this code. Floats only, built without fused multiply-adds, so paths are the same
-// bits on every platform.
 namespace slash::navigation::detail {
 
 inline constexpr float kCmpEpsilon = 0.00001F;
 inline constexpr float kFloatMax = std::numeric_limits<float>::max();
-
-// ---- Vector3 math, in a fixed order of operations.
 
 inline float dot(Vec3 a, Vec3 b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
@@ -74,14 +69,10 @@ inline bool is_equal_approx(Vec3 a, Vec3 b) {
     return is_equal_approx(a.x, b.x) && is_equal_approx(a.y, b.y) && is_equal_approx(a.z, b.z);
 }
 
-// Geometry3D::get_closest_point_to_segment.
 Vec3 closest_point_to_segment(Vec3 point, Vec3 a, Vec3 b);
-// Face3::get_closest_point_to.
 Vec3 closest_point_on_face(Vec3 v0, Vec3 v1, Vec3 v2, Vec3 point);
-// Face3::get_area.
 float face_area(Vec3 v0, Vec3 v1, Vec3 v2);
 
-// An axis-aligned box, for a region's bounds.
 struct Aabb {
     Vec3 position;
     Vec3 size;
@@ -91,14 +82,11 @@ struct Aabb {
     [[nodiscard]] bool has_point(Vec3 point) const;
 };
 
-// RandomPCG's generator (PCG32), for random points that repeat from a seed.
 class Random {
 public:
     explicit Random(std::uint64_t seed);
     std::uint32_t next();
-    // From 0 to 1.
     float unit();
-    // From from to to, both included.
     int between(int from, int to);
 
 private:
@@ -106,28 +94,24 @@ private:
     std::uint64_t increment_ = 0;
 };
 
-// ---- The map's parts, as Nav3D's.
-
 enum class OwnerType : std::uint8_t { Region, Link };
 
 struct Base;
 
 struct Polygon {
     std::uint32_t id = std::numeric_limits<std::uint32_t>::max();
-    const Base* owner = nullptr; // the region or link it is part of
+    const Base* owner = nullptr;
     std::vector<Vec3> vertices;
     float surface_area = 0.0F;
 };
 
 struct Connection {
-    const Polygon* polygon = nullptr; // where it leads
-    int edge = -1;                    // the edge of that polygon it crosses, or -1 for a link
+    const Polygon* polygon = nullptr;
+    int edge = -1;
     Vec3 pathway_start;
     Vec3 pathway_end;
 };
 
-// An edge's ends rounded to the map's cells: a point key (21, 22 and 21 bits of x, y and z, which
-// wrap past them) and an edge key (the smaller key first).
 struct EdgeKey {
     std::uint64_t a = 0;
     std::uint64_t b = 0;
@@ -148,7 +132,6 @@ struct ConnectableEdge {
     Vec3 pathway_end;
 };
 
-// A region or link as a map sees it. Its polygons point back at it, so it never moves.
 struct Base {
     Base() = default;
     Base(const Base&) = delete;
@@ -168,7 +151,6 @@ struct Base {
     std::vector<std::vector<Connection>> internal_connections;
 };
 
-// What builds a region: its owner's settings and its mesh in the map's space.
 struct RegionSource {
     entt::entity owner = entt::null;
     bool enabled = true;
@@ -176,30 +158,24 @@ struct RegionSource {
     std::uint32_t navigation_layers = 1;
     float enter_cost = 0.0F;
     float travel_cost = 1.0F;
-    std::vector<Vec3> vertices; // placed by the region's transform
+    std::vector<Vec3> vertices;
     std::vector<std::vector<int>> polygons;
 };
 
-// A region's polygons joined where they share edges.
 struct Region : Base {
     float surface_area = 0.0F;
     Aabb bounds;
-    std::vector<ConnectableEdge> external_edges; // edges no polygon of its own shares
-    int edge_merge_errors = 0;                   // edges a third polygon tried to share
+    std::vector<ConnectableEdge> external_edges;
+    int edge_merge_errors = 0;
 };
 
-// NavRegionBuilder3D::build_iteration. Polygons with fewer than 3 vertices or indices out of
-// range are left empty.
 std::shared_ptr<const Region> build_region(const RegionSource& source, Vec3 merge_cell_size);
 
-// A link between two points.
 struct Link : Base {
     bool bidirectional = true;
     Vec3 start_position;
     Vec3 end_position;
 };
-
-// ---- The map.
 
 struct MapBuild {
     bool use_edge_connections = true;
@@ -208,7 +184,6 @@ struct MapBuild {
     Vec3 up{0.0F, 1.0F, 0.0F};
 };
 
-// One polygon's place in an A* search.
 struct NavigationPoly {
     const Polygon* poly = nullptr;
     std::uint32_t traversable_poly_index = std::numeric_limits<std::uint32_t>::max();
@@ -217,8 +192,8 @@ struct NavigationPoly {
     Vec3 back_navigation_edge_pathway_start;
     Vec3 back_navigation_edge_pathway_end;
     Vec3 entry;
-    float traveled_distance = 0.0F;       // g cost
-    float distance_to_destination = 0.0F; // h cost
+    float traveled_distance = 0.0F;
+    float distance_to_destination = 0.0F;
 
     [[nodiscard]] float total_travel_cost() const {
         return traveled_distance + distance_to_destination;
@@ -233,8 +208,6 @@ struct NavigationPoly {
     }
 };
 
-// A max-heap by travel cost, so its top is the polygon cheapest to reach, telling each polygon
-// where it is.
 class Heap {
 public:
     static constexpr std::uint32_t kInvalidIndex = std::numeric_limits<std::uint32_t>::max();
@@ -257,8 +230,6 @@ struct Map {
     Vec3 up{0.0F, 1.0F, 0.0F};
     std::vector<std::shared_ptr<const Region>> regions;
     std::vector<std::shared_ptr<const Link>> links;
-    // Each region's and link's polygons' connections to other regions and links: shared edges,
-    // edges near each other and links.
     std::unordered_map<const Base*, std::vector<std::vector<Connection>>> external;
     std::vector<Polygon> link_polygons;
     std::unordered_map<const Polygon*, std::uint32_t> poly_to_id;
@@ -267,15 +238,11 @@ struct Map {
     int edge_free_count = 0;
     int edge_merge_errors = 0;
 
-    // A path query's working space.
     mutable std::vector<NavigationPoly> path_corridor;
     mutable Heap traversable_polys;
 };
 
-// NavMapBuilder3D::build_navmap_iteration over map.regions and map.links.
 void build_map(Map& map, const MapBuild& build);
-
-// ---- Queries.
 
 enum class PostProcessing : std::uint8_t { CorridorFunnel, EdgeCentered, None };
 
@@ -293,13 +260,11 @@ struct PathTask {
     int path_search_max_polygons = 4096;
     float path_search_max_distance = 0.0F;
 
-    // The path.
     std::vector<Vec3> path_points;
     std::vector<OwnerType> path_types;
     std::vector<entt::entity> path_owners;
     float path_length = 0.0F;
 
-    // Building it.
     Vec3 begin_position;
     Vec3 end_position;
     const Polygon* begin_polygon = nullptr;
@@ -308,7 +273,6 @@ struct PathTask {
     bool finished = false;
 };
 
-// NavMeshQueries3D::query_task_map_iteration_get_path.
 void query_path(const Map& map, PathTask& task);
 
 struct ClosestPoint {
@@ -316,9 +280,7 @@ struct ClosestPoint {
     Vec3 normal;
     entt::entity owner = entt::null;
 };
-// NavMeshQueries3D::map_iteration_get_closest_point_info.
 ClosestPoint closest_point(const Map& map, Vec3 point);
-// NavMeshQueries3D::map_iteration_get_random_point.
 Vec3 random_point(const Map& map, std::uint32_t navigation_layers, bool uniformly, Random& random);
 
-} // namespace slash::navigation::detail
+}

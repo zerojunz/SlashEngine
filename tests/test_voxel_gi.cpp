@@ -41,7 +41,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// A world with the built-in components.
 struct Scene {
     world::ComponentRegistry components;
     world::World world{components};
@@ -60,7 +59,6 @@ struct Scene {
     }
 };
 
-// A mesh made of a primitive, placed at x, y, z in a VoxelLighting3D's space, of one material.
 scene3d::VoxelGIMesh mesh_of(const scene3d::MeshData& data, float x, float y, float z,
                              const world::Surface3D& standard = {}) {
     scene3d::VoxelGIMesh mesh;
@@ -73,11 +71,6 @@ scene3d::VoxelGIMesh mesh_of(const scene3d::MeshData& data, float x, float y, fl
     return mesh;
 }
 
-// A floor of about 3 by 3 meters in the middle of a VoxelLighting3D of 4 meters at 64 cells a side,
-// a sixteenth of a meter each: its cells are those of row y = 16 from 8 to 55 along x and z. With a
-// box of a meter floating a meter over it where asked, its faces in columns and rows 24 and 40 and
-// its bottom and top in rows 32 and 48 (each face half a cell off the cells' edges, so it is in one
-// cell).
 std::vector<scene3d::VoxelGIMesh> floor_meshes(bool with_box) {
     world::PlaneGeometry plane;
     plane.size = {2.96875F, 2.96875F};
@@ -99,7 +92,6 @@ std::int8_t normal_y(const scene3d::VoxelGICell& cell) {
     return static_cast<std::int8_t>((cell[3] >> 8U) & 0xFFU);
 }
 
-// A texel of a level of a VoxelLighting3D's light texture.
 std::array<std::uint8_t, 4> texel(const scene3d::VoxelGITexture& texture, std::size_t level,
                                   std::uint32_t x, std::uint32_t y, std::uint32_t z) {
     const auto& size = texture.sizes.at(level);
@@ -109,7 +101,6 @@ std::array<std::uint8_t, 4> texel(const scene3d::VoxelGITexture& texture, std::s
     return {bytes.at(at), bytes.at(at + 1), bytes.at(at + 2), bytes.at(at + 3)};
 }
 
-// A light straight down onto the floor, in the cells' space.
 scene3d::VoxelGILight sun(bool shadow) {
     render::Light3D light;
     light.type = render::LightType::Directional;
@@ -122,7 +113,7 @@ scene3d::VoxelGILight sun(bool shadow) {
     return scene3d::voxel_gi_light(light, 1.0F, data, {});
 }
 
-} // namespace
+}
 
 TEST_CASE("VoxelLighting3D octrees are as big as a box and its subdiv") {
     CHECK(scene3d::voxel_gi_subdiv("64") == 6);
@@ -130,7 +121,6 @@ TEST_CASE("VoxelLighting3D octrees are as big as a box and its subdiv") {
     CHECK(scene3d::voxel_gi_subdiv("100") == 0);
     CHECK(scene3d::voxel_gi_octree_size({20.0F, 20.0F, 20.0F}, 7) ==
           std::array<std::uint32_t, 3>{128, 128, 128});
-    // Each shorter side is halved while half the longest side still covers it.
     CHECK(scene3d::voxel_gi_octree_size({20.0F, 10.0F, 5.0F}, 7) ==
           std::array<std::uint32_t, 3>{128, 64, 32});
     CHECK(scene3d::voxel_gi_octree_size({11.0F, 20.0F, 4.9F}, 6) ==
@@ -141,7 +131,6 @@ TEST_CASE("VoxelLighting3D octrees are as big as a box and its subdiv") {
     data.bounds_size = {20.0F, 10.0F, 5.0F};
     data.octree_size = {128, 64, 32};
     const world::Affine3D to_cell = scene3d::voxel_gi_to_cell(data);
-    // The box's corner at 0, a cell a unit along every axis.
     const slash::Vec3 corner = to_cell.apply({-10.0F, -5.0F, -2.5F});
     const slash::Vec3 far = to_cell.apply({10.0F, 5.0F, 2.5F});
     CHECK(corner.x == doctest::Approx(0.0F));
@@ -165,8 +154,6 @@ TEST_CASE("a VoxelLighting3D voxelizes meshes into an octree of cells") {
     CHECK(data.bounds_position == std::array<float, 3>{-2.0F, -2.0F, -2.0F});
     REQUIRE(data.level_counts.size() == 7);
     CHECK(data.level_counts[0] == 1);
-    // The floor covers 48 of the 64 cells along x and z: 2304 at the deepest level, a quarter as
-    // many a level up, and so on. (Faces on the cells' edges are in the cells on both sides.)
     CHECK(data.level_counts[6] == 48 * 48);
     CHECK(data.level_counts[5] == 24 * 24);
     CHECK(data.level_counts[4] == 12 * 12);
@@ -183,27 +170,22 @@ TEST_CASE("a VoxelLighting3D voxelizes meshes into an octree of cells") {
         REQUIRE(p[1] == 16);
         REQUIRE(p[0] >= 8);
         REQUIRE(p[0] < 56);
-        // Red, linear (0.2 in sRGB is 0.033), and solid.
         REQUIRE((cell[1] & 0xFFU) == 255);
         REQUIRE(((cell[1] >> 8U) & 0xFFU) == 8);
         REQUIRE(((cell[1] >> 16U) & 0xFFU) == 8);
         REQUIRE((cell[1] >> 24U) == 255);
-        // No emission, and facing up.
         REQUIRE(normal_y(cell) == 127);
     }
-    // Sorted by x, then y, then z, within each level.
     for (std::size_t i = first_leaf + 1; i < data.cells.size(); ++i) {
         const auto a = position(data.cells[i - 1]);
         const auto b = position(data.cells[i]);
         REQUIRE((a[0] < b[0] || (a[0] == b[0] && (a[1] < b[1] || (a[1] == b[1] && a[2] < b[2])))));
     }
-    // A mesh outside the box leaves no cells.
     const std::vector<scene3d::VoxelGIMesh> outside{
         mesh_of(scene3d::plane_mesh(plane), 0.0F, 3.0F, 0.0F)};
     const scene3d::VoxelGIData empty = scene3d::voxelize(outside, kSize, 6);
     CHECK(empty.cells.size() == 1);
     CHECK(empty.level_counts[0] == 1);
-    // The same cells every time.
     CHECK(scene3d::voxelize(meshes, kSize, 6) == data);
 }
 
@@ -216,7 +198,6 @@ TEST_CASE("emissive materials voxelize their emission at the bake's exposure") {
         scene3d::voxel_gi_material(glow, nullptr, nullptr, 0.5F);
     REQUIRE(material.emission.size() ==
             std::size_t{scene3d::kVoxelGIMaterialSize} * scene3d::kVoxelGIMaterialSize);
-    // Linear, times the energy and the exposure.
     CHECK(material.emission[0][0] == doctest::Approx(1.0F));
     CHECK(material.emission[0][1] == doctest::Approx(0.214F).epsilon(0.01));
     CHECK(material.emission[0][2] == doctest::Approx(0.0F));
@@ -253,7 +234,6 @@ TEST_CASE(".voxellight.json files keep a VoxelLighting3D's cells, and say what's
     bad["cellz"] = 1;
     CHECK_FALSE(scene3d::validate_voxel_gi(bad).empty());
 
-    // A deepest cell with no parent.
     scene3d::VoxelGIData orphan = data;
     orphan.cells.back()[0] = 63U | (63U << 11U) | (63U << 21U);
     CHECK(first_error(scene3d::voxel_gi_json(orphan)).path.starts_with("/cells"));
@@ -265,7 +245,6 @@ TEST_CASE(
     const scene3d::VoxelGIOctree octree = scene3d::voxel_gi_octree(data);
     REQUIRE(octree.level_offsets.size() == 8);
     CHECK(octree.level_offsets.back() == data.cells.size());
-    // Every cell above the deepest level has a child, and every child is a level down.
     for (std::size_t level = 0; level + 1 < data.level_counts.size(); ++level) {
         for (std::size_t i = octree.level_offsets[level]; i < octree.level_offsets[level + 1];
              ++i) {
@@ -289,7 +268,6 @@ TEST_CASE(
     CHECK(distance(32, 17, 32) == 2);
     CHECK(distance(32, 26, 32) == 11);
     CHECK(distance(32, 6, 32) == 11);
-    // Off the floor's edge, the nearest cell is its corner's.
     CHECK(distance(60, 16, 32) == 6);
 
     jobs::Pool pool(3);
@@ -312,8 +290,6 @@ TEST_CASE("light injected into a VoxelLighting3D's cells lights them, casts shad
     CHECK(texture.sizes[6] == std::array<std::uint32_t, 3>{1, 1, 1});
     REQUIRE(texture.levels[0].size() == std::size_t{64} * 64 * 64 * 4);
 
-    // Out in the sun the white floor takes all of a light of energy 1 straight down, stored over
-    // a dynamic range of 2; under the box it is in shadow; where there's no cell, nothing.
     const auto open = texel(texture, 0, 12, 16, 12);
     CAPTURE(int{open[0]});
     CHECK(open[0] >= 120);
@@ -325,21 +301,17 @@ TEST_CASE("light injected into a VoxelLighting3D's cells lights them, casts shad
     CHECK(shadowed[0] == 0);
     CHECK(shadowed[3] == 255);
     CHECK(texel(texture, 0, 32, 30, 32) == std::array<std::uint8_t, 4>{0, 0, 0, 0});
-    // The box's top is lit too, and its inside has no cells.
     CHECK(texel(texture, 0, 32, 48, 32)[0] >= 120);
     CHECK(texel(texture, 0, 32, 40, 32)[3] == 0);
-    // Levels up average the light of their cells.
     const auto up = texel(texture, 1, 6, 8, 6);
     CHECK(up[0] > 0);
     CHECK(up[3] > 0);
 
-    // Without shadows the light falls under the box too.
     const std::array<scene3d::VoxelGILight, 1> unshadowed{sun(false)};
     const scene3d::VoxelGITexture through =
         scene3d::light_voxel_gi(data, octree, unshadowed, settings);
     CHECK(texel(through, 0, 32, 16, 32)[0] >= 120);
 
-    // A second bounce brings light from the lit floor to the box's sides and the shade under it.
     settings.use_two_bounces = true;
     const scene3d::VoxelGITexture bounced = scene3d::light_voxel_gi(data, octree, lit, settings);
     const auto side = texel(bounced, 0, 24, 33, 32);
@@ -350,7 +322,6 @@ TEST_CASE("light injected into a VoxelLighting3D's cells lights them, casts shad
     CHECK(side[0] > 0);
     CHECK(texel(bounced, 0, 12, 16, 12)[0] >= open[0]);
 
-    // The same texels for any number of threads.
     jobs::Pool pool(3);
     const scene3d::VoxelGITexture threaded =
         scene3d::light_voxel_gi(data, octree, lit, settings, &pool);
@@ -407,14 +378,12 @@ TEST_CASE("a VoxelLighting3D bakes the static meshes in its box") {
     CHECK(bake.meshes == 2);
     CHECK(bake.data == scene3d::voxelize(floor_meshes(true), kSize, 6));
 
-    // Baked where the VoxelLighting3D is: moved, the meshes are elsewhere in its box.
     const entt::entity moved = scene.create("moved", R"({"Transform3D": {"position": [0, 1, 0]},
         "VoxelLighting3D": {"subdiv": "64", "size": [4, 4, 4]}})");
     const scene3d::VoxelGIBake higher = scene3d::bake_voxel_gi(scene.world, moved, {}).value();
     CHECK(higher.meshes == 2);
     CHECK(higher.data != bake.data);
 
-    // Its emission at the exposure of its camera attributes.
     scene.create("camera", R"({"CameraLens": {"exposure_multiplier": 0.5}})");
     const entt::entity exposed = scene.create(
         "exposed", R"({"Transform3D": {}, "VoxelLighting3D": {"subdiv": "64", "size": [4, 4, 4],
@@ -454,7 +423,6 @@ TEST_CASE("a VoxelLighting3D's texture packs into an atlas, each level's slices 
     }
     const auto atlas = scene3d::voxel_gi_atlas(texture);
     REQUIRE(atlas.ok());
-    // Both of level 0's slices in a row, level 1 under them.
     CHECK(atlas.value().image.width == 16);
     CHECK(atlas.value().image.height == 6);
     CHECK(atlas.value().levels == 2);
@@ -463,12 +431,10 @@ TEST_CASE("a VoxelLighting3D's texture packs into an atlas, each level's slices 
     const auto atlas_texel = [&](std::uint32_t x, std::uint32_t y) {
         return atlas.value().image.pixels.at(((std::size_t{y} * 16) + x) * 4);
     };
-    // Level 0's texel (3, 2, 1) is in its second slice; level 1's (1, 1, 0) under it.
     CHECK(atlas_texel(8 + 3, 2) == texel(texture, 0, 3, 2, 1)[0]);
     CHECK(atlas_texel(1, 4 + 1) == texel(texture, 1, 1, 1, 0)[0]);
     CHECK(atlas_texel(5, 5) == 0);
 
-    // Slices too wide for one row of 4096 texels wrap onto more rows.
     scene3d::VoxelGITexture wide;
     wide.sizes = {{1024, 2, 8}};
     wide.levels = {std::vector<std::uint8_t>(std::size_t{1024} * 2 * 8 * 4, 1)};
@@ -490,15 +456,11 @@ TEST_CASE("moving meshes plot their light into a VoxelLighting3D's texture") {
     settings.use_two_bounces = false;
     const std::array<scene3d::VoxelGILight, 1> lit{sun(true)};
     const scene3d::VoxelGITexture texture = scene3d::light_voxel_gi(data, octree, lit, settings);
-    // A box of a meter floating a meter over the floor, where floor_meshes(true) has one: its top
-    // half a cell into row 48 and its bottom into row 32.
     const std::vector<scene3d::VoxelGIMesh> box{
         mesh_of(scene3d::box_mesh({}), 0.03125F, 0.53125F, 0.03125F)};
     scene3d::VoxelGITexture plotted = texture;
     scene3d::plot_voxel_gi_objects(plotted, data, octree, box, lit, settings);
 
-    // Where there was no cell its faces now show, lit where the sun reaches them: its top is
-    // split between the two rows it lies between, at half its light over each.
     CHECK(texel(texture, 0, 32, 48, 32)[3] == 0);
     const auto top = texel(plotted, 0, 32, 48, 32);
     CAPTURE(int{top[0]});
@@ -508,27 +470,21 @@ TEST_CASE("moving meshes plot their light into a VoxelLighting3D's texture") {
     CHECK(top[0] >= 56);
     CHECK(top[0] <= 72);
     CHECK(texel(plotted, 0, 32, 49, 32) == top);
-    // Its bottom faces away from the sun: there, but dark.
     const auto bottom = texel(plotted, 0, 32, 32, 32);
     CHECK(bottom[3] > 0);
     CHECK(bottom[0] == 0);
-    // Its sides are lit sideways by none of the sun straight down.
     CHECK(texel(plotted, 0, 24, 40, 32)[3] > 0);
-    // Its inside and the floor beside it are as they were: the floor isn't shaded by it.
     CHECK(texel(plotted, 0, 32, 40, 32)[3] == 0);
     CHECK(texel(plotted, 0, 12, 16, 12) == texel(texture, 0, 12, 16, 12));
     CHECK(texel(plotted, 0, 32, 16, 32) == texel(texture, 0, 32, 16, 32));
-    // Each level up has it too.
     CHECK(texel(texture, 1, 16, 24, 16)[3] == 0);
     CHECK(texel(plotted, 1, 16, 24, 16)[3] > 0);
 
-    // The same texels for any number of threads.
     jobs::Pool pool(3);
     scene3d::VoxelGITexture threaded = texture;
     scene3d::plot_voxel_gi_objects(threaded, data, octree, box, lit, settings, &pool);
     CHECK(threaded.levels == plotted.levels);
 
-    // A mesh outside the box changes nothing, and nor does a texture of other cells.
     scene3d::VoxelGITexture outside = texture;
     const std::vector<scene3d::VoxelGIMesh> far{
         mesh_of(scene3d::box_mesh({}), 5.0F, 0.53125F, 0.03125F)};
@@ -539,7 +495,6 @@ TEST_CASE("moving meshes plot their light into a VoxelLighting3D's texture") {
     scene3d::plot_voxel_gi_objects(other, data, octree, box, lit, settings);
     CHECK(other.levels == texture.levels);
 
-    // An emissive mesh gives its emission with no lights at all.
     world::Surface3D glowing;
     glowing.albedo_color = {0.0F, 0.0F, 0.0F, 1.0F};
     glowing.emission_enabled = true;
@@ -561,7 +516,6 @@ TEST_CASE("a moving mesh's material culls its faces") {
     settings.use_two_bounces = false;
     const std::array<scene3d::VoxelGILight, 1> lit{sun(false)};
     const scene3d::VoxelGITexture texture = scene3d::light_voxel_gi(data, octree, lit, settings);
-    // A plane facing up, lit from above, half a cell into row 40.
     const auto plot = [&](const std::string& cull_mode) {
         world::Surface3D standard;
         standard.cull_mode = cull_mode;
@@ -571,15 +525,11 @@ TEST_CASE("a moving mesh's material culls its faces") {
         scene3d::plot_voxel_gi_objects(out, data, octree, plane, lit, settings);
         return texel(out, 0, 32, 40, 32);
     };
-    // Culling its back, it is drawn only from above, where its front faces; culling its front,
-    // only from below, lit by its own normal.
     const auto back = plot("back");
     CAPTURE(int{back[0]});
     CHECK(back[3] >= 120);
     CHECK(back[0] > 0);
     CHECK(plot("front") == back);
-    // With neither culled it is drawn from below first, its normal turned down away from the sun,
-    // then from above over that: more of it, and lighter than half.
     const auto both = plot("disabled");
     CAPTURE(int{both[0]});
     CHECK(both[3] > back[3]);
@@ -596,7 +546,6 @@ TEST_CASE("a mesh entity's meshes read as a VoxelLighting3D takes them") {
     std::vector<scene3d::Problem> problems;
     const std::vector<scene3d::VoxelGIMesh> meshes =
         scene3d::voxel_gi_meshes(scene.world, ball, {}, 1.0F, problems);
-    // In its own space, with its material and the problem of the image it couldn't read.
     REQUIRE(meshes.size() == 1);
     CHECK(meshes[0].transform == world::Affine3D{});
     CHECK(meshes[0].vertices.size() == scene3d::sphere_mesh({}).vertices.size());
@@ -607,15 +556,12 @@ TEST_CASE("a mesh entity's meshes read as a VoxelLighting3D takes them") {
     REQUIRE(problems.size() == 1);
     CHECK(problems[0].path == "/components/Surface3D/albedo_texture");
     CHECK(problems[0].message == "images can't load here");
-    // An entity with no mesh has none.
     const entt::entity empty = scene.create("empty", R"({"Transform3D": {}})");
     CHECK(scene3d::voxel_gi_meshes(scene.world, empty, {}, 1.0F, problems).empty());
 }
 
 namespace {
 
-// The floor and box voxelized at 64 cells, lit by a sun from above at a slant that the box shades,
-// in the atlas a device samples, and the probe of a VoxelLighting3D at the world's origin.
 struct LitVoxelGI {
     scene3d::VoxelGIAtlas atlas;
     render::VoxelGIProbe probe;
@@ -646,8 +592,6 @@ struct VoxelGIDraw {
     render::RenderMethod method = render::RenderMethod::ForwardPlus;
 };
 
-// The floor and box drawn with no lights, under a blue ambient light, their ambient light and
-// reflections from the VoxelLighting3D where traced.
 render::Image draw_voxel_gi(render::RenderDevice& device, const LitVoxelGI& gi,
                             const VoxelGIDraw& options = {}) {
     auto target = device.create_texture({.width = 48, .height = 48, .render_target = true});
@@ -700,7 +644,6 @@ std::array<int, 4> image_pixel(const render::Image& image, std::uint32_t x, std:
     return {image.pixels[at], image.pixels[at + 1], image.pixels[at + 2], image.pixels[at + 3]};
 }
 
-// How many pixels of two images differ by more than 2 in a channel, and the most any does.
 std::array<int, 2> differences(const render::Image& a, const render::Image& b) {
     int differing = 0;
     int worst = 0;
@@ -719,32 +662,26 @@ std::array<int, 2> differences(const render::Image& a, const render::Image& b) {
     return {differing, worst};
 }
 
-} // namespace
+}
 
 TEST_CASE("meshes take ambient light and reflections from a VoxelLighting3D's cones") {
     const auto software = render::create_software_device();
     const LitVoxelGI gi = lit_voxel_gi();
     const render::Image traced = draw_voxel_gi(*software, gi);
     const render::Image plain = draw_voxel_gi(*software, gi, {.traced = false});
-    // The sunlit floor lights itself and the box where only the blue ambient light would.
     const std::array<int, 4> lit = image_pixel(traced, 26, 38);
     const std::array<int, 4> ambient = image_pixel(plain, 26, 38);
     CAPTURE(lit[0]);
     CAPTURE(ambient[0]);
     CHECK(lit[0] > ambient[0] + 10);
     CHECK(ambient[2] > ambient[0]);
-    // High quality's six narrower cones differ from the four of 45 degrees.
     CHECK(draw_voxel_gi(*software, gi, {.high_quality = true}).pixels != traced.pixels);
-    // An interior VoxelLighting3D lets none of the ambient light through where its cones see
-    // nothing.
     CHECK(draw_voxel_gi(*software, lit_voxel_gi(true)).pixels != traced.pixels);
-    // Compatibility traces no VoxelGIs.
     CHECK(draw_voxel_gi(*software, gi, {.method = render::RenderMethod::Compatibility}).pixels ==
           draw_voxel_gi(*software, gi,
                         {.traced = false, .method = render::RenderMethod::Compatibility})
               .pixels);
 
-    // Devices refuse VoxelGIs they can't trace.
     auto target = software->create_texture({.width = 4, .height = 4, .render_target = true});
     auto atlas =
         software->create_texture({.width = 1, .height = 1}, std::vector<std::uint8_t>{0, 0, 0, 0});
@@ -778,8 +715,6 @@ TEST_CASE("meshes take ambient light and reflections from a VoxelLighting3D's co
 
 namespace {
 
-// The floor and box under a sun, with a VoxelLighting3D around them whose data is
-// "gi.voxellight.json", seen from above.
 struct VoxelGIWorld {
     Scene scene;
     entt::entity sun = entt::null;
@@ -805,7 +740,6 @@ struct VoxelGIWorld {
             scene3d::bake_voxel_gi(scene.world, gi, {}).value().data);
     }
 
-    // The cells of "gi.voxellight.json", counting how often they load.
     scene3d::VoxelGISource source(int* loads = nullptr) const {
         return [this, loads](const std::string& path)
                    -> slash::Result<std::shared_ptr<const scene3d::VoxelGIData>> {
@@ -821,7 +755,6 @@ struct VoxelGIWorld {
     }
 };
 
-// A frame of the world drawn by renderer on the software device.
 render::Image draw_world(render::RenderDevice& device, scene3d::Renderer& renderer,
                          const world::World& world,
                          render::RenderMethod method = render::RenderMethod::ForwardPlus,
@@ -842,7 +775,7 @@ render::Image draw_world(render::RenderDevice& device, scene3d::Renderer& render
     return std::move(image).value();
 }
 
-} // namespace
+}
 
 TEST_CASE("the 3D renderer lights a world's VoxelGIs with its lights and traces them") {
     VoxelGIWorld gi;
@@ -853,24 +786,19 @@ TEST_CASE("the 3D renderer lights a world's VoxelGIs with its lights and traces 
     const render::Image traced = draw_world(*device, renderer, gi.scene.world);
     CHECK(renderer.problems().empty());
     CHECK(loads == 1);
-    // A renderer with no VoxelGIs to load reports it, and draws as before.
     const render::Image plain = draw_world(*device, without, gi.scene.world);
     REQUIRE(without.problems().size() == 1);
     CHECK(without.problems()[0].path == "/components/VoxelLighting3D/data");
     CHECK(without.problems()[0].message == "VoxelGIs can't load here");
     CHECK(differences(traced, plain)[0] > 100);
 
-    // Unchanged, the next frame is the same; the source is asked each frame, as for lightmaps.
     CHECK(draw_world(*device, renderer, gi.scene.world).pixels == traced.pixels);
     CHECK(loads == 2);
-    // Its lights are injected again when they change.
     auto& sun = gi.scene.world.ecs().get<world::SunLight3D>(gi.sun);
     const auto white = sun.light_color;
     sun.light_color = {1.0F, 0.5F, 0.1F, 1.0F};
     const render::Image orange = draw_world(*device, renderer, gi.scene.world);
     CHECK(differences(orange, traced)[0] > 100);
-    // A light's indirect energy scales only what it injects; a VoxelLighting3D's energy what it
-    // gives.
     sun.light_color = white;
     sun.light_indirect_energy = 0.0F;
     const render::Image unlit = draw_world(*device, renderer, gi.scene.world);
@@ -881,19 +809,16 @@ TEST_CASE("the 3D renderer lights a world's VoxelGIs with its lights and traces 
     CHECK(differences(draw_world(*device, renderer, gi.scene.world), traced)[0] > 100);
     gi.scene.world.ecs().get<world::VoxelLighting3D>(gi.gi).energy = 1.0F;
 
-    // High quality traces other cones; Compatibility none.
     CHECK(draw_world(*device, renderer, gi.scene.world, render::RenderMethod::ForwardPlus, true)
               .pixels != traced.pixels);
     CHECK(
         draw_world(*device, renderer, gi.scene.world, render::RenderMethod::Compatibility).pixels ==
         draw_world(*device, without, gi.scene.world, render::RenderMethod::Compatibility).pixels);
 
-    // Meshes outside its box take none of its light.
     gi.scene.world.ecs().get<world::Transform3D>(gi.gi).position = {6.0F, 0.0F, 0.0F};
     CHECK(draw_world(*device, renderer, gi.scene.world).pixels == plain.pixels);
     gi.scene.world.ecs().get<world::Transform3D>(gi.gi).position = {};
 
-    // Data that doesn't load is a problem at the VoxelLighting3D's data.
     gi.scene.world.ecs().get<world::VoxelLighting3D>(gi.gi).data = "other.voxellight.json";
     (void)draw_world(*device, renderer, gi.scene.world);
     REQUIRE(renderer.problems().size() == 1);
@@ -902,7 +827,6 @@ TEST_CASE("the 3D renderer lights a world's VoxelGIs with its lights and traces 
 
 TEST_CASE("the 3D renderer plots dynamic meshes into the VoxelGIs they touch") {
     VoxelGIWorld gi;
-    // A glowing ball on the floor, which the bake left out.
     const entt::entity ball = gi.scene.create("ball", R"({"Transform3D":
         {"position": [-0.7, -0.6, 0.5]}, "Model3D": {"gi_mode": "dynamic"},
         "SphereGeometry": {"radius": 0.3, "height": 0.6}, "Surface3D":
@@ -912,21 +836,17 @@ TEST_CASE("the 3D renderer plots dynamic meshes into the VoxelGIs they touch") {
     scene3d::Renderer renderer(*device, nullptr, {}, {}, gi.source());
     const render::Image plotted = draw_world(*device, renderer, gi.scene.world);
     CHECK(renderer.problems().empty());
-    // Unplotted, as when its gi_mode leaves it out, the floor round it takes none of its glow.
     auto& instance = gi.scene.world.ecs().get<world::Model3D>(ball);
     instance.lighting_mode = "disabled";
     const render::Image unplotted = draw_world(*device, renderer, gi.scene.world);
     CHECK(differences(plotted, unplotted)[0] > 50);
     instance.lighting_mode = "dynamic";
-    // Unchanged, the next frame is the same; moved, it lights somewhere else, and moved back, the
-    // same again.
     CHECK(draw_world(*device, renderer, gi.scene.world).pixels == plotted.pixels);
     auto& place = gi.scene.world.ecs().get<world::Transform3D>(ball);
     place.position.x = 0.7F;
     CHECK(differences(draw_world(*device, renderer, gi.scene.world), plotted)[0] > 50);
     place.position.x = -0.7F;
     CHECK(draw_world(*device, renderer, gi.scene.world).pixels == plotted.pixels);
-    // A new material is read again.
     gi.scene.world.ecs().get<world::Surface3D>(ball).emission = {1.0F, 0.2F, 0.2F, 1.0F};
     CHECK(differences(draw_world(*device, renderer, gi.scene.world), plotted)[0] > 50);
 }
@@ -940,7 +860,7 @@ TEST_CASE("every clustered-renderer device traces VoxelGIs as the software devic
         for (auto& device : slash::test::hardware_devices()) {
             if (device->backend() == render::Backend::OpenGl ||
                 device->backend() == render::Backend::OpenGlEs) {
-                continue; // Compatibility only: no VoxelGIs
+                continue;
             }
             CAPTURE(render::backend_name(device->backend()));
             const std::array<int, 2> found =

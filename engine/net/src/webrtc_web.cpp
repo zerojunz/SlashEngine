@@ -1,5 +1,3 @@
-// WebRTC on the web: the browser's RTCPeerConnection and RTCDataChannel, whose events wait in
-// lists that poll() takes them from.
 #include "webrtc_internal.hpp"
 
 #if defined(__EMSCRIPTEN__)
@@ -100,7 +98,6 @@ EM_JS(void, slash_rtc_add_candidate, (int id, const char* media, int index, cons
     entry.pc.addIceCandidate({candidate: UTF8ToString(name), sdpMid: UTF8ToString(media),
                               sdpMLineIndex: index}).catch(() => {});
 });
-// The connection's, gathering and signaling states as the enums in webrtc.hpp number them.
 EM_JS(void, slash_rtc_states, (int id, int* out), {
     const entry = globalThis.slashRtc && globalThis.slashRtc.connections.get(id);
     if (!entry) {
@@ -111,7 +108,6 @@ EM_JS(void, slash_rtc_states, (int id, int* out), {
     }
     const pc = entry.pc;
     const connections = ["new", "connecting", "connected", "disconnected", "failed", "closed"];
-    // Browsers without connectionState (Firefox before 113) report ICE's.
     const ice = {new: "new", checking: "connecting", connected: "connected",
                  completed: "connected", disconnected: "disconnected", failed: "failed",
                  closed: "closed"};
@@ -167,7 +163,6 @@ EM_JS(int, slash_rtc_channel_state, (int cid), {
     return Math.max(0, ["connecting", "open", "closing", "closed"].indexOf(
         record.channel.readyState));
 });
-// The next message's size, whether it is text in info, or -1 for none.
 EM_JS(int, slash_rtc_channel_peek, (int cid, int* info), {
     const record = globalThis.slashRtc && globalThis.slashRtc.channels.get(cid);
     if (!record || record.messages.length === 0) {
@@ -216,7 +211,6 @@ EM_JS(void, slash_rtc_channel_forget, (int cid), {
 namespace slash::net {
 namespace {
 
-// Takes a string the browser made with malloc.
 std::string take(char* text) {
     std::string out = text != nullptr ? std::string(text) : std::string();
     std::free(text); // NOLINT(cppcoreguidelines-no-malloc)
@@ -433,7 +427,6 @@ private:
         return channel;
     }
 
-    // Takes the channel's state and messages from the browser.
     static void refresh(WebRtcDataChannel::State& channel) {
         channel.ready =
             static_cast<WebRtcDataChannel::ReadyState>(slash_rtc_channel_state(channel.handle));
@@ -460,7 +453,7 @@ private:
     std::vector<std::shared_ptr<WebRtcDataChannel::State>> channels_;
 };
 
-} // namespace
+}
 
 bool webrtc_supported() {
     return true;
@@ -470,5 +463,5 @@ std::unique_ptr<WebRtcPeerConnection::Impl> make_webrtc_backend() {
     return std::make_unique<BrowserConnection>();
 }
 
-} // namespace slash::net
+}
 #endif

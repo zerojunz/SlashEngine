@@ -39,7 +39,6 @@ class Drawer {
 public:
     explicit Drawer(DrawList& list) : list_(list) {}
 
-    // A rect in a control's space, its texture coordinates uv, cut to clip if there is one.
     void quad(const DrawCall& source, const Transform& transform, Rect rect, Rect uv, Vec4 color,
               const std::optional<Rect>& clip) {
         if (clip) {
@@ -73,10 +72,8 @@ public:
                                                    bottom_right, bottom_left});
     }
 
-    // The canvas the draws from now on are in (DrawCall::canvas).
     void set_canvas(std::size_t canvas) { canvas_ = canvas; }
 
-    // Triangles already in viewport pixels, three vertices each.
     void triangles(const DrawCall& source, const std::vector<render::Vertex2D>& vertices) {
         if (vertices.empty()) {
             return;
@@ -86,7 +83,6 @@ public:
     }
 
 private:
-    // The last call if it draws the same way, so draws in a row share one; else a new one.
     DrawCall& call_for(const DrawCall& source) {
         if (!list_.calls.empty()) {
             DrawCall& last = list_.calls.back();
@@ -110,9 +106,6 @@ private:
     std::size_t canvas_ = 0;
 };
 
-// ---- Flat style boxes ----
-
-// A rect: a position and a size.
 struct Area {
     float x = 0.0F;
     float y = 0.0F;
@@ -156,7 +149,6 @@ Vec2 max_each(Vec2 v, float m) {
     return {std::max<real_t>(v.x, m), std::max<real_t>(v.y, m)};
 }
 
-// Triangles with a color at each point.
 struct Mesh {
     std::vector<Vec2> points;
     std::vector<Vec4> colors;
@@ -174,7 +166,6 @@ Four inner_corner_radius(Area style, Area inner, const Four& radius) {
             std::max(radius[kBottomLeft] - std::min(bottom, left), 0.0F)};
 }
 
-// How much each corner's curve shrinks where opposite corners overlap, as set_corner_scale.
 std::array<Vec2, 4> corner_scale(Area style, Area inner, const Four& radius) {
     const float left = inner.x - style.x;
     const float top = inner.y - style.y;
@@ -217,7 +208,6 @@ std::array<Vec2, 4> corner_scale(Area style, Area inner, const Four& radius) {
     return scale;
 }
 
-// A ring between two rounded rects, or a filled rounded rect, as draw_rounded_rectangle.
 void rounded_rectangle(Mesh& mesh, Area style, const Four& corner_radius, Area ring, Area inner,
                        Vec4 inner_color, Vec4 outer_color, int corner_detail, Vec2 skew,
                        bool filled = false) {
@@ -283,7 +273,6 @@ void rounded_rectangle(Mesh& mesh, Area style, const Four& corner_radius, Area r
                 {offset + (i % count), offset + ((i + 2) % count), offset + ((i + 1) % count)});
         }
     } else {
-        // Vertical stripes of two triangles each.
         const std::size_t stripes = (count / 2) - 1;
         const std::size_t last = count - 1;
         for (std::size_t i = 0; i < stripes; ++i) {
@@ -294,7 +283,6 @@ void rounded_rectangle(Mesh& mesh, Area style, const Four& corner_radius, Area r
     }
 }
 
-// Shrinks a pair of opposite borders or corners to fit a width.
 void adapt_values(std::size_t a, std::size_t b, Four& adapted, const Four& values, float width,
                   float max_a, float max_b) {
     const float sum = values[a] + values[b];
@@ -307,7 +295,6 @@ Vec4 transparent(Vec4 color) {
     return {color.x, color.y, color.z, 0.0F};
 }
 
-// A flat style box's triangles in its control's space.
 Mesh flat_mesh(const StyleBox& style, Area rect) {
     Mesh mesh;
     const bool draw_border = std::ranges::any_of(style.border_width, [](int w) { return w > 0; });
@@ -453,8 +440,6 @@ void draw_flat(Drawer& drawer, const Box& box, const Placed& placed, Vec4 tint) 
                        std::ranges::all_of(style.corner_radius, [](int r) { return r <= 0; }) &&
                        style.skew == Vec2{};
     if (plain) {
-        // The triangles for a rect with no corners, border, shadow or skew cover just the
-        // rect, so it is one quad.
         const Rect bounds{rect.x - style.expand_margin[kLeft], rect.y - style.expand_margin[kTop],
                           rect.x + rect.w + style.expand_margin[kRight],
                           rect.y + rect.h + style.expand_margin[kBottom]};
@@ -479,8 +464,6 @@ void draw_flat(Drawer& drawer, const Box& box, const Placed& placed, Vec4 tint) 
     drawer.triangles({}, vertices);
 }
 
-// A line style box: a rect of its thickness along the top of the rect, or down its left side,
-// grown at both ends, in whole pixels.
 void draw_line(Drawer& drawer, const Box& box, const Placed& placed, Vec4 tint) {
     const StyleBox& style = box.style;
     float x = std::trunc(box.position.x);
@@ -503,10 +486,6 @@ void draw_line(Drawer& drawer, const Box& box, const Placed& placed, Vec4 tint) 
     }
 }
 
-// ---- Texture style boxes: nine-patch drawing ----
-
-// A stretch of a nine-patch along one axis: where it draws and the texture pixels it shows,
-// from the region's start.
 struct Segment {
     float d0 = 0.0F;
     float d1 = 0.0F;
@@ -515,7 +494,6 @@ struct Segment {
     bool middle = false;
 };
 
-// More tiles than this in a row fit this many instead, as tile_fit does.
 constexpr int kMaxTiles = 256;
 
 std::vector<Segment> segments(float size, float source, float begin, float end,
@@ -593,8 +571,6 @@ void draw_texture(Drawer& drawer, const Box& box, const Placed& placed, Vec4 tin
             if (row.middle && column.middle && !style.draw_center) {
                 continue;
             }
-            // A flip mirrors the whole drawing: each cell moves to the other side and shows its
-            // texture backwards.
             float x0 = rect.x0 + column.d0;
             float x1 = rect.x0 + column.d1;
             float u0 = (region.x + column.u0) / texture.x;
@@ -619,7 +595,6 @@ void draw_texture(Drawer& drawer, const Box& box, const Placed& placed, Vec4 tin
     }
 }
 
-// A style box of any type.
 void draw_box(Drawer& drawer, const Box& box, const Placed& placed, Vec4 tint) {
     switch (box.style.type) {
     case StyleBox::Type::Texture:
@@ -637,8 +612,6 @@ void draw_box(Drawer& drawer, const Box& box, const Placed& placed, Vec4 tint) {
 
 enum class Pass : std::uint8_t { ShadowOutline, Shadow, Outline, Text };
 
-// One pass over a label's shown lines, as Label draws them: the shadow's outline, the shadow,
-// the outline, then the text, each over the last.
 void draw_label_pass(Drawer& drawer, DrawList& list, text::Fonts& fonts, const LabelText& label,
                      const Placed& placed, Vec4 tint, Pass pass, const std::optional<Rect>& clip) {
     Vec4 color = label.font_color;
@@ -670,7 +643,6 @@ void draw_label_pass(Drawer& drawer, DrawList& list, text::Fonts& fonts, const L
         const text::Line& line = label.text.lines[l];
         const Vec2 pen = label.pens[l - label.first] + offset;
         const float stretch = label.stretch[l - label.first];
-        // Where each space between words is, for fill's stretching.
         spaces.clear();
         if (stretch != 0.0F) {
             for (std::uint32_t g = 0; g < line.count; ++g) {
@@ -694,7 +666,6 @@ void draw_label_pass(Drawer& drawer, DrawList& list, text::Fonts& fonts, const L
             const auto before = std::ranges::lower_bound(spaces, glyph.x) - spaces.begin();
             Vec2 at{pen.x + glyph.x + (stretch * static_cast<float>(before)), pen.y + glyph.y};
             if (snap && !info.msdf) {
-                // Glyph images are made for whole pixels, so they draw on them.
                 const Vec2 screen = placed.transform.apply(at);
                 at = at + Vec2{std::floor(screen.x + 0.5F) - screen.x,
                                std::floor(screen.y + 0.5F) - screen.y};
@@ -716,7 +687,6 @@ void draw_label_pass(Drawer& drawer, DrawList& list, text::Fonts& fonts, const L
             source.source = DrawCall::Source::Atlas;
             source.page = image->page;
             if (info.msdf) {
-                // The outline sizes are four times the pixels they widen by.
                 source.field = {.pixel_range = static_cast<float>(info.msdf_pixel_range),
                                 .outline = static_cast<float>(outline) / 4.0F / image->scale};
             }
@@ -739,7 +709,6 @@ void draw_label_pass(Drawer& drawer, DrawList& list, text::Fonts& fonts, const L
     }
 }
 
-// A label's passes, as a Label draws them.
 void draw_label_passes(Drawer& drawer, DrawList& list, text::Fonts& fonts, const LabelText& label,
                        const Placed& placed, Vec4 tint, const std::optional<Rect>& clip) {
     if (label.shadow_color.w != 0.0F && label.shadow_outline_size > 0) {
@@ -754,9 +723,6 @@ void draw_label_passes(Drawer& drawer, DrawList& list, text::Fonts& fonts, const
     draw_label_pass(drawer, list, fonts, label, placed, tint, Pass::Text, clip);
 }
 
-// ---- Clipping, as a scissor cuts what an item with clip_contents and its children draw ----
-
-// A vertex with its color as numbers, for cutting triangles between vertices.
 struct Corner {
     float x = 0.0F;
     float y = 0.0F;
@@ -796,10 +762,6 @@ Corner between(const Corner& a, const Corner& b, float t) {
                      mix(a.rgba[2], b.rgba[2]), mix(a.rgba[3], b.rgba[3])}};
 }
 
-// Cuts triangles, three vertices each, to a rect in viewport pixels [left, top, right,
-// bottom]: those inside stay as they are, those outside go, and those across an edge are cut
-// to the polygon inside it (Sutherland and Hodgman's way) and drawn as a fan. Returns whether
-// any was cut or dropped.
 bool clip_triangles(std::vector<render::Vertex2D>& vertices, Vec4 clip) {
     const auto inside = [&](const render::Vertex2D& v) {
         return v.x >= clip.x && v.x <= clip.z && v.y >= clip.y && v.y <= clip.w;
@@ -817,7 +779,6 @@ bool clip_triangles(std::vector<render::Vertex2D>& vertices, Vec4 clip) {
         }
         cut = true;
         polygon = {corner_of(triangle[0]), corner_of(triangle[1]), corner_of(triangle[2])};
-        // Each edge: the part of the polygon on its inner side.
         for (int edge = 0; edge < 4 && !polygon.empty(); ++edge) {
             const auto distance = [&](const Corner& c) {
                 switch (edge) {
@@ -857,8 +818,6 @@ bool clip_triangles(std::vector<render::Vertex2D>& vertices, Vec4 clip) {
     return cut;
 }
 
-// Where each control's drawing over its children goes: after the last control drawn within it
-// at its z, which come right after it in drawing order. Controls inside others come first.
 std::map<std::size_t, std::vector<std::size_t>> over_children_order(const Layout& layout) {
     std::map<std::size_t, std::vector<std::size_t>> order;
     const auto within = [&](entt::entity entity, entt::entity ancestor) {
@@ -889,7 +848,7 @@ std::map<std::size_t, std::vector<std::size_t>> over_children_order(const Layout
     return order;
 }
 
-} // namespace
+}
 
 DrawList draw_calls(const Layout& layout, const world::World& world, text::Fonts& fonts) {
     DrawList list;
@@ -897,8 +856,6 @@ DrawList draw_calls(const Layout& layout, const world::World& world, text::Fonts
     const auto& ecs = world.ecs();
     const std::map<std::size_t, std::vector<std::size_t>> over = over_children_order(layout);
     std::vector<bool> counted(layout.controls.size(), false);
-    // What a control drew since calls_before (and vertices_before of the call before it), cut
-    // to its clip, as spans.
     const auto finish = [&](const Placed& placed, std::size_t calls_before,
                             std::size_t vertices_before, bool popup, bool tooltip = false) {
         const std::size_t from = calls_before == 0 ? 0 : calls_before - 1;
@@ -922,14 +879,12 @@ DrawList draw_calls(const Layout& layout, const world::World& world, text::Fonts
                 list.uncut.push_back(
                     {.entity = placed.entity, .call = std::move(uncut), .popup = popup});
             }
-            // Its own calls that it cut down to nothing.
             for (std::size_t call = list.calls.size(); call > calls_before; --call) {
                 if (list.calls[call - 1].vertices.empty()) {
                     list.calls.erase(list.calls.begin() + static_cast<std::ptrdiff_t>(call - 1));
                 }
             }
         }
-        // What it added: the rest of the call it may have gone on with, then its own calls.
         for (std::size_t call = from; call < list.calls.size(); ++call) {
             const std::size_t first = call + 1 == calls_before ? vertices_before : 0;
             const std::size_t end = list.calls[call].vertices.size();
@@ -994,8 +949,6 @@ DrawList draw_calls(const Layout& layout, const world::World& world, text::Fonts
             }
             finish(placed, calls_before, vertices_before, false);
         }
-        // Then what the controls this one ends draw over their children, like a
-        // ScrollBox's scroll bars, which are its last children.
         const auto after = over.find(index);
         if (after == over.end()) {
             continue;
@@ -1023,9 +976,7 @@ DrawList draw_calls(const Layout& layout, const world::World& world, text::Fonts
     const auto draw_label = [&](const LabelText& label, const Placed& at) {
         draw_label_passes(drawer, list, fonts, label, at, white, std::nullopt);
     };
-    // The rest draws over every canvas.
     drawer.set_canvas(layout.canvases.size());
-    // A text field's dragged text, at the pointer over the controls.
     if (layout.drag && layout.drag->text && world.valid(layout.drag->from)) {
         Placed placed;
         placed.entity = layout.drag->from;
@@ -1036,8 +987,6 @@ DrawList draw_calls(const Layout& layout, const world::World& world, text::Fonts
         draw_label(*layout.drag->text, placed);
         finish(placed, calls_before, vertices_before, false);
     }
-    // The popup menus open, drawn over every control: the panel, then the items cut to the list's
-    // room, then the scroll bar.
     for (const PopupView& popup : layout.popups) {
         if (!world.valid(popup.owner)) {
             continue;
@@ -1079,7 +1028,6 @@ DrawList draw_calls(const Layout& layout, const world::World& world, text::Fonts
         boxes(placed, popup.bar);
         ++list.controls;
     }
-    // The tooltip, a window over the popup menus too.
     if (layout.tooltip && world.valid(layout.tooltip->owner)) {
         const TooltipView& tip = *layout.tooltip;
         Placed placed;
@@ -1099,4 +1047,4 @@ DrawList draw_calls(const Layout& layout, const world::World& world, text::Fonts
     return list;
 }
 
-} // namespace slash::ui
+}

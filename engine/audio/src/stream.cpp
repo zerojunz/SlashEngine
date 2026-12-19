@@ -15,8 +15,6 @@ namespace slash::audio {
 
 namespace {
 
-// A value from 0 to 1 from a 32-bit seed, and the next seed (a xorshift step), so a randomizer
-// draws the same numbers from the same seed on every platform.
 float next_random(std::uint32_t& state) {
     state ^= state << 13U;
     state ^= state >> 17U;
@@ -24,8 +22,6 @@ float next_random(std::uint32_t& state) {
     return static_cast<float>(state >> 8U) / 16777216.0F;
 }
 
-// A resampled playback: a stream mixes at its own rate into a small buffer, which
-// cubic interpolation reads at the server's rate times the pitch scale.
 class Resampled : public Playback {
 public:
     explicit Resampled(int mix_rate) : mix_rate_(mix_rate) {}
@@ -39,7 +35,6 @@ public:
         int i = 0;
         for (; i < frames; ++i) {
             const auto idx = static_cast<std::uint32_t>(kCubicHistory + (mix_offset_ >> kFpBits));
-            // Standard cubic interpolation.
             const float mu = static_cast<float>(mix_offset_ & kFpMask) / static_cast<float>(kFpLen);
             const Frame y0 = internal_[idx - 3];
             const Frame y1 = internal_[idx - 2];
@@ -47,7 +42,6 @@ public:
             const Frame y3 = internal_[idx - 0];
             if (static_cast<int>(idx) >= internal_end_ && internal_end_ >= 0 &&
                 mixed_frames_total == -1) {
-                // The internal buffer ends somewhere in this range.
                 mixed_frames_total = i;
             }
             const float mu2 = mu * mu;
@@ -66,7 +60,6 @@ public:
                         internal_[static_cast<std::size_t>(k) + kInternalLen];
                 }
                 const int mixed = mix_internal(internal_.data() + kCubicHistory, kInternalLen);
-                // internal_[mixed] is the first frame of silence, if the stream ended.
                 internal_end_ = mixed != kInternalLen ? mixed : -1;
                 mix_offset_ -= static_cast<std::uint64_t>(kInternalLen) << kFpBits;
             }
@@ -79,24 +72,21 @@ public:
 
 protected:
     void begin_resample() {
-        // Clear the cubic interpolation history, then fill the buffer.
         for (int k = 0; k < kCubicHistory; ++k) {
             internal_[static_cast<std::size_t>(k)] = {};
         }
-        // This first fill doesn't mark where the stream ends; the next one does.
         static_cast<void>(mix_internal(internal_.data() + kCubicHistory, kInternalLen));
         mix_offset_ = 0;
     }
 
-    // Writes frames at stream_rate(); returns how many came from the stream, the rest silent.
     virtual int mix_internal(Frame* buffer, int frames) = 0;
     [[nodiscard]] virtual float stream_rate() const = 0;
 
 private:
-    static constexpr int kFpBits = 16; // fixed point used for resampling
+    static constexpr int kFpBits = 16;
     static constexpr std::uint64_t kFpLen = 1ULL << kFpBits;
     static constexpr std::uint64_t kFpMask = kFpLen - 1;
-    static constexpr int kInternalLen = 128; // 3 ms of positional jitter at 44100 Hz
+    static constexpr int kInternalLen = 128;
     static constexpr int kCubicHistory = 4;
 
     std::array<Frame, kInternalLen + kCubicHistory> internal_{};
@@ -105,7 +95,6 @@ private:
     int mix_rate_;
 };
 
-// A playback of samples already decoded to floats.
 class PcmPlayback final : public Resampled {
 public:
     PcmPlayback(std::shared_ptr<const Sound> sound, const StreamFile& settings, int mix_rate)
@@ -141,13 +130,11 @@ private:
         offset_ = static_cast<std::int64_t>(seconds * sound_->mix_rate);
     }
 
-    // Reads frames from offset_, stepping by increment.
     void decode(Frame* dst, std::int8_t increment, std::int32_t amount) {
         const float* data = sound_->samples.data();
         const bool stereo = sound_->channels == 2;
         while (amount > 0) {
             --amount;
-            // The data is padded, so the loop end may read one frame past it.
             if (offset_ >= 0 && offset_ < sound_->frames) {
                 const std::int64_t pos = stereo ? offset_ * 2 : offset_;
                 dst->left = data[pos];
@@ -178,9 +165,7 @@ private:
         auto increment = static_cast<std::int8_t>(sign_ < 0 ? -1 : 1);
         Frame* dst = buffer;
         while (todo > 0) {
-            // Loop checking.
             if (increment < 0) {
-                // Going backwards.
                 if (looping && offset_ < loop_begin) {
                     if (loop_mode_ == LoopMode::PingPong) {
                         offset_ = loop_begin + (loop_begin - offset_);
@@ -194,7 +179,6 @@ private:
                     break;
                 }
             } else {
-                // Going forward.
                 if (looping && offset_ >= loop_end) {
                     if (loop_mode_ == LoopMode::PingPong) {
                         offset_ = loop_end - (offset_ - loop_end);
@@ -208,7 +192,6 @@ private:
                     break;
                 }
             }
-            // The next limit: a loop point or the sound's start or end.
             const std::int64_t limit = increment < 0 ? begin_limit : end_limit;
             const std::int64_t aux = (limit - offset_) / increment + 1;
             const auto target = static_cast<std::int32_t>(std::min<std::int64_t>(aux, todo));
@@ -240,8 +223,6 @@ private:
     bool active_ = false;
 };
 
-// A playback of a compressed sound (Ogg Vorbis or MP3): decoded as
-// it plays, looping back to loop_offset at its end or after beat_count beats.
 class DecoderPlayback final : public Resampled {
 public:
     DecoderPlayback(std::shared_ptr<const Sound> sound, StreamFile settings, int mix_rate)
@@ -288,7 +269,6 @@ private:
         ma_decoder_seek_to_pcm_frame(&decoder_, frames_mixed_);
     }
 
-    // Reads up to count frames as stereo; returns how many there were.
     int read(Frame* out, int count) {
         std::array<float, static_cast<std::size_t>(kChunk) * 2> chunk{};
         int done = 0;
@@ -324,7 +304,6 @@ private:
                                                   sound_->mix_rate * 60.0 / settings_.bpm);
         }
         while (todo > 0 && active_) {
-            // Up to the end of the beats, then one frame at a time.
             int want = todo;
             if (beat_loop) {
                 want = std::clamp(beat_length_frames - static_cast<int>(frames_mixed_), 1, todo);
@@ -345,7 +324,6 @@ private:
             frames_mixed_ += static_cast<std::uint32_t>(got);
             if (got > 0) {
                 if (beat_loop && static_cast<int>(frames_mixed_) >= beat_length_frames) {
-                    // What follows the loop point fades out over the start of the loop.
                     const int faded = read(loop_fade_.data(), kFadeSize);
                     std::fill(loop_fade_.begin() + faded, loop_fade_.end(), Frame{});
                     loop_fade_remaining_ = 0;
@@ -354,7 +332,6 @@ private:
                 }
                 continue;
             }
-            // The end of the sound.
             if (use_loop) {
                 seek(settings_.loop_offset);
                 ++loops_;
@@ -386,8 +363,6 @@ private:
     bool active_ = false;
 };
 
-// A generator playback: the frames a game pushes, in a ring buffer
-// that keeps them (one slot always empty), resampled from the generator's rate.
 class GeneratorPlaybackImpl final : public Resampled, public GeneratorPlayback {
 public:
     GeneratorPlaybackImpl(float rate, std::size_t size, int mix_rate)
@@ -444,7 +419,6 @@ protected:
             read_ = (read_ + 1) % ring_.size();
         }
         if (read_amount < frames) {
-            // Silence, as the frames ran out.
             std::fill(buffer + read_amount, buffer + frames, Frame{});
             ++skips_;
         }
@@ -470,15 +444,12 @@ private:
     std::vector<Frame> ring_;
     std::size_t read_ = 0;
     std::size_t write_ = 0;
-    double mixed_ = 0.0; // seconds mixed since it started
+    double mixed_ = 0.0;
     float rate_;
     int skips_ = 0;
     bool active_ = false;
 };
 
-// A microphone playback: what the server's input records, at the mix rate, played
-// once 50 ms of it waits. Starting turns input on, which fails while it isn't enabled; stopping
-// lets it go.
 class MicrophonePlayback final : public Resampled {
 public:
     explicit MicrophonePlayback(int mix_rate)
@@ -506,16 +477,13 @@ protected:
     int mix_internal(Frame* buffer, int frames) override {
         std::fill(buffer, buffer + frames, Frame{});
         if (!active_) {
-            // Input didn't turn on, so the voice ends rather than playing silence.
             return 0;
         }
         const std::uint64_t recorded = server_->input_recorded();
         const auto length = static_cast<std::uint64_t>(server_->input_buffer_length_frames());
-        // 50 ms of delay, or half the buffer if that is less.
         const auto delay = std::min<std::uint64_t>(
             static_cast<std::uint64_t>(50 * server_->mix_rate() / 1000), length / 2);
         if (cursor_ && (*cursor_ > recorded || *cursor_ + length < recorded)) {
-            // Input started over, or ran past what it kept.
             cursor_.reset();
         }
         if (!cursor_) {
@@ -524,7 +492,6 @@ protected:
             }
             cursor_ = recorded - delay;
         }
-        // Frames not recorded yet stay silent, and the delay grows by them.
         for (int i = 0; i < frames && *cursor_ < recorded; ++i) {
             buffer[i] = server_->input_frame((*cursor_)++);
         }
@@ -541,13 +508,11 @@ private:
     }
 
     Server* server_ = nullptr;
-    std::optional<std::uint64_t> cursor_; // the next input frame, once 50 ms waits
+    std::optional<std::uint64_t> cursor_;
     float rate_;
     bool active_ = false;
 };
 
-// A polyphonic playback: a slot per stream it can play, each mixed into the
-// output at its volume, which ramps down to silence over the mix a stop asks for.
 class PolyphonicPlaybackImpl final : public Playback, public PolyphonicPlayback {
 public:
     PolyphonicPlaybackImpl(int polyphony, int mix_rate, std::uint32_t random)
@@ -585,13 +550,11 @@ public:
             if (!slot.active) {
                 continue;
             }
-            // A new volume applies at once; only a stop ramps, to silence.
             const float volume_db = slot.volume_db;
             const float prev_volume = db_to_linear(volume_db);
             float next_volume = prev_volume;
             if (slot.finish_request) {
                 if (slot.pending_play) {
-                    // Stopped before it had a chance to play.
                     slot.active = false;
                     continue;
                 }
@@ -695,7 +658,6 @@ private:
         bool finish_request = false;
     };
 
-    // The slot an ID names while it plays.
     [[nodiscard]] std::optional<std::size_t> slot_of(StreamId id) const {
         const auto bits = static_cast<std::uint64_t>(id);
         const std::uint64_t index = bits >> kIndexShift;
@@ -718,7 +680,6 @@ private:
     bool active_ = false;
 };
 
-// A randomizer playback: the stream it picked, at a random pitch and volume.
 class RandomizerPlayback final : public Playback {
 public:
     RandomizerPlayback(std::unique_ptr<Playback> playing, float pitch_scale, float volume_scale)
@@ -782,8 +743,6 @@ private:
     StreamFile settings_;
 };
 
-// A randomizer stream. The stream it played last is kept here, on
-// the resource, so every player of one randomizer avoids repeats together.
 class RandomizerStream final : public Stream {
 public:
     RandomizerStream(std::vector<std::pair<std::shared_ptr<const Stream>, float>> pool,
@@ -803,7 +762,6 @@ public:
         case PlaybackMode::RandomNoRepeats:
             picked = pick_random(state, last_);
             if (picked == nullptr) {
-                // There is only one sound to choose from.
                 picked = pick_random(state, nullptr);
             }
             break;
@@ -812,7 +770,6 @@ public:
             break;
         }
         last_ = picked != nullptr ? picked : last_;
-        // Pitch is multiplicative, so it is picked on a log scale.
         const float range_from = std::log(1.0F / random_pitch_scale_);
         const float range_to = std::log(random_pitch_scale_);
         const float pitch_scale =
@@ -857,7 +814,6 @@ private:
                 return stream.get();
             }
         }
-        // A floating point error: take the last one.
         return last_valid;
     }
 
@@ -872,7 +828,7 @@ private:
             }
             found_last = stream.get() == last_;
         }
-        return pool_.front().first.get(); // wrap around
+        return pool_.front().first.get();
     }
 
     std::vector<std::pair<std::shared_ptr<const Stream>, float>> pool_;
@@ -882,8 +838,6 @@ private:
     mutable const Stream* last_ = nullptr;
 };
 
-// A generator stream. Its buffer holds a power of two frames, the smallest above
-// buffer_length seconds.
 class GeneratorStream final : public Stream {
 public:
     explicit GeneratorStream(const StreamFile& settings)
@@ -892,7 +846,6 @@ public:
 
     [[nodiscard]] std::unique_ptr<Playback> instantiate(int mix_rate,
                                                         std::uint32_t /*random*/) const override {
-        // The microphone is recorded at the mix rate, so Input is the output's rate too.
         const float rate = mode_ == MixRateMode::Custom ? mix_rate_ : static_cast<float>(mix_rate);
         const auto target = static_cast<std::uint32_t>(rate * buffer_length_);
         return std::make_unique<GeneratorPlaybackImpl>(
@@ -907,7 +860,6 @@ private:
     float buffer_length_;
 };
 
-// A polyphonic stream.
 class PolyphonicStream final : public Stream {
 public:
     explicit PolyphonicStream(int polyphony) : polyphony_(polyphony) {}
@@ -924,7 +876,6 @@ private:
     int polyphony_;
 };
 
-// A microphone stream.
 class MicrophoneStream final : public Stream {
 public:
     [[nodiscard]] std::unique_ptr<Playback> instantiate(int mix_rate,
@@ -973,7 +924,6 @@ Result<std::shared_ptr<const Stream>> load_stream_at(asset::Assets& assets, std:
         return polyphonic_stream(*settings);
     }
     if (settings->kind == StreamFile::Kind::Graph) {
-        // Each wave node's sound, looping as it says.
         std::vector<std::shared_ptr<const Stream>> waves;
         for (const GraphNode& node : settings->graph->nodes) {
             if (node.type != GraphNodeType::Wave) {
@@ -996,7 +946,6 @@ Result<std::shared_ptr<const Stream>> load_stream_at(asset::Assets& assets, std:
     }
     if (settings->kind == StreamFile::Kind::Microphone) {
         if (depth > 0) {
-            // It reads the server's input, which only a player's own playback is given.
             return make_error(ErrorCode::InvalidArgument,
                               "\"" + std::string(path) +
                                   "\" is a microphone, which plays only as a player's own stream");
@@ -1050,7 +999,7 @@ Result<std::shared_ptr<const Stream>> load_stream_at(asset::Assets& assets, std:
     return randomizer_stream(std::move(pool), *settings);
 }
 
-} // namespace
+}
 
 std::shared_ptr<const Stream> sound_stream(std::shared_ptr<const Sound> sound,
                                            const StreamFile& settings) {
@@ -1108,4 +1057,4 @@ Result<LoadedStream> load_stream(asset::Assets& assets, std::string_view path) {
     return loaded;
 }
 
-} // namespace slash::audio
+}

@@ -100,7 +100,7 @@ struct Project {
     [[nodiscard]] world::World& world() const { return session->world(); }
 };
 
-} // namespace
+}
 
 TEST_CASE("procedural graphs are checked with the path of each mistake") {
     CHECK(error_paths(R"({"format": 1, "nodes": [
@@ -108,7 +108,6 @@ TEST_CASE("procedural graphs are checked with the path of each mistake") {
         {"name": "thin", "op": "filter", "from": ["ground"], "keep": 0.5},
         {"name": "rocks", "op": "spawn", "from": ["thin"], "prefab": "rock.prefab.json"}]})")
               .empty());
-    // A field the op doesn't take, and a sampler given from.
     CHECK(has_error(R"({"format": 1, "nodes": [
         {"name": "g", "op": "grid", "area": [0, 0, 1, 1], "spacing": 1, "keep": 0.5}]})",
                     "/nodes/0/keep"));
@@ -116,7 +115,6 @@ TEST_CASE("procedural graphs are checked with the path of each mistake") {
         {"name": "a", "op": "points", "points": [[0, 0, 0]]},
         {"name": "g", "op": "grid", "from": ["a"], "area": [0, 0, 1, 1], "spacing": 1}]})",
                     "/nodes/1/from"));
-    // Other ops need from, naming earlier nodes.
     CHECK(has_error(R"({"format": 1, "nodes": [{"name": "f", "op": "filter", "keep": 0.5}]})",
                     "/nodes/0"));
     CHECK(has_error(R"({"format": 1, "nodes": [
@@ -127,7 +125,6 @@ TEST_CASE("procedural graphs are checked with the path of each mistake") {
         {"name": "a", "op": "points", "points": [[0, 0, 0]]},
         {"name": "n", "op": "near", "from": ["a"], "to": ["nobody"], "range": [0, 1]}]})",
                     "/nodes/1/to/0"));
-    // Names used twice, ranges out of order, 3D-only fields in 2D, points of the wrong size.
     CHECK(has_error(R"({"format": 1, "nodes": [
         {"name": "a", "op": "points", "points": [[0, 0, 0]]},
         {"name": "a", "op": "points", "points": [[0, 0, 0]]}]})",
@@ -147,7 +144,6 @@ TEST_CASE("procedural graphs are checked with the path of each mistake") {
         {"name": "a", "op": "points", "points": [[0, 0]]},
         {"name": "m", "op": "multimesh", "from": ["a"], "mesh": "rock.glb"}]})",
                     "/nodes/1/op"));
-    // What each op needs, and the schema's own checks.
     CHECK(has_error(R"({"format": 1, "nodes": [{"name": "s", "op": "surface", "count": 3}]})",
                     "/nodes/0"));
     CHECK(has_error(R"({"format": 1, "nodes": [
@@ -162,13 +158,11 @@ TEST_CASE("procedural graphs are checked with the path of each mistake") {
 }
 
 TEST_CASE("procedural graph steps keep, thin, move and order points the same everywhere") {
-    // Hashes repeat and spread.
     CHECK(procedural::pcg_hash(1, 2, 3) == procedural::pcg_hash(1, 2, 3));
     CHECK(procedural::pcg_hash(1, 2, 3) != procedural::pcg_hash(1, 2, 4));
     CHECK(procedural::pcg_unit(5, 6) >= 0.0F);
     CHECK(procedural::pcg_unit(5, 6) < 1.0F);
 
-    // A grid: whole cells centered in the area, jittered by the seed alone.
     const auto grid = procedural::pcg_grid({0, 0, 10, 4}, 2.0F, 0.0F, 3, false);
     REQUIRE(grid.size() == 10);
     CHECK(grid[0].position.x == doctest::Approx(1.0F));
@@ -185,7 +179,6 @@ TEST_CASE("procedural graph steps keep, thin, move and order points the same eve
     REQUIRE(flat.size() == 4);
     CHECK(flat[3].position == Vec3{3.0F, 3.0F, 0.0F});
 
-    // Filters: area, height, keep (by seed), density and a limit, in order.
     std::vector<procedural::PcgPoint> line = line_of(100, 1.0F);
     procedural::PcgFilter area;
     area.area = std::array<float, 4>{10, -1, 19, 1};
@@ -205,7 +198,6 @@ TEST_CASE("procedural graph steps keep, thin, move and order points the same eve
     dense.density = Vec2{0.5F, 1.0F};
     CHECK(procedural::pcg_filter(line, dense, 1, false).size() == 99);
 
-    // Pruning keeps the densest first, then puts them back in order.
     std::vector<procedural::PcgPoint> pair = line_of(2, 0.5F);
     pair[1].density = 0.9F;
     pair[0].density = 0.1F;
@@ -214,7 +206,6 @@ TEST_CASE("procedural graph steps keep, thin, move and order points the same eve
     CHECK(pruned[0].position.x == doctest::Approx(0.5F));
     CHECK(procedural::pcg_prune(line_of(20, 0.5F), 1.0F, false).size() == 10);
 
-    // Difference and near measure across the ground.
     const std::vector<Vec3> house{{10.0F, 50.0F, 0.0F}};
     const auto away = procedural::pcg_difference(line_of(21, 1.0F), house, 3.0F, false);
     CHECK(away.size() == 16);
@@ -222,7 +213,6 @@ TEST_CASE("procedural graph steps keep, thin, move and order points the same eve
     CHECK(close.size() == 6);
     CHECK(procedural::pcg_near(line_of(5, 1.0F), {}, {0.0F, 100.0F}, false).empty());
 
-    // Transforms: offsets, up, scale and a turn that repeats by seed.
     std::vector<procedural::PcgPoint> moved = line_of(3, 1.0F);
     procedural::PcgTransform transform;
     transform.offset = {0.0F, 1.0F, 0.0F};
@@ -244,7 +234,6 @@ TEST_CASE("procedural graph steps keep, thin, move and order points the same eve
     CHECK(std::abs(leaning[0].rotation.z) ==
           doctest::Approx(std::numbers::pi_v<float> * 0.5F).epsilon(1e-4));
 
-    // Routes go to the nearest point not yet visited.
     std::vector<procedural::PcgPoint> stops = line_of(4, 1.0F);
     std::swap(stops[1], stops[3]);
     const auto route = procedural::pcg_route_order(stops, false);
@@ -303,10 +292,8 @@ TEST_CASE("pcg.run fills a 3D world from a graph and replaces what it made befor
     const entt::entity v = world.find("v");
     REQUIRE(world.valid(v));
     const std::vector<entt::entity> children = world.ecs().get<world::Transform3D>(v).children;
-    // grass, the rocks, trees, the lights and the route, all under v.
     CHECK(std::cmp_equal(children.size(), 1 + rocks + 1 + lights + 1));
 
-    // Foliage instances lie west, rocks east and apart, on the plane.
     const auto& grass = world.ecs().get<world::Foliage3D>(world.find("v_grass"));
     REQUIRE(grass.groups.size() == 1);
     CHECK(grass.groups[0].type == "grass.foliage.json");
@@ -330,7 +317,6 @@ TEST_CASE("pcg.run fills a 3D world from a graph and replaces what it made befor
     }
     CHECK(std::cmp_equal(
         world.ecs().get<world::ModelInstances3D>(world.find("v_trees")).instances.size(), rocks));
-    // Commands' entities: lifted 2 m, energies picked by seed, and adopted by v.
     std::set<float> energies;
     for (const entt::entity child : children) {
         if (const auto* light = world.ecs().try_get<world::PointLight3D>(child); light != nullptr) {
@@ -344,8 +330,6 @@ TEST_CASE("pcg.run fills a 3D world from a graph and replaces what it made befor
     CHECK(std::cmp_equal(walk.points.size(), rocks));
     CHECK(walk.closed);
 
-    // The same graph again makes the same world, replacing what was there; one undo takes it
-    // back.
     const json::Value first = reply.value;
     const Vec3 first_rock = world.ecs().get<world::Transform3D>(world.find("v_rocks_1")).position;
     reply = project.call("pcg.run", R"({"path": "valley.pcg.json", "into": "v"})");
@@ -359,7 +343,6 @@ TEST_CASE("pcg.run fills a 3D world from a graph and replaces what it made befor
     REQUIRE(project.call("undo", "{}").ok);
     CHECK(world.ecs().get<world::Transform3D>(world.find("v_rocks_1")).position == first_rock);
 
-    // Over the budget, a dry run, and a command that isn't one.
     reply = project.call("pcg.run", R"({"into": "x", "graph": {"format": 1,
         "budget": {"points": 3}, "nodes": [
         {"name": "g", "op": "grid", "area": [0, 0, 4, 4], "spacing": 1}]}})");
@@ -412,16 +395,12 @@ TEST_CASE("pcg.run follows entities, storyboard places and paths, in 3D and 2D")
     const json::Array& nodes = reply.value.find("nodes")->as_array();
     CHECK(nodes[0].find("points")->as_int() == 2);
     CHECK(nodes[1].find("points")->as_int() == 5);
-    // Posts at x 5, 7.5 and 10 are within 6 m of the inn; those at 0 and 2.5 more than 7 m
-    // from both places.
     CHECK(nodes[2].find("points")->as_int() == 3);
     CHECK(nodes[3].find("points")->as_int() == 2);
-    // The road runs along +x, so its right (forward is -z) is +z.
     const Vec3 sign = world.ecs().get<world::Transform3D>(world.find("town_signs_1")).position;
     CHECK(sign.x == doctest::Approx(5.0F));
     CHECK(sign.z == doctest::Approx(6.0F));
 
-    // 2D: a grid over a tile map's grass cells, foliage and a route along a Spline2D.
     project.write("ground.tileset.json", R"({"format": 1, "tile_size": [16, 16], "sources": {
         "a": {"texture": "tiles.png", "tiles": {"0,0": {"name": "grass"},
                                                 "1,0": {"name": "rock"}}}}})");
@@ -447,7 +426,7 @@ TEST_CASE("pcg.run follows entities, storyboard places and paths, in 3D and 2D")
         {"name": "stones", "op": "spawn", "from": ["spun"], "components": {}}]}})");
     REQUIRE_MESSAGE(reply.ok, reply.message);
     const json::Array& flat_nodes = reply.value.find("nodes")->as_array();
-    CHECK(flat_nodes[0].find("points")->as_int() == 16); // the 32 by 32 grass, every 8 px
+    CHECK(flat_nodes[0].find("points")->as_int() == 16);
     const auto& tufts = world.ecs().get<world::Foliage2D>(world.find("meadow_tufts"));
     REQUIRE(tufts.groups[0].instances.size() == 16 * 4);
     for (std::size_t i = 0; i < tufts.groups[0].instances.size(); i += 4) {
@@ -496,7 +475,6 @@ TEST_CASE("pcg.preview and pcg.check look at a graph without placing anything") 
     for (const json::Value& problem : reply.value.find("problems")->as_array()) {
         kinds.insert(problem.find("problem")->as_string());
         if (problem.find("problem")->as_string() == "unreachable") {
-            // The grid's east half is off the floor.
             CHECK(problem.find("count")->as_int() == 25);
         }
     }
@@ -513,7 +491,6 @@ TEST_CASE("pcg.run refuses a multimesh or foliage node whose entity id is alread
     const Project project("pcg_clash_project");
     project.write("grass.foliage.json", R"({"format": 1, "kind": "grass", "mesh": "made:blade",
         "density": 2})");
-    // The spawn node makes v_tree_1, the id the next node asks for.
     project.write("clash.pcg.json", R"({"format": 1, "nodes": [
         {"name": "g", "op": "grid", "area": [0, 0, 4, 4], "spacing": 2},
         {"name": "tree", "op": "spawn", "from": ["g"], "components": {}},
@@ -522,7 +499,6 @@ TEST_CASE("pcg.run refuses a multimesh or foliage node whose entity id is alread
     CHECK_FALSE(reply.ok);
     CHECK(reply.message.find("v_tree_1") != std::string::npos);
 
-    // An entity outside the output that already holds the foliage node's id.
     project.write("grass.pcg.json", R"({"format": 1, "nodes": [
         {"name": "g", "op": "grid", "area": [0, 0, 4, 4], "spacing": 2},
         {"name": "grass", "op": "foliage", "from": ["g"], "type": "grass.foliage.json"}]})");

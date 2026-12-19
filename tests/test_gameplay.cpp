@@ -57,7 +57,6 @@ Names names(const json::Value& list) {
     return out;
 }
 
-// What a component of an entity holds.
 json::Value fields(const world::World& w, std::string_view id, std::string_view type) {
     const world::ComponentType* found = w.components().find(type);
     REQUIRE(found != nullptr);
@@ -77,7 +76,6 @@ bool has_system(const world::World& w, std::string_view name) {
 
 #if defined(SLASH_TEST_GAMEPLAY_DIR)
 
-// A project folder whose gameplay library is one of the test libraries.
 struct Project {
     std::string dir;
 
@@ -88,7 +86,6 @@ struct Project {
 
     [[nodiscard]] std::string library() const { return gameplay::library_path(dir); }
 
-    // "Builds" the code: puts a test library where the project's would go, newer than the last.
     void build(std::string_view variant) const {
         const fs::path to = library();
         fs::create_directories(to.parent_path());
@@ -114,7 +111,6 @@ constexpr std::string_view kScene = R"({
     "format": 1
 })";
 
-// A world with the engine's components and a project's code.
 struct Game {
     world::ComponentRegistry components = builtin_components();
     world::World world{components};
@@ -125,7 +121,7 @@ struct Game {
 
 #endif
 
-} // namespace
+}
 
 TEST_CASE("a game's code is found at .slash/gameplay in its project") {
 #if defined(_WIN32)
@@ -139,10 +135,7 @@ TEST_CASE("a game's code is found at .slash/gameplay in its project") {
 }
 
 TEST_CASE("gameplay libraries are matched by compiler family and library ABI, not version") {
-    // Released tools load a game built with the person's own compiler, of another version.
     std::string_view id = SLASH_COMPILER_ID;
-    // A double-precision engine's Vec2, Vec3 and Quat hold doubles, so it loads only code built
-    // for one.
     constexpr std::string_view kDouble = ", double precision";
 #if defined(SLASH_REAL_T_IS_DOUBLE)
     REQUIRE(id.ends_with(kDouble));
@@ -170,8 +163,6 @@ TEST_CASE("gameplay libraries are matched by compiler family and library ABI, no
 
 #if defined(SLASH_TEST_GAMEPLAY_SDK_DATA)
 TEST_CASE("an installed engine's gameplay SDK builds a game's code with the compiler on PATH") {
-    // What "cmake --install" lays out (CMakeLists.txt): the engine's sources, here linked to this
-    // checkout's, and the SDK cmake/gameplay/install_sdk.cmake writes beside them.
     const fs::path prefix = fs::absolute("gameplay_installed_engine");
     fs::remove_all(prefix);
     const fs::path engine = prefix / "share" / "slashengine";
@@ -188,13 +179,11 @@ TEST_CASE("an installed engine's gameplay SDK builds a game's code with the comp
     REQUIRE_MESSAGE(installed.value().exit_code == 0, installed.value().tail);
     auto sdk = platform::read_file((engine / "gameplay-sdk.cmake").string());
     REQUIRE(sdk.ok());
-    // It names no folder of the build it came from, and the compiler by its name alone.
     CHECK_FALSE(contains(sdk.value(), source.generic_string()));
     CHECK(contains(sdk.value(), "${CMAKE_CURRENT_LIST_DIR}/engine/core/include;"));
     CHECK(contains(sdk.value(), "set(CMAKE_CXX_COMPILER [==[" +
                                     fs::path(SLASH_TEST_CXX_COMPILER).filename().string() +
                                     "]==]"));
-    // The headers from outside engine/ are copied in: EnTT's, the generated ones.
     bool entt = false;
     for (const auto& entry : fs::directory_iterator(engine / "sdk")) {
         entt = entt || fs::exists(entry.path() / "entt" / "entt.hpp");
@@ -233,7 +222,6 @@ SLASH_GAME_MODULE(game) {
     REQUIRE(log.ok());
     CHECK(contains(log.value(), (engine / "gameplay-sdk.cmake").string()));
 
-    // The engine takes the library: same headers, same compiler family and library ABI.
     const Project project("installed_load");
     fs::create_directories(fs::path(project.library()).parent_path());
     fs::copy_file(game / built.library, project.library());
@@ -275,7 +263,7 @@ void module(world::GameModule& game) {
     });
 }
 
-} // namespace linked_game
+}
 
 TEST_CASE("code linked into the program goes in when the host is attached") {
     world::ComponentRegistry components = builtin_components();
@@ -291,7 +279,6 @@ TEST_CASE("code linked into the program goes in when the host is attached") {
                                            "format": 1})")));
     w.step(1.0 / 60.0);
     CHECK(fields(w, "bag", "Coins") == parse(R"({"count": 1})"));
-    // Linked code never changes.
     CHECK_FALSE(host.changed());
     CHECK_FALSE(host.poll().has_value());
     const json::Value status = host.status();
@@ -315,11 +302,8 @@ TEST_CASE("a project's gameplay library registers its components and systems") {
     REQUIRE(world::load_scene(game.world, parse(kScene)));
     game.world.step(1.0 / 60.0);
     CHECK(fields(game.world, "hero", "Health") == parse(R"({"armor": 3, "current": 6})"));
-    // Nothing more until the file changes.
     CHECK_FALSE(game.host.changed());
     CHECK_FALSE(game.host.poll().has_value());
-    // The copy it loaded is gone. Windows won't remove a library while it is loaded, so there the
-    // one copy stays until a later load finds no program holding it.
     const fs::path copies = fs::path(project.dir) / ".slash/gameplay/loaded";
 #if defined(_WIN32)
     CHECK(std::distance(fs::directory_iterator(copies), fs::directory_iterator()) == 1);
@@ -351,15 +335,13 @@ TEST_CASE("until the code is built its components are stand-ins, which it replac
     REQUIRE(game.host.attach(game.world).error.empty());
     game.host.add_stand_ins({{.name = "Health", .fields = {"current", "armor", "old"}},
                              {.name = "Mana", .fields = {"value"}},
-                             {.name = "Transform2D", .fields = {"x"}}}); // the engine's: skipped
+                             {.name = "Transform2D", .fields = {"x"}}});
     CHECK(game.components.find("Transform2D")->fields().size() > 1);
     REQUIRE(world::load_scene(game.world, parse(R"({"entities": {
         "hero": {"components": {"Health": {"current": 5, "old": true}, "Mana": {"value": 2}}}},
         "format": 1})")));
     CHECK(fields(game.world, "hero", "Health") == parse(R"({"current": 5, "old": true})"));
 
-    // The code's Health replaces its stand-in and takes the values its fields still have; Mana,
-    // which the code doesn't register, stays a stand-in.
     project.build("v1");
     const auto load = game.host.poll();
     REQUIRE(load.has_value());
@@ -381,7 +363,6 @@ TEST_CASE("rebuilt code is swapped in, and each entity keeps the fields the code
     REQUIRE(world::load_scene(game.world, parse(kScene)));
     game.world.step(1.0 / 60.0);
 
-    // Version 2 drops Health.armor, adds Health.shield and Speed, and heals 2 a tick.
     project.build("v2");
     CHECK(game.host.changed());
     const auto load = game.host.poll();
@@ -392,7 +373,6 @@ TEST_CASE("rebuilt code is swapped in, and each entity keeps the fields the code
     CHECK(load->removed.empty());
     REQUIRE(load->dropped.size() == 2);
     CHECK(load->dropped[0] == "Health.armor: no longer in the code (1 entity)");
-    // The old code kept a component it never registered.
     CHECK(contains(load->dropped[1], "Scratch: not registered, so reloading can't keep it"));
     CHECK(load->to_json() == parse(R"({"added": ["Speed"], "changed": ["Health"],
                                        "dropped": [")" +
@@ -406,7 +386,6 @@ TEST_CASE("rebuilt code is swapped in, and each entity keeps the fields the code
     const json::Value status = game.host.status();
     CHECK(names(*status.find("components")) == Names{"Health", "Speed"});
     CHECK(names(*status.find("systems")) == Names{"haste", "regenerate"});
-    // Scenes save the new fields.
     CHECK(world::save_scene(game.world)
               .find("entities")
               ->find("hero")
@@ -415,7 +394,6 @@ TEST_CASE("rebuilt code is swapped in, and each entity keeps the fields the code
               ->find("current")
               ->as_double() == doctest::Approx(8.0));
 
-    // Version 3 holds text in Health.current, and has no Speed and no systems.
     project.build("v3");
     const auto third = game.host.poll();
     REQUIRE(third.has_value());
@@ -494,7 +472,6 @@ TEST_CASE("code that can't go in changes nothing, and the old code keeps running
         CHECK(fields(game.world, "hero", "Health").find("current")->as_double() ==
               doctest::Approx(before + 1.0));
     }
-    // Fixed code goes in.
     project.build("v2");
     const auto fixed = game.host.poll();
     REQUIRE(fixed.has_value());
@@ -532,7 +509,6 @@ TEST_CASE("sessions load a project's code, report reloads and undo across them")
                                          .find("subscription")
                                          ->as_string();
 
-    // Any command swaps rebuilt code in first.
     project.build("v2");
     ok("world.query", "{}");
     const json::Value events = ok("events.read", R"({"subscription": ")" + subscription + R"("})");
@@ -545,11 +521,9 @@ TEST_CASE("sessions load a project's code, report reloads and undo across them")
     CHECK(names(*ok("engine.describe", "{}").find("gameplay")->find("components")) ==
           Names{"Health", "Speed"});
 
-    // Undo goes back to a world saved under the old code: what no longer fits is left out.
     ok("undo", "{}");
     CHECK(fields(session.world(), "hero", "Health") == parse(R"({"current": 5, "shield": 0})"));
 
-    // Tests run in sessions of their own, with the game's systems.
     fs::create_directories(fs::path(project.dir) / "tests");
     REQUIRE(slash::platform::write_file(project.dir + "/tests/heal.test.json", R"({
         "tests": {"heals": {"steps": [
@@ -608,7 +582,6 @@ MY_SLASH_COMPONENT(Hidden, value)
     CHECK(declared[2].name == "Tag");
     CHECK(declared[2].fields.empty());
 
-    // Without the library, scenes are checked against stand-ins: names and fields.
     world::ComponentRegistry registry = builtin_components();
     CHECK(runtime::add_gameplay_types(registry, dir, project, false) ==
           runtime::GameplayTypes::Declared);
@@ -625,7 +598,6 @@ MY_SLASH_COMPONENT(Hidden, value)
         world::validate_scene(
             registry, parse(R"({"entities": {"a": {"components": {"Mana": {}}}}, "format": 1})"))
             .empty());
-    // Loading such a scene keeps the stand-ins' values as written, and saving writes them back.
     world::World w(registry);
     const json::Value scene =
         parse(R"({"entities": {"a": {"components": {"Health": {"current": 3}}}}, "format": 1})");
@@ -639,7 +611,6 @@ MY_SLASH_COMPONENT(Hidden, value)
     registry.find("Health")->remove(w, w.find("a"));
     CHECK_FALSE(registry.find("Health")->has(w, w.find("a")));
 
-    // A project with no gameplay code adds nothing.
     world::ComponentRegistry plain;
     CHECK(runtime::add_gameplay_types(plain, dir, runtime::Project{}, false) ==
           runtime::GameplayTypes::None);
@@ -778,7 +749,7 @@ TEST_CASE("errors, warnings, their notes and the compiler's fixes are read from 
         "/work/pong/src/bank.cpp:9:1: note: four\n";
     const slash::exporter::CompileDiagnostics read =
         slash::exporter::read_compile_diagnostics(log, "/work/pong");
-    REQUIRE(read.errors.size() == 4); // the header's error once, though two files include it
+    REQUIRE(read.errors.size() == 4);
     REQUIRE(read.warnings.size() == 2);
 
     const slash::exporter::CompileError& member = read.errors[0];
@@ -798,13 +769,11 @@ TEST_CASE("errors, warnings, their notes and the compiler's fixes are read from 
 
     CHECK(read.warnings[0].message == "unused variable 'spare' [-Wunused-variable]");
     CHECK(read.warnings[0].fix.empty());
-    // A note's fix is one way to silence a warning, not the compiler's fix.
     CHECK(read.warnings[1].fix.empty());
     CHECK(read.warnings[1].notes.size() == 2);
 
     CHECK(read.errors[1].file == "src/util.hpp");
     CHECK(read.errors[1].fix.size() == 1);
-    // Escapes are read, a fix can reach other files and lines, and broken lines are left out.
     REQUIRE(read.errors[2].fix.size() == 2);
     CHECK(read.errors[2].fix[0].text == "say \"hi\"\n\t");
     CHECK(read.errors[2].notes.empty());

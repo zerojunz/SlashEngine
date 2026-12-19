@@ -23,8 +23,6 @@
 #include <utility>
 #include <vector>
 
-// The bake of a ParticleColliderSdf3D's distances and the height field of a
-// ParticleColliderHeight3D, ported.
 namespace slash::scene3d {
 namespace {
 
@@ -40,9 +38,6 @@ Vec3 position_of(const render::Vertex3D& vertex) {
     return {vertex.position[0], vertex.position[1], vertex.position[2]};
 }
 
-// Which of what draws gives its triangles: those on a layer of mask under scope, and whether
-// CSG roots and GridMaps must be on one too (an SDF bake takes every node with meshes),
-// whether only opaque surfaces count (a depth pass draws no others) and whether HTerrains do.
 struct Gather {
     std::uint32_t mask = 0xFFFFFFFFU;
     entt::entity scope = entt::null;
@@ -51,7 +46,6 @@ struct Gather {
     bool terrains = false;
 };
 
-// Adds a mesh's triangles, placed by place, and counts it.
 void add_mesh(std::span<const render::Vertex3D> vertices, std::span<const std::uint32_t> indices,
               const Affine3D& place, std::vector<Triangle>& out) {
     for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
@@ -65,10 +59,6 @@ void add_mesh(std::span<const render::Vertex3D> vertices, std::span<const std::u
     }
 }
 
-// The triangles of what draws in the world as gather picks it, placed by to_space, mesh by mesh:
-// MeshInstance3Ds' primitive meshes or models' parts at rest, CSG roots, GridMaps' cells and
-// HTerrains at full detail. keep says whether a mesh's triangles in to_space's space, placed,
-// are kept.
 std::size_t gather_triangles(const world::World& world, const world::Tree3D& tree,
                              const Affine3D& to_space, const Gather& gather,
                              const ModelLoader& models, std::vector<Triangle>& out,
@@ -156,7 +146,6 @@ std::size_t gather_triangles(const world::World& world, const world::Tree3D& tre
         }
     }
     for (const entt::entity entity : made<world::BlockMap3D>(world)) {
-        // A BlockMap3D's octants are on the first render layer.
         if (!tree.visible(entity) || !at_or_under(tree, entity, gather.scope) ||
             (gather.built_by_layer && (gather.mask & 1U) == 0)) {
             continue;
@@ -207,9 +196,6 @@ std::size_t gather_triangles(const world::World& world, const world::Tree3D& tre
     return meshes;
 }
 
-// ---- The SDF bake
-
-// SIGN: 0 for 0.
 float sign_of(float v) {
     if (v > 0.0F) {
         return 1.0F;
@@ -217,8 +203,6 @@ float sign_of(float v) {
     return v < 0.0F ? -1.0F : 0.0F;
 }
 
-// A node of the bake's bounding volume hierarchy: its bounds and its children, each a node or,
-// with kLeaf set, a triangle.
 struct BvhNode {
     Box bounds;
     std::array<std::uint32_t, 2> children{};
@@ -243,7 +227,6 @@ public:
         for (std::size_t i = 0; i < triangles_.size(); ++i) {
             const Triangle& t = triangles_[i];
             faces[i].index = static_cast<std::uint32_t>(i);
-            // The sum of the three corners is halved.
             faces[i].center = (t[0] + t[1] + t[2]) * 0.5F;
             if (thickness_ > 0.0F) {
                 faces[i].center = faces[i].center - (planes_[i].normal * (thickness_ * 0.5F));
@@ -252,7 +235,6 @@ public:
         build(faces);
     }
 
-    // _find_closest_distance from the root.
     [[nodiscard]] float distance(Vec3 p) const {
         float closest = 1e20F;
         find(p, 0, closest);
@@ -260,9 +242,6 @@ public:
     }
 
 private:
-    // _create_bvh: the faces' bounds, grown thickness behind each, split at the middle along
-    // their longest axis. Faces with the same center keep their order, so every platform builds
-    // the same tree.
     std::uint32_t build(std::span<FacePos> faces) {
         if (faces.size() == 1) {
             return kLeaf | faces[0].index;
@@ -308,7 +287,6 @@ private:
         }
         const BvhNode& node = nodes_[cell];
         if (!node.bounds.has_point(p)) {
-            // Outside: skipped when already closer than the box.
             const Vec3 he = node.bounds.size * 0.5F;
             const Vec3 center = node.bounds.position + he;
             const Vec3 rel{std::abs(p.x - center.x), std::abs(p.y - center.y),
@@ -327,7 +305,6 @@ private:
         const Plane& plane = planes_[index];
         const float d = plane.distance_to(point);
         if (d < 0.0F && d > -thickness_) {
-            // Behind the face, within thickness: in its plane, in 2D
             // (https://www.shadertoy.com/view/XsXSz4).
             const Vec3 x_axis = detail::normalized(t[0] - t[1]);
             const Vec3 y_axis = detail::normalized(detail::cross(plane.normal, x_axis));
@@ -357,7 +334,6 @@ private:
                                       Vec2{dot2(pq1, pq1), s * ((v1.x * e1.y) - (v1.y * e1.x))}),
                                  Vec2{dot2(pq2, pq2), s * ((v2.x * e2.y) - (v2.y * e2.x))});
             float inside = -std::sqrt(d2.x) * sign_of(d2.y);
-            // The distance to the planes isn't shorter when inside.
             if (inside < 0.0F) {
                 inside = std::max(inside, d);
                 inside = std::max(inside, -(thickness_ + d));
@@ -366,7 +342,7 @@ private:
             return;
         }
         if (d < 0.0F) {
-            point = point - (plane.normal * thickness_); // flatten
+            point = point - (plane.normal * thickness_);
         }
         // https://iquilezles.org/www/articles/distfunctions/distfunctions.htm
         const Vec3 a = t[0];
@@ -421,8 +397,6 @@ float longest(Vec3 v) {
     return std::max(v.x, std::max(v.y, v.z));
 }
 
-// Calls shade(x, y, w0, w1, w2, sum) for each texel whose center lies inside the triangle p (in
-// texel space), with its edge weights and their sum.
 template <class Shade>
 void raster_triangle(const std::array<Vec3, 3>& p, std::uint32_t width, std::uint32_t height,
                      Shade&& shade) {
@@ -462,7 +436,7 @@ void raster_triangle(const std::array<Vec3, 3>& p, std::uint32_t width, std::uin
     }
 }
 
-} // namespace
+}
 
 std::array<std::uint32_t, 3> particle_sdf_cells(Vec3 size, std::string_view resolution) {
     const int subdiv = sdf_subdiv(resolution);
@@ -483,7 +457,6 @@ std::array<std::uint32_t, 2> particle_height_field_size(Vec3 size, std::string_v
         return {0, 0};
     }
     const auto most = static_cast<std::uint32_t>(texels);
-    // ParticlesStorage::particles_collision_get_heightfield_framebuffer, from the half sizes.
     if (size.x > size.z) {
         return {most, std::max(static_cast<std::uint32_t>(size.z * 0.5F / (size.x * 0.5F) *
                                                           static_cast<float>(most)),
@@ -518,7 +491,6 @@ Result<ParticleSdfBake> bake_particle_sdf(const world::World& world, entt::entit
     }
     const float cell_size =
         longest(component.size) / static_cast<float>(sdf_subdiv(component.resolution));
-    // The box of whole cells, from the corner of the size's.
     const Box box{component.size * -0.5F,
                   Vec3{static_cast<float>(cells[0]), static_cast<float>(cells[1]),
                        static_cast<float>(cells[2])} *
@@ -529,7 +501,6 @@ Result<ParticleSdfBake> bake_particle_sdf(const world::World& world, entt::entit
     std::vector<Triangle> found;
     out.meshes = gather_triangles(world, tree, tree.global(entity).inverse(), gather, models, found,
                                   out.problems);
-    // Only the triangles that touch the box.
     std::vector<Triangle> triangles;
     for (const Triangle& t : found) {
         if (detail::triangle_box_overlap(box.center(), box.size * 0.5F, t)) {
@@ -555,7 +526,6 @@ Result<ParticleSdfBake> bake_particle_sdf(const world::World& world, entt::entit
                                               static_cast<float>(z)} *
                                          cell_size);
                 const std::size_t at = (((z * cells[1]) + y) * cells[0]) + x;
-                // Converted to half; subnormals flushed to 0, which devices read.
                 std::uint16_t half = render::float_to_half(baker.distance(p));
                 if ((half & 0x7C00U) == 0) {
                     half = 0;
@@ -645,8 +615,6 @@ render::ParticleHeightField3D particle_height_field(const world::World& world,
     out.width = size[0];
     out.height = size[1];
     out.heights.assign(std::size_t{size[0]} * size[1], 0.0F);
-    // RendererSceneRenderRD::render_particle_collider_heightfield: the box's half size scaled,
-    // a camera half its height above its origin (in world y) looking down its -y with -z up.
     const Affine3D transform = tree.global(entity);
     const auto scale = [](Vec3 axis) { return detail::length(axis); };
     const Vec3 extents{component->size.x * 0.5F * scale(transform.x),
@@ -664,13 +632,10 @@ render::ParticleHeightField3D particle_height_field(const world::World& world,
                         .terrains = true};
     std::vector<Triangle> triangles;
     gather_triangles(world, tree, to_camera, gather, models, triangles, problems);
-    // Each texel's center: x across from -extents.x, y down from extents.z; depth 1 at the camera
-    // (depth is reversed) to 0 twice the half height below it, where the texture clears.
     const auto width = static_cast<float>(out.width);
     const auto height = static_cast<float>(out.height);
     const float depth_range = extents.y * 2.0F;
     for (const Triangle& t : triangles) {
-        // Texel space: x from 0 to width, y from 0 to height.
         std::array<Vec3, 3> p;
         for (std::size_t i = 0; i < 3; ++i) {
             p.at(i) = {((t.at(i).x / extents.x) + 1.0F) * 0.5F * width,
@@ -680,7 +645,6 @@ render::ParticleHeightField3D particle_height_field(const world::World& world,
         raster_triangle(p, out.width, out.height,
                         [&](int x, int y, float w0, float w1, float w2, float sum) {
                             const float d = ((w0 * p[0].z) + (w1 * p[1].z) + (w2 * p[2].z)) / sum;
-                            // Clipped to the box's top and bottom.
                             if (!std::isfinite(d) || d < 0.0F || d > 1.0F) {
                                 return;
                             }
@@ -727,8 +691,6 @@ ParticleDepthView particle_depth_view(const world::World& world, const world::Tr
     const auto w = static_cast<float>(out.width);
     const auto h = static_cast<float>(out.height);
     for (const Triangle& t : triangles) {
-        // Texel space, x across and y down, and the distance in front of the camera; triangles
-        // reaching behind the near plane are left out.
         std::array<Vec3, 3> p;
         bool behind = false;
         for (std::size_t i = 0; i < 3; ++i) {
@@ -747,8 +709,6 @@ ParticleDepthView particle_depth_view(const world::World& world, const world::Tr
         }
         raster_triangle(p, out.width, out.height,
                         [&](int x, int y, float w0, float w1, float w2, float sum) {
-                            // Perspective-correct: the reciprocal of the distance blends across the
-                            // screen.
                             float d = 0.0F;
                             if (out.orthogonal) {
                                 d = ((w0 * p[0].z) + (w1 * p[1].z) + (w2 * p[2].z)) / sum;
@@ -798,7 +758,6 @@ ParticleDepthContact particle_depth_contact(const ParticleDepthView& view, Vec3 
     if (!std::isfinite(surface) || d + radius < surface || d > surface + thickness) {
         return out;
     }
-    // The surface's points round the texel, back in the camera's space.
     const auto point = [&](std::int64_t tx, std::int64_t ty) {
         const float depth = at(tx, ty);
         const float px = (((static_cast<float>(tx) + 0.5F) / w) * 2.0F) - 1.0F;
@@ -810,7 +769,6 @@ ParticleDepthContact particle_depth_contact(const ParticleDepthView& view, Vec3 
         return std::isfinite(at(tx, ty)) && std::abs(at(tx, ty) - surface) < thickness;
     };
     const Vec3 center = point(x, y);
-    // The way along the surface to the next texel, or from the one before.
     const auto along = [&](std::int64_t dx, std::int64_t dy) {
         if (usable(x + dx, y + dy)) {
             return point(x + dx, y + dy) - center;
@@ -829,12 +787,10 @@ ParticleDepthContact particle_depth_contact(const ParticleDepthView& view, Vec3 
         normal = {0.0F, 0.0F, 1.0F};
     }
     if (normal.z < 0.0F) {
-        // Toward the camera.
         normal = normal * -1.0F;
     }
     out.collided = true;
     out.normal = detail::normalized(view.eye.basis(normal));
-    // How far it is into the surface along the normal.
     const float into = d + radius - surface;
     out.depth = std::max(0.0F, into * std::max(static_cast<float>(normal.z), 0.2F));
     return out;
@@ -921,4 +877,4 @@ std::vector<Problem> check_particle_colliders(const world::World& world) {
     return problems;
 }
 
-} // namespace slash::scene3d
+}

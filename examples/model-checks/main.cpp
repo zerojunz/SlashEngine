@@ -1,10 +1,3 @@
-// Checks for complex assets: what a model must be, so a change that breaks what other files
-// count on is caught before the library keeps it and again in CI.
-//
-// The stool recipe carries its own checks (size, pivot, triangle budget, material and node
-// names); the lamp gets its checks from asset.add, which keeps them with every version and in the
-// project's library.json. Each is then broken the way an edit breaks it, and the library, the
-// project's asset.check and test.run say where.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -24,7 +17,6 @@ namespace {
 namespace command = slash::command;
 namespace json = slash::json;
 
-// Prints the call as an agent would make it, then the reply.
 void call(command::Session& session, std::string_view name, std::string_view params) {
     const json::Value value = json::parse(params).value();
     std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -34,7 +26,6 @@ void call(command::Session& session, std::string_view name, std::string_view par
                   .c_str());
 }
 
-// Replaces the first from in a project file with to, as an agent's edit does.
 void edit(const std::string& path, std::string_view from, std::string_view to) {
     std::string text = slash::platform::read_file(path).value();
     text.replace(text.find(from), from.size(), to);
@@ -42,7 +33,7 @@ void edit(const std::string& path, std::string_view from, std::string_view to) {
     std::printf("edit %s\n", path.c_str());
 }
 
-} // namespace
+}
 
 int main() {
     slash::world::ComponentRegistry components;
@@ -51,14 +42,12 @@ int main() {
     command::register_builtin_commands(commands);
     slash::library::register_commands(commands);
 
-    // The library would be ~/.slash/library; the example keeps its own.
     command::SessionOptions options;
     options.capture_logs = false;
     options.library_dir = "library";
     options.project_root = "game";
     command::Session game(components, commands, options);
 
-    // The stool passes its own checks, so the library keeps it; the lamp's come with the call.
     call(
         game, "asset.add",
         R"({"path": "props/stool.model.json", "description": "A cafe stool.", "license": "CC0-1.0"})");
@@ -71,14 +60,10 @@ int main() {
                     .c_str());
     call(game, "test.run", "{}");
 
-    // A taller stool no longer fits under the counter: the recipe's own checks refuse it.
     edit("game/props/stool.model.json", "\"height\": 0.45", "\"height\": 0.75");
     call(game, "asset.add", R"({"path": "props/stool.model.json"})");
     edit("game/props/stool.model.json", "\"height\": 0.75", "\"height\": 0.45");
 
-    // The lamp loses its bulb, which the scene's light hangs from: the project's copy fails the
-    // checks it was kept with, so asset.check and test.run say where, and the library won't keep
-    // the edit as a version.
     edit("game/props/lamp.model.json", R"("name": "bulb")", R"("name": "bub")");
     call(game, "asset.check", "{}");
     call(game, "test.run", "{}");

@@ -17,7 +17,6 @@ namespace {
 constexpr std::array<std::string_view, 6> kPlatforms{"android", "ios",   "macos",
                                                      "windows", "linux", "web"};
 constexpr std::array<std::string_view, 3> kFormats{"banner", "interstitial", "rewarded"};
-// In BannerPosition's order.
 constexpr std::array<std::string_view, 7> kPositions{"bottom_center", "bottom_left", "bottom_right",
                                                      "top_center",    "top_left",    "top_right",
                                                      "center"};
@@ -28,7 +27,6 @@ constexpr std::array<std::string_view, 2> kEndpointFormats{"json", "posthog"};
 
 constexpr std::size_t kMaxPlacementName = 64;
 constexpr std::size_t kMaxProductId = 100;
-// Play Games' most steps for an incremental achievement.
 constexpr std::int64_t kMaxSteps = 10'000;
 
 json::Value enum_property(std::span<const std::string_view> values, std::string_view description) {
@@ -54,15 +52,12 @@ bool is_letter_or_digit(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
 }
 
-// Placement, achievement and leaderboard names as entity IDs: letters, digits, '_' and '-'.
 bool valid_placement_name(std::string_view name) {
     return !name.empty() && name.size() <= kMaxPlacementName &&
            std::ranges::all_of(
                name, [](char c) { return is_letter_or_digit(c) || c == '_' || c == '-'; });
 }
 
-// Product IDs as both Google Play and the App Store take them: a letter or digit, then letters,
-// digits, '_' and '.'.
 bool valid_product_id(std::string_view id) {
     return !id.empty() && id.size() <= kMaxProductId && is_letter_or_digit(id.front()) &&
            std::ranges::all_of(
@@ -100,7 +95,6 @@ json::Value platform_ids(std::string_view description) {
     return ids;
 }
 
-// Errors for platforms in an object of IDs by platform that no export has.
 void check_platforms(const json::Value& ids, const std::string& path,
                      std::vector<json::ValidationError>& errors) {
     for (const auto& [platform, id] : ids.as_object()) {
@@ -135,7 +129,7 @@ ProductType parse_type(std::string_view name) {
     return ProductType::Consumable;
 }
 
-} // namespace
+}
 
 std::string_view format_name(AdFormat format) {
     return kFormats.at(static_cast<std::size_t>(format));
@@ -332,7 +326,6 @@ json::Value settings_schema() {
 
 namespace {
 
-// The endpoint's URL and key, and the funnels' names and steps.
 void check_analytics(const json::Value& analytics, const std::string& path,
                      std::vector<json::ValidationError>& errors) {
     if (const json::Value* endpoint = analytics.find("endpoint"); endpoint != nullptr) {
@@ -366,7 +359,7 @@ void check_analytics(const json::Value& analytics, const std::string& path,
     }
 }
 
-} // namespace
+}
 
 std::vector<json::ValidationError> validate_settings(const json::Value& settings,
                                                      std::string_view at) {
@@ -565,4 +558,4 @@ Settings parse_settings(const json::Value& settings) {
     return out;
 }
 
-} // namespace slash::services
+}

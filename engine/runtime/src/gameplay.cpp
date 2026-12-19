@@ -21,7 +21,6 @@ bool source_file(std::string_view path) {
     return path.ends_with(".cpp") || path.ends_with(".hpp") || path.ends_with(".h");
 }
 
-// Adds the SLASH_COMPONENT declarations in a file's text.
 void scan(std::string_view text,
           std::map<std::string, std::vector<std::string>, std::less<>>& found) {
     constexpr std::string_view kMacro = "SLASH_COMPONENT";
@@ -30,7 +29,6 @@ void scan(std::string_view text,
         if (at > 0 && identifier_char(text[at - 1])) {
             continue;
         }
-        // Not in a macro definition such as "#define DECLARE(T) SLASH_COMPONENT(T, ...)".
         const std::size_t line = text.rfind('\n', at);
         const std::size_t first =
             text.find_first_not_of(" \t", line == std::string_view::npos ? 0 : line + 1);
@@ -48,7 +46,6 @@ void scan(std::string_view text,
         if (close == std::string_view::npos) {
             break;
         }
-        // Name, then fields, each an identifier between commas.
         std::vector<std::string> parts;
         bool valid = true;
         std::string_view inside = text.substr(i + 1, close - i - 1);
@@ -69,7 +66,6 @@ void scan(std::string_view text,
             }
             inside.remove_prefix(comma + 1);
         }
-        // "SLASH_COMPONENT(Type, ...)", as in the macro's own documentation, declares nothing.
         if (valid && !parts.empty()) {
             std::string name = std::move(parts.front());
             parts.erase(parts.begin());
@@ -88,7 +84,7 @@ declared_list(std::map<std::string, std::vector<std::string>, std::less<>>& foun
     return out;
 }
 
-} // namespace
+}
 
 std::vector<DeclaredComponent> declared_in(std::string_view text) {
     std::map<std::string, std::vector<std::string>, std::less<>> found;
@@ -153,4 +149,4 @@ void add_stand_ins(gameplay::Host& host, std::string_view folder) {
     host.add_stand_ins(std::move(stand_ins));
 }
 
-} // namespace slash::runtime
+}

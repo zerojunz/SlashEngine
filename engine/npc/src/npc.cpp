@@ -1,6 +1,3 @@
-// The npc system: each tick it runs every NpcAgent's current action, then has the agents due to
-// think choose a goal and plan (on the world's job pool, each from its own facts, so the result
-// doesn't depend on the thread count), then starts what they chose, in entity order.
 
 #include "slash/npc/npc.hpp"
 
@@ -36,8 +33,7 @@ namespace {
 struct State {
     asset::Assets* assets = nullptr;
     Settings settings;
-    double tick_seconds = 1.0 / 60.0; // the last tick's, for the clock
-    // Brains whose load failed, so each is reported once until it loads.
+    double tick_seconds = 1.0 / 60.0;
     std::set<std::string, std::less<>> warned;
 };
 
@@ -69,8 +65,6 @@ std::shared_ptr<const Brain> load_brain(State& state, std::string_view path, std
     return loaded.value().share();
 }
 
-// An agent's facts: the brain's defaults, the agent's own over them, then the world's: the
-// clock's and the story's.
 std::vector<int> facts_from(const world::World& world, entt::entity entity, const Brain& brain,
                             const world::NpcAgent& agent) {
     std::vector<int> facts = brain.defaults;
@@ -101,7 +95,6 @@ std::vector<int> facts_from(const world::World& world, entt::entity entity, cons
     return facts;
 }
 
-// Keeps in the agent only its own facts that differ from the brain's defaults.
 void store_facts(const Brain& brain, std::span<const int> facts, world::NpcAgent& agent) {
     for (std::size_t i = 0; i < facts.size(); ++i) {
         if (brain.world_fact(i)) {
@@ -131,11 +124,9 @@ real_t distance(Vec3 a, Vec3 b) {
     return std::sqrt((d.x * d.x) + (d.y * d.y) + (d.z * d.z));
 }
 
-// Where things are this tick, made when a go_to first needs it.
 struct Places {
     explicit Places(world::World& w) : world(w) {}
 
-    // An entity's place in the world, as (x, y, 0) in 2D; none if it has no transform.
     std::optional<Vec3> of(entt::entity entity) {
         if (world.ecs().all_of<world::Transform3D>(entity)) {
             const world::Affine3D global = tree3d().global(entity);
@@ -148,7 +139,6 @@ struct Places {
         return std::nullopt;
     }
 
-    // Moves an entity so its place in the world is to.
     void move(entt::entity entity, Vec3 to) {
         if (auto* transform = world.ecs().try_get<world::Transform3D>(entity);
             transform != nullptr) {
@@ -186,8 +176,6 @@ struct Places {
 
 enum class Progress : std::uint8_t { Running, Done, Failed };
 
-// One tick of walking to a place: along the agent's navigation path when it has one, else
-// straight.
 Progress walk_to(world::World& world, Places& places, entt::entity entity,
                  const world::NpcAgent& agent, Vec3 there, float speed, double seconds) {
     const std::optional<Vec3> here = places.of(entity);
@@ -214,7 +202,6 @@ Progress walk_to(world::World& world, Places& places, entt::entity entity,
         next = {p.x, p.y, 0.0F};
     }
     if (distance(*here, next) <= static_cast<real_t>(1e-6)) {
-        // The path ends short of the target: it can't be reached from here.
         return Progress::Failed;
     }
     const Vec3 moved = toward(*here, next, step);
@@ -223,8 +210,6 @@ Progress walk_to(world::World& world, Places& places, entt::entity entity,
                                                                                 : Progress::Running;
 }
 
-// Where a go_to to "$seen" or "$heard" walks: what its Perceiver sees, or saw last where it last
-// saw it, or the last noise it heard; none when it has no such thing.
 std::optional<Vec3> perceived_place(world::World& world, Places& places, entt::entity entity,
                                     std::string_view target) {
     const auto* perceiver = world.ecs().try_get<world::Perceiver>(entity);
@@ -241,7 +226,6 @@ std::optional<Vec3> perceived_place(world::World& world, Places& places, entt::e
     return known->position;
 }
 
-// One tick of a go_to.
 Progress walk(world::World& world, Places& places, entt::entity entity,
               const world::NpcAgent& agent, const Behavior& behavior, double seconds) {
     if (behavior.target == kSeenTarget || behavior.target == kHeardTarget) {
@@ -262,8 +246,6 @@ Progress walk(world::World& world, Places& places, entt::entity entity,
     return walk_to(world, places, entity, agent, *there, behavior.speed, seconds);
 }
 
-// One tick of a follow_route: toward the agent's waypoint, then the next, until the last (the
-// first again on a closed route), where it starts over for the next time.
 Progress follow(world::World& world, Places& places, entt::entity entity, world::NpcAgent& agent,
                 const Brain& brain, const Behavior& behavior, double seconds) {
     const Route* route = brain.route(behavior.target);
@@ -300,7 +282,6 @@ Progress follow(world::World& world, Places& places, entt::entity entity, world:
     return Progress::Running;
 }
 
-// Writes the story facts an action changed back to the story's QuestLog.
 void write_story(world::World& world, entt::entity entity, const Brain& brain,
                  std::span<const int> before, std::span<const int> after) {
     if (brain.story.empty()) {
@@ -325,7 +306,6 @@ json::Value action_data(std::string_view action) {
     return data;
 }
 
-// Starts the plan's first action: its events, and an emit's own.
 void start_action(world::World& world, entt::entity entity, const Brain& brain,
                   world::NpcAgent& agent) {
     agent.action_time = 0.0F;
@@ -340,18 +320,14 @@ void start_action(world::World& world, entt::entity entity, const Brain& brain,
     }
 }
 
-// What an agent due to think decides, worked out apart from the world.
 struct Thought {
     entt::entity entity = entt::null;
     std::shared_ptr<const Brain> brain;
     std::vector<int> facts;
-    bool replan = false; // the current plan stopped working
+    bool replan = false;
     Choice choice;
 };
 
-// Health in percent of full, rounded: an AbilitySystem's health attribute against its max, or a
-// Destructible3D's or Destructible2D's against its profile's; nullopt without one, or with a
-// profile that can't be read.
 std::optional<int> health_percent(world::World& world, entt::entity entity) {
     const auto of = [&](const auto& body) -> std::optional<int> {
         if (body.health < 0.0F) {
@@ -378,7 +354,6 @@ std::optional<int> health_percent(world::World& world, entt::entity entity) {
     return std::nullopt;
 }
 
-// Sets a fact unless it is a trait or already has the value; true when it changed.
 bool put_fact(const Brain& brain, std::vector<int>& facts, std::size_t index, int value) {
     if (index < facts.size() && facts[index] != value &&
         std::ranges::find(brain.traits, index) == brain.traits.end()) {
@@ -388,9 +363,6 @@ bool put_fact(const Brain& brain, std::vector<int>& facts, std::size_t index, in
     return false;
 }
 
-// Puts what its Perceiver senses into the brain's "sees" (1 while it sees something) and "hears"
-// facts, where the brain has them; true when one changed. "hears" turns 1 when it hears a noise
-// and 0 when it forgets the last one, so an action that sets it to 0 (it searched) keeps it so.
 bool feel_senses(world::World& world, entt::entity entity, const Brain& brain,
                  std::vector<int>& facts) {
     const std::size_t sees = brain.fact("sees");
@@ -412,8 +384,6 @@ bool feel_senses(world::World& world, entt::entity entity, const Brain& brain,
     return changed;
 }
 
-// Puts a body's health into the brain's "health" (percent of full) and "dead" facts, where the
-// brain has them; true when one changed.
 bool feel_health(world::World& world, entt::entity entity, const Brain& brain,
                  std::vector<int>& facts) {
     const std::size_t health = brain.fact("health");
@@ -509,7 +479,7 @@ void step(world::World& world, State& state, double seconds) {
                 world.emit("npc_action_finished", id, action_data(action->name));
                 agent.plan.erase(agent.plan.begin());
                 if (agent.plan.empty()) {
-                    replan = true; // done: choose what next at once
+                    replan = true;
                 } else {
                     const Action* next = action_named(*brain, agent.plan.front());
                     if (next == nullptr || !holds(next->needs, facts)) {
@@ -540,7 +510,7 @@ void step(world::World& world, State& state, double seconds) {
         const std::string_view id = world.id_of(thought.entity);
         const std::string goal = thought.choice.goal != nullptr ? thought.choice.goal->name : "";
         if (goal == agent.goal && !agent.plan.empty() && !thought.replan) {
-            continue; // still on its way to the same goal
+            continue;
         }
         if (goal != agent.goal) {
             json::Value data;
@@ -557,7 +527,7 @@ void step(world::World& world, State& state, double seconds) {
     }
 }
 
-} // namespace
+}
 
 asset::Assets* detail::assets_of(const world::World& world) {
     const auto* state = world.ecs().ctx().find<std::shared_ptr<State>>();
@@ -693,7 +663,6 @@ void install(world::World& world, asset::Assets& assets, const Settings& setting
             for (const entt::entity entity : w.ecs().view<world::QuestLog>()) {
                 logs.push_back(entity);
             }
-            // In storage order, the order entities were made, so every run goes the same way.
             std::ranges::reverse(logs);
             for (const entt::entity entity : logs) {
                 update_quests(w, entity);
@@ -755,7 +724,7 @@ bool set_fact(world::World& world, entt::entity entity, std::string_view fact, i
     std::vector<int> facts = facts_from(world, entity, *brain, agent);
     facts[index] = value;
     store_facts(*brain, facts, agent);
-    agent.think_in = 0.0F; // think again at the next tick
+    agent.think_in = 0.0F;
     return true;
 }
 
@@ -767,7 +736,6 @@ std::vector<json::ValidationError> check_scene(const json::Value& as_written,
     if (!reader) {
         return errors;
     }
-    // Each file's brain, or its error.
     std::map<std::string, std::pair<std::optional<Brain>, std::string>, std::less<>> checked;
     const auto check_file = [&](const std::string& path) -> const auto& {
         if (const auto found = checked.find(path); found != checked.end()) {
@@ -840,4 +808,4 @@ std::vector<json::ValidationError> check_scene(const json::Value& as_written,
     return errors;
 }
 
-} // namespace slash::npc
+}

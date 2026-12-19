@@ -12,24 +12,22 @@ namespace slash::jobs {
 
 struct Pool::Task {
     std::function<void()> run;
-    bool started = false; // both guarded by mutex_
+    bool started = false;
     bool done = false;
 };
 
 struct Pool::Group {
     std::function<void(std::size_t)> run;
     std::size_t elements = 0;
-    std::atomic<std::size_t> next{0};      // the next element to take
-    std::atomic<std::size_t> processed{0}; // elements done
+    std::atomic<std::size_t> next{0};
+    std::atomic<std::size_t> processed{0};
 };
 
 namespace {
 
-// Which pool's worker the current thread is, and its number there.
 thread_local const Pool* t_pool = nullptr;
 thread_local int t_index = 0;
 
-// Where std::thread can't start threads: the web without SharedArrayBuffer.
 constexpr bool kHasThreads =
 #if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
     false;
@@ -48,7 +46,7 @@ Shared& shared_state() {
     return state;
 }
 
-} // namespace
+}
 
 Pool::Pool(int threads) {
     const int count = kHasThreads ? std::clamp(threads, 0, kMaxThreads) : 0;
@@ -81,7 +79,7 @@ void Pool::work(int index) {
     while (true) {
         queued_.wait(lock, [&] { return stopping_ || !queue_.empty(); });
         if (queue_.empty()) {
-            return; // stopping, with nothing left to run
+            return;
         }
         const Item item = std::move(queue_.front());
         queue_.pop_front();
@@ -115,7 +113,6 @@ void Pool::run_group(Group& group) {
         }
         group.run(element);
         if (group.processed.fetch_add(1) + 1 == group.elements) {
-            // Taking the lock means a waiter is either before its check or asleep, so it wakes.
             const std::lock_guard lock(mutex_);
             finished_.notify_all();
         }
@@ -156,7 +153,6 @@ void Pool::wait_for_task_completion(TaskId id) {
     const std::shared_ptr<Task> task = found->second;
     tasks_.erase(found);
     if (!task->started) {
-        // Still queued: run it here rather than wait for a thread to take it.
         std::erase_if(queue_, [&](const Item& item) { return item.task == task; });
         task->started = true;
         lock.unlock();
@@ -217,7 +213,6 @@ void Pool::wait_for_group_task_completion(GroupId id) {
     lock.unlock();
     run_group(*group);
     lock.lock();
-    // Runners no thread took have nothing left to do.
     std::erase_if(queue_, [&](const Item& item) { return item.group == group; });
     finished_.wait(lock, [&] { return group->processed.load() == group->elements; });
 }
@@ -229,7 +224,6 @@ void Pool::parallel_for(std::size_t elements, const std::function<void(std::size
         }
         return;
     }
-    // This thread takes elements too, so one runner fewer than elements is enough.
     const GroupId id =
         add_group_task(task, elements, static_cast<int>(std::min(threads_.size(), elements - 1)));
     wait_for_group_task_completion(id);
@@ -240,7 +234,7 @@ int thread_count_for(int max_threads) {
         return 0;
     }
     if (max_threads < 0) {
-        max_threads = static_cast<int>(std::thread::hardware_concurrency()); // 0 if unknown
+        max_threads = static_cast<int>(std::thread::hardware_concurrency());
     }
     return std::clamp(max_threads, 0, kMaxThreads);
 }
@@ -249,8 +243,6 @@ Pool& shared() {
     Shared& state = shared_state();
     const std::lock_guard lock(state.mutex);
     if (state.pool == nullptr) {
-        // Never destroyed: its threads wait for work until the process ends, so nothing
-        // destroyed at exit can stop a world stepping on them.
         state.pool = new Pool(thread_count_for(state.max_threads)); // NOLINT
     }
     return *state.pool;
@@ -288,4 +280,4 @@ int parse_max_threads(const json::Value& threading) {
     return max_threads != nullptr ? static_cast<int>(max_threads->as_int()) : -1;
 }
 
-} // namespace slash::jobs
+}

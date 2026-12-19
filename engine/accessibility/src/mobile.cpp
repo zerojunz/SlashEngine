@@ -21,7 +21,6 @@ using detail::has_flag;
 using detail::is_field;
 using detail::takes;
 
-// The roles as the widgets TalkBack knows, as AccessKit's Android adapter names them.
 std::string_view android_class(const Node& node) {
     if (node.role == "button" && node.checked) {
         return "android.widget.ToggleButton";
@@ -53,7 +52,6 @@ std::string_view android_class(const Node& node) {
     return "android.view.View";
 }
 
-// A node's name and another text, as one hint.
 std::string joined(const std::string& first, const std::string& second) {
     if (first.empty() || second.empty()) {
         return first.empty() ? second : first;
@@ -67,7 +65,6 @@ const Node* find_node(const Snapshot& sent, std::uint64_t id) {
     return found != sent.nodes.end() ? &found->second : nullptr;
 }
 
-// The node and the nodes holding it, nearest first.
 std::vector<std::pair<std::uint64_t, const Node*>> ancestry(const Snapshot& sent,
                                                             std::uint64_t id) {
     std::unordered_map<std::uint64_t, std::uint64_t> parents;
@@ -89,7 +86,6 @@ std::vector<std::pair<std::uint64_t, const Node*>> ancestry(const Snapshot& sent
     return out;
 }
 
-// A scroll in direction (scroll_up, ...) for the nearest node from id up that takes it.
 std::optional<Request> scroll_request(const Snapshot& sent, std::uint64_t id,
                                       std::string_view direction) {
     for (const auto& [at, node] : ancestry(sent, id)) {
@@ -100,13 +96,12 @@ std::optional<Request> scroll_request(const Snapshot& sent, std::uint64_t id,
     return std::nullopt;
 }
 
-} // namespace
+}
 
 AndroidElement android_element(const Node& node) {
     AndroidElement out;
     out.class_name = std::string(android_class(node));
     const bool field = is_field(node);
-    // TalkBack reads a widget's text; a field's name goes with its placeholder as its hint.
     if (node.role == "static_text") {
         out.text = !node.value.empty() ? node.value : node.name;
         out.hint = node.description;
@@ -234,7 +229,6 @@ std::vector<Request> android_requests(const json::Value& queued, const Snapshot&
         } else if (action == "show_on_screen") {
             request.action = "scroll_into_view";
         } else if (action == "scroll_forward" || action == "scroll_backward") {
-            // A range steps; a scroll view shows what is further down, or right.
             const bool forward = action == "scroll_forward";
             if (takes(*node, forward ? "increment" : "decrement")) {
                 request.action = forward ? "increment" : "decrement";
@@ -334,4 +328,4 @@ std::optional<Request> ios_request(const Snapshot& sent, std::uint64_t node,
     return std::nullopt;
 }
 
-} // namespace slash::accessibility
+}

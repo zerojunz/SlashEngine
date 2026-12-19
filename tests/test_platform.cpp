@@ -24,8 +24,6 @@ using slash::platform::Config;
 using slash::platform::Platform;
 using slash::platform::RunOptions;
 
-// Windowed paths use SDL's dummy video driver, so the suite runs on CI machines with no display.
-
 TEST_CASE("headless platform starts without a window") {
     auto platform = Platform::create(Config{.headless = true});
     REQUIRE(platform.ok());
@@ -109,7 +107,6 @@ TEST_CASE("headless frames run one tick each and never wait for the frame cap") 
     CHECK(loop.value().frame_stats().frames == 0);
     const double start = platform.value().now_seconds();
     const slash::platform::RunStats stats = slash::platform::run(loop.value(), nullptr);
-    // At one frame per second, 50 frames would take 49 seconds if headless runs waited.
     CHECK(platform.value().now_seconds() - start < 10.0);
     CHECK(stats.ticks == 50);
     const slash::platform::FrameStats frames = loop.value().frame_stats();
@@ -120,7 +117,6 @@ TEST_CASE("headless frames run one tick each and never wait for the frame cap") 
     CHECK(loop.value().interpolation() == 0.0);
 }
 
-// SDL's dummy video driver opens a window with no display on every platform.
 TEST_CASE("a frame cap spaces windowed frames out") {
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
     auto platform = Platform::create(Config{.headless = false});
@@ -141,8 +137,6 @@ TEST_CASE("a frame cap spaces windowed frames out") {
     for (int i = 0; i < kFrames; ++i) {
         CHECK(loop.value().frame(nullptr));
     }
-    // Each frame starts at least one period after the one before was aimed, so the frames
-    // can't arrive faster than the cap, even after a late one.
     CHECK(platform.value().now_seconds() - start >= kFrames * (1.0 / kFps));
     const slash::platform::FrameStats frames = loop.value().frame_stats();
     CHECK(frames.frames == kFrames);
@@ -152,12 +146,10 @@ TEST_CASE("a frame cap spaces windowed frames out") {
 }
 
 TEST_CASE("a platform starts the video drivers it is given unless SDL_VIDEO_DRIVER names others") {
-    // The environment variable, which CI may set, wins over the drivers.
     if (SDL_getenv("SDL_VIDEO_DRIVER") == nullptr) {
         auto platform = Platform::create(Config{.headless = false, .video_drivers = "dummy"});
         REQUIRE_MESSAGE(platform.ok(), (platform.ok() ? std::string() : platform.error().message));
         CHECK(platform.value().video_driver() == "dummy");
-        // Only while SDL started.
         CHECK(SDL_GetHint(SDL_HINT_VIDEO_DRIVER) == nullptr);
     }
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
@@ -194,7 +186,6 @@ TEST_CASE("the running program's executable is found") {
 
 #if !defined(__EMSCRIPTEN__)
 TEST_CASE("start_detached returns the ID of a program that goes on running on its own") {
-    // The stand-in editor writes its arguments to FAKE_EDITOR_LOG, then runs until the file goes.
     const std::filesystem::path folder = std::filesystem::absolute("detached_test");
     std::filesystem::remove_all(folder);
     std::filesystem::create_directories(folder);
@@ -213,10 +204,10 @@ TEST_CASE("start_detached returns the ID of a program that goes on running on it
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
-    std::erase(said, '\r'); // Windows writes text files' line ends as CR LF
+    std::erase(said, '\r');
     CHECK(said == "edit x\n");
     CHECK(slash::platform::process_running(started.value()));
-    std::filesystem::remove(log); // the stand-in ends
+    std::filesystem::remove(log);
     bool ended = false;
     for (int i = 0; i < 400 && !ended; ++i) {
         ended = !slash::platform::process_running(started.value());
@@ -245,7 +236,6 @@ TEST_CASE("files round-trip through write_file and read_file") {
 
 namespace {
 
-// Sets an environment variable for one test and puts back what it was.
 struct SwappedVariable {
     std::string name;
     std::string old;
@@ -270,7 +260,7 @@ struct SwappedVariable {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("slash_home is SLASH_HOME, else .slash in the home folder") {
 #if defined(_WIN32)
@@ -363,7 +353,6 @@ TEST_CASE(
     CHECK(listing.value().folders == std::vector<std::string>{"a", "b"});
     CHECK_FALSE(slash::platform::list_folder(path + "/nope").ok());
 
-    // Adding a file moves the folder's time (after a wait that outlasts the file system's clock).
     const auto before = slash::platform::folder_modified(path);
     REQUIRE(before.has_value());
     CHECK_FALSE(slash::platform::folder_modified(path + "/one.txt").has_value());
@@ -461,7 +450,6 @@ TEST_CASE("paths with a name Windows keeps for a device are refused") {
                              "lpt.json", "icon/con_x.png", ""}) {
         CHECK(reserved_device_name(fine).empty());
     }
-    // Reading one on Windows would wait for console input, so it is refused unread everywhere.
     auto refused = slash::platform::read_file_in(".", "prefabs/con.prefab.json");
     REQUIRE_FALSE(refused.ok());
     CHECK(refused.error().code == slash::ErrorCode::InvalidArgument);
@@ -479,7 +467,6 @@ TEST_CASE("system_ca_certificates reads SSL_CERT_FILE when it names a file") {
     CHECK(slash::platform::system_ca_certificates() == roots);
     SDL_unsetenv_unsafe("SSL_CERT_FILE");
     std::filesystem::remove_all(file.parent_path());
-    // Only Apple platforms check chains themselves.
 #if defined(__APPLE__)
     CHECK(slash::platform::system_trust_available());
 #else

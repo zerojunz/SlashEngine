@@ -30,8 +30,8 @@ constexpr float kAir = 1.225F;
 constexpr float kPersonMass = 80.0F;
 constexpr float kHitRestitution = 0.5F;
 constexpr float kHitCooldown = 0.5F;
-constexpr float kReach = 0.4F;       // meters around the body a hit reaches
-constexpr float kWheelShare = 0.03F; // of the vehicle's mass, each wheel
+constexpr float kReach = 0.4F;
+constexpr float kWheelShare = 0.03F;
 constexpr float kTau = 6.2831853F;
 
 real_t dot(Vec2 a, Vec2 b) {
@@ -109,10 +109,9 @@ entt::entity create_named(world::World& world, const std::string& id) {
     return world.create();
 }
 
-// How the recipe's side view (meters, y up, nose toward +x) maps into the vehicle's pixels.
 struct Scale {
     float ppm = 50.0F;
-    float facing = 1.0F; // -1 when flipped
+    float facing = 1.0F;
 
     [[nodiscard]] Vec2 at(Vec2 side) const { return {side.x * ppm * facing, -side.y * ppm}; }
 };
@@ -136,7 +135,6 @@ void add_child(entt::registry& ecs, entt::entity parent, entt::entity child) {
     }
 }
 
-// The chassis: its body, collision box and pieces.
 void keep_body(world::World& world, entt::entity entity, const VehicleRecipe& recipe,
                const Scale& s) {
     entt::registry& ecs = world.ecs();
@@ -157,7 +155,6 @@ void keep_body(world::World& world, entt::entity entity, const VehicleRecipe& re
             changed.center_of_mass = center;
             changed.can_sleep = false;
             changed.angular_damp = damp;
-            // Its own drag slows it, not the project's damping on top.
             changed.linear_damp_mode = "replace";
             changed.linear_damp = 0.0F;
         });
@@ -193,7 +190,6 @@ void keep_body(world::World& world, entt::entity entity, const VehicleRecipe& re
     }
 }
 
-// A circle of points, for a wheel's tire.
 std::vector<Vec2> circle(float radius, int sides) {
     std::vector<Vec2> out;
     for (int i = 0; i < sides; ++i) {
@@ -208,7 +204,6 @@ float angle_of(const Affine2D& affine) {
     return slash::atan2(static_cast<float>(affine.x.y), static_cast<float>(affine.x.x));
 }
 
-// Each side-view wheel's body and joints; the wheels in side-view order.
 std::vector<entt::entity> keep_wheels(world::World& world, entt::entity entity,
                                       const VehicleRecipe& recipe, const Scale& s,
                                       const world::Tree2D& tree) {
@@ -240,7 +235,7 @@ std::vector<entt::entity> keep_wheels(world::World& world, entt::entity entity,
         body.friction = std::clamp(p.tire_friction / 10.5F, 0.2F, 3.0F);
         body.can_sleep = false;
         body.linear_damp_mode = "replace";
-        body.angular_damp_mode = "replace"; // the project's would brake them as they spin
+        body.angular_damp_mode = "replace";
         body.collision_layer = ecs.get<world::RigidBody2D>(entity).collision_layer;
         body.collision_mask = ecs.get<world::RigidBody2D>(entity).collision_mask;
         ecs.emplace_or_replace<world::RigidBody2D>(wheel, body);
@@ -252,7 +247,6 @@ std::vector<entt::entity> keep_wheels(world::World& world, entt::entity entity,
         tire.polygon = circle(r, 20);
         tire.color = recipe.body.trim;
         ecs.emplace_or_replace<world::Polygon2D>(wheel, std::move(tire));
-        // A hub off the middle, so its turning shows.
         const entt::entity hub = create_named(world, name + "_hub");
         ecs.emplace<world::Transform2D>(hub);
         world::Polygon2D spoke;
@@ -263,8 +257,6 @@ std::vector<entt::entity> keep_wheels(world::World& world, entt::entity entity,
         spoke.color = {0.75F, 0.75F, 0.75F, 1.0F};
         ecs.emplace<world::Polygon2D>(hub, std::move(spoke));
         add_child(ecs, wheel, hub);
-        // The groove from above the wheel down past it, and the spring that holds it there,
-        // along the chassis's down.
         const float travel = p.suspension_travel * s.ppm;
         const float rest = p.suspension_rest * s.ppm;
         const Vec2 top = s.at(middle) - Vec2{0.0F, rest + travel};
@@ -279,8 +271,6 @@ std::vector<entt::entity> keep_wheels(world::World& world, entt::entity entity,
                                                              .disable_collision = true,
                                                              .length = rest + (2.0F * travel),
                                                              .initial_offset = rest + travel});
-        // Each side-view wheel holds up its share of the weight a compression as stiff as the
-        // recipe's suspension.
         const float share = p.mass * g / static_cast<float>(view.wheels.size());
         const float count = static_cast<float>(std::max<std::size_t>(recipe.wheels.size(), 1));
         const float compression =
@@ -357,7 +347,6 @@ struct Push {
     float torque = 0.0F;
 };
 
-// 2D cross product: the torque of a force at a point, positive clockwise on screen.
 real_t turn(Vec2 at, Vec2 force) {
     return (at.x * force.y) - (at.y * force.x);
 }
@@ -368,7 +357,7 @@ Push boat_forces(const VehicleRecipe& recipe, const Scale& s, const Affine2D& ch
     const world::VehiclePhysics& p = recipe.physics;
     const world::VehicleBody& b = recipe.body;
     const Vec2 com = chassis.apply(s.at({p.center_of_mass.z, p.center_of_mass.y}));
-    const float surface = -p.water_level; // pixels: y grows down
+    const float surface = -p.water_level;
     const float draft = std::max(p.draft, 0.05F) * s.ppm;
     const float spring = p.mass * g / (2.0F * draft);
     const float damper = 2.0F * std::sqrt(spring * p.mass * 0.5F) * 0.6F;
@@ -381,7 +370,6 @@ Push boat_forces(const VehicleRecipe& recipe, const Scale& s, const Affine2D& ch
         }
         submerged += 0.5F;
         const Vec2 at = corner - com;
-        // The corner's velocity: the body's plus its spin's (clockwise positive in y down).
         const real_t sinking = velocity.y + (spin * at.x);
         const Vec2 lift{0.0F, -std::max<real_t>((spring * depth) + (damper * sinking), 0.0F)};
         out.force = out.force + lift;
@@ -406,7 +394,7 @@ Push aircraft_forces(const VehicleRecipe& recipe, const Scale& s, const Affine2D
     const Vec2 forward = normalized(chassis.x) * s.facing;
     const Vec2 up = normalized(chassis.y) * -1.0F;
     out.force = forward * (p.engine.thrust * s.ppm * std::clamp(controls.throttle, 0.0F, 1.0F));
-    const real_t along = dot(velocity, forward) / s.ppm; // meters a second
+    const real_t along = dot(velocity, forward) / s.ppm;
     if (along <= 0.0F) {
         return out;
     }
@@ -416,7 +404,6 @@ Push aircraft_forces(const VehicleRecipe& recipe, const Scale& s, const Affine2D
         slash::atan2(static_cast<float>(-dot(velocity, up) / s.ppm), static_cast<float>(along));
     const real_t coefficient = p.lift * std::clamp<real_t>(0.25F + (4.0F * attack), -0.6F, 1.4F);
     out.force = out.force + (up * (q * area * coefficient * s.ppm));
-    // The elevator: nose up turns counterclockwise when facing right.
     const real_t authority = q * area * p.control * 0.02F * recipe.wing_chord * 4.0F;
     out.torque = static_cast<float>(-controls.pitch * authority * s.ppm * s.ppm * s.facing);
     return out;
@@ -464,8 +451,6 @@ void hit_people(world::World& world, const world::Tree2D& tree, entt::entity veh
         }
         const real_t reduced =
             (recipe.physics.mass * kPersonMass) / (recipe.physics.mass + kPersonMass);
-        // kilogram-meters a second, bouncing off as a collision of this restitution would, so
-        // whoever is hit leaves faster than the vehicle and is clear of it
         const real_t impulse = (1.0F + kHitRestitution) * reduced * closing;
         kept.hits[target] = kHitCooldown;
         const Vec2 shove = (away + Vec2{0.0F, -0.3F}) * (impulse / kPersonMass * s.ppm);
@@ -530,7 +515,6 @@ void drive_vehicle(world::World& world, entt::entity entity, Kept& kept, float s
         vehicle.enabled ? vehicle.controls : world::VehicleControls{};
     const float g = gravity_px(world, entity);
 
-    // The drivetrain, from the driven wheels' spin.
     float wheel_rpm = 0.0F;
     float radius = 0.35F;
     int driven = 0;
@@ -567,8 +551,6 @@ void drive_vehicle(world::World& world, entt::entity entity, Kept& kept, float s
                      .steer = state.steer,
                      .speed = static_cast<float>(speed)};
 
-    // Each side-view wheel stands for those at its z: a share of the force by how many it
-    // stands for, as a torque, and brakes against its spin.
     const float idle = std::abs(controls.throttle) < 0.05F && out.brake <= 0.0F
                            ? 0.015F * recipe.physics.mass * 9.8F /
                                  static_cast<float>(std::max<std::size_t>(wheels.size(), 1))
@@ -581,7 +563,6 @@ void drive_vehicle(world::World& world, entt::entity entity, Kept& kept, float s
         world::RigidBody2D wheel = ecs.get<world::RigidBody2D>(wheels[i]);
         const float r = made.radius * s.ppm;
         float torque = made.drive && vehicle.enabled ? per_driven * s.ppm * r * s.facing : 0.0F;
-        // Brakes push against the spin, no harder than stops it this tick.
         float brake = (out.brake * pairs) + idle;
         if (made.handbrake) {
             brake += out.handbrake * pairs;
@@ -598,7 +579,6 @@ void drive_vehicle(world::World& world, entt::entity entity, Kept& kept, float s
         }
     }
 
-    // The air, the water and wings; steering leans the body.
     Push push;
     const world::VehicleBody& b = recipe.body;
     const real_t front_area = b.width * std::max<real_t>(b.height - b.clearance, 0.1F);
@@ -627,7 +607,6 @@ void drive_vehicle(world::World& world, entt::entity entity, Kept& kept, float s
         ecs.replace<world::Vehicle2D>(entity, vehicle);
     }
 
-    // Riders go where it will be after the step.
     Affine2D ahead = chassis;
     ahead.origin = ahead.origin + (velocity * static_cast<real_t>(seconds));
     const float rotation = angle_of(chassis);
@@ -652,7 +631,7 @@ void drive_vehicle(world::World& world, entt::entity entity, Kept& kept, float s
     hit_people(world, tree, entity, recipe, s, chassis, velocity, kept, seconds);
 }
 
-} // namespace
+}
 
 void add_vehicle_system(world::World& world) {
     world.add_system(
@@ -698,7 +677,7 @@ bool is_vehicle_wheel(const world::World& world, entt::entity entity) {
     return vehicle != entt::null && world.ecs().all_of<world::Vehicle2D>(vehicle);
 }
 
-} // namespace detail
+}
 
 Result<std::shared_ptr<const VehicleRecipe>> vehicle_recipe(const world::World& world,
                                                             entt::entity vehicle) {
@@ -794,7 +773,6 @@ Result<void> exit_vehicle(world::World& world, entt::entity rider) {
             const world::Tree2D tree(world);
             const Affine2D chassis = tree.global_affine(was.vehicle);
             const Scale s = scale_of(ecs.get<world::Vehicle2D>(was.vehicle));
-            // Behind its tail, on the ground it stands on.
             const real_t back = -(recipe.value()->body.length * 0.5F) - 0.6F;
             place_at(world, tree, rider, chassis.apply(s.at({back, 0.0F})), 0.0F);
         }
@@ -806,4 +784,4 @@ Result<void> exit_vehicle(world::World& world, entt::entity rider) {
     return {};
 }
 
-} // namespace slash::physics2d
+}

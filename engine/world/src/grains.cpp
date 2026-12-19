@@ -111,7 +111,6 @@ constexpr std::string_view kSchema = R"({
   }
 })";
 
-// The most neighbors a grain looks at: a packed grain has 12 touching in 3D.
 constexpr std::size_t kMaxNeighbors = kGrainNeighborSlots;
 
 float dot(Vec3f a, Vec3f b) {
@@ -122,7 +121,6 @@ float length(Vec3f v) {
     return std::sqrt(dot(v, v));
 }
 
-// A value from 0 to 1 from a hash.
 Vec3f apply(const Affine3D& place, Vec3f p) {
     return to_float(place.apply(Vec3{p.x, p.y, p.z}));
 }
@@ -138,7 +136,6 @@ void each(std::size_t n, jobs::Pool* pool, const Task& task) {
     }
 }
 
-// Keeps a point in the bounds' box, returning the way out when it was moved.
 std::optional<Vec3f> keep_in(const GrainsStepInputs& inputs, Vec3f& p, float radius, bool flat) {
     if (!inputs.bounds) {
         return std::nullopt;
@@ -149,8 +146,6 @@ std::optional<Vec3f> keep_in(const GrainsStepInputs& inputs, Vec3f& p, float rad
     Vec3f normal;
     bool moved = false;
     bool touching = false;
-    // A grain resting on a wall, within a hundredth of a radius of it, touches it (so the wall's
-    // friction holds it) though the passes before already put it there.
     const float skin = 0.01F * radius;
     const auto clamp_axis = [&](float& value, float extent, Vec3f axis) {
         const float limit = std::max(extent - radius, 0.0F);
@@ -185,7 +180,6 @@ std::optional<Vec3f> keep_in(const GrainsStepInputs& inputs, Vec3f& p, float rad
     return n > 1e-9F ? way * (1.0F / n) : Vec3f{};
 }
 
-// Each grain's neighbors within reach, the first kMaxNeighbors in the index's order.
 struct Neighbors {
     std::vector<std::uint32_t> list;
     std::vector<std::uint8_t> count;
@@ -223,8 +217,6 @@ float inverse_mass(GrainPhase phase) {
     return phase == GrainPhase::Dormant ? 0.0F : 1.0F;
 }
 
-// Glue tears past its break and, before the solve, gives past its yield; attachments break past
-// theirs before the solve, so a grain yanked far is let go before it is pulled.
 void strain(const GrainsRecipe& recipe, Grains& grains, std::span<const Vec3f> at,
             const GrainsStepInputs& inputs, float dt, bool before, GrainsStepReport& report) {
     for (GrainLink& link : grains.links) {
@@ -256,7 +248,6 @@ void strain(const GrainsRecipe& recipe, Grains& grains, std::span<const Vec3f> a
     }
 }
 
-// Whether a grain still has glue holding it to another.
 bool glued(const Grains& grains, std::size_t i) {
     for (std::uint32_t k = grains.link_start[i]; k < grains.link_start[i + 1]; ++k) {
         if (!grains.links[grains.links_of[k]].broken) {
@@ -266,8 +257,6 @@ bool glued(const Grains& grains, std::size_t i) {
     return false;
 }
 
-// Hands a substep's passes to inputs' solver, if it has one; true when it ran them, predicted then
-// holding where the grains end.
 bool solve_elsewhere(const GrainsRecipe& recipe, const Grains& grains,
                      const GrainsStepInputs& inputs, const Neighbors& neighbors,
                      std::vector<Vec3f>& predicted) {
@@ -319,7 +308,6 @@ void substep(const GrainsRecipe& recipe, Grains& grains, const GrainsStepInputs&
     const float reach = spacing * (recipe.clumping > 0.0F ? 1.5F : 1.0F);
     jobs::Pool* pool = inputs.pool;
 
-    // Forces, then where each grain would go; dormant grains ride their anchor.
     std::vector<Vec3f> predicted(n);
     each(n, pool, [&](std::size_t i) {
         if (grains.phase[i] == GrainPhase::Dormant) {
@@ -363,10 +351,8 @@ void substep(const GrainsRecipe& recipe, Grains& grains, const GrainsStepInputs&
             const Vec3f moved_i = p - grains.position[i];
             Vec3f d;
             int constraints = 0;
-            // Friction is averaged over the contacts alone, so glue doesn't thin it out.
             Vec3f grip_fix;
             int gripping = 0;
-            // Contacts, with friction, and clumping between loose grains.
             for (const std::uint32_t j : neighbors.of(i)) {
                 const Vec3f r = p - predicted[j];
                 const float distance = length(r);
@@ -379,8 +365,6 @@ void substep(const GrainsRecipe& recipe, Grains& grains, const GrainsStepInputs&
                 if (distance < spacing) {
                     const float depth = spacing - distance;
                     const Vec3f fix = normal * (depth * share);
-                    // Friction: take back the grains' sliding past each other this substep, all of
-                    // it while it is within the grip, the grip's worth past it.
                     const Vec3f slide_all = moved_i - (predicted[j] - grains.position[j]);
                     const Vec3f slide = slide_all - (normal * dot(slide_all, normal));
                     const float slid = length(slide);
@@ -398,7 +382,6 @@ void substep(const GrainsRecipe& recipe, Grains& grains, const GrainsStepInputs&
                     ++constraints;
                 }
             }
-            // Glue.
             for (std::uint32_t k = grains.link_start[i]; k < grains.link_start[i + 1]; ++k) {
                 const GrainLink& link = grains.links[grains.links_of[k]];
                 if (link.broken) {
@@ -415,13 +398,11 @@ void substep(const GrainsRecipe& recipe, Grains& grains, const GrainsStepInputs&
                 d = d - (r * ((distance - link.rest) / distance * share * recipe.glue_stiffness));
                 ++constraints;
             }
-            // Attachment.
             if (grains.phase[i] == GrainPhase::Attached) {
                 d = d + ((apply(inputs.anchor, grains.home[i]) - p) * recipe.attach_stiffness);
                 ++constraints;
             }
             if (constraints > 0) {
-                // Jacobi averaging, over-relaxed a little.
                 delta[i] = d * std::min(1.0F, 1.5F / static_cast<float>(constraints));
             }
             if (gripping > 0) {
@@ -439,7 +420,6 @@ void substep(const GrainsRecipe& recipe, Grains& grains, const GrainsStepInputs&
         });
     }
 
-    // Colliders: the host's bodies and walls, then the bounds.
     std::vector<std::optional<FluidContact>> contacts;
     if (inputs.host != nullptr && inputs.host->collide) {
         inputs.host->collide(predicted, recipe.radius, contacts);
@@ -460,7 +440,6 @@ void substep(const GrainsRecipe& recipe, Grains& grains, const GrainsStepInputs&
             }
         }
         if (inputs.contacts && !flat) {
-            // The particle colliders: out of them, gripped by them as by a still body.
             const GrainContact touched = inputs.contacts(predicted[i], recipe.radius);
             if (touched.touched) {
                 predicted[i] = predicted[i] + (touched.normal * std::max(touched.depth, 0.0F));
@@ -478,9 +457,6 @@ void substep(const GrainsRecipe& recipe, Grains& grains, const GrainsStepInputs&
         }
         Vec3f v = (predicted[i] - grains.position[i]) * (1.0F / dt);
         if (grains.phase[i] == GrainPhase::Free && !glued(grains, i)) {
-            // Pushing grains out of each other moves them, which would read back as speed: a
-            // loose grain squeezed out of a landing pile would fly. It gains at most 20 radii a
-            // second over what it had.
             const float most = length(grains.velocity[i]) + (20.0F * recipe.radius);
             const float speed = length(v);
             if (speed > most) {
@@ -490,8 +466,6 @@ void substep(const GrainsRecipe& recipe, Grains& grains, const GrainsStepInputs&
         if (contact) {
             ++touching;
             const Vec3f relative = v - contact->velocity;
-            // How hard it came in: a grain the passes already set on a wall pressed into it with
-            // the speed it had before them, so the wall's friction holds it there.
             const float in = dot(relative, contact->normal);
             const float pressed =
                 std::min(in, dot(grains.velocity[i] - contact->velocity, contact->normal));
@@ -500,7 +474,6 @@ void substep(const GrainsRecipe& recipe, Grains& grains, const GrainsStepInputs&
                 const float speed = length(along);
                 const float lost = std::min(speed, -pressed * recipe.friction * 2.0F);
                 const Vec3f kept = speed > 1e-9F ? along * ((speed - lost) / speed) : Vec3f{};
-                // Coming in it bounces back; already leaving it keeps going.
                 const Vec3f after =
                     kept + (contact->normal * (in < 0.0F ? -in * recipe.bounce : in));
                 if (inputs.host != nullptr && inputs.host->push && contact->body != entt::null) {
@@ -532,10 +505,9 @@ struct GrainsCache {
 };
 using GrainsCacheHolder = std::shared_ptr<GrainsCache>;
 
-// What a body of grains keeps from tick to tick beside its grains.
 struct GrainsBody {
     Grains grains;
-    std::uint32_t ticks = 0; // for infection's draws
+    std::uint32_t ticks = 0;
 };
 
 struct GrainsStore {
@@ -564,7 +536,6 @@ void warn_once(World& world, GrainsStore& store, std::string_view id, const std:
     }
 }
 
-// An entity's place in the world: 2D as a turn about z.
 Affine3D place_of(World& world, entt::entity entity, bool flat, std::optional<Tree3D>& tree3,
                   std::optional<Tree2D>& tree2) {
     if (flat) {
@@ -593,7 +564,6 @@ Vec3f half_size(Vec2 size) {
     return Vec3f{to_float(size.x) * 0.5F, to_float(size.y) * 0.5F, 1.0F};
 }
 
-// Grains woken free break off what stays dormant: the glue between them tears.
 void break_off(Grains& grains, std::span<const std::uint8_t> woken, GrainPhase to) {
     if (to != GrainPhase::Free) {
         return;
@@ -729,7 +699,6 @@ void run_body(World& world, GrainsStore& store, entt::entity entity, bool flat, 
             v = fill_velocity;
         }
     }
-    // Activators wake the grains in their sphere or box.
     const auto activate = [&](entt::entity at, const auto& activator) {
         if (!activator.enabled || (!activator.grains.empty() && activator.grains != id)) {
             return;
@@ -759,7 +728,6 @@ void run_body(World& world, GrainsStore& store, entt::entity entity, bool flat, 
             }
         }
     }
-    // Physics fields with particles on push grains as they push particles.
     std::optional<PhysicsFields3D> fields3;
     std::optional<PhysicsFields2D> fields2;
     if (flat && tree2 && !ecs.view<const PhysicsField2D>().empty()) {
@@ -797,13 +765,11 @@ void run_body(World& world, GrainsStore& store, entt::entity entity, bool flat, 
             return to_float(fields3->particle_force(Vec3{p.x, p.y, p.z}, seed, field_time));
         };
     }
-    // Infection: woken grains wake the dormant ones glued to them.
     if (recipe.infection > 0.0F) {
         const float chance = std::min(1.0F, recipe.infection * inputs.seconds);
         std::vector<std::uint32_t> catching;
         for (std::size_t k = 0; k < grains.links.size(); ++k) {
             const GrainLink& link = grains.links[k];
-            // Through glue, or where torn glue's grains still lie near each other.
             if (link.broken &&
                 length(grains.position[link.a] - grains.position[link.b]) > link.rest * 1.5F) {
                 continue;
@@ -869,7 +835,6 @@ void run(World& world, double tick_seconds) {
     for (const auto [entity, body] : ecs.view<const Grains2D>().each()) {
         bodies2.push_back(entity);
     }
-    // The particle colliders 3D grains collide with this tick.
     GrainsContacts contacts;
     if (store.contacts && !bodies3.empty()) {
         contacts = store.contacts(world);
@@ -883,11 +848,10 @@ void run(World& world, double tick_seconds) {
         live.emplace(world.id_of(entity));
         run_body(world, store, entity, true, tick_seconds, tree3, tree2, {});
     }
-    // Bodies that went take their grains with them.
     std::erase_if(store.bodies, [&](const auto& entry) { return !live.contains(entry.first); });
 }
 
-} // namespace
+}
 
 bool is_grains_path(std::string_view path) {
     return path.ends_with(kGrainsSuffix);
@@ -1011,7 +975,6 @@ Result<std::shared_ptr<const GrainsRecipe>> load_grains(const World& world, std:
         }
         return make_error(ErrorCode::PlatformFailure, "the world has no files to read grains from");
     };
-    // The chain of files, each over the one it extends.
     std::vector<std::pair<std::string, json::Value>> chain;
     std::string key;
     std::string file(path);
@@ -1147,8 +1110,6 @@ std::size_t Grains::count(GrainPhase phase_of) const {
 
 namespace {
 
-// Packs grains by the recipe over the box from low to high in place's space, where inside says,
-// giving each the texture coordinates uv_at says (none when empty).
 void fill_lattice(const GrainsRecipe& recipe, Grains& grains, Vec3f low, Vec3f high,
                   const std::function<bool(Vec3f)>& inside, const Affine3D& place,
                   std::uint32_t seed, const std::function<Vec2f(Vec3f)>& uv_at = {}) {
@@ -1156,7 +1117,6 @@ void fill_lattice(const GrainsRecipe& recipe, Grains& grains, Vec3f low, Vec3f h
     const float spacing = 2.0F * recipe.radius;
     const std::size_t limit = std::min(recipe.max_grains, kMaxGrains);
     const Vec3f size = high - low;
-    // Hex rows sit closer: sqrt(3)/2 of a spacing apart.
     const float row = recipe.hex ? spacing * 0.8660254F : spacing;
     const auto count = [](float extent, float step) {
         return extent > 0.0F ? static_cast<int>(std::floor(extent / step)) : 0;
@@ -1175,7 +1135,6 @@ void fill_lattice(const GrainsRecipe& recipe, Grains& grains, Vec3f low, Vec3f h
                 if (local.x + recipe.radius > high.x + 1e-6F || !inside(local)) {
                     continue;
                 }
-                // A hundredth of a spacing's jitter, so stacks aren't balanced on a pin.
                 const auto index = static_cast<std::uint32_t>(grains.size());
                 const std::uint32_t h = seed ^ (index * 0x27D4EB2FU);
                 const float jitter = spacing * 0.01F;
@@ -1194,8 +1153,6 @@ void fill_lattice(const GrainsRecipe& recipe, Grains& grains, Vec3f low, Vec3f h
     grains.glue(recipe.glue_reach * spacing * 1.05F, flat);
 }
 
-// The x of each place a line along x at (y, z) crosses a triangle, nearest first. The line is
-// nudged by a hair so it never runs exactly along an edge.
 std::vector<float> crossings(const GrainsVolume& volume, float y, float z) {
     std::vector<float> out;
     y += 1.37e-5F;
@@ -1204,7 +1161,6 @@ std::vector<float> crossings(const GrainsVolume& volume, float y, float z) {
         const Vec3f a = volume.positions[volume.indices[t]];
         const Vec3f b = volume.positions[volume.indices[t + 1]];
         const Vec3f c = volume.positions[volume.indices[t + 2]];
-        // Barycentric coordinates of (y, z) in the triangle seen down x.
         const float d = ((b.y - a.y) * (c.z - a.z)) - ((c.y - a.y) * (b.z - a.z));
         if (std::abs(d) < 1e-12F) {
             continue;
@@ -1220,7 +1176,6 @@ std::vector<float> crossings(const GrainsVolume& volume, float y, float z) {
     return out;
 }
 
-// The point of triangle abc nearest p, as weights of a, b and c.
 std::array<float, 3> nearest_on_triangle(Vec3f p, Vec3f a, Vec3f b, Vec3f c) {
     const Vec3f ab = b - a;
     const Vec3f ac = c - a;
@@ -1263,8 +1218,6 @@ std::array<float, 3> nearest_on_triangle(Vec3f p, Vec3f a, Vec3f b, Vec3f c) {
     return {1.0F - v - w, v, w};
 }
 
-// Finds a mesh's triangles near a point: each triangle listed in the cells of a grid its box
-// touches.
 class TriangleGrid {
 public:
     TriangleGrid(const GrainsVolume& volume, Vec3f low, Vec3f high, float cell)
@@ -1277,7 +1230,6 @@ public:
                        static_cast<std::size_t>(n_[2])) +
                           1,
                       0);
-        // Two passes: count, then place.
         for (int pass = 0; pass < 2; ++pass) {
             std::vector<std::uint32_t> next;
             if (pass == 1) {
@@ -1313,8 +1265,6 @@ public:
         }
     }
 
-    // The texture coordinates of the surface point nearest p: the triangles in p's cell and the
-    // rings of cells round it, out until a ring past the first that holds any.
     [[nodiscard]] Vec2f uv_near(Vec3f p) const {
         const std::array<int, 3> middle = at(p);
         float best = 3.0e38F;
@@ -1382,7 +1332,7 @@ private:
     std::vector<std::uint32_t> triangles_;
 };
 
-} // namespace
+}
 
 void fill_grains(const GrainsRecipe& recipe, Grains& grains, GrainsShape shape, Vec3f size,
                  const Affine3D& place, std::uint32_t seed) {
@@ -1408,7 +1358,6 @@ void fill_grains_volume(const GrainsRecipe& recipe, Grains& grains, const Grains
         high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
     }
     if (recipe.flat) {
-        // An outline: even-odd along x.
         const std::vector<Vec3f>& outline = volume.positions;
         fill_lattice(
             recipe, grains, {low.x, low.y, 0.0F}, {high.x, high.y, 0.0F},
@@ -1428,7 +1377,6 @@ void fill_grains_volume(const GrainsRecipe& recipe, Grains& grains, const Grains
             place, seed);
         return;
     }
-    // Each row's crossings, worked out once for its grains.
     float row_y = 3.0e38F;
     float row_z = 3.0e38F;
     std::vector<float> row;
@@ -1474,7 +1422,6 @@ void set_grains_solver(World& world, GrainsSolver solver) {
 
 float grain_mass(const GrainsRecipe& recipe) {
     const float spacing = 2.0F * recipe.radius;
-    // 2D is in pixels at 100 a meter, a meter deep.
     return recipe.flat ? recipe.density * spacing * spacing * 0.0001F
                        : recipe.density * spacing * spacing * spacing;
 }
@@ -1493,7 +1440,6 @@ GrainsStepReport step_grains(const GrainsRecipe& recipe, Grains& grains,
     for (int s = 0; s < steps; ++s) {
         substep(recipe, grains, inputs, dt, report);
     }
-    // A grain that went wrong goes back to its place.
     for (std::size_t i = 0; i < grains.size(); ++i) {
         const Vec3f p = grains.position[i];
         if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) {
@@ -1565,7 +1511,6 @@ void grain_draw_points(const GrainsRecipe& recipe, const Grains& grains,
     points.clear();
     const int upres = std::clamp(recipe.upres, 1, 8);
     const auto n = static_cast<float>(upres);
-    // A touch wider than the grain so a packed body reads as solid.
     const float width = recipe.radius * 2.3F;
     const float size = width / (recipe.flat ? std::sqrt(n) : std::cbrt(n));
     points.reserve(grains.size() * static_cast<std::size_t>(upres));
@@ -1577,7 +1522,6 @@ void grain_draw_points(const GrainsRecipe& recipe, const Grains& grains,
         if (upres == 1) {
             continue;
         }
-        // The links still holding, to grains not pulled far away.
         std::array<std::uint32_t, 32> near{};
         std::size_t count = 0;
         if (indexed) {
@@ -1599,14 +1543,11 @@ void grain_draw_points(const GrainsRecipe& recipe, const Grains& grains,
                               recipe.flat ? 0.0F : (unit(h ^ 3U) - 0.5F) * recipe.radius * 0.3F};
             Vec3f at;
             if (count > 0) {
-                // Toward a glued neighbor, no farther than a third of the way: the neighbor
-                // fills its own side.
                 const auto which = static_cast<std::size_t>(c - 1);
-                const std::size_t pass = which / count; // the second time round, half as far
+                const std::size_t pass = which / count;
                 const float t = 0.35F / static_cast<float>(pass + 1);
                 at = p + ((grains.position[near[which % count]] - p) * t) + shake;
             } else {
-                // A loose grain's points lie round it.
                 Vec3f out{unit(h ^ 4U) - 0.5F, unit(h ^ 5U) - 0.5F,
                           recipe.flat ? 0.0F : unit(h ^ 6U) - 0.5F};
                 const float len = std::sqrt(dot(out, out));
@@ -1631,7 +1572,6 @@ void grain_strands(const GrainsRecipe& recipe, const Grains& grains,
                             grains.phase[link.b] == GrainPhase::Dormant)) {
             continue;
         }
-        // Stretched past its rest and its grains apart.
         const Vec3f d = grains.position[link.b] - grains.position[link.a];
         const float reach = std::max(touching, link.rest * 1.1F);
         if (dot(d, d) <= reach * reach) {
@@ -1730,4 +1670,4 @@ void install_grains(World& world) {
                       .priority = 958});
 }
 
-} // namespace slash::world
+}

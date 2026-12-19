@@ -143,7 +143,7 @@ bool is_2d_shape(std::string_view shape) {
     return shape == "circle" || shape == "rectangle" || shape == "capsule";
 }
 
-} // namespace
+}
 
 bool is_foliage_path(std::string_view path) {
     return path.ends_with(kFoliageSuffix);
@@ -250,7 +250,6 @@ Result<FoliageType> parse_foliage(const json::Value& doc) {
         if (const json::Value* offset = collision->find("offset"); offset != nullptr) {
             shape.offset = vec3(*offset, 0.0F);
         } else {
-            // Standing on the ground: up is +y in 3D and -y (up the screen) in 2D.
             float up = 0.0F;
             if (shape.shape == "capsule" || shape.shape == "cylinder") {
                 up = shape.height * 0.5F;
@@ -273,4 +272,4 @@ Result<FoliageType> parse_foliage(const json::Value& doc) {
     return type;
 }
 
-} // namespace slash::world
+}

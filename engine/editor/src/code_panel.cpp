@@ -1,5 +1,3 @@
-// The code panel: the game's C++, saved with code.write, checked with build.check and swapped
-// into the running world with gameplay.build.
 #include "colors.hpp"
 
 #include "slash/editor/editor.hpp"
@@ -12,7 +10,6 @@
 namespace slash::editor {
 namespace {
 
-// Problems the panel lists under the text; the gutter marks them all.
 constexpr std::size_t kListedProblems = 4;
 
 constexpr Vec4 kWarningMark{1.0F, 0.8F, 0.35F, 1.0F};
@@ -23,7 +20,7 @@ std::string at_line(const CodeProblem& problem) {
            problem.message;
 }
 
-} // namespace
+}
 
 const std::string& Editor::code_text() const {
     return world_.ecs().get<world::TextArea>(world_.find("code_text")).text;
@@ -40,7 +37,6 @@ void Editor::set_code_text(std::string text) {
 void Editor::show_code(bool shown) {
     code_shown_ = shown;
     if (shown) {
-        // The files as they are now.
         code_revision_ = ~std::uint64_t{0};
     }
     sync_code();
@@ -79,7 +75,6 @@ Result<void> Editor::save_code() {
     }
     json::Value params;
     params["path"] = code_path_;
-    // An agent may have changed the file since it was opened: say so once before writing over it.
     if (code_conflict_ != code_path_) {
         const command::Reply read = session_->call("code.read", params);
         const std::string on_disk =
@@ -153,7 +148,6 @@ void Editor::check_code() {
         sync_code();
         return;
     }
-    // It compiles: swap it into the world as it runs.
     if (session_->commands().find("gameplay.build") == nullptr) {
         code_status_ = "Compiles";
         sync_code();
@@ -179,7 +173,6 @@ void Editor::sync_code() {
         return;
     }
 
-    // Each change to the world may have been to the code: an agent's or a prompt's code.edit.
     const std::uint64_t revision = session_->revision();
     if (revision != code_revision_) {
         code_revision_ = revision;
@@ -206,7 +199,6 @@ void Editor::sync_code() {
             drop_from("code_file_", code_files_.size());
             set_children(world_.find("code_files"), rows);
         }
-        // The open file changed under a panel with nothing unsaved: show it as it is now.
         if (!code_path_.empty() && !code_dirty()) {
             json::Value params;
             params["path"] = code_path_;
@@ -229,7 +221,6 @@ void Editor::sync_code() {
     ecs.get<world::Label>(world_.find("code_title")).text = std::move(title);
     ecs.get<world::Button>(world_.find("code_save")).disabled = code_path_.empty();
 
-    // The problems in the open file in the gutter, and the first few under the text.
     world::TextEditGutter marks{
         .name = "problems", .type = "string", .width = 16, .draw = true, .lines = {}};
     std::string listed;
@@ -259,4 +250,4 @@ void Editor::sync_code() {
     ecs.get<world::Label>(world_.find("code_problems")).text = std::move(listed);
 }
 
-} // namespace slash::editor
+}

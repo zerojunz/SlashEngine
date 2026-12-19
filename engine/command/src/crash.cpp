@@ -1,8 +1,3 @@
-// crash.analyze: groups the crash reports games write (slash/platform/crash.hpp) by their cause,
-// the reason and the top of the stack, and names the likely cause in the game's code: the first
-// frame whose function the game's sources (project.json's gameplay.sources) define, found by
-// reading them (outline_cpp), or the file and line a symbolizer reads from the build's debug
-// information.
 #include "slash/command/crash.hpp"
 
 #include "params.hpp"
@@ -40,24 +35,20 @@
 namespace slash::command {
 namespace {
 
-constexpr std::size_t kGroupFrames = 3; // frames that decide a group, after the reason
-constexpr std::size_t kShownFrames = 8; // frames each group lists
-constexpr std::size_t kShownLog = 5;    // log lines each group lists, from its newest report
-constexpr std::size_t kShownFiles = 5;  // report files each group names
+constexpr std::size_t kGroupFrames = 3;
+constexpr std::size_t kShownFrames = 8;
+constexpr std::size_t kShownLog = 5;
+constexpr std::size_t kShownFiles = 5;
 constexpr std::int64_t kDefaultLimit = 10;
 
-// A file's name without its folders.
 std::string_view base_name(std::string_view path) {
     const std::size_t slash = path.find_last_of("/\\");
     return slash == std::string_view::npos ? path : path.substr(slash + 1);
 }
 
-// The qualified name in a mangled one, without its parameters: "_ZN4cave3Bat6updateEf" is
-// "cave::Bat::update". For a C++ library that can't demangle (MSVC's, reading a report from
-// another platform); nested names and plain ones only, else "".
 std::string qualified_name(std::string_view symbol) {
     while (symbol.starts_with("__Z")) {
-        symbol.remove_prefix(1); // Apple's extra underscore
+        symbol.remove_prefix(1);
     }
     if (!symbol.starts_with("_Z")) {
         return {};
@@ -68,7 +59,7 @@ std::string qualified_name(std::string_view symbol) {
         symbol.remove_prefix(1);
         while (!symbol.empty() &&
                (symbol.front() == 'K' || symbol.front() == 'V' || symbol.front() == 'r')) {
-            symbol.remove_prefix(1); // a member function's const, volatile, restrict
+            symbol.remove_prefix(1);
         }
     }
     std::string out;
@@ -96,8 +87,6 @@ std::string qualified_name(std::string_view symbol) {
     return out;
 }
 
-// A C++ symbol as written in source; mangled names are demangled where the C++ library can,
-// else named without their parameters.
 std::string demangle(const std::string& symbol) {
 #if defined(SLASH_HAS_CXXABI)
     int status = 0;
@@ -113,7 +102,6 @@ std::string demangle(const std::string& symbol) {
     return name.empty() ? symbol : name;
 }
 
-// Without template arguments: "a::B<int>::f" is "a::B::f".
 std::string without_templates(std::string_view text) {
     std::string out;
     int depth = 0;
@@ -129,9 +117,6 @@ std::string without_templates(std::string_view text) {
     return out;
 }
 
-// The function a demangled name is in, qualified, without parameters, return type or template
-// arguments: "void game::Enemy<int>::update(float) const" is "game::Enemy::update", and a
-// lambda's is the function it is written in.
 std::string function_name(std::string_view demangled) {
     std::string text(demangled);
     constexpr std::string_view kAnonymous = "(anonymous namespace)::";
@@ -149,15 +134,12 @@ std::string function_name(std::string_view demangled) {
     return text;
 }
 
-// One function the game's sources define.
 struct Definition {
-    std::string qualified; // "game::Enemy::update"
+    std::string qualified;
     std::string file;
     int line = 0;
 };
 
-// Whether a function named qualified (from a stack) is this definition: the same name, or one
-// is the other with namespaces in front.
 bool same_function(std::string_view qualified, std::string_view defined) {
     if (qualified.empty() || defined.empty()) {
         return false;
@@ -177,7 +159,6 @@ bool source_file(std::string_view path) {
                                [&](std::string_view suffix) { return path.ends_with(suffix); });
 }
 
-// Every function the game's sources define.
 std::vector<Definition> game_functions(Session& session, std::vector<std::string>& files) {
     std::vector<Definition> out;
     auto project = session.read_project_file("project.json");
@@ -239,12 +220,11 @@ std::vector<Definition> game_functions(Session& session, std::vector<std::string
     return out;
 }
 
-// One frame of a report.
 struct Frame {
-    std::string module; // the file's name, without folders
+    std::string module;
     std::uint64_t offset = 0;
-    std::string function; // demangled, or what the symbolizer named
-    std::string source;   // "src/enemy.cpp:42" from debug information, or ""
+    std::string function;
+    std::string source;
 };
 
 struct Report {
@@ -301,9 +281,6 @@ std::optional<Report> read_report(const std::string& name, const std::string& te
     return report;
 }
 
-// Where a binary expects to be loaded: the lowest address its code is linked at, which a report's
-// offsets (from where the module was loaded) are added to. ELF, 64-bit Mach-O and PE files; 0
-// for others.
 std::uint64_t link_base(const std::string& path) {
     std::ifstream file(path, std::ios::binary);
     if (!file) {
@@ -319,7 +296,7 @@ std::uint64_t link_base(const std::string& path) {
         std::uint64_t value = 0;
         for (std::size_t i = 0; i < bytes; ++i) {
             value |= static_cast<std::uint64_t>(static_cast<unsigned char>(head[at + i]))
-                     << (8 * i); // little-endian
+                     << (8 * i);
         }
         return value;
     };
@@ -332,13 +309,13 @@ std::uint64_t link_base(const std::string& path) {
         std::uint64_t lowest = ~std::uint64_t{0};
         for (std::uint64_t i = 0; i < phnum; ++i) {
             const std::size_t at = phoff + (i * phentsize);
-            if (read(at, 4) == 1) { // PT_LOAD
+            if (read(at, 4) == 1) {
                 lowest = std::min(lowest, wide ? read(at + 16, 8) : read(at + 8, 4));
             }
         }
         return lowest == ~std::uint64_t{0} ? 0 : lowest & ~std::uint64_t{0xfff};
     }
-    if (read(0, 4) == 0xfeedfacf) { // 64-bit Mach-O: __TEXT's address
+    if (read(0, 4) == 0xfeedfacf) {
         const std::uint64_t commands = read(16, 4);
         std::size_t at = 32;
         for (std::uint64_t i = 0; i < commands && at + 8 <= head.size(); ++i) {
@@ -354,7 +331,7 @@ std::uint64_t link_base(const std::string& path) {
         }
         return 0;
     }
-    if (head.size() >= 64 && head[0] == 'M' && head[1] == 'Z') { // PE: the image base
+    if (head.size() >= 64 && head[0] == 'M' && head[1] == 'Z') {
         const std::uint64_t pe = read(0x3c, 4);
         if (read(pe, 4) == 0x4550) {
             const std::uint64_t optional = pe + 24;
@@ -372,7 +349,6 @@ std::string hex(std::uint64_t value) {
     return {text.data(), static_cast<std::size_t>(std::max(n, 0))};
 }
 
-// A path the symbolizer printed, as a project path where it is one of the game's sources.
 std::string project_path(std::string_view printed, const std::vector<std::string>& sources) {
     std::string path(printed);
     std::ranges::replace(path, '\\', '/');
@@ -385,8 +361,6 @@ std::string project_path(std::string_view printed, const std::vector<std::string
     return path;
 }
 
-// Names the frames in binary (a project path) with a symbolizer that reads its debug information:
-// llvm-symbolizer, else llvm-addr2line or addr2line. Returns which ran, or an error.
 Result<std::string> symbolize(Session& session, std::string_view binary,
                               std::vector<Report>& reports,
                               const std::vector<std::string>& sources) {
@@ -490,8 +464,6 @@ std::string group_key(const Report& report) {
     return key;
 }
 
-// The cause in the game's code: the first frame the symbolizer placed in one of the game's
-// sources, else the first whose function the sources define.
 json::Value cause(const Report& report, const std::vector<Definition>& definitions,
                   const std::vector<std::string>& sources) {
     for (std::size_t i = 0; i < report.frames.size(); ++i) {
@@ -571,7 +543,6 @@ Reply crash_analyze(Session& session, const json::Value& params) {
     }
     std::vector<Report> reports;
     json::Array unreadable;
-    // No folder yet means no crashes yet.
     if (auto names = platform::list_files(full.value(), [](std::string_view) { return false; });
         names) {
         for (const std::string& name : names.value()) {
@@ -613,7 +584,6 @@ Reply crash_analyze(Session& session, const json::Value& params) {
     for (const auto& [key, group] : groups) {
         ordered.push_back(&group);
     }
-    // Most reports first; among equals, the most recent.
     const auto newest = [](const Group& group) {
         std::string time;
         for (const Report* report : group.reports) {
@@ -695,7 +665,7 @@ Reply crash_analyze(Session& session, const json::Value& params) {
     return Reply::success(std::move(out));
 }
 
-} // namespace
+}
 
 void register_crash_commands(Registry& registry) {
     using enum Capability;
@@ -727,4 +697,4 @@ void register_crash_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

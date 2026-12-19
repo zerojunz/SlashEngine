@@ -25,7 +25,6 @@ namespace {
 
 using world::GpuEmitter2D;
 
-// A new number for each emitter made, in any world.
 std::uint64_t next_serial() {
     static std::atomic<std::uint64_t> serial{0};
     return ++serial;
@@ -41,7 +40,6 @@ std::array<float, 6> matrix_of(const world::Transform2D& transform) {
     return matrix_of(world::affine(transform));
 }
 
-// The shapes an emitter's particles collide with in a step, and how they are measured there.
 struct Collision {
     std::vector<render::ParticleShape> shapes;
     std::array<float, 6> to_shapes{1.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F};
@@ -49,23 +47,20 @@ struct Collision {
     float size = 1.0F;
 };
 
-// One GpuEmitter2D's state: its emission cycle and particles storage, and the steps kept.
 struct Emitter {
     std::uint64_t serial = next_serial();
-    // The node, and what the component said when last seen.
     bool seen = false;
     bool emitting = false;
     bool one_shot = false;
     std::uint32_t amount = 1;
-    std::uint32_t trail = 1;    // particles a trail, 1 for none
-    std::uint32_t restarts = 0; // one_shot restarts, which vary the seed
+    std::uint32_t trail = 1;
+    std::uint32_t restarts = 0;
     Vec2 previous_position;
     bool active = false;
     bool canceled = false;
     double time = 0.0;
     double emission_time = 0.0;
     double active_time = 0.0;
-    // The storage.
     bool storage_emitting = false;
     bool inactive = true;
     bool clear = true;
@@ -74,22 +69,14 @@ struct Emitter {
     float remainder = 0.0F;
     double phase = 0.0;
     std::uint32_t cycle = 0;
-    // Seconds since the storage started over, back to 0 every hour: the steps' time.
     double particle_time = 0.0;
-    // The steps kept are steps[start] on, the first of them step number first.
     std::vector<render::ParticleStep> steps;
     std::size_t start = 0;
     std::uint64_t first = 0;
-    // The particle lifetimes the steps kept after steps[start] cover.
     double covered = 0.0;
-    // The shapes the steps kept collide with, and the last set added: where it starts and its
-    // size. Steps name sets in the order they were added, so the first kept that names one
-    // names the first still needed.
     std::vector<render::ParticleShape> shapes;
     std::size_t last_shapes = 0;
     std::size_t last_count = 0;
-    // The chain of sub-emitters it steps in, by its emitters' keys and amounts ("" on its own),
-    // the root's key, its place there and, for the root, the chain's entities when last stepped.
     std::string chain;
     std::string root;
     std::uint32_t link = 0;
@@ -116,7 +103,6 @@ struct Emitter {
         covered = 0.0;
     }
 
-    // Where a set of shapes is in shapes: the last set added, again, while they are the same.
     std::uint32_t add_shapes(const std::vector<render::ParticleShape>& set) {
         if (last_count != set.size() || last_shapes + last_count > shapes.size() ||
             !std::equal(set.begin(), set.end(),
@@ -128,7 +114,6 @@ struct Emitter {
         return static_cast<std::uint32_t>(last_shapes);
     }
 
-    // Drops the shapes no step kept names.
     void drop_unused_shapes() {
         std::size_t used = shapes.size();
         for (const render::ParticleStep& step : kept()) {
@@ -152,12 +137,7 @@ struct Emitter {
         }
     }
 
-    // Keeps a step and as many before it as can still have made a live particle: a particle
-    // lives at most a lifetime, so a step more than a lifetime of steps before the last made
-    // none that live (with a hundredth to spare for rounding). A trail's copies live as long,
-    // up to trail_steps - 1 steps behind it, so with trails those steps come on top.
     void keep(const render::ParticleStep& step) {
-        // A step that moves nothing changes nothing.
         if (step.delta <= 0.0F && !step.clear) {
             return;
         }
@@ -185,7 +165,6 @@ struct Emitter {
         compact();
     }
 
-    // Lets go of the room the steps dropped took.
     void compact() {
         if (start > 64 && start * 2 > steps.size()) {
             steps.erase(steps.begin(), steps.begin() + static_cast<std::ptrdiff_t>(start));
@@ -195,14 +174,6 @@ struct Emitter {
     }
 };
 
-// Keeps a step of each emitter in a chain of sub-emitters, the root's first, and as many before
-// them as can still matter. A sub-emitter's live particles started within its lifetime, and
-// it takes particles in turn through its slots from where its emission cycle started, so its
-// steps go back two of its lifetimes (with a hundredth to spare), to the start of the cycle
-// before; the system before it must be right from there, and so on to the root, which goes
-// back one lifetime as an emitter on its own does. A link with trails also goes back that far
-// from trail_steps - 1 steps before the newest, for its copies. The emitters keep as many
-// steps each.
 void keep_chain(std::span<Emitter* const> links, std::span<const render::ParticleStep> steps) {
     const Emitter& root = *links.front();
     if (steps.front().delta <= 0.0F && !steps.front().clear) {
@@ -214,8 +185,6 @@ void keep_chain(std::span<Emitter* const> links, std::span<const render::Particl
         }
         links[k]->steps.push_back(steps[k]);
     }
-    // Where a link's steps, walked back from before step from, cover need of its lifetimes:
-    // that step, or root.start if they don't.
     bool met = true;
     const auto walk = [&](std::size_t link, std::size_t from, double need) {
         double covered = 0.0;
@@ -230,7 +199,6 @@ void keep_chain(std::span<Emitter* const> links, std::span<const render::Particl
         met = false;
         return from;
     };
-    // From the last link back to the root, each from where the one after it must be right.
     std::size_t from = root.steps.size();
     for (std::size_t link = links.size(); link-- > 0;) {
         const double need = link == 0 ? 1.01 : 2.02;
@@ -239,7 +207,6 @@ void keep_chain(std::span<Emitter* const> links, std::span<const render::Particl
         from = std::min(walk(link, from, need),
                         lag > 0 ? walk(link, root.steps.size() - lag, need) : from);
     }
-    // One step more, as an emitter on its own keeps, since the first step kept clears.
     std::size_t keep_from = met && from > root.start ? from - 1 : root.start;
     keep_from =
         std::max(keep_from, root.steps.size() - std::min(root.steps.size(), kMaxParticleSteps));
@@ -256,7 +223,6 @@ std::uint32_t amount_of(const GpuEmitter2D& settings) {
         std::clamp(settings.amount, 1, static_cast<int>(render::kMaxParticles)));
 }
 
-// The particles of each trail: the particle and a copy for each section, or 1 for none.
 std::uint32_t trail_of(const GpuEmitter2D& settings) {
     if (!settings.trail_enabled) {
         return 1;
@@ -266,13 +232,11 @@ std::uint32_t trail_of(const GpuEmitter2D& settings) {
         1);
 }
 
-// The steps a second an emitter takes, 0 for one a tick: fixed_fps, or 60 for trails.
 int fixed_fps_of(const GpuEmitter2D& settings) {
     const int fixed_fps = std::clamp(settings.fixed_rate, 0, 1000);
     return fixed_fps == 0 && settings.trail_enabled ? 60 : fixed_fps;
 }
 
-// The steps a trail spans: the trail lifetime times its fixed rate, rounded down.
 std::uint32_t trail_steps_of(const GpuEmitter2D& settings) {
     if (!settings.trail_enabled) {
         return 1;
@@ -287,7 +251,6 @@ double lifetime_of(const GpuEmitter2D& settings) {
     return std::max(static_cast<double>(settings.lifetime), 0.001);
 }
 
-// GPUParticles2D::set_emitting.
 void set_emitting(Emitter& e, const GpuEmitter2D& settings, bool emitting, bool first) {
     if (emitting && emitting != e.emitting && !settings.use_fixed_seed && settings.one_shot &&
         !first) {
@@ -295,17 +258,12 @@ void set_emitting(Emitter& e, const GpuEmitter2D& settings, bool emitting, bool 
     }
     if (emitting && settings.one_shot) {
         if (!e.active && !e.emitting) {
-            // The last cycle ended.
             e.active = true;
             e.time = 0.0;
             e.canceled = false;
             e.emission_time = lifetime_of(settings);
             e.active_time = lifetime_of(settings) *
                             (2.0 - std::clamp(static_cast<double>(settings.burst), 0.0, 1.0));
-            // This would start a new cycle once the last one's particles are gone, but the storage
-            // carries on with its phase until it has been idle 1.2 lifetimes, so a burst set off
-            // from "finished" may emit nothing there. The storage starts over here, so it always
-            // does.
             e.restart = !first;
         } else {
             e.canceled = true;
@@ -315,8 +273,6 @@ void set_emitting(Emitter& e, const GpuEmitter2D& settings, bool emitting, bool 
     e.storage_emitting = emitting;
 }
 
-// A sub-emitter in a chain, stepped with its root (Stepper): what it emits only its parent's
-// particles start, so its own emitting, one_shot, fixed_fps and preprocess go unused.
 struct SubLink {
     Emitter* emitter = nullptr;
     const GpuEmitter2D* settings = nullptr;
@@ -326,17 +282,12 @@ struct SubLink {
     std::optional<Collision> collision;
 };
 
-// The seconds an emitter's particles may live after it stops: 1.2 lifetimes, as the storage waits,
-// and its trails' copies run on behind them. Drawing stops then, cutting off longer trails; here
-// they run out.
 double idle_of(const GpuEmitter2D& settings) {
     return (lifetime_of(settings) * 1.2) +
            (settings.trail_enabled ? static_cast<double>(std::max(settings.trail_lifetime, 0.0F))
                                    : 0.0);
 }
 
-// How long an emitter stays active once it stops emitting, in its own seconds: until its last
-// particles have had time to die, and those its sub-emitters started from them.
 double idle_limit(const GpuEmitter2D& settings, std::span<const SubLink> subs) {
     double limit = idle_of(settings);
     for (const SubLink& sub : subs) {
@@ -350,7 +301,6 @@ double idle_limit(const GpuEmitter2D& settings, std::span<const SubLink> subs) {
     return limit;
 }
 
-// The step's emission shape settings from an emitter's.
 void fill_settings(render::ParticleStep& step, const GpuEmitter2D& settings) {
     step.explosiveness = std::clamp(settings.burst, 0.0F, 1.0F);
     step.randomness = std::clamp(settings.randomness, 0.0F, 1.0F);
@@ -359,7 +309,6 @@ void fill_settings(render::ParticleStep& step, const GpuEmitter2D& settings) {
     step.fractional_delta = settings.smooth_emission;
 }
 
-// The shapes the step's particles collide with, if there are any.
 void fill_collision(render::ParticleStep& step, Emitter& e, const Collision* collision) {
     if (collision != nullptr && !collision->shapes.empty()) {
         step.shape_first = e.add_shapes(collision->shapes);
@@ -377,7 +326,6 @@ public:
         : s_(settings), transform_(transform), velocity_(velocity), seed_(seed),
           collision_(collision), subs_(subs), idle_(idle_limit(settings, subs)) {}
 
-    // ParticlesStorage::_particles_process.
     void process(Emitter& e, double delta) const {
         const double new_phase = std::fmod(e.phase + (delta / lifetime_of(s_)), 1.0);
         if (e.clear) {
@@ -424,8 +372,6 @@ public:
         keep_chain({links.data(), subs_.size() + 1}, {steps.data(), subs_.size() + 1});
     }
 
-    // A sub-emitter's step for its root's step of delta: as many of its own seconds as its
-    // speed_scale makes them, emitting nothing of its own.
     [[nodiscard]] render::ParticleStep sub_step(SubLink& sub, double delta, bool clear) const {
         const GpuEmitter2D& settings = *sub.settings;
         Emitter& e = *sub.emitter;
@@ -459,7 +405,6 @@ public:
         step.cycle = e.cycle;
         step.seed = sub.seed;
         fill_settings(step, settings);
-        // A sub-emitter steps as its root does, so its trail spans its own seconds' worth.
         step.trail_steps = 1;
         if (settings.trail_enabled && own > 0.0) {
             step.trail_steps = static_cast<std::uint32_t>(
@@ -471,7 +416,6 @@ public:
         return step;
     }
 
-    // ParticlesStorage::update_particles, for a tick of seconds.
     void update(Emitter& e, double seconds) const {
         if (e.restart) {
             e.phase = 0.0;
@@ -484,7 +428,6 @@ public:
         }
         if (e.storage_emitting) {
             if (e.inactive) {
-                // Starts again from scratch.
                 e.phase = 0.0;
                 e.clear = true;
             }
@@ -509,7 +452,6 @@ public:
         const float time_scale = std::max(s_.speed_scale, 0.0F);
         if (fixed_fps > 0) {
             const float frame_time = 1.0F / static_cast<float>(fixed_fps);
-            // Fewer than 10 ticks a second runs slower rather than stall.
             const float delta = std::clamp(static_cast<float>(seconds), 0.0F, 0.1F);
             float todo = e.remainder + (delta * time_scale);
             while (todo >= frame_time || e.clear) {
@@ -539,15 +481,12 @@ private:
     double idle_;
 };
 
-// One tick of an emitter: the node's part, which may set the component's emitting, then the
-// storage's. Returns whether a one_shot finished.
 bool tick(Emitter& e, GpuEmitter2D& settings, const world::Transform2D& transform,
           std::string_view id, double seconds, const Collision* collision = nullptr,
           std::span<SubLink> subs = {}) {
     const std::uint32_t amount = amount_of(settings);
     const std::uint32_t trail = trail_of(settings);
     if (!e.seen) {
-        // As a node made with these properties: emitting set last.
         e.seen = true;
         e.amount = amount;
         e.trail = trail;
@@ -556,7 +495,6 @@ bool tick(Emitter& e, GpuEmitter2D& settings, const world::Transform2D& transfor
         set_emitting(e, settings, settings.emitting, true);
     } else {
         if (amount != e.amount || trail != e.trail) {
-            // ParticlesStorage::particles_set_amount, or new trails: the particles go.
             e.amount = amount;
             e.trail = trail;
             e.drop_all();
@@ -564,7 +502,6 @@ bool tick(Emitter& e, GpuEmitter2D& settings, const world::Transform2D& transfor
             e.clear = true;
         }
         if (settings.one_shot != e.one_shot) {
-            // GPUParticles2D::set_one_shot.
             e.one_shot = settings.one_shot;
             if (e.emitting && !settings.one_shot) {
                 e.restart = true;
@@ -574,7 +511,6 @@ bool tick(Emitter& e, GpuEmitter2D& settings, const world::Transform2D& transfor
             set_emitting(e, settings, settings.emitting, false);
         }
     }
-    // NOTIFICATION_INTERNAL_PROCESS.
     bool finished = false;
     if (settings.one_shot) {
         e.time += seconds;
@@ -588,7 +524,6 @@ bool tick(Emitter& e, GpuEmitter2D& settings, const world::Transform2D& transfor
         }
     }
     settings.emitting = e.emitting;
-    // NOTIFICATION_INTERNAL_PHYSICS_PROCESS.
     Vec2 velocity;
     if (seconds > 0.0) {
         const auto per_second = static_cast<float>(1.0 / seconds);
@@ -601,23 +536,16 @@ bool tick(Emitter& e, GpuEmitter2D& settings, const world::Transform2D& transfor
     return finished;
 }
 
-// What an entity's emitter is kept under: its ID, which outlives the entity handles that
-// restoring a copy of the world (a failed command, a dry run, undo) hands out anew.
 std::string key_of(const world::World& world, entt::entity entity) {
     const std::string_view id = world.id_of(entity);
     return id.empty() ? "#" + std::to_string(entt::to_integral(entity)) : std::string(id);
 }
 
-// What GPU particles collide with, as the viewport draws its signed distance field: the outlines of
-// Occluder2Ds with sdf_collision and of tile occluders in occlusion layers with it, in visible
-// canvases, each in the world canvas's coordinates with its bounds. Gathered the first time an
-// emitter that collides asks, once a tick.
 class Colliders {
 public:
     Colliders(const world::World& world, const world::Tree2D& tree, asset::Assets* assets)
         : world_(world), tree_(tree), assets_(assets) {}
 
-    // What an emitter collides with this tick, if its process material collides.
     [[nodiscard]] std::optional<Collision> of(entt::entity entity, const GpuEmitter2D& settings,
                                               const world::Transform2D& global) {
         if (assets_ == nullptr || settings.particle_rules.empty()) {
@@ -632,8 +560,6 @@ public:
         if (shapes_.empty()) {
             return std::nullopt;
         }
-        // Particles go to the shapes through their canvas, and through the emitter when they
-        // move with it.
         const std::size_t canvas = canvases_->of(entity);
         world::Affine2D to = to_world_[canvas];
         if (settings.local_space) {
@@ -648,14 +574,12 @@ public:
         out.to_shapes = matrix_of(to);
         out.from_shapes = {static_cast<float>(back.x.x), static_cast<float>(back.x.y),
                            static_cast<float>(back.y.x), static_cast<float>(back.y.y)};
-        // GPUParticles2D::_update_collision_size: half the texture's average side, a radius.
         out.size = std::max(settings.collision_size, 0.0F);
         if (!settings.texture.empty()) {
             if (const auto image = assets_->load<render::Image>(settings.texture); image) {
                 out.size *= static_cast<float>(image.value()->width + image.value()->height) / 4.0F;
             }
         }
-        // All of them, or the nearest the emitter that fit, in the order they were found.
         std::vector<std::size_t> picked(shapes_.size());
         std::iota(picked.begin(), picked.end(), std::size_t{0});
         if (points_ > render::kMaxParticleShapePoints) {
@@ -687,7 +611,6 @@ public:
         return out;
     }
 
-    // Every shape, in the world canvas's coordinates.
     [[nodiscard]] std::vector<render::ParticleShape> all() {
         if (assets_ == nullptr) {
             return {};
@@ -742,7 +665,6 @@ private:
                 to_world_[c] = undo_world * all[c].transform;
             }
         }
-        // In the order their entities were made, so the shapes come out the same every run.
         const auto in_order = [](auto view) {
             return in_creation_order(std::vector<entt::entity>(view.begin(), view.end()));
         };
@@ -802,15 +724,11 @@ private:
     const world::Tree2D& tree_;
     asset::Assets* assets_;
     std::optional<world::Canvases> canvases_;
-    std::vector<world::Affine2D> to_world_; // each canvas's coordinates to the world canvas's
+    std::vector<world::Affine2D> to_world_;
     std::vector<Shape> shapes_;
     std::size_t points_ = 0;
 };
 
-// The chains of sub-emitters in a world, the root first: each GpuEmitter2D's sub_emitter, in
-// the order of their keys, where it names another GpuEmitter2D that no other has claimed, that
-// isn't one before it in its chain and that keeps the chain to render::kMaxParticleChain. Those
-// left out go in left_out, with why.
 std::vector<std::vector<entt::entity>>
 particle_chains(const world::World& world,
                 const std::map<std::string, entt::entity, std::less<>>& by_key,
@@ -845,7 +763,6 @@ particle_chains(const world::World& world,
                                key_of(world, claimed->second) + "\"");
             continue;
         }
-        // Not a loop, and not too long: the links above this one and from the sub down.
         std::size_t length = 1;
         bool loop = false;
         for (entt::entity at = sub;; ++length) {
@@ -894,7 +811,6 @@ particle_chains(const world::World& world,
     return chains;
 }
 
-// Every GpuEmitter2D in a world by its key.
 std::map<std::string, entt::entity, std::less<>> emitters_by_key(const world::World& world) {
     std::map<std::string, entt::entity, std::less<>> by_key;
     for (const entt::entity entity : world.ecs().view<GpuEmitter2D>()) {
@@ -907,7 +823,6 @@ struct GpuParticleSystem {
     std::map<std::string, Emitter, std::less<>> emitters;
     asset::Assets* assets = nullptr;
 
-    // The emitter kept under a key, made anew when the chain it steps in changes.
     Emitter& emitter(const std::string& key, const std::string& chain) {
         Emitter& e = emitters[key];
         if (e.chain != chain) {
@@ -948,8 +863,6 @@ struct GpuParticleSystem {
         }
     }
 
-    // A tick of a chain of sub-emitters: the root's, stepping the rest with it. The chain starts
-    // over when its emitters, their amounts or their trails change.
     void run_chain(world::World& world, const world::Tree2D& tree, Colliders& colliders,
                    std::span<const entt::entity> chain, double tick_seconds) {
         auto& ecs = world.ecs();
@@ -1000,7 +913,6 @@ struct GpuParticleSystem {
         }
     }
 
-    // The steps kept to replay; the particles themselves are on the GPU.
     [[nodiscard]] world::MemoryPart memory() const {
         world::MemoryPart part{"gpu_particles_2d", 0, {}, {}};
         std::uint64_t amount = 0;
@@ -1020,7 +932,7 @@ struct GpuParticleSystem {
     }
 };
 
-} // namespace
+}
 
 std::uint32_t gpu_particle_seed(const GpuEmitter2D& settings, std::string_view id,
                                 std::uint32_t restarts) {
@@ -1095,7 +1007,6 @@ std::vector<ParticleChainMember> particle_chain(const world::World& world, entt:
     const auto& ecs = world.ecs();
     for (std::size_t k = 0; k < root->second.member_keys.size(); ++k) {
         const std::string& key = root->second.member_keys[k];
-        // The entity stepped, or the one with its ID after the world was put back.
         entt::entity at = root->second.members[k];
         if (!ecs.valid(at) || key_of(world, at) != key) {
             at = world.find(key);
@@ -1137,7 +1048,6 @@ std::vector<std::vector<render::Particle>> run_chain(std::span<const ChainRun> c
     if (empty) {
         return particles;
     }
-    // The first step kept starts from nothing, as it would after a gap.
     for (std::size_t k = 0; k < count; ++k) {
         firsts[k] = chain[k].steps.front();
         firsts[k].clear = true;
@@ -1148,7 +1058,6 @@ std::vector<std::vector<render::Particle>> run_chain(std::span<const ChainRun> c
                     .trail = std::max(chain[k].trail, 1U)};
     }
     render::process_particle_chain({links.data(), count});
-    // The rest, after it: trails' copies run behind on the steps before.
     for (std::size_t k = 0; k < count; ++k) {
         links[k].steps = chain[k].steps;
         links[k].history = 1;
@@ -1182,7 +1091,6 @@ std::vector<json::ValidationError> check_sub_emitters(const world::ComponentRegi
 
 namespace {
 
-// The particle each slot of a system of amount particles draws, as particles_draw.hlsl picks it.
 std::vector<std::uint32_t> draw_slots(std::uint32_t amount, render::ParticleOrder order,
                                       double phase) {
     std::vector<std::uint32_t> out(amount);
@@ -1202,7 +1110,7 @@ std::vector<std::uint32_t> draw_slots(std::uint32_t amount, render::ParticleOrde
     return out;
 }
 
-} // namespace
+}
 
 std::vector<render::Particle> live_particles(std::span<const render::Particle> particles,
                                              render::ParticleOrder order, double phase,
@@ -1336,4 +1244,4 @@ std::vector<render::ParticleShape> particle_collision_shapes(const world::World&
     return colliders.all();
 }
 
-} // namespace slash::canvas
+}

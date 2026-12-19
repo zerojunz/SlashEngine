@@ -31,9 +31,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// Two materials as Blender's node script writes them: a rusty metal whose color is a ramp over
-// noise multiplied by a tint, roughness from Voronoi distance, a bump from the noise, and a
-// Magic Texture the graph has no op for; and a plain one.
 constexpr std::string_view kDump = R"({"format": 1, "blender": [4, 2], "materials": {
   "Rusty": {
     "nodes": {
@@ -120,7 +117,7 @@ struct Engine {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("Blender shader nodes become a texture graph") {
     const json::Value dump = parse(kDump);
@@ -130,7 +127,6 @@ TEST_CASE("Blender shader nodes become a texture graph") {
     const json::Value& graph = made.value().graph;
     CHECK(made.value().material == "Rusty");
     CHECK(graph.find("width")->as_int() == 32);
-    // The outputs the Principled BSDF reads: no emission, since it is black.
     const json::Array& outputs = graph.find("outputs")->as_array();
     REQUIRE(outputs.size() == 4);
     CHECK(outputs[0].find("name")->as_string() == "albedo");
@@ -138,15 +134,12 @@ TEST_CASE("Blender shader nodes become a texture graph") {
     CHECK(outputs[1].find("as")->as_string() == "gray");
     CHECK(outputs[3].find("name")->as_string() == "normal");
     const json::Value& nodes = *graph.find("nodes");
-    // The noise, read twice (by the ramp and the bump), is one node, its Scale across the
-    // texture and its Detail as octaves.
     const json::Value& noise = *nodes.find("noise_texture");
     CHECK(noise.find("op")->as_string() == "noise");
     CHECK(*noise.find("scale") == parse("[8, 8]"));
     CHECK(noise.find("noise")->find("fractal_octaves")->as_int() == 4);
     CHECK(nodes.find("noise_texture_2") == nullptr);
     CHECK(nodes.find("color_ramp")->find("input")->as_string() == "noise_texture");
-    // Blender's colors are scene-linear; the graph's are sRGB (0.214 linear is about 0.5).
     const json::Value& tint = *nodes.find(nodes.find("mix")->find("layer")->as_string());
     CHECK(tint.find("color")->as_array()[0].as_double() == doctest::Approx(0.5).epsilon(0.01));
     CHECK(nodes.find("mix")->find("mode")->as_string() == "multiply");
@@ -155,19 +148,15 @@ TEST_CASE("Blender shader nodes become a texture graph") {
     CHECK(nodes.find("voronoi_texture")->find("noise")->find("cellular_return_type")->as_string() ==
           "distance");
     CHECK(nodes.find("bump")->find("op")->as_string() == "normal_from_height");
-    // What didn't carry over: the Magic Texture.
     REQUIRE(made.value().warnings.size() == 1);
     CHECK(made.value().warnings[0].find("Magic Texture") != std::string::npos);
-    // The graph it makes checks and compiles.
     CHECK(procedural::validate_texture_graph(graph).empty());
 
-    // With two materials, one must be named; a wrong name names the nearest.
     CHECK_FALSE(procedural::texture_graph_from_blender(dump, "", 32).ok());
     auto wrong = procedural::texture_graph_from_blender(dump, "Rusti", 32);
     REQUIRE_FALSE(wrong.ok());
     CHECK(wrong.error().message.find("\"Rusty\"") != std::string::npos);
 
-    // Blender's script opens the file and writes every material's nodes.
     const std::string script = scene3d::blend_nodes_script("props/crate.blend", "out.json");
     CHECK(script.find("open_mainfile") != std::string::npos);
     CHECK(script.find("'props/crate.blend'") != std::string::npos);
@@ -186,13 +175,11 @@ TEST_CASE("texture.from_blender writes a material's nodes as a graph") {
     REQUIRE_MESSAGE(made.ok, made.message);
     CHECK(made.value.find("material")->as_string() == "Plain");
     CHECK(*made.value.find("materials") == parse(R"(["Plain", "Rusty"])"));
-    // Measured as texture.edit measures it: the red base color, as sRGB.
     const json::Value* albedo = made.value.find("outputs")->find("albedo");
     REQUIRE(albedo != nullptr);
     CHECK(albedo->find("r")->as_double() == doctest::Approx(0.5).epsilon(0.02));
     CHECK(std::filesystem::exists(root + "/textures/plain.texture.json"));
 
-    // A wrong material names the nearest; running Blender needs the build capability.
     const command::Reply wrong = engine.call("texture.from_blender", R"({
         "nodes": "textures/rusty.nodes.json", "material": "Plian",
         "out": "textures/plain.texture.json"})");

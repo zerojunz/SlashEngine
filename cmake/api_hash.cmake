@@ -1,11 +1,3 @@
-# Writes slash/core/api_hash.hpp: a hash of the engine's public headers and the dependencies it
-# pins. Gameplay libraries record it, and the engine refuses to load one built against other
-# headers, whose structs might not match its own. Run with
-#
-#   cmake -DENGINE=<engine folder> -DDEPENDENCIES=<dependencies.json> -DOUTPUT=<header>
-#         -P api_hash.cmake
-#
-# The header is rewritten only when the hash changes, so touching a header rebuilds nothing.
 file(GLOB_RECURSE headers RELATIVE ${ENGINE} ${ENGINE}/*/include/*.hpp)
 list(SORT headers)
 set(listing "")

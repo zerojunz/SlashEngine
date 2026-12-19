@@ -1,4 +1,3 @@
-// Flesh on a character's 3D model (slash/scene3d/flesh.hpp).
 #include "slash/scene3d/flesh.hpp"
 
 #include "slash/asset/assets.hpp"
@@ -15,7 +14,6 @@ namespace {
 
 using world::Affine3D;
 
-// What part of the body a rig's bone moves.
 world::PartSide part_of_bone(std::string_view name) {
     using world::BodyPart;
     int side = -1;
@@ -81,7 +79,7 @@ struct Flesh {
     world::Anatomy anatomy;
     world::FleshBody body;
     world::FleshState state;
-    std::vector<int> nodes; // each of body.bones' node in the model
+    std::vector<int> nodes;
     std::vector<Affine3D> rests;
     std::vector<BoundSurface> surfaces;
     std::array<Vec3, 3> root{};
@@ -109,7 +107,6 @@ void build(Flesh& flesh) {
         flesh.nodes.push_back(node);
         flesh.rests.push_back(node >= 0 ? rests[static_cast<std::size_t>(node)] : Affine3D{});
     }
-    // A form's own surfaces (::muscles) have no fat over them.
     const bool form = !asset::subresource_of(flesh.path).empty();
     const float fat = form ? 0.0F : recipe.body.fat;
     flesh.surfaces.clear();
@@ -159,7 +156,6 @@ void run(const world::World& world, entt::entity entity, Flesh& flesh, const wor
             moves[i] = globals[static_cast<std::size_t>(node)] * flesh.rests[i].inverse();
         }
     }
-    // The root's acceleration, felt the other way in the model's space.
     flesh.root[2] = flesh.root[1];
     flesh.root[1] = flesh.root[0];
     flesh.root[0] = place.origin;
@@ -199,7 +195,7 @@ void run(const world::World& world, entt::entity entity, Flesh& flesh, const wor
     flesh.pose = std::move(next);
 }
 
-} // namespace
+}
 
 void install_flesh(world::World& world, ModelLoader load) {
     if (world.ecs().ctx().find<FleshHolder>() != nullptr) {
@@ -279,4 +275,4 @@ world::FleshView flesh_3d(const world::World& world, entt::entity entity) {
             .anatomy = &found->second.anatomy};
 }
 
-} // namespace slash::scene3d
+}

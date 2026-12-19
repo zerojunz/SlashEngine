@@ -7,13 +7,11 @@
 namespace slash::world {
 namespace {
 
-// The current name for an old one in a list sorted by old name, else the name itself.
 std::string_view current_name(std::span<const NameAlias> list, std::string_view name) {
     const auto it = std::ranges::lower_bound(list, name, std::less<>{}, &NameAlias::old_name);
     return it != list.end() && it->old_name == name ? it->name : name;
 }
 
-// Sorted by old name.
 constexpr std::array kComponents = std::to_array<NameAlias>({
     {"AnimatableBody2D", "MovingBody2D"},
     {"AnimatableBody3D", "MovingBody3D"},
@@ -133,7 +131,6 @@ constexpr std::array kComponents = std::to_array<NameAlias>({
     {"XRFaceModifier3D", "XRFace3D"},
 });
 
-// Sorted by component, then old name.
 constexpr std::array kFields = std::to_array<FieldAlias>({
     {"AnimationGraph", "tree_root", "root"},
     {"BlockMap3D", "mesh_library", "blocks"},
@@ -386,7 +383,6 @@ constexpr std::array kFields = std::to_array<FieldAlias>({
     {"Zone3D", "monitoring", "detects"},
 });
 
-// Moves `from`'s value to `to` in an object, unless `to` already holds one, and drops `from`.
 void move_key(json::Object& object, const std::string& from, std::string_view to) {
     const auto it = object.find(from);
     if (object.find(to) == object.end()) {
@@ -395,7 +391,6 @@ void move_key(json::Object& object, const std::string& from, std::string_view to
     object.erase(object.find(from));
 }
 
-// Replaces old field names in one component's object of fields.
 void upgrade_fields(std::string_view component, json::Value& fields, const std::string& path,
                     std::vector<Renamed>& renamed) {
     if (!fields.is_object()) {
@@ -417,7 +412,7 @@ void upgrade_fields(std::string_view component, json::Value& fields, const std::
     }
 }
 
-} // namespace
+}
 
 std::span<const NameAlias> component_aliases() {
     return kComponents;
@@ -535,12 +530,10 @@ bool is_name_list(std::string_view key) {
     return key == "components" || key == "with" || key == "without";
 }
 
-} // namespace
+}
 
 namespace {
 
-// Whether one param names a component by an old name: a "components" object's keys, a
-// "component" or a list of component names.
 bool names_old_component(std::string_view key, const json::Value& value) {
     if (key == "components" && value.is_object()) {
         json::Value wrapped;
@@ -554,7 +547,7 @@ bool names_old_component(std::string_view key, const json::Value& value) {
            std::ranges::any_of(value.as_array(), is_old_component);
 }
 
-} // namespace
+}
 
 bool params_have_old_names(const json::Value& params) {
     if (params.is_array()) {
@@ -618,7 +611,6 @@ std::string current_field_path(std::string_view path) {
 
 namespace {
 
-// Deepest first, so a setting moves before the object holding it does.
 constexpr std::array kSettings = std::to_array<SettingAlias>({
     {"rendering/anti_aliasing/quality/use_taa", "rendering/anti_aliasing/taa"},
     {"rendering/camera/depth_of_field/depth_of_field_bokeh_quality",
@@ -680,13 +672,11 @@ constexpr std::array kSettings = std::to_array<SettingAlias>({
     {"gui", "ui"},
 });
 
-// Setting values that took new names, looked up after the settings have moved.
 constexpr std::array kSettingValues = std::to_array<SettingValueAlias>({
     {"rendering/renderer", "forward_plus", "clustered"},
     {"rendering/renderer", "gl_compatibility", "compatibility"},
 });
 
-// The next name in a path of names split by '/', taken off its front.
 std::string_view next_name(std::string_view& path) {
     const std::size_t slash = path.find('/');
     const std::string_view name = path.substr(0, slash);
@@ -694,7 +684,6 @@ std::string_view next_name(std::string_view& path) {
     return name;
 }
 
-// The value at a path of names, or null; `V` is json::Value or const json::Value.
 template <typename V>
 V* find_setting(V& root, std::string_view path) {
     V* at = &root;
@@ -710,7 +699,6 @@ V* find_setting(V& root, std::string_view path) {
     return at;
 }
 
-// Takes the value at a path out of the objects holding it, dropping those it leaves empty.
 json::Value take_setting(json::Value& root, std::string_view path) {
     const std::size_t slash = path.rfind('/');
     if (slash == std::string_view::npos) {
@@ -721,7 +709,6 @@ json::Value take_setting(json::Value& root, std::string_view path) {
         return value;
     }
     const std::string_view parent_path = path.substr(0, slash);
-    // The value was found, so every object on the way is there.
     json::Value* parent = find_setting(root, parent_path);
     json::Object& object = parent->as_object();
     const auto it = object.find(std::string(path.substr(slash + 1)));
@@ -733,8 +720,6 @@ json::Value take_setting(json::Value& root, std::string_view path) {
     return value;
 }
 
-// Puts a value at a path, making the objects on the way; where a value is already there, an
-// object takes the keys it lacks and anything else is kept.
 void place_setting(json::Value& root, std::string_view path, json::Value value) {
     json::Value* at = &root;
     while (true) {
@@ -760,7 +745,7 @@ void place_setting(json::Value& root, std::string_view path, json::Value value) 
     }
 }
 
-} // namespace
+}
 
 std::span<const SettingAlias> setting_aliases() {
     return kSettings;
@@ -840,7 +825,6 @@ constexpr std::array kSuffixes = std::to_array<SuffixAlias>({
     {".voxelgi.json", ".voxellight.json"},
 });
 
-// Sorted by old name.
 constexpr std::array kCommands = std::to_array<NameAlias>({
     {"csg.get", "solid.get"},
     {"gridmap.get", "blockmap.get"},
@@ -848,7 +832,7 @@ constexpr std::array kCommands = std::to_array<NameAlias>({
     {"voxel_gi.bake", "voxel_lighting.bake"},
 });
 
-} // namespace
+}
 
 std::span<const SuffixAlias> suffix_aliases() {
     return kSuffixes;
@@ -890,13 +874,12 @@ constexpr std::array kParamValues = std::to_array<ParamValueAlias>({
     {"schema.get", "kind", "voxel_gi", "voxel_light"},
 });
 
-// Paths of names joined by '/'.
 constexpr std::array kParamNames = std::to_array<ParamNameAlias>({
     {"display.set", "scaling/fsr_sharpness", "scaling/sharpness"},
     {"display.set", "vsync_mode", "vsync"},
 });
 
-} // namespace
+}
 
 std::span<const ParamNameAlias> param_name_aliases() {
     return kParamNames;
@@ -921,7 +904,6 @@ bool upgrade_param_names(std::string_view command, json::Value& params) {
             continue;
         }
         const std::string name(alias.path.substr(alias.path.rfind('/') + 1));
-        // Given under both names, the current one wins.
         if (!object.contains(name)) {
             json::Value value = std::move(old->second);
             object.erase(old);
@@ -966,4 +948,4 @@ bool upgrade_param_values(std::string_view command, json::Value& params) {
     return replaced;
 }
 
-} // namespace slash::world
+}

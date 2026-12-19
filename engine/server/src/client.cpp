@@ -9,7 +9,6 @@
 namespace slash::server {
 namespace {
 
-// A JSON-RPC error for a request that could not be delivered, or "" for a notification.
 std::string undeliverable(std::string_view message, const std::string& reason) {
     auto parsed = json::parse(message);
     const json::Value* id = parsed ? parsed.value().find("id") : nullptr;
@@ -24,7 +23,7 @@ std::string undeliverable(std::string_view message, const std::string& reason) {
     return json::write(response, json::Style::Compact);
 }
 
-} // namespace
+}
 
 Result<HttpResponse> send(const Endpoint& endpoint, const HttpRequest& request) {
     httplib::Client client(endpoint.host, endpoint.port);
@@ -86,4 +85,4 @@ std::string forward_mcp(const Result<Endpoint>& endpoint, std::string_view messa
     return undeliverable(message, reason);
 }
 
-} // namespace slash::server
+}

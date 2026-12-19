@@ -68,7 +68,6 @@ Float3 keep_in(const GrainsSolveDesc& desc, Float3 p) {
     return out;
 }
 
-// One pass for grain i, from the last pass's places.
 std::array<float, 4> pass(const GrainsSolveDesc& desc,
                           const std::vector<std::array<float, 4>>& places, std::size_t i) {
     const Float3 p = xyz(places[i]);
@@ -149,7 +148,7 @@ std::array<float, 4> pass(const GrainsSolveDesc& desc,
     return {out[0], out[1], out[2], phase};
 }
 
-} // namespace
+}
 
 std::vector<std::array<float, 4>> solve_grains(const GrainsSolveDesc& desc) {
     std::vector<std::array<float, 4>> places = desc.places;
@@ -206,7 +205,6 @@ Result<GrainsWords> grains_words(const GrainsSolveDesc& desc) {
         out.links.push_back(desc.link_other[k]);
         out.links.push_back(slash::bit_cast<std::uint32_t>(desc.link_rest[k]));
     }
-    // A shader reads a word even when there are no links.
     out.links.push_back(0);
     GrainsUniforms& u = out.uniforms;
     u.counts = {static_cast<std::uint32_t>(n), desc.flat ? 1U : 0U, desc.bounded ? 1U : 0U,
@@ -225,6 +223,6 @@ std::array<std::uint32_t, 2> grain_groups(std::uint32_t count) {
     return {std::min(groups, kAcross), (groups + kAcross - 1) / kAcross};
 }
 
-} // namespace detail
+}
 
-} // namespace slash::render
+}

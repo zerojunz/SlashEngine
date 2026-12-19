@@ -20,7 +20,7 @@ void push3(std::vector<std::uint32_t>& out, const std::array<float, 3>& v) {
     out.push_back(word_of(v[2]));
 }
 
-} // namespace
+}
 
 Result<SkinWords> skin_words(const SkinDesc& desc) {
     const std::size_t count = desc.vertices.size();
@@ -93,7 +93,6 @@ SkinUniforms skin_pose(const SkinWords& skin, std::span<const SkinJoint> joints,
             u.counts[3] = 1;
         }
     }
-    // The shader reads a word even when the mesh has no joints or shapes.
     if (poses.empty()) {
         poses.push_back(0);
     }
@@ -106,4 +105,4 @@ std::array<std::uint32_t, 2> skin_groups(std::uint32_t count) {
     return {std::min(groups, kAcross), (groups + kAcross - 1) / kAcross};
 }
 
-} // namespace slash::render::detail
+}

@@ -12,11 +12,8 @@
 namespace slash::render::detail {
 namespace {
 
-// How alike a neighbor's or last frame's surface must be to share its reservoirs: normals at
-// least this close to the same way, and places within this share of the view depth.
 constexpr float kAlikeNormals = 0.9F;
 constexpr float kAlikeDepth = 0.1F;
-// Shadow rays stop this share short of the light, as run_ray_shadows's.
 constexpr float kShortOfLight = 1e-4F;
 
 Float3 sub(const Float3& a, const Float3& b) {
@@ -32,12 +29,10 @@ float length(const Float3& a) {
     return std::sqrt(dot(a, a));
 }
 
-// From 0 up to but not including 1, in steps of 2^-24.
 float unit(std::uint32_t bits) {
     return static_cast<float>(bits >> 8U) * (1.0F / 16777216.0F);
 }
 
-// The steps a pixel's random numbers are for.
 enum class Step : std::uint8_t { Candidate, Keep, History, Neighbor, Place, Shadow };
 
 std::uint32_t seed_of(std::size_t at, std::uint32_t frame, std::uint32_t sample, Step step,
@@ -52,8 +47,6 @@ float luminance(const MeshLightUniforms& light) {
     return (0.2126F * light.color[0]) + (0.7152F * light.color[1]) + (0.0722F * light.color[2]);
 }
 
-// The light an omni or spot light brings to a surface at world facing normal, with no shadow:
-// what its reservoirs resample against.
 float target_of(const MeshLightUniforms& light, const Float3& world, const Float3& normal) {
     const Float3 to = sub({light.position[0], light.position[1], light.position[2]}, world);
     const float distance = length(to);
@@ -67,7 +60,6 @@ float target_of(const MeshLightUniforms& light, const Float3& world, const Float
     return luminance(light) * light_falloff(light, world) * facing;
 }
 
-// A pixel's surface, as its rays leave it, and its view depth.
 struct Surface {
     bool valid = false;
     Float3 origin{};
@@ -75,7 +67,6 @@ struct Surface {
     float depth = 0.0F;
 };
 
-// Adds a candidate or another reservoir to r with weight, keeping its light by chance.
 void take(Reservoir& r, std::int32_t light, float weight, float count, float random) {
     r.weight_sum += weight;
     r.count += count;
@@ -84,7 +75,7 @@ void take(Reservoir& r, std::int32_t light, float weight, float count, float ran
     }
 }
 
-} // namespace
+}
 
 std::optional<ManyLights> many_lights(const Scene3D& scene) {
     if (scene.method != RenderMethod::ForwardPlus || !scene.ray_tracing.many_lights) {
@@ -134,7 +125,6 @@ std::vector<float> run_restir(RestirState& state, const ManyLights& settings,
     const std::uint32_t samples = settings.samples;
     const auto candidates = static_cast<float>(settings.candidates);
 
-    // Each scene light's place in clusters.lights, which holds the omni and spot lights.
     std::vector<std::int32_t> cluster_of(lights_scene.lights.size(), -1);
     for (std::size_t i = 0; i < clusters.sources.size(); ++i) {
         cluster_of[clusters.sources[i]] = static_cast<std::int32_t>(i);
@@ -155,7 +145,6 @@ std::vector<float> run_restir(RestirState& state, const ManyLights& settings,
         const float aim = target(r.light, surface);
         r.weight = aim > 0.0F && r.count > 0.0F ? r.weight_sum / (r.count * aim) : 0.0F;
     };
-    // Whether nothing stops a ray from the surface to the light, through its shadow's opacity.
     const auto visibility = [&](std::int32_t light, const Surface& surface, std::size_t at,
                                 std::uint32_t sample) {
         const MeshLightUniforms* found = light_at(light);
@@ -188,7 +177,6 @@ std::vector<float> run_restir(RestirState& state, const ManyLights& settings,
         }
     };
 
-    // Each pixel's surface, from the prepass.
     std::vector<Surface> surfaces(pixels);
     each_row([&](std::size_t y) {
         for (std::uint32_t x = 0; x < width; ++x) {
@@ -215,8 +203,6 @@ std::vector<float> run_restir(RestirState& state, const ManyLights& settings,
                          state.samples == samples &&
                          state.lights_key == restir_lights_key(lights_scene) && state.frame > 0;
     const float most = kRestirHistory * candidates;
-    // Candidates from each pixel's cluster, kept by resampling, then last frame's reservoir where
-    // its surface was.
     std::vector<Reservoir> fresh(pixels * samples);
     each_row([&](std::size_t y) {
         std::vector<std::int32_t> reaching;
@@ -226,7 +212,6 @@ std::vector<float> run_restir(RestirState& state, const ManyLights& settings,
             if (!surface.valid) {
                 continue;
             }
-            // The lights the pixel's cluster holds, as add_cluster_lights finds them.
             reaching.clear();
             const std::uint32_t tile_x = std::min(x / kClusterSize, clusters.tiles_across - 1);
             const std::uint32_t tile_y =
@@ -248,7 +233,6 @@ std::vector<float> run_restir(RestirState& state, const ManyLights& settings,
                         static_cast<std::int32_t>(clusters.sources[(word * 32U) + bit]));
                 }
             }
-            // Where the surface was last frame.
             std::optional<std::size_t> before;
             if (history) {
                 const Mat4& m = state.view_projection;
@@ -289,7 +273,6 @@ std::vector<float> run_restir(RestirState& state, const ManyLights& settings,
                              unit(seed_of(at, state.frame, s, Step::Keep, c)));
                     }
                     finish(r, surface);
-                    // Visibility reuse: a light the pixel can't see isn't passed on.
                     if (r.weight > 0.0F) {
                         r.weight *= visibility(r.light, surface, at, s);
                     }
@@ -310,7 +293,6 @@ std::vector<float> run_restir(RestirState& state, const ManyLights& settings,
         }
     });
 
-    // Then a few neighbors' on the same surface, and one shadow ray to the light kept.
     std::vector<Reservoir> kept(pixels * samples);
     std::vector<float> out(pixels * samples * 2, 0.0F);
     for (std::size_t at = 0; at < pixels; ++at) {
@@ -383,4 +365,4 @@ std::vector<float> run_restir(RestirState& state, const ManyLights& settings,
     return out;
 }
 
-} // namespace slash::render::detail
+}

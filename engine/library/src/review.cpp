@@ -1,4 +1,3 @@
-// Turntable views of a model and a vision model's verdict on them, for asset.review (review.hpp).
 
 #include "review.hpp"
 
@@ -25,10 +24,8 @@ namespace {
 using command::Capability;
 using command::Session;
 
-constexpr float kDegrees = 0.017453292F; // radians in a degree
-// The camera's vertical field of view, narrow so the model's proportions show.
+constexpr float kDegrees = 0.017453292F;
 constexpr float kFov = 30.0F;
-// How far above the model the camera looks down, and where the first view starts round it.
 constexpr float kElevation = 20.0F * kDegrees;
 constexpr float kFirstView = 30.0F * kDegrees;
 
@@ -65,12 +62,11 @@ json::Value output_schema() {
     return schema;
 }
 
-} // namespace
+}
 
 Result<std::vector<render::Image>> turntable(Session& session, const std::string& root,
                                              const std::string& path, const scene3d::Bounds& bounds,
                                              const Views& views) {
-    // A session of its own over the folder, which writes nothing, as tests run.
     command::SessionOptions options = session.options();
     options.project_root = root;
     options.capture_logs = false;
@@ -85,7 +81,6 @@ Result<std::vector<render::Image>> turntable(Session& session, const std::string
 
     const Vec3 center = (bounds.min + bounds.max) * 0.5F;
     const float radius = std::max(length(bounds.max - bounds.min) * 0.5F, 0.01F);
-    // Far enough that the bounding sphere fills the view, with a little room round it.
     const float distance = radius / cos_sin(kFov * 0.5F * kDegrees).y * 1.1F;
 
     const entt::entity model = world.create();
@@ -126,7 +121,6 @@ Result<std::vector<render::Image>> turntable(Session& session, const std::string
         auto& placed = ecs.get<world::Transform3D>(camera);
         placed.position = center + (back * distance);
         placed.rotation = {-kElevation, turn, 0.0F};
-        // The key light from above the camera's left, the fill from its right and lower.
         ecs.get<world::Transform3D>(key).rotation = {-45.0F * kDegrees, turn - (35.0F * kDegrees),
                                                      0.0F};
         ecs.get<world::Transform3D>(fill).rotation = {-10.0F * kDegrees, turn + (60.0F * kDegrees),
@@ -196,4 +190,4 @@ Result<Verdict> ask(Session& session, const std::string& role, const std::string
     return verdict;
 }
 
-} // namespace slash::library::review
+}

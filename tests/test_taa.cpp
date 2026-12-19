@@ -30,8 +30,6 @@ using render::Vertex3D;
 
 namespace {
 
-// The devices that draw with the clustered renderer: the software device and the GPU device.
-// The OpenGL devices always draw with the compatibility renderer, which has no TAA.
 std::vector<std::unique_ptr<RenderDevice>> forward_devices() {
     std::vector<std::unique_ptr<RenderDevice>> devices;
     devices.push_back(render::create_software_device());
@@ -49,7 +47,6 @@ int difference(const Image& a, const Image& b) {
     return worst;
 }
 
-// How many of the channels of a and b differ by more than by.
 std::size_t differing(const Image& a, const Image& b, int by) {
     std::size_t count = 0;
     for (std::size_t i = 0; i < a.pixels.size(); ++i) {
@@ -62,8 +59,6 @@ int red(const Image& image, std::uint32_t x, std::uint32_t y) {
     return image.pixels.at((std::size_t{y} * image.width + x) * 4);
 }
 
-// How many pixels are neither the square's white nor the background's red: the square's edges
-// where a pixel is partly covered.
 std::size_t blended(const Image& image) {
     std::size_t count = 0;
     for (std::size_t i = 0; i < image.pixels.size(); i += 4) {
@@ -72,7 +67,6 @@ std::size_t blended(const Image& image) {
     return count;
 }
 
-// A square facing +Z, one unit across, its corners clockwise from the front, moved right by x.
 std::vector<Vertex3D> square(float x = 0.0F) {
     const auto corner = [x](float cx, float cy) {
         return Vertex3D{.position = {x + (cx * 0.5F), cy * 0.5F, 0.0F},
@@ -84,23 +78,19 @@ std::vector<Vertex3D> square(float x = 0.0F) {
             corner(-1, 1), corner(1, -1), corner(-1, -1)};
 }
 
-// What draw_square draws.
 struct Square {
     bool taa = true;
     render::RenderMethod method = render::RenderMethod::ForwardPlus;
-    std::uint32_t frames = 1; // drawn in a row on one target
-    float step = 0.0F;        // how far the square moves right each frame
-    bool previous = true;     // whether its draws say where it was in the frame before
-    bool update = false;      // moved by update_mesh instead of its transform
-    float turn = 0.0F;        // how far the camera moves right each frame
-    std::uint32_t empty = 0;  // a frame drawn without the square, counted from 1
-    float blur = 0.0F;        // PostProcess::motion_blur
-    float blur_max = 0.25F;   // PostProcess::motion_blur_max
+    std::uint32_t frames = 1;
+    float step = 0.0F;
+    bool previous = true;
+    bool update = false;
+    float turn = 0.0F;
+    std::uint32_t empty = 0;
+    float blur = 0.0F;
+    float blur_max = 0.25F;
 };
 
-// A white unshaded square turned 30 degrees, on a dark red background, seen in an orthogonal
-// projection three units across into a 32x32 target, its edges stepping across the pixels.
-// Moving, it ends at the same place as a still one: it starts as far to the left as it moves.
 Image draw_square(RenderDevice& device, const Square& square_settings) {
     auto target = device.create_texture({.width = 32, .height = 32, .render_target = true});
     REQUIRE(target.ok());
@@ -158,7 +148,7 @@ slash::json::Value parse(const char* text) {
     return std::move(parsed).value();
 }
 
-} // namespace
+}
 
 TEST_CASE("TAA's jitter is a Halton sequence over 16 frames, within half a pixel") {
     CHECK(detail::halton(0, 2) == -1.0F);
@@ -167,7 +157,6 @@ TEST_CASE("TAA's jitter is a Halton sequence over 16 frames, within half a pixel
     CHECK(detail::halton(3, 2) == 0.5F);
     CHECK(detail::halton(1, 3) == doctest::Approx(-1.0F / 3.0F));
     CHECK(detail::halton(2, 3) == doctest::Approx(1.0F / 3.0F));
-    // A clip-space unit is half the target, so a jitter of 1 / width moves half a pixel.
     const std::array<float, 2> first = detail::taa_jitter(3, 64, 32);
     CHECK(first[0] == 0.5F / 64.0F);
     CHECK(first[1] == doctest::Approx((detail::halton(3, 3)) / 32.0F));
@@ -177,8 +166,6 @@ TEST_CASE("TAA's jitter is a Halton sequence over 16 frames, within half a pixel
         CHECK(std::abs(jitter[0]) <= 1.0F / 64.0F);
         CHECK(std::abs(jitter[1]) <= 1.0F / 32.0F);
     }
-    // The jitter moves every point by the same amount in clip space after the divide, in a
-    // perspective projection as in an orthogonal one.
     for (const std::array<float, 16>& projection : {render::perspective(60.0F, 1.0F, 0.1F, 20.0F),
                                                     render::orthogonal(3.0F, 1.0F, 0.1F, 20.0F)}) {
         const std::array<float, 16> moved = detail::jittered(projection, {0.25F, -0.125F});
@@ -210,8 +197,6 @@ TEST_CASE("TAA's motion vectors point from each pixel to where it was, without t
         detail::taa_camera_uniforms(scene, {0.01F, -0.02F}, view_projection);
     CHECK(camera.previous_view_projection == view_projection);
     CHECK(camera.jitter == detail::Float4{0.01F, -0.02F, 0.0F, 0.0F});
-    // A mesh one unit right of where it was, and one unit lower: two units are half the frame,
-    // a quarter of it in texture coordinates, which run down.
     const std::array<float, 16> now{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, -1, 0, 1};
     const std::array<float, 16> before{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     const detail::MeshInstanceUniforms instance =
@@ -222,10 +207,8 @@ TEST_CASE("TAA's motion vectors point from each pixel to where it was, without t
         detail::motion_vector(corner.motion_clip, corner.previous_clip);
     CHECK(motion[0] == doctest::Approx(-0.25F));
     CHECK(motion[1] == doctest::Approx(-0.25F));
-    // The drawn position keeps the jitter; the motion vector's doesn't.
     CHECK(corner.clip[0] / corner.clip[3] ==
           doctest::Approx((corner.motion_clip[0] / corner.motion_clip[3]) + 0.01F));
-    // A vertex update_mesh moved is moved by where it was in the mesh too.
     const detail::MeshCorner updated = detail::mesh_vertex(
         camera, detail::mesh_instance_uniforms(before, Material3D{}), vertex, {0.2F, 1.3F, 0.0F});
     const std::array<float, 2> down =
@@ -239,10 +222,8 @@ TEST_CASE("TAA's resolve blends the frame with its history") {
     const detail::TaaUniforms uniforms = detail::taa_uniforms(kSize, kSize);
     CHECK(uniforms.size[0] == kSize);
     CHECK(uniforms.params[0] == 2.5F);
-    // The variance clipping box: 1.1 at 1080 pixels high, kept from 0.75 to 1.
     CHECK(uniforms.params[1] == 1.0F);
     CHECK(detail::taa_uniforms(3840, 2160).params[1] == 0.75F);
-    // A checkerboard of black and white, and a grey history.
     std::vector<float> color(std::size_t{kSize} * kSize * 4, 1.0F);
     for (std::uint32_t y = 0; y < kSize; ++y) {
         for (std::uint32_t x = 0; x < kSize; ++x) {
@@ -263,15 +244,11 @@ TEST_CASE("TAA's resolve blends the frame with its history") {
                      .last_velocity = still,
                      .history = grey},
                     out);
-    // Each pixel takes a 16th of the frame at most, less where it flickers against the history:
-    // white pixels stay close to the grey, a little lighter, and black ones a little darker.
     CHECK(out[0] > 0.5F);
     CHECK(out[0] < 0.55F);
     CHECK(out[4] < 0.5F);
     CHECK(out[4] > 0.45F);
     CHECK(out[3] == 1.0F);
-    // History that moved off the frame is dropped for the frame, less the share kept where
-    // the frame's luminance jumps from the history's.
     std::vector<float> away(still.size(), 0.0F);
     for (std::size_t i = 0; i < away.size(); i += 2) {
         away[i] = 2.0F;
@@ -282,8 +259,6 @@ TEST_CASE("TAA's resolve blends the frame with its history") {
         out);
     CHECK(out[0] > 0.8F);
     CHECK(out[4] < 0.3F);
-    // History the frame's neighborhood can't hold is clipped to it: a white history over a
-    // black frame gives black.
     const std::vector<float> black(color.size(), 0.0F);
     const std::vector<float> white(color.size(), 1.0F);
     detail::run_taa(uniforms,
@@ -307,23 +282,18 @@ TEST_CASE("TAA settings come from project.json's rendering.anti_aliasing.taa") {
 TEST_CASE("clustered-renderer TAA smooths a still square's edges over its frames") {
     for (auto& device : forward_devices()) {
         CAPTURE(render::backend_name(device->backend()));
-        // Without TAA, each pixel is the square's or the background's.
         const Image plain = draw_square(*device, {.taa = false, .frames = 16});
         CHECK(blended(plain) == 0);
-        // A target's first frame with it is drawn as it is, its camera jittered.
         CHECK(blended(draw_square(*device, {})) == 0);
-        // Over 16 frames the pixels the edges cross take the share of them the square covers.
         const Image smooth = draw_square(*device, {.frames = 16});
         CHECK(blended(smooth) > 20);
         CHECK(red(smooth, 16, 16) > 250);
         CHECK(red(smooth, 1, 1) == red(plain, 1, 1));
         CHECK(differing(smooth, plain, 40) < 200);
-        // the compatibility renderer has no TAA.
         const auto compatibility = render::RenderMethod::Compatibility;
         CHECK(difference(
                   draw_square(*device, {.method = compatibility, .frames = 4}),
                   draw_square(*device, {.taa = false, .method = compatibility, .frames = 4})) == 0);
-        // A frame without meshes starts the blending again.
         CHECK(blended(draw_square(*device, {.frames = 6, .empty = 5})) == 0);
     }
 }
@@ -333,11 +303,6 @@ TEST_CASE("the clustered renderer's TAA follows moving meshes and a moving camer
     for (auto& device : forward_devices()) {
         CAPTURE(render::backend_name(device->backend()));
         const Image still = draw_square(*device, {.frames = 24});
-        // Moved by its transform, by update_mesh, or seen by a moving camera, the square ends
-        // where the still one is and looks as it does, its edges as smooth. A moving edge's
-        // history is resampled each frame, so it is a little softer than a still one's: of the
-        // 4096 channels, about 75 differ by more than 60 where all four edges cross pixels, and
-        // 25 where update_mesh moves the square along two of them.
         const Image moved = draw_square(*device, {.frames = 24, .step = 0.07F});
         const Image updated = draw_square(*device, {.frames = 24, .step = 0.07F, .update = true});
         for (const Image* drawn : {&moved, &updated}) {
@@ -348,8 +313,6 @@ TEST_CASE("the clustered renderer's TAA follows moving meshes and a moving camer
         CHECK(differing(updated, still, 60) < 50);
         const Image panned = draw_square(*device, {.frames = 24, .turn = 0.05F});
         CHECK(blended(panned) > 20);
-        // Without where it was, the history isn't moved with it, and the square's trailing edges
-        // are left behind in it, as far as the neighborhood clipping lets them.
         const Image lost = draw_square(*device, {.frames = 24, .step = 0.07F, .previous = false});
         CHECK(differing(lost, still, 30) > differing(moved, still, 30) + 25);
     }
@@ -374,7 +337,6 @@ TEST_CASE("GPUs draw TAA as the software device does") {
         CAPTURE(i);
         const Image expected = draw_square(*software, squares[i]);
         const Image drawn = draw_square(*gpu, squares[i]);
-        // Floats round differently on each GPU, which moves an edge's coverage now and then.
         CHECK(differing(drawn, expected, 3) <= drawn.pixels.size() / 50);
         CHECK(difference(drawn, expected) <= 24);
     }
@@ -382,8 +344,6 @@ TEST_CASE("GPUs draw TAA as the software device does") {
 
 namespace {
 
-// A 32 x 1 world, black but for one white pixel at x = 16, with a depth buffer of depth and a
-// motion vector of motion (texture coordinates) at every pixel.
 detail::HdrImage stripe() {
     detail::HdrImage world{.width = 32, .height = 1, .pixels = std::vector<float>(32 * 4, 0.0F)};
     for (std::size_t c = 0; c < 4; ++c) {
@@ -412,18 +372,15 @@ float at(const detail::HdrImage& image, std::size_t x) {
     return image.pixels.at(x * 4);
 }
 
-// Clip space moved right by dx: the reprojection of a camera that turned left.
 std::array<detail::Float4, 4> moved_by(float dx) {
     return {detail::Float4{1.0F, 0.0F, 0.0F, 0.0F}, detail::Float4{0.0F, 1.0F, 0.0F, 0.0F},
             detail::Float4{0.0F, 0.0F, 1.0F, 0.0F}, detail::Float4{dx, 0.0F, 0.0F, 1.0F}};
 }
 
-} // namespace
+}
 
 TEST_CASE("motion blur averages each pixel along its motion, or the camera's for the sky") {
     const render::PostProcess post{.motion_blur = 1.0F, .motion_blur_max = 1.0F};
-    // A motion of an eighth of the frame, 4 pixels: 8 points 0.5 pixels apart, centered on each
-    // pixel, so the white pixel spreads over 16 +- 2 and the row keeps its light.
     const detail::HdrImage meshes = blur_stripe(post, 0.5F, {0.125F, 0.0F}, moved_by(0.0F));
     CHECK(at(meshes, 13) == 0.0F);
     CHECK(at(meshes, 14) == doctest::Approx(0.125F));
@@ -436,15 +393,12 @@ TEST_CASE("motion blur averages each pixel along its motion, or the camera's for
         sum += at(meshes, x);
     }
     CHECK(sum == doctest::Approx(1.0F));
-    // Where nothing drew (depth 0, the sky), or with no motion vectors at all, the camera's
-    // move gives the motion: clip space moved by a quarter is texture space moved by an eighth.
     const detail::HdrImage sky = blur_stripe(post, 0.0F, {0.0F, 0.0F}, moved_by(0.25F));
     const detail::HdrImage none = blur_stripe(post, 0.5F, {0.0F, 0.0F}, moved_by(0.25F), true);
     for (std::size_t x = 0; x < 32; ++x) {
         CHECK(at(sky, x) == doctest::Approx(at(meshes, x)));
         CHECK(at(none, x) == doctest::Approx(at(meshes, x)));
     }
-    // motion_blur halves it, and motion_blur_max caps it at a pixel's width (1/32 of the frame).
     const detail::HdrImage half = blur_stripe({.motion_blur = 0.5F, .motion_blur_max = 1.0F}, 0.5F,
                                               {0.125F, 0.0F}, moved_by(0.0F));
     CHECK(at(half, 16) == doctest::Approx(0.5F));
@@ -452,7 +406,6 @@ TEST_CASE("motion blur averages each pixel along its motion, or the camera's for
     const detail::HdrImage capped = blur_stripe({.motion_blur = 1.0F, .motion_blur_max = 1.0F / 32},
                                                 0.5F, {0.125F, 0.0F}, moved_by(0.0F));
     CHECK(at(capped, 16) == doctest::Approx(1.0F));
-    // Still, the pixel stays as it was.
     const detail::HdrImage still = blur_stripe(post, 0.5F, {0.0F, 0.0F}, moved_by(0.0F));
     CHECK(at(still, 16) == 1.0F);
     CHECK(at(still, 15) == 0.0F);
@@ -464,27 +417,22 @@ TEST_CASE("the clustered renderer's motion blur smears moving meshes and a movin
         const Image sharp = draw_square(*device, {.taa = false, .frames = 3, .step = 0.3F});
         const Image blurred =
             draw_square(*device, {.taa = false, .frames = 3, .step = 0.3F, .blur = 1.0F});
-        // The square moves 3.2 pixels a frame: its left and right edges smear across them.
         CAPTURE(blended(sharp));
         CAPTURE(blended(blurred));
         CHECK(blended(blurred) > blended(sharp) + 40);
         CHECK(red(blurred, 16, 16) > 250);
-        // It smears over the background beside it too: sharp, pixels 9 and 22 are background.
         CHECK(red(sharp, 9, 16) < 40);
         CHECK(red(sharp, 22, 16) < 40);
         CHECK(red(blurred, 9, 16) > 60);
         CHECK(red(blurred, 22, 16) > 60);
-        // Still, or without where it was, nothing smears.
         const Image still = draw_square(*device, {.taa = false, .frames = 3, .blur = 1.0F});
         CHECK(difference(still, draw_square(*device, {.taa = false, .frames = 3})) <= 1);
         const Image lost = draw_square(
             *device, {.taa = false, .frames = 3, .step = 0.3F, .previous = false, .blur = 1.0F});
         CHECK(difference(lost, sharp) <= 1);
-        // The camera's move smears it as much.
         const Image panned =
             draw_square(*device, {.taa = false, .frames = 3, .turn = 0.3F, .blur = 1.0F});
         CHECK(blended(panned) > blended(sharp) + 40);
-        // A short motion_blur_max keeps it nearly sharp.
         const Image short_blur = draw_square(
             *device, {.taa = false, .frames = 3, .step = 0.3F, .blur = 1.0F, .blur_max = 0.01F});
         CHECK(blended(short_blur) < blended(blurred));

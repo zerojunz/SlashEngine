@@ -1,11 +1,3 @@
-# Runs a stdio server with a file on stdin and checks its stdout. Every line of the EXPECT file
-# must appear somewhere in the output. Keep expected lines free of ';' and '[', which CMake lists
-# treat specially.
-#
-#   cmake -DPROGRAM=<exe> -DARGS=<a|b|c> -DINPUT=<file> -DEXPECT=<file> -DWORKDIR=<dir>
-#         -P run_stdio.cmake
-#
-# ARGS are separated by '|'. WORKDIR is emptied first so the test starts from a clean project.
 
 string(REPLACE "|" ";" ARGS "${ARGS}")
 file(REMOVE_RECURSE "${WORKDIR}")

@@ -65,7 +65,6 @@ npc::Brain brain_of(std::string_view text) {
     return std::move(brain).value();
 }
 
-// A villager who eats when hungry and sleeps when tired, at home.
 constexpr std::string_view kVillager = R"({"format": 1,
     "facts": {"hungry": true, "has_food": false, "food_stock": 2, "tired": false,
               "at_home": false},
@@ -94,7 +93,6 @@ std::vector<std::string> names_of(const npc::Brain& brain, const npc::Plan& plan
 
 using Names = std::vector<std::string>;
 
-// A world with the built-in components, navigation and the npc system, and the events it emits.
 struct Scene {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -119,7 +117,6 @@ struct Scene {
         return entity;
     }
 
-    // The npc events about an entity, as "kind action-or-goal".
     Names seen(std::string_view entity) const {
         Names out;
         for (const world::Event& event : events) {
@@ -145,7 +142,7 @@ struct Scene {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("npc brains are validated with the JSON Pointer of each error") {
     CHECK(npc::validate_brain(parse(kVillager)).empty());
@@ -171,7 +168,6 @@ TEST_CASE("npc brains are validated with the JSON Pointer of each error") {
     CHECK(errors[5].path == "/actions/1/do");
     CHECK(errors[6].path == "/actions/2/do/speed");
 
-    // The schema's errors come first, and alone.
     const auto schema_errors = npc::validate_brain(parse(R"({"format": 1, "facts": {},
         "goals": [], "actions": [{"name": "a", "cost": 0}]})"));
     REQUIRE(schema_errors.size() == 1);
@@ -182,7 +178,7 @@ TEST_CASE("npc brains are validated with the JSON Pointer of each error") {
     CHECK(brain.defaults == std::vector<int>{0, 2, 0, 1, 0});
     REQUIRE(brain.goals.size() == 3);
     CHECK(brain.priorities == std::vector<std::size_t>{1, 0, 2});
-    CHECK(brain.actions[1].needs[0].compare == npc::Compare::Greater); // in name order
+    CHECK(brain.actions[1].needs[0].compare == npc::Compare::Greater);
     CHECK(brain.actions[1].effects[0] == npc::Effect{.fact = 1, .add = true, .value = -1});
     CHECK(brain.actions[1].behavior.kind == npc::Behavior::Kind::GoTo);
     CHECK(brain.actions[0].behavior.event == "buy");
@@ -194,30 +190,25 @@ TEST_CASE("plans are the cheapest chain of actions, the same every time") {
     const npc::Goal& eat = *brain.goal("eat");
     std::vector<int> facts = brain.defaults;
 
-    // Taking food from the pantry is cheaper than buying it.
     npc::Plan plan = npc::plan(brain, facts, eat);
     REQUIRE(plan.found);
     CHECK(names_of(brain, plan) == Names{"take_food", "eat"});
     CHECK(plan.cost == 2.0F);
 
-    // With the pantry empty, it buys.
     facts[brain.fact("food_stock")] = 0;
     plan = npc::plan(brain, facts, eat);
     CHECK(names_of(brain, plan) == Names{"buy_food", "eat"});
     CHECK(plan.cost == 5.0F);
 
-    // A goal already met takes no actions.
     facts[brain.fact("hungry")] = 0;
     plan = npc::plan(brain, facts, eat);
     CHECK(plan.found);
     CHECK(plan.actions.empty());
 
-    // Effects add up to the integers' limits.
     std::vector<int> numbers{2147483600};
     npc::apply_effects(std::vector<npc::Effect>{{.fact = 0, .add = true, .value = 100}}, numbers);
     CHECK(numbers[0] == 2147483647);
 
-    // Of two chains of equal cost, the one whose first action comes first in the file wins.
     const npc::Brain tied = brain_of(R"({"format": 1, "facts": {"a": 0, "b": 0, "done": false},
         "goals": [{"name": "g", "want": {"done": true}}],
         "actions": [{"name": "via_b", "needs": {"b": 1}, "effects": {"done": true}},
@@ -230,7 +221,6 @@ TEST_CASE("plans are the cheapest chain of actions, the same every time") {
         CHECK(npc::plan(tied, tied.defaults, tied.goals[0]).actions == first.actions);
     }
 
-    // Counting needs several steps; a search limit too small for them finds nothing.
     const std::string_view counting = R"({"format": 1, "facts": {"wood": 0},
         "goals": [{"name": "stack", "want": {"wood": ">=5"}}],
         "actions": [{"name": "chop", "effects": {"wood": "+1"}},
@@ -253,7 +243,7 @@ TEST_CASE("an npc chooses the first goal by priority that applies, is unmet and 
     facts[brain.fact("tired")] = 1;
     npc::Choice choice = npc::choose(brain, facts);
     REQUIRE(choice.goal != nullptr);
-    CHECK(choice.goal->name == "eat"); // priority 2 before rest's 1
+    CHECK(choice.goal->name == "eat");
 
     facts[brain.fact("hungry")] = 0;
     choice = npc::choose(brain, facts);
@@ -265,7 +255,6 @@ TEST_CASE("an npc chooses the first goal by priority that applies, is unmet and 
     facts[brain.fact("at_home")] = 1;
     CHECK(npc::choose(brain, facts).goal == nullptr);
 
-    // A goal no chain reaches is passed over.
     const npc::Brain stuck = brain_of(R"({"format": 1, "facts": {"x": false, "y": false},
         "goals": [{"name": "x", "priority": 5, "want": {"x": true}},
                   {"name": "y", "want": {"y": true}}],
@@ -278,7 +267,6 @@ TEST_CASE("an npc chooses the first goal by priority that applies, is unmet and 
     CHECK(warnings[0].path == "/goals/0");
     CHECK(warnings[0].message == "goal \"x\" is out of reach from the facts' defaults");
 
-    // The villager's buy_food is a fallback no plan from the defaults takes.
     const auto villager = npc::check_brain(brain);
     REQUIRE(villager.size() == 1);
     CHECK(villager[0].path == "/actions/0");
@@ -299,13 +287,11 @@ TEST_CASE("the npc system walks, waits and emits through its plan and keeps stat
     CHECK(agent.plan == Names{"take_food", "eat"});
     CHECK(scene.seen("ann") == Names{"npc_goal_changed eat", "npc_action_started take_food"});
 
-    // 2.75 m at 2 m a second, then a second's wait.
     scene.run(1.5);
     CHECK(agent.plan == Names{"eat"});
     const auto& place = scene.world.ecs().get<world::Transform3D>(ann).position;
     CHECK(place.x == doctest::Approx(2.75).epsilon(0.02));
     CHECK(agent.facts == std::map<std::string, int>{{"food_stock", 1}, {"has_food", 1}});
-    // Fed, it chooses what next at once: nothing to do but go home.
     scene.run(1.1);
     CHECK(agent.goal == "go_home");
     CHECK(agent.plan == Names{"walk_home"});
@@ -318,7 +304,6 @@ TEST_CASE("the npc system walks, waits and emits through its plan and keeps stat
                                      "npc_action_started walk_home",
                                      "npc_action_finished walk_home", "npc_goal_changed "});
 
-    // Gameplay code sets a fact; the agent thinks again at the next tick.
     CHECK(npc::set_fact(scene.world, ann, "tired", 1));
     CHECK(!npc::set_fact(scene.world, ann, "sleepy", 1));
     scene.world.step(kTick);
@@ -334,23 +319,20 @@ TEST_CASE("an npc whose action fails says so and plans again") {
         scene.create("bob", R"({"Transform3D": {}, "NpcAgent": {"brain": "villager.npc.json"}})");
     scene.world.step(kTick);
     CHECK(scene.world.ecs().get<world::NpcAgent>(bob).plan == Names{"take_food", "eat"});
-    // There is no pantry, so the walk fails; with food still in stock it tries again.
     scene.world.step(kTick);
     Names seen = scene.seen("bob");
     REQUIRE(seen.size() >= 4);
     CHECK(seen[2] == "npc_action_failed take_food");
     CHECK(seen[3] == "npc_action_started take_food");
 
-    // An emit action emits its event about the agent, then ends.
     npc::set_fact(scene.world, bob, "food_stock", 0);
     scene.events.clear();
-    scene.world.step(kTick); // the walk fails again, so it thinks with the new facts
+    scene.world.step(kTick);
     scene.world.step(kTick);
     seen = scene.seen("bob");
     CHECK(std::ranges::find(seen, "buy buy_food") != seen.end());
     CHECK(std::ranges::find(seen, "npc_action_finished buy_food") != seen.end());
 
-    // A brain that doesn't load is warned about once and leaves the agent alone.
     scene.create("eve", R"({"NpcAgent": {"brain": "missing.npc.json"}})");
     scene.world.step(kTick);
     scene.world.step(kTick);

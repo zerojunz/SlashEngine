@@ -13,7 +13,7 @@
 namespace slash::navigation::rvo {
 namespace {
 
-constexpr float kEpsilon = 0.00001F; // RVO3D_EPSILON
+constexpr float kEpsilon = 0.00001F;
 constexpr std::size_t kMaxLeafSize = 10;
 
 struct Line3 {
@@ -21,14 +21,11 @@ struct Line3 {
     V3 point;
 };
 
-// linearProgram1: the best point of a line on plane plane_no within the sphere and the planes
-// before it.
 bool linear_program_1(const std::vector<Plane>& planes, std::size_t plane_no, const Line3& line,
                       float radius, V3 opt_velocity, bool direction_opt, V3& result) {
     const float dot_product = dot(line.point, line.direction);
     const float discriminant = sqr(dot_product) + sqr(radius) - abs_sq(line.point);
     if (discriminant < 0.0F) {
-        // The max speed sphere fully invalidates the line.
         return false;
     }
     const float sqrt_discriminant = std::sqrt(discriminant);
@@ -38,7 +35,6 @@ bool linear_program_1(const std::vector<Plane>& planes, std::size_t plane_no, co
         const float numerator = dot(planes[i].point - line.point, planes[i].normal);
         const float denominator = dot(line.direction, planes[i].normal);
         if (sqr(denominator) <= kEpsilon) {
-            // The line is (almost) parallel to plane i.
             if (numerator > 0.0F) {
                 return false;
             }
@@ -46,10 +42,8 @@ bool linear_program_1(const std::vector<Plane>& planes, std::size_t plane_no, co
         }
         const float t = numerator / denominator;
         if (denominator >= 0.0F) {
-            // Plane i bounds the line on the left.
             t_left = std::max(t_left, t);
         } else {
-            // Plane i bounds the line on the right.
             t_right = std::min(t_right, t);
         }
         if (t_left > t_right) {
@@ -57,14 +51,12 @@ bool linear_program_1(const std::vector<Plane>& planes, std::size_t plane_no, co
         }
     }
     if (direction_opt) {
-        // Optimize the direction: the extreme it points to.
         if (dot(opt_velocity, line.direction) > 0.0F) {
             result = line.point + (t_right * line.direction);
         } else {
             result = line.point + (t_left * line.direction);
         }
     } else {
-        // Optimize the closest point.
         const float t = dot(line.direction, opt_velocity - line.point);
         if (t < t_left) {
             result = line.point + (t_left * line.direction);
@@ -77,7 +69,6 @@ bool linear_program_1(const std::vector<Plane>& planes, std::size_t plane_no, co
     return true;
 }
 
-// linearProgram2: the best point on plane plane_no within the sphere and the planes before it.
 bool linear_program_2(const std::vector<Plane>& planes, std::size_t plane_no, float radius,
                       V3 opt_velocity, bool direction_opt, V3& result) {
     const Plane& plane = planes[plane_no];
@@ -85,13 +76,11 @@ bool linear_program_2(const std::vector<Plane>& planes, std::size_t plane_no, fl
     const float plane_dist_sq = sqr(plane_dist);
     const float radius_sq = sqr(radius);
     if (plane_dist_sq > radius_sq) {
-        // The max speed sphere fully invalidates the plane.
         return false;
     }
     const float plane_radius_sq = radius_sq - plane_dist_sq;
     const V3 plane_center = plane_dist * plane.normal;
     if (direction_opt) {
-        // Project the direction on the plane.
         const V3 plane_opt_velocity =
             opt_velocity - (dot(opt_velocity, plane.normal) * plane.normal);
         const float plane_opt_velocity_length_sq = abs_sq(plane_opt_velocity);
@@ -102,7 +91,6 @@ bool linear_program_2(const std::vector<Plane>& planes, std::size_t plane_no, fl
                                      plane_opt_velocity);
         }
     } else {
-        // Project the point on the plane, then on its circle if it is outside.
         result = opt_velocity + (dot(plane.point - opt_velocity, plane.normal) * plane.normal);
         if (abs_sq(result) > radius_sq) {
             const V3 plane_result = result - plane_center;
@@ -115,10 +103,8 @@ bool linear_program_2(const std::vector<Plane>& planes, std::size_t plane_no, fl
         if (dot(planes[i].normal, planes[i].point - result) <= 0.0F) {
             continue;
         }
-        // The result breaks constraint i: the best point on the line where the planes meet.
         const V3 cross_product = cross(planes[i].normal, plane.normal);
         if (abs_sq(cross_product) <= kEpsilon) {
-            // The planes are (almost) parallel, and plane i fully invalidates this one.
             return false;
         }
         Line3 line;
@@ -134,23 +120,17 @@ bool linear_program_2(const std::vector<Plane>& planes, std::size_t plane_no, fl
     return true;
 }
 
-// linearProgram3: the best point within the sphere and every plane. Returns the plane it fails
-// on, or the number of planes.
 std::size_t linear_program_3(const std::vector<Plane>& planes, float radius, V3 opt_velocity,
                              bool direction_opt, V3& result) {
     if (direction_opt) {
-        // Optimize the direction; opt_velocity is of unit length here.
         result = opt_velocity * radius;
     } else if (abs_sq(opt_velocity) > sqr(radius)) {
-        // Optimize the closest point, outside the sphere.
         result = normalize(opt_velocity) * radius;
     } else {
-        // Optimize the closest point, inside the sphere.
         result = opt_velocity;
     }
     for (std::size_t i = 0; i < planes.size(); ++i) {
         if (dot(planes[i].normal, planes[i].point - result) > 0.0F) {
-            // The result breaks constraint i.
             const V3 temp_result = result;
             if (!linear_program_2(planes, i, radius, opt_velocity, direction_opt, result)) {
                 result = temp_result;
@@ -161,7 +141,6 @@ std::size_t linear_program_3(const std::vector<Plane>& planes, float radius, V3 
     return planes.size();
 }
 
-// linearProgram4: when the constraints can't all be met, the velocity that breaks them least.
 void linear_program_4(const std::vector<Plane>& planes, std::size_t begin_plane, float radius,
                       V3& result) {
     float distance = 0.0F;
@@ -170,21 +149,16 @@ void linear_program_4(const std::vector<Plane>& planes, std::size_t begin_plane,
         if (dot(planes[i].normal, planes[i].point - result) <= distance) {
             continue;
         }
-        // The result breaks the constraint of plane i.
         proj_planes.clear();
         for (std::size_t j = 0; j < i; ++j) {
             Plane plane;
             const V3 cross_product = cross(planes[j].normal, planes[i].normal);
             if (abs_sq(cross_product) <= kEpsilon) {
-                // Planes i and j are (almost) parallel.
                 if (dot(planes[i].normal, planes[j].normal) > 0.0F) {
-                    // They point the same way.
                     continue;
                 }
-                // They point opposite ways.
                 plane.point = 0.5F * (planes[i].point + planes[j].point);
             } else {
-                // A point on the line where planes i and j meet.
                 const V3 line_normal = cross(cross_product, planes[i].normal);
                 plane.point =
                     planes[i].point + ((dot(planes[j].point - planes[i].point, planes[j].normal) /
@@ -197,19 +171,16 @@ void linear_program_4(const std::vector<Plane>& planes, std::size_t begin_plane,
         const V3 temp_result = result;
         if (linear_program_3(proj_planes, radius, planes[i].normal, true, result) <
             proj_planes.size()) {
-            // Only floating point error gets here, since the result is already feasible; keep
-            // it.
             result = temp_result;
         }
         distance = dot(planes[i].normal, planes[i].point - result);
     }
 }
 
-} // namespace
+}
 
 void Simulation3D::step(float time_step) {
     time_step_ = time_step;
-    // KdTree3D::buildAgentTree.
     tree_agents_.resize(agents.size());
     for (std::size_t i = 0; i < agents.size(); ++i) {
         tree_agents_[i] = i;
@@ -220,7 +191,6 @@ void Simulation3D::step(float time_step) {
         build_agent_tree_recursive(0, agents.size(), 0);
     }
     for (std::size_t i = 0; i < agents.size(); ++i) {
-        // Agent3D::computeNeighbors.
         agent_neighbors_.clear();
         if (agents[i].max_neighbors > 0) {
             float range_sq = sqr(agents[i].neighbor_dist);
@@ -228,7 +198,6 @@ void Simulation3D::step(float time_step) {
         }
         compute_new_velocity(i);
     }
-    // Agent3D::update.
     for (Agent3D& agent : agents) {
         agent.velocity = agent.new_velocity;
         agent.position = agent.position + (agent.velocity * time_step_);
@@ -254,7 +223,6 @@ void Simulation3D::build_agent_tree_recursive(std::size_t begin, std::size_t end
     if (end - begin <= kMaxLeafSize) {
         return;
     }
-    // Not a leaf: split along the longest side.
     const float size_x = n.max_coord.x - n.min_coord.x;
     const float size_y = n.max_coord.y - n.min_coord.y;
     const float size_z = n.max_coord.z - n.min_coord.z;
@@ -293,8 +261,6 @@ void Simulation3D::build_agent_tree_recursive(std::size_t begin, std::size_t end
 }
 
 void Simulation3D::compute_new_velocity(std::size_t agent) {
-    // Agent3D::computeNewVelocity: the velocity closest to the preferred one that keeps out of
-    // every neighbor's velocity obstacle.
     Agent3D& a = agents[agent];
     orca_planes_.clear();
     const float inv_time_horizon = 1.0F / a.time_horizon;
@@ -308,18 +274,15 @@ void Simulation3D::compute_new_velocity(std::size_t agent) {
         Plane plane;
         V3 u;
         if (dist_sq > combined_radius_sq) {
-            // No collision. w runs from the cutoff center to the relative velocity.
             const V3 w = relative_velocity - (inv_time_horizon * relative_position);
             const float w_length_sq = abs_sq(w);
             const float dot_product = dot(w, relative_position);
             if (dot_product < 0.0F && sqr(dot_product) > combined_radius_sq * w_length_sq) {
-                // Project on the cutoff sphere.
                 const float w_length = std::sqrt(w_length_sq);
                 const V3 unit_w = w / w_length;
                 plane.normal = unit_w;
                 u = ((combined_radius * inv_time_horizon) - w_length) * unit_w;
             } else {
-                // Project on the cone.
                 const float qa = dist_sq;
                 const float qb = dot(relative_position, relative_velocity);
                 const float qc = abs_sq(relative_velocity) -
@@ -333,12 +296,10 @@ void Simulation3D::compute_new_velocity(std::size_t agent) {
                 u = ((combined_radius * t) - w_length) * unit_w;
             }
         } else {
-            // Collision: get apart within one step.
             const float inv_time_step = 1.0F / time_step_;
             const V3 w = relative_velocity - (inv_time_step * relative_position);
             const float w_length = abs(w);
             if (w_length == 0.0F) {
-                // Right on top of it at the same velocity, as in 2D.
                 continue;
             }
             const V3 unit_w = w / w_length;
@@ -356,7 +317,6 @@ void Simulation3D::compute_new_velocity(std::size_t agent) {
 }
 
 void Simulation3D::insert_agent_neighbor(std::size_t agent, std::size_t other, float& range_sq) {
-    // Agent3D::insertAgentNeighbor, with extra checks.
     if (agent == other) {
         return;
     }
@@ -423,4 +383,4 @@ void Simulation3D::query_agent_tree_recursive(std::size_t agent, float& range_sq
     }
 }
 
-} // namespace slash::navigation::rvo
+}

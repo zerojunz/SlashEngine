@@ -26,10 +26,9 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#include <windows.h>
-// windows.h first: the C runtime's signal and process headers after it.
 #include <csignal>
 #include <process.h>
+#include <windows.h>
 #define SLASH_CRASH_WINDOWS 1
 #elif !defined(__EMSCRIPTEN__)
 #include <csignal>
@@ -46,9 +45,6 @@
 #define SLASH_CRASH_POSIX 1
 #endif
 
-// Everything a crash runs is written for a process that may be broken: no allocation, no locks,
-// fixed buffers filled at install and as log lines pass, and the report built in a static buffer
-// and written with the system's own calls.
 namespace slash::platform {
 namespace {
 
@@ -58,7 +54,6 @@ constexpr std::size_t kTextBytes = 1024;
 constexpr std::size_t kMaxFrames = 64;
 constexpr std::size_t kReportBytes = std::size_t{128} * 1024;
 
-// A string kept in a fixed buffer, cut to fit.
 struct Text {
     std::array<char, kTextBytes> chars{};
     std::size_t size = 0;
@@ -76,7 +71,7 @@ struct LogLine {
 };
 
 struct State {
-    std::mutex mutex; // install and uninstall; never taken by a crash
+    std::mutex mutex;
     std::atomic<bool> installed{false};
     std::atomic<bool> handling{false};
     Text folder;
@@ -92,7 +87,6 @@ State& state() {
     return instance;
 }
 
-// Keeps a log line for the next report, then passes it on.
 void remember(std::string_view line) {
     State& s = state();
     const std::uint64_t index = s.next_line.fetch_add(1);
@@ -101,7 +95,6 @@ void remember(std::string_view line) {
     std::memcpy(slot.chars.data(), line.data(), slot.size);
 }
 
-// A report as it is built.
 class Report {
 public:
     void clear() { size_ = 0; }
@@ -130,7 +123,6 @@ public:
         put(static_cast<char>('0' + ((value / 10) % 10)));
         put(static_cast<char>('0' + (value % 10)));
     }
-    // A JSON string, quoted.
     void string(std::string_view text) {
         static constexpr std::string_view kHex = "0123456789abcdef";
         put('"');
@@ -165,7 +157,6 @@ Report& report_buffer() {
     return instance;
 }
 
-// "2026-11-27T18:05:00Z", from days since 1970 by the civil calendar.
 void put_time(Report& out, std::int64_t seconds) {
     const std::int64_t days = seconds >= 0 ? seconds / 86400 : ((seconds + 1) / 86400) - 1;
     const std::int64_t rest = seconds - (days * 86400);
@@ -208,10 +199,9 @@ constexpr std::string_view kArch =
     "unknown";
 #endif
 
-// One frame of the stack: its address, and the module and exported symbol it is in.
 struct Frame {
-    std::uintptr_t address = 0; // where it runs: the fault's, else a return address less one
-    std::uintptr_t offset = 0;  // from the module's start
+    std::uintptr_t address = 0;
+    std::uintptr_t offset = 0;
     std::array<char, 512> module{};
     const char* symbol = nullptr;
 };
@@ -240,14 +230,10 @@ _Unwind_Reason_Code collect(_Unwind_Context* context, void* data) {
 }
 #endif
 
-// The stack from the frame at start on (or the whole stack, when start isn't on it), each frame
-// looked up in the modules loaded.
 std::size_t capture(std::uintptr_t start) {
     static Unwind unwind;
     unwind.count = 0;
 #if defined(__APPLE__)
-    // Apple's _Unwind_Backtrace finds no frames here; backtrace() walks the frame pointers
-    // Apple's ABIs keep, and takes no lock or memory.
     static std::array<void*, kMaxFrames> taken{};
     const int depth = backtrace(taken.data(), static_cast<int>(taken.size()));
     for (std::size_t i = 0; i < static_cast<std::size_t>(std::max(depth, 0)); ++i) {
@@ -268,7 +254,6 @@ std::size_t capture(std::uintptr_t start) {
     std::size_t count = 0;
     for (std::size_t i = first; i < unwind.count; ++i) {
         Frame& frame = frames()[count++];
-        // A return address points past its call; the call is a byte before.
         frame.address = i == first && start != 0 ? unwind.addresses[i] : unwind.addresses[i] - 1;
         frame.offset = frame.address;
         frame.module[0] = '\0';
@@ -334,7 +319,6 @@ std::size_t capture(std::uintptr_t /*start*/) {
 
 #endif
 
-// Makes each folder on the way to a report.
 void make_folders(const char* path) {
 #if defined(SLASH_CRASH_POSIX) || defined(SLASH_CRASH_WINDOWS)
     std::array<char, kTextBytes + 1> partial{};
@@ -354,13 +338,10 @@ void make_folders(const char* path) {
 #endif
 }
 
-// Writes the report for a crash of reason whose stack starts at start, into the folder; its path
-// goes in path (a buffer of kTextBytes + 64). False when it couldn't be written.
 bool write_report(std::string_view reason, std::uintptr_t start,
                   std::array<char, kTextBytes + 64>& path) {
     State& s = state();
     const auto now = static_cast<std::int64_t>(std::time(nullptr));
-    // crash-<time>-<process>.crash.json in the folder.
     Report& name = report_buffer();
     name.clear();
     name.put(s.folder.view());
@@ -511,7 +492,6 @@ Handlers& handlers() {
     return instance;
 }
 
-// Where the signal's thread was: the faulting instruction.
 std::uintptr_t fault_address(void* context) {
     if (context == nullptr) {
         return 0;
@@ -541,8 +521,6 @@ void on_signal(int signal, siginfo_t* info, void* context) {
         std::array<char, kTextBytes + 64> path{};
         write_report(signal_name(signal), fault_address(context), path);
     }
-    // The handler that was there before takes it from here: a fault happens again as the
-    // instruction reruns, and a raised signal is raised again.
     Handlers& h = handlers();
     for (std::size_t i = 0; i < kSignals.size(); ++i) {
         if (kSignals[i] == signal) {
@@ -564,7 +542,7 @@ void set_handlers() {
     stack.ss_sp = h.stack.data();
     stack.ss_size = h.stack.size();
     sigaltstack(&stack, nullptr);
-    struct sigaction action {};
+    struct sigaction action{};
     action.sa_sigaction = on_signal;
     action.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigemptyset(&action.sa_mask);
@@ -673,7 +651,7 @@ std::string with_separator(std::string folder) {
     return folder;
 }
 
-} // namespace
+}
 
 void install_crash_handler(CrashSettings settings) {
     State& s = state();
@@ -737,4 +715,4 @@ std::string project_crash_folder(std::string_view project_folder) {
     return with_separator(std::string(project_folder)) + ".slash/crashes/";
 }
 
-} // namespace slash::platform
+}

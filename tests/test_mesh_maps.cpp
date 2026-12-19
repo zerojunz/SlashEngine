@@ -25,14 +25,12 @@ using slash::Vec3;
 
 namespace {
 
-// A face of a box: four corners counterclockwise from outside, its normal and its tangent.
 struct Face {
     std::array<Vec3, 4> corners;
     Vec3 normal;
     Vec3 tangent;
 };
 
-// The faces of a box from lo to hi: +x, -x, +y, -y, +z, -z.
 std::array<Face, 6> box_faces(Vec3 lo, Vec3 hi) {
     const float x0 = lo.x;
     const float y0 = lo.y;
@@ -50,7 +48,6 @@ std::array<Face, 6> box_faces(Vec3 lo, Vec3 hi) {
     }};
 }
 
-// Adds a quad over cell of a grid by grid layout of texture space, a margin inside it.
 void add_quad(scene3d::MeshMapMesh& mesh, const Face& face, int cell, int grid, std::uint32_t part,
               std::uint32_t material) {
     const auto first = static_cast<std::uint32_t>(mesh.vertices.size());
@@ -83,7 +80,6 @@ void add_quad(scene3d::MeshMapMesh& mesh, const Face& face, int cell, int grid, 
     }
 }
 
-// A unit cube on the ground, its faces in a 3x3 grid of texture space.
 scene3d::MeshMapMesh cube() {
     scene3d::MeshMapMesh mesh;
     mesh.part_names = {"cube"};
@@ -95,7 +91,6 @@ scene3d::MeshMapMesh cube() {
     return mesh;
 }
 
-// A flat square on y = height, facing up, over all of texture space.
 scene3d::MeshMapMesh plane(float height, Vec3 normal = {0, 1, 0}, float slope = 0.0F) {
     scene3d::MeshMapMesh mesh;
     mesh.part_names = {"plane"};
@@ -121,7 +116,6 @@ const scene3d::MeshMapImage& map_of(const scene3d::MeshMapBake& bake, scene3d::M
     return bake.maps.front();
 }
 
-// The texel at the center of a cell of the 3x3 grid, or near one of its edges.
 std::array<std::uint8_t, 4> texel(const scene3d::MeshMapImage& map, float u, float v) {
     const auto x = static_cast<std::uint32_t>(u * static_cast<float>(map.image.width));
     const auto y = static_cast<std::uint32_t>(v * static_cast<float>(map.image.height));
@@ -139,7 +133,7 @@ int near(std::uint8_t a, int b) {
     return std::abs(static_cast<int>(a) - b);
 }
 
-} // namespace
+}
 
 TEST_CASE("mesh maps are named, and the height and normal maps need a high mesh") {
     for (const scene3d::MeshMap map : scene3d::kMeshMaps) {
@@ -149,7 +143,6 @@ TEST_CASE("mesh maps are named, and the height and normal maps need a high mesh"
     CHECK(scene3d::mesh_map_needs_high(scene3d::MeshMap::Height));
     CHECK(scene3d::mesh_map_needs_high(scene3d::MeshMap::Normal));
     CHECK_FALSE(scene3d::mesh_map_needs_high(scene3d::MeshMap::Ao));
-    // Id colors differ from one id to the next, the same on every machine.
     CHECK(scene3d::mesh_map_id_color(0) != scene3d::mesh_map_id_color(1));
     CHECK(scene3d::mesh_map_id_color(1) != scene3d::mesh_map_id_color(2));
 }
@@ -161,38 +154,30 @@ TEST_CASE("a cube's mesh maps say where it faces, what the sky reaches and where
     settings.rays = 16;
     settings.curvature_radius = 0.1F;
     const scene3d::MeshMapBake bake = scene3d::bake_mesh_maps(cube(), nullptr, settings).value();
-    // Every map a low mesh alone allows, in order.
     REQUIRE(bake.maps.size() == 8);
     CHECK(bake.maps.front().map == scene3d::MeshMap::Ao);
     CHECK(bake.maps.back().map == scene3d::MeshMap::MaterialId);
     CHECK_FALSE(bake.traced_on_gpu);
-    // Six of nine cells, less their margins.
     CHECK(bake.coverage == doctest::Approx(6.0 / 9.0 * 0.81).epsilon(0.05));
     CHECK(bake.overlap == 0.0F);
     CHECK(bake.min == Vec3{-0.5F, 0.0F, -0.5F});
     CHECK(bake.max == Vec3{0.5F, 1.0F, 0.5F});
 
-    // Nothing occludes a lone convex box.
     const auto& ao = map_of(bake, scene3d::MeshMap::Ao);
     CHECK(ao.stats[0] == 1.0F);
-    // The top sees all the sky, the sides half and the bottom none.
     const auto& sky = map_of(bake, scene3d::MeshMap::Sky);
     CHECK(cell_center(sky, 2)[0] == 255);
     CHECK(near(cell_center(sky, 0)[0], 128) <= 40);
     CHECK(near(cell_center(sky, 4)[0], 128) <= 40);
     CHECK(cell_center(sky, 3)[0] == 0);
-    // A metre through, more than the most measured (half the diagonal) straight in, less toward
-    // the sides.
     const auto& thickness = map_of(bake, scene3d::MeshMap::Thickness);
     CHECK(thickness.stats[1] > 0.5F);
     CHECK(thickness.stats[2] > 0.8F);
-    // Flat in the middle of a face, convex at its edges.
     const auto& curvature = map_of(bake, scene3d::MeshMap::Curvature);
     CHECK(near(cell_center(curvature, 2)[0], 128) <= 1);
     CHECK(texel(curvature, (1.0F / 96.0F) + (1.0F / 3.0F * 0.05F) + (2.0F / 3.0F), 1.0F / 6.0F)[0] >
           190);
     CHECK(curvature.stats[0] >= 0.49F);
-    // The top faces up, and its middle is the box's top middle.
     const auto& normal = map_of(bake, scene3d::MeshMap::WorldNormal);
     const auto up = cell_center(normal, 2);
     CHECK(near(up[0], 128) <= 1);
@@ -203,13 +188,11 @@ TEST_CASE("a cube's mesh maps say where it faces, what the sky reaches and where
     CHECK(near(top[0], 128) <= 6);
     CHECK(top[1] == 255);
     CHECK(near(top[2], 128) <= 6);
-    // One part, one material.
     const auto id = scene3d::mesh_map_id_color(0);
     const auto part = cell_center(map_of(bake, scene3d::MeshMap::PartId), 5);
     CHECK(part[0] == id[0]);
     CHECK(part[1] == id[1]);
     CHECK(part[2] == id[2]);
-    // Padding grows the islands into their margins, and the unused cells stay empty.
     CHECK(texel(ao, 1.0F / 96.0F, 1.0F / 96.0F)[3] == 255);
     CHECK(cell_center(ao, 8)[3] == 0);
     settings.padding = 0;
@@ -219,11 +202,9 @@ TEST_CASE("a cube's mesh maps say where it faces, what the sky reaches and where
 
 TEST_CASE("a box under a shelf is occluded where the shelf covers it") {
     scene3d::MeshMapMesh mesh = cube();
-    // A slab half a metre above the cube's top, wider than it.
     const auto slab = box_faces({-1.0F, 1.5F, -1.0F}, {1.0F, 1.6F, 1.0F});
     mesh.part_names.emplace_back("slab");
     for (int f = 0; f < 6; ++f) {
-        // In the same cells: what the cube's texels see doesn't depend on the slab's own.
         scene3d::MeshMapMesh one;
         add_quad(one, slab.at(static_cast<std::size_t>(f)), 8, 3, 1, 0);
         const auto first = static_cast<std::uint32_t>(mesh.vertices.size());
@@ -242,12 +223,9 @@ TEST_CASE("a box under a shelf is occluded where the shelf covers it") {
     settings.maps = {scene3d::MeshMap::Ao, scene3d::MeshMap::Sky, scene3d::MeshMap::PartId};
     const auto bake = scene3d::bake_mesh_maps(mesh, nullptr, settings).value();
     REQUIRE(bake.maps.size() == 3);
-    // The slab's six faces share a cell: they overlap there.
     CHECK(bake.overlap > 0.0F);
-    // The top is now in the slab's shade, and sees only the sky low past its rims.
     CHECK(cell_center(map_of(bake, scene3d::MeshMap::Ao), 2)[0] < 100);
     CHECK(cell_center(map_of(bake, scene3d::MeshMap::Sky), 2)[0] < 64);
-    // Each part its own color.
     const auto slab_color = scene3d::mesh_map_id_color(1);
     CHECK(cell_center(map_of(bake, scene3d::MeshMap::PartId), 8)[0] == slab_color[0]);
 }
@@ -259,7 +237,6 @@ TEST_CASE("height and normal maps carry a high mesh over onto a low one") {
     settings.maps = {scene3d::MeshMap::Height, scene3d::MeshMap::Normal,
                      scene3d::MeshMap::WorldNormal};
     const scene3d::MeshMapMesh low = plane(0.0F);
-    // A high surface 2 cm above, tilted along x: its normal leans toward -x.
     const float slope = 0.1F;
     const Vec3 leaning{-slope / std::sqrt(1.0F + (slope * slope)),
                        1.0F / std::sqrt(1.0F + (slope * slope)), 0.0F};
@@ -269,21 +246,16 @@ TEST_CASE("height and normal maps carry a high mesh over onto a low one") {
     REQUIRE(bake.maps.size() == 3);
     CHECK(bake.missed == 0.0F);
     CHECK(bake.height_range == 0.1F);
-    // In the middle, 2 cm above the low surface: 0.5 + 0.5 * 0.02 / 0.1.
     const auto& height = map_of(bake, scene3d::MeshMap::Height);
     CHECK(near(texel(height, 0.5F, 0.5F)[0], 153) <= 2);
-    // Higher toward +x, as the surface tilts.
     CHECK(texel(height, 0.9F, 0.5F)[0] > texel(height, 0.1F, 0.5F)[0]);
-    // The leaning normal in the low surface's frame: tangent +x, binormal +y x +x = -z.
     const auto mapped = texel(map_of(bake, scene3d::MeshMap::Normal), 0.5F, 0.5F);
     CHECK(near(mapped[0], static_cast<int>(std::lround((leaning.x * 0.5F + 0.5F) * 255.0F))) <= 1);
     CHECK(near(mapped[1], 128) <= 1);
     CHECK(near(mapped[2], static_cast<int>(std::lround((leaning.y * 0.5F + 0.5F) * 255.0F))) <= 1);
-    // The world normal is the high one's.
     const auto world = texel(map_of(bake, scene3d::MeshMap::WorldNormal), 0.5F, 0.5F);
     CHECK(near(world[0], static_cast<int>(std::lround((leaning.x * 0.5F + 0.5F) * 255.0F))) <= 1);
 
-    // A high surface beyond the cage is missed: the texels keep the low surface.
     const scene3d::MeshMapMesh far_above = plane(0.5F);
     const auto missed = scene3d::bake_mesh_maps(low, &far_above, settings).value();
     CHECK(missed.missed == 1.0F);
@@ -301,7 +273,6 @@ TEST_CASE("mesh map bakes refuse what they can't bake") {
     CHECK_FALSE(scene3d::bake_mesh_maps(cube(), nullptr, settings));
     settings.width = 16;
     CHECK_FALSE(scene3d::bake_mesh_maps(scene3d::MeshMapMesh{}, nullptr, settings));
-    // Every texture coordinate at one point: no texel is covered.
     scene3d::MeshMapMesh flat = cube();
     for (render::Vertex3D& v : flat.vertices) {
         v.uv = {0.25F, 0.25F};
@@ -309,7 +280,6 @@ TEST_CASE("mesh map bakes refuse what they can't bake") {
     auto uncovered = scene3d::bake_mesh_maps(flat, nullptr, settings);
     REQUIRE_FALSE(uncovered);
     CHECK(uncovered.error().message.find("unwrap") != std::string::npos);
-    // In the second set they are laid out.
     settings.uv2 = true;
     CHECK(scene3d::bake_mesh_maps(flat, nullptr, settings));
 }
@@ -329,7 +299,6 @@ TEST_CASE("mesh map bakes are the same for any number of threads") {
 }
 
 TEST_CASE("devices that trace rays bake mesh maps as the CPU does") {
-    // A cube under a slab, from a high plane: rays that hit and miss, and hits to carry over.
     scene3d::MeshMapSettings settings;
     settings.width = 48;
     settings.height = 48;
@@ -340,7 +309,6 @@ TEST_CASE("devices that trace rays bake mesh maps as the CPU does") {
         v.position[1] += v.position[1] > 0.5F ? 0.01F : 0.0F;
     }
     const auto cpu = scene3d::bake_mesh_maps(low, &high, settings).value();
-    // The software device leaves the rays to the CPU.
     const auto software = render::create_software_device();
     settings.device = software.get();
     const auto on_software = scene3d::bake_mesh_maps(low, &high, settings).value();
@@ -359,7 +327,6 @@ TEST_CASE("devices that trace rays bake mesh maps as the CPU does") {
     CHECK(baked.traced_on_gpu == gpu->ray_tracing());
     REQUIRE(baked.maps.size() == cpu.maps.size());
     CHECK(baked.missed == cpu.missed);
-    // The same but for rounding, which can turn a grazing ray from a hit to a miss.
     for (std::size_t i = 0; i < cpu.maps.size(); ++i) {
         CAPTURE(scene3d::mesh_map_name(cpu.maps[i].map));
         const std::vector<std::uint8_t>& a = cpu.maps[i].image.pixels;
@@ -399,7 +366,7 @@ TEST_CASE("a model's mesh maps mesh puts its parts where its nodes do") {
     model.meshes.push_back(mesh);
     world::Affine3D moved;
     moved.origin = {0, 2, 0};
-    moved.x = {2, 0, 0}; // stretched along x
+    moved.x = {2, 0, 0};
     model.parts.push_back({.node = "left", .mesh = 0, .transform = {}});
     model.parts.push_back({.node = "right", .mesh = 0, .transform = moved});
     const scene3d::MeshMapMesh flat = scene3d::mesh_map_mesh(model);
@@ -409,6 +376,5 @@ TEST_CASE("a model's mesh maps mesh puts its parts where its nodes do") {
     CHECK(flat.parts == std::vector<std::uint32_t>{0, 0, 1, 1});
     CHECK(flat.materials == std::vector<std::uint32_t>{0, 1, 0, 1});
     CHECK(flat.vertices[7].position == std::array<float, 3>{2, 2, 0});
-    // Normals stay unit length and square to the stretched surface.
     CHECK(flat.vertices[7].normal == std::array<float, 3>{0, 1, 0});
 }

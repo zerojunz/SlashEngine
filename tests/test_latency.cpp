@@ -1,5 +1,3 @@
-// A vendor's latency reduction (latency.hpp): the registry, making one for a device, and a game's
-// loop sleeping before each frame and marking its parts, the device marking its present.
 
 #include "slash/core/json.hpp"
 #include "slash/platform/file.hpp"
@@ -22,7 +20,6 @@ namespace runtime = slash::runtime;
 
 namespace {
 
-// Writes each call as "sleep 1" or "<marker> 1".
 class Recorder final : public render::LatencyReducer {
 public:
     explicit Recorder(std::vector<std::string>& calls) : calls_(&calls) {}
@@ -39,7 +36,6 @@ private:
     std::vector<std::string>* calls_;
 };
 
-// Adds "test_reducer" for the test's length, which records into calls.
 struct Added {
     std::vector<std::string> calls;
     render::Backend made_for = render::Backend::Vulkan;
@@ -64,7 +60,6 @@ struct Added {
     ~Added() { render::clear_added_latency_reducers(); }
 };
 
-// A project folder that names reducer in rendering.latency_reduction.
 std::string project(const std::string& root, const std::string& reducer) {
     REQUIRE(platform::create_directories(root).ok());
     REQUIRE(
@@ -77,7 +72,7 @@ std::string project(const std::string& root, const std::string& reducer) {
     return root;
 }
 
-} // namespace
+}
 
 TEST_CASE("Games add latency reducers by name") {
     render::clear_added_latency_reducers();
@@ -95,7 +90,6 @@ TEST_CASE("Games add latency reducers by name") {
     CHECK(render::find_latency_reducer("reflex"));
     CHECK_FALSE(render::find_latency_reducer("xell"));
 
-    // One that makes nothing, or isn't there, isn't made.
     const auto device = render::create_software_device();
     CHECK_FALSE(render::make_latency_reducer("reflex", *device).ok());
     CHECK(render::make_latency_reducer("xell", *device).error().code == slash::ErrorCode::NotFound);
@@ -139,13 +133,12 @@ TEST_CASE("A game sleeps before each frame and marks its parts for the latency r
         "simulation_end 1", "render_submit_start 1", "render_submit_end 1",
     };
     CHECK(added.calls == first);
-    // The device marks its present for the frame, as the GPU and OpenGL devices do around it.
     game.value()->renderer().presenting(false);
     game.value()->renderer().presenting(true);
     CHECK(added.calls.at(6) == "present_start 1");
     CHECK(added.calls.at(7) == "present_end 1");
     added.calls.clear();
-    CHECK_FALSE(game.value()->frame()); // the last tick, drawn too
+    CHECK_FALSE(game.value()->frame());
     CHECK(added.calls.front() == "sleep 2");
     CHECK(added.calls.back() == "render_submit_end 2");
 }
@@ -162,7 +155,6 @@ TEST_CASE("A game whose latency reducer doesn't run goes on without it") {
         CHECK_FALSE(game.value()->frame());
         CHECK(refusing.calls.empty());
     }
-    // One game at a time: the first is gone.
     auto missing = runtime::Game::start({.data_dir = project("runtime_latency_missing", "reflex"),
                                          .headless = true,
                                          .max_ticks = 1});

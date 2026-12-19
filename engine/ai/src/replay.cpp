@@ -17,7 +17,6 @@ namespace {
 
 constexpr std::array kModes{ReplayMode::Replay, ReplayMode::Record, ReplayMode::Auto};
 
-// FNV-1a, 64 bits: stable on every platform, which std::hash is not.
 std::uint64_t fnv1a(std::string_view text) {
     std::uint64_t hash = 0xcbf29ce484222325ULL;
     for (const char c : text) {
@@ -42,7 +41,7 @@ std::string parent_folder(const std::string& path) {
     return slash == std::string::npos ? std::string() : path.substr(0, slash);
 }
 
-} // namespace
+}
 
 std::string_view to_string(ReplayMode mode) noexcept {
     switch (mode) {
@@ -219,7 +218,6 @@ Result<Response> ReplayProvider::complete(const Request& request, const StreamSi
     if (auto answered = answer(request_key, sink)) {
         return std::move(*answered);
     }
-    // The model is called outside the lock, so recordings of other requests can run alongside.
     std::vector<std::string> chunks;
     StreamSink recorder;
     if (sink) {
@@ -261,4 +259,4 @@ void ReplayProvider::start(const Request& request, StreamSink sink, ReplyCallbac
         cancel);
 }
 
-} // namespace slash::ai
+}

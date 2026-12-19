@@ -35,8 +35,6 @@ std::string compact(const json::Value& value) {
     return json::write(value, json::Style::Compact);
 }
 
-// A project folder with a floor, a crate that falls onto it and a second scene, and a session
-// over it.
 struct Project {
     std::string root;
     world::ComponentRegistry components;
@@ -86,7 +84,6 @@ struct Project {
         return std::move(reply.value);
     }
 
-    // The failures of a run of one file, as compact JSON lines without the file.
     std::vector<std::string> failures(const std::string& file) const {
         const json::Value result = run(R"({"paths": [")" + file + R"("]})");
         std::vector<std::string> lines;
@@ -98,7 +95,7 @@ struct Project {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("test.run runs each test from its scene and returns only the checks that failed") {
     const Project project("test_run_project");
@@ -120,7 +117,6 @@ TEST_CASE("test.run runs each test from its scene and returns only the checks th
         "other_scene": {"scene": "other.scene.json", "steps": [
             {"command": "world.query", "expect": {"entities": ["other"]}}]}}})");
 
-    // The session's own world stays as it was.
     REQUIRE(project.call("entity.create", R"({"id": "mine"})").ok);
     const json::Value result = project.run();
     CHECK(compact(result) ==
@@ -131,7 +127,6 @@ TEST_CASE("test.run runs each test from its scene and returns only the checks th
     CHECK(compact(project.call("world.query").value.find("entities")->as_array()) == R"(["mine"])");
     CHECK(project.session->undo_labels() == std::vector<std::string>{"entity.create"});
 
-    // Every test passing is three numbers and an empty list.
     project.write("tests/physics.test.json", R"({"scene": "main.scene.json", "tests": {
         "starts_afresh": {"steps": [{"command": "step", "expect": {"tick": 1}}]}}})");
     CHECK(compact(project.run()) == R"({"failed":[],"passed":1,"tests":1})");
@@ -157,7 +152,6 @@ TEST_CASE("test.run points a failed command at the bad value in the test file") 
                          R"(changed. /id: no entity has the id \"bxo\"; did you mean \"box\"?",)"
                          R"("path":"/tests/in_a_batch/steps/0/params/commands/1/params/id",)"
                          R"("test":"in_a_batch","tick":0})");
-    // A test stops at its first failed check.
     CHECK(failures[2] == R"({"message":"no entity has the id \"crat\"; did you mean \"crate\"?",)"
                          R"("path":"/tests/missing_entity/steps/0/params/id",)"
                          R"("test":"missing_entity","tick":0})");
@@ -193,7 +187,6 @@ TEST_CASE("test.run matches replies against what steps expect") {
     CHECK(failures[1] == R"({"message":"expected 1 item, got 2 items: [\"crate\",\"floor\"]",)"
                          R"("path":"/tests/array_length/steps/0/expect/entities",)"
                          R"("test":"array_length","tick":0})");
-    // Long values are cut short.
     CHECK(failures[2] ==
           R"({"message":"expected 0 items, got 3 items: )"
           R"([\"a_rather_long_entity_name_0\",\"a_rather_long_entity_name...",)"
@@ -230,7 +223,6 @@ TEST_CASE("a warning or an error logged while a test runs fails it") {
             {"command": "step", "params": {"ticks": 3}}]},
         "quiet": {"steps": [{"command": "step", "params": {"ticks": 3}}]}}})");
 
-    // Lines still reach the sink that was there, which is back afterwards.
     std::vector<std::string> lines;
     slash::log::set_sink(
         [&](slash::log::Level /*level*/, std::string_view line) { lines.emplace_back(line); });
@@ -249,7 +241,7 @@ TEST_CASE("a warning or an error logged while a test runs fails it") {
     CHECK(failed[1].find("message")->as_string() == "logged a warning: an Flipbook2D can't play");
     CHECK(failed[1].find("path")->as_string() == "/tests/warning/steps/1");
     CHECK(failed[1].find("log")->find("id")->as_string() == "torch");
-    CHECK(failed[1].find("tick")->as_int() == 3); // when the step ended
+    CHECK(failed[1].find("tick")->as_int() == 3);
     REQUIRE(lines.size() >= 3);
     CHECK(lines[lines.size() - 3].find("the crate fell out of the world") != std::string::npos);
     CHECK(lines[lines.size() - 2].find("an Flipbook2D can't play") != std::string::npos);
@@ -307,7 +299,6 @@ TEST_CASE("test.run takes files, folders and test names") {
     project.write("tests/broken.test.json", R"({"tests": {"empty": {"steps": []}}, "extra": 1})");
     project.write("tests/garbled.test.json", "{\"tests\": ");
 
-    // The whole project skips build/; files that don't load are failed checks.
     const json::Value all = project.run();
     CHECK(all.find("tests")->as_int() == 2);
     CHECK(all.find("passed")->as_int() == 2);
@@ -321,10 +312,8 @@ TEST_CASE("test.run takes files, folders and test names") {
     CHECK(failed[2].find("file")->as_string() == "tests/garbled.test.json");
     CHECK(failed[2].find("message")->as_string().starts_with("not valid JSON: "));
 
-    // Paths pick folders and files, each file once.
     CHECK(compact(project.run(R"({"paths": ["levels/", "levels/tests/b.test.json"]})")) ==
           R"({"failed":[],"passed":1,"tests":1})");
-    // Files that don't load fail however the tests are picked.
     const json::Value named = project.run(R"({"paths": ["."], "tests": ["beta", "alpha"]})");
     CHECK(named.find("passed")->as_int() == 2);
     CHECK(named.find("failed")->size() == 3);
@@ -361,7 +350,6 @@ TEST_CASE("the whole project's test run checks the storyboard too") {
                               R"("unknown storyboard entry \"character/mria\"; )"
                               R"(did you mean \"character/mira\"?",)"
                               R"("path":"/entities/hero/components/StoryRef/ids/0"})");
-    // Picking files or tests runs only those.
     CHECK(compact(project.run(R"({"paths": ["tests"]})")) ==
           R"({"failed":[],"passed":1,"tests":1})");
     CHECK(compact(project.run(R"({"tests": ["runs"]})")) ==

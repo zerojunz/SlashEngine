@@ -23,26 +23,20 @@ namespace {
 
 using Float2 = std::array<float, 2>;
 
-// Pi.
 constexpr float kPi = std::numbers::pi_v<float>;
 constexpr float kLn2 = std::numbers::ln2_v<float>;
 constexpr Float3 kLuminance{0.2126F, 0.7152F, 0.0722F};
-// screen_space_reflection_filter.glsl's WEIGHTS.
 constexpr std::array<float, 7> kFilterWeights{
     0.07130343198685299F, 0.1315141208431224F, 0.18987923288883812F, 0.21460642856237303F,
     0.18987923288883812F, 0.1315141208431224F, 0.07130343198685299F};
-// The filter's rows reach this many rows past each edge of the level.
 constexpr int kFilterBorder = 3;
-// Mip levels are stored as a fraction of 14 in a byte.
 constexpr float kMipScale = 14.0F;
 
-// The index of column x of row y in rows of the given width.
 std::size_t at_index(int x, int y, int width) {
     return (static_cast<std::size_t>(y) * static_cast<std::size_t>(width)) +
            static_cast<std::size_t>(x);
 }
 
-// x to the power y for x of 0 or more, the same bits on every platform.
 float power(float x, float y) {
     if (!(x > 0.0F)) {
         return 0.0F;
@@ -67,7 +61,6 @@ std::uint8_t to_byte(float value) {
     return static_cast<std::uint8_t>(std::lround(saturate(value) * 255.0F));
 }
 
-// value as the texture's format keeps it.
 float stored(SsrFormat format, float value) {
     switch (format) {
     case SsrFormat::RGBA16F:
@@ -111,7 +104,6 @@ Float3 cross(const Float3& a, const Float3& b) {
             (a[0] * b[1]) - (a[1] * b[0])};
 }
 
-// GLSL's reflect: incident turned about the normal.
 Float3 reflect(const Float3& incident, const Float3& normal) {
     return sub(incident, scale(normal, 2.0F * dot3(normal, incident)));
 }
@@ -132,7 +124,6 @@ float texel(const SsrImage& image, int x, int y, std::uint32_t channel) {
         .values[(at_index(cx, cy, static_cast<int>(image.width)) * image.channels) + channel];
 }
 
-// A texel's four channels (0 for those it doesn't have), its index kept inside the texture.
 Float4 texel4(const SsrImage& image, int x, int y) {
     Float4 out{};
     for (std::uint32_t c = 0; c < std::min(image.channels, 4U); ++c) {
@@ -141,8 +132,6 @@ Float4 texel4(const SsrImage& image, int x, int y) {
     return out;
 }
 
-// A linearly filtered sample at a texture coordinate, with clamped edges, as samplers with repeat
-// disabled take it.
 Float4 bilinear(const SsrImage& image, Float2 uv) {
     const float px = (uv[0] * static_cast<float>(image.width)) - 0.5F;
     const float py = (uv[1] * static_cast<float>(image.height)) - 0.5F;
@@ -165,8 +154,6 @@ Float4 bilinear(const SsrImage& image, Float2 uv) {
     return out;
 }
 
-// A sample between mipmaps, as a sampler with LINEAR_WITH_MIPMAPS takes it: each of the two
-// nearest levels filtered linearly, then mixed.
 Float4 trilinear(std::span<const SsrImage* const> levels, Float2 uv, float lod) {
     const auto top = static_cast<float>(levels.size() - 1);
     const float clamped = std::clamp(lod, 0.0F, top);
@@ -186,8 +173,6 @@ Float4 trilinear(std::span<const SsrImage* const> levels, Float2 uv, float lod) 
     return out;
 }
 
-// A pixel's roughness from the normal-roughness buffer's alpha: dynamic objects' roughness is
-// flipped above half, which these never are.
 float decode_roughness(float alpha) {
     float roughness = alpha;
     if (roughness > 0.5F) {
@@ -201,7 +186,6 @@ Float3 decode_normal(const Float4& texel) {
         {(texel[0] * 2.0F) - 1.0F, (texel[1] * 2.0F) - 1.0F, (texel[2] * 2.0F) - 1.0F});
 }
 
-// The prepass's depth at a pixel, kept inside the buffer.
 float depth_at(const SsrUniforms& u, const SsrInputs& inputs, int x, int y) {
     const auto width = static_cast<int>(u.frame[0]);
     const auto height = static_cast<int>(u.frame[1]);
@@ -210,10 +194,6 @@ float depth_at(const SsrUniforms& u, const SsrInputs& inputs, int x, int y) {
     return inputs.depth[at_index(cx, cy, width)];
 }
 
-// --- The pyramid, as screen_space_reflection_downsample.glsl and _hiz.glsl ---
-
-// The source pixels a texel of the next level covers, in the order the shaders read them: 2x2, then
-// the third column and row of a source of odd width or height.
 std::vector<std::array<int, 2>> footprint(std::uint32_t flags) {
     std::vector<std::array<int, 2>> out{{0, 0}, {1, 0}, {0, 1}, {1, 1}};
     const bool odd_width = (flags & kSsrOddWidth) != 0U;
@@ -232,8 +212,6 @@ std::vector<std::array<int, 2>> footprint(std::uint32_t flags) {
     return out;
 }
 
-// The downsample's winner: the nearest of the pixels a half-size texel covers (the first of
-// equals), its depth and where it is.
 struct Nearest {
     float depth = 0.0F;
     int x = 0;
@@ -266,8 +244,6 @@ float hiz_pass(const SsrUniforms& u, const SsrImage& source, int x, int y) {
     return depth;
 }
 
-// --- The trace, as screen_space_reflection.glsl ---
-
 struct TraceTextures {
     const SsrImage* normals = nullptr;
     std::vector<const SsrImage*> hiz;
@@ -295,8 +271,6 @@ float hiz_at(const TraceTextures& t, int level, int x, int y) {
     return texel(*t.hiz.at(static_cast<std::size_t>(level)), x, y, 0);
 }
 
-// compute_geometric_normal: the surface's normal from the depths beside the pixel, each side
-// taken from whichever neighbor continues the surface best.
 Float3 geometric_normal(const SsrUniforms& u, const TraceTextures& t, int x, int y, float depth_c,
                         const Float3& view_c) {
     const std::array<float, 4> h{hiz_at(t, 0, x - 1, y), hiz_at(t, 0, x - 2, y),
@@ -309,7 +283,6 @@ Float3 geometric_normal(const SsrUniforms& u, const TraceTextures& t, int x, int
                     std::abs(((2.0F * v[2]) - v[3]) - depth_c)};
     const int h_sign = he[0] < he[1] ? -1 : 1;
     const int v_sign = ve[0] < ve[1] ? -1 : 1;
-    // The neighbor each side reads: h[0] or h[2], v[0] or v[2].
     const std::size_t h_index = h_sign < 0 ? 0 : 2;
     const std::size_t v_index = v_sign < 0 ? 0 : 2;
     const auto width = static_cast<float>(u.sizes[0]);
@@ -344,32 +317,26 @@ Traced trace_pass(const SsrUniforms& u, const TraceTextures& tex, int x, int y) 
     const Float4 normal_roughness = texel4(*tex.normals, x, y);
     const Float3 normal = decode_normal(normal_roughness);
     const float roughness = decode_roughness(normal_roughness[3]);
-    // Rough materials take no reflection, which saves the trace.
     if (roughness >= 0.7F) {
         return out;
     }
     const Float3 geom_normal = normalize(geometric_normal(u, tex, x, y, screen_pos[2], pos));
-    // A small bias towards the geometry's normal keeps the ray off its own surface.
     pos = add(pos, scale(geom_normal, 1.0F - power(saturate(dot3(normal, geom_normal)), 8.0F)));
     screen_pos = screen_position(u, pos);
     const bool orthogonal = (u.options[2] & kSsrOrthogonal) != 0U;
     const Float3 view_dir = orthogonal ? Float3{0.0F, 0.0F, -1.0F} : normalize(pos);
     Float3 ray_dir = normalize(reflect(view_dir, normal));
-    // A ray going straight into its own surface bounces off it.
     if (dot3(ray_dir, geom_normal) < 0.0F) {
         ray_dir = normalize(reflect(ray_dir, geom_normal));
     }
     Float3 end_pos = add(pos, ray_dir);
-    // Clipped to the near plane, with a small bias so it doesn't go to infinity.
     if (end_pos[2] > 0.0F) {
         end_pos = sub(end_pos, scale(ray_dir, (end_pos[2] + 0.00001F) / ray_dir[2]));
     }
     const Float3 screen_end_pos = screen_position(u, end_pos);
-    // Z normalized to -1 or +1, for parametric T tracing.
     Float3 screen_ray_dir = sub(screen_end_pos, screen_pos);
     screen_ray_dir = scale(screen_ray_dir, 1.0F / std::abs(screen_ray_dir[2]));
     const bool facing_camera = screen_ray_dir[2] >= 0.0F;
-    // Where the ray leaves the screen.
     const Float2 t0{(0.0F - screen_pos[0]) / screen_ray_dir[0],
                     (0.0F - screen_pos[1]) / screen_ray_dir[1]};
     const Float2 t1{(1.0F - screen_pos[0]) / screen_ray_dir[0],
@@ -379,7 +346,6 @@ Traced trace_pass(const SsrUniforms& u, const TraceTextures& tex, int x, int y) 
                            screen_ray_dir[1] < 0.0F ? -1.0F : 1.0F};
     const Float2 step_up{std::clamp(cell_step[0], 0.0F, 1.0F),
                          std::clamp(cell_step[1], 0.0F, 1.0F)};
-    // Where the ray crosses into the next cell of a level count cells across and high.
     const auto edge = [&](const Float2& cell_index, const Float2& count) {
         const Float2 next{((cell_index[0] + step_up[0]) / count[0]) + (cell_step[0] * 0.000001F),
                           ((cell_index[1] + step_up[1]) / count[1]) + (cell_step[1] * 0.000001F)};
@@ -388,7 +354,6 @@ Traced trace_pass(const SsrUniforms& u, const TraceTextures& tex, int x, int y) 
     };
     int cur_level = 0;
     auto cur_iteration = static_cast<int>(u.steps[0]);
-    // The start moved to the next cell, so the ray doesn't hit itself at once.
     float t = edge({std::floor(screen_pos[0] * width), std::floor(screen_pos[1] * height)},
                    {width, height});
     while (cur_level >= 0 && cur_iteration > 0 && t < t_max) {
@@ -399,7 +364,6 @@ Traced trace_pass(const SsrUniforms& u, const TraceTextures& tex, int x, int y) 
                                 std::floor(cur_screen_pos[1] * cell_count[1])};
         const float cell_depth = hiz_at(tex, cur_level, static_cast<int>(cell_index[0]),
                                         static_cast<int>(cell_index[1]));
-        // Z is -1 or 1, so this needs no division.
         const float depth_t = (cell_depth - screen_pos[2]) * screen_ray_dir[2];
         const float edge_t = edge(cell_index, cell_count);
         bool hit = facing_camera ? (t <= depth_t) : (depth_t <= edge_t);
@@ -409,7 +373,6 @@ Traced trace_pass(const SsrUniforms& u, const TraceTextures& tex, int x, int y) 
             const float z1 = linearize_depth(u, cur_screen_pos[2]);
             if ((z0 - z1) > u.fade[2]) {
                 hit = false;
-                // The level stays, so it doesn't go down and up again and again.
                 mip_offset = 0;
             }
         }
@@ -429,8 +392,6 @@ Traced trace_pass(const SsrUniforms& u, const TraceTextures& tex, int x, int y) 
                                    (cur_screen_pos[1] * 2.0F) - 1.0F, cur_screen_pos[2], 1.0F});
     const Float2 reprojected_uv{((reprojected[0] / reprojected[3]) * 0.5F) + 0.5F,
                                 ((reprojected[1] / reprojected[3]) * 0.5F) + 0.5F};
-    // How much the sample counts, rather than a hard yes or no, so invalid samples still give
-    // mip levels for smoother changes of roughness.
     float validity = 1.0F;
     const int cur_x = static_cast<int>(cur_screen_pos[0] * width);
     const int cur_y = static_cast<int>(cur_screen_pos[1] * height);
@@ -452,7 +413,6 @@ Traced trace_pass(const SsrUniforms& u, const TraceTextures& tex, int x, int y) 
     const float delta = length(sub(cur_pos, hit_pos));
     const float confidence = 1.0F - smoothstep(0.0F, u.fade[2], delta);
     validity *= saturate(confidence * confidence);
-    // Fades out toward an inner margin of the screen.
     const Float2 reprojected_pixel{reprojected_uv[0] * width, reprojected_uv[1] * height};
     const float margin = (width + height) * 0.05F;
     const Float2 margin_grad{reprojected_pixel[0] < width * 0.5F ? reprojected_pixel[0]
@@ -466,8 +426,6 @@ Traced trace_pass(const SsrUniforms& u, const TraceTextures& tex, int x, int y) 
     const float fade_in = u.fade[1] == 0.0F ? 1.0F : power(saturate(grad), u.fade[1]);
     const float fade_out = u.fade[0] == 0.0F ? 1.0F : power(saturate(1.0F - grad), u.fade[0]);
     float fade = fade_in * fade_out;
-    // So precision doesn't fade a reflection that shouldn't, which strong specular light would
-    // leak through.
     if (fade > 0.999F) {
         fade = 1.0F;
     }
@@ -475,8 +433,6 @@ Traced trace_pass(const SsrUniforms& u, const TraceTextures& tex, int x, int y) 
     if (validity > 0.0F) {
         const Float4 last = bilinear(*tex.last_frame, reprojected_uv);
         out.color = {last[0] * validity, last[1] * validity, last[2] * validity, validity};
-        // Tone mapped, so rough reflections filter more smoothly across samples of different
-        // brightness.
         const float luminance = dot3({out.color[0], out.color[1], out.color[2]}, kLuminance);
         for (std::size_t c = 0; c < 3; ++c) {
             out.color.at(c) /= 1.0F + luminance;
@@ -487,10 +443,7 @@ Traced trace_pass(const SsrUniforms& u, const TraceTextures& tex, int x, int y) 
         const float cone_angle = std::min(roughness, 0.999F) * kPi * 0.5F;
         const float cone_len = ray_len;
         const Vec2f turn = slash::cos_sin(cone_angle);
-        // The opposite side of the cone's isosceles triangle.
         const float op_len = 2.0F * (turn.y / turn.x) * cone_len;
-        // The sphere that fits inside the cone and ends at its end, which keeps blur from
-        // bleeding past the reflection and stretches rough reflections a little.
         const float a = op_len;
         const float h = cone_len;
         const float a2 = a * a;
@@ -500,20 +453,15 @@ Traced trace_pass(const SsrUniforms& u, const TraceTextures& tex, int x, int y) 
         mip_level =
             scaled > 0.0F ? std::clamp(log2(scaled), 0.0F, static_cast<float>(mipmaps - 1)) : 0.0F;
     }
-    // Invalid pixels' mip levels can make a pyramid shape at very rough levels; fading them near
-    // the end of the ray hides it.
     out.mip_level = mip_level * power(saturate(1.25F - ray_len), 0.2F);
     return out;
 }
-
-// --- The roughness filter, as screen_space_reflection_filter.glsl ---
 
 float filter_weight(const SsrUniforms& u, const Float4& color) {
     const float floor_weight = saturate(static_cast<float>(u.options[1]) * 0.2F);
     return floor_weight + ((1.0F - floor_weight) * color[3]);
 }
 
-// Seven samples weighed by the filter's weights and how valid each is, normalized.
 template <typename Sample>
 Float4 gaussian(const SsrUniforms& u, const Sample& sample) {
     Float4 sum{};
@@ -535,8 +483,6 @@ Float4 gaussian(const SsrUniforms& u, const Sample& sample) {
     return sum;
 }
 
-// The rows of level m: each texel of the level before averaged where the level's pixel falls,
-// blurred along the row, for rows from kFilterBorder above the level to as far below.
 Float4 filter_rows(const SsrUniforms& u, const SsrImage& source, int x, int row) {
     const auto width = static_cast<float>(u.sizes[0]);
     const auto height = static_cast<float>(u.sizes[1]);
@@ -551,9 +497,6 @@ Float4 filter_columns(const SsrUniforms& u, const SsrImage& rows, int x, int y) 
     return gaussian(u, [&](int k) { return texel4(rows, x, y + kFilterBorder + k); });
 }
 
-// --- Back to the frame's size ---
-
-// The reflections' levels, from a pass's slots.
 std::vector<const SsrImage*> color_levels(std::span<const SsrImage> textures,
                                           std::uint32_t levels) {
     std::vector<const SsrImage*> out;
@@ -563,7 +506,6 @@ std::vector<const SsrImage*> color_levels(std::span<const SsrImage> textures,
     return out;
 }
 
-// Undoes the trace's tone mapping.
 Float4 untonemapped(Float4 color) {
     const float luminance = dot3({color[0], color[1], color[2]}, kLuminance);
     for (std::size_t c = 0; c < 3; ++c) {
@@ -591,7 +533,6 @@ Float4 resolve_pass(const SsrUniforms& u, const SsrInputs& inputs, const Resolve
     const Float2 bilinear_weights{half_x - std::floor(half_x), half_y - std::floor(half_y)};
     const float half_width = static_cast<float>(u.sizes[0]) * 0.5F;
     const float half_height = static_cast<float>(u.sizes[1]) * 0.5F;
-    // Integer division truncates toward zero, as GLSL's does.
     const int base_x = (x - 1) / 2;
     const int base_y = (y - 1) / 2;
     Float4 result{};
@@ -629,7 +570,6 @@ Float4 resolve_pass(const SsrUniforms& u, const SsrInputs& inputs, const Resolve
     return result;
 }
 
-// The scene shader's read of full-size reflections: at its mip level, untonemapped.
 Float4 mip_pass(const SsrUniforms& u, const SsrImage& mip_levels,
                 std::span<const SsrImage* const> color, int x, int y) {
     const float mip_level = texel(mip_levels, x, y, 0) * kMipScale;
@@ -639,7 +579,6 @@ Float4 mip_pass(const SsrUniforms& u, const SsrImage& mip_levels,
                                   mip_level));
 }
 
-// copy.glsl's FLAG_SANITIZE_INF_NAN: infinities and NaNs become 100 (alpha 1).
 Float4 sanitized(Float4 color) {
     for (std::size_t c = 0; c < 4; ++c) {
         if (std::isinf(color.at(c)) || std::isnan(color.at(c))) {
@@ -653,7 +592,6 @@ Float4 last_frame_pass(const SsrUniforms& u, const SsrImage& world, int x, int y
     if (u.sizes[2] == u.sizes[0] && u.sizes[3] == u.sizes[1]) {
         return sanitized(texel4(world, x, y));
     }
-    // copy.glsl's MODE_MIPMAP.
     const int bx = 2 * x;
     const int by = 2 * y;
     const Float4 a = texel4(world, bx, by);
@@ -677,7 +615,6 @@ PostSize level_size(PostSize size, std::uint32_t level) {
     return {std::max(1U, size.width >> level), std::max(1U, size.height >> level)};
 }
 
-// The camera's matrices are this file's Mat4s, in doubles while they are worked out.
 using DMat4 = std::array<double, 16>;
 
 DMat4 to_double(const Mat4& m) {
@@ -710,7 +647,7 @@ Mat4 to_float(const DMat4& m) {
     return out;
 }
 
-} // namespace
+}
 
 SsrFormat ssr_format(std::uint32_t texture) {
     if (texture < kSsrColor) {
@@ -741,7 +678,6 @@ SsrPlan ssr_plan(const SsrSettings& settings, std::uint32_t width, std::uint32_t
     out.size = half ? PostSize{width / 2, height / 2} : PostSize{width, height};
     out.size.width = std::max(1U, out.size.width);
     out.size.height = std::max(1U, out.size.height);
-    // ssr_allocate_buffers: levels until either side is 1.
     std::uint32_t cur_width = out.size.width;
     std::uint32_t cur_height = out.size.height;
     out.levels = 1;
@@ -819,8 +755,6 @@ SsrStep ssr_last_frame_step() {
 }
 
 SsrCamera ssr_camera(const Scene3D& scene) {
-    // The depth correction flips y, so the corrected projection's y runs down the screen as texture
-    // coordinates do; its depth is already reversed and from 0 to 1 here.
     SsrCamera out{.projection = scene.projection, .camera = scene.camera};
     for (std::size_t column = 0; column < 4; ++column) {
         out.projection.at((column * 4) + 1) = -out.projection.at((column * 4) + 1);
@@ -888,8 +822,6 @@ SsrUniforms ssr_uniforms(const Ssr3D& ssr, const SsrStep& step, const SsrCamera&
     out.projection = camera.projection;
     const DMat4 inv_projection = inverse_matrix(camera.projection);
     out.inv_projection = to_float(inv_projection);
-    // The frame's clip space to its camera's space, to the world, to the last camera's space, to
-    // its clip space.
     const DMat4 to_world = inverse_matrix(camera.camera);
     out.reprojection = to_float(multiply_double(
         to_double(last.projection),
@@ -900,7 +832,7 @@ SsrUniforms ssr_uniforms(const Ssr3D& ssr, const SsrStep& step, const SsrCamera&
 void run_ssr_pass(const SsrUniforms& uniforms, const SsrStep& step,
                   std::span<const SsrImage> textures, const SsrInputs& inputs, SsrImage& target) {
     if (step.pass == SsrPass::CopyLevels) {
-        return; // the CPU reads the levels as they are
+        return;
     }
     const SsrFormat format = ssr_format(step.target);
     const std::uint32_t channels = ssr_channels(format);
@@ -992,7 +924,6 @@ void run_ssr_pass(const SsrUniforms& uniforms, const SsrStep& step,
         }
     }
     if (step.pass == SsrPass::Trace) {
-        // The trace's second target: the mip levels, which the caller keeps as kSsrMipLevel.
         target.values.insert(target.values.end(), second.begin(), second.end());
     }
 }
@@ -1017,7 +948,6 @@ SsrImage run_ssr(const Ssr3D& ssr, const SsrCamera& camera, const SsrCamera& las
         SsrImage target = std::move(textures[step.target]);
         run_ssr_pass(uniforms, step, textures, inputs, target);
         if (step.pass == SsrPass::Trace) {
-            // Split off the mip levels the pass drew after the colors.
             const std::size_t colors = static_cast<std::size_t>(target.width) * target.height * 4;
             SsrImage& mips = textures[kSsrMipLevel];
             mips.values.assign(target.values.begin() + static_cast<std::ptrdiff_t>(colors),
@@ -1075,7 +1005,7 @@ std::string_view ssr_pass_name(SsrPass pass) {
     return "trace";
 }
 
-} // namespace slash::render::detail
+}
 
 namespace slash::render {
 
@@ -1090,4 +1020,4 @@ SsrSettings ssr_settings_from_json(const json::Value& value) {
     return out;
 }
 
-} // namespace slash::render
+}

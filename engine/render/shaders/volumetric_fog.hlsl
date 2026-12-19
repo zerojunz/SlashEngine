@@ -35,24 +35,22 @@
 #include "tonemap.hlsl"
 
 struct Light {
-    float4 position;  // xyz, then 1 / range
-    float4 direction; // toward a directional light, the way a spot light shines; then the type
-    float4 color;     // linear, times energy and pi; then the specular amount
-    float4 params;    // attenuation, the cone's cosine, 1 / spot attenuation, the cull mask
-    float4 shadow;    // its shadow slot or -1, 1 when baked, its volumetric fog energy
+    float4 position;
+    float4 direction;
+    float4 color;
+    float4 params;
+    float4 shadow;
 };
 
-// A FogVolume (src/volumetric_fog.hpp's FogVolumeUniforms), kFogVolumeItems float4s of the
-// frame's items.
 struct Volume {
-    float4 to_local[4]; // the world to the volume's space, a column each
-    float4 position;   // its place in the world, then its shape
-    float4 size;       // its size (twice the froxels for a world shape), then 1 for a FogVolumeLook
-    int4 corner;       // the first froxel it fills
-    int4 corner_end;   // past the last froxel it fills
-    float4 albedo;     // linear, then the material's density
-    float4 glow;       // the emission, linear, then the height falloff
-    float4 fade;       // the edge fade
+    float4 to_local[4];
+    float4 position;
+    float4 size;
+    int4 corner;
+    int4 corner_end;
+    float4 albedo;
+    float4 glow;
+    float4 fade;
 };
 
 static const uint kFogVolumeItems = 11u;
@@ -64,29 +62,29 @@ static const uint kPassFilterY = 2u;
 static const uint kPassIntegrate = 3u;
 
 cbuffer Fog : FOG_UNIFORMS {
-    uint4 size;         // froxels across, down and deep, then the pass
-    float4 frustum;     // the half extents at the near plane (x, y) and at length (z, w)
-    float4 params;      // length, detail spread, the far plane's distance, anisotropy
-    float4 scattering;  // the albedo, linear, times density; then density
-    float4 emission;    // linear, times energy and density; then 1 to reproject
-    float4 ambient;     // the ambient light, linear; then ambient inject times its energy
-    float4 jitter;      // the frame's point in its froxels, then how much it reprojects
-    float4 sky;         // 1 for the sky's light, its contribution, its energy, directional lights
-    float4 screen;      // the frame's width and height in pixels
-    float4 cluster;     // tiles across, a tile's words of light bits, slices per depth, decal words
+    uint4 size;
+    float4 frustum;
+    float4 params;
+    float4 scattering;
+    float4 emission;
+    float4 ambient;
+    float4 jitter;
+    float4 sky;
+    float4 screen;
+    float4 cluster;
     float4x4 view_to_world;
-    float4x4 to_previous; // the camera's space to the frame before's
-    float4 sky_rows[3];   // the world to the sky's space, a row each
-    Light lights[8];      // the directional lights
-    uint4 items;          // how many fog volumes, then VoxelGIs, fog_items holds
-    float4 voxel_gi;      // gi_inject
+    float4x4 to_previous;
+    float4 sky_rows[3];
+    Light lights[8];
+    uint4 items;
+    float4 voxel_gi;
 };
 
 struct DirectionalShadow {
     float4x4 matrices[4];
     float4 splits;
     float4 normal_bias;
-    float4 params; // fade from and to (view z), opacity, how many cascades
+    float4 params;
     float4 options;
 };
 
@@ -94,8 +92,8 @@ struct PositionalShadow {
     float4x4 light;
     float4x4 faces[6];
     float4 rects[6];
-    float4 params;   // normal bias, opacity, an atlas texel, how many faces
-    float4 position; // the light's place, then its range
+    float4 params;
+    float4 position;
 };
 
 cbuffer Shadows : SHADOW_UNIFORMS {
@@ -103,7 +101,7 @@ cbuffer Shadows : SHADOW_UNIFORMS {
     float4 filters;
     DirectionalShadow directional_shadows[4];
     PositionalShadow positional_shadows[16];
-    float4 virtual_shadow; // as mesh.hlsl's: the virtual light's slot plus 1, then its pages
+    float4 virtual_shadow;
     uint4 virtual_mask[8];
     uint4 virtual_first[4];
 };
@@ -119,9 +117,6 @@ SamplerState voxel_gi_sampler : register(s3, space0);
 
 StructuredBuffer<Light> clustered_lights : LIGHTS_BUFFER;
 StructuredBuffer<uint> clusters : CLUSTERS_BUFFER;
-// The frame's fog volumes (kFogVolumeItems float4s each), then the VoxelGIs whose light it takes
-// (kFogVoxelGIItems each, as mesh.hlsl's VoxelLighting3D: three rows from the world to its cells, its
-// size and levels, its energy and the rest, then each level's place in voxel_gi_atlas).
 StructuredBuffer<float4> fog_items : ITEMS_BUFFER;
 StructuredBuffer<float4> source : SOURCE_BUFFER;
 RWStructuredBuffer<float4> target : TARGET_BUFFER;
@@ -137,8 +132,6 @@ uint froxel(uint3 at) {
     return (at.z * size.y + at.y) * size.x + at.x;
 }
 
-// The source volume at a texture coordinate, as a 3D texture with a linear sampler that clamps
-// to the edge reads it.
 float4 sample_source(float3 uvw) {
     float3 n = (float3)size.xyz;
     float3 p = clamp(uvw * n - 0.5, (float3)0.0, n - 1.0);
@@ -157,7 +150,6 @@ float4 sample_source(float3 uvw) {
     return lerp(lerp(a, b, t.y), lerp(c, d, t.y), t.z);
 }
 
-// A shadow atlas's depth at a texture coordinate, filtered linearly from its four texels.
 float atlas_depth(bool positional, float2 uv) {
     uint width;
     uint height;
@@ -201,7 +193,7 @@ float omni_attenuation(float distance, float inv_range, float decay) {
 }
 
 float henyey_greenstein(float cos_theta, float g) {
-    const float k = 0.0795774715459; // 1 / (4 * pi)
+    const float k = 0.0795774715459;
     float base = 1.0 + g * g - 2.0 * g * cos_theta;
     return k * (1.0 - g * g) / (base * sqrt(base));
 }
@@ -222,7 +214,6 @@ float3 view_place(float3 unit) {
     return view;
 }
 
-// The bits set in a word, counted without countbits, which OpenGL ES 3.0 lacks.
 uint count_bits(uint x) {
     x = x - ((x >> 1u) & 0x55555555u);
     x = (x & 0x33333333u) + ((x >> 2u) & 0x33333333u);
@@ -230,13 +221,10 @@ uint count_bits(uint x) {
     return (x * 0x01010101u) >> 24u;
 }
 
-// One of four words of a uint4.
 uint word_of(uint4 words, uint lane) {
     return lane == 0u ? words.x : (lane == 1u ? words.y : (lane == 2u ? words.z : words.w));
 }
 
-// Where the virtual directional light holds a point, as mesh.hlsl's virtual_shadow_at with no
-// bias: its place in the atlas and the depth to compare (xyz) and the level (w).
 bool virtual_fog_shadow_at(uint slot, float3 world, out float4 hit) {
     hit = (float4)0.0;
     float tile = virtual_shadow.y;
@@ -270,8 +258,6 @@ bool virtual_fog_shadow_at(uint slot, float3 world, out float4 hit) {
     return false;
 }
 
-// A virtual light's is read from the level that holds the point, and is lit where none does. Both
-// read the atlas in one place, so that the shader holds one read.
 float directional_fog_shadow(uint slot, float3 world, float view_z) {
     float lit = 1.0;
     float2 uv;
@@ -340,17 +326,10 @@ uint range_mask(uint word, uint first, uint end) {
     return below_high & ~below_low;
 }
 
-// What the fog volumes add to a froxel at id, whose point is world, as each is added into its
-// density, light and emissive maps: the density in 1024ths, then the scattering and emission, each
-// a channel's units, packed into 11, 11 and 10 bits, held there. The k-th float4 of the index-th
-// VoxelLighting3D in fog_items.
 float4 voxel_gi_item(uint index, uint k) {
     return fog_items[(items.x * kFogVolumeItems) + (index * kFogVoxelGIItems) + k];
 }
 
-// A VoxelLighting3D's texture at one level, as a linear sampler that clamps reads a 3D texture: bilinear
-// in the two slices around uvw, each read inside its own tile, then between them (mesh.hlsl's
-// voxel_gi_level).
 float4 voxel_gi_level(uint index, uint level, float3 uvw) {
     float3 extent = max(floor(voxel_gi_item(index, 3u).xyz / (float)(1u << level)), 1.0);
     float4 place = voxel_gi_item(index, 5u + level);
@@ -374,8 +353,6 @@ float4 voxel_gi_level(uint index, uint level, float3 uvw) {
     return a + (b - a) * (z - z0);
 }
 
-// The light a VoxelLighting3D gives the fog at a point, as volumetric_fog_process.glsl's gi_inject: every
-// level at the point, front to back, times the VoxelLighting3D's energy; none outside its box.
 float3 fog_voxel_gi_light(uint index, float3 world) {
     float4 row_x = voxel_gi_item(index, 0u);
     float4 row_y = voxel_gi_item(index, 1u);
@@ -402,7 +379,6 @@ struct VolumeSums {
     uint3 emission;
 };
 
-// The index-th fog volume in fog_items.
 Volume load_volume(uint index) {
     uint at = index * kFogVolumeItems;
     Volume v;
@@ -458,7 +434,6 @@ VolumeSums fog_volumes(uint3 id, float3 world) {
             float3 q = abs(local_pos) - half_size;
             sdf = length(max(q, (float3)0.0)) + min(max(q.x, max(q.y, q.z)), 0.0);
         }
-        // The default material doesn't read the distance, so its cells outside are culled.
         float cull_mask = 1.0;
         if (shape <= 3u && !material) {
             cull_mask = 1.0 - smooth(-0.1, 0.0, sdf);
@@ -529,13 +504,11 @@ float4 density_pass(uint3 id) {
     float3 view_dir = normalize(world - camera);
     float g = params.w;
 
-    // The fog volumes there, over the fog's own density, scattering and emission.
     VolumeSums sums = fog_volumes(id, world);
     float total_density = max(0.0, scattering.w + (float)sums.density / 1024.0);
     float3 scattered = (float3)sums.scattering / float3(2047.0, 2047.0, 1023.0) + scattering.rgb;
     float3 glowing = (float3)sums.emission / float3(511.0, 511.0, 255.0) + emission.rgb;
     float3 total_light = (float3)0.0;
-    // Sampled before the branch below, at the level the froxel's density picks.
     float level = min(2.0 + total_density * (kRadianceMaxLevel - 2.0), kRadianceMaxLevel);
     float3 ray = view_dir * (g > 0.0 ? 1.0 : -1.0);
     float3 turned = float3(dot(sky_rows[0].xyz, ray), dot(sky_rows[1].xyz, ray),
@@ -630,7 +603,6 @@ float4 filter_pass(uint3 id) {
     uint axis = size.w == kPassFilterX ? 0u : 1u;
     float4 sum = (float4)0.0;
     for (int i = -3; i <= 3; ++i) {
-        // Each component written by name: d3dcompiler can't write a vector's component by index.
         uint3 tap = id;
         if (axis == 0u) {
             tap.x = (uint)clamp((int)id.x + i, 0, (int)size.x - 1);

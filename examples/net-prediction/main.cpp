@@ -1,11 +1,3 @@
-// Client-side prediction and lag compensation over a slow link: three worlds in one program, a
-// server and two clients on a local network with 6 ticks (100 ms) of lag each way. The first
-// client drives the player: it moves at once on its screen, the server runs its inputs when they
-// arrive, and the second client, the watcher, shows it a little behind, smoothly. The server then
-// shuts a gate the driver hasn't heard about: the driver's prediction runs through it, the
-// server's answer stops it, and the driver takes the server's word and replays its inputs. Last,
-// the watcher shoots where it sees the player, and the server checks the shot where the watcher
-// saw it.
 #include "slash/net/local.hpp"
 #include "slash/net/multiplayer.hpp"
 #include "slash/physics2d/physics2d.hpp"
@@ -35,8 +27,6 @@ constexpr std::string_view kScene = R"({"entities": {
     "NetSync": {"properties": [{"path": "Collider2D/disabled", "replication_mode": "on_change"}]}}}
 }, "format": 1})";
 
-// The prediction function every peer registers: one input, one tick. It walks the player along
-// x and stops it at the gate while the gate is shut.
 void walk(world::World& world, entt::entity entity, const json::Value& input, double seconds) {
     auto& place = world.ecs().get<world::Transform2D>(entity).position;
     place.x += static_cast<real_t>(input.find("x")->as_double() * 60.0 * seconds);
@@ -95,14 +85,13 @@ void print_tick(Game& game) {
                 mine.pending, watcher.x(), watcher.mp().view_tick(1));
 }
 
-// A ray down through x, on the server.
 bool hits(const Machine& server, double x) {
     const auto ray = physics2d::raycast(*server.world, {static_cast<real_t>(x), -50.0F},
                                         {static_cast<real_t>(x), 50.0F});
     return ray.has_value();
 }
 
-} // namespace
+}
 
 int main() {
     Game game;
@@ -119,8 +108,6 @@ int main() {
     std::printf("connected: driver %d, watcher %d, at tick %llu\n", driver.mp().unique_id(),
                 watcher.mp().unique_id(), static_cast<unsigned long long>(server.world->tick()));
 
-    // The driver walks right, a unit a tick; the server shuts the gate when the driver has already
-    // walked past where it stops the player, before the driver can hear of it.
     const std::uint64_t start = server.world->tick();
     double aim = 0.0;
     std::uint64_t shot = 0;
@@ -133,7 +120,6 @@ int main() {
         }
         game.step();
         if (tick == 25) {
-            // The watcher shoots where it sees the player; the shot reaches the server 6 ticks on.
             aim = watcher.x();
             shot = watcher.world->tick();
         }

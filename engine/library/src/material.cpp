@@ -10,13 +10,11 @@ namespace slash::library {
 
 namespace {
 
-// Rec. 709 luminance of a pixel, 0 to 255.
 int brightness(const render::Image& image, std::uint32_t x, std::uint32_t y) {
     const std::size_t at = (static_cast<std::size_t>(y) * image.width + x) * 4;
     return (54 * image.pixels[at] + 183 * image.pixels[at + 1] + 19 * image.pixels[at + 2]) >> 8;
 }
 
-// The difference of two pixels' colors, summed over red, green and blue.
 std::int64_t difference(const render::Image& image, std::size_t a, std::size_t b) {
     std::int64_t sum = 0;
     for (std::size_t c = 0; c < 3; ++c) {
@@ -26,7 +24,6 @@ std::int64_t difference(const render::Image& image, std::size_t a, std::size_t b
     return sum;
 }
 
-// The integer square root, rounded down.
 std::int64_t isqrt(std::int64_t value) {
     std::int64_t root = 0;
     std::int64_t bit = std::int64_t{1} << 62;
@@ -53,14 +50,12 @@ render::Image blank(const render::Image& like) {
     return out;
 }
 
-// How much a copy whose seam runs down the middle counts at x, out of size: nothing at the
-// middle, all of it at the edges. The copy whose seam is at the edges takes the rest.
 std::int64_t edge_weight(std::uint32_t x, std::uint32_t size) {
     const std::int64_t from_middle = std::abs(2 * static_cast<std::int64_t>(x) + 1 - size);
     return std::min<std::int64_t>(from_middle, size);
 }
 
-} // namespace
+}
 
 double seam_ratio(const render::Image& image) {
     const std::uint32_t w = image.width;
@@ -94,7 +89,6 @@ double seam_ratio(const render::Image& image) {
     if (inside == 0) {
         return across == 0 ? 0.0 : 99.0;
     }
-    // across / (w + h) against inside / pairs, in hundredths.
     const std::int64_t num = across * pairs * 100;
     const std::int64_t den = inside * (static_cast<std::int64_t>(w) + h);
     const std::int64_t hundredths = (num + den / 2) / den;
@@ -138,7 +132,6 @@ render::Image normal_map(const render::Image& image) {
     render::Image out = blank(image);
     const std::uint32_t w = image.width;
     const std::uint32_t h = image.height;
-    // How flat a slope of one full brightness step a pixel reads, against Sobel's sums.
     constexpr std::int64_t kDepth = 512;
     for (std::uint32_t y = 0; y < h; ++y) {
         const std::uint32_t up = (y + h - 1) % h;
@@ -153,14 +146,11 @@ render::Image normal_map(const render::Image& image) {
                                     at(left, up) - 2 * at(left, y) - at(left, down);
             const std::int64_t dy = at(left, down) + 2 * at(x, down) + at(right, down) -
                                     at(left, up) - 2 * at(x, up) - at(right, up);
-            // Height rising to the right tilts the normal left; rising down the image tilts it
-            // up the image, which is +y.
             const std::array<std::int64_t, 3> n{-dx, dy, kDepth};
             const std::int64_t length =
                 std::max<std::int64_t>(isqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]), 1);
             const std::size_t to = (static_cast<std::size_t>(y) * w + x) * 4;
             for (std::size_t c = 0; c < 3; ++c) {
-                // 128 + 127 * n / length, rounded to nearest.
                 const std::int64_t scaled = 127 * n[c];
                 const std::int64_t step =
                     (scaled >= 0 ? scaled + length / 2 : scaled - length / 2) / length;
@@ -189,4 +179,4 @@ render::Image roughness_map(const render::Image& image) {
     return out;
 }
 
-} // namespace slash::library
+}

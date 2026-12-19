@@ -33,7 +33,6 @@ std::string name_of(std::string_view id) {
     return std::string(id.substr(id.find('/') + 1));
 }
 
-// Text as part of a clip name: lowercase letters, digits, '_' and '-', with the rest as '_'.
 std::string slug(std::string_view text) {
     std::string out;
     for (char c : text) {
@@ -46,7 +45,6 @@ std::string slug(std::string_view text) {
     return out;
 }
 
-// The stream a music file plays as: a score as the music soundtrack.render makes of it.
 std::string playable(const std::string& path) {
     if (path.ends_with(kScoreSuffix)) {
         return path.substr(0, path.size() - kScoreSuffix.size()) + std::string(kAudioSuffix);
@@ -98,7 +96,6 @@ public:
         json::Value& music = out_.music;
         music["format"] = 1;
         music["clips"] = std::move(clips_);
-        // Every switch the cues don't say otherwise of waits for the bar.
         json::Value on_the_bar = transition({}, {});
         on_the_bar["from_time"] = "next_bar";
         transitions_.insert(transitions_.begin(), std::move(on_the_bar));
@@ -113,7 +110,6 @@ public:
     }
 
 private:
-    // Records a problem with a cue, its parts run together.
     void problem(const std::string& cue, bool missing,
                  std::initializer_list<std::string_view> parts) {
         std::string message;
@@ -123,7 +119,6 @@ private:
         out_.problems.push_back({.cue = cue, .message = std::move(message), .missing = missing});
     }
 
-    // The streams a cue's music files play as, after reporting those that can't play.
     std::vector<std::string> music_of(const std::string& id, const json::Value& entry) {
         std::vector<std::string> streams;
         for (const std::string& file : strings(entry, "music")) {
@@ -143,8 +138,6 @@ private:
         return streams;
     }
 
-    // Why a music file isn't there, and what makes it: soundtrack.render writes a score's music,
-    // and its stems in the folder named after it.
     [[nodiscard]] std::string missing(const std::string& id, const std::string& file,
                                       const std::string& stream) const {
         if (file.ends_with(kScoreSuffix)) {
@@ -162,7 +155,6 @@ private:
         return id + "'s music " + file + " doesn't exist yet";
     }
 
-    // A clip playing these streams: the stream itself, or a synchronized stream of them.
     std::string stream_for(const std::string& clip, const std::vector<std::string>& streams) {
         if (streams.size() == 1) {
             return streams.front();
@@ -234,7 +226,6 @@ private:
             add_clip(name, id, {}, stream_for(name, streams));
             return;
         }
-        // Each layer plays its file and those below it.
         std::vector<std::string> names;
         for (std::size_t i = 0; i < layers.size(); ++i) {
             const std::string clip = name + "_" + slug(layers[i]);
@@ -242,7 +233,6 @@ private:
                 streams.begin(), streams.begin() + static_cast<std::ptrdiff_t>(i) + 1);
             names.push_back(add_clip(clip, id, layers[i], stream_for(clip, below)));
         }
-        // Changing layers keeps the music's place.
         for (const std::string& from : names) {
             for (const std::string& to : names) {
                 if (from == to) {
@@ -261,7 +251,6 @@ private:
         for (const auto& [id, clip] : stings_) {
             const std::vector<std::string> after = strings(entries_.at(id), "after");
             if (after.empty()) {
-                // Played when asked for, then back to what it interrupted, where it was.
                 clips_.at(first_clip_.at(id))["auto_advance"] = "return_to_hold";
                 json::Value sting = transition({}, clip);
                 sting["from_time"] = "next_beat";
@@ -308,11 +297,11 @@ private:
     std::vector<std::pair<std::string, std::string>> stings_;
 };
 
-} // namespace
+}
 
 Arranged arrange(const json::Object& entries, const ArrangeOptions& options,
                  const std::function<bool(std::string_view path)>& exists) {
     return Arranger(entries, options, exists).run();
 }
 
-} // namespace slash::soundtrack
+}

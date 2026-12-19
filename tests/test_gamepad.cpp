@@ -63,7 +63,7 @@ struct Pads {
     void step() { world.step(kTick); }
 };
 
-} // namespace
+}
 
 TEST_CASE("gamepad connection and sensor events read and write as JSON") {
     const input::Event connected = event(R"({"type": "joypad_connection", "device": 1,
@@ -85,7 +85,6 @@ TEST_CASE("gamepad connection and sensor events read and write as JSON") {
     CHECK(tilted.gyro == Vec3f{0.5F, 0.0F, 0.0F});
     CHECK(tilted.accel == Vec3f{0.0F, 9.81F, 0.0F});
 
-    // What each needs, and what isn't theirs.
     CHECK_FALSE(input::validate_event(parse(R"({"type": "joypad_connection"})"), input::Use::Event)
                     .empty());
     CHECK_FALSE(
@@ -98,7 +97,6 @@ TEST_CASE("gamepad connection and sensor events read and write as JSON") {
                     parse(R"({"type": "joypad_sensor", "gyro": [0, 0, 0], "pressed": true})"),
                     input::Use::Event)
                     .empty());
-    // Neither binds to an action.
     CHECK_FALSE(
         input::validate_event(parse(R"({"type": "joypad_sensor"})"), input::Use::Binding).empty());
     CHECK(input::parse_gamepad_type("switch_pro") == input::GamepadType::SwitchPro);
@@ -113,7 +111,6 @@ TEST_CASE("the input state keeps connected gamepads and what their sensors read"
     pads.send(R"({"type": "joypad_connection", "device": 1, "connected": true,
                   "name": "DualSense", "gamepad": "ps5", "has_motion": true})");
     pads.send(R"({"type": "joypad_sensor", "device": 1, "gyro": [0, 1, 0], "accel": [0, 9, 0]})");
-    // Readings before a tick merge into the last.
     pads.send(R"({"type": "joypad_sensor", "device": 1, "gyro": [0, 2, 0], "accel": [0, 9.8, 0]})");
     CHECK(input::queued(pads.world) == 3);
     pads.step();
@@ -137,7 +134,6 @@ TEST_CASE("the input state keeps connected gamepads and what their sensors read"
                                   "has_motion": true, "gyro": [0, 2, 0],
                                   "accel": [0, 9.8, 0]})"));
 
-    // Unplugged mid-press, a gamepad lets go of what it held.
     pads.send(R"({"type": "joypad_button", "device": 1, "button": "a", "pressed": true})");
     pads.step();
     CHECK(input::is_action_pressed(pads.world, "jump"));
@@ -154,7 +150,6 @@ TEST_CASE("the input state keeps connected gamepads and what their sensors read"
 TEST_CASE("rumble runs for its seconds and the platform takes each change once") {
     Pads pads;
     input::rumble(pads.world, 0, {.low = 0.25F, .high = 1.5F, .seconds = 0.1F});
-    // Strengths are clamped to 0 to 1.
     CHECK(input::rumble_of(pads.world, 0) ==
           input::Rumble{.low = 0.25F, .high = 1.0F, .seconds = 0.1F});
     auto changes = input::take_rumbles(pads.world);
@@ -166,13 +161,11 @@ TEST_CASE("rumble runs for its seconds and the platform takes each change once")
     CHECK(*state.find("joypads")->as_array()[0].find("rumble") ==
           parse(R"({"low": 0.25, "high": 1, "seconds": 0.1})"));
 
-    // Six ticks of 1/60 second wear it down to nothing.
     for (int i = 0; i < 6; ++i) {
         CHECK(input::rumble_of(pads.world, 0).low == 0.25F);
         pads.step();
     }
     CHECK(input::rumble_of(pads.world, 0) == input::Rumble{});
-    // Running out needs no change: the motors stop on their own.
     CHECK(input::take_rumbles(pads.world).empty());
 
     input::rumble(pads.world, 2, {.left_trigger = 0.5F, .right_trigger = 0.5F, .seconds = 1.0F});
@@ -192,7 +185,6 @@ TEST_CASE("button labels and glyphs follow the kind of gamepad") {
     CHECK(label(GamepadType::XboxOne, JoyButton::A) == input::ButtonLabel{"A", "xbox_a"});
     CHECK(label(GamepadType::Ps5, JoyButton::A) ==
           input::ButtonLabel{"Cross", "playstation_cross"});
-    // Nintendo's bottom face button is B, the right one A.
     CHECK(label(GamepadType::SwitchPro, JoyButton::A) == input::ButtonLabel{"B", "nintendo_b"});
     CHECK(label(GamepadType::SwitchPro, JoyButton::B) == input::ButtonLabel{"A", "nintendo_a"});
     CHECK(label(GamepadType::Standard, JoyButton::Y) ==
@@ -223,11 +215,9 @@ TEST_CASE("prompts follow the input the player last used") {
     auto prompt = input::action_prompt(pads.world, "jump");
     REQUIRE(prompt.has_value());
     CHECK(prompt->label == input::ButtonLabel{"Space", "key_space"});
-    // Keyboard and mouse prompts take a key first, then a mouse button.
     CHECK(input::action_prompt(pads.world, "fire")->label.label == "Left Click");
 
     pads.send(R"({"type": "joypad_connection", "device": 1, "connected": true, "gamepad": "ps4"})");
-    // A stick that drifts isn't a choice to use the gamepad; a press is.
     pads.send(R"({"type": "joypad_motion", "device": 1, "axis": "left_x", "axis_value": 0.2})");
     pads.step();
     CHECK(input::last_input(pads.world).kind == input::InputKind::Keyboard);
@@ -245,7 +235,6 @@ TEST_CASE("prompts follow the input the player last used") {
     pads.step();
     CHECK(input::last_input(pads.world).kind == input::InputKind::Mouse);
     CHECK(input::action_prompt(pads.world, "jump")->label.label == "Space");
-    // Asked for a kind of gamepad, wherever the player is.
     CHECK(input::action_prompt(*input::map(pads.world), "jump", input::InputKind::Gamepad,
                                input::GamepadType::SwitchPro)
               ->label.label == "B");
@@ -261,7 +250,6 @@ TEST_CASE("input.actions adds prompts and input.inject connects gamepads") {
     const auto call = [&](std::string_view name, std::string_view params) {
         return session.call(name, parse(params));
     };
-    // ui_select is the top face button, or Space.
     auto reply = call("input.actions", R"({"names": ["ui_select"], "prompt": "switch_pro"})");
     REQUIRE_MESSAGE(reply.ok, reply.message);
     CHECK(*reply.value.find("actions")->find("ui_select")->find("prompt") ==
@@ -269,7 +257,6 @@ TEST_CASE("input.actions adds prompts and input.inject connects gamepads") {
     reply = call("input.actions", R"({"names": ["ui_select", "ui_cancel"], "prompt": "keyboard"})");
     const json::Value* actions = reply.value.find("actions");
     CHECK(actions->find("ui_select")->find("prompt")->find("glyph")->as_string() == "key_space");
-    // Nothing on a gamepad cancels.
     reply = call("input.actions", R"({"names": ["ui_cancel"], "prompt": "ps5"})");
     CHECK(reply.value.find("actions")->find("ui_cancel")->find("prompt")->is_null());
     CHECK_FALSE(call("input.actions", R"({"prompt": "ps6"})").ok);
@@ -299,8 +286,8 @@ TEST_CASE("SdlReader reads a virtual gamepad's type and sensors and plays rumble
     SDL_VirtualJoystickDesc desc;
     SDL_INIT_INTERFACE(&desc);
     desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
-    desc.vendor_id = 0x054C;  // Sony
-    desc.product_id = 0x0CE6; // DualSense
+    desc.vendor_id = 0x054C;
+    desc.product_id = 0x0CE6;
     desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
     desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
     desc.nsensors = static_cast<Uint16>(sensors.size());

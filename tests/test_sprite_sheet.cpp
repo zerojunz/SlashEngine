@@ -58,7 +58,6 @@ canvas::Rgba pixel(const render::Image& image, int x, int y) {
 constexpr canvas::Rgba kInk{20, 20, 30, 255};
 constexpr canvas::Rgba kRed{200, 40, 40, 255};
 
-// A 6x8 figure with a dark outline, its body red, standing at x.
 render::Image figure(int x, int width = 12, int height = 10) {
     render::Image image =
         blank(static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height));
@@ -67,7 +66,6 @@ render::Image figure(int x, int width = 12, int height = 10) {
     return image;
 }
 
-// A width by height box in a 48x40 image, outlined in ink.
 render::Image box(int left, int top, int width, int height, canvas::Rgba inner = kRed) {
     render::Image image = blank(48, 40);
     fill(image, left, top, width, height, kInk);
@@ -129,7 +127,7 @@ void save_png(const fs::path& path, const render::Image& image) {
     REQUIRE(slash::platform::write_file(path.string(), png.value()).ok());
 }
 
-} // namespace
+}
 
 TEST_CASE("slice_sheet cuts cells and pack_frames lays them out on their bottoms") {
     render::Image sheet = blank(24, 10);
@@ -142,13 +140,11 @@ TEST_CASE("slice_sheet cuts cells and pack_frames lays them out on their bottoms
     CHECK(pixel(cells.value()[1], 2, 4) == kRed);
     CHECK_FALSE(canvas::slice_sheet(sheet, 5, 1, true).ok());
 
-    // An empty cell is left out unless asked for.
     auto three = canvas::slice_sheet(blank(36, 10), 3, 1, false);
     REQUIRE(three.ok());
     CHECK(three.value().size() == 3);
     CHECK_FALSE(canvas::slice_sheet(blank(36, 10), 3, 1, true).ok());
 
-    // A short frame stands on its cell's bottom, centered across it.
     render::Image small = blank(4, 4);
     fill(small, 0, 0, 4, 4, kInk);
     auto packed = canvas::pack_frames({figure(3), small, figure(3)}, 0);
@@ -166,13 +162,12 @@ TEST_CASE("palette and outline hold a frame to its reference") {
     const render::Image reference = figure(3);
     const std::vector<canvas::Rgba> palette = canvas::palette_of(reference, 32);
     REQUIRE(palette.size() == 2);
-    CHECK(palette[0] == kInk); // 24 ink pixels, 24 red; ties go by color
+    CHECK(palette[0] == kInk);
     const std::optional<canvas::Rgba> outline = canvas::outline_of(reference);
     REQUIRE(outline.has_value());
     CHECK(*outline == kInk);
     CHECK(canvas::hex_color(*outline) == "#14141e");
 
-    // A frame in near colors and a soft edge comes back in the reference's.
     render::Image frame = blank(12, 10);
     fill(frame, 4, 2, 6, 8, canvas::Rgba{190, 60, 50, 200});
     fill(frame, 3, 2, 1, 8, canvas::Rgba{190, 60, 50, 60});
@@ -182,7 +177,6 @@ TEST_CASE("palette and outline hold a frame to its reference") {
     CHECK(pixel(frame, 4, 5) == kInk);
     CHECK(pixel(frame, 6, 5) == kRed);
 
-    // A shape with no one edge color has no outline.
     render::Image plain = blank(4, 4);
     fill(plain, 0, 0, 2, 4, kRed);
     fill(plain, 2, 0, 2, 4, kInk);
@@ -196,7 +190,6 @@ TEST_CASE("check_frames flags jumps, new figures, size changes, drift and empty 
     CHECK(steady.min_iou > 0.6);
     CHECK(steady.max_jump == doctest::Approx(1.0));
 
-    // A 48x40 cell: jumps over 7.2 px count.
     const canvas::SheetCheck bad =
         canvas::check_frames({box(4, 10, 30, 30), box(12, 10, 30, 30), box(12, 22, 30, 18),
                               box(12, 22, 30, 18, canvas::Rgba{40, 200, 40, 255}), blank(48, 40)},
@@ -240,7 +233,6 @@ TEST_CASE("sprite.sheet slices and lists frames into an atlas and a .frames.json
     CHECK(made["check"]["consistent"] == true);
     CHECK(fs::exists(root / "project" / "sprites" / "hero.png"));
 
-    // A second animation joins the first in the same .frames.json.
     made = engine.call("sprite.sheet",
                        R"({"path": "sprites/hero_jump.png", "animation": "jump", "loop": false,
                            "frames_file": "sprites/hero.frames.json",
@@ -285,7 +277,6 @@ TEST_CASE("sprite.sheet generates frames from a reference with the asset library
     CHECK(made["frames"] == 3);
     REQUIRE(made["generated"].as_array().size() == 3);
     CHECK(made["generated"].as_array()[0] != made["generated"].as_array()[1]);
-    // Every frame is in the reference's colors.
     CHECK(made["check"]["colors"].as_int() <= made["palette"].as_int());
     json::Value parent = engine.call(
         "asset.info", R"({"id": ")" + made["generated"].as_array()[1].as_string() + R"("})");

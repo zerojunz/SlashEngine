@@ -26,7 +26,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// A small game's files: an arena whose spawner spawns bullets under it.
 void write_project(const std::filesystem::path& root) {
     std::filesystem::remove_all(root);
     std::filesystem::create_directories(root);
@@ -48,7 +47,6 @@ void write_project(const std::filesystem::path& root) {
 })";
 }
 
-// One machine's session over the game, with a "say" procedure that records what it heard.
 struct Player {
     command::Registry commands;
     std::unique_ptr<command::Session> session;
@@ -80,7 +78,6 @@ struct Player {
     }
 };
 
-// Steps every session a tick at a time until done says so, for up to five seconds.
 bool step_until(const std::vector<Player*>& players, const std::function<bool()>& done) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (std::chrono::steady_clock::now() < deadline) {
@@ -95,7 +92,7 @@ bool step_until(const std::vector<Player*>& players, const std::function<bool()>
     return false;
 }
 
-} // namespace
+}
 
 TEST_CASE("net commands host, join, call and inspect a game on several sessions") {
     const std::filesystem::path root = "net_commands_project";
@@ -107,19 +104,17 @@ TEST_CASE("net commands host, join, call and inspect a game on several sessions"
         Player alice(components, root);
         Player bob(components, root);
 
-        // Offline at first: a server alone.
         json::Value state = server.ok("net.state");
         CHECK(state == parse(R"({"id":1,"peers":[],"server":true,"status":"connected",
                                  "transport":"offline"})"));
 
-        // wss:// with a certificate the players trust.
         const auto certificate = net::generate_self_signed_certificate("CN=localhost").value();
         std::ofstream(root / "server.crt") << certificate.certificate;
         std::ofstream(root / "server.key") << certificate.private_key;
         struct Transport {
             const char* transport;
-            const char* host; // more net.host params
-            const char* join; // more net.join params
+            const char* host;
+            const char* join;
         };
         for (const Transport& way : {
                  Transport{"enet", "", ""},
@@ -151,7 +146,6 @@ TEST_CASE("net commands host, join, call and inspect a game on several sessions"
             CHECK_FALSE(state.find("server")->as_bool());
             CHECK(state.find("authority")->find("table")->as_int() == 1);
 
-            // A call any peer may make reaches the others through the server, and runs locally.
             alice.heard.clear();
             bob.heard.clear();
             server.heard.clear();
@@ -160,7 +154,6 @@ TEST_CASE("net commands host, join, call and inspect a game on several sessions"
             REQUIRE(step_until({&server, &alice, &bob},
                                [&] { return bob.heard.size() == 1 && server.heard.size() == 1; }));
 
-            // The server drops bob, then closes; alice goes offline when told.
             const std::int64_t bob_id = bob.ok("net.state").find("id")->as_int();
             CHECK(server.ok("net.close", R"({"peer": )" + std::to_string(bob_id) + "}")
                       .find("dropped")
@@ -173,7 +166,6 @@ TEST_CASE("net commands host, join, call and inspect a game on several sessions"
             (void)bob.ok("net.close");
         }
 
-        // Mistakes say where they are.
         command::Reply reply = alice.call("net.rpc", R"({"entity": "tabel", "method": "say"})");
         CHECK(reply.code == command::code::kNotFound);
         CHECK(reply.message.find("did you mean \"table\"") != std::string::npos);
@@ -209,7 +201,6 @@ TEST_CASE("net commands: spawned entities survive undo on the server") {
                    server.ok("net.state").find("peers")->as_array().size() == 1;
         }));
 
-        // A bullet placed under the arena is spawned on the client.
         (void)server.ok("entity.create", R"({"id": "bullet", "extends": "bullet.prefab.json"})");
         (void)server.ok(
             "component.set",
@@ -218,8 +209,6 @@ TEST_CASE("net commands: spawned entities survive undo on the server") {
                            [&] { return client.ok("net.state").find("spawned") != nullptr; }));
         CHECK(client.ok("net.state").find("spawned")->find("bullet")->as_string() == "spawner");
 
-        // Moving it and undoing the move puts the server's entities back from a copy; the bullet
-        // stays spawned rather than being despawned and spawned again.
         (void)server.ok(
             "component.set",
             R"({"id": "bullet", "components": {"Transform2D": {"position": [50, 60]}}})");

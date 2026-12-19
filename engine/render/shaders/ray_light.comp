@@ -6,109 +6,69 @@
 #endif
 #extension GL_EXT_nonuniform_qualifier : require
 
-// Ray-traced reflections on a GPU that traces rays (RenderDevice::ray_tracing), after the clustered
-// renderer's prepass: the hardware twin of run_ray_reflections in src/ray_shadows.cpp, which the
-// software device runs and which holds the steps' reasons. Each pixel the prepass drew smoother
-// than kRayReflectionCutoff is put back in the world from its depth, moved off its surface along
-// its normal, and sends size.z rays reflected about GGX's visible normals for its roughness through
-// the frame's acceleration structure. What a ray meets first is shaded as path_reflection in
-// src/path_trace.cpp shades it: its surface from its draw's material, vertices and textures
-// (surface_pixel in src/mesh.cpp), what it gives off, what the frame's lights send it through their
-// shadows (light_reach and light_compute), and the environment's light along its normal and mirror
-// direction. The light the rays bring back, divided by the rays sent, and the share that met
-// something go in reflection_image, which the screen texture's layer 1 takes as SSR's.
-//
-// Built as three pipelines by kPass. The first traces the reflections. The second traces each
-// pixel's ambient light, the twin of run_ray_gi's first step: gi.x rays cosine weighted over the
-// half of the sphere its surface faces, each bringing back what it meets, shaded as a reflection
-// ray's, or the environment's light, averaged into gi_traced. The third smooths that over the
-// pixels within kSmoothRadius on the same surface into gi_image, which the screen texture's layer
-// 4 takes.
-//
-// GLSL rather than HLSL, as glslang's HLSL has no ray queries; cmake/compile_ray_shaders.cmake
-// compiles it into ray_light_shaders.hpp.
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-// 0 the reflections, 1 the global illumination's rays, 2 their smoothing, 3 the paths, 4 their
-// average.
 layout(constant_id = 0) const uint kPass = 0u;
 
-// One instance a draw, its custom index the draw's place in draws: mask 1 for the draws rays
-// from the camera's side see, 2 for those that cast shadows.
 layout(set = 0, binding = 0) uniform accelerationStructureEXT scene;
-layout(set = 0, binding = 1) uniform sampler2D depth_texture;   // the prepass's depth, reversed
-layout(set = 0, binding = 2) uniform sampler2D normal_texture;  // its view-space normals, 0 to 1,
-                                                                // and roughness * 127 / 255
+layout(set = 0, binding = 1) uniform sampler2D depth_texture;
+layout(set = 0, binding = 2) uniform sampler2D normal_texture;
 layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D reflection_image;
 
-// RayLightFrame in src/vulkan_rays.cpp.
 layout(set = 0, binding = 4, std140) uniform Frame {
-    mat4 to_world;     // the prepass's clip space to the world
-    vec4 view_rows[3]; // the world to the camera's space, a row each
-    uvec4 size;        // width, height, rays a pixel, lights
-    vec4 ambient;      // the ambient light, then 1 when the environment is the sky's radiance
-    vec4 sky_rows[3];  // the world to the sky's space, a row each; w: the sky's scale, its share
-    uvec4 gi;          // the global illumination's rays a pixel
-    uvec4 paths;       // the first path's number, the paths a pixel, the bounces
+    mat4 to_world;
+    vec4 view_rows[3];
+    uvec4 size;
+    vec4 ambient;
+    vec4 sky_rows[3];
+    uvec4 gi;
+    uvec4 paths;
 };
 
-// A draw as rays meet it: RayDrawRecord in src/vulkan_rays.cpp.
 struct Draw {
     vec4 albedo;
-    vec4 emission;          // rgb, then its energy
-    vec4 surface;           // metallic, roughness, specular, normal scale
+    vec4 emission;
+    vec4 surface;
     vec4 metallic_channel;
     vec4 roughness_channel;
-    uvec4 options;          // mesh.hlsl's flags, the scissor threshold's bits, layers
-    vec4 normal_rows[3];    // its normals' matrix, a row each
-    vec4 uv1;               // scale, then offset
-    uvec4 buffers;          // its vertices' and triangles' device addresses, low word first
-    uvec4 textures;         // the albedo, metallic, roughness and emission textures in textures
-    uvec4 more;             // the normal texture, then its cull mode (0 back, 1 front, 2 none)
+    uvec4 options;
+    vec4 normal_rows[3];
+    vec4 uv1;
+    uvec4 buffers;
+    uvec4 textures;
+    uvec4 more;
 };
 layout(set = 0, binding = 5, std430) readonly buffer Draws {
     Draw draws[];
 };
 
-// A light: RayLightRecord in src/vulkan_rays.cpp, mesh.hlsl's Light then its shadow.
 struct Light {
-    vec4 position;  // xyz, then 1 over its range
-    vec4 direction; // xyz, then its kind: 0 directional, 1 omni, 2 spot
-    vec4 color;     // linear, times its energy; then its specular amount
-    vec4 params;    // its attenuation, a spot's cone cosine and attenuation
-    uvec4 masks;    // the layers it lights, its shadow caster mask, 1 when it casts shadows
-    vec4 shadow;    // its shadow opacity
+    vec4 position;
+    vec4 direction;
+    vec4 color;
+    vec4 params;
+    uvec4 masks;
+    vec4 shadow;
 };
 layout(set = 0, binding = 6, std430) readonly buffer Lights {
     Light lights[];
 };
 
-// The sky's radiance, sRGB, as the mesh pass samples it; any cube when the environment is the
-// ambient light.
 layout(set = 0, binding = 7) uniform samplerCube environment_map;
-// The draws' textures; kNoTexture reads white.
 layout(set = 0, binding = 8) uniform sampler2D textures[64];
-// The global illumination's ambient light: as traced, then smoothed.
 layout(set = 0, binding = 9, rgba16f) uniform image2D gi_traced;
 layout(set = 0, binding = 10, rgba16f) uniform writeonly image2D gi_image;
-// A path-traced target's sums: the light its paths brought back, then how many met nothing from
-// the camera, a pixel each in rows from the top.
 layout(set = 0, binding = 11, std430) buffer Sums {
     vec4 sums[];
 };
-// What a path that meets nothing from the camera shows: the sky the frame drew, or the clear
-// color.
 layout(set = 0, binding = 12) uniform sampler2D background;
 
 #ifdef SLASH_D3D12
-// Direct3D 12 has no buffer addresses: a mesh's vertices (Vertex3D, 15 words each) and triangles
-// are buffers in a descriptor array, and an address's x their place in it.
 layout(set = 0, binding = 13, std430) readonly buffer Meshes {
     uint words[];
 } meshes[];
 #else
-// A mesh's vertices (Vertex3D, 15 words each) and triangles, by device address.
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Words {
     uint words[];
 };
@@ -126,20 +86,15 @@ const float kR2Y = 0.5698402910;
 const float kPi = 3.14159265358979;
 const uint kReflectionSeed = 0xB0u;
 const uint kLightSeed = 0xC0u;
-// How far around a pixel its traced ambient light is smoothed, and how sharply neighbors facing
-// other ways (as squarings of their normals' cosine) and off its plane count less: as
-// src/ray_shadows.cpp's.
 const int kSmoothRadius = 2;
 const int kNormalSquarings = 3;
 const float kPlaneShare = 0.02;
 const float kPlaneLeast = 0.01;
-// The bounce from which paths may end at random, by how much light they still carry.
 const uint kRouletteBounce = 3u;
 const float kReflectionCutoff = 0.7;
 const float kMinBounceRoughness = 0.03;
 const float kFar = 3.402823466e38;
 
-// mesh.hlsl's Surface flags (kMesh* in src/mesh_shading.hpp).
 const uint kUnshaded = 1u;
 const uint kVertexColorAlbedo = 2u;
 const uint kAlphaScissor = 4u;
@@ -169,7 +124,6 @@ void basis(vec3 n, out vec3 t, out vec3 b) {
     b = vec3(c, sign_z + (n.y * n.y * a), -n.y);
 }
 
-// GGX's microfacet normals as v sees them, about n: sample_visible_normal in src/path_trace.cpp.
 vec3 sample_visible_normal(vec3 n, vec3 v, float alpha, float u1, float u2) {
     vec3 t;
     vec3 b;
@@ -194,12 +148,10 @@ vec3 srgb_to_linear(vec3 color) {
     return color * (color * (color * 0.305306011 + 0.682171111) + 0.012522878);
 }
 
-// x to the power y for x of 0 or more.
 float power(float x, float y) {
     return x > 0.0 ? exp(y * log(x)) : 0.0;
 }
 
-// A vertex's words.
 uint word(uvec2 address, uint at) {
 #ifdef SLASH_D3D12
     return meshes[nonuniformEXT(address.x)].words[at];
@@ -212,18 +164,15 @@ vec3 vector_at(uvec2 address, uint at) {
                 uintBitsToFloat(word(address, at + 2u)));
 }
 
-// A triangle's corners' first words in its draw's vertices.
 uvec3 corners_of(Draw draw, uint primitive) {
     uvec2 indices = draw.buffers.zw;
     uint at = primitive * 3u;
     return uvec3(word(indices, at), word(indices, at + 1u), word(indices, at + 2u)) * kVertexWords;
 }
 
-// The corners' values at a point of a triangle, as the rasterizer gives them to a pixel: mesh_vertex
-// in src/mesh.cpp, then blended.
 struct Pixel {
     vec3 world;
-    vec3 face;     // the triangle's counterclockwise normal in the world
+    vec3 face;
     vec3 normal;
     vec3 tangent;
     vec3 binormal;
@@ -274,7 +223,6 @@ vec4 texel(uint index, vec2 uv) {
     return textureLod(textures[nonuniformEXT(index)], uv, 0.0);
 }
 
-// A draw's albedo and alpha at a pixel, as surface_pixel takes them, before the scissor.
 vec4 albedo_at(Draw draw, Pixel pixel) {
     vec4 color = draw.albedo * texel(draw.textures.x, pixel.uv);
     if ((draw.options.x & kVertexColorAlbedo) != 0u) {
@@ -283,9 +231,6 @@ vec4 albedo_at(Draw draw, Pixel pixel) {
     return color;
 }
 
-// Whether a ray from the camera's side meets a candidate: from the side its draw's cull mode
-// shows, and where its alpha keeps it (the scissor, or a blended alpha above a number hashed from
-// the ray and the triangle).
 bool keeps(rayQueryEXT query, vec3 direction, uint seed) {
     uint index = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(query, false));
     uint primitive = uint(rayQueryGetIntersectionPrimitiveIndexEXT(query, false));
@@ -298,7 +243,6 @@ bool keeps(rayQueryEXT query, vec3 direction, uint seed) {
     }
     Pixel pixel = pixel_at(draw, primitive, rayQueryGetIntersectionBarycentricsEXT(query, false),
                            rayQueryGetIntersectionObjectToWorldEXT(query, false));
-    // Front faces wind clockwise as the ray sees them.
     bool front = dot(direction, pixel.face) > 0.0;
     if ((cull == 0u && !front) || (cull == 1u && front)) {
         return false;
@@ -313,7 +257,6 @@ bool keeps(rayQueryEXT query, vec3 direction, uint seed) {
     return alpha >= 1.0 || unit_of(mix_bits(seed ^ mix_bits(index ^ mix_bits(primitive)))) < alpha;
 }
 
-// Whether something casting the light's shadows stops a ray within distance.
 bool blocked(vec3 origin, vec3 direction, float distance, uint caster_mask) {
     rayQueryEXT query;
     rayQueryInitializeEXT(query, scene, gl_RayFlagsTerminateOnFirstHitEXT, kCastMask, origin, 0.0,
@@ -328,16 +271,12 @@ bool blocked(vec3 origin, vec3 direction, float distance, uint caster_mask) {
            gl_RayQueryCommittedIntersectionNoneEXT;
 }
 
-// A point to start a ray from at a surface, off it to the side the ray leaves by: offset in
-// src/path_trace.cpp.
 vec3 offset(vec3 point, vec3 face, vec3 direction) {
     float size = max(1.0, max(abs(point.x), max(abs(point.y), abs(point.z))));
     float amount = 1e-4 * size;
     return point + (face * (dot(face, direction) >= 0.0 ? amount : -amount));
 }
 
-// The environment's light along a direction: the sky's radiance over the ambient light by its
-// share, or the ambient light.
 vec3 environment(vec3 direction) {
     if (ambient.w == 0.0) {
         return ambient.rgb;
@@ -354,8 +293,6 @@ float schlick_fresnel(float u) {
     return m2 * m2 * m;
 }
 
-// light_compute in mesh.hlsl: the light a light sends toward v, diffuse times the albedo's
-// share and specular.
 vec3 light_compute(vec3 n, vec3 l, vec3 v, vec3 light_color, float attenuation, vec3 f0,
                    float roughness, float metallic, float specular_amount, vec3 base) {
     float n_dot_l = min(dot(n, l), 1.0);
@@ -385,9 +322,6 @@ vec3 light_compute(vec3 n, vec3 l, vec3 v, vec3 light_color, float attenuation, 
     return (diffuse * base * (1.0 - metallic)) + specular;
 }
 
-// The light the lights send toward v from a surface point, through their shadows: direct_light
-// in src/path_trace.cpp.
-// Each shadow test takes a number from counter, as the paths' random numbers count them.
 vec3 direct_light(uint layers, vec3 point, vec3 face, vec3 n, vec3 v, vec3 f0, float roughness,
                   float metallic, vec3 base, inout uint counter) {
     vec3 sum = vec3(0.0);
@@ -445,11 +379,6 @@ vec3 direct_light(uint layers, vec3 point, vec3 face, vec3 n, vec3 v, vec3 f0, f
     return sum;
 }
 
-// What a ray from origin along direction meets first within limit, as meet in
-// src/path_trace.cpp finds it: its surface (normal turned toward the ray where it faced away),
-// the point, its face's normal on the ray's side, the way back along the ray, f0, and the light
-// the lights send back along the ray through their shadows. An unshaded surface is only its base
-// color. seed picks blended alpha; counter counts the shadow tests' random numbers.
 struct Met {
     bool hit;
     bool unshaded;
@@ -498,7 +427,6 @@ Met meet(vec3 origin, vec3 direction, float limit, uint seed, inout uint counter
     uint flags = draw.options.x;
     bool front = dot(direction, pixel.face) > 0.0;
 
-    // surface_pixel in src/mesh.cpp.
     vec4 color = albedo_at(draw, pixel);
     met.base = srgb_to_linear(color.rgb);
     if ((flags & kUnshaded) != 0u) {
@@ -528,7 +456,6 @@ Met meet(vec3 origin, vec3 direction, float limit, uint seed, inout uint counter
     }
     met.emitted = srgb_to_linear(emitted) * draw.emission.w;
 
-    // The face and normal toward the ray, then f0.
     met.v = -direction;
     met.face = normalize(pixel.face);
     if (dot(met.face, met.v) < 0.0) {
@@ -547,8 +474,6 @@ Met meet(vec3 origin, vec3 direction, float limit, uint seed, inout uint counter
     return met;
 }
 
-// The light a reflection ray from origin along direction brings back, with 1 in w, or nothing
-// where it meets nothing: path_reflection in src/path_trace.cpp.
 vec4 reflection(vec3 origin, vec3 direction, uint seed) {
     uint counter = 1u;
     Met met = meet(origin, direction, kFar, seed, counter);
@@ -565,9 +490,6 @@ vec4 reflection(vec3 origin, vec3 direction, uint seed) {
     return vec4(light, 1.0);
 }
 
-// A pixel's surface as ray_surface finds it: its place moved off it along its normal, the normal
-// turned to face the camera, and its point on the near plane. False where the prepass drew
-// nothing.
 bool surface_at(uvec2 pixel, out vec3 origin, out vec3 normal, out vec3 near) {
     origin = vec3(0.0);
     normal = vec3(0.0);
@@ -600,7 +522,6 @@ bool surface_at(uvec2 pixel, out vec3 origin, out vec3 normal, out vec3 near) {
     return true;
 }
 
-// A pixel's reflections: run_ray_reflections.
 vec4 reflections(uvec2 pixel) {
     float roughness = texelFetch(normal_texture, ivec2(pixel), 0).a * (255.0 / 127.0);
     vec3 origin;
@@ -621,7 +542,7 @@ vec4 reflections(uvec2 pixel) {
         vec3 h = sample_visible_normal(normal, view, rough * rough, u, v);
         vec3 way = normalize((h * (2.0 * dot(view, h))) - view);
         if (dot(way, normal) <= 0.0) {
-            continue; // into the surface: the environment's reflection stays
+            continue;
         }
         vec4 light = reflection(origin, way, mix_bits(at ^ mix_bits((kReflectionSeed << 16u) ^ s)));
         if (light.w > 0.0) {
@@ -633,7 +554,6 @@ vec4 reflections(uvec2 pixel) {
     return vec4(sum * share, float(met) * share);
 }
 
-// A pixel's ambient light as its rays bring it back: run_ray_gi's first step.
 vec3 traced_light(uvec2 pixel) {
     vec3 origin;
     vec3 normal;
@@ -648,7 +568,6 @@ vec3 traced_light(uvec2 pixel) {
     basis(normal, t, b);
     vec3 sum = vec3(0.0);
     for (uint s = 0u; s < gi.x; ++s) {
-        // cosine_ray: a point of the unit disk lifted onto the half sphere.
         float u = fract(unit_of(seed) + (float(s) * kR2X));
         float v = fract(unit_of(mix_bits(seed)) + (float(s) * kR2Y));
         float reach = sqrt(u);
@@ -661,8 +580,6 @@ vec3 traced_light(uvec2 pixel) {
     return sum / float(gi.x);
 }
 
-// A pixel's traced ambient light smoothed across its neighbors on the same surface, weighed by
-// how alike their normals are and how near they are to its plane: run_ray_gi's second step.
 vec3 smoothed_light(uvec2 pixel) {
     vec3 origin;
     vec3 normal;
@@ -695,18 +612,15 @@ vec3 smoothed_light(uvec2 pixel) {
             total += weight;
         }
     }
-    // The pixel itself always counts fully, so total is at least 1.
     return sum / total;
 }
 
-// The paths' random numbers: Random in src/path_trace.cpp, from 0 up to but not including 1.
 float next_random(uint seed, inout uint counter) {
     uint bits = mix_bits(seed ^ mix_bits(counter));
     ++counter;
     return unit_of(bits);
 }
 
-// GGX's distribution and Smith's masking for one direction, as the path tracer weighs bounces.
 float ggx(float cos_theta, float alpha) {
     float a = cos_theta * alpha;
     float k = alpha / (1.0 - (cos_theta * cos_theta) + (a * a));
@@ -721,8 +635,6 @@ bool finite(vec3 v) {
     return !any(isnan(v)) && !any(isinf(v));
 }
 
-// The light one path through the target at x, y brings back, and 1 in w where it met nothing
-// from the camera, which the background shows: trace_path in src/path_trace.cpp.
 vec4 trace_path(float x, float y, uint seed, inout uint counter) {
     vec2 ndc = vec2((x / float(size.x) * 2.0) - 1.0, 1.0 - (y / float(size.y) * 2.0));
     vec4 near_clip = to_world * vec4(ndc, 1.0, 1.0);
@@ -759,8 +671,6 @@ vec4 trace_path(float x, float y, uint seed, inout uint counter) {
             break;
         }
 
-        // The next bounce: from the diffuse or the specular lobe, picked by how much light each
-        // reflects, and weighed by both lobes' chances of the direction picked.
         vec3 n = met.normal;
         float roughness = max(met.roughness, kMinBounceRoughness);
         float alpha = roughness * roughness;
@@ -827,7 +737,6 @@ vec4 trace_path(float x, float y, uint seed, inout uint counter) {
     return vec4(light, 0.0);
 }
 
-// A pixel's paths, added to its sums: trace_paths in src/path_trace.cpp.
 void trace_paths(uvec2 pixel) {
     uint at = (pixel.y * size.x) + pixel.x;
     vec4 sum = sums[at];
@@ -861,7 +770,6 @@ void main() {
     } else if (kPass == 3u) {
         trace_paths(pixel);
     } else {
-        // The paths' average, with the background where they met nothing.
         uint at = (pixel.y * size.x) + pixel.x;
         vec4 sum = sums[at];
         vec3 seen = texelFetch(background, ivec2(pixel), 0).rgb;

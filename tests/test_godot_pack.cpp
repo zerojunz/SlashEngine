@@ -61,7 +61,6 @@ std::string read(const fs::path& path) {
     return unwrap(slash::platform::read_file(path.string()));
 }
 
-// Little-endian numbers, for the files the tests lay out by hand.
 void put16(std::string& out, std::uint32_t value) {
     out += static_cast<char>(value & 0xFFU);
     out += static_cast<char>((value >> 8U) & 0xFFU);
@@ -85,17 +84,14 @@ godot::UnpackedGame unpack(const Files& files, const godot::PackOptions& options
     return unwrap(godot::unpack_game(godot::write_pack(files, options)));
 }
 
-// A game exported from a project's files, unpacked again.
 godot::UnpackedGame round_trip(const Files& project, const godot::ExportOptions& options = {}) {
     return unpack(unwrap(godot::export_project(project, options)));
 }
 
-// A .tscn or .tres file as Godot's text saver lays it out.
 std::string canonical(std::string_view text) {
     return godot::write_resource(unwrap(godot::parse_resource(text)));
 }
 
-// The report's unsupported entry for what, or null.
 json::Value unsupported(const json::Value& report, std::string_view what) {
     for (const json::Value& item : report.find("unsupported")->as_array()) {
         if (item.find("what")->as_string() == what) {
@@ -109,10 +105,6 @@ std::int64_t count(const json::Value& report, std::string_view key) {
     return report.find(key)->as_int();
 }
 
-// --- Textures and sounds laid out as Godot's importers write them ---
-
-// A CompressedTexture2D file holding one image: PNG or WebP bytes, or raw pixels in one of
-// Godot's Image formats.
 std::string ctex(std::uint32_t width, std::uint32_t height, std::uint32_t data_format,
                  std::uint32_t format, std::string_view data) {
     std::string out = "GST2";
@@ -127,7 +119,7 @@ std::string ctex(std::uint32_t width, std::uint32_t height, std::uint32_t data_f
     put32(out, data_format);
     put16(out, width);
     put16(out, height);
-    put32(out, 0); // mipmaps
+    put32(out, 0);
     put32(out, format);
     if (data_format != 0) {
         put32(out, static_cast<std::uint32_t>(data.size()));
@@ -136,7 +128,6 @@ std::string ctex(std::uint32_t width, std::uint32_t height, std::uint32_t data_f
     return out;
 }
 
-// An imported asset's two files in a pack: its .import file and the file it names.
 Files imported(const std::string& path, std::string_view type, std::string_view extension,
                std::string data) {
     const std::string target =
@@ -146,7 +137,6 @@ Files imported(const std::string& path, std::string_view type, std::string_view 
             {target, std::move(data)}};
 }
 
-// The pixels of the PNG file a texture came back as.
 slash::render::Image pixels(const godot::UnpackedGame& game, const std::string& path) {
     REQUIRE_MESSAGE(game.files.contains(path), path);
     return unwrap(slash::render::decode_image(game.files.at(path)));
@@ -158,7 +148,6 @@ std::array<std::uint8_t, 4> pixel(const slash::render::Image& image, std::uint32
     return {image.pixels[at], image.pixels[at + 1], image.pixels[at + 2], image.pixels[at + 3]};
 }
 
-// A PCM WAV file, with its loop (Godot's loop mode, begin and end) in a "smpl" chunk.
 std::string wav(std::uint32_t channels, std::uint32_t rate, std::uint32_t bits,
                 std::string_view samples, std::array<std::uint32_t, 3> loop = {}) {
     std::string chunks = "fmt ";
@@ -193,7 +182,6 @@ std::string wav(std::uint32_t channels, std::uint32_t rate, std::uint32_t bits,
     return out;
 }
 
-// A WAV file's 16-bit samples.
 std::vector<std::int16_t> samples_of(std::string_view file) {
     const std::size_t at = file.find("data");
     REQUIRE(at != std::string_view::npos);
@@ -206,7 +194,6 @@ std::vector<std::int16_t> samples_of(std::string_view file) {
     return samples;
 }
 
-// An AudioStreamWAV resource (.sample) holding `data`, with more properties after it.
 std::string sample(std::string_view data, std::string_view properties) {
     const std::string text = "[gd_resource type=\"AudioStreamWAV\" format=3]\n\n[resource]\n"
                              "data = PackedByteArray(\"" +
@@ -214,7 +201,6 @@ std::string sample(std::string_view data, std::string_view properties) {
     return unwrap(godot::write_binary_resource(unwrap(godot::parse_resource(text))));
 }
 
-// Ogg's page checksum, to check the pages a sound comes back in.
 std::uint32_t ogg_crc(std::string_view bytes) {
     std::uint32_t crc = 0;
     for (const char byte : bytes) {
@@ -233,7 +219,6 @@ struct OggPage {
     std::string body;
 };
 
-// An Ogg file's pages, checking each one's sequence number and checksum.
 std::vector<OggPage> ogg_pages(std::string_view file) {
     std::vector<OggPage> pages;
     std::size_t at = 0;
@@ -265,7 +250,7 @@ std::vector<OggPage> ogg_pages(std::string_view file) {
     return pages;
 }
 
-} // namespace
+}
 
 TEST_CASE("Godot packs hold their files in each pack format, alone or inside an executable") {
     const Files files = {
@@ -279,8 +264,6 @@ TEST_CASE("Godot packs hold their files in each pack format, alone or inside an 
     }
     CHECK(unpack(files).report.find("pack")->find("godot")->as_string() == "4.5.0");
 
-    // The magic can turn up in an executable's code: the pack is found by its size at the end,
-    // or, with nothing after it, by a header that makes sense.
     const std::string executable = "\x7F"
                                    "ELF GDPC" +
                                    std::string(1001, '\x90');
@@ -385,8 +368,6 @@ colors = PackedColorArray(1, 1, 1, 1)
 points4 = PackedVector4Array(1, 2, 3, 4)
 after = 1
 )";
-    // A sub-resource nothing uses is left out, as Godot's saver leaves it out, and so is an empty
-    // property, which Godot's text saver leaves out of objects and the binary one keeps.
     std::string with_unused = stats;
     with_unused.insert(with_unused.find("[resource]"),
                        "[sub_resource type=\"Gradient\" id=\"Gradient_unused\"]\n\n");
@@ -396,7 +377,6 @@ after = 1
     CHECK(count(game.report, "resources") == 1);
     CHECK(game.report.find("unsupported")->size() == 0);
 
-    // Compressed as ResourceSaver's FLAG_COMPRESS writes, under a .res name.
     const std::string compressed = unwrap(godot::write_binary_resource(
         unwrap(godot::parse_resource(stats)), {.path = "res://stats.tres", .compress = true}));
     CHECK(compressed.starts_with("RSCC"));
@@ -404,7 +384,6 @@ after = 1
     CHECK(plain.files.at("stats.tres") == canonical(stats));
     CHECK(plain.report.find("renamed")->find("stats.res")->as_string() == "stats.tres");
 
-    // Typed arrays lose their type in binary resources, as in Godot's.
     const auto typed = round_trip({{"typed.tres", "[gd_resource type=\"Resource\" format=3]\n\n"
                                                   "[resource]\nlist = Array[int]([1, 2])\n"}});
     CHECK(contains(typed.files.at("typed.tres"), "list = [1, 2]\n"));
@@ -465,7 +444,6 @@ speed = 2.0
     CHECK(game.files.at("boss.tscn") == canonical(inherited));
     CHECK(count(game.report, "scenes") == 2);
 
-    // Exported with Godot's "convert text resources to binary" turned off, they stay as they are.
     const auto text = round_trip({{"level.tscn", level}}, {.binary_resources = false});
     CHECK(text.files.at("level.tscn") == level);
 }
@@ -492,7 +470,6 @@ jump={
 }
 )";
     const auto game = round_trip({{"project.godot", project}});
-    // Sections come back in name order, as Godot saves them.
     const std::string& back = game.files.at("project.godot");
     CHECK(contains(back, "config_version=5\n"));
     CHECK(back.find("[application]") < back.find("[input]"));
@@ -555,7 +532,6 @@ TEST_CASE("GDScript tokens turn back into source with every line where it was") 
     const std::string tokens = unwrap(godot::tokenize_gdscript(script));
     CHECK(tokens.starts_with("GDSC"));
     const std::string source = unwrap(godot::detokenize_gdscript(tokens));
-    // The source tokenizes to the same tokens: each token is on its line and column.
     CHECK(unwrap(godot::tokenize_gdscript(source)) == tokens);
     std::vector<std::string> lines;
     for (std::size_t at = 0; at < source.size();) {
@@ -567,21 +543,18 @@ TEST_CASE("GDScript tokens turn back into source with every line where it was") 
     CHECK(lines[24].starts_with("func _ready() -> void:"));
     CHECK(lines[25].starts_with("\tif health > 10 and not is_queued_for_deletion():"));
     CHECK(lines[35] == "\t\t\t\t\tbreak");
-    CHECK(lines[39] == "\tvar sum := 1 + \\"); // continued after a backslash
+    CHECK(lines[39] == "\tvar sum := 1 + \\");
     CHECK(lines[40] == "\t\t2");
     CHECK(lines[48] == "\tmove_and_slide()");
     CHECK_FALSE(contains(source, "starts here"));
 
-    // Plain and compressed tokens, and both versions, read back the same.
     CHECK(unwrap(godot::detokenize_gdscript(
               unwrap(godot::tokenize_gdscript(script, {.compress = false})))) == source);
     CHECK(unwrap(godot::detokenize_gdscript(
               unwrap(godot::tokenize_gdscript(script, {.version = 100})))) == source);
-    // Godot 4.7 counts a tab as one column.
     CHECK(unwrap(godot::detokenize_gdscript(
               unwrap(godot::tokenize_gdscript(script, {.tab_size = 1})), 1)) == source);
 
-    // Godot 4.3 and 4.4's tokens have no "...", which variadic functions need.
     const std::string variadic = "func f(...args):\n\tpass\n";
     CHECK(godot::tokenize_gdscript(variadic).ok());
     CHECK_FALSE(godot::tokenize_gdscript(variadic, {.version = 100}).ok());
@@ -632,21 +605,19 @@ TEST_CASE("imported textures come back as PNG files") {
     add("l8.png", ctex(2, 1, 0, 0, "\x40\xC0"));
     add("la8.png", ctex(1, 1, 0, 1, std::string("\x10\x80", 2)));
     add("rgb8.png", ctex(1, 1, 0, 4, "\x01\x02\x03"));
-    add("rgba4444.png", ctex(1, 1, 0, 6, std::string("\x84\xF2", 2))); // 0xF284
-    add("rgb565.png", ctex(1, 1, 0, 7, std::string("\x00\xF8", 2)));   // red
-    // A 5x3 texture in two BC1 blocks: two colors and their mixes, then three colors and
-    // transparent pixels.
+    add("rgba4444.png", ctex(1, 1, 0, 6, std::string("\x84\xF2", 2)));
+    add("rgb565.png", ctex(1, 1, 0, 7, std::string("\x00\xF8", 2)));
     std::string bc1;
-    put16(bc1, 0xF800);     // red
-    put16(bc1, 0x001F);     // blue
-    put32(bc1, 0xE4E4E4E4); // colors 0, 1, 2 and 3 across each row
+    put16(bc1, 0xF800);
     put16(bc1, 0x001F);
-    put16(bc1, 0xF800); // the first color no greater than the second: index 3 is transparent
+    put32(bc1, 0xE4E4E4E4);
+    put16(bc1, 0x001F);
+    put16(bc1, 0xF800);
     put32(bc1, 0xFFFFFFFF);
     add("bc1.png", ctex(5, 3, 0, 17, bc1));
-    std::string bc3 = {'\xFF', '\x00'};                // alpha 255 down to 0
-    bc3 += std::string("\x08\x82\x20\x08\x82\x20", 6); // alpha indices 0 and 1 alternating
-    put16(bc3, 0x07E0);                                // green
+    std::string bc3 = {'\xFF', '\x00'};
+    bc3 += std::string("\x08\x82\x20\x08\x82\x20", 6);
+    put16(bc3, 0x07E0);
     put16(bc3, 0x07E0);
     put32(bc3, 0);
     add("bc3.png", ctex(4, 4, 0, 19, bc3));
@@ -698,28 +669,25 @@ TEST_CASE("imported sounds and fonts come back as the files they were") {
     CHECK_FALSE(game.files.at("sfx/loop.wav.import").ends_with('\0'));
 
     Files files;
-    // IMA-ADPCM: nibble 7 then 0, from a predictor of 0 at step 7.
     files.merge(imported("adpcm.wav", "AudioStreamWAV", ".sample",
                          sample("\x07", "format = 2\nmix_rate = 11025\n")));
-    // QOA: one frame of one sample, scale factor 7 and a residual of 0.75 of it.
     std::string qoa = "qoaf";
     const auto be16 = [&](std::uint32_t value) {
         qoa += static_cast<char>((value >> 8U) & 0xFFU);
         qoa += static_cast<char>(value & 0xFFU);
     };
     be16(0);
-    be16(1);                               // samples in the file
-    qoa += '\x01';                         // channels
-    qoa += std::string("\x00\xAC\x44", 3); // 44100 Hz
-    be16(1);                               // samples in the frame
-    be16(8 + 16 + 8);                      // frame size
+    be16(1);
+    qoa += '\x01';
+    qoa += std::string("\x00\xAC\x44", 3);
+    be16(1);
+    be16(8 + 16 + 8);
     for (int i = 0; i < 8; ++i) {
-        be16(0); // history and weights
+        be16(0);
     }
     qoa += std::string("\x10\x00\x00\x00\x00\x00\x00\x00", 8);
     files.merge(imported("qoa.wav", "AudioStreamWAV", ".sample", sample(qoa, "format = 3\n")));
 
-    // Ogg Vorbis: pages of packets, one packet long enough to need two pages.
     const std::vector<std::vector<std::string>> pages = {{"\x01vorbis-id"},
                                                          {"\x03vorbis-comment", "\x05vorbis-setup"},
                                                          {std::string(70000, 'a'), "short"}};
@@ -748,13 +716,12 @@ TEST_CASE("imported sounds and fonts come back as the files they were") {
     CHECK(samples_of(sounds.files.at("qoa.wav")) == std::vector<std::int16_t>{5});
     const auto ogg = ogg_pages(sounds.files.at("music/song.ogg"));
     REQUIRE(ogg.size() == 4);
-    CHECK(ogg[0].type == 2); // the first page
+    CHECK(ogg[0].type == 2);
     CHECK(ogg[2].type == 0);
     CHECK(ogg[2].lacing.size() == 255);
-    CHECK(ogg[2].granule == -1); // no packet ends on it
-    CHECK(ogg[3].type == 5);     // continued, and the last page
+    CHECK(ogg[2].granule == -1);
+    CHECK(ogg[3].type == 5);
     CHECK(ogg[3].granule == 4410);
-    // The packets read back from the pages' lacing values.
     std::vector<std::string> packets;
     std::string packet;
     for (const OggPage& page : ogg) {
@@ -873,7 +840,6 @@ TEST_CASE("project.import unpacks an exported game into the session's project") 
 }
 
 TEST_CASE("stereo IMA-ADPCM data of an odd size drops its incomplete last byte group") {
-    // Three bytes hold one whole interleaved pair (two frames) and a stray byte.
     Files files;
     files.merge(imported(
         "odd.wav", "AudioStreamWAV", ".sample",
@@ -884,8 +850,6 @@ TEST_CASE("stereo IMA-ADPCM data of an odd size drops its incomplete last byte g
 
 namespace {
 
-// The offset just past the string key `key` as a binary resource's dictionary writes it, which
-// is where its value's variant starts.
 std::size_t value_at(const std::string& file, std::string_view key) {
     std::string needle(4, '\0');
     needle[0] = static_cast<char>(key.size() + 1);
@@ -902,27 +866,23 @@ void put_u32(std::string& file, std::size_t at, std::uint32_t value) {
     }
 }
 
-// A scene of a root and one child, as a binary resource.
 std::string two_node_scene() {
     return unwrap(godot::write_binary_resource(unwrap(
         godot::parse_resource("[gd_scene format=3]\n\n[node name=\"Root\" type=\"Node2D\"]\n\n"
                               "[node name=\"Child\" type=\"Node2D\" parent=\".\"]\n"))));
 }
 
-} // namespace
+}
 
 TEST_CASE("a binary scene whose node names an owner it doesn't have is read without it") {
     std::string scene = two_node_scene();
     REQUIRE(godot::read_binary_resource(scene).ok());
-    // The packed ints are a type and a count, then 7 for the root; the child's owner is the
-    // second of its 7.
     const std::size_t ints = value_at(scene, "nodes") + 8;
     const std::size_t owner = ints + (7 + 1) * 4;
     REQUIRE(static_cast<std::uint8_t>(scene[owner]) == 0);
     put_u32(scene, owner, 0x00FFFFFFU);
     const auto read = godot::read_binary_resource(scene);
     REQUIRE(read.ok());
-    // The header, the root and the child.
     REQUIRE(read.value().sections.size() == 3);
     CHECK(read.value().sections[2].field("owner") == nullptr);
 }
@@ -948,7 +908,6 @@ TEST_CASE("compressed resources and token files that claim more than they hold a
     }
     CHECK_FALSE(godot::read_binary_resource(rscc).ok());
 
-    // A header with no size, and a size no zstd frame backs.
     std::string tokens = std::string("GDSC") + std::string("\x64\0\0\0", 4);
     CHECK_FALSE(godot::detokenize_gdscript(tokens).ok());
     tokens.append(4, '\xFF');

@@ -1,10 +1,3 @@
-// A shopkeeper who talks through a language model behind ai::Provider.
-//
-// A stand-in for a local model server, as llama.cpp's or Ollama's OpenAI-compatible one, answers
-// on the loopback interface. providers.json names it and gives the "shopkeeper" role its
-// instructions. The game asks on a thread while it keeps ticking, gets an answer checked against
-// a JSON Schema, lets the model put an item in the world with an engine command, then asks again
-// with the server gone and gets the same answers from the replay file, as CI does.
 
 #include "slash/ai/commands.hpp"
 #include "slash/ai/config.hpp"
@@ -52,8 +45,6 @@ std::vector<std::string> words(const std::string& text) {
     return out;
 }
 
-// Answers chat completions as a model would: the tool call when offered tools, a JSON value when
-// asked for one, and text otherwise, streamed a word at a time when the request streams.
 class ModelServer {
 public:
     ModelServer() {
@@ -125,7 +116,6 @@ private:
             response.set_content(json::write(reply, json::Style::Compact), "application/json");
             return;
         }
-        // Server-sent events: a delta per word, then the finish reason and usage, then [DONE].
         std::string events;
         for (const std::string& word : words(message["content"].as_string())) {
             json::Value chunk;
@@ -162,11 +152,10 @@ ai::Request ask(std::string question) {
     return request;
 }
 
-} // namespace
+}
 
 int main() {
     ModelServer server;
-    // The URL holds the server's port, so the file is written here; a game commits its own.
     const std::string config_text = R"({
   "providers": {
     "local": {"type": "openai", "model": "llama3.2", "url": ")" +
@@ -195,12 +184,11 @@ int main() {
     print("role shopkeeper: provider " + opened.provider_name + ", " + opened.type + " model " +
           opened.model);
 
-    // 1. The game keeps ticking while the model answers, showing call.text() as it grows.
     print("\n> What do you sell?");
     {
-        const ai::Call call(opened.provider, ask("What do you sell?"), /*stream=*/true);
+        const ai::Call call(opened.provider, ask("What do you sell?"), true);
         while (!call.done()) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1)); // a tick and a frame
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         const ai::Response& reply = call.result()->value();
         print("Mira: " + reply.message.text);
@@ -209,7 +197,6 @@ int main() {
               std::to_string(reply.usage.output_tokens) + " out");
     }
 
-    // 2. An answer the game can use, checked against a JSON Schema.
     print("\n> How are you today, and what does a loaf cost?");
     ai::Request typed = ask("How are you today, and what does a loaf cost?");
     typed.output_schema = json::parse(R"({"type": "object", "required": ["mood", "price"],
@@ -219,7 +206,6 @@ int main() {
     const ai::Response mood = opened.provider->complete(typed).value();
     print("output " + json::write(mood.output, json::Style::Compact));
 
-    // 3. The model acts through the engine's own commands, as an agent does over MCP.
     command::Registry commands;
     command::register_builtin_commands(commands);
     world::ComponentRegistry components;
@@ -245,7 +231,6 @@ int main() {
           json::write(session.call("world.query", json::Object{}).value, json::Style::Compact));
     print("model requests: " + std::to_string(server.requests()));
 
-    // 4. The server is gone; SLASH_AI_REPLAY=replay answers from the recordings or fails.
     server.stop();
     environment["SLASH_AI_REPLAY"] = "replay";
     const ai::Opened offline = ai::open(config, "shopkeeper", options).value();

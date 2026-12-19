@@ -28,7 +28,6 @@ namespace {
 
 using render::Op;
 
-// What a value is. A float is kept in every component of its register.
 enum class Kind : std::uint8_t { Bad, Float, Vec2, Vec3, Vec4, Texture };
 
 int size_of(Kind kind) {
@@ -61,7 +60,6 @@ Kind vector_of(int size) {
     }
 }
 
-// "float", "vec2", "vec3", "vec4" or "texture".
 std::string short_kind_name(Kind kind) {
     switch (kind) {
     case Kind::Float:
@@ -84,24 +82,23 @@ std::string kind_name(Kind kind) {
     return "a " + short_kind_name(kind);
 }
 
-// How an op's args combine.
 enum class Rule : std::uint8_t {
-    Unary,     // T -> T
-    Binary,    // T, T -> T; a float stands for a vector of any size
-    Ternary,   // likewise, with three
-    Dot,       // T, T -> float
-    Length,    // T -> float
-    Distance,  // T, T -> float
-    Normalize, // T -> T
-    Compose,   // floats and vectors -> a vector of compose_size
-    Texture,   // texture, vec2 -> vec4
-    Color3,    // vec3 -> vec3
-    Atan,      // T -> T, or T, T -> T as atan2
+    Unary,
+    Binary,
+    Ternary,
+    Dot,
+    Length,
+    Distance,
+    Normalize,
+    Compose,
+    Texture,
+    Color3,
+    Atan,
 };
 
 struct OpInfo {
     std::string_view name;
-    std::string_view args; // as the docs write them
+    std::string_view args;
     Op op;
     Rule rule;
     int compose_size = 0;
@@ -168,21 +165,18 @@ std::vector<std::string_view> op_names() {
     return names;
 }
 
-// Where an operand's value comes from.
 enum class Source : std::uint8_t { Register, Literal, Param, Time, Node, Texture };
 
-// A particle graph's stages: start() and process().
 constexpr std::uint32_t kStartStage = 1;
 constexpr std::uint32_t kProcessStage = 2;
 
-// An input: its kind, and where it is.
 struct Input {
     std::string_view name;
     Kind kind;
     Source source;
-    std::uint32_t register_index; // for Source::Register
-    render::Swizzle swizzle;      // the components of the register it is
-    std::uint32_t stages;         // the particle graph stages that have it; 0 for all
+    std::uint32_t register_index;
+    render::Swizzle swizzle;
+    std::uint32_t stages;
 };
 
 constexpr Input register_input(std::string_view name, Kind kind, std::uint32_t index,
@@ -196,15 +190,12 @@ constexpr Input register_input(std::string_view name, Kind kind, std::uint32_t i
             .stages = stages};
 }
 
-// A float kept in one component of a register.
 constexpr render::Swizzle lane(std::uint8_t component) {
     return {component, component, component, component};
 }
 
-// The zw half of a register, as a vec2.
 constexpr render::Swizzle kZw{2, 3, 3, 3};
 
-// Inputs, named as canvas shaders name them, lowercased.
 constexpr std::array<Input, 6> kInputs{{
     register_input("uv", Kind::Vec2, render::kUvRegister),
     register_input("color", Kind::Vec4, render::kColorRegister),
@@ -224,8 +215,6 @@ constexpr std::array<Input, 6> kInputs{{
      .stages = 0},
 }};
 
-// A particle graph's inputs, in the registers render/particles.hpp lays out; the particle shaders'
-// built-ins, lowercased, where there are any.
 constexpr std::array<Input, 20> kParticleInputs{{
     register_input("position", Kind::Vec2, render::kParticleMotionRegister),
     register_input("velocity", Kind::Vec2, render::kParticleMotionRegister, kZw),
@@ -252,13 +241,12 @@ constexpr std::array<Input, 20> kParticleInputs{{
                    kProcessStage),
 }};
 
-// What a particle graph's stage can change: a part of the output registers.
 struct Output {
     std::string_view name;
     Kind kind;
-    std::uint32_t bit;            // render::kParticleOut*
-    std::uint32_t register_index; // where it goes
-    std::uint32_t component;      // its first component there
+    std::uint32_t bit;
+    std::uint32_t register_index;
+    std::uint32_t component;
     std::uint32_t stages;
     std::string_view doc;
 };
@@ -315,11 +303,10 @@ constexpr std::array<Output, 7> kParticleOutputs{{
      .doc = "Below 0.5, the particle dies."},
 }};
 
-// What a graph is compiled for: a canvas material's pixels or a particle graph's stage.
 struct GraphSpec {
     std::span<const Input> inputs;
     std::uint32_t first_free;
-    std::string_view noun; // what has the graph, for messages
+    std::string_view noun;
 };
 constexpr GraphSpec kMaterialSpec{
     .inputs = kInputs, .first_free = render::kFirstFreeRegister, .noun = "a material"};
@@ -330,7 +317,6 @@ constexpr GraphSpec kParticleSpec{.inputs = kParticleInputs,
 constexpr std::array<std::string_view, 6> kParamTypes = {"float", "vec2",  "vec3",
                                                          "vec4",  "color", "texture"};
 constexpr std::array<std::string_view, 3> kFilters = {"inherit", "linear", "nearest"};
-// An sRGB channel made linear, with the engine's own exp and ln so it is the same everywhere.
 float srgb_to_linear(float c) {
     if (c <= 0.04045F) {
         return c / 12.92F;
@@ -338,7 +324,6 @@ float srgb_to_linear(float c) {
     return slash::exp(2.4F * slash::ln((c + 0.055F) / 1.055F));
 }
 
-// The render modes a spatial material takes.
 constexpr std::array<std::string_view, 11> kRenderModes = {
     "blend_mix",    "blend_add",        "blend_sub",          "blend_mul",
     "cull_back",    "cull_front",       "cull_disabled",      "unshaded",
@@ -357,7 +342,7 @@ Kind param_kind(std::string_view type) {
     if (type == "texture") {
         return Kind::Texture;
     }
-    return Kind::Vec4; // vec4 and color
+    return Kind::Vec4;
 }
 
 bool valid_name(std::string_view name) {
@@ -386,7 +371,6 @@ std::string path_error() {
            "\"..\" parts";
 }
 
-// A number as people write it: 2, not 2.0.
 std::string number_text(double value) {
     constexpr double kWhole = 1.0e15;
     if (value == std::floor(value) && std::abs(value) < kWhole) {
@@ -395,13 +379,12 @@ std::string number_text(double value) {
     return json::write(json::Value(value), json::Style::Compact);
 }
 
-// A value an arg reads: its kind, where it comes from and which components.
 struct Ref {
     Kind kind = Kind::Bad;
     Source source = Source::Register;
-    std::uint32_t index = 0;        // a register or node
-    std::array<float, 4> literal{}; // Source::Literal
-    std::string param;              // Source::Param, or Source::Texture ("" is the sprite's)
+    std::uint32_t index = 0;
+    std::array<float, 4> literal{};
+    std::string param;
     render::Swizzle swizzle = render::kIdentitySwizzle;
 };
 
@@ -409,8 +392,8 @@ struct Node {
     Op op = Op::Mov;
     std::uint32_t aux = 0;
     std::vector<Ref> args;
-    int compose_size = 0; // a vecN: its args' components laid end to end
-    std::string texture;  // Op::Sample: the texture param, "" for the sprite's
+    int compose_size = 0;
+    std::string texture;
     int uses = 0;
     bool emitted = false;
     std::uint32_t register_index = 0;
@@ -453,7 +436,6 @@ json::Value node_schema(bool list_ops) {
     return node;
 }
 
-// An arg, with the inputs a graph has.
 json::Value arg_schema(std::span<const Input> inputs, json::Value node) {
     std::string names;
     for (const Input& input : inputs) {
@@ -469,7 +451,6 @@ json::Value arg_schema(std::span<const Input> inputs, json::Value node) {
     return arg;
 }
 
-// A param; particle graphs' have no textures.
 json::Value param_schema(bool textures) {
     json::Value param;
     param["type"] = "object";
@@ -616,7 +597,6 @@ json::Value schema(bool list_ops) {
     return out;
 }
 
-// The shader type a material file's shader_type (or its compiled code's type) names.
 render::ShaderType shader_type_named(std::string_view name) {
     if (name == "spatial") {
         return render::ShaderType::Spatial;
@@ -627,10 +607,8 @@ render::ShaderType shader_type_named(std::string_view name) {
     return render::ShaderType::Canvas;
 }
 
-// Compiles a validated document's graph, collecting every error it finds.
 class Compiler {
 public:
-    // A stage of 0 checks a particle graph's nodes with every stage's inputs.
     explicit Compiler(const json::Value& doc, const GraphSpec& spec = kMaterialSpec,
                       std::uint32_t stage = 0)
         : doc_(doc), spec_(spec), stage_(stage) {}
@@ -647,7 +625,6 @@ public:
             fail("/render_mode", "only spatial materials have render modes");
         }
         if (const json::Value* blend = doc_.find("blend"); blend != nullptr) {
-            // The schema allows only known names.
             material_.blend =
                 render::parse_blend_mode(blend->as_string()).value_or(render::BlendMode::Mix);
         }
@@ -682,8 +659,6 @@ public:
     CanvasMaterial& material() { return material_; }
     [[nodiscard]] std::uint32_t outputs() const { return outputs_; }
 
-    // The named nodes, checking their names; with compile_all, each is compiled, so every mistake
-    // in them is found, used or not.
     void read_nodes(bool compile_all) {
         const json::Value* nodes = doc_.find("nodes");
         if (nodes == nullptr) {
@@ -705,7 +680,6 @@ public:
         }
     }
 
-    // A particle graph stage's outputs (at), each of the output's kind.
     std::vector<std::pair<const Output*, Ref>> read_outputs(const json::Value& stage,
                                                             const std::string& at) {
         std::vector<std::pair<const Output*, Ref>> out;
@@ -734,8 +708,6 @@ public:
         return out;
     }
 
-    // Compiles a particle graph stage: each output's value merged into its part of the output
-    // registers, which the graph reads none of.
     void emit_outputs(const json::Value& stage, const std::string& at) {
         const std::vector<std::pair<const Output*, Ref>> wanted = read_outputs(stage, at);
         if (!errors_.empty()) {
@@ -757,7 +729,6 @@ public:
             if (size == 4) {
                 code.push_back(render::instruction(Op::Mov, output->register_index, operand(ref)));
             } else {
-                // Its components moved into place, as a vecN's args are.
                 const auto offset = static_cast<int>(output->component);
                 Ref placed = ref;
                 std::uint32_t mask = 0;
@@ -779,7 +750,6 @@ public:
         check_limits();
     }
 
-    // A compositor material's: a shader, and no canvas or spatial fields.
     void read_compositor() {
         if (doc_.find("shader") == nullptr) {
             fail("/shader_type", "a compositor material needs a shader: an .hlsl file with a "
@@ -793,7 +763,6 @@ public:
         }
     }
 
-    // A spatial material's: its render modes, and no canvas fields.
     void read_spatial() {
         if (doc_.find("shader") == nullptr) {
             fail("/shader_type", "a spatial material needs a shader: an .hlsl file with a "
@@ -940,7 +909,6 @@ private:
         return nullptr;
     }
 
-    // A game's shader: every param gets a slot, in name order, and the time the last constant.
     void read_shader(const std::string& path) {
         if (!is_project_path(path) ||
             !(path.ends_with(kShaderSuffix) || path.ends_with(procedural::kTextureSuffix))) {
@@ -960,7 +928,6 @@ private:
         const render::ShaderType type = material_.shader_type;
         const bool spatial = type == render::ShaderType::Spatial;
         std::uint32_t constant = 0;
-        // A canvas shader's slot 0 is the sprite's texture.
         std::uint32_t texture = type == render::ShaderType::Canvas ? 1 : 0;
         for (auto& [name, param] : material_.params) {
             const std::string at = "/params/" + json::pointer_escape(name);
@@ -986,7 +953,6 @@ private:
         }
     }
 
-    // SPIR-V in base64, at path in the file.
     void read_words(const json::Value& value, const std::string& path,
                     std::vector<std::uint32_t>& out) {
         const std::optional<std::string> bytes = base64_decode(value.as_string());
@@ -1070,7 +1036,6 @@ private:
         material_.compiled = std::move(shader);
     }
 
-    // A named node, compiled the first time it is asked for.
     Ref named(const std::string& name, const std::string& at) {
         if (const auto done = refs_.find(name); done != refs_.end()) {
             return done->second;
@@ -1108,7 +1073,6 @@ private:
         return names;
     }
 
-    // Picks components, as "uv.yx" or "base.rgb".
     Ref pick(Ref ref, const std::string& base, std::string_view components, const std::string& at) {
         const int size = size_of(ref.kind);
         if (ref.kind == Kind::Texture) {
@@ -1209,7 +1173,6 @@ private:
         return pick(std::move(ref), base, std::string_view(text).substr(dot + 1), at);
     }
 
-    // Kinds that combine elementwise: all the same, or floats with one vector size.
     Kind unify(const std::vector<Ref>& args, const OpInfo& info, const std::string& at) {
         Kind out = Kind::Float;
         for (const Ref& arg : args) {
@@ -1384,8 +1347,6 @@ private:
                 .swizzle = render::kIdentitySwizzle};
     }
 
-    // Emitting the program.
-
     void count_uses(const Ref& ref) {
         if (ref.source != Source::Node) {
             return;
@@ -1399,7 +1360,6 @@ private:
         }
     }
 
-    // A literal's constant, shared with equal literals but not with params or the time.
     std::uint32_t constant(const std::array<float, 4>& value) {
         std::vector<std::array<float, 4>>& constants = material_.program.constants;
         for (std::size_t i = 0; i < constants.size(); ++i) {
@@ -1411,7 +1371,6 @@ private:
         return static_cast<std::uint32_t>(constants.size() - 1);
     }
 
-    // A constant of its own, which instantiate overwrites.
     std::uint32_t reserved_constant(const std::array<float, 4>& value) {
         material_.program.constants.push_back(value);
         const std::size_t index = material_.program.constants.size() - 1;
@@ -1460,7 +1419,6 @@ private:
         return r;
     }
 
-    // Lets go of an arg's register once nothing else reads it.
     void release(const Ref& ref) {
         if (ref.source != Source::Node) {
             return;
@@ -1494,9 +1452,6 @@ private:
         }
         std::vector<render::Instruction>& code = material_.program.code;
         if (node.compose_size > 0) {
-            // Each arg merged into place: vec4(rgb, a) takes x, y and z from rgb, then w from a.
-            // The destination is written before the last arg is read, so it is a fresh register,
-            // or register 0 for the color when no later arg reads the texture coordinate there.
             const bool reads_uv =
                 std::ranges::any_of(node.args.begin() + 1, node.args.end(), [](const Ref& arg) {
                     return arg.source == Source::Register && arg.index == render::kUvRegister;
@@ -1540,7 +1495,6 @@ private:
             for (const Ref& arg : node.args) {
                 release(arg);
             }
-            // The last node writes register 0, the program's color; its args are read first.
             std::optional<std::uint32_t> destination =
                 last ? std::optional<std::uint32_t>(render::kUvRegister) : allocate();
             if (!destination) {
@@ -1583,7 +1537,6 @@ private:
             free_.insert(r);
         }
         count_uses(root);
-        // The color's own node writes register 0, which saves a final move.
         const bool direct = root.source == Source::Node && root.swizzle == render::kIdentitySwizzle;
         if (root.source == Source::Node && !emit(root.index, direct)) {
             return;
@@ -1598,7 +1551,7 @@ private:
     const json::Value& doc_;
     const GraphSpec& spec_;
     std::uint32_t stage_ = 0;
-    std::string path_ = "/color"; // where errors about the whole program go
+    std::string path_ = "/color";
     std::uint32_t outputs_ = 0;
     const json::Object* nodes_ = nullptr;
     CanvasMaterial material_;
@@ -1611,9 +1564,6 @@ private:
     std::uint32_t textures_used_ = 0;
 };
 
-// Graphs the schema check would recurse into too deeply, or with more nodes than the shader
-// runs instructions, fail first, which also bounds the compiler's recursion. The graph's roots
-// are the nodes and roots' values.
 std::optional<json::ValidationError>
 check_size(const json::Value& doc, std::span<const std::string_view> roots, std::string_view noun) {
     constexpr int kMaxNesting = 16;
@@ -1671,12 +1621,10 @@ check_size(const json::Value& doc, std::span<const std::string_view> roots, std:
 constexpr std::array<std::string_view, 1> kMaterialRoots{"color"};
 constexpr std::array<std::string_view, 2> kParticleRoots{"start", "process"};
 
-// Every error in a document; with none, the compiled material goes in out.
 std::vector<json::ValidationError> compile(const json::Value& doc, CanvasMaterial* out) {
     if (auto error = check_size(doc, kMaterialRoots, "a material")) {
         return {*std::move(error)};
     }
-    // Ops are checked by the compiler, which says "did you mean" instead of listing them all.
     std::vector<json::ValidationError> errors = json::validate(doc, schema(false));
     if (!errors.empty()) {
         return errors;
@@ -1689,7 +1637,7 @@ std::vector<json::ValidationError> compile(const json::Value& doc, CanvasMateria
     return std::move(compiler.errors());
 }
 
-} // namespace
+}
 
 namespace detail {
 
@@ -1739,7 +1687,6 @@ std::optional<json::ValidationError> check_particle_graph_size(const json::Value
 std::vector<json::ValidationError> compile_particle_graphs(const json::Value& doc,
                                                            render::ParticleProgram* start,
                                                            render::ParticleProgram* process) {
-    // Every node and output with every stage's inputs first, so each mistake is found once.
     Compiler check(doc, kParticleSpec);
     check.read_params();
     check.read_nodes(true);
@@ -1772,7 +1719,7 @@ std::vector<json::ValidationError> compile_particle_graphs(const json::Value& do
     return errors;
 }
 
-} // namespace detail
+}
 
 json::Value material_schema() {
     return schema(true);
@@ -1827,7 +1774,6 @@ compile_material_shader(const CanvasMaterial& material, const world::FileReader&
     if (!material.shader.ends_with(procedural::kTextureSuffix)) {
         return render::compile_shader(shader_source(material, std::move(code).value()));
     }
-    // A texture graph worked out as it draws.
     render::ShaderSource source = shader_source(material, {});
     auto doc = json::parse(code.value());
     if (!doc) {
@@ -1866,7 +1812,6 @@ std::vector<json::ValidationError> check_material_shader(const json::Value& doc,
 json::Value compiled_shader_json(const render::CompiledShader& shader,
                                  const ShaderTargets& targets) {
     json::Value out = json::Object{};
-    // SPIR-V in base64.
     const auto base64_words = [](const std::vector<std::uint32_t>& code) {
         std::string bytes(code.size() * 4, '\0');
         for (std::size_t i = 0; i < code.size(); ++i) {
@@ -1993,7 +1938,6 @@ Result<void> read_param_value(const json::Value& value, MaterialParam& param) {
             read.at(i) = static_cast<float>(value.as_array()[i].as_double());
         }
     }
-    // The components given: a float's one, or the array's.
     const std::size_t components = value.is_array() ? value.size() : 1;
     for (std::size_t i = 0; i < components; ++i) {
         const double number = read.at(i);
@@ -2025,8 +1969,6 @@ Result<MaterialInstance> instantiate(const CanvasMaterial& material,
     instance.compiled = material.compiled;
     instance.shader_type = material.shader_type;
     instance.modes = material.modes;
-    // A compositor shader's textures and colors are a spatial shader's: its own slots from 0,
-    // and colors made linear, as the world it draws over is.
     const bool spatial = material.shader_type != render::ShaderType::Canvas;
     const auto place = [&](const MaterialParam& param) {
         if (!param.slot) {
@@ -2039,7 +1981,6 @@ Result<MaterialInstance> instantiate(const CanvasMaterial& material,
         } else if (param.type == "texture") {
             instance.textures.at(*param.slot - 1) = texture;
         } else if (param.type == "color" && spatial) {
-            // Linear, as the source_color hint makes a uniform's color.
             std::array<float, 4> value = param.value;
             for (std::size_t i = 0; i < 3; ++i) {
                 value.at(i) = srgb_to_linear(value.at(i));
@@ -2146,7 +2087,6 @@ Result<std::vector<std::array<float, 4>>> evaluate(const MaterialInstance& insta
     }
     std::vector<std::array<float, 4>> colors;
     colors.reserve(uvs.size());
-    // What an 8-bit target keeps; NaN becomes 0, as on the GPU.
     const auto keep = [&](std::array<float, 4> color) {
         for (float& channel : color) {
             channel = channel > 0.0F ? std::min(channel, 1.0F) : 0.0F;
@@ -2163,7 +2103,6 @@ Result<std::vector<std::array<float, 4>>> evaluate(const MaterialInstance& insta
             return make_error(loaded.error().code, instance.shader + ": " + loaded.error().message);
         }
         render::ShaderVm vm = std::move(loaded).value();
-        // The constants, then the texel size, as render::cpu_shader lays them out.
         std::array<std::byte, render::cpu_shader::kUniformBytes> uniforms{};
         const std::array<float, 4> texel{pixel.texel[0], pixel.texel[1], 0.0F, 0.0F};
         std::memcpy(uniforms.data(), instance.program.constants.data(),
@@ -2220,7 +2159,6 @@ Result<std::vector<std::array<float, 4>>> evaluate(const MaterialInstance& insta
             }
             vm.run(lanes, buffers, textures);
             for (std::uint32_t lane = 0; lane < lanes.count; ++lane) {
-                // A discarded pixel draws nothing.
                 keep(lanes.discarded.at(lane) ? std::array<float, 4>{}
                                               : lanes.outputs.at(lane).at(cpu::kOutColor));
             }
@@ -2243,4 +2181,4 @@ Result<std::vector<std::array<float, 4>>> evaluate(const MaterialInstance& insta
     return colors;
 }
 
-} // namespace slash::canvas
+}

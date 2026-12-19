@@ -8,14 +8,12 @@ namespace slash::physics2d::detail {
 
 namespace {
 
-// Points closer than this, in pixels, are the same point.
 constexpr float kWeld = 1.0e-3F;
 
 float cross(Vec2 a, Vec2 b) {
     return (a.x * b.y) - (a.y * b.x);
 }
 
-// Positive when a, b, c turn counter-clockwise (in y-up terms).
 float turn(Vec2 a, Vec2 b, Vec2 c) {
     return cross(b - a, c - b);
 }
@@ -32,7 +30,6 @@ bool same_point(Vec2 a, Vec2 b) {
     return std::abs(a.x - b.x) <= kWeld && std::abs(a.y - b.y) <= kWeld;
 }
 
-// The polygon without repeated and collinear points, counter-clockwise.
 Polygon clean(std::span<const Vec2> points) {
     Polygon out;
     for (const Vec2 point : points) {
@@ -64,7 +61,6 @@ Polygon clean(std::span<const Vec2> points) {
     return out;
 }
 
-// Whether segments ab and cd cross or touch.
 bool segments_meet(Vec2 a, Vec2 b, Vec2 c, Vec2 d) {
     const float d1 = turn(c, d, a);
     const float d2 = turn(c, d, b);
@@ -86,7 +82,6 @@ bool is_simple(std::span<const Vec2> points) {
     const std::size_t count = points.size();
     for (std::size_t i = 0; i < count; ++i) {
         for (std::size_t j = i + 1; j < count; ++j) {
-            // Neighboring edges share a point.
             if (j == i + 1 || (i == 0 && j == count - 1)) {
                 continue;
             }
@@ -99,14 +94,12 @@ bool is_simple(std::span<const Vec2> points) {
     return true;
 }
 
-// Whether p is inside or on triangle abc, wound counter-clockwise.
 bool in_triangle(Vec2 p, Vec2 a, Vec2 b, Vec2 c) {
     return turn(a, b, p) >= 0.0F && turn(b, c, p) >= 0.0F && turn(c, a, p) >= 0.0F;
 }
 
 using Indices = std::vector<std::uint32_t>;
 
-// Ear clipping: triangles of a simple counter-clockwise polygon, as indices into it.
 Result<std::vector<Indices>> triangulate(const Polygon& polygon) {
     Indices left(polygon.size());
     for (std::uint32_t i = 0; i < left.size(); ++i) {
@@ -123,7 +116,7 @@ Result<std::vector<Indices>> triangulate(const Polygon& polygon) {
             const Vec2 b = polygon[at];
             const Vec2 c = polygon[next];
             if (turn(a, b, c) <= 0.0F) {
-                continue; // reflex
+                continue;
             }
             const bool ear = std::none_of(left.begin(), left.end(), [&](std::uint32_t other) {
                 return other != prev && other != at && other != next &&
@@ -157,7 +150,6 @@ bool is_convex(const Indices& indices, const Polygon& polygon) {
     return true;
 }
 
-// p and q merged across an edge they share, or empty if they share none.
 Indices merge(const Indices& p, const Indices& q) {
     for (std::size_t i = 0; i < p.size(); ++i) {
         const std::uint32_t u = p[i];
@@ -169,10 +161,10 @@ Indices merge(const Indices& p, const Indices& q) {
             Indices merged;
             merged.reserve(p.size() + q.size() - 2);
             for (std::size_t k = 0; k < p.size(); ++k) {
-                merged.push_back(p[(i + 1 + k) % p.size()]); // v round to u
+                merged.push_back(p[(i + 1 + k) % p.size()]);
             }
             for (std::size_t k = 2; k < q.size(); ++k) {
-                merged.push_back(q[(j + k) % q.size()]); // after u, round to before v
+                merged.push_back(q[(j + k) % q.size()]);
             }
             return merged;
         }
@@ -180,7 +172,7 @@ Indices merge(const Indices& p, const Indices& q) {
     return {};
 }
 
-} // namespace
+}
 
 Polygon convex_hull(std::span<const Vec2> points) {
     Polygon sorted(points.begin(), points.end());
@@ -190,7 +182,6 @@ Polygon convex_hull(std::span<const Vec2> points) {
     if (sorted.size() < 3) {
         return sorted;
     }
-    // Andrew's monotone chain.
     Polygon hull(sorted.size() * 2);
     std::size_t count = 0;
     for (const Vec2 point : sorted) {
@@ -239,7 +230,6 @@ Result<std::vector<Polygon>> decompose(std::span<const Vec2> points, std::size_t
     if (!triangles) {
         return triangles.error();
     }
-    // Merge neighbors while the result stays convex and small enough, first pairs first.
     std::vector<Indices> parts = std::move(triangles).value();
     bool merged_any = true;
     while (merged_any) {
@@ -271,4 +261,4 @@ Result<std::vector<Polygon>> decompose(std::span<const Vec2> points, std::size_t
     return out;
 }
 
-} // namespace slash::physics2d::detail
+}

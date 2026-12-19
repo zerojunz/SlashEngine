@@ -28,7 +28,6 @@ void place_attachments(world::World& world, const ModelLoader& load) {
     }
     const world::Tree3D tree(world);
     const Placer global = [&tree](entt::entity e) { return tree.global(e); };
-    // Parents first, then any without a Transform3D in the order they were made.
     std::vector<entt::entity> attachments;
     for (const entt::entity entity : tree.order()) {
         if (ecs.all_of<world::BoneSocket3D>(entity)) {
@@ -44,7 +43,6 @@ void place_attachments(world::World& world, const ModelLoader& load) {
     std::ranges::sort(rest, {}, [](entt::entity entity) { return entt::to_entity(entity); });
     attachments.insert(attachments.end(), rest.begin(), rest.end());
 
-    // Each drawing entity's model and its nodes as posed, worked out once a tick.
     struct Posed {
         std::shared_ptr<const Model> model;
         std::vector<world::Affine3D> globals;
@@ -108,7 +106,6 @@ check_attachments(const world::World& world,
     const auto& ecs = world.ecs();
     std::vector<entt::entity> attachments(ecs.view<const world::BoneSocket3D>().begin(),
                                           ecs.view<const world::BoneSocket3D>().end());
-    // In the order entities were made, so reports read the same each time.
     std::ranges::sort(attachments, {}, [](entt::entity entity) { return entt::to_entity(entity); });
     const world::Tree3D tree(world);
     for (const entt::entity entity : attachments) {
@@ -156,4 +153,4 @@ check_attachments(const world::World& world,
     return out;
 }
 
-} // namespace slash::scene3d
+}

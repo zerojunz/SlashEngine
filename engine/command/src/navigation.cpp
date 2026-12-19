@@ -20,7 +20,7 @@ namespace slash::command {
 namespace {
 
 constexpr std::int64_t kMaxPolygons = 1'000'000;
-constexpr double kMaxSeed = 9'007'199'254'740'991.0; // the largest integer JSON keeps exactly
+constexpr double kMaxSeed = 9'007'199'254'740'991.0;
 
 json::Value number_property(std::string_view description) {
     json::Value schema = property("number", description);
@@ -165,7 +165,6 @@ Reply navigation_closest(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// The map a command names, or the 3D one if it has regions and the 2D one otherwise.
 navigation::Map map_of(world::World& world, const json::Value& params) {
     if (const json::Value* map = params.find("map"); map != nullptr) {
         return map->as_string() == "2d" ? navigation::Map::TwoD : navigation::Map::ThreeD;
@@ -273,7 +272,6 @@ Reply navigation_agent(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// The region's file read and checked: its document (null when there is no file yet) and text.
 struct RegionFile {
     std::string path;
     json::Value doc;
@@ -421,7 +419,7 @@ Reply navigation_bake(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-} // namespace
+}
 
 void register_navigation_commands(Registry& registry) {
     using enum Capability;
@@ -527,4 +525,4 @@ void register_navigation_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

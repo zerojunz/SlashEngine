@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Checks a Linux export: it needs nothing newer than glibc 2.31 and GCC 10's libstdc++, and it
-# runs headless on Ubuntu 20.04, the oldest Linux games support. An x86_64 game also opens its
-# window there on an X server and a Wayland compositor: X11 first, Wayland when there is no X
-# server or the project asks for it first.
-# Usage: check-linux-game.sh <export folder> <amd64|arm64>
 set -euo pipefail
 folder=$(cd "$1" && pwd)
 arch=$2

@@ -1,6 +1,3 @@
-/* The zlib compressor and inflater the history store's objects use: stb_image_write's deflate and
-   stb_image's inflate, kept static here and given to the store under names of their own, so they
-   meet no other copy of stb. */
 #include "object_zlib.h"
 
 #define STB_IMAGE_IMPLEMENTATION

@@ -14,8 +14,6 @@ namespace slash::world::detail {
 
 constexpr std::size_t kMaxExtends = 8;
 
-// Reads, parses and validates a recipe file an "extends" names. `needs` starts the message
-// said when no file reader was given.
 template <class Validate>
 Result<json::Value> read_extended_file(const std::string& path, const FileReader& read_file,
                                        std::string_view needs, const Validate& validate) {
@@ -42,8 +40,6 @@ Result<json::Value> read_extended_file(const std::string& path, const FileReader
     return std::move(parsed).value();
 }
 
-// The JSON a recipe's "extends" chain merges to, without it. With `accept_from` a "from" key
-// is read when there is no "extends".
 template <class Validate>
 Result<json::Value> resolve_extends(const json::Value& doc, const FileReader& read_file,
                                     std::vector<std::string>& chain, std::string_view noun,
@@ -82,4 +78,4 @@ Result<json::Value> resolve_extends(const json::Value& doc, const FileReader& re
     return merge_patch(parent.value(), patch);
 }
 
-} // namespace slash::world::detail
+}

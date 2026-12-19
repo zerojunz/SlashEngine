@@ -4,8 +4,6 @@
 // (SdfgiPass). Keep them in step. sdfgi_voxelize.hlsl sums the triangles into cells first and
 // sdfgi_gather.hlsl gives each pixel its light after.
 
-// SDL takes a compute shader's uniforms in space 2, what it reads in space 0 (textures first,
-// then buffers) and writes in space 1. Metal has one list of buffers, uniforms first.
 #ifdef SLASH_MSL
 #define UNIFORMS register(b0)
 #define ITEMS register(t1)
@@ -25,19 +23,16 @@
 #endif
 
 cbuffer Params : UNIFORMS {
-    // The pass, the cascade, a number it takes (an axis, a parity, or the buffer a clear writes:
-    // cells, fields, probes, history, then scratch) and its threads.
     uint4 step;
-    uint4 grid;   // the cells a side, the cascades, the light's increment and offset
-    uint4 probes; // the history's frames, this frame's, the rays a probe, flags (SdfgiFlags)
-    int4 shift;   // how far the cascade moved, in cells or probes; w 1 when its cells scroll
-    uint4 range;  // a clear's buffer word, its count and its value; w the lights
-    float4 params; // the y scale, the bounce feedback, the probe bias
-    float4 ambient;     // the ambient light, w 1 when the sky lights instead
-    float4 sky_rows[3]; // the world to the sky's space; the sky's energy in [0].w, its share [1].w
+    uint4 grid;
+    uint4 probes;
+    int4 shift;
+    uint4 range;
+    float4 params;
+    float4 ambient;
+    float4 sky_rows[3];
 };
 
-// The sky's radiance cube, sRGB, for rays that leave the cascades.
 TextureCube<float4> radiance_map : register(t0, space0);
 SamplerState radiance_sampler : register(s0, space0);
 
@@ -50,7 +45,6 @@ RWStructuredBuffer<uint> history_words : HISTORY;
 
 #include "sdfgi_common.hlsl"
 
-// The passes (SdfgiPass).
 static const uint kClear = 0u;
 static const uint kResolve = 1u;
 static const uint kEdtInit = 2u;
@@ -66,7 +60,6 @@ static const uint kProbeStore = 11u;
 static const uint kScrollCopy = 12u;
 static const uint kScrollMove = 13u;
 
-// SdfgiFlags.
 static const uint kFlagOcclusion = 1u;
 static const uint kFlagSkyLight = 2u;
 
@@ -75,9 +68,7 @@ int3 cell_place(uint i) {
     return int3(int(i % n), int((i / n) % n), int(i / (n * n)));
 }
 
-// --- Cells (voxelize's resolve, its distance field and MODE_STORE) -----------------------------
 
-// solid_cell: a solid cell's two words from its sums.
 uint2 solid_cell(uint at) {
     uint count = scratch[at + 6u];
     uint word = kSolid | (scratch[at + 7u] << kFacingShift);
@@ -91,9 +82,6 @@ uint2 solid_cell(uint at) {
     return uint2(word, rgbe_encode(emission));
 }
 
-// The cascade's new cells: those it still holds moved, the solid ones that came in from their
-// sums (8 words a cell in scratch). Written over its field, which is made again after, for the
-// device to copy into its cells.
 void resolve(uint i) {
     Cascade c = cascade_at(step.y);
     int3 p = cell_place(i);
@@ -110,7 +98,6 @@ void resolve(uint i) {
     field_words[c.fields + i * 2u + 1u] = cell.y;
 }
 
-// The cell at t along a line of the distance transform.
 uint line_cell(uint row, uint t) {
     uint n = grid_size();
     uint a = row % n;
@@ -121,8 +108,6 @@ uint line_cell(uint row, uint t) {
     return step.z == 1u ? (b * n + t) * n + a : (t * n + a) * n + b;
 }
 
-// distance_pass over a line, in whole numbers: scratch holds the squared distances in [0, n^3),
-// and the line's workspace (v, the crossings and a copy of the line) after.
 void distance_line(uint row) {
     uint n = grid_size();
     uint cells = cell_count();
@@ -140,10 +125,7 @@ void distance_line(uint row) {
         if (fq < kFar) {
             int num = 0;
             int den = 1;
-            // No break: Tint's SPIR-V reader can't take loops that leave early with values.
             bool popping = true;
-            // Loads are never under a condition of their own: lavapipe reads a buffer's
-            // descriptor from a lane no thread runs when none takes such a branch.
             [loop] while (k >= 0 && popping) {
                 int p = asint(scratch[v_at + uint(k)]);
                 num = (fq + (q * q)) - (asint(scratch[f_at + uint(p)]) + (p * p));
@@ -185,9 +167,6 @@ void distance_line(uint row) {
     }
 }
 
-// sdf_byte: 1 + the square root of a squared distance, rounded, up to 255, found a bit at a time
-// with no float and no loop whose length depends on the value, so every device makes the
-// same byte.
 uint sdf_byte(int d2) {
     uint value = uint(max(d2, 0));
     uint root = 0u;
@@ -199,14 +178,11 @@ uint sdf_byte(int d2) {
     return min(255u, 1u + rounded);
 }
 
-// One of MODE_STORE's 26 neighbors, by its number.
 int3 neighbor(uint n) {
     uint m = n < 13u ? n : n + 1u;
     return int3(int(m / 9u) - 1, int((m / 3u) % 3u) - 1, int(m % 3u) - 1);
 }
 
-// MODE_STORE: the distance field, the light starting over, and the empty cells next to solid
-// ones naming the nearest.
 void store(uint i) {
     Cascade c = cascade_at(step.y);
     bool solid = (cell_words[c.cells + i * 2u] & kSolid) != 0u;
@@ -237,7 +213,6 @@ void store(uint i) {
     }
 }
 
-// --- Occlusion (MODE_OCCLUSION, make_sdfgi_occlusion) ------------------------------------------
 
 uint facing_at(Cascade c, int3 p) {
     if (!inside_grid(p)) {
@@ -250,14 +225,11 @@ uint average_of(uint sum, uint count) {
     return count > 0u ? ((2u * sum) + count) / (2u * count) : 0u;
 }
 
-// Where a local cell lies from the probe, without a zero.
 int3 proc_pos(int3 l, int occ) {
     int3 p = l - occ;
     return p + int3(p.x >= 0 ? 1 : 0, p.y >= 0 ? 1 : 0, p.z >= 0 ? 1 : 0);
 }
 
-// One region of a parity: the flood out from its probe, then the solid cells, then the empty
-// cells next to them, in scratch's [0, n^3).
 void occlusion_region(uint r) {
     Cascade c = cascade_at(step.y);
     uint index = step.z;
@@ -325,7 +297,6 @@ void occlusion_region(uint r) {
             }
         }
     }
-    // Solid cells take the light of the empty cells toward the probe on the sides they face.
     [loop] for (int z = 0; z < span; ++z) {
         [loop] for (int y = 0; y < span; ++y) {
             [loop] for (int x = 0; x < span; ++x) {
@@ -348,7 +319,6 @@ void occlusion_region(uint r) {
                 }
                 uint sum = 0u;
                 uint avg = 0u;
-                // Sides, then edges, then the corner.
                 int3 takes[7] = {int3(1, 0, 0), int3(0, 1, 0), int3(0, 0, 1), int3(0, 1, 1),
                                  int3(1, 0, 1), int3(1, 1, 0), int3(1, 1, 1)};
                 [unroll] for (uint t = 0u; t < 7u; ++t) {
@@ -368,7 +338,6 @@ void occlusion_region(uint r) {
             }
         }
     }
-    // Empty cells next to solid ones see the probe as much as those face it.
     [loop] for (int z2 = 0; z2 < span; ++z2) {
         [loop] for (int y2 = 0; y2 < span; ++y2) {
             [loop] for (int x2 = 0; x2 < span; ++x2) {
@@ -379,8 +348,6 @@ void occlusion_region(uint r) {
                 int3 p = proc_pos(l, occ);
                 uint visible = 0u;
                 uint total = 0u;
-                // One unrolled loop with no continue and no indexing by a counter, so fxc
-                // can unroll it inside the loops above.
                 [unroll] for (uint k6 = 0u; k6 < 6u; ++k6) {
                     uint which = k6 / 3u;
                     uint a4 = k6 % 3u;
@@ -388,8 +355,6 @@ void occlusion_region(uint r) {
                     int dir = pa > 0 ? 1 : -1;
                     bool tested = which == 0u ? abs(pa) < occ : abs(pa) == 1;
                     if (tested) {
-                        // Away from the probe: a cell facing back toward it; near its plane,
-                        // the other way too.
                         int way = which == 0u ? dir : -dir;
                         uint mask = (which == 0u ? dir > 0 : dir < 0) ? (8u << a4) : (1u << a4);
                         int3 read = l + int3(a4 == 0u ? way : 0, a4 == 1u ? way : 0,
@@ -412,7 +377,6 @@ void occlusion_region(uint r) {
     }
 }
 
-// --- Light (sdfgi_direct_light.glsl's MODE_PROCESS_DYNAMIC, light_cells) ----------------------
 
 bool lit_cell(Cascade c, uint i) {
     return (cell_words[c.cells + i * 2u] & kSolid) != 0u && (i % grid.z) == grid.w;
@@ -571,7 +535,6 @@ void light_merge(uint i) {
     }
 }
 
-// The empty cells next to solid ones take the light of the one they name.
 void light_gather(uint i) {
     Cascade c = cascade_at(step.y);
     uint word = cell_words[c.cells + i * 2u];
@@ -590,7 +553,6 @@ void light_gather(uint i) {
                       (field_words[c.fields + from * 2u + 1u] & 0xFFFFu);
 }
 
-// --- Probes (sdfgi_integrate.glsl, integrate) --------------------------------------------------
 
 void sh_basis(float3 d, out float b[16]) {
     float3 d2 = d * d;
@@ -625,8 +587,6 @@ float3 srgb_to_linear(float3 c) {
     return lerp(pow((c + 0.055) * (1.0 / 1.055), 2.4), c * (1.0 / 12.92), float3(c < 0.04045));
 }
 
-// The environment's light along a direction: the sky's radiance over the ambient light by its
-// share, or the ambient light (ray_light.comp's environment).
 float3 environment(float3 direction) {
     if (ambient.w == 0.0) {
         return ambient.rgb;
@@ -704,7 +664,6 @@ void integrate(uint p) {
     uint sh_count = kProbeCount * kShSize;
     [unroll] for (uint s2 = 0u; s2 < 16u; ++s2) {
         uint at = (p * kShSize) + s2;
-        // Whole vectors: Windows' compiler reads both sides of a select, so sh[s2][3] fails.
         float4 v = float4(sh[s2], 1.0) * 4.0 / float(ray_count);
         float4 scaled = v * float(1u << kHistoryBits);
         int4 value = clamp(int4(scaled), int4(-32768, -32768, -32768, -32768),
@@ -728,7 +687,6 @@ void put_texels(uint irradiance_at, uint radiance_at, int x, int y, uint irr, ui
     probe_words[radiance_at + at] = rad;
 }
 
-// MODE_STORE: a probe's octahedral irradiance and radiance, with borders.
 void probe_store(uint p) {
     Cascade c = cascade_at(step.y);
     int3 probe = probe_place(p);
@@ -802,8 +760,6 @@ void probe_store(uint p) {
     }
 }
 
-// MODE_SCROLL: the averages, then the history, copied into scratch, then moved back by whole
-// probes, those that come in cleared.
 uint scroll_words() {
     return kProbeCount * kShSize * 4u + probes.x * kProbeCount * kShSize * 2u;
 }

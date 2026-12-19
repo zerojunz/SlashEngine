@@ -51,7 +51,6 @@ render::ParticleCurve& curve(ParticleProcess3D& process, ParticleParam param) {
     return process.param_curve.at(static_cast<std::size_t>(param));
 }
 
-// A sphere of particles thrown out and pulled about by every force.
 ParticleProcess3D busy_process() {
     ParticleProcess3D process;
     process.emission_shape = EmissionShape::Sphere;
@@ -79,7 +78,6 @@ ParticleProcess3D busy_process() {
     return process;
 }
 
-// Process materials that between them use every shape and option.
 std::vector<ParticleProcess3D> varied_processes() {
     std::vector<ParticleProcess3D> processes{busy_process()};
 
@@ -150,7 +148,6 @@ std::vector<ParticleProcess3D> varied_processes() {
     return processes;
 }
 
-// count steps of delta seconds over a system of lifetime seconds, emitting through its cycle.
 std::vector<ParticleStep3D> run_steps(int count, float delta, float lifetime,
                                       float explosiveness = 0.0F) {
     std::vector<ParticleStep3D> steps;
@@ -177,8 +174,6 @@ std::vector<ParticleStep3D> run_steps(int count, float delta, float lifetime,
     return steps;
 }
 
-// Whether two particles agree to within what different float units give: each vector within 2%
-// of its length (or of 1).
 bool close(const Particle3D& a, const Particle3D& b) {
     if (a.flags != b.flags) {
         return false;
@@ -215,7 +210,6 @@ std::string describe(const Particle3D& p) {
            std::to_string(p.custom.y) + "," + std::to_string(p.custom.z);
 }
 
-// A card of side size facing +z, its corners colored white.
 std::vector<Vertex3D> card(float size) {
     const float h = size * 0.5F;
     const auto corner = [&](float x, float y, float u, float v) {
@@ -228,7 +222,6 @@ std::vector<Vertex3D> card(float size) {
             corner(-h, h, 0, 0), corner(h, -h, 1, 1), corner(-h, -h, 0, 1)};
 }
 
-// A 4x4 texture of four colored quarters, frames of a 2x2 sheet.
 std::vector<std::uint8_t> sheet() {
     const std::array<std::array<std::uint8_t, 4>, 4> colors{
         {{255, 64, 64, 255}, {64, 255, 64, 255}, {64, 64, 255, 255}, {255, 255, 64, 255}}};
@@ -242,7 +235,6 @@ std::vector<std::uint8_t> sheet() {
     return texels;
 }
 
-// The draws the pixel test makes: each order, alignment and billboard.
 std::vector<ParticleMeshDraw3D> varied_draws(const render::ParticleTransform& camera) {
     ParticleMeshDraw3D base;
     base.camera = camera;
@@ -282,7 +274,6 @@ std::vector<ParticleMeshDraw3D> varied_draws(const render::ParticleTransform& ca
     return draws;
 }
 
-// Particles drawn as blended cards in each of varied_draws, side by side in one frame.
 Image draw_particles(RenderDevice& device, std::uint32_t size) {
     constexpr std::uint32_t kAmount = 40;
     ParticleProcess3D process = busy_process();
@@ -302,8 +293,6 @@ Image draw_particles(RenderDevice& device, std::uint32_t size) {
     REQUIRE_MESSAGE(system.ok(), error_of(system));
     REQUIRE(device.process_particles_3d(system.value(), process, steps).ok());
     {
-        // Reading the particles waits for the GPU, so a device lost while running them is
-        // reported here.
         INFO("processing");
         const auto read = device.read_particles_3d(system.value());
         REQUIRE_MESSAGE(read.ok(), error_of(read));
@@ -330,8 +319,6 @@ Image draw_particles(RenderDevice& device, std::uint32_t size) {
     const std::vector<Vertex3D> source = card(0.5F);
     const std::vector<ParticleMeshDraw3D> draws = varied_draws(camera);
     std::vector<render::MeshId> meshes(draws.size());
-    // The sorted draw (0) is filled last, so the draws before it show whether filling any mesh
-    // loses the device or only sorting does.
     for (const std::size_t i : std::array<std::size_t, 5>{1, 2, 3, 4, 0}) {
         INFO("draw ", i);
         auto mesh = device.create_mesh(std::vector<Vertex3D>(source.size() * kAmount), {});
@@ -339,8 +326,6 @@ Image draw_particles(RenderDevice& device, std::uint32_t size) {
         const auto filled =
             device.fill_particle_mesh(system.value(), mesh.value(), source, draws[i]);
         REQUIRE_MESSAGE(filled.ok(), error_of(filled));
-        // Reading the particles waits for the GPU, so a device lost while filling a draw's mesh
-        // is reported at that draw.
         const auto read = device.read_particles_3d(system.value());
         REQUIRE_MESSAGE(read.ok(), error_of(read));
         meshes[i] = mesh.value();
@@ -354,7 +339,6 @@ Image draw_particles(RenderDevice& device, std::uint32_t size) {
                 .begin_frame(
                     {.target = target.value(), .clear = {0.05F, 0.05F, 0.1F, 1.0F}, .scene = scene})
                 .ok());
-    // Each draw's particles in a column of their own.
     for (std::size_t i = 0; i < meshes.size(); ++i) {
         const float x = (static_cast<float>(i) - 2.0F) * 2.2F;
         const std::array<float, 16> placed{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 0, 0, 1};
@@ -386,7 +370,7 @@ std::array<int, 4> pixel(const Image& image, std::uint32_t x, std::uint32_t y) {
             image.pixels.at(at + 3)};
 }
 
-} // namespace
+}
 
 TEST_CASE("the 3D particle shaders' sort and groups cover every slot") {
     using render::detail::bitonic_steps;
@@ -395,13 +379,11 @@ TEST_CASE("the 3D particle shaders' sort and groups cover every slot") {
     CHECK(sort_size(1) == 1);
     CHECK(sort_size(5) == 8);
     CHECK(sort_size(1024) == 1024);
-    // A bitonic sort of 2^n slots takes n(n+1)/2 steps, each comparing slots j apart in runs of k.
     const auto steps = bitonic_steps(8);
     REQUIRE(steps.size() == 6);
     CHECK(steps.front() == std::array<std::uint32_t, 2>{1, 2});
     CHECK(steps.back() == std::array<std::uint32_t, 2>{1, 8});
     CHECK(bitonic_steps(1).empty());
-    // Rows of at most 65535 groups.
     CHECK(mesh_groups(0) == std::array<std::uint32_t, 2>{1, 1});
     CHECK(mesh_groups(65) == std::array<std::uint32_t, 2>{2, 1});
     CHECK(mesh_groups(64 * 70000) == std::array<std::uint32_t, 2>{65535, 2});
@@ -411,7 +393,6 @@ TEST_CASE("every device steps 3D particles as the CPU twin does") {
     constexpr std::uint32_t kAmount = 100;
     std::vector<ParticleStep3D> steps = run_steps(45, 0.02F, 0.6F);
     for (std::size_t i = 30; i < steps.size(); ++i) {
-        // Turned, moved and moving, with the last steps ending early.
         steps[i].emission = {0.8F, 0.6F, 0.0F, -0.6F, 0.8F, 0.0F,
                              0.0F, 0.0F, 1.0F, 1.0F,  2.0F, -0.5F};
         steps[i].emitter_velocity = {1.0F, -0.5F, 0.25F};
@@ -431,7 +412,6 @@ TEST_CASE("every device steps 3D particles as the CPU twin does") {
 
             auto system = device->create_particles_3d(kAmount);
             REQUIRE_MESSAGE(system.ok(), error_of(system));
-            // In two calls, as a game's ticks would be.
             REQUIRE(
                 device->process_particles_3d(system.value(), process, std::span(steps).first(20))
                     .ok());
@@ -455,7 +435,6 @@ TEST_CASE("every device steps 3D particles as the CPU twin does") {
 
 TEST_CASE("every device pulls 3D particles with attractors as the CPU twin does") {
     constexpr std::uint32_t kAmount = 100;
-    // A field of 3 by 2 by 2 texels, each pushing its own way.
     auto field = std::make_shared<render::ParticleField3D>();
     field->width = 3;
     field->height = 2;
@@ -489,7 +468,6 @@ TEST_CASE("every device pulls 3D particles with attractors as the CPU twin does"
                           .field = field});
     std::vector<ParticleStep3D> steps = run_steps(45, 0.02F, 0.6F);
     for (std::size_t i = 5; i < steps.size(); ++i) {
-        // The field comes and goes, as attractors do.
         steps[i].attractors = attractors;
         if (i > 30) {
             steps[i].attractors.pop_back();
@@ -501,7 +479,6 @@ TEST_CASE("every device pulls 3D particles with attractors as the CPU twin does"
     ParticleProcess3D ignoring = busy_process();
     ignoring.attractor_interaction = false;
 
-    // The attractors move the particles, and not where interaction is off.
     std::vector<Particle3D> pulled(kAmount);
     render::process_particles_3d(pulled, process, steps);
     std::vector<ParticleStep3D> plain = steps;
@@ -548,11 +525,9 @@ TEST_CASE("every device pulls 3D particles with attractors as the CPU twin does"
 TEST_CASE("every device collides 3D particles with spheres and boxes as the CPU twin does") {
     constexpr std::uint32_t kAmount = 100;
     std::vector<render::ParticleCollider3D> colliders(3);
-    // A floor whose top is just below the emitter, so some particles start inside it.
     colliders[0].shape = render::ColliderShape3D::Box;
     colliders[0].transform = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0.0F, -1.05F, 0.0F};
     colliders[0].extents = {3.0F, 1.0F, 3.0F};
-    // A ball above it and a turned crate beside it.
     colliders[1].transform = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0.6F, 1.0F, 0.0F};
     colliders[1].extents = {0.5F, 0.5F, 0.5F};
     colliders[2].shape = render::ColliderShape3D::Box;
@@ -563,7 +538,6 @@ TEST_CASE("every device collides 3D particles with spheres and boxes as the CPU 
     for (std::size_t i = 0; i < steps.size(); ++i) {
         steps[i].colliders = colliders;
         steps[i].collision_size = 0.05F;
-        // The ball comes and goes, as colliders do.
         if (i > 30) {
             steps[i].colliders.erase(steps[i].colliders.begin() + 1);
         }
@@ -579,8 +553,6 @@ TEST_CASE("every device collides 3D particles with spheres and boxes as the CPU 
     ParticleProcess3D hide = busy_process();
     hide.collision_mode = render::ParticleCollision::HideOnContact;
 
-    // Collisions move the particles, keep them out of the floor and hide them, and do nothing
-    // where collision is disabled.
     std::vector<ParticleStep3D> plain = steps;
     for (ParticleStep3D& step : plain) {
         step.colliders.clear();
@@ -636,7 +608,6 @@ TEST_CASE("every device collides 3D particles with spheres and boxes as the CPU 
 
 TEST_CASE("every device collides 3D particles with SDFs and height fields as the CPU twin does") {
     constexpr std::uint32_t kAmount = 100;
-    // A ball's distances in an SDF of 8 cells each way over a box 2 meters across.
     auto sdf = std::make_shared<render::ParticleSdf3D>();
     sdf->width = 8;
     sdf->height = 8;
@@ -653,8 +624,6 @@ TEST_CASE("every device collides 3D particles with SDFs and height fields as the
             }
         }
     }
-    // Rolling ground of 16 by 8 texels, from a quarter to three quarters of the box's height:
-    // through the emitter.
     auto heights = std::make_shared<render::ParticleHeightField3D>();
     heights->width = 16;
     heights->height = 8;
@@ -679,7 +648,6 @@ TEST_CASE("every device collides 3D particles with SDFs and height fields as the
     for (std::size_t i = 0; i < steps.size(); ++i) {
         steps[i].colliders = colliders;
         steps[i].collision_size = 0.05F;
-        // The ball comes and goes, as colliders do.
         if (i > 40) {
             steps[i].colliders.pop_back();
         }
@@ -699,7 +667,6 @@ TEST_CASE("every device collides 3D particles with SDFs and height fields as the
     render::process_particles_3d(free, rigid, plain);
     std::vector<Particle3D> bounced(kAmount);
     render::process_particles_3d(bounced, rigid, steps);
-    // Each collider moves particles.
     std::vector<ParticleStep3D> ball_only = steps;
     for (ParticleStep3D& step : ball_only) {
         step.colliders.erase(step.colliders.begin());
@@ -741,7 +708,6 @@ TEST_CASE("every device collides 3D particles with SDFs and height fields as the
     }
 }
 
-// A box of particles all let go at once, for stages to flock and swirl.
 ParticleProcess3D flock_process(bool flat) {
     ParticleProcess3D process;
     process.emission_shape = EmissionShape::Box;
@@ -779,7 +745,6 @@ TEST_CASE("every device runs simulation stages over 3D particles as the CPU twin
         render::ParticleStages3D stages;
     };
     const std::vector<Case> cases{{flock_process(false), flock}, {flock_process(true), drifting}};
-    // On the CPU first: the stages change what the steps alone do, and particles find neighbors.
     for (const Case& c : cases) {
         std::vector<Particle3D> plain(kAmount);
         render::process_particles_3d(plain, c.process, steps);
@@ -829,7 +794,6 @@ TEST_CASE("every device runs simulation stages over 3D particles as the CPU twin
             render::process_particles_3d(twin, c.process, staged);
             auto system = device->create_particles_3d(kAmount);
             REQUIRE_MESSAGE(system.ok(), error_of(system));
-            // In two calls, as a game's ticks would be.
             auto ran = device->process_particles_3d(system.value(), c.process,
                                                     std::span(staged).first(10));
             REQUIRE_MESSAGE(ran.ok(), error_of(ran));
@@ -845,7 +809,6 @@ TEST_CASE("every device runs simulation stages over 3D particles as the CPU twin
                               describe(read.value()[i]), ", twin ", describe(twin[i]));
                 counts_apart += read.value()[i].userdata.x == twin[i].userdata.x ? 0 : 1;
             }
-            // A neighbor right at the radius may fall either side of it in other float units.
             CHECK(counts_apart <= 2);
             device->destroy_particles_3d(system.value());
         }
@@ -855,7 +818,6 @@ TEST_CASE("every device runs simulation stages over 3D particles as the CPU twin
 TEST_CASE("every device places 3D particles' meshes as the software device does") {
     const auto software = render::create_software_device();
     const Image expected = draw_particles(*software, 128);
-    // Something of each column drew.
     int lit = 0;
     for (std::uint32_t y = 0; y < expected.height; ++y) {
         for (std::uint32_t x = 0; x < expected.width; ++x) {
@@ -868,7 +830,7 @@ TEST_CASE("every device places 3D particles' meshes as the software device does"
         const bool opengl = device->backend() == render::Backend::OpenGl ||
                             device->backend() == render::Backend::OpenGlEs;
         if (opengl) {
-            continue; // OpenGL blends as Compatibility; it places them on the CPU, as tested above
+            continue;
         }
         const Image image = draw_particles(*device, 128);
         int differing = 0;
@@ -924,7 +886,6 @@ TEST_CASE("every device refuses the same 3D particle mistakes") {
         bad = steps;
         bad[2].delta = -1.0F;
         CHECK_FALSE(device->process_particles_3d(system.value(), {}, bad).ok());
-        // Too many attractors, and vector fields without texels or with the wrong count.
         bad = steps;
         bad[1].attractors.resize(render::kMaxParticleAttractors3D + 1);
         CHECK_FALSE(device->process_particles_3d(system.value(), {}, bad).ok());
@@ -935,11 +896,9 @@ TEST_CASE("every device refuses the same 3D particle mistakes") {
         bad[1].attractors.back().field = std::make_shared<render::ParticleField3D>(
             render::ParticleField3D{.width = 2, .height = 2, .depth = 2, .texels = {{}}});
         CHECK_FALSE(device->process_particles_3d(system.value(), {}, bad).ok());
-        // Too many colliders, and a collision size below 0.
         bad = steps;
         bad[1].colliders.resize(render::kMaxParticleColliders3D + 1);
         CHECK_FALSE(device->process_particles_3d(system.value(), {}, bad).ok());
-        // SDFs with the wrong count of distances, and two height fields.
         bad = steps;
         bad[1].colliders.push_back({});
         bad[1].colliders.back().shape = render::ColliderShape3D::Sdf;
@@ -959,7 +918,6 @@ TEST_CASE("every device refuses the same 3D particle mistakes") {
         bad = steps;
         bad[2].collision_size = -0.5F;
         CHECK_FALSE(device->process_particles_3d(system.value(), {}, bad).ok());
-        // Stages with a radius below 0, too many neighbors or none, or a number that isn't one.
         bad = steps;
         bad[1].stages.neighbor_radius = -1.0F;
         CHECK_FALSE(device->process_particles_3d(system.value(), {}, bad).ok());
@@ -991,7 +949,6 @@ TEST_CASE("every device refuses the same 3D particle mistakes") {
         CHECK(device->fill_particle_mesh(system.value(), mesh.value(), source, {}).ok());
         CHECK_FALSE(device->read_particles_3d(render::Particles3DId{999}).ok());
 
-        // Not while a frame is drawn.
         auto target = device->create_texture({.width = 4, .height = 4, .render_target = true});
         REQUIRE(target.ok());
         REQUIRE(device->begin_frame({.target = target.value(), .clear = {}}).ok());

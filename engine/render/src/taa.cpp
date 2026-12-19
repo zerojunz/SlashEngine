@@ -33,7 +33,7 @@ std::uint32_t generated_frames(const json::Value& rendering) {
     return static_cast<std::uint32_t>(std::clamp<std::int64_t>(found->as_int(), 1, 3));
 }
 
-} // namespace slash::render
+}
 
 // The CPU twin of shaders/taa.hlsl, as taa_resolve (MIT, Copyright (c) 2016-2022 Panos Karabelas,
 // from Spartan Engine). Keep the two in step.
@@ -47,9 +47,7 @@ constexpr float kFltMin = 0.00000001F;
 constexpr float kFltMax = 32767.0F;
 constexpr float kRpc9 = 0.11111111111F;
 constexpr float kRpc16 = 0.0625F;
-// Scales the weight of a pixel whose motion changed by more than the threshold.
 constexpr float kDisocclusionScale = 0.01F;
-// The 3x3 neighborhood, in order.
 constexpr std::array<std::array<int, 2>, 9> kOffsets3x3{{
     {-1, -1},
     {0, -1},
@@ -93,7 +91,6 @@ Float3 reinhard_inverse(const Float3& sdr) {
     return {sdr[0] / (1.0F - sdr[0]), sdr[1] / (1.0F - sdr[1]), sdr[2] / (1.0F - sdr[2])};
 }
 
-// The frame's textures, loaded at texel coordinates kept inside them.
 struct Frame {
     const TaaInputs* inputs = nullptr;
     int width = 0;
@@ -122,8 +119,6 @@ struct Frame {
         return {inputs->last_velocity[i], inputs->last_velocity[i + 1]};
     }
 
-    // The history filtered linearly at uv, clamped to its edges, as a linear sampler with repeat
-    // disabled reads it.
     [[nodiscard]] Float3 history_linear(const Float2& uv) const {
         const float x = (uv[0] * static_cast<float>(width)) - 0.5F;
         const float y = (uv[1] * static_cast<float>(height)) - 0.5F;
@@ -139,7 +134,6 @@ struct Frame {
     }
 };
 
-// The history at uv, filtered with a Catmull-Rom spline over 4x4 texels in nine linear reads.
 Float3 sample_catmull_rom_9(const Frame& frame, const Float2& uv, const Float2& resolution) {
     Float3 result{0.0F, 0.0F, 0.0F};
     std::array<Float2, 3> positions{};
@@ -171,7 +165,6 @@ Float3 sample_catmull_rom_9(const Frame& frame, const Float2& uv, const Float2& 
     return {std::max(result[0], 0.0F), std::max(result[1], 0.0F), std::max(result[2], 0.0F)};
 }
 
-// Clips to the box, from Playdead's "Temporal Reprojection Anti-Aliasing".
 Float3 clip_aabb(const Float3& aabb_min, const Float3& aabb_max, const Float3& p, const Float3& q) {
     Float3 r = sub(q, p);
     const Float3 rmax = sub(aabb_max, p);
@@ -208,8 +201,6 @@ Float3 resolve_pixel(const Frame& frame, const TaaUniforms& uniforms, int x, int
     Float3 color_input = frame.color(x, y);
     Float3 color_history = sample_catmull_rom_9(frame, uv_reprojected, resolution);
 
-    // get_closest_pixel_velocity_3x3: the motion of the neighbor of least depth. With reversed
-    // depth, that is the farthest.
     float min_depth = 1.0F;
     std::array<int, 2> min_pos{x, y};
     for (const auto& offset : kOffsets3x3) {
@@ -221,7 +212,6 @@ Float3 resolve_pixel(const Frame& frame, const TaaUniforms& uniforms, int x, int
     }
     const Float2 velocity_closest = frame.velocity(min_pos[0], min_pos[1]);
 
-    // clip_history_3x3: variance clipping to the neighborhood, its box shrinking with motion.
     Float3 color_avg{0.0F, 0.0F, 0.0F};
     Float3 color_avg2{0.0F, 0.0F, 0.0F};
     for (const auto& offset : kOffsets3x3) {
@@ -231,7 +221,6 @@ Float3 resolve_pixel(const Frame& frame, const TaaUniforms& uniforms, int x, int
     }
     color_avg = mul(color_avg, kRpc9);
     color_avg2 = mul(color_avg2, kRpc9);
-    // smoothstep(0.02, 0.0, length), written out.
     const float t = std::clamp((length2(velocity_closest) - 0.02F) / (0.0F - 0.02F), 0.0F, 1.0F);
     const float box_size = mix(0.0F, uniforms.params[1], t * t * (3.0F - (2.0F * t)));
     Float3 dev{};
@@ -251,7 +240,6 @@ Float3 resolve_pixel(const Frame& frame, const TaaUniforms& uniforms, int x, int
                                             uv_reprojected[0] > 1.0F || uv_reprojected[1] > 1.0F
                                         ? 1.0F
                                         : 0.0F;
-        // get_factor_disocclusion: more of the frame where the motion changed.
         const Float2 previous =
             frame.last_velocity(static_cast<int>(uv_reprojected[0] * resolution[0]),
                                 static_cast<int>(uv_reprojected[1] * resolution[1]));
@@ -264,7 +252,6 @@ Float3 resolve_pixel(const Frame& frame, const TaaUniforms& uniforms, int x, int
 
     color_history = reinhard(color_history);
     color_input = reinhard(color_input);
-    // Less of the frame where it flickers against the history.
     const float lum_color = luminance(color_input);
     const float lum_history = luminance(color_history);
     float diff =
@@ -275,7 +262,7 @@ Float3 resolve_pixel(const Frame& frame, const TaaUniforms& uniforms, int x, int
     return reinhard_inverse(mix3(color_history, color_input, blend_factor));
 }
 
-} // namespace
+}
 
 float halton(std::uint32_t index, std::uint32_t base) {
     float f = 1.0F;
@@ -314,7 +301,6 @@ MeshCameraUniforms taa_camera_uniforms(const Scene3D& scene, const std::array<fl
 std::array<float, 2> motion_vector(const Float4& clip, const Float4& previous) {
     const Float2 position{clip[0] / clip[3], clip[1] / clip[3]};
     const Float2 prev_position{previous[0] / previous[3], previous[1] / previous[3]};
-    // Clip space's y runs up and texture coordinates' down.
     return {(prev_position[0] * 0.5F) - (position[0] * 0.5F),
             (position[1] * 0.5F) - (prev_position[1] * 0.5F)};
 }
@@ -323,7 +309,6 @@ TaaUniforms taa_uniforms(std::uint32_t width, std::uint32_t height) {
     constexpr float kBaseVariance = 1.1F;
     constexpr float kBaseVarianceMin = 0.75F;
     constexpr float kBaseVarianceMax = 1.0F;
-    // 1080p taken as the baseline, as most commonly used.
     const float variance_scale = 1080.0F / static_cast<float>(height);
     return {
         .size = {width, height, 0, 0},
@@ -348,4 +333,4 @@ void run_taa(const TaaUniforms& uniforms, const TaaInputs& inputs, std::span<flo
     }
 }
 
-} // namespace slash::render::detail
+}

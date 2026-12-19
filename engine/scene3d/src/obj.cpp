@@ -19,18 +19,12 @@
 #include <utility>
 #include <vector>
 
-// Wavefront OBJ models and their MTL material libraries, with the tangents scenes are imported
-// with. Each "o" object is a
-// mesh of its own, and each run of faces between "usemtl" lines a surface.
 namespace slash::scene3d {
 namespace {
 
-// The smooth group for the corners of faces after "s off".
 constexpr std::uint32_t kFlat = std::numeric_limits<std::uint32_t>::max();
-// Larger than any index a model can use, so integer() can't overflow.
 constexpr std::int64_t kHuge = std::int64_t{1} << 40;
 
-// The text without the characters up to ' ' at either end.
 std::string_view trimmed(std::string_view text) {
     while (!text.empty() && static_cast<unsigned char>(text.front()) <= ' ') {
         text.remove_prefix(1);
@@ -41,7 +35,6 @@ std::string_view trimmed(std::string_view text) {
     return text;
 }
 
-// A line's words, split at spaces and tabs.
 std::vector<std::string_view> words(std::string_view line) {
     std::vector<std::string_view> out;
     std::size_t i = 0;
@@ -60,7 +53,6 @@ std::vector<std::string_view> words(std::string_view line) {
     return out;
 }
 
-// A face corner's parts, split at '/', empty ones kept: "1//3" is "1", "" and "3".
 std::vector<std::string_view> parts(std::string_view word) {
     std::vector<std::string_view> out;
     std::size_t start = 0;
@@ -74,12 +66,10 @@ std::vector<std::string_view> parts(std::string_view word) {
     }
 }
 
-// What follows a line's keyword, for names and paths.
 std::string rest(std::string_view line, std::string_view keyword) {
     return std::string(trimmed(line.substr(keyword.size())));
 }
 
-// The number the word starts with, or 0 if it starts with none.
 float number(std::string_view word) {
     std::size_t i = 0;
     const auto digits = [&] {
@@ -113,8 +103,6 @@ float number(std::string_view word) {
     return static_cast<float>(parse_decimal(word.substr(0, end)).value_or(0.0));
 }
 
-// The word's digits up to any '.', other characters skipped, negative
-// after a '-' that comes before them.
 std::int64_t integer(std::string_view word) {
     std::int64_t value = 0;
     std::int64_t sign = 1;
@@ -130,16 +118,13 @@ std::int64_t integer(std::string_view word) {
 
 using detail::normalized_or_zero;
 
-// Normals over corners three to a triangle, counter-clockwise: a
-// corner in a smooth group takes the normalized sum of the face normals of the group's
-// triangles around its position, and a corner after "s off" its own face's.
 void smooth_normals(std::vector<render::Vertex3D>& corners,
                     const std::vector<std::uint32_t>& groups) {
     const auto key = [&](std::size_t i) {
         std::array<float, 3> at = corners[i].position;
         for (float& c : at) {
             if (c == 0.0F) {
-                c = 0.0F; // -0 is the same position as 0
+                c = 0.0F;
             }
         }
         std::string out(sizeof(at) + sizeof(std::uint32_t), '\0');
@@ -172,8 +157,6 @@ void smooth_normals(std::vector<render::Vertex3D>& corners,
     }
 }
 
-// A material in a library, with the project paths
-// of its textures, "" for none.
 struct LibraryMaterial {
     world::Surface3D standard;
     std::string albedo;
@@ -183,8 +166,6 @@ struct LibraryMaterial {
 };
 using Library = std::unordered_map<std::string, LibraryMaterial>;
 
-// A texture a library names, as a project path relative to the library's folder; "" if it can't
-// draw, saying why in problems. Backslashes are read as slashes.
 std::string texture_path(const std::string& where, std::string_view library, std::string named,
                          const Problems& problems) {
     std::ranges::replace(named, '\\', '/');
@@ -213,9 +194,6 @@ std::string texture_path(const std::string& where, std::string_view library, std
     return *std::move(path);
 }
 
-// Reads a material library; nullopt where it fails, which leaves the library's
-// materials out, saying why in problems. Ambient colors and textures are left out, as the
-// renderer has no use for them, and so are other keywords.
 std::optional<Library> parse_library(std::string_view text, const std::string& path,
                                      const Problems& problems) {
     Library library;
@@ -275,7 +253,6 @@ std::optional<Library> parse_library(std::string_view text, const std::string& p
             if (!rgb) {
                 return fail("Ks needs red, green and blue");
             }
-            // The specular color's brightest channel is the metallic.
             current->standard.metallic = std::max({(*rgb)[0], (*rgb)[1], (*rgb)[2]});
         } else if (l.starts_with("Ns ")) {
             if (current == nullptr) {
@@ -285,7 +262,6 @@ std::optional<Library> parse_library(std::string_view text, const std::string& p
             if (!shininess) {
                 return fail("Ns needs one number");
             }
-            // It sets the metallic, not the roughness.
             current->standard.metallic = (1000.0F - *shininess) / 1000.0F;
         } else if (l.starts_with("d ") || l.starts_with("Tr ")) {
             const bool dissolve = l.starts_with("d ");
@@ -323,7 +299,6 @@ std::optional<Library> parse_library(std::string_view text, const std::string& p
     return library;
 }
 
-// Reads one OBJ file, one mesh per object.
 class ObjReader {
 public:
     ObjReader(std::string_view path, const ModelReader& read, Problems problems)
@@ -350,9 +325,9 @@ private:
     std::vector<Vec3> normals_;
     std::vector<std::array<float, 2>> uvs_;
     std::vector<std::array<std::uint8_t, 4>> colors_;
-    std::map<std::string, std::optional<Library>> libraries_; // by the name mtllib gives
-    std::map<std::string, int> materials_;                    // by library and name
-    std::map<std::string, int> images_;                       // by project path
+    std::map<std::string, std::optional<Library>> libraries_;
+    std::map<std::string, int> materials_;
+    std::map<std::string, int> images_;
 
     ModelMesh mesh_;
     std::string name_ = "Mesh";
@@ -361,18 +336,14 @@ private:
     std::uint32_t smooth_group_ = 0;
     bool smoothing_ = true;
 
-    // The surface being read: its corners, three to a triangle, counter-clockwise as the file
-    // has them, with their smooth groups.
     std::vector<render::Vertex3D> corners_;
     std::vector<std::uint32_t> groups_;
     bool surface_normals_ = false;
     bool uses_uvs_ = false;
-    // What a corner that doesn't set it gets: the last corner's.
     render::Vertex3D last_;
 };
 
 Result<Model> ObjReader::run(std::string_view bytes) {
-    // Visual Studio's COFF objects, which share the extension, are refused.
     const auto byte = [&](std::size_t i) {
         return i < bytes.size() ? static_cast<unsigned>(static_cast<unsigned char>(bytes[i])) : 0U;
     };
@@ -394,7 +365,6 @@ Result<Model> ObjReader::run(std::string_view bytes) {
         };
         const std::size_t first = lines + 1;
         std::string l(next());
-        // A line ending in a backslash goes on in the next one.
         while (!l.empty() && l.back() == '\\' && start < bytes.size()) {
             l.back() = ' ';
             const std::string_view more = next();
@@ -424,7 +394,6 @@ Result<void> ObjReader::line(std::string_view l, std::size_t at) {
             return fail("v needs x, y and z");
         }
         vertices_.push_back({number(v[1]), number(v[2]), number(v[3])});
-        // A vertex color after the position, as some tools write them.
         const auto byte = [](float value) {
             return static_cast<std::uint8_t>(std::lround(std::clamp(value, 0.0F, 1.0F) * 255.0F));
         };
@@ -439,7 +408,6 @@ Result<void> ObjReader::line(std::string_view l, std::size_t at) {
         if (v.size() < 3) {
             return fail("vt needs u and v");
         }
-        // v runs down the texture here, OBJ's up it.
         uvs_.push_back({number(v[1]), 1.0F - number(v[2])});
     } else if (l.starts_with("vn ")) {
         const std::vector<std::string_view> v = words(l);
@@ -458,7 +426,6 @@ Result<void> ObjReader::line(std::string_view l, std::size_t at) {
             }
         }
     } else if (l.starts_with("usemtl ") || l.starts_with("o ")) {
-        // "g" groups are left alone: they neither split meshes nor name surfaces.
         if (auto done = commit_surface(); !done) {
             return done;
         }
@@ -481,9 +448,6 @@ Result<void> ObjReader::face(const std::vector<std::string_view>& v, std::size_t
     if (v.size() < 4) {
         return fail("f needs at least three corners");
     }
-    // A fan of triangles from the first corner. Each triangle's corners are added in
-    // the order 1, 0, 2, its clockwise order; they're kept counter-clockwise here until the
-    // surface is done.
     std::array<std::string_view, 3> word{v[1], v[2], {}};
     const std::size_t count = parts(v[1]).size();
     if (parts(v[2]).size() != count) {
@@ -517,7 +481,6 @@ Result<void> ObjReader::face(const std::vector<std::string_view>& v, std::size_t
 
 Result<render::Vertex3D> ObjReader::corner(std::string_view word, std::size_t at) {
     const std::vector<std::string_view> part = parts(word);
-    // An index counts from 1, or back from the latest one if negative.
     const auto resolve = [&](std::string_view written, std::size_t count,
                              const char* what) -> Result<std::size_t> {
         std::int64_t index = integer(written) - 1;
@@ -548,7 +511,6 @@ Result<render::Vertex3D> ObjReader::corner(std::string_view word, std::size_t at
         const Vec3 n = normals_[normal.value()];
         last_.normal = {static_cast<float>(n.x), static_cast<float>(n.y), static_cast<float>(n.z)};
         surface_normals_ = true;
-        // Tangents need texture coordinates; without them, one is made up.
         if (!uses_uvs_) {
             last_ = dummy_tangent(last_);
         }
@@ -576,7 +538,6 @@ Result<void> ObjReader::commit_surface() {
     for (std::size_t i = 0; i < corners_.size(); ++i) {
         triangles.indices[i] = static_cast<std::uint32_t>(i);
     }
-    // Normals are made for a file without any; so for a surface without any here.
     if (!surface_normals_) {
         smooth_normals(corners_, groups_);
     }
@@ -687,11 +648,11 @@ int ObjReader::image(const std::string& file) {
     return it->second;
 }
 
-} // namespace
+}
 
 Result<Model> load_obj(std::string_view bytes, std::string_view path, const ModelReader& read,
                        std::vector<json::ValidationError>* problems) {
     return ObjReader(path, read, Problems{problems}).run(bytes);
 }
 
-} // namespace slash::scene3d
+}

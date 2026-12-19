@@ -15,7 +15,6 @@ std::uint32_t word_of(std::int32_t value) {
     return static_cast<std::uint32_t>(value);
 }
 
-// A matrix's row (column-major, as Mat4).
 Float4 row_of(const Mat4& m, std::size_t row) {
     return {m.at(row), m.at(4 + row), m.at(8 + row), m.at(12 + row)};
 }
@@ -46,7 +45,7 @@ SdfgiStep run(const SdfgiFramePlan& plan, SdfgiPass pass, std::uint32_t cascade,
     return step;
 }
 
-} // namespace
+}
 
 SdfgiLayout sdfgi_layout(std::uint32_t cascades, std::uint32_t size, std::uint32_t history_size) {
     SdfgiLayout layout;
@@ -59,8 +58,6 @@ SdfgiLayout sdfgi_layout(std::uint32_t cascades, std::uint32_t size, std::uint32
     layout.fields = n * 3;
     layout.probes = (sh * 4) + (kSdfgiProbeImageTexels * 2);
     layout.history = sh * history_size * 2;
-    // The voxelized sums (8 words a cell), the distance transform's lines (5 a cell) and the
-    // probes' scroll (their averages and history).
     layout.scratch = std::max({n * 8, n * 5, (sh * 4) + layout.history});
     return layout;
 }
@@ -95,7 +92,6 @@ std::vector<std::uint32_t> sdfgi_items(const SdfgiState& state, const SdfgiLayou
     for (std::size_t l = 0; l < lights.size(); ++l) {
         const SdfgiLight& light = lights[l];
         const auto at = kSdfgiItemLights + (static_cast<std::uint32_t>(l) * kSdfgiItemLight);
-        // sdfgi_common.hlsl's light types: directional 0, omni 1, spot 2.
         std::uint32_t type = 2U;
         if (light.type == LightType::Directional) {
             type = 0U;
@@ -127,7 +123,6 @@ std::vector<SdfgiStep> sdfgi_steps(const SdfgiState& state, const SdfgiFramePlan
     const auto cascades = static_cast<std::uint32_t>(plan.cascades.size());
     for (std::uint32_t c = 0; c < cascades; ++c) {
         const SdfgiCascadePlan& p = plan.cascades[c];
-        // The probes: cleared, or moved by whole probes (scroll_probes).
         if (p.probes == SdfgiCascadePlan::Probes::Clear) {
             steps.push_back(clear(plan, SdfgiBuffer::Probes, c * layout.probes, layout.probes));
             steps.push_back(clear(plan, SdfgiBuffer::History, c * layout.history, layout.history));
@@ -140,8 +135,6 @@ std::vector<SdfgiStep> sdfgi_steps(const SdfgiState& state, const SdfgiFramePlan
         if (!p.voxelize) {
             continue;
         }
-        // voxelize: the draws' sums, the cells resolved from them (those still held moved), and
-        // the distance field (make_field) with MODE_STORE.
         const std::array<std::int32_t, 3> moved =
             p.scrolled.value_or(std::array<std::int32_t, 3>{});
         const std::int32_t scrolling = p.scrolled.has_value() ? 1 : 0;
@@ -168,7 +161,6 @@ std::vector<SdfgiStep> sdfgi_steps(const SdfgiState& state, const SdfgiFramePlan
         }
         steps.push_back(run(plan, SdfgiPass::Store, c, n));
         if (settings.use_occlusion) {
-            // make_sdfgi_occlusion: each world parity's regions, then their store.
             steps.push_back(clear(plan, SdfgiBuffer::Cells, (c * layout.cells) + (n * 2), n));
             steps.push_back(clear(plan, SdfgiBuffer::Scratch, 0, n));
             const auto occ = static_cast<std::int32_t>(size / kSdfgiProbeDivisor);
@@ -185,8 +177,6 @@ std::vector<SdfgiStep> sdfgi_steps(const SdfgiState& state, const SdfgiFramePlan
             }
         }
     }
-    // light_cells: each cascade's solid cells, their aniso shares merged, then the empty cells
-    // next to them.
     const std::uint32_t flags = (settings.use_occlusion ? kSdfgiFlagOcclusion : 0U) |
                                 (settings.read_sky_light ? kSdfgiFlagSkyLight : 0U);
     for (std::uint32_t c = 0; c < cascades; ++c) {
@@ -202,7 +192,6 @@ std::vector<SdfgiStep> sdfgi_steps(const SdfgiState& state, const SdfgiFramePlan
             steps.push_back(step);
         }
     }
-    // integrate: every cascade's probes trace their rays, then store their maps.
     for (const SdfgiPass pass : {SdfgiPass::Integrate, SdfgiPass::ProbeStore}) {
         for (std::uint32_t c = 0; c < cascades; ++c) {
             SdfgiStep step = run(plan, pass, c, kSdfgiProbeCount);
@@ -265,4 +254,4 @@ SdfgiGatherUniforms sdfgi_gather_uniforms(const SdfgiState& state, const Float3&
     return u;
 }
 
-} // namespace slash::render::detail
+}

@@ -7,10 +7,6 @@ import java.util.Map;
 import java.util.Queue;
 import org.slashengine.billing.FinishRetries;
 
-/**
- * Standalone Java 11 test harness for FinishRetries. Compiled and run directly with javac/java
- * (no Gradle, JUnit, Android or Play Billing dependencies).
- */
 public final class PlayBillingFinishTest {
     private static final int OK = 0;
     private static final int SERVICE_DISCONNECTED = -1;

@@ -22,7 +22,6 @@
 #include <vector>
 
 #ifdef SLASH_WAYLAND_SCANNER
-// Wayland's scanner.c, its main() renamed (cmake/Dependencies.cmake).
 extern "C" int slash_wayland_scanner_main(int argc, char** argv);
 #endif
 
@@ -32,26 +31,17 @@ namespace {
 namespace fs = std::filesystem;
 using detail::tail_of;
 
-// Written last into an installed toolchain's folder, so a half-unpacked one never counts.
 constexpr std::string_view kMarker = ".slash-toolchain.json";
 
-// llvm-mingw: Clang, LLD and mingw-w64 for Windows targets. Its Clang and LLD also build the
-// Linux exports, against the sysroots below, since Apple's toolchain can't link ELF files.
 constexpr std::string_view kLlvmMingw = "llvm-mingw";
 constexpr std::string_view kLlvmMingwVersion = "20260922";
 constexpr std::string_view kLlvmMingwRelease =
     "https://github.com/mstorsjo/llvm-mingw/releases/download/20260922/";
 
-// Chromium's Debian 11 sysroots: glibc 2.31 with symbols versioned no newer than 2.26, GCC 10's
-// libstdc++, and the X11, ALSA and PulseAudio headers SDL needs. Debian packages, so free to
-// redistribute; the checksums are Chromium's (build/linux/sysroot_scripts/sysroots.json).
 constexpr std::string_view kSysrootVersion = "bullseye";
 constexpr std::string_view kSysrootStore = "https://commondatastorage.googleapis.com/"
                                            "chrome-linux-sysroot/";
 
-// emsdk's release builds, and the Node.js and Python builds emsdk installs with them, all from
-// its bucket. kEmscriptenRelease names the build of a release (emsdk's
-// emscripten-releases-tags.json); the checksums are ours, since emsdk checks none.
 constexpr std::string_view kEmscriptenVersion = "6.0.10";
 constexpr std::string_view kEmscriptenRelease = "666337b525e673e769121856d175f6f52b8ead64";
 constexpr std::string_view kEmscriptenBuilds =
@@ -59,9 +49,8 @@ constexpr std::string_view kEmscriptenBuilds =
 constexpr std::string_view kNodeVersion = "22.16.0";
 constexpr std::string_view kPythonVersion = "3.13.3";
 
-// A build of each for this host: its archive's name and SHA-256, or nothing where emsdk has none.
 struct WebBuild {
-    std::string_view os; // emsdk's name for it
+    std::string_view os;
     std::string_view emscripten;
     std::string_view emscripten_sha256;
     std::string_view node;
@@ -104,7 +93,6 @@ constexpr WebBuild web_build() {
             {},
             {}};
 #elif defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
-    // Windows' tar unpacks zip.
     return {"win",
             "wasm-binaries.zip",
             "6de0bf6bad8214a89dedafb5db3cdcfbdf8c395e421ba257e83cb21b77030931",
@@ -117,7 +105,6 @@ constexpr WebBuild web_build() {
 #endif
 }
 
-// An archive's name without its extension, which is the folder it holds.
 std::string_view stem(std::string_view archive) {
     return archive.substr(0, std::min(archive.find(".tar"), archive.find(".zip")));
 }
@@ -139,7 +126,7 @@ void add_web_toolchains(std::vector<Toolchain>& toolchains) {
                           std::string(kBuild.node_sha256), std::string(stem(kBuild.node))});
     if (!kBuild.python.empty()) {
 #ifdef _WIN32
-        const std::string folder; // python.exe sits at the root
+        const std::string folder;
 #else
         const std::string folder = "python-" + std::string(kPythonVersion) + "-0";
 #endif
@@ -150,16 +137,12 @@ void add_web_toolchains(std::vector<Toolchain>& toolchains) {
     }
 }
 
-// Eclipse Temurin's JDK and Google's Android command-line tools, whose sdkmanager installs the
-// SDK packages. The JDK's checksums are Adoptium's and the command-line tools' are Google's
-// (developer.android.com/studio).
 constexpr std::string_view kJdkVersion = "21.0.12.1+1";
 constexpr std::string_view kJdkRelease =
     "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12.1%2B1/";
 constexpr std::string_view kCommandLineToolsVersion = "15859902";
 constexpr std::string_view kAndroidRepository = "https://dl.google.com/android/repository/";
 
-// Written last into <dir>/android-sdk, naming the packages sdkmanager installed.
 constexpr std::string_view kAndroidMarker = ".slash-android-sdk.json";
 
 struct AndroidBuild {
@@ -195,7 +178,6 @@ constexpr AndroidBuild android_build() {
 #endif
 }
 
-// A JDK's home: its folder, or Contents/Home in a macOS one.
 fs::path jdk_home(const fs::path& folder) {
 #ifdef __APPLE__
     return folder / "Contents" / "Home";
@@ -204,7 +186,6 @@ fs::path jdk_home(const fs::path& folder) {
 #endif
 }
 
-// Whether sdkmanager installed every one of packages into sdk.
 bool android_packages_installed(const fs::path& sdk, const std::vector<std::string>& packages) {
     auto text = platform::read_file((sdk / kAndroidMarker).string());
     if (!text) {
@@ -229,7 +210,7 @@ std::string sysroot_name(std::string_view arch) {
     return "linux-sysroot-" + std::string(arch);
 }
 
-} // namespace
+}
 
 std::vector<Toolchain> host_toolchains() {
     std::vector<Toolchain> toolchains;
@@ -291,8 +272,6 @@ std::optional<AndroidInstall> android_install() {
                                   std::string(kAndroidRepository) + std::string(kBuild.tools),
                                   std::string(kBuild.tools_sha256),
                                   "cmdline-tools"};
-    // What exports need: adb, the build tools, the platform they target, the NDK and the SDK's
-    // CMake, which brings Ninja.
     install.packages = {"platform-tools", "build-tools;36.0.0", "platforms;android-36",
                         "ndk;27.3.13750724", "cmake;3.31.6"};
     return install;
@@ -337,7 +316,6 @@ Result<AndroidFolders> install_android(const AndroidInstall& install, const fs::
                                                           detail::display(folders.sdk) + ": " +
                                                           error.message());
     }
-    // One package per line, which keeps the ';' in their names away from cmd.exe on Windows.
     const fs::path package_file = folders.sdk / ".slash-packages.txt";
     std::string packages;
     for (const std::string& package : install.packages) {
@@ -355,8 +333,6 @@ Result<AndroidFolders> install_android(const AndroidInstall& install, const fs::
     process.log_path = log_path;
     process.tail_lines = 10;
     process.environment = {{"JAVA_HOME", folders.java_home.string()}};
-    // sdkmanager shows each license the packages are under that it has no record of accepting
-    // and asks; the caller has accepted them.
     for (int i = 0; i < 16; ++i) {
         process.input += "y\n";
     }
@@ -405,7 +381,7 @@ std::optional<Toolchain> assetripper() {
     constexpr std::string_view kSha256 =
         "8031752621d7fb27addab6108bad8bfbd43546bbb07b36912a987dfb4029c914";
 #elif defined(_WIN32) && defined(_M_ARM64)
-    constexpr std::string_view kArchive = "AssetRipper_win_arm64.zip"; // Windows' tar unpacks zip
+    constexpr std::string_view kArchive = "AssetRipper_win_arm64.zip";
     constexpr std::string_view kSha256 =
         "c2c3a335948aa0ecaf26baf22ac77e36993d1a1695b5db291cb63f66872627f1";
 #elif defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
@@ -476,7 +452,6 @@ WebTools web_tools(const std::vector<fs::path>& folders) {
         tools.python = folders[2] / "bin" / "python3";
     }
 #endif
-    // Emscripten reads its config as Python.
     const auto quoted = [](const fs::path& path) {
         std::string text = "'";
         for (const char c : path.generic_string()) {
@@ -513,8 +488,6 @@ Result<fs::path> install_toolchain(const Toolchain& toolchain, const fs::path& d
     }
     std::error_code error;
     const fs::path target = fs::absolute(dir / (toolchain.name + "-" + toolchain.version), error);
-    // A unique staging folder next to the target, so the final rename stays on one disk and two
-    // installs at once don't collide.
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
     const fs::path staging =
         fs::absolute(dir / (".staging-" + toolchain.name + "-" + std::to_string(stamp)), error);
@@ -556,10 +529,9 @@ Result<fs::path> install_toolchain(const Toolchain& toolchain, const fs::path& d
                                                           toolchain.sha256 + "; it was deleted");
     }
 #ifdef __linux__
-    // GNU tar can't unpack zip files; CMake's tar, which is libarchive, can.
     const bool zip = toolchain.url.ends_with(".zip");
 #else
-    const bool zip = false; // macOS's and Windows' tar are bsdtar, which unpacks them
+    const bool zip = false;
 #endif
     platform::ProcessOptions unpack_process = process;
     if (zip) {
@@ -641,4 +613,4 @@ int run_wayland_scanner(int argc, char** argv) {
 #endif
 }
 
-} // namespace slash::exporter
+}

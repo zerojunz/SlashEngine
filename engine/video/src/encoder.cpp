@@ -24,10 +24,6 @@ namespace {
 constexpr int kMaxWidth = 4096;
 constexpr int kMaxHeight = 2304;
 
-// ---- Default CDFs, as cumulative counts out of 32768 for each symbol but the last.
-
-// Partitions of 64x64, 32x32 and 16x16 blocks by context: NONE, H, V, SPLIT, T_TOP_SPLIT,
-// T_BOTTOM_SPLIT, T_LEFT_SPLIT, T_RIGHT_SPLIT, H4 (V4 last).
 constexpr std::uint16_t kPartitionCdf[3][4][9] = {
     {{20137, 21547, 23078, 29566, 29837, 30261, 30524, 30892, 31724},
      {6732, 7490, 9497, 27944, 28250, 28515, 28969, 29630, 30104},
@@ -42,22 +38,16 @@ constexpr std::uint16_t kPartitionCdf[3][4][9] = {
      {5414, 13269, 15111, 20488, 22360, 24500, 25537, 26336, 32117},
      {2662, 6362, 8614, 20860, 23053, 24778, 26436, 27829, 31171}},
 };
-// 8x8 blocks' partitions (NONE, H, V, SPLIT) by context: only NONE is written.
 constexpr std::uint16_t kPartition8Cdf[4][3] = {
     {19132, 25510, 30392}, {13928, 19855, 28540}, {12522, 23679, 28629}, {9896, 18783, 25853}};
 constexpr std::uint16_t kSkipCdf[3] = {31671, 16515, 4576};
-// A key frame's y mode with DC_PRED above and to the left (13 modes), and the uv mode after a
-// DC_PRED y mode with CfL allowed (14 modes) or not (13).
 constexpr std::uint16_t kKfDcYModeCdf = 15588;
 constexpr std::uint16_t kDcUvModeCflCdf = 10407;
 constexpr std::uint16_t kDcUvModeCdf = 22631;
-// has_palette_y by block size context and neighbors with palettes; has_palette_uv by whether
-// the block has a luma palette.
 constexpr std::uint16_t kPaletteYCdf[7][3] = {
     {31676, 3419, 1261}, {31912, 2859, 980},  {31823, 3400, 781}, {32030, 3561, 904},
     {32309, 7337, 1462}, {32265, 4015, 1521}, {32450, 7946, 129}};
 constexpr std::uint16_t kPaletteUvCdf[2] = {32461, 21488};
-// palette_size_y_minus_2 and palette_size_uv_minus_2 by block size context (7 sizes).
 constexpr std::uint16_t kPaletteSizeCdf[2][7][6] = {
     {{7952, 13000, 18149, 21478, 25527, 29241},
      {7139, 11421, 16195, 19544, 23666, 28073},
@@ -74,7 +64,6 @@ constexpr std::uint16_t kPaletteSizeCdf[2][7][6] = {
      {2464, 8451, 12861, 21632, 25525, 28555},
      {1269, 5435, 10433, 18963, 21700, 25865}},
 };
-// palette_color_idx_y and _uv by palette size (2 to 8) and color context (5).
 constexpr std::uint16_t kColorMapCdf[2][7][5][7] = {
     {
         {{28710}, {16384}, {10553}, {27036}, {31603}},
@@ -136,12 +125,8 @@ constexpr std::uint16_t kColorMapCdf[2][7][5][7] = {
     },
 };
 
-// The partition context each block writes above and to the left, by level (64x64 to 8x8),
-// for PARTITION_NONE: dav1d's dav1d_al_part_ctx.
 constexpr std::uint8_t kPartitionContext[4] = {0x10, 0x18, 0x1c, 0x1e};
 
-// std::bit_width as an int. libstdc++ 10, which Linux exports build against, returns the
-// argument's type, so the cast is needed there.
 int bit_count(unsigned value) {
     return static_cast<int>(std::bit_width(value)); // NOLINT(readability-redundant-casting)
 }
@@ -150,9 +135,6 @@ int floor_log2(unsigned value) {
     return bit_count(value) - 1;
 }
 
-// ---- Bits
-
-// Header bits, most significant first.
 class BitWriter {
 public:
     void put(std::uint32_t value, int bits) {
@@ -169,7 +151,6 @@ public:
         }
         used_ = (used_ + 1) % 8;
     }
-    // trailing_bits(): a one, then zeros to the byte.
     void trailing() {
         bit(true);
         align();
@@ -182,28 +163,22 @@ private:
     int used_ = 0;
 };
 
-// AV1's symbol coder, as libaom's od_ec_enc with a 32-bit window.
 class SymbolWriter {
 public:
-    // Writes symbol s of n by a CDF of n - 1 cumulative counts.
     void symbol(unsigned s, const std::uint16_t* cdf, unsigned n) {
         const unsigned fl = s > 0 ? 32768U - cdf[s - 1] : 32768U;
         const unsigned fh = s + 1 < n ? 32768U - cdf[s] : 0U;
         encode(s, fl, fh, n);
     }
-    // A bool whose CDF gives 0 a count of cdf0.
     void boolean(bool value, std::uint16_t cdf0) { symbol(value ? 1U : 0U, &cdf0, 2); }
-    // A bool by the inverse probability dav1d_msac_decode_bool reads, the chance of a one.
     void boolean_inverse(bool value, unsigned one) {
         encode(value ? 1U : 0U, value ? one : 32768U, value ? 0U : one, 2);
     }
-    // L(n): n literal bits, most significant first.
     void literal(unsigned value, int bits) {
         for (int i = bits - 1; i >= 0; --i) {
             boolean(((value >> static_cast<unsigned>(i)) & 1U) != 0, 16384);
         }
     }
-    // NS(n), as dav1d_msac_decode_uniform reads it.
     void uniform(unsigned value, unsigned n) {
         const int l = floor_log2(n) + 1;
         const unsigned m = (1U << static_cast<unsigned>(l)) - n;
@@ -216,8 +191,6 @@ public:
         }
     }
 
-    // od_ec_enc_done: the fewest bytes that decode the symbols written whatever follows, then
-    // carries propagated.
     [[nodiscard]] std::vector<std::uint8_t> finish() {
         int c = cnt_;
         int s = 10;
@@ -245,7 +218,6 @@ public:
     }
 
 private:
-    // od_ec_encode_q15: fl and fh are the inverse cumulative counts before and at s.
     void encode(unsigned s, unsigned fl, unsigned fh, unsigned n) {
         std::uint64_t l = low_;
         unsigned r = rng_;
@@ -289,8 +261,6 @@ private:
     int cnt_ = -9;
 };
 
-// ---- Palettes
-
 struct Pair {
     int u = 0;
     int v = 0;
@@ -319,8 +289,6 @@ int nearest(const std::vector<T>& palette, const T& value) {
     return best;
 }
 
-// Up to 8 colors for values, sorted: the values themselves when there are that few, else
-// k-means from colors spread over them, a few rounds.
 template <typename T>
 std::vector<T> choose_palette(std::vector<T> values) {
     std::sort(values.begin(), values.end());
@@ -334,7 +302,6 @@ std::vector<T> choose_palette(std::vector<T> values) {
         centers[k] = unique[(k * (unique.size() - 1)) / 7];
     }
     for (int round = 0; round < 6; ++round) {
-        // Each center's sums (u and v for pairs) and count.
         std::array<std::array<long long, 3>, 8> sums{};
         for (const T& value : values) {
             auto& sum = sums.at(static_cast<std::size_t>(nearest(centers, value)));
@@ -363,8 +330,6 @@ std::vector<T> choose_palette(std::vector<T> values) {
     return centers;
 }
 
-// ---- The frame
-
 class FrameWriter {
 public:
     explicit FrameWriter(const Yuv420& picture)
@@ -388,8 +353,6 @@ public:
     }
 
 private:
-    // What a block leaves above and to the left of it for the blocks after: skip, palette sizes
-    // and the colors the next blocks' palette caches read.
     struct Edge {
         bool skip = false;
         int y_size = 0;
@@ -398,7 +361,6 @@ private:
         std::array<int, 8> u{};
     };
 
-    // decode_sb, at level (1 for 64x64 to 4 for 8x8), in 4x4 units.
     void partition(int x, int y, int level) {
         const int half = 16 >> level;
         const bool h_split = width4_ > x + half;
@@ -434,8 +396,6 @@ private:
             partition(x + half, y + half, level + 1);
             return;
         }
-        // Past the frame's bottom or right edge: a split, as a bool by gather_top_partition_prob
-        // or gather_left_partition_prob.
         std::array<unsigned, 10> icdf{};
         for (std::size_t i = 0; i < 9; ++i) {
             icdf.at(i) = 32768U - cdf[i];
@@ -472,7 +432,6 @@ private:
         return {picture_.u[at], picture_.v[at]};
     }
 
-    // Whether a block of size4 has few enough colors to come out exactly.
     [[nodiscard]] bool fits(int x, int y, int size4) const {
         const int size = size4 * 4;
         std::vector<int> ys;
@@ -502,22 +461,18 @@ private:
         return true;
     }
 
-    // decode_b for a skipped DC_PRED block with luma and chroma palettes.
     void block(int x, int y, int size4) {
         const int size = size4 * 4;
         const auto ax = static_cast<std::size_t>(x);
         const auto ly = static_cast<std::size_t>(y % 16);
-        // skip
         symbols_.boolean(
             true, kSkipCdf[static_cast<int>(above_[ax].skip) + static_cast<int>(left_[ly].skip)]);
-        // y mode and uv mode: DC_PRED, CfL allowed (lossless) only for 4x4 chroma.
         symbols_.symbol(0, &kKfDcYModeCdf, 13);
         if (size4 == 2) {
             symbols_.symbol(0, &kDcUvModeCflCdf, 14);
         } else {
             symbols_.symbol(0, &kDcUvModeCdf, 13);
         }
-        // Palettes.
         std::vector<int> ys;
         for (int py = 0; py < size; ++py) {
             for (int px = 0; px < size; ++px) {
@@ -552,12 +507,10 @@ private:
             u_palette.push_back(pair.u);
         }
         write_palette(1, size_ctx, x, y, u_palette);
-        // V: each color as a literal.
         symbols_.literal(0, 1);
         for (const Pair& pair : uv_palette) {
             symbols_.literal(static_cast<unsigned>(pair.v), 8);
         }
-        // The color maps.
         std::vector<int> y_map;
         y_map.reserve(ys.size());
         for (const int value : ys) {
@@ -570,7 +523,6 @@ private:
             uv_map.push_back(nearest(uv_palette, value));
         }
         write_map(1, static_cast<int>(uv_palette.size()), size / 2, uv_map);
-        // What the next blocks see.
         Edge edge;
         edge.skip = true;
         edge.y_size = static_cast<int>(y_palette.size());
@@ -583,15 +535,12 @@ private:
         }
     }
 
-    // read_pal_plane, for Y (plane 0) or U (1): the size, which colors of the neighbors'
-    // palettes it reuses, then the rest in ascending order as a first color and deltas.
     void write_palette(int plane, int size_ctx, int x, int y, const std::vector<int>& palette) {
         const auto count = static_cast<unsigned>(palette.size());
         symbols_.symbol(count - 2, kPaletteSizeCdf[plane][size_ctx], 7);
         const Edge& left = left_[static_cast<std::size_t>(y % 16)];
         const Edge& above = above_[static_cast<std::size_t>(x)];
         int l_count = plane == 0 ? left.y_size : left.uv_size;
-        // Not the palette above outside this 64x64 superblock.
         int a_count = 0;
         if ((y & 15) != 0) {
             a_count = plane == 0 ? above.y_size : above.uv_size;
@@ -669,8 +618,6 @@ private:
         }
     }
 
-    // read_pal_indices: the first index, then the rest along anti-diagonals, each as its place
-    // in an order made from the indices above, left and above-left (order_palette).
     void write_map(int plane, int count, int size, const std::vector<int>& map) {
         const auto at = [&](int x, int y) {
             return map[(static_cast<std::size_t>(y) * static_cast<std::size_t>(size)) +
@@ -756,7 +703,6 @@ void put_leb128(std::vector<std::uint8_t>& out, std::size_t value) {
 }
 
 void put_obu(std::vector<std::uint8_t>& out, int type, std::span<const std::uint8_t> payload) {
-    // obu_type, obu_has_size_field.
     out.push_back(static_cast<std::uint8_t>((static_cast<unsigned>(type) << 3U) | 0x2U));
     put_leb128(out, payload.size());
     out.insert(out.end(), payload.begin(), payload.end());
@@ -764,77 +710,76 @@ void put_obu(std::vector<std::uint8_t>& out, int type, std::span<const std::uint
 
 std::vector<std::uint8_t> sequence_header(std::uint32_t width, std::uint32_t height) {
     BitWriter bits;
-    bits.put(0, 3);  // seq_profile: 8-bit 4:2:0
-    bits.put(0, 1);  // still_picture
-    bits.put(0, 1);  // reduced_still_picture_header
-    bits.put(0, 1);  // timing_info_present_flag
-    bits.put(0, 1);  // initial_display_delay_present_flag
-    bits.put(0, 5);  // operating_points_cnt_minus_1
-    bits.put(0, 12); // operating_point_idc
-    bits.put(31, 5); // seq_level_idx: no level's limits
-    bits.put(0, 1);  // seq_tier
+    bits.put(0, 3);
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(0, 5);
+    bits.put(0, 12);
+    bits.put(31, 5);
+    bits.put(0, 1);
     const int width_bits = std::max(1, bit_count(width - 1));
     const int height_bits = std::max(1, bit_count(height - 1));
     bits.put(static_cast<std::uint32_t>(width_bits - 1), 4);
     bits.put(static_cast<std::uint32_t>(height_bits - 1), 4);
     bits.put(width - 1, width_bits);
     bits.put(height - 1, height_bits);
-    bits.put(0, 1); // frame_id_numbers_present_flag
-    bits.put(0, 1); // use_128x128_superblock
-    bits.put(0, 1); // enable_filter_intra
-    bits.put(0, 1); // enable_intra_edge_filter
-    bits.put(0, 1); // enable_interintra_compound
-    bits.put(0, 1); // enable_masked_compound
-    bits.put(0, 1); // enable_warped_motion
-    bits.put(0, 1); // enable_dual_filter
-    bits.put(0, 1); // enable_order_hint
-    bits.put(0, 1); // seq_choose_screen_content_tools
-    bits.put(1, 1); // seq_force_screen_content_tools
-    bits.put(0, 1); // seq_choose_integer_mv
-    bits.put(0, 1); // seq_force_integer_mv
-    bits.put(0, 1); // enable_superres
-    bits.put(0, 1); // enable_cdef
-    bits.put(0, 1); // enable_restoration
-    bits.put(0, 1); // high_bitdepth
-    bits.put(0, 1); // mono_chrome
-    bits.put(1, 1); // color_description_present_flag
-    bits.put(1, 8); // color_primaries: BT.709
-    bits.put(1, 8); // transfer_characteristics: BT.709
-    bits.put(1, 8); // matrix_coefficients: BT.709
-    bits.put(0, 1); // color_range: limited
-    bits.put(0, 2); // chroma_sample_position: unknown
-    bits.put(0, 1); // separate_uv_delta_q
-    bits.put(0, 1); // film_grain_params_present
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(1, 1);
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(1, 1);
+    bits.put(1, 8);
+    bits.put(1, 8);
+    bits.put(1, 8);
+    bits.put(0, 1);
+    bits.put(0, 2);
+    bits.put(0, 1);
+    bits.put(0, 1);
     bits.trailing();
     return bits.take();
 }
 
 std::vector<std::uint8_t> frame(const Yuv420& picture) {
     BitWriter bits;
-    bits.put(0, 1); // show_existing_frame
-    bits.put(0, 2); // frame_type: KEY_FRAME
-    bits.put(1, 1); // show_frame
-    bits.put(1, 1); // disable_cdf_update
-    bits.put(0, 1); // frame_size_override_flag
-    bits.put(0, 1); // render_and_frame_size_different
-    bits.put(0, 1); // allow_intrabc
-    // tile_info: uniform spacing, one tile.
+    bits.put(0, 1);
+    bits.put(0, 2);
+    bits.put(1, 1);
+    bits.put(1, 1);
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(0, 1);
     bits.put(1, 1);
     const unsigned sb_cols = (picture.width + 63) / 64;
     const unsigned sb_rows = (picture.height + 63) / 64;
     if (sb_cols > 1) {
-        bits.put(0, 1); // increment_tile_cols_log2
+        bits.put(0, 1);
     }
     if (sb_rows > 1) {
-        bits.put(0, 1); // increment_tile_rows_log2
+        bits.put(0, 1);
     }
-    bits.put(0, 8); // base_q_idx: lossless
-    bits.put(0, 1); // DeltaQYDc
-    bits.put(0, 1); // DeltaQUDc
-    bits.put(0, 1); // DeltaQUAc
-    bits.put(0, 1); // using_qmatrix
-    bits.put(0, 1); // segmentation_enabled
-    bits.put(0, 1); // reduced_tx_set
+    bits.put(0, 8);
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(0, 1);
+    bits.put(0, 1);
     bits.align();
     std::vector<std::uint8_t> out = bits.take();
     FrameWriter writer(picture);
@@ -843,7 +788,7 @@ std::vector<std::uint8_t> frame(const Yuv420& picture) {
     return out;
 }
 
-} // namespace
+}
 
 Result<std::vector<std::uint8_t>> encode_frame(const Yuv420& picture) {
     if (picture.width == 0 || picture.height == 0 || picture.width % 8 != 0 ||
@@ -859,7 +804,7 @@ Result<std::vector<std::uint8_t>> encode_frame(const Yuv420& picture) {
                               std::to_string(picture.width) + "x" + std::to_string(picture.height));
     }
     std::vector<std::uint8_t> out;
-    put_obu(out, 2, {}); // temporal delimiter
+    put_obu(out, 2, {});
     put_obu(out, 1, sequence_header(picture.width, picture.height));
     put_obu(out, 6, frame(picture));
     return out;
@@ -891,4 +836,4 @@ Result<std::vector<std::uint8_t>> encode_ivf(std::span<const render::Image> fram
     return write_ivf(frames[0].width, frames[0].height, rate, scale, units);
 }
 
-} // namespace slash::video
+}

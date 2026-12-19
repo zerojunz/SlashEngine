@@ -34,7 +34,6 @@ Rgba color_at(const render::Image& image, int x, int y) {
     return {image.pixels[i], image.pixels[i + 1], image.pixels[i + 2], image.pixels[i + 3]};
 }
 
-// Opaque, with a clear pixel or the image's border beside it.
 bool edge(const render::Image& image, int x, int y) {
     if (!solid(image, x, y)) {
         return false;
@@ -57,7 +56,6 @@ render::Image blank(int width, int height) {
     return image;
 }
 
-// Copies from into to with from's top left at x, y.
 void blit(const render::Image& from, render::Image& to, int x, int y) {
     for (int row = 0; row < height_of(from); ++row) {
         const auto begin = from.pixels.begin() + static_cast<std::ptrdiff_t>(at(from, 0, row));
@@ -66,7 +64,6 @@ void blit(const render::Image& from, render::Image& to, int x, int y) {
     }
 }
 
-// The frame in a cell of width by height, centered across it and on its bottom.
 render::Image placed(const render::Image& frame, int width, int height) {
     render::Image cell = blank(width, height);
     blit(frame, cell, (width - width_of(frame)) / 2, height - height_of(frame));
@@ -129,7 +126,7 @@ std::string percent(double share) {
     return std::to_string(static_cast<int>(std::lround(share * 100.0))) + "%";
 }
 
-} // namespace
+}
 
 Result<std::vector<render::Image>> slice_sheet(const render::Image& sheet, int columns, int rows,
                                                bool skip_empty) {
@@ -226,7 +223,6 @@ std::vector<Rgba> palette_of(const render::Image& image, int count) {
     for (const auto& [key, entry] : seen) {
         sorted.push_back(entry);
     }
-    // Most used first; ties by color, so the order is the same everywhere.
     std::ranges::stable_sort(sorted,
                              [](const auto& a, const auto& b) { return a.first > b.first; });
     std::vector<Rgba> out;
@@ -455,4 +451,4 @@ std::string hex_color(Rgba color) {
     return out;
 }
 
-} // namespace slash::canvas
+}

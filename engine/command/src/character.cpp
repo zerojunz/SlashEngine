@@ -28,9 +28,6 @@
 #include <utility>
 #include <vector>
 
-// character.generate, character.check, character.place and flesh.get, over .character.json recipes
-// (slash/world/character.hpp) and the models they build (slash/scene3d/character.hpp). Built with
-// -ffp-contract=off, so a generated recipe is the same everywhere.
 namespace slash::command {
 using namespace character;
 namespace {
@@ -53,7 +50,6 @@ real_t triangle_area(const std::array<float, 3>& a, const std::array<float, 3>& 
     return std::sqrt((n.x * n.x) + (n.y * n.y) + (n.z * n.z)) * 0.5F;
 }
 
-// How far a's main colors are from b's: each one's distance to b's nearest, by its share.
 float colors_from(const Look& a, const Look& b) {
     float sum = 0.0F;
     float shares = 0.0F;
@@ -73,8 +69,6 @@ struct Apart {
     float color = 0.0F;
 };
 
-// How far apart two characters look: their outlines' difference, front or side, whichever is
-// more, and their colors', whichever way is more.
 Apart apart(const Look& a, const Look& b) {
     return {.silhouette = std::max(scene3d::silhouette_difference(a.front, b.front),
                                    scene3d::silhouette_difference(a.side, b.side)),
@@ -88,7 +82,6 @@ std::array<int, 3> bytes_of(Vec4 color) {
     return {byte(color.x), byte(color.y), byte(color.z)};
 }
 
-// Every .character.json file in the project, build/ and storyboard/ aside.
 Result<std::vector<std::string>> character_files(Session& session) {
     auto listed = platform::list_files(session.options().project_root, [](std::string_view folder) {
         return folder != "build/" && folder != "storyboard/";
@@ -105,7 +98,6 @@ Result<std::vector<std::string>> character_files(Session& session) {
     return out;
 }
 
-// A recipe file read, validated and parsed, or its problems.
 Result<world::CharacterRecipe> read_recipe(const std::string& path,
                                            const scene3d::ModelReader& read,
                                            std::vector<json::Value>& errors) {
@@ -129,9 +121,6 @@ Result<world::CharacterRecipe> read_recipe(const std::string& path,
     return world::parse_character(doc.value(), read);
 }
 
-// ---- character.check ----
-
-// A recipe's own problems under one set of rules: height, props and palette.
 void check_rules(const Look& look, const Rules& rules, std::vector<json::Value>& errors) {
     const world::CharacterRecipe& recipe = look.recipe;
     const double height = recipe.body.height;
@@ -226,7 +215,6 @@ Reply character_check(Session& session, const json::Value& params) {
                 continue;
             }
             const bool b_mine = std::ranges::find(checked, looks[b].path) != checked.end();
-            // Each pair once: on the checked file, the later one when both are.
             if (!a_mine || (b_mine && looks[b].path > looks[a].path)) {
                 continue;
             }
@@ -274,9 +262,6 @@ Reply character_check(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- character.generate ----
-
-// Random numbers from a seed, the same everywhere: splitmix64.
 struct Random {
     std::uint64_t state;
 
@@ -287,7 +272,6 @@ struct Random {
         z = (z ^ (z >> 27U)) * 0x94d049bb133111ebULL;
         return z ^ (z >> 31U);
     }
-    // In [0, 1).
     float unit() { return static_cast<float>(next() >> 40U) / 16777216.0F; }
     float between(float low, float high) { return low + ((high - low) * unit()); }
     std::size_t pick(std::size_t count) {
@@ -316,7 +300,6 @@ constexpr std::array<Vec4, 4> kEyes{{{0.3F, 0.22F, 0.12F, 1.0F},
                                      {0.3F, 0.45F, 0.25F, 1.0F},
                                      {0.45F, 0.35F, 0.15F, 1.0F}}};
 
-// A color of hue h (0 to 1), saturation s and value v.
 Vec4 from_hsv(float h, float s, float v) {
     const float scaled = h * 6.0F;
     const float sector = std::floor(scaled);
@@ -345,7 +328,6 @@ Vec4 rounded_color(Vec4 c) {
             static_cast<float>(rounded(c.z)), 1.0F};
 }
 
-// What a generated character's colors come from: a palette's, or any.
 struct Colors {
     std::vector<Vec4> palette;
 
@@ -361,8 +343,6 @@ struct Colors {
         if (!palette.empty()) {
             return palette.at(random.pick(palette.size()));
         }
-        // One draw a statement, so every compiler draws them in this order (last first, as the
-        // first recipes were made).
         const float value = random.between(0.2F, 0.85F);
         const float saturation = random.between(0.25F, 0.8F);
         const float hue = random.unit();
@@ -393,16 +373,11 @@ world::Garment garment(std::string kind, Vec4 color, std::string material = "clo
     return out;
 }
 
-// The garments of an outfit, each drawn in its own statements: C++ leaves the order of a call's
-// arguments to the compiler, so draws made as arguments would come out in another order on
-// another compiler. They are drawn last first, the order the first recipes were made in.
 struct Wardrobe {
     Random& random;
     const Colors& colors;
     std::vector<world::Garment> out;
 
-    // Puts on `kind`: its looseness and length where their ranges are open, then `other` for
-    // its material with chance `other_chance`, then its color.
     void wear(std::string kind, std::string material = "cloth",
               std::array<float, 2> length = {1.0F, 1.0F}, std::array<float, 2> loose = {0.0F, 0.0F},
               float other_chance = 0.0F, const char* other = nullptr) {
@@ -416,7 +391,6 @@ struct Wardrobe {
     }
 };
 
-// One of a few outfits, in the order garments go on.
 std::vector<world::Garment> outfit(Random& random, const Colors& colors) {
     Wardrobe w{.random = random, .colors = colors, .out = {}};
     const std::size_t kind = random.pick(8);
@@ -483,7 +457,6 @@ std::vector<world::Garment> outfit(Random& random, const Colors& colors) {
     return std::move(w.out);
 }
 
-// How far out a garment goes on: under everything (0), over it (1) or over all (2).
 int layer_of(std::string_view kind) {
     if (kind == "jacket" || kind == "coat" || kind == "robe" || kind == "armor") {
         return 1;
@@ -495,7 +468,6 @@ int layer_of(std::string_view kind) {
     return 0;
 }
 
-// A garment the brief names that the outfit lacks: its material and length as most of its kind.
 world::Garment brief_garment(std::string_view kind, Vec4 color) {
     std::string material = "cloth";
     if (kind == "boots" || kind == "shoes" || kind == "gloves" || kind == "belt") {
@@ -516,11 +488,6 @@ world::Garment brief_garment(std::string_view kind, Vec4 color) {
     return garment(std::string(kind), color, std::move(material), length);
 }
 
-// Puts a brief's garments and colors on an outfit: each garment it names replaces the one that
-// covers the same place (or is put on where it goes, if none does), and colors it was given
-// color it and are worn at their full length; the other color words color the other garments in
-// the order they are worn. Draws nothing, so the outfit's random choices are the same with a
-// brief and without.
 void dress(std::vector<world::Garment>& outfit, const CharacterWish& wish, const Colors& colors) {
     const auto snapped = [&](Vec4 color) {
         return colors.palette.empty() ? color : colors.nearest(color);
@@ -551,7 +518,6 @@ void dress(std::vector<world::Garment>& outfit, const CharacterWish& wish, const
             named[static_cast<std::size_t>(place - outfit.begin())] = given.has_value();
             continue;
         }
-        // Put on where it goes, in the color it was given, else the first garment's.
         Vec4 color{0.5F, 0.5F, 0.5F, 1.0F};
         if (given) {
             color = snapped(*given);
@@ -579,9 +545,6 @@ void dress(std::vector<world::Garment>& outfit, const CharacterWish& wish, const
     }
 }
 
-// A candidate recipe, recording `seed`, the call's. With a brief's wish, every random choice is
-// made as it is without one, then the value it asks for put in place of the one drawn, so the
-// same seed makes the same character with and without it, but for what the brief says.
 world::CharacterRecipe candidate(Random& random, const json::Value& params, std::int64_t seed,
                                  const Colors& colors, double min_height, double max_height,
                                  const CharacterWish& wish) {
@@ -631,7 +594,6 @@ world::CharacterRecipe candidate(Random& random, const json::Value& params, std:
     return recipe;
 }
 
-// A recipe as a .character.json file.
 json::Value recipe_json(const world::CharacterRecipe& recipe) {
     json::Value out;
     out["format"] = 1;
@@ -709,7 +671,6 @@ Reply character_generate(Session& session, const json::Value& params) {
     if (!rules) {
         return Reply::failure(rules.error());
     }
-    // The others it must look unlike.
     std::vector<Look> others;
     for (const std::string& path : files.value()) {
         if (path == out) {
@@ -724,7 +685,6 @@ Reply character_generate(Session& session, const json::Value& params) {
             others.push_back(std::move(look).value());
         }
     }
-    // The rules that cover where it goes.
     float silhouette = kDefaultSilhouette;
     float color = kDefaultColor;
     const std::string role =
@@ -755,15 +715,11 @@ Reply character_generate(Session& session, const json::Value& params) {
     const std::int64_t count =
         params.find("candidates") != nullptr ? params.find("candidates")->as_int() : 24;
     Random random{hash_text(name) ^ (seed * 0x9e3779b97f4a7c15ULL)};
-    // What the brief asks, if there is one. The face reader's part is the same for every
-    // candidate: the call's seed makes it.
     const std::string brief =
         params.find("brief") != nullptr ? params.find("brief")->as_string() : std::string();
     const CharacterWish wish = read_character_brief(brief);
     json::Value face_patch;
     if (wish.face_understood) {
-        // Seeded by the name too, so characters of one brief and seed differ, and the same for
-        // every candidate.
         auto made = wish_face_json(session, wish.face, out,
                                    hash_text(name) ^ (seed * 0x9e3779b97f4a7c15ULL));
         if (!made) {
@@ -771,8 +727,6 @@ Reply character_generate(Session& session, const json::Value& params) {
         }
         face_patch = std::move(made).value();
     }
-    // The color the brief gives its first colored garment: candidates whose main color it is are
-    // preferred.
     std::optional<std::string> wanted_kind;
     for (std::size_t w = 0; w < wish.garments.size() && !wanted_kind; ++w) {
         if (wish.garment_colors[w]) {
@@ -790,8 +744,6 @@ Reply character_generate(Session& session, const json::Value& params) {
                                                 colors, min_height, max_height, wish);
         std::optional<json::Value> made_file;
         if (face_patch.is_object()) {
-            // The face the brief describes goes over the candidate's own, and what is measured
-            // is the recipe that is written.
             json::Value doc = recipe_json(made);
             for (const auto& [key, value] : face_patch.as_object()) {
                 doc["face"][key] = value;
@@ -807,7 +759,6 @@ Reply character_generate(Session& session, const json::Value& params) {
         if (!look) {
             return Reply::failure(look.error());
         }
-        // Whether the brief's first colored garment is the color the character mostly shows.
         bool preferred = false;
         if (wanted_kind && !look.value().colors.empty()) {
             for (const world::Garment& worn : look.value().recipe.clothing) {
@@ -819,7 +770,6 @@ Reply character_generate(Session& session, const json::Value& params) {
                 }
             }
         }
-        // How far it is from the nearest other, in shares of what the rules ask.
         float score = others.empty() ? 0.0F : 1e9F;
         std::size_t nearest = 0;
         Apart nearest_apart;
@@ -832,7 +782,6 @@ Reply character_generate(Session& session, const json::Value& params) {
                 nearest_apart = measured;
             }
         }
-        // Preferred candidates first; the most distinct within each group.
         if ((preferred && !best_preferred) || (preferred == best_preferred && score > best_score)) {
             best_preferred = preferred;
             best_score = score;
@@ -884,8 +833,6 @@ Reply character_generate(Session& session, const json::Value& params) {
     }
     return Reply::success(std::move(result));
 }
-
-// ---- character.place ----
 
 Reply character_place(Session& session, const json::Value& params) {
     world::World& world = session.world();
@@ -1008,8 +955,6 @@ Reply character_place(Session& session, const json::Value& params) {
                 tree->children.push_back(entity);
             }
         }
-        // The rig's modifiers, on children: the twist bones taking half their limbs' turns
-        // about them, and with look_at, each eye turned toward it.
         json::Array modifiers;
         const auto child = [&](const std::string& name) -> entt::entity {
             auto made = world.create(id + "_" + name);
@@ -1066,7 +1011,6 @@ Reply character_place(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// Whether a muscle is one of those asked for, by its name, kind or group.
 bool asked_for(const world::MuscleReport& muscle, const json::Value* only) {
     if (only == nullptr) {
         return true;
@@ -1132,7 +1076,7 @@ Reply flesh_get(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-} // namespace
+}
 
 namespace character {
 scene3d::ModelReader project_reader(Session& session) {
@@ -1159,7 +1103,6 @@ Result<Look> look_of(std::string path, world::CharacterRecipe recipe,
     out.recipe = std::move(recipe);
     out.front = scene3d::silhouette(model.value(), false);
     out.side = scene3d::silhouette(model.value(), true);
-    // Each material's color by the area it covers; equal colors add up.
     std::vector<std::pair<Vec4, real_t>> areas;
     real_t total = 0.0F;
     for (const scene3d::ModelMesh& mesh : model.value().meshes) {
@@ -1188,7 +1131,6 @@ Result<Look> look_of(std::string path, world::CharacterRecipe recipe,
     }
     std::ranges::stable_sort(areas,
                              [](const auto& a, const auto& b) { return a.second > b.second; });
-    // The main colors: those covering a twentieth of it or more, at most six.
     for (const auto& [color, area] : areas) {
         const float share = total > 0.0F ? area / total : 0.0F;
         if (out.colors.size() == 6 || (share < 0.05F && !out.colors.empty())) {
@@ -1299,7 +1241,7 @@ Result<std::vector<std::pair<Vec4, float>>> main_colors(const world::CharacterRe
     }
     return std::move(look).value().colors;
 }
-} // namespace character
+}
 
 void register_character_commands(Registry& registry) {
     using enum Capability;
@@ -1400,4 +1342,4 @@ void register_character_commands(Registry& registry) {
     register_character_sheet_command(registry);
 }
 
-} // namespace slash::command
+}

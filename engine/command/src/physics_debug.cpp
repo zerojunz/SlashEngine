@@ -19,17 +19,13 @@
 #include <utility>
 #include <vector>
 
-// physics.debug, what physics did each step as Chaos's Visual Debugger shows it, and
-// physics.cache, simulations recorded as animations as Chaos Cache records them.
 namespace slash::command {
 namespace {
 
-// To a thousandth, without a minus sign on zero.
 double rounded(double value) {
     return (std::round(value * 1000.0) / 1000.0) + 0.0;
 }
 
-// A place or direction: [x, y] from a 2D step, [x, y, z] from a 3D one.
 json::Value vec(Vec3 v, int dimensions) {
     if (dimensions == 2) {
         return json::Array{rounded(v.x), rounded(v.y)};
@@ -100,7 +96,7 @@ Reply physics_debug(Session& session, const json::Value& params) {
                               R"(physics isn't recording: start with {"record": 120}, then step)");
     }
     std::string only;
-    int dimensions = 0; // the entity's space's, or 0 for both
+    int dimensions = 0;
     if (const json::Value* id = params.find("id"); id != nullptr) {
         only = id->as_string();
         const entt::entity entity = world.find(only);
@@ -131,7 +127,6 @@ Reply physics_debug(Session& session, const json::Value& params) {
     const auto touches = [&](std::string_view a, std::string_view b) {
         return only.empty() || a == only || b == only;
     };
-    // The steps of the newest ticks asked for, oldest first.
     std::vector<const world::PhysicsDebugStep*> picked;
     std::set<std::uint64_t> ticks_seen;
     for (const world::PhysicsDebugStep& step : std::views::reverse(debug->steps())) {
@@ -188,8 +183,6 @@ Reply physics_debug(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- physics.cache
-
 constexpr std::string_view kAnimSuffix = ".anim.json";
 constexpr double kTwoPi = 6.283185307179586;
 
@@ -197,15 +190,11 @@ double fine(double value) {
     return (std::round(value * 10000.0) / 10000.0) + 0.0;
 }
 
-// A track's values at a key: up to three numbers.
 struct CacheKey {
     double time = 0.0;
     std::array<double, 3> value{};
 };
 
-// The keys left when a straight line between their neighbors passes within tolerance of the
-// others (Ramer, Douglas and Peucker, by the largest difference of any number); one key when the
-// track never moves.
 std::vector<CacheKey> reduced(const std::vector<CacheKey>& keys, std::size_t size,
                               double tolerance) {
     const auto off = [&](const CacheKey& key, const std::array<double, 3>& line) {
@@ -282,8 +271,6 @@ json::Value value_track(const std::string& target, const std::string& path,
     return track;
 }
 
-// A body's recording as tracks: its place and turn, keyed where they bend, and frozen as a
-// kinematic body from the start, so physics carries what it hits instead of moving it.
 void add_tracks(json::Array& tracks, const std::string& id, const world::CacheTrack& track,
                 double tolerance, std::size_t& keys) {
     const bool flat = track.dimensions == 2;
@@ -296,7 +283,6 @@ void add_tracks(json::Array& tracks, const std::string& id, const world::CacheTr
                              .value = {sample.position.x, sample.position.y, sample.position.z}};
         CacheKey turn{.time = sample.time,
                       .value = {sample.rotation.x, sample.rotation.y, sample.rotation.z}};
-        // Angles go the short way from the last key, so they turn as the body did.
         for (std::size_t n = 0; n < 3; ++n) {
             if (i > 0) {
                 turn.value[n] += kTwoPi * std::round((last[n] - turn.value[n]) / kTwoPi);
@@ -493,7 +479,7 @@ Reply physics_cache(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-} // namespace
+}
 
 void register_physics_debug_commands(Registry& registry) {
     using enum Capability;
@@ -571,4 +557,4 @@ void register_physics_debug_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

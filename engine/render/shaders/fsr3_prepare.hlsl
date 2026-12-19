@@ -23,7 +23,6 @@
 
 #include "fsr3.hlsl"
 
-// The prepass's depth (reversed: 1 at the near plane) and motion vectors, and the world.
 Texture2D<float4> input_depth : register(t0, space2);
 Texture2D<float4> input_motion : register(t1, space2);
 Texture2D<float4> input_color : register(t2, space2);
@@ -34,7 +33,6 @@ SamplerState input_color_sampler : register(s2, space2);
 float LoadInputDepth(int2 iPxPos) {
     return input_depth.Load(int3(Inside(iPxPos, RenderSize()), 0)).r;
 }
-// The motion vectors are already in texture coordinates: AMD's scale is 1.
 float2 LoadInputMotionVector(int2 iPxPos) {
     int2 iPos = Inside(iPxPos, RenderSize());
     return ValidMotionVector(input_motion.Load(int3(iPos, 0)).xy, iPos, LoadInputDepth(iPos));
@@ -49,8 +47,6 @@ struct DepthExtents {
     float fFarthest;
 };
 
-// AMD's FindDepthExtents for reversed depth, which moves the farthest only where it finds a
-// nearer depth.
 DepthExtents FindDepthExtents(int2 iPxPos) {
     const int2 iSampleOffsets[9] = {int2(+0, +0), int2(+1, +0), int2(+0, +1),
                                     int2(+0, -1), int2(-1, +0), int2(-1, +1),
@@ -83,11 +79,9 @@ struct Prepared {
 Prepared fs_main(float4 position : SV_Position) {
     int2 iPxPos = int2(position.xy);
     DepthExtents depthExtents = FindDepthExtents(iPxPos);
-    // FFX_FSR3UPSCALER_OPTION_LOW_RESOLUTION_MOTION_VECTORS: the motion vector at the nearest.
     float2 fDilatedMotionVector = LoadInputMotionVector(depthExtents.fNearestCoord);
     float fFarthestDepthInMeters =
         min(GetViewSpaceDepthInMeters(depthExtents.fFarthest), FSR3UPSCALER_FP16_MAX);
-    // GetCurrentFrameLuma: the world is linear.
     float3 fRgb = max(float3(0.0, 0.0, 0.0), LoadInputColor(iPxPos));
     Prepared result;
     result.dilated_depth = float4(depthExtents.fNearest, 0.0, 0.0, 0.0);

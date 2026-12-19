@@ -1,5 +1,3 @@
-// hair.get: a Hair3D's or Hair2D's groom as it grew and where its guides are now
-// (slash/world/hair.hpp, slash/scene3d/hair.hpp).
 #include "slash/scene3d/hair.hpp"
 
 #include "procedural.hpp"
@@ -40,7 +38,6 @@ real_t distance(Vec3 a, Vec3 b) {
     return std::sqrt((d.x * d.x) + (d.y * d.y) + (d.z * d.z));
 }
 
-// What hair.get says of guides (points each) against where the groom puts them (targets).
 void describe_guides(json::Value& out, const std::vector<Vec3>& guides,
                      const std::vector<Vec3>& targets, std::size_t points, bool flat,
                      bool every_point) {
@@ -55,7 +52,6 @@ void describe_guides(json::Value& out, const std::vector<Vec3>& guides,
     }
     out["bounds"]["min"] = point_of(low, flat);
     out["bounds"]["max"] = point_of(high, flat);
-    // How far each tip is from its groomed place: the wind, gravity and motion in it.
     real_t moved = 0.0F;
     real_t sum = 0.0F;
     json::Array tips;
@@ -179,7 +175,7 @@ Reply hair_get(Session& session, const json::Value& params) {
     return param_error(code::kInvalidArgument, "/entity", quoted(id) + " has no Hair3D or Hair2D");
 }
 
-} // namespace
+}
 
 void register_hair_commands(Registry& registry) {
     json::Value schema;
@@ -201,4 +197,4 @@ void register_hair_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

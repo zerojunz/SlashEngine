@@ -17,9 +17,6 @@
 #include <utility>
 #include <vector>
 
-// Creatures are built of primitive meshes placed over creature_measures, as characters
-// are, so the same recipe gives the same model, bit for bit, everywhere: the library builds with
-// -ffp-contract=off and angles go through slash::cos_sin.
 namespace slash::scene3d {
 namespace {
 
@@ -28,7 +25,6 @@ using world::CreatureMeasures;
 using world::CreatureRecipe;
 using namespace rig; // NOLINT(google-build-using-namespace)
 
-// A cone radius wide at its base, length long along +y from its base.
 MeshData cone() {
     world::CylinderGeometry cylinder;
     cylinder.top_radius = 0.0F;
@@ -51,7 +47,6 @@ Quat compose(Quat a, Quat b) {
             (a.w * b.w) - (a.x * b.x) - (a.y * b.y) - (a.z * b.z)};
 }
 
-// The shapes of a creature over its skeleton, each moved by its bone.
 struct Shaper {
     const CreatureRecipe& recipe;
     const CreatureMeasures& m;
@@ -73,12 +68,10 @@ struct Shaper {
         return std::ranges::any_of(bones, [&](const CreatureBone& b) { return b.name == name; });
     }
 
-    // An ellipsoid of radii r about at.
     void blob(Vec3 r, Vec3 at, int material, std::string_view bone) const {
         out.add(unit_sphere(), placed(r, at), material, joint(bone));
     }
 
-    // A rounded bar radius wide from a to b.
     void bar(Vec3 a, Vec3 b, float radius, int material, std::string_view bone) const {
         const real_t l = length(b - a);
         if (l <= 0.0F) {
@@ -88,7 +81,6 @@ struct Shaper {
                 placed(facing(b - a), {1.0F, 1.0F, 1.0F}, lerp(a, b, 0.5F)), material, joint(bone));
     }
 
-    // A cone radius wide at base, reaching to tip.
     void spike(Vec3 base, Vec3 tip, real_t radius, int material, std::string_view bone) const {
         const real_t l = length(tip - base);
         if (l <= 0.0F) {
@@ -98,7 +90,6 @@ struct Shaper {
                 material, joint(bone));
     }
 
-    // The pattern's marks over a body ellipsoid of radii r about center.
     void pattern(Vec3 r, Vec3 center, int material, std::string_view bone) const {
         const std::string& kind = recipe.look.pattern;
         if (kind == "stripes") {
@@ -218,7 +209,6 @@ void build_quadruped(const Shaper& s, const Materials& mat) {
     }
 }
 
-// Wings at rest are spread along x; animations fold them back along the body.
 void build_wings(const Shaper& s, int material, real_t thick, real_t chord) {
     for (const char* wing : {"wing_near", "wing_far"}) {
         if (!s.has(wing)) {
@@ -334,7 +324,6 @@ void build_insect(const Shaper& s, const Materials& mat) {
     }
 }
 
-// A recipe's animations as node tracks: each bone's turn, a key every eighth of a cycle.
 void add_animations(const CreatureRecipe& recipe, const std::vector<CreatureBone>& bones,
                     Model& model) {
     constexpr int kKeys = 8;
@@ -381,7 +370,7 @@ void add_animations(const CreatureRecipe& recipe, const std::vector<CreatureBone
     }
 }
 
-} // namespace
+}
 
 Model build_creature(const CreatureRecipe& recipe) {
     const CreatureMeasures m = world::creature_measures(recipe);
@@ -402,7 +391,6 @@ Model build_creature(const CreatureRecipe& recipe) {
         out.model.nodes.push_back(std::move(node));
     }
     out.model.skins.push_back(std::move(skin));
-    // Attachment points: a rider's seat and what it carries in its mouth.
     const auto point = [&](std::string name, std::size_t bone, Vec3 at) {
         ModelNode node;
         node.name = std::move(name);
@@ -491,10 +479,8 @@ void tune_creature_clips(const world::World& world, entt::entity entity,
     auto library = world::load_creature(world, creature->recipe);
     auto tuned = world::load_creature(world, creature->recipe, creature->motion);
     if (!library || !tuned) {
-        return; // the fauna system warns about it
+        return;
     }
-    // Models built for tuned recipes, the newest last: a recipe that changes, or a patch, makes
-    // a new one, and the oldest goes past kMaxTunedModels.
     constexpr std::size_t kMaxTunedModels = 32;
     static std::mutex mutex;
     static std::vector<
@@ -529,4 +515,4 @@ void tune_creature_clips(const world::World& world, entt::entity entity,
     }
 }
 
-} // namespace slash::scene3d
+}

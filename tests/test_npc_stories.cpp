@@ -1,7 +1,3 @@
-// NPCs with stories of their own: brains that extend a shared one, daily schedules and routes,
-// .quest.json questlines, .dialogue.json conversations, story facts NPCs share with them, the
-// check that every quest finishes and every line is reached, and the quest.* and dialogue.*
-// commands.
 
 #include "slash/asset/assets.hpp"
 #include "slash/command/builtin.hpp"
@@ -75,7 +71,6 @@ struct MemoryFiles {
 
 using Names = std::vector<std::string>;
 
-// A world with the npc systems over files in memory, and the story events it emits.
 struct Scene {
     MemoryFiles files;
     std::unique_ptr<asset::Assets> assets;
@@ -111,7 +106,6 @@ struct Scene {
         }
     }
 
-    // The story events seen, as "kind detail".
     Names story() const {
         Names out;
         for (const world::Event& event : events) {
@@ -149,7 +143,6 @@ bool near(slash::Vec3 a, slash::Vec3 b, double within = 0.6) {
     return std::sqrt(static_cast<double>((d.x * d.x) + (d.y * d.y) + (d.z * d.z))) <= within;
 }
 
-// A village's shared brain, and a guard's that extends it.
 constexpr std::string_view kVillager = R"({"format": 1,
     "facts": {"tired": false, "fed": false},
     "goals": [{"name": "rest", "priority": 1, "when": {"tired": true}, "want": {"tired": false}},
@@ -166,7 +159,6 @@ constexpr std::string_view kGuard = R"({"format": 1, "extends": "villager.npc.js
     "actions": [{"name": "beg", "remove": true},
                 {"name": "look", "effects": {"alert": true}}]})";
 
-// A watchman who walks his round from 8 to 20 o'clock and goes to bed after.
 constexpr std::string_view kWatchman = R"({"format": 1,
     "facts": {"hour": 0, "patrolled": false},
     "routes": {"round": {"points": [[10, 0], [10, 10]], "closed": true}},
@@ -176,11 +168,9 @@ constexpr std::string_view kWatchman = R"({"format": 1,
                  "do": {"follow_route": "round"}},
                 {"name": "go_to_bed", "effects": {"patrolled": false}, "do": {"go_to": "bed"}}]})";
 
-// The same watchman in a 3D town: his round in meters on the ground.
 constexpr std::string_view kWatchman3D = R"({"format": 1, "extends": "watchman.npc.json",
     "routes": {"round": {"points": [[4, 0, 0], [4, 0, 4]], "closed": true}}})";
 
-// A lost lamb: found and returned for a reward, or kept by a thief; it fails if the wolf eats it.
 constexpr std::string_view kLamb = R"({"format": 1, "title": "The lost lamb",
     "start_when": {"met_mira": true},
     "stages": [
@@ -213,7 +203,7 @@ constexpr std::string_view kMira = R"({"format": 1,
 constexpr std::string_view kMiraBrain = R"({"format": 1, "facts": {"hopeful": false},
     "goals": [], "actions": []})";
 
-} // namespace
+}
 
 TEST_CASE("a brain extends a shared one: traits, goals and actions by name") {
     MemoryFiles files;
@@ -227,22 +217,19 @@ TEST_CASE("a brain extends a shared one: traits, goals and actions by name") {
     REQUIRE(brain.value().goals.size() == 3);
     CHECK(brain.value().goals[0].name == "rest");
     CHECK(brain.value().goals[0].priority == 5.0F);
-    CHECK(brain.value().goals[0].want.size() == 1); // kept from the shared brain
+    CHECK(brain.value().goals[0].want.size() == 1);
     CHECK(brain.value().priorities == std::vector<std::size_t>{0, 2, 1});
     Names actions;
     for (const npc::Action& action : brain.value().actions) {
         actions.push_back(action.name);
     }
     CHECK(actions == Names{"sleep", "eat", "look"});
-    // A guard watches before eating; a villager just eats.
     CHECK(npc::choose(brain.value(), brain.value().defaults).goal->name == "watch");
 
-    // Without the files it reads, extends can't be checked.
     const auto unread = npc::validate_brain(parse(kGuard));
     REQUIRE(unread.size() == 1);
     CHECK(unread[0].path == "/extends");
 
-    // No action changes a trait, and a brain can't extend itself.
     const auto trait = npc::validate_brain(parse(R"({"format": 1, "extends": "villager.npc.json",
         "traits": {"brave": 1}, "actions": [{"name": "fear", "effects": {"brave": 0}}]})"),
                                            files.reader());
@@ -256,7 +243,6 @@ TEST_CASE("a brain extends a shared one: traits, goals and actions by name") {
     REQUIRE(loop.size() == 1);
     CHECK(loop[0].message == "\"b.npc.json\" extends itself");
 
-    // A follow_route names a route the brain has; "remove" is only for brains that extend.
     const auto lost = npc::validate_brain(parse(R"({"format": 1, "facts": {},
         "goals": [{"name": "g", "want": {}, "remove": true}],
         "actions": [{"name": "a", "do": {"follow_route": "loop"}}]})"));
@@ -268,20 +254,18 @@ TEST_CASE("a brain extends a shared one: traits, goals and actions by name") {
 TEST_CASE("NPCs keep daily schedules on the npc clock and walk their routes, in 2D and 3D") {
     Scene scene({{"watchman.npc.json", std::string(kWatchman)},
                  {"watchman_3d.npc.json", std::string(kWatchman3D)}},
-                {.day_seconds = 24.0, .start_hour = 6.0}); // an hour a second
+                {.day_seconds = 24.0, .start_hour = 6.0});
     const entt::entity guard = scene.create("guard", R"({"Transform2D": {},
         "NpcAgent": {"brain": "watchman.npc.json", "speed": 20}})");
     const entt::entity guard3d = scene.create("guard3d", R"({"Transform3D": {},
         "NpcAgent": {"brain": "watchman_3d.npc.json", "speed": 8, "arrive_distance": 0.1}})");
     scene.create("bed", R"({"Transform2D": {"position": [0, -5]}})");
 
-    // Before 8 o'clock neither goal applies.
     scene.run(1.5);
     CHECK(npc::clock(scene.world).hour == 7);
     CHECK(scene.world.ecs().get<world::NpcAgent>(guard).goal.empty());
     CHECK(near(place_of(scene, guard), {0.0F, 0.0F, 0.0F}));
 
-    // At 8 the round starts: out to its first point, then the second, then home.
     scene.run(0.5 + 0.5);
     CHECK(scene.world.ecs().get<world::NpcAgent>(guard).goal == "patrol");
     CHECK(near(place_of(scene, guard), {10.0F, 0.0F, 0.0F}, 1.0));
@@ -289,16 +273,14 @@ TEST_CASE("NPCs keep daily schedules on the npc clock and walk their routes, in 
     scene.run(0.5);
     CHECK(near(place_of(scene, guard), {10.0F, 10.0F, 0.0F}, 1.0));
     CHECK(near(place_of(scene, guard3d), {4.0F, 0.0F, 4.0F}, 0.2));
-    // A closed round ends where it began.
     scene.run(1.0);
     CHECK(near(place_of(scene, guard), {10.0F, 0.0F, 0.0F}, 1.0));
     CHECK(near(place_of(scene, guard3d), {4.0F, 0.0F, 0.0F}, 0.2));
     const auto& agent = scene.world.ecs().get<world::NpcAgent>(guard);
     CHECK(agent.facts.at("patrolled") == 1);
     CHECK(agent.waypoint == 0);
-    CHECK_FALSE(agent.facts.contains("hour")); // the clock's, not the agent's
+    CHECK_FALSE(agent.facts.contains("hour"));
 
-    // At 20 o'clock he goes to bed, and the next morning walks his round again.
     scene.run(10.5);
     CHECK(npc::clock(scene.world).hour == 20);
     scene.run(1.0);
@@ -314,14 +296,12 @@ TEST_CASE("quests move through their stages as the story's facts change") {
     Scene scene({{"lamb.quest.json", std::string(kLamb)}});
     const entt::entity player =
         scene.create("player", R"({"QuestLog": {"quests": {"lamb.quest.json": {}}}})");
-    // It waits for its start_when.
     scene.run(kTick);
     CHECK(scene.log(player).quests.at("lamb.quest.json").state == "waiting");
     npc::set_story_fact(scene.world, player, "met_mira", 1);
     CHECK(scene.log(player).quests.at("lamb.quest.json").stage == "find");
     npc::set_story_fact(scene.world, player, "wolf_seen", 1);
     CHECK(scene.log(player).quests.at("lamb.quest.json").done == Names{"wolf"});
-    // The optional objective alone doesn't move it on; the lamb found does, and no thief kept it.
     npc::set_story_fact(scene.world, player, "lamb_found", 1);
     CHECK(scene.log(player).quests.at("lamb.quest.json").stage == "return");
     npc::set_story_fact(scene.world, player, "lamb_returned", 1);
@@ -342,7 +322,6 @@ TEST_CASE("quests move through their stages as the story's facts change") {
     CHECK(views.value()[0].journal ==
           Names{"Mira's lamb ran off into the hills.", "I found the lamb.", "Mira was overjoyed."});
 
-    // Another player keeps the lamb, and a third loses it to the wolf.
     const entt::entity thief = scene.create("thief", "{}");
     REQUIRE(npc::start_quest(scene.world, thief, "lamb.quest.json").ok());
     npc::set_story_fact(scene.world, thief, "kept_lamb", 1);
@@ -371,21 +350,20 @@ TEST_CASE("conversations go by choices that read and change the story and the NP
     CHECK(line.value().line == "hello");
     CHECK(line.value().speaker == "Mira");
     CHECK(line.value().entity == "mira");
-    CHECK(line.value().choices == Names{"I'll look for it.", "No."}); // the lamb isn't found
-    CHECK_FALSE(npc::advance_dialogue(scene.world, player).ok());     // a choice is needed
-    CHECK_FALSE(npc::advance_dialogue(scene.world, player, 2).ok());  // two are shown
+    CHECK(line.value().choices == Names{"I'll look for it.", "No."});
+    CHECK_FALSE(npc::advance_dialogue(scene.world, player).ok());
+    CHECK_FALSE(npc::advance_dialogue(scene.world, player, 2).ok());
 
     REQUIRE(npc::advance_dialogue(scene.world, player, 0).ok());
     CHECK(npc::current_line(scene.world, player).value().line == "thanks");
     CHECK(npc::story_fact(scene.world, player, "met_mira") == 1);
     CHECK(scene.log(player).quests.at("lamb.quest.json").stage == "find");
-    CHECK(npc::facts_of(scene.world, mira) == std::vector<int>{1});  // hopeful
-    CHECK_FALSE(npc::advance_dialogue(scene.world, player, 0).ok()); // no choices here
+    CHECK(npc::facts_of(scene.world, mira) == std::vector<int>{1});
+    CHECK_FALSE(npc::advance_dialogue(scene.world, player, 0).ok());
     REQUIRE(npc::advance_dialogue(scene.world, player).ok());
     CHECK_FALSE(npc::current_line(scene.world, player).value().talking);
     CHECK(scene.world.ecs().get<world::Conversation>(player).dialogue.empty());
 
-    // With the lamb found, the conversation starts at its other branch and ends the quest.
     npc::set_story_fact(scene.world, player, "lamb_found", 1);
     REQUIRE(npc::start_dialogue(scene.world, player, mira, "mira.dialogue.json").ok());
     CHECK(npc::current_line(scene.world, player).value().line == "found");
@@ -420,19 +398,18 @@ TEST_CASE("NPCs read and change the story's facts") {
     CHECK(npc::story_log(scene.world, smith) == player);
     scene.run(0.5);
     CHECK(scene.world.ecs().get<world::NpcAgent>(smith).goal.empty());
-    CHECK(npc::set_fact(scene.world, smith, "story.sword_ordered", 1)); // through the log
+    CHECK(npc::set_fact(scene.world, smith, "story.sword_ordered", 1));
     CHECK(scene.log(player).quests.at("sword.quest.json").stage == "wait");
     scene.run(1.5);
     CHECK(scene.log(player).quests.at("sword.quest.json").state == "succeeded");
     CHECK(npc::story_fact(scene.world, player, "swords") == 1);
-    CHECK(scene.world.ecs().get<world::NpcAgent>(smith).facts.empty()); // kept in the log
+    CHECK(scene.world.ecs().get<world::NpcAgent>(smith).facts.empty());
 }
 
 TEST_CASE("check_story finds quests that can't finish and lines nothing reaches") {
     npc::StoryFiles files;
     files.quests["lamb.quest.json"] = parse(kLamb);
     files.dialogues["mira.dialogue.json"] = parse(kMira);
-    // Nothing sets lamb_found, so the lamb is never found and the quest stops at its first stage.
     const auto stuck = npc::check_story(files);
     const auto has = [&](const std::vector<npc::StoryProblem>& problems, std::string_view file,
                          std::string_view path, std::string_view start) {
@@ -450,7 +427,6 @@ TEST_CASE("check_story finds quests that can't finish and lines nothing reaches"
     CHECK(has(stuck, "mira.dialogue.json", "/lines/hello/choices/1/when/lamb_found",
               "this choice's when never holds"));
 
-    // Game code finds lambs, spots wolves and keeps or loses them: everything can happen.
     json::Value lamb = parse(kLamb);
     lamb["external"] = json::Array{"lamb_found", "wolf_seen", "kept_lamb", "lamb_eaten"};
     files.quests["lamb.quest.json"] = std::move(lamb);
@@ -458,7 +434,6 @@ TEST_CASE("check_story finds quests that can't finish and lines nothing reaches"
         FAIL_CHECK(problem.file << problem.path << ": " << problem.message);
     }
 
-    // A line nothing leads to, and a quest that isn't there.
     json::Value mira = parse(kMira);
     mira["lines"]["lost"] = parse(R"({"text": "...", "start_quest": "missing.quest.json"})");
     files.dialogues["mira.dialogue.json"] = std::move(mira);
@@ -468,7 +443,6 @@ TEST_CASE("check_story finds quests that can't finish and lines nothing reaches"
     CHECK(has(found, "mira.dialogue.json", "/lines/lost/start_quest",
               "no quest file \"missing.quest.json\""));
 
-    // Files are checked against their schemas first.
     const auto bad = npc::validate_quest(parse(R"({"format": 1, "title": "t",
         "stages": [{"id": "a", "next": "b"}, {"id": "a", "end": "success",
                     "objectives": [], "rewards": {"x": "*2"}}]})"));
@@ -529,10 +503,8 @@ TEST_CASE("quest and dialogue commands drive a story through a session") {
             R"({"facts":{"lamb_found":1,"met_mira":1},"quests":[{"journal":["Mira's lamb ran off into the hills.","I found the lamb."],"objectives":[{"done":false,"id":"give","text":"Bring it to Mira"}],"quest":"lamb.quest.json","stage":"return","state":"active","title":"The lost lamb"}]})");
         CHECK(ok("quest.state", R"({"id": "player"})")
                   .starts_with(R"({"facts":{"lamb_found":1,"met_mira":1},"quests":[{"journal")"));
-        // Undo takes the facts back.
         ok("undo", "{}");
         CHECK(npc::story_fact(session.world(), session.world().find("player"), "lamb_found") == 0);
-        // Nothing sets lamb_found but this command, so the project's check says so.
         const std::string checked = ok("quest.check", "{}");
         CHECK(checked.find("objective \\\"search\\\" never holds") != std::string::npos);
         command::Reply bad = session.call("quest.start", parse(R"({"id": "player",

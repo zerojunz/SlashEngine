@@ -70,7 +70,6 @@ void for_each(std::size_t count, jobs::Pool* pool, const std::function<void(std:
     }
 }
 
-// The six directions light is split over (aniso_dir in the shaders).
 constexpr std::array<Float3, 6> kAnisoDir{{{1.0F, 0.0F, 0.0F},
                                            {0.0F, 1.0F, 0.0F},
                                            {0.0F, 0.0F, 1.0F},
@@ -78,7 +77,6 @@ constexpr std::array<Float3, 6> kAnisoDir{{{1.0F, 0.0F, 0.0F},
                                            {0.0F, -1.0F, 0.0F},
                                            {0.0F, 0.0F, -1.0F}}};
 
-// A cell's 26 neighbors in the order sdfgi_preprocess.glsl's MODE_STORE numbers them.
 constexpr std::array<std::array<int, 3>, 26> neighbor_offsets() {
     std::array<std::array<int, 3>, 26> out{};
     std::size_t n = 0;
@@ -107,8 +105,6 @@ struct Grid {
     }
 };
 
-// A texture of a cascade's cells sampled linearly at a point in cells (texel centers at half
-// cells), clamped to its edges, as a linear sampler reads 3D textures.
 template <typename Texel, typename Read>
 auto sample3(const Grid& grid, const Float3& p, const Read& read) {
     const auto max = static_cast<float>(grid.size - 1);
@@ -140,15 +136,12 @@ auto sample3(const Grid& grid, const Float3& p, const Read& read) {
     return sum;
 }
 
-// The distance field's value at a point in cells: texture(...).r * 255.0.
 float sdf_at(const Grid& grid, const SdfgiCascade& cascade, const Float3& p) {
     return sample3<std::array<float, 1>>(grid, p, [&](std::size_t i) {
         return std::array<float, 1>{static_cast<float>(sdfgi_sdf(cascade, i))};
     })[0];
 }
 
-// A cell's light (decoded) and its shares over the six aniso directions (0 to 1, in steps of
-// 1/255), as the light pass stored them.
 Float3 cell_light(const SdfgiCascade& cascade, std::size_t cell) {
     return sdfgi_rgbe_decode(cascade.light[cell]);
 }
@@ -164,8 +157,6 @@ std::array<float, 6> cell_aniso(const SdfgiCascade& cascade, std::size_t cell) {
     return out;
 }
 
-// A 2D image (x fastest) sampled linearly at a point in texels (centers at half texels),
-// clamped to its edges.
 Float3 sample2(const std::vector<std::uint32_t>& image, std::uint32_t width, std::uint32_t height,
                float x, float y) {
     const float tx = std::clamp(x - 0.5F, 0.0F, static_cast<float>(width - 1));
@@ -187,7 +178,6 @@ constexpr std::uint32_t kProbeImageWidth = kOctBorder * kSdfgiProbeAxis * kSdfgi
 constexpr std::uint32_t kProbeImageHeight = kOctBorder * kSdfgiProbeAxis;
 constexpr std::uint32_t kProbes = kSdfgiProbeAxis * kSdfgiProbeAxis * kSdfgiProbeAxis;
 
-// The octahedron encoding (to 0 to 1) and its inverse.
 std::array<float, 2> octahedron_encode(Float3 n) {
     n = scale(n, 1.0F / (std::abs(n[0]) + std::abs(n[1]) + std::abs(n[2])));
     std::array<float, 2> xy{n[0], n[1]};
@@ -206,7 +196,6 @@ Float3 octahedron_decode(std::array<float, 2> f) {
     return normalize(n);
 }
 
-// The 16 spherical harmonics' basis along a direction.
 std::array<float, kSdfgiShSize> sh_basis(const Float3& d) {
     const Float3 d2 = mul(d, d);
     return {0.282095F,
@@ -227,7 +216,6 @@ std::array<float, kSdfgiShSize> sh_basis(const Float3& d) {
             0.590043F * d[0] * (d2[0] - (3.0F * d2[1]))};
 }
 
-// The hash3 and hashf3 hashes, with the engine's sine.
 std::array<std::uint32_t, 3> hash3(std::array<std::uint32_t, 3> x) {
     for (std::uint32_t& v : x) {
         v = ((v >> 16U) ^ v) * 0x45d9f3bU;
@@ -241,7 +229,6 @@ float hashf3(const Float3& co) {
     return s - std::floor(s);
 }
 
-// Points of a Vogel spiral on a hemisphere.
 Float3 vogel_hemisphere(std::uint32_t index, std::uint32_t count, float offset) {
     const float golden = kPi * (3.0F - std::sqrt(5.0F));
     const float r =
@@ -252,8 +239,6 @@ Float3 vogel_hemisphere(std::uint32_t index, std::uint32_t count, float offset) 
     return {yl.y * cs.x, yl.y * cs.y, yl.x * ((index & 1U) != 0U ? 1.0F : -1.0F)};
 }
 
-// The quantization the textures put light through: 8 bits for the aniso shares and the albedo,
-// rounded as a GPU's floor(v * 255 + 0.5).
 std::uint32_t sdfgi_share(float v) {
     return static_cast<std::uint32_t>(std::floor((std::clamp(v, 0.0F, 1.0F) * 255.0F) + 0.5F));
 }
@@ -262,8 +247,6 @@ std::uint32_t probe_cells(std::uint32_t size) {
     return size / kSdfgiProbeDivisor;
 }
 
-// Which of the occlusion's eight parities a cascade's probe is: its world place's
-// (probe_world_offset + the probe) parity in x, y and z.
 std::uint32_t probe_parity(const SdfgiCascade& cascade, std::uint32_t size,
                            const std::array<std::int32_t, 3>& probe) {
     const auto occ = static_cast<std::int32_t>(probe_cells(size));
@@ -275,15 +258,8 @@ std::uint32_t probe_parity(const SdfgiCascade& cascade, std::uint32_t size,
     return parity;
 }
 
-// --- Voxelizing (render_region, _render_sdfgi) -------------------------------------------------
-
-// How far a cell's box stops short of the next cell, so a triangle on the face between two cells
-// (a floor at a whole number of cells) fills only the cell above it, as the GPU's rasterizer
-// gives a pixel's edge to one side.
 constexpr float kCellEdge = 1.0F / 1024.0F;
 
-// Whether a triangle (in cells, relative to a cell's box's center) overlaps the cell (a box of
-// half size 0.5 less half of kCellEdge), by the separating axis test (Akenine-Möller).
 bool triangle_overlaps_cell(const std::array<Float3, 3>& v) {
     constexpr float h = 0.5F - (kCellEdge * 0.5F);
     const std::array<Float3, 3> e{sub(v[1], v[0]), sub(v[2], v[1]), sub(v[0], v[2])};
@@ -319,8 +295,6 @@ bool triangle_overlaps_cell(const std::array<Float3, 3>& v) {
     return true;
 }
 
-// The point of a triangle nearest p, as the second and third corners' shares (Ericson's
-// ClosestPtPointTriangle).
 std::array<float, 2> nearest_on_triangle(const Float3& p, const Float3& a, const Float3& b,
                                          const Float3& c) {
     const Float3 ab = sub(b, a);
@@ -360,9 +334,6 @@ std::array<float, 2> nearest_on_triangle(const Float3& p, const Float3& a, const
     return {vb * denom, vc * denom};
 }
 
-// What the triangles touching a cell sum to while a cascade is voxelized, in fixed point so the
-// sums are the same in any order (the GPU adds them with atomics): albedo in 255ths, emission in
-// 256ths (up to 256 a triangle), how many triangles and the sides they face.
 struct CellSum {
     std::array<std::uint32_t, 3> albedo{};
     std::array<std::uint32_t, 3> emission{};
@@ -377,8 +348,6 @@ std::uint32_t fixed_emission(float v) {
         std::floor((std::clamp(v, 0.0F, kMostEmission) * kEmissionUnit) + 0.5F));
 }
 
-// A solid cell's word and emission from its sums: the albedo's average as 5 bits a channel (an R16
-// texture), rounded exactly, and the emission's to 256ths.
 std::array<std::uint32_t, 2> solid_cell(const CellSum& sum) {
     std::uint32_t word = kSdfgiSolid | (sum.facing << kSdfgiFacingShift);
     Float3 emission{};
@@ -392,12 +361,8 @@ std::array<std::uint32_t, 2> solid_cell(const CellSum& sum) {
     return {word, sdfgi_rgbe_encode(emission)};
 }
 
-// Squared distances at least this far count as far as any: the field stops at 255 cells.
 constexpr std::int32_t kFar = 65536;
 
-// One 1D pass of Felzenszwalb and Huttenlocher's squared distance transform over n values, in
-// whole numbers (the parabolas' crossings as fractions), so the GPU's makes the same: values of
-// kFar or more count as no solid cell, and so do results.
 void distance_pass(std::span<std::int32_t> f, std::vector<std::int32_t>& out,
                    std::vector<std::int32_t>& v, std::vector<std::int32_t>& z_num,
                    std::vector<std::int32_t>& z_den) {
@@ -414,7 +379,6 @@ void distance_pass(std::span<std::int32_t> f, std::vector<std::int32_t>& out,
             const std::int32_t p = v[at(k)];
             num = (f[at(q)] + (q * q)) - (f[at(p)] + (p * p));
             den = 2 * (q - p);
-            // The crossing with the last parabola is at or before the one before it: drop it.
             if (k > 0 && num * z_den[at(k)] <= z_num[at(k)] * den) {
                 --k;
                 continue;
@@ -440,8 +404,6 @@ void distance_pass(std::span<std::int32_t> f, std::vector<std::int32_t>& out,
     }
 }
 
-// The squared distance from each cell to the nearest solid one (kFar where none is that near): It
-// is exact, found a line at a time along x, then y, then z.
 std::vector<std::int32_t> squared_distances(const Grid& grid, const SdfgiCascade& cascade,
                                             jobs::Pool* pool) {
     const std::uint32_t n = grid.size;
@@ -476,9 +438,6 @@ std::vector<std::int32_t> squared_distances(const Grid& grid, const SdfgiCascade
     return d;
 }
 
-// The distance field's byte for a squared distance: 1 + its square root, rounded (never a tie,
-// as no whole number's root ends in a half), up to 255. The root is found a bit at a time, as the
-// shader finds it (squared distances are at most kFar, so 9 bits).
 std::uint32_t sdf_byte(std::int32_t d2) {
     const auto value = static_cast<std::uint32_t>(std::max(d2, 0));
     std::uint32_t root = 0;
@@ -486,23 +445,15 @@ std::uint32_t sdf_byte(std::int32_t d2) {
         const std::uint32_t tried = root | (1U << static_cast<std::uint32_t>(b));
         root = tried * tried <= value ? tried : root;
     }
-    // Rounds up past a half: d2 > root^2 + root.
     const std::uint32_t rounded = value > (root * root) + root ? root + 1 : root;
     return std::min(255U, 1 + rounded);
 }
 
-// Makes a cascade's cells and distance field again from the frame's triangles: the cascade's
-// geometry gives albedo, emission and facing, and the preprocess passes make its distance field and
-// solid cell list from them. It averages what each triangle touching a cell has at the point
-// nearest the cell's center, sampled as a ray meeting it would. With scrolled, the cascade moved by
-// that many cells since its cells were made: the cells it still holds keep theirs, moved, and only
-// those that came in are made.
 void voxelize(SdfgiCascade& cascade, std::uint32_t size, float y_mult, const PathScene& paths,
               const PathTextures& textures, jobs::Pool* pool,
               const std::optional<std::array<std::int32_t, 3>>& scrolled = std::nullopt) {
     const Grid grid{size};
     const auto whole = static_cast<std::int64_t>(size);
-    // Whether the cell at (x, y, z) was in the cascade before it moved, and so keeps its own.
     const bool scrolling = scrolled.has_value() && cascade.cells.size() == grid.cells() * 2;
     const auto kept = [&](std::int64_t x, std::int64_t y, std::int64_t z) {
         if (!scrolling) {
@@ -515,7 +466,6 @@ void voxelize(SdfgiCascade& cascade, std::uint32_t size, float y_mult, const Pat
     };
     const Float3 offset = sdfgi_offset(cascade, size);
     const float to_cell = 1.0F / cascade.cell_size;
-    // Each triangle's corners in cells, and the z slices it reaches.
     struct Placed {
         std::array<Float3, 3> corners{};
         std::array<std::int32_t, 3> lo{0, 0, 0};
@@ -553,7 +503,6 @@ void voxelize(SdfgiCascade& cascade, std::uint32_t size, float y_mult, const Pat
     for_each(size, pool, [&](std::size_t z) {
         for (const std::uint32_t t : slices[z]) {
             const Placed& p = placed[t];
-            // The sides its corners' normals face, whichever way its corners wind.
             const PathTriangle& triangle = paths.triangles[t];
             Float3 normal{};
             for (const std::uint32_t corner : triangle.corners) {
@@ -571,7 +520,6 @@ void voxelize(SdfgiCascade& cascade, std::uint32_t size, float y_mult, const Pat
                     }
                     const Float3 center{static_cast<float>(x) + 0.5F, static_cast<float>(y) + 0.5F,
                                         static_cast<float>(z) + 0.5F};
-                    // The cell's box: from its low corner to kCellEdge short of the next cell.
                     const Float3 box =
                         sub(center, {kCellEdge * 0.5F, kCellEdge * 0.5F, kCellEdge * 0.5F});
                     const std::array<Float3, 3> v{sub(p.corners[0], box), sub(p.corners[1], box),
@@ -599,7 +547,6 @@ void voxelize(SdfgiCascade& cascade, std::uint32_t size, float y_mult, const Pat
             }
         }
     });
-    // The cells: those it still holds moved, the solid ones that came in from their sums.
     std::vector<std::uint32_t> cells(grid.cells() * 2, 0U);
     for_each(size, pool, [&](std::size_t z) {
         const auto iz = static_cast<std::int64_t>(z);
@@ -622,8 +569,6 @@ void voxelize(SdfgiCascade& cascade, std::uint32_t size, float y_mult, const Pat
         }
     });
     cascade.cells = std::move(cells);
-    // The distance field (MODE_STORE): 0 in a solid cell, else 1 + the distance, as 8 bits; the
-    // light and its shares start over.
     const std::vector<std::int32_t> d2 = squared_distances(grid, cascade, pool);
     cascade.field.assign(grid.cells() * 2, 0U);
     for_each(grid.cells(), pool, [&](std::size_t i) {
@@ -631,9 +576,6 @@ void voxelize(SdfgiCascade& cascade, std::uint32_t size, float y_mult, const Pat
             cascade.field[(i * 2) + 1] = sdf_byte(d2[i]) << 16U;
         }
     });
-    // The empty cells next to solid ones take the light of the nearest (the jump flood's
-    // positions pointing at a solid cell, which MODE_STORE turns into neighbor bits): the
-    // first nearest in MODE_STORE's order.
     for_each(grid.cells(), pool, [&](std::size_t i) {
         if (sdfgi_solid(cascade, i) || d2[i] > 3) {
             return;
@@ -664,9 +606,7 @@ void voxelize(SdfgiCascade& cascade, std::uint32_t size, float y_mult, const Pat
     cascade.light.assign(grid.cells(), 0U);
 }
 
-// --- Light (update_light, sdfgi_direct_light.glsl's MODE_PROCESS_DYNAMIC) -----------------------
-
-} // namespace
+}
 
 std::vector<SdfgiLight> sdfgi_lights(const Scene3D& scene, float y_mult) {
     std::vector<SdfgiLight> out;
@@ -720,10 +660,6 @@ struct Cascades {
     }
 };
 
-// A ray through the cascades' distance fields from cascade first on, as the direct light and
-// integrate passes march them: where it met something (in cells of that cascade) and in which
-// cascade, or nothing. With limit, it gives up past that distance in the world (lights); least
-// is how near a distance counts as meeting; occlusion gets the least distance it passed.
 struct March {
     bool hit = false;
     std::size_t cascade = 0;
@@ -767,7 +703,6 @@ March march(const Cascades& cs, std::size_t first, Float3 ray_pos, const Float3&
     return {};
 }
 
-// Where a probe's octahedral map starts in the probe image, border included.
 std::array<std::int32_t, 2> probe_map_origin(const std::array<std::int32_t, 3>& probe) {
     return {((probe[0] + (probe[2] * static_cast<std::int32_t>(kSdfgiProbeAxis))) *
              static_cast<std::int32_t>(kOctBorder)) +
@@ -775,15 +710,12 @@ std::array<std::int32_t, 2> probe_map_origin(const std::array<std::int32_t, 3>& 
             (probe[1] * static_cast<std::int32_t>(kOctBorder)) + 1};
 }
 
-// The probe at a flat index, the inverse of probe_index.
 std::array<std::int32_t, 3> probe_coords(std::size_t p) {
     return {static_cast<std::int32_t>(p % kSdfgiProbeAxis),
             static_cast<std::int32_t>((p / kSdfgiProbeAxis) % kSdfgiProbeAxis),
             static_cast<std::int32_t>(p / (std::size_t{kSdfgiProbeAxis} * kSdfgiProbeAxis))};
 }
 
-// The probes' irradiance at a point of a cascade's cells along a direction, as the bounce
-// feedback reads lightprobe_texture: probe_base the probe below it, offset which of the 8 around.
 Float3 probe_texel(const std::vector<std::uint32_t>& image,
                    const std::array<std::int32_t, 3>& probe, const Float3& n) {
     const std::array<float, 2> oct = octahedron_encode(n);
@@ -799,8 +731,6 @@ void light_cells(SdfgiState& state, std::size_t index, const SdfgiCascadePlan& p
     const std::uint32_t size = state.settings.cascade_size;
     const Cascades cs(state, size);
     const float feedback_amount = state.settings.bounce_feedback;
-    // A partial update lights every increment-th cell by its index, the same cells on a GPU,
-    // where solid cells come in no order.
     const std::uint32_t increment = plan.light_increment;
     const std::uint32_t process_offset = plan.light_offset;
     const Float3 offset = cs.offsets[index];
@@ -809,8 +739,6 @@ void light_cells(SdfgiState& state, std::size_t index, const SdfgiCascadePlan& p
     const auto lit = [&](std::size_t c) {
         return sdfgi_solid(cascade, c) && (c % increment) == process_offset;
     };
-    // The shares of aniso 4 and 5, put in the field's second words once the marches through the
-    // distance fields beside them are done.
     std::vector<std::uint16_t> upper(cs.grid.cells(), 0U);
     for_each(size, pool, [&](std::size_t z) {
         for (std::size_t yx = 0; yx < std::size_t{size} * size; ++yx) {
@@ -830,7 +758,6 @@ void light_cells(SdfgiState& state, std::size_t index, const SdfgiCascadePlan& p
                                      static_cast<float>(cpos[2]) + 0.5F};
             const Float3 position = add(scale(cell_center, cell_size), offset);
             std::array<Float3, 6> accum{};
-            // Bounce feedback: the probes' light around the cell, toward each side it faces.
             if (feedback_amount > 0.001F) {
                 const Float3 feedback = feedback_amount < 1.0F ? scale(albedo, feedback_amount)
                                                                : lerp(albedo, {1.0F, 1.0F, 1.0F},
@@ -859,8 +786,6 @@ void light_cells(SdfgiState& state, std::size_t index, const SdfgiCascadePlan& p
                         float weight = trilinear[0] * trilinear[1] * trilinear[2] *
                                        std::max(0.0F, dot(kAnisoDir.at(k), probe_dir));
                         if (weight > 0.0F && !cascade.occlusion.empty()) {
-                            // How much the probe sees of the cell next to this one on that side (a
-                            // texel's center, clamped to the cascade as a sampler does).
                             std::array<std::int64_t, 3> next{};
                             for (std::size_t a = 0; a < 3; ++a) {
                                 next.at(a) = std::clamp<std::int64_t>(
@@ -886,8 +811,6 @@ void light_cells(SdfgiState& state, std::size_t index, const SdfgiCascadePlan& p
                     }
                 }
             }
-            // What the cell gives off (its static light, made from emission), shared evenly over
-            // the sides it faces.
             {
                 std::uint32_t sides = 0;
                 for (std::size_t k = 0; k < 6; ++k) {
@@ -902,7 +825,6 @@ void light_cells(SdfgiState& state, std::size_t index, const SdfgiCascadePlan& p
                     }
                 }
             }
-            // Each light, traced through the distance fields.
             for (const SdfgiLight& light : lights) {
                 float attenuation = 1.0F;
                 Float3 direction{};
@@ -975,7 +897,6 @@ void light_cells(SdfgiState& state, std::size_t index, const SdfgiCascadePlan& p
             }
         }
     });
-    // The empty cells next to solid ones take the light of the one they name.
     for_each(size, pool, [&](std::size_t z) {
         for (std::size_t yx = 0; yx < std::size_t{size} * size; ++yx) {
             const std::size_t c = (z * size * size) + yx;
@@ -998,9 +919,6 @@ void light_cells(SdfgiState& state, std::size_t index, const SdfgiCascadePlan& p
     });
 }
 
-// --- Probes (update_probes and store_probes, sdfgi_integrate.glsl) ------------------------------
-
-// A history entry's channels as two words of two 16-bit halves, the low half first.
 std::uint32_t pack_history(std::int32_t low, std::int32_t high) {
     return (static_cast<std::uint32_t>(low) & 0xFFFFU) | (static_cast<std::uint32_t>(high) << 16U);
 }
@@ -1020,7 +938,6 @@ std::size_t probe_index(const std::array<std::int32_t, 3>& p) {
            static_cast<std::size_t>(p[0]);
 }
 
-// A probe's offset along its rays' spiral, from its place in the world in probes.
 float probe_offset(const std::array<std::int32_t, 3>& world_offset,
                    const std::array<std::int32_t, 3>& probe) {
     const std::array<std::uint32_t, 3> h3 =
@@ -1095,8 +1012,6 @@ void integrate(SdfgiState& state, const SdfgiFramePlan& plan, const PathScene& p
                     }
                     light = scale(hit_light, share);
                 } else if (settings.read_sky_light) {
-                    // The sky's light, as meshes' ambient light takes it, where the background's
-                    // color or the sky's irradiance would do.
                     light = path_environment(paths, textures, ray_dir);
                 }
                 const std::array<float, kSdfgiShSize> basis = sh_basis(ray_dir);
@@ -1122,7 +1037,6 @@ void integrate(SdfgiState& state, const SdfgiFramePlan& plan, const PathScene& p
                 cascade.history[h + 1] = pack_history(value[2], value[3]);
             }
         });
-        // Store (MODE_STORE): each probe's octahedral irradiance and radiance, with borders.
         for_each(kProbes, pool, [&](std::size_t p) {
             const std::array<std::int32_t, 3> probe = probe_coords(p);
             const auto [ox, oy] = probe_map_origin(probe);
@@ -1159,7 +1073,6 @@ void integrate(SdfgiState& state, const SdfgiFramePlan& plan, const PathScene& p
                     }
                     const std::uint32_t irradiance_texel = sdfgi_rgbe_encode(irradiance);
                     const std::uint32_t radiance_texel = sdfgi_rgbe_encode(radiance);
-                    // The texel, and the border texels it is copied to.
                     std::array<std::array<std::int32_t, 2>, 4> to{};
                     std::size_t count = 1;
                     to[0] = {lx, ly};
@@ -1205,7 +1118,6 @@ void integrate(SdfgiState& state, const SdfgiFramePlan& plan, const PathScene& p
     }
 }
 
-// Makes a cascade's probe data again: cleared.
 void clear_probes(SdfgiCascade& cascade, std::uint32_t history_size) {
     const std::size_t sh_count = std::size_t{kProbes} * kSdfgiShSize;
     cascade.history.assign(sh_count * history_size * 2, 0U);
@@ -1214,9 +1126,6 @@ void clear_probes(SdfgiCascade& cascade, std::uint32_t history_size) {
     cascade.radiance.assign(std::size_t{kProbeImageWidth} * kProbeImageHeight, 0U);
 }
 
-// Moves a cascade's probes' history and averages by a whole number of probes, as
-// sdfgi_integrate.glsl's MODE_SCROLL does when the cascade moves: probes that come in start
-// cleared.
 void scroll_probes(SdfgiCascade& cascade, const std::array<std::int32_t, 3>& probes,
                    std::uint32_t history_size) {
     const std::size_t sh_count = std::size_t{kProbes} * kSdfgiShSize;
@@ -1253,14 +1162,10 @@ void scroll_probes(SdfgiCascade& cascade, const std::array<std::int32_t, 3>& pro
     cascade.average = std::move(average);
 }
 
-} // namespace
-
-// --- Probe occlusion (sdfgi_preprocess.glsl's MODE_OCCLUSION and MODE_STORE) --------------------
+}
 
 void make_sdfgi_occlusion(SdfgiCascade& cascade, std::uint32_t size, jobs::Pool* pool) {
     const Grid grid{size};
-    // The cells between probes. A region is the 2 * occ cells a side around one probe, with the
-    // probe at its local corner (occ, occ, occ).
     const auto occ = static_cast<std::int64_t>(probe_cells(size));
     const std::int64_t span = occ * 2;
     const auto whole = static_cast<std::int64_t>(size);
@@ -1268,15 +1173,12 @@ void make_sdfgi_occlusion(SdfgiCascade& cascade, std::uint32_t size, jobs::Pool*
     if (occ == 0 || cascade.cells.size() != grid.cells() * 2) {
         return;
     }
-    // Which sides each cell's geometry faces (0 for an empty cell or one outside the cascade).
     const auto facing = [&](std::int64_t x, std::int64_t y, std::int64_t z) -> std::uint32_t {
         if (!grid.inside(x, y, z)) {
             return 0U;
         }
         return sdfgi_facing(cascade.cells[grid.index(x, y, z) * 2]);
     };
-    // The occlusion images are R8: every value is 8 bits, kept here as a whole number from 0 to 255
-    // so averages round the same everywhere (half up, as (2s + n) / 2n).
     std::vector<std::uint32_t> values(grid.cells(), 0U);
     const auto average = [](std::uint32_t sum, std::uint32_t count) {
         return count > 0 ? ((2 * sum) + count) / (2 * count) : 0U;
@@ -1284,8 +1186,6 @@ void make_sdfgi_occlusion(SdfgiCascade& cascade, std::uint32_t size, jobs::Pool*
     const std::array<std::int64_t, 3> probe_global{
         cascade.position[0] / occ, cascade.position[1] / occ, cascade.position[2] / occ};
     for (std::uint32_t index = 0; index < 8; ++index) {
-        // The probes of this world parity: every other probe from offset, as gi.cpp dispatches
-        // them (its probe_size + 1 regions, which is kSdfgiProbeDivisor / 2 + 1 at any size).
         std::array<std::int64_t, 3> offset{};
         for (std::size_t a = 0; a < 3; ++a) {
             offset.at(a) = ((index >> a) & 1U) ^ static_cast<std::uint32_t>(probe_global.at(a) & 1);
@@ -1293,7 +1193,6 @@ void make_sdfgi_occlusion(SdfgiCascade& cascade, std::uint32_t size, jobs::Pool*
         constexpr std::int64_t kRegions = (kSdfgiProbeDivisor / 2) + 1;
         const std::array<std::int64_t, 3> groups{kRegions - offset[0], kRegions - offset[1],
                                                  kRegions - offset[2]};
-        // Regions don't overlap and read only their own cells, so they run at once.
         const auto region_count = static_cast<std::size_t>(groups[0] * groups[1] * groups[2]);
         for_each(region_count, pool, [&](std::size_t r) {
             const auto ri = static_cast<std::int64_t>(r);
@@ -1306,7 +1205,6 @@ void make_sdfgi_occlusion(SdfgiCascade& cascade, std::uint32_t size, jobs::Pool*
             const auto in_grid = [&](std::int64_t x, std::int64_t y, std::int64_t z) {
                 return x >= 0 && y >= 0 && z >= 0 && x < whole && y < whole && z < whole;
             };
-            // Local cell to the cascade's value and facing.
             const auto value = [&](const std::array<std::int64_t, 3>& l) -> std::uint32_t& {
                 return values[grid.index(base[0] + l[0], base[1] + l[1], base[2] + l[2])];
             };
@@ -1316,8 +1214,6 @@ void make_sdfgi_occlusion(SdfgiCascade& cascade, std::uint32_t size, jobs::Pool*
             const auto local_in_grid = [&](const std::array<std::int64_t, 3>& l) {
                 return in_grid(base[0] + l[0], base[1] + l[1], base[2] + l[2]);
             };
-            // Flood out from the probe, a Manhattan distance a step (cells of a step read only
-            // cells of the step before).
             for (std::int64_t step = 0; step <= (occ - 1) * 3; ++step) {
                 for (std::int64_t az = 0; az < occ; ++az) {
                     for (std::int64_t ay = 0; ay < occ; ++ay) {
@@ -1369,7 +1265,6 @@ void make_sdfgi_occlusion(SdfgiCascade& cascade, std::uint32_t size, jobs::Pool*
                                             ++avg;
                                         }
                                     } else if (proc_abs.at(a) != 0) {
-                                        // Don't occlude from cells in the opposite octant.
                                         ++avg;
                                     }
                                 }
@@ -1380,7 +1275,6 @@ void make_sdfgi_occlusion(SdfgiCascade& cascade, std::uint32_t size, jobs::Pool*
                     }
                 }
             }
-            // Where each local cell lies from the probe, without a zero: -occ to -1, 1 to occ.
             const auto proc_pos = [&](const std::array<std::int64_t, 3>& l) {
                 std::array<std::int64_t, 3> p{};
                 for (std::size_t a = 0; a < 3; ++a) {
@@ -1401,8 +1295,6 @@ void make_sdfgi_occlusion(SdfgiCascade& cascade, std::uint32_t size, jobs::Pool*
                     }
                 }
             };
-            // Solid cells take the light of the empty cells toward the probe on the sides they
-            // face, so they don't darken the surfaces they hold.
             each_cell([&](const std::array<std::int64_t, 3>& l) {
                 const std::uint32_t f = local_facing(l);
                 if (f == 0) {
@@ -1428,7 +1320,6 @@ void make_sdfgi_occlusion(SdfgiCascade& cascade, std::uint32_t size, jobs::Pool*
                         ++avg;
                     }
                 };
-                // Sides, then edges, then the corner.
                 if (valid[0]) {
                     take(true, false, false);
                 }
@@ -1452,7 +1343,6 @@ void make_sdfgi_occlusion(SdfgiCascade& cascade, std::uint32_t size, jobs::Pool*
                 }
                 value(l) = average(sum, avg);
             });
-            // Empty cells next to solid ones see the probe as much as those face it.
             each_cell([&](const std::array<std::int64_t, 3>& l) {
                 if (local_facing(l) != 0) {
                     return;
@@ -1474,14 +1364,12 @@ void make_sdfgi_occlusion(SdfgiCascade& cascade, std::uint32_t size, jobs::Pool*
                 for (std::size_t a = 0; a < 3; ++a) {
                     const std::int64_t dir = p.at(a) > 0 ? 1 : -1;
                     if (std::abs(p.at(a)) < occ) {
-                        // Away from the probe: a cell facing back toward it.
                         test(a, dir, dir > 0 ? 8U << a : 1U << a);
                     }
                 }
                 for (std::size_t a = 0; a < 3; ++a) {
                     const std::int64_t dir = p.at(a) > 0 ? 1 : -1;
                     if (std::abs(p.at(a)) == 1) {
-                        // Near the probe's plane, the other way too.
                         test(a, -dir, dir < 0 ? 8U << a : 1U << a);
                     }
                 }
@@ -1490,7 +1378,6 @@ void make_sdfgi_occlusion(SdfgiCascade& cascade, std::uint32_t size, jobs::Pool*
                 }
             });
         });
-        // MODE_STORE: 4 bits a probe parity.
         for (std::size_t c = 0; c < grid.cells(); ++c) {
             cascade.occlusion[c] |= (values[c] / 17U) << (index * 4U);
         }
@@ -1523,7 +1410,6 @@ std::uint32_t sdfgi_rgbe_encode(const Float3& color) {
     const float g = std::clamp(color[1], 0.0F, 65408.0F);
     const float b = std::clamp(color[2], 0.0F, 65408.0F);
     const float c_max = std::max(r, std::max(g, b));
-    // floor(log2(c_max)), exactly.
     float log2_floor = -kB - 1.0F;
     if (c_max > 0.0F) {
         int e = 0;
@@ -1565,8 +1451,6 @@ Float3 sdfgi_albedo(std::uint32_t cell_word) {
 
 namespace {
 
-// A hash of what the cascades' cells are made of: the path scene's triangles, their corners and
-// their draws' surfaces, but not the camera or the lights, which path_scene_key holds too.
 std::uint64_t geometry_key(const PathScene& paths) {
     std::uint64_t hash = 0xCBF29CE484222325ULL;
     const auto add_bytes = [&](const auto& value) {
@@ -1593,7 +1477,7 @@ std::uint64_t geometry_key(const PathScene& paths) {
     return hash;
 }
 
-} // namespace
+}
 
 SdfgiFramePlan plan_sdfgi_frame(SdfgiState& state, const Scene3D& scene, const Float3& camera,
                                 std::uint64_t geometry) {
@@ -1610,7 +1494,6 @@ SdfgiFramePlan plan_sdfgi_frame(SdfgiState& state, const Scene3D& scene, const F
     const auto drag_margin = static_cast<std::int32_t>(probe_cells(size) / 2);
     Float3 world = camera;
     world[1] *= plan.y_mult;
-    // A change to what the cascades are made of starts them over.
     const bool remake = state.cascades.size() != settings.cascades ||
                         state.settings.min_cell_size != settings.min_cell_size ||
                         state.settings.y_scale != settings.y_scale ||
@@ -1636,7 +1519,6 @@ SdfgiFramePlan plan_sdfgi_frame(SdfgiState& state, const Scene3D& scene, const F
         }
         state.render_pass = 0;
     } else {
-        // Each cascade follows the camera by whole steps.
         for (std::size_t c = 0; c < state.cascades.size(); ++c) {
             SdfgiCascade& cascade = state.cascades[c];
             SdfgiCascadePlan& p = plan.cascades[c];
@@ -1678,8 +1560,6 @@ SdfgiFramePlan plan_sdfgi_frame(SdfgiState& state, const Scene3D& scene, const F
         }
         state.geometry = geometry;
     }
-    // A partial update lights every increment-th cell by its index, the same cells on a GPU,
-    // where solid cells come in no order; a cascade made again lights all of them at once.
     for (std::size_t c = 0; c < state.cascades.size(); ++c) {
         SdfgiCascadePlan& p = plan.cascades[c];
         const bool all = p.voxelize || state.cascades[c].all_lights_dirty;
@@ -1732,8 +1612,6 @@ void update_sdfgi(SdfgiState& state, const Scene3D& scene, const Float3& camera,
 
 namespace {
 
-// gi.glsl's sdfvoxel_gi_process: a cascade's probes around a point (in probes) seen along a
-// normal and a reflection.
 void probe_light(const SdfgiState& state, std::size_t cascade, Float3 cascade_pos,
                  const Float3& normal, const Float3& reflection, float roughness, Float3& diffuse,
                  Float3& specular) {
@@ -1762,7 +1640,6 @@ void probe_light(const SdfgiState& state, std::size_t cascade, Float3 cascade_po
         float weight =
             trilinear[0] * trilinear[1] * trilinear[2] * std::max(0.005F, dot(normal, probe_dir));
         if (!c.occlusion.empty()) {
-            // How much the probe sees of the point, read within its spacing of it.
             const auto occ = static_cast<float>(probe_cells(state.settings.cascade_size));
             const float clamp = (occ - 0.5F) / occ;
             Float3 at{};
@@ -1802,7 +1679,6 @@ struct GiLight {
     std::array<float, 4> reflection{};
 };
 
-// gi.glsl's sdfgi_process, with vertex the pixel's point relative to the camera (y scaled).
 GiLight sdfgi_process(const SdfgiState& state, const Cascades& cs, const Float3& camera_scaled,
                       Float3 vertex, Float3 normal, Float3 reflection, float roughness) {
     const Sdfgi3D& settings = state.settings;
@@ -1814,7 +1690,6 @@ GiLight sdfgi_process(const SdfgiState& state, const Cascades& cs, const Float3&
     reflection = normalize(reflection);
     const auto size = static_cast<float>(settings.cascade_size);
     const auto probe_size = static_cast<float>(kSdfgiProbeAxis - 1);
-    // Cascades' places relative to the camera.
     const auto position = [&](std::size_t i) { return sub(cs.offsets[i], camera_scaled); };
     const auto to_probe = [&](std::size_t i) {
         return 1.0F / (size * state.cascades[i].cell_size / probe_size);
@@ -1864,7 +1739,6 @@ GiLight sdfgi_process(const SdfgiState& state, const Cascades& cs, const Float3&
             }
         }
     }
-    // Smooth surfaces march their reflection through the distance fields.
     if (roughness < 0.2F) {
         const std::size_t count = state.cascades.size();
         const float blend_size = (size / probe_size) * 0.5F;
@@ -1893,7 +1767,6 @@ GiLight sdfgi_process(const SdfgiState& state, const Cascades& cs, const Float3&
         std::array<float, 4> accum{};
         std::size_t i = 0;
         bool found = false;
-        // The march loop, with a bound on its steps.
         for (int steps = 0; steps < 4096; ++steps) {
             if (length(ray_pos) >= max_distance || accum[3] > 0.99F) {
                 break;
@@ -1963,7 +1836,7 @@ GiLight sdfgi_process(const SdfgiState& state, const Cascades& cs, const Float3&
     return out;
 }
 
-} // namespace
+}
 
 std::vector<float> run_sdfgi(const SdfgiState& state, const Float3& camera,
                              const RayShadowFrame& frame, std::span<const float> depth,
@@ -2000,4 +1873,4 @@ std::vector<float> run_sdfgi(const SdfgiState& state, const Float3& camera,
     return out;
 }
 
-} // namespace slash::render::detail
+}

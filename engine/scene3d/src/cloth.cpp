@@ -1,5 +1,3 @@
-// Character cloth's model side, as Unreal's Chaos Cloth lays out a skeletal mesh's clothing
-// section: the surfaces it names, their skin weights and where the skin puts them.
 #include "slash/scene3d/cloth.hpp"
 
 #include "world_access.hpp"
@@ -20,8 +18,6 @@ namespace {
 
 constexpr std::string_view kSectionField = "/components/Cloth3D/section";
 
-// The model an entity's Model3D draws, through the world's assets, else read with its file
-// reader.
 struct Loaded {
     std::shared_ptr<const Model> model;
 };
@@ -69,7 +65,7 @@ real_t dot(Vec3 a, Vec3 b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
 }
 
-} // namespace
+}
 
 std::string cloth_key(const world::World& world, entt::entity entity) {
     const auto* cloth = world.ecs().try_get<const world::Cloth3D>(entity);
@@ -180,7 +176,6 @@ model_section(const world::World& world, entt::entity entity, const std::string&
                 std::array<std::pair<std::uint32_t, float>, 4> weights{};
                 Vec3 at;
                 if (skinned) {
-                    // The vertex's four heaviest joints, as Jolt skins at most four.
                     const VertexWeights& w = surface.weights[v];
                     std::vector<std::pair<float, std::size_t>> order;
                     for (std::size_t k = 0; k < w.weights.size(); ++k) {
@@ -209,7 +204,6 @@ model_section(const world::World& world, entt::entity entity, const std::string&
                     at = part_rest.apply(local);
                 }
                 section->positions.push_back(at);
-                // The normal as the vertex's heaviest joint (or its part) turns it at rest.
                 const world::Affine3D& carrier = section->rest[weights[0].first];
                 Vec3 normal = carrier.basis(to_vec(vertex.normal));
                 const real_t size = std::sqrt(dot(normal, normal));
@@ -327,4 +321,4 @@ std::vector<Problem> check_cloths(const world::World& world) {
     return problems;
 }
 
-} // namespace slash::scene3d
+}

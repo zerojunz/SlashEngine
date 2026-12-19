@@ -14,7 +14,7 @@ double vhacd_pow(double x, double y) {
         slash::exp(static_cast<float>(y) * slash::ln(static_cast<float>(x))));
 }
 
-} // namespace
+}
 
 #define ENABLE_VHACD_IMPLEMENTATION 1 // NOLINT(cppcoreguidelines-macro-usage)
 #define VHACD_DISABLE_THREADING 1     // NOLINT(cppcoreguidelines-macro-usage)
@@ -48,7 +48,7 @@ VhacdHull hull_of(const std::vector<VHACD::Vertex>& points,
     return out;
 }
 
-} // namespace
+}
 
 VhacdHull vhacd_hull(std::span<const float> points, std::uint32_t max_points) {
     const std::vector<VHACD::Vertex> vertices = vertices_of(points);
@@ -93,4 +93,4 @@ std::vector<VhacdHull> vhacd_decompose(std::span<const float> points,
     return hulls;
 }
 
-} // namespace slash::scene3d::detail
+}

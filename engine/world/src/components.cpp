@@ -12,17 +12,13 @@ namespace slash::world {
 
 namespace {
 
-// The 20 render layers.
 constexpr double kMaxMask = 1048575;
 
-// A member of a struct a component holds, for describe_members.
 struct Member {
     std::string_view name;
     FieldMeta meta;
 };
 
-// Documents the members of the struct at a field's path: "angular_x" for a struct, "items[]"
-// for a list's, "joints{}" for a map's.
 ComponentType& describe_members(ComponentType& type, std::string_view path,
                                 std::initializer_list<Member> members) {
     for (const Member& member : members) {
@@ -31,14 +27,12 @@ ComponentType& describe_members(ComponentType& type, std::string_view path,
     return type;
 }
 
-// A gradient's points, as particles' color ramps hold them.
 void describe_gradient(ComponentType& type, std::string_view field) {
     describe_members(type, std::string(field) + "[]",
                      {{"offset", {.doc = "Where it is along the gradient, from 0 to 1."}},
                       {"color", {.doc = "Its color, as [r, g, b, a] from 0 to 1."}}});
 }
 
-// The items of a PopupList or MenuButton.
 void describe_menu_items(ComponentType& type) {
     describe_members(
         type, "items[]",
@@ -71,7 +65,6 @@ const FieldMeta kBounceMeta{
 const FieldMeta kMaterialMeta{.doc = "A .physics_material.json file whose friction, bounce, "
                                      "density and surface the body takes instead of its own."};
 
-// The 2D physics components. Fields every body has come first.
 void register_physics_components(ComponentRegistry& registry) {
     const FieldMeta one_way{.doc = "Collide only with what comes from the shape's -y side, as "
                                    "platforms one can jump through from below."};
@@ -307,7 +300,6 @@ void register_physics_components(ComponentRegistry& registry) {
                   {.doc = "Where body_b starts along the groove, in pixels.", .min = 0});
 }
 
-// The 3D physics components.
 void register_physics_3d_components(ComponentRegistry& registry) {
     const FieldMeta constant_linear{.doc = "Carries what touches it as if it moved at this many "
                                            "meters per second, as [x, y, z], as a conveyor "
@@ -1055,7 +1047,6 @@ void register_physics_3d_components(ComponentRegistry& registry) {
                           "move, and jawOpen turns the jaw with jaw_open."})
         .describe("expressions{}", {.doc = "How far it is on, 0 to 1.", .min = 0.0, .max = 1.0});
 
-    // The fields of flesh, the same in 3D and 2D.
     const auto describe_flesh = [](ComponentType& type) -> ComponentType& {
         return type.describe("enabled", {.doc = "Whether its flesh is simulated."})
             .describe(
@@ -1094,7 +1085,6 @@ void register_physics_3d_components(ComponentRegistry& registry) {
                  R"(What it shows: its skin, its muscles and bones over it ("muscles") or its bones ("skeleton"), as an <id>_anatomy child.)",
              .choices = {"skin", "muscles", "skeleton"}});
 
-    // The fields of a creature's mind, the same in 3D and 2D.
     const auto describe_mind = [](ComponentType& type) -> ComponentType& {
         return type
             .describe("mind", {.doc = "What it is doing, kept by the fauna system: saving, undo "
@@ -1149,7 +1139,6 @@ void register_physics_3d_components(ComponentRegistry& registry) {
                                         "turns, bones moved and waves added "
                                         "(animation.tune writes it)."}));
 
-    // The fields of a vehicle, the same in 3D and 2D.
     const auto describe_vehicle = [](ComponentType& type) -> ComponentType& {
         return type.describe("recipe", {.doc = "Project path of the .vehicle.json file."})
             .describe("enabled", {.doc = "Drives when on; off leaves its wheels free and its "
@@ -1902,8 +1891,6 @@ void register_physics_3d_components(ComponentRegistry& registry) {
         .describe("particles", {.doc = "Forces also push Emitter2D."});
 }
 
-// The skeleton modifiers: TwoBoneIK3D, FabrikIK3D, CcdIK3D, JacobianIK3D, BoneLookAt3D and
-// BoneCopy3D.
 void register_ik_components(ComponentRegistry& registry) {
     const FieldMeta active{.doc = "Whether it turns bones."};
     const FieldMeta influence{
@@ -2120,7 +2107,6 @@ void register_ik_components(ComponentRegistry& registry) {
                           "parent."});
 }
 
-// The navigation components: NavArea, NavLink, NavAgent and NavObstacle.
 void register_navigation_components(ComponentRegistry& registry) {
     const FieldMeta enabled{.doc = "Whether paths can go through it."};
     const FieldMeta use_edge_connections{
@@ -2884,7 +2870,6 @@ void register_ui_components(ComponentRegistry& registry) {
         "font_pressed_color, font_hover_pressed_color, font_focus_color, font_disabled_color, "
         "icon_*_color for the same states, font, font_size, outline_size, font_outline_color, "
         "h_separation, icon_max_width, align_to_largest_stylebox, line_spacing and click_margin.");
-    // A Button's fields but its text and icon, which an Dropdown takes from its options.
     const auto describe_button_look = [&](ComponentType& type) -> ComponentType& {
         return describe_base(type)
             .describe("flat", {.doc = "Draw no style box, only the text and icon."})
@@ -3933,7 +3918,6 @@ void register_audio_components(ComponentRegistry& registry) {
         .describe("max_lines", {.doc = "The newest lines shown at once.", .min = 1, .max = 8});
 }
 
-// The solid shapes. Every one ends with the common solid fields, added by shape().
 void register_path_components(ComponentRegistry& registry) {
     const FieldMeta progress{.doc = "How far along the curve, wrapped round it with loop or kept "
                                     "on it; the path_follow system writes back where it ends up."};
@@ -4706,7 +4690,6 @@ void register_3d_components(ComponentRegistry& registry) {
         .describe("face_tracker", {.doc = "The face tracker it follows."})
         .describe("target", {.doc = "The entity drawing the face, by ID; \"\" for this one."});
 
-    // Baking into a BakedLighting3D.
     const FieldMeta indirect_energy{
         .doc = "Times its light in a lightmap's bounces.", .min = 0.0, .max = 16.0};
     const FieldMeta bake_mode{
@@ -5447,10 +5430,9 @@ void register_3d_components(ComponentRegistry& registry) {
                    .max = 0.25});
 }
 
-} // namespace
+}
 
 void register_builtin_components(ComponentRegistry& registry) {
-    // Fields lights, sprites and tile map layers share.
     const FieldMeta light_mask{
         .doc = "Lit by lights whose lit_layers shares a bit.", .min = 0, .max = kMaxMask};
     const FieldMeta light_color{
@@ -5981,4 +5963,4 @@ void register_builtin_components(ComponentRegistry& registry) {
     register_network_components(registry);
 }
 
-} // namespace slash::world
+}

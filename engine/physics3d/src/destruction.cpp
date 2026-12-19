@@ -1,13 +1,3 @@
-// Destruction (Unreal's geometry collections and Chaos's connection graph are
-// the model): a Destructible3D is replaced by a rigid body per piece of its mesh's fracture
-// (scene3d::fracture_of), each moving as that part of the body moved, when its health runs out
-// (impacts, damage_body, damage_area) or break_body says so. With a profile
-// (slash/world/damage.hpp) it is cut by its pattern where it was hit, its pieces break again
-// while under its levels, and a connected one's pieces stand frozen and linked, settling by
-// world::settle_stress whenever a link or piece goes, until what no link holds to an anchored
-// piece falls. Pieces with a lifetime go when it runs out. Before it breaks, its profile's deform
-// dents its mesh, holes it and carves it (Destructible3D's dents and carves, which scene3d cuts
-// into the mesh its pieces come from), or digs craters into an Terrain3D.
 
 #include "space.hpp"
 
@@ -53,8 +43,6 @@ float length(Vec3 v) {
     return std::sqrt((v.x * v.x) + (v.y * v.y) + (v.z * v.z));
 }
 
-// The body's place in the world as a Transform3D: its own at the root, else its global
-// transform taken apart.
 world::Transform3D placed(const world::World& world, const world::Tree3D& tree,
                           entt::entity entity) {
     world::Transform3D out;
@@ -82,7 +70,6 @@ world::Transform3D placed(const world::World& world, const world::Tree3D& tree,
     return out;
 }
 
-// The ID a piece takes: the body's, then "_" and its number, or the next free one after it.
 Result<entt::entity> create_piece(world::World& world, std::string_view body, std::size_t number) {
     if (body.empty()) {
         return world.create();
@@ -98,7 +85,6 @@ Result<entt::entity> create_piece(world::World& world, std::string_view body, st
     }
 }
 
-// Gives a piece the body's Model3D, primitive mesh and material.
 void copy_looks(entt::registry& ecs, entt::entity out, const world::Model3D& instance,
                 const std::optional<scene3d::Primitive>& shape,
                 const std::optional<world::Surface3D>& material) {
@@ -121,23 +107,20 @@ float volume_scale(Vec3 scale) {
     return std::abs(scale.x * scale.y * scale.z);
 }
 
-// The cube root of a volume scale, the same bits on every platform (zero for zero or less).
 float cube_root(float x) {
     return x > 0.0F ? slash::exp(slash::ln(x) / 3.0F) : 0.0F;
 }
 
-// What the groups of standing pieces need: settling again after a link or piece went.
 struct DestructionState {
     std::set<std::string> unsettled;
     bool started = false;
-    // Breaks that waited for the next tick's budget, in the order they came.
     struct Pending {
         std::string id;
         std::optional<Vec3> at;
         float push = 0.0F;
     };
     std::vector<Pending> pending;
-    int budget = -1; // pieces breaks may still cut this step; below 0 while no step runs
+    int budget = -1;
 };
 
 DestructionState& state_of(world::World& world) {
@@ -153,7 +136,6 @@ DestructionState& state_of(world::World& world) {
     return ctx.get<DestructionState>();
 }
 
-// The profile a Destructible3D names, if any.
 const world::DamageProfile* profile_of(const world::World& world,
                                        const Destructible3D& destructible,
                                        std::shared_ptr<const world::DamageProfile>& keep) {
@@ -168,8 +150,6 @@ const world::DamageProfile* profile_of(const world::World& world,
     return keep.get();
 }
 
-// Whether a piece is held in place by its profile's anchors, by its bounds in the mesh's space
-// against the whole mesh's.
 bool anchored_by(std::string_view anchors, const scene3d::FracturePiece& piece, Vec3 low,
                  Vec3 high) {
     if (anchors == "all") {
@@ -191,7 +171,6 @@ bool anchored_by(std::string_view anchors, const scene3d::FracturePiece& piece, 
     return piece.low.y <= low.y + eps;
 }
 
-// The box around some pieces.
 std::pair<Vec3, Vec3> bounds_of(const std::vector<scene3d::FracturePiece>& pieces) {
     Vec3 low{1e30F, 1e30F, 1e30F};
     Vec3 high{-1e30F, -1e30F, -1e30F};
@@ -204,7 +183,6 @@ std::pair<Vec3, Vec3> bounds_of(const std::vector<scene3d::FracturePiece>& piece
     return {low, high};
 }
 
-// The bounds of the whole mesh, from its first cut's pieces.
 std::pair<Vec3, Vec3> whole_bounds(const world::World& world, entt::entity entity,
                                    const world::FractureCut& first) {
     world::FractureCut cut = first;
@@ -217,7 +195,6 @@ std::pair<Vec3, Vec3> whole_bounds(const world::World& world, entt::entity entit
     return bounds_of({});
 }
 
-// A piece's bounds in the mesh's space.
 std::optional<std::pair<Vec3, Vec3>> piece_bounds(const world::World& world, entt::entity entity) {
     if (!world.ecs().all_of<FracturePiece3D>(entity)) {
         return std::nullopt;
@@ -229,8 +206,6 @@ std::optional<std::pair<Vec3, Vec3>> piece_bounds(const world::World& world, ent
     return std::pair{made.value()->low, made.value()->high};
 }
 
-// The bounds of what a body draws in the mesh's space: its piece, its damaged mesh, or its mesh
-// as one cell.
 std::optional<std::pair<Vec3, Vec3>> mesh_bounds(const world::World& world, entt::entity entity) {
     if (scene3d::draws_damaged(world, entity)) {
         auto made = scene3d::damaged_piece_of(world, entity);
@@ -261,8 +236,6 @@ Vec3 clamped(Vec3 p, const std::pair<Vec3, Vec3>& box) {
             std::clamp(p.z, box.first.z, box.second.z)};
 }
 
-// Where a point in the world is over an Terrain3D: its cell along x and z, and how far above
-// the ground there it is in meters (below is negative); nullopt off the map or with no heights.
 struct OverTerrain {
     Vec2 cell;
     float above = 0.0F;
@@ -294,8 +267,6 @@ constexpr std::size_t kMaxDents = 64;
 constexpr std::size_t kMaxCarves = 64;
 constexpr std::size_t kMaxCraters = 256;
 
-// Gives a body whose mesh was carved collision of what is left: a static body's own
-// Collider3D its triangles, a rigid body's its hull.
 void reshape(world::World& world, entt::entity entity) {
     auto& ecs = world.ecs();
     auto* shape = ecs.try_get<world::Collider3D>(entity);
@@ -327,7 +298,7 @@ void reshape(world::World& world, entt::entity entity) {
     *shape = std::move(out);
 }
 
-} // namespace
+}
 
 std::string deform_body(world::World& world, entt::entity entity,
                         const world::DamageProfile& profile, float dealt, std::string_view kind,
@@ -339,7 +310,6 @@ std::string deform_body(world::World& world, entt::entity entity,
         return {};
     }
     const bool explosive = kind == "explosive";
-    // An Terrain3D is dug into where a blast reaches its ground.
     if (auto* terrain = ecs.try_get<world::Terrain3D>(entity); terrain != nullptr) {
         if (!explosive || deform.carve <= 0.0F || terrain->craters.size() >= kMaxCraters) {
             return {};
@@ -349,7 +319,6 @@ std::string deform_body(world::World& world, entt::entity entity,
         if (!over.has_value() || std::abs(over->above) >= radius || radius <= 0.0F) {
             return {};
         }
-        // A blast above the ground digs less of it.
         const float reach = std::sqrt((radius * radius) - (over->above * over->above));
         const auto across = static_cast<float>(std::max<real_t>(terrain->map_scale.x, 1e-6F));
         terrain->craters.push_back(
@@ -410,7 +379,6 @@ std::string deform_body(world::World& world, entt::entity entity,
     if (dents && deform.dent > 0.0F) {
         const float radius = deform.dent_radius / scale;
         const float depth = std::min(dealt * deform.dent, deform.max_dent) / scale;
-        // A dent near another deepens it, up to the most it goes.
         for (world::MeshDent& dent : destructible->dents) {
             if (length(dent.at - surface) < radius * 0.5F) {
                 const float deeper = std::min(dent.depth + depth, deform.max_dent / scale);
@@ -439,7 +407,6 @@ bool touching(const std::pair<Vec3, Vec3>& a, const std::pair<Vec3, Vec3>& b, fl
            a.first.z <= b.second.z + eps && b.first.z <= a.second.z + eps;
 }
 
-// Sets a standing piece loose: it falls, links to it go and its group settles again.
 void set_loose(world::World& world, entt::entity entity, float lifetime) {
     auto& ecs = world.ecs();
     auto* piece = ecs.try_get<FracturePiece3D>(entity);
@@ -471,8 +438,6 @@ void set_loose(world::World& world, entt::entity entity, float lifetime) {
     }
 }
 
-// Applies a damage state's looks: its tint over the material (taking the last state's off),
-// its material and its mesh.
 void show_state(world::World& world, entt::entity entity, const world::DamageProfile& profile,
                 int from, int to) {
     auto& ecs = world.ecs();
@@ -507,7 +472,7 @@ void show_state(world::World& world, entt::entity entity, const world::DamagePro
     }
 }
 
-} // namespace
+}
 
 Result<std::vector<entt::entity>> break_body(world::World& world, entt::entity entity, float push,
                                              std::optional<Vec3> from) {
@@ -541,7 +506,6 @@ Result<std::vector<entt::entity>> break_body(world::World& world, entt::entity e
     const std::string id(world.id_of(entity));
     const auto* own_piece = ecs.try_get<const FracturePiece3D>(entity);
 
-    // The cuts: the piece's own, then the new one where it was hit.
     std::vector<world::FractureCut> cuts;
     if (own_piece != nullptr) {
         cuts = scene3d::piece_cuts(*own_piece);
@@ -593,7 +557,6 @@ Result<std::vector<entt::entity>> break_body(world::World& world, entt::entity e
     const Vec3 center = global.apply(middle);
     const Vec3 away_from = from.value_or(center);
 
-    // What the pieces take from the body.
     world::RigidBody3D base;
     float mass = destructible->mass;
     Vec3 linear;
@@ -611,7 +574,6 @@ Result<std::vector<entt::entity>> break_body(world::World& world, entt::entity e
         base.physics_material = fixed->physics_material;
     }
     if (profile != nullptr && (rigid == nullptr || own_piece != nullptr)) {
-        // A profile's density weighs what has no mass of its own, and every piece of a piece.
         mass = static_cast<float>(volume) * volume_scale(place.scale) * profile->density;
     }
     const bool standing = rigid == nullptr || (own_piece != nullptr && rigid->frozen);
@@ -640,7 +602,6 @@ Result<std::vector<entt::entity>> break_body(world::World& world, entt::entity e
     const std::vector<world::FractureLink> parent_links =
         own_piece != nullptr ? own_piece->links : std::vector<world::FractureLink>{};
     const bool parent_anchored = own_piece != nullptr && own_piece->anchored;
-    // Which pieces are held, which are loose near the hit, and their health.
     std::pair<Vec3, Vec3> whole{};
     float fine = 0.0F;
     if (profile != nullptr) {
@@ -664,7 +625,6 @@ Result<std::vector<entt::entity>> break_body(world::World& world, entt::entity e
     json::Array ids;
     std::vector<bool> loose(pieces.size(), !connected);
     if (connected && from.has_value()) {
-        // The pieces near the hit come loose, and the one hit at least.
         std::size_t nearest = 0;
         float nearest_distance = 1e30F;
         for (std::size_t i = 0; i < pieces.size(); ++i) {
@@ -747,10 +707,8 @@ Result<std::vector<entt::entity>> break_body(world::World& world, entt::entity e
         }
         ecs.emplace<FracturePiece3D>(out, std::move(made_piece));
         if (profile != nullptr) {
-            // Pieces take damage too, and break again while under the profile's levels.
             Destructible3D again = settings;
             again.level = settings.level + 1;
-            // What damage did before it broke is in the cut; the piece starts unmarked.
             again.dents.clear();
             again.carves.clear();
             again.state = 0;
@@ -764,8 +722,6 @@ Result<std::vector<entt::entity>> break_body(world::World& world, entt::entity e
             ecs.emplace<Destructible3D>(out, std::move(again));
         }
     }
-    // Links between the standing pieces, by the faces they share, and to what the piece that
-    // broke was linked to, where they touch it.
     if (connected) {
         for (std::size_t i = 0; i < pieces.size(); ++i) {
             if (loose[i]) {
@@ -807,7 +763,6 @@ Result<std::vector<entt::entity>> break_body(world::World& world, entt::entity e
         }
         state_of(world).unsettled.insert(group);
     } else if (own_piece != nullptr && !own_piece->links.empty()) {
-        // A loose piece that broke takes nothing with it; what it was linked to lets go of it.
         for (const world::FractureLink& link : own_piece->links) {
             if (const entt::entity other = world.find(link.piece); other != entt::null) {
                 if (auto* there = ecs.try_get<FracturePiece3D>(other); there != nullptr) {
@@ -829,11 +784,8 @@ Result<std::vector<entt::entity>> break_body(world::World& world, entt::entity e
 
 namespace {
 
-// How hard each point of damage dealt hits a ragdoll's bone, in kilogram-meters per second.
 constexpr float kHitImpulse = 2.0F;
 
-// What a Destructible3D is on: a thing that breaks, someone or something living (a character, a
-// creature, a ragdoll, an NPC), which dies, or a vehicle, which is wrecked.
 enum class BodyKind : std::uint8_t { Thing, Living, Vehicle };
 
 BodyKind kind_of(const entt::registry& ecs, entt::entity entity) {
@@ -851,7 +803,6 @@ BodyKind kind_of(const entt::registry& ecs, entt::entity entity) {
     return BodyKind::Thing;
 }
 
-// An entity named for the body it came from: "<body>_<what>", numbered past those taken.
 entt::entity create_effect(world::World& world, std::string_view body, std::string_view what) {
     const std::string base = std::string(body.empty() ? "damage" : body) + "_" + std::string(what);
     for (std::size_t n = 1;; ++n) {
@@ -875,7 +826,6 @@ Vec3 normalized_or(Vec3 v, Vec3 fallback) {
     return l > 1e-6F ? v * (1.0F / l) : fallback;
 }
 
-// A basis whose y is the way out, for decals and effects placed against what was hit.
 world::Affine3D facing(Vec3 out) {
     world::Affine3D basis;
     basis.y = out;
@@ -885,7 +835,6 @@ world::Affine3D facing(Vec3 out) {
     return basis;
 }
 
-// A one-shot burst of particles: debris flies out, chips tumbling, and dust swells as it fades.
 std::string leave_particles(world::World& world, std::string_view body, std::string_view what,
                             const world::ParticleEffect& effect, Vec3 at, Vec3 out, float scale) {
     const int amount = static_cast<int>(
@@ -955,8 +904,6 @@ std::string leave_particles(world::World& world, std::string_view body, std::str
     return std::string(world.id_of(made));
 }
 
-// What one EffectSet leaves at a place: debris and dust flying out along out, a decal facing
-// along it and a sound. scale thins a light hit's particles. Returns the IDs made.
 std::vector<std::string> leave_effects(world::World& world, std::string_view body,
                                        const world::EffectSet& set, Vec3 at, Vec3 out,
                                        float scale) {
@@ -975,7 +922,6 @@ std::vector<std::string> leave_effects(world::World& world, std::string_view bod
     }
     if (!set.decal.texture.empty()) {
         if (const entt::entity decal = create_effect(world, body, "decal"); decal != entt::null) {
-            // A Decal projects along its -y: onto what was hit, from the side the hit came.
             const float size = set.decal.size;
             ecs.emplace<world::Transform3D>(decal, placed_at(at, world::euler(facing(out))));
             world::Decal look;
@@ -1008,7 +954,6 @@ std::vector<std::string> leave_effects(world::World& world, std::string_view bod
     }
     if (!set.vfx.empty()) {
         if (const entt::entity vfx = create_effect(world, body, "vfx"); vfx != entt::null) {
-            // Its y along the way out, as the decal's: a burst of sparks flies off the face hit.
             ecs.emplace<world::Transform3D>(vfx, placed_at(at, world::euler(facing(out))));
             world::VisualEffect3D effect;
             effect.recipe = set.vfx;
@@ -1021,7 +966,6 @@ std::vector<std::string> leave_effects(world::World& world, std::string_view bod
     return made;
 }
 
-// Where a body's effects go when nothing says: the middle of what it draws, else its origin.
 Vec3 middle_of(const world::World& world, entt::entity entity) {
     const world::Tree3D tree(world);
     const world::Affine3D global = tree.global(entity);
@@ -1033,7 +977,6 @@ Vec3 middle_of(const world::World& world, entt::entity entity) {
     return global.origin;
 }
 
-// Hits the bone of a Ragdoll3D nearest a point, as hard as the damage it took.
 void hit_ragdoll_at(world::World& world, entt::entity entity, Vec3 at, Vec3 way, float dealt) {
     const std::map<std::string, entt::entity> bones = scene3d::ragdoll_bones(world, entity);
     if (bones.empty()) {
@@ -1056,7 +999,6 @@ void hit_ragdoll_at(world::World& world, entt::entity entity, Vec3 at, Vec3 way,
     }
 }
 
-// What a hit does to a living body that lives through it: its ragdoll takes the blow.
 void hurt(world::World& world, entt::entity entity, std::optional<Vec3> at,
           std::optional<Vec3> direction, float dealt) {
     if (!world.ecs().all_of<world::Ragdoll3D>(entity)) {
@@ -1069,8 +1011,6 @@ void hurt(world::World& world, entt::entity entity, std::optional<Vec3> at,
     hit_ragdoll_at(world, entity, where, way, dealt);
 }
 
-// A living body with no health left dies: its ragdoll goes limp for good and a creature stops.
-// A vehicle with none is wrecked: it drives no more.
 void finish(world::World& world, entt::entity entity, BodyKind kind, std::string_view by) {
     auto& ecs = world.ecs();
     json::Value data;
@@ -1096,8 +1036,6 @@ void finish(world::World& world, entt::entity entity, BodyKind kind, std::string
     world.emit("killed", world.id_of(entity), std::move(data));
 }
 
-// Whether a break of a body may cut its pieces now: always outside a physics step, and within
-// the step's break budget inside one (the first break of a step always may).
 bool may_cut(world::World& world, const world::DamageProfile* profile,
              const Destructible3D& destructible) {
     DestructionState& state = state_of(world);
@@ -1118,7 +1056,6 @@ bool may_cut(world::World& world, const world::DamageProfile* profile,
     return true;
 }
 
-// Breaks a body whose health ran out, leaving its break effects.
 Result<void> break_now(world::World& world, entt::entity entity,
                        const world::DamageProfile* profile, float push, std::optional<Vec3> at,
                        DamageReport& report) {
@@ -1141,7 +1078,7 @@ Result<void> break_now(world::World& world, entt::entity entity,
     return {};
 }
 
-} // namespace
+}
 
 Result<DamageReport> damage_body(world::World& world, entt::entity entity, float amount,
                                  std::string_view kind, std::optional<Vec3> at, float push,
@@ -1161,7 +1098,6 @@ Result<DamageReport> damage_body(world::World& world, entt::entity entity, float
             return Error{.code = ErrorCode::InvalidArgument,
                          .message = loaded ? "its profile can't be read" : loaded.error().message};
         }
-        // With no profile, damage at its threshold breaks it.
         report.dealt = std::max(amount, 0.0F);
         if (report.dealt < destructible->damage_threshold || report.dealt <= 0.0F) {
             return report;
@@ -1179,7 +1115,7 @@ Result<DamageReport> damage_body(world::World& world, entt::entity entity, float
     const BodyKind body = kind_of(ecs, entity);
     const float full = destructible->health < 0.0F ? profile->health : destructible->health;
     if (full <= 0.0F && body != BodyKind::Thing) {
-        return report; // already dead or wrecked
+        return report;
     }
     report.dealt = world::damage_taken(*profile, amount, kind);
     report.health = std::max(full - report.dealt, 0.0F);
@@ -1210,7 +1146,6 @@ Result<DamageReport> damage_body(world::World& world, entt::entity entity, float
             data["by"] = std::string(by);
         }
         world.emit("damaged", report.id, std::move(data));
-        // A hit leaves its effects, fewer particles for a lighter one.
         if (at.has_value() && !profile->effects.hit.empty()) {
             const Vec3 middle = middle_of(world, entity);
             const Vec3 out = direction.has_value()
@@ -1226,7 +1161,6 @@ Result<DamageReport> damage_body(world::World& world, entt::entity entity, float
     if (report.health > 0.0F || report.dealt <= 0.0F) {
         return report;
     }
-    // Out of health: someone living dies and a vehicle is wrecked, leaving its break effects.
     if (body != BodyKind::Thing) {
         const Vec3 where = middle_of(world, entity);
         if (body == BodyKind::Living) {
@@ -1245,7 +1179,6 @@ Result<DamageReport> damage_body(world::World& world, entt::entity entity, float
         }
         return report;
     }
-    // A thing breaks, or, a piece that breaks no more, it comes loose.
     bool breaks =
         profile->fracture.pattern != "none" && destructible->level < profile->fracture.levels;
     if (breaks && piece && profile->fracture.min_size > 0.0F) {
@@ -1260,7 +1193,6 @@ Result<DamageReport> damage_body(world::World& world, entt::entity entity, float
     }
     if (breaks) {
         if (!may_cut(world, profile, *destructible)) {
-            // Past this step's budget: it breaks in a later step.
             state_of(world).pending.push_back({.id = report.id, .at = at, .push = push});
             report.queued = true;
             return report;
@@ -1283,8 +1215,6 @@ std::vector<DamageReport> damage_area(world::World& world, Vec3 center, float ra
     const world::Tree3D tree(world);
     std::vector<std::pair<entt::entity, float>> hit;
     for (const entt::entity entity : world.ecs().view<const Destructible3D>()) {
-        // How far the blast is from the nearest of it: a terrain's ground below it, or the
-        // nearest point of its bounds.
         float distance = 0.0F;
         if (world.ecs().all_of<world::Terrain3D>(entity)) {
             const auto over = over_terrain(world, entity, center);
@@ -1349,7 +1279,6 @@ std::vector<std::string> settle_group(world::World& world, std::string_view grou
     for (std::size_t i = 0; i < standing.size(); ++i) {
         const entt::entity entity = standing[i];
         auto& piece = ecs.get<FracturePiece3D>(entity);
-        // Links to pieces gone or loose go.
         std::erase_if(piece.links,
                       [&](const world::FractureLink& l) { return !index.contains(l.piece); });
         if (profile == nullptr) {
@@ -1407,7 +1336,6 @@ void break_and_age(world::World& world, Space& space, float seconds) {
     auto& ecs = world.ecs();
     DestructionState& state = state_of(world);
     if (!state.started) {
-        // Groups standing when the world was made settle once.
         state.started = true;
         for (const auto [entity, piece] : ecs.view<const FracturePiece3D>().each()) {
             if (!piece.group.empty() && !piece.links.empty()) {
@@ -1415,7 +1343,6 @@ void break_and_age(world::World& world, Space& space, float seconds) {
             }
         }
     }
-    // Breaks cut no more pieces a step than the budget allows; those that waited go first.
     const int budget = space.settings().break_budget;
     state.budget = budget > 0 ? budget : -1;
     std::vector<DestructionState::Pending> waiting;
@@ -1440,7 +1367,6 @@ void break_and_age(world::World& world, Space& space, float seconds) {
                       {{"id", pending.id}, {"error", broken.error().message}});
         }
     }
-    // Bodies hit hard enough take damage, or break, in the order the world keeps them.
     std::unordered_map<entt::entity, Space::Impact> impacts = space.take_impacts();
     if (!impacts.empty()) {
         std::vector<std::pair<entt::entity, Space::Impact>> hit;
@@ -1476,7 +1402,6 @@ void break_and_age(world::World& world, Space& space, float seconds) {
             }
         }
     }
-    // Links to pieces that went let go, and groups that changed settle.
     for (const auto [entity, piece] : ecs.view<FracturePiece3D>().each()) {
         for (const world::FractureLink& link : piece.links) {
             const entt::entity other = world.find(link.piece);
@@ -1494,7 +1419,6 @@ void break_and_age(world::World& world, Space& space, float seconds) {
         (void)settle_group(world, group);
     }
     state.budget = -1;
-    // Debris, and what hits and breaks left, goes when its lifetime runs out.
     std::vector<entt::entity> gone;
     for (const auto [entity, piece] : ecs.view<FracturePiece3D>().each()) {
         if (piece.lifetime <= 0.0F) {
@@ -1520,6 +1444,6 @@ void break_and_age(world::World& world, Space& space, float seconds) {
     }
 }
 
-} // namespace detail
+}
 
-} // namespace slash::physics3d
+}

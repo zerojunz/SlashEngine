@@ -86,7 +86,7 @@ std::string text(const json::Value& object, std::string_view key) {
     return found != nullptr ? found->as_string() : std::string();
 }
 
-} // namespace
+}
 
 bool is_pipeline_path(std::string_view path) {
     return path.ends_with(kPipelineSuffix);
@@ -131,7 +131,6 @@ std::vector<json::ValidationError> validate_pipeline(const json::Value& doc) {
             errors.push_back({"/effects/" + std::to_string(i) + "/name",
                               "another effect is named \"" + name + "\""});
         }
-        // The schema's pattern, which json::validate leaves to its users.
         if (!list[i].find("material")->as_string().ends_with(".material.json")) {
             errors.push_back({"/effects/" + std::to_string(i) + "/material",
                               "a compositor effect's material is a .material.json file"});
@@ -202,7 +201,6 @@ PipelineChoice pipeline_of(const world::World& world, entt::entity camera) {
                     .at = "/components/Camera3D/compositor"};
         }
     }
-    // The first Environment3D made, as the environment's other settings take it.
     entt::entity first = entt::null;
     for (const entt::entity entity : ecs.view<const world::Environment3D>()) {
         if (first == entt::null || entt::to_entity(entity) < entt::to_entity(first)) {
@@ -271,4 +269,4 @@ void apply_pipeline_passes(const std::map<std::string, bool>& passes, render::Sc
     }
 }
 
-} // namespace slash::scene3d
+}

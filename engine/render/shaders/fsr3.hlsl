@@ -30,27 +30,19 @@
 #define FSR3_UNIFORMS register(b0, space3)
 #endif
 
-// FSR 3's constant buffer (slash::render::detail::Fsr3Uniforms). Its first 144 bytes are FSR 2's,
-// so FSR 2's sharpening pass, which FSR 3's matches, reads them as its own.
 cbuffer Fsr3 : FSR3_UNIFORMS {
-    int4 sizes;          // the render size, then the display size
-    float4 jitter_scale; // the jitter in render pixels, then the render size over the display's
-    float4 view_depth;   // deviceToViewDepth: device depth to view space depth and position
-    float4 frame;        // the exposure, the jitter's phases, the frame's index, RCAS's sharpness
-    // The pyramid level a reduce pass draws, nothing, the reconstruct pass's step (0 clears, 1
-    // scatters), and 1 for an orthogonal camera, whose depth FSR 3's perspective formulas take as
-    // linear here.
+    int4 sizes;
+    float4 jitter_scale;
+    float4 view_depth;
+    float4 frame;
     int4 options;
-    // The reprojection matrix by columns: clip space now to the frame before's.
     float4 reprojection[4];
-    float4 previous; // the frame before's jitter in render pixels, then nothing
+    float4 previous;
 };
 
 int2 RenderSize() {
     return sizes.xy;
 }
-// The textures are made at the frame's sizes, which a change starts again: the frame before's
-// sizes and the largest are this frame's.
 int2 PreviousFrameRenderSize() {
     return sizes.xy;
 }
@@ -75,7 +67,6 @@ float2 DownscaleFactor() {
 float4 DeviceToViewSpaceTransformFactors() {
     return view_depth;
 }
-// FSR 3's exposure texture's value, 1 for none (an exposure of 0).
 float Exposure() {
     return frame.x == 0.0 ? 1.0 : frame.x;
 }
@@ -91,8 +82,6 @@ float JitterSequenceLength() {
 float FrameIndex() {
     return frame.z;
 }
-// The upscaler's defaults: ffxFsr3UpscalerDispatchDescription's velocityFactor of 1 and its
-// context's accumulation of a third a frame, down to minus a third at a disocclusion.
 float VelocityFactor() {
     return 1.0;
 }
@@ -103,7 +92,6 @@ float MinDisocclusionAccumulation() {
     return -1.0 / 3.0;
 }
 
-// A render pixel's motion vector from its depth, for one the prepass drew none for.
 float2 DeriveMotionVector(float2 fUv, float fDepth) {
     float x = fUv.x * 2.0 - 1.0;
     float y = 1.0 - fUv.y * 2.0;
@@ -112,8 +100,6 @@ float2 DeriveMotionVector(float2 fUv, float fDepth) {
     float2 ndc = previous.xy / previous.w;
     return float2(0.5 + ndc.x * 0.5 - fUv.x, 0.5 - ndc.y * 0.5 - fUv.y);
 }
-// The prepass's motion vector, or one derived from the depth where it is -1 both ways (the
-// target's clear: the sky).
 float2 ValidMotionVector(float2 fMotion, int2 iPxPos, float fDepth) {
     if (fMotion.x <= -1.0 && fMotion.y <= -1.0) {
         float2 fUv = (float2(iPxPos) + 0.5) / float2(RenderSize());
@@ -138,14 +124,12 @@ static const int DISOCCLUSION = 1;
 static const int SHADING_CHANGE = 2;
 static const int ACCUMULAION = 3;
 
-// x clamped to 0 to 1.
 float ffxSaturate(float x) {
     return clamp(x, 0.0, 1.0);
 }
 float3 ffxSaturate(float3 x) {
     return clamp(x, 0.0, 1.0);
 }
-// a to b by t, written out so every device rounds alike.
 float ffxLerp(float a, float b, float t) {
     return a + (b - a) * t;
 }
@@ -158,16 +142,12 @@ float3 ffxLerp(float3 a, float3 b, float t) {
 float4 ffxLerp(float4 a, float4 b, float t) {
     return a + (b - a) * t;
 }
-// x to the power of y for x of 0 or more, as AMD's ffxPow; 0 to any power is 0, without the
-// exp2(y * log2(0)) GPUs leave undefined.
 float ffxPow(float x, float y) {
     return x <= 0.0 ? 0.0 : exp2(y * log2(x));
 }
-// HLSL's sign, written out: -1, 0 or 1.
 float Sign(float x) {
     return x > 0.0 ? 1.0 : (x < 0.0 ? -1.0 : 0.0);
 }
-// round(x) > 1 as AMD's passes test it: a half rounded either way gives the same answer.
 bool RoundsAboveOne(float x) {
     return floor(x + 0.5) > 1.0;
 }
@@ -209,7 +189,6 @@ float3 InverseTonemap(float3 fRgb) {
 bool IsUvInside(float2 fUv) {
     return (fUv.x >= 0.0 && fUv.x <= 1.0) && (fUv.y >= 0.0 && fUv.y <= 1.0);
 }
-// FSR 3's ClampLoad: inside the texture whatever the offset.
 int2 ClampLoad(int2 iPxSample, int2 iPxOffset, int2 iTextureSize) {
     int2 result = iPxSample + iPxOffset;
     result.x = max(0, min(result.x, iTextureSize.x - 1));
@@ -225,7 +204,6 @@ float2 ClampUv(float2 fUv, int2 iTextureSize, int2 iResourceSize) {
 bool IsOnScreen(int2 pos, int2 size) {
     return all(pos >= int2(0, 0)) && all(pos < size);
 }
-// A texel inside a texture of size, for loads.
 int2 Inside(int2 pos, int2 size) {
     return clamp(pos, int2(0, 0), size - int2(1, 1));
 }
@@ -236,8 +214,6 @@ int2 ComputeHrPosFromLrPos(int2 iPxLrPos) {
     return int2(floor(fLrPosInHr));
 }
 
-// Device depth to view space depth: AMD's c1 / (d - c0) for a perspective camera, and
-// (d - c0) / c1 for an orthogonal one, whose depth is linear.
 float GetViewSpaceDepth(float fDeviceDepth) {
     float4 fDeviceToViewDepth = DeviceToViewSpaceTransformFactors();
     if (options.w != 0) {
@@ -249,13 +225,9 @@ float GetViewSpaceDepthInMeters(float fDeviceDepth) {
     return GetViewSpaceDepth(fDeviceDepth) * ViewSpaceToMetersFactor();
 }
 
-// The half size textures': the shading change's, the shading change pyramid's first level and
-// the farthest depth's second. AMD's is the render size halved, which a render size of 1 keeps
-// at 1 here.
 int2 ShadingChangeRenderSize() {
     return max(int2(RenderSize() * 0.5), int2(1, 1));
 }
-// The shading change pyramid's level's size.
 int2 GetSPDMipDimensions(int iMipLevel) {
     return max(ShadingChangeRenderSize() >> iMipLevel, int2(1, 1));
 }
@@ -282,9 +254,6 @@ BilinearSamplingData GetBilinearSamplingData(float2 fUv, int2 iSize) {
     return data;
 }
 
-// A texture's linear sampler with clamped edges, as AMD's s_LinearClamp filters a texture of
-// size at uv: the four texels around it, kept inside the texture, blended. FETCH is a macro the
-// pass defines that loads an int2 texel as a float4.
 #define FSR3_LINEAR_SAMPLE(Name, FETCH)                                                            \
     float4 Name(float2 fUv, int2 iSize) {                                                          \
         float2 fPx = (fUv * float2(iSize)) - 0.5;                                                  \
@@ -316,7 +285,6 @@ float4 Lanczos2(float4 fColor0, float4 fColor1, float4 fColor2, float4 fColor3, 
     return (fWeight0 * fColor0 + fWeight1 * fColor1 + fWeight2 * fColor2 + fWeight3 * fColor3) /
            (fWeight0 + fWeight1 + fWeight2 + fWeight3);
 }
-// FSR 1's Lanczos approximation, of x squared, which must be 4 or less.
 float Lanczos2ApproxSqNoClamp(float x2) {
     float a = (2.0 / 5.0) * x2 - 1.0;
     float b = (1.0 / 4.0) * x2 - 1.0;
@@ -327,7 +295,6 @@ float Lanczos2ApproxSq(float x2) {
     return Lanczos2ApproxSqNoClamp(x2);
 }
 
-// ffx_fsr3upscaler_sample.h's ClampCoord: a texel at least one in from the edges.
 int2 ClampCoord(int2 iPxSample, int2 iPxOffset, int2 iTextureSize) {
     int2 result = iPxSample + iPxOffset;
     result.x = max(1, min(result.x, iTextureSize.x - 2));
@@ -335,8 +302,6 @@ int2 ClampCoord(int2 iPxSample, int2 iPxOffset, int2 iTextureSize) {
     return Inside(result, iTextureSize);
 }
 
-// DeclareCustomTextureSample with the reference Lanczos2 sampler over FETCH's 4x4 texels
-// (DeclareCustomFetchBicubicSamples), deringed by the four around the sample.
 #define FSR3_LANCZOS2_SAMPLE(Name, FETCH)                                                          \
     float4 Name(float2 fUvSample, int2 iTextureSize) {                                             \
         float2 fPxSample = (fUvSample * float2(iTextureSize)) - float2(0.5, 0.5);                  \

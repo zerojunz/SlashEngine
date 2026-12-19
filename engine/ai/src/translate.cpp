@@ -1,8 +1,3 @@
-// l10n.translate: a model from providers.json drafts the translations a locale lacks, told the
-// storyboard's glossary, characters and tone so names and voices stay the same. Drafts are
-// checked (their forms, placeholders and the glossary's words to avoid) before they are written,
-// and a .po file marks each one fuzzy, gettext's mark for a translation to review, which the
-// game leaves out until a person or agent clears it.
 #include "commands_internal.hpp"
 
 #include "slash/ai/config.hpp"
@@ -34,7 +29,7 @@ using command::Capability;
 using command::Reply;
 using command::Session;
 
-using Key = std::pair<std::string, std::string>; // context, message
+using Key = std::pair<std::string, std::string>;
 
 constexpr std::int64_t kDefaultMax = 40;
 constexpr std::int64_t kMaxMax = 200;
@@ -66,7 +61,6 @@ bool is_word_char(char c) {
     return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || byte >= 0x80;
 }
 
-// Whether lowered text has word as a whole word, as storyboard.check matches words to avoid.
 bool has_word(std::string_view text, std::string_view word) {
     if (word.empty()) {
         return false;
@@ -82,20 +76,17 @@ bool has_word(std::string_view text, std::string_view word) {
     return false;
 }
 
-// A message to draft: its source and how many forms it takes.
 struct Pending {
     Key key;
-    std::string plural; // msgid_plural, or ""
+    std::string plural;
 };
 
-// A checked draft.
 struct Draft {
     Key key;
     std::vector<std::string> forms;
     bool plural = false;
 };
 
-// The text inside a .po line's quotes, unescaped as TranslationLoaderPO unescapes it.
 std::string po_unquote(std::string_view line) {
     const std::size_t open = line.find('"');
     const std::size_t close = line.rfind('"');
@@ -120,12 +111,11 @@ std::string po_unquote(std::string_view line) {
     return out;
 }
 
-// One entry of a .po file: its lines, what it says and where its msgstr lines start.
 struct PoEntry {
     std::vector<std::string_view> lines;
     Key key;
     bool fuzzy = false;
-    bool translated = false; // a msgstr has text
+    bool translated = false;
     std::size_t first_msgstr = 0;
 };
 
@@ -150,8 +140,6 @@ bool blank(std::string_view line) {
     return line.find_first_not_of(" \t") == std::string_view::npos;
 }
 
-// A .po file's entries, split at blank lines as gettext writes them; the lines between are
-// kept as they are.
 std::vector<PoEntry> po_entries(std::string_view text) {
     std::vector<PoEntry> out;
     PoEntry entry;
@@ -185,7 +173,7 @@ std::vector<PoEntry> po_entries(std::string_view text) {
         if (line.starts_with("msgctxt")) {
             reading = &context;
         } else if (line.starts_with("msgid_plural")) {
-            reading = nullptr; // the plural's text isn't the key
+            reading = nullptr;
         } else if (line.starts_with("msgid")) {
             reading = &id;
         } else if (line.starts_with("msgstr")) {
@@ -216,8 +204,6 @@ std::string po_forms(const Draft& draft) {
     return out;
 }
 
-// A .po file with the drafts in: an entry with nothing translated gets the draft and the fuzzy
-// flag (added to a "#," line it has), and a message the file lacks is added at its end.
 std::string po_with_drafts(std::string_view text, const std::vector<Draft>& drafts,
                            const std::map<Key, std::string>& plurals) {
     std::map<Key, const Draft*> by_key;
@@ -280,7 +266,6 @@ std::string po_with_drafts(std::string_view text, const std::vector<Draft>& draf
     return out;
 }
 
-// A CSV file's columns for a locale, its ?context and its ?plural.
 struct CsvColumns {
     std::optional<std::size_t> locale;
     std::optional<std::size_t> context;
@@ -320,9 +305,6 @@ std::string csv_line(const std::vector<std::string>& fields) {
     return out;
 }
 
-// A CSV file with the drafts in the locale's column: a row whose cell is empty gets its draft,
-// and a message with no row gets one at the end. CSV has no mark for a draft, so they go in as
-// translations.
 std::string csv_with_drafts(std::string_view text, const std::vector<Draft>& drafts,
                             std::string_view locale) {
     const std::vector<l10n::CsvRow> rows = l10n::csv_rows(text);
@@ -399,7 +381,6 @@ json::Value output_schema() {
     return schema;
 }
 
-// The storyboard's facts a translator needs: the glossary, the characters and the tone.
 json::Array translator_facts(const json::Object& entries, std::vector<std::string>& avoid) {
     json::Array out;
     for (const auto& [id, entry] : entries) {
@@ -427,7 +408,6 @@ json::Array translator_facts(const json::Object& entries, std::vector<std::strin
     return out;
 }
 
-// Why a draft can't be kept, or "".
 std::string draft_problem(const Pending& pending, const std::vector<std::string>& forms,
                           int nplurals, const std::vector<std::string>& avoid) {
     const bool plural = !pending.plural.empty();
@@ -463,7 +443,6 @@ Reply l10n_translate(Session& session, const json::Value& params) {
                           R"(expected a locale such as "fr" or "pt_BR")");
     }
 
-    // The file to write: the one asked for, else the first that has the locale.
     std::string path;
     std::optional<l10n::TranslationFile> file;
     std::string text;
@@ -534,7 +513,6 @@ Reply l10n_translate(Session& session, const json::Value& params) {
     }
     const int nplurals = translation->plural_rules().nplurals();
 
-    // What the locale lacks: drafts waiting for review in a .po file count as there.
     std::set<Key> done;
     for (const auto& [key, forms] : translation->messages()) {
         if (std::ranges::any_of(forms, [](const std::string& f) { return !f.empty(); })) {
@@ -571,7 +549,7 @@ Reply l10n_translate(Session& session, const json::Value& params) {
             continue;
         }
         if (!po && !message.plural.empty()) {
-            ++skipped; // a CSV file's plural rows aren't drafted; a .po file's are
+            ++skipped;
             continue;
         }
         if (std::cmp_greater_equal(pending.size(), max)) {
@@ -596,7 +574,6 @@ Reply l10n_translate(Session& session, const json::Value& params) {
         return Reply::success(std::move(out));
     }
 
-    // What the model is told.
     auto loaded = storyboard::load(
         [&session](std::string_view each) { return session.read_project_file(each); });
     std::vector<std::string> avoid;
@@ -667,7 +644,6 @@ Reply l10n_translate(Session& session, const json::Value& params) {
                                              errors.front().message));
     }
 
-    // Checked before anything is written.
     std::vector<Draft> drafts;
     json::Array rejected;
     std::set<std::size_t> answered;
@@ -744,7 +720,7 @@ Reply l10n_translate(Session& session, const json::Value& params) {
     return Reply::success(std::move(out));
 }
 
-} // namespace
+}
 
 void register_translate(command::Registry& registry) {
     json::Value locale = property("string", R"(The locale to draft, such as "fr" or "pt_BR".)");
@@ -789,4 +765,4 @@ void register_translate(command::Registry& registry) {
     });
 }
 
-} // namespace slash::ai::detail
+}

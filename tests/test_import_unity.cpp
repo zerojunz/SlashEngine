@@ -73,7 +73,6 @@ std::vector<unity::Object> objects_of(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// The files a plan writes, by path.
 std::map<std::string, std::string> files_of(const importer::ImportPlan& plan) {
     std::map<std::string, std::string> files;
     for (const auto& [path, contents] : plan.files) {
@@ -82,8 +81,6 @@ std::map<std::string, std::string> files_of(const importer::ImportPlan& plan) {
     return files;
 }
 
-// The engine's components, and stand-ins for those of the C++ skeletons a plan writes, as the
-// tools have them before the game's code is built.
 void add_types(slash::world::ComponentRegistry& components,
                const std::map<std::string, std::string>& files) {
     slash::world::register_builtin_components(components);
@@ -99,8 +96,6 @@ void add_types(slash::world::ComponentRegistry& components,
     }
 }
 
-// The components one entity of a planned scene ends up with, with what it extends and its
-// overrides applied; null if the scene has no such entity.
 json::Value entity(const std::map<std::string, std::string>& files, const std::string& scene,
                    std::string_view id) {
     REQUIRE_MESSAGE(files.contains(scene), scene);
@@ -129,7 +124,6 @@ json::Value entity(const std::map<std::string, std::string>& files, const std::s
     return result;
 }
 
-// The report's unsupported entry for what, or null.
 json::Value unsupported(const json::Value& report, std::string_view what) {
     for (const json::Value& item : report.find("unsupported")->as_array()) {
         if (item.find("what")->as_string() == what) {
@@ -138,8 +132,6 @@ json::Value unsupported(const json::Value& report, std::string_view what) {
     }
     return nullptr;
 }
-
-// --- Unity's files, written as Unity writes them ---
 
 constexpr std::string_view kHeader = "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n";
 constexpr std::string_view kSource = "  m_ObjectHideFlags: 0\n"
@@ -152,7 +144,6 @@ std::string id(std::int64_t value) {
     return std::to_string(value);
 }
 
-// The ID of an object an instance brings: (instance ^ its ID in the prefab) & kMask.
 std::int64_t brought(std::int64_t instance, std::int64_t source) {
     return (instance ^ source) & kMask;
 }
@@ -267,10 +258,8 @@ constexpr std::string_view kCratePrefab = "a1000000000000000000000000000005";
 constexpr std::string_view kStackPrefab = "a1000000000000000000000000000006";
 constexpr std::string_view kBigCratePrefab = "a1000000000000000000000000000007";
 constexpr std::string_view kBouncy = "a1000000000000000000000000000008";
-constexpr std::string_view kImageCs = "fe87c0e1cc204ed48ad3b37840f39efc"; // uGUI's Image
+constexpr std::string_view kImageCs = "fe87c0e1cc204ed48ad3b37840f39efc";
 
-// "Cave Run": project settings, sprites, a sound and a scene with a camera, bodies, colliders,
-// a sound and things that don't convert, saved by Unity 2021.3 (no SceneRoots; m_RootOrder).
 void write_settings(const fs::path& folder) {
     write(folder / "ProjectSettings/ProjectVersion.txt", "m_EditorVersion: 2021.3.5f1\n");
     write(folder / "ProjectSettings/ProjectSettings.asset",
@@ -278,7 +267,6 @@ void write_settings(const fs::path& folder) {
               "--- !u!129 &1\nPlayerSettings:\n  m_ObjectHideFlags: 0\n  companyName: Test\n"
               "  productName: Cave Run\n  defaultScreenWidth: 800\n  defaultScreenHeight: 600\n"
               "  bundleVersion: 0.3\n  activeInputHandler: 0\n");
-    // Layer 8, Enemies, doesn't collide with itself.
     std::string matrix;
     for (int layer = 0; layer < 32; ++layer) {
         matrix += layer == 8 ? "fffeffff" : "ffffffff";
@@ -299,7 +287,6 @@ void write_settings(const fs::path& folder) {
               "--- !u!78 &1\nTagManager:\n  serializedVersion: 2\n  tags: []\n"
               "  layers:\n" +
               layers + "  m_SortingLayers:\n  - name: Default\n    uniqueID: 0\n    locked: 0\n");
-    // Unity 2022's fixed timestep: a count of ticks at a rate, here 1/50 s.
     write(folder / "ProjectSettings/TimeManager.asset",
           std::string(kHeader) +
               "--- !u!5 &1\nTimeManager:\n  m_ObjectHideFlags: 0\n  Fixed Timestep:\n"
@@ -325,7 +312,6 @@ void write_settings(const fs::path& folder) {
               axis("Vertical", "down", "up", "", 0, 0, 0) + axis("Vertical", "", "", "", 2, 1, 1) +
               axis("Dash", "", "joystick 2 button 4", "'[5]'", 0, 0, 0) +
               axis("Odd", "", "joystick 9 axis", "", 0, 0, 0));
-    // An Input System actions file, which a project using only the Input Manager still converts.
     write(folder / "Assets/Controls.inputactions", R"({
     "name": "Controls",
     "maps": [
@@ -364,7 +350,6 @@ void write_assets(const fs::path& folder) {
     write_png(folder / "Assets/Art/hero.png", 16, 24);
     write(folder / "Assets/Art/hero.png.meta",
           texture_meta(kHeroPng, 16, "  spriteMode: 1\n  alignment: 0\n"));
-    // A sheet of two sprites, saved before Unity 2019.3 gave sprites internal IDs.
     write_png(folder / "Assets/Art/sheet.png", 32, 32);
     write(folder / "Assets/Art/sheet.png.meta",
           meta(kSheetPng, "TextureImporter",
@@ -397,8 +382,6 @@ constexpr std::string_view kCollider = "  m_Density: 1\n  m_Material: {fileID: 0
 void write_cave(const fs::path& folder) {
     std::string scene(kHeader);
     scene += "--- !u!104 &2\nRenderSettings:\n  m_ObjectHideFlags: 0\n  m_Fog: 0\n";
-    // The camera: an orthographic size of 3.75 units at 16 pixels per unit shows 120 pixels of
-    // the 600-pixel window's height, a zoom of 5.
     scene += game_object(10, "Main Camera", {11, 12, 13}, 0,
                          "  m_TagString: MainCamera\n  m_IsActive: 1\n");
     scene += transform(11, 10, "{x: 1, y: 2, z: -10}", 0, {}, "  m_RootOrder: 0\n");
@@ -408,7 +391,6 @@ void write_cave(const fs::path& folder) {
                        "    y: 0\n    width: 1\n    height: 1\n  orthographic: 1\n"
                        "  orthographic size: 3.75\n  m_TargetTexture: {fileID: 0}\n");
     scene += component(81, "AudioListener", 13, 10, "");
-    // The hero: turned a quarter turn counterclockwise, scaled, flipped, kinematic.
     scene += game_object(20, "Hero", {21, 22, 23, 24});
     scene += "--- !u!4 &21\nTransform:\n" + std::string(kSource) +
              "  m_GameObject: {fileID: 20}\n"
@@ -422,7 +404,6 @@ void write_cave(const fs::path& folder) {
                        "  m_Density: 1\n  m_Material: " + ref(6200000, kBouncy, 2) +
                            "\n  m_IsTrigger: 0\n  m_UsedByEffector: 0\n  m_Offset: {x: 0, y: "
                            "0.25}\n  m_Size: {x: 1, y: 1.5}\n  m_EdgeRadius: 0\n");
-    // The bat: a dynamic body with a trigger, on the Enemies layer, with a wing under it.
     scene += game_object(30, "Bat", {31, 32, 33, 34, 35}, 8);
     scene += transform(31, 30, "{x: -3, y: 1, z: 0}", 0, {41}, "  m_RootOrder: 2\n");
     scene += sprite_renderer(32, 30, ref(21300000, kSheetPng));
@@ -441,14 +422,12 @@ void write_cave(const fs::path& folder) {
     scene += component(60, "PolygonCollider2D", 43, 40,
                        std::string(kCollider) + "  m_Points:\n    m_Paths:\n    - - {x: 0, y: 0}\n"
                                                 "      - {x: 1, y: 0}\n      - {x: 0, y: 0.5}\n");
-    // Spikes: an edge of two segments, with no Rigidbody2D, so static.
     scene += game_object(50, "Spikes", {51, 52});
     scene += transform(51, 50, "{x: 0, y: -3, z: 0}", 0, {}, "  m_RootOrder: 3\n");
     scene += component(68, "EdgeCollider2D", 52, 50,
                        std::string(kCollider) + "  m_EdgeRadius: 0\n  m_Points:\n"
                                                 "  - {x: 0, y: 0}\n  - {x: 1, y: 0}\n"
                                                 "  - {x: 2, y: 0.5}\n");
-    // A torch, switched off, with a looping sound.
     scene += game_object(60, "Torch", {61, 62}, 0, "  m_TagString: Untagged\n  m_IsActive: 0\n");
     scene += transform(61, 60, "{x: 0, y: 0, z: 0}", 0, {}, "  m_RootOrder: 4\n");
     scene +=
@@ -458,12 +437,10 @@ void write_cave(const fs::path& folder) {
                       "  Mute: 0\n  MaxDistance: 500\n  rolloffMode: 0\n"
                       "  panLevelCustomCurve:\n    serializedVersion: 2\n    m_Curve:\n"
                       "    - serializedVersion: 3\n      time: 0\n      value: 0\n");
-    // Two rocks of the same name, the second written first; m_RootOrder says which is which.
     scene += game_object(80, "Rock", {81});
     scene += transform(81, 80, "{x: 9, y: 0, z: 0}", 0, {}, "  m_RootOrder: 7\n");
     scene += game_object(70, "Rock", {71});
     scene += transform(71, 70, "{x: 8, y: 0, z: 0}", 0, {}, "  m_RootOrder: 6\n");
-    // What doesn't convert: a 3D light, a uGUI Image and a package's script.
     scene += game_object(90, "Lamp", {91, 92, 93, 94});
     scene += transform(91, 90, "{x: 0, y: 0, z: 0}", 0, {}, "  m_RootOrder: 5\n");
     scene += component(108, "Light", 92, 90, "  m_Type: 2\n");
@@ -479,9 +456,6 @@ void write_cave(const fs::path& folder) {
     write(folder / "Assets/Scenes/Cave.unity.meta", meta("a100000000000000000000000000000b"));
 }
 
-// Prefabs: a crate with a label and a script; a stack whose crate is an instance of the crate
-// prefab; a big crate, a variant of the crate; and a yard scene that instances the stack,
-// overriding, removing and adding to what it brings.
 void write_prefabs(const fs::path& folder) {
     std::string crate(kHeader);
     crate += game_object(100, "Crate", {101, 102, 103, 104});
@@ -528,8 +502,6 @@ void write_prefabs(const fs::path& folder) {
     write(folder / "Assets/Prefabs/Big Crate.prefab", big);
     write(folder / "Assets/Prefabs/Big Crate.prefab.meta", meta(kBigCratePrefab, "PrefabImporter"));
 
-    // The yard: the stack moved, its crate tinted and without its collider or label, a flag
-    // added under it, and a big crate. Unity 2022's SceneRoots name the roots.
     const std::int64_t crate_sprite = brought(300, 102);
     std::string yard(kHeader);
     yard += instance(1000, kStackPrefab, 0,
@@ -559,7 +531,6 @@ constexpr std::string_view kGroundTile = "a100000000000000000000000000000e";
 constexpr std::string_view kSlopeTile = "a100000000000000000000000000000f";
 constexpr std::string_view kRuleTile = "a1000000000000000000000000000010";
 
-// A tile asset: Unity's own Tile, or a scripted tile of a package.
 void write_tile(const fs::path& path, std::string_view guid, std::string_view script,
                 std::int64_t sprite) {
     write(path,
@@ -571,8 +542,6 @@ void write_tile(const fs::path& path, std::string_view guid, std::string_view sc
           meta(guid, "NativeFormatImporter", "  mainObjectFileID: 11400000\n"));
 }
 
-// One of a Tilemap's cells: indexes into its arrays of tile assets, sprites, matrices and
-// colors, and flags whose top two bits are the collider type.
 std::string tile_cell(int x, int y, int asset, int sprite, int matrix, int color,
                       std::int64_t flags) {
     return "  - first: {x: " + std::to_string(x) + ", y: " + std::to_string(y) +
@@ -594,8 +563,6 @@ std::string tile_matrix(int e00, int e01, int e10, int e11) {
            "      e23: 0\n      e30: 0\n      e31: 0\n      e32: 0\n      e33: 1\n";
 }
 
-// "Level": a sheet of three tiles (a block, a slope with a physics shape and a plank), tile
-// assets, and a scene with a rectangular tile map on a Grid.
 void write_tiles(const fs::path& folder) {
     write_png(folder / "Assets/Art/tiles.png", 48, 16);
     const auto sprite = [](std::string_view name, int x, std::string_view shape, int id) {
@@ -610,14 +577,11 @@ void write_tiles(const fs::path& folder) {
                        "  spriteMode: 2\n  spriteGenerateFallbackPhysicsShape: 0\n"
                        "  spriteSheet:\n    serializedVersion: 2\n    sprites:\n" +
                            sprite("Ground", 0, " []", 1001) +
-                           // Unity's physics shapes are in pixels around the sprite's middle,
-                           // with y up: a slope rising to the right.
                            sprite("Slope", 16,
                                   "\n      - - {x: -8, y: -8}\n        - {x: 8, y: -8}\n"
                                   "        - {x: 8, y: 8}",
                                   1002) +
                            sprite("Plank", 32, " []", 1003) +
-                           // The sheet's normal map, for 2D lights.
                            "    secondaryTextures:\n    - texture: " +
                            ref(2800000, kTilesNormalPng) + "\n      name: _NormalMap\n"));
     write_png(folder / "Assets/Art/tiles_n.png", 48, 16);
@@ -629,7 +593,6 @@ void write_tiles(const fs::path& folder) {
     write_tile(folder / "Assets/Tiles/Rule.asset", kRuleTile,
                "{fileID: 11500000, guid: 9d1514134bc4fbd41bb739b1b9a49231, type: 3}", 1003);
 
-    // Collider types: none, the sprite's physics shape, the cell.
     constexpr std::int64_t kNone = 1;
     constexpr std::int64_t kSprite = (std::int64_t{1} << 30) + 1;
     constexpr std::int64_t kCell = (std::int64_t{2} << 30) + 1;
@@ -642,16 +605,12 @@ void write_tiles(const fs::path& folder) {
                        std::string(kGrid) + "  m_CellLayout: 0\n  m_CellSwizzle: 0\n");
     scene += game_object(3100, "Ground", {3101, 3102, 3103, 3104});
     scene += transform(3101, 3100, "{x: 0, y: 0, z: 0}", 3001);
-    // Unity's cells go up from y 0, each an index into the arrays below them.
     scene += component(
         1839735485, "Tilemap", 3102, 3100,
-        "  m_Tiles:\n" + tile_cell(0, 0, 0, 0, 0, 0, kCell) + // a block
-            tile_cell(1, 0, 0, 0, 0, 1, kCell) +              // tinted
-            tile_cell(2, 0, 1, 1, 0, 0, kSprite) +            // a slope
-            tile_cell(-1, 0, 1, 1, 1, 0, kSprite) +           // flipped
-            tile_cell(2, 1, 1, 1, 2, 0, kSprite) +            // turned counterclockwise
-            tile_cell(0, 1, 2, 2, 0, 0, kNone) +              // a rule tile's plank
-            tile_cell(1, 1, 0, 0, 0, 0, kNone) +              // a block with no collider
+        "  m_Tiles:\n" + tile_cell(0, 0, 0, 0, 0, 0, kCell) + tile_cell(1, 0, 0, 0, 0, 1, kCell) +
+            tile_cell(2, 0, 1, 1, 0, 0, kSprite) + tile_cell(-1, 0, 1, 1, 1, 0, kSprite) +
+            tile_cell(2, 1, 1, 1, 2, 0, kSprite) + tile_cell(0, 1, 2, 2, 0, 0, kNone) +
+            tile_cell(1, 1, 0, 0, 0, 0, kNone) +
             "  m_AnimatedTiles: {}\n  m_TileAssetArray:\n"
             "  - m_RefCount: 3\n    m_Data: " +
             ref(11400000, kGroundTile, 2) +
@@ -682,14 +641,10 @@ void write_tiles(const fs::path& folder) {
 constexpr std::string_view kIsoPng = "a1000000000000000000000000000e01";
 constexpr std::string_view kHexPng = "a1000000000000000000000000000e02";
 constexpr std::string_view kFlatPng = "a1000000000000000000000000000e03";
-constexpr std::int64_t kWholeSprite = 21300000; // a texture's one sprite
+constexpr std::int64_t kWholeSprite = 21300000;
 
-// "Board": an isometric tile map of blocks that stand on their bottom corner, anchored at the
-// cells' bottom corners as Unity's isometric tile maps are, with a marker under it; and tile
-// maps of hexagons pointing up and, swizzled YXZ, flat on top.
 void write_shaped_tiles(const fs::path& folder) {
     write_png(folder / "Assets/Art/iso.png", 32, 32);
-    // The block's pivot is its bottom middle (alignment 7); its physics shape is all of it.
     write(folder / "Assets/Art/iso.png.meta",
           texture_meta(kIsoPng, 32,
                        "  spriteMode: 1\n  alignment: 7\n  spritePivot: {x: 0.5, y: 0.5}\n"
@@ -704,7 +659,6 @@ void write_shaped_tiles(const fs::path& folder) {
     constexpr std::int64_t kNone = 1;
     constexpr std::int64_t kSprite = (std::int64_t{1} << 30) + 1;
     constexpr std::int64_t kCell = (std::int64_t{2} << 30) + 1;
-    // A Grid object at the origin, and under it a Tilemap object with its renderer.
     const auto tile_map = [](std::int64_t grid, std::string_view name, std::string_view layout,
                              std::string_view cells, std::string_view sprite,
                              std::initializer_list<std::int64_t> children = {}) {
@@ -728,7 +682,6 @@ void write_shaped_tiles(const fs::path& folder) {
                          "  m_UsedByEffector: 0\n  m_Offset: {x: 0, y: 0}\n");
     };
     std::string scene(kHeader);
-    // Cells of 32x16 pixels; one block with the cell as its collider, one flipped.
     scene += tile_map(3000, "Iso",
                       "  m_CellSize: {x: 1, y: 0.5, z: 1}\n  m_CellGap: {x: 0, y: 0, z: 0}\n"
                       "  m_CellLayout: 2\n  m_CellSwizzle: 0\n",
@@ -737,7 +690,6 @@ void write_shaped_tiles(const fs::path& folder) {
                       kIsoPng, {3201});
     scene += game_object(3200, "Marker", {3201});
     scene += transform(3201, 3200, "{x: 1, y: 1, z: 0}", 3101);
-    // Hexagons 32 pixels wide and 36 high, and, swizzled, 36 wide and 32 high.
     scene += tile_map(4000, "Hex",
                       "  m_CellSize: {x: 1, y: 1.125, z: 1}\n  m_CellGap: {x: 0, y: 0, z: 0}\n"
                       "  m_CellLayout: 1\n  m_CellSwizzle: 0\n",
@@ -757,12 +709,8 @@ void write_shaped_tiles(const fs::path& folder) {
 constexpr std::string_view kPoolPng = "a1000000000000000000000000000f01";
 constexpr std::string_view kSparePng = "a1000000000000000000000000000f0b";
 
-// "Pool": a sheet of water, lava and torch frames and a rock, a sprite on its own, AnimatedTiles of
-// Unity's 2D Tilemap Extras playing them, and two tile maps: one with frame rate 2, and one with
-// smaller cells, so its own tile set, where the frames clash with still tiles.
 void write_animated_tiles(const fs::path& folder) {
     write_png(folder / "Assets/Art/pool.png", 64, 48);
-    // Unity's sprite rects go up from the bottom: row 0 is the top one, y 32.
     const auto sprite = [](std::string_view name, int column, int row, int id) {
         return "    - serializedVersion: 2\n      name: " + std::string(name) +
                "\n      rect:\n        serializedVersion: 2\n        x: " +
@@ -780,7 +728,6 @@ void write_animated_tiles(const fs::path& folder) {
                            sprite("Lava0", 0, 1, 2005) + sprite("Lava1", 0, 2, 2006) +
                            sprite("Torch0", 2, 1, 2007) + sprite("Torch1", 3, 1, 2008) +
                            sprite("Torch2", 2, 2, 2009) + sprite("Torch3", 3, 2, 2010)));
-    // A sprite on another texture.
     write_png(folder / "Assets/Art/spare.png", 16, 16);
     write(folder / "Assets/Art/spare.png.meta", texture_meta(kSparePng, 16, "  spriteMode: 1\n"));
     const auto animated = [&](std::string_view name, std::string_view guid,
@@ -801,7 +748,6 @@ void write_animated_tiles(const fs::path& folder) {
     };
     constexpr std::string_view kStill = "{fileID: 13312, guid: 0000000000000000e000000000000000, "
                                         "type: 0}";
-    // Water plays at 2 frames a second, and torches between 0.5 and 1.5; lava starts a second in.
     const auto pool = [](std::int64_t id) { return ref(id, kPoolPng); };
     animated("Water", "a1000000000000000000000000000f02", {pool(2001), pool(2002), pool(2003)},
              "  m_MinSpeed: 2\n  m_MaxSpeed: 2\n");
@@ -810,8 +756,6 @@ void write_animated_tiles(const fs::path& folder) {
              "  m_MinSpeed: 0.5\n  m_MaxSpeed: 1.5\n");
     animated("Lava", "a1000000000000000000000000000f04", {pool(2005), pool(2006)},
              "  m_MinSpeed: 1\n  m_MaxSpeed: 1\n  m_AnimationStartTime: 1\n");
-    // Frames that go back along the row, and frames on two textures, which a tile
-    // animation can't play.
     animated("Jumble", "a1000000000000000000000000000f05", {pool(2004), pool(2001)}, "");
     animated("Elsewhere", "a1000000000000000000000000000f0a",
              {pool(2004), ref(kWholeSprite, kSparePng)}, "");
@@ -852,7 +796,6 @@ void write_animated_tiles(const fs::path& folder) {
     };
     const auto asset = [](std::string_view guid) { return ref(11400000, guid, 2); };
     std::string scene(kHeader);
-    // Unity saves each animated cell with the sprite it showed then; water's second frame.
     scene += tile_map(
         3000, "Pool", "{x: 1, y: 1, z: 0}",
         tile_cell(0, 0, 0, 0, 0, 0, kNone) + tile_cell(1, 0, 0, 0, 0, 0, kNone) +
@@ -866,7 +809,6 @@ void write_animated_tiles(const fs::path& folder) {
         entries(
             {ref(2002, kPoolPng), ref(2007, kPoolPng), ref(2005, kPoolPng), ref(2004, kPoolPng)}),
         "  m_AnimationFrameRate: 2\n");
-    // Foam shows water's last frame and a brazier a torch's first, still.
     scene += tile_map(4000, "Edge", "{x: 0.5, y: 0.5, z: 0}",
                       tile_cell(0, 0, 0, 0, 0, 0, kNone) + tile_cell(1, 0, 1, 1, 0, 0, kNone) +
                           tile_cell(2, 0, 2, 2, 0, 0, kNone) + tile_cell(3, 0, 3, 2, 0, 0, kNone),
@@ -887,7 +829,6 @@ constexpr std::string_view kFrogController = "a1000000000000000000000000000016";
 constexpr std::string_view kToadController = "a1000000000000000000000000000017";
 constexpr std::string_view kVectorWeight = "{x: 0.33333334, y: 0.33333334, z: 0.33333334}";
 
-// A key of an animation curve: a number, or for a vector curve each part's.
 std::string anim_key(std::string_view time, std::string_view value, std::string_view in,
                      std::string_view out, std::string_view weight = "0.33333334") {
     return "      - serializedVersion: 3\n        time: " + std::string(time) +
@@ -897,14 +838,12 @@ std::string anim_key(std::string_view time, std::string_view value, std::string_
            std::string(weight) + "\n        outWeight: " + std::string(weight) + "\n";
 }
 
-// A curve of a clip, with what it animates.
 std::string anim_curve(std::string_view keys, std::string_view binding) {
     return "  - curve:\n      serializedVersion: 2\n      m_Curve:\n" + std::string(keys) +
            "      m_PreInfinity: 2\n      m_PostInfinity: 2\n      m_RotationOrder: 4\n" +
            std::string(binding);
 }
 
-// A float curve's binding: an attribute of a component class on the object at path.
 std::string anim_binding(std::string_view attribute, std::string_view path, int class_id,
                          std::string_view script = "{fileID: 0}") {
     return "    attribute: " + std::string(attribute) + "\n    path: " + std::string(path) +
@@ -978,9 +917,6 @@ std::string animator_parameter(std::string_view name, int type, std::string_view
            "\n    m_Controller: {fileID: 0}\n";
 }
 
-// "Frogs": a sheet of two frames, clips (idle: a bob, a fade, frames and an event; jump: a turn
-// and a flip; sit), a controller with three states and a second layer, an override controller,
-// and a scene with an Animator on each.
 void write_frogs(const fs::path& folder) {
     const auto frame = [](std::string_view name, int x, int id) {
         return "    - serializedVersion: 2\n      name: " + std::string(name) +
@@ -995,8 +931,6 @@ void write_frogs(const fs::path& folder) {
                        "  spriteMode: 2\n  spriteSheet:\n    serializedVersion: 2\n    sprites:\n" +
                            frame("frog_0", 0, 1001) + frame("frog_1", 16, 1002)));
 
-    // Idle bobs the body up a quarter unit and back, fades it with a curve and swaps its frame
-    // halfway, where it croaks.
     ClipCurves idle;
     idle.position = anim_curve(anim_key("0", "{x: 0, y: 0.5, z: 0}", "{x: 0, y: 0.5, z: 0}",
                                         "{x: 0, y: 0.5, z: 0}", kVectorWeight) +
@@ -1016,8 +950,6 @@ void write_frogs(const fs::path& folder) {
                   "    intParameter: 2\n    messageOptions: 0\n";
     write_clip(folder / "Assets/Animations/Idle.anim", kIdleAnim, "1", true, idle);
 
-    // Jump turns the frog a quarter turn counterclockwise and flips its body a quarter of the
-    // way in, with stepped keys, and animates a script's value.
     ClipCurves jump;
     jump.euler = anim_curve(anim_key("0", "{x: 0, y: 0, z: 0}", "{x: 0, y: 0, z: 180}",
                                      "{x: 0, y: 0, z: 180}", kVectorWeight) +
@@ -1041,8 +973,6 @@ void write_frogs(const fs::path& folder) {
     write_clip(folder / "Assets/Animations/Unused.anim", "a1000000000000000000000000000018", "1",
                false, {});
 
-    // Idle goes to Jump on the Jump trigger and to Walk, a blend tree, when Speed passes 0.1;
-    // Jump goes back to Idle at its end.
     const std::string idle_motion = ref(7400000, kIdleAnim, 2);
     std::string controller(kHeader);
     controller +=
@@ -1084,7 +1014,6 @@ void write_frogs(const fs::path& folder) {
     write(folder / "Assets/Animations/Frog.controller.meta",
           meta(kFrogController, "NativeFormatImporter", "  mainObjectFileID: 9100000\n"));
 
-    // The toad's controller is the frog's, sitting instead of idling.
     write(folder / "Assets/Animations/Toad.overrideController",
           std::string(kHeader) + "--- !u!221 &22100000\nAnimatorOverrideController:\n" +
               std::string(kSource) +
@@ -1094,7 +1023,6 @@ void write_frogs(const fs::path& folder) {
     write(folder / "Assets/Animations/Toad.overrideController.meta",
           meta(kToadController, "NativeFormatImporter", "  mainObjectFileID: 22100000\n"));
 
-    // The frog's body is a child it animates; the toad has none, and moves by root motion.
     std::string scene(kHeader);
     scene += game_object(4000, "Frog", {4001, 4002});
     scene += transform(4001, 4000, "{x: 0, y: 0, z: 0}", 0, {4101});
@@ -1131,7 +1059,6 @@ mixer_group(std::int64_t object, std::string_view name, std::string_view childre
            "  m_UserColorIndex: 0\n" + std::string(flags);
 }
 
-// A mixer effect with its settings' GUIDs, "name:GUID" pairs.
 std::string mixer_effect(std::int64_t object, std::string_view name,
                          std::initializer_list<std::string_view> settings,
                          std::string_view more = "  m_SendTarget: {fileID: 0}\n  m_Bypass: 0\n") {
@@ -1182,15 +1109,12 @@ std::string joint(int class_id, std::string_view type, std::int64_t object, std:
                          std::string(fields));
 }
 
-// "Mill": two audio mixers, the second sending into the first, sounds on their groups, and a
-// scene of bodies on joints.
 void write_mill(const fs::path& folder) {
     std::string main =
         mixer_controller("Main", "{fileID: 0}", "\n  - {fileID: 24500006}\n  - {fileID: 24500007}");
     main += mixer_group(24300002, "Master", "\n  - {fileID: 24300010}\n  - {fileID: 24300020}",
                         "2b000000000000000000000000000001",
                         "  - {fileID: 24400004}\n  - {fileID: 24400032}\n");
-    // Music ducks under what SFX sends it, then a low pass after its fader.
     main += mixer_group(24300010, "Music", " []", "2b000000000000000000000000000002",
                         "  - {fileID: 24400012}\n  - {fileID: 24400011}\n  - {fileID: 24400013}\n");
     main +=
@@ -1233,7 +1157,6 @@ void write_mill(const fs::path& folder) {
                          "  m_SendTarget: {fileID: 0}\n  m_Bypass: 1\n");
     main += mixer_effect(24400028, "Chorus", {});
     main += mixer_effect(24400029, "Flange", {});
-    // Sends: to the Duck Volume at -3 dB, to Master's Receive at -10 dB, and one left at -80.
     main +=
         mixer_effect(24400030, "Send", {}, "  m_SendTarget: {fileID: 24400012}\n  m_Bypass: 0\n");
     main +=
@@ -1274,7 +1197,6 @@ void write_mill(const fs::path& folder) {
     main += mixer_snapshot(24500007, "Quiet", "\n    2b000000000000000000000000000001: -20");
     write(folder / "Assets/Audio/Main.mixer", main);
     write(folder / "Assets/Audio/Main.mixer.meta", meta(kMainMixer, "NativeFormatImporter"));
-    // The UI mixer plays into Main's SFX group; its Music group's name is taken.
     std::string ui =
         mixer_controller("UI", ref(24300020, kMainMixer, 2), "\n  - {fileID: 24500006}");
     ui += mixer_group(24300002, "Master", "\n  - {fileID: 24300010}",
@@ -1288,7 +1210,6 @@ void write_mill(const fs::path& folder) {
     write(folder / "Assets/Audio/UI.mixer.meta", meta(kUiMixer, "NativeFormatImporter"));
 
     std::string scene(kHeader);
-    // The frame is static; the door turns on a hinge to it, driven down to its 90 degree limit.
     scene += game_object(5000, "Frame", {5001, 5002});
     scene += transform(5001, 5000, "{x: 0, y: 0, z: 0}", 0, {}, "  m_RootOrder: 0\n");
     scene += rigidbody(5002, 5000, 2, "1");
@@ -1302,7 +1223,6 @@ void write_mill(const fs::path& folder) {
                    "  m_ConnectedAnchor: {x: 1, y: 0}\n  m_UseMotor: 1\n  m_Motor:\n"
                    "    m_MotorSpeed: 90\n    m_MaximumMotorForce: 10000\n  m_UseLimits: 1\n"
                    "  m_AngleLimits:\n    m_LowerAngle: -45\n    m_UpperAngle: 90\n");
-    // A weight hangs on a spring from a point in the world, 3 units long at rest.
     scene += game_object(5200, "Weight", {5201, 5202, 5203, 5204});
     scene += transform(5201, 5200, "{x: 2, y: -4, z: 0}", 0, {}, "  m_RootOrder: 2\n");
     scene += rigidbody(5202, 5200, 0, "1");
@@ -1312,7 +1232,6 @@ void write_mill(const fs::path& folder) {
                    "  m_AutoConfigureConnectedAnchor: 0\n  m_Anchor: {x: 0, y: 0.5}\n"
                    "  m_ConnectedAnchor: {x: 2, y: 0}\n  m_AutoConfigureDistance: 0\n"
                    "  m_Distance: 3\n  m_DampingRatio: 0.5\n  m_Frequency: 2\n");
-    // A bead slides down a groove 30 degrees up from x, from (4, 0) 4 units along.
     scene += game_object(5300, "Bead", {5301, 5302, 5303, 5304});
     scene += transform(5301, 5300, "{x: 4.8660254, y: 0.5, z: 0}", 0, {}, "  m_RootOrder: 3\n");
     scene += rigidbody(5302, 5300, 0, "1");
@@ -1323,7 +1242,6 @@ void write_mill(const fs::path& folder) {
                    "  m_ConnectedAnchor: {x: 4, y: 0}\n  m_AutoConfigureAngle: 0\n"
                    "  m_Angle: 30\n  m_UseMotor: 0\n  m_UseLimits: 1\n  m_TranslationLimits:\n"
                    "    m_LowerTranslation: 0\n    m_UpperTranslation: 4\n");
-    // What doesn't convert: a fixed joint, a disabled hinge and a hinge that breaks.
     scene += game_object(5400, "Gate", {5401, 5402, 5403, 5404, 5405});
     scene += transform(5401, 5400, "{x: 10, y: 0, z: 0}", 0, {}, "  m_RootOrder: 4\n");
     scene += rigidbody(5402, 5400, 1, "1");
@@ -1334,7 +1252,6 @@ void write_mill(const fs::path& folder) {
     scene += component(233, "HingeJoint2D", 5405, 5400,
                        "  m_ConnectedRigidBody: {fileID: 0}\n  m_BreakForce: 100\n"
                        "  m_AutoConfigureConnectedAnchor: 1\n");
-    // Sounds on a group of each mixer, and on a group of a mixer the project doesn't have.
     const auto sound = [&](std::int64_t object, std::string_view name, std::string_view group,
                            int order) {
         scene += game_object(object, name, {object + 1, object + 2});
@@ -1352,7 +1269,6 @@ void write_mill(const fs::path& folder) {
     write(folder / "Assets/Scenes/Mill.unity.meta", meta("a100000000000000000000000000001d"));
 }
 
-// uGUI's and TextMesh Pro's scripts, whose GUIDs are the same in every project.
 constexpr std::string_view kRawImageCs = "1344c3c82d62a2a41a3576d8abb8e3ea";
 constexpr std::string_view kButtonCs = "4e29b1a8efbd4b44bb3f3716e73f07ff";
 constexpr std::string_view kTextCs = "5f7201a12d95ffc409449d95f23cf332";
@@ -1379,7 +1295,6 @@ constexpr std::string_view kPondTtf = "a1000000000000000000000000000023";
 constexpr std::string_view kPondSdf = "a1000000000000000000000000000024";
 constexpr std::string_view kBadgePrefab = "a1000000000000000000000000000026";
 
-// A RectTransform: anchors, position, size and pivot as "x, y" pairs.
 std::string rect_transform(std::int64_t object, std::int64_t owner, std::string_view anchor_min,
                            std::string_view anchor_max, std::string_view position,
                            std::string_view size, std::string_view pivot, std::int64_t father,
@@ -1408,7 +1323,6 @@ std::string rect_transform(std::int64_t object, std::int64_t owner, std::string_
            "\n  m_SizeDelta: " + xy(size) + "\n  m_Pivot: " + xy(pivot) + "\n";
 }
 
-// A UI object: a GameObject on the UI layer with a RectTransform and a CanvasRenderer.
 std::string ui_object(std::int64_t object, std::string_view name,
                       std::initializer_list<std::int64_t> components, bool active = true) {
     return game_object(object, name, components, 5,
@@ -1461,7 +1375,6 @@ std::string tmp_text(std::int64_t object, std::int64_t owner, std::string_view t
                       std::string(color) + "\n" + std::string(more));
 }
 
-// A persistent call of a UI event to a method of the Menu script.
 std::string ui_call(std::string_view event, std::string_view method, int mode = 1) {
     return "  " + std::string(event) +
            ":\n    m_PersistentCalls:\n      m_Calls:\n      - m_Target: {fileID: 1005}\n"
@@ -1479,16 +1392,12 @@ constexpr std::string_view kColors = "  m_Colors:\n    m_NormalColor: {r: 1, g: 
                                      "    m_DisabledColor: {r: 0.78, g: 0.78, b: 0.78, a: 0.5}\n"
                                      "    m_ColorMultiplier: 1\n    m_FadeDuration: 0.1\n";
 
-// The fields every Selectable has, with automatic navigation and a color tint.
 std::string selectable(std::int64_t target) {
     return "  m_Navigation:\n    m_Mode: 3\n    m_WrapAround: 0\n  m_Transition: 1\n" +
            std::string(kColors) + "  m_Interactable: 1\n  m_TargetGraphic: {fileID: " + id(target) +
            "}\n";
 }
 
-// "Pond Hop"'s menu: a canvas scaled from 400x300 to the 800x600 window, holding a panel, a
-// TextMesh Pro title in a font asset, a sliced button, the default toggle, a slider, a TextMesh
-// Pro input field, a scroll view of a vertical layout, a grid, a raw image and a hidden panel.
 void write_menu(const fs::path& folder) {
     write(
         folder / "Assets/Scripts/Menu.cs",
@@ -1516,7 +1425,6 @@ void write_menu(const fs::path& folder) {
     write(folder / "Assets/Fonts/Pond SDF.asset.meta",
           meta(kPondSdf, "NativeFormatImporter", "  mainObjectFileID: 11400000\n"));
 
-    // A UI prefab: a red badge with a count.
     std::string badge(kHeader);
     badge += ui_object(100, "Badge", {101, 109, 102});
     badge +=
@@ -1529,7 +1437,6 @@ void write_menu(const fs::path& folder) {
     write(folder / "Assets/UI/Badge.prefab.meta", meta(kBadgePrefab, "PrefabImporter"));
 
     std::string scene(kHeader);
-    // The canvas, with the menu's script.
     scene += ui_object(1000, "Canvas", {1001, 1009, 1002, 1003, 1004, 1005});
     scene += rect_transform(
         1001, 1000, "0, 0", "0, 0", "0, 0", "0, 0", "0, 0", 0,
@@ -1543,11 +1450,9 @@ void write_menu(const fs::path& folder) {
                     "  m_MatchWidthOrHeight: 0.5\n");
     scene += script(1004, 1000, kRaycasterCs, "  m_IgnoreReversedGraphics: 1\n");
     scene += script(1005, 1000, kMenuCs, "");
-    // A dark panel over the whole canvas, in Unity's rounded sprite.
     scene += ui_object(1100, "Panel", {1101, 1109, 1102});
     scene += rect_transform(1101, 1100, "0, 0", "1, 1", "0, 0", "0, 0", "0.5, 0.5", 1001);
     scene += image(1102, 1100, ref(10905, kBuiltin, 0), "{r: 0, g: 0, b: 0, a: 0.5}", 1);
-    // The title, at the top, in a TextMesh Pro font asset, with rich text and an outline.
     scene += ui_object(1200, "Title", {1201, 1209, 1202, 1203});
     scene += rect_transform(1201, 1200, "0.5, 1", "0.5, 1", "0, -10", "300, 60", "0.5, 1", 1001);
     scene += tmp_text(1202, 1200, "<b>Pond</b> Hop", "{r: 1, g: 0.9, b: 0.2, a: 1}",
@@ -1558,7 +1463,6 @@ void write_menu(const fs::path& folder) {
     scene += script(1203, 1200, kOutlineCs,
                     "  m_EffectColor: {r: 0, g: 0, b: 0, a: 1}\n"
                     "  m_EffectDistance: {x: 2, y: -2}\n  m_UseGraphicAlpha: 1\n");
-    // A button of a sliced sprite, which calls Menu.StartGame, with its label.
     scene += ui_object(1300, "Play", {1301, 1309, 1302, 1303});
     scene += rect_transform(1301, 1300, "0.5, 0.5", "0.5, 0.5", "0, 20", "160, 40", "0.5, 0.5",
                             1001, {1311});
@@ -1567,7 +1471,6 @@ void write_menu(const fs::path& folder) {
     scene += ui_object(1310, "Text", {1311, 1319, 1312});
     scene += rect_transform(1311, 1310, "0, 0", "1, 1", "0, 0", "0, 0", "0.5, 0.5", 1301);
     scene += legacy_text(1312, 1310, "Play", 16, 4);
-    // Unity's default toggle: a background, a checkmark in it and a label.
     scene += ui_object(1400, "Sound", {1401, 1409, 1402});
     scene += rect_transform(1401, 1400, "0.5, 0.5", "0.5, 0.5", "0, -20", "160, 20", "0.5, 0.5",
                             1001, {1411, 1431});
@@ -1586,7 +1489,6 @@ void write_menu(const fs::path& folder) {
     scene += ui_object(1430, "Label", {1431, 1439, 1432});
     scene += rect_transform(1431, 1430, "0, 0", "1, 1", "9, -0.5", "-28, -3", "0.5, 0.5", 1401);
     scene += legacy_text(1432, 1430, "Sound", 14, 0);
-    // A slider of whole numbers from 0 to 10: a background, a fill and a handle.
     scene += ui_object(1500, "Volume", {1501, 1509, 1502});
     scene += rect_transform(1501, 1500, "0.5, 0.5", "0.5, 0.5", "0, -50", "160, 20", "0.5, 0.5",
                             1001, {1511, 1531, 1551});
@@ -1610,7 +1512,6 @@ void write_menu(const fs::path& folder) {
     scene += ui_object(1540, "Handle", {1541, 1549, 1542});
     scene += rect_transform(1541, 1540, "0.7, 0", "0.7, 1", "0, 0", "20, 0", "0.5, 0.5", 1551);
     scene += image(1542, 1540, ref(10913, kBuiltin, 0));
-    // A TextMesh Pro input field: a text area holding the placeholder and the text.
     scene += ui_object(1600, "Name", {1601, 1609, 1602, 1603});
     scene += rect_transform(1601, 1600, "0.5, 0.5", "0.5, 0.5", "0, -80", "160, 30", "0.5, 0.5",
                             1001, {1611});
@@ -1639,8 +1540,6 @@ void write_menu(const fs::path& folder) {
                       "  m_fontAsset: " + ref(11400000, kPondSdf, 2) +
                           "\n  m_fontSize: 14\n  m_fontStyle: 0\n  m_HorizontalAlignment: 1\n"
                           "  m_VerticalAlignment: 512\n  m_TextWrappingMode: 0\n");
-    // A scroll view down the right edge: a masked viewport, a content that a vertical layout
-    // group lays out and a fitter sizes, and a scroll bar that hides when it isn't needed.
     scene += ui_object(1700, "List", {1701, 1709, 1702, 1703});
     scene += rect_transform(1701, 1700, "1, 0", "1, 1", "-10, 0", "120, -20", "1, 0.5", 1001,
                             {1711, 1751});
@@ -1687,7 +1586,6 @@ void write_menu(const fs::path& folder) {
     scene += ui_object(1770, "Handle", {1771, 1779, 1772});
     scene += rect_transform(1771, 1770, "0, 0", "1, 1", "0, 0", "20, 20", "0.5, 0.5", 1761);
     scene += image(1772, 1770, ref(10905, kBuiltin, 0), "{r: 1, g: 1, b: 1, a: 1}", 1);
-    // A grid of two columns of icons in the bottom left corner.
     scene += ui_object(1800, "Grid", {1801, 1809, 1802});
     scene += rect_transform(1801, 1800, "0, 0", "0, 0", "10, 10", "100, 100", "0, 0", 1001,
                             {1811, 1821, 1831});
@@ -1704,7 +1602,6 @@ void write_menu(const fs::path& folder) {
             rect_transform(object + 1, object, "0, 1", "0, 1", "0, 0", "32, 32", "0.5, 0.5", 1801);
         scene += image(object + 2, object, ref(21300000, kIconPng));
     }
-    // A raw image at the top left, scaled up by half.
     scene += ui_object(1900, "Logo", {1901, 1909, 1902});
     scene += rect_transform(1901, 1900, "0, 1", "0, 1", "8, -8", "64, 32", "0, 1", 1001, {},
                             "1.5, y: 1.5");
@@ -1714,7 +1611,6 @@ void write_menu(const fs::path& folder) {
                         ref(2800000, kIconPng) +
                         "\n  m_UVRect:\n    serializedVersion: 2\n    x: 0\n    y: 0\n"
                         "    width: 1\n    height: 1\n");
-    // A hidden panel of options, faded by a CanvasGroup.
     scene += ui_object(2000, "Options", {2001, 2009, 2002, 2003}, false);
     scene +=
         rect_transform(2001, 2000, "0.5, 0.5", "0.5, 0.5", "0, 0", "200, 150", "0.5, 0.5", 1001);
@@ -1722,13 +1618,11 @@ void write_menu(const fs::path& folder) {
     scene += component(225, "CanvasGroup", 2003, 2000,
                        "  m_Alpha: 0.5\n  m_Interactable: 1\n  m_BlocksRaycasts: 1\n"
                        "  m_IgnoreParentGroups: 0\n");
-    // The badge, moved to the top right of the canvas.
     scene += instance(2100, kBadgePrefab, 1001,
                       modification(100, kBadgePrefab, "m_Name", "Badge") +
                           modification(101, kBadgePrefab, "m_AnchoredPosition.x", "150") +
                           modification(101, kBadgePrefab, "m_AnchoredPosition.y", "120"));
     scene += stripped(224, "RectTransform", brought(2100, 101), 101, kBadgePrefab, 2100);
-    // A sign in the world with a canvas of its own in world space.
     scene += game_object(2200, "Sign", {2201});
     scene += transform(2201, 2200, "{x: 3, y: 1, z: 0}", 0, {2211});
     scene += ui_object(2210, "Board", {2211, 2219, 2212, 2213});
@@ -1737,7 +1631,6 @@ void write_menu(const fs::path& folder) {
                        "  serializedVersion: 3\n  m_RenderMode: 2\n  m_Camera: {fileID: 0}\n"
                        "  m_PixelPerfect: 0\n  m_OverrideSorting: 0\n  m_SortingOrder: 0\n");
     scene += legacy_text(2213, 2210, "Exit", 14, 4);
-    // The event system, which the gui system stands in for.
     scene += game_object(3000, "EventSystem", {3001, 3002});
     scene += transform(3001, 3000, "{x: 0, y: 0, z: 0}");
     scene += script(3002, 3000, kEventSystemCs,
@@ -1751,9 +1644,6 @@ void write_menu(const fs::path& folder) {
 constexpr std::string_view kDropdownCs = "0d0b652f32a2cc243917e4028fa0f046";
 constexpr std::string_view kTmpDropdownCs = "7b743370ac3e4ec2a1668f5455a8ef8a";
 
-// An options screen beside the menu: a canvas holding Unity's default dropdown, which calls
-// Menu.SetQuality, and a TextMesh Pro dropdown that can't be used, with a placeholder and an
-// arrow of the project's own.
 void write_options(const fs::path& folder) {
     std::string scene(kHeader);
     scene += ui_object(5000, "Canvas", {5001, 5009, 5002, 1005});
@@ -1771,7 +1661,6 @@ void write_options(const fs::path& folder) {
             }
             return out;
         };
-    // The default dropdown: a caption, Unity's arrow and a hidden template for its list.
     scene += ui_object(5100, "Quality", {5101, 5109, 5102, 5103});
     scene += rect_transform(5101, 5100, "0.5, 0.5", "0.5, 0.5", "0, 40", "160, 30", "0.5, 0.5",
                             5001, {5111, 5121, 5131});
@@ -1792,7 +1681,6 @@ void write_options(const fs::path& folder) {
     scene += ui_object(5130, "Template", {5131, 5139, 5132}, false);
     scene += rect_transform(5131, 5130, "0, 0", "1, 0", "0, 2", "0, 150", "0.5, 1", 5101);
     scene += image(5132, 5130, ref(10905, kBuiltin, 0), "{r: 1, g: 1, b: 1, a: 1}", 1);
-    // The TextMesh Pro dropdown, its value past its options, drawn in the project's sprites.
     std::string locked = selectable(5202);
     locked.replace(locked.find("m_Interactable: 1"), 17, "m_Interactable: 0");
     scene += ui_object(5200, "Mode", {5201, 5209, 5202, 5203});
@@ -1833,8 +1721,6 @@ constexpr std::string_view kCompositeCasterCs = "38f48a8d66b2adc46887f23a3a88ac0
 constexpr std::string_view kGlowPng = "a3000000000000000000000000000001";
 constexpr std::string_view kGlowNormalPng = "a3000000000000000000000000000002";
 
-// A Light2D of URP's 2D renderer, saved by URP 12 and later, lighting the sorting layers whose
-// IDs layers lists as Unity writes them: eight hex digits each, little-endian.
 std::string light_2d(std::int64_t object, std::int64_t owner, int type, std::string_view fields,
                      std::string_view layers = "00000000") {
     return script(object, owner, kLight2DCs,
@@ -1849,12 +1735,7 @@ std::string shadow_caster(std::int64_t object, std::int64_t owner, std::string_v
                       std::string(fields));
 }
 
-// A lit scene: a global light, spot lights (one a cone, two on one object), a freeform window,
-// a sprite light cut from a sheet, a parametric light, shadow casters with their own shape and
-// a collider's, and a sprite with a normal map; on three sorting layers. And a scene with a light
-// and no global light.
 void write_lights(const fs::path& folder) {
-    // The project's tags, with a sorting layer behind the default one and one in front.
     const fs::path tags = folder / "ProjectSettings/TagManager.asset";
     auto tag_manager = slash::platform::read_file(tags.string());
     REQUIRE(tag_manager.ok());
@@ -1881,7 +1762,6 @@ void write_lights(const fs::path& folder) {
     scene += transform(101, 100, "{x: 0, y: 0, z: 0}");
     scene += light_2d(102, 100, 4, "  m_Color: {r: 0.5, g: 0.5, b: 1, a: 1}\n  m_Intensity: 0.8\n",
                       "6f00000000000000de000000");
-    // A warm torch on the default layer, its shadows soft and its normal maps used.
     scene += game_object(110, "Torch", {111, 112});
     scene += transform(111, 110, "{x: 2, y: 1, z: 0}");
     scene += light_2d(112, 110, 3,
@@ -1889,8 +1769,6 @@ void write_lights(const fs::path& folder) {
                              "  m_Intensity: 1.5\n  m_ShadowsEnabled: 1\n  m_ShadowIntensity: 1\n"
                              "  m_ShadowSoftness: 0.3\n  m_NormalMapQuality: 1\n"
                              "  m_NormalMapDistance: 2\n");
-    // A cone lighting the front layer, volumetric and in another blend style, and a second light
-    // on the same object.
     scene += game_object(120, "Beam", {121, 122, 123});
     scene += transform(121, 120, "{x: 6, y: 0, z: 0}");
     scene += light_2d(122, 120, 3,
@@ -1900,8 +1778,6 @@ void write_lights(const fs::path& folder) {
                       "  m_BlendStyleIndex: 1\n",
                       "de000000");
     scene += light_2d(123, 120, 3, "  m_NormalMapQuality: 2\n  m_ShadowsEnabled: 0\n");
-    // A freeform window, a square two units wide to the right of its object, on the back and
-    // front layers but not between, with faint shadows.
     scene += game_object(130, "Window", {131, 132});
     scene += transform(131, 130, "{x: -6, y: -3, z: 0}");
     scene += light_2d(132, 130, 1,
@@ -1910,7 +1786,6 @@ void write_lights(const fs::path& folder) {
                       "  m_ShapePath:\n  - {x: 0, y: -1, z: 0}\n  - {x: 2, y: -1, z: 0}\n"
                       "  - {x: 2, y: 1, z: 0}\n  - {x: 0, y: 1, z: 0}\n",
                       "6f000000de000000");
-    // A sprite light in the shape of a sheet's sprite, on every layer.
     scene += game_object(140, "Lamp", {141, 142});
     scene += transform(141, 140, "{x: -10, y: 5, z: 0}");
     scene +=
@@ -1920,7 +1795,6 @@ void write_lights(const fs::path& folder) {
     scene += game_object(150, "Old", {151, 152});
     scene += transform(151, 150, "{x: 0, y: 10, z: 0}");
     scene += light_2d(152, 150, 0, "  m_ShapeLightParametricSides: 5\n");
-    // A crate casting a square shadow, its sprite normal mapped.
     scene += game_object(160, "Crate", {161, 162, 163});
     scene += transform(161, 160, "{x: 3, y: -2, z: 0}");
     scene += sprite_renderer(162, 160, ref(21300000, kGlowPng));
@@ -1929,7 +1803,6 @@ void write_lights(const fs::path& folder) {
                            "  m_CastingOption: 1\n  m_ShapePath:\n  - {x: -0.5, y: -0.5, z: 0}\n"
                            "  - {x: 0.5, y: -0.5, z: 0}\n  - {x: 0.5, y: 0.5, z: 0}\n"
                            "  - {x: -0.5, y: 0.5, z: 0}\n");
-    // A box casting the shape of its collider, offset from its middle.
     scene += game_object(170, "Box", {171, 172, 173});
     scene += transform(171, 170, "{x: 8, y: -2, z: 0}");
     scene += component(
@@ -1939,7 +1812,6 @@ void write_lights(const fs::path& folder) {
     scene += shadow_caster(173, 170,
                            "  m_ShadowCastingSource: 2\n  m_CastingOption: 1\n"
                            "  m_ShadowShape2DComponent: {fileID: 172}\n  m_ShapePath: []\n");
-    // A caster that shadows only itself, and a composite caster.
     scene += game_object(180, "Ghost", {181, 182});
     scene += transform(181, 180, "{x: 0, y: -6, z: 0}");
     scene += shadow_caster(182, 180,
@@ -1956,7 +1828,6 @@ void write_lights(const fs::path& folder) {
     write(folder / "Assets/Scenes/Lights.unity", scene);
     write(folder / "Assets/Scenes/Lights.unity.meta", meta("a3000000000000000000000000000003"));
 
-    // Saved before URP versioned its lights: shadows on by their strength, normal maps by a flag.
     std::string night(kHeader);
     night += game_object(200, "Moon", {201, 202});
     night += transform(201, 200, "{x: 0, y: 0, z: 0}");
@@ -1967,8 +1838,6 @@ void write_lights(const fs::path& folder) {
     write(folder / "Assets/Scenes/Night.unity.meta", meta("a3000000000000000000000000000004"));
 }
 
-// --- A 3D project: "Hall", saved by Unity 2022.3 ---
-
 constexpr std::string_view kBuiltinExtra = "0000000000000000e000000000000000";
 constexpr std::string_view kBuiltinSprites = "0000000000000000f000000000000000";
 constexpr std::string_view kWoodPng = "a4000000000000000000000000000001";
@@ -1976,8 +1845,8 @@ constexpr std::string_view kWoodMat = "a4000000000000000000000000000002";
 constexpr std::string_view kStoneMat = "a4000000000000000000000000000003";
 constexpr std::string_view kTreeGlb = "a4000000000000000000000000000004";
 constexpr std::string_view kStepsOgg = "a4000000000000000000000000000005";
-constexpr std::string_view kTreeRoot = "-8679921383154817045"; // a model's top Transform
-constexpr std::string_view kTreeObject = "919132149155446097"; // and its top GameObject
+constexpr std::string_view kTreeRoot = "-8679921383154817045";
+constexpr std::string_view kTreeObject = "919132149155446097";
 
 std::string transform_3d(std::int64_t object, std::int64_t owner, std::string_view position,
                          std::string_view rotation, std::string_view scale, std::int64_t father = 0,
@@ -1998,7 +1867,6 @@ std::string transform_3d(std::int64_t object, std::int64_t owner, std::string_vi
     return out + "  m_Father: {fileID: " + id(father) + "}\n";
 }
 
-// A change an instance of the tree model makes to one of its objects, by its ID in the model.
 std::string model_change(std::string_view target, std::string_view path, std::string_view value,
                          std::string_view reference = "{fileID: 0}") {
     return "    - target: {fileID: " + std::string(target) + ", guid: " + std::string(kTreeGlb) +
@@ -2052,7 +1920,6 @@ void write_hall(const fs::path& folder) {
           meta(kWoodPng, "TextureImporter",
                "  mipmaps:\n    enableMipMap: 1\n  textureSettings:\n    serializedVersion: 2\n"
                "    filterMode: 0\n    wrapU: 0\n  textureType: 0\n"));
-    // Unity's Standard shader: a texture tiled twice, smoothness and an HDR emission color.
     write(folder / "Assets/Materials/Wood.mat",
           material_file("Wood", ref(46, kBuiltinSprites, 0), "_EMISSION",
                         "\n    - _MainTex:\n        m_Texture: " + ref(2800000, kWoodPng) +
@@ -2064,7 +1931,6 @@ void write_hall(const fs::path& folder) {
                         "    - _EmissionColor: {r: 2, g: 1, b: 0, a: 1}"));
     write(folder / "Assets/Materials/Wood.mat.meta",
           meta(kWoodMat, "NativeFormatImporter", "  mainObjectFileID: 2100000\n"));
-    // URP's Lit shader, both sides drawn.
     write(folder / "Assets/Materials/Stone.mat",
           material_file("Stone", ref(4800000, "933532a4fcc9baf4fa0491de14d08ed7"), "", " []",
                         "\n    - _Smoothness: 0.1\n    - _Surface: 0\n    - _Cull: 0",
@@ -2076,7 +1942,6 @@ void write_hall(const fs::path& folder) {
           meta(kTreeGlb, "ModelImporter", "  meshes:\n    globalScale: 1\n    useFileScale: 1\n"));
     write(folder / "Assets/Audio/steps.ogg", "OggS");
     write(folder / "Assets/Audio/steps.ogg.meta", meta(kStepsOgg, "AudioImporter"));
-    // A prefab with only a Transform converts as the project does: in 3D.
     write(folder / "Assets/Prefabs/Spawn.prefab", std::string(kHeader) +
                                                       game_object(500, "Spawn", {501}) +
                                                       transform(501, 500, "{x: 1, y: 0, z: 0}"));
@@ -2090,7 +1955,6 @@ void write_hall(const fs::path& folder) {
              "  m_AmbientSkyColor: {r: 0.212, g: 0.227, b: 0.259, a: 1}\n"
              "  m_AmbientIntensity: 1\n  m_AmbientMode: 0\n  m_SkyboxMaterial: " +
              ref(10304, kBuiltinSprites, 0) + "\n";
-    // The camera, at -10 looking along +z, with a cube held in front of it.
     scene += game_object(10, "Main Camera", {11, 12, 13}, 0,
                          "  m_TagString: MainCamera\n  m_IsActive: 1\n");
     scene += transform_3d(11, 10, "{x: 1, y: 2, z: -10}", kNoTurn, kOne, 0, {16});
@@ -2106,7 +1970,6 @@ void write_hall(const fs::path& folder) {
     scene += transform_3d(16, 15, "{x: 0.5, y: -0.5, z: 1}", kNoTurn, kOne, 11);
     scene += mesh_filter(17, 15, 10202);
     scene += mesh_renderer(18, 15, default_material);
-    // The sun: Unity's Euler angles (50, -30, 0), soft shadows.
     scene += game_object(30, "Sun", {31, 32});
     scene += transform_3d(31, 30, "{x: 0, y: 3, z: 0}",
                           "{x: 0.40821788, y: -0.23456968, z: 0.10938163, w: 0.8754261}", kOne);
@@ -2116,7 +1979,6 @@ void write_hall(const fs::path& folder) {
                        "  m_Range: 10\n  m_SpotAngle: 30\n  m_Shadows:\n    m_Type: 2\n"
                        "    m_Strength: 0.8\n  m_Cookie: {fileID: 0}\n  m_Lightmapping: 4\n"
                        "  m_CullingMask:\n    serializedVersion: 2\n    m_Bits: 4294967295\n");
-    // A crate turned 30 degrees, wooden, falling, with a label on its front.
     scene += game_object(40, "Crate", {41, 42, 43, 44, 45});
     scene += transform_3d(41, 40, "{x: 3, y: 0.5, z: 2}",
                           "{x: 0, y: 0.25881904, z: 0, w: 0.9659258}", kOne, 0, {47});
@@ -2133,7 +1995,6 @@ void write_hall(const fs::path& folder) {
     scene += transform_3d(47, 46, "{x: 0, y: 0, z: -0.51}", kNoTurn, kOne, 41);
     scene += mesh_filter(48, 46, 10210);
     scene += mesh_renderer(49, 46, default_material);
-    // The floor: a plane twice its size, of stone, its mesh its collider.
     scene += game_object(50, "Floor", {51, 52, 53, 54});
     scene += transform_3d(51, 50, "{x: 0, y: 0, z: 0}", kNoTurn, "{x: 2, y: 1, z: 2}");
     scene += mesh_filter(52, 50, 10209);
@@ -2142,7 +2003,6 @@ void write_hall(const fs::path& folder) {
                        "  m_Material: {fileID: 0}\n  m_IsTrigger: 0\n  serializedVersion: 5\n"
                        "  m_Convex: 0\n  m_Mesh: " +
                            ref(10209, kBuiltinExtra, 0) + "\n");
-    // A lamp, and a spot light switched off.
     scene += game_object(60, "Lamp", {61, 62});
     scene += transform_3d(61, 60, "{x: 0, y: 3, z: 0}", kNoTurn, kOne);
     scene += component(108, "Light", 62, 60,
@@ -2154,7 +2014,6 @@ void write_hall(const fs::path& folder) {
              "  m_GameObject: {fileID: 65}\n  m_Enabled: 0\n  m_Type: 0\n"
              "  m_Color: {r: 1, g: 1, b: 1, a: 1}\n  m_Intensity: 1\n  m_Range: 12\n"
              "  m_SpotAngle: 40\n";
-    // The player: a character controller with footsteps around it.
     scene += game_object(70, "Player", {71, 72, 73});
     scene += transform_3d(71, 70, "{x: 0, y: 0, z: -3}", kNoTurn, kOne);
     scene += component(143, "CharacterController", 72, 70,
@@ -2169,7 +2028,6 @@ void write_hall(const fs::path& folder) {
             "  Mute: 0\n  MinDistance: 2\n  MaxDistance: 30\n  rolloffMode: 1\n"
             "  panLevelCustomCurve:\n    serializedVersion: 2\n    m_Curve:\n"
             "    - serializedVersion: 3\n      time: 0\n      value: 1\n");
-    // A tree model, its materials replaced with stone, and a bird perched in it.
     scene += instance(100, kTreeGlb, 0,
                       model_change(kTreeRoot, "m_LocalPosition.x", "-4") +
                           model_change(kTreeRoot, "m_LocalPosition.z", "6") +
@@ -2186,7 +2044,6 @@ void write_hall(const fs::path& folder) {
     scene += component(135, "SphereCollider", 109, 105,
                        "  m_Material: {fileID: 0}\n  m_IsTrigger: 1\n  serializedVersion: 3\n"
                        "  m_Radius: 0.25\n  m_Center: {x: 0, y: 0, z: 0}\n");
-    // A rock with two levels of detail: only the first draws.
     scene += game_object(110, "Rock", {111, 112});
     scene += transform_3d(111, 110, "{x: 5, y: 0, z: 0}", kNoTurn, kOne, 0, {121, 131});
     scene += "--- !u!205 &112\nLODGroup:\n" + std::string(kSource) +
@@ -2202,8 +2059,6 @@ void write_hall(const fs::path& folder) {
     scene += transform_3d(131, 130, "{x: 0, y: 0, z: 0}", kNoTurn, kOne, 111);
     scene += mesh_filter(132, 130, 10202);
     scene += mesh_renderer(133, 130, default_material);
-    // Reflection probes: one baked over the hall, and one drawn every frame whose box is moved
-    // from where it is drawn from.
     scene += game_object(150, "Hall Probe", {151, 152});
     scene += transform_3d(151, 150, "{x: 0, y: 2, z: 0}", kNoTurn, kOne);
     scene += component(215, "ReflectionProbe", 152, 150,
@@ -2218,7 +2073,6 @@ void write_hall(const fs::path& folder) {
                        "  m_ShadowDistance: 0\n  m_ClearFlags: 2\n  m_IntensityMultiplier: 0.5\n"
                        "  m_BlendDistance: 0.5\n  m_BoxProjection: 1\n  m_CullingMask:\n"
                        "    serializedVersion: 2\n    m_Bits: 1\n");
-    // A sprite in a 3D scene doesn't convert.
     scene += game_object(140, "Sign", {141, 142});
     scene += transform_3d(141, 140, "{x: 0, y: 1, z: 4}", kNoTurn, kOne);
     scene += sprite_renderer(142, 140, ref(21300000, kWoodPng));
@@ -2240,12 +2094,7 @@ fs::path make_project(const fs::path& folder) {
     return folder;
 }
 
-// --- A 3D project: "Yard", with meshes picked out of a model ---
-
 constexpr std::string_view kPropsObj = "a5000000000000000000000000000001";
-// Unity's IDs for the model's meshes: the barrel's is xxHash64 of
-// "Type:Mesh->Barrel_Oak_Banded_LowPoly0", as Unity names a model's objects since 2019.3; the
-// lid's an ID from before, which the model's import settings name.
 constexpr std::int64_t kBarrelMesh = -8458169340473882849;
 constexpr std::int64_t kLidMesh = 4300002;
 
@@ -2287,7 +2136,6 @@ void write_yard(const fs::path& folder) {
                         "\n    - _BaseColor: {r: 0.5, g: 0.5, b: 0.5, a: 1}"));
     write(folder / "Assets/Materials/Stone.mat.meta",
           meta(kStoneMat, "NativeFormatImporter", "  mainObjectFileID: 2100000\n"));
-    // The model: a barrel's side, and a lid of oak banded with iron, two materials.
     write(folder / "Assets/Models/Props.obj", "mtllib Props.mtl\n"
                                               "o Barrel_Oak_Banded_LowPoly\n"
                                               "v -1 0 1\nv 1 0 1\nv 1 2 1\nv -1 2 1\n"
@@ -2307,7 +2155,6 @@ void write_yard(const fs::path& folder) {
     const std::string wood = ref(2100000, kWoodMat, 2);
     const std::string stone = ref(2100000, kStoneMat, 2);
     std::string scene(kHeader);
-    // A barrel of wood, a convex collider of its mesh, and one of stone beside it.
     scene += game_object(10, "Barrel", {11, 12, 13, 14});
     scene += transform_3d(11, 10, "{x: 2, y: 0, z: 0}", kNoTurn, kOne);
     scene += picked_filter(12, 10, kBarrelMesh);
@@ -2317,8 +2164,6 @@ void write_yard(const fs::path& folder) {
     scene += transform_3d(21, 20, "{x: 4, y: 0, z: 0}", kNoTurn, kOne);
     scene += picked_filter(22, 20, kBarrelMesh);
     scene += renderer_of(23, 20, {stone});
-    // The lid in wood and stone, its triangles its collider; and with one material, which draws
-    // its first part alone.
     scene += game_object(30, "Lid", {31, 32, 33, 34});
     scene += transform_3d(31, 30, "{x: 2, y: 0, z: 0}", kNoTurn, kOne);
     scene += picked_filter(32, 30, kLidMesh);
@@ -2328,7 +2173,6 @@ void write_yard(const fs::path& folder) {
     scene += transform_3d(41, 40, "{x: 4, y: 0, z: 0}", kNoTurn, kOne);
     scene += picked_filter(42, 40, kLidMesh);
     scene += renderer_of(43, 40, {stone});
-    // A mesh the model doesn't have.
     scene += game_object(50, "Lost", {51, 52, 53});
     scene += transform_3d(51, 50, "{x: 0, y: 0, z: 0}", kNoTurn, kOne);
     scene += picked_filter(52, 50, 12345);
@@ -2344,7 +2188,7 @@ importer::ImportPlan plan_inside(const fs::path& project) {
     return std::move(plan).value();
 }
 
-} // namespace
+}
 
 TEST_CASE("Unity YAML parses as Unity writes it") {
     const auto objects = objects_of(R"(%YAML 1.1
@@ -2398,7 +2242,6 @@ Transform:
     CHECK(transform.body.path("m_Curve.m_Points.1")->items.size() == 1);
     CHECK(transform.body.string_at("m_Note") == "two\nlines");
 
-    // .meta files are one plain document; text before the first document is an error.
     auto meta = unity::parse_document("fileFormatVersion: 2\nguid: abc\nTextureImporter:\n"
                                       "  spriteSheet:\n    sprites: []\n");
     REQUIRE(meta.ok());
@@ -2418,19 +2261,14 @@ TEST_CASE("importing a Unity project converts its settings and input") {
     CHECK(settings.find("version")->as_string() == "0.3.0");
     CHECK(*settings.find("window") == parse(R"({"width": 800, "height": 600})"));
     CHECK(settings.find("tick_hz")->as_double() == 50.0);
-    // No scene in the build settings: the first scene is the main one.
     CHECK(settings.find("main_scene")->as_string() == "unity/Assets/Scenes/Cave.scene.json");
-    // Units are the pixels per unit most sprites use (16 and 32 tie; the smaller wins), and
-    // gravity is scaled by them, pointing down.
     CHECK(plan.report.find("pixels_per_unit")->as_double() == 16.0);
     CHECK(*settings.find("physics_2d") ==
           parse(R"({"gravity": 320.0, "gravity_vector": [0.0, 1.0], "linear_damp": 0.0,
                     "angular_damp": 0.0})"));
-    // As many textures filter as pixel art as smoothly, so the default, linear, stays.
     CHECK(*settings.find("rendering") ==
           parse(R"({"clear_color": [0.1, 0.1, 0.2, 1.0], "texture_filter": "linear"})"));
 
-    // The Input Manager's axes: buttons, keys of every kind, and a stick's axis.
     const json::Value& input = *settings.find("input");
     CHECK(*input.find("Fire1") == parse(R"({"events": [{"type": "key", "key": "Ctrl"},
                                {"type": "mouse_button", "button": "left"}]})"));
@@ -2442,7 +2280,6 @@ TEST_CASE("importing a Unity project converts its settings and input") {
           parse(R"({"events": [{"type": "joypad_button", "button": "left_shoulder", "device": 1},
                                {"type": "key", "key": "Kp 5"}]})"));
     CHECK(input.find("Odd") == nullptr);
-    // The Input System's actions: a 1D axis, a stick bound to a vector, buttons.
     CHECK(*input.find("Ship/Thrust/negative") ==
           parse(R"({"events": [{"type": "key", "physical_key": "S"}]})"));
     CHECK(*input.find("Ship/Aim/left") ==
@@ -2464,7 +2301,6 @@ TEST_CASE("importing a Unity project converts its settings and input") {
     CHECK(*report.find("physics_layers") ==
           parse(R"({"Default": 1, "TransparentFX": 2, "Ignore Raycast": 4, "Water": 16,
                     "UI": 32, "Enemies": 256})"));
-    // Editor scripts aren't part of the game, so they get no task.
     CHECK(report.find("scripts")->find("unity/Assets/Editor/Tool.cs") == nullptr);
 }
 
@@ -2484,22 +2320,16 @@ TEST_CASE("importing a Unity scene converts cameras, sprites, bodies and sounds 
     CHECK(*camera.find("Camera2D") == parse(R"({"zoom": [5.0, 5.0]})"));
     CHECK(*camera.find("Listener2D") == parse(R"({"current": true})"));
 
-    // Unity turns counterclockwise with y up; SlashEngine clockwise with y down.
     const json::Value hero = entity(files, cave, "hero");
     CHECK(*hero.find("Transform2D") ==
           parse(R"({"position": [24.0, 32.0], "rotation": -1.570796, "scale": [2.0, 1.0]})"));
-    // Flipped about its pivot, its order clamped to the z_index range, filtered as its texture's
-    // import settings say.
     CHECK(*hero.find("Sprite2D") ==
           parse(R"({"texture": "unity/Assets/Art/hero.png", "flip_h": true, "sort_order": 4096,
                     "filter": "nearest"})"));
-    // Unity's colliders meet every layer by default; bounciness is at most 1.
     CHECK(*hero.find("MovingBody2D") ==
           parse(R"({"friction": 0.2, "bounce": 1.0, "collision_mask": 4294967295})"));
     CHECK(*hero.find("Collider2D") == parse(R"({"size": [16.0, 24.0], "position": [0.0, -4.0]})"));
 
-    // A body with children draws its sprite on a child entity, so they don't take its z_index,
-    // visibility and color; triggers on a body go on an Area2D of their own.
     const json::Value bat = entity(files, cave, "bat");
     CHECK(*bat.find("Transform2D") ==
           parse(R"({"position": [-48.0, -16.0], "children": ["bat_sprite", "bat_trigger",
@@ -2510,8 +2340,6 @@ TEST_CASE("importing a Unity scene converts cameras, sprites, bodies and sounds 
                     "angular_damp": 0.05, "can_sleep": false, "friction": 0.4,
                     "collision_layer": 256, "collision_mask": 4294967039})"));
     CHECK(*bat.find("Collider2D") == parse(R"({"shape": "circle", "radius": 8.0})"));
-    // Sheet sprites: regions from the top left, pivots as offsets, and scaled from the sheet's
-    // 32 pixels per unit to the project's 16.
     const json::Value bat_sprite = entity(files, cave, "bat_sprite");
     CHECK(*bat_sprite.find("Sprite2D") ==
           parse(R"({"texture": "unity/Assets/Art/sheet.png", "region": [0.0, 0.0, 16.0, 16.0],
@@ -2521,7 +2349,6 @@ TEST_CASE("importing a Unity scene converts cameras, sprites, bodies and sounds 
     CHECK(*trigger.find("Zone2D") ==
           parse(R"({"collision_layer": 256, "collision_mask": 4294967039})"));
     CHECK(*trigger.find("Collider2D") == parse(R"({"shape": "circle", "radius": 16.0})"));
-    // The wing's polygon belongs to the bat's body, its parent.
     const json::Value wing = entity(files, cave, "wing");
     CHECK(wing.find("RigidBody2D") == nullptr);
     CHECK(*wing.find("PolygonCollider2D") ==
@@ -2531,14 +2358,12 @@ TEST_CASE("importing a Unity scene converts cameras, sprites, bodies and sounds 
           parse(R"({"texture": "unity/Assets/Art/sheet.png", "region": [16.0, 24.0, 16.0, 8.0],
                     "offset": [8.0, 4.0]})"));
 
-    // An edge of two segments: one on the body, the other on a child entity.
     const json::Value spikes = entity(files, cave, "spikes");
     CHECK(spikes.find("StaticBody2D") != nullptr);
     CHECK(*spikes.find("Collider2D") == parse(R"({"shape": "segment", "b": [16.0, 0.0]})"));
     CHECK(*entity(files, cave, "spikes_shape_2").find("Collider2D") ==
           parse(R"({"shape": "segment", "a": [16.0, 0.0], "b": [32.0, -8.0]})"));
 
-    // An inactive object's sound doesn't play; looping it takes an .audio.json file.
     const json::Value torch = entity(files, cave, "torch");
     CHECK(*torch.find("SoundPlayer") ==
           parse(R"({"stream": "unity/Assets/Audio/hit.loop.audio.json", "volume_db": -12.0412,
@@ -2546,7 +2371,6 @@ TEST_CASE("importing a Unity scene converts cameras, sprites, bodies and sounds 
     CHECK(parse(files.at("unity/Assets/Audio/hit.loop.audio.json")) ==
           parse(R"({"format": 1, "source": "unity/Assets/Audio/hit.ogg", "loop": true})"));
 
-    // Objects of the same name are numbered in the hierarchy's order.
     CHECK(*entity(files, cave, "rock").find("Transform2D") ==
           parse(R"({"position": [128.0, 0.0]})"));
     CHECK(*entity(files, cave, "rock_2").find("Transform2D") ==
@@ -2583,16 +2407,12 @@ TEST_CASE("Unity prefab instances, nested prefabs and variants stay instances") 
     const std::string yard = "unity/Assets/Scenes/Yard.scene.json";
     CHECK(plan.report.find("converted")->find("prefabs")->as_int() == 3);
 
-    // The crate prefab: a scene with a root.
     const json::Value crate_file = parse(files.at(crate));
     CHECK(crate_file.find("root")->as_string() == "crate");
     CHECK(entity(files, crate, "crate").find("StaticBody2D") != nullptr);
     CHECK(*entity(files, crate, "crate_sprite").find("Sprite2D") ==
           parse(R"({"texture": "unity/Assets/Art/hero.png", "filter": "nearest"})"));
 
-    // The stack holds an instance of the crate, moved up: only the overrides are written. Until
-    // the game's code is built, its script's component holds the label's ID as written, so the
-    // instance names its own label.
     const json::Value stack_file = parse(files.at(stack));
     CHECK(*stack_file.find("entities")->find("crate") ==
           parse(R"({"extends": "unity/Assets/Prefabs/Crate.scene.json",
@@ -2600,7 +2420,6 @@ TEST_CASE("Unity prefab instances, nested prefabs and variants stay instances") 
                                    "Crate": {"label": "crate/label"}}})"));
     CHECK(entity(files, stack, "crate/label") != nullptr);
 
-    // A variant extends the prefab it varies.
     const json::Value big_file = parse(files.at(big));
     CHECK(big_file.find("root")->as_string() == "big_crate");
     CHECK(*big_file.find("entities")->find("big_crate") ==
@@ -2608,9 +2427,6 @@ TEST_CASE("Unity prefab instances, nested prefabs and variants stay instances") 
                     "components": {"Transform2D": {"scale": [2.0, 2.0]},
                                    "Crate": {"health": 10, "label": "big_crate/label"}}})"));
 
-    // The yard moves the stack, tints its crate and takes away the crate's collider and label;
-    // with no children left, the crate draws its own sprite. The flag added under the stack is
-    // the yard's own entity.
     const json::Value stack_entity = entity(files, yard, "stack");
     CHECK(*stack_entity.find("Transform2D") ==
           parse(R"({"position": [32.0, 0.0], "children": ["stack/crate", "flag"]})"));
@@ -2625,8 +2441,6 @@ TEST_CASE("Unity prefab instances, nested prefabs and variants stay instances") 
     CHECK(entity(files, yard, "stack/crate/crate_sprite").is_null());
     CHECK(*entity(files, yard, "flag").find("Transform2D") ==
           parse(R"({"position": [0.0, -48.0]})"));
-    // The big crate's root is itself an instance of the crate, so what the crate brings is
-    // "big_crate/crate_sprite" in the variant, and that behind the yard's instance's ID here.
     CHECK(*entity(files, yard, "big_crate").find("Transform2D") ==
           parse(R"({"position": [-64.0, 0.0], "scale": [2.0, 2.0],
                     "children": ["big_crate/big_crate/crate_sprite",
@@ -2634,7 +2448,6 @@ TEST_CASE("Unity prefab instances, nested prefabs and variants stay instances") 
     const json::Value yard_file = parse(files.at(yard));
     CHECK(yard_file.find("entities")->find("stack/crate/label")->is_null());
 
-    // The values scripts were given, references as entity IDs and paths.
     const json::Value report = parse(files.at("import/unity.json"));
     const json::Value& uses =
         *report.find("scripts")->find("unity/Assets/Scripts/Crate.cs")->find("used_by");
@@ -2684,9 +2497,6 @@ TEST_CASE("importing a Unity project turns each script into a storyboard task") 
           parse(R"([{"script": "unity/Assets/Scripts/Crate.cs", "task": "task/port-crate",
                      "entities": 6, "code": "src/imported/crate.cpp", "component": "Crate"}])"));
 
-    // The script is a C++ skeleton in the gameplay sources, registered by scripts.cpp, which a
-    // game module calls; its serialized fields are on the entities that had it, references as
-    // entity IDs and fields it doesn't have left out.
     CHECK(*parse(files.at("project.json")).find("gameplay") == parse(R"({"sources": ["src"]})"));
     const std::string& skeleton = files.at("src/imported/crate.cpp");
     CHECK(skeleton.find("struct Crate {\n    int health = 3;\n    entt::entity label = entt::null; "
@@ -2804,10 +2614,10 @@ public class Frog : MonoBehaviour
     CHECK_FALSE(field("timer").exported);
     CHECK(field("score").exported);
     CHECK(field("score").source_name == "<Score>k__BackingField");
-    CHECK_FALSE(has("half"));              // computed, so nothing to keep
-    CHECK_FALSE(has("count"));             // static
-    CHECK_FALSE(field("hidden").exported); // [NonSerialized]: state, not saved
-    CHECK_FALSE(has("on_hop"));            // an event
+    CHECK_FALSE(has("half"));
+    CHECK_FALSE(has("count"));
+    CHECK_FALSE(field("hidden").exported);
+    CHECK_FALSE(has("on_hop"));
     REQUIRE(script.signals.size() == 1);
     CHECK(script.signals[0].name == "on_hop");
     REQUIRE(script.constants.size() == 1);
@@ -2849,7 +2659,6 @@ public class Frog : MonoBehaviour
          }) {
         CHECK_MESSAGE(code.find(part) != std::string::npos, part);
     }
-    // A ScriptableObject is a reflected struct with no system.
     const importer::Script data = importer::read_csharp(
         "Stats.cs", "public class Stats : ScriptableObject { public int power = 2; }",
         importer::ScriptSource::UnityCsharp);
@@ -2876,7 +2685,6 @@ TEST_CASE("a Unity project outside the destination is copied in, and runs") {
     slash::world::register_builtin_components(components);
     command::Registry commands;
     command::register_builtin_commands(commands);
-    // The scripts' components are stand-ins until the game's code is built.
     slash::gameplay::Host code(components, slash::gameplay::library_path(destination.string()));
     slash::runtime::add_stand_ins(code, destination.string());
     command::SessionOptions options;
@@ -2920,7 +2728,6 @@ TEST_CASE("project.import converts a Unity project in the session's project") {
     command::Registry commands;
     command::register_builtin_commands(commands);
     importer::register_import_commands(commands);
-    // The game's code, which the import writes: until it is built, its components are stand-ins.
     slash::gameplay::Host code(components, slash::gameplay::library_path(project.string()));
     command::SessionOptions options;
     options.project_root = project.string();
@@ -2950,9 +2757,6 @@ TEST_CASE("Unity tile maps become tile map layers, their sprites a tile set") {
     const std::string tiles = "unity/Assets/tiles.tileset.json";
     CHECK(imported.value().report.find("converted")->find("tile_sets")->as_int() == 1);
 
-    // The sheet's sprites fall on a grid, so they are one atlas source. A cell's collider type
-    // and color pick an alternative of its tile: the tinted block is alternative 1, the block
-    // with no collider alternative 2. The collider's physics material is the physics layer's.
     CHECK(parse(files.at(tiles)) == parse(R"({
         "format": 1,
         "physics_layers": [{"collision_mask": 4294967295, "friction": 0.2, "bounce": 1.0}],
@@ -2971,8 +2775,6 @@ TEST_CASE("Unity tile maps become tile map layers, their sprites a tile set") {
             "2,0": {"name": "plank"}}}}
     })"));
 
-    // Unity's cell (x, y) is (x, -y - 1) here, rows going down; a flip and a quarter turn
-    // counterclockwise are the cells' turns.
     const json::Value ground = entity(files, level, "ground");
     const json::Value& layer = *ground.find("TileLayer2D");
     CHECK(layer.find("tile_set")->as_string() == tiles);
@@ -3013,8 +2815,6 @@ TEST_CASE("Unity tile maps become tile map layers, their sprites a tile set") {
         unsupported(report, "scripted tiles (rule tiles and others)").find("where")->as_string() ==
         "Assets/Scenes/Level.unity: Grid/Ground");
 
-    // The tiles are solid where their polygons are: a ray down through the plank, which has
-    // none, stops on the block under it, and one through the flipped slope on its face.
     slash::world::ComponentRegistry components;
     slash::world::register_builtin_components(components);
     command::Registry commands;
@@ -3051,8 +2851,6 @@ TEST_CASE("Unity's isometric and hexagonal tile maps keep their cells where Unit
     const auto files = files_of(imported.value());
     const std::string board = "unity/Assets/Scenes/Board.scene.json";
 
-    // Each layer's cells by key, and where their centers are in the layer's parent: the tile
-    // set's place for each cell, moved with the layer.
     struct Layer {
         canvas::TileSet set;
         std::map<std::pair<int, int>, std::string> cells;
@@ -3092,15 +2890,11 @@ TEST_CASE("Unity's isometric and hexagonal tile maps keep their cells where Unit
         std::ranges::sort(out.centers);
         return out;
     };
-    // Where Unity centers cells, in pixels with y down, sorted.
     const auto unity = [](std::vector<std::array<float, 2>> centers) {
         std::ranges::sort(centers);
         return centers;
     };
 
-    // Isometric: Unity's cell (x, y) is (x, -y - 1) in the diamond_right layout, where
-    // Unity centers it at ((x - y) * 16, -(x + y + 1) * 8); the layer moves up 8 pixels to
-    // put it there, and its marker moves back.
     const Layer iso = layer_of("iso_tiles");
     CHECK(iso.set.shape == canvas::TileShape::Isometric);
     CHECK(iso.set.layout == canvas::TileLayout::DiamondRight);
@@ -3111,9 +2905,6 @@ TEST_CASE("Unity's isometric and hexagonal tile maps keep their cells where Unit
     CHECK(iso.centers == unity({{0, -8}, {16, -16}, {-16, -16}}));
     CHECK(*entity(files, board, "marker").find("Transform2D")->find("position") ==
           parse("[32, -24]"));
-    // The block's bottom middle is at the anchor, the cell's bottom corner, 8 pixels under its
-    // center: its texture draws 8 pixels up. Its physics shape moves with it; the cell's outline
-    // is a diamond.
     const json::Value iso_set = parse(files.at("unity/Assets/tiles.tileset.json"));
     CHECK(*iso_set.find("sources")->find("iso")->find("tiles")->find("0,0") == parse(R"({
         "name": "iso", "texture_origin": [0, 8],
@@ -3126,8 +2917,6 @@ TEST_CASE("Unity's isometric and hexagonal tile maps keep their cells where Unit
     CHECK(look.position == slash::Vec2{-16.0F, -24.0F});
     CHECK(look.size == slash::Vec2{32.0F, 32.0F});
 
-    // Hexagons pointing up: odd rows sit half a cell right, as in the stacked_offset layout
-    // once rows go down.
     const Layer hex = layer_of("hex_tiles");
     CHECK(hex.set.shape == canvas::TileShape::Hexagon);
     CHECK(hex.set.layout == canvas::TileLayout::StackedOffset);
@@ -3136,7 +2925,6 @@ TEST_CASE("Unity's isometric and hexagonal tile maps keep their cells where Unit
     CHECK(hex.position == parse("[-16, 9]"));
     CHECK(hex.centers == unity({{0, 0}, {48, -27}, {-16, 27}, {16, -27}}));
 
-    // Swizzled flat hexagons: Unity's cell x runs up the columns and y along them.
     const Layer flat = layer_of("flat_tiles");
     CHECK(flat.set.shape == canvas::TileShape::Hexagon);
     CHECK(flat.set.offset_axis == canvas::TileOffsetAxis::Vertical);
@@ -3167,10 +2955,6 @@ TEST_CASE("Unity's AnimatedTiles become animated tiles, their frames along the s
         return *parse(files.at(path)).find("sources")->find("pool")->find("tiles");
     };
 
-    // Each frame lasts a second over the AnimatedTile's speed (the middle of its range) times
-    // the tile map's frame rate. Water's frames follow along a row, the torch's wrap after two
-    // columns and the lava's go down one. Tiles whose frames go back, or are on two textures,
-    // show their first, and the other texture isn't a source.
     CHECK(tiles_of("unity/Assets/tiles.tileset.json") == parse(R"({
         "0,0": {"name": "water0", "animation_frames": [0.25, 0.25, 0.25]},
         "2,1": {"name": "torch0", "animation_frames": [0.5, 0.5, 0.5, 0.5],
@@ -3178,15 +2962,12 @@ TEST_CASE("Unity's AnimatedTiles become animated tiles, their frames along the s
         "0,1": {"name": "lava0", "animation_frames": [0.5, 0.5], "animation_columns": 1},
         "3,0": {"name": "rock"}
     })"));
-    // Cells show an AnimatedTile's first frame, whichever Unity saved them showing.
     const json::Value pool = entity(files, "unity/Assets/Scenes/Pool.scene.json", "pool_tiles");
     const json::Value& layer = *pool.find("TileLayer2D");
     CHECK(*layer.find("rows") == parse(R"(["wwtlrrr"])"));
     CHECK(*layer.find("legend") ==
           parse(R"({"l": "lava0", "r": "rock", "t": "torch0", "w": "water0"})"));
 
-    // In the smaller cells' tile set, foam shows a frame of the water, which stops; the brazier
-    // shows the torch still, which plays there too, at the frame rate of 1.
     CHECK(tiles_of("unity/Assets/tiles_2.tileset.json") == parse(R"({
         "0,0": {"name": "water0"},
         "2,0": {"name": "water2"},
@@ -3229,9 +3010,6 @@ TEST_CASE("Unity Animator controllers become animation libraries, their states a
     const std::string frog_library = "unity/Assets/Animations/Frog.anim.json";
     const std::string toad_library = "unity/Assets/Animations/Toad.anim.json";
 
-    // A library per controller, an animation per state of its base layer. Tracks name the
-    // objects they animate by their paths from the Animator's object, and the entity drawing an
-    // object's sprite as "<path>#sprite"; units become pixels, y down, and angles clockwise.
     const json::Value library = parse(files.at(frog_library));
     const json::Value& animations = *library.find("animations");
     CHECK(animations.size() == 3);
@@ -3240,7 +3018,6 @@ TEST_CASE("Unity Animator controllers become animation libraries, their states a
     CHECK(idle.find("loop")->as_string() == "linear");
     json::Array& tracks = idle["tracks"].as_array();
     REQUIRE(tracks.size() == 7);
-    // A curved stretch is keyed every 60th of a second, so the fade keeps Unity's curve.
     const json::Value fade = tracks[2];
     CHECK(fade.find("target")->as_string() == "Body#sprite");
     CHECK(fade.find("path")->as_string() == "Sprite2D/modulate/a");
@@ -3266,15 +3043,12 @@ TEST_CASE("Unity Animator controllers become animation libraries, their states a
                   {"time": 0.5, "value": "unity/Assets/Art/frog.png"}]},
         {"event": "Croak", "keys": [{"time": 0.5, "data": {"int": 2}}]}
     ])"));
-    // Jump's state plays at twice the speed; its stepped keys hold.
     CHECK(*animations.find("Jump") == parse(R"({"length": 0.25, "tracks": [
         {"path": "Transform2D/rotation",
          "keys": [{"time": 0.0, "value": 0.0}, {"time": 0.25, "value": -1.570796}]},
         {"target": "Body#sprite", "path": "Sprite2D/flip_h",
          "keys": [{"time": 0.0, "value": false}, {"time": 0.125, "value": true}]}
     ]})"));
-    // Walk's blend tree blends Idle with the jump, which at Walk's speed is an animation of its
-    // own, its name put after the state's.
     CHECK(*animations.find("Walk Jump") == parse(R"({"length": 0.5, "tracks": [
         {"path": "Transform2D/rotation",
          "keys": [{"time": 0.0, "value": 0.0}, {"time": 0.5, "value": -1.570796}]},
@@ -3282,7 +3056,6 @@ TEST_CASE("Unity Animator controllers become animation libraries, their states a
          "keys": [{"time": 0.0, "value": false}, {"time": 0.25, "value": true}]}
     ]})"));
 
-    // An override controller is its controller's states with its clips swapped.
     const json::Value toad = parse(files.at(toad_library));
     CHECK(*toad.find("animations")->find("Idle") == parse(R"({"length": 1.0, "loop": "linear",
         "tracks": [
@@ -3293,9 +3066,6 @@ TEST_CASE("Unity Animator controllers become animation libraries, their states a
     ]})"));
     CHECK(*toad.find("animations")->find("Jump") == *animations.find("Jump"));
 
-    // The base layer's state machine is a tree over the library: Speed, Jump and Grounded are
-    // its variables and trigger, the transitions' conditions advance expressions, and Jump's
-    // exit time, the end of the state, ends its cross-fade there.
     const std::string frog_tree = "unity/Assets/Animations/Frog.animtree.json";
     CHECK(parse(files.at(frog_tree)) == parse(R"({"format": 1,
         "variables": {"Speed": 0.0, "Grounded": true}, "triggers": ["Jump"],
@@ -3314,12 +3084,9 @@ TEST_CASE("Unity Animator controllers become animation libraries, their states a
                  "xfade_time": 0.25, "advance_expression": "Speed > 0.1"},
                 {"from": "Jump", "to": "Idle", "advance_mode": "auto", "priority": 0,
                  "xfade_time": 0.25, "switch_mode": "at_end"}]}})"));
-    // The toad's tree is the frog's, over its own library.
     CHECK(parse(files.at("unity/Assets/Animations/Toad.animtree.json")) ==
           parse(files.at(frog_tree)));
 
-    // Each Animator is an AnimationTree playing its controller's tree, with the targets bound to
-    // the entities under it; the toad has no body.
     const json::Value frog_tree_player = *entity(files, frogs, "frog").find("AnimationGraph");
     CHECK(frog_tree_player == parse(R"({"root": "unity/Assets/Animations/Frog.animtree.json",
         "libraries": {"": "unity/Assets/Animations/Frog.anim.json"}, "deterministic": false,
@@ -3328,7 +3095,6 @@ TEST_CASE("Unity Animator controllers become animation libraries, their states a
     CHECK(*toad_tree_player.find("libraries") == parse(R"({"": ")" + toad_library + "\"}"));
     CHECK(*toad_tree_player.find("targets") == parse(R"({"Body#sprite": null})"));
 
-    // Gameplay code sets the tree's parameters, which a storyboard task per controller lists.
     const json::Value work = parse(files.at("storyboard/work.json"));
     CHECK(slash::storyboard::validate_file("work", work).empty());
     const json::Value& task = *work.find("entries")->find("task/port-frog-anim");
@@ -3367,8 +3133,6 @@ TEST_CASE("Unity Animator controllers become animation libraries, their states a
         CHECK(item.find("where")->as_string() == where);
     }
 
-    // It plays: 34 ticks in (the tree spends its first seeking to its states' starts), the body is
-    // on its way down from the top of its bob, faded, on its second frame, and has croaked.
     slash::world::ComponentRegistry components;
     slash::world::register_builtin_components(components);
     command::Registry commands;
@@ -3390,7 +3154,6 @@ TEST_CASE("Unity Animator controllers become animation libraries, their states a
     const auto& drawn = world.ecs().get<slash::world::Sprite2D>(body);
     CHECK(drawn.region == slash::Vec4{16.0F, 0.0F, 16.0F, 16.0F});
     CHECK(drawn.tint.w == doctest::Approx(0.7126).epsilon(0.002));
-    // The toad sits, moving right a unit a second.
     CHECK(world.ecs().get<slash::world::Transform2D>(world.find("toad")).position.x ==
           doctest::Approx(8.8));
     const json::Value croaks =
@@ -3399,8 +3162,6 @@ TEST_CASE("Unity Animator controllers become animation libraries, their states a
     CHECK(croaks.find("events")->as_array()[0].find("id")->as_string() == "frog");
     CHECK(*croaks.find("events")->as_array()[0].find("data") == parse(R"({"int": 2})"));
 
-    // SetTrigger("Jump"): the frog cross-fades into its jump, which alone turns it, and the
-    // trigger goes back to false once taken.
     const command::Reply jumped = session.call(
         "animation.set_parameters", parse(R"({"id": "frog", "parameters": {"Jump": true}})"));
     REQUIRE_MESSAGE(jumped.ok, jumped.message);
@@ -3416,7 +3177,6 @@ TEST_CASE("Unity Animator controllers become animation libraries, their states a
 
 namespace {
 
-// An Animator transition with the fields the knight's controller varies.
 struct KnightTransition {
     std::int64_t object = 0;
     std::string conditions = " []";
@@ -3447,7 +3207,6 @@ std::string knight_transition(const KnightTransition& t) {
            (t.to_self ? "1" : "0") + "\n";
 }
 
-// An entry or state machine transition, which has no timing.
 std::string knight_entry(std::int64_t object, std::string_view conditions, std::int64_t state,
                          std::int64_t machine) {
     return "--- !u!1109 &" + id(object) + "\nAnimatorTransition:\n" + std::string(kSource) +
@@ -3475,7 +3234,7 @@ std::string knight_machine(std::int64_t object, std::string_view name,
            "\n  m_DefaultState: " + ref(first) + "\n";
 }
 
-} // namespace
+}
 
 TEST_CASE("Unity Animator state machines become AnimationTree state machines, as Unity plays "
           "them") {
@@ -3483,7 +3242,6 @@ TEST_CASE("Unity Animator state machines become AnimationTree state machines, as
     fs::remove_all(project);
     make_project(project / "unity");
     const fs::path folder = project / "unity";
-    // Idle and Block loop over a second, Run over half of one; Swing plays once over 0.4.
     const auto clip = [&](std::string_view name, std::string_view guid, std::string_view stop,
                           bool loop, std::string_view x) {
         ClipCurves curves;
@@ -3500,9 +3258,6 @@ TEST_CASE("Unity Animator state machines become AnimationTree state machines, as
     clip("Block", "a2000000000000000000000000000004", "1", true, "4");
     const auto motion = [](std::string_view guid) { return ref(7400000, guid, 2); };
 
-    // The root machine has Idle and Run and the Combat sub-state machine, Swing and Block;
-    // Combat's entry picks Block when the knight has been hit three times, and Swing leaves it
-    // through its exit, to Run when running, else through the root's entry.
     std::string controller(kHeader);
     controller += "--- !u!91 &9100000\nAnimatorController:\n" + std::string(kSource) +
                   "  m_Name: Knight\n  serializedVersion: 5\n  m_AnimatorParameters:\n" +
@@ -3532,8 +3287,6 @@ TEST_CASE("Unity Animator state machines become AnimationTree state machines, as
                                  motion("a2000000000000000000000000000003"));
     controller += animator_state(110200004, "Block", "1", "\n  - {fileID: 110100007}",
                                  motion("a2000000000000000000000000000004"));
-    // Idle runs past half speed, cross-fading over a quarter of itself, or when it leaves the
-    // ground.
     controller += knight_transition({.object = 110100001,
                                      .conditions = animator_condition(3, "Speed", "0.5"),
                                      .state = 110200002,
@@ -3542,7 +3295,6 @@ TEST_CASE("Unity Animator state machines become AnimationTree state machines, as
     controller += knight_transition({.object = 110100002,
                                      .conditions = animator_condition(2, "Is Grounded", "0"),
                                      .state = 110200002});
-    // Run's muted way back to Idle doesn't count, and its solo attack mutes the one at its end.
     controller += knight_transition({.object = 110100003,
                                      .conditions = animator_condition(4, "Speed", "0.5"),
                                      .state = 110200001,
@@ -3552,12 +3304,9 @@ TEST_CASE("Unity Animator state machines become AnimationTree state machines, as
                                      .machine = 110700002,
                                      .solo = true});
     controller += knight_transition({.object = 110100005, .state = 110200001, .exit_time = true});
-    // Swing leaves Combat at Unity's default exit time, as its cross-fade ends with it.
     controller += knight_transition(
         {.object = 110100006, .exit = true, .exit_time = true, .duration = "0.25", .fixed = false});
-    // Block's way to Swing has no conditions and no exit time, so Unity never takes it.
     controller += knight_transition({.object = 110100007, .state = 110200003});
-    // From any state, more than four hits block, but not from Block itself.
     controller += knight_transition({.object = 110100009,
                                      .conditions = animator_condition(3, "Hits", "4"),
                                      .state = 110200004,
@@ -3574,22 +3323,14 @@ TEST_CASE("Unity Animator state machines become AnimationTree state machines, as
     const auto files = files_of(imported.value());
     const json::Value tree = parse(files.at("unity/Assets/Animations/Knight.animtree.json"));
 
-    // Parameters are the tree's variables and triggers, under names an expression reads.
     CHECK(*tree.find("variables") == parse(R"({"Hits": 0, "Is_Grounded": true, "Speed": 0.0})"));
     CHECK(*tree.find("triggers") == parse(R"(["Attack"])"));
-    // Combat's states join the layer's, each where Unity drew it in its own machine.
     CHECK(*tree.find("root")->find("states") == parse(R"({
         "Block": {"node": {"type": "Animation", "animation": "Block"}, "position": [300, 120]},
         "Idle": {"node": {"type": "Animation", "animation": "Idle"}, "position": [0, 120]},
         "Run": {"node": {"type": "Animation", "animation": "Run"}, "position": [300, 120]},
         "Swing": {"node": {"type": "Animation", "animation": "Swing"}, "position": [0, 120]}
     })"));
-    // Start goes through the entries: into Combat on Attack, to Block there after three hits,
-    // else Idle. Any State's transition comes first from every state but Block. Idle's two ways
-    // to Run are one; Run's muted way back is gone and its solo attack mutes its exit time.
-    // Swing leaves Combat as it ends, to Run when running, else back through the entries; a way
-    // back into Swing itself and Block's way out, which has neither conditions nor exit time,
-    // are dropped.
     CHECK(*tree.find("root")->find("transitions") == parse(R"json([
         {"from": "Start", "to": "Block", "advance_mode": "auto", "priority": 0,
          "advance_expression": "Attack and Hits == 3"},
@@ -3612,7 +3353,6 @@ TEST_CASE("Unity Animator state machines become AnimationTree state machines, as
          "xfade_time": 0.1, "switch_mode": "at_end"}
     ])json"));
 
-    // The task says what to set from gameplay code, and links the tree.
     const json::Value work = parse(files.at("storyboard/work.json"));
     const json::Value& task = *work.find("entries")->find("task/port-knight-anim");
     CHECK(task.find("summary")->as_string() ==
@@ -3666,14 +3406,13 @@ std::string blend_child(std::string_view motion, std::string_view threshold, std
            "\n    m_CycleOffset: 0\n    m_DirectBlendParameter: Speed\n    m_Mirror: 0";
 }
 
-} // namespace
+}
 
 TEST_CASE("Unity blend trees become blend spaces, nested and collapsed as Unity lays them out") {
     const fs::path project = "import_unity_blend_trees";
     fs::remove_all(project);
     make_project(project / "unity");
     const fs::path folder = project / "unity";
-    // Each clip holds the hero at its own x, so what plays shows in where the hero is.
     const auto clip = [&](std::string_view name, std::string_view guid, std::string_view stop,
                           std::string_view x) {
         ClipCurves curves;
@@ -3694,9 +3433,6 @@ TEST_CASE("Unity blend trees become blend spaces, nested and collapsed as Unity 
         return ref(7400000, std::string("a300000000000000000000000000000") + n, 2);
     };
 
-    // Locomotion blends five motions on MoveX and MoveY, the one ahead a tree of its own that
-    // runs on Speed, the run at twice its speed. Strafe's motions are in a row, Climb's in a
-    // column and Dash's on a slant, and Mix is a direct blend tree.
     std::string controller(kHeader);
     controller += "--- !u!91 &9100000\nAnimatorController:\n" + std::string(kSource) +
                   "  m_Name: Hero\n  serializedVersion: 5\n  m_AnimatorParameters:\n" +
@@ -3757,13 +3493,9 @@ TEST_CASE("Unity blend trees become blend spaces, nested and collapsed as Unity 
     const json::Value tree = parse(files.at("unity/Assets/Animations/Hero.animtree.json"));
     const json::Value library = parse(files.at("unity/Assets/Animations/Hero.anim.json"));
 
-    // An animation per clip, named after it, the run's at its time scale.
     const json::Value& animations = *library.find("animations");
     CHECK(animations.size() == 6);
     CHECK(animations.find("Run")->find("length")->as_double() == 0.25);
-    // Locomotion is a 2D blend space whose point ahead is a 1D one; Strafe's row is 1D along
-    // MoveX, reaching 2; Mix plays its first motion. With no transitions, Start goes to the
-    // default state.
     const auto point = [](const json::Value& position, std::string_view animation) {
         json::Value out;
         out["position"] = position;
@@ -3798,7 +3530,6 @@ TEST_CASE("Unity blend trees become blend spaces, nested and collapsed as Unity 
     CHECK(*states.find("Strafe")->find("node") == strafe);
     CHECK(*states.find("Mix")->find("node") ==
           parse(R"({"type": "Animation", "animation": "Left"})"));
-    // Climb's column is 1D along MoveY; Dash's slant makes no triangles, so the closest plays.
     CHECK(*states.find("Climb")->find("node") == parse(R"({"type": "BlendSpace1D", "points": [
         {"position": -1.0, "node": {"type": "Animation", "animation": "Back"}},
         {"position": 0.0, "node": {"type": "Animation", "animation": "Idle"}},
@@ -3812,8 +3543,6 @@ TEST_CASE("Unity blend trees become blend spaces, nested and collapsed as Unity 
         *tree.find("root")->find("transitions") ==
         parse(R"([{"from": "Start", "to": "Locomotion", "advance_mode": "auto", "priority": 0}])"));
 
-    // The task says which blend position follows which parameter, and the tree starts where
-    // MoveY's default puts Locomotion.
     const json::Value work = parse(files.at("storyboard/work.json"));
     CHECK(work.find("entries")
               ->find("task/port-hero-anim")
@@ -3839,8 +3568,6 @@ TEST_CASE("Unity blend trees become blend spaces, nested and collapsed as Unity 
         CHECK(item.find("where")->as_string() == controller_path + where);
     }
 
-    // It blends: halfway up to the walk at first, then halfway right, then all the way ahead
-    // at a run.
     slash::world::ComponentRegistry components;
     slash::world::register_builtin_components(components);
     command::Registry commands;
@@ -3884,9 +3611,6 @@ TEST_CASE("Unity audio mixers become a bus layout and 2D joints") {
     const std::string layout = "unity/Assets/Audio/Main.bus_layout.json";
     const std::string mill = "unity/Assets/Scenes/Mill.scene.json";
 
-    // Every group becomes a bus sending to its parent's, Main's Master the project's Master and
-    // UI's the bus "UI" sending to the group it outputs to. The start snapshot gives volumes and
-    // effect settings; a send to a Duck Volume makes its compressor's sidechain.
     CHECK(parse(files.at("project.json")).find("audio")->find("bus_layout")->as_string() == layout);
     CHECK(parse(files.at(layout)) == parse(R"({"format": 1, "buses": [
         {"name": "Master"},
@@ -3926,14 +3650,10 @@ TEST_CASE("Unity audio mixers become a bus layout and 2D joints") {
                                         "Master/SFX": "SFX", "Master/SFX/Footsteps": "Footsteps"},
             "Assets/Audio/UI.mixer": {"Master": "UI", "Master/Music": "Music 2"}}})"));
 
-    // Sounds play on their group's bus.
     CHECK(entity(files, mill, "steps")["SoundPlayer"]["bus"].as_string() == "Footsteps");
     CHECK(entity(files, mill, "click")["SoundPlayer"]["bus"].as_string() == "Music 2");
-    CHECK(entity(files, mill, "lost")["SoundPlayer"].find("bus") == nullptr); // Master
+    CHECK(entity(files, mill, "lost")["SoundPlayer"].find("bus") == nullptr);
 
-    // Each joint is an entity under its object, joining the connected body (or the world) as
-    // node_a to the object's body as node_b. Unity's angles keep their sign; the spring's
-    // frequency and damping ratio become stiffness and damping for the weight's mass.
     json::Value hinge = entity(files, mill, "door_hinge");
     CHECK(hinge["Transform2D"]["position"] == parse("[-16.0, 0.0]"));
     json::Value& pin = hinge["PinJoint2D"];
@@ -3979,12 +3699,10 @@ TEST_CASE("Unity audio mixers become a bus layout and 2D joints") {
         REQUIRE_MESSAGE(!item.is_null(), what);
         CHECK(item.find("where")->as_string() == where);
     }
-    CHECK(unsupported(report, "mixer send").find("count")->as_int() == 1); // not the silent one
+    CHECK(unsupported(report, "mixer send").find("count")->as_int() == 1);
     CHECK(unsupported(report, "mixer snapshots").find("why")->as_string().find("Quiet") !=
           std::string::npos);
 
-    // It runs: the door swings down to its limit, the weight settles 48 + 320 / 157.9 pixels
-    // under the spring's top, and the bead slides down the groove to its end.
     slash::world::ComponentRegistry components;
     slash::world::register_builtin_components(components);
     command::Registry commands;
@@ -4018,8 +3736,6 @@ TEST_CASE("Unity UI becomes controls: canvases, text, images, widgets and layout
     const auto files = files_of(imported.value());
     const std::string menu = "unity/Assets/Scenes/Menu.scene.json";
 
-    // The canvas is a control of the window's size at the scale its CanvasScaler gives the
-    // 800x600 window: 400x300 at twice the size. The event system needs nothing.
     json::Value canvas = entity(files, menu, "canvas");
     CHECK(canvas["Widget"]["offset_right"].as_double() == 400.0);
     CHECK(canvas["Widget"]["offset_bottom"].as_double() == 300.0);
@@ -4029,8 +3745,6 @@ TEST_CASE("Unity UI becomes controls: canvases, text, images, widgets and layout
                     "logo", "options", "badge"])"));
     CHECK(entity(files, menu, "event_system").find("Widget") == nullptr);
 
-    // A rect's anchors, position, size and pivot become anchors, offsets and grow directions;
-    // TextMesh Pro text is a Label in its font asset's font, its outline the theme's.
     json::Value title = entity(files, menu, "title");
     CHECK(title["Widget"]["anchor_left"].as_double() == 0.5);
     CHECK(title["Widget"]["anchor_right"].as_double() == 0.5);
@@ -4038,7 +3752,7 @@ TEST_CASE("Unity UI becomes controls: canvases, text, images, widgets and layout
     CHECK(title["Widget"]["offset_top"].as_double() == 10.0);
     CHECK(title["Widget"]["offset_right"].as_double() == 150.0);
     CHECK(title["Widget"]["offset_bottom"].as_double() == 70.0);
-    CHECK(title["Widget"].find("anchor_top") == nullptr); // 0, as Unity's top anchor of 1
+    CHECK(title["Widget"].find("anchor_top") == nullptr);
     CHECK(title["Widget"]["grow_horizontal"].as_string() == "both");
     CHECK(title["Widget"]["theme_fonts"] == parse(R"({"font": "unity/Assets/Fonts/Pond.ttf"})"));
     CHECK(title["Widget"]["theme_constants"] == parse(R"({"outline_size": 8})"));
@@ -4047,10 +3761,8 @@ TEST_CASE("Unity UI becomes controls: canvases, text, images, widgets and layout
     CHECK(title["Label"]["text"].as_string() == "Pond Hop");
     CHECK(title["Label"]["horizontal_alignment"].as_string() == "center");
     CHECK(title["Label"]["vertical_alignment"].as_string() == "center");
-    CHECK(title["Label"].find("wrap") == nullptr); // off, as word wrapping is
+    CHECK(title["Label"].find("wrap") == nullptr);
 
-    // A button draws its target graphic, a sliced sprite, tinted per state; its label is
-    // a Label of Unity's legacy Text in the default font.
     json::Value play = entity(files, menu, "play");
     REQUIRE(play.find("Button") != nullptr);
     json::Value& styles = play["Widget"]["theme_styles"];
@@ -4066,9 +3778,8 @@ TEST_CASE("Unity UI becomes controls: canvases, text, images, widgets and layout
     json::Value text = entity(files, menu, "text");
     CHECK(text["Label"]["text"].as_string() == "Play");
     CHECK(text["Widget"]["theme_font_sizes"] == parse(R"({"font_size": 16})"));
-    CHECK(text["Widget"].find("theme_fonts") == nullptr); // Arial: the default font
+    CHECK(text["Widget"].find("theme_fonts") == nullptr);
 
-    // Unity's default toggle is a check box; its background and checkmark are part of it.
     json::Value sound = entity(files, menu, "sound");
     CHECK(sound["CheckBox"]["pressed"].as_bool());
     CHECK(sound["Widget"]["children"] == parse(R"(["label"])"));
@@ -4077,11 +3788,10 @@ TEST_CASE("Unity UI becomes controls: canvases, text, images, widgets and layout
         *report.find("scenes")->find("Assets/Scenes/Menu.unity")->find("entities");
     CHECK(objects.find("Canvas/Sound/Background/Checkmark")->as_string() == "sound");
 
-    // A slider takes its background and fill as its track's styles, as thick as the background.
     json::Value volume = entity(files, menu, "volume");
     CHECK(volume["Slider"]["max_value"].as_double() == 10.0);
     CHECK(volume["Slider"]["value"].as_double() == 7.0);
-    CHECK(volume["Slider"].find("step") == nullptr); // 1, whole numbers
+    CHECK(volume["Slider"].find("step") == nullptr);
     CHECK(volume["Widget"]["theme_styles"]["slider"] ==
           parse(R"({"type": "flat", "background_color": [1.0, 1.0, 1.0, 1.0], "corner_radius": 3,
                     "content_margin_top": 5.0, "content_margin_bottom": 5.0})"));
@@ -4089,8 +3799,6 @@ TEST_CASE("Unity UI becomes controls: canvases, text, images, widgets and layout
           parse("[0.2, 0.8, 0.4, 1.0]"));
     CHECK(objects.find("Canvas/Volume/Handle Slide Area/Handle")->as_string() == "volume");
 
-    // A TextMesh Pro input field is a LineEdit; its text area's insets are its styles' content
-    // margins.
     json::Value name = entity(files, menu, "name");
     CHECK(name["TextField"]["text"].as_string() == "Mira");
     CHECK(name["TextField"]["placeholder_text"].as_string() == "Your name");
@@ -4104,11 +3812,9 @@ TEST_CASE("Unity UI becomes controls: canvases, text, images, widgets and layout
                     "content_margin_right": 10.0, "content_margin_bottom": 6.0})"));
     CHECK(objects.find("Canvas/Name/Text Area/Text")->as_string() == "name");
 
-    // A scroll view is a ScrollContainer holding its content; a layout group with padding is a
-    // MarginContainer around a BoxContainer, and its children take their sizes as minimums.
     json::Value list = entity(files, menu, "list");
     CHECK(list["ScrollBox"]["horizontal_scroll_mode"].as_string() == "disabled");
-    CHECK(list["ScrollBox"].find("vertical_scroll_mode") == nullptr); // auto
+    CHECK(list["ScrollBox"].find("vertical_scroll_mode") == nullptr);
     CHECK(list["Widget"]["children"] == parse(R"(["content"])"));
     json::Value content = entity(files, menu, "content");
     REQUIRE(content.find("MarginBox") != nullptr);
@@ -4122,7 +3828,6 @@ TEST_CASE("Unity UI becomes controls: canvases, text, images, widgets and layout
     CHECK(layout["Widget"]["children"] == parse(R"(["lily", "reed"])"));
     CHECK(entity(files, menu, "lily")["Widget"]["min_size"] == parse("[0.0, 24.0]"));
 
-    // A grid layout group is a GridContainer of cells as big as its cell size.
     json::Value grid = entity(files, menu, "grid");
     CHECK(grid["GridBox"]["columns"].as_int() == 2);
     CHECK(grid["Widget"]["theme_constants"] == parse(R"({"h_separation": 4, "v_separation": 4})"));
@@ -4130,7 +3835,6 @@ TEST_CASE("Unity UI becomes controls: canvases, text, images, widgets and layout
     CHECK(gem["Widget"]["min_size"] == parse("[32.0, 32.0]"));
     CHECK(gem["Picture"]["texture"].as_string() == "unity/Assets/UI/icon.png");
 
-    // A raw image is a TextureRect, scaled; an inactive object is hidden, faded by its group.
     json::Value logo = entity(files, menu, "logo");
     CHECK(logo["Widget"]["scale"] == parse("[1.5, 1.5]"));
     CHECK(logo["Widget"]["pointer_mode"].as_string() == "ignore");
@@ -4139,8 +3843,6 @@ TEST_CASE("Unity UI becomes controls: canvases, text, images, widgets and layout
     CHECK(options["Widget"]["tint"] == parse("[1.0, 1.0, 1.0, 0.5]"));
     CHECK(options["ColorFill"]["color"] == parse("[0.1, 0.2, 0.3, 1.0]"));
 
-    // A UI prefab is a scene of controls, which its instances extend; a canvas in the world is
-    // a control of its own.
     const std::string badge = "unity/Assets/UI/Badge.scene.json";
     json::Value badge_root = entity(files, badge, "badge");
     CHECK(badge_root["Widget"]["offset_left"].as_double() == -20.0);
@@ -4158,7 +3860,6 @@ TEST_CASE("Unity UI becomes controls: canvases, text, images, widgets and layout
     CHECK(board["Label"]["text"].as_string() == "Exit");
     CHECK(entity(files, menu, "sign")["Transform2D"].find("children") == nullptr);
 
-    // UI events' calls go in the task of the script they call.
     const json::Value work = parse(files.at("storyboard/work.json"));
     const std::string& task =
         work.find("entries")->find("task/port-menu")->find("text")->as_string();
@@ -4166,8 +3867,6 @@ TEST_CASE("Unity UI becomes controls: canvases, text, images, widgets and layout
           std::string::npos);
     CHECK(task.find("name in unity/Assets/Scenes/Menu.scene.json calls SetName() on "
                     "text_submitted") != std::string::npos);
-    // The menu's skeleton calls the script's methods on those events: the play button's with
-    // nothing, as Unity does, and the others with the event that carries the value.
     const std::string& skeleton = files.at("src/imported/menu.cpp");
     CHECK(skeleton.find("        if (event.kind == \"pressed\" && event.id == \"play\") {\n"
                         "            const entt::entity entity = world.find(\"canvas\");\n"
@@ -4187,7 +3886,6 @@ TEST_CASE("Unity UI becomes controls: canvases, text, images, widgets and layout
         CHECK(item.find("where")->as_string() == where);
     }
 
-    // It lays out as Unity places it, at twice the size.
     slash::world::ComponentRegistry components;
     add_types(components, files);
     command::Registry commands;
@@ -4229,16 +3927,13 @@ TEST_CASE("Unity dropdowns become option buttons, their captions, arrows and lis
     const auto files = files_of(imported.value());
     const std::string scene = "unity/Assets/Scenes/Options.scene.json";
 
-    // Its options, the one shown, its background's styles and its caption's look; the caption,
-    // the arrow and the template are part of it.
     json::Value quality = entity(files, scene, "quality");
     CHECK(quality["Dropdown"] == parse(R"({"selected": 1, "items": [{"text": "Low"},
         {"text": "High", "icon": "unity/Assets/UI/icon.png"}]})"));
     CHECK(quality["Widget"].find("children") == nullptr);
-    // Unity's rounded sprite draws as a flat style box.
     CHECK(quality["Widget"]["theme_styles"]["normal"]["type"].as_string() == "flat");
     CHECK(quality["Widget"]["theme_font_sizes"] == parse(R"({"font_size": 14})"));
-    CHECK(quality["Widget"].find("theme_icons") == nullptr); // Unity's arrow
+    CHECK(quality["Widget"].find("theme_icons") == nullptr);
     const json::Value report = parse(files.at("import/unity.json"));
     const json::Value& objects =
         *report.find("scenes")->find("Assets/Scenes/Options.unity")->find("entities");
@@ -4246,8 +3941,6 @@ TEST_CASE("Unity dropdowns become option buttons, their captions, arrows and lis
     CHECK(unsupported(report, "Dropdown template").find("where")->as_string() ==
           "Assets/Scenes/Options.unity: Canvas/Quality");
 
-    // A value past the options is the last; one that can't be used is disabled, and an arrow
-    // of the project's own is the button's arrow icon.
     json::Value mode = entity(files, scene, "mode");
     CHECK(mode["Dropdown"] == parse(R"({"selected": 1, "disabled": true,
         "items": [{"text": "Easy"}, {"text": "Hard"}]})"));
@@ -4256,14 +3949,12 @@ TEST_CASE("Unity dropdowns become option buttons, their captions, arrows and lis
           "unity/Assets/UI/button.png");
     CHECK(objects.find("Canvas/Mode/Placeholder")->as_string() == "mode");
 
-    // Picking an option calls the script's method, in its task.
     const json::Value work = parse(files.at("storyboard/work.json"));
     const std::string& task =
         work.find("entries")->find("task/port-menu")->find("text")->as_string();
     CHECK(task.find("quality in " + scene + " calls SetQuality() on item_selected") !=
           std::string::npos);
 
-    // It opens its list as an OptionButton does.
     slash::world::ComponentRegistry components;
     add_types(components, files);
     command::Registry commands;
@@ -4302,16 +3993,12 @@ TEST_CASE("Unity's 2D lights become lights, its shadow casters occluders") {
         return static_cast<int>(made.pixels[(((std::size_t{y} * made.width) + x) * 4) + 3]);
     };
 
-    // The global light is the scene's CanvasModulate: its color times its intensity.
     CHECK(entity(files, lights, "global_light")["AmbientTint2D"]["color"] ==
           parse("[0.4, 0.4, 0.8, 1.0]"));
 
-    // A spot light is a PointLight2D through a texture of its falloff, as wide as the light: full
-    // inside the inner radius, a quarter of the outer, then fading linearly at the default
-    // falloff strength. The default sorting layer's z indices, normal maps and soft shadows.
     json::Value torch = entity(files, lights, "torch")["PointLight2D"];
     CHECK(torch["texture"].as_string() == "unity/Assets/lights/spot_25_50.png");
-    CHECK(torch["texture_scale"].as_double() == 0.5); // 128 pixels across, from 256
+    CHECK(torch["texture_scale"].as_double() == 0.5);
     CHECK(torch["color"] == parse("[1.0, 0.8, 0.6, 1.0]"));
     CHECK(torch["energy"].as_double() == 1.5);
     CHECK(torch["height"].as_double() == 32.0);
@@ -4323,43 +4010,37 @@ TEST_CASE("Unity's 2D lights become lights, its shadow casters occluders") {
     const slash::render::Image spot = image("unity/Assets/lights/spot_25_50.png");
     CHECK(spot.width == 256);
     CHECK(alpha(spot, 128, 128) == 255);
-    CHECK(alpha(spot, 128 + 31, 128) == 255); // inside the inner radius
-    CHECK(alpha(spot, 128 + 80, 128) == doctest::Approx(128).epsilon(0.02)); // halfway out
-    CHECK(alpha(spot, 255, 128) <= 1);                                       // the edge
+    CHECK(alpha(spot, 128 + 31, 128) == 255);
+    CHECK(alpha(spot, 128 + 80, 128) == doctest::Approx(128).epsilon(0.02));
+    CHECK(alpha(spot, 255, 128) <= 1);
     CHECK(alpha(spot, 0, 0) == 0);
 
-    // A cone points up the texture, as Unity's points along the object's y axis; its strongest
-    // falloff dims it soon. Volumetric lights and other blend styles are reported.
     json::Value beam = entity(files, lights, "beam")["PointLight2D"];
     CHECK(beam["texture"].as_string() == "unity/Assets/lights/spot_0_100_30_60.png");
     CHECK(beam["range_z_min"].as_int() == 501);
     CHECK(beam["range_z_max"].as_int() == 1499);
     CHECK(beam.find("shadow_enabled") == nullptr);
-    CHECK(beam.find("height") == nullptr); // URP's default: normal maps off
+    CHECK(beam.find("height") == nullptr);
     const slash::render::Image cone = image("unity/Assets/lights/spot_0_100_30_60.png");
-    CHECK(alpha(cone, 128, 120) > 150); // just above the middle
-    CHECK(alpha(cone, 128, 136) == 0);  // below it, behind the light
-    CHECK(alpha(cone, 160, 128) == 0);  // beside it, outside the cone
-    // The object's second light is on an entity under it.
+    CHECK(alpha(cone, 128, 120) > 150);
+    CHECK(alpha(cone, 128, 136) == 0);
+    CHECK(alpha(cone, 160, 128) == 0);
     CHECK(entity(files, lights, "beam_light_2")["PointLight2D"]["texture"].as_string() ==
           "unity/Assets/lights/spot_0_50.png");
     CHECK(entity(files, lights, "beam")["Transform2D"]["children"] == parse(R"(["beam_light_2"])"));
 
-    // A freeform light's texture covers its polygon and falloff, full inside and fading outside.
     json::Value window = entity(files, lights, "window")["PointLight2D"];
     const std::string window_texture = window["texture"].as_string();
     CHECK(window_texture.starts_with("unity/Assets/lights/freeform_"));
-    CHECK(window["texture_scale"].as_double() == 0.1875); // 48 pixels across
-    CHECK(window["offset"] == parse("[16.0, 0.0]"));      // the middle of the shape
-    CHECK(window["range_z_min"].as_int() == -1499);       // the back and front layers, and between
+    CHECK(window["texture_scale"].as_double() == 0.1875);
+    CHECK(window["offset"] == parse("[16.0, 0.0]"));
+    CHECK(window["range_z_min"].as_int() == -1499);
     CHECK(window["range_z_max"].as_int() == 1499);
     const slash::render::Image freeform = image(window_texture);
     CHECK(alpha(freeform, 128, 128) == 255);
-    CHECK(alpha(freeform, 21, 128) == doctest::Approx(128).epsilon(0.02)); // halfway out
+    CHECK(alpha(freeform, 21, 128) == doctest::Approx(128).epsilon(0.02));
     CHECK(alpha(freeform, 0, 0) == 0);
 
-    // A sprite light shines through the sprite's part of its sheet, cut out, at the sprite's size
-    // in units with its pivot on the light.
     json::Value lamp = entity(files, lights, "lamp")["PointLight2D"];
     CHECK(lamp["texture"].as_string() == "unity/Assets/lights/sheet_1.png");
     CHECK(lamp["texture_scale"].as_double() == 0.5);
@@ -4369,8 +4050,6 @@ TEST_CASE("Unity's 2D lights become lights, its shadow casters occluders") {
     CHECK(cookie.height == 8);
     CHECK(entity(files, lights, "old").find("PointLight2D") == nullptr);
 
-    // Shadow casters are occluders: their own shape, or the collider's they take it from. Sprites
-    // take their texture's normal map.
     CHECK(entity(files, lights, "crate")["Occluder2D"]["polygon"] ==
           parse("[[-8.0, 8.0], [8.0, 8.0], [8.0, -8.0], [-8.0, -8.0]]"));
     CHECK(entity(files, lights, "crate")["Sprite2D"]["normal_texture"].as_string() ==
@@ -4379,7 +4058,7 @@ TEST_CASE("Unity's 2D lights become lights, its shadow casters occluders") {
           parse("[[-8.0, -8.0], [24.0, -8.0], [24.0, 8.0], [-8.0, 8.0]]"));
     CHECK(entity(files, lights, "ghost").find("Occluder2D") == nullptr);
     CHECK(entity(files, lights, "group").find("Occluder2D") == nullptr);
-    CHECK(entity(files, lights, "ambient").is_null()); // the global light lights the rest
+    CHECK(entity(files, lights, "ambient").is_null());
 
     const json::Value report = parse(files.at("import/unity.json"));
     for (const std::string_view what :
@@ -4392,8 +4071,6 @@ TEST_CASE("Unity's 2D lights become lights, its shadow casters occluders") {
     CHECK(unsupported(report, "Light 2D shadow strength below 1").find("where")->as_string() ==
           "Assets/Scenes/Lights.unity: Window");
 
-    // A scene whose lights have no global light to fill in is dark where they don't reach. Lights
-    // saved before URP versioned them take shadows from their strength, normal maps from a flag.
     const std::string night = "unity/Assets/Scenes/Night.scene.json";
     CHECK(entity(files, night, "ambient")["AmbientTint2D"]["color"] ==
           parse("[0.0, 0.0, 0.0, 1.0]"));
@@ -4402,7 +4079,6 @@ TEST_CASE("Unity's 2D lights become lights, its shadow casters occluders") {
     CHECK(moon["height"].as_double() == 48.0);
     CHECK(unsupported(report, "2D lights without a Global Light 2D") != nullptr);
 
-    // In a session, the torch lights a white pixel under it with its color on top of the ambient.
     REQUIRE(importer::import_project(
                 {.source = (project / "unity").string(), .destination = project.string()})
                 .ok());
@@ -4423,13 +4099,12 @@ TEST_CASE("Unity's 2D lights become lights, its shadow casters occluders") {
     REQUIRE_MESSAGE(sampled.ok, sampled.message);
     CHECK(*sampled.value.find("ambient") == parse("[0.4, 0.4, 0.8]"));
     const json::Value& point = sampled.value.find("points")->as_array()[0];
-    CHECK(*point.find("color") == parse("[1.9, 1.6, 1.7]")); // as URP adds them
+    CHECK(*point.find("color") == parse("[1.9, 1.6, 1.7]"));
     CHECK(point.find("lights")->as_array()[0].find("id")->as_string() == "torch");
 }
 
 namespace {
 
-// The GUIDs AssetRipper gives the scripts it writes, which aren't the ones Unity's packages have.
 constexpr std::string_view kRipHop = "b2000000000000000000000000000001";
 constexpr std::string_view kRipImage = "b2000000000000000000000000000002";
 constexpr std::string_view kRipMask = "b2000000000000000000000000000003";
@@ -4441,9 +4116,6 @@ constexpr std::string_view kRipTrimmed = "b2000000000000000000000000000008";
 constexpr std::string_view kRipTurned = "b2000000000000000000000000000009";
 constexpr std::string_view kRipTight = "b200000000000000000000000000000a";
 
-// A sprite saved as an asset of its own, as AssetRipper writes a build's sprites: its rect on
-// the texture ("x, y, width, height", from the bottom left), where its pixels are after
-// trimming, its pivot, pixels per unit, packing settings and physics shape in units.
 std::string sprite_asset(std::string_view name, std::string_view rect,
                          std::string_view texture_rect, std::string_view offset,
                          std::string_view pivot, int ppu, int settings,
@@ -4474,10 +4146,6 @@ std::string sprite_asset(std::string_view name, std::string_view rect,
            "\n    settingsRaw: " + std::to_string(settings) + "\n" + std::string(shape);
 }
 
-// "Hopper" as AssetRipper rebuilds its project from an IL2CPP build: the scripts of Unity's
-// packages decompiled under Assets/Scripts/<assembly>/ with GUIDs of AssetRipper's own, the
-// game's script a stand-in whose code didn't come back, sprites as assets of their own, and a
-// scene whose UI components kept their values or, read without the build's scripts, lost them.
 void write_ripped(const fs::path& folder) {
     fs::remove_all(folder);
     write(
@@ -4518,19 +4186,15 @@ void write_ripped(const fs::path& folder) {
         write(folder / "Assets/Sprite" / (std::string(name) + ".asset.meta"),
               meta(guid, "NativeFormatImporter", "  mainObjectFileID: 21300000\n"));
     };
-    // The coin, the sheet's top right square, with a square physics shape.
     sprite_file("coin", kRipCoin,
                 sprite_asset("coin", "48, 16, 16, 16", "48, 16, 16, 16", "{x: 0, y: 0}",
                              "{x: 0.5, y: 0.5}", 16, 64,
                              "  m_PhysicsShape:\n  - - {x: -0.5, y: 0.5}\n"
                              "    - {x: -0.5, y: -0.5}\n    - {x: 0.5, y: -0.5}\n"
                              "    - {x: 0.5, y: 0.5}\n"));
-    // A 32x16 sprite standing on its bottom middle, its 4 transparent columns on each side
-    // trimmed off.
     sprite_file("trimmed", kRipTrimmed,
                 sprite_asset("trimmed", "0, 0, 32, 16", "4, 0, 24, 16", "{x: 4, y: 0}",
                              "{x: 0.5, y: 0}", 16, 64));
-    // Packed into an atlas turned, and packed tightly.
     sprite_file("turned", kRipTurned,
                 sprite_asset("turned", "0, 16, 16, 16", "0, 16, 16, 16", "{x: 0, y: 0}",
                              "{x: 0.5, y: 0.5}", 16, 1 | (1 << 2)));
@@ -4549,11 +4213,9 @@ void write_ripped(const fs::path& folder) {
     sprite_object(110, "Ledge", kRipTrimmed, "{x: 2, y: 0, z: 0}");
     sprite_object(120, "Turned", kRipTurned, "{x: 4, y: 0, z: 0}");
     sprite_object(130, "Tight", kRipTight, "{x: 6, y: 0, z: 0}");
-    // The player, with the game's script.
     scene += game_object(200, "Player", {201, 202});
     scene += transform(201, 200, "{x: 0, y: 2, z: 0}");
     scene += script(202, 200, kRipHop, "  jumpHeight: 3\n");
-    // A tile map of coins, whose collider takes the coin's physics shape.
     scene += game_object(300, "Grid", {301, 302});
     scene += transform(301, 300, "{x: 0, y: 0, z: 0}", 0, {311});
     scene += component(156049354, "Grid", 302, 300,
@@ -4563,7 +4225,6 @@ void write_ripped(const fs::path& folder) {
     scene += transform(311, 310, "{x: 0, y: 0, z: 0}", 301);
     scene += component(
         1839735485, "Tilemap", 312, 310,
-        // Collider type 1 (the sprite's physics shape) in the flags' top bits.
         "  m_Tiles:\n" + tile_cell(0, 0, 0, 0, 0, 0, (std::int64_t{1} << 30) | 1) +
             "  m_TileSpriteArray:\n  - m_RefCount: 1\n    m_Data: " + ref(21300000, kRipCoin, 2) +
             "\n  m_TileMatrixArray:\n" + tile_matrix(1, 0, 0, 1) +
@@ -4573,8 +4234,6 @@ void write_ripped(const fs::path& folder) {
     scene += component(19719996, "TilemapCollider2D", 314, 310,
                        "  m_Density: 1\n  m_Material: {fileID: 0}\n  m_IsTrigger: 0\n"
                        "  m_UsedByEffector: 0\n  m_Offset: {x: 0, y: 0}\n");
-    // The HUD: a panel whose Image kept its values (a Mono build's, or one bundled with its
-    // type tree), one whose Image lost them, and a RectMask2D, which has none to lose.
     scene += ui_object(1000, "Hud", {1001, 1009, 1002});
     scene +=
         rect_transform(1001, 1000, "0, 0", "0, 0", "0, 0", "0, 0", "0, 0", 0, {1101, 1201, 1301});
@@ -4593,7 +4252,6 @@ void write_ripped(const fs::path& folder) {
     scene += ui_object(1300, "Clip", {1301, 1309, 1302});
     scene += rect_transform(1301, 1300, "0, 0", "1, 1", "0, 0", "0, 0", "0.5, 0.5", 1001);
     scene += script(1302, 1300, kRipMask, "");
-    // The event system, with the Input System's module.
     scene += game_object(1400, "EventSystem", {1401, 1402, 1403});
     scene += transform(1401, 1400, "{x: 0, y: 0, z: 0}");
     scene += script(1402, 1400, kRipEvents, "  m_FirstSelected: {fileID: 0}\n");
@@ -4602,8 +4260,6 @@ void write_ripped(const fs::path& folder) {
     write(folder / "Assets/Scenes/Main.unity.meta", meta("b20000000000000000000000000000f2"));
 }
 
-// An IL2CPP build for Linux: what find_build looks for. The stand-in AssetRipper exports the
-// folder FAKE_ASSETRIPPER_PROJECT names, whatever the build holds.
 void write_build(const fs::path& folder) {
     write(folder / "Hopper.x86_64", "");
     write(folder / "GameAssembly.so", "");
@@ -4612,7 +4268,6 @@ void write_build(const fs::path& folder) {
     write(folder / "Hopper_Data/il2cpp_data/Metadata/global-metadata.dat", "");
 }
 
-// Sets an environment variable for the length of a test.
 struct ScopedVariable {
     std::string name;
     ScopedVariable(std::string variable, const std::string& value) : name(std::move(variable)) {
@@ -4625,7 +4280,7 @@ struct ScopedVariable {
     ~ScopedVariable() { SDL_unsetenv_unsafe(name.c_str()); }
 };
 
-} // namespace
+}
 
 TEST_CASE("a Unity build imports through AssetRipper, its package scripts and sprites fixed") {
     const fs::path project = fs::absolute("import_unity_build");
@@ -4648,8 +4303,6 @@ TEST_CASE("a Unity build imports through AssetRipper, its package scripts and sp
                          "where": "Assets/Scripts/Assembly-CSharp/Hop.cs",
                          "why": "the build's code couldn't be read back (IL2CPP builds keep it compiled), so only the script's name and the objects using it came back"}]})"));
 
-    // The package scripts' references now name Unity's GUIDs, and the scripts of Unity's own
-    // assemblies are gone; a script the importer doesn't know is named as Unity 6 names one.
     const fs::path ripped = project / ".slash/import/unity/export/ExportedProject";
     const std::string main =
         slash::platform::read_file((ripped / "Assets/Scenes/Main.unity").string()).value();
@@ -4667,7 +4320,6 @@ TEST_CASE("a Unity build imports through AssetRipper, its package scripts and sp
               .value()
               .starts_with("LoadFolder " + (project / "Hopper").string() + "\n"));
 
-    // The project converts as one made in Unity would, its assets copied in.
     const auto files = files_of(plan.value());
     const std::string main_scene = "Assets/Scenes/Main.scene.json";
     CHECK(files.contains("Assets/Texture2D/sheet.png"));
@@ -4675,7 +4327,6 @@ TEST_CASE("a Unity build imports through AssetRipper, its package scripts and sp
     CHECK_FALSE(files.contains("Assets/Scripts/UnityEngine.UI/UnityEngine/UI/Image.cs"));
     CHECK(*entity(files, main_scene, "coin").find("Sprite2D") ==
           parse(R"({"texture": "Assets/Texture2D/sheet.png", "region": [48.0, 0.0, 16.0, 16.0]})"));
-    // Trimmed: its pixels start 4 in, and its pivot is still its rect's bottom middle.
     CHECK(*entity(files, main_scene, "ledge").find("Sprite2D") ==
           parse(R"({"texture": "Assets/Texture2D/sheet.png", "region": [4.0, 16.0, 24.0, 16.0],
                     "offset": [0.0, -8.0]})"));
@@ -4685,12 +4336,9 @@ TEST_CASE("a Unity build imports through AssetRipper, its package scripts and sp
           "packed to its outline in an atlas, so its neighbors may show at its edges");
     CHECK(unsupported(full, "sprite").find("why")->as_string() ==
           "Assets/Sprite/turned.asset: a sprite turned in its atlas");
-    // The coin tile's collision is the coin's physics shape, in pixels.
     const json::Value tiles = parse(files.at("Assets/tiles.tileset.json"));
     CHECK(*tiles.find("sources")->find("sheet")->find("tiles")->find("3,0")->find("collision") ==
           parse(R"([{"points": [[-8.0, -8.0], [-8.0, 8.0], [8.0, 8.0], [8.0, -8.0]]}])"));
-    // UI: the panel's Image converts, the one read without the build's scripts is reported,
-    // and the RectMask2D, which keeps no values, clips.
     CHECK(*entity(files, main_scene, "panel").find("ColorFill") ==
           parse(R"({"color": [0.0, 0.0, 1.0, 1.0]})"));
     CHECK(unsupported(full, "component Image").find("why")->as_string() ==
@@ -4703,7 +4351,6 @@ TEST_CASE("a Unity build imports through AssetRipper, its package scripts and sp
                      "task": "task/port-hop", "code": "src/imported/hop.cpp",
                      "component": "Hop"}])"));
 
-    // With unpack_to, the whole Unity project comes along, and the import uses it there.
     auto unpacked = importer::plan_import({.source = (project / "Hopper").string(),
                                            .destination = project.string(),
                                            .unpack_to = "unity",
@@ -4733,7 +4380,6 @@ TEST_CASE("project.import unpacks a Unity build only where it may run AssetRippe
     slash::gameplay::Host code(components, slash::gameplay::library_path(project.string()));
     const json::Value params = parse(R"({"source": "builds/Hopper"})");
 
-    // A session without the build capability.
     command::Registry commands;
     command::register_builtin_commands(commands);
     importer::register_import_commands(commands);
@@ -4749,7 +4395,6 @@ TEST_CASE("project.import unpacks a Unity build only where it may run AssetRippe
                              "capability, which this session does not grant");
     CHECK(refused.data.find("capability")->as_string() == "build");
 
-    // A running game's commands, which don't unpack builds.
     command::Registry running;
     command::register_builtin_commands(running);
     importer::register_import_commands(running, {.unpack_builds = false});
@@ -4782,30 +4427,22 @@ TEST_CASE("Unity 3D scenes convert mirrored in x: meshes, materials, cameras, li
     slash::world::register_builtin_components(components);
     CHECK(slash::world::validate_scene(components, parse(files.at(hall))).empty());
 
-    // Unity's axes are left-handed and the engine's right-handed, so x is mirrored: positions flip
-    // in x and rotations turn the other way about y and z. The crate turned 30 degrees about y in
-    // Unity turns -30 here.
     const json::Value crate = entity(files, hall, "crate");
     CHECK(*crate.find("Transform3D") == parse(R"({"position": [-3.0, 0.5, 2.0],
         "rotation": [0.0, -0.523599, 0.0], "children": ["label"]})"));
     CHECK(*crate.find("BoxGeometry") == parse("{}"));
     CHECK(*crate.find("Model3D") == parse("{}"));
-    // The Standard shader's color, texture (tiled twice, its offset from the top), smoothness and
-    // HDR emission, filtered as the texture's import settings say.
     CHECK(*crate.find("Surface3D") == parse(R"({"albedo_color": [0.8, 0.6, 0.4, 1.0],
                     "albedo_texture": "unity/Assets/Art/wood.png", "uv_scale": [2.0, 2.0, 1.0],
                     "uv_offset": [0.0, -1.0, 0.0], "roughness": 0.8, "emission_enabled": true,
                     "emission": [1.0, 0.5, 0.0, 1.0], "emission_energy_multiplier": 2.0,
                     "filter": "nearest_with_mipmaps"})"));
-    // Unity's default friction, its colliders meeting every layer, frozen rotations as locks.
     CHECK(*crate.find("RigidBody3D") ==
           parse(R"({"mass": 2.0, "linear_damp": 0.1, "angular_damp": 0.05, "friction": 0.6,
                     "collision_mask": 4294967295, "axis_lock_angular_x": true,
                     "axis_lock_angular_z": true})"));
-    CHECK(*crate.find("Collider3D") == parse("{}")); // a box a meter across
+    CHECK(*crate.find("Collider3D") == parse("{}"));
 
-    // Unity's cameras, lights and quads face along +z, the engine's along -z: they turn half a turn
-    // about y, and what is under a turned object turns back.
     const json::Value camera = entity(files, hall, "main_camera");
     CHECK(*camera.find("Transform3D") == parse(R"({"position": [-1.0, 2.0, -10.0],
         "rotation": [0.0, 3.141593, 0.0], "children": ["gun"]})"));
@@ -4815,20 +4452,17 @@ TEST_CASE("Unity 3D scenes convert mirrored in x: meshes, materials, cameras, li
     const json::Value gun = entity(files, hall, "gun");
     CHECK(*gun.find("Transform3D") ==
           parse(R"({"position": [0.5, -0.5, -1.0], "rotation": [0.0, 3.141593, 0.0]})"));
-    CHECK(*gun.find("Surface3D") == parse(R"({"roughness": 0.5})")); // Default-Material
+    CHECK(*gun.find("Surface3D") == parse(R"({"roughness": 0.5})"));
     const json::Value label = entity(files, hall, "label");
     CHECK(*label.find("Transform3D") ==
           parse(R"({"position": [0.0, 0.0, -0.51], "rotation": [0.0, 3.141593, 0.0]})"));
     CHECK(label.find("QuadGeometry") != nullptr);
-    // The sun's Euler angles (50, -30, 0) shine the same way here.
     const json::Value sun = entity(files, hall, "sun");
     CHECK(*sun.find("Transform3D") ==
           parse(R"({"position": [0.0, 3.0, 0.0], "rotation": [-0.872665, -2.617994, 0.0]})"));
     CHECK(*sun.find("SunLight3D") ==
           parse(R"({"light_color": [1.0, 0.95, 0.85, 1.0], "light_energy": 1.2,
                     "shadow_enabled": true, "shadow_opacity": 0.8})"));
-    // A point light shines all round, so it doesn't turn. A switched-off light waits hidden on
-    // an entity of its own; a spot light's angle is half Unity's.
     CHECK(
         *entity(files, hall, "lamp").find("PointLight3D") ==
         parse(R"({"omni_range": 8.0, "light_energy": 2.0, "light_color": [1.0, 0.8, 0.6, 1.0]})"));
@@ -4836,8 +4470,6 @@ TEST_CASE("Unity 3D scenes convert mirrored in x: meshes, materials, cameras, li
     CHECK(*spot.find("Transform3D") ==
           parse(R"({"rotation": [0.0, 3.141593, 0.0], "visible": false})"));
     CHECK(*spot.find("SpotLight3D") == parse(R"({"spot_range": 12.0, "spot_angle": 20.0})"));
-    // A reflection probe lights only reflections, as Unity's; one whose box is moved from where
-    // it is drawn from goes on an entity of its own, moved by the offset.
     const json::Value hall_probe = entity(files, hall, "hall_probe");
     CHECK(*hall_probe.find("Transform3D") == parse(R"({"position": [0.0, 2.0, 0.0]})"));
     CHECK(*hall_probe.find("ReflectionProbe") ==
@@ -4853,8 +4485,6 @@ TEST_CASE("Unity 3D scenes convert mirrored in x: meshes, materials, cameras, li
                     "max_distance": 50.0, "box_projection": true, "layer_filter": 1,
                     "ambient_mode": "disabled"})"));
 
-    // A plane's mesh collider is its two triangles, solid from both sides; a collider with no
-    // Rigidbody is static. URP's Lit shader converts as the Standard one does.
     const json::Value floor = entity(files, hall, "floor");
     CHECK(*floor.find("PlaneGeometry") == parse(R"({"size": [10.0, 10.0]})"));
     CHECK(*floor.find("Transform3D") == parse(R"({"scale": [2.0, 1.0, 2.0]})"));
@@ -4868,8 +4498,6 @@ TEST_CASE("Unity 3D scenes convert mirrored in x: meshes, materials, cameras, li
     CHECK(faces.find("faces")->as_array().size() == 6);
     CHECK(faces.find("backface_collision")->as_bool());
 
-    // A CharacterController is a CharacterBody3D with its capsule; a sound all in 3D an
-    // AudioStreamPlayer3D, as loud as Unity's up to its MinDistance.
     const json::Value player = entity(files, hall, "player");
     CHECK(*player.find("CharacterMover3D") ==
           parse(R"({"collision_mask": 4294967295, "floor_max_angle": 0.872665,
@@ -4880,8 +4508,6 @@ TEST_CASE("Unity 3D scenes convert mirrored in x: meshes, materials, cameras, li
           parse(R"({"stream": "unity/Assets/Audio/steps.ogg", "autoplay": true,
                     "reference_distance": 2.0, "max_volume_db": 0.0, "max_distance": 30.0})"));
 
-    // A model instance draws its file whole, with the material the instance puts in place of its
-    // own; what is under its top object stays under it. A trigger with no body is an Area3D.
     const json::Value oak = entity(files, hall, "oak");
     CHECK(*oak.find("Transform3D") ==
           parse(R"({"position": [4.0, 0.0, 6.0], "children": ["bird"]})"));
@@ -4892,12 +4518,9 @@ TEST_CASE("Unity 3D scenes convert mirrored in x: meshes, materials, cameras, li
     CHECK(*bird.find("Zone3D") == parse(R"({"collision_mask": 4294967295})"));
     CHECK(*bird.find("Collider3D") == parse(R"({"shape": "sphere", "radius": 0.25})"));
 
-    // Only a LOD group's first level draws.
     CHECK(entity(files, hall, "rock_lod0").find("SphereGeometry") != nullptr);
     CHECK(entity(files, hall, "rock_lod1").find("Model3D") == nullptr);
 
-    // The scene's sky, ambient light and fog: Unity's procedural Default-Skybox becomes a
-    // procedural sky in its colors; Unity's fog leaves the sky alone.
     const json::Value environment = entity(files, hall, "environment");
     CHECK(*environment.find("Environment3D") ==
           parse(R"({"background_mode": "sky", "ambient_light_source": "sky",
@@ -4910,8 +4533,6 @@ TEST_CASE("Unity 3D scenes convert mirrored in x: meshes, materials, cameras, li
                     "ground_horizon_color": [0.72, 0.77, 0.84, 1.0],
                     "ground_bottom_color": [0.369, 0.349, 0.341, 1.0]})"));
 
-    // The project's 3D gravity, mirrored as the scenes are. A prefab with neither 2D nor 3D
-    // components converts as most of the project does.
     const json::Value settings = parse(files.at("project.json"));
     CHECK(*settings.find("physics_3d") ==
           parse(R"({"gravity": 9.81, "gravity_vector": [0.0, -1.0, 0.0],
@@ -4954,8 +4575,6 @@ TEST_CASE("Unity meshes picked out of a model become glTF files of their own") {
         return std::move(loaded).value();
     };
 
-    // A MeshFilter's mesh of a model is written alone, at the entity's origin and sized by the
-    // model's import scale; one material for it goes on the entity, so both barrels share it.
     const std::string barrel_file = "unity/Assets/Models/Props_Barrel_Oak_Banded_LowPoly.gltf";
     const json::Value barrel = entity(files, yard, "barrel");
     CHECK(*barrel.find("Model3D") == json::Object{{"mesh", barrel_file}});
@@ -4973,14 +4592,12 @@ TEST_CASE("Unity meshes picked out of a model become glTF files of their own") {
     CHECK(box.min.x == doctest::Approx(-0.5));
     CHECK(box.max.y == doctest::Approx(1.0));
     CHECK(box.max.z == doctest::Approx(0.5));
-    // Its convex mesh collider is the hull of its corners, sized as it is.
     const json::Value hull = *barrel.find("Collider3D");
     CHECK(hull.find("shape")->as_string() == "convex_polygon");
     CHECK(hull.find("points")->size() == 4);
     CHECK(hull.find("points")->as_array().front() == parse("[-0.5, 0.0, 0.5]"));
     CHECK(barrel.find("StaticBody3D") != nullptr);
 
-    // Two materials for the lid's two parts are written into its file, in place of the model's.
     const json::Value lid = entity(files, yard, "lid");
     CHECK(*lid.find("Model3D") == json::Object{{"mesh", "unity/Assets/Models/Props_Lid.gltf"}});
     CHECK(lid.find("Surface3D") == nullptr);
@@ -4992,12 +4609,10 @@ TEST_CASE("Unity meshes picked out of a model become glTF files of their own") {
     CHECK(banded.materials[0].standard.roughness == doctest::Approx(0.8));
     CHECK(banded.materials[1].name == "Stone");
     CHECK(banded.materials[1].standard.albedo_color.x == doctest::Approx(0.5));
-    // Its mesh collider is its triangles, both parts' of them.
     const json::Value faces = *lid.find("Collider3D");
     CHECK(faces.find("shape")->as_string() == "concave_polygon");
     CHECK(faces.find("faces")->size() == 12);
 
-    // With one material, Unity draws the lid's first part alone, with the model's own material.
     const json::Value half = entity(files, yard, "half_lid");
     CHECK(*half.find("Model3D") == json::Object{{"mesh", "unity/Assets/Models/Props_Lid_2.gltf"}});
     CHECK(half.find("Surface3D")->find("albedo_color") != nullptr);
@@ -5006,7 +4621,6 @@ TEST_CASE("Unity meshes picked out of a model become glTF files of their own") {
     REQUIRE(top.materials.size() == 1);
     CHECK(top.materials[0].name == "Oak");
 
-    // A mesh the model doesn't have is reported, and the object kept without one.
     const json::Value report = parse(files.at("import/unity.json"));
     const json::Value lost = unsupported(report, "mesh from a model");
     REQUIRE(!lost.is_null());
@@ -5016,7 +4630,6 @@ TEST_CASE("Unity meshes picked out of a model become glTF files of their own") {
 
 namespace {
 
-// Bytes as Unity writes arrays of numbers in text: two hex digits each.
 std::string hex_of(const std::vector<std::uint8_t>& bytes) {
     std::string out;
     out.reserve(bytes.size() * 2);
@@ -5027,7 +4640,6 @@ std::string hex_of(const std::vector<std::uint8_t>& bytes) {
     return out;
 }
 
-// A Unity height at a column and row of the hills: rising 100 a column along +x, 10 a row.
 std::int16_t hill_height(int x, int z) {
     return static_cast<std::int16_t>((x * 100) + (z * 10));
 }
@@ -5045,8 +4657,6 @@ std::string terrain_layer_file(std::string_view name, std::string_view diffuse,
            std::string(smoothness) + "\n  m_NormalScale: 1\n";
 }
 
-// Hills: a terrain of 65 by 65 heights, 2 m apart along x and 3 along z, 100 m high, with grass,
-// rock and sand painted by a 4 by 4 alpha map, a hole three cells across and a tree.
 void write_hills(const fs::path& folder) {
     write(folder / "ProjectSettings/ProjectVersion.txt", "m_EditorVersion: 2022.3.20f1\n");
     std::string matrix;
@@ -5096,15 +4706,12 @@ void write_hills(const fs::path& folder) {
             heights.push_back(static_cast<std::uint8_t>(value >> 8U));
         }
     }
-    // Cells 10 to 12 along x and 20 to 22 along z are cut.
     std::vector<std::uint8_t> holes;
     for (int z = 0; z < kSize - 1; ++z) {
         for (int x = 0; x < kSize - 1; ++x) {
             holes.push_back(x >= 10 && x <= 12 && z >= 20 && z <= 22 ? 0 : 1);
         }
     }
-    // The alpha map's texel at column x and row z (from the bottom, along +z): grass along the
-    // first column, rock along the last, sand in between rows.
     std::vector<std::uint8_t> alpha;
     for (int z = 0; z < 4; ++z) {
         for (int x = 0; x < 4; ++x) {
@@ -5149,7 +4756,6 @@ void write_hills(const fs::path& folder) {
           meta("a6000000000000000000000000000021", "NativeFormatImporter",
                "  mainObjectFileID: 13400000\n"));
 
-    // The terrain object 10 m along +x and 20 m along +z, with its collider.
     const std::string terrain_data = ref(15600000, "a6000000000000000000000000000020", 2);
     std::string scene(kHeader);
     scene += game_object(10, "Hills", {11, 12, 13});
@@ -5168,12 +4774,10 @@ void write_hills(const fs::path& folder) {
     write(folder / "Assets/Scenes/Hills.unity.meta", meta("a6000000000000000000000000000030"));
 }
 
-} // namespace
+}
 
 namespace {
 
-// A MinMaxCurve as Unity writes it: a constant, two constants, or a curve of [time, value,
-// in slope, out slope] keys times a multiplier.
 std::string min_max(std::string_view name, double scalar, double min_scalar, int state = -1,
                     std::initializer_list<std::array<double, 4>> keys = {}, int indent = 4) {
     const auto number = [](double value) {
@@ -5207,8 +4811,6 @@ std::string min_max(std::string_view name, double scalar, double min_scalar, int
     return out + deeper + "m_PreInfinity: 2\n" + deeper + "m_PostInfinity: 2\n";
 }
 
-// A ParticleSystem with Unity 2022's defaults but for the modules given, each a module's name
-// and its lines after "enabled".
 std::string particle_system(std::int64_t object, std::int64_t owner, std::string_view main,
                             std::string_view initial, std::string_view shape,
                             std::string_view emission, std::string_view modules = "") {
@@ -5234,8 +4836,6 @@ std::string particle_renderer(std::int64_t object, std::int64_t owner, std::stri
                          std::string(mesh) + "\n  m_Mesh1: {fileID: 0}\n");
 }
 
-// A Gradient of Unity's: up to eight keys, each a color's r, g and b and an alpha, and the
-// times of the color keys and the alpha keys, out of 65535.
 std::string gradient(std::string_view name, std::string_view keys, std::string_view times,
                      int colors, int alphas) {
     return "      " + std::string(name) + ":\n        serializedVersion: 2\n" + std::string(keys) +
@@ -5244,13 +4844,11 @@ std::string gradient(std::string_view name, std::string_view keys, std::string_v
            std::to_string(colors) + "\n        m_NumAlphaKeys: " + std::to_string(alphas) + "\n";
 }
 
-// A courtyard with a fire, sparks and a smoking chimney, saved by Unity 2022.3.
 void write_bonfire(const fs::path& folder) {
     write(folder / "ProjectSettings/ProjectVersion.txt", "m_EditorVersion: 2022.3.20f1\n");
     write(folder / "ProjectSettings/DynamicsManager.asset",
           std::string(kHeader) + "--- !u!55 &1\nPhysicsManager:\n  m_ObjectHideFlags: 0\n" +
               "  serializedVersion: 13\n  m_Gravity: {x: 0, y: -9.81, z: 0}\n");
-    // URP's Particles/Unlit shader, alpha blended, in grey.
     write(folder / "Assets/Materials/Smoke.mat",
           material_file("Smoke", ref(4800000, "0406db5a14f94604a8c57ccfbc9f3b46"), "", " []",
                         "\n    - _Surface: 1\n    - _Blend: 0",
@@ -5261,8 +4859,6 @@ void write_bonfire(const fs::path& folder) {
 
     const std::string white = "{r: 1, g: 1, b: 1, a: 1}";
     std::string scene(kHeader);
-    // The fire: Unity's default cone turned to point up, with its default material, fading from
-    // yellow to red and shrinking over each life.
     scene += game_object(10, "Fire", {11, 12, 13});
     scene += transform_3d(11, 10, "{x: 2, y: 0, z: 0}", "{x: -0.7071068, y: 0, z: 0, w: 0.7071068}",
                           kOne);
@@ -5297,7 +4893,6 @@ void write_bonfire(const fs::path& folder) {
             "    separateAxes: 0\n");
     scene += particle_renderer(13, 10, ref(10308, kBuiltinSprites, 0), 0, 0, 0);
 
-    // Sparks: one burst of cubes from a sphere's surface, falling, eased smaller.
     scene += game_object(20, "Sparks", {21, 22, 23});
     scene += transform_3d(21, 20, "{x: 2, y: 1, z: 0}", kNoTurn, kOne);
     scene += particle_system(
@@ -5319,8 +4914,6 @@ void write_bonfire(const fs::path& folder) {
     scene += particle_renderer(23, 20, ref(10303, kBuiltinSprites, 0), 4, 1, 1,
                                ref(10202, kBuiltinExtra, 0));
 
-    // A chimney smoking: its cone turned up in the shape module, puffs from a texture sheet
-    // turning as they rise, and noise, which doesn't convert.
     scene += game_object(30, "Chimney", {31, 32, 33, 34, 35});
     scene += transform_3d(31, 30, "{x: -3, y: 2, z: 1}", kNoTurn, kOne);
     scene += mesh_filter(32, 30, 10202);
@@ -5345,7 +4938,7 @@ void write_bonfire(const fs::path& folder) {
     write(folder / "Assets/Scenes/Bonfire.unity.meta", meta("a6000000000000000000000000000002"));
 }
 
-} // namespace
+}
 
 TEST_CASE("Unity particle systems become CPUParticles3D: shapes, emission and each life's change") {
     const fs::path project = "import_unity_particles";
@@ -5358,10 +4951,6 @@ TEST_CASE("Unity particle systems become CPUParticles3D: shapes, emission and ea
     slash::world::register_builtin_components(components);
     CHECK(slash::world::validate_scene(components, parse(files.at(bonfire))).empty());
 
-    // The fire: the engine emits amount particles each lifetime, so 10 a second for 2 seconds
-    // is 20. Unity's cone leaves along +z from a disc at its base, a ring here; Unity's local
-    // simulation space is local_coords. Unity keeps the gradient's color and alpha keys apart: a
-    // point goes at each, with both blended there.
     const json::Value fire = entity(files, bonfire, "fire");
     CHECK(*fire.find("Emitter3D") == parse(R"({
         "amount": 20, "lifetime": 2.0, "local_space": true, "emission_shape": "ring",
@@ -5372,7 +4961,6 @@ TEST_CASE("Unity particle systems become CPUParticles3D: shapes, emission and ea
                        {"offset": 0.6, "color": [1.0, 0.54, 0.22, 0.8]},
                        {"offset": 1.0, "color": [1.0, 0.3, 0.1, 0.0]}],
         "cast_shadow": "off"})"));
-    // A billboard of Unity's default particle material, its soft dot drawn by the import.
     CHECK(*fire.find("QuadGeometry") == parse("{}"));
     CHECK(*fire.find("Surface3D") == parse(R"({
         "transparency": "alpha", "shading": "unshaded", "vertex_color_use_as_albedo": true,
@@ -5382,9 +4970,6 @@ TEST_CASE("Unity particle systems become CPUParticles3D: shapes, emission and ea
     CHECK(*fire.find("Transform3D") ==
           parse(R"({"position": [-2.0, 0.0, 0.0], "rotation": [-1.570796, 0.0, 0.0]})"));
 
-    // The sparks: a burst of 30 at the start, once; random lifetimes,
-    // colors between two as an initial ramp, gravity by its modifier, a seed of their own, cubes
-    // in view depth order, and an eased size sampled each sixteenth of a life.
     const json::Value sparks = entity(files, bonfire, "sparks");
     const json::Value& spark = *sparks.find("Emitter3D");
     for (const auto& [field, value] : json::Object(parse(R"({
@@ -5410,9 +4995,6 @@ TEST_CASE("Unity particle systems become CPUParticles3D: shapes, emission and ea
     CHECK(*sparks.find("Surface3D") ==
           parse(R"({"roughness": 0.5, "vertex_color_use_as_albedo": true})"));
 
-    // The chimney draws its own cube, so its smoke goes on an entity under it. The shape turned
-    // -90 degrees about x points the cone up; a rate between 4 and 8 emits 8 a second; the
-    // texture sheet's two cycles play two times over each life, looping.
     const json::Value chimney = entity(files, bonfire, "chimney");
     CHECK(chimney.find("BoxGeometry") != nullptr);
     CHECK(chimney.find("Emitter3D") == nullptr);
@@ -5450,9 +5032,6 @@ TEST_CASE("Unity terrains become HTerrains: heights, layers, alpha maps and hole
     slash::world::register_builtin_components(components);
     CHECK(slash::world::validate_scene(components, parse(files.at(scene))).empty());
 
-    // The terrain reaches toward +x from its object in Unity, so toward -x mirrored: its entity
-    // moves back its width, 128 m. Its collider's material is the HTerrain's; its layers' tiles
-    // are cells, 2 m each.
     CHECK(*entity(files, scene, "hills").find("Transform3D") ==
           parse(R"({"position": [-10.0, 0.0, 20.0], "children": ["hills_terrain"]})"));
     const json::Value terrain = entity(files, scene, "hills_terrain");
@@ -5469,7 +5048,6 @@ TEST_CASE("Unity terrains become HTerrains: heights, layers, alpha maps and hole
         "depth_blending": false, "collision_mask": 4294967295, "friction": 0.4,
         "bounce": 0.25})"));
 
-    // Heights: Unity's 0 to 32766 are 0 to 100 m; columns are flipped, as x mirrors.
     const auto heights =
         slash::render::decode_gray16(files.at("unity/Assets/Terrain/Hills.height.png"));
     REQUIRE(heights.ok());
@@ -5481,7 +5059,6 @@ TEST_CASE("Unity terrains become HTerrains: heights, layers, alpha maps and hole
         CHECK(std::abs(meters[static_cast<std::size_t>((z * 65) + x)] - expected) <=
               22.0 / 65535.0);
     }
-    // The alpha map's weights at each height, its columns flipped too.
     const auto splat =
         slash::render::decode_image(files.at("unity/Assets/Terrain/Hills.splat.png"));
     REQUIRE(splat.ok());
@@ -5490,10 +5067,9 @@ TEST_CASE("Unity terrains become HTerrains: heights, layers, alpha maps and hole
         return std::array<int, 4>{splat.value().pixels[at], splat.value().pixels[at + 1],
                                   splat.value().pixels[at + 2], splat.value().pixels[at + 3]};
     };
-    CHECK(weights(64, 0) == std::array<int, 4>{255, 0, 0, 0}); // Unity's corner at x 0, z 0
+    CHECK(weights(64, 0) == std::array<int, 4>{255, 0, 0, 0});
     CHECK(weights(0, 64) == std::array<int, 4>{0, 255, 0, 0});
-    CHECK(weights(32, 32) == std::array<int, 4>{0, 120, 135, 0}); // between four sand texels
-    // Holes: the heights inside the cut cells, at Unity's columns 11 and 12, rows 21 and 22.
+    CHECK(weights(32, 32) == std::array<int, 4>{0, 120, 135, 0});
     const auto color =
         slash::render::decode_image(files.at("unity/Assets/Terrain/Hills.color.png"));
     REQUIRE(color.ok());
@@ -5524,8 +5100,6 @@ TEST_CASE("Unity terrains become HTerrains: heights, layers, alpha maps and hole
     CHECK(unsupported(report, "component Terrain").is_null());
     CHECK(unsupported(report, "component TerrainCollider").is_null());
 
-    // The ground is where Unity has it, mirrored: Unity's height at column 5 and row 40, at x
-    // 10 + 2 * 5 and z 20 + 3 * 40, is at x -20 here.
     command::Registry commands;
     command::register_builtin_commands(commands);
     command::SessionOptions options;
@@ -5543,8 +5117,6 @@ TEST_CASE("Unity terrains become HTerrains: heights, layers, alpha maps and hole
           doctest::Approx(hill_height(5, 40) / 32766.0 * 100.0).epsilon(0.001));
 }
 
-// --- 3D animation: "Shed", saved by Unity 2022.3 ---
-
 namespace {
 
 constexpr std::string_view kArmFbx = "a7000000000000000000000000000001";
@@ -5552,10 +5124,9 @@ constexpr std::string_view kArmController = "a7000000000000000000000000000002";
 constexpr std::string_view kFanController = "a7000000000000000000000000000003";
 constexpr std::string_view kSpinAnim = "a7000000000000000000000000000004";
 constexpr std::string_view kLiftAnim = "a7000000000000000000000000000005";
-constexpr std::int64_t kWaveClip = 1827226128182048838; // the arm's clips, by their IDs
+constexpr std::int64_t kWaveClip = 1827226128182048838;
 constexpr std::int64_t kIdleClip = 6011206929000000001;
 
-// A key of a quaternion curve.
 std::string quaternion_key(std::string_view time, std::string_view value, std::string_view slope) {
     return "      - serializedVersion: 3\n        time: " + std::string(time) +
            "\n        value: " + std::string(value) + "\n        inSlope: " + std::string(slope) +
@@ -5585,10 +5156,6 @@ std::string child_state(std::int64_t state) {
     return "  - serializedVersion: 1\n    m_State: " + ref(state) + "\n";
 }
 
-// A fan whose Animator spins its blade and blinks the tip, with a spot light on it, and an
-// instance of the FBX arm of tests/fbx.hpp, whose Animator a scene gives a controller of the
-// arm's clips: Wave, the first half of its Bend take, looping, with an event; Idle, its
-// Idle-loop take; and Lift, a clip of its own moving its bones.
 void write_shed(const fs::path& folder) {
     write(folder / "ProjectSettings/ProjectVersion.txt", "m_EditorVersion: 2022.3.20f1\n");
     write(folder / "ProjectSettings/ProjectSettings.asset",
@@ -5611,8 +5178,6 @@ void write_shed(const fs::path& folder) {
                    "\n      firstFrame: 0\n      lastFrame: 24\n      loopTime: 1\n"
                    "      events: []\n"));
 
-    // Spin moves the fan up a meter, turns its blade a whole turn about y and hides the tip
-    // halfway; it also dims the fan's light, which doesn't convert.
     const std::string linear_up = "{x: 0, y: 1, z: 0}";
     ClipCurves spin;
     spin.position =
@@ -5631,8 +5196,6 @@ void write_shed(const fs::path& folder) {
                              anim_binding("m_Intensity", "", 108));
     write_clip(folder / "Assets/Animations/Spin.anim", kSpinAnim, "1", true, spin);
 
-    // Lift slides the upper bone half a meter along x and bends the lower one a quarter turn
-    // about z, by quaternions.
     ClipCurves lift;
     const std::string half_x = "{x: 0.5, y: 0, z: 0}";
     lift.position =
@@ -5688,7 +5251,7 @@ void write_shed(const fs::path& folder) {
     write(folder / "Assets/Scenes/Shed.unity.meta", meta("a7000000000000000000000000000006"));
 }
 
-} // namespace
+}
 
 TEST_CASE("Unity 3D animation: Animators move Transform3D, and on a model's instance its nodes") {
     const fs::path project = "import_unity_shed";
@@ -5701,8 +5264,6 @@ TEST_CASE("Unity 3D animation: Animators move Transform3D, and on a model's inst
     const std::string scene = "unity/Assets/Scenes/Shed.scene.json";
     REQUIRE(files.contains(scene));
 
-    // The fan's clip moves its Transform3D, mirrored in x, and turns its blade the other way
-    // about y, as Unity's Euler angles do, key by key; the tip shows and hides.
     const json::Value fan_library = parse(files.at("unity/Assets/Animations/Fan.anim.json"));
     CHECK(*fan_library.find("animations") == parse(R"({"Spin": {"length": 1.0, "loop": "linear",
         "tracks": [
@@ -5713,7 +5274,6 @@ TEST_CASE("Unity 3D animation: Animators move Transform3D, and on a model's inst
                     {"time": 1.0, "value": [0.0, -6.283185, 0.0]}]},
           {"target": "Blade/Tip", "path": "Transform3D/visible",
            "keys": [{"time": 0.0, "value": true}, {"time": 0.5, "value": false}]}]}})"));
-    // Animated, the fan keeps Unity's place, its spot light turned on an entity of its own.
     const json::Value fan = entity(files, scene, "fan");
     CHECK(*fan.find("Animator") ==
           parse(R"({"library": "unity/Assets/Animations/Fan.anim.json", "animation": "Spin",
@@ -5724,9 +5284,6 @@ TEST_CASE("Unity 3D animation: Animators move Transform3D, and on a model's inst
     CHECK(*light.find("Transform3D") == parse(R"({"rotation": [0.0, 3.141593, 0.0]})"));
     CHECK(light.find("SpotLight3D") != nullptr);
 
-    // On the arm's instance, its model's clips play its takes "from" the model: Wave the first
-    // twelve frames of Bend, at 24 frames a second, with its event halfway; and Lift's curves
-    // move the bones they name as node tracks, its quaternions keyed every few degrees.
     const json::Value arm_library = parse(files.at("unity/Assets/Animations/Arm.anim.json"));
     const json::Value& animations = *arm_library.find("animations");
     CHECK(*animations.find("Idle") ==
@@ -5738,7 +5295,6 @@ TEST_CASE("Unity 3D animation: Animators move Transform3D, and on a model's inst
                     "tracks": [{"event": "Creak", "keys": [{"time": 0.25}]}]})"));
     const json::Array& lift = animations.find("Lift")->find("tracks")->as_array();
     REQUIRE(lift.size() == 2);
-    // Unity interpolates a quaternion's parts, so the bend is slower at its ends than halfway.
     REQUIRE(lift[0].find("keys")->as_array().size() == 17);
     CHECK(lift[0].find("node")->as_string() == "Lower");
     CHECK(lift[0].find("property")->as_string() == "rotation");
@@ -5754,7 +5310,6 @@ TEST_CASE("Unity 3D animation: Animators move Transform3D, and on a model's inst
     }
     CHECK(lift[1] == parse(R"({"node": "Upper", "property": "position", "keys": [
         {"time": 0.0, "value": [0.0, 0.0, 0.0]}, {"time": 1.0, "value": [-0.5, 0.0, 0.0]}]})"));
-    // The scene's change to the model's Animator gives the entity drawing it a player.
     const json::Value arm = entity(files, scene, "arm");
     CHECK(*arm.find("Model3D") == parse(R"({"mesh": "unity/Assets/Models/Arm.fbx"})"));
     CHECK(*arm.find("Animator") ==
@@ -5773,8 +5328,6 @@ TEST_CASE("Unity 3D animation: Animators move Transform3D, and on a model's inst
           "Assets/Scenes/Shed.unity: Arm");
 }
 
-// --- Humanoid animation: "Gym", saved by Unity 2022.3 ---
-
 namespace {
 
 constexpr std::string_view kGymArm = "a8000000000000000000000000000001";
@@ -5792,8 +5345,6 @@ struct HumanBone {
     std::string_view rotation;
 };
 
-// A humanoid model's import settings: its Avatar maps each bone's node to a human bone and keeps
-// its T-pose, and its clips are the arm's: Bend, and Idle cut from its Idle-loop take.
 std::string humanoid_meta(std::string_view guid, const std::vector<HumanBone>& bones) {
     std::string human;
     std::string skeleton;
@@ -5822,9 +5373,6 @@ std::string humanoid_meta(std::string_view guid, const std::vector<HumanBone>& b
                     "    armTwist: 0.5\n  animationType: 3\n  avatarSetup: 1\n");
 }
 
-// A leg whose root stands turned a quarter turn about x, with a knee a meter along it: Unity's
-// humanoid rig maps the root to the hips and the knee to the spine, as the arm's upper and lower
-// bones are mapped.
 std::string fbx_leg() {
     slash::test::Fbx file;
     file.geometry(10, "Leg", {-0.5, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 1.0, 0.0}, {0, 1, -3});
@@ -5841,9 +5389,6 @@ std::string fbx_leg() {
     return file.binary();
 }
 
-// A leg whose Animator plays the arm's humanoid clips with root motion, a twin of the arm, the
-// same rig under another name, playing the arm's Bend, and the arm playing the leg's
-// controller.
 void write_gym(const fs::path& folder) {
     write(folder / "ProjectSettings/ProjectVersion.txt", "m_EditorVersion: 2022.3.20f1\n");
     write(folder / "ProjectSettings/ProjectSettings.asset",
@@ -5888,7 +5433,6 @@ void write_gym(const fs::path& folder) {
                           modification(919132149155446097, kGymTwin, "m_Name", "Twin") +
                           modification(5866666021909216657, kGymTwin, "m_Controller", "",
                                        ref(9100000, kTwinController, 2)));
-    // The arm itself plays the leg's controller, whose clips are retargeted to the leg.
     scene += instance(500, kGymArm, 0,
                       modification(-8679921383154817045, kGymArm, "m_LocalPosition.x", "-3") +
                           modification(919132149155446097, kGymArm, "m_Name", "Arm") +
@@ -5898,7 +5442,7 @@ void write_gym(const fs::path& folder) {
     write(folder / "Assets/Scenes/Gym.unity.meta", meta("a8000000000000000000000000000006"));
 }
 
-} // namespace
+}
 
 TEST_CASE("Unity humanoid clips retarget through the Avatars, and root motion leaves the pose") {
     const fs::path project = "import_unity_gym";
@@ -5910,10 +5454,6 @@ TEST_CASE("Unity humanoid clips retarget through the Avatars, and root motion le
     const auto files = files_of(imported.value());
     const std::string scene = "unity/Assets/Scenes/Gym.scene.json";
     REQUIRE(files.contains(scene));
-    // The arm's clips play on the leg retargeted: each bone turns in the model as the arm's bone
-    // of the same human name turns from its T-pose, so the knee, standing on its root's quarter
-    // turn about x, bends about y; and the hips move as far as the arm's upper bone, scaled by
-    // the legs' heights (both 0 here, so not scaled). Bones that don't move have no track.
     const json::Value walker = parse(files.at("unity/Assets/Animations/Walker.anim.json"));
     CHECK(*walker.find("animations") == parse(R"({
         "Bend": {"length": 1.0, "loop": "none", "tracks": [
@@ -5924,8 +5464,6 @@ TEST_CASE("Unity humanoid clips retarget through the Avatars, and root motion le
           {"node": "Root", "property": "position",
            "keys": [{"time": 0.0, "value": [0.0, 0.0, 0.0]}, {"time": 0.5, "value": [0.0, 0.25, 0.0]},
                     {"time": 1.0, "value": [0.0, 0.0, 0.0]}]}]}})"));
-    // With root motion, the leg's Animator becomes a tree playing its first state that takes the
-    // hips' motion out of the pose for gameplay code to move the leg by.
     CHECK(parse(files.at("unity/Assets/Animations/Walker.animtree.json")) ==
           parse(R"({"format": 1, "root": {"type": "Animation", "animation": "Bend"}})"));
     const json::Value leg = entity(files, scene, "leg");
@@ -5934,7 +5472,6 @@ TEST_CASE("Unity humanoid clips retarget through the Avatars, and root motion le
                     "libraries": {"": "unity/Assets/Animations/Walker.anim.json"},
                     "deterministic": false, "root_motion_track": "Root"})"));
     CHECK(leg.find("Animator") == nullptr);
-    // The twin's rig is the arm's, so its clip plays from the arm's model as it is.
     CHECK(*parse(files.at("unity/Assets/Animations/Twin.anim.json")).find("animations") ==
           parse(R"({"Bend": {"from": {"model": "unity/Assets/Models/Arm.fbx", "animation": "Bend"},
                              "loop": "none", "length": 1.0}})"));
@@ -5957,17 +5494,11 @@ constexpr std::string_view kRigArm = "a9000000000000000000000000000001";
 constexpr std::string_view kRigController = "a9000000000000000000000000000002";
 constexpr std::string_view kRigLift = "a9000000000000000000000000000003";
 constexpr std::string_view kRigOldArm = "a9000000000000000000000000000004";
-// The IDs Unity 2019.3 and later give the arm's nodes' objects and Transforms and its mesh, which
-// it hashes from their names: xxHash64 of "Type:<class>-><name>0".
 constexpr std::int64_t kUpperObject = -249097775771236556;
 constexpr std::int64_t kUpperTransform = -7552837495339606630;
 constexpr std::int64_t kLowerTransform = 2173911252470900051;
 constexpr std::int64_t kArmMesh = 816343263715038232;
 
-// "Rig": instances of the arm of tests/fbx.hpp posed by the scene, one with a lamp on its lower
-// bone and a trigger added to its upper one, one whose Animator moves what the scene posed, one
-// of a copy of the arm whose import settings name its objects as Unity 2019.2 did, and an
-// unpacked copy of the arm with a sword on its lower bone.
 void write_rig(const fs::path& folder) {
     write(folder / "ProjectSettings/ProjectVersion.txt", "m_EditorVersion: 2022.3.20f1\n");
     write(folder / "ProjectSettings/ProjectSettings.asset",
@@ -5975,8 +5506,6 @@ void write_rig(const fs::path& folder) {
     write(folder / "Assets/Models/Arm.fbx", slash::test::fbx_arm().binary());
     write(folder / "Assets/Models/Arm.fbx.meta",
           meta(kRigArm, "ModelImporter", "  meshes:\n    globalScale: 1\n    useFileScale: 1\n"));
-    // The old arm's Armature is turned a quarter turn about x, as Blender writes it. It is the
-    // model's one top node, so Unity makes it the model's top object.
     slash::test::Fbx old = slash::test::fbx_arm();
     for (slash::test::FbxNode& node : old.objects.children) {
         if (node.name == "Model" && std::get<std::int64_t>(node.properties[0]) == 20) {
@@ -5995,7 +5524,6 @@ void write_rig(const fs::path& folder) {
                "    100004: Lower\n    100006: Arm\n    400000: //RootNode\n"
                "    400002: Upper\n    400004: Lower\n    400006: Arm\n"));
 
-    // Lift slides the upper bone along x and bends the lower one a quarter turn about z.
     ClipCurves lift;
     const std::string half_x = "{x: 0.5, y: 0, z: 0}";
     lift.position =
@@ -6017,8 +5545,6 @@ void write_rig(const fs::path& folder) {
 
     const std::string default_material = ref(10303, kBuiltinSprites, 0);
     std::string scene(kHeader);
-    // The arm: its upper bone moved half a meter along x and its lower one bent a quarter turn
-    // about z, a lamp on the lower bone and a trigger added to the upper one.
     scene +=
         instance(300, kRigArm, 0,
                  modification(-8679921383154817045, kRigArm, "m_LocalPosition.x", "2") +
@@ -6036,8 +5562,6 @@ void write_rig(const fs::path& folder) {
     scene += transform_3d(321, 320, "{x: 0, y: 0.5, z: 0}", kNoTurn, kOne, 310);
     scene += mesh_filter(322, 320, 10202);
     scene += mesh_renderer(323, 320, default_material);
-    // The waver: its Animator moves the upper bone, so the scene's move of it is left out, but
-    // not its stretch.
     scene += instance(400, kRigArm, 0,
                       modification(-8679921383154817045, kRigArm, "m_LocalPosition.x", "-2") +
                           modification(919132149155446097, kRigArm, "m_Name", "Waver") +
@@ -6045,14 +5569,11 @@ void write_rig(const fs::path& folder) {
                           modification(kUpperTransform, kRigArm, "m_LocalScale.y", "3") +
                           modification(5866666021909216657, kRigArm, "m_Controller", "",
                                        ref(9100000, kRigController, 2)));
-    // The old arm, moved along z and its lower bone bent a quarter turn about x.
     scene += instance(600, kRigOldArm, 0,
                       modification(400000, kRigOldArm, "m_LocalPosition.z", "3") +
                           modification(100000, kRigOldArm, "m_Name", "OldArm") +
                           modification(400004, kRigOldArm, "m_LocalRotation.x", "0.70710677") +
                           modification(400004, kRigOldArm, "m_LocalRotation.w", "0.70710677"));
-    // The copy: the arm unpacked, its upper bone turned a quarter turn about y, a sword on its
-    // lower bone.
     scene += game_object(500, "ArmCopy", {501});
     scene += transform_3d(501, 500, "{x: 4, y: 0, z: 0}", kNoTurn, kOne, 0, {511, 531});
     scene += game_object(510, "Upper", {511});
@@ -6075,7 +5596,7 @@ void write_rig(const fs::path& folder) {
     write(folder / "Assets/Scenes/Rig.unity.meta", meta("a9000000000000000000000000000006"));
 }
 
-} // namespace
+}
 
 TEST_CASE("Unity's skinned meshes: posed nodes, objects on bones and unpacked models") {
     const fs::path project = "import_unity_rig";
@@ -6087,9 +5608,6 @@ TEST_CASE("Unity's skinned meshes: posed nodes, objects on bones and unpacked mo
     const auto files = files_of(imported.value());
     const std::string scene = "unity/Assets/Scenes/Rig.scene.json";
     REQUIRE(files.contains(scene));
-    // Each node the scene places other than the model has it is posed by the instance's
-    // Skeleton3D, mirrored in x as the scene is; the nodes a lamp and a trigger are on become
-    // entities that follow them, under the entity drawing the model, from where they are posed.
     const json::Value arm = entity(files, scene, "arm");
     CHECK(*arm.find("Skeleton3D") == parse(R"({"bone_positions": {"Upper": [-0.5, 0.0, 0.0]},
                     "bone_rotations": {"Lower": [0.0, 0.0, -1.570796]}})"));
@@ -6106,20 +5624,13 @@ TEST_CASE("Unity's skinned meshes: posed nodes, objects on bones and unpacked mo
     CHECK(*upper.find("BoneSocket3D") == parse(R"({"bone_name": "Upper"})"));
     CHECK(upper.find("Zone3D") != nullptr);
     CHECK(upper.find("Collider3D")->find("radius")->as_double() == 0.25);
-    // The waver's Animator writes its upper bone's position each frame, as Unity's does, so the
-    // pose leaves that out; its stretch stays.
     CHECK(*entity(files, scene, "waver").find("Skeleton3D") ==
           parse(R"({"bone_scales": {"Upper": [1.0, 3.0, 1.0]}})"));
-    // The old arm's objects are found by the IDs its import settings name. Its Armature is its
-    // top object, which has the Armature's place where the scene doesn't change it, so the
-    // model draws the Armature where it is.
     const json::Value old = entity(files, scene, "old_arm");
     CHECK(*old.find("Transform3D") ==
           parse(R"({"position": [0.0, 0.0, 3.0], "rotation": [1.570796, 0.0, 0.0]})"));
     CHECK(*old.find("Skeleton3D") == parse(R"({"bone_rotations": {"Armature": [0.0, 0.0, 0.0],
                                        "Lower": [1.570796, 0.0, 0.0]}})"));
-    // The unpacked copy folds back into an instance of the arm: its objects pose its nodes, and
-    // the lower bone, with the sword on it, follows its node.
     const json::Value copy = entity(files, scene, "arm_copy");
     CHECK(*copy.find("Model3D") == parse(R"({"mesh": "unity/Assets/Models/Arm.fbx"})"));
     CHECK(*copy.find("Skeleton3D") ==
@@ -6130,7 +5641,6 @@ TEST_CASE("Unity's skinned meshes: posed nodes, objects on bones and unpacked mo
           parse(R"({"position": [0.0, 1.0, 0.0], "rotation": [0.0, -1.570796, 0.0],
                     "children": ["sword"]})"));
     CHECK(entity(files, scene, "sword").find("BoxGeometry") != nullptr);
-    // The model's own nodes are no entities.
     for (const char* id : {"arm_copy_upper", "arm_copy_arm", "waver_upper"}) {
         CHECK(entity(files, scene, id).is_null());
     }
@@ -6169,7 +5679,6 @@ TEST_CASE("Unity picks each of a model's meshes of one name by its own index") {
     write(folder / "ProjectSettings/ProjectSettings.asset",
           std::string(kHeader) + "--- !u!129 &1\nPlayerSettings:\n  productName: Rocks\n");
     constexpr std::string_view kRocksObj = "a6000000000000000000000000000001";
-    // xxHash64 of "Type:Mesh->Rock0" and "Type:Mesh->Rock1", read as signed.
     constexpr std::int64_t kFirstRock = 4013275331872712965;
     constexpr std::int64_t kSecondRock = 2600289885735097105;
     write(folder / "Assets/Models/Rocks.obj", "o Rock\nv 0 0 0\nv 1 0 0\nv 0 1 0\n"

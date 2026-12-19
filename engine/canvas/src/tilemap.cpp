@@ -24,12 +24,9 @@ namespace {
 
 constexpr std::array<std::string_view, 3> kModeNames = {"match_corners_and_sides", "match_corners",
                                                         "match_sides"};
-// A texture is at most 16384 pixels on a side.
 constexpr std::int64_t kMaxPixels = 16384;
-// Alternative IDs stay below the transform flags, which start at bit 12.
 constexpr int kMaxAlternative = 4095;
 constexpr std::int64_t kMaxFrames = 256;
-// The most texture cells one tile and its frames can cover.
 constexpr std::int64_t kMaxCovered = 65536;
 constexpr std::array<std::string_view, 2> kAnimationModeNames = {"default", "random_start_times"};
 
@@ -403,7 +400,6 @@ void add_hint(std::string& message, std::string_view name, const Range& candidat
     }
 }
 
-// "column,row", as "2,0", within a texture's largest grid.
 std::optional<Vec2i> parse_atlas(std::string_view text) {
     const std::size_t comma = text.find(',');
     if (comma == std::string_view::npos) {
@@ -428,7 +424,6 @@ std::optional<Vec2i> parse_atlas(std::string_view text) {
     return Vec2i{*column, *row};
 }
 
-// An alternative's number, "1" up to kMaxAlternative, with no leading zeros.
 std::optional<int> parse_alternative(std::string_view text) {
     int value = 0;
     if (text.empty() || text.front() < '1' || text.front() > '9') {
@@ -453,21 +448,18 @@ Vec2i pair_of(const json::Value* value, Vec2i fallback) {
     return {static_cast<int>(items[0].as_int()), static_cast<int>(items[1].as_int())};
 }
 
-// The texture cell a tile's frame starts at.
 Vec2i frame_cell(Vec2i atlas, Vec2i size, Vec2i separation, int columns, int frame) {
     const Vec2i at = columns > 0 ? Vec2i{frame % columns, frame / columns} : Vec2i{frame, 0};
     return {atlas.x + ((size.x + separation.x) * at.x), atlas.y + ((size.y + separation.y) * at.y)};
 }
 
-// What a direction is to a cell of a shape, with both corners and sides.
 PeeringKind kind_of(TileShape shape, TileOffsetAxis axis, Neighbor direction) {
     const auto d = static_cast<std::size_t>(direction);
-    const bool main = d % 2 == 0;  // one of the eight main points
-    const bool along = d % 4 == 0; // n, e, s or w
+    const bool main = d % 2 == 0;
+    const bool along = d % 4 == 0;
     switch (shape) {
     case TileShape::Square:
     case TileShape::Isometric:
-        // A square's sides face n, e, s and w; a diamond's corners do.
         if (!main) {
             return PeeringKind::None;
         }
@@ -476,9 +468,6 @@ PeeringKind kind_of(TileShape shape, TileOffsetAxis axis, Neighbor direction) {
     case TileShape::Hexagon:
         break;
     }
-    // Offset rows have sides e and w and the diagonals, and corners n, s and those between the
-    // diagonals and e or w; offset columns, sides n and s and the diagonals, and corners e, w and
-    // those between the diagonals and n or s.
     const bool rows = axis == TileOffsetAxis::Horizontal;
     if (!main) {
         const bool beside_east_or_west = direction == Neighbor::ENE || direction == Neighbor::ESE ||
@@ -492,7 +481,6 @@ PeeringKind kind_of(TileShape shape, TileOffsetAxis axis, Neighbor direction) {
     return east_or_west == rows ? PeeringKind::Side : PeeringKind::Corner;
 }
 
-// Whether a terrain set's mode connects a tile set's tiles by this direction.
 bool connects(const TileSet& set, TerrainMode mode, Neighbor direction) {
     switch (peering_kind(set, direction)) {
     case PeeringKind::None:
@@ -505,7 +493,6 @@ bool connects(const TileSet& set, TerrainMode mode, Neighbor direction) {
     return mode != TerrainMode::Sides;
 }
 
-// The directions a mode connects a tile set's tiles by, as "n, e, s and w".
 std::string connected_names(const TileSet& set, TerrainMode mode) {
     std::vector<std::string_view> names;
     for (std::size_t d = 0; d < kNeighborNames.size(); ++d) {
@@ -523,7 +510,6 @@ std::string connected_names(const TileSet& set, TerrainMode mode) {
     return out;
 }
 
-// What a tile of a shape is called in messages, as "square".
 std::string shape_words(TileShape shape) {
     std::string out(kTileShapeNames.at(static_cast<std::size_t>(shape)));
     std::ranges::replace(out, '_', ' ');
@@ -542,7 +528,6 @@ Enum parse_name(const json::Value* value, const std::array<std::string_view, N>&
     return static_cast<Enum>(std::ranges::find(names, value->as_string()) - names.begin());
 }
 
-// The shape, layout and offset axis of a .tileset.json document the schema accepted.
 TileSet shape_of(const json::Value& doc) {
     TileSet set;
     set.shape = parse_name<TileShape>(doc.find("tile_shape"), kTileShapeNames);
@@ -556,21 +541,14 @@ int posmod2(int value) {
     return ((value % 2) + 2) % 2;
 }
 
-// One step from a cell of a shape other than squares toward one of the eight main points (0 n, 1
-// ne, ... 7 nw), for half-offset shapes.
 Vec2i half_offset_step(const TileSet& set, Vec2i cell, std::size_t point) {
     const bool rows = set.offset_axis == TileOffsetAxis::Horizontal;
     switch (set.layout) {
     case TileLayout::Stacked:
     case TileLayout::StackedOffset: {
-        // A stacked offset layout is a stacked one with the other rows (or columns) offset.
         const bool offset =
             (posmod2(rows ? cell.y : cell.x) == 1) != (set.layout == TileLayout::StackedOffset);
-        // Toward the offset side, one more on the other axis in offset rows; away, one less in
-        // the others.
         const auto shift = [&](bool toward) { return (offset ? 1 : 0) - (toward ? 0 : 1); };
-        // Straight up or down offset rows, the cell across is two rows away, in the next row
-        // offset the same way; along a row, it is the next cell. Offset columns the other way.
         constexpr std::array<Vec2i, 8> kAlongRows{
             {{0, -2}, {}, {1, 0}, {}, {0, 2}, {}, {-1, 0}, {}}};
         constexpr std::array<Vec2i, 8> kAlongColumns{
@@ -578,7 +556,6 @@ Vec2i half_offset_step(const TileSet& set, Vec2i cell, std::size_t point) {
         if (point % 2 == 0) {
             return rows ? kAlongRows.at(point) : kAlongColumns.at(point);
         }
-        // ne 1, se 3, sw 5, nw 7.
         const bool east = point == 1 || point == 3;
         const bool south = point == 3 || point == 5;
         return rows ? Vec2i{shift(east), south ? 1 : -1} : Vec2i{east ? 1 : -1, shift(south)};
@@ -610,7 +587,6 @@ float cross(Vec2 a, Vec2 b) {
     return (a.x * b.y) - (a.y * b.x);
 }
 
-// How much a shape's rows (or columns) overlap: diamonds by half, hexagons by a quarter.
 float overlap_of(TileShape shape) {
     switch (shape) {
     case TileShape::Isometric:
@@ -624,7 +600,6 @@ float overlap_of(TileShape shape) {
     return 1.0F;
 }
 
-// A whole number of cells as an int, held in range for points far past any cell.
 int whole(float value) {
     constexpr float kLimit = 1.0e9F;
     return static_cast<int>(std::clamp(value, -kLimit, kLimit));
@@ -635,7 +610,6 @@ std::string path_error() {
            "\"..\" parts";
 }
 
-// The points of a polygon, occluder or outline the schema accepted.
 std::vector<Vec2> points_of(const json::Value& item) {
     std::vector<Vec2> points;
     for (const json::Value& point : item.find("points")->as_array()) {
@@ -645,7 +619,6 @@ std::vector<Vec2> points_of(const json::Value& item) {
     return points;
 }
 
-// The names a map holds, for a hint.
 template <typename Map>
 std::vector<std::string_view> keys_of(const Map& map) {
     std::vector<std::string_view> names;
@@ -656,7 +629,6 @@ std::vector<std::string_view> keys_of(const Map& map) {
     return names;
 }
 
-// Checks a document the schema accepted, collecting every error.
 class Checker {
 public:
     explicit Checker(const json::Value& doc) : doc_(doc), shape_(shape_of(doc)) {}
@@ -726,7 +698,6 @@ private:
         }
     }
 
-    // The terrain a name refers to, or nullptr after reporting it.
     const TerrainInfo* terrain(const std::string& name, const std::string& at) {
         const auto it = terrains_.find(name);
         if (it != terrains_.end()) {
@@ -755,7 +726,7 @@ private:
         if (tiles == nullptr) {
             return;
         }
-        std::map<Vec2i, std::string, CellOrder> covered; // texture cell -> the tile covering it
+        std::map<Vec2i, std::string, CellOrder> covered;
         for (const auto& [key, tile] : tiles->as_object()) {
             const std::string tile_at = at + "/tiles/" + json::pointer_escape(key);
             const std::optional<Vec2i> atlas = parse_atlas(key);
@@ -771,8 +742,6 @@ private:
         }
     }
 
-    // That a tile, with its size_in_atlas and its animation frames, covers no texture cell another
-    // tile does.
     void check_cover(const std::string& key, Vec2i atlas, const json::Value& tile,
                      const std::string& at, std::map<Vec2i, std::string, CellOrder>& covered) {
         const Vec2i size = pair_of(tile.find("size_in_atlas"), {1, 1});
@@ -806,7 +775,6 @@ private:
         }
     }
 
-    // Polygons or outlines: each on a layer the tile set has, with an area.
     void check_outlines(const json::Value& outlines, const std::string& at, std::size_t layer_count,
                         const std::string& noun, const std::string& shape) {
         const json::Array& items = outlines.as_array();
@@ -858,7 +826,6 @@ private:
         check_outlines(outlines, at, navigation_layers_, "navigation", "outline");
     }
 
-    // Each value against its layer's type: a custom data layer holds one type.
     void check_custom_data(const json::Value& data, const std::string& at) {
         for (const auto& [name, value] : data.as_object()) {
             const std::string value_at = at + "/" + json::pointer_escape(name);
@@ -924,7 +891,6 @@ private:
         }
     }
 
-    // The collision, occlusion, navigation and custom data a tile or an alternative holds.
     void check_shapes(const json::Value& owner, const std::string& at) {
         if (const json::Value* collision = owner.find("collision"); collision != nullptr) {
             check_polygons(*collision, at + "/collision");
@@ -1007,17 +973,16 @@ private:
     }
 
     const json::Value& doc_;
-    TileSet shape_; // only its shape, layout and offset axis
+    TileSet shape_;
     std::size_t physics_layers_ = 0;
     std::size_t occlusion_layers_ = 0;
     std::size_t navigation_layers_ = 0;
     std::map<std::string, CustomDataType, std::less<>> custom_data_;
     std::map<std::string, TerrainInfo, std::less<>> terrains_;
-    std::map<std::string, std::string, std::less<>> names_; // tile name -> "source:x,y"
+    std::map<std::string, std::string, std::less<>> names_;
     std::vector<json::ValidationError> errors_;
 };
 
-// Decodes a layer's cells into out, if given, collecting errors; stops at the first if asked.
 void decode(const world::TileLayer2D& layer, const TileSet& set, Cells* out,
             std::vector<json::ValidationError>& errors, bool first_only) {
     const auto stop = [&] { return first_only && !errors.empty(); };
@@ -1050,7 +1015,7 @@ void decode(const world::TileLayer2D& layer, const TileSet& set, Cells* out,
         }
     }
     if (!lengths_ok) {
-        return; // the rows can't be split into keys
+        return;
     }
     const std::size_t length = std::max<std::size_t>(first_key.size(), 1);
     if (layer.origin.x < kMinCell || layer.origin.x > kMaxCell || layer.origin.y < kMinCell ||
@@ -1096,24 +1061,20 @@ void decode(const world::TileLayer2D& layer, const TileSet& set, Cells* out,
     }
 }
 
-// A cell as 64 bits, for hashing.
 std::uint64_t cell_bits(Vec2i cell) {
     return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(cell.x)) << 32U) |
            static_cast<std::uint32_t>(cell.y);
 }
 
-// Bits scrambled into a number from 0 up to 1.
 double unit_hash(std::uint64_t x) {
-    // splitmix64's finalizer.
     x += 0x9E3779B97F4A7C15ULL;
     x = (x ^ (x >> 30U)) * 0xBF58476D1CE4E5B9ULL;
     x = (x ^ (x >> 27U)) * 0x94D049BB133111EBULL;
     x ^= x >> 31U;
-    constexpr double kScale = 1.0 / 9007199254740992.0; // 2^-53
+    constexpr double kScale = 1.0 / 9007199254740992.0;
     return static_cast<double>(x >> 11U) * kScale;
 }
 
-// A cell's place in the hash that picks between tiles that fit equally well.
 double position_hash(Vec2i cell) {
     return unit_hash(cell_bits(cell));
 }
@@ -1175,9 +1136,7 @@ std::vector<TileNavigation> navigation_of(const json::Value& outlines) {
     return out;
 }
 
-// Custom data by layer, each value as its layer's type writes it: 2.0 in an int layer is 2.
 std::map<int, json::Value> custom_data_of(const TileSet& set, const json::Value& data) {
-    // A whole number written as a float, kept in range.
     const auto whole = [](const json::Value& number) {
         constexpr double kLimit = 9.0e18;
         return static_cast<std::int64_t>(std::clamp(number.as_double(), -kLimit, kLimit));
@@ -1220,7 +1179,6 @@ std::map<int, json::Value> custom_data_of(const TileSet& set, const json::Value&
     return out;
 }
 
-// The collision, occlusion, navigation and custom data of a tile or an alternative.
 template <typename T>
 void read_shapes(T& out, const TileSet& set, const json::Value& json) {
     if (const json::Value* value = json.find("collision"); value != nullptr) {
@@ -1263,7 +1221,7 @@ world::TileLayer2D layer_from_json(const json::Value& component) {
     return layer;
 }
 
-} // namespace
+}
 
 const TileData* TileSet::find(const TileRef& tile) const {
     const auto source = sources.find(tile.source);
@@ -1350,7 +1308,6 @@ PeeringKind peering_kind(const TileSet& set, Neighbor direction) {
 std::optional<Vec2i> neighbor_cell(const TileSet& set, Vec2i cell, Neighbor direction) {
     const auto d = static_cast<std::size_t>(direction);
     const PeeringKind kind = peering_kind(set, direction);
-    // A hexagon's corners have no cell across them.
     if (kind == PeeringKind::None ||
         (kind == PeeringKind::Corner && set.shape != TileShape::Square &&
          set.shape != TileShape::Isometric)) {
@@ -1368,7 +1325,6 @@ std::optional<Neighbor> godot_neighbor(TileShape shape, TileOffsetAxis axis, int
     if (bit < 0 || bit > 15) {
         return std::nullopt;
     }
-    // The bits go round clockwise from the right, a side then a corner each way.
     constexpr std::array<Neighbor, 8> kFacing{Neighbor::E, Neighbor::SE, Neighbor::S, Neighbor::SW,
                                               Neighbor::W, Neighbor::NW, Neighbor::N, Neighbor::NE};
     const auto way = static_cast<std::size_t>(bit / 2);
@@ -1376,8 +1332,6 @@ std::optional<Neighbor> godot_neighbor(TileShape shape, TileOffsetAxis axis, int
     Neighbor direction = kFacing.at(way);
     if (corner && way % 2 == 1 &&
         (shape == TileShape::HalfOffsetSquare || shape == TileShape::Hexagon)) {
-        // A hexagon's corner beside a diagonal side lies toward e or w in offset rows, toward n
-        // or s in offset columns.
         constexpr std::array<Neighbor, 4> kRows{Neighbor::ESE, Neighbor::WSW, Neighbor::WNW,
                                                 Neighbor::ENE};
         constexpr std::array<Neighbor, 4> kColumns{Neighbor::SSE, Neighbor::SSW, Neighbor::NNW,
@@ -1392,7 +1346,6 @@ std::optional<Neighbor> godot_neighbor(TileShape shape, TileOffsetAxis axis, int
 }
 
 Vec2 map_to_local(const TileSet& set, Vec2i cell) {
-    // The cell's center in pixels.
     auto x = static_cast<float>(cell.x);
     auto y = static_cast<float>(cell.y);
     const bool rows = set.offset_axis == TileOffsetAxis::Horizontal;
@@ -1463,7 +1416,6 @@ Vec2 map_to_local(const TileSet& set, Vec2i cell) {
 }
 
 Vec2i local_to_map(const TileSet& set, Vec2 point) {
-    // The cell a point is in.
     Vec2 at{point.x / static_cast<float>(set.tile_size.x),
             point.y / static_cast<float>(set.tile_size.y)};
     const bool rows = set.offset_axis == TileOffsetAxis::Horizontal;
@@ -1484,8 +1436,6 @@ Vec2i local_to_map(const TileSet& set, Vec2 point) {
     const Vec2 raw = at;
     Vec2 add;
     if (rows) {
-        // Floor, half a cell over in offset rows; then whether the point is in a top corner,
-        // which belongs to a cell of the row above.
         at = odd(at.y) != stacked_offset ? Vec2{std::floor(at.x + 0.5F) - 0.5F, std::floor(at.y)}
                                          : floored(at);
         const Vec2 in_tile = raw - at;
@@ -1582,7 +1532,6 @@ Vec2i local_to_map(const TileSet& set, Vec2 point) {
 std::vector<const Cells::value_type*> draw_order(const TileSet& set, const Cells& cells) {
     std::vector<const Cells::value_type*> out;
     out.reserve(cells.size());
-    // Square cells' centers go as the cells do, in rows.
     if (set.shape == TileShape::Square) {
         for (const auto& cell : cells) {
             out.push_back(&cell);
@@ -1791,7 +1740,6 @@ Result<TileSet> parse_tileset(const json::Value& doc) {
 }
 
 Result<TileRef> find_tile(const TileSet& set, std::string_view text) {
-    // The turns and the alternative come last; what is left names the tile.
     std::string_view base = text;
     bool flip_h = false;
     bool flip_v = false;
@@ -1911,8 +1859,6 @@ std::string tile_text(const TileSet& set, const TileRef& tile) {
     return out;
 }
 
-// The tile centered on the cell, turned by its alternative, moved by its texture origin, then
-// turned by the cell.
 TileLook tile_look(const TileSet& set, const TileRef& tile) {
     TileLook out;
     bool tile_flip_h = false;
@@ -1953,7 +1899,6 @@ TileLook tile_look(const TileSet& set, const TileRef& tile) {
 
 namespace {
 
-// Turns points as the tile's transpose and flips do.
 void turn_points(std::vector<Vec2>& points, const TileRef& tile) {
     for (Vec2& point : points) {
         if (tile.transpose) {
@@ -1968,12 +1913,11 @@ void turn_points(std::vector<Vec2>& points, const TileRef& tile) {
     }
 }
 
-// An odd number of flips and transposes mirrors the points.
 bool mirrors(const TileRef& tile) {
     return (tile.flip_h != tile.flip_v) != tile.transpose;
 }
 
-} // namespace
+}
 
 std::vector<TilePolygon> tile_collision(const TileSet& set, const TileRef& tile) {
     const TileData* data = set.find(tile);
@@ -2016,8 +1960,6 @@ std::vector<TileNavigation> tile_navigation(const TileSet& set, const TileRef& t
     const AlternativeTile* alternative = set.alternative(tile);
     std::vector<TileNavigation> out =
         alternative != nullptr ? alternative->navigation : data->navigation;
-    // TileData::get_transformed_vertices with p_preserve_winding_order: an odd number of flips
-    // and transposes mirrors the points, so they go in reverse.
     const bool mirrored = mirrors(tile);
     for (TileNavigation& outline : out) {
         turn_points(outline.points, tile);
@@ -2073,9 +2015,6 @@ int tile_frame(const TileData& tile, double time, double offset) {
     if (count <= 1) {
         return 0;
     }
-    // As the canvas renderer's animation slices have it: the frames' durations are summed before
-    // they are divided by the speed, and a frame shows from its start up to, not including, its
-    // end.
     const double speed = tile.animation_speed;
     double total = 0.0;
     for (const double duration : tile.animation_frames) {
@@ -2098,7 +2037,6 @@ int tile_frame(const TileData& tile, double time, double offset) {
 }
 
 double tile_animation_offset(std::string_view layer, Vec2i cell) {
-    // FNV-1a over the layer's ID, then the cell mixed in.
     std::uint64_t h = 0xCBF29CE484222325ULL;
     for (const char c : layer) {
         h = (h ^ static_cast<unsigned char>(c)) * 0x100000001B3ULL;
@@ -2131,11 +2069,10 @@ void encode_cells(const Cells& cells, const TileSet& set, world::TileLayer2D& la
         layer.rows.clear();
         return;
     }
-    // The tiles in use, the most used first, each with its key.
     std::vector<std::string> order;
     std::map<std::string, std::string, std::less<>> key_of;
     std::map<std::string, std::size_t, std::less<>> uses;
-    std::map<std::string, std::string_view, std::less<>> name_of; // "" for a tile with none
+    std::map<std::string, std::string_view, std::less<>> name_of;
     int min_x = INT_MAX;
     for (const auto& [cell, tile] : cells) {
         min_x = std::min(min_x, cell.x);
@@ -2196,7 +2133,6 @@ Result<std::size_t> paint_terrain(Cells& cells, const TileSet& set, std::span<co
         return make_error(ErrorCode::InvalidArgument,
                           "the tile set has no terrain " + std::to_string(terrain));
     }
-    // The tiles of each terrain, in source and then grid order.
     std::vector<std::vector<Candidate>> candidates(set.terrains.size());
     for (const auto& [name, source] : set.sources) {
         for (const auto& [atlas, tile] : source.tiles) {
@@ -2223,8 +2159,6 @@ Result<std::size_t> paint_terrain(Cells& cells, const TileSet& set, std::span<co
         const TileData* data = set.find(it->second);
         return data != nullptr ? data->terrain : -1;
     };
-    // The shape's sides and corners in order round a cell, and the cells beside a cell: across
-    // its sides, and across its corners where a cell is.
     std::vector<Neighbor> ring;
     for (std::size_t d = 0; d < kNeighborNames.size(); ++d) {
         if (peering_kind(set, static_cast<Neighbor>(d)) != PeeringKind::None) {
@@ -2238,7 +2172,6 @@ Result<std::size_t> paint_terrain(Cells& cells, const TileSet& set, std::span<co
         const std::optional<Vec2i> next = neighbor_cell(set, cell, direction);
         return next && in_range(*next) ? next : std::nullopt;
     };
-    // The painted cells, and the terrain tiles around them that must fit them.
     std::set<Vec2i, CellOrder> affected = paint;
     for (const Vec2i cell : paint) {
         for (const Neighbor direction : ring) {
@@ -2258,8 +2191,6 @@ Result<std::size_t> paint_terrain(Cells& cells, const TileSet& set, std::span<co
         }
         const int set_index = set.terrains.at(static_cast<std::size_t>(own)).set;
         const TerrainMode mode = set.terrain_sets.at(static_cast<std::size_t>(set_index)).mode;
-        // The terrain across each side, and across each corner where a cell is; a hexagon's
-        // corners have none, so the cell's own.
         std::array<int, 16> around{};
         around.fill(-1);
         for (const Neighbor direction : ring) {
@@ -2273,8 +2204,6 @@ Result<std::size_t> paint_terrain(Cells& cells, const TileSet& set, std::span<co
                     ? found
                     : -1;
         }
-        // A side wants its neighbor's terrain. A corner wants its own terrain only where the
-        // sides beside it and the cell across it have that terrain; else what breaks the run.
         std::array<int, 16> wanted = around;
         for (std::size_t i = 0; i < ring.size(); ++i) {
             if (peering_kind(set, ring[i]) != PeeringKind::Corner) {
@@ -2290,9 +2219,6 @@ Result<std::size_t> paint_terrain(Cells& cells, const TileSet& set, std::span<co
                 corner = after;
             }
         }
-        // A wrong bit costs 2 where the tile joins its own terrain and the neighbor doesn't, or
-        // the other way round, so it shows a seam; 1 where both differ from it, as water for
-        // no terrain.
         std::size_t best = SIZE_MAX;
         std::vector<const Candidate*> fits;
         for (const Candidate& candidate : candidates.at(static_cast<std::size_t>(own))) {
@@ -2377,7 +2303,6 @@ std::vector<json::ValidationError> check_tile_layers(const json::Value& as_writt
         if (component == nullptr || !component->is_object()) {
             return;
         }
-        // Parts from a prefab are checked there.
         if (extends &&
             (component->find("tile_set") == nullptr || component->find("legend") == nullptr ||
              component->find("rows") == nullptr)) {
@@ -2407,7 +2332,6 @@ std::vector<json::ValidationError> check_tile_layers(const json::Value& as_writt
     };
     if (const json::Value* entities = doc.find("entities"); entities != nullptr) {
         for (const auto& [id, entity] : entities->as_object()) {
-            // An entity an instanced scene brings ("hero/map") takes the rest from the scene.
             if (const json::Value* components = entity.find("components"); components != nullptr) {
                 check(*components,
                       "/entities/" + json::pointer_escape(id) + "/components/TileLayer2D",
@@ -2420,4 +2344,4 @@ std::vector<json::ValidationError> check_tile_layers(const json::Value& as_writt
     return errors;
 }
 
-} // namespace slash::canvas
+}

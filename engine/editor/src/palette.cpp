@@ -1,5 +1,3 @@
-// The command palette, which runs any command the session has from a form made from its params'
-// schema, and the asset library panel, which places the library's assets in the viewport.
 #include "colors.hpp"
 
 #include "slash/core/json.hpp"
@@ -16,14 +14,10 @@
 namespace slash::editor {
 namespace {
 
-// Commands the palette lists at most; more words find the rest.
 constexpr std::size_t kPaletteMatches = 50;
-// Assets the library panel lists at most.
 constexpr std::int64_t kAssetRows = 30;
-// How far in front of the camera a model goes when the ground isn't under the point.
 constexpr double kNoGroundDistance = 10.0;
 constexpr double kMaxGroundDistance = 1000.0;
-// A command's description in the palette's list is cut to this many characters.
 constexpr std::size_t kListedDescription = 70;
 
 std::string lowercase(std::string_view text) {
@@ -52,7 +46,6 @@ std::vector<std::string> words_of(std::string_view text) {
     return words;
 }
 
-// The first sentence of a description, cut to fit a row.
 std::string brief(std::string_view description) {
     std::string out(description.substr(0, description.find(". ")));
     if (out.size() > kListedDescription) {
@@ -62,7 +55,6 @@ std::string brief(std::string_view description) {
     return out;
 }
 
-// The type a param's schema names: its "type", or the first of a list of them that isn't null.
 std::string type_of(const json::Value& schema) {
     const json::Value* type = schema.find("type");
     if (type == nullptr) {
@@ -81,7 +73,6 @@ std::string type_of(const json::Value& schema) {
     return {};
 }
 
-// A file name from an asset's description: its words in lower case, joined by dashes.
 std::string slug(std::string_view description, std::string_view fallback) {
     constexpr std::size_t kLongest = 32;
     std::string out;
@@ -101,14 +92,11 @@ std::string slug(std::string_view description, std::string_view fallback) {
     return out.empty() ? std::string(fallback) : out;
 }
 
-} // namespace
-
-// ---- The command palette ----
+}
 
 void Editor::open_palette(bool open) {
     palette_open_ = open;
     if (open) {
-        // Opening starts at the search, whatever form was open last.
         palette_command_.clear();
         palette_fields_.clear();
         palette_result_.clear();
@@ -132,8 +120,6 @@ void Editor::set_palette_query(std::string query) {
     palette_query_ = std::move(query);
     const std::vector<std::string> words = words_of(palette_query_);
     const std::string whole = lowercase(palette_query_);
-    // Names that start with the query first, then names holding it, then the rest whose name or
-    // description holds every word; each in name order.
     std::vector<std::string> starts;
     std::vector<std::string> holds;
     std::vector<std::string> rest;
@@ -179,11 +165,10 @@ Result<void> Editor::palette_pick(const std::string& command) {
     }
     palette_open_ = true;
     palette_command_ = command;
-    palette_built_ = "\x01"; // a new form, though the same command was picked before
+    palette_built_ = "\x01";
     palette_result_.clear();
     palette_failed_ = false;
     palette_fields_.clear();
-    // Required params first, in the schema's order, then the rest by name.
     std::vector<std::string> required;
     if (const json::Value* names = found->params.find("required");
         names != nullptr && names->is_array()) {
@@ -208,7 +193,6 @@ Result<void> Editor::palette_pick(const std::string& command) {
             }
         }
         for (const auto& [name, schema] : properties->as_object()) {
-            // dry_run is the session's, which every command that edits takes.
             if (name != "dry_run" &&
                 std::find(required.begin(), required.end(), name) == required.end()) {
                 add(name, schema, false);
@@ -217,7 +201,6 @@ Result<void> Editor::palette_pick(const std::string& command) {
     }
     palette_dirty_ = true;
     sync_palette();
-    // An entity command's id starts as the selection.
     const bool about_entities = command.starts_with("entity.") ||
                                 command.starts_with("component.") ||
                                 command.starts_with("prefab.") || command.starts_with("editor.");
@@ -260,7 +243,6 @@ command::Reply Editor::palette_run() {
             continue;
         }
         auto parsed = json::parse(text);
-        // A param of no one type, such as an enum, takes a word as a string.
         if (!parsed && field.type.empty()) {
             params[field.name] = text;
             continue;
@@ -301,7 +283,6 @@ void Editor::sync_palette() {
     ecs.get<world::Widget>(world_.find("palette_scroll")).visible = !picked;
     ecs.get<world::Widget>(world_.find("palette_form")).visible = picked;
 
-    // The list: each command and the start of its description.
     std::vector<entt::entity> rows;
     for (std::size_t i = 0; i < palette_matches_.size(); ++i) {
         const command::Command* command = session_->commands().find(palette_matches_[i]);
@@ -327,8 +308,6 @@ void Editor::sync_palette() {
     }
     palette_built_ = palette_command_;
 
-    // The form: a row for each param, its name and a field for its value, made again for each
-    // command picked.
     for (std::size_t i = 0;; ++i) {
         const std::string index = std::to_string(i);
         const entt::entity gone = world_.find("palette_row_" + index);
@@ -434,7 +413,6 @@ void Editor::apply_palette_events() {
     }
     for (std::size_t i = 0; i < asset_rows_.size(); ++i) {
         if (pressed("asset_row_" + std::to_string(i))) {
-            // A second click on the armed asset puts it down.
             arm_asset(asset_rows_[i].id == armed_asset_ ? std::string() : asset_rows_[i].id);
             break;
         }
@@ -447,8 +425,6 @@ void Editor::apply_palette_events() {
         }
     }
 }
-
-// ---- The asset library panel ----
 
 void Editor::show_assets(bool shown) {
     assets_shown_ = shown;
@@ -504,13 +480,11 @@ Vec3 Editor::ground_point(Vec2 point) const {
     if (!ray) {
         return {};
     }
-    // Where it meets the ground, no farther than kMaxGroundDistance; looking up or along the
-    // ground, the ground's point under where the ray is that far ahead.
     double along = kNoGroundDistance;
     if (static_cast<double>(ray->toward.y) < -1.0e-6) {
         along = -static_cast<double>(ray->from.y) / static_cast<double>(ray->toward.y);
         if (along < 0.0) {
-            along = kNoGroundDistance; // the camera is under the ground
+            along = kNoGroundDistance;
         }
         along = std::min(along, kMaxGroundDistance);
     }
@@ -540,10 +514,7 @@ Result<PlacedAsset> Editor::place_asset(const std::string& id, Vec2 point) {
     placed.path = "assets/" + slug(string_at(info.value, "description"), type) + "-" +
                   full.substr(0, 6) + (format.empty() ? std::string() : "." + format);
 
-    // The copy and the entity are one step to undo. A copy already there is used as it is, as
-    // it may have been changed since.
     const std::uint64_t steps_before = session_->recorded_steps();
-    // asset.use writes the disk itself, so the disk says what it did, also inside a command.
     auto on_disk = session_->resolve_path(placed.path);
     if (!on_disk) {
         return on_disk.error();
@@ -555,7 +526,6 @@ Result<PlacedAsset> Editor::place_asset(const std::string& id, Vec2 point) {
         if (const command::Reply used = run("asset.use", use); !used.ok) {
             return make_error(ErrorCode::InvalidArgument, used.message);
         }
-        // asset.use leaves no undo step: the copy gets one of its own, joined to the entity's.
         if (auto after = platform::read_file(on_disk.value()); after) {
             session_->record_file_step("place " + placed.path, placed.path, std::nullopt,
                                        std::move(after).value());
@@ -576,7 +546,6 @@ Result<PlacedAsset> Editor::place_asset(const std::string& id, Vec2 point) {
     if (made.is_object()) {
         const command::Reply created = run("entity.create", made);
         if (!created.ok) {
-            // The copy stays, as its own undo step.
             return make_error(ErrorCode::InvalidArgument, created.message);
         }
         placed.entity = string_at(created.value, "id");
@@ -647,4 +616,4 @@ void Editor::sync_assets() {
     ecs.get<world::Label>(world_.find("assets_note")).text = std::move(note);
 }
 
-} // namespace slash::editor
+}

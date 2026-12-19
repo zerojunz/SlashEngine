@@ -64,7 +64,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// The android:name of each child of element called tag, in order.
 std::vector<std::string> names(const exporter::XmlElement& element, std::string_view tag) {
     std::vector<std::string> out;
     for (const exporter::XmlElement& child : element.children) {
@@ -76,7 +75,6 @@ std::vector<std::string> names(const exporter::XmlElement& element, std::string_
     return out;
 }
 
-// The child of element called tag whose android:name is name.
 const exporter::XmlElement* named(const exporter::XmlElement& element, std::string_view tag,
                                   std::string_view name) {
     for (const exporter::XmlElement& child : element.children) {
@@ -98,7 +96,6 @@ constexpr std::string_view kAppManifest = R"(<?xml version="1.0" encoding="utf-8
 </manifest>
 )";
 
-// A Maven repository in a folder, reached with a file:// address.
 struct Repository {
     fs::path root;
 
@@ -113,7 +110,6 @@ struct Repository {
         return root / path / artifact / version;
     }
 
-    // A POM with body inside <project>, and a file of packaging's type unless it is "pom".
     void add(std::string_view group, std::string_view artifact, std::string_view version,
              std::string_view body, std::string_view packaging = "jar") const {
         const fs::path dir = folder(group, artifact, version);
@@ -148,7 +144,6 @@ std::string dependency(std::string_view group, std::string_view artifact, std::s
            std::string(extra) + "</dependency>";
 }
 
-// "id type" for each artifact.
 std::vector<std::string> describe(const std::vector<exporter::MavenArtifact>& artifacts) {
     std::vector<std::string> out;
     for (const exporter::MavenArtifact& artifact : artifacts) {
@@ -157,7 +152,6 @@ std::vector<std::string> describe(const std::vector<exporter::MavenArtifact>& ar
     return out;
 }
 
-// An environment variable set for one test.
 struct ScopedVariable {
     std::string name;
     ScopedVariable(std::string variable, const std::string& value) : name(std::move(variable)) {
@@ -184,7 +178,7 @@ struct Engine {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("XML is read and written as Android's tools write it") {
     const exporter::XmlElement manifest = xml(
@@ -205,8 +199,6 @@ TEST_CASE("XML is read and written as Android's tools write it") {
     REQUIRE(application->children.size() == 1);
     CHECK(*application->children[0].attribute("android:value") == "a & b \xE2\x98\xBA A");
 
-    // Written with a declaration, four-space indents and one attribute a line where there are
-    // several, and read back the same.
     const std::string written = exporter::write_xml(manifest);
     CHECK(written.starts_with("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<manifest\n"
                               "    xmlns:android=\"http://schemas.android.com/apk/res/android\"\n"
@@ -305,13 +297,11 @@ TEST_CASE("sdk.lock.json files round trip and joined graphs keep the newest vers
     bad["artifacts"].as_array()[0]["type"] = "zip";
     CHECK(contains(exporter::parse_maven_lock(bad).error().message, "aar or jar"));
 
-    // Files live at their Maven paths in the cache.
     CHECK(exporter::maven_artifact_path(lock.artifacts[0], "cache") ==
           fs::path("cache") / "com/example/kit/1.0" / "kit-1.0.aar");
     CHECK(exporter::maven_artifact_path({"com.example:kit:1.0:natives", "jar", "", ""}, "c") ==
           fs::path("c") / "com/example/kit/1.0" / "kit-1.0-natives.jar");
 
-    // Two packages pinning different versions of a module link the newer, in first-seen order.
     const std::vector<exporter::MavenArtifact> a{{"x:core:1.2", "aar", "", ""},
                                                  {"x:util:1.0", "jar", "", ""}};
     const std::vector<exporter::MavenArtifact> b{{"x:core:1.10", "aar", "", ""},
@@ -364,7 +354,6 @@ TEST_CASE("library manifests merge into the game's as Android's manifest merger 
         30);
     REQUIRE_MESSAGE(merged.ok(), (merged.ok() ? std::string() : merged.error().message));
     const exporter::XmlElement& manifest = merged.value();
-    // New top-level elements go before <application>, each once.
     std::vector<std::string> tags;
     for (const exporter::XmlElement& child : manifest.children) {
         tags.push_back(child.name);
@@ -373,7 +362,6 @@ TEST_CASE("library manifests merge into the game's as Android's manifest merger 
                                            "permission", "queries", "application"});
     CHECK(names(manifest, "uses-permission") ==
           std::vector<std::string>{"android.permission.VIBRATE", "android.permission.INTERNET"});
-    // The game's element wins where they disagree, and gains what it lacks.
     CHECK(*named(manifest, "uses-permission", "android.permission.VIBRATE")
                ->attribute("android:maxSdkVersion") == "25");
     CHECK(named(manifest, "permission", "com.example.game.ADS_PERMISSION") != nullptr);
@@ -398,7 +386,6 @@ TEST_CASE("library manifests merge into the game's as Android's manifest merger 
     CHECK(manifest.attribute("xmlns:tools") == nullptr);
     CHECK_FALSE(contains(exporter::write_xml(manifest), "tools:"));
 
-    // A library may remove what the game declares.
     const exporter::XmlElement remover = xml(R"(<manifest
         xmlns:android="http://schemas.android.com/apk/res/android"
         xmlns:tools="http://schemas.android.com/tools">
@@ -430,7 +417,6 @@ TEST_CASE("Android libraries add their code, native libraries, assets and resour
     write(tree / "assets" / "data" / "main.scene.json", "game");
     write(tree / "assets" / "vendor.txt", "game's own");
 
-    // A library folder laid out like an unpacked .aar, as Unity's .androidlib folders are.
     const fs::path library = folder / "src" / "ads.androidlib";
     write(library / "AndroidManifest.xml", R"(<manifest
         xmlns:android="http://schemas.android.com/apk/res/android" package="com.vendor.ads">
@@ -446,9 +432,7 @@ TEST_CASE("Android libraries add their code, native libraries, assets and resour
     write(library / "assets" / "ads.cfg", "cfg");
     write(library / "res" / "values" / "strings.xml",
           "<resources><string name=\"ads_version\">1.0</string></resources>");
-    // A plain Java library.
     write(folder / "src" / "util.jar", "util");
-    // A library with only a manifest.
     write(folder / "src" / "perms" / "AndroidManifest.xml",
           R"(<manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" /></manifest>)");
@@ -458,7 +442,6 @@ TEST_CASE("Android libraries add their code, native libraries, assets and resour
         {"com.example:util:1.0", folder / "src" / "util.jar"},
         {"perms", folder / "src" / "perms"}};
 #ifndef _WIN32
-    // An .aar file: a zip of the same layout.
     const fs::path aar_source = folder / "src" / "kit";
     write(aar_source / "AndroidManifest.xml",
           R"(<manifest package="com.vendor.kit"><application /></manifest>)");
@@ -484,7 +467,6 @@ TEST_CASE("Android libraries add their code, native libraries, assets and resour
     CHECK(read(tree / "jars" / "com.example-util-1.0.jar") == "util");
     CHECK(read(tree / "lib" / "arm64-v8a" / "libads.so") == "arm64");
     CHECK_FALSE(fs::exists(tree / "lib" / "x86"));
-    // The game's files win over a library's.
     CHECK(read(tree / "assets" / "vendor.txt") == "game's own");
     CHECK(read(tree / "assets" / "ads.cfg") == "cfg");
     REQUIRE(added.value().folders.size() == 1);
@@ -496,13 +478,11 @@ TEST_CASE("Android libraries add their code, native libraries, assets and resour
     CHECK(named(*manifest.child("application"), "meta-data", "ads.VERSION") != nullptr);
 #ifndef _WIN32
     CHECK(read(tree / "jars" / "com.vendor-kit-2.0.jar") == "kit classes");
-    // Its R.txt names resources it uses, so its package gets an R class.
     CHECK(added.value().packages == std::vector<std::string>{"com.vendor.ads", "com.vendor.kit"});
 #else
     CHECK(added.value().packages == std::vector<std::string>{"com.vendor.ads"});
 #endif
 
-    // Resources need a package to put their R class in.
     write(folder / "src" / "nameless" / "AndroidManifest.xml", "<manifest />");
     write(folder / "src" / "nameless" / "res" / "values" / "v.xml", "<resources />");
     CHECK(exporter::add_android_libraries({{"nameless", folder / "src" / "nameless"}}, tree,
@@ -524,7 +504,6 @@ TEST_CASE("Maven dependencies resolve as Gradle resolves them and are pinned by 
     const Repository google{folder / "google"};
     const Repository central{folder / "central"};
 
-    // A parent with properties and dependency management, and a BOM.
     central.add("com.vendor", "parent", "5",
                 R"(<properties><kit.version>2.1</kit.version>
         </properties><dependencyManagement><dependencies>)" +
@@ -535,7 +514,6 @@ TEST_CASE("Maven dependencies resolve as Gradle resolves them and are pinned by 
                 "<dependencyManagement><dependencies>" + dependency("org.other", "log", "3.0") +
                     "</dependencies></dependencyManagement>",
                 "pom");
-    // The SDK: its parent gives util's version and a property, the BOM log's.
     google.add("com.vendor", "ads", "2.0",
                "<parent><groupId>com.vendor</groupId><artifactId>parent</artifactId>"
                "<version>5</version></parent><dependencyManagement><dependencies>" +
@@ -550,7 +528,6 @@ TEST_CASE("Maven dependencies resolve as Gradle resolves them and are pinned by 
                               "<artifactId>bloat</artifactId></exclusion></exclusions>") +
                    "</dependencies>",
                "aar");
-    // kit's POM says jar, but it ships an .aar: the type the dependency names wins.
     google.add("com.vendor", "kit", "2.1",
                "<dependencies>" + dependency("com.vendor", "util", "[1.0,2.0)") +
                    "</dependencies>");
@@ -563,7 +540,6 @@ TEST_CASE("Maven dependencies resolve as Gradle resolves them and are pinned by 
     central.add("org.other", "log", "3.0", "");
     central.add("org.other", "heavy", "1.0",
                 "<dependencies>" + dependency("org.other", "bloat", "1.0") + "</dependencies>");
-    // An Android library whose POM says nothing of its packaging.
     google.add("com.vendor", "ui", "1.0", "", "aar");
     write(google.folder("com.vendor", "ui", "1.0") / "ui-1.0.pom",
           "<project><groupId>com.vendor</groupId><artifactId>ui</artifactId>"
@@ -574,8 +550,6 @@ TEST_CASE("Maven dependencies resolve as Gradle resolves them and are pinned by 
     options.cache = folder / "cache";
     auto lock = exporter::resolve_maven({"com.vendor:ads:2.0", "com.vendor:ui:1.0"}, options);
     REQUIRE_MESSAGE(lock.ok(), (lock.ok() ? std::string() : lock.error().message));
-    // util: 1.4 from the parent, but kit's range picks the newest release under 2.0, and the
-    // newest wins. No test, optional or excluded modules.
     CHECK(describe(lock.value().artifacts) ==
           std::vector<std::string>{"com.vendor:ads:2.0 aar", "com.vendor:kit:2.1 aar",
                                    "com.vendor:ui:1.0 aar", "com.vendor:util:1.9 jar",
@@ -588,7 +562,6 @@ TEST_CASE("Maven dependencies resolve as Gradle resolves them and are pinned by 
     CHECK(util.sha256 == exporter::sha256_hex("util 1.9"));
     CHECK(lock.value().artifacts[0].url == google.url() + "/com/vendor/ads/2.0/ads-2.0.aar");
 
-    // Fetching takes the cached file, or downloads it again and checks it.
     auto cached = exporter::fetch_maven_artifact(util, options.cache);
     REQUIRE(cached.ok());
     CHECK(cached.value() == exporter::maven_artifact_path(util, options.cache));
@@ -604,7 +577,6 @@ TEST_CASE("Maven dependencies resolve as Gradle resolves them and are pinned by 
     CHECK(contains(rejected.error().message, "has SHA-256 " + util.sha256));
     CHECK_FALSE(fs::exists(fetched.value()));
 
-    // What can't be found names the module.
     auto missing = exporter::resolve_maven({"com.vendor:gone:1.0"}, options);
     REQUIRE_FALSE(missing.ok());
     CHECK(contains(missing.error().message, "com.vendor:gone:1.0: com/vendor/gone/1.0/gone-1.0.pom "
@@ -638,7 +610,6 @@ TEST_CASE("Maven resolver keeps every classifier requested for the same module")
     options.repositories = {central.url()};
     options.cache = folder / "cache";
 
-    // Root requests for two classifiers of the same module.
     auto roots = exporter::resolve_maven(
         {"com.vendor:lib:1.0:natives-x86_64", "com.vendor:lib:1.0:natives-arm64"}, options);
     REQUIRE_MESSAGE(roots.ok(), (roots.ok() ? std::string() : roots.error().message));
@@ -657,7 +628,6 @@ TEST_CASE("Maven resolver keeps every classifier requested for the same module")
     CHECK(exporter::maven_artifact_path(roots.value().artifacts[1], options.cache).filename() ==
           "lib-1.0-natives-x86_64.jar");
 
-    // Transitive dependencies asking for a classified and an unclassified file of the same module.
     auto transitive = exporter::resolve_maven({"com.vendor:root:1.0"}, options);
     REQUIRE_MESSAGE(transitive.ok(),
                     (transitive.ok() ? std::string() : transitive.error().message));
@@ -707,14 +677,12 @@ TEST_CASE("sdk lock pins a package's Maven dependencies, and exports and checks 
     const ScopedVariable sdks_dir(std::string(exporter::kSdksDirVariable),
                                   (folder / "cache").string());
 
-    // Before locking, checks say how to fix it.
     json::Value checked = exporter::check_sdks(game, "android", false);
     REQUIRE(checked.find("problems")->as_array().size() == 1);
     const json::Value& problem = checked.find("problems")->as_array()[0];
     CHECK(problem.find("path")->as_string() == "/platforms/android/maven");
     CHECK(problem.find("message")->as_string() ==
           "sdks/ads has no sdk.lock.json pinning its Maven dependencies; run slash-cli sdk lock");
-    // Other platforms don't need it.
     CHECK(exporter::check_sdks(game, "linux", false).find("problems")->as_array().empty());
 
     exporter::LockSdksOptions options;
@@ -739,7 +707,6 @@ TEST_CASE("sdk lock pins a package's Maven dependencies, and exports and checks 
     CHECK(file.find("format")->as_int() == 1);
     CHECK(*file.find("maven")->find("dependencies") ==
           json::Value(json::Array{"com.vendor:ads:2.0"}));
-    // Locking again changes nothing.
     auto again = exporter::lock_sdks(options);
     REQUIRE(again.ok());
     CHECK_FALSE(again.value().find("sdks")->as_array()[0].find("changed")->as_bool());
@@ -748,7 +715,6 @@ TEST_CASE("sdk lock pins a package's Maven dependencies, and exports and checks 
     CHECK(checked.find("problems")->as_array().empty());
     CHECK(checked.find("sdks")->as_array()[0].find("maven")->as_int() == 2);
 
-    // Changing the dependencies makes the lock stale.
     write(game / "sdks" / "ads" / "sdk.json",
           std::string(sdk_json).replace(sdk_json.find("ads:2.0"), 7, "ads:2.1"));
     checked = exporter::check_sdks(game, "android", false);
@@ -758,7 +724,6 @@ TEST_CASE("sdk lock pins a package's Maven dependencies, and exports and checks 
                    "lock"));
     write(game / "sdks" / "ads" / "sdk.json", sdk_json);
 
-    // The command does the same, and needs the build capability: it downloads.
     command::SessionOptions session_options;
     session_options.project_root = game.string();
     session_options.capabilities = {command::Capability::Read, command::Capability::Filesystem};
@@ -778,7 +743,6 @@ TEST_CASE("sdk lock pins a package's Maven dependencies, and exports and checks 
     REQUIRE_FALSE(reply.ok);
     CHECK(reply.data.find("path")->as_string() == "/sdk");
 
-    // sdk add says when a package still needs locking.
     fs::remove(game / "sdks" / "ads" / "sdk.lock.json");
     write(game / "project.json",
           R"({"format": 1, "name": "Game", "main_scene": "main.scene.json"})");
@@ -817,7 +781,6 @@ TEST_CASE("sdk.json checks Android libraries, Maven coordinates and repositories
                              "coordinate"));
     CHECK(found[2] ==
           "/platforms/android/maven_repositories/0: expected an https:// or file:// address");
-    // Only Android has them.
     bool linux_maven = false;
     for (const auto& error : exporter::validate_sdk(parse(
              R"({"format": 1, "name": "kit", "version": "1", "license": "MIT",

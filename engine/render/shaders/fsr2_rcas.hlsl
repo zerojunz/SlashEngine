@@ -22,7 +22,6 @@
 
 #include "fsr2.hlsl"
 
-// The accumulate pass's color at the display size.
 Texture2D<float4> internal_color : register(t0, space2);
 SamplerState internal_color_sampler : register(s0, space2);
 
@@ -33,14 +32,11 @@ float3 FsrRcasLoadF(int2 p) {
     return PrepareRgb(fColor, Exposure(), PreExposure());
 }
 
-// ffxApproximateReciprocalMedium: a reciprocal from the bits, refined once.
 float RcpMedium(float a) {
     float b = asfloat(0x7ef19fffu - asuint(a));
     return b * (-b * a + 2.0);
 }
 
-// One channel's lobe, max(-hitMin, hitMax). Where AMD's reciprocals divide by 0, a NaN or an
-// infinity that GPUs' max leaves out, the other side is taken.
 float RcasLobe(float mn4, float mx4) {
     float fHitMaxDen = 4.0 * mn4 - 4.0;
     if (mx4 <= 0.0) {
@@ -58,26 +54,20 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     if (options.z == 1) {
         return float4(internal_color.Load(int3(sp, 0)).rgb, 1.0);
     }
-    //    b
-    //  d e f
-    //    h
     float3 b = FsrRcasLoadF(sp + int2(0, -1));
     float3 d = FsrRcasLoadF(sp + int2(-1, 0));
     float3 e = FsrRcasLoadF(sp);
     float3 f = FsrRcasLoadF(sp + int2(1, 0));
     float3 h = FsrRcasLoadF(sp + int2(0, 1));
-    // Luma times 2.
     float bL = b.b * 0.5 + (b.r * 0.5 + b.g);
     float dL = d.b * 0.5 + (d.r * 0.5 + d.g);
     float eL = e.b * 0.5 + (e.r * 0.5 + e.g);
     float fL = f.b * 0.5 + (f.r * 0.5 + f.g);
     float hL = h.b * 0.5 + (h.r * 0.5 + h.g);
-    // Noise detection.
     float nz = 0.25 * bL + 0.25 * dL + 0.25 * fL + 0.25 * hL - eL;
     float fRange = max(max(max(bL, dL), max(eL, fL)), hL) - min(min(min(bL, dL), min(eL, fL)), hL);
     nz = ffxSaturate(abs(nz) * RcpMedium(fRange));
     nz = -0.5 * nz + 1.0;
-    // Min and max of the ring.
     float3 mn4 = min(min(b, d), min(f, h));
     float3 mx4 = max(max(b, d), max(f, h));
     float lobeR = RcasLobe(mn4.r, mx4.r);
@@ -85,7 +75,6 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     float lobeB = RcasLobe(mn4.b, mx4.b);
     float lobe = max(-FSR_RCAS_LIMIT, min(max(max(lobeR, lobeG), lobeB), 0.0)) * frame.w;
     lobe *= nz;
-    // The resolve, with the medium precision reciprocal that keeps tones from changing.
     float rcpL = RcpMedium(4.0 * lobe + 1.0);
     float3 pix = (lobe * b + lobe * d + lobe * h + lobe * f + e) * rcpL;
     return float4(UnprepareRgb(pix, Exposure()), 1.0);

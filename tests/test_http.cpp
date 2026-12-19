@@ -34,7 +34,7 @@ struct Web {
     world::ComponentRegistry components;
     world::World world{components};
     net::HttpFakes fakes;
-    std::vector<std::string> heard; // "<tick> <status> <body or error>", in callback order
+    std::vector<std::string> heard;
 
     Web() { net::install_http(world, fakes.sender()); }
 
@@ -47,7 +47,7 @@ struct Web {
     void step() { world.step(kTick); }
 };
 
-} // namespace
+}
 
 TEST_CASE("HTTP replies reach game code at the next tick, in the order asked") {
     Web web;
@@ -69,7 +69,6 @@ TEST_CASE("HTTP replies reach game code at the next tick, in the order asked") {
                                                      parse(R"({"score": 12})"), web.note());
     CHECK(first == 1);
     CHECK(second == 2);
-    // Nothing is handed back mid-tick, even when the reply is already in.
     CHECK_FALSE(news.has_value());
     CHECK(web.heard.empty());
     web.step();
@@ -97,7 +96,6 @@ TEST_CASE("HTTP requests that can't go fail at the next tick, and cancelled ones
     odd.url = "https://example.com/";
     odd.method = "BREW";
     net::http_request(web.world, odd, web.note());
-    // No fake answers this one.
     net::http_get(web.world, "https://example.com/missing", web.note());
     const std::uint64_t dropped = net::http_get(web.world, "https://example.com/x", web.note());
     net::http_cancel(web.world, dropped);
@@ -109,7 +107,6 @@ TEST_CASE("HTTP requests that can't go fail at the next tick, and cancelled ones
           "0 0 no fake for GET https://example.com/missing; add one with net.http_fake");
     CHECK(net::http_requests(web.world).size() == 3);
 
-    // A world with no sender refuses; one without HTTP takes nothing.
     net::set_http_sender(web.world, nullptr);
     net::http_get(web.world, "https://example.com/", web.note());
     web.step();
@@ -156,7 +153,6 @@ TEST_CASE("a session answers game code's HTTP from fakes, then the network") {
             REQUIRE(replies.size() == count);
         };
 
-        // Over the network.
         net::http_get(world, base + "/motd", keep);
         net::HttpRequest put;
         put.url = base + "/profile";
@@ -170,7 +166,6 @@ TEST_CASE("a session answers game code's HTTP from fakes, then the network") {
         CHECK(replies[0].header("x-server") == "local");
         CHECK(replies[1].status == 204);
 
-        // A fake answers first.
         auto reply = call("net.http_fake", R"({"url_prefix": ")" + base +
                                                R"(/motd", "status": 503, "body": {"retry": 5}})");
         REQUIRE_MESSAGE(reply.ok, reply.message);
@@ -194,7 +189,6 @@ TEST_CASE("a session answers game code's HTTP from fakes, then the network") {
         CHECK_FALSE(call("net.http_fake", R"({"url_prefix": "x", "method": "BREW"})").ok);
     }
     {
-        // Without the network capability, only fakes answer.
         command::SessionOptions options;
         options.capabilities = {command::Capability::Read, command::Capability::Run};
         command::Session offline(components, commands, options);

@@ -23,9 +23,7 @@ namespace {
 namespace fs = std::filesystem;
 using detail::display;
 
-// POM parents and BOM imports nest at most this deep.
 constexpr int kMaxDepth = 16;
-// Rounds of picking the newest versions before giving up on them settling.
 constexpr int kMaxRounds = 64;
 
 bool digit(char c) {
@@ -42,7 +40,6 @@ std::string lowered(std::string_view text) {
     return out;
 }
 
-// Parts become folder and file names, so none may start with '.' (no "..").
 bool valid_coordinate_part(std::string_view part) {
     return !part.empty() && !part.starts_with('.') && std::ranges::all_of(part, [](char c) {
         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || digit(c) || c == '.' ||
@@ -50,7 +47,6 @@ bool valid_coordinate_part(std::string_view part) {
     });
 }
 
-// A version that names one release, not a range: a coordinate part that may also hold '+'.
 bool valid_version(std::string_view version) {
     return !version.empty() && !version.starts_with('.') &&
            std::ranges::all_of(version, [](char c) {
@@ -68,7 +64,6 @@ std::string trimmed(std::string_view text) {
     return std::string(text.substr(start, end - start + 1));
 }
 
-// Gradle splits versions at '.', '-', '_' and '+', and between digits and other characters.
 std::vector<std::string_view> version_parts(std::string_view version) {
     std::vector<std::string_view> parts;
     std::size_t start = 0;
@@ -94,8 +89,6 @@ bool numeric(std::string_view part) {
     return !part.empty() && std::ranges::all_of(part, digit);
 }
 
-// Where a word ranks among words: "dev" below all others, then ordinary words, then Gradle's
-// release qualifiers in their order.
 int word_rank(std::string_view part) {
     const std::string word = lowered(part);
     if (word == "dev") {
@@ -103,7 +96,6 @@ int word_rank(std::string_view part) {
     }
     constexpr std::array<std::string_view, 6> kQualifiers{"rc", "snapshot", "final",
                                                           "ga", "release",  "sp"};
-    // An index, not an iterator: std::array's iterators are pointers only in some libraries.
     for (std::size_t i = 0; i < kQualifiers.size(); ++i) {
         if (kQualifiers[i] == word) {
             return 2 + static_cast<int>(i);
@@ -142,7 +134,7 @@ int compare_parts(std::string_view a, std::string_view b) {
 }
 
 struct Bound {
-    std::string version; // "" for none
+    std::string version;
     bool inclusive = false;
 };
 
@@ -219,7 +211,6 @@ std::string concat(std::initializer_list<std::string_view> parts) {
     return out;
 }
 
-// "com.example:lib:1.0" lives at com/example/lib/1.0/.
 std::string maven_folder(std::string_view group, std::string_view artifact,
                          std::string_view version) {
     std::string out(group);
@@ -253,7 +244,6 @@ std::string tail_of(const Result<platform::ProcessResult>& result) {
     return tail.empty() ? "curl exited with " + std::to_string(result.value().exit_code) : tail;
 }
 
-// Downloads url to file through a temporary file beside it, so a failed download leaves nothing.
 Result<void> download(const std::string& url, const fs::path& file, const std::string& log_path) {
     std::error_code error;
     fs::create_directories(file.parent_path(), error);
@@ -286,10 +276,9 @@ struct PomDependency {
     std::string type = "jar";
     std::string classifier;
     bool optional = false;
-    std::vector<std::string> exclusions; // "group:artifact"; either may be "*"
+    std::vector<std::string> exclusions;
 
     [[nodiscard]] std::string module() const { return group + ":" + artifact; }
-    // Dependency management matches on these.
     [[nodiscard]] std::string key() const {
         return group + ":" + artifact + ":" + type + ":" + classifier;
     }
@@ -305,7 +294,6 @@ struct Pom {
     std::vector<PomDependency> dependencies;
 };
 
-// text with each ${name} that properties define replaced, until none are left.
 std::string interpolate(std::string text, const std::map<std::string, std::string>& properties) {
     for (int round = 0; round < 10 && text.find("${") != std::string::npos; ++round) {
         std::string out;
@@ -383,13 +371,11 @@ bool excluded(const std::set<std::string>& exclusions, const PomDependency& depe
     });
 }
 
-// The newest of some versions.
 const std::string& newest_version(const std::vector<std::string>& versions) {
     return *std::ranges::max_element(
         versions, [](const auto& a, const auto& b) { return compare_maven_versions(a, b) < 0; });
 }
 
-// text split at each ':'.
 std::vector<std::string_view> split_colons(std::string_view text) {
     std::vector<std::string_view> parts;
     while (true) {
@@ -412,8 +398,6 @@ public:
     Result<MavenLock> resolve(const std::vector<std::string>& dependencies);
 
 private:
-    // The local copy of a repository file: fetched from the first repository that has it, unless
-    // an earlier run did, with the address it came from in "<file>.url".
     Result<fs::path> fetch(const std::string& relative) {
         std::error_code error;
         const fs::path file = cache_ / relative;
@@ -442,7 +426,6 @@ private:
     Result<const Pom*> pom(const std::string& group, const std::string& artifact,
                            const std::string& version, int depth);
 
-    // The newest version of a module in range that any repository lists.
     Result<std::string> concrete_version(const std::string& group, const std::string& artifact,
                                          const std::string& version);
 
@@ -450,7 +433,7 @@ private:
     fs::path cache_;
     std::string log_path_;
     std::map<std::string, Pom> poms_;
-    std::map<std::string, std::vector<std::string>> listed_; // by module, from maven-metadata.xml
+    std::map<std::string, std::vector<std::string>> listed_;
 };
 
 Result<const Pom*> Resolver::pom(const std::string& group, const std::string& artifact,
@@ -543,7 +526,6 @@ Result<const Pom*> Resolver::pom(const std::string& group, const std::string& ar
                     put_dependency(out.managed, std::move(dependency));
                     continue;
                 }
-                // A BOM: its managed versions, under those this POM sets itself.
                 auto bom =
                     pom(dependency.group, dependency.artifact, dependency.version, depth + 1);
                 if (!bom) {
@@ -660,9 +642,9 @@ Result<MavenLock> Resolver::resolve(const std::vector<std::string>& dependencies
         std::string artifact;
         std::set<std::string> exclusions;
     };
-    std::map<std::string, std::string> selected; // version by module
-    std::vector<std::string> order;              // modules as the last round reached them
-    std::map<std::string, std::string> types;    // "aar" or "pom" where a request says so
+    std::map<std::string, std::string> selected;
+    std::vector<std::string> order;
+    std::map<std::string, std::string> types;
     std::map<std::string, std::set<std::string>> classifiers;
     bool settled = false;
     for (int round = 0; round < kMaxRounds && !settled; ++round) {
@@ -715,7 +697,6 @@ Result<MavenLock> Resolver::resolve(const std::vector<std::string>& dependencies
                     excluded(node.exclusions, dependency)) {
                     continue;
                 }
-                // A classifier is part of a file name, as the group and the artifact are.
                 if (!dependency.classifier.empty() &&
                     !valid_coordinate_part(dependency.classifier)) {
                     return make_error(
@@ -778,14 +759,13 @@ Result<MavenLock> Resolver::resolve(const std::vector<std::string>& dependencies
             module_type = "jar";
         }
         if (module_type == "pom") {
-            continue; // a BOM or an aggregate: its dependencies, but no file of its own
+            continue;
         }
         const std::string folder = maven_folder(group, artifact, version) + "/";
         for (const std::string& classifier : classifiers[module]) {
             std::string type = module_type;
             auto file = fetch(folder + file_name(artifact, version, classifier, type));
             if (!file && !types.contains(module)) {
-                // Some POMs say "jar" or nothing for an Android library.
                 const std::string other = type == "jar" ? "aar" : "jar";
                 if (auto again = fetch(folder + file_name(artifact, version, classifier, other))) {
                     type = other;
@@ -833,7 +813,7 @@ std::vector<std::string> string_list(const json::Value* value) {
     return out;
 }
 
-} // namespace
+}
 
 std::string MavenCoordinate::module() const {
     return group + ":" + artifact;
@@ -897,8 +877,6 @@ int compare_maven_versions(std::string_view a, std::string_view b) {
     if (a_parts.size() == b_parts.size()) {
         return 0;
     }
-    // An extra number makes a version newer ("1.0.1" > "1.0"), an extra word older
-    // ("1.0-beta" < "1.0").
     const bool a_longer = a_parts.size() > b_parts.size();
     const bool extra_number = numeric(a_longer ? a_parts[common] : b_parts[common]);
     return (a_longer == extra_number) ? 1 : -1;
@@ -939,13 +917,13 @@ Result<MavenLock> resolve_maven(const std::vector<std::string>& dependencies,
 std::vector<MavenArtifact>
 merge_maven_artifacts(const std::vector<std::vector<MavenArtifact>>& graphs) {
     std::vector<MavenArtifact> out;
-    std::map<std::string, std::size_t> by_module; // "group:artifact:classifier" to its index
-    std::map<std::string, std::string> versions;  // and its version
+    std::map<std::string, std::size_t> by_module;
+    std::map<std::string, std::string> versions;
     for (const std::vector<MavenArtifact>& graph : graphs) {
         for (const MavenArtifact& artifact : graph) {
             auto coordinate = parse_maven_coordinate(artifact.id);
             if (!coordinate) {
-                continue; // parse_maven_lock checked every id
+                continue;
             }
             const std::string key =
                 coordinate.value().module() + ":" + coordinate.value().classifier;
@@ -1067,4 +1045,4 @@ Result<MavenLock> parse_maven_lock(const json::Value& value) {
     return out;
 }
 
-} // namespace slash::exporter
+}

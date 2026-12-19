@@ -16,7 +16,6 @@
 #include <utility>
 #include <vector>
 
-// The action map and the input state, kept per world and stepped once per tick.
 namespace slash::input {
 namespace {
 
@@ -25,8 +24,6 @@ constexpr std::size_t kMaxBindings = 32;
 constexpr std::size_t kMaxActionName = 64;
 
 struct ActionState {
-    // What each device's matching binding last said, by (device, binding index). Action events
-    // use their own index, so rebinding never strands a press made by name.
     struct Slot {
         bool pressed = false;
         float strength = 0.0F;
@@ -36,7 +33,7 @@ struct ActionState {
     bool pressed = false;
     float strength = 0.0F;
     float raw_strength = 0.0F;
-    bool exact = true; // the last event matched with exactly its modifiers
+    bool exact = true;
     std::uint64_t pressed_tick = kNever;
     std::uint64_t released_tick = kNever;
 };
@@ -47,32 +44,30 @@ struct InputState {
     Map map;
     Settings settings;
     std::vector<Pending> queue;
-    std::vector<Event> applied;  // this tick's events
-    std::uint64_t tick = kNever; // the tick the input system last ran
+    std::vector<Event> applied;
+    std::uint64_t tick = kNever;
     std::map<std::string, ActionState, std::less<>> actions;
     std::set<Key> keys;
     std::set<Key> physical_keys;
-    std::uint16_t mouse_buttons = 0; // bit (button - 1)
+    std::uint16_t mouse_buttons = 0;
     Vec2 mouse;
     std::map<int, Vec2> touches;
     std::set<std::pair<int, JoyButton>> joy_buttons;
     std::map<std::pair<int, JoyAxis>, float> joy_axes;
-    int mouse_from_touch = -1;                      // the finger the mouse follows, or -1
-    std::map<int, Gamepad> gamepads;                // connected, by device
-    std::map<int, std::pair<Vec3f, Vec3f>> sensors; // gyro and accel, by device
-    std::map<int, Rumble> rumbles;                  // rumbling now, with the seconds left
-    std::map<int, Rumble> rumble_changes;           // started or stopped since take_rumbles
+    int mouse_from_touch = -1;
+    std::map<int, Gamepad> gamepads;
+    std::map<int, std::pair<Vec3f, Vec3f>> sensors;
+    std::map<int, Rumble> rumbles;
+    std::map<int, Rumble> rumble_changes;
     LastInput last;
 };
 
 using Handle = std::shared_ptr<InputState>;
 
-// Kept apart from InputState so snapshots leave it alone.
 struct RecorderHolder {
     Recorder recorder;
 };
 
-// Hands input pushed from outside the world's systems to the recorder, if there is one.
 void record(const world::World& world, const Recorded& input) {
     if (world.stepping()) {
         return;
@@ -98,15 +93,12 @@ bool is_motion(EventType type) {
            type == EventType::JoypadMotion || type == EventType::JoypadSensor;
 }
 
-// Whether two motions come from the same mouse, finger or gamepad axis.
 bool same_source(const Event& a, const Event& b) {
     return a.type == b.type && a.device == b.device &&
            (a.type != EventType::ScreenDrag || a.index == b.index) &&
            (a.type != EventType::JoypadMotion || a.axis == b.axis);
 }
 
-// Merges a motion into the queued one from the same source: the newer position or axis value, with
-// the distances moved added up.
 bool accumulate(Event& earlier, const Event& next) {
     if (next.type == EventType::JoypadMotion) {
         earlier.axis_value = next.axis_value;
@@ -182,9 +174,6 @@ void release_action(InputState& state, ActionState& action) {
     action.exact = true;
 }
 
-// Updates what is held, emulates mouse from touch and touch from mouse, then each action the event
-// is bound to.
-// Lets go of what a disconnected gamepad held: its buttons, axes and the actions they pressed.
 void release_device(InputState& state, int device) {
     std::erase_if(state.joy_buttons, [&](const auto& held) { return held.first == device; });
     std::erase_if(state.joy_axes, [&](const auto& held) { return held.first.first == device; });
@@ -206,8 +195,6 @@ void release_device(InputState& state, int device) {
     }
 }
 
-// What the player last used, from presses (not motion, which a resting stick or a nudged mouse
-// sends).
 void note_input(InputState& state, const Event& event, bool emulated) {
     if (emulated) {
         return;
@@ -403,7 +390,6 @@ void apply(InputState& state, Event event, bool emulated) {
     state.applied.push_back(std::move(event));
 }
 
-// Releases everything held, for when the window loses focus.
 void release_all(InputState& state) {
     state.keys.clear();
     state.physical_keys.clear();
@@ -430,7 +416,7 @@ json::Value point_json(Vec2 value) {
     return json::Array{json::Value(value.x), json::Value(value.y)};
 }
 
-} // namespace
+}
 
 Keyboard host_keyboard() {
 #if defined(__APPLE__)
@@ -474,7 +460,6 @@ Map Map::with_defaults(Keyboard keyboard) {
     add("ui_home", {key_binding(Key::Home)});
     add("ui_end", {key_binding(Key::End)});
 
-    // Text editing: Command on a Mac, Ctrl elsewhere, and macOS's own shortcuts on a Mac.
     const bool mac = keyboard == Keyboard::Mac;
     const Modifiers cmd = mac ? Modifiers{.meta = true} : Modifiers{.ctrl = true};
     const Modifiers shift_cmd =
@@ -521,7 +506,6 @@ Map Map::with_defaults(Keyboard keyboard) {
     add("ui_text_select_all", {key_binding(Key::A, cmd)});
     add("ui_text_clear_carets_and_selection", {key_binding(Key::Escape)});
     add("ui_swap_input_direction", {key_binding(Key::QuoteLeft, cmd)});
-    // TextArea's.
     const Modifiers cmd_alt =
         mac ? Modifiers{.alt = true, .meta = true} : Modifiers{.ctrl = true, .alt = true};
     add("ui_text_newline", {key_binding(Key::Enter), key_binding(Key::KpEnter),
@@ -757,7 +741,6 @@ void install(world::World& world, Map map, Settings settings) {
             InputState fresh;
             fresh.map = std::move(current->map);
             fresh.settings = current->settings;
-            // Gamepads stay plugged in.
             fresh.gamepads = std::move(current->gamepads);
             fresh.sensors = std::move(current->sensors);
             *current = std::move(fresh);
@@ -771,10 +754,8 @@ void install(world::World& world, Map map, Settings settings) {
                 return;
             }
             current->tick = in_world.tick();
-            // Rumbles run out on their own; the platform stops the motors at the same time.
             std::erase_if(current->rumbles, [&](auto& entry) {
                 entry.second.seconds -= static_cast<float>(tick_seconds);
-                // Within a microsecond is done, whatever float rounding leaves.
                 constexpr float kDone = 1e-6F;
                 return entry.second.seconds <= kDone;
             });
@@ -808,9 +789,6 @@ void push(world::World& world, Event event) {
         return;
     }
     record(world, {event, false});
-    // Only motions since the last press or release merge, so the queue holds at most one per
-    // mouse, finger and gamepad axis between presses, however fast they report or however long
-    // a paused game leaves them queued.
     if (is_motion(event.type)) {
         for (auto it = state->queue.rbegin();
              it != state->queue.rend() && !it->release_all && is_motion(it->event.type); ++it) {
@@ -1144,7 +1122,6 @@ json::Value state_json(const world::World& world, std::span<const std::string> a
             joypads[key.first]["axes"][std::string(joy_axis_name(key.second))] = value;
         }
     }
-    // Sensors and motors to four places, which is finer than they report and reads shorter.
     const auto short_float = [](float value) {
         constexpr double kPlaces = 10000.0;
         return json::Value(std::round(static_cast<double>(value) * kPlaces) / kPlaces);
@@ -1186,7 +1163,6 @@ json::Value state_json(const world::World& world, std::span<const std::string> a
         }
         out["joypads"] = std::move(pads);
     }
-    // Left out while it is the keyboard, as it is until something else is used.
     if (state->last != LastInput{}) {
         json::Value last;
         last["kind"] = input_kind_name(state->last.kind);
@@ -1223,4 +1199,4 @@ void set_recorder(world::World& world, Recorder recorder) {
     }
 }
 
-} // namespace slash::input
+}

@@ -19,7 +19,7 @@ TEST_CASE("parse reads every JSON type") {
     CHECK(value.size() == 7);
     CHECK(value.find("flag")->as_bool());
     CHECK(value.find("count")->as_int() == -3);
-    CHECK(value.find("big")->is_double()); // above INT64_MAX
+    CHECK(value.find("big")->is_double());
     CHECK(value.find("ratio")->as_double() == 0.25);
     CHECK(value.find("name")->as_string() == "slash");
     CHECK(value.find("list")->as_array()[1].is_null());
@@ -148,8 +148,6 @@ TEST_CASE("base64_encode writes RFC 4648's test vectors") {
 }
 
 TEST_CASE("parse refuses nesting deeper than its limit instead of overflowing the stack") {
-    // yyjson is built to read 256 levels at most (cmake/Dependencies.cmake), which bounds
-    // everything that recurses over a parsed value.
     auto deep = json::parse(std::string(100000, '[') + std::string(100000, ']'));
     REQUIRE_FALSE(deep.ok());
     CHECK(deep.error().message.find("depth limit exceeded") != std::string::npos);

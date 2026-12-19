@@ -1,5 +1,3 @@
-// Reflection2D: a 2D reflection that shows what its canvas drew before it upside down about its
-// top edge, rippled, faded and tinted.
 
 #include "slash/canvas/canvas.hpp"
 #include "slash/command/builtin.hpp"
@@ -34,7 +32,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// A project of 64 by 36 pixels over black, with a white texture.
 struct Project {
     std::string root;
     world::ComponentRegistry components;
@@ -85,14 +82,12 @@ struct Project {
     }
 };
 
-// The color at a pixel of an image, from 0 to 255.
 std::array<int, 3> at(const render::Image& image, int x, int y) {
     const std::size_t i =
         ((static_cast<std::size_t>(y) * image.width) + static_cast<std::size_t>(x)) * 4;
     return {image.pixels[i], image.pixels[i + 1], image.pixels[i + 2]};
 }
 
-// The first column from the left where a row of an image is redder than half.
 int red_column(const render::Image& image, int y) {
     for (int x = 0; x < static_cast<int>(image.width); ++x) {
         if (at(image, x, y)[0] > 128) {
@@ -102,7 +97,6 @@ int red_column(const render::Image& image, int y) {
     return -1;
 }
 
-// A red bar 32 pixels wide from y 4 to 12, and still water from y 18 down.
 constexpr std::string_view kPond = R"({"commands": [
     {"command": "entity.create", "params": {"id": "boat", "components": {
         "Sprite2D": {"texture": "white.png", "modulate": [1, 0, 0, 1]},
@@ -111,21 +105,19 @@ constexpr std::string_view kPond = R"({"commands": [
         "Reflection2D": {"size": [64, 18], "opacity": 1, "fade": 0},
         "Transform2D": {"position": [0, 18]}}}}]})";
 
-} // namespace
+}
 
 TEST_CASE("a reflection shows what draws before it upside down below its line") {
     Project project("reflection_2d_project");
     project.ok("batch", kPond);
     const render::Image image = project.frame();
-    // The bar is 6 to 14 pixels above the line, so its reflection 6 to 14 below it.
     CHECK(at(image, 32, 8) == std::array{255, 0, 0});
     CHECK(at(image, 32, 28) == std::array{255, 0, 0});
     CHECK(at(image, 32, 26) == std::array{255, 0, 0});
-    CHECK(at(image, 32, 22) == std::array{0, 0, 0}); // between the line and the reflection
+    CHECK(at(image, 32, 22) == std::array{0, 0, 0});
     CHECK(at(image, 32, 34) == std::array{0, 0, 0});
-    CHECK(at(image, 8, 28) == std::array{0, 0, 0}); // beside the bar
+    CHECK(at(image, 8, 28) == std::array{0, 0, 0});
 
-    // Faded with depth and tinted: half as strong at the line, less below, and only its green.
     project.ok("component.set", R"({"id": "water", "components": {"Reflection2D": {
         "opacity": 0.5, "fade": 1, "tint": [1, 1, 1, 1]}}})");
     const render::Image faded = project.frame();
@@ -136,7 +128,6 @@ TEST_CASE("a reflection shows what draws before it upside down below its line") 
         "opacity": 1, "fade": 0, "tint": [0, 1, 1, 1]}}})");
     CHECK(at(project.frame(), 32, 28) == std::array{0, 0, 0});
 
-    // Hidden, it draws nothing.
     project.ok("component.set",
                R"({"id": "water", "components": {"Reflection2D": {"visible": false}}})");
     CHECK(at(project.frame(), 32, 28) == std::array{0, 0, 0});
@@ -145,11 +136,9 @@ TEST_CASE("a reflection shows what draws before it upside down below its line") 
 TEST_CASE("a reflection shows only what draws before it, and what draws after covers it") {
     Project project("reflection_2d_order_project");
     project.ok("batch", kPond);
-    // The bar above the water in draw order: not reflected.
     project.ok("component.set", R"({"id": "boat", "components": {"Sprite2D": {"z_index": 1}}})");
     CHECK(at(project.frame(), 32, 28) == std::array{0, 0, 0});
     project.ok("component.set", R"({"id": "boat", "components": {"Sprite2D": {"z_index": 0}}})");
-    // A green reed drawn after the water stands over its reflection.
     project.ok("entity.create", R"({"id": "reed", "components": {
         "Sprite2D": {"texture": "white.png", "modulate": [0, 1, 0, 1]},
         "Transform2D": {"position": [32, 28], "scale": [1, 1]}}})");
@@ -164,7 +153,6 @@ TEST_CASE("a reflection ripples sideways in waves that move down it") {
     project.ok("component.set", R"({"id": "water", "components": {"Reflection2D": {
         "ripple_amplitude": 3, "ripple_wavelength": 8, "ripple_speed": 1}}})");
     const render::Image still = project.frame();
-    // The bar's left edge at 16, shifted by the waves, differently at different depths.
     const int upper = red_column(still, 25);
     const int lower = red_column(still, 29);
     CHECK(upper >= 13);
@@ -172,7 +160,6 @@ TEST_CASE("a reflection ripples sideways in waves that move down it") {
     CHECK(lower >= 13);
     CHECK(lower <= 19);
     CHECK(upper != lower);
-    // Half a second later the waves have moved half a wave down, so they lean the other way.
     project.ok("step", R"({"ticks": 30})");
     const render::Image later = project.frame();
     CHECK(red_column(later, 25) != upper);

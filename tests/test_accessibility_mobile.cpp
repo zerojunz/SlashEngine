@@ -20,9 +20,6 @@
 #include <utility>
 #include <vector>
 
-// The phones' screen reader backends: the controls' tree as Android's virtual views for TalkBack
-// and UIAccessibilityElements for VoiceOver, and what their gestures ask of the controls.
-
 namespace accessibility = slash::accessibility;
 namespace command = slash::command;
 namespace json = slash::json;
@@ -78,7 +75,6 @@ struct Session {
     }
 };
 
-// A settings box: a title, a name field, a check box, a slider, a toggle and a list that scrolls.
 void make_settings(Session& s) {
     s.ok("batch", R"({"commands": [
         {"command": "entity.create", "params": {"id": "title", "components": {
@@ -116,7 +112,7 @@ accessibility::Node node_of(const accessibility::Snapshot& snapshot, std::uint64
 
 using Strings = std::vector<std::string>;
 
-} // namespace
+}
 
 TEST_CASE("Nodes become Android's virtual views, as TalkBack reads widgets") {
     Session s;
@@ -131,7 +127,6 @@ TEST_CASE("Nodes become Android's virtual views, as TalkBack reads widgets") {
     CHECK(title.text == "Settings");
     CHECK(title.actions == Strings{"focus", "show_on_screen"});
 
-    // A field's text is its contents; its name and placeholder are its hint.
     const accessibility::AndroidElement name = element("name");
     CHECK(name.class_name == "android.widget.EditText");
     CHECK(name.text.empty());
@@ -147,7 +142,6 @@ TEST_CASE("Nodes become Android's virtual views, as TalkBack reads widgets") {
     CHECK(news.checked);
     CHECK(news.actions == Strings{"click", "focus", "show_on_screen"});
 
-    // A range scrolls forward and backward by its step, and takes a value.
     const accessibility::AndroidElement volume = element("volume");
     CHECK(volume.class_name == "android.widget.SeekBar");
     CHECK(volume.text == "Volume");
@@ -177,7 +171,6 @@ TEST_CASE("TalkBack's actions run on the controls they name") {
     make_settings(s);
     const accessibility::Snapshot sent = accessibility::snapshot(s.world(), "Settings");
 
-    // The Java side gets every view once, with its fields by name.
     const json::Value all = accessibility::android_changes({}, sent);
     CHECK(all.find("set")->size() == sent.nodes.size());
     const auto& items = all.find("set")->as_array();
@@ -191,18 +184,13 @@ TEST_CASE("TalkBack's actions run on the controls they name") {
     CHECK(accessibility::android_changes(sent, sent) == json::Value(json::Object{}));
 
     const std::string queued =
-        std::string("[") +
-        // Forward on a range steps it; a progress sets it; a text sets a field.
-        "{\"node\": \"" + s.text_id("volume") + "\", \"action\": \"scroll_forward\"}, " +
-        "{\"node\": \"" + s.text_id("name") + "\", \"action\": \"set_text\", \"text\": \"Ada\"}, " +
-        "{\"node\": \"" + s.text_id("news") + "\", \"action\": \"click\"}, " +
-        // Forward on a scroll view shows what is below.
-        "{\"node\": \"" + s.text_id("log") + "\", \"action\": \"scroll_forward\"}, " +
-        // Dropped: the window, an action the node doesn't take, a value of the wrong kind, a
-        // node the page never had.
-        "{\"node\": \"1\", \"action\": \"click\"}, " + "{\"node\": \"" + s.text_id("title") +
-        "\", \"action\": \"click\"}, " + "{\"node\": \"" + s.text_id("name") +
-        "\", \"action\": \"set_progress\", \"value\": 3}, " + "{\"node\": \"" +
+        std::string("[") + "{\"node\": \"" + s.text_id("volume") +
+        "\", \"action\": \"scroll_forward\"}, " + "{\"node\": \"" + s.text_id("name") +
+        "\", \"action\": \"set_text\", \"text\": \"Ada\"}, " + "{\"node\": \"" + s.text_id("news") +
+        "\", \"action\": \"click\"}, " + "{\"node\": \"" + s.text_id("log") +
+        "\", \"action\": \"scroll_forward\"}, " + "{\"node\": \"1\", \"action\": \"click\"}, " +
+        "{\"node\": \"" + s.text_id("title") + "\", \"action\": \"click\"}, " + "{\"node\": \"" +
+        s.text_id("name") + "\", \"action\": \"set_progress\", \"value\": 3}, " + "{\"node\": \"" +
         s.text_id("volume") + "\", \"action\": \"set_progress\"}, " +
         "{\"node\": \"99999999\", \"action\": \"click\"}]";
     const std::vector<accessibility::Request> requests =
@@ -270,7 +258,6 @@ TEST_CASE("Nodes become UIAccessibilityElements, and VoiceOver's gestures reques
     const accessibility::IosElement mute = element("mute");
     CHECK(mute.traits == Strings{"button", "toggle_button", "not_enabled"});
 
-    // A double tap clicks; swipes step a range; three fingers scroll the view holding the node.
     const auto request = [&](std::string_view control, std::string_view gesture) {
         return accessibility::ios_request(sent, s.id(control), gesture);
     };
@@ -309,13 +296,11 @@ TEST_CASE("Text crosses JNI as UTF-16 and comes back as the same UTF-8") {
     const std::string mixed = "caf\xC3\xA9 \xE2\x82\xAC \xF0\x9F\x98\x80!";
     CHECK(detail::utf16_to_utf8(detail::utf8_to_utf16(mixed)) == mixed);
 
-    // Bytes that are not UTF-8 and lone surrogates are replaced, never copied through.
     CHECK(detail::utf8_to_utf16("\xC0\x80") == std::u16string{char16_t{0xFFFD}, char16_t{0xFFFD}});
     CHECK(detail::utf8_to_utf16("\xED\xA0\x80").size() == 3);
     CHECK(detail::utf16_to_utf8(std::u16string{char16_t{0xD83D}, u'x'}) == "\xEF\xBF\xBD"
                                                                            "x");
 
-    // A request TalkBack queued with an emoji parses and reaches the control it names.
     Session s;
     make_settings(s);
     const accessibility::Snapshot sent = accessibility::snapshot(s.world(), "Settings");

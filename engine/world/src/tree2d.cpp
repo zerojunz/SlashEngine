@@ -21,7 +21,6 @@ float length(Vec2 v) {
     return std::sqrt(dot(v, v));
 }
 
-// Whether any Transform2D lists children.
 bool has_children(const World& world) {
     const auto view = world.ecs().view<const Transform2D>();
     return std::ranges::any_of(view, [&](entt::entity entity) {
@@ -29,9 +28,6 @@ bool has_children(const World& world) {
     });
 }
 
-// A parent's global transform, then its child's own. A parent that only turns, moves and scales
-// evenly adds its rotation and scale to the child's instead, which is the same transform with no
-// rounding in the angle.
 Transform2D compose(const Transform2D& parent, const Transform2D& local) {
     if (parent.skew == 0.0F && parent.scale.x == parent.scale.y && parent.scale.x > 0.0F) {
         const float s = parent.scale.x;
@@ -48,7 +44,7 @@ Transform2D compose(const Transform2D& parent, const Transform2D& local) {
     return parts(affine(parent) * affine(local));
 }
 
-} // namespace
+}
 
 Vec2 Affine2D::apply(Vec2 p) const {
     return {(x.x * p.x) + (y.x * p.y) + origin.x, (x.y * p.x) + (y.y * p.y) + origin.y};
@@ -95,7 +91,6 @@ Transform2D parts(const Affine2D& matrix) {
     const float x_length = length(matrix.x);
     const float y_length = length(matrix.y);
     out.scale = {x_length, sign * y_length};
-    // acos(d) - pi / 2, is -asin(d).
     if (x_length > 0.0F && y_length > 0.0F && sign != 0.0F) {
         const float d =
             std::clamp(dot(matrix.x, matrix.y) * sign / (x_length * y_length), -1.0F, 1.0F);
@@ -111,13 +106,9 @@ Tree2D::Tree2D(const World& world) : world_(&world) {
     }
     const std::vector<entt::entity> entities = made_order<Transform2D>(world);
     parents_ = link_parents<Transform2D>(world, entities);
-    // Draw keys: the root's place in the order entities were made, then the place in its tree. A
-    // top_level entity is an item of the canvas of its own, with the entities under it: it draws
-    // after the rest of the tree it is in, top-level items in tree order, and before the roots made
-    // after that tree's.
     struct Visit {
         entt::entity entity;
-        std::size_t item; // the place in the tree of its top-level item, or 0 for the root's
+        std::size_t item;
     };
     std::vector<Visit> stack;
     std::vector<Visit> visits;
@@ -204,8 +195,6 @@ void Tree2D::set_global_rotation(World& world, entt::entity entity, float rotati
 
 namespace {
 
-// What CanvasLayers' children get wrong: an entity there has no other parent and one layer, and
-// layers don't hold each other. parents are the Transform2D children's.
 void check_layers(const World& world, const std::unordered_map<entt::entity, entt::entity>& parents,
                   std::vector<TreeProblem>& problems) {
     const auto& ecs = world.ecs();
@@ -262,12 +251,10 @@ void check_layers(const World& world, const std::unordered_map<entt::entity, ent
     }
 }
 
-} // namespace
+}
 
 namespace {
 
-// What a tree of T's children gets wrong, T being Transform2D or Transform3D, named name: null,
-// the entity itself or one without a T, a second parent, or a cycle. Returns each child's parent.
 template <typename T>
 std::unordered_map<entt::entity, entt::entity>
 check_children(const World& world, const std::string& name, std::vector<TreeProblem>& problems) {
@@ -303,7 +290,6 @@ check_children(const World& world, const std::string& name, std::vector<TreeProb
             }
         }
     }
-    // Cycles: an entity found again going up from it, reported once for all its members.
     std::unordered_set<entt::entity> reported;
     for (const entt::entity entity : entities) {
         if (reported.contains(entity)) {
@@ -338,7 +324,7 @@ check_children(const World& world, const std::string& name, std::vector<TreeProb
     return parents;
 }
 
-} // namespace
+}
 
 std::vector<TreeProblem> check_tree(const World& world) {
     std::vector<TreeProblem> problems;
@@ -348,4 +334,4 @@ std::vector<TreeProblem> check_tree(const World& world) {
     return problems;
 }
 
-} // namespace slash::world
+}

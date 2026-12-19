@@ -8,14 +8,12 @@
 #include <memory>
 #include <string>
 
-// BoneSimulation3D and the binding half of SimulatedBone3D. The bodies and joints
-// are engine/physics3d's.
 namespace slash::scene3d {
 namespace {
 
 using detail::is_bone_parent_of;
 
-} // namespace
+}
 
 std::vector<PhysicalBone> physical_bones(const world::World& world, entt::entity entity,
                                          const Model* model) {
@@ -26,8 +24,6 @@ std::vector<PhysicalBone> physical_bones(const world::World& world, entt::entity
         return out;
     }
     const std::size_t nodes = model != nullptr ? model->nodes.size() : 0;
-    // PhysicalBone3D::update_bone_id and PhysicalBoneSimulator3D::bind_physical_bone_to_bone:
-    // the first physical bone to name a bone has it.
     std::vector<entt::entity> bound(nodes, entt::entity{entt::null});
     for (const entt::entity child : transform->children) {
         if (child == entt::null || !world.valid(child) ||
@@ -50,8 +46,6 @@ std::vector<PhysicalBone> physical_bones(const world::World& world, entt::entity
         return out;
     }
 
-    // physical_bones_start_simulation_on: the named bones and those under them, or every bone
-    // when it names none it can find.
     const auto* simulator = ecs.try_get<const world::BoneSimulation3D>(entity);
     std::vector<int> simulated;
     if (simulator != nullptr) {
@@ -65,7 +59,6 @@ std::vector<PhysicalBone> physical_bones(const world::World& world, entt::entity
         if (bone.bone < 0) {
             continue;
         }
-        // PhysicalBoneSimulator3D::_get_physical_bone_parent.
         for (int up = model->nodes[static_cast<std::size_t>(bone.bone)].parent; up >= 0;
              up = model->nodes[static_cast<std::size_t>(up)].parent) {
             if (bound[static_cast<std::size_t>(up)] != entt::null) {
@@ -100,7 +93,6 @@ std::vector<std::pair<entt::entity, entt::entity>> simulators(const world::World
         }
         out.emplace_back(entity, drawn);
     }
-    // In the order entities were made, the same in every session.
     std::ranges::sort(out, {}, [](const auto& entry) { return entt::to_entity(entry.first); });
     return out;
 }
@@ -127,7 +119,6 @@ world::PhysicalBoneLinks physical_bone_links(const world::World& world, const Mo
         }
         const auto& simulator = ecs.get<const world::BoneSimulation3D>(entity);
         for (const PhysicalBone& bone : physical_bones(world, entity, model.get())) {
-            // PhysicalBone3D::_start_physics_simulation and _stop_physics_simulation.
             auto mode = world::PhysicalBoneMode::Off;
             if (bone.bone >= 0 && bone.simulating) {
                 mode = world::PhysicalBoneMode::Simulate;
@@ -150,7 +141,6 @@ void set_global_transform(world::World& world, const world::Tree3D& tree, entt::
     const world::Affine3D local = up == entt::null ? global : tree.global(up).inverse() * global;
     const NodePose pose = decompose(local);
     const Vec3 rotation = world::euler(world::rotation_basis(pose.rotation));
-    // Its scale stays: a body's shape is rebuilt when its scale changes.
     if (transform.position != pose.position) {
         transform.position = pose.position;
     }
@@ -170,4 +160,4 @@ void set_top_level(world::World& world, const world::Tree3D& tree, entt::entity 
     set_global_transform(world, tree, entity, global);
 }
 
-} // namespace slash::scene3d
+}

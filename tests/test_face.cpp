@@ -1,5 +1,3 @@
-// Faces: .face.json recipes (controls, carves, blends, styles), the sculpted head both
-// dimensions draw, and characters wearing them in 3D and 2D.
 #include "slash/core/json.hpp"
 #include "slash/scene3d/character.hpp"
 #include "slash/scene3d/model.hpp"
@@ -79,7 +77,7 @@ std::size_t count_area(const world::SculptedHead& head, world::FaceArea area) {
     return static_cast<std::size_t>(std::ranges::count(head.areas, area));
 }
 
-} // namespace
+}
 
 TEST_CASE("face: files are checked, with the closest control's name for a misspelled one") {
     CHECK(
@@ -111,14 +109,12 @@ TEST_CASE("face: a face extends another, blends presets and is set inline in a c
     CHECK(child.eye_size == doctest::Approx(1.2));
     CHECK(child.control("nose.length") == doctest::Approx(0.4));
     CHECK(child.control("jaw.width") == doctest::Approx(0.5));
-    // Presets mix by weight under the face's own controls.
     const world::CharacterFace blended = face_of(R"({"format": 1, "controls": {"jaw.width": 0.1},
         "blend": [{"face": "wide.face.json", "weight": 0.75},
                   {"face": "narrow.face.json", "weight": 0.25}]})",
                                                  files);
     CHECK(blended.control("jaw.width") == doctest::Approx(0.1 + 0.75 - 0.25));
     CHECK(blended.control("eyes.spacing") == doctest::Approx(0.45));
-    // Weights summing over 1 are divided by their sum.
     const world::CharacterFace heavy = face_of(R"({"format": 1,
         "blend": [{"face": "wide.face.json", "weight": 1}, {"face": "narrow.face.json", "weight": 1}]})",
                                                files);
@@ -132,7 +128,6 @@ TEST_CASE("face: a face extends another, blends presets and is set inline in a c
     CHECK_FALSE(
         world::parse_face(parse(R"({"format": 1, "extends": "none.face.json"})"), reader(files))
             .ok());
-    // A character's face names a file with from and changes it.
     auto recipe = world::parse_character(
         parse(R"({"format": 1, "face": {"from": "base.face.json", "beard": "short",
                   "controls": {"chin.cleft": 1}}})"),
@@ -153,7 +148,6 @@ TEST_CASE("face: a face extends another, blends presets and is set inline in a c
 TEST_CASE("face: a sculpted head is closed, faces out and has lips, brows, eyes and a mouth") {
     const world::CharacterFace face;
     const world::SculptedHead head = world::sculpt_head(face, kHead);
-    // The grid, then the lower lip's copies of the seam's corners, at the upper lip's places.
     const std::size_t grid = (head.rings + 1) * (head.segments + 1);
     REQUIRE(head.positions.size() > grid);
     REQUIRE(head.seam.size() == head.positions.size());
@@ -169,7 +163,6 @@ TEST_CASE("face: a sculpted head is closed, faces out and has lips, brows, eyes 
     }
     CHECK(head.areas.size() * 3 == head.indices.size());
     CHECK(head.bearded.size() == head.areas.size());
-    // Front faces turn clockwise seen from outside, so (c - a) x (b - a) points out.
     std::size_t outward = 0;
     std::size_t counted = 0;
     for (std::size_t t = 0; t < head.areas.size(); ++t) {
@@ -193,7 +186,6 @@ TEST_CASE("face: a sculpted head is closed, faces out and has lips, brows, eyes 
     CHECK(count_area(head, world::FaceArea::Brows) > 20);
     CHECK(count_area(head, world::FaceArea::Mouth) > 4);
     CHECK(count_area(head, world::FaceArea::Hidden) > 4);
-    // The lids wrap the eyeballs: no skin but what hides behind them is inside one.
     for (std::size_t v = 0; v < head.positions.size(); ++v) {
         for (const Vec3 eye : {head.eyes.left, head.eyes.right}) {
             const real_t inside = length(head.positions[v] - eye) / head.eyes.radius;
@@ -202,7 +194,6 @@ TEST_CASE("face: a sculpted head is closed, faces out and has lips, brows, eyes 
             }
         }
     }
-    // The nose stands out of the face, the eyes are set either side and the mouth below them.
     const Vec3 tip = landmark(head, "nose_tip");
     CHECK(tip.z > landmark(head, "cheek_left").z + 0.015F);
     CHECK(tip.z > landmark(head, "upper_lip").z);
@@ -212,7 +203,6 @@ TEST_CASE("face: a sculpted head is closed, faces out and has lips, brows, eyes 
     CHECK(head.mouth < head.eyes.left.y - 0.04F);
     CHECK(landmark(head, "chin").y < head.mouth);
     CHECK(head.landmarks.size() == world::face_landmark_names().size());
-    // The same face sculpts the same head, to the bit.
     const world::SculptedHead again = world::sculpt_head(face, kHead);
     CHECK(again.positions == head.positions);
     CHECK(again.normals == head.normals);
@@ -249,7 +239,6 @@ TEST_CASE("face: controls move what they name, and carves dent the skin") {
     const world::SculptedHead bumped = with(R"({"format": 1, "carves": [
         {"kind": "ridge", "at": "forehead", "length": 0.3, "radius": 0.06, "depth": 1}]})");
     CHECK(landmark(bumped, "forehead").z > landmark(plain, "forehead").z + 0.002F);
-    // Asymmetry moves the sides apart, as the seed picks.
     const world::SculptedHead uneven = with(R"({"format": 1, "asymmetry": 1, "seed": 7})");
     CHECK(uneven.eyes.left.y != doctest::Approx(uneven.eyes.right.y));
     const world::SculptedHead other = with(R"({"format": 1, "asymmetry": 1, "seed": 8})");
@@ -267,7 +256,6 @@ TEST_CASE("face: styles sculpt from fine detail to a few flat faces") {
     CHECK(landmark(toon, "nose_tip").z < landmark(realistic, "nose_tip").z);
     CHECK(low.flat);
     CHECK(low.indices.size() < 2000);
-    // Flat: every triangle's corners are its own and face its way.
     CHECK(low.positions.size() == low.indices.size());
     CHECK(low.normals[0] == low.normals[1]);
     CHECK(low.normals[1] == low.normals[2]);
@@ -287,7 +275,6 @@ TEST_CASE("face: a character's head is its sculpt, its eyes on its eye bones") {
     for (const scene3d::ModelMaterial& material : model.value().materials) {
         materials.insert(material.name);
     }
-    // The face's skin maps color its skin and lips on a material of their own.
     for (const std::string_view name : {"face", "brows", "mouth", "hair", "eyes", "teeth"}) {
         CHECK_MESSAGE(materials.contains(std::string(name)), name);
     }
@@ -300,7 +287,6 @@ TEST_CASE("face: a character's head is its sculpt, its eyes on its eye bones") {
             CHECK(rests[i].origin.y == doctest::Approx(eyes.left.y).epsilon(0.001));
         }
     }
-    // Its spacing widens the eyes from a plain face's.
     const world::FaceEyes plain =
         world::face_eyes(world::CharacterFace{}, world::character_head(m));
     CHECK(eyes.left.x > plain.left.x);
@@ -312,7 +298,6 @@ TEST_CASE("face: 2D faces are the sculpt's profile, the chin on the jaw") {
     REQUIRE(plain.points.size() > 60);
     REQUIRE(plain.mouth_index > 0);
     REQUIRE(plain.mouth_index < plain.front_count);
-    // The nose is the face's furthest point forward.
     std::size_t front = 0;
     for (std::size_t i = 0; i < plain.front_count; ++i) {
         if (plain.points[i].x > plain.points[front].x) {
@@ -328,7 +313,6 @@ TEST_CASE("face: 2D faces are the sculpt's profile, the chin on the jaw") {
         reach = std::max(reach, point.x);
     }
     CHECK(reach > plain.points[front].x);
-    // The cut-out's head is that outline, the chin a part of the jaw that turns.
     auto recipe = world::parse_character(
         parse(R"({"format": 1, "face": {"controls": {"chin.protrusion": 1}}})"), nullptr);
     REQUIRE(recipe.ok());
@@ -369,7 +353,6 @@ TEST_CASE("face: ARKit's 52 expressions move the sculpt where each says") {
             REQUIRE(std::isfinite(offset.x + offset.y + offset.z));
             most = std::max(most, length(offset));
         }
-        // Each moves something but nothing far (the skin stays on the head).
         if (names[e] == "tongueOut") {
             CHECK(most == 0.0F);
         } else {
@@ -377,7 +360,6 @@ TEST_CASE("face: ARKit's 52 expressions move the sculpt where each says") {
             CHECK_MESSAGE(most < 0.04F, names[e]);
         }
     }
-    // The vertex an expression moves most, where it is and how it moves.
     const auto most_moved = [&](std::string_view name) {
         const std::vector<Vec3>& offsets = shape(name);
         std::size_t best = 0;
@@ -389,7 +371,7 @@ TEST_CASE("face: ARKit's 52 expressions move the sculpt where each says") {
         return std::pair{head.positions[best], offsets[best]};
     };
     const auto [lid, blink] = most_moved("eyeBlinkLeft");
-    CHECK(lid.x > 0.0F); // the face's own left
+    CHECK(lid.x > 0.0F);
     CHECK(blink.y < 0.0F);
     CHECK(lid.y > head.eyes.left.y);
     const auto [right_lid, right_blink] = most_moved("eyeBlinkRight");
@@ -410,7 +392,6 @@ TEST_CASE("face: ARKit's 52 expressions move the sculpt where each says") {
     const auto [lips, pucker] = most_moved("mouthPucker");
     CHECK(std::abs(lips.y - head.mouth) < 0.03F);
     CHECK(pucker.z > 0.0F);
-    // The jaw's own: what moves with it wholly turns down and back as it opens.
     const Vec3 tooth{0.0F, head.mouth - 0.01F, 0.08F};
     const Vec3 turned =
         world::face_jaw_offset(face, kHead, *world::face_expression_index("jawOpen"), tooth);
@@ -459,8 +440,6 @@ TEST_CASE("face: characters carry the expressions as blend shapes, in 3D and in 
     for (const std::string_view name : {"face", "brows", "hair", "teeth", "tongue"}) {
         CHECK_MESSAGE(shaped.contains(std::string(name)), name);
     }
-    // In 2D, a blink shuts the near eye and a smile moves the outline; the jaw's turn is left to
-    // its bone.
     const world::FaceProfile plain = world::face_profile(world::CharacterFace{}, kHead);
     std::vector<float> weights(52, 0.0F);
     weights[*world::face_expression_index("eyeBlinkLeft")] = 1.0F;
@@ -484,10 +463,10 @@ TEST_CASE("face: the jaw parts the lips at their seam") {
     for (std::size_t v = 0; v < head.positions.size(); ++v) {
         if (head.seam[v] == 1) {
             ++upper;
-            CHECK(open[v].y > -0.002F); // the upper lip stays
+            CHECK(open[v].y > -0.002F);
         } else if (head.seam[v] == 2) {
             ++lower;
-            CHECK(open[v].y < -0.005F); // the lower lip goes down with the jaw
+            CHECK(open[v].y < -0.005F);
         }
     }
     CHECK(upper > 4);
@@ -504,7 +483,6 @@ TEST_CASE("face: skin maps carry the style's detail, and are empty for a plain t
     CHECK(realistic.albedo.size() == 256U * 128U * 4U);
     CHECK(realistic.normal.size() == realistic.albedo.size());
     CHECK(realistic.roughness.size() == realistic.albedo.size());
-    // Pores make relief; the lips are their own color.
     CHECK(std::ranges::any_of(realistic.normal, [](std::uint8_t b) { return b < 120; }));
     CHECK(world::face_skin_maps(face_of(R"({"format": 1, "style": "toon"})"), head, skin).width ==
           0);
@@ -525,7 +503,6 @@ TEST_CASE("face: marks color their side of the face, and mirror to the other") {
             kHead, skin);
         const world::FaceSkinMaps maps = world::face_skin_maps(face_of(text), kHead, skin);
         REQUIRE(maps.width == plain.width);
-        // Which halves (columns left and right of the face's middle) the mark changed.
         std::pair<bool, bool> sides{false, false};
         for (std::size_t i = 0; i < maps.albedo.size(); i += 4) {
             if (maps.albedo[i] != plain.albedo[i] || maps.albedo[i + 1] != plain.albedo[i + 1]) {
@@ -535,7 +512,6 @@ TEST_CASE("face: marks color their side of the face, and mirror to the other") {
         }
         return sides;
     };
-    // The face's left is +x, toward the maps' right half.
     const std::pair<bool, bool> left{true, false};
     const std::pair<bool, bool> right{false, true};
     const std::pair<bool, bool> both{true, true};
@@ -580,14 +556,12 @@ TEST_CASE("face: 2D cut-outs show the marks on their profile's side") {
     REQUIRE_FALSE(chin.empty());
     CHECK(chin.front().on_jaw);
     CHECK_FALSE(shapes(R"({"kind": "mole", "at": "forehead"})").front().on_jaw);
-    // In front of the head's center, where the profile's face is.
     for (const world::FaceMarkShape& shape : shapes(R"({"kind": "tattoo", "at": "cheek_left",
                                                         "pattern": "star"})")) {
         for (const Vec2 p : shape.points) {
             CHECK(p.x > 0.0F);
         }
     }
-    // A character's cut-out draws them over its head and jaw.
     auto recipe = world::parse_character(
         parse(R"({"format": 1, "face": {"marks": [{"kind": "mole", "at": "cheek_left"},
             {"kind": "scar", "at": "chin"}]}})"),

@@ -1,12 +1,6 @@
-// What the 3D particle shaders share: the particle, as slash::render::Particle3D lays it out,
-// particles.hlsl's flags and bindings, and the vector and transform helpers of
-// src/particles3d.cpp.
 
 #include "particles.hlsl"
 
-// One particle (128 bytes): its transform's axes, each scaled, and its origin, their w 0; the
-// velocity its forces built up and its flags; its color; the custom data (angle, age, frame,
-// lifetime) and spare words.
 struct Particle3D {
     float4 x;
     float4 y;
@@ -19,7 +13,6 @@ struct Particle3D {
     float4 userdata;
 };
 
-// An affine transform: its axes and its origin.
 struct Affine {
     float3 x;
     float3 y;
@@ -31,7 +24,6 @@ float length_of(float3 v) {
     return sqrt(dot(v, v));
 }
 
-// v at length 1, or zero for zero, as the CPU twin's normalize.
 float3 unit(float3 v) {
     float l = length_of(v);
     return l > 0.0 ? v / l : float3(0.0, 0.0, 0.0);

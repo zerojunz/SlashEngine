@@ -12,8 +12,6 @@ float4 vs_main(uint id : SV_VertexID) : SV_Position {
     return float4(corner * 2.0 - 1.0, 0.0, 1.0);
 }
 
-// The pass's source (the subsurface pass's diffuse light, or the blur across), the frame's depth,
-// and for the pass down the subsurface pass's diffuse light, whose change it gives.
 Texture2D<float4> source_buffer : register(t0, space2);
 Texture2D<float4> depth_buffer : register(t1, space2);
 Texture2D<float4> diffuse_buffer : register(t2, space2);
@@ -22,15 +20,11 @@ SamplerState depth_sampler : register(s1, space2);
 SamplerState diffuse_sampler : register(s2, space2);
 
 cbuffer Subsurface : register(b0, space3) {
-    // The frame's width and height, 1 for the pass down, 1 for an orthogonal camera.
     uint4 size;
-    // The unit size, the scale, the depth scale, the kernel's samples (6, 9 or 13).
     float4 params;
-    // The projection's depth rows, from which a depth is made linear: its m10, m11, m14 and m15.
     float4 projection;
 };
 
-// Each sample's weight and offset, from the center out, for 11, 17 and 25 samples across.
 static const float2 kKernel11[6] = {float2(0.560479, 0.0),  float2(0.0771802, 0.08),
                                     float2(0.0821904, 0.32), float2(0.03639, 0.72),
                                     float2(0.0192831, 1.28), float2(0.00471691, 2.0)};
@@ -63,7 +57,6 @@ static const float3 kSkin25[13] = {
     float3(0.00500364, 0.00020094, 5.28848e-005), float3(0.00333804, 7.85443e-005, 1.2945e-005),
     float3(0.000973794, 1.11862e-005, 9.43437e-007)};
 
-// Sample i's offset, and its weight for skin or not.
 float kernel_offset(uint samples, uint i) {
     return samples == 13u ? kKernel25[i].y : (samples == 9u ? kKernel17[i].y : kKernel11[i].y);
 }
@@ -79,8 +72,6 @@ float4 load_source(int2 texel) {
     return source_buffer.Load(int3(clamp(texel, int2(0, 0), int2(size.xy) - int2(1, 1)), 0));
 }
 
-// The source filtered linearly at uv, clamped to its edges, as a linear sampler with repeat
-// disabled reads it.
 float4 source_linear(float2 uv) {
     float2 position = uv * float2(size.xy) - 0.5;
     float2 base = floor(position);
@@ -91,7 +82,6 @@ float4 source_linear(float2 uv) {
     return lerp(top, bottom, f.y);
 }
 
-// The samples one way from the pixel, until one has no strength.
 void filter(inout float3 color, inout float3 divisor, float2 uv, float2 step, bool skin) {
     uint samples = (uint)params.w;
     [loop] for (uint i = 1u; i < samples; ++i) {
@@ -112,7 +102,6 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     float strength = abs(base.a);
     if (strength > 0.0) {
         float2 dir = size.z != 0u ? float2(0.0, 1.0) : float2(1.0, 0.0);
-        // The pixel's linear depth, from the reversed depth buffer.
         float depth = depth_buffer.Load(int3(pixel, 0)).r;
         float view_z = (depth * projection.w - projection.z) / (projection.x - depth * projection.y);
         float depth_scale = size.w != 0u ? params.x : params.x / -view_z;
@@ -128,7 +117,6 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     if (size.z == 0u) {
         return base;
     }
-    // Down: the change to the pixel's diffuse light, added to the frame.
     float3 diffuse = diffuse_buffer.Load(int3(pixel, 0)).rgb;
     return float4(strength > 0.0 ? base.rgb - diffuse : (float3)0.0, 0.0);
 }

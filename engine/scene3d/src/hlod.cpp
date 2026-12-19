@@ -33,8 +33,6 @@ Vec3 vec(const std::array<float, 3>& v) {
 
 using detail::to_floats;
 
-// The triangles a surface goes in with: the finest of its LODs with at most detail times its
-// own, else its coarsest.
 const std::vector<std::uint32_t>& pick_indices(const ModelSurface& surface, float detail) {
     const std::size_t triangles = surface.indices.size() / 3;
     const auto most = static_cast<std::size_t>(
@@ -50,12 +48,10 @@ const std::vector<std::uint32_t>& pick_indices(const ModelSurface& surface, floa
     return surface.lods.back().indices;
 }
 
-// Merges models' images and materials, each once.
 class Materials {
 public:
     explicit Materials(Model& into) : into_(into) {}
 
-    // The merged index of a source's material, or -1 for the default one.
     int add(const Model& model, int material) {
         if (material < 0 || static_cast<std::size_t>(material) >= model.materials.size()) {
             return -1;
@@ -86,7 +82,6 @@ private:
             return -1;
         }
         const ModelImage& source = model.images[static_cast<std::size_t>(image)];
-        // A file once for every model; an image inside a model once for that model.
         const std::pair<const Model*, std::string> key{source.path.empty() ? &model : nullptr,
                                                        source.path.empty() ? std::to_string(image)
                                                                            : source.path};
@@ -103,7 +98,7 @@ private:
     std::map<std::pair<const Model*, std::string>, int> images_;
 };
 
-} // namespace
+}
 
 Result<Hlod> build_hlod(std::span<const HlodSource> sources, float detail) {
     if (std::isnan(detail) || detail < 0.0F || detail > 1.0F) {
@@ -111,9 +106,7 @@ Result<Hlod> build_hlod(std::span<const HlodSource> sources, float detail) {
     }
     Hlod hlod;
     Materials materials(hlod.model);
-    // The merged surfaces by material, in world space for now.
     std::map<int, ModelSurface> surfaces;
-    // Their corners' positions in the world, which floats would round far from the origin.
     std::map<int, std::vector<Vec3>> positions;
     constexpr real_t kHuge = std::numeric_limits<real_t>::max();
     Bounds box{{kHuge, kHuge, kHuge}, {-kHuge, -kHuge, -kHuge}};
@@ -128,11 +121,8 @@ Result<Hlod> build_hlod(std::span<const HlodSource> sources, float detail) {
             }
             const world::Affine3D place = source.place * part.transform;
             const bool mirrored = dot(cross(place.x, place.y), place.z) < 0;
-            // Normals turn by the inverse transpose of the basis.
             const world::Affine3D inverse = place.inverse();
             for (const ModelSurface& surface : model.meshes[part.mesh].surfaces) {
-                // The bounds hold the full surface, not the coarse one: a simplified surface's
-                // corners shift with rounding, and the group is as big as its finest look.
                 for (const render::Vertex3D& vertex : surface.vertices) {
                     const Vec3 position = place.apply(vec(vertex.position));
                     box.min = {std::min(box.min.x, position.x), std::min(box.min.y, position.y),
@@ -208,4 +198,4 @@ Result<Hlod> build_hlod(std::span<const HlodSource> sources, float detail) {
     return hlod;
 }
 
-} // namespace slash::scene3d
+}

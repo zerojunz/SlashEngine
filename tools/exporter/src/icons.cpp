@@ -18,30 +18,26 @@ namespace fs = std::filesystem;
 
 constexpr std::size_t kChannels = 4;
 
-// The .icns images: PNG ones from the largest, then 32 and 16 pixel ones of run-length encoded RGB
-// with an 8-bit alpha mask, which Finder's smallest views read.
 struct IcnsImage {
     std::string_view type;
     std::string_view mask;
     std::uint32_t size;
 };
 constexpr std::array<IcnsImage, 10> kIcnsImages{{
-    {"ic10", "", 1024}, // 1024x1024, and 512x512@2x
+    {"ic10", "", 1024},
     {"ic09", "", 512},
-    {"ic14", "", 512}, // 256x256@2x
+    {"ic14", "", 512},
     {"ic08", "", 256},
-    {"ic13", "", 256}, // 128x128@2x
+    {"ic13", "", 256},
     {"ic07", "", 128},
-    {"ic12", "", 64}, // 32x32@2x
-    {"ic11", "", 32}, // 16x16@2x
+    {"ic12", "", 64},
+    {"ic11", "", 32},
     {"il32", "l8mk", 32},
     {"is32", "s8mk", 16},
 }};
 
-// The .ico images.
 constexpr std::array<std::uint32_t, 6> kIcoSizes{16, 32, 48, 64, 128, 256};
 
-// Android's densities and an adaptive icon layer's pixels at each: 108 dp.
 struct Density {
     std::string_view name;
     std::uint32_t layer;
@@ -73,7 +69,6 @@ void put_le32(std::string& out, std::uint32_t value) {
     put_le16(out, value >> 16U);
 }
 
-// Resizes the icon once for each size asked for.
 class Sizes {
 public:
     explicit Sizes(const render::Image& icon) : icon_(icon) {}
@@ -91,8 +86,6 @@ private:
     std::map<std::uint32_t, render::Image> images_;
 };
 
-// Apple's run-length encoding of one channel: a byte under 0x80 is followed by that many plus
-// one bytes to copy; one from 0x80 by a byte to repeat that many minus 0x80 plus three times.
 void pack_bits(const std::vector<std::uint8_t>& bytes, std::string& out) {
     constexpr std::size_t kLongestRun = 130;
     constexpr std::size_t kLongestCopy = 128;
@@ -111,7 +104,6 @@ void pack_bits(const std::vector<std::uint8_t>& bytes, std::string& out) {
         }
         const std::size_t start = i;
         std::size_t length = 0;
-        // Copied bytes stop where a run of three starts.
         const auto run_starts = [&](std::size_t at) {
             return at + 2 < count && bytes[at] == bytes[at + 1] && bytes[at] == bytes[at + 2];
         };
@@ -151,7 +143,6 @@ std::string hex(Rgb color) {
     return out;
 }
 
-// The icon drawn over a clear square of side pixels, size pixels on a side, in its middle.
 render::Image centered(const render::Image& icon, std::uint32_t side, std::uint32_t size) {
     render::Image out{.width = side, .height = side, .pixels = {}};
     out.pixels.assign(static_cast<std::size_t>(side) * side * kChannels, 0);
@@ -193,7 +184,7 @@ Result<render::Image> read_icon(const fs::path& project_dir, const std::string& 
     return icon;
 }
 
-} // namespace
+}
 
 std::optional<Rgb> parse_color(std::string_view text) {
     constexpr std::size_t kLength = 7;
@@ -246,7 +237,6 @@ render::Image macos_icon(const render::Image& icon) {
     if (!opaque) {
         return render::resize_image(icon, kSide, kSide);
     }
-    // Apple's grid for macOS 11 icons: the shape is 824 pixels of 1024, its corners rounded 185.
     constexpr std::uint32_t kShape = 824;
     constexpr double kRadius = 185.0;
     render::Image out = centered(icon, kSide, kShape);
@@ -283,7 +273,6 @@ Result<std::string> encode_icns(const render::Image& icon) {
             add_icns_image(images, entry.type, png);
             continue;
         }
-        // Each channel packed in turn, then the alpha as it is.
         std::string packed;
         std::string mask;
         const std::size_t pixels = static_cast<std::size_t>(entry.size) * entry.size;
@@ -319,18 +308,17 @@ Result<std::string> encode_ico(const render::Image& icon) {
     constexpr std::uint32_t kHeader = 6;
     constexpr std::uint32_t kEntry = 16;
     std::string out;
-    put_le16(out, 0); // reserved
-    put_le16(out, 1); // an icon, not a cursor
+    put_le16(out, 0);
+    put_le16(out, 1);
     put_le16(out, static_cast<std::uint32_t>(pngs.size()));
     auto offset = static_cast<std::uint32_t>(kHeader + (kEntry * pngs.size()));
     for (std::size_t i = 0; i < pngs.size(); ++i) {
-        // 256 is written 0.
         out.push_back(static_cast<char>(kIcoSizes[i] & 0xffU));
         out.push_back(static_cast<char>(kIcoSizes[i] & 0xffU));
-        out.push_back(0);  // colors in a palette: none
-        out.push_back(0);  // reserved
-        put_le16(out, 1);  // color planes
-        put_le16(out, 32); // bits per pixel
+        out.push_back(0);
+        out.push_back(0);
+        put_le16(out, 1);
+        put_le16(out, 32);
         put_le32(out, static_cast<std::uint32_t>(pngs[i].size()));
         put_le32(out, offset);
         offset += static_cast<std::uint32_t>(pngs[i].size());
@@ -369,7 +357,6 @@ Result<std::vector<IconFile>> platform_icons(std::string_view platform,
             flatten_icon(render::resize_image(settings.icon, kAppleTouchSize, kAppleTouchSize),
                          settings.opaque_background));
     } else if (platform == "android") {
-        // An adaptive icon: launchers mask and move its two layers.
         const bool background_image = settings.android_background_image.has_value();
         files.push_back(
             {"res/mipmap-anydpi-v26/icon.xml",
@@ -404,7 +391,6 @@ Result<std::vector<IconFile>> platform_icons(std::string_view platform,
                                  hex(settings.android_background) + "</color>\n</resources>\n"});
         }
     } else if (platform == "ios") {
-        // One 1024-pixel image, which actool makes every size from (Xcode's "single size").
         constexpr std::string_view kInfo = R"("info": {"author": "xcode", "version": 1})";
         files.push_back({"Assets.xcassets/Contents.json", "{" + std::string(kInfo) + "}\n"});
         files.push_back({"Assets.xcassets/AppIcon.appiconset/Contents.json",
@@ -480,4 +466,4 @@ Result<PresetIcons> preset_icons(const fs::path& project_dir, const runtime::Pro
     return out;
 }
 
-} // namespace slash::exporter
+}

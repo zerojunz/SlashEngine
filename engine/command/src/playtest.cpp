@@ -30,20 +30,13 @@
 #include <utility>
 #include <vector>
 
-// playtest.run: many headless copies of the game at once. Each is a session of its own, started
-// from the same world with a combination of tuning values set, played by a scripted bot that
-// presses input actions, and stopped by the first end condition it meets; the runs are summed up
-// per combination.
 namespace slash::command {
 namespace {
 
 constexpr std::int64_t kDefaultTicks = 600;
 constexpr double kDefaultTickSeconds = 1.0 / 60.0;
-// The most runs one call makes: every combination of the values, times runs of each.
 constexpr std::size_t kMaxRuns = 256;
-// The most runs alive at once, well within the 128 worlds Box2D holds.
 constexpr std::size_t kMaxWorldsAtOnce = 32;
-// What the summary calls runs that met no end condition before their ticks ran out.
 constexpr std::string_view kTimeout = "timeout";
 constexpr std::string_view kPrefabSuffix = ".prefab.json";
 
@@ -57,7 +50,6 @@ double number(const json::Value& params, std::string_view key, double fallback) 
     return value != nullptr ? value->as_double() : fallback;
 }
 
-// An error about part of the params, moved under where that part is in playtest.run's.
 Reply nested(Reply reply, std::string_view at) {
     json::Value* path = reply.data.find("path");
     const std::string inner = path != nullptr && path->is_string() ? path->as_string() : "";
@@ -67,7 +59,6 @@ Reply nested(Reply reply, std::string_view at) {
     return param_error(reply.code, std::string(at) + inner, reply.message);
 }
 
-// A whole number as an integer, so summaries read 600 rather than 600.0.
 json::Value number_value(double value) {
     constexpr double kWhole = 1.0e15;
     if (value == std::trunc(value) && std::abs(value) < kWhole) {
@@ -76,13 +67,11 @@ json::Value number_value(double value) {
     return value;
 }
 
-// Means to three decimals: enough to compare values, few tokens.
 json::Value mean_value(double sum, std::size_t count) {
     constexpr double kScale = 1000.0;
     return number_value(std::round(sum / static_cast<double>(count) * kScale) / kScale);
 }
 
-// {"min", "mean", "max"} of some numbers, at least one.
 json::Value spread(const std::vector<double>& values) {
     double sum = 0.0;
     for (const double value : values) {
@@ -95,17 +84,10 @@ json::Value spread(const std::vector<double>& values) {
     return out;
 }
 
-// ---- Fields to set and read ----
-
-// Where a vary or measure key leads: an entity's field ("player/Player/jump_speed"), part of one
-// ("player/Transform2D/position/y"), the field on every entity with the component
-// ("*/Enemy/speed"), the field in a prefab file and so its instances
-// ("prefabs/bat.prefab.json/Enemy/speed"), or for measure, how many entities have a component
-// ("*/Coin").
 struct Target {
     std::string entity;
-    animation::Target field;                       // its component is null when counting
-    const world::ComponentType* counted = nullptr; // the component "*/<Component>" counts
+    animation::Target field;
+    const world::ComponentType* counted = nullptr;
 
     [[nodiscard]] bool every() const { return entity == "*"; }
     [[nodiscard]] bool prefab() const { return entity.ends_with(kPrefabSuffix); }
@@ -119,7 +101,6 @@ Result<Target> parse_target(std::string_view key, const world::ComponentRegistry
         segments.push_back(key.substr(start, end - start));
         start = end + 1;
     }
-    // Entity IDs may hold "/", so the component is the first segment after one that names one.
     std::size_t at = 1;
     while (at < segments.size() && components.find(segments[at]) == nullptr) {
         ++at;
@@ -163,7 +144,6 @@ Result<Target> parse_target(std::string_view key, const world::ComponentRegistry
     return target;
 }
 
-// The part of an entity's field a target names, or nullopt if the entity lacks it.
 std::optional<json::Value> read_field(const world::World& world, entt::entity entity,
                                       const animation::Target& field) {
     if (entity == entt::null || !field.component->has(world, entity)) {
@@ -200,8 +180,6 @@ std::optional<json::Value> read(const world::World& world, const Target& target)
     return read_field(world, world.find(target.entity), target.field);
 }
 
-// Sets a target's part in a prefab file's components, starting from the field's default when
-// the file leaves the field out.
 void set_in_prefab(json::Value& components, const animation::Target& field, json::Value value) {
     json::Value& fields = components[field.component->name()];
     json::Value* node = &fields[field.field];
@@ -226,10 +204,6 @@ void set_in_prefab(json::Value& components, const animation::Target& field, json
     *node = std::move(value);
 }
 
-// ---- Conditions and bots ----
-
-// Entities to look for, as run.until's: met when any entity matches, or with "until": "none"
-// when none does.
 struct Condition {
     detail::Selection selection;
     bool none = false;
@@ -255,19 +229,17 @@ std::optional<Reply> parse_condition(const world::ComponentRegistry& components,
     return std::nullopt;
 }
 
-// One line of a bot's script: when it presses an action, and for how long.
 struct Press {
     std::string action;
     std::int64_t from = 0;
     std::int64_t to = std::numeric_limits<std::int64_t>::max();
-    std::int64_t every = 0;        // presses every this many ticks from `from`; 0 if not
-    double chance = 0.0;           // presses at random with this chance each tick; 0 if not
-    std::optional<Condition> when; // presses while this holds
-    std::int64_t hold = 0;         // ticks each press lasts; 0 for until `to`
+    std::int64_t every = 0;
+    double chance = 0.0;
+    std::optional<Condition> when;
+    std::int64_t hold = 0;
     float strength = 1.0F;
 };
 
-// A bot playing one run: before each tick, presses and releases its script's actions.
 class Bot {
 public:
     Bot(const std::vector<Press>& script, std::uint64_t seed)
@@ -302,8 +274,6 @@ public:
     }
 
 private:
-    // Whether a press starts this tick: every trigger the line gives holds, and a line with
-    // none presses once, at `from`.
     [[nodiscard]] bool starts(const Press& press, std::size_t line, const world::World& world,
                               std::int64_t tick) const {
         if (press.every == 0 && press.chance == 0.0 && !press.when) {
@@ -314,8 +284,6 @@ private:
                (!press.when || press.when->holds(world));
     }
 
-    // A number in [0, 1) from the run's seed, the line and the tick, the same on every machine:
-    // splitmix64's mix of the three.
     [[nodiscard]] double random(std::size_t line, std::int64_t tick) const {
         constexpr std::uint64_t kGolden = 0x9E3779B97F4A7C15ULL;
         constexpr std::uint64_t kMix1 = 0xBF58476D1CE4E5B9ULL;
@@ -331,21 +299,19 @@ private:
 
     const std::vector<Press>* script_;
     std::uint64_t seed_;
-    std::vector<std::int64_t> left_; // ticks each line's press still lasts
+    std::vector<std::int64_t> left_;
     std::map<std::string_view, float> held_;
 };
-
-// ---- The plan ----
 
 struct Varied {
     std::string key;
     Target target;
     std::vector<json::Value> values;
-    std::vector<json::Value> fitted; // as the field takes them, such as 3 for 3.2 in an int
+    std::vector<json::Value> fitted;
 };
 
 struct Plan {
-    std::string scene; // the scene file runs open, or "" for the session's world
+    std::string scene;
     std::vector<Varied> vary;
     std::size_t combinations = 1;
     std::size_t runs = 1;
@@ -354,11 +320,10 @@ struct Plan {
     std::vector<std::pair<std::string, Condition>> ends;
     std::int64_t ticks = kDefaultTicks;
     double tick_seconds = kDefaultTickSeconds;
-    bool count_all = true; // every event gameplay code emits
+    bool count_all = true;
     std::vector<std::string> count;
     std::vector<std::pair<std::string, Target>> measure;
 
-    // Which of a key's values a combination takes: the first key's change slowest.
     [[nodiscard]] std::size_t choice(std::size_t combination, std::size_t key) const {
         std::size_t stride = 1;
         for (std::size_t later = key + 1; later < vary.size(); ++later) {
@@ -377,7 +342,6 @@ struct Plan {
 
 std::optional<Reply> parse_vary(Session& host, const json::Value& vary, Plan& plan) {
     const world::ComponentRegistry& components = host.components();
-    // Values are tried on an entity of their own first, so a bad one fails before any run.
     world::World scratch(components);
     const entt::entity probe = scratch.create("probe").value();
     for (const auto& [key, values] : vary.as_object()) {
@@ -513,30 +477,24 @@ std::optional<Reply> parse_plan(Session& host, const json::Value& params, Plan& 
     return std::nullopt;
 }
 
-// ---- Runs ----
-
-// One copy of the game, in a session of its own, and what happened in it.
 struct Run {
     std::size_t combination = 0;
     std::uint64_t seed = 0;
-    // A pool with no threads: runs go in parallel, each stepping on one thread.
     std::unique_ptr<jobs::Pool> pool;
     std::unique_ptr<Session> session;
     std::int64_t ticks = 0;
-    std::string ended; // the end condition it met, or "" if its ticks ran out
+    std::string ended;
     std::map<std::string, std::int64_t, std::less<>> events;
     std::vector<std::optional<json::Value>> measured;
-    // Clips music started, from the players' clip_changed events.
     struct Clip {
         std::string player;
         std::string clip;
         std::string from;
-        std::int64_t tick = 0; // ticks into the run
+        std::int64_t tick = 0;
     };
     std::vector<Clip> music;
 };
 
-// Sets an entity target's value on its entity, or on every entity with its component.
 std::optional<Reply> set_on_entities(world::World& world, const Varied& varied,
                                      const json::Value& value) {
     const std::string at = "/vary/" + json::pointer_escape(varied.key);
@@ -576,7 +534,6 @@ std::optional<Reply> set_on_entities(world::World& world, const Varied& varied,
     return std::nullopt;
 }
 
-// Makes a run's session: the world it starts from, with its combination's values set.
 std::optional<Reply> set_up(Session& host, const Plan& plan, const Session::SavedWorld& saved,
                             Run& run) {
     run.pool = std::make_unique<jobs::Pool>(0);
@@ -586,8 +543,6 @@ std::optional<Reply> set_up(Session& host, const Plan& plan, const Session::Save
     world::World& world = session.world();
     world.set_pool(*run.pool);
 
-    // Prefab values go in as the prefab files are read, so instances made while the game runs
-    // have them too.
     using Overrides = std::vector<std::pair<const animation::Target*, json::Value>>;
     std::map<std::string, Overrides, std::less<>> prefabs;
     for (std::size_t k = 0; k < plan.vary.size(); ++k) {
@@ -607,7 +562,7 @@ std::optional<Reply> set_up(Session& host, const Plan& plan, const Session::Save
                 }
                 auto doc = json::parse(text.value());
                 if (!doc || !doc.value().is_object()) {
-                    return text; // loading it reports what is wrong
+                    return text;
                 }
                 json::Value& components = doc.value()["components"];
                 for (const auto& [field, value] : found->second) {
@@ -621,7 +576,6 @@ std::optional<Reply> set_up(Session& host, const Plan& plan, const Session::Save
         json::Value open;
         open["path"] = plan.scene;
         if (Reply opened = session.call("scene.open", open); !opened.ok) {
-            // scene.open's path param is this one's scene.
             constexpr std::string_view kOwnPath = "/path: ";
             if (opened.message.starts_with(kOwnPath)) {
                 opened.message.erase(0, kOwnPath.size());
@@ -632,7 +586,6 @@ std::optional<Reply> set_up(Session& host, const Plan& plan, const Session::Save
         session.restore(saved);
         session.set_scene_path(host.scene_path());
     } else {
-        // Entities that extend a prefab take their base from it as this run reads it.
         Session::SavedWorld changed = saved;
         for (auto& [id, link] : changed.links) {
             if (link.path.ends_with(kPrefabSuffix)) {
@@ -674,7 +627,6 @@ std::optional<Reply> set_up(Session& host, const Plan& plan, const Session::Save
     return std::nullopt;
 }
 
-// Plays a run until it meets an end condition or its ticks run out, then measures it.
 void play(const Plan& plan, Run& run) {
     world::World& world = run.session->world();
     Bot bot(plan.bot, run.seed);
@@ -701,10 +653,6 @@ void play(const Plan& plan, Run& run) {
     }
 }
 
-// ---- The summary ----
-
-// A measured value over runs: {"min", "mean", "max"} for numbers, else how many runs ended with
-// each value; "missing" counts runs whose entity or component was gone.
 json::Value summarize_measure(const std::vector<const std::optional<json::Value>*>& values) {
     std::vector<double> numbers;
     std::map<std::string, std::int64_t> others;
@@ -735,8 +683,6 @@ json::Value summarize_measure(const std::vector<const std::optional<json::Value>
     return out;
 }
 
-// The music the runs heard, by player: how many runs each clip started in and how many ticks in
-// it first did, and how often music went from one clip to another, per run.
 json::Value summarize_music(const std::vector<const Run*>& runs) {
     struct Heard {
         std::int64_t runs = 0;
@@ -748,7 +694,7 @@ json::Value summarize_music(const std::vector<const Run*>& runs) {
         std::map<std::pair<std::string, std::string>, std::int64_t> first;
         for (const Run::Clip& change : run->music) {
             if (change.clip.empty()) {
-                continue; // the music stopped
+                continue;
             }
             first.try_emplace({change.player, change.clip}, change.tick);
             if (!change.from.empty()) {
@@ -836,8 +782,6 @@ Reply playtest_run(Session& host, const json::Value& params) {
     }
     const Session::SavedWorld saved = plan.scene.empty() ? host.save() : Session::SavedWorld{};
     const std::size_t total = plan.combinations * plan.runs;
-    // Sessions are made and dropped on this thread, a wave at a time, and their worlds step on
-    // the job system's threads at once.
     jobs::Pool& pool = jobs::shared();
     const std::size_t wave =
         std::min(static_cast<std::size_t>(pool.thread_count()) + 1, kMaxWorldsAtOnce);
@@ -889,15 +833,12 @@ Reply playtest_run(Session& host, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// ---- Registration ----
-
 json::Value integer_schema(std::string_view description, std::int64_t minimum) {
     json::Value schema = property("integer", description);
     schema["minimum"] = minimum;
     return schema;
 }
 
-// Entities to look for, as run.until's; defined once and referred to, since it is long.
 json::Value condition_schema() {
     json::Object properties = detail::selection_properties();
     json::Value schema;
@@ -986,7 +927,7 @@ json::Value params_schema() {
     return params;
 }
 
-} // namespace
+}
 
 void register_playtest_commands(Registry& registry) {
     registry.add({
@@ -1003,4 +944,4 @@ void register_playtest_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

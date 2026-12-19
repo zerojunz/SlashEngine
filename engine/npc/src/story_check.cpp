@@ -1,5 +1,3 @@
-// check_story: what can't happen in a game's quests and conversations, from every value any
-// file sets each story fact to.
 
 #include "facts.hpp"
 
@@ -16,12 +14,11 @@ namespace slash::npc {
 
 namespace {
 
-// What some file can set a story fact to.
 struct Setter {
-    std::set<int> values; // set outright
-    bool up = false;      // something adds to it
-    bool down = false;    // something takes from it
-    bool any = false;     // game code sets it (a quest's external facts)
+    std::set<int> values;
+    bool up = false;
+    bool down = false;
+    bool any = false;
 };
 
 using Setters = std::map<std::string, Setter, std::less<>>;
@@ -42,8 +39,6 @@ void note(Setters& setters, std::span<const NamedEffect> effects) {
     }
 }
 
-// Whether some value a fact can take meets a condition. A speaking NPC's own facts (self.<name>)
-// count as able to.
 bool can_meet(const Setters& setters, const NamedCondition& condition) {
     if (condition.fact.starts_with(kSelfPrefix)) {
         return true;
@@ -76,7 +71,6 @@ bool can_hold(const Setters& setters, std::span<const NamedCondition> conditions
                                [&](const NamedCondition& c) { return can_meet(setters, c); });
 }
 
-// Reports each condition of a list that no fact's values meet.
 void report_never(const Setters& setters, std::span<const NamedCondition> conditions,
                   const std::string& file, const std::string& at, std::string_view what, bool error,
                   std::vector<StoryProblem>& out) {
@@ -232,7 +226,7 @@ void check_dialogue(const std::string& file, const Dialogue& dialogue, const Set
     }
 }
 
-} // namespace
+}
 
 std::vector<StoryProblem> check_story(const StoryFiles& files, const world::FileReader& reader) {
     std::vector<StoryProblem> out;
@@ -295,4 +289,4 @@ std::vector<StoryProblem> check_story(const StoryFiles& files, const world::File
     return out;
 }
 
-} // namespace slash::npc
+}

@@ -57,7 +57,6 @@ std::string default_font_bytes() {
     return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
 }
 
-// Each line's text.
 std::vector<std::string> lines_of(const text::TextLayout& layout, std::string_view source) {
     std::vector<std::string> out;
     for (const text::Line& line : layout.lines) {
@@ -73,7 +72,7 @@ text::TextLayout lay_out(text::Fonts& fonts, std::string_view source,
     return std::move(layout).value();
 }
 
-} // namespace
+}
 
 TEST_CASE("the default font measures and shapes text") {
     MemoryFiles files;
@@ -93,7 +92,7 @@ TEST_CASE("the default font measures and shapes text") {
     float pen = 0.0F;
     for (const text::Glyph& glyph : layout.glyphs) {
         CHECK(glyph.x == doctest::Approx(pen));
-        CHECK(glyph.advance == std::round(glyph.advance)); // whole pixels
+        CHECK(glyph.advance == std::round(glyph.advance));
         pen += glyph.advance;
     }
     CHECK(layout.lines[0].width == doctest::Approx(pen));
@@ -113,7 +112,6 @@ TEST_CASE("text breaks at line breaks and wraps to a width") {
         std::ranges::all_of(paragraphs.lines, [](const text::Line& l) { return l.paragraph_end; }));
 
     const std::string sentence = "The quick brown fox jumps over the lazy dog";
-    // The widest line, so each other line can't take the next word.
     const float width = lay_out(fonts, "the lazy dog").width;
     const text::TextLayout wrapped =
         lay_out(fonts, sentence, {.autowrap = text::Autowrap::Word, .width = width});
@@ -124,10 +122,8 @@ TEST_CASE("text breaks at line breaks and wraps to a width") {
     }
     CHECK_FALSE(wrapped.lines[0].paragraph_end);
     CHECK(wrapped.lines.back().paragraph_end);
-    // Trailing spaces don't count toward a line's width.
     CHECK(wrapped.lines[0].width == doctest::Approx(lay_out(fonts, "The quick").width));
 
-    // A word longer than the line sticks out, unless word_smart breaks it.
     const std::string long_word = "a extraordinarily b";
     const float narrow = lay_out(fonts, "extra").width;
     CHECK(lines_of(lay_out(fonts, long_word, {.autowrap = text::Autowrap::Word, .width = narrow}),
@@ -143,14 +139,12 @@ TEST_CASE("text breaks at line breaks and wraps to a width") {
         long_word);
     CHECK(arbitrary.front().starts_with("a ex"));
 
-    // Lines break after a hyphen inside a word.
     const std::string hyphen = "well-known";
     CHECK(lines_of(
               lay_out(fonts, hyphen,
                       {.autowrap = text::Autowrap::Word, .width = lay_out(fonts, "well-").width}),
               hyphen) == std::vector<std::string>{"well-", "known"});
 
-    // No break at a no-break space.
     const std::string glued = "10 km";
     CHECK(lay_out(fonts, glued, {.autowrap = text::Autowrap::Word, .width = 1.0F}).lines.size() ==
           1);
@@ -160,8 +154,6 @@ TEST_CASE("lines break between ideographs but not before closing marks") {
     MemoryFiles files;
     asset::Assets assets(files.source());
     text::Fonts fonts(assets);
-    // The default font has no Japanese glyphs and installed fonts are left out, so these shape
-    // as missing-glyph boxes of one width, which still break as Japanese text does.
     fonts.set_system_fallback(false);
     const std::string japanese = "日本語。。";
     const text::TextLayout one = lay_out(fonts, japanese);
@@ -171,7 +163,6 @@ TEST_CASE("lines break between ideographs but not before closing marks") {
         lay_out(fonts, japanese, {.autowrap = text::Autowrap::Word, .width = (box * 3.0F) + 1.0F});
     const auto lines = lines_of(wrapped, japanese);
     REQUIRE(lines.size() == 2);
-    // The line could hold three boxes, but a full stop can't start one, so two move down.
     CHECK(lines[0] == "日本");
     CHECK(lines[1] == "語。。");
 }
@@ -192,7 +183,7 @@ TEST_CASE("lines too long are trimmed with an ellipsis") {
     CHECK(fonts.trim(words, 0, width, text::Overrun::TrimWordEllipsis));
     CHECK(source.substr(words.lines[0].start, words.lines[0].end) == "Continue");
     CHECK(words.lines[0].width <= width);
-    CHECK(words.lines[0].count == 9); // eight letters and the ellipsis
+    CHECK(words.lines[0].count == 9);
 
     text::TextLayout fits = lay_out(fonts, source);
     CHECK_FALSE(fonts.trim(fits, 0, 1000.0F, text::Overrun::TrimEllipsis));
@@ -209,11 +200,10 @@ TEST_CASE("glyph images are made once into atlas pages") {
     REQUIRE(image.has_value());
     CHECK(fonts.glyph_count() == 1);
     CHECK(image->scale == 1.0F);
-    CHECK(image->top < 0.0F); // above the baseline
+    CHECK(image->top < 0.0F);
     REQUIRE(fonts.pages().size() == 1);
     const text::AtlasPage& page = fonts.pages()[0];
     CHECK_FALSE(page.msdf);
-    // The border texels are clear and the inside is covered.
     std::size_t covered = 0;
     for (std::uint32_t y = 0; y < image->height; ++y) {
         for (std::uint32_t x = 0; x < image->width; ++x) {
@@ -232,9 +222,7 @@ TEST_CASE("glyph images are made once into atlas pages") {
     const std::uint64_t version = page.version;
     CHECK(fonts.glyph(h.face, h.index, 16)->x == image->x);
     CHECK(fonts.pages()[0].version == version);
-    // Spaces draw nothing.
     CHECK_FALSE(fonts.glyph(h.face, layout.glyphs[1].index, 16).has_value());
-    // An outline is a bigger image.
     const auto outline = fonts.glyph(h.face, h.index, 16, 8);
     REQUIRE(outline.has_value());
     CHECK(outline->width > image->width);
@@ -265,11 +253,10 @@ TEST_CASE("font files load through assets and distance field fonts draw from one
     const auto small = fonts.glyph(title.glyphs[0].face, title.glyphs[0].index, 24);
     REQUIRE(big.has_value());
     REQUIRE(small.has_value());
-    CHECK(big->x == small->x); // one field for every size
+    CHECK(big->x == small->x);
     CHECK(big->scale == doctest::Approx(2.0));
     CHECK(small->scale == doctest::Approx(0.5));
     CHECK(fonts.glyph_count() == 1);
-    // A T's bar is at its top: inside the outline there, outside below it at the same column.
     const text::AtlasPage& page = fonts.pages()[0];
     CHECK(page.msdf);
     const auto median = [&](std::uint32_t x, std::uint32_t y) {
@@ -280,7 +267,7 @@ TEST_CASE("font files load through assets and distance field fonts draw from one
         const int b = page.rgba[at + 2];
         return std::max(std::min(r, g), std::min(std::max(r, g), b));
     };
-    const std::uint32_t column = 8 + 4; // pixel range / 2, then a few texels into the bar
+    const std::uint32_t column = 8 + 4;
     const std::uint32_t bar = 8 + 2;
     CHECK(median(column, bar) > 128);
     CHECK(median(column, big->height - 8 - 2) < 128);
@@ -331,7 +318,6 @@ std::string bytes_of(const std::vector<std::uint8_t>& bytes) {
     return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
 }
 
-// Each glyph's byte in the text, in the order the glyphs draw.
 std::vector<std::uint32_t> clusters(const text::TextLayout& layout, std::size_t line = 0) {
     std::vector<std::uint32_t> out;
     const text::Line& shown = layout.lines[line];
@@ -343,7 +329,7 @@ std::vector<std::uint32_t> clusters(const text::TextLayout& layout, std::size_t 
 
 constexpr std::u32string_view kHebrew = U"אבגדהוזחטיכלמנסעפצקרשת";
 
-} // namespace
+}
 
 TEST_CASE("box fonts are placeholder fonts made in code") {
     MemoryFiles files;
@@ -352,7 +338,6 @@ TEST_CASE("box fonts are placeholder fonts made in code") {
     text::add_asset_types(assets);
     text::Fonts fonts(assets);
     fonts.set_system_fallback(false);
-    // 600 units of 1000 at 20 pixels: 12 pixels a box, 5 a space; the hollow box for the rest.
     const text::TextLayout layout = lay_out(fonts, "ab ac", {.font = "boxes.ttf", .font_size = 20});
     CHECK(layout.width == 12.0F * 4 + 5.0F);
     CHECK(layout.missing == 1);
@@ -360,7 +345,7 @@ TEST_CASE("box fonts are placeholder fonts made in code") {
     CHECK(layout.metrics.descent == 4.0F);
     const auto image = fonts.glyph(layout.glyphs[0].face, layout.glyphs[0].index, 20);
     REQUIRE(image.has_value());
-    CHECK(image->width == 10 + 2); // a box 500 units wide, with a clear border
+    CHECK(image->width == 10 + 2);
     CHECK(fonts.face_info(layout.glyphs[0].face).path == "boxes.ttf");
 }
 
@@ -371,7 +356,6 @@ TEST_CASE("tab stops set each tab's advance") {
     text::add_asset_types(assets);
     text::Fonts fonts(assets);
     fonts.set_system_fallback(false);
-    // Each tab reaches the next stop after the text since the last tab: boxes are 12 pixels.
     const auto x_of_last = [&](std::string_view source, std::vector<float> stops) {
         const text::TextLayout layout = lay_out(
             fonts, source, {.font = "boxes.ttf", .font_size = 20, .tab_stops = std::move(stops)});
@@ -381,9 +365,7 @@ TEST_CASE("tab stops set each tab's advance") {
     CHECK(x_of_last("a\tb", {20.0F}) == 20.0F);
     CHECK(x_of_last("aa\tb", {20.0F}) == 40.0F);
     CHECK(x_of_last("\t\tb", {20.0F}) == 40.0F);
-    // Stops are taken in turn.
     CHECK(x_of_last("a\tb\tc", {20.0F, 30.0F}) == 50.0F);
-    // A stop that isn't positive leaves tabs as the font has them.
     CHECK(x_of_last("a\tb", {0.0F}) == x_of_last("a\tb", {}));
 }
 
@@ -399,8 +381,6 @@ TEST_CASE("text in both directions is ordered as the Unicode Bidirectional Algor
     fonts.set_system_fallback(false);
     const text::LayoutOptions ui{.font = "ui.font.json"};
 
-    // A Hebrew word in English text: its letters draw right to left, from the fallback font.
-    // Bytes: "abc " 0-3, א 4, ב 6, ג 8, " " 10, "def" 11-13.
     const text::TextLayout mixed = lay_out(fonts, "abc אבג def", ui);
     CHECK(clusters(mixed) == std::vector<std::uint32_t>{0, 1, 2, 3, 8, 6, 4, 10, 11, 12, 13});
     CHECK_FALSE(mixed.lines[0].rtl);
@@ -411,14 +391,10 @@ TEST_CASE("text in both directions is ordered as the Unicode Bidirectional Algor
         CHECK(mixed.glyphs[g].x > mixed.glyphs[g - 1].x);
     }
 
-    // A Hebrew paragraph with an English word: the paragraph goes right to left, the word left
-    // to right. Bytes: א 0, ב 2, " " 4, "abc" 5-7, " " 8, ג 9, ד 11.
     const text::TextLayout hebrew = lay_out(fonts, "אב abc גד", ui);
     CHECK(clusters(hebrew) == std::vector<std::uint32_t>{11, 9, 8, 5, 6, 7, 4, 2, 0});
     CHECK(hebrew.lines[0].rtl);
 
-    // Direction sets the paragraph's direction; English in a right-to-left paragraph still reads
-    // left to right, but the line is aligned and trimmed from the right.
     const text::TextLayout forced =
         lay_out(fonts, "abc", {.font = "ui.font.json", .direction = text::Direction::Rtl});
     CHECK(forced.lines[0].rtl);
@@ -428,19 +404,16 @@ TEST_CASE("text in both directions is ordered as the Unicode Bidirectional Algor
     CHECK_FALSE(ltr.lines[0].rtl);
     CHECK(clusters(ltr) == std::vector<std::uint32_t>{2, 0});
 
-    // Each paragraph takes its own direction.
     const text::TextLayout two = lay_out(fonts, "abc\nאב", ui);
     CHECK_FALSE(two.lines[0].rtl);
     CHECK(two.lines[1].rtl);
 
-    // A right-to-left line's trailing spaces hang off its left, so its text starts at 0.
     const text::TextLayout spaced = lay_out(fonts, "אב  ", ui);
     CHECK(clusters(spaced) == std::vector<std::uint32_t>{5, 4, 2, 0});
     CHECK(spaced.glyphs[2].x == 0.0F);
     CHECK(spaced.glyphs[0].x < 0.0F);
     CHECK(spaced.lines[0].width == 20.0F);
 
-    // Wrapped, each line of a right-to-left paragraph goes right to left.
     const text::TextLayout wrapped =
         lay_out(fonts, "אבג דהו",
                 {.font = "ui.font.json", .autowrap = text::Autowrap::Word, .width = 40.0F});
@@ -461,7 +434,6 @@ TEST_CASE("right-to-left lines are trimmed at their left end") {
     text::add_asset_types(assets);
     text::Fonts fonts(assets);
     fonts.set_system_fallback(false);
-    // Six letters of 10 pixels; 35 pixels keep two and the ellipsis on the left.
     text::TextLayout layout = lay_out(fonts, "אבגדהו", {.font = "ui.font.json"});
     REQUIRE(layout.width == 60.0F);
     const float ellipsis = lay_out(fonts, "…").width;
@@ -502,13 +474,10 @@ TEST_CASE("fallback fonts are tried in order, those for the text's language and 
         return fonts.face_info(layout.glyphs[0].face).path;
     };
     CHECK(face_of("plain.font.json") == "first.ttf");
-    // A font that says it isn't for Hebrew is tried after those that don't say, for Hebrew text.
     CHECK(face_of("by_language.font.json") == "first.ttf");
     CHECK(face_of("by_language.font.json", "he") == "second.ttf");
     CHECK(face_of("by_language.font.json", "he-IL") == "second.ttf");
-    // The script is the text's own.
     CHECK(face_of("by_script.font.json") == "second.ttf");
-    // A fallback that names its own file again is used once.
     CHECK(lay_out(fonts, "a", {.font = "loop.font.json"}).missing == 0);
     auto broken = fonts.layout("a", {.font = "broken.font.json"});
     REQUIRE_FALSE(broken.ok());
@@ -521,7 +490,6 @@ TEST_CASE("fonts installed on the machine draw what a game's fonts can't") {
     text::Fonts fonts(assets);
     const std::string hebrew = "שלום";
     if (slash::platform::system_fonts_for("ש", "he", "Hebr").empty()) {
-        // Nothing installed has Hebrew (or the platform lists no fonts, as on the web).
         CHECK(lay_out(fonts, hebrew).missing == 4);
         return;
     }
@@ -532,7 +500,6 @@ TEST_CASE("fonts installed on the machine draw what a game's fonts can't") {
     CHECK(info.system);
     CHECK_FALSE(info.path.empty());
     CHECK(layout.lines[0].rtl);
-    // Turned off, they aren't used.
     fonts.set_system_fallback(false);
     CHECK_FALSE(fonts.system_fallback());
     const text::TextLayout without = lay_out(fonts, hebrew);
@@ -583,13 +550,9 @@ TEST_CASE("character breaks keep accents, emoji sequences, flags and Hangul syll
     CHECK(text::character_breaks(U"ab") == Breaks{1, 2});
     CHECK(text::character_breaks(U"éx") == Breaks{2, 3});
     CHECK(text::character_breaks(U"\r\n") == Breaks{2});
-    // A family: man, woman and girl joined by U+200D.
     CHECK(text::character_breaks(U"\U0001F468‍\U0001F469‍\U0001F467!") == Breaks{5, 6});
-    // Two flags, each two regional indicators.
     CHECK(text::character_breaks(U"\U0001F1EF\U0001F1F5\U0001F1FA\U0001F1F8") == Breaks{2, 4});
-    // A skin tone goes with the emoji before it.
     CHECK(text::character_breaks(U"\U0001F44B\U0001F3FD") == Breaks{2});
-    // Jamo making one syllable, then a precomposed one.
     CHECK(text::character_breaks(U"각가") == Breaks{3, 4});
 }
 
@@ -602,7 +565,6 @@ TEST_CASE("a shaped line gives carets, selections, hit tests and words") {
     text::Fonts fonts(assets);
     fonts.set_system_fallback(false);
 
-    // 12 pixels a letter and 5 a space: a 0, b 12, space 24, c 29, d 41.
     const std::string source = "ab cd";
     const text::TextLayout layout = lay_out(fonts, source, {.font = "boxes.ttf", .font_size = 20});
     const text::ShapedLine line(source, layout);
@@ -612,7 +574,6 @@ TEST_CASE("a shaped line gives carets, selections, hit tests and words") {
     CHECK(line.clusters()[3].x == 29.0F);
     CHECK(line.clusters()[2].space);
 
-    // At the start only the caret before 'a'; between letters both halves meet.
     text::ShapedLine::Carets carets = line.carets(0);
     CHECK_FALSE(carets.leading.found);
     CHECK(carets.trailing.found);
@@ -633,7 +594,6 @@ TEST_CASE("a shaped line gives carets, selections, hit tests and words") {
     CHECK(line.previous_character(2) == 1);
     CHECK(line.dominant_direction(0, 5) == text::Direction::Ltr);
 
-    // Right to left, a caret before a letter is at its right edge.
     const std::string hebrew = "אב";
     const text::TextLayout rtl = lay_out(fonts, hebrew, {.font = "hebrew.ttf", .font_size = 20});
     const text::ShapedLine rtl_line(hebrew, rtl);

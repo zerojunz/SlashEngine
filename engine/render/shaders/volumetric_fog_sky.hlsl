@@ -10,15 +10,11 @@ float4 vs_main(uint id : SV_VertexID) : SV_Position {
 }
 
 cbuffer FogSky : register(b0, space3) {
-    // 1 when the frame has volumetric fog, 1 over its length, 1 over its detail spread, its sky
-    // affect (MeshSceneUniforms::volumetric_fog).
     float4 volumetric_fog;
-    float4 volume; // the froxels across, down and deep
-    float4 screen; // the target's width and height in pixels
+    float4 volume;
+    float4 screen;
 };
 
-// The fog volume (src/volumetric_fog.hpp), rows across, then down, then slices deeper. Metal numbers
-// storage buffers after the uniforms, and WebGPU's go in a bind group of their own.
 #if defined(SLASH_MSL)
 StructuredBuffer<float4> fog_froxels : register(t1, space2);
 #elif defined(SLASH_WGSL)
@@ -28,7 +24,6 @@ StructuredBuffer<float4> fog_froxels : register(t0, space2);
 #endif
 
 float4 fs_main(float4 position : SV_Position) : SV_Target0 {
-    // The last slice, read linearly across and down as a 3D texture is at a depth of 1.
     uint3 size = (uint3)volume.xyz;
     float2 n = (float2)size.xy;
     float2 p = clamp(position.xy / screen.xy * n - 0.5, 0.0, n - 1.0);

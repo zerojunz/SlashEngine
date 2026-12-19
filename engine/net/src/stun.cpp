@@ -54,7 +54,6 @@ void set_length(std::vector<std::uint8_t>& out, std::size_t length) {
     out[3] = static_cast<std::uint8_t>(length);
 }
 
-// Starts an attribute; its value follows, then pad() rounds it to four bytes.
 void attribute(std::vector<std::uint8_t>& out, std::uint16_t type, std::size_t length) {
     put16(out, type);
     put16(out, static_cast<std::uint16_t>(length));
@@ -77,7 +76,6 @@ std::array<std::uint8_t, kIntegritySize> hmac(std::string_view key,
 }
 
 std::optional<Address> read_address(std::span<const std::uint8_t> value, bool xored) {
-    // Reserved, family (1: IPv4), port, address.
     if (value.size() < 8 || value[1] != 1) {
         return std::nullopt;
     }
@@ -91,7 +89,7 @@ std::optional<Address> read_address(std::span<const std::uint8_t> value, bool xo
     return address;
 }
 
-} // namespace
+}
 
 bool is_stun(std::span<const std::uint8_t> packet) {
     return packet.size() >= kHeader && packet[0] < 4 && read32(packet, 4) == kMagicCookie;
@@ -158,7 +156,6 @@ std::vector<std::uint8_t> encode(const Message& message, std::string_view integr
         put64(out, *message.ice_controlled);
     }
     if (!integrity_key.empty()) {
-        // The length counts the integrity attribute, but not the fingerprint after it.
         set_length(out, out.size() - kHeader + 4 + kIntegritySize);
         const auto digest = hmac(integrity_key, out);
         attribute(out, kMessageIntegrity, kIntegritySize);
@@ -242,7 +239,7 @@ std::optional<Message> decode(std::span<const std::uint8_t> packet) {
             break;
         }
         default:
-            break; // attributes ICE doesn't use (SOFTWARE and others)
+            break;
         }
         at += 4 + ((size + 3) / 4 * 4);
     }
@@ -274,4 +271,4 @@ bool check_integrity(std::span<const std::uint8_t> packet, std::string_view key)
     return false;
 }
 
-} // namespace slash::net::stun
+}

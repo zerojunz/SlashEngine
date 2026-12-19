@@ -63,7 +63,6 @@ void check_near(Vec2 got, Vec2 want, float tolerance = 1e-3F) {
     CHECK(std::abs(got.y - want.y) <= tolerance);
 }
 
-// Files in memory, for a world's assets.
 struct MemoryFiles {
     std::map<std::string, std::string, std::less<>> files;
 
@@ -89,7 +88,6 @@ struct MemoryFiles {
 
 using Rgba = std::array<std::uint8_t, 4>;
 
-// A size x size PNG of one color.
 std::string square_png(Rgba color, std::uint32_t size) {
     render::Image image{.width = size, .height = size, .pixels = {}};
     for (std::uint32_t i = 0; i < size * size; ++i) {
@@ -109,8 +107,6 @@ constexpr Rgba kGreen{0, 255, 0, 255};
 constexpr Rgba kBlue{0, 0, 255, 255};
 constexpr Rgba kWhite{255, 255, 255, 255};
 
-// A world with the built-in components and the canvas installed, on a 160x90 screen, with
-// 4x4 red, green, blue and white textures.
 struct Scene {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -162,7 +158,6 @@ struct Scene {
     }
 };
 
-// A 160x90 project with a 4x4 white texture, and a session over it.
 struct Project {
     std::string root;
     world::ComponentRegistry components;
@@ -203,11 +198,10 @@ struct Project {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("canvases stack: by layer, the world first among layer 0") {
     Scene scene;
-    // With no ScreenLayer, there is only the world.
     CHECK(scene.canvases().all().size() == 1);
     CHECK_FALSE(scene.canvases().layered());
 
@@ -221,14 +215,11 @@ TEST_CASE("canvases stack: by layer, the world first among layer 0") {
     for (const world::Canvas& each : canvases.all()) {
         order.push_back(each.layer);
     }
-    // Layers of one layer in the order they were made.
     CHECK(order == std::vector<entt::entity>{back, entt::null, same, hud, menu, top});
     CHECK(canvases.world_canvas() == 1);
     CHECK(canvases.all()[3].order == 1);
-    // Holding nothing, they leave everything in the world.
     CHECK_FALSE(canvases.layered());
 
-    // What a layer holds draws in it, with its Transform2D and Widget children.
     scene.create("ship", R"({"Transform2D": {}})");
     scene.create("gun", R"({"Transform2D": {}})");
     scene.create("panel", R"({"Widget": {}})");
@@ -238,7 +229,6 @@ TEST_CASE("canvases stack: by layer, the world first among layer 0") {
     scene.get<world::Widget>("panel").children = {scene.world.find("label")};
     scene.get<world::ScreenLayer>("hud").children = {scene.world.find("ship"),
                                                      scene.world.find("panel")};
-    // An entity two layers hold draws in the first made.
     scene.get<world::ScreenLayer>("top").children = {scene.world.find("panel")};
     const world::Canvases held = scene.canvases();
     CHECK(held.layered());
@@ -249,7 +239,6 @@ TEST_CASE("canvases stack: by layer, the world first among layer 0") {
     CHECK(held.of(scene.world.find("rock")) == 1);
     CHECK(held.of(entt::null) == 1);
 
-    // A loop of Widget children ends.
     scene.get<world::Widget>("label").children = {scene.world.find("panel")};
     scene.get<world::ScreenLayer>("top").children = {};
     scene.get<world::ScreenLayer>("hud").children = {scene.world.find("ship")};
@@ -261,21 +250,17 @@ TEST_CASE("canvas_layer_transform places a layer, following the camera") {
     layer.offset = {10.0F, 20.0F};
     layer.rotation = kPi / 2.0F;
     layer.scale = {2.0F, 2.0F};
-    // A camera at (1000, 500), which shows it in the middle of the screen.
     world::Affine2D camera;
     camera.origin = {-920.0F, -455.0F};
-    // Offset, rotation and scale, apart from the camera.
     const world::Affine2D own = world::canvas_layer_transform(layer, camera, kScreen);
     check_near(own.apply({0.0F, 0.0F}), {10.0F, 20.0F});
     check_near(own.apply({1.0F, 0.0F}), {10.0F, 22.0F});
 
-    // Following the viewport, after the camera.
     layer = {};
     layer.offset = {10.0F, 0.0F};
     layer.follow_viewport_enabled = true;
     check_near(world::canvas_layer_transform(layer, camera, kScreen).apply({1000.0F, 500.0F}),
                {90.0F, 45.0F});
-    // Then scaled around the middle of the screen.
     layer.follow_viewport_scale = 0.5F;
     check_near(world::canvas_layer_transform(layer, camera, kScreen).apply({1000.0F, 500.0F}),
                {85.0F, 45.0F});
@@ -287,19 +272,16 @@ TEST_CASE("Parallax2D scrolls") {
     world::Parallax2D parallax;
     parallax.scroll_scale = {0.5F, 1.0F};
     parallax.screen_offset = {100.0F, 0.0F};
-    // Half the camera's scroll: 50 pixels behind where the camera moved to.
     check_near(world::parallax_position(parallax, {1.0F, 1.0F}, kScreen), {50.0F, 0.0F});
     parallax.scroll_offset = {7.0F, 3.0F};
     check_near(world::parallax_position(parallax, {1.0F, 1.0F}, kScreen), {57.0F, 3.0F});
 
-    // A repeat wraps the scroll inside one repeat of its size, times the entity's scale.
     parallax.scroll_offset = {};
     parallax.repeat_size = {64.0F, 0.0F};
     parallax.screen_offset = {200.0F, 0.0F};
     check_near(world::parallax_position(parallax, {1.0F, 1.0F}, kScreen), {164.0F, 0.0F});
     check_near(world::parallax_position(parallax, {2.0F, 1.0F}, kScreen), {100.0F, 0.0F});
 
-    // Limits keep the scroll inside them, less a screen.
     parallax = {};
     parallax.scroll_scale = {0.5F, 1.0F};
     parallax.limit_begin = {0.0F, -10000000.0F};
@@ -307,7 +289,6 @@ TEST_CASE("Parallax2D scrolls") {
     parallax.screen_offset = {100.0F, 0.0F};
     check_near(world::parallax_position(parallax, {1.0F, 1.0F}, kScreen), {80.0F, 0.0F});
 
-    // Not following the viewport, it is placed on the screen instead of in the world.
     parallax = {};
     parallax.scroll_scale = {0.5F, 1.0F};
     parallax.screen_offset = {100.0F, 0.0F};
@@ -324,14 +305,11 @@ TEST_CASE("the parallax_2d system scrolls with the current camera and autoscroll
     scene.create("still", R"({"Transform2D": {}, "Parallax2D": {"autoscroll": [60, 0],
                                                                 "ignore_camera_scroll": true}})");
     scene.world.step(kTick);
-    // The camera shows the world from (920, 455).
     check_near(scene.get<world::Parallax2D>("hills").screen_offset, {920.0F, 455.0F});
     check_near(scene.get<world::Transform2D>("hills").position, {460.0F, 0.0F});
-    // Autoscroll moves a repeat's offset on, wrapped inside the repeat.
     check_near(scene.get<world::Parallax2D>("clouds").scroll_offset, {1.0F, 0.0F});
     check_near(scene.get<world::Transform2D>("clouds").position,
                {920.0F - std::fmod(920.0F - 1.0F, 64.0F), 0.0F});
-    // Without a repeat it doesn't, and one that ignores the camera keeps its screen_offset.
     check_near(scene.get<world::Parallax2D>("still").scroll_offset, {0.0F, 0.0F});
     check_near(scene.get<world::Parallax2D>("still").screen_offset, {0.0F, 0.0F});
     for (int i = 0; i < 64; ++i) {
@@ -342,8 +320,6 @@ TEST_CASE("the parallax_2d system scrolls with the current camera and autoscroll
 
 TEST_CASE("canvas layers draw in their order, over the camera's view") {
     Scene scene;
-    // A red sprite in the middle of the world's view, a blue one under it in layer -1, a green
-    // one at (20, 20) on the screen in a HUD.
     scene.create("cam", R"({"Transform2D": {"position": [1000, 1000]}, "Camera2D": {}})");
     scene.create("rock", R"({"Transform2D": {"position": [1000, 1000]},
                              "Sprite2D": {"texture": "red.png"}})");
@@ -359,7 +335,6 @@ TEST_CASE("canvas layers draw in their order, over the camera's view") {
     CHECK(pixel(image, 20, 20) == kGreen);
     CHECK(pixel(image, 40, 20) == kClear);
 
-    // A AmbientTint2D darkens only the world's canvas.
     scene.create("night", R"({"AmbientTint2D": {"color": [0, 0, 0, 1]}})");
     image = scene.capture();
     CHECK(pixel(image, 80, 45) == kClear);
@@ -367,7 +342,6 @@ TEST_CASE("canvas layers draw in their order, over the camera's view") {
     CHECK(pixel(image, 20, 20) == kGreen);
     scene.world.destroy(scene.world.find("night"));
 
-    // The HUD's offset and scale move what it holds; an invisible layer draws nothing.
     scene.get<world::ScreenLayer>("hud").offset = {10.0F, 0.0F};
     scene.get<world::ScreenLayer>("hud").scale = {2.0F, 2.0F};
     scene.get<world::ScreenLayer>("back").visible = false;
@@ -376,7 +350,6 @@ TEST_CASE("canvas layers draw in their order, over the camera's view") {
     CHECK(pixel(image, 20, 20) == kClear);
     CHECK(pixel(image, 85, 45) == kClear);
 
-    // Following the viewport, the HUD moves with the camera.
     scene.get<world::ScreenLayer>("hud").offset = {};
     scene.get<world::ScreenLayer>("hud").scale = {1.0F, 1.0F};
     scene.get<world::ScreenLayer>("hud").follow_viewport_enabled = true;
@@ -387,9 +360,6 @@ TEST_CASE("canvas layers draw in their order, over the camera's view") {
 
 TEST_CASE("lights shade the canvases their layer range holds") {
     Scene scene;
-    // The camera puts world (1000, 1000) in the middle of the screen. White ground fills the
-    // screen in a dark world; a HUD in layer 1, moved 10 pixels right, is dark too and holds a
-    // badge at (20, 20), a chip at (60, 20) and a lamp, an 8x8 square of light, over the chip.
     scene.create("cam", R"({"Transform2D": {"position": [1000, 1000]}, "Camera2D": {}})");
     scene.create("night", R"({"AmbientTint2D": {"color": [0, 0, 0, 1]}})");
     scene.create("ground", R"({"Transform2D": {"position": [1000, 1000], "scale": [40, 22.5]},
@@ -405,21 +375,17 @@ TEST_CASE("lights shade the canvases their layer range holds") {
     scene.create("hud", R"({"ScreenLayer": {"offset": [10, 0],
                             "children": ["hud_night", "badge", "chip", "lamp"]}})");
 
-    // Each canvas has its own AmbientTint2D, and the lamp lights only layer 1: the chip under
-    // it, not the ground around it.
     render::Image image = scene.capture();
-    CHECK(pixel(image, 30, 20) == kClear); // the badge
-    CHECK(pixel(image, 70, 20) == kWhite); // the chip
-    CHECK(pixel(image, 73, 17) == kClear); // the ground in the lamp's light
+    CHECK(pixel(image, 30, 20) == kClear);
+    CHECK(pixel(image, 70, 20) == kWhite);
+    CHECK(pixel(image, 73, 17) == kClear);
     CHECK(pixel(image, 120, 60) == kClear);
 
-    // Reaching layer 0 too, it lights the world where its canvas puts it on the screen.
     scene.get<world::PointLight2D>("lamp").range_layer_min = 0;
     image = scene.capture();
     CHECK(pixel(image, 73, 17) == kWhite);
-    CHECK(pixel(image, 76, 17) == kClear); // past its light
+    CHECK(pixel(image, 76, 17) == kClear);
 
-    // A torch in the world lights layer 0 by default, so not the HUD, until its range takes 1.
     scene.create("torch", R"({"Transform2D": {"position": [1000, 1000]},
                               "PointLight2D": {"texture": "white.png", "texture_scale": 100}})");
     image = scene.capture();
@@ -429,13 +395,11 @@ TEST_CASE("lights shade the canvases their layer range holds") {
     image = scene.capture();
     CHECK(pixel(image, 30, 20) == kWhite);
 
-    // A hidden layer's lights go out with it.
     scene.get<world::PointLight2D>("torch").enabled = false;
     scene.get<world::ScreenLayer>("hud").visible = false;
     image = scene.capture();
     CHECK(pixel(image, 73, 17) == kClear);
 
-    // collect_lighting says how each canvas is lit, and places the lamp through its canvas.
     scene.get<world::ScreenLayer>("hud").visible = true;
     std::vector<canvas::LightProblem> problems;
     const world::Canvases canvases = scene.canvases();
@@ -456,7 +420,6 @@ TEST_CASE("lights shade the canvases their layer range holds") {
     CHECK(hud_lit.layer == 1);
     CHECK(hud_lit.ambient == std::array{0.0F, 0.0F, 0.0F, 1.0F});
     REQUIRE(hud_lit.to_lights);
-    // HUD (60, 20) is screen (70, 20), world (990, 975).
     const auto& m = *hud_lit.to_lights;
     CHECK((m[0] * 60.0F) + (m[1] * 20.0F) + m[2] == doctest::Approx(990.0F));
     CHECK((m[3] * 60.0F) + (m[4] * 20.0F) + m[5] == doctest::Approx(975.0F));
@@ -481,7 +444,6 @@ TEST_CASE("light.sample samples an entity in its canvas") {
             "Transform2D": {"position": [20, 20]}, "Sprite2D": {"texture": "white.png"}}}},
         {"command": "entity.create", "params": {"id": "hud", "components": {
             "ScreenLayer": {"layer": 2, "children": ["badge"]}}}}]})");
-    // The world: the sun over the dusk. The badge's canvas has no AmbientTint2D.
     CHECK(project.ok("light.sample", R"({"points": [[0, 0]]})") ==
           parse(R"({"lit": true, "ambient": [0.25, 0.25, 0.25], "points": [
               {"color": [0.75, 0.75, 0.75], "lights": [{"id": "sun", "color": [0.5, 0.5, 0.5]}]}
@@ -490,7 +452,6 @@ TEST_CASE("light.sample samples an entity in its canvas") {
           parse(R"({"lit": true, "layer": "hud", "ambient": [1, 1, 1], "points": [
               {"color": [1.5, 1.5, 1.5], "lights": [{"id": "sun", "color": [0.5, 0.5, 0.5]}]}
           ]})"));
-    // Out of the sun's range, the badge's canvas isn't lit at all.
     project.ok("component.set",
                R"({"id": "sun", "components": {"SunLight2D": {"range_layer_max": 1}}})");
     CHECK(project.ok("light.sample", R"({"id": "badge"})") ==
@@ -500,7 +461,6 @@ TEST_CASE("light.sample samples an entity in its canvas") {
 
 TEST_CASE("a Parallax2D's repeat draws its children side by side") {
     Scene scene;
-    // A camera with the world's origin at the screen's top left.
     scene.create("cam", R"({"Transform2D": {"position": [80, 45]}, "Camera2D": {}})");
     scene.create("tile", R"({"Transform2D": {"position": [10, 20]},
                              "Sprite2D": {"texture": "white.png"}})");
@@ -513,14 +473,12 @@ TEST_CASE("a Parallax2D's repeat draws its children side by side") {
     CHECK(pixel(image, 30, 20) == kClear);
     CHECK(pixel(image, 90, 20) == kClear);
 
-    // repeat_times 3 adds one on each side.
     scene.get<world::Parallax2D>("row").repeat_times = 3;
     image = scene.capture();
     CHECK(pixel(image, 50, 20) == kWhite);
     CHECK(pixel(image, 90, 20) == kWhite);
     CHECK(pixel(image, 130, 20) == kClear);
 
-    // frame.summary's contents count the copies as one sprite, drawn four times over.
     auto device = render::create_null_device();
     canvas::CanvasRenderer renderer(*device, scene.assets);
     canvas::FrameContents contents;
@@ -552,7 +510,6 @@ TEST_CASE("a repeat that wraps between ticks isn't drawn sliding back across the
         return contents.items[0].pieces[0].vertices[0].x;
     };
     const auto row_x = [&] { return scene.get<world::Transform2D>("row").position.x; };
-    // 10 pixels a tick, wrapping round every 4 ticks.
     scene.world.step(kTick);
     int wraps = 0;
     for (int i = 0; i < 8; ++i) {
@@ -560,10 +517,8 @@ TEST_CASE("a repeat that wraps between ticks isn't drawn sliding back across the
         const float last = row_x();
         scene.world.step(kTick);
         if (std::abs(row_x() - last) < 20.0F) {
-            // Halfway through the tick, it is drawn halfway there.
             CHECK(x_at(1.0) - x_at(0.5) == doctest::Approx(5.0F));
         } else {
-            // Wrapped round, it is drawn where it is, not sliding back across the repeat.
             CHECK(x_at(0.5) == doctest::Approx(x_at(1.0)));
             ++wraps;
         }
@@ -588,13 +543,11 @@ TEST_CASE("controls in a canvas layer lay out, draw and take input in its canvas
             "ScreenLayer": {"layer": -1, "children": ["back"]}}}},
         {"command": "entity.create", "params": {"id": "hud", "components": {
             "ScreenLayer": {"offset": [10, 20], "scale": [2, 2], "children": ["ok"]}}}}]})");
-    // The HUD's button is placed by the layer; the world's bar stays on the screen.
     json::Value layout = project.ok("ui.layout");
     CHECK(compact(layout["controls"]) == compact(parse(R"([
         {"id": "back", "layer": "under", "rect": [0, 0, 160, 90]},
         {"id": "bar", "rect": [0, 0, 40, 10]},
         {"draw_mode": "normal", "id": "ok", "layer": "hud", "rect": [10, 20, 40, 20]}])")));
-    // frame.summary lists them in drawing order: under the world, the world, over it.
     CHECK(compact(project.ok("frame.summary")["drawn"]) == compact(parse(R"([
         {"id": "back", "kind": "ColorFill", "layer": "under", "rect": [0, 0, 160, 90],
          "shown": 0.97},
@@ -602,7 +555,6 @@ TEST_CASE("controls in a canvas layer lay out, draw and take input in its canvas
         {"id": "bar", "kind": "ColorFill", "rect": [0, 0, 40, 10]},
         {"id": "ok", "kind": "Button", "layer": "hud", "rect": [10, 20, 40, 20]}])")));
 
-    // The mouse is over the button where the layer shows it, not where it would be unplaced.
     const auto hovered = [&](std::string_view at) {
         project.ok("input.inject", R"({"events": [{"type": "mouse_motion", "position": )" +
                                        std::string(at) + "}]}");
@@ -613,7 +565,6 @@ TEST_CASE("controls in a canvas layer lay out, draw and take input in its canvas
     CHECK(hovered("[45, 35]"));
     CHECK_FALSE(hovered("[5, 5]"));
 
-    // An invisible layer hides its controls.
     project.ok("component.set", R"({"id": "hud", "components": {
         "ScreenLayer": {"visible": false}}})");
     json::Value hidden = project.ok("ui.layout", R"({"ids": ["ok"]})");
@@ -636,7 +587,6 @@ TEST_CASE("canvas.convert turns window pixels into the world through the camera,
         R"({"points":[[1000,500],[960,477.5]]})");
     CHECK(compact(project.ok("canvas.convert", R"({"points": [[1000, 500]], "to": "screen"})")) ==
           R"({"points":[[80,45]]})");
-    // In the canvas an entity draws in: a layer's, named, or the screen for a world control.
     CHECK(compact(project.ok("canvas.convert",
                              R"({"points": [[10, 0]], "to": "world", "id": "heart"})")) ==
           R"({"layer":"hud","points":[[0,0]]})");
@@ -647,7 +597,6 @@ TEST_CASE("canvas.convert turns window pixels into the world through the camera,
               .find("heart") != std::string::npos);
     CHECK_FALSE(project.session->call("canvas.convert", parse(R"({"points": [[0, 0]]})")).ok);
 
-    // The same in C++.
     const world::World& world = project.session->world();
     check_near(canvas::to_world(world, {80.0F, 45.0F}), {1000.0F, 500.0F});
     check_near(canvas::to_screen(world, {1000.0F, 500.0F}), {80.0F, 45.0F});

@@ -22,10 +22,9 @@ using namespace slash::test::upscale;
 
 namespace {
 
-// FSR 3 at half the size, as the FSR 2 tests' default.
 const render::Fsr2Scaling kFsr3{.scale = 0.5F, .sharpness = 0.2F, .fsr3 = true};
 
-} // namespace
+}
 
 TEST_CASE("FSR 3 is a scaling mode that runs where FSR 2 does") {
     CHECK(render::scaling_mode_problem("fsr3").empty());
@@ -33,7 +32,6 @@ TEST_CASE("FSR 3 is a scaling mode that runs where FSR 2 does") {
     render::Scaling scaling{.mode = "fsr3", .scale = 0.5F, .fsr_sharpness = 0.2F, .upscaler = {}};
     CHECK(render::uses_fsr2(scaling, render::RenderMethod::ForwardPlus, *software));
     CHECK_FALSE(render::uses_fsr2(scaling, render::RenderMethod::Compatibility, *software));
-    // Elsewhere the world scales with bilinear, as FSR 2's does.
     CHECK(render::choose_upscaler(scaling, *software) == "bilinear");
     scaling.scale = 1.0F;
     CHECK_FALSE(render::uses_fsr2(scaling, render::RenderMethod::ForwardPlus, *software));
@@ -46,13 +44,11 @@ TEST_CASE("FSR 3 is a scaling mode that runs where FSR 2 does") {
     scene.fsr2->fsr3 = false;
     CHECK_FALSE(detail::uses_fsr3(scene));
 
-    // Its sizes: half the render size, then each level of the shading change pyramid half that.
     CHECK(detail::fsr3_half_size(1478, 831) == std::array<std::uint32_t, 2>{739, 415});
     CHECK(detail::fsr3_half_size(1, 1) == std::array<std::uint32_t, 2>{1, 1});
     CHECK(detail::fsr3_level_size(1478, 831, 2) == std::array<std::uint32_t, 2>{184, 103});
     CHECK(detail::fsr3_level_size(4, 4, 2) == std::array<std::uint32_t, 2>{1, 1});
 
-    // Its uniforms are FSR 2's, with the frame before's jitter in render pixels as FSR 2's jitter.
     const detail::Fsr2Frame frame{.render_width = 64,
                                   .render_height = 32,
                                   .display_width = 128,
@@ -82,9 +78,7 @@ TEST_CASE("the clustered renderer's FSR 3 rebuilds a still square's edges at the
         CHECK(blended(upscaled) > 20);
         CHECK(differing(upscaled, taa, 40) < differing(first, taa, 40));
         CHECK(differing(upscaled, taa, 60) < 300);
-        // It isn't FSR 2.
         CHECK(difference(upscaled, draw_square(*device, {.frames = 32})) > 0);
-        // A scale of 1 draws as without it.
         CHECK(difference(
                   draw_square(*device, {.fsr2 = render::Fsr2Scaling{.scale = 1.0F, .fsr3 = true},
                                         .frames = 3}),
@@ -105,10 +99,6 @@ TEST_CASE("the clustered renderer's FSR 3 follows moving meshes, a moving camera
             draw_square(*device, {.fsr2 = std::nullopt, .taa = true, .frames = 32, .turn = 0.05F});
         CHECK(blended(panned) > 20);
         CHECK(differing(panned, taa_panned, 60) < 300);
-        // A camera turning over a striped sky keeps its frames before, moved with the sky by the
-        // motion vectors worked out from the depth: it ends nearer the full size's frame than a
-        // first frame, which has none. FSR 3 softens other stripes' edges than FSR 2, so it
-        // differs more from the camera that stood still than FSR 2 does.
         const Image plain = draw_square(
             *device, {.fsr2 = std::nullopt, .frames = 16, .perspective = true, .sky = true});
         const Image first = draw_square(*device, {.fsr2 = kFsr3, .perspective = true, .sky = true});

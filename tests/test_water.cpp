@@ -1,6 +1,3 @@
-// Oceans, lakes and rivers (slash/world/water.hpp): recipes and the waves a wind raises,
-// Gerstner surfaces sampled under a point, ripples and wakes, foam along shores, buoyancy and
-// drag in 3D and 2D physics, rivers' currents and liquids falling into water.
 
 #include "slash/asset/assets.hpp"
 #include "slash/canvas/canvas.hpp"
@@ -137,7 +134,7 @@ float length(Vec3f v) {
     return std::sqrt((v.x * v.x) + (v.y * v.y) + (v.z * v.z));
 }
 
-} // namespace
+}
 
 TEST_CASE("water: recipes take their kind's defaults, a wind raises a sea, bad fields fail") {
     auto calm = world::parse_water(parse(kCalm));
@@ -157,7 +154,6 @@ TEST_CASE("water: recipes take their kind's defaults, a wind raises a sea, bad f
     REQUIRE(river.ok());
     CHECK(river.value().flow == doctest::Approx(2.0F));
 
-    // An 8 m/s wind: a fully developed sea's peak near 53 m and significant height near 1.4 m.
     auto windy = world::parse_water(parse(R"({"format": 1, "kind": "ocean",
         "wind": {"speed": 8, "count": 6, "seed": 3}})"));
     REQUIRE(windy.ok());
@@ -174,7 +170,6 @@ TEST_CASE("water: recipes take their kind's defaults, a wind raises a sea, bad f
     CHECK(4.0F * std::sqrt(energy / 2.0F) == doctest::Approx(0.21F * 64.0F / 9.8F).epsilon(0.01));
     CHECK(longest > 53.0F);
     CHECK(longest < 53.0F * 1.8F);
-    // The same seed raises the same sea.
     auto again = world::parse_water(parse(R"({"format": 1, "kind": "ocean",
         "wind": {"speed": 8, "count": 6, "seed": 3}})"));
     CHECK(again.value().waves.front().phase == waves.front().phase);
@@ -195,8 +190,6 @@ TEST_CASE("water: a sampled height is the displaced surface's, under the point a
     for (const double time : {0.0, 1.3, 7.9}) {
         for (const float x : {-4.0F, 0.5F, 3.25F}) {
             for (const float z : {-2.0F, 1.5F}) {
-                // Where a bit of the surface at rest at (x, z) has moved to, and the height found
-                // under that place.
                 const world::WaterSample moved = world::displace_water(sea, {x, 2.0F, z}, time);
                 const world::WaterSample found =
                     world::sample_water(sea, {moved.position.x, 0.0F, moved.position.z}, time);
@@ -208,7 +201,6 @@ TEST_CASE("water: a sampled height is the displaced surface's, under the point a
             }
         }
     }
-    // Sharp crests foam; the surface moves as its waves do.
     float most_foam = 0.0F;
     float fastest = 0.0F;
     for (int i = 0; i < 48; ++i) {
@@ -236,7 +228,7 @@ TEST_CASE("water: 2D waves raise the surface up the screen, along x") {
         const float x = -300.0F + (static_cast<float>(i) * 10.0F);
         const world::WaterSample s = world::sample_water(sea, {x, 0.0F, 0.0F}, 0.5);
         CHECK(s.inside);
-        CHECK(s.normal.y < 0.0F); // up the screen
+        CHECK(s.normal.y < 0.0F);
         CHECK(s.normal.z == 0.0F);
         highest = std::min(highest, s.height);
         lowest = std::max(lowest, s.height);
@@ -261,7 +253,6 @@ TEST_CASE("water: a ring spreads from a splash and dies away") {
             .height == doctest::Approx(0.0F));
     world::add_water_ripple(scene.world, pond, {0.0F, 0.0F, 0.0F}, 0.1F);
     CHECK(scene.body("pond").ripples.size() == 1);
-    // A half-meter ring spreads at about 0.88 m/s.
     scene.step(60);
     const world::WaterBody body = scene.body("pond");
     const double now = world::water_time(scene.world);
@@ -273,7 +264,6 @@ TEST_CASE("water: a ring spreads from a splash and dies away") {
     }
     CHECK(on_ring > 0.005F);
     CHECK(std::abs(world::sample_water(body, {4.0F, 0.0F, 0.0F}, now).height) < 1e-4F);
-    // Rings left close by at once add to each other.
     world::add_water_ripple(scene.world, pond, {3.0F, 0.0F, 3.0F}, 0.02F);
     world::add_water_ripple(scene.world, pond, {3.1F, 0.0F, 3.0F}, 0.02F);
     CHECK(scene.body("pond").ripples.size() == 2);
@@ -285,13 +275,11 @@ TEST_CASE("water: a crate floats at the depth its weight displaces, and a stone 
     Scene scene;
     scene.create("pond", R"({"Transform3D": {},
         "Water3D": {"recipe": "calm.water.json", "size": [20, 20]}})");
-    // 400 kg in a cubic meter floats 0.4 m deep; 3000 kg doesn't.
     scene.create("crate", R"({"Transform3D": {"position": [0, 1, 0]},
         "RigidBody3D": {"mass": 400}, "Collider3D": {"size": [1, 1, 1]}})");
     scene.create("stone", R"({"Transform3D": {"position": [4, 1, 0]},
         "RigidBody3D": {"mass": 3000}, "Collider3D": {"size": [1, 1, 1]}})");
     scene.step(60);
-    // Their splashes left rings.
     CHECK_FALSE(scene.body("pond").ripples.empty());
     scene.step(540);
     const slash::Vec3 crate = scene.position("crate");
@@ -321,14 +309,12 @@ TEST_CASE("water: a river carries what floats on it along its path, fastest mids
     CHECK_FALSE(world::sample_water(brook, {-2.0F, 0.0F, 0.0F}, 0.0).inside);
     scene.step(240);
     const slash::Vec3 log = scene.position("log");
-    // Carried well over 3 m downstream in 4 s, gathering speed.
     CHECK(log.x > 7.0F);
     CHECK(std::abs(log.y) < 0.3F);
 }
 
 TEST_CASE("water: shores are measured under the water and foam where it is shallow") {
     Scene scene;
-    // A beach rising from 2 m under the surface at x -5 to the surface at x 5.
     scene.create("beach", R"({"Transform3D": {"position": [0, -1, 0], "rotation": [0, 0, 0.1974]},
         "StaticBody3D": {}, "Collider3D": {"size": [12, 0.1, 12]}})");
     scene.create("bay", R"({"Transform3D": {},
@@ -343,7 +329,6 @@ TEST_CASE("water: shores are measured under the water and foam where it is shall
     CHECK(deep.depth == doctest::Approx(1.6F).epsilon(0.1));
     CHECK(shallow.foam > deep.foam);
     CHECK(shallow.foam > 0.0F);
-    // Shallow water shows less of the deep color.
     const auto& recipe = *bay.recipe;
     CHECK(world::water_color(recipe, shallow.depth, 0.0F).w <
           world::water_color(recipe, deep.depth, 0.0F).w);
@@ -369,7 +354,6 @@ TEST_CASE("water: a 2D crate floats and its wake rings as it is pushed along") {
     Scene scene;
     scene.create("pool", R"({"Transform2D": {"position": [0, 300]},
         "Water2D": {"recipe": "calm2d.water.json", "width": 2000, "depth": 400}})");
-    // 64 by 64 px at 1 kg: 0.001 kg/px^2 holds it with 1 kg / (0.001 * 64) = 15.6 px under.
     scene.create("crate", R"({"Transform2D": {"position": [0, 200]},
         "RigidBody2D": {"mass": 1}, "Collider2D": {"size": [64, 64]}})");
     scene.step(600);
@@ -391,14 +375,12 @@ TEST_CASE("water: drawing reads the water without changing it or measuring") {
     scene.create("bay", R"({"Transform3D": {},
         "Water3D": {"recipe": "calm.water.json", "size": [8, 8]}})");
     const world::World& seen = scene.world;
-    // Before the water system has run, nothing is measured.
     const std::vector<world::WaterBody> before = world::water_bodies(seen, false);
     REQUIRE(before.size() == 1);
     CHECK(before.front().ground.empty());
     scene.step(1);
     const std::vector<world::WaterBody> after = world::water_bodies(seen, false);
     CHECK_FALSE(after.front().ground.empty());
-    // A recipe that can't be read draws nothing and warns once, from the system.
     scene.create("bad", R"({"Transform3D": {}, "Water3D": {"recipe": "missing.water.json"}})");
     CHECK(world::water_bodies(seen, false).size() == 1);
     CHECK(scene.count("water_failed") == 0);

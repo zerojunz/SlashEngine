@@ -11,9 +11,8 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#include <windows.h>
-// After windows.h, which it needs.
 #include <psapi.h>
+#include <windows.h>
 #else
 #include <charconv>
 #include <cstddef>
@@ -42,13 +41,11 @@ ProcessMemory process_memory() {
 #elif defined(_WIN32)
     PROCESS_MEMORY_COUNTERS counters{};
     counters.cb = sizeof(counters);
-    // K32GetProcessMemoryInfo is in kernel32 since Windows 7, so nothing more needs linking.
     if (K32GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters)) != 0) {
         memory.resident = counters.WorkingSetSize;
         memory.peak = counters.PeakWorkingSetSize;
     }
 #else
-    // Linux and Android: VmRSS and VmHWM (the high-water mark), in kB.
     std::FILE* file = std::fopen("/proc/self/status", "r");
     if (file == nullptr) {
         return memory;
@@ -81,4 +78,4 @@ ProcessMemory process_memory() {
     return memory;
 }
 
-} // namespace slash::platform
+}

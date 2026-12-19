@@ -12,9 +12,6 @@
 namespace slash::scene3d {
 namespace {
 
-// MikkTSpace's callbacks over deindexed triangles. Texture coordinates go in with v flipped,
-// since MikkTSpace takes v up, as Blender bakes normal maps; that gives the usual tangents
-// and signs.
 int faces(const SMikkTSpaceContext* context) {
     return static_cast<int>(static_cast<Triangles*>(context->m_pUserData)->indices.size() / 3);
 }
@@ -42,7 +39,7 @@ void set_tangent(const SMikkTSpaceContext* context, const float tangent[], float
     corner(context, face, vert).tangent = {tangent[0], tangent[1], tangent[2], sign};
 }
 
-} // namespace
+}
 
 float linear_to_srgb(float c) {
     return c < 0.0031308F
@@ -120,8 +117,6 @@ void reindex(Triangles& triangles) {
     std::vector<VertexWeights> weights;
     std::vector<std::uint32_t> origins;
     const bool skinned = !triangles.weights.empty();
-    // A vertex's weights, and where it came from, are part of it: corners alike but for them
-    // stay apart, since a skin or a blend shape may move them apart.
     const bool traced = !triangles.origins.empty();
     const std::size_t extra =
         (skinned ? sizeof(VertexWeights) : 0) + (traced ? sizeof(std::uint32_t) : 0);
@@ -208,4 +203,4 @@ void dummy_tangents(Triangles& triangles) {
     }
 }
 
-} // namespace slash::scene3d
+}

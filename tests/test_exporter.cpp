@@ -46,7 +46,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// The message of the error at path, or "" if there is none.
 std::string error_at(std::string_view presets, std::string_view path) {
     for (const auto& error : exporter::validate_presets(parse(presets))) {
         if (error.path == path) {
@@ -74,7 +73,7 @@ struct Engine {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("export presets parse with defaults") {
     auto presets = exporter::parse_presets(parse(R"({
@@ -103,7 +102,6 @@ TEST_CASE("export presets report every error with its path") {
     CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "macso"}}})",
                             "/presets/a/platform"),
                    "did you mean \"macos\""));
-    // Secrets belong in environment variables, and the error says so.
     CHECK(contains(error_at(R"({"format": 1, "presets": {"w": {"platform": "windows",
                                 "windows": {"sign": true, "password": "hunter2"}}}})",
                             "/presets/w/windows/password"),
@@ -114,7 +112,6 @@ TEST_CASE("export presets report every error with its path") {
                  "did you mean \"output\""));
     CHECK(contains(error_at(R"({"presets": {}})", ""), "\"format\""));
 
-    // Rules beyond the schema.
     CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "linux",
                                 "output": "../elsewhere"}}})",
                             "/presets/a/output"),
@@ -234,7 +231,7 @@ std::string exe(std::string_view name) {
 #endif
 }
 
-} // namespace
+}
 
 TEST_CASE("android exports find the newest stable SDK tools, an NDK and a JDK") {
     const std::filesystem::path root = "exporter_android_tools";
@@ -316,7 +313,6 @@ TEST_CASE("ios presets build for the Simulator unless they name a team") {
     CHECK(store.ios.build_number == 7);
     CHECK(store.ios.codesign_identity.empty());
     CHECK(presets.value().at("team-sim").ios.destination == exporter::kIosSimulator);
-    // An ad hoc device build needs no team.
     CHECK(exporter::validate_presets(parse(R"({"format": 1, "presets": {"a": {"platform": "ios",
               "ios": {"destination": "device", "codesign_identity": "-"}}}})"))
               .empty());
@@ -505,7 +501,6 @@ TEST_CASE("toolchains are pinned per host and chosen per platform") {
         CHECK_FALSE(toolchain.description.empty());
     }
 #if defined(_WIN32)
-    // Windows exports build with MSVC, and Linux exports aren't built on Windows.
     CHECK_FALSE(has("llvm-mingw"));
     CHECK(exporter::toolchains_for("windows").empty());
 #elif defined(__APPLE__) || (defined(__linux__) && defined(__x86_64__))
@@ -521,8 +516,6 @@ TEST_CASE("toolchains are pinned per host and chosen per platform") {
 #endif
     CHECK(exporter::toolchains_for("macos").empty());
 
-    // Web exports with no emsdk download Emscripten, Node.js and, where the system has none to
-    // count on, Python.
     const std::vector<std::string> web = exporter::toolchains_for("web");
 #if defined(__APPLE__) || defined(_WIN32)
     CHECK(web == std::vector<std::string>{"emscripten", "node", "python"});
@@ -563,15 +556,13 @@ TEST_CASE("the Android SDK installs from a pinned JDK and command-line tools") {
     CHECK(install->command_line_tools.folder == "cmdline-tools");
     CHECK(install->command_line_tools.url.starts_with("https://dl.google.com/android/repository/"));
     CHECK(install->command_line_tools.url.ends_with("15859902_latest.zip"));
-    // What exports check for: build tools 35 or later, the android-36 platform and NDK r27.
     CHECK(install->packages == std::vector<std::string>{"platform-tools", "build-tools;36.0.0",
                                                         "platforms;android-36", "ndk;27.3.13750724",
                                                         "cmake;3.31.6"});
 #else
-    CHECK_FALSE(install.has_value()); // Google builds no SDK for this host
+    CHECK_FALSE(install.has_value());
 #endif
 
-    // Nothing is installed until the license is accepted.
     if (install) {
         const std::filesystem::path dir = std::filesystem::absolute("exporter_android_refused");
         std::filesystem::remove_all(dir);
@@ -600,7 +591,6 @@ TEST_CASE("downloaded Emscripten gets a config naming its tools") {
                               (root / "emscripten-6.0.10").generic_string() + "'\nNODE_JS = '" +
                               tools.node.generic_string() + "'\n");
 
-    // Linux runs Emscripten with its own python3. Quotes in a path are escaped for Python.
     const exporter::WebTools linux_tools =
         exporter::web_tools({"/home/o'neil/emscripten", "/home/o'neil/node"});
     CHECK(linux_tools.python.empty());
@@ -631,14 +621,12 @@ TEST_CASE("toolchains install from a checked archive") {
                             .folder = "kit-1.0"};
     const std::filesystem::path dir = folder / "toolchains";
 
-    // A download that doesn't match its pinned hash is deleted, and nothing is installed.
     exporter::Toolchain tampered = kit;
     tampered.sha256 = exporter::sha256_hex("something else");
     auto rejected = exporter::install_toolchain(tampered, dir);
     REQUIRE_FALSE(rejected.ok());
     CHECK(contains(rejected.error().message, "has SHA-256 " + kit.sha256));
     CHECK_FALSE(exporter::installed_toolchain(kit, dir).has_value());
-    // Not even its staging folder is left behind.
     CHECK(std::distance(std::filesystem::directory_iterator(dir),
                         std::filesystem::directory_iterator()) == 0);
 
@@ -649,7 +637,6 @@ TEST_CASE("toolchains install from a checked archive") {
     REQUIRE(exporter::installed_toolchain(kit, dir).has_value());
     CHECK(*exporter::installed_toolchain(kit, dir) == installed.value());
 
-    // An installed toolchain isn't downloaded again.
     exporter::Toolchain moved = kit;
     moved.url = "file://" + (folder / "missing.tar.gz").generic_string();
     auto again = exporter::install_toolchain(moved, dir);
@@ -668,7 +655,6 @@ TEST_CASE("toolchains install from a checked archive") {
 #ifndef _WIN32
 namespace {
 
-// Sets an environment variable, or unsets it for an empty value, and puts it back on scope exit.
 class ScopedVariable {
 public:
     ScopedVariable(std::string name, const std::string& value) : name_(std::move(name)) {
@@ -698,7 +684,6 @@ private:
     std::optional<std::string> old_;
 };
 
-// A .tar.gz (or, by extension, .zip) of folder/name, for a file:// toolchain.
 exporter::Toolchain pack_toolchain(const std::filesystem::path& folder, const std::string& name,
                                    const std::string& archive_name) {
     const std::filesystem::path archive = folder / archive_name;
@@ -722,14 +707,13 @@ exporter::Toolchain pack_toolchain(const std::filesystem::path& folder, const st
             .folder = name};
 }
 
-} // namespace
+}
 
 TEST_CASE("the Android SDK installs with sdkmanager and exports find it") {
     const std::filesystem::path folder = std::filesystem::absolute("exporter_android_install");
     std::filesystem::remove_all(folder);
     const std::filesystem::path src = folder / "src";
 
-    // A JDK, laid out as on this host.
 #ifdef __APPLE__
     const std::filesystem::path jdk_home = src / "jdk-test" / "Contents" / "Home";
 #else
@@ -740,8 +724,6 @@ TEST_CASE("the Android SDK installs with sdkmanager and exports find it") {
     }
     touch(jdk_home / "release", "JAVA_VERSION=\"21.0.12\"\n");
 
-    // Google's command-line tools, whose sdkmanager stands in here: it notes how it was run, and
-    // installs the packages only if told yes.
     const std::filesystem::path sdkmanager = src / "cmdline-tools" / "bin" / "sdkmanager";
     touch(sdkmanager, R"(#!/bin/sh
 tools="$(dirname "$0")/.."
@@ -766,7 +748,7 @@ echo "Pkg.Revision = 27.3.13750724" > "$root/ndk/27.3.13750724/source.properties
     install.jdk.name = "jdk";
     const std::optional<exporter::AndroidInstall> pinned = exporter::android_install();
     if (pinned) {
-        install.jdk.version = pinned->jdk.version; // so exports look for it here
+        install.jdk.version = pinned->jdk.version;
     }
     install.command_line_tools = pack_toolchain(src, "cmdline-tools", "tools.zip");
     install.command_line_tools.name = "android-cmdline-tools";
@@ -804,7 +786,6 @@ echo "Pkg.Revision = 27.3.13750724" > "$root/ndk/27.3.13750724/source.properties
     CHECK(found.sdk == installed.value().sdk);
     CHECK(found.java_home == installed.value().java_home);
 
-    // Installed packages aren't installed again, but a package added since is.
     auto again = exporter::install_android(install, dir, true);
     REQUIRE(again.ok());
     calls = slash::platform::read_file((tools / "calls.txt").string());
@@ -817,7 +798,6 @@ echo "Pkg.Revision = 27.3.13750724" > "$root/ndk/27.3.13750724/source.properties
     REQUIRE(calls.ok());
     CHECK(std::ranges::count(calls.value(), '\n') == 2);
 
-    // With no ANDROID_HOME or JAVA_HOME, exports use what slash-cli installed.
     if (pinned) {
         const ScopedVariable toolchains(std::string(exporter::kToolchainsDirVariable),
                                         dir.string());
@@ -835,7 +815,6 @@ echo "Pkg.Revision = 27.3.13750724" > "$root/ndk/27.3.13750724/source.properties
               (installed.value().sdk / "ndk" / "27.3.13750724").string());
     }
 
-    // A refused license fails the install with what sdkmanager said.
     touch(dir / "android-sdk" / ".slash-android-sdk.json", "{}");
     const std::filesystem::path stubborn = tools / "bin" / "sdkmanager";
     touch(stubborn, "#!/bin/sh\necho 'Accept? (y/N): '\nexit 1\n");
@@ -884,7 +863,6 @@ TEST_CASE("presets load from the project folder") {
     REQUIRE_FALSE(broken.ok());
     CHECK(contains(broken.error().message, "export_presets.json /presets/a/platform"));
 
-    // An export reports every preset error before it builds anything.
     REQUIRE(slash::platform::write_file(
                 (folder / "project.json").string(),
                 R"({"format": 1, "name": "Presets", "main_scene": "main.scene.json"})")
@@ -912,7 +890,6 @@ TEST_CASE("exports ship textures, frames, material, animation and tile set files
         REQUIRE(slash::platform::write_file((folder / path).string(), text).ok());
     };
     write("project.json", R"({"format": 1, "name": "Sprites", "main_scene": "main.scene.json"})");
-    // A tile map layer whose rows use a key its legend lacks.
     write("main.scene.json", R"({"format": 1, "entities": {"map": {"components": {
         "TileLayer2D": {"tile_set": "sprites/ground.tileset.json", "legend": {"r": "rock"},
                          "rows": ["rx"]}}}}})");
@@ -959,7 +936,7 @@ TEST_CASE("exports ship textures, frames, material, animation and tile set files
                            problem.find("path")->as_string() + " " +
                            problem.find("message")->as_string());
     }
-    std::ranges::sort(problems); // folders list in any order
+    std::ranges::sort(problems);
     REQUIRE(problems.size() == 6);
     INFO(problems[0], "\n", problems[1], "\n", problems[2], "\n", problems[3], "\n", problems[4],
          "\n", problems[5]);
@@ -976,7 +953,6 @@ TEST_CASE("exports ship textures, frames, material, animation and tile set files
                          "set has a terrain named \"grass\"");
     CHECK(contains(problems[5], "sprites/broken.png  not a PNG, BMP, JPEG or KTX2 image"));
 
-    // The good files were staged with the scenes; files a game never loads were not.
     const std::filesystem::path data = folder / ".slash" / "export" / host / "data";
     CHECK(std::filesystem::exists(data / "sprites" / "hero.png"));
     CHECK(std::filesystem::exists(data / "sprites" / "hero.frames.json"));
@@ -1011,8 +987,6 @@ TEST_CASE("a dedicated server preset ships no textures or baked lighting, but ch
     write("project.json", R"({"format": 1, "name": "Arena", "main_scene": "main.scene.json"})");
     write("export_presets.json", R"({"format": 1, "presets": {"server": {"platform": ")" + host +
                                      R"(", "dedicated_server": true}}})");
-    // A sprite the server never draws, and a scene with a mistake so the export stops after
-    // staging.
     write("main.scene.json", R"({"format": 1, "entities": {"hero": {"components": {
         "Transform2D": {}, "Sprite2D": {"texture": "sprites/hero.png"}, "Bogus": {}}}}})");
     const slash::render::Image image{
@@ -1037,7 +1011,6 @@ TEST_CASE("a dedicated server preset ships no textures or baked lighting, but ch
     }
     std::ranges::sort(problems);
     REQUIRE(problems.size() == 2);
-    // A broken texture is still found, though it wouldn't ship.
     CHECK(contains(problems[0], "main.scene.json"));
     CHECK(contains(problems[1], "sprites/broken.png"));
     const std::filesystem::path data = folder / ".slash" / "export" / "server" / "data";
@@ -1085,8 +1058,6 @@ TEST_CASE("exports compile each material's shader into its file, and check the s
     CHECK(problem.find("path")->as_string() == "/shader");
     CHECK(problem.find("message")->as_string() == "shaders/bad.hlsl:2: 'tnt' : unknown variable");
 
-    // The good material was staged with its shader compiled for the platform; the shader files
-    // stay behind, since games can't compile them.
     const std::filesystem::path data = folder / ".slash" / "export" / host / "data";
     CHECK_FALSE(std::filesystem::exists(data / "shaders"));
     auto staged = slash::platform::read_file((data / "tint.material.json").string());
@@ -1111,7 +1082,6 @@ TEST_CASE("exports ship fonts and themes and check them, and the controls of sce
         REQUIRE(slash::platform::write_file((folder / path).string(), text).ok());
     };
     write("project.json", R"({"format": 1, "name": "Fonts", "main_scene": "main.scene.json"})");
-    // A control listed as its own child.
     write("main.scene.json", R"({"format": 1, "entities": {"panel": {"components": {
         "Widget": {"children": ["panel"],
                     "theme_override_fonts": {"font": "fonts/title.font.json"}},
@@ -1150,7 +1120,7 @@ TEST_CASE("exports ship fonts and themes and check them, and the controls of sce
                            problem.find("path")->as_string() + " " +
                            problem.find("message")->as_string());
     }
-    std::ranges::sort(problems); // folders list in any order
+    std::ranges::sort(problems);
     REQUIRE(problems.size() == 4);
     INFO(problems[0], "\n", problems[1], "\n", problems[2], "\n", problems[3]);
     CHECK(problems[0] == "fonts/bad.font.json /font expected a .ttf or .otf file");
@@ -1209,7 +1179,7 @@ TEST_CASE("exports ship sounds, .audio.json and .bus_layout.json files and check
         problems.push_back(problem.find("file")->as_string() + " " +
                            problem.find("path")->as_string());
     }
-    std::ranges::sort(problems); // folders list in any order
+    std::ranges::sort(problems);
     CHECK(problems == std::vector<std::string>{"audio/broken.ogg ",
                                                "audio/main.bus_layout.json /buses/1/send",
                                                "audio/steps.audio.json /playback_mode"});
@@ -1232,7 +1202,7 @@ TEST_CASE("exports ship translation files and check them first") {
     write("lang/menu.csv", "keys,fr\nPlay,Jouer\n");
     write("lang/bad.csv", "keys,fr,french\nPlay,Jouer,Jouer\n");
     write("lang/de.po", "msgid \"Play\"\nmsgstr \"Spielen\"\nmsgid \"x\"\n");
-    write("lang/notes.csv", "not,a,translation\n"); // a CSV file the settings don't list
+    write("lang/notes.csv", "not,a,translation\n");
 
 #if defined(__APPLE__)
     const std::string host = "macos";
@@ -1255,7 +1225,7 @@ TEST_CASE("exports ship translation files and check them first") {
         problems.push_back(problem.find("file")->as_string() + " " +
                            problem.find("message")->as_string());
     }
-    std::ranges::sort(problems); // folders list in any order
+    std::ranges::sort(problems);
     REQUIRE(problems.size() == 2);
     CHECK(problems[0] == "lang/bad.csv line 1: column 3 names no locale; it is left out");
     CHECK(problems[1] == "lang/de.po line 4: the file ends in the middle of a message");
@@ -1344,7 +1314,6 @@ TEST_CASE("a preset's model_quality ships model recipes as that tier makes them"
         "variants": {"burnt": {"parts": {"lid": null}}},
         "quality": {"phone": {"parts": {"hole": null}}}})");
     write("props/plain.model.json", R"({"format": 1, "parts": [{"shape": "box"}]})");
-    // A broken file stops the export once its data is staged.
     write("props/broken.model.json", R"({"format": 1, "parts": []})");
     const auto presets = [&](std::string_view tier) {
         write("export_presets.json",
@@ -1378,7 +1347,6 @@ TEST_CASE("a preset's model_quality ships model recipes as that tier makes them"
     CHECK(crate.find("quality") == nullptr);
     CHECK(crate.find("variants") != nullptr);
     CHECK(crate.find("parts")->as_array()[0].find("children")->as_array().empty());
-    // A recipe without the tier ships as written.
     CHECK(slash::platform::read_file((data / "props" / "plain.model.json").string()).value() ==
           R"({"format": 1, "parts": [{"shape": "box"}]})");
 
@@ -1401,8 +1369,6 @@ TEST_CASE("exports ship .blend models as the glTF Blender makes of them, and che
     write("project.json", R"({"format": 1, "name": "Models", "main_scene": "main.scene.json"})");
     write("main.scene.json", R"({"format": 1, "entities": {"house": {"components": {
         "Transform3D": {}, "Model3D": {"mesh": "models/house.blend"}}}}})");
-    // Stand-ins for .blend files, which Blender's stand-in exports as the glTF after the first
-    // line; it can't read the broken one.
     write("models/house.blend", "BLENDER-fake\n" + slash::test::quad().gltf());
     write("models/broken.blend", "not a blend file");
     REQUIRE(SDL_setenv_unsafe("SLASH_BLENDER_PATH", SLASH_FAKE_BLENDER, 1) == 0);
@@ -1429,7 +1395,6 @@ TEST_CASE("exports ship .blend models as the glTF Blender makes of them, and che
     CHECK(problems[0].find("file")->as_string() == "models/broken.blend");
     CHECK(problems[0].find("message")->as_string().starts_with(
         "Blender couldn't convert it (exit code 1): "));
-    // The game gets the glTF in the .blend file's place, so it never needs Blender.
     const std::filesystem::path data = folder / ".slash" / "export" / host / "data";
     auto shipped = slash::platform::read_file((data / "models" / "house.blend").string());
     REQUIRE(shipped.ok());
@@ -1444,7 +1409,6 @@ TEST_CASE("exports ship providers.json without its replay settings, and check it
     const auto write = [&](const std::string& path, std::string_view text) {
         REQUIRE(slash::platform::write_file((folder / path).string(), text).ok());
     };
-    // No main scene, so the export stops after staging.
     write("project.json", R"({"format": 1, "name": "Talk", "main_scene": "main.scene.json"})");
     write("providers.json", R"({
         "providers": {"local": {"type": "openai", "model": "llama3.2", "url": "http://localhost:11434/v1"}},
@@ -1506,7 +1470,6 @@ TEST_CASE("export.run checks its request before building") {
     REQUIRE_FALSE(reply.ok);
     CHECK(reply.code == command::code::kInvalidParams);
 
-    // Building runs compilers, so it needs its own capability.
     options.capabilities = {command::Capability::Read, command::Capability::Filesystem};
     Engine limited(options);
     reply = limited.session->call("export.run", parse(R"({"preset": "linux"})"));
@@ -1515,7 +1478,6 @@ TEST_CASE("export.run checks its request before building") {
     CHECK(contains(reply.message, "build"));
 
 #ifndef __APPLE__
-    // iOS games need Xcode, so only a Mac builds them.
     reply = engine.session->call("export.run", parse(R"({"preset": "ios"})"));
     REQUIRE_FALSE(reply.ok);
     CHECK(contains(reply.message, "ios games can't be built on"));

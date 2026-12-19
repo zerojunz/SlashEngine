@@ -29,7 +29,6 @@ using Mat4 = std::array<float, 16>;
 
 namespace {
 
-// The share of thresholds alpha reaches over a grid of places, each a pixel step apart.
 float kept_share(float alpha, float step) {
     int kept = 0;
     int count = 0;
@@ -48,7 +47,6 @@ float kept_share(float alpha, float step) {
     return static_cast<float>(kept) / static_cast<float>(count);
 }
 
-// A square of side 2 facing +Z, with uv over it.
 std::vector<Vertex3D> card() {
     const auto corner = [](float x, float y) {
         return Vertex3D{.position = {x, y, 0.0F},
@@ -63,7 +61,6 @@ std::vector<Vertex3D> card() {
     return {a, b, c, a, c, d};
 }
 
-// What draw_card draws.
 struct Card {
     render::RenderMethod method = render::RenderMethod::ForwardPlus;
     float alpha = 0.5F;
@@ -71,8 +68,6 @@ struct Card {
     bool shadow = false;
 };
 
-// A half-transparent card, alpha hashed, turned away a little over a dark floor; with shadow, lit
-// from in front so the card's dithered shadow falls on a wall behind it.
 Image draw_card(RenderDevice& device, const Card& card_drawn) {
     constexpr std::uint32_t kSize = 64;
     auto target = device.create_texture({.width = kSize, .height = kSize, .render_target = true});
@@ -94,11 +89,9 @@ Image draw_card(RenderDevice& device, const Card& card_drawn) {
     REQUIRE(
         device.begin_frame({.target = target.value(), .clear = {0, 0, 0, 1}, .scene = scene}).ok());
     if (card_drawn.shadow) {
-        // A white wall behind, which takes the card's shadow; the card itself casts it only.
         constexpr Mat4 kWall{3, 0, 0, 0, 0, 3, 0, 0, 0, 0, 1, 0, 0, 0, -1, 1};
         REQUIRE(device.draw_mesh(mesh.value(), kWall, {.albedo = {1.0F, 1.0F, 1.0F, 1.0F}}).ok());
     }
-    // Turned 25 degrees about y, so its pixels' steps along it change across it.
     const float c = std::cos(0.436F);
     const float s = std::sin(0.436F);
     const Mat4 turned{c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1};
@@ -123,7 +116,6 @@ std::array<int, 4> pixel(const Image& image, std::uint32_t x, std::uint32_t y) {
             image.pixels.at(at + 3)};
 }
 
-// How many pixels are lit, red over 40, and how many are not black.
 std::pair<int, int> card_pixels(const Image& image) {
     int lit = 0;
     int drawn = 0;
@@ -137,7 +129,6 @@ std::pair<int, int> card_pixels(const Image& image) {
     return {lit, drawn};
 }
 
-// How many pixels of a and b differ by more than by in a channel.
 int differing(const Image& a, const Image& b, int by) {
     int count = 0;
     for (std::uint32_t y = 0; y < a.height; ++y) {
@@ -154,17 +145,15 @@ int differing(const Image& a, const Image& b, int by) {
     return count;
 }
 
-} // namespace
+}
 
 TEST_CASE("alpha hash's noise is whole-number math, the same on every machine") {
-    // PCG3D of the cell, its top 24 bits over 2^24.
     CHECK(detail::alpha_hash_value({0.0F, 0.0F, 0.0F}) == detail::alpha_hash_value({0, 0, 0}));
     const float first = detail::alpha_hash_value({3.0F, -7.0F, 12.0F});
     CHECK(first >= 0.0F);
     CHECK(first < 1.0F);
     CHECK(first * 16777216.0F == std::floor(first * 16777216.0F));
     CHECK(first != detail::alpha_hash_value({3.0F, -7.0F, 13.0F}));
-    // Cells far out are held to 2^30, and -0 is 0.
     CHECK(detail::alpha_hash_value({-0.0F, 0.0F, 0.0F}) ==
           detail::alpha_hash_value({0.0F, 0.0F, 0.0F}));
     CHECK(detail::alpha_hash_value({1e20F, 0.0F, 0.0F}) ==
@@ -172,8 +161,6 @@ TEST_CASE("alpha hash's noise is whole-number math, the same on every machine") 
 }
 
 TEST_CASE("alpha hash keeps the share of pixels a surface's alpha says, at any scale") {
-    // A step of 1/64 is a whole level, which hashes cells a pixel wide; 1/90 blends two levels,
-    // which the three cases keep even.
     for (const float step : {1.0F / 64.0F, 1.0F / 90.0F, 0.37F}) {
         CAPTURE(step);
         for (const float alpha : {0.1F, 0.3F, 0.5F, 0.8F}) {
@@ -183,8 +170,6 @@ TEST_CASE("alpha hash keeps the share of pixels a surface's alpha says, at any s
         CHECK(kept_share(1.0F, step) == 1.0F);
         CHECK(kept_share(0.0F, step) == 0.0F);
     }
-    // A place on the mesh with no step across it (a pixel the mesh is edge on to) still gets a
-    // threshold.
     const float flat = detail::alpha_hash_threshold({0.5F, 0.5F, 0.5F}, {}, {}, 1.0F);
     CHECK(flat >= 0.00001F);
     CHECK(flat <= 1.0F);
@@ -202,12 +187,10 @@ TEST_CASE("alpha hash cuts as alpha scissor does, at a hashed threshold; rays ta
     const detail::MeshSurfaceUniforms traced = detail::traced_surface(surface);
     CHECK((traced.options[0] & (detail::kMeshAlphaScissor | detail::kMeshAlphaHash)) == 0);
     CHECK((traced.options[0] & detail::kMeshHasAlpha) != 0);
-    // Alpha scissor stays as it was for rays.
     const Material3D scissor{.transparency = render::Transparency::AlphaScissor};
     const detail::MeshSurfaceUniforms cut =
         detail::traced_surface(detail::mesh_surface_uniforms(scissor, 1));
     CHECK((cut.options[0] & detail::kMeshAlphaScissor) != 0);
-    // Shadows keep a pixel whose alpha reaches its hashed threshold.
     CHECK(detail::shadow_keeps(surface, {1, 1, 1, 1}, {1, 1, 1, 1}, 0.3F));
     CHECK_FALSE(detail::shadow_keeps(surface, {1, 1, 1, 1}, {1, 1, 1, 1}, 0.5F));
 }
@@ -221,10 +204,8 @@ TEST_CASE("every device dithers an alpha-hashed card, and its shadow, by its alp
         const auto [none, none_drawn] = card_pixels(draw_card(*device, {.alpha = 0.0F}));
         CHECK(solid > 400);
         CHECK(none == 0);
-        // About half the card's pixels, each drawn whole.
         CHECK(half > solid * 2 / 5);
         CHECK(half < solid * 3 / 5);
-        // Its shadow is dithered too: the wall is lit where the card lets the light through.
         const Image shadowed = draw_card(*device, {.alpha = 0.5F, .shadow = true});
         const Image dark = draw_card(*device, {.alpha = 1.0F, .shadow = true});
         const Image clear = draw_card(*device, {.alpha = 0.0F, .shadow = true});
@@ -252,8 +233,6 @@ TEST_CASE("GPUs dither an alpha-hashed card as the software device does") {
         for (auto& device : slash::test::hardware_devices()) {
             CAPTURE(render::backend_name(device->backend()));
             CAPTURE(drawn.alpha);
-            // Where a pixel's threshold is within rounding of its alpha, or a GPU's derivatives
-            // are fine where the software device's are coarse, a few pixels may differ.
             CHECK(differing(draw_card(*device, drawn), expected, 3) <= 40);
         }
     }

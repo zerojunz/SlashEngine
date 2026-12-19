@@ -20,7 +20,6 @@
 namespace slash::render {
 namespace {
 
-// RGBA in memory order on every machine, as Image keeps it.
 constexpr SDL_PixelFormat kRgba = SDL_PIXELFORMAT_RGBA32;
 
 struct SurfaceDeleter {
@@ -28,7 +27,6 @@ struct SurfaceDeleter {
 };
 using SurfacePtr = std::unique_ptr<SDL_Surface, SurfaceDeleter>;
 
-// A texel index on one axis of a size-texel image, clamped to its edge or wrapped around.
 std::uint32_t texel_index(float texel, std::uint32_t size, bool repeat) {
     const auto count = static_cast<float>(size);
     if (repeat) {
@@ -38,7 +36,6 @@ std::uint32_t texel_index(float texel, std::uint32_t size, bool repeat) {
     return static_cast<std::uint32_t>(std::clamp(texel, 0.0F, count - 1.0F));
 }
 
-// Whether the bytes start as a JPEG file does: a start of image marker, then another marker.
 bool is_jpeg(std::string_view bytes) {
     return bytes.size() >= 3 && static_cast<unsigned char>(bytes[0]) == 0xFF &&
            static_cast<unsigned char>(bytes[1]) == 0xD8 &&
@@ -54,7 +51,6 @@ Result<Image> decode_jpeg(std::string_view bytes) {
     unsigned char* pixels = slash_decode_jpeg(reinterpret_cast<const unsigned char*>(bytes.data()),
                                               static_cast<int>(bytes.size()), &width, &height);
     if (pixels == nullptr) {
-        // stb_image refuses images past STBI_MAX_DIMENSIONS, the largest texture size.
         return make_error(ErrorCode::InvalidArgument,
                           std::string("not a JPEG image it can read: ") + slash_image_error() +
                               "; textures are at most " + std::to_string(detail::kMaxTextureSize) +
@@ -68,7 +64,7 @@ Result<Image> decode_jpeg(std::string_view bytes) {
     return image;
 }
 
-} // namespace
+}
 
 bool is_image_path(std::string_view path) {
     return std::ranges::any_of(kImageSuffixes,
@@ -87,7 +83,6 @@ Result<Image> decode_image(std::string_view bytes) {
         return make_error(ErrorCode::PlatformFailure,
                           std::string("could not read the image: ") + SDL_GetError());
     }
-    // Closes the stream, whether or not the image loads.
     const SurfacePtr loaded(SDL_LoadSurface_IO(stream, true));
     if (loaded == nullptr) {
         return make_error(ErrorCode::InvalidArgument,
@@ -160,7 +155,6 @@ Result<std::string> encode_png(const Image& image) {
         return make_error(ErrorCode::InvalidArgument,
                           "the image needs width * height * 4 bytes of pixels");
     }
-    // SDL only reads the pixels, though the surface type is not const.
     const SurfacePtr surface(SDL_CreateSurfaceFrom(
         static_cast<int>(image.width), static_cast<int>(image.height), kRgba,
         const_cast<std::uint8_t*>(image.pixels.data()), static_cast<int>(image.width * 4)));
@@ -235,7 +229,6 @@ Result<std::string> encode_gray16_png(const Gray16& image) {
 
 namespace {
 
-// Greg Ward's float2rgbe: the largest component's exponent, shared, and each mantissa in 8 bits.
 std::array<std::uint8_t, 4> to_rgbe(float red, float green, float blue) {
     const auto clean = [](float v) {
         constexpr float kLargest = 1e38F;
@@ -254,7 +247,7 @@ std::array<std::uint8_t, 4> to_rgbe(float red, float green, float blue) {
             static_cast<std::uint8_t>(b * scale), static_cast<std::uint8_t>(exponent + 128)};
 }
 
-} // namespace
+}
 
 Result<HdrImage> decode_hdr(std::string_view bytes) {
     std::size_t at = 0;
@@ -292,7 +285,6 @@ Result<HdrImage> decode_hdr(std::string_view bytes) {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     {
-        // "-Y height +X width": rows from the top, pixels from the left.
         std::string_view text = size.value_or("");
         const auto number = [&text](std::string_view before) -> std::uint64_t {
             if (!text.starts_with(before)) {
@@ -342,7 +334,6 @@ Result<HdrImage> decode_hdr(std::string_view bytes) {
                            std::to_string(width));
             }
             at += 4;
-            // Each component's run of the scanline in turn.
             for (std::size_t channel = 0; channel < 4; ++channel) {
                 std::size_t x = 0;
                 while (x < width) {
@@ -439,7 +430,6 @@ std::array<float, 4> sample_image(const Image& image, Filter filter, bool repeat
         }
         return color;
     };
-    // Texel centers are at half-texel coordinates, as on the GPU.
     const float x = (u * static_cast<float>(image.width)) - 0.5F;
     const float y = (v * static_cast<float>(image.height)) - 0.5F;
     if (filter == Filter::Nearest) {
@@ -464,4 +454,4 @@ std::array<float, 4> sample_image(const Image& image, Filter filter, bool repeat
     return color;
 }
 
-} // namespace slash::render
+}

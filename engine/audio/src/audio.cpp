@@ -41,36 +41,31 @@ constexpr std::string_view kPlayer = "SoundPlayer";
 constexpr std::string_view kPlayer2D = "SoundPlayer2D";
 constexpr std::string_view kPlayer3D = "SoundPlayer3D";
 
-// What the audio system keeps for one player component, by kind and entity ID, which outlive the
-// entity handles that restoring a copy of the world hands out anew.
 struct PlayerState {
     std::string kind;
     std::string id;
     entt::entity entity = entt::null;
-    std::string stream_path; // the stream its voices play
+    std::string stream_path;
     std::string error;
-    std::vector<Server::PlaybackId> voices; // oldest first
-    bool known = false;                     // seen in an earlier tick
-    bool playing = false;                   // the playing field as last seen or set
+    std::vector<Server::PlaybackId> voices;
+    bool known = false;
+    bool playing = false;
     bool paused = false;
-    bool seen = false; // seen this tick
-    std::string bus;   // where a new voice starts, at volume
+    bool seen = false;
+    std::string bus;
     Volumes volume{};
-    std::vector<BusVolume> mix; // where its voices mix now
-    float pitch = 1.0F;         // its voices' pitch, after doppler
-    float highshelf = 0.0F;     // a 3D player's filter gain, linear; 0 for none
+    std::vector<BusVolume> mix;
+    float pitch = 1.0F;
+    float highshelf = 0.0F;
     float cutoff_hz = 0.0F;
-    float occlusion = 0.0F; // how blocked a 3D player is, 0 to 1, fading toward each tick's ray
+    float occlusion = 0.0F;
     std::uint32_t plays = 0;
-    std::map<std::string, json::Value> parameters; // as last given to its voices
-    std::string clip; // the music clip it last said started, until its music stops
-    // The voice animations' audio tracks play their streams on: the player gets a polyphonic
-    // stream beside its own voices, mixed as they are.
+    std::map<std::string, json::Value> parameters;
+    std::string clip;
     std::optional<Server::PlaybackId> track_voice;
     std::shared_ptr<const Stream> track_stream;
-    int track_polyphony = 0; // track_stream's polyphony
+    int track_polyphony = 0;
 
-    // Each voice it mixes: its own and the audio tracks'.
     template <typename F>
     void each_voice(F&& f) const {
         for (const Server::PlaybackId voice : voices) {
@@ -82,28 +77,20 @@ struct PlayerState {
     }
 };
 
-// A stream an animation's audio track started: on whose track voice, and its ID there.
 struct TrackStream {
     std::string player;
     PolyphonicPlayback::StreamId stream = PolyphonicPlayback::kInvalidId;
 };
 
-// As many streams as animations' audio tracks may play on one player at once
-// (audio_max_polyphony).
-
 using Request = Snapshot::Request;
 
 constexpr std::string_view kVideoPlayer = "Video";
-// How far a video's sound may be from its picture, in seconds, before it starts again where the
-// picture is: past this, the video jumped (a seek, a loop) rather than drifted.
 constexpr double kVideoResync = 0.1;
 
-// A Video's sound: its playback mixes its audio into its
-// bus: the audio track decoded and the playback mixing it.
 struct VideoSound {
     std::string id;
     std::string stream;
-    std::uint64_t version = 0; // of the file the track was decoded from
+    std::uint64_t version = 0;
     int track = -1;
     std::shared_ptr<const Sound> sound;
     std::shared_ptr<const Stream> playable;
@@ -117,20 +104,17 @@ struct VideoSound {
     bool seen = false;
 };
 
-// The parameter interactive music reports back.
 constexpr std::string_view kSwitchToClip = "switch_to_clip";
 
 double level_db(float linear) {
     return linear > 0.0F ? std::max(static_cast<double>(linear_to_db(linear)), -200.0) : -200.0;
 }
 
-// Whether a stream is a microphone, which plays only as a player's own stream.
 bool is_microphone(const LoadedStream& loaded) {
     return loaded.sounds.empty() && loaded.files.size() == 1 &&
            loaded.files.front()->kind == StreamFile::Kind::Microphone;
 }
 
-// A bus's last seconds of output, in a ring.
 struct History {
     std::vector<Frame> frames;
     std::size_t next = 0;
@@ -148,7 +132,6 @@ struct History {
         filled = std::min(frames.size(), filled + count);
     }
 
-    // The last count frames, oldest first.
     [[nodiscard]] std::vector<Frame> last(std::size_t count) const {
         count = std::min(count, filled);
         std::vector<Frame> out(count);
@@ -161,8 +144,6 @@ struct History {
     }
 };
 
-// A velocity tracker, counting ticks: where an entity was over its last four moves, each
-// with the tick it was there, and how fast it went over at most the last fifth of a second.
 struct VelocityTracker {
     struct Position {
         Vec3 position;
@@ -170,9 +151,9 @@ struct VelocityTracker {
     };
     std::array<Position, 4> history{};
     std::size_t length = 0;
-    std::string mode;          // the doppler_tracking it follows
-    world::Affine3D transform; // the entity's global transform when last seen
-    bool seen = false;         // seen this tick
+    std::string mode;
+    world::Affine3D transform;
+    bool seen = false;
 
     void reset(Vec3 position, std::uint64_t tick) {
         history[0] = {position, tick};
@@ -180,7 +161,7 @@ struct VelocityTracker {
     }
 
     void update(Vec3 position, std::uint64_t tick) {
-        if (length == 0 || history[0].tick != tick) { // in the same tick, the latest counts
+        if (length == 0 || history[0].tick != tick) {
             length = std::min(history.size(), length + 1);
             for (std::size_t i = length - 1; i > 0; --i) {
                 history[i] = history[i - 1];
@@ -190,7 +171,7 @@ struct VelocityTracker {
     }
 
     [[nodiscard]] Vec3 velocity(std::uint64_t now, double tick_seconds) const {
-        constexpr double kMaxTime = 1 / 5.0; // the longest it averages over
+        constexpr double kMaxTime = 1 / 5.0;
         Vec3 distance_accum;
         double time_accum = 0.0;
         const double base_time =
@@ -221,34 +202,28 @@ struct State {
     std::string layout_error;
     std::map<std::string, PlayerState, std::less<>> players;
     std::map<std::string, VideoSound, std::less<>> videos;
-    // Doppler: how fast 3D players, listeners and cameras that track it move, by
-    // "<kind>/<entity ID>", and the ticks run.
     std::map<std::string, VelocityTracker, std::less<>> trackers;
     std::uint64_t ticks = 0;
     std::map<std::string, LoadedStream, std::less<>> streams;
-    // Streams play_stream started on polyphonic players, kept while one plays.
     std::map<std::string, LoadedStream, std::less<>> played;
     std::vector<Request> requests;
     std::vector<Snapshot::Recording> recordings;
-    // Streams animations' audio tracks started, by their IDs, while they play.
     std::map<std::int64_t, TrackStream> track_streams;
     std::int64_t next_track = 1;
     Sink sink;
-    SpeakerMode device_speakers = SpeakerMode::Stereo; // the sink's
+    SpeakerMode device_speakers = SpeakerMode::Stereo;
     double carry = 0.0;
     std::vector<Frame> out;
-    std::vector<std::vector<History>> history; // per bus, per speaker pair
+    std::vector<std::vector<History>> history;
 
-    // Microphone input: the device, tried once each time input turns on, and the stream agents
-    // play in its place.
     InputDevice* input_device = nullptr;
     bool device_tried = false;
     bool device_started = false;
     std::string device_error;
-    std::optional<std::string> input_ask; // set_input_stream's, for the next tick
+    std::optional<std::string> input_ask;
     std::string input_stream;
     LoadedStream input_loaded;
-    std::unique_ptr<Playback> input_playback; // until its stream ends
+    std::unique_ptr<Playback> input_playback;
     std::vector<Frame> input_frames;
     float input_peak_db = -200.0F;
 
@@ -260,13 +235,10 @@ struct State {
         device_started = false;
     }
 
-    // The speakers mixed for: the project's, else the output device's.
     [[nodiscard]] SpeakerMode speakers() const {
         return settings.speaker_mode.value_or(device_speakers);
     }
 
-    // The buses' recent sound kept for capture, as items, and the buffers mixing uses. Sounds
-    // are assets, counted with them.
     [[nodiscard]] world::MemoryPart memory() const {
         world::MemoryPart part{"audio", 0, {}, {}};
         for (std::size_t i = 0; i < history.size(); ++i) {
@@ -284,7 +256,6 @@ struct State {
         }
         part.bytes += (out.capacity() + input_frames.capacity()) * sizeof(Frame);
         if (!videos.empty()) {
-            // Videos' sound is decoded from the video files, so it counts here.
             std::uint64_t bytes = 0;
             for (const auto& [key, video] : videos) {
                 bytes += video.sound ? video.sound->samples.capacity() * sizeof(float) : 0;
@@ -346,7 +317,6 @@ struct State {
                 : Server::BusListener{});
     }
 
-    // Loads the bus layout, and again when its file changes.
     void refresh_layout() {
         if (settings.bus_layout.empty()) {
             return;
@@ -371,7 +341,6 @@ struct State {
         }
     }
 
-    // The stream at a path, loaded again if a file it was made from changed.
     std::shared_ptr<const Stream>
     stream_for(const std::string& path, std::string& error,
                std::map<std::string, LoadedStream, std::less<>>& in) const {
@@ -393,7 +362,6 @@ struct State {
     }
 };
 
-// Stops each of a player's voices, fading them out.
 void stop_all(Server& server, PlayerState& player) {
     for (const Server::PlaybackId id : player.voices) {
         server.stop(id);
@@ -419,7 +387,6 @@ std::string key_of(const world::World& world, std::string_view kind, entt::entit
            (id.empty() ? "#" + std::to_string(entt::to_integral(entity)) : std::string(id));
 }
 
-// A play's randomizer seed: FNV-1a over the player's key, mixed with how many times it played.
 std::uint32_t seed_of(std::string_view key, std::uint32_t plays) {
     std::uint32_t h = 2166136261U;
     for (const char c : key) {
@@ -432,8 +399,6 @@ std::uint32_t seed_of(std::string_view key, std::uint32_t plays) {
     return h;
 }
 
-// The polyphonic playback a player's audio tracks play on, started when there is none, or
-// started again, once nothing plays on it, when the mixer asks for another polyphony.
 template <typename T>
 PolyphonicPlayback* track_voice(State& state, PlayerState& player, const T& component,
                                 std::string_view key, int polyphony) {
@@ -469,7 +434,6 @@ PolyphonicPlayback* track_voice(State& state, PlayerState& player, const T& comp
     return started != nullptr ? started->polyphonic() : nullptr;
 }
 
-// What an audio track asked of a stream: to start it, stop it or set its volume.
 template <typename T>
 void track_request(State& state, PlayerState& player, const T& component, std::string_view key,
                    const Request& request) {
@@ -512,14 +476,12 @@ void track_request(State& state, PlayerState& player, const T& component, std::s
     state.track_streams[request.track] = {std::string(key), id};
 }
 
-// Where 2D sounds are heard from: the first current Listener2D by ID, and the current
-// Camera2D's view.
 struct Listener {
     bool found = false;
     Vec2 position;
     float rotation = 0.0F;
-    world::Affine2D canvas; // world to screen pixels
-    Vec2 scale{1.0F, 1.0F}; // the canvas transform's scale
+    world::Affine2D canvas;
+    Vec2 scale{1.0F, 1.0F};
 };
 
 Listener find_listener(const world::World& world, const world::Tree2D& tree, Vec2 screen) {
@@ -541,7 +503,6 @@ Listener find_listener(const world::World& world, const world::Tree2D& tree, Vec
         }
         best = key;
         listener.found = true;
-        // Where it is after its parents.
         const world::Transform2D placed = tree.global(entity);
         listener.position = placed.position;
         listener.rotation = placed.rotation;
@@ -549,7 +510,6 @@ Listener find_listener(const world::World& world, const world::Tree2D& tree, Vec
     return listener;
 }
 
-// Panning and volume for one 2D viewport.
 Frame volume_2d(const world::SoundPlayer2D& player, Vec2 global_pos, const Listener& listener,
                 Vec2 screen_size, float global_panning_strength) {
     Vec2 listener_in_global;
@@ -559,11 +519,9 @@ Frame volume_2d(const world::SoundPlayer2D& player, Vec2 global_pos, const Liste
         const Vec2 d{global_pos.x - listener.position.x, global_pos.y - listener.position.y};
         const Vec2 cs = cos_sin(-listener.rotation);
         relative_to_listener = {d.x * cs.x - d.y * cs.y, d.x * cs.y + d.y * cs.x};
-        // As the default listener's, scaled with the canvas.
         relative_to_listener = {relative_to_listener.x * listener.scale.x,
                                 relative_to_listener.y * listener.scale.y};
     } else {
-        // The middle of the screen, wherever the camera puts it.
         const Vec2 middle{screen_size.x * 0.5F, screen_size.y * 0.5F};
         listener_in_global = listener.canvas.inverse().apply(middle);
         const Vec2 on_screen = listener.canvas.apply(global_pos);
@@ -574,14 +532,12 @@ Frame volume_2d(const world::SoundPlayer2D& player, Vec2 global_pos, const Liste
     const float dist = std::sqrt(dx * dx + dy * dy);
     const float max_distance = std::max(player.max_distance, 0.01F);
     if (dist > max_distance) {
-        return {}; // can't be heard
+        return {};
     }
     float multiplier = std::pow(1.0F - dist / max_distance, player.attenuation);
     multiplier *= db_to_linear(player.volume_db);
     float pan = screen_size.x > 0.0F ? relative_to_listener.x / screen_size.x : 0.0F;
-    // The panning doesn't reach (far) beyond the screen.
     pan = std::clamp(pan, -1.0F, 1.0F);
-    // The 0.5 lets the project's 2D and 3D panning strengths both default to 1.
     pan *= player.panning_strength * global_panning_strength * 0.5F;
     pan = static_cast<float>(std::clamp(pan + 0.5, 0.0, 1.0));
     const auto l = static_cast<float>(1.0 - pan);
@@ -589,28 +545,23 @@ Frame volume_2d(const world::SoundPlayer2D& player, Vec2 global_pos, const Liste
     return {l * multiplier, r * multiplier};
 }
 
-// Where 3D sounds are heard from: the current Listener3D, else the current Camera3D.
 struct ListenerSpot {
     bool found = false;
     entt::entity entity = entt::null;
-    world::Affine3D transform; // after its parents'
-    Vec3 velocity;             // how fast it moves, when it tracks that for doppler
+    world::Affine3D transform;
+    Vec3 velocity;
 };
 
-// What placing players needs this tick.
 struct Hearing {
     const world::Tree2D* tree2d = nullptr;
     Listener listener2d;
     Vec2 screen;
     const world::Tree3D* tree3d = nullptr;
     ListenerSpot listener3d;
-    bool areas3d = false; // whether the world has an Zone3D a 3D sound could be in
+    bool areas3d = false;
     double tick_seconds = 0.0;
 };
 
-// The audio listener for a viewport, falling back to its camera: the first current
-// Listener3D by ID, else the first by ID (the first listener in a viewport is current), else
-// the current Camera3D.
 ListenerSpot find_listener_3d(const State& state, const world::World& world,
                               const world::Tree3D& tree, double tick_seconds) {
     const auto& ecs = world.ecs();
@@ -648,9 +599,6 @@ ListenerSpot find_listener_3d(const State& state, const world::World& world,
     return listener;
 }
 
-// Moves the velocity trackers of the entities with a T that track doppler on to where they are,
-// as a transform change does; set_doppler_tracking's reset is a tracker made
-// anew.
 template <typename T>
 void track(State& state, const world::World& world, const world::Tree3D& tree,
            std::string_view kind) {
@@ -674,7 +622,6 @@ void track(State& state, const world::World& world, const world::Tree3D& tree,
     }
 }
 
-// A bus by name: Master when there is no such bus.
 std::string known_bus(const Server& server, const std::string& name) {
     return server.bus_index(name) >= 0 ? name : std::string("Master");
 }
@@ -687,7 +634,6 @@ float length3(Vec3 v) {
     return std::sqrt(dot3(v, v));
 }
 
-// A vector scaled to length 1: zero stays zero.
 Vec3 unit(Vec3 v) {
     const float length_sq = dot3(v, v);
     if (length_sq == 0.0F) {
@@ -701,16 +647,12 @@ Frame scaled(Frame frame, float s) {
     return {frame.left * s, frame.right * s};
 }
 
-// Linear interpolation of a frame.
 Frame lerp(Frame a, Frame b, float t) {
     return {a.left + (t * (b.left - a.left)), a.right + (t * (b.right - a.right))};
 }
 
-// The player's volume at a distance from the
-// listener, in decibels, at most max_db. It is worked in doubles.
 float attenuation_db(const world::SoundPlayer3D& player, float distance) {
     constexpr double kCmpEpsilon = 0.00001;
-    // Linear gain to decibels for a double.
     const auto to_db = [](double linear) {
         return std::log(linear) * 8.6858896380650365530225783783321;
     };
@@ -733,9 +675,6 @@ float attenuation_db(const world::SoundPlayer3D& player, float distance) {
     return att;
 }
 
-// Each side's volume is the cosine of half
-// the angle from the sound to that side, ignoring height, scaled so the louder side is at most
-// 1 / (1 - panning_strength) times the other.
 Frame output_vol_stereo(Vec3 source_dir, float panning_strength) {
     const double flatrad = std::sqrt(
         static_cast<double>((source_dir.x * source_dir.x) + (source_dir.z * source_dir.z)));
@@ -747,17 +686,12 @@ Frame output_vol_stereo(Vec3 source_dir, float panning_strength) {
             static_cast<float>(std::sqrt((fcosx + 1.0) / 2.0))};
 }
 
-// Speaker-Placement Correction Amplitude Panning (after Sadek and Kyriakakis,
-// 2004) over the main speakers of 3.1, 5.1 and 7.1, laid out by
-// speaker pair: front, center with the LFE at full volume, rear, side.
 Volumes output_vol(Vec3 source_dir, float tightness, SpeakerMode speakers) {
-    // The speaker directions: front left and right, center, rear left and right, side left
-    // and right.
     const std::array<Vec3, 7> directions{unit({-1.0F, 0.0F, -1.0F}), unit({1.0F, 0.0F, -1.0F}),
                                          unit({0.0F, 0.0F, -1.0F}),  unit({-1.0F, 0.0F, 1.0F}),
                                          unit({1.0F, 0.0F, 1.0F}),   unit({-1.0F, 0.0F, 0.0F}),
                                          unit({1.0F, 0.0F, 0.0F})};
-    std::size_t speaker_count = 2; // only the main speakers, no LFE
+    std::size_t speaker_count = 2;
     if (speakers == SpeakerMode::Surround31) {
         speaker_count = 3;
     } else if (speakers == SpeakerMode::Surround51) {
@@ -765,7 +699,6 @@ Volumes output_vol(Vec3 source_dir, float tightness, SpeakerMode speakers) {
     } else if (speakers == SpeakerMode::Surround71) {
         speaker_count = 7;
     }
-    // The speaker data are kept as real_t and the sums are worked in double.
     std::array<float, 7> effective_number_of_speakers{};
     for (std::size_t i = 0; i < speaker_count; ++i) {
         for (std::size_t j = 0; j < speaker_count; ++j) {
@@ -788,15 +721,15 @@ Volumes output_vol(Vec3 source_dir, float tightness, SpeakerMode speakers) {
         volumes.at(i) = std::sqrt(squared_gains.at(i) / sum_squared_gains);
     }
     Volumes output{};
-    output[0] = {volumes[0], volumes[1]}; // front left and right
+    output[0] = {volumes[0], volumes[1]};
     if (speaker_count >= 3) {
-        output[1] = {volumes[2], 1.0F}; // center, and the LFE always at full power
+        output[1] = {volumes[2], 1.0F};
     }
     if (speaker_count >= 5) {
-        output[2] = {volumes[3], volumes[4]}; // rear left and right
+        output[2] = {volumes[3], volumes[4]};
     }
     if (speaker_count >= 7) {
-        output[3] = {volumes[5], volumes[6]}; // side left and right
+        output[3] = {volumes[5], volumes[6]};
     }
     return output;
 }
@@ -809,9 +742,6 @@ Volumes scaled(const Volumes& volumes, float s) {
     return out;
 }
 
-// The send to an area's reverb bus, from the
-// sound's direction or, with uniformity, from the area's nearest point around the listener,
-// spread over the speaker pairs.
 Volumes reverb_vol(const world::SoundPlayer3D& player, const world::Zone3D& area,
                    Vec3 listener_area_pos, const Volumes& direct_path_vol, int channel_count) {
     const float uniformity = area.reverb_bus_uniformity;
@@ -822,20 +752,16 @@ Volumes reverb_vol(const world::SoundPlayer3D& player, const world::Zone3D& area
     const auto channels = static_cast<std::size_t>(std::clamp(channel_count, 1, kMaxChannels));
     const float distance = length3(listener_area_pos);
     const float attenuation = db_to_linear(attenuation_db(player, distance));
-    // The share of the sound from each speaker if all were driven alike. The table stops at
-    // three pairs; the fourth follows it, 1 / (2 * pairs).
     constexpr std::array<float, kMaxChannels> kCenterVal{0.5F, 0.25F, 0.16666F, 0.125F};
     const Frame center_frame{kCenterVal.at(channels - 1), kCenterVal.at(channels - 1)};
     Volumes reverb{};
     if (attenuation < 1.0F) {
-        // Pan the uniform sound.
         Vec3 rev_pos = listener_area_pos;
         rev_pos.y = 0;
         rev_pos = unit(rev_pos);
         const auto c = static_cast<float>((rev_pos.x * 0.5) + 0.5);
-        reverb[0] = {1.0F - c, c}; // the front pair
+        reverb[0] = {1.0F - c, c};
         if (channels >= 3) {
-            // For the center and rear pairs.
             const auto xl =
                 static_cast<float>((dot3(unit({-1.0F, 0.0F, -1.0F}), rev_pos) * 0.5) + 0.5);
             const auto xr =
@@ -844,7 +770,7 @@ Volumes reverb_vol(const world::SoundPlayer3D& player, const world::Zone3D& area
             reverb[2] = {1.0F - xr, 1.0F - xl};
         }
         if (channels >= 4) {
-            reverb[3] = {1.0F - c, c}; // the side pair
+            reverb[3] = {1.0F - c, c};
         }
         for (std::size_t i = 0; i < channels; ++i) {
             reverb.at(i) = lerp(reverb.at(i), center_frame, attenuation);
@@ -861,12 +787,9 @@ Volumes reverb_vol(const world::SoundPlayer3D& player, const world::Zone3D& area
     return reverb;
 }
 
-// The first area by ID under the player whose
-// layer is in its area_mask and which overrides the bus or has a reverb bus. ID order is
-// the same on every run.
 entt::entity overriding_area(world::World& world, const world::SoundPlayer3D& player,
                              Vec3 position) {
-    constexpr std::size_t kMaxIntersectAreas = 32; // the most areas checked
+    constexpr std::size_t kMaxIntersectAreas = 32;
     const physics3d::QueryFilter filter{.collision_mask = player.zone_mask,
                                         .collide_with_bodies = false,
                                         .collide_with_areas = true,
@@ -885,12 +808,8 @@ float pitch_of(float pitch_scale) {
     return pitch_scale > 0.0F ? pitch_scale : 1.0F;
 }
 
-// Where a player's voices start and mix this tick, at what volume and pitch.
 void place(State& state, world::World& /*world*/, const Hearing& /*hearing*/,
            const world::SoundPlayer& player, entt::entity /*entity*/, PlayerState& out) {
-    // The mix target picks the speakers in
-    // surround. The LFE gets full volume whatever volume_db is, so a
-    // muted player still played on it; here it follows the volume, as a 3D player's does.
     const float volume = db_to_linear(player.volume_db);
     out.bus = player.bus;
     out.volume = {};
@@ -900,7 +819,7 @@ void place(State& state, world::World& /*world*/, const Hearing& /*hearing*/,
     } else if (player.mix_target == "surround") {
         out.volume = {both, both, both, both};
     } else if (player.mix_target == "center") {
-        out.volume[1] = both; // the center and the LFE
+        out.volume[1] = both;
     }
     out.mix.assign(1, {out.bus, out.volume});
     out.pitch = pitch_of(player.pitch);
@@ -909,15 +828,11 @@ void place(State& state, world::World& /*world*/, const Hearing& /*hearing*/,
 void place(State& state, world::World& world, const Hearing& hearing,
            const world::SoundPlayer2D& player, entt::entity entity, PlayerState& out) {
     const Vec2 position = hearing.tree2d->global(entity).position;
-    // Only the front pair.
     out.volume = {volume_2d(player, position, hearing.listener2d, hearing.screen,
                             state.settings.panning_strength_2d)};
-    // The first area by ID under the player whose
-    // layer is in its area_mask and which overrides the bus, else its own bus. ID order is the
-    // same on every run.
     out.bus = player.bus;
     if (player.zone_mask != 0) {
-        constexpr std::size_t kMaxIntersectAreas = 32; // the most areas checked
+        constexpr std::size_t kMaxIntersectAreas = 32;
         const physics2d::QueryFilter filter{.collision_mask = player.zone_mask,
                                             .collide_with_bodies = false,
                                             .collide_with_areas = true,
@@ -935,9 +850,6 @@ void place(State& state, world::World& world, const Hearing& hearing,
     out.pitch = pitch_of(player.pitch);
 }
 
-// How blocked a 3D player is this tick, from was: a ray from the listener to it that hits a body
-// in occlusion_mask, other than theirs or their parents', blocks it, and the result moves toward
-// that by occlusion_fade_seconds.
 float occlusion_of(world::World& world, const Hearing& hearing, const world::SoundPlayer3D& player,
                    entt::entity entity, float was) {
     physics3d::QueryFilter filter;
@@ -958,7 +870,6 @@ float occlusion_of(world::World& world, const Hearing& hearing, const world::Sou
     return blocked > was ? std::min(blocked, was + step) : std::max(blocked, was - step);
 }
 
-// Panning and volume for one listener.
 void place(State& state, world::World& world, const Hearing& hearing,
            const world::SoundPlayer3D& player, entt::entity entity, PlayerState& out) {
     const float pitch_scale = pitch_of(player.pitch);
@@ -972,7 +883,6 @@ void place(State& state, world::World& world, const Hearing& hearing,
                                          : entt::entity{entt::null};
     const world::Zone3D* area =
         area_entity != entt::null ? &world.ecs().get<world::Zone3D>(area_entity) : nullptr;
-    // _get_actual_bus: where a voice starts.
     out.bus = area != nullptr && area->bus_override && !area->reverb_bus_enabled
                   ? known_bus(*state.server, area->audio_bus_name)
                   : player.bus;
@@ -981,7 +891,7 @@ void place(State& state, world::World& world, const Hearing& hearing,
     const ListenerSpot& listener = hearing.listener3d;
     if (!listener.found) {
         out.pitch = pitch_scale;
-        return; // nothing hears it
+        return;
     }
     const world::Affine3D listener_basis = world::orthonormalized(listener.transform);
     const Vec3 local_pos = listener_basis.inverse().apply(global_pos);
@@ -1001,9 +911,8 @@ void place(State& state, world::World& world, const Hearing& hearing,
         if (uniform_reverb) {
             total_max = std::max(total_max, length3(listener_area_pos));
         }
-        // An area's reverb reaching past max_distance silences it too.
         if (dist > total_max || total_max > player.max_distance) {
-            return; // can't be heard; the filter and pitch stay as they were
+            return;
         }
     }
 
@@ -1016,7 +925,7 @@ void place(State& state, world::World& world, const Hearing& hearing,
                                      static_cast<double>(player.attenuation_filter_db));
     if (player.emission_angle_enabled) {
         const Vec3 listener_to_pos = global_pos - listener.transform.origin;
-        const float c = dot3(unit(listener_to_pos), unit(global.z)); // it's z negative
+        const float c = dot3(unit(listener_to_pos), unit(global.z));
         const float angle = std::acos(std::clamp(c, -1.0F, 1.0F)) * 57.29577951308232F;
         if (angle > player.emission_angle_degrees) {
             db_att -= -player.emission_angle_filter_attenuation_db;
@@ -1038,14 +947,12 @@ void place(State& state, world::World& world, const Hearing& hearing,
         output[0] = output_vol_stereo(local_pos,
                                       state.settings.panning_strength_3d * player.panning_strength);
     } else {
-        // A constant factor lets the project's 2D and 3D panning strengths both default to 1.
         float tightness = state.settings.panning_strength_3d * 2.0F;
         tightness *= player.panning_strength;
         output = output_vol(unit(local_pos), tightness, speakers);
     }
     output = scaled(output, multiplier);
     out.volume = output;
-    // A bus named twice keeps the last volume, in the first one's place.
     const auto set_bus = [&](const std::string& bus, const Volumes& volume) {
         const auto found = std::ranges::find(out.mix, bus, &BusVolume::bus);
         if (found != out.mix.end()) {
@@ -1055,7 +962,6 @@ void place(State& state, world::World& world, const Hearing& hearing,
         }
     };
     if (area != nullptr) {
-        // With a reverb bus and no bus override, it plays only through the reverb.
         if (area->bus_override) {
             set_bus(known_bus(*state.server, area->audio_bus_name), output);
         }
@@ -1085,7 +991,7 @@ void place(State& state, world::World& world, const Hearing& hearing,
             constexpr float kSpeedOfSound = 343.0F;
             const float doppler_pitch_scale =
                 pitch_scale * kSpeedOfSound / (kSpeedOfSound + (velocity * approaching));
-            out.pitch = std::clamp(doppler_pitch_scale, 1 / 8.0F, 8.0F); // avoid crazy stuff
+            out.pitch = std::clamp(doppler_pitch_scale, 1 / 8.0F, 8.0F);
         }
     }
 }
@@ -1108,11 +1014,9 @@ void start_voice(State& state, PlayerState& player, const T& component, std::str
         return;
     }
     if (stream->is_monophonic()) {
-        // A monophonic stream starts over.
         stop_all(*state.server, player);
     }
     auto playback = stream->instantiate(state.server->mix_rate(), seed_of(key, ++player.plays));
-    // A new playback gets every parameter before it starts.
     for (const auto& [name, value] : component.parameters) {
         playback->set_parameter(name, value);
     }
@@ -1123,15 +1027,12 @@ void start_voice(State& state, PlayerState& player, const T& component, std::str
         state.server->set_highshelf(id, player.highshelf, player.cutoff_hz);
     }
     player.voices.push_back(id);
-    // Voices past the polyphony limit stop, oldest first.
     while (player.voices.size() > static_cast<std::size_t>(std::max(component.max_polyphony, 1))) {
         state.server->stop(player.voices.front());
         player.voices.erase(player.voices.begin());
     }
 }
 
-// play_stream's request: the stream plays on the player's newest voice, which starts first if
-// the player isn't playing.
 template <typename T>
 void play_on(State& state, PlayerState& player, const T& component, std::string_view key,
              const Request& request) {
@@ -1181,7 +1082,6 @@ void reconcile(State& state, world::World& world, const Hearing& hearing, std::s
             player.paused = component.stream_paused;
             play_now = component.autoplay || component.playing;
         } else if (component.stream != player.stream_path) {
-            // The old stream stops.
             stop_all(*state.server, player);
             player.stream_path = component.stream;
             player.error.clear();
@@ -1204,7 +1104,6 @@ void reconcile(State& state, world::World& world, const Hearing& hearing, std::s
                 [&](Server::PlaybackId id) { state.server->set_paused(id, player.paused); });
         }
         if (component.parameters != player.parameters) {
-            // Each voice gets a changed parameter.
             for (const auto& [name, value] : component.parameters) {
                 const auto was = player.parameters.find(name);
                 if (was != player.parameters.end() && was->second == value) {
@@ -1223,7 +1122,6 @@ void reconcile(State& state, world::World& world, const Hearing& hearing, std::s
             asked != requests.end() &&
             std::ranges::any_of(asked->second, [](const Request& r) { return r.track == 0; });
         if (own_asked) {
-            // play() and stop() this tick decide, as calls after the field changed would.
             for (const Request& request : asked->second) {
                 if (request.track != 0) {
                     continue;
@@ -1251,8 +1149,6 @@ void reconcile(State& state, world::World& world, const Hearing& hearing, std::s
     }
 }
 
-// A player's switch_to_clip follows the clip its newest voice is going to, so setting it to a
-// clip the music left plays that clip again.
 template <typename T>
 void follow_clip(State& state, world::World& world, PlayerState& player) {
     T* component = world.ecs().try_get<T>(player.entity);
@@ -1271,7 +1167,6 @@ void follow_clip(State& state, world::World& world, PlayerState& player) {
     }
 }
 
-// A clip a player's music started, as a kClipChanged world event.
 void emit_clip_change(world::World& world, const PlayerState& player, ClipChange change) {
     constexpr double kMilliseconds = 1000.0;
     json::Value data;
@@ -1296,8 +1191,6 @@ void emit_clip_change(world::World& world, const PlayerState& player, ClipChange
     world.emit(std::string(kClipChanged), player.id, std::move(data));
 }
 
-// The tick's microphone input, pushed before the tick is mixed: the stream agents play into it,
-// else what the device recorded, else silence. Input records only while it is on.
 void feed_input(State& state, std::size_t frames) {
     Server& server = *state.server;
     if (state.input_ask) {
@@ -1320,7 +1213,6 @@ void feed_input(State& state, std::size_t frames) {
     const bool on = server.input_active();
     const bool use_device = on && state.input_stream.empty() && state.input_device != nullptr;
     if (use_device && !state.device_tried) {
-        // Once each time input turns on.
         state.device_tried = true;
         if (auto started = state.input_device->start(server.mix_rate()); started) {
             state.device_started = true;
@@ -1364,9 +1256,6 @@ void stop_video(Server& server, VideoSound& video) {
     video.playback.reset();
 }
 
-// Plays each Video's audio_track with its picture: from stream_position at
-// speed_scale on its bus at volume_db, held while paused, stopped with the picture, and started
-// again where the picture jumps. The video system runs first, so stream_position is this tick's.
 void play_videos(State& state, world::World& world) {
     Server& server = *state.server;
     for (auto& [key, video] : state.videos) {
@@ -1421,7 +1310,6 @@ void play_videos(State& state, world::World& world) {
             stop_video(server, video);
             continue;
         }
-        // The pitch scale must be above 0; a video at speed 0 holds its sound as if paused.
         const float pitch = std::max(component.speed_scale, 0.01F);
         const bool paused = component.paused || component.speed_scale <= 0.0F;
         const float gain = db_to_linear(component.volume_db);
@@ -1503,7 +1391,6 @@ void run(State& state, world::World& world, double tick_seconds) {
     reconcile<world::SoundPlayer>(state, world, hearing, kPlayer, requests);
     reconcile<world::SoundPlayer2D>(state, world, hearing, kPlayer2D, requests);
     reconcile<world::SoundPlayer3D>(state, world, hearing, kPlayer3D, requests);
-    // A player whose entity or component went away stops.
     std::erase_if(state.players, [&](auto& entry) {
         if (!entry.second.seen) {
             stop_all(*state.server, entry.second);
@@ -1515,7 +1402,6 @@ void run(State& state, world::World& world, double tick_seconds) {
     });
     play_videos(state, world);
 
-    // This tick's share of frames, carrying the fraction to the next.
     const double exact = state.carry + state.server->mix_rate() * std::max(tick_seconds, 0.0);
     const auto frames = static_cast<std::size_t>(std::floor(exact));
     state.carry = exact - static_cast<double>(frames);
@@ -1548,7 +1434,6 @@ void run(State& state, world::World& world, double tick_seconds) {
         changes.clear();
     }
 
-    // Voices that ended are dropped.
     for (auto& [key, player] : state.players) {
         const auto ended = std::erase_if(player.voices, [&](Server::PlaybackId id) {
             return !state.server->is_active(id) && !state.server->is_paused(id);
@@ -1574,7 +1459,6 @@ void run(State& state, world::World& world, double tick_seconds) {
         data["component"] = player.kind;
         world.emit("finished", player.id, std::move(data));
     }
-    // Music that stopped, at its end or asked to, says so with no clip.
     for (auto& [key, player] : state.players) {
         if (player.voices.empty() && !player.clip.empty()) {
             ClipChange stopped;
@@ -1583,8 +1467,6 @@ void run(State& state, world::World& world, double tick_seconds) {
         }
     }
 
-    // Streams no player names are let go, and those played on polyphonic players once none
-    // plays.
     std::erase_if(state.streams, [&](const auto& entry) {
         return std::ranges::none_of(state.players, [&](const auto& player) {
             return player.second.stream_path == entry.first;
@@ -1600,7 +1482,6 @@ void run(State& state, world::World& world, double tick_seconds) {
     if (!polyphonic) {
         state.played.clear();
     }
-    // Audio tracks' streams that ended, or whose player went away, are let go.
     std::erase_if(state.track_streams, [&](const auto& entry) {
         const auto player = state.players.find(entry.second.player);
         if (player == state.players.end() || !player->second.track_voice) {
@@ -1631,7 +1512,7 @@ json::Value number_setting(std::string_view doc, double minimum, double maximum,
     return value;
 }
 
-} // namespace
+}
 
 json::Value settings_schema() {
     json::Value schema;
@@ -1759,7 +1640,7 @@ void add_asset_types(asset::Assets& assets) {
 
 namespace {
 world::AudioTrackSound track_sound();
-} // namespace
+}
 
 void install(world::World& world, asset::Assets& assets, const Settings& settings) {
     add_asset_types(assets);
@@ -1774,7 +1655,6 @@ void install(world::World& world, asset::Assets& assets, const Settings& setting
     state->settings = settings;
     state->apply_settings();
     world.ecs().ctx().emplace<Handle>(state);
-    // A new mixer: nothing plays, effects and the buses' recent sound start over.
     world.add_reset([state](world::World& /*world*/) {
         state->server.reset();
         state->players.clear();
@@ -1899,8 +1779,6 @@ bool has_player(const world::World& world, std::string_view kind, entt::entity e
     return ecs.all_of<world::SoundPlayer3D>(entity);
 }
 
-// The player an audio track's stream plays on, by its key: the one its pending start names, or
-// the one it plays on.
 const std::string* track_player(const State& state, std::int64_t id) {
     for (const Request& request : state.requests) {
         if (request.track == id && request.play && !request.stream.empty()) {
@@ -1957,7 +1835,6 @@ world::AudioTrackSound track_sound() {
         if (state == nullptr) {
             return;
         }
-        // One that hasn't started never does.
         if (std::erase_if(state->requests,
                           [id](const Request& request) { return request.track == id; }) > 0 &&
             !state->track_streams.contains(id)) {
@@ -2000,7 +1877,7 @@ world::AudioTrackSound track_sound() {
         }
         for (Request& request : state->requests) {
             if (request.track == id && request.play && !request.stream.empty()) {
-                request.volume_db = volume_db; // it starts at this volume
+                request.volume_db = volume_db;
                 return;
             }
         }
@@ -2015,7 +1892,7 @@ world::AudioTrackSound track_sound() {
     return sound;
 }
 
-} // namespace
+}
 
 void play(world::World& world, entt::entity entity, double from_seconds) {
     State* state = state_of(world);
@@ -2150,7 +2027,7 @@ void restore(world::World& world, const Snapshot& snapshot) {
     Server& server = *state->server;
     const std::vector<BusSettings>& now = server.layout().buses;
     if (now.size() != snapshot.buses.size()) {
-        return; // the layout was replaced, not changed
+        return;
     }
     for (std::size_t i = 0; i < now.size(); ++i) {
         const BusSettings& was = snapshot.buses[i];
@@ -2233,7 +2110,6 @@ std::vector<PlayerInfo> players(const world::World& world) {
         }
         info.volume = player.volume;
         if (player.kind == kPlayer3D) {
-            // Where its voices mix now: the first bus, then sends such as an area's reverb.
             info.volume = {};
             if (!player.mix.empty()) {
                 info.bus = state->server->bus_index(player.mix.front().bus) >= 0
@@ -2297,7 +2173,6 @@ Result<Capture> capture(const world::World& world, std::string_view bus, double 
     const std::vector<History>& history = state->history[static_cast<std::size_t>(index)];
     const auto wanted =
         static_cast<std::size_t>(std::llround(std::max(seconds, 0.0) * state->server->mix_rate()));
-    // Each speaker pair's frames, interleaved as a mix in surround writes them.
     const std::size_t channels = std::max<std::size_t>(history.size(), 1);
     std::vector<std::vector<Frame>> pairs;
     pairs.reserve(history.size());
@@ -2356,4 +2231,4 @@ Result<Capture> capture(const world::World& world, std::string_view bus, double 
     return out;
 }
 
-} // namespace slash::audio
+}
