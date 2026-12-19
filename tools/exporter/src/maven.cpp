@@ -663,7 +663,7 @@ Result<MavenLock> Resolver::resolve(const std::vector<std::string>& dependencies
     std::map<std::string, std::string> selected; // version by module
     std::vector<std::string> order;              // modules as the last round reached them
     std::map<std::string, std::string> types;    // "aar" or "pom" where a request says so
-    std::map<std::string, std::string> classifiers;
+    std::map<std::string, std::set<std::string>> classifiers;
     bool settled = false;
     for (int round = 0; round < kMaxRounds && !settled; ++round) {
         std::map<std::string, std::vector<std::string>> requested;
@@ -681,7 +681,7 @@ Result<MavenLock> Resolver::resolve(const std::vector<std::string>& dependencies
             if (!root.type.empty()) {
                 types.emplace(root.module(), root.type);
             }
-            classifiers.emplace(root.module(), root.classifier);
+            classifiers[root.module()].insert(root.classifier);
             queue.push_back({root.group, root.artifact, {}});
         }
         while (!queue.empty()) {
@@ -738,7 +738,7 @@ Result<MavenLock> Resolver::resolve(const std::vector<std::string>& dependencies
                 if (dependency.type == "aar" || dependency.type == "pom") {
                     types.emplace(dependency.module(), dependency.type);
                 }
-                classifiers.emplace(dependency.module(), dependency.classifier);
+                classifiers[dependency.module()].insert(dependency.classifier);
                 Node child{dependency.group, dependency.artifact, node.exclusions};
                 child.exclusions.insert(dependency.exclusions.begin(), dependency.exclusions.end());
                 queue.push_back(std::move(child));
@@ -769,50 +769,52 @@ Result<MavenLock> Resolver::resolve(const std::vector<std::string>& dependencies
         if (!loaded) {
             return loaded.error();
         }
-        std::string type;
+        std::string module_type;
         if (const auto found = types.find(module); found != types.end()) {
-            type = found->second;
+            module_type = found->second;
         } else if (loaded.value()->packaging == "aar" || loaded.value()->packaging == "pom") {
-            type = loaded.value()->packaging;
+            module_type = loaded.value()->packaging;
         } else {
-            type = "jar";
+            module_type = "jar";
         }
-        if (type == "pom") {
+        if (module_type == "pom") {
             continue; // a BOM or an aggregate: its dependencies, but no file of its own
         }
-        const std::string classifier = classifiers[module];
         const std::string folder = maven_folder(group, artifact, version) + "/";
-        auto file = fetch(folder + file_name(artifact, version, classifier, type));
-        if (!file && !types.contains(module)) {
-            // Some POMs say "jar" or nothing for an Android library.
-            const std::string other = type == "jar" ? "aar" : "jar";
-            if (auto again = fetch(folder + file_name(artifact, version, classifier, other))) {
-                type = other;
-                file = std::move(again);
+        for (const std::string& classifier : classifiers[module]) {
+            std::string type = module_type;
+            auto file = fetch(folder + file_name(artifact, version, classifier, type));
+            if (!file && !types.contains(module)) {
+                // Some POMs say "jar" or nothing for an Android library.
+                const std::string other = type == "jar" ? "aar" : "jar";
+                if (auto again = fetch(folder + file_name(artifact, version, classifier, other))) {
+                    type = other;
+                    file = std::move(again);
+                }
             }
+            if (!file) {
+                return make_error(file.error().code,
+                                  concat({module, ":", version, ": ", file.error().message}));
+            }
+            auto sha256 = sha256_file(file.value());
+            if (!sha256) {
+                return sha256.error();
+            }
+            auto url = platform::read_file(file.value().string() + ".url");
+            if (!url) {
+                return url.error();
+            }
+            MavenArtifact item;
+            item.id = concat({module, ":", version});
+            if (!classifier.empty()) {
+                item.id += ':';
+                item.id += classifier;
+            }
+            item.type = type;
+            item.url = trimmed(url.value());
+            item.sha256 = std::move(sha256).value();
+            lock.artifacts.push_back(std::move(item));
         }
-        if (!file) {
-            return make_error(file.error().code,
-                              concat({module, ":", version, ": ", file.error().message}));
-        }
-        auto sha256 = sha256_file(file.value());
-        if (!sha256) {
-            return sha256.error();
-        }
-        auto url = platform::read_file(file.value().string() + ".url");
-        if (!url) {
-            return url.error();
-        }
-        MavenArtifact item;
-        item.id = concat({module, ":", version});
-        if (!classifier.empty()) {
-            item.id += ':';
-            item.id += classifier;
-        }
-        item.type = type;
-        item.url = trimmed(url.value());
-        item.sha256 = std::move(sha256).value();
-        lock.artifacts.push_back(std::move(item));
     }
     std::ranges::sort(lock.artifacts, {}, &MavenArtifact::id);
     return lock;
