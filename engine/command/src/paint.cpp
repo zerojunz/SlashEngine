@@ -5,6 +5,9 @@
 #include "slash/procedural/paint.hpp"
 
 #include "paint_bake.hpp"
+#include "slash/core/log.hpp"
+#include <chrono>
+
 #include "procedural.hpp"
 #include "stage.hpp"
 #include "staging.hpp"
@@ -40,6 +43,18 @@
 #include <vector>
 
 namespace slash::command {
+
+namespace {
+void timing_tick(const char* step, const std::string& what = "") {
+    static const auto start = std::chrono::steady_clock::now();
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - start)
+                        .count();
+    slash::log::info("TIMING", {{"step", std::string(step)}, {"what", what},
+                                {"ms", static_cast<double>(ms)}});
+}
+} // namespace
+
 namespace {
 
 double rounded(double v) {
@@ -289,7 +304,9 @@ Result<Prepared> prepare(Session& session, const json::Value& doc, bool write,
         }
     }
     std::map<std::string, render::Image, std::less<>> images;
+    timing_tick("prepare mesh maps start", json::write(params));
     const Reply baked = bake_model_maps(session, params, write, &images, held);
+    timing_tick("prepare mesh maps done");
     if (!baked.ok) {
         return make_error(ErrorCode::InvalidArgument, "the model's mesh maps: " + baked.message);
     }
@@ -331,8 +348,10 @@ Result<Baked> bake(Session& session, const Prepared& prepared, const json::Objec
     if (!compiled) {
         return compiled.error();
     }
+    timing_tick("bake compiled", procedural::graph_device() != nullptr ? "device" : "cpu");
     auto images = procedural::bake_texture_graph(
         compiled.value().program, procedural::graph_device(), &session.world().pool());
+    timing_tick("bake graph done");
     if (!images) {
         return images.error();
     }
@@ -1344,10 +1363,12 @@ Result<std::vector<PaintBakeFile>> bake_paint(Session& session, const scene3d::M
     if (!baked) {
         return baked.error();
     }
+    timing_tick("bake_paint baked");
     auto made = build_bake_files(session, prepared.value(), baked.value(), std::string(stem), "");
     if (!made) {
         return made.error();
     }
+    timing_tick("bake_paint files built");
     return std::move(made.value().files);
 }
 

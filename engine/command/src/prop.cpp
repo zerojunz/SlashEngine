@@ -1,4 +1,7 @@
 #include "slash/command/prop.hpp"
+#include "slash/core/log.hpp"
+#include <chrono>
+
 
 #include "character_look.hpp"
 #include "model_export.hpp"
@@ -45,6 +48,18 @@
 // the brief reads a condition word) and its 3D prefab. Built with -ffp-contract=off, so the
 // collision box and the palette colors are the same everywhere.
 namespace slash::command {
+
+namespace {
+void timing_tick(const char* step, const std::string& what = "") {
+    static const auto start = std::chrono::steady_clock::now();
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - start)
+                        .count();
+    slash::log::info("TIMING", {{"step", std::string(step)}, {"what", what},
+                                {"ms", static_cast<double>(ms)}});
+}
+} // namespace
+
 using namespace character;
 namespace {
 
@@ -1138,11 +1153,13 @@ Painted paint_model(Session& session, Session& stage, const std::string& path,
         painted.error->message = site.prefix + error.message;
         return std::move(painted);
     };
+    timing_tick("paint_model start", out);
     auto loaded = stage.assets().load<scene3d::Model>(path);
     if (!loaded) {
         return fail(site.other_at, loaded.error());
     }
     scene3d::Model model = *loaded.value();
+    timing_tick("paint_model loaded", out);
     CleanupRequest request;
     request.options.replace_uvs = true;
     request.options.collision = "convex";
@@ -1150,7 +1167,9 @@ Painted paint_model(Session& session, Session& stage, const std::string& path,
     if (const Reply cleaned = clean_up(request, model, "", "", report); !cleaned.ok) {
         return fail(site.other_at, make_error(ErrorCode::InvalidArgument, cleaned.message));
     }
+    timing_tick("paint_model cleaned", out);
     auto baked = bake_paint(session, model, prune ? pruned_stack(stack, model) : stack, stem);
+    timing_tick("paint_model baked", out);
     if (!baked) {
         return fail(site.bake_at, baked.error());
     }
@@ -1198,6 +1217,7 @@ Painted paint_model(Session& session, Session& stage, const std::string& path,
         return fail(site.other_at, glb.error());
     }
     painted.files.emplace_back(out, std::move(glb).value());
+    timing_tick("paint_model glb written", out);
     return painted;
 }
 
@@ -1219,6 +1239,7 @@ Result<std::string> prop_prefab(const Session& session, const std::string& mesh,
 }
 
 Reply prop_generate(Session& session, const json::Value& params) {
+    timing_tick("prop_generate start", json::write(params));
     const json::Value* kind_param = params.find("kind");
     const json::Value* parts_param = params.find("parts");
     const json::Value* recipe_param = params.find("recipe");
