@@ -5209,7 +5209,7 @@ Accumulated fs_main(float4 position : SV_Position) {
     result.lock_status = float4(fLockStatus, 0.0, 0.0);
     return result;
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

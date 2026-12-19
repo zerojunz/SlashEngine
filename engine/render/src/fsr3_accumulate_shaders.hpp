@@ -4145,7 +4145,7 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     data.fHistoryColor = max(data.fHistoryColor, float3(0.0, 0.0, 0.0));
     return float4(data.fHistoryColor, data.fLock);
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

@@ -958,7 +958,7 @@ void ReconstructPrevDepth(int2 iPxPos, float fDepth, float2 fMotionVector, int2 
     float2 fDilatedMotionVector = dilated_motion.Load(int3(iPxLrPos, 0)).xy;
     ReconstructPrevDepth(iPxLrPos, fDilatedDepth, fDilatedMotionVector, RenderSize());
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

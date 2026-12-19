@@ -3075,7 +3075,7 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     return float4(0.0, 0.0, 0.0, 0.0);
 }
 #endif
-)hlsl";
+)hlsl"};
 
 }
 // clang-format on

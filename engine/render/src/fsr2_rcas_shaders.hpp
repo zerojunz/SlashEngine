@@ -1454,7 +1454,7 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     float3 pix = (lobe * b + lobe * d + lobe * h + lobe * f + e) * rcpL;
     return float4(UnprepareRgb(pix, Exposure()), 1.0);
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

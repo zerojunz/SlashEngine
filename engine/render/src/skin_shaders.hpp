@@ -1343,7 +1343,7 @@ float3 unit(float3 v) {
         moved[base + word] = rest[base + word];
     }
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

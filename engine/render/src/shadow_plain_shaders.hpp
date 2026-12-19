@@ -289,7 +289,7 @@ void fs_main(VertexOutput input) {
     }
 }
 #endif
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

@@ -1700,7 +1700,7 @@ Instability fs_main(float4 position : SV_Position) {
     result.instability = float4(data.fLumaInstabilityFactor, 0.0, 0.0, 0.0);
     return result;
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

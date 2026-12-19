@@ -2928,7 +2928,7 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     return float4((float)(slot & 255u) / 255.0, (float)((slot >> 8u) & 255u) / 255.0,
                   unused.a * 0.0, 1.0);
 }
-)hlsl";
+)hlsl"};
 
 }
 // clang-format on

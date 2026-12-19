@@ -167,15 +167,13 @@ std::string header(const std::vector<Entry>& entries, const std::vector<Compiled
         if (shader.specular_used) {
             fill += "    shader.specular_used = true;\n";
         }
-        out += "\n// ";
-        out += entries[s].source.path;
         out += "\ninline slash::render::CompiledShader ";
         out += name;
         out += "() {\n    slash::render::CompiledShader shader;\n";
         out += fill;
         out += "    return shader;\n}\n";
     }
-    out += "\n} // namespace " + std::string(name_space) + "\n";
+    out += "\n}\n";
     return out;
 }
 

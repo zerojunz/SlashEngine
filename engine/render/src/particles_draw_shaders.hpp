@@ -2113,7 +2113,7 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
     store_vertex(address + (4u * kVertexBytes), bottom_right, float2(u1, v1), rgba);
     store_vertex(address + (5u * kVertexBytes), bottom_left, float2(u0, v1), rgba);
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

@@ -1295,7 +1295,7 @@ public:
           syn_magn_(static_cast<std::size_t>(fft_size)) {}
 
     void shift(float pitch_shift, long samples, long fft_frame_size, long osamp, float sample_rate,
-               const Frame* in, Frame* out, float Frame::* channel) {
+               const Frame* in, Frame* out, float Frame::*channel) {
         constexpr double kPi = std::numbers::pi;
         const long fft_frame_size2 = fft_frame_size / 2;
         const long step_size = fft_frame_size / osamp;

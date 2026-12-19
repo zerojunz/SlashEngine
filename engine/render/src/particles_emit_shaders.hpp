@@ -655,7 +655,7 @@ void cs_main(uint3 id : SV_GroupThreadID) {
         emissions[0] = uint4(base, total, (tag - 1u) % 2u, parents);
     }
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

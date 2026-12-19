@@ -906,7 +906,7 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     float3 mean = sum / params.z;
     return float4(options.x != 0.0 ? mean : linear_to_srgb(mean), 1.0);
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

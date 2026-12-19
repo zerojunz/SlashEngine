@@ -11311,7 +11311,7 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     }
     return tonemap_pass(position);
 }
-)hlsl";
+)hlsl"};
 
 }
 // clang-format on

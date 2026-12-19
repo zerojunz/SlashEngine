@@ -1,6 +1,5 @@
 #pragma once
 
-
 #include "eos_rtc.h"
 #include "eos_sdk.h"
 
@@ -70,8 +69,7 @@ using EOS_RTCAudio_OnParticipantUpdatedCallback =
 namespace fake_eos {
 
 struct Voice {
-    std::vector<std::string>
-        calls;
+    std::vector<std::string> calls;
     std::uint64_t next_notification = 1;
     std::map<std::uint64_t,
              std::tuple<std::string, void*, EOS_RTCAudio_OnParticipantUpdatedCallback>>

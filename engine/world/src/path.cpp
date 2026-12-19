@@ -733,7 +733,7 @@ std::shared_ptr<const Curve3D> bake(const Spline3D& path) {
 }
 
 template <typename Path, typename Map>
-auto cached(const World& world, entt::entity entity, Map PathCache::* map) {
+auto cached(const World& world, entt::entity entity, Map PathCache::*map) {
     using Curve = decltype(bake(std::declval<const Path&>()));
     if (!world.valid(entity)) {
         return Curve{};

@@ -22756,7 +22756,7 @@ void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint loca
         break;
     }
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

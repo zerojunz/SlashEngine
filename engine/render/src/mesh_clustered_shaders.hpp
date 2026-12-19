@@ -18716,7 +18716,7 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
 #endif
 #endif
 }
-)hlsl";
+)hlsl"};
 
 }
 // clang-format on

@@ -1220,7 +1220,7 @@ private:
             return;
         }
         usrsctp_set_non_blocking(sctp_socket_, 1);
-        struct linger off{};
+        struct linger off {};
         off.l_onoff = 1;
         off.l_linger = 0;
         usrsctp_setsockopt(sctp_socket_, SOL_SOCKET, SO_LINGER, &off, sizeof(off));

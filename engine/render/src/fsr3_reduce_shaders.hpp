@@ -782,7 +782,7 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     float2 v3 = level_before.Load(int3(Inside(iBase + int2(1, 1), iSize), 0)).xy;
     return float4((v0 + v1 + v2 + v3) * 0.25, 0.0, 0.0);
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

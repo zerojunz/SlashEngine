@@ -2376,7 +2376,7 @@ Level fs_main(float4 position : SV_Position) {
     result.shading_change = float4(fChangeSum * 0.25, 0.0, 0.0);
     return result;
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

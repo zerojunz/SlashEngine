@@ -33064,7 +33064,7 @@ R"hlsl(    if (reset != 0u) {
     }
     particles[index] = particle;
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on
