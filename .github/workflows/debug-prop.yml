@@ -50,8 +50,10 @@ jobs:
       - name: The painted test alone
         if: always()
         working-directory: build/ci/tests
-        run: bash ../../../.github/scripts/debug-prop-run.sh 600 -tc='prop.generate: a weathered crate is painted*'
+        run: |
+          bash ../../../.github/scripts/debug-prop-run.sh 600 -tc='prop.generate: a weathered crate is painted*'
       - name: The p, q and r shard
         if: always()
         working-directory: build/ci/tests
-        run: bash ../../../.github/scripts/debug-prop-run.sh 900 '--source-file=*/test_p*,*/test_q*,*/test_r*'
+        run: |
+          bash ../../../.github/scripts/debug-prop-run.sh 900 '--source-file=*/test_p*,*/test_q*,*/test_r*'
