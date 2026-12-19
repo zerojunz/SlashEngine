@@ -1435,14 +1435,14 @@ with no slot after it applies to the first material by name. A material the brie
 as `prop_material` makes it; any other of `parts` is written as given (a material given as a path
 is kept as that path, and one that `extends` another stays inline in the recipe and gets no file). A brief with none of `kind`, `parts` and `recipe` fails: "a brief alone
 needs a kind, parts, or ai.recipe or ai.model". The palette of the storyboard's `palette/` entries
-whose links cover the recipe's path moves the colors, and the first triangle `budget` entry
+whose links cover the recipe's path moves the colors, and the tightest triangle `budget` entry
 covering it, else the recipe's `checks.max_triangles`, is the most it may build. `seed` (default 0,
 whole numbers from 0) draws what the brief leaves open; the same kind, brief and seed make the
 same bytes. The recipe's `prop` block holds `{kind, seed, brief}` (`brief` only when one was
 given); a recipe made of parts has `{seed, brief}` when it had a brief and none otherwise.
 
 `save_kind` (`^[a-z0-9_]+$`) also writes `props/kinds/<save_kind>.model.json`: the recipe with its
-materials inline and a `prop` block with `group: "project"`, the kind's (else the first
+materials inline (without its `variants`) and a `prop` block with `group: "project"`, the kind's (else the first
 material's) `primary`, each material's word as `slots`, `ranges` of every numeric parameter a
 quarter either way of its value, the source kind's `words` the brief used (with their `extras`)
 and `checks.max_triangles` (the source kind's, else the storyboard's budget, else twice the
@@ -1477,17 +1477,17 @@ without it fails at `/export`), `glb` and `prefab`; the default is all three.
 the difference its words make over the base: parameters, materials and parts it removes (a form
 can't add parts). A variant whose words lean no parameter and set no count is the base's unleaned
 parameters drawn again with `seed + 1 + its index`, so plain names give seeded forms. The words
-of a variant that add a part or name a condition are `ignored` (variants share the base's paint);
+of a variant that add a part or name a condition are `ignored` (variants share the base's condition);
 a prop made of `parts` has no kind to read a brief for, so every word of its variants is ignored
 and its forms are empty. Two variants with the same slug fail at `/variants/<index>`. A painted
 prop also writes a `.glb` for each variant, `<out>/<name>.<variant>.glb`, its textures
 `<out>/<name>.<variant>_<output>.png`. Variants share the base's condition, not its colours: each
 is painted from its own materials (the form's, as the recipe resolves them) under the base's
-weathering, with a stack made on every run and left out of the layers that mask a material the
-variant's model lacks. Only the base's `<name>.paint.json` is a file, and a tuned one covers the
+weathering, with a stack made on every run and the layers that mask a material the
+variant's model lacks left out. Only the base's `<name>.paint.json` is a file, and a tuned one covers the
 base alone (when that file is the agent's and the recipe's brief reads no condition word, a
 variant has nothing to age it by, and its `.glb` is not painted). The recipe's variants are edited
-in the recipe: `recipe` makes the `.glb` of each form it has.
+in the recipe: for a painted prop, `recipe` makes the `.glb` of each form it has.
 
 With `recipe`, a `<name>.paint.json` that exists is baked as it is (an agent may have tuned it)
 and never rewritten; without one, the stack is made from the recipe's recorded brief when it
