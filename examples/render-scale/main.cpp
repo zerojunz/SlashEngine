@@ -77,9 +77,9 @@ public:
         return input_;
     }
 
-    slash::Result<render::UpscaleDraw> upscale(render::RenderDevice& ,
-                                               const render::UpscaleSize& ,
-                                               const render::Scaling& ) override {
+    slash::Result<render::UpscaleDraw> upscale(render::RenderDevice& /*device*/,
+                                               const render::UpscaleSize& /*size*/,
+                                               const render::Scaling& /*scaling*/) override {
         return render::UpscaleDraw{.texture = input_, .material = {}};
     }
 

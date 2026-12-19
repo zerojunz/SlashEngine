@@ -76,8 +76,8 @@ public:
         return input_.get(device, size.render_width, size.render_height, Filter::Linear);
     }
 
-    Result<UpscaleDraw> upscale(RenderDevice& , const UpscaleSize& ,
-                                const Scaling& ) override {
+    Result<UpscaleDraw> upscale(RenderDevice& /*device*/, const UpscaleSize& /*size*/,
+                                const Scaling& /*scaling*/) override {
         return UpscaleDraw{.texture = input_.texture(), .material = {}};
     }
 
@@ -162,7 +162,7 @@ public:
     }
 
     Result<UpscaleDraw> upscale(RenderDevice& device, const UpscaleSize& size,
-                                const Scaling& ) override {
+                                const Scaling& /*scaling*/) override {
         if (output_ == TextureId::None || width_ != size.output_width ||
             height_ != size.output_height) {
             release_output(device);

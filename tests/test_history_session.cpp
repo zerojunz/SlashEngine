@@ -416,7 +416,7 @@ void add_remove_notes(command::Registry& commands) {
         .effect = command::Effect::Edit,
         .params = parse(R"({"type": "object", "additionalProperties": false})"),
         .handler =
-            [](command::Session& session, const json::Value& ) {
+            [](command::Session& session, const json::Value& /*params*/) {
                 if (auto removed = session.stage_remove("notes.txt"); !removed) {
                     return command::Reply::failure(removed.error());
                 }

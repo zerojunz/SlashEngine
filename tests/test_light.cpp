@@ -43,10 +43,10 @@ using Float4 = std::array<float, 4>;
 
 constexpr std::uint32_t kColumns = slash::render::kShadowMapWidth;
 
-const slash::render::AtlasSampler kWhiteAtlas = [](float , float ) {
+const slash::render::AtlasSampler kWhiteAtlas = [](float /*u*/, float /*v*/) {
     return Float4{1.0F, 1.0F, 1.0F, 1.0F};
 };
-const slash::render::ShadowTexel kNoShadows = [](std::uint32_t , std::uint32_t ) {
+const slash::render::ShadowTexel kNoShadows = [](std::uint32_t /*column*/, std::uint32_t /*row*/) {
     return slash::render::kNoShadow;
 };
 
@@ -163,7 +163,7 @@ TEST_CASE("shade mixes the ambient color and lights into a pixel") {
                    {0.3F, 0.35F, 0.2F, 1.0F}));
     }
     SUBCASE("the light texture shapes the light, and nothing reaches outside it") {
-        const slash::render::AtlasSampler half = [](float , float ) {
+        const slash::render::AtlasSampler half = [](float /*u*/, float /*v*/) {
             return Float4{1.0F, 1.0F, 1.0F, 0.5F};
         };
         CHECK(near(shade({&light, 1}, ambient, item, pixel, half, kNoShadows),

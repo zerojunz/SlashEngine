@@ -81,11 +81,11 @@ std::uint32_t generate_unique_id();
 
 class OfflinePeer final : public Peer {
 public:
-    void set_target_peer(int ) override {}
+    void set_target_peer(int /*peer*/) override {}
     [[nodiscard]] int packet_peer() const override { return 0; }
     [[nodiscard]] TransferMode packet_mode() const override { return TransferMode::Reliable; }
     [[nodiscard]] int packet_channel() const override { return 0; }
-    void disconnect_peer(int , bool ) override {}
+    void disconnect_peer(int /*peer*/, bool /*force*/) override {}
     [[nodiscard]] bool is_server() const override { return true; }
     void poll() override {}
     void close() override {}

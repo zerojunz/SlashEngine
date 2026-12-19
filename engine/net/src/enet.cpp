@@ -1,3 +1,6 @@
+// The ENet multiplayer peer and the parts of ENetConnection and ENetPacketPeer it uses. This is
+// upstream ENet, so it is IPv4 only.
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/net/enet.hpp"
 
 #if SLASH_NET_ENET

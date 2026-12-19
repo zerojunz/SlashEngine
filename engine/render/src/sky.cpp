@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "forward_post.hpp"
 #include "mesh_shading.hpp"
 #include "post_shading.hpp"

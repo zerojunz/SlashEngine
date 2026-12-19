@@ -1409,7 +1409,7 @@ struct Bridge::State {
         session.set_playing(true);
         scene_changed();
         const std::uint64_t frame = frames;
-        pending.push_back({[this, id, target, frame](double ) {
+        pending.push_back({[this, id, target, frame](double /*t*/) {
             if (frames < frame + 2) {
                 return false;
             }
@@ -1533,7 +1533,7 @@ struct Bridge::State {
                 return Answer::success(json::Value(json::Object{{"via", "mouse"}}));
             }
             const std::uint64_t frame = frames;
-            pending.push_back({[this, id, control_id, frame](double ) {
+            pending.push_back({[this, id, control_id, frame](double /*t*/) {
                 for (const ui::UiEvent& event : ui::events(session.world())) {
                     if (event.id == control_id &&
                         (event.kind == "pressed" || event.kind == "toggled")) {

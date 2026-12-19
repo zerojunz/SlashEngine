@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "tree_system.hpp"
 
@@ -454,7 +455,7 @@ struct TreePlayer::State {
             instance != nullptr && scene3d::is_model_path(instance->mesh)) {
             key.model = instance->mesh;
             drawn = libraries.model(
-                instance->mesh, [](const std::string& ) {}, &key.model_version);
+                instance->mesh, [](const std::string& /*message*/) {}, &key.model_version);
         }
         if (!(cache.key == key)) {
             build(cache, resource, tree, loaded, world.components(), drawn);

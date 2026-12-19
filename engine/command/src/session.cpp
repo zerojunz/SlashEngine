@@ -374,7 +374,7 @@ Session::Session(const world::ComponentRegistry& component_registry,
     }
     ai::install(world_, {.open = std::move(open), .wait = true});
     if (options_.capture_logs) {
-        log::set_sink([this](log::Level , std::string_view line) {
+        log::set_sink([this](log::Level /*level*/, std::string_view line) {
             std::fwrite(line.data(), 1, line.size(), stderr);
             std::fputc('\n', stderr);
             std::fflush(stderr);

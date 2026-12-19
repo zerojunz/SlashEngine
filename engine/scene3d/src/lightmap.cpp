@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/scene3d/lightmap.hpp"
 
 #include "base64_values.hpp"
@@ -461,7 +462,7 @@ void set_material(LightmapMesh::Surface& surface, const world::Surface3D& standa
                                     srgb_to_linear(color[2]) * scatter, alpha};
     };
     if (!standard.emission_enabled) {
-        surface.emission = [](const LightmapPoint& ) {
+        surface.emission = [](const LightmapPoint& /*at*/) {
             return std::array<float, 3>{0.0F, 0.0F, 0.0F};
         };
         return;
@@ -990,7 +991,7 @@ json::Value lightmap_json(const LightmapData& data) {
 void add_lightmap_types(asset::Assets& assets) {
     assets.add_type<LightmapData>(
         "lightmap", {std::string(kLightmapSuffix)},
-        [](std::string_view text, std::string_view ) -> Result<LightmapData> {
+        [](std::string_view text, std::string_view /*path*/) -> Result<LightmapData> {
             auto doc = json::parse(text);
             if (!doc) {
                 return doc.error();
@@ -1000,13 +1001,13 @@ void add_lightmap_types(asset::Assets& assets) {
         lightmap_bytes);
     assets.add_type<render::HdrImage>(
         "hdr_image", {".hdr"},
-        [](std::string_view bytes, std::string_view ) { return render::decode_hdr(bytes); },
+        [](std::string_view bytes, std::string_view /*path*/) { return render::decode_hdr(bytes); },
         [](const render::HdrImage& image) {
             return sizeof(render::HdrImage) + (image.rgb.capacity() * sizeof(float));
         });
     assets.add_type<render::IesProfile>(
         "ies_profile", {std::string(kIesSuffix)},
-        [](std::string_view text, std::string_view ) { return render::parse_ies(text); },
+        [](std::string_view text, std::string_view /*path*/) { return render::parse_ies(text); },
         [](const render::IesProfile& profile) {
             return sizeof(render::IesProfile) +
                    ((profile.vertical.capacity() + profile.horizontal.capacity() +

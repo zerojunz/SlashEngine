@@ -14,7 +14,7 @@ namespace slash::physics3d::detail {
 
 void Space::step_hair(world::World& world, float seconds) {
     const entt::registry& registry = world.ecs();
-    hairs_.erase_if([&](entt::entity entity, const std::unique_ptr<Hair3DBody>& ) {
+    hairs_.erase_if([&](entt::entity entity, const std::unique_ptr<Hair3DBody>& /*hair*/) {
         return !world.valid(entity) || !registry.all_of<world::Hair3D>(entity);
     });
     const auto view = registry.view<const world::Hair3D>();

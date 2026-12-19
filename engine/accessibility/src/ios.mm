@@ -181,7 +181,7 @@ public:
         }
     }
 
-    void handle_event(const SDL_Event& ) override {}
+    void handle_event(const SDL_Event& /*event*/) override {}
 
     [[nodiscard]] bool active() const override { return reading_; }
 

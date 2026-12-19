@@ -1,3 +1,7 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Baking 3D navigation meshes on Recast: the same Recast steps with the same settings, obstacles'
+// projected obstructions marked out of the walkable area, and the detail mesh's triangles kept as
+// the polygons.
 
 #include "slash/navigation/navigation.hpp"
 

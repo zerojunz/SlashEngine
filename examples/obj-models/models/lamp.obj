@@ -1,5 +1,8 @@
+# A street lamp, written by hand as an exporter would: meters, y up, faces counter-clockwise
+# seen from outside.
 mtllib lamp.mtl
 
+# The base has its own normals.
 o Base
 usemtl Iron
 v -0.2 0 -0.2
@@ -23,6 +26,7 @@ f 2//5 6//5 8//5 4//5
 vn 0 0 -1
 f 1//6 3//6 7//6 5//6
 
+# The pole has none: its sides are smooth, its top flat.
 o Pole
 usemtl Iron
 v 0.06 0.2 0
@@ -52,6 +56,7 @@ f 16 9 17 24
 s off
 f 24 23 22 21 20 19 18 17
 
+# The lantern: glass, and an iron roof on it.
 o Lantern
 usemtl Glass
 v -0.15 2.4 -0.15

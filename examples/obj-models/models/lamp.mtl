@@ -1,3 +1,4 @@
+# Materials for lamp.obj, as Blender writes them.
 newmtl Iron
 Ns 400.000000
 Kd 0.180000 0.190000 0.210000

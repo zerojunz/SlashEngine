@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "internal.hpp"
 #include "line_edit.hpp"
 #include "text_edit.hpp"
@@ -4777,7 +4778,7 @@ void text_edit_upkeep(world::World& world, GuiState& state, double tick_seconds)
     for (const std::string& id : stale) {
         each(id, [](const TextEditContext& context, world::TextArea& edit, TextEditState& s,
                     EditArea& area,
-                    entt::entity ) { sync_text_edit(context, edit, s, area); });
+                    entt::entity /*entity*/) { sync_text_edit(context, edit, s, area); });
     }
     const Vec2 mouse = input::mouse_position(world);
     for (const std::string& id : held) {

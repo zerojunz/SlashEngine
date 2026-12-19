@@ -38,7 +38,7 @@ namespace slash::platform {
 #if defined(__APPLE__)
 
 std::vector<std::string> system_fonts_for(std::string_view text, std::string_view language,
-                                          std::string_view ) {
+                                          std::string_view /*script*/) {
     std::vector<std::string> out;
     CFStringRef string =
         CFStringCreateWithBytes(kCFAllocatorDefault, reinterpret_cast<const UInt8*>(text.data()),
@@ -267,7 +267,7 @@ std::vector<std::string> map_characters(const DirectWrite& dwrite, std::string_v
 }
 
 std::vector<std::string> system_fonts_for(std::string_view text, std::string_view language,
-                                          std::string_view ) {
+                                          std::string_view /*script*/) {
     static const DirectWrite dwrite;
     if (dwrite.fallback == nullptr || text.empty()) {
         return {};
@@ -396,7 +396,7 @@ bool fits(const Family& family, std::string_view language, std::string_view scri
 
 }
 
-std::vector<std::string> system_fonts_for(std::string_view , std::string_view language,
+std::vector<std::string> system_fonts_for(std::string_view /*text*/, std::string_view language,
                                           std::string_view script) {
     static const std::vector<Family> families = read_families();
     std::string_view lang = language;
@@ -431,8 +431,8 @@ std::vector<std::string> system_fonts_for(std::string_view , std::string_view la
 
 #elif defined(__EMSCRIPTEN__)
 
-std::vector<std::string> system_fonts_for(std::string_view , std::string_view ,
-                                          std::string_view ) {
+std::vector<std::string> system_fonts_for(std::string_view /*text*/, std::string_view /*language*/,
+                                          std::string_view /*script*/) {
     return {};
 }
 
@@ -533,7 +533,7 @@ std::vector<std::uint32_t> characters(std::string_view text) {
 }
 
 std::vector<std::string> system_fonts_for(std::string_view text, std::string_view language,
-                                          std::string_view ) {
+                                          std::string_view /*script*/) {
     static const Fontconfig fc;
     if (!fc.ready || text.empty()) {
         return {};

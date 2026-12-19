@@ -1,3 +1,7 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// The geometry a bake works from: the region entity and those under it, each giving what its kind
+// gives (Model3D, static bodies, solid shapes, NavObstacle3D and 2D, TileLayer2D), placed in the
+// region's space.
 
 #include "slash/canvas/tilemap.hpp"
 #include "slash/navigation/navigation.hpp"

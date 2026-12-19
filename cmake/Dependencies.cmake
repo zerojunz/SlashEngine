@@ -1,3 +1,7 @@
+# Third-party dependencies. Each is pinned in dependencies.json, with its repository, exact tag,
+# license and the hash of its license file, and listed in THIRD_PARTY.md; only permissive
+# licenses are allowed (see docs/design.md). The "licenses" test checks all of that, so add a
+# dependency with slash_add_dependency, never with CPMAddPackage or FetchContent directly.
 
 include(CPM)
 

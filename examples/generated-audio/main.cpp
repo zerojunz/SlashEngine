@@ -82,7 +82,7 @@ int main() {
     command::Session session(components, commands, options);
     std::int64_t pushed = 0;
     session.world().add_system(
-        "synth", [&pushed](world::World& w, double ) { push_tune(w, pushed); });
+        "synth", [&pushed](world::World& w, double /*seconds*/) { push_tune(w, pushed); });
 
     call(session, "scene.open", R"({"path": "main.scene.json"})");
     call(session, "step", R"({"ticks": 20})");

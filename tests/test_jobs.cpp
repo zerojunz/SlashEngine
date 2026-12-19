@@ -73,13 +73,13 @@ TEST_CASE("group tasks run a function over every element") {
         for (std::size_t i = 0; i < squares.size(); ++i) {
             REQUIRE(squares[i] == i * i);
         }
-        const jobs::GroupId empty = pool.add_group_task([](std::size_t ) {}, 0);
+        const jobs::GroupId empty = pool.add_group_task([](std::size_t /*i*/) {}, 0);
         CHECK(pool.is_group_task_completed(empty));
         CHECK(pool.group_processed_element_count(empty) == 0);
         pool.wait_for_group_task_completion(empty);
     }
     jobs::Pool none(0);
-    const jobs::GroupId done = none.add_group_task([](std::size_t ) {}, 5);
+    const jobs::GroupId done = none.add_group_task([](std::size_t /*i*/) {}, 5);
     CHECK(none.group_processed_element_count(done) == 5);
     none.wait_for_group_task_completion(done);
 }

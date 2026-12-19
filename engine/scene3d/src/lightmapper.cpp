@@ -1585,7 +1585,7 @@ private:
                 const std::array<Point2, 3> s{raster_texel(t.indices[0]),
                                               raster_texel(t.indices[1]),
                                               raster_texel(t.indices[2])};
-                fill_triangle(s, accum_.width, accum_.height, [&](int x, int y, Vec3 ) {
+                fill_triangle(s, accum_.width, accum_.height, [&](int x, int y, Vec3 /*w*/) {
                     drawn[(static_cast<std::size_t>(y) * static_cast<std::size_t>(accum_.width)) +
                           static_cast<std::size_t>(x)] = true;
                 });

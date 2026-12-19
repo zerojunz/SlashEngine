@@ -1252,7 +1252,7 @@ void register_replay_commands(Registry& registry) {
         .effect = Effect::Read,
         .params = params_schema({}, {}),
         .handler =
-            [](Session& session, const json::Value& ) {
+            [](Session& session, const json::Value& /*params*/) {
                 if (session.depth() > 1) {
                     return nested("replay.stop");
                 }

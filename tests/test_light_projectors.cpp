@@ -94,7 +94,7 @@ std::vector<Vertex3D> floor_vertices() {
 constexpr std::uint32_t kSize = 64;
 
 std::shared_ptr<const Image> halves() {
-    return image_of(16, 16, [](std::uint32_t x, std::uint32_t ) {
+    return image_of(16, 16, [](std::uint32_t x, std::uint32_t /*y*/) {
         return x < 8 ? Rgba{255, 0, 0, 255} : Rgba{0, 255, 0, 255};
     });
 }
@@ -124,7 +124,7 @@ render::Scene3D omni_scene() {
                          .energy = 4.0F,
                          .position = {0.0F, 2.0F, 0.0F},
                          .range = 8.0F};
-    omni.projector = image_of(8, 16, [](std::uint32_t , std::uint32_t y) {
+    omni.projector = image_of(8, 16, [](std::uint32_t /*x*/, std::uint32_t y) {
         return y < 8 ? Rgba{255, 0, 0, 255} : Rgba{0, 255, 0, 255};
     });
     scene.lights = {omni};

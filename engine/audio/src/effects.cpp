@@ -1,3 +1,6 @@
+// Bus effects. Each instance's process() keeps float and double arithmetic. Settings are fixed for
+// an instance's life: a bus layout change makes new ones.
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "slash/audio/effects.hpp"
 

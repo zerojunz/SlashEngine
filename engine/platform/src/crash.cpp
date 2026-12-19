@@ -313,7 +313,7 @@ std::size_t capture(std::uintptr_t start) {
 
 #else
 
-std::size_t capture(std::uintptr_t ) {
+std::size_t capture(std::uintptr_t /*start*/) {
     return 0;
 }
 

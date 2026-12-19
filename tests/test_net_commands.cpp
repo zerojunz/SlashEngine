@@ -62,7 +62,7 @@ struct Player {
         ok("scene.open", R"({"path": "arena.scene.json"})");
         net::multiplayer(session->world())
             .add_rpc("say", {.mode = net::RpcMode::AnyPeer, .call_local = true},
-                     [this](world::World& , entt::entity, const json::Value& args) {
+                     [this](world::World& /*world*/, entt::entity, const json::Value& args) {
                          heard.push_back(args.as_string());
                      });
     }

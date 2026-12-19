@@ -1,3 +1,9 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// The background of a frame's 3D world, as the compatibility renderer draws it: a SkyGradient,
+// SkyScattering or SkyPanorama worked out for each pixel's view direction, or the background color
+// when fog covers it, then fogged, exposed and tonemapped as meshes are; or for the clustered
+// renderer, from linear colors and left linear for forward_post.hlsl. It draws one triangle over
+// the whole target, before the meshes. Keep it in step with shade_sky in src/sky.cpp, its CPU twin.
 
 #include "tonemap.hlsl"
 

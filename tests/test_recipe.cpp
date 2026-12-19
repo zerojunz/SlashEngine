@@ -238,7 +238,7 @@ TEST_CASE("a recipe's points are nodes with no mesh, placed in their parts") {
 
 TEST_CASE("model recipes load as models, LODs and all, and their textures are checked") {
     const scene3d::ModelReader no_files =
-        [](std::string_view ) -> slash::Result<std::string> {
+        [](std::string_view /*path*/) -> slash::Result<std::string> {
         return slash::make_error(slash::ErrorCode::NotFound, "no such file");
     };
     CHECK(scene3d::is_model_path("props/table.model.json"));
@@ -387,7 +387,7 @@ TEST_CASE("a recipe's variants and quality tiers change its parameters, material
     CHECK(triangles(build(json::write(phone.value()))) < triangles(plain));
 
     const scene3d::ModelReader no_files =
-        [](std::string_view ) -> slash::Result<std::string> {
+        [](std::string_view /*path*/) -> slash::Result<std::string> {
         return slash::make_error(slash::ErrorCode::NotFound, "no such file");
     };
     CHECK(scene3d::is_model_path("props/crate.model.json::burnt"));

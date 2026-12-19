@@ -44,7 +44,7 @@ int analytics_flushes = 0;
 class CountingAnalytics final : public slash::services::AnalyticsBackend {
 public:
     [[nodiscard]] std::string_view name() const override { return "counting"; }
-    void log_event(std::string_view , const json::Value& ) override {}
+    void log_event(std::string_view /*name*/, const json::Value& /*params*/) override {}
     void flush() override { ++analytics_flushes; }
 };
 
@@ -506,16 +506,16 @@ namespace {
 class StubGames final : public slash::services::GamesBackend {
 public:
     [[nodiscard]] std::string_view name() const override { return "stub_games"; }
-    void sign_in(bool ) override {}
-    void load_achievements(std::span<const slash::services::AchievementUnit> ) override {}
-    void unlock(const slash::services::AchievementUnit& ) override {}
-    void set_steps(const slash::services::AchievementUnit& , int ) override {}
-    void submit_score(const slash::services::LeaderboardUnit& ,
-                      std::int64_t ) override {}
-    void load_scores(const slash::services::LeaderboardUnit& ,
-                     const slash::services::ScoreQuery& ) override {}
+    void sign_in(bool /*interactive*/) override {}
+    void load_achievements(std::span<const slash::services::AchievementUnit> /*units*/) override {}
+    void unlock(const slash::services::AchievementUnit& /*unit*/) override {}
+    void set_steps(const slash::services::AchievementUnit& /*unit*/, int /*steps*/) override {}
+    void submit_score(const slash::services::LeaderboardUnit& /*unit*/,
+                      std::int64_t /*score*/) override {}
+    void load_scores(const slash::services::LeaderboardUnit& /*unit*/,
+                     const slash::services::ScoreQuery& /*query*/) override {}
     void show_achievements() override {}
-    void show_leaderboards(const slash::services::LeaderboardUnit* ) override {}
+    void show_leaderboards(const slash::services::LeaderboardUnit* /*unit*/) override {}
 };
 
 void register_games_only(slash::services::Backends& backends) {

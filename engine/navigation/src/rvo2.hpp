@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #pragma once
 
 // Avoidance: optimal reciprocal collision avoidance (ORCA) from the RVO2 and RVO2-3D libraries,

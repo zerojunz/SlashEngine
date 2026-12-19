@@ -429,7 +429,7 @@ const Value* action_value(std::uint64_t action, XrPath subaction) {
     return path.empty() || found == rt().inputs.end() ? nullptr : &found->second;
 }
 
-XrResult XRAPI_CALL enumerate_extensions(const char* , uint32_t capacity, uint32_t* count,
+XrResult XRAPI_CALL enumerate_extensions(const char* /*layer*/, uint32_t capacity, uint32_t* count,
                                          XrExtensionProperties* properties) {
     rt() = Runtime{};
     read_script();
@@ -478,20 +478,20 @@ XrResult XRAPI_CALL create_instance(const XrInstanceCreateInfo* info, XrInstance
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL destroy_instance(XrInstance ) {
+XrResult XRAPI_CALL destroy_instance(XrInstance /*instance*/) {
     rt().instance = false;
     log_line("destroy instance");
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL get_instance_properties(XrInstance ,
+XrResult XRAPI_CALL get_instance_properties(XrInstance /*instance*/,
                                             XrInstanceProperties* properties) {
     properties->runtimeVersion = XR_MAKE_VERSION(0, 1, 0);
     copy_text(properties->runtimeName, XR_MAX_RUNTIME_NAME_SIZE, "SlashEngine stand-in");
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL poll_event(XrInstance , XrEventDataBuffer* event) {
+XrResult XRAPI_CALL poll_event(XrInstance /*instance*/, XrEventDataBuffer* event) {
     Runtime& r = rt();
     if (r.events.empty()) {
         return XR_EVENT_UNAVAILABLE;
@@ -501,7 +501,7 @@ XrResult XRAPI_CALL poll_event(XrInstance , XrEventDataBuffer* event) {
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL result_to_string(XrInstance , XrResult value,
+XrResult XRAPI_CALL result_to_string(XrInstance /*instance*/, XrResult value,
                                      char buffer[XR_MAX_RESULT_STRING_SIZE]) {
     const std::string text = (value < 0 ? "XR_UNKNOWN_FAILURE_" : "XR_UNKNOWN_SUCCESS_") +
                              std::to_string(static_cast<int>(value));
@@ -509,14 +509,14 @@ XrResult XRAPI_CALL result_to_string(XrInstance , XrResult value,
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL structure_type_to_string(XrInstance , XrStructureType value,
+XrResult XRAPI_CALL structure_type_to_string(XrInstance /*instance*/, XrStructureType value,
                                              char buffer[XR_MAX_STRUCTURE_NAME_SIZE]) {
     const std::string text = "XR_UNKNOWN_STRUCTURE_TYPE_" + std::to_string(static_cast<int>(value));
     copy_text(buffer, XR_MAX_STRUCTURE_NAME_SIZE, text);
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL get_system(XrInstance , const XrSystemGetInfo* info,
+XrResult XRAPI_CALL get_system(XrInstance /*instance*/, const XrSystemGetInfo* info,
                                XrSystemId* system) {
     if (info->formFactor != XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY) {
         return XR_ERROR_FORM_FACTOR_UNSUPPORTED;
@@ -525,7 +525,7 @@ XrResult XRAPI_CALL get_system(XrInstance , const XrSystemGetInfo* info,
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL get_system_properties(XrInstance , XrSystemId system,
+XrResult XRAPI_CALL get_system_properties(XrInstance /*instance*/, XrSystemId system,
                                           XrSystemProperties* properties) {
     properties->systemId = system;
     properties->vendorId = 0;
@@ -535,7 +535,7 @@ XrResult XRAPI_CALL get_system_properties(XrInstance , XrSystemId system,
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL enumerate_view_configurations(XrInstance , XrSystemId ,
+XrResult XRAPI_CALL enumerate_view_configurations(XrInstance /*instance*/, XrSystemId /*system*/,
                                                   uint32_t capacity, uint32_t* count,
                                                   XrViewConfigurationType* types) {
     *count = 1;
@@ -545,8 +545,8 @@ XrResult XRAPI_CALL enumerate_view_configurations(XrInstance , XrSystemId ,
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL get_view_configuration_properties(XrInstance ,
-                                                      XrSystemId ,
+XrResult XRAPI_CALL get_view_configuration_properties(XrInstance /*instance*/,
+                                                      XrSystemId /*system*/,
                                                       XrViewConfigurationType type,
                                                       XrViewConfigurationProperties* properties) {
     properties->viewConfigurationType = type;
@@ -554,8 +554,8 @@ XrResult XRAPI_CALL get_view_configuration_properties(XrInstance ,
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL enumerate_view_configuration_views(XrInstance ,
-                                                       XrSystemId ,
+XrResult XRAPI_CALL enumerate_view_configuration_views(XrInstance /*instance*/,
+                                                       XrSystemId /*system*/,
                                                        XrViewConfigurationType type,
                                                        uint32_t capacity, uint32_t* count,
                                                        XrViewConfigurationView* views) {
@@ -574,8 +574,8 @@ XrResult XRAPI_CALL enumerate_view_configuration_views(XrInstance ,
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL enumerate_blend_modes(XrInstance , XrSystemId ,
-                                          XrViewConfigurationType , uint32_t capacity,
+XrResult XRAPI_CALL enumerate_blend_modes(XrInstance /*instance*/, XrSystemId /*system*/,
+                                          XrViewConfigurationType /*type*/, uint32_t capacity,
                                           uint32_t* count, XrEnvironmentBlendMode* modes) {
     *count = 1;
     if (capacity >= 1) {
@@ -584,7 +584,7 @@ XrResult XRAPI_CALL enumerate_blend_modes(XrInstance , XrSystemId ,
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL create_session(XrInstance , const XrSessionCreateInfo* info,
+XrResult XRAPI_CALL create_session(XrInstance /*instance*/, const XrSessionCreateInfo* info,
                                    XrSession* session) {
     Runtime& r = rt();
     const auto* binding = static_cast<const XrBaseInStructure*>(info->next);
@@ -656,13 +656,13 @@ XrResult XRAPI_CALL create_session(XrInstance , const XrSessionCreateInfo* info,
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL destroy_session(XrSession ) {
+XrResult XRAPI_CALL destroy_session(XrSession /*session*/) {
     rt().session = false;
     log_line("destroy session");
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL begin_session(XrSession , const XrSessionBeginInfo* ) {
+XrResult XRAPI_CALL begin_session(XrSession /*session*/, const XrSessionBeginInfo* /*info*/) {
     Runtime& r = rt();
     if (r.state != XR_SESSION_STATE_READY) {
         return XR_ERROR_SESSION_NOT_READY;
@@ -677,7 +677,7 @@ XrResult XRAPI_CALL begin_session(XrSession , const XrSessionBeginInfo* ) {
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL end_session(XrSession ) {
+XrResult XRAPI_CALL end_session(XrSession /*session*/) {
     Runtime& r = rt();
     if (r.state != XR_SESSION_STATE_STOPPING) {
         return XR_ERROR_SESSION_NOT_STOPPING;
@@ -691,7 +691,7 @@ XrResult XRAPI_CALL end_session(XrSession ) {
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL request_exit_session(XrSession ) {
+XrResult XRAPI_CALL request_exit_session(XrSession /*session*/) {
     Runtime& r = rt();
     if (!r.running) {
         return XR_ERROR_SESSION_NOT_RUNNING;
@@ -701,7 +701,7 @@ XrResult XRAPI_CALL request_exit_session(XrSession ) {
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL enumerate_reference_spaces(XrSession , uint32_t capacity,
+XrResult XRAPI_CALL enumerate_reference_spaces(XrSession /*session*/, uint32_t capacity,
                                                uint32_t* count, XrReferenceSpaceType* spaces) {
     const auto& offered = rt().spaces;
     *count = static_cast<uint32_t>(offered.size());
@@ -711,7 +711,7 @@ XrResult XRAPI_CALL enumerate_reference_spaces(XrSession , uint32_t capacity,
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL create_reference_space(XrSession ,
+XrResult XRAPI_CALL create_reference_space(XrSession /*session*/,
                                            const XrReferenceSpaceCreateInfo* info, XrSpace* space) {
     Runtime& r = rt();
     bool offered = false;
@@ -731,7 +731,7 @@ XrResult XRAPI_CALL create_reference_space(XrSession ,
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL get_bounds(XrSession , XrReferenceSpaceType type,
+XrResult XRAPI_CALL get_bounds(XrSession /*session*/, XrReferenceSpaceType type,
                                XrExtent2Df* bounds) {
     if (type != XR_REFERENCE_SPACE_TYPE_STAGE) {
         *bounds = {0.0F, 0.0F};
@@ -741,7 +741,7 @@ XrResult XRAPI_CALL get_bounds(XrSession , XrReferenceSpaceType type,
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL create_action_space(XrSession , const XrActionSpaceCreateInfo* info,
+XrResult XRAPI_CALL create_action_space(XrSession /*session*/, const XrActionSpaceCreateInfo* info,
                                         XrSpace* space) {
     Runtime& r = rt();
     const std::uint64_t id = r.next_id++;
@@ -754,7 +754,7 @@ XrResult XRAPI_CALL create_action_space(XrSession , const XrActionSpaceCreateInf
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL locate_space(XrSpace space, XrSpace base, XrTime ,
+XrResult XRAPI_CALL locate_space(XrSpace space, XrSpace base, XrTime /*time*/,
                                  XrSpaceLocation* location) {
     Pose pose;
     Pose base_pose;
@@ -781,7 +781,7 @@ XrResult XRAPI_CALL destroy_space(XrSpace space) {
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL wait_frame(XrSession , const XrFrameWaitInfo* ,
+XrResult XRAPI_CALL wait_frame(XrSession /*session*/, const XrFrameWaitInfo* /*info*/,
                                XrFrameState* state) {
     Runtime& r = rt();
     if (!r.running) {
@@ -797,7 +797,7 @@ XrResult XRAPI_CALL wait_frame(XrSession , const XrFrameWaitInfo* ,
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL begin_frame(XrSession , const XrFrameBeginInfo* ) {
+XrResult XRAPI_CALL begin_frame(XrSession /*session*/, const XrFrameBeginInfo* /*info*/) {
     return rt().running ? XR_SUCCESS : XR_ERROR_SESSION_NOT_RUNNING;
 }
 
@@ -818,7 +818,7 @@ constexpr std::uint32_t kGlColorAttachment0 = 0x8CE0;
 constexpr std::uint32_t kGlRgba = 0x1908;
 constexpr std::uint32_t kGlUnsignedByte = 0x1401;
 
-XrResult XRAPI_CALL opengl_requirements(XrInstance , XrSystemId ,
+XrResult XRAPI_CALL opengl_requirements(XrInstance /*instance*/, XrSystemId /*system*/,
                                         XrGraphicsRequirementsOpenGLKHR* requirements) {
     requirements->minApiVersionSupported = XR_MAKE_VERSION(3, 3, 0);
     requirements->maxApiVersionSupported = XR_MAKE_VERSION(4, 6, 0);
@@ -827,7 +827,7 @@ XrResult XRAPI_CALL opengl_requirements(XrInstance , XrSystemId ,
 }
 
 #if defined(__APPLE__)
-XrResult XRAPI_CALL metal_requirements(XrInstance , XrSystemId ,
+XrResult XRAPI_CALL metal_requirements(XrInstance /*instance*/, XrSystemId /*system*/,
                                        XrGraphicsRequirementsMetalKHR* requirements) {
     Metal& metal = rt().metal;
     metal.device = fake_metal_device();
@@ -840,7 +840,7 @@ XrResult XRAPI_CALL metal_requirements(XrInstance , XrSystemId ,
 }
 #endif
 
-XrResult XRAPI_CALL vulkan_requirements(XrInstance , XrSystemId ,
+XrResult XRAPI_CALL vulkan_requirements(XrInstance /*instance*/, XrSystemId /*system*/,
                                         XrGraphicsRequirementsVulkan2KHR* requirements) {
     requirements->minApiVersionSupported = XR_MAKE_VERSION(1, 0, 0);
     requirements->maxApiVersionSupported = XR_MAKE_VERSION(1, 3, 0);
@@ -848,7 +848,7 @@ XrResult XRAPI_CALL vulkan_requirements(XrInstance , XrSystemId ,
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL create_vulkan_instance(XrInstance ,
+XrResult XRAPI_CALL create_vulkan_instance(XrInstance /*instance*/,
                                            const XrVulkanInstanceCreateInfoKHR* info,
                                            VkInstance* instance, VkResult* result) {
     Runtime& r = rt();
@@ -866,7 +866,7 @@ XrResult XRAPI_CALL create_vulkan_instance(XrInstance ,
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL vulkan_graphics_device(XrInstance ,
+XrResult XRAPI_CALL vulkan_graphics_device(XrInstance /*instance*/,
                                            const XrVulkanGraphicsDeviceGetInfoKHR* info,
                                            VkPhysicalDevice* physical) {
     Runtime& r = rt();
@@ -884,7 +884,7 @@ XrResult XRAPI_CALL vulkan_graphics_device(XrInstance ,
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL create_vulkan_device(XrInstance ,
+XrResult XRAPI_CALL create_vulkan_device(XrInstance /*instance*/,
                                          const XrVulkanDeviceCreateInfoKHR* info, VkDevice* device,
                                          VkResult* result) {
     Runtime& r = rt();
@@ -992,7 +992,7 @@ std::span<const std::int64_t> swapchain_formats() {
     return {};
 }
 
-XrResult XRAPI_CALL enumerate_swapchain_formats(XrSession , uint32_t capacity,
+XrResult XRAPI_CALL enumerate_swapchain_formats(XrSession /*session*/, uint32_t capacity,
                                                 uint32_t* count, int64_t* formats) {
     const std::span<const std::int64_t> offered = swapchain_formats();
     *count = static_cast<uint32_t>(offered.size());
@@ -1030,7 +1030,7 @@ void free_swapchain(SwapchainObject& swapchain) {
     swapchain.memory.clear();
 }
 
-XrResult XRAPI_CALL create_swapchain(XrSession , const XrSwapchainCreateInfo* info,
+XrResult XRAPI_CALL create_swapchain(XrSession /*session*/, const XrSwapchainCreateInfo* info,
                                      XrSwapchain* made) {
     Runtime& r = rt();
     const std::span<const std::int64_t> offered = swapchain_formats();
@@ -1201,7 +1201,7 @@ XrResult XRAPI_CALL enumerate_swapchain_images(XrSwapchain made, uint32_t capaci
 }
 
 XrResult XRAPI_CALL acquire_swapchain_image(XrSwapchain made,
-                                            const XrSwapchainImageAcquireInfo* ,
+                                            const XrSwapchainImageAcquireInfo* /*info*/,
                                             uint32_t* index) {
     const auto found = rt().swapchains.find(id_of(made));
     if (found == rt().swapchains.end()) {
@@ -1217,7 +1217,7 @@ XrResult XRAPI_CALL acquire_swapchain_image(XrSwapchain made,
 }
 
 XrResult XRAPI_CALL wait_swapchain_image(XrSwapchain made,
-                                         const XrSwapchainImageWaitInfo* ) {
+                                         const XrSwapchainImageWaitInfo* /*info*/) {
     const auto found = rt().swapchains.find(id_of(made));
     if (found == rt().swapchains.end()) {
         return XR_ERROR_HANDLE_INVALID;
@@ -1226,7 +1226,7 @@ XrResult XRAPI_CALL wait_swapchain_image(XrSwapchain made,
 }
 
 XrResult XRAPI_CALL release_swapchain_image(XrSwapchain made,
-                                            const XrSwapchainImageReleaseInfo* ) {
+                                            const XrSwapchainImageReleaseInfo* /*info*/) {
     const auto found = rt().swapchains.find(id_of(made));
     if (found == rt().swapchains.end()) {
         return XR_ERROR_HANDLE_INVALID;
@@ -1351,7 +1351,7 @@ void log_probes(std::uint32_t eye, const SwapchainObject& swapchain) {
     }
 }
 
-XrResult XRAPI_CALL end_frame(XrSession , const XrFrameEndInfo* info) {
+XrResult XRAPI_CALL end_frame(XrSession /*session*/, const XrFrameEndInfo* info) {
     log_line("end frame " + std::to_string(rt().frame) + " layers " +
              std::to_string(info->layerCount));
     for (uint32_t i = 0; i < info->layerCount; ++i) {
@@ -1372,7 +1372,7 @@ XrResult XRAPI_CALL end_frame(XrSession , const XrFrameEndInfo* info) {
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL locate_views(XrSession , const XrViewLocateInfo* info,
+XrResult XRAPI_CALL locate_views(XrSession /*session*/, const XrViewLocateInfo* info,
                                  XrViewState* state, uint32_t capacity, uint32_t* count,
                                  XrView* views) {
     *count = 2;
@@ -1400,12 +1400,12 @@ XrResult XRAPI_CALL locate_views(XrSession , const XrViewLocateInfo* info,
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL string_to_path(XrInstance , const char* text, XrPath* path) {
+XrResult XRAPI_CALL string_to_path(XrInstance /*instance*/, const char* text, XrPath* path) {
     *path = path_of(text);
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL path_to_string(XrInstance , XrPath path, uint32_t capacity,
+XrResult XRAPI_CALL path_to_string(XrInstance /*instance*/, XrPath path, uint32_t capacity,
                                    uint32_t* count, char* buffer) {
     if (path == XR_NULL_PATH || path >= rt().paths.size()) {
         return XR_ERROR_PATH_INVALID;
@@ -1422,7 +1422,7 @@ XrResult XRAPI_CALL path_to_string(XrInstance , XrPath path, uint32_t capacity,
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL create_action_set(XrInstance , const XrActionSetCreateInfo* info,
+XrResult XRAPI_CALL create_action_set(XrInstance /*instance*/, const XrActionSetCreateInfo* info,
                                       XrActionSet* set) {
     const std::uint64_t id = rt().next_id++;
     rt().action_sets[id] = info->actionSetName;
@@ -1448,7 +1448,7 @@ XrResult XRAPI_CALL destroy_action(XrAction action) {
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL suggest_bindings(XrInstance ,
+XrResult XRAPI_CALL suggest_bindings(XrInstance /*instance*/,
                                      const XrInteractionProfileSuggestedBinding* suggested) {
     Runtime& r = rt();
     const std::string& profile = r.paths[suggested->interactionProfile];
@@ -1462,8 +1462,8 @@ XrResult XRAPI_CALL suggest_bindings(XrInstance ,
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL attach_action_sets(XrSession ,
-                                       const XrSessionActionSetsAttachInfo* ) {
+XrResult XRAPI_CALL attach_action_sets(XrSession /*session*/,
+                                       const XrSessionActionSetsAttachInfo* /*info*/) {
     Runtime& r = rt();
     r.attached = true;
     XrEventDataBuffer buffer{};
@@ -1475,7 +1475,7 @@ XrResult XRAPI_CALL attach_action_sets(XrSession ,
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL get_current_profile(XrSession , XrPath ,
+XrResult XRAPI_CALL get_current_profile(XrSession /*session*/, XrPath /*toplevel*/,
                                         XrInteractionProfileState* state) {
     Runtime& r = rt();
     const XrPath profile = path_of(r.profile);
@@ -1484,11 +1484,11 @@ XrResult XRAPI_CALL get_current_profile(XrSession , XrPath ,
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL sync_actions(XrSession , const XrActionsSyncInfo* ) {
+XrResult XRAPI_CALL sync_actions(XrSession /*session*/, const XrActionsSyncInfo* /*info*/) {
     return rt().state == XR_SESSION_STATE_FOCUSED ? XR_SUCCESS : XR_SESSION_NOT_FOCUSED;
 }
 
-XrResult XRAPI_CALL get_boolean(XrSession , const XrActionStateGetInfo* info,
+XrResult XRAPI_CALL get_boolean(XrSession /*session*/, const XrActionStateGetInfo* info,
                                 XrActionStateBoolean* state) {
     const Value* value = action_value(id_of(info->action), info->subactionPath);
     state->isActive = value != nullptr ? XR_TRUE : XR_FALSE;
@@ -1498,7 +1498,7 @@ XrResult XRAPI_CALL get_boolean(XrSession , const XrActionStateGetInfo* info,
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL get_float(XrSession , const XrActionStateGetInfo* info,
+XrResult XRAPI_CALL get_float(XrSession /*session*/, const XrActionStateGetInfo* info,
                               XrActionStateFloat* state) {
     const Value* value = action_value(id_of(info->action), info->subactionPath);
     state->isActive = value != nullptr ? XR_TRUE : XR_FALSE;
@@ -1508,7 +1508,7 @@ XrResult XRAPI_CALL get_float(XrSession , const XrActionStateGetInfo* info,
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL get_vector2(XrSession , const XrActionStateGetInfo* info,
+XrResult XRAPI_CALL get_vector2(XrSession /*session*/, const XrActionStateGetInfo* info,
                                 XrActionStateVector2f* state) {
     const Value* value = action_value(id_of(info->action), info->subactionPath);
     state->isActive = value != nullptr ? XR_TRUE : XR_FALSE;
@@ -1518,14 +1518,14 @@ XrResult XRAPI_CALL get_vector2(XrSession , const XrActionStateGetInfo* info,
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL get_pose(XrSession , const XrActionStateGetInfo* info,
+XrResult XRAPI_CALL get_pose(XrSession /*session*/, const XrActionStateGetInfo* info,
                              XrActionStatePose* state) {
     state->isActive =
         action_value(id_of(info->action), info->subactionPath) != nullptr ? XR_TRUE : XR_FALSE;
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL apply_haptic(XrSession , const XrHapticActionInfo* info,
+XrResult XRAPI_CALL apply_haptic(XrSession /*session*/, const XrHapticActionInfo* info,
                                  const XrHapticBaseHeader* haptic) {
     const auto* vibration = reinterpret_cast<const XrHapticVibration*>(haptic);
     std::ostringstream line;
@@ -1535,7 +1535,7 @@ XrResult XRAPI_CALL apply_haptic(XrSession , const XrHapticActionInfo* info,
     return XR_SUCCESS;
 }
 
-XrResult XRAPI_CALL stop_haptic(XrSession , const XrHapticActionInfo* ) {
+XrResult XRAPI_CALL stop_haptic(XrSession /*session*/, const XrHapticActionInfo* /*info*/) {
     return XR_SUCCESS;
 }
 

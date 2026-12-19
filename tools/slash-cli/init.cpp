@@ -29,10 +29,12 @@ constexpr std::string_view kAgents = R"md(# AGENTS.md
 
 ## Rule
 
-Only comments that contain a URL link (`http://` or `https://`) are allowed in this codebase.
+Only comments that contain a full URL link (`http://<host>...` or `https://<host>...`) are allowed
+in this codebase.
 
-Do not add comments without a URL link. Legal/license notices, shebangs (`#!`), and tool
-directives (`NOLINT`, `clang-format`, `noqa`) are exempt.
+Do not add comments without a URL link. Legal/license notices, shebangs (`#!`), inline `/*param*/`
+parameter-name comments, and tool directives (`NOLINT*`, `clang-format`, `noqa`, `// profile:`,
+`// passes:`) are exempt.
 )md";
 
 constexpr std::string_view kGameCode =

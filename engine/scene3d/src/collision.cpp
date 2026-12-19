@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/scene3d/collision.hpp"
 
 #include "model_internal.hpp"
@@ -405,7 +406,7 @@ void install_model_collision(world::World& world, ModelLoader models) {
     cache->models = std::move(models);
     world.ecs().ctx().emplace<std::shared_ptr<CollisionCache>>(cache);
     world.add_memory_source("model_collision",
-                            [cache](const world::World& ) { return cache->memory(); });
+                            [cache](const world::World& /*world*/) { return cache->memory(); });
 }
 
 std::vector<ModelBody> model_bodies(const world::World& world) {

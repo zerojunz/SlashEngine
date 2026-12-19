@@ -1,3 +1,17 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// A texture graph pass's ops (slash/render/texture_graph.hpp), included once a pass with the pass
+// described by macros; texture_graph_common.hlsl comes first. run_texture_graph in
+// src/texture_graph.cpp is the CPU twin: a change to an op goes in both.
+//
+// TG(name)                 the pass's own name for each function (name, or name_p<n>)
+// TG_OP                    the pass's op, or -1 for every op (then TG_OP_VALUE picks at run time)
+// TG_OP_VALUE              the op, a uint
+// TG_PARAM(i)              param i, a float
+// TG_WIDTH, TG_HEIGHT      the size the graph bakes at, ints
+// TG_TILING                whether the graph wraps at its edges, a bool
+// TG_HAS_INPUT(k)          whether the pass reads input k, a bool
+// TG_INPUT(k, x, y)        input k at a pixel inside the graph, a float4
+// TG_IMAGE_WIDTH, TG_IMAGE_HEIGHT, TG_IMAGE(x, y)  the image an image pass samples
 
 float TG(param)(uint i) {
     return TG_PARAM(i);

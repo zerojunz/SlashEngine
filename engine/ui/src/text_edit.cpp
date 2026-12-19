@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "text_edit.hpp"
 
 #include "syntax_highlighter.hpp"
@@ -1604,7 +1605,7 @@ void EditArea::draw(const world::TextArea& edit, const TextEditState& state, boo
                         [&](Vec2 at, Vec2 extent) {
                             push_clipped(out.under, size, at, extent, theme.word_highlighted_color);
                         },
-                        [](int ) {});
+                        [](int /*column*/) {});
                 }
             }
 

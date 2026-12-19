@@ -537,7 +537,7 @@ float from_byte(std::uint8_t v) {
 void add_heightmap_type(asset::Assets& assets) {
     assets.add_type<render::Gray16>(
         "heightmap", {std::string(kHeightmapSuffix)},
-        [](std::string_view bytes, std::string_view ) {
+        [](std::string_view bytes, std::string_view /*path*/) {
             return render::decode_gray16(bytes);
         },
         [](const render::Gray16& map) {
@@ -687,12 +687,12 @@ void install_terrain(world::World& world, HeightmapLoader heightmaps, ImageLoade
     cache->heightmaps = std::move(heightmaps);
     cache->images = std::move(images);
     world.ecs().ctx().emplace<std::shared_ptr<TerrainCache>>(cache);
-    world.add_reset([cache](world::World& ) {
+    world.add_reset([cache](world::World& /*world*/) {
         const std::scoped_lock lock(cache->mutex);
         cache->entries.clear();
     });
     world.add_memory_source("terrain",
-                            [cache](const world::World& ) { return cache->memory(); });
+                            [cache](const world::World& /*world*/) { return cache->memory(); });
 }
 
 world::Affine3D terrain_transform(const world::Terrain3D& terrain, int resolution,

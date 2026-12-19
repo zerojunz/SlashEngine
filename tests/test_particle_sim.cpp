@@ -44,10 +44,10 @@ json::Value parse(std::string_view text) {
 
 asset::FileSource no_files() {
     return {
-        .read = [](std::string_view ) -> slash::Result<std::string> {
+        .read = [](std::string_view /*path*/) -> slash::Result<std::string> {
             return slash::make_error(slash::ErrorCode::NotFound, "no such file");
         },
-        .stamp = [](std::string_view ) -> std::optional<asset::FileStamp> {
+        .stamp = [](std::string_view /*path*/) -> std::optional<asset::FileStamp> {
             return std::nullopt;
         },
     };
@@ -158,7 +158,7 @@ TEST_CASE("the neighbor index finds every point within its radius by Morton cell
     world::NeighborIndex flat;
     flat.build(stacked, 1.0F, true);
     int visits = 0;
-    flat.around(stacked[0], [&](std::uint32_t ) { ++visits; });
+    flat.around(stacked[0], [&](std::uint32_t /*other*/) { ++visits; });
     CHECK(visits == 2);
 }
 

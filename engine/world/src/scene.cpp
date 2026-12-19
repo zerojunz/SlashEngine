@@ -321,7 +321,7 @@ Result<std::shared_ptr<const json::Value>> resolve_scene(World& world, const std
     std::string at;
     auto made = expand(
         world.components(), entries,
-        [&](const std::string& , const std::string& extends) {
+        [&](const std::string& /*id*/, const std::string& extends) {
             return resolve(world, extends, chain);
         },
         at);

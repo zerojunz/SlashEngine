@@ -1,9 +1,11 @@
 extends Node2D
+## Walks to its goal and counts the coins it is given.
 
 signal coin_collected(total: int)
 
 const STEP_LIMIT := 4.0
 
+## Pixels a second.
 @export var speed: float = 60.0
 @export var goal: Node2D
 var coins := 0

@@ -1,3 +1,6 @@
+// Character movement on Box2D's collision tools: its manifolds find what the character touches, its
+// plane solver pushes it out of what it overlaps and its shape casts find what it would hit.
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "polygon.hpp"
 #include "space.hpp"

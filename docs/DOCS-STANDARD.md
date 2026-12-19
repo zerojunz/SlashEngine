@@ -64,7 +64,7 @@ Status: current | draft | historical · Updated: <YYYY-MM-DD>
 Historical docs move to `docs/history/` and keep `Status: historical`.
 
 ### `AGENTS.md` (repo root) and `CLAUDE.md`
-- AGENTS.md: the project in two lines; Build and test; Layout; Rules; PR flow; and a Reference index linking `docs/reference/*.md`. Subsystem detail lives in `docs/reference/<area>.md`, not in AGENTS.md.
+- AGENTS.md: holds the single standing rule (URL-only comments and its exemptions).
 - CLAUDE.md is only a pointer: `@AGENTS.md`, so every agent reads the same file.
 
 ## Checklist for a docs PR

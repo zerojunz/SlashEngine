@@ -480,6 +480,8 @@ add_test(NAME export_notices
 add_test(NAME licenses
     COMMAND ${CMAKE_COMMAND} -DROOT=${PROJECT_SOURCE_DIR} -DDEPENDENCIES=${fetched_dependencies}
         ${license_args} -P ${PROJECT_SOURCE_DIR}/cmake/check_licenses.cmake)
+# AccessKit's Rust crates, for every platform games link it on, have allowed licenses, and those
+# that ship are in THIRD_PARTY.md. cargo fetches their manifests from crates.io.
 if(TARGET slash_accesskit)
     set(crate_targets x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc
         aarch64-pc-windows-msvc x86_64-pc-windows-gnullvm aarch64-pc-windows-gnullvm

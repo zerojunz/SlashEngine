@@ -2997,7 +2997,7 @@ private:
                                     .cull = detail::shadow_cull(pass, draw),
                                     .game = shader.game != nullptr && scissor ? &shader : nullptr,
                                     .hash_scale = hash_scale(surface)};
-            const auto keep = [&](const MeshFragment& fragment, std::size_t ) {
+            const auto keep = [&](const MeshFragment& fragment, std::size_t /*at*/) {
                 if (!scissor) {
                     return true;
                 }

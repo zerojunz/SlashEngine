@@ -22661,7 +22661,23 @@ R"wgsl(                        let v_1978 = v_1970.x;
 }
 )wgsl"};
 
-inline constexpr char kParticlesProcessHlsl[] = R"hlsl(
+inline constexpr char kParticlesProcessHlsl[] = R"hlsl(// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Runs steps on a particle system, a thread a particle: the particles shader and the code
+// ParticleProcessMaterial generates for 2D. Its CPU twin is process_particle_chain in
+// src/particles.cpp, which this follows line for line; a change to one goes in the other. The
+// process material and steps are words laid out as src/particle_layout.hpp says.
+//
+// In a chain of sub-emitters it runs one step of one system: what the particles start in the
+// next system goes to target, and a sub-emitter takes what the system before started from
+// source, after particles_emit.hlsl has numbered it.
+//
+// A system with trails keeps its trails' copies after its particles; the thread that runs a
+// particle runs its copies after it, each step, each running the step its place in the trail
+// puts it behind. The steps start with history steps the particles ran already.
+//
+// A process material's particle graphs run as the material shader runs its programs
+// (material_ops.hlsl): the start graph after start(), the process graph in process().
+
 
 struct Particle {
     float4 basis;
@@ -23041,7 +23057,8 @@ float4 graph_fetch(uint operand, uint constants) {
 
 void run_graph(uint code, uint count) {
     graph_registers[8] = graph_registers[0];
-    graph_registers[9] = graph_registers[1];
+)hlsl"
+R"hlsl(    graph_registers[9] = graph_registers[1];
     graph_registers[10] = graph_registers[2];
     uint constants = code + count;
     [loop] for (uint i = 0u; i < count; ++i) {
@@ -23073,8 +23090,7 @@ float4 grad(int4 cell, uint channel) {
 }
 
 float noise(float4 coord, uint channel) {
-)hlsl"
-R"hlsl(    float shift = dot(coord, float4(-0.1666667, -0.1666667, -0.1666667, -0.5));
+    float shift = dot(coord, float4(-0.1666667, -0.1666667, -0.1666667, -0.5));
     coord = float4(coord.xyz + shift, dot(coord, float4(0.5, 0.5, 0.5, 0.5)));
     float4 floored = floor(coord);
     int4 base = int4(floored);
@@ -23349,7 +23365,8 @@ void start(inout Particle particle, Step step, uint index, uint number, bool tak
         origin = initial_position(display, seed);
         if (turbulence_enabled()) {
             float displacement = random_param(kTurbulenceDisplacement, seed);
-            float3 direction = noise_direction(step, origin);
+)hlsl"
+R"hlsl(            float3 direction = noise_direction(step, origin);
             origin = origin + (direction.xy * displacement);
         }
         particle.basis = step.emission_a;
@@ -23374,8 +23391,7 @@ void start(inout Particle particle, Step step, uint index, uint number, bool tak
     uint outputs = graph_outputs(0u);
     if (outputs != 0u) {
         uint4 counts = data[material_offset + graphs_at()];
-)hlsl"
-R"hlsl(        graph_registers[0] = float4(origin, velocity);
+        graph_registers[0] = float4(origin, velocity);
         graph_registers[1] = particle.color;
         graph_registers[2] = float4(0.0, 0.0, 0.0, 1.0);
         graph_registers[3] = float4(0.0, 0.0, particle.custom.w * step.lifetime, 0.0);
@@ -23637,7 +23653,8 @@ void process(inout Particle particle, Step step, uint index, uint number, float 
 
     display_at(display, life);
 
-    float base_angle = dynamics.angle * sample_curve(kAngle, life, 1.0);
+)hlsl"
+R"hlsl(    float base_angle = dynamics.angle * sample_curve(kAngle, life, 1.0);
     if (curve_count(kAngularVelocity) > 0u) {
         particle.userdata.w +=
             sample_curve(kAngularVelocity, life, 1.0) * delta * dynamics.angular_velocity;
@@ -23660,8 +23677,7 @@ void process(inout Particle particle, Step step, uint index, uint number, float 
         graph_registers[0] = float4(particle.origin_velocity.xy, velocity);
         graph_registers[1] = particle.color;
         graph_registers[2] = float4(particle.custom.x, scale, particle.custom.z, 1.0);
-)hlsl"
-R"hlsl(        graph_registers[3] = float4(particle.custom.y * step.lifetime, life,
+        graph_registers[3] = float4(particle.custom.y * step.lifetime, life,
                                     particle.custom.w * step.lifetime, delta);
         graph_registers[7] = float4(contact.normal, contact.depth, collided ? 1.0 : 0.0);
         fill_graph(step, index, number);

@@ -1,3 +1,4 @@
+# A lamp post: a box 0.2 m wide and 2.5 m tall standing on the ground.
 mtllib lamp.mtl
 o Post
 v -0.1 0.0 -0.1

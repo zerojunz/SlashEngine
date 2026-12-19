@@ -1,3 +1,7 @@
+// The mixer: each mix step over each speaker pair, the playback list's states and
+// lookahead fade, and the bus setters. mix() runs on the game's thread, once per tick, so the
+// same ticks make the same sound.
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "filter.hpp"
 

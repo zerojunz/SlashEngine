@@ -1845,7 +1845,17 @@ fn fs_main(@builtin(position) position : vec4<f32>) -> @location(0u) vec4<f32> {
 }
 )wgsl";
 
-inline constexpr char kPostHlsl[] = R"hlsl(
+inline constexpr char kPostHlsl[] = R"hlsl(// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Post-processing for a frame's 3D world in the compatibility renderer: the meshes draw
+// untonemapped into a texture, glow's filter pass keeps that texture's bright parts at half its
+// size, four textures each half the size of the last blur them down and up again (dual filtering,
+// after Marius Bjørge's "Bandwidth-Efficient Rendering", SIGGRAPH 2015), and the post pass blends
+// the glow in, tonemaps, adjusts and corrects colors as it draws over the frame's target. Every
+// pass draws one triangle over its whole target. Keep it in step with src/post.cpp, its CPU twin.
+
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Color conversions and tonemappers, which mesh.hlsl and post.hlsl share. Keep it in step with
+// tonemap in src/post.cpp, its CPU twin.
 
 float3 srgb_to_linear(float3 color) {
     return color * (color * (color * 0.305306011 + 0.682171111) + 0.012522878);

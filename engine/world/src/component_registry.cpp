@@ -254,7 +254,7 @@ ComponentType& ComponentRegistry::add_stand_in(std::string name, std::vector<std
             return world.ecs().storage<StandInValue>(type)->get(entity).fields;
         },
         .assign = [](World& world, entt::id_type type, entt::entity entity,
-                     const json::Value& values, std::string& ) -> Result<void> {
+                     const json::Value& values, std::string& /*path*/) -> Result<void> {
             if (!values.is_object()) {
                 return make_error(ErrorCode::InvalidArgument, "must be an object");
             }
@@ -269,8 +269,8 @@ ComponentType& ComponentRegistry::add_stand_in(std::string name, std::vector<std
             return {};
         },
         .schema = nullptr,
-        .rename = [](entt::id_type , json::Value& ,
-                     const EntityRename& ) {},
+        .rename = [](entt::id_type /*type*/, json::Value& /*fields*/,
+                     const EntityRename& /*rename*/) {},
         .assure =
             [](entt::registry& registry, entt::id_type type) {
                 static_cast<void>(registry.storage<StandInValue>(type));

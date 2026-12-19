@@ -28,7 +28,7 @@ struct Board {
 };
 Board board;
 
-void leaderboard(world::World& game_world, double ) {
+void leaderboard(world::World& game_world, double /*tick_seconds*/) {
     if (board.asked) {
         return;
     }
@@ -60,7 +60,7 @@ void leaderboard(world::World& game_world, double ) {
                 score["name"] = "Player";
                 score["score"] = kPlayerScore;
                 net::http_post_json(in_world, std::string(kApi) + "/scores", score,
-                                    [](world::World& , const net::HttpReply& posted) {
+                                    [](world::World& /*world*/, const net::HttpReply& posted) {
                                         board.shown +=
                                             "posted: HTTP " + std::to_string(posted.status);
                                     });

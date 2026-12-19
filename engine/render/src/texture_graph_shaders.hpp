@@ -34702,6 +34702,20 @@ float4 read_input(uint k, uint i) {
     return in3[i];
 }
 
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// A texture graph pass's ops (slash/render/texture_graph.hpp), included once a pass with the pass
+// described by macros; texture_graph_common.hlsl comes first. run_texture_graph in
+// src/texture_graph.cpp is the CPU twin: a change to an op goes in both.
+//
+// TG(name)                 the pass's own name for each function (name, or name_p<n>)
+// TG_OP                    the pass's op, or -1 for every op (then TG_OP_VALUE picks at run time)
+// TG_OP_VALUE              the op, a uint
+// TG_PARAM(i)              param i, a float
+// TG_WIDTH, TG_HEIGHT      the size the graph bakes at, ints
+// TG_TILING                whether the graph wraps at its edges, a bool
+// TG_HAS_INPUT(k)          whether the pass reads input k, a bool
+// TG_INPUT(k, x, y)        input k at a pixel inside the graph, a float4
+// TG_IMAGE_WIDTH, TG_IMAGE_HEIGHT, TG_IMAGE(x, y)  the image an image pass samples
 
 float TG(param)(uint i) {
     return TG_PARAM(i);
@@ -35022,7 +35036,8 @@ float4 TG(bricks)(float u, float v) {
     float fx = bx - col;
     float fy = by - row;
     float aspect = down / across;
-    float ex = min(fx, 1.0 - fx) * (1.0 / max(aspect, 1e-4));
+)hlsl",
+R"hlsl(    float ex = min(fx, 1.0 - fx) * (1.0 / max(aspect, 1e-4));
     float ey = min(fy, 1.0 - fy);
     float edge = min(ex * aspect, ey);
     float mortar = TG(param)(2u) * 0.5;
@@ -35045,8 +35060,7 @@ float TG(waves)(float u, float v) {
     if (kind == 1) {
         return 1.0 - abs(tg_fract(t) * 2.0 - 1.0);
     }
-)hlsl",
-R"hlsl(    if (kind == 2) {
+    if (kind == 2) {
         return tg_fract(t) < 0.5 ? 1.0 : 0.0;
     }
     return 0.5 + 0.5 * sin(tg_fract(t) * kTgTurn);
@@ -35379,7 +35393,8 @@ float4 TG(run_pixel)(int x, int y) {
     return float4(0.0, 0.0, 0.0, 1.0);
 }
 
-[numthreads(8, 8, 1)] void cs_main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
+)hlsl",
+R"hlsl([numthreads(8, 8, 1)] void cs_main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
     if (head.x == 1u) {
         fnlLoadTables(index, 64u);
     }

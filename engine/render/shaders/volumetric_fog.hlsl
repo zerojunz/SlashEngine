@@ -1,3 +1,18 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Volumetric fog's passes, for the clustered renderer, a thread a froxel (a column of them,
+// gathering): each froxel's light and density (Density), the blur across (FilterX) and down
+// (FilterY), and the light the fog in front of each froxel adds and how much it lets through
+// (Integrate). Its CPU twin is src/volumetric_fog.cpp, which this follows line for line; a change
+// to one goes in the other.
+//
+// The volume is a storage buffer of a float4 a froxel, in rows across, then down, then slices
+// deeper, read from source and written to target: the density pass reads the frame before's
+// density from source and writes this frame's, which the next frame reads. Shadow atlases are read
+// a texel at a time and filtered here, and the omni and spot lights are the meshes' clusters.
+//
+// Metal has one list of buffers, uniforms first, so its SPIR-V is compiled with SLASH_MSL and
+// numbers the buffers after the uniforms. The others keep SDL's sets: sampled textures and
+// read-only buffers in 0, read-write buffers in 1, uniforms in 2.
 
 #ifdef SLASH_MSL
 #define FOG_UNIFORMS register(b0)

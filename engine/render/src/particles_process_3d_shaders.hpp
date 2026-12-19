@@ -31767,7 +31767,13 @@ R"wgsl(                    let v_2722 = v_2712;
 }
 )wgsl"};
 
-inline constexpr char kParticlesProcess3DHlsl[] = R"hlsl(
+inline constexpr char kParticlesProcess3DHlsl[] = R"hlsl(// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Runs steps on a 3D particle system, a thread a particle: the particles shader and the code
+// ParticleProcessMaterial generates for 3D. Its CPU twin is process_particles_3d in
+// src/particles3d.cpp, which this follows line for line; a change to one goes in the other. The
+// process material and steps are words laid out as src/particle_layout_3d.hpp says. The noise,
+// random numbers and curves are particles_process.hlsl's, at this layout's places.
+
 
 
 struct Particle {
@@ -32172,7 +32178,8 @@ bool has_curve3(uint first) {
 
 float3 sample3(uint first, float offset, float fallback) {
     return float3(sample_curve(first, offset, fallback), sample_curve(first + 1u, offset, fallback),
-                  sample_curve(first + 2u, offset, fallback));
+)hlsl"
+R"hlsl(                  sample_curve(first + 2u, offset, fallback));
 }
 
 uint gradient_count(uint gradient) {
@@ -32189,8 +32196,7 @@ float4 gradient_color(uint gradient, uint i) {
     return word(kGradientsAt + (gradient * kGradientWords) + 8u + i);
 }
 
-)hlsl"
-R"hlsl(float4 sample_gradient(uint gradient, float offset) {
+float4 sample_gradient(uint gradient, float offset) {
     uint count = gradient_count(gradient);
     if (count == 0u) {
         return float4(1.0, 1.0, 1.0, 1.0);
@@ -32448,7 +32454,8 @@ float3 orbit_displacement(Dynamics dynamics, float life, float3 origin, Affine e
         displacement +=
             float3((c * local.x) + (s * local.z), local.y, (-s * local.x) + (c * local.z)) - local;
         local = float3(at.x, at.y, 0.0);
-        c = cos(turns.z);
+)hlsl"
+R"hlsl(        c = cos(turns.z);
         s = sin(turns.z);
         displacement +=
             float3((c * local.x) - (s * local.y), (s * local.x) + (c * local.y), local.z) - local;
@@ -32462,8 +32469,7 @@ float3 radial_displacement(Dynamics dynamics, float life, inout uint seed, float
         return float3(0.0, 0.0, 0.0);
     }
     float multiplier = sample_curve(kRadialVelocity, life, 1.0);
-)hlsl"
-R"hlsl(    float3 pivot = apply(emission, word(6u).xyz);
+    float3 pivot = apply(emission, word(6u).xyz);
     float3 away = origin - pivot;
     float3 out_;
     if (length_of(away) > 0.01) {
@@ -32733,7 +32739,8 @@ Contact collider_contact(Step step, float3 pos, float size) {
                 float3 axis = float3(0.0, 0.0, 1.0);
                 if (axis_len.x < axis_len.y && axis_len.x < axis_len.z) {
                     axis = float3(1.0, 0.0, 0.0);
-                } else if (axis_len.y < axis_len.x && axis_len.y < axis_len.z) {
+)hlsl"
+R"hlsl(                } else if (axis_len.y < axis_len.x && axis_len.y < axis_len.z) {
                     axis = float3(0.0, 1.0, 0.0);
                 }
                 touches = true;
@@ -32747,8 +32754,7 @@ Contact collider_contact(Step step, float3 pos, float size) {
                 contact.normal = normal;
                 contact.depth = depth;
             } else {
-)hlsl"
-R"hlsl(                float3 sum = contact.normal * contact.depth;
+                float3 sum = contact.normal * contact.depth;
                 sum += normal * max(0.0, depth - dot(normal, sum));
                 contact.normal = unit(sum);
                 contact.depth = length_of(sum);
@@ -33048,7 +33054,8 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
         return;
     }
     Particle3D particle = particles[index];
-    if (reset != 0u) {
+)hlsl"
+R"hlsl(    if (reset != 0u) {
         particle = empty_particle();
     }
     for (uint i = 0u; i < step_count; ++i) {

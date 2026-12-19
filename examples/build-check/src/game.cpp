@@ -11,7 +11,7 @@ struct Wallet {
 };
 SLASH_COMPONENT(Wallet, coins, income)
 
-void earn(slash::world::World& world, double ) {
+void earn(slash::world::World& world, double /*tick_seconds*/) {
     world.ecs().view<Wallet>().each(
         [](Wallet& wallet) { wallet.coins += wallet.income + bank::interest(wallet.coins); });
 }

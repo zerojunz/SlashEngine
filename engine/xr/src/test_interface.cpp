@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "internal.hpp"
 
@@ -231,7 +232,7 @@ bool TestInterface::supports_play_area_mode(PlayArea mode) const {
     return mode == PlayArea::Sitting || mode == PlayArea::Roomscale || mode == PlayArea::Stage;
 }
 
-bool TestInterface::set_play_area_mode(world::World& , PlayArea mode) {
+bool TestInterface::set_play_area_mode(world::World& /*world*/, PlayArea mode) {
     if (!supports_play_area_mode(mode)) {
         return false;
     }

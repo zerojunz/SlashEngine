@@ -130,8 +130,8 @@ class StandIn : public ai::Provider {
 public:
     [[nodiscard]] const ai::Capabilities& capabilities() const override { return capabilities_; }
     [[nodiscard]] slash::Result<ai::Response>
-    complete(const ai::Request& request, const ai::StreamSink&  = nullptr,
-             const ai::CancelFlag*  = nullptr) override {
+    complete(const ai::Request& request, const ai::StreamSink& /*sink*/ = nullptr,
+             const ai::CancelFlag* /*cancel*/ = nullptr) override {
         ai::Response response;
         response.message.role = ai::Role::Assistant;
         if (request.messages.back().role == ai::Role::User) {

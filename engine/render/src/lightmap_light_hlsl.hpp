@@ -1261,6 +1261,6 @@ inline constexpr int kLightmapLightHlslSlots[][2] = {{0, -1}, {1, -1}, {2, -1}, 
 
 inline constexpr std::uint32_t kLightmapLightHlslSamplers = 0;
 
-inline constexpr std::uint64_t kLightmapLightHlslFrom = 0xf7059d858aa9911bULL;
+inline constexpr std::uint64_t kLightmapLightHlslFrom = 0xe11aa7bf35619c2eULL;
 
 }

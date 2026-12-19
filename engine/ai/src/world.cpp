@@ -139,7 +139,7 @@ void install(world::World& world, WorldSettings settings) {
         }
     });
     world.add_system(
-        "ai", [](world::World& in_world, double ) { run(in_world); },
+        "ai", [](world::World& in_world, double /*tick_seconds*/) { run(in_world); },
         {.doc = "Hands each finished reply from a language model to the game as an ai_reply or "
                 "ai_failed event.",
          .priority = 1150});

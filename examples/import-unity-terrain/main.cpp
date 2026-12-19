@@ -1,3 +1,14 @@
+// Importing a Unity terrain: project.import turns a Terrain and its TerrainCollider into
+// SlashEngine's HTerrain component, writes its heights as a .height.png file and its alpha map
+// as a splat map, and cuts its holes.
+//
+// unity/ holds "Island", a Unity 2022.3 project as its maker keeps it: a scene with a Terrain
+// object, and the grass and rock terrain layers it paints with. Unity keeps a terrain's heights,
+// holes and alpha map in its TerrainData asset, as hex numbers in the .asset file, and its layers'
+// textures as PNG files. main.cpp first plays the part of Unity's terrain tools and writes those:
+// a hill 8 meters high in the middle of 64 by 64 meters of flat ground, rock above 4 meters, a
+// hole in the flat ground and the two textures; then it makes the calls an agent would make over
+// MCP or JSON-RPC. The textures are made in code, so the repository holds no binary files.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -28,8 +39,10 @@ namespace world = slash::world;
 
 using Rgba = std::array<std::uint8_t, 4>;
 
+// The terrain's heights along each side: 64 cells of one meter, up to 20 meters high.
 constexpr int kResolution = 65;
 constexpr double kHeight = 20.0;
+// Unity's alpha maps are a power of two across: one texel a cell here.
 constexpr int kAlphaSize = 64;
 
 [[noreturn]] void fail(const std::string& message) {
@@ -43,6 +56,8 @@ void write(const std::string& path, const std::string& bytes) {
     }
 }
 
+// The hill, x and z in meters from the terrain's corner: 8 meters at the middle, falling away to
+// the flat ground 22.6 meters out.
 double height(double x, double z) {
     const double dx = x - 32.0;
     const double dz = z - 32.0;
@@ -50,10 +65,13 @@ double height(double x, double z) {
     return h > 0.0 ? h : 0.0;
 }
 
+// The cut cells: eight by eight of the flat ground, 23 to 31 meters along x and -6 to 2 along z
+// from the middle.
 bool cut(int x, int z) {
     return x >= 55 && x <= 62 && z >= 26 && z <= 33;
 }
 
+// Bytes as Unity writes arrays of numbers in text: two hex digits each.
 std::string hex(const std::vector<std::uint8_t>& bytes) {
     std::string out;
     for (const std::uint8_t byte : bytes) {
@@ -63,6 +81,9 @@ std::string hex(const std::vector<std::uint8_t>& bytes) {
     return out;
 }
 
+// Island.asset as Unity saves it: the TerrainData, its heights as 16-bit numbers where 32766 is
+// the full 20 meters, its holes a byte a cell (0 for cut), and its alpha map, a texture in the
+// same file whose channels weigh the layers: red grass, green rock. Rows run along +z.
 std::string terrain_data() {
     std::vector<std::uint8_t> heights;
     for (int z = 0; z < kResolution; ++z) {
@@ -121,6 +142,7 @@ std::string terrain_data() {
     return out;
 }
 
+// A layer's texture: one color.
 std::string texture_png(Rgba color) {
     render::Image image{.width = 8, .height = 8, .pixels = {}};
     for (int i = 0; i < 64; ++i) {
@@ -143,6 +165,7 @@ struct Agent {
         session = std::make_unique<command::Session>(components, commands, options);
     }
 
+    // Prints the call as an agent would make it, then the reply.
     void call(std::string_view name, std::string_view params) const {
         const json::Value value = json::parse(params).value();
         std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -153,7 +176,7 @@ struct Agent {
     }
 };
 
-}
+} // namespace
 
 int main() {
     write("unity/Assets/Terrain/Island.asset", terrain_data());
@@ -163,16 +186,24 @@ int main() {
     const Agent agent;
     agent.call("project.import", R"({"source": "unity"})");
 
+    // The Island object and the terrain under it: Unity's terrain reaches toward +x from its
+    // object, so toward -x mirrored, and its entity moves back the terrain's width. The heights'
+    // file and range, the splat map made from the alpha map, the color map that cuts the holes,
+    // the two layers with their tiles in cells, and the collider.
     agent.call("scene.open", R"({"path": "unity/Assets/Scenes/Island.scene.json"})");
     agent.call("entity.get", R"({"id": "island", "components": ["Transform3D"]})");
     agent.call("entity.get", R"({"id": "island_terrain", "omit_defaults": true})");
 
+    // The ground at the summit, on the grassy slope toward the camera and in the hole.
     agent.call("terrain.get", R"({"id": "island_terrain", "global": true,
                                   "points": [[0, 0], [0, -18], [-27, -2]]})");
 
+    // Rays straight down: onto the summit, 8 meters up, and through the hole.
     agent.call("physics.raycast", R"({"from": [0, 50, 0], "to": [0, -50, 0]})");
     agent.call("physics.raycast", R"({"from": [-27, 50, -2], "to": [-27, -50, -2]})");
 
+    // The frame: the rock on the hilltop, the grassy slope, the flat ground, the sky's ground color
+    // through the hole, and the sky.
     agent.call("frame.capture",
                R"({"points": [[80, 40], [80, 60], [20, 75], [130, 52], [80, 5]]})");
     return 0;

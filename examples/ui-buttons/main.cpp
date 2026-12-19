@@ -91,7 +91,7 @@ void write_textures() {
     write_png("ui/ring.png", ring);
 }
 
-void menu(world::World& w, double ) {
+void menu(world::World& w, double /*tick_seconds*/) {
     auto* state = w.ecs().try_get<game::Menu>(w.find("screen"));
     if (state == nullptr) {
         return;

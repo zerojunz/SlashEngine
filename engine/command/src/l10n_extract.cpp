@@ -1,3 +1,6 @@
+// l10n.extract: the messages a game shows, written as a POT file and added to the project's
+// translation files so no text is missed.
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "l10n_extract.hpp"
 
 #include "slash/command/cpp_outline.hpp"

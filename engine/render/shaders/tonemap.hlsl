@@ -1,3 +1,6 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Color conversions and tonemappers, which mesh.hlsl and post.hlsl share. Keep it in step with
+// tonemap in src/post.cpp, its CPU twin.
 
 float3 srgb_to_linear(float3 color) {
     return color * (color * (color * 0.305306011 + 0.682171111) + 0.012522878);

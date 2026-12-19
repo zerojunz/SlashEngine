@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "internal.hpp"
 #include "line_edit.hpp"
 #include "text_edit.hpp"
@@ -102,13 +103,13 @@ public:
     Vec4 color(const std::string& name, std::string* from = nullptr) const {
         return find(
             &ThemeItems::colors, name, control_->theme_colors,
-            [](const Theme& ) { return std::optional<Vec4>(); },
+            [](const Theme& /*theme*/) { return std::optional<Vec4>(); },
             Vec4{0.0F, 0.0F, 0.0F, 1.0F}, from);
     }
     int constant(const std::string& name, std::string* from = nullptr) const {
         return find(
             &ThemeItems::constants, name, control_->theme_constants,
-            [](const Theme& ) { return std::optional<int>(); }, 0, from);
+            [](const Theme& /*theme*/) { return std::optional<int>(); }, 0, from);
     }
     std::string font(const std::string& name, std::string* from = nullptr) const {
         return find(
@@ -127,7 +128,7 @@ public:
     std::string icon(const std::string& name, std::string* from = nullptr) const {
         return find(
             &ThemeItems::icons, name, control_->theme_icons,
-            [](const Theme& ) { return std::optional<std::string>(); }, std::string(),
+            [](const Theme& /*theme*/) { return std::optional<std::string>(); }, std::string(),
             from);
     }
     [[nodiscard]] bool has_style(const std::string& name) const {
@@ -160,7 +161,7 @@ public:
         empty.type = StyleBox::Type::Empty;
         return find(
             &ThemeItems::styles, name, overrides,
-            [](const Theme& ) { return std::optional<StyleBox>(); }, empty, from);
+            [](const Theme& /*theme*/) { return std::optional<StyleBox>(); }, empty, from);
     }
 
 private:

@@ -71,7 +71,7 @@ struct Agent {
 }
 
 int main() {
-    write_texture("stripe.png", 8, 64, [](std::uint32_t , std::uint32_t y) {
+    write_texture("stripe.png", 8, 64, [](std::uint32_t /*x*/, std::uint32_t y) {
         return y % 32 < 20 ? Rgba{240, 200, 40, 255} : Rgba{0, 0, 0, 0};
     });
     const auto inside = [](std::uint32_t x, std::uint32_t y) {
@@ -83,7 +83,7 @@ int main() {
         return inside(x, y) ? Rgba{25, 30, 40, 255} : Rgba{0, 0, 0, 0};
     });
     write_texture("puddle_orm.png", 32, 32,
-                  [](std::uint32_t , std::uint32_t ) { return Rgba{255, 15, 0, 255}; });
+                  [](std::uint32_t /*x*/, std::uint32_t /*y*/) { return Rgba{255, 15, 0, 255}; });
     write_texture("sign.png", 48, 16, [](std::uint32_t x, std::uint32_t y) {
         const bool frame = x == 1 || x == 46 || y == 1 || y == 14;
         const bool text = y >= 5 && y <= 10 && x >= 6 && x <= 41 && x % 8 < 5;

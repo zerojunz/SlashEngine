@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/scene3d/csg.hpp"
 
 #include "geometry.hpp"
@@ -2047,13 +2048,13 @@ void install_csg(world::World& world, ModelLoader load) {
     auto cache = std::make_shared<CsgCache>();
     cache->load = std::move(load);
     world.ecs().ctx().emplace<std::shared_ptr<CsgCache>>(cache);
-    world.add_reset([cache](world::World& ) {
+    world.add_reset([cache](world::World& /*world*/) {
         const std::scoped_lock lock(cache->mutex);
         cache->entries.clear();
         cache->fractures.clear();
     });
     world.add_memory_source("csg",
-                            [cache](const world::World& ) { return cache->memory(); });
+                            [cache](const world::World& /*world*/) { return cache->memory(); });
 }
 
 std::vector<CsgBody> csg_bodies(const world::World& world, const world::Tree3D& tree) {

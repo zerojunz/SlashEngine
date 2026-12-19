@@ -1,4 +1,3 @@
-// every source, such as clang-tidy, from compiling it elsewhere.
 #ifdef __ANDROID__
 
 #include "slash/core/json.hpp"
@@ -274,7 +273,7 @@ void report_games(Reports& reports, const std::string& kind, const std::string& 
     }
 }
 
-void JNICALL native_report(JNIEnv* jni, jclass , jlong handle, jstring kind_value,
+void JNICALL native_report(JNIEnv* jni, jclass /*reports_class*/, jlong handle, jstring kind_value,
                            jstring placement_value, jstring text_value, jdouble amount) {
     const std::shared_ptr<Reports> reports = find_handle(handle);
     if (reports == nullptr) {
@@ -495,7 +494,7 @@ private:
     template <std::size_t N, std::size_t... I>
     void call_with(JNIEnv* jni, jmethodID id,
                    const std::array<std::unique_ptr<JavaString>, N>& args,
-                   std::index_sequence<I...> ) {
+                   std::index_sequence<I...> /*indices*/) {
         jni->CallVoidMethod(object_, id, args[I]->get()...);
     }
 

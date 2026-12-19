@@ -1,3 +1,7 @@
+// The clustered renderer's light clusters, built on the CPU from each light's bounding sphere, so
+// the software device and every GPU read the same clusters. Float math, built with
+// -ffp-contract=off.
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "decal.hpp"
 #include "mesh_shading.hpp"

@@ -483,7 +483,7 @@ TEST_CASE("a soft body's mesh draws where its points are") {
     }
     int asked = 0;
     scene3d::set_soft_body_source(scene.world,
-                                  [&](const world::World& , entt::entity entity)
+                                  [&](const world::World& /*world*/, entt::entity entity)
                                       -> std::shared_ptr<const scene3d::SoftBodyPose> {
                                       ++asked;
                                       return entity == sheet ? pose : nullptr;

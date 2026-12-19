@@ -58,8 +58,8 @@ public:
     explicit ScriptedTransport(std::vector<Reply> replies) : replies_(std::move(replies)) {}
 
     slash::Result<slash::ai::HttpResponse> post(const slash::ai::HttpRequest& request,
-                                                const slash::ai::BodySink& ,
-                                                const slash::ai::CancelFlag* ) override {
+                                                const slash::ai::BodySink& /*sink*/,
+                                                const slash::ai::CancelFlag* /*cancel*/) override {
         requests.push_back(request);
         const Reply& reply = replies_[std::min(requests.size(), replies_.size()) - 1];
         return slash::ai::HttpResponse{.status = reply.status,

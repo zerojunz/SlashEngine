@@ -410,7 +410,7 @@ bool Game::frame() {
         (void)gameplay_->poll();
     }
     const std::uint64_t ticks = loop_->stats().ticks;
-    const bool running = loop_->frame([this](std::uint64_t , double tick_seconds) {
+    const bool running = loop_->frame([this](std::uint64_t /*tick*/, double tick_seconds) {
         canvas_->before_tick(world_);
         if (const platform::WindowSize window = platform_.window_size(); window.width > 0) {
             ui::set_viewport(world_,

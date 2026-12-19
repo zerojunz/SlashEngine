@@ -1,3 +1,8 @@
+// Decals as the clustered renderer draws them: the atlas of their textures, the decals' places in
+// it, and the CPU twin of the decal loop, which shaders/mesh.hlsl's apply_decals follows. Both
+// twins work the pixel's place out from the surface's plane, not from the GPU's derivatives, so
+// that every device picks the same levels. Float math, built with -ffp-contract=off.
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "decal.hpp"
 

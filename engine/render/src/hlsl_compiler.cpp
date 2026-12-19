@@ -84,8 +84,8 @@ Result<std::vector<std::uint8_t>> compile_hlsl(std::string_view source, const ch
 
 #else
 
-Result<std::vector<std::uint8_t>> compile_hlsl(std::string_view , const char* ,
-                                               const char* ) {
+Result<std::vector<std::uint8_t>> compile_hlsl(std::string_view /*source*/, const char* /*entry*/,
+                                               const char* /*target*/) {
     return make_error(ErrorCode::PlatformFailure, "HLSL compiles only on Windows");
 }
 

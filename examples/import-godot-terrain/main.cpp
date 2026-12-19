@@ -1,3 +1,14 @@
+// Importing a Godot terrain made with the HTerrain plugin (zylann.hterrain): project.import turns
+// an HTerrain node into SlashEngine's HTerrain component and writes its heights as a .height.png
+// file.
+//
+// godot/ holds "Valley", a Godot 4 project as its maker keeps it: a scene with an HTerrain node,
+// the data.hterrain file the plugin saved beside the terrain's maps, and the texture set that
+// names its grass and rock. The plugin saves its heights as height.res, a Godot Image of 32-bit
+// floats in Godot's binary resource format, and its splat and color maps as PNG files. main.cpp
+// first plays the part of the plugin and writes those maps, a hill 8 meters high with rock on its
+// top, and the two textures; then it makes the calls an agent would make over MCP or JSON-RPC.
+// The maps are made in code, so the repository holds no binary files.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -31,6 +42,7 @@ namespace world = slash::world;
 
 using Rgba = std::array<std::uint8_t, 4>;
 
+// The terrain's heights along each side: 64 cells of one meter.
 constexpr int kResolution = 65;
 
 [[noreturn]] void fail(const std::string& message) {
@@ -44,6 +56,7 @@ void write(const std::string& path, const std::string& bytes) {
     }
 }
 
+// The hill: 8 meters at the middle, falling away to the flat ground 22.6 meters out.
 float height(int x, int z) {
     const int dx = x - 32;
     const int dz = z - 32;
@@ -51,6 +64,7 @@ float height(int x, int z) {
     return h > 0.0F ? h : 0.0F;
 }
 
+// height.res as the plugin saves it: an Image of 32-bit floats, row by row from -z.
 std::string height_res() {
     std::string bytes;
     for (int z = 0; z < kResolution; ++z) {
@@ -80,6 +94,7 @@ data = {"data": PackedByteArray(")" +
     return binary.value();
 }
 
+// A map of the terrain's size, each pixel from its height.
 template <typename Pixel>
 std::string map_png(Pixel pixel) {
     render::Image image{.width = kResolution, .height = kResolution, .pixels = {}};
@@ -92,6 +107,7 @@ std::string map_png(Pixel pixel) {
     return render::encode_png(image).value();
 }
 
+// A ground texture: its color, with its bump height in alpha.
 std::string texture_png(Rgba color) {
     render::Image image{.width = 8, .height = 8, .pixels = {}};
     for (int i = 0; i < 64; ++i) {
@@ -114,6 +130,7 @@ struct Agent {
         session = std::make_unique<command::Session>(components, commands, options);
     }
 
+    // Prints the call as an agent would make it, then the reply.
     void call(std::string_view name, std::string_view params) const {
         const json::Value value = json::parse(params).value();
         std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -124,9 +141,11 @@ struct Agent {
     }
 };
 
-}
+} // namespace
 
 int main() {
+    // The plugin's maps: the heights, flat normals, grass below 5 meters and rock above, white
+    // color and a few flowers in the detail map.
     write("godot/terrain/height.res", height_res());
     write("godot/terrain/normal.png", map_png([](float) { return Rgba{128, 128, 255, 255}; }));
     write("godot/terrain/splat.png",
@@ -142,13 +161,21 @@ int main() {
     const Agent agent;
     agent.call("project.import", R"({"source": "godot"})");
 
+    // The terrain: the heights' file and their range, the first splat map and the color map, the
+    // texture set's two textures with the Classic4Lite shader's one UV scale, and the collider's
+    // friction from its physics material.
     agent.call("scene.open", R"({"path": "godot/main.scene.json"})");
     agent.call("entity.get", R"({"id": "hill", "components": ["HTerrain"]})");
 
+    // The ground at the summit, on the slope and on the flat: its height, normal, textures and
+    // color, as the plugin's maps gave them.
     agent.call("terrain.get", R"({"id": "hill", "points": [[32, 32], [32, 46], [4, 60]]})");
 
+    // A ray straight down onto the summit hits the terrain's height field at 8 meters.
     agent.call("physics.raycast", R"({"from": [32, 50, 32], "to": [32, -50, 32]})");
 
+    // The frame: the rock on top of the hill, its grassy slope, the flat ground at the terrain's
+    // edge, the sky's ground color past the terrain, and the sky.
     agent.call("frame.capture",
                R"({"points": [[160, 92], [160, 150], [20, 150], [20, 90], [160, 20]]})");
     return 0;

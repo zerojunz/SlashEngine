@@ -22,17 +22,22 @@
 // DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+// FSR_RCAS_LIMIT: how far the lobe may go.
 static const float RCAS_LIMIT = 0.25 - (1.0 / 16.0);
 
+// ffx_a.h's APrxMedRcpF1: a reciprocal from the bits, refined once.
 float rcas_rcp(float a) {
     float b = asfloat(0x7ef19fffu - asuint(a));
     return b * (-b * a + 2.0);
 }
 
+// The pixel at an offset of whole pixels from this one.
 float3 rcas_texel(float2 offset) {
     return texture(TEXTURE, UV + offset * TEXTURE_PIXEL_SIZE).rgb;
 }
 
+// One channel's lobe: as far as the ring's minimum and maximum let it sharpen. A ring of all 0
+// or all 1 divides 0 by 0 in AMD's code, and GPUs' max leaves the NaN out, so so does this.
 float rcas_lobe(float mn4, float mx4, float e) {
     float hit_max_den = 4.0 * mn4 - 4.0;
     if (mx4 <= 0.0) {
@@ -47,6 +52,9 @@ float rcas_lobe(float mn4, float mx4, float e) {
 }
 
 void fragment() {
+    //    b
+    //  d e f
+    //    h
     float3 b = rcas_texel(float2(0.0, -1.0));
     float3 d = rcas_texel(float2(-1.0, 0.0));
     float4 ee = texture(TEXTURE, UV);

@@ -1,3 +1,6 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// SDFGI (Scene3D::sdfgi) on the CPU: a research spike, with its preprocess, direct light, integrate
+// and process passes, which the software device runs.
 
 #pragma once
 

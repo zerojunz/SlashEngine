@@ -192,10 +192,10 @@ TEST_CASE("skeleton bones list parents first, and auto weights favor the nearest
 TEST_CASE("the canvas draws a skinned polygon bent and names a bad skin") {
     Arm arm;
     asset::Assets assets{asset::FileSource{
-        .read = [](std::string_view ) -> Result<std::string> {
+        .read = [](std::string_view /*path*/) -> Result<std::string> {
             return make_error(ErrorCode::NotFound, "no files");
         },
-        .stamp = [](std::string_view ) -> std::optional<asset::FileStamp> {
+        .stamp = [](std::string_view /*path*/) -> std::optional<asset::FileStamp> {
             return std::nullopt;
         }}};
     canvas::install(arm.world, assets);

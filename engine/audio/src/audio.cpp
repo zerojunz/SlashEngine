@@ -1,3 +1,7 @@
+// A world's sound: the "audio" system plays each SoundPlayer, SoundPlayer2D and
+// SoundPlayer3D through the world's Server, and each Video's sound, then mixes the tick's share
+// of samples.
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "slash/audio/audio.hpp"
 
@@ -805,8 +809,8 @@ float pitch_of(float pitch_scale) {
     return pitch_scale > 0.0F ? pitch_scale : 1.0F;
 }
 
-void place(State& state, world::World& , const Hearing& ,
-           const world::SoundPlayer& player, entt::entity , PlayerState& out) {
+void place(State& state, world::World& /*world*/, const Hearing& /*hearing*/,
+           const world::SoundPlayer& player, entt::entity /*entity*/, PlayerState& out) {
     const float volume = db_to_linear(player.volume_db);
     out.bus = player.bus;
     out.volume = {};
@@ -1626,11 +1630,11 @@ void add_asset_types(asset::Assets& assets) {
                    sound.data.capacity();
         });
     assets.add_type<StreamFile>("audio_stream", {std::string(kStreamSuffix)},
-                                [](std::string_view text, std::string_view ) {
+                                [](std::string_view text, std::string_view /*path*/) {
                                     return parse_json_file<StreamFile>(text, parse_stream_file);
                                 });
     assets.add_type<BusLayout>("bus_layout", {std::string(kBusLayoutSuffix)},
-                               [](std::string_view text, std::string_view ) {
+                               [](std::string_view text, std::string_view /*path*/) {
                                    return parse_json_file<BusLayout>(text, parse_bus_layout);
                                });
 }
@@ -1652,7 +1656,7 @@ void install(world::World& world, asset::Assets& assets, const Settings& setting
     state->settings = settings;
     state->apply_settings();
     world.ecs().ctx().emplace<Handle>(state);
-    world.add_reset([state](world::World& ) {
+    world.add_reset([state](world::World& /*world*/) {
         state->server.reset();
         state->players.clear();
         state->videos.clear();
@@ -1669,7 +1673,7 @@ void install(world::World& world, asset::Assets& assets, const Settings& setting
         state->apply_settings();
     });
     world.add_memory_source("audio",
-                            [state](const world::World& ) { return state->memory(); });
+                            [state](const world::World& /*world*/) { return state->memory(); });
     world.add_system(
         "audio", [state](world::World& w, double tick_seconds) { run(*state, w, tick_seconds); },
         {.doc = "Plays each SoundPlayer, SoundPlayer2D and SoundPlayer3D and "

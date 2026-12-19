@@ -236,7 +236,7 @@ SLASH_GAME_MODULE(game) {
 TEST_CASE("a game module records registration mistakes") {
     world::GameModule module;
     struct Local {
-        static void nothing(world::World& , double ) {}
+        static void nothing(world::World& /*world*/, double /*seconds*/) {}
     };
     module.add_system("tick", Local::nothing);
     module.add_system("tick", Local::nothing);
@@ -256,7 +256,7 @@ SLASH_COMPONENT(Coins, count)
 
 void module(world::GameModule& game) {
     game.add_component<Coins>().set_doc("Coins the player holds.");
-    game.add_system("collect", [](world::World& w, double ) {
+    game.add_system("collect", [](world::World& w, double /*seconds*/) {
         for (const entt::entity entity : w.ecs().view<Coins>()) {
             ++w.ecs().get<Coins>(entity).count;
         }
@@ -439,7 +439,7 @@ TEST_CASE("code that can't go in changes nothing, and the old code keeps running
     const Project project("refused");
     project.build("v1");
     Game game(project);
-    game.world.add_system("engine_system", [](world::World& , double ) {});
+    game.world.add_system("engine_system", [](world::World& /*w*/, double /*seconds*/) {});
     REQUIRE(game.host.attach(game.world).error.empty());
     REQUIRE(world::load_scene(game.world, parse(kScene)));
 

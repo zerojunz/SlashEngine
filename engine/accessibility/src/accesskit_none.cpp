@@ -8,8 +8,8 @@ bool available() {
 }
 
 std::unique_ptr<Backend>
-Backend::attach(SDL_Window* ,
-                std::string ) { // NOLINT(performance-unnecessary-value-param)
+Backend::attach(SDL_Window* /*window*/,
+                std::string /*name*/) { // NOLINT(performance-unnecessary-value-param)
     return nullptr;
 }
 

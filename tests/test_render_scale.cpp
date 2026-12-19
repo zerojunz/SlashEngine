@@ -188,9 +188,9 @@ public:
         return texture_;
     }
 
-    slash::Result<render::UpscaleDraw> upscale(render::RenderDevice& ,
-                                               const render::UpscaleSize& ,
-                                               const render::Scaling& ) override {
+    slash::Result<render::UpscaleDraw> upscale(render::RenderDevice& /*device*/,
+                                               const render::UpscaleSize& /*size*/,
+                                               const render::Scaling& /*scaling*/) override {
         ++calls().upscales;
         return render::UpscaleDraw{.texture = texture_, .material = {}};
     }

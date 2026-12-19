@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/world/camera2d.hpp"
 
 #include "hash_math.hpp"
@@ -253,7 +254,7 @@ void add_camera_system(World& world, std::function<Vec2(const World&)> screen_si
     auto cameras = std::make_shared<Cameras>();
     cameras->screen_size = std::move(screen_size);
     world.ecs().ctx().emplace<std::shared_ptr<Cameras>>(cameras);
-    world.add_reset([cameras](World& ) { cameras->states.clear(); });
+    world.add_reset([cameras](World& /*world*/) { cameras->states.clear(); });
     world.add_system(
         "camera_2d", [cameras](World& w, double tick_seconds) { cameras->step(w, tick_seconds); },
         {.doc = "Moves the current Camera2D's drag margins and smoothing on by the tick.",

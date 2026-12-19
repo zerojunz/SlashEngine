@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "slash/xr/face.hpp"
 
@@ -220,6 +221,7 @@ constexpr std::array<NameEntry, 143> kNameTable{{
     {51, {"lipsuckcornerleft"}},
     {52, {"lipfunnelupperright", "lipfunnelerrt"}},
     {53, {"lipfunnelupperleft", "lipfunnelerlt"}},
+    // Meta's lower funnel names: the table this is ported from repeats lip suck's two here.
     {54, {"lipfunnellowerright", "lipfunnelerrb"}},
     {55, {"lipfunnellowerleft", "lipfunnelerlb"}},
     {56, {"lippuckerupperright"}},

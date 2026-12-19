@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "internal.hpp"
 
 #include "slash/core/text.hpp"
@@ -830,7 +831,7 @@ void add_asset_types(asset::Assets& assets) {
     text::add_asset_types(assets);
     assets.add_type<render::Image>("texture",
                                    {render::kImageSuffixes.begin(), render::kImageSuffixes.end()},
-                                   [](std::string_view bytes, std::string_view ) {
+                                   [](std::string_view bytes, std::string_view /*path*/) {
                                        return render::decode_image(bytes);
                                    });
     assets.add_type<render::Image>("procedural_texture", {std::string(procedural::kTextureSuffix)},
@@ -838,7 +839,7 @@ void add_asset_types(asset::Assets& assets) {
                                        return procedural::load_texture(assets, path, text);
                                    });
     assets.add_type<Theme>("theme", {std::string(kThemeSuffix)},
-                           [](std::string_view text, std::string_view ) -> Result<Theme> {
+                           [](std::string_view text, std::string_view /*path*/) -> Result<Theme> {
                                auto doc = json::parse(text);
                                if (!doc) {
                                    return doc.error();

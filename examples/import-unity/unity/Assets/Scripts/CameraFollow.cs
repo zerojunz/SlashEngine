@@ -1,5 +1,6 @@
 using UnityEngine;
 
+// Keeps the camera on its target, easing towards it.
 public class CameraFollow : MonoBehaviour
 {
     public Transform target;

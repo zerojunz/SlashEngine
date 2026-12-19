@@ -1,3 +1,5 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Apple's MetalFX scalers in the GPU device on Metal (metalfx.hpp). Built with ARC.
 #include "metalfx.hpp"
 
 #include "native.hpp"
@@ -59,7 +61,7 @@ Result<void> missing(const char* what) {
 void retain_until_done(id<MTLCommandBuffer> buffer, id scaler, NSArray* textures) {
     __block id held_scaler = scaler;
     __block NSArray* held_textures = textures;
-    [buffer addCompletedHandler:^(id<MTLCommandBuffer> ) {
+    [buffer addCompletedHandler:^(id<MTLCommandBuffer> /*done*/) {
       held_scaler = nil;
       held_textures = nil;
     }];

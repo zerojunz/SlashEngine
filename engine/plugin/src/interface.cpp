@@ -261,7 +261,7 @@ void log_line(int level, const char* message, const char* fields_json) {
     }
 }
 
-SlashComponent component_find(SlashWorld* , const char* name) {
+SlashComponent component_find(SlashWorld* /*world*/, const char* name) {
     const Layout* layout = name != nullptr ? layout_by_name(name) : nullptr;
     return layout != nullptr ? layout->id : 0;
 }

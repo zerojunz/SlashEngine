@@ -47,7 +47,7 @@ void set_text(world::World& game_world, std::string_view id, std::string text) {
     game_world.ecs().get<world::Label>(game_world.find(id)).text = std::move(text);
 }
 
-void race(world::World& game_world, double ) {
+void race(world::World& game_world, double /*tick_seconds*/) {
     auto& state = game_world.ecs().get<game::Race>(game_world.find("laps"));
     if (ui::was_pressed(game_world, game_world.find("finish_lap"))) {
         const int lap_ms = kFirstLapMs - kFasterEachLapMs * state.laps;

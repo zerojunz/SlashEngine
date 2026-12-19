@@ -1079,7 +1079,15 @@ fn fs_main(@location(0u) v_1 : vec2<f32>, @location(1u) v_2 : vec4<f32>, @locati
 }
 )wgsl";
 
-inline constexpr char kShadowHlsl[] = R"hlsl(
+inline constexpr char kShadowHlsl[] = R"hlsl(// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Shadow maps: meshes drawn into a shadow atlas from a light, depth only, as the compatibility
+// renderer draws them. Depths are pushed away from the light by the pass's bias. Alpha scissor
+// materials cut their holes in the shadow too. Keep it in step with shadow_vertex and shadow_keeps
+// in src/shadow.cpp, its CPU twins. The vertex input, Instance and Surface are mesh.hlsl's. With
+// GAME_SHADER defined, as mesh.hlsl's, a game's spatial shader's fragment() cuts the holes, and
+// with GAME_VERTEX its vertex() places the corners. shadow_plain.hlsl defines NO_ALPHA_HASH, which
+// leaves alpha hash out, for the OpenGL devices' shadows that don't use it.
+
 cbuffer LightView : register(b0, space1) {
     float4x4 view;
     float4x4 projection;

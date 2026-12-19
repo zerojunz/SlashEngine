@@ -98,7 +98,7 @@ struct TeamServer::Impl {
             }
             return httplib::Server::HandlerResponse::Unhandled;
         });
-        http.set_error_handler([](const httplib::Request& , httplib::Response& res) {
+        http.set_error_handler([](const httplib::Request& /*req*/, httplib::Response& res) {
             if (res.body.empty()) {
                 send(res, error_answer(res.status, "the library server answers POST "
                                                    "/v1/library/<op>"));

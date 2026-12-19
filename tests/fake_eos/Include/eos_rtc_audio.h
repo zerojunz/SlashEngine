@@ -99,7 +99,7 @@ inline void speak(const std::string& room, const std::string& user, bool speakin
 }
 
 template <typename Callback>
-void EOS_RTCAudio_UpdateSending(EOS_HRTCAudio ,
+void EOS_RTCAudio_UpdateSending(EOS_HRTCAudio /*audio*/,
                                 const EOS_RTCAudio_UpdateSendingOptions* options, void* client,
                                 Callback callback) {
     fake_eos::voice.calls.push_back(
@@ -113,7 +113,7 @@ void EOS_RTCAudio_UpdateSending(EOS_HRTCAudio ,
 }
 
 template <typename Callback>
-void EOS_RTCAudio_UpdateReceiving(EOS_HRTCAudio ,
+void EOS_RTCAudio_UpdateReceiving(EOS_HRTCAudio /*audio*/,
                                   const EOS_RTCAudio_UpdateReceivingOptions* options, void* client,
                                   Callback callback) {
     fake_eos::voice.calls.push_back(std::string("receive ") + options->RoomName + " " +
@@ -128,13 +128,13 @@ void EOS_RTCAudio_UpdateReceiving(EOS_HRTCAudio ,
 }
 
 inline std::uint64_t EOS_RTCAudio_AddNotifyParticipantUpdated(
-    EOS_HRTCAudio , const EOS_RTCAudio_AddNotifyParticipantUpdatedOptions* o, void* client,
+    EOS_HRTCAudio /*audio*/, const EOS_RTCAudio_AddNotifyParticipantUpdatedOptions* o, void* client,
     EOS_RTCAudio_OnParticipantUpdatedCallback callback) {
     const std::uint64_t id = fake_eos::voice.next_notification++;
     fake_eos::voice.participants[id] = {o->RoomName, client, callback};
     return id;
 }
 
-inline void EOS_RTCAudio_RemoveNotifyParticipantUpdated(EOS_HRTCAudio , std::uint64_t id) {
+inline void EOS_RTCAudio_RemoveNotifyParticipantUpdated(EOS_HRTCAudio /*audio*/, std::uint64_t id) {
     fake_eos::voice.participants.erase(id);
 }

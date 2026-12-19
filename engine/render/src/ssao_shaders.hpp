@@ -9870,7 +9870,14 @@ fn fs_main(@builtin(position) position : vec4<f32>) -> @location(0u) vec4<f32> {
 )wgsl"};
 
 inline constexpr const char* kSsaoHlsl[] = {
-R"hlsl(
+R"hlsl(// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Screen-space ambient occlusion for a frame's 3D world, in the clustered renderer, with Intel's
+// ASSAO: a prepass's depth is made linear and split into four slices of every other pixel at up to
+// four levels; each slice's occlusion is gathered from its depths and the prepass's normals,
+// blurred along its edges, and the slices are put back together at the frame's size for the meshes'
+// color pass. The passes draw one triangle over their target; they load texels and filter in code,
+// so every device draws the same values. Keep it in step with src/ssao.cpp, its CPU twin.
+
 float4 vs_main(uint id : SV_VertexID) : SV_Position {
     float2 corner = float2((float)((id << 1u) & 2u), (float)(id & 2u));
     return float4(corner * 2.0 - 1.0, 0.0, 1.0);
@@ -10182,7 +10189,8 @@ float3 detail_delta(float3 center, float3 dir, float dx, float dy, float z) {
 
 float2 gather_pass(int2 p, uint pass_kind) {
     bool base = pass_kind == kGatherBase;
-    bool adaptive_pass = pass_kind == kGatherAdaptive;
+)hlsl",
+R"hlsl(    bool adaptive_pass = pass_kind == kGatherAdaptive;
     int quality = (int)options.y;
     uint slice = options.z;
     int2 size0 = level_size(0);
@@ -10198,8 +10206,7 @@ float2 gather_pass(int2 p, uint pass_kind) {
     g.screen = (float2)p * pixel.xy + pixel.zw;
     g.center = ndc_to_view(g.screen, pix_z);
     int2 full = p * 2 * (int)sizes.y + int2((int)(slice % 2u), (int)(slice / 2u));
-)hlsl",
-R"hlsl(    g.normal = load_normal(full);
+    g.normal = load_normal(full);
     float3 beside = ndc_to_view(g.screen + pixel.xy, g.center.z);
     float2 pixel_size = beside.xy - g.center.xy;
     g.obscurance_sum = 0.0;
@@ -10479,7 +10486,8 @@ float interleave_pass(int2 p, uint pass_kind) {
     float4 weights = float4(1.0, (edges.x + edges.y) * 0.5, (edges.z + edges.w) * 0.5, 0.0);
     weights.w = (weights.y + weights.z) * 0.5;
     float weight_sum = dot(weights, float4(1.0, 1.0, 1.0, 1.0));
-    return dot(values, weights) / weight_sum;
+)hlsl",
+R"hlsl(    return dot(values, weights) / weight_sum;
 }
 
 #ifndef SSAO_PASS_FIRST
@@ -10504,8 +10512,7 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
 #if SSAO_PASS_FIRST <= 8 && SSAO_PASS_LAST >= 4
     if (pass_kind == kImportanceGenerate) {
         result.x = importance_generate(p);
-)hlsl",
-R"hlsl(    } else if (pass_kind == kImportanceA || pass_kind == kImportanceB) {
+    } else if (pass_kind == kImportanceA || pass_kind == kImportanceB) {
         result.x = importance_blur(p, pass_kind == kImportanceB);
     } else if (pass_kind == kImportanceRows) {
         result.x = importance_row(p.y);

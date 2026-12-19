@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/shader_compiler/shader_compiler.hpp"
 
 #include "slash/render/compositor.hpp"

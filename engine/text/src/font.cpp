@@ -325,12 +325,12 @@ bool is_font_path(std::string_view path) {
 
 void add_asset_types(asset::Assets& assets) {
     assets.add_type<FontData>("font_data", {".ttf", ".otf"},
-                              [](std::string_view bytes, std::string_view ) {
+                              [](std::string_view bytes, std::string_view /*path*/) {
                                   return Result<FontData>(FontData{std::string(bytes)});
                               });
     assets.add_type<FontSettings>(
         "font", {std::string(kFontSuffix)},
-        [](std::string_view text, std::string_view ) -> Result<FontSettings> {
+        [](std::string_view text, std::string_view /*path*/) -> Result<FontSettings> {
             auto doc = json::parse(text);
             if (!doc) {
                 return doc.error();

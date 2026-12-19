@@ -1,3 +1,13 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Post-processing for a frame's 3D world in the clustered renderer (a gaussian glow, a luminance
+// reduction and the tonemapper): the sky and meshes draw linear into a texture of half floats; with
+// auto exposure, the luminance passes average its brightness down to one texel; glow's passes blur
+// its bright parts into up to seven textures, the first half the target's size and each next one
+// half the last; and the tonemap pass exposes the colors, blends the glow in, tonemaps, adjusts and
+// corrects them as it draws over the frame's target. Every pass draws one triangle over its whole
+// target. Depth of field (bokeh_dof.glsl) comes first, as the world's texture is drawn: each
+// pixel's blur size from the depth buffer, the blur and a composite that blends it in. Keep it in
+// step with src/forward_post.cpp, its CPU twin.
 
 float4 vs_main(uint id : SV_VertexID) : SV_Position {
     float2 corner = float2((float)((id << 1u) & 2u), (float)(id & 2u));

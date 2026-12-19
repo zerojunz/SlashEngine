@@ -1410,6 +1410,6 @@ inline constexpr int kRayLightHlslSlots[][2] = {{1, -1}, {2, 0}, {3, 1}, {72, -1
 
 inline constexpr std::uint32_t kRayLightHlslSamplers = 68;
 
-inline constexpr std::uint64_t kRayLightHlslFrom = 0x45d210b3ea8d2bd8ULL;
+inline constexpr std::uint64_t kRayLightHlslFrom = 0x20a80018eee3e8ecULL;
 
 }

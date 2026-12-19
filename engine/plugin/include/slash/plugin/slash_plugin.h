@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #ifndef SLASH_PLUGIN_H
 #define SLASH_PLUGIN_H
 
@@ -49,10 +50,10 @@ typedef int (*SlashPluginEntry)(SlashGetProc get_proc, SlashPlugin* plugin, Slas
 
 typedef enum SlashFieldType {
     SLASH_FIELD_BOOL = 1,
-    SLASH_FIELD_INT32 = 2,
-    SLASH_FIELD_INT64 = 3,
-    SLASH_FIELD_FLOAT = 4,
-    SLASH_FIELD_DOUBLE = 5,
+    SLASH_FIELD_INT32 = 2,  /* int32_t */
+    SLASH_FIELD_INT64 = 3,  /* int64_t */
+    SLASH_FIELD_FLOAT = 4,  /* float */
+    SLASH_FIELD_DOUBLE = 5, /* double */
     SLASH_FIELD_VEC2 = 6,
     SLASH_FIELD_VEC3 = 7,
     SLASH_FIELD_VEC4 = 8,
@@ -141,4 +142,4 @@ typedef float (*SlashInputStrength)(SlashWorld* world, const char* action);
 }
 #endif
 
-#endif
+#endif /* SLASH_PLUGIN_H */

@@ -651,7 +651,7 @@ TEST_CASE("the first open of a large project says it is storing files") {
     std::vector<std::string> lines;
     const slash::log::Sink previous = slash::log::sink();
     slash::log::set_sink(
-        [&lines](slash::log::Level , std::string_view line) { lines.emplace_back(line); });
+        [&lines](slash::log::Level /*level*/, std::string_view line) { lines.emplace_back(line); });
     { auto recorder = open_recorder(dir.path); }
     slash::log::set_sink(previous);
     bool said = false;
@@ -666,7 +666,7 @@ TEST_CASE("the first open of a large project says it is storing files") {
     std::filesystem::remove(std::filesystem::path(dir.path) / ".slash/history-state/index.json");
     lines.clear();
     slash::log::set_sink(
-        [&lines](slash::log::Level , std::string_view line) { lines.emplace_back(line); });
+        [&lines](slash::log::Level /*level*/, std::string_view line) { lines.emplace_back(line); });
     { auto recorder = open_recorder(dir.path); }
     slash::log::set_sink(previous);
     CHECK(std::filesystem::exists(std::filesystem::path(dir.path) /

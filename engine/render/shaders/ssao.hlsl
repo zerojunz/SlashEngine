@@ -1,3 +1,10 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Screen-space ambient occlusion for a frame's 3D world, in the clustered renderer, with Intel's
+// ASSAO: a prepass's depth is made linear and split into four slices of every other pixel at up to
+// four levels; each slice's occlusion is gathered from its depths and the prepass's normals,
+// blurred along its edges, and the slices are put back together at the frame's size for the meshes'
+// color pass. The passes draw one triangle over their target; they load texels and filter in code,
+// so every device draws the same values. Keep it in step with src/ssao.cpp, its CPU twin.
 
 float4 vs_main(uint id : SV_VertexID) : SV_Position {
     float2 corner = float2((float)((id << 1u) & 2u), (float)(id & 2u));

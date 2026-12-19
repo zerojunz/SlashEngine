@@ -30,7 +30,7 @@ world::Affine3D frame_of(const world::Affine2D& place) {
 
 void Space::step_hair_2d(world::World& world, float seconds) {
     const entt::registry& registry = world.ecs();
-    hairs_.erase_if([&](entt::entity entity, const std::unique_ptr<Hair2DBody>& ) {
+    hairs_.erase_if([&](entt::entity entity, const std::unique_ptr<Hair2DBody>& /*hair*/) {
         return !world.valid(entity) || !registry.all_of<world::Hair2D>(entity);
     });
     const auto view = registry.view<const world::Hair2D>();

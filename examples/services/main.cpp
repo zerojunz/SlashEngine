@@ -43,7 +43,7 @@ void earn(world::World& game_world, game::Wallet& wallet, int coins, std::string
     (void)services::log_event(game_world, "coins_earned", params);
 }
 
-void shop(world::World& game_world, double ) {
+void shop(world::World& game_world, double /*tick_seconds*/) {
     const entt::entity wallet_entity = game_world.find("coins");
     auto& wallet = game_world.ecs().get<game::Wallet>(wallet_entity);
     if (ui::was_pressed(game_world, game_world.find("watch_ad"))) {

@@ -1,3 +1,10 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// What every canvas shader shares: the vertex layout, the uniform buffers and the 2D lighting
+// (light.hpp). The material shader (material.hlsl) includes it, and so does each of a game's own
+// shaders, which the shader tools wrap around the game's fragment() and vertex() functions. Keep
+// the lighting in step with shade in src/light.cpp and the software device.
+// Registers follow SDL's GPU conventions: vertex uniforms in space1, fragment textures and
+// samplers in space2 and fragment uniforms in space3.
 
 cbuffer View : register(b0, space1) {
     float4x4 view_projection;

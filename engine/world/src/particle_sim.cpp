@@ -347,7 +347,7 @@ void add_death_events(const ParticleStages& stages, const SimParticle& particle,
     }
 }
 
-float attribute_or(const ParticleStages& , const SimParticle& particle, int attribute,
+float attribute_or(const ParticleStages& /*stages*/, const SimParticle& particle, int attribute,
                    float fallback) {
     return attribute >= 0 ? particle.attributes.at(static_cast<std::size_t>(attribute)) : fallback;
 }

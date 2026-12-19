@@ -289,7 +289,7 @@ void step_creature(Tick& tick, FaunaState& state, const Thing& self) {
             person_range = std::min<real_t>(b.flee, notice);
         }
         const auto [person, person_distance] = nearest(self, at, tick.people, person_range,
-                                                       [](const Thing& ) { return true; });
+                                                       [](const Thing& /*other*/) { return true; });
         entt::entity threat = entt::null;
         if (hunter != nullptr && (person == nullptr || hunter_distance <= person_distance)) {
             threat = hunter->entity;
@@ -376,7 +376,7 @@ void step_creature(Tick& tick, FaunaState& state, const Thing& self) {
             }
         } else if (b.temperament == "friendly") {
             const auto [person, d] = nearest(self, at, tick.people, b.notice,
-                                             [](const Thing& ) { return true; });
+                                             [](const Thing& /*other*/) { return true; });
             if (person != nullptr) {
                 lead = person->entity;
                 lead_place = seen(self, *person);
@@ -735,7 +735,7 @@ void add_fauna(world::World& world) {
     }
     auto state = std::make_shared<FaunaState>();
     world.ecs().ctx().emplace<FaunaStateHolder>(state);
-    world.add_reset([state](world::World& ) {
+    world.add_reset([state](world::World& /*world*/) {
         state->facts.clear();
         state->warned.clear();
     });

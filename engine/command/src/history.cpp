@@ -631,7 +631,7 @@ Reply history_show(Session& session, const json::Value& params) {
     return Reply::success(json::Value(std::move(result)));
 }
 
-Reply history_status(Session& session, const json::Value& ) {
+Reply history_status(Session& session, const json::Value& /*params*/) {
     Reply failure;
     history::Recorder* recorder = require_recorder(session, failure);
     if (recorder == nullptr) {

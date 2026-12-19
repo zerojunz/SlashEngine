@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/world/tree3d.hpp"
 
 #include "tree_parents.hpp"

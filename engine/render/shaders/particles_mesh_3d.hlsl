@@ -1,3 +1,10 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Places a draw pass's mesh at each particle of a 3D system, into the vertex buffer of the mesh
+// that draws them: a thread a vertex written, each as slash::render::Vertex3D lays it out (60
+// bytes), with the billboard and particle animation. Its CPU twin is particle_mesh_vertices_3d in
+// src/particles3d.cpp, which this follows line for line; a change to one goes in the other. The
+// source vertices are words in data, as src/particle_layout_3d.cpp's pack_particle_vertices_3d lays
+// them out, and keys are particles_sort_3d.hlsl's for a pass drawn by view depth.
 
 #include "particles_3d.hlsl"
 

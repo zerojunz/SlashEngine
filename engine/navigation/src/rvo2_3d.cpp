@@ -1,3 +1,6 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// RVO2-3D's agents, k-d tree and linear programs (Agent3d.cpp, KdTree3d.cpp). See rvo2.hpp for the
+// license and the changes.
 
 #include "rvo2.hpp"
 

@@ -1,3 +1,5 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Mesh LODs, generated with meshoptimizer 1.0's simplifier, and the pick of one for a draw.
 
 #include "slash/core/bits.hpp"
 #include "slash/core/math.hpp"

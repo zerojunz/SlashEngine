@@ -36,7 +36,7 @@ public:
 protected:
     [[nodiscard]] virtual HttpRequest build(const Request& request, bool stream) const = 0;
     [[nodiscard]] virtual std::unique_ptr<StreamState> start_stream() const = 0;
-    virtual void note_reply(const Request& , Response& ) const {}
+    virtual void note_reply(const Request& /*request*/, Response& /*response*/) const {}
 
     [[nodiscard]] const AdapterOptions& options() const noexcept { return options_; }
     [[nodiscard]] std::string url(std::string_view path) const;

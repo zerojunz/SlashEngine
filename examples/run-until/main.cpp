@@ -66,7 +66,7 @@ int main() {
     });
     w.add_system(
         "despawn",
-        [](world::World& game_world, double ) {
+        [](world::World& game_world, double /*tick_seconds*/) {
             std::vector<entt::entity> gone;
             game_world.ecs().view<const world::Transform2D, const game::Body>().each(
                 [&](entt::entity entity, const world::Transform2D& transform, const game::Body&) {

@@ -109,7 +109,7 @@ private:
         last["usage"]["completion_tokens"] = static_cast<std::int64_t>(words);
         events += "data: " + json::write(last, json::Style::Compact) + "\n\ndata: [DONE]\n\n";
         response.set_chunked_content_provider(
-            "text/event-stream", [events](std::size_t , httplib::DataSink& sink) {
+            "text/event-stream", [events](std::size_t /*offset*/, httplib::DataSink& sink) {
                 sink.write(events.data(), events.size());
                 sink.done();
                 return true;
@@ -122,7 +122,7 @@ private:
     std::thread thread_;
 };
 
-void dialogue(world::World& game_world, double ) {
+void dialogue(world::World& game_world, double /*tick_seconds*/) {
     auto* talk_ptr = game_world.ecs().try_get<game::Dialogue>(game_world.find("mira"));
     auto* speech_ptr = game_world.ecs().try_get<world::Label>(game_world.find("speech"));
     if (talk_ptr == nullptr || speech_ptr == nullptr) {

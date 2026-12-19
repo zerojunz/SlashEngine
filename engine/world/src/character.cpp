@@ -1284,7 +1284,7 @@ void add_character_system(World& world) {
     });
     world.add_system(
         "character_2d",
-        [state](World& w, double ) {
+        [state](World& w, double /*seconds*/) {
             std::vector<entt::entity> characters;
             for (const entt::entity entity : w.ecs().view<const Character2D>()) {
                 characters.push_back(entity);

@@ -1,3 +1,6 @@
+// Sound out of the speakers through SDL's audio streams. The engine mixes each tick's frames and
+// queues them here; SDL's device thread plays what is queued.
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "slash/audio/audio.hpp"
 

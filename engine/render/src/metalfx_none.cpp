@@ -8,7 +8,7 @@ void MetalFxScalerDeleter::operator()(MetalFxScaler* scaler) const {
     delete scaler;
 }
 
-MetalFxSupport metalfx_support(SDL_GPUDevice* ) {
+MetalFxSupport metalfx_support(SDL_GPUDevice* /*device*/) {
     return {};
 }
 
@@ -20,15 +20,15 @@ Result<void> none() {
 
 }
 
-Result<void> encode_metalfx_spatial(SDL_GPUDevice* , SDL_GPUCommandBuffer* ,
-                                    MetalFxScalerPtr& , SDL_GPUTexture* ,
-                                    SDL_GPUTexture* , bool ) {
+Result<void> encode_metalfx_spatial(SDL_GPUDevice* /*device*/, SDL_GPUCommandBuffer* /*commands*/,
+                                    MetalFxScalerPtr& /*scaler*/, SDL_GPUTexture* /*color*/,
+                                    SDL_GPUTexture* /*output*/, bool /*perceptual*/) {
     return none();
 }
 
-Result<void> encode_metalfx_temporal(SDL_GPUDevice* , SDL_GPUCommandBuffer* ,
-                                     MetalFxScalerPtr& ,
-                                     const MetalFxTemporalFrame& ) {
+Result<void> encode_metalfx_temporal(SDL_GPUDevice* /*device*/, SDL_GPUCommandBuffer* /*commands*/,
+                                     MetalFxScalerPtr& /*scaler*/,
+                                     const MetalFxTemporalFrame& /*frame*/) {
     return none();
 }
 

@@ -159,8 +159,8 @@ unsigned char* slash_encode_gray16_png(const unsigned short* pixels, int width, 
     put_u32(header, (unsigned int)width);
     put_u32(header + 4, (unsigned int)height);
     header[8] = 16;
-    header[9] = 0;
-    header[10] = 0;
+    header[9] = 0;  /* gray */
+    header[10] = 0; /* deflate */
     header[11] = 0;
     header[12] = 0;
     unsigned char* end = put_chunk(png + 8, "IHDR", header, 13);

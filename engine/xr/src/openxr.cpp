@@ -1,3 +1,6 @@
+// The OpenXR interface: each function names the reference function it follows.
+// Built only with the Khronos loader (SLASH_HAS_OPENXR).
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/xr/openxr.hpp"
 
 #include "internal.hpp"
@@ -1352,7 +1355,7 @@ Result<OpenXRDevice> OpenXR::prepare_device(world::World& world, std::string_vie
     return OpenXRDevice{.driver = info_.graphics, .hooks = &hooks_};
 }
 
-Result<OpenXRFrame> OpenXR::begin_frame(world::World& ) {
+Result<OpenXRFrame> OpenXR::begin_frame(world::World& /*world*/) {
     OpenXRFrame frame;
     if (!drawing() || !running_ || frame_begun_) {
         return frame;
@@ -1569,9 +1572,9 @@ bool OpenXR::set_environment_blend_mode(BlendMode mode) {
     return true;
 }
 
-void OpenXR::trigger_haptic_pulse(world::World& , std::string_view action_name,
+void OpenXR::trigger_haptic_pulse(world::World& /*world*/, std::string_view action_name,
                                   std::string_view tracker_name, double frequency, double amplitude,
-                                  double duration, double ) {
+                                  double duration, double /*delay*/) {
     if (!running_) {
         return;
     }

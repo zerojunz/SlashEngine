@@ -28,7 +28,7 @@ entt::entity slot_of(world::World& w, entt::entity item) {
     return entt::null;
 }
 
-void inventory(world::World& w, double ) {
+void inventory(world::World& w, double /*tick_seconds*/) {
     for (const ui::UiEvent& event : ui::events(w)) {
         if (event.kind != "drop_data") {
             continue;

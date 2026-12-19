@@ -187,8 +187,8 @@ public:
 
     [[nodiscard]] const Capabilities& capabilities() const override { return capabilities_; }
 
-    Result<Response> complete(const Request& , const StreamSink& ,
-                              const CancelFlag* ) override {
+    Result<Response> complete(const Request& /*request*/, const StreamSink& /*sink*/,
+                              const CancelFlag* /*cancel*/) override {
         return error_;
     }
 

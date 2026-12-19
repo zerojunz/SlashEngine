@@ -284,7 +284,7 @@ json::Value record_json(const net::HttpRecord& record) {
     return out;
 }
 
-Reply net_http(Session& session, const json::Value& ) {
+Reply net_http(Session& session, const json::Value& /*params*/) {
     json::Array requests;
     for (const net::HttpRecord& record : net::http_requests(session.world())) {
         requests.push_back(record_json(record));

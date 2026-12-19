@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "syntax_highlighter.hpp"
 
 #include "slash/core/text.hpp"

@@ -36,7 +36,7 @@ platform::SaveStore project_store(Session& session) {
             .game_version = std::move(version)};
 }
 
-Reply save_list(Session& session, const json::Value& ) {
+Reply save_list(Session& session, const json::Value& /*params*/) {
     json::Array slots;
     for (const platform::SaveSlot& slot : platform::save_slots(project_store(session))) {
         json::Value item;

@@ -142,7 +142,7 @@ json::Value message_schema() {
     return schema;
 }
 
-Reply ai_providers(Session& session, const json::Value& ) {
+Reply ai_providers(Session& session, const json::Value& /*params*/) {
     auto config = load_config(session.options().project_root);
     if (!config) {
         return Reply::failure(config.error());

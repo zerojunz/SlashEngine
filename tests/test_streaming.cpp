@@ -33,10 +33,10 @@ json::Value parse(std::string_view text) {
 struct Scene {
     std::map<std::string, std::string, std::less<>> files;
     asset::Assets assets{asset::FileSource{
-        .read = [](std::string_view ) -> slash::Result<std::string> {
+        .read = [](std::string_view /*path*/) -> slash::Result<std::string> {
             return slash::make_error(slash::ErrorCode::NotFound, "no files here");
         },
-        .stamp = [](std::string_view ) -> std::optional<asset::FileStamp> {
+        .stamp = [](std::string_view /*path*/) -> std::optional<asset::FileStamp> {
             return std::nullopt;
         }}};
     world::ComponentRegistry components;

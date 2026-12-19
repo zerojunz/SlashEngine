@@ -1,3 +1,5 @@
+# A market stall: a counter, two posts, an awning, a sign and an iron hinge.
+# Each face has its own cell of the texture.
 mtllib stall.mtl
 o counter
 usemtl wood

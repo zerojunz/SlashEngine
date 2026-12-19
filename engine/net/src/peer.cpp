@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/net/peer.hpp"
 
 #include <random>
@@ -36,7 +37,7 @@ Result<std::span<const std::uint8_t>> OfflinePeer::get_packet() {
     return std::span<const std::uint8_t>();
 }
 
-Result<void> OfflinePeer::put_packet(std::span<const std::uint8_t> ) {
+Result<void> OfflinePeer::put_packet(std::span<const std::uint8_t> /*packet*/) {
     return {};
 }
 

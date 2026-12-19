@@ -1,3 +1,7 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Projections, the mesh shader's uniforms and its CPU twin (shade_mesh), which follows
+// shaders/mesh.hlsl line for line in float math. pow is exp(y * ln(x)) through core/math, so the
+// software device's meshes are the same pixels on every machine.
 
 #include "checks.hpp"
 #include "decal.hpp"

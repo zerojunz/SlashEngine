@@ -6705,7 +6705,12 @@ fn fs_main(@builtin(position) position : vec4<f32>) -> tint_symbol {
 }
 )wgsl";
 
-inline constexpr char kSdfgiGatherHlsl[] = R"hlsl(
+inline constexpr char kSdfgiGatherHlsl[] = R"hlsl(// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Each pixel's SDFGI light, for the GI buffers: one triangle over the screen texture's layers 5
+// (ambient light and how much it covers) and 6 (reflections and how much), from the prepass's depth
+// and normals and the cascades sdfgi.hlsl keeps. run_sdfgi in src/sdfgi.cpp is its CPU twin; keep
+// them in step.
+
 float4 vs_main(uint id : SV_VertexID) : SV_Position {
     float2 corner = float2((float)((id << 1u) & 2u), (float)(id & 2u));
     return float4(corner * 2.0 - 1.0, 0.0, 1.0);
@@ -6741,6 +6746,14 @@ StructuredBuffer<uint> probe_words : register(t4, space2);
 StructuredBuffer<uint> items : register(t5, space2);
 #endif
 
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// What SDFGI's compute shaders share: the cascades' words as src/sdfgi.hpp lays them out, and the
+// helpers of src/sdfgi.cpp, its CPU twin, line for line. A shader that includes this declares
+// cell_words, field_words, probe_words and items first (read-only or not), and Params.
+//
+// items holds, as words: kSdfgiItemCascade words a cascade (SdfgiCascadeItem in
+// src/sdfgi_gpu.hpp), then the lights from kSdfgiItemLights, kSdfgiItemLight words each, then each
+// cascade's probes' ray offsets where its item says.
 
 static const uint kProbeAxis = 17u;
 static const uint kProbeCount = 4913u;
@@ -7032,7 +7045,8 @@ bool march(uint first, float3 ray_pos, float3 ray_dir, float limit, float least,
 }
 
 static const uint kFlagOcclusion = 1u;
-static const float kOffsetShare = 0.003;
+)hlsl"
+R"hlsl(static const float kOffsetShare = 0.003;
 static const float kOffsetLeast = 0.002;
 static const uint kMaxCascades = 8u;
 
@@ -7054,8 +7068,7 @@ bool surface_at(uint2 pixel, out float3 origin, out float3 normal) {
     float3 seen = float3(dot(view_rows[0].xyz, world) + view_rows[0].w,
                          dot(view_rows[1].xyz, world) + view_rows[1].w,
                          dot(view_rows[2].xyz, world) + view_rows[2].w);
-)hlsl"
-R"hlsl(    float3 facing = (normal_map.Load(int3(pixel, 0)).rgb * 2.0) - 1.0;
+    float3 facing = (normal_map.Load(int3(pixel, 0)).rgb * 2.0) - 1.0;
     if (dot(facing, seen) > 0.0) {
         facing = -facing;
     }

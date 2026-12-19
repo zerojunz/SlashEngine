@@ -1,3 +1,7 @@
+// WebSocketPeer and WebSocketMultiplayerPeer: handshakes and wslay callbacks over TCP sockets
+// made with ENet's portable socket calls everywhere but the web, and the browser's WebSocket on
+// the web.
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/net/websocket.hpp"
 
 #include "slash/core/log.hpp"
@@ -729,7 +733,7 @@ struct WebSocketPeer::State {
 
 
     static ssize_t recv_callback(wslay_event_context_ptr context, std::uint8_t* data,
-                                 std::size_t length, int , void* user) {
+                                 std::size_t length, int /*flags*/, void* user) {
         auto* self = static_cast<State*>(user);
         const auto limit = static_cast<std::size_t>(self->inbound_buffer_size);
         const std::size_t used = self->in_bytes + self->pending_message.bytes.size();
@@ -757,7 +761,7 @@ struct WebSocketPeer::State {
     }
 
     static ssize_t send_callback(wslay_event_context_ptr context, const std::uint8_t* data,
-                                 std::size_t length, int , void* user) {
+                                 std::size_t length, int /*flags*/, void* user) {
         auto* self = static_cast<State*>(user);
         std::size_t sent = 0;
         if (!self->stream || !self->stream->put_partial(data, length, sent)) {
@@ -771,13 +775,13 @@ struct WebSocketPeer::State {
         return static_cast<ssize_t>(sent);
     }
 
-    static int genmask_callback(wslay_event_context_ptr , std::uint8_t* buffer,
-                                std::size_t length, void* ) {
+    static int genmask_callback(wslay_event_context_ptr /*context*/, std::uint8_t* buffer,
+                                std::size_t length, void* /*user*/) {
         random_bytes(buffer, length);
         return 0;
     }
 
-    static void recv_start_callback(wslay_event_context_ptr ,
+    static void recv_start_callback(wslay_event_context_ptr /*context*/,
                                     const wslay_event_on_frame_recv_start_arg* arg, void* user) {
         auto* self = static_cast<State*>(user);
         if (arg->opcode == WSLAY_TEXT_FRAME || arg->opcode == WSLAY_BINARY_FRAME) {
@@ -785,7 +789,7 @@ struct WebSocketPeer::State {
         }
     }
 
-    static void frame_recv_chunk_callback(wslay_event_context_ptr ,
+    static void frame_recv_chunk_callback(wslay_event_context_ptr /*context*/,
                                           const wslay_event_on_frame_recv_chunk_arg* arg,
                                           void* user) {
         auto* self = static_cast<State*>(user);
@@ -795,7 +799,7 @@ struct WebSocketPeer::State {
         }
     }
 
-    static void msg_recv_callback(wslay_event_context_ptr ,
+    static void msg_recv_callback(wslay_event_context_ptr /*context*/,
                                   const wslay_event_on_msg_recv_arg* arg, void* user) {
         auto* self = static_cast<State*>(user);
         const std::uint8_t op = arg->opcode;
@@ -1483,15 +1487,15 @@ struct WebSocketPeer::State {
     int close_code = -1;
     std::string close_reason;
 
-    static Result<void> connect_to_url(std::string_view , const TlsOptions& ) {
+    static Result<void> connect_to_url(std::string_view /*url*/, const TlsOptions& /*tls*/) {
         return make_error(ErrorCode::InvalidArgument, "this build has no WebSocket");
     }
     void poll() {}
-    static Result<void> send(std::span<const std::uint8_t> , bool ) {
+    static Result<void> send(std::span<const std::uint8_t> /*message*/, bool /*text*/) {
         return make_error(ErrorCode::InvalidArgument, "this build has no WebSocket");
     }
     [[nodiscard]] static int outbound_buffered() { return 0; }
-    void close(int , std::string_view ) {}
+    void close(int /*code*/, std::string_view /*reason*/) {}
 };
 
 #endif

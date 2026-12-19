@@ -19,7 +19,7 @@ public:
     }
 
     [[nodiscard]] Result<Generated> generate(const GenerateRequest& request,
-                                             const ai::CancelFlag* ) override {
+                                             const ai::CancelFlag* /*cancel*/) override {
         if (request.type != "model" || request.script.empty()) {
             return make_error(ErrorCode::InvalidArgument,
                               "the blender generator builds models with a script; give script");

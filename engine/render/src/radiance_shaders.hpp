@@ -740,7 +740,16 @@ fn fs_main(@builtin(position) position : vec4<f32>) -> @location(0u) vec4<f32> {
 }
 )wgsl";
 
-inline constexpr char kRadianceHlsl[] = R"hlsl(
+inline constexpr char kRadianceHlsl[] = R"hlsl(// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// The sky's radiance, filtered as the compatibility renderer filters it: each level of the radiance
+// cube from the raw cube the sky is drawn into, one face at a time. Level 0 is a copy of the raw
+// cube's; each next one blurs it for a rougher surface, by GGX importance samples around the
+// texel's direction, mixed in linear. Reflection probes' cubes are filtered the same way, but hold
+// linear colors in RGBA16F. Keep it in step with filter_cube in src/sky.cpp, its CPU twin.
+
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Color conversions and tonemappers, which mesh.hlsl and post.hlsl share. Keep it in step with
+// tonemap in src/post.cpp, its CPU twin.
 
 float3 srgb_to_linear(float3 color) {
     return color * (color * (color * 0.305306011 + 0.682171111) + 0.012522878);

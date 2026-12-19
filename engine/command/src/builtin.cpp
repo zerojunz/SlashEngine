@@ -562,7 +562,7 @@ Reply schema_get(Session& session, const json::Value& params) {
 }
 
 
-Reply scene_get(Session& session, const json::Value& ) {
+Reply scene_get(Session& session, const json::Value& /*params*/) {
     json::Value result;
     result["path"] = session.scene_path();
     result["scene"] = world::save_scene(session.world());
@@ -2095,7 +2095,7 @@ Reply physics_contacts(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-Reply streaming_state(Session& session, const json::Value& ) {
+Reply streaming_state(Session& session, const json::Value& /*params*/) {
     const world::World& world = session.world();
     json::Array cells;
     for (const scene3d::StreamedCell& cell : scene3d::streamed_cells(world)) {
@@ -6161,7 +6161,7 @@ storyboard::ModelFacts model_facts(Session& session, const scene3d::Model& model
     return facts;
 }
 
-Reply storyboard_check(Session& session, const json::Value& ) {
+Reply storyboard_check(Session& session, const json::Value& /*params*/) {
     auto loaded = storyboard::load(
         [&session](std::string_view path) { return session.read_project_file(path); });
     if (!loaded) {
@@ -6794,7 +6794,7 @@ Reply run_state(Session& session, bool playing) {
     return Reply::success(std::move(result));
 }
 
-Reply history_get(Session& session, const json::Value& ) {
+Reply history_get(Session& session, const json::Value& /*params*/) {
     json::Array undo;
     for (std::string& label : session.undo_labels()) {
         undo.emplace_back(std::move(label));
@@ -8761,7 +8761,7 @@ void register_builtin_commands(Registry& registry) {
         .capabilities = {Edit},
         .effect = Effect::History,
         .params = no_params(),
-        .handler = [](Session& session, const json::Value& ) { return session.undo(); },
+        .handler = [](Session& session, const json::Value& /*params*/) { return session.undo(); },
     });
 
     registry.add({
@@ -8770,7 +8770,7 @@ void register_builtin_commands(Registry& registry) {
         .capabilities = {Edit},
         .effect = Effect::History,
         .params = no_params(),
-        .handler = [](Session& session, const json::Value& ) { return session.redo(); },
+        .handler = [](Session& session, const json::Value& /*params*/) { return session.redo(); },
     });
 
     registry.add({
@@ -8937,7 +8937,7 @@ void register_run_commands(Registry& registry) {
         .effect = Effect::Read,
         .params = no_params(),
         .handler = [](Session& session,
-                      const json::Value& ) { return run_state(session, true); },
+                      const json::Value& /*params*/) { return run_state(session, true); },
     });
     registry.add({
         .name = "pause",
@@ -8947,7 +8947,7 @@ void register_run_commands(Registry& registry) {
         .effect = Effect::Read,
         .params = no_params(),
         .handler = [](Session& session,
-                      const json::Value& ) { return run_state(session, false); },
+                      const json::Value& /*params*/) { return run_state(session, false); },
     });
 }
 

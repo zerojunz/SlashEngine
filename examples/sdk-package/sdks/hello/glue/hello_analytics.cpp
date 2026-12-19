@@ -1,4 +1,3 @@
-// such as clang-tidy, from compiling it without the SDK.
 #ifdef SLASH_SDK_HELLO
 
 #include "hello.h"
@@ -16,7 +15,7 @@ class HelloAnalytics final : public slash::services::AnalyticsBackend {
 public:
     [[nodiscard]] std::string_view name() const override { return "hello"; }
 
-    void start(const std::shared_ptr<slash::services::Reports>& ) override {
+    void start(const std::shared_ptr<slash::services::Reports>& /*reports*/) override {
         hello_init(HELLO_APP_ID);
     }
 

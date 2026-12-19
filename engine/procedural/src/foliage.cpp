@@ -486,7 +486,7 @@ void install_foliage(world::World& world) {
     }
     auto state = std::make_shared<FoliageState>();
     world.ecs().ctx().insert_or_assign(StateHolder{state});
-    world.add_reset([state](world::World& ) { state->springs.clear(); });
+    world.add_reset([state](world::World& /*world*/) { state->springs.clear(); });
     world.add_system(
         std::string(kSystem),
         [state](world::World& w, double tick_seconds) { run_foliage(w, *state, tick_seconds); },

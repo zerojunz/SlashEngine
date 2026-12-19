@@ -48,13 +48,13 @@ extern "C" SLASH_GAME_MODULE_EXPORT const slash::world::GameModuleAbi* slash_gam
     static constexpr slash::world::GameModuleAbi kAbi{"0000000000000000", SLASH_COMPILER_ID};
     return &kAbi;
 }
-extern "C" SLASH_GAME_MODULE_EXPORT void slash_game_module(slash::world::GameModule& ) {}
+extern "C" SLASH_GAME_MODULE_EXPORT void slash_game_module(slash::world::GameModule& /*game*/) {}
 #elif defined(SLASH_TEST_MODULE_OTHER_COMPILER)
 extern "C" SLASH_GAME_MODULE_EXPORT const slash::world::GameModuleAbi* slash_game_module_abi() {
     static constexpr slash::world::GameModuleAbi kAbi{SLASH_API_HASH, "other, libc++ ABI 0"};
     return &kAbi;
 }
-extern "C" SLASH_GAME_MODULE_EXPORT void slash_game_module(slash::world::GameModule& ) {}
+extern "C" SLASH_GAME_MODULE_EXPORT void slash_game_module(slash::world::GameModule& /*game*/) {}
 #elif !defined(SLASH_TEST_MODULE_NO_ENTRY)
 SLASH_GAME_MODULE(game) {
     using test_game::Health;
@@ -67,11 +67,11 @@ SLASH_GAME_MODULE(game) {
 #endif
 #if defined(SLASH_TEST_MODULE_V2)
     game.add_component<test_game::Speed>();
-    game.add_system("haste", [](slash::world::World& , double ) {});
+    game.add_system("haste", [](slash::world::World& /*world*/, double /*tick_seconds*/) {});
 #endif
 #if !defined(SLASH_TEST_MODULE_V3)
     game.add_system("regenerate",
-                    [](slash::world::World& world, double ) {
+                    [](slash::world::World& world, double /*tick_seconds*/) {
 #if defined(SLASH_TEST_MODULE_V2)
                         constexpr float kHeal = 2.0F;
 #else
@@ -86,7 +86,7 @@ SLASH_GAME_MODULE(game) {
                     {.doc = "Heals every tick."});
 #endif
 #if defined(SLASH_TEST_MODULE_ENGINE_SYSTEM)
-    game.add_system("engine_system", [](slash::world::World& , double ) {});
+    game.add_system("engine_system", [](slash::world::World& /*world*/, double /*seconds*/) {});
 #endif
 }
 #endif

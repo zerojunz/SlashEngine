@@ -1,3 +1,29 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// The 3D shader: meshes lit by a frame's lights as the compatibility renderer lights them, with a
+// Surface3D's albedo, metallic, roughness, specular, emission and normal map, or a terrain's
+// splat-mapped ground as the Terrain3D plugin's Classic4 shader blends it, shadowed by the lights'
+// shadow maps (shadow.hlsl draws them) and lit by the sky's radiance (radiance.hlsl filters it) or
+// a baked lightmap, then fogged. Colors are worked in linear, tonemapped (tonemap.hlsl) and written
+// as sRGB, with approximations of the two, or for the clustered renderer written linear for
+// forward_post.hlsl. Keep it in step with shade_mesh in src/mesh.cpp, its CPU twin. Registers
+// follow SDL's GPU conventions: vertex uniforms in space1, fragment textures and samplers in
+// space2, fragment uniforms in space3. mesh_clustered.hlsl defines CLUSTERED and includes this file
+// for the clustered renderer, whose omni and spot lights and decals come from clusters of the
+// screen instead of the scene's uniforms, and which reads screen-space ambient occlusion and
+// reflections (ssao.hlsl and ssr.hlsl draw them). mesh_normal.hlsl defines NORMAL_ROUGHNESS for the
+// clustered renderer's prepass, which draws the normals and roughness that ssao.hlsl and ssr.hlsl
+// read, and mesh_motion.hlsl MOTION_VECTORS too for the prepass of a frame with TAA, which draws
+// each pixel's motion vector into a second target. With GAME_SHADER defined, a game's spatial
+// shader gives each pixel's surface: the shader tools (tools/shader_compiler) put its code before
+// this file's, with GameSurface, game_surface and game_specular, and its texture params in the
+// Surface3D's slots. With GAME_VERTEX too, its vertex() places the corners, through GameVertex and
+// game_vertex, with its texture params in the vertex stage's slots 0 to 4. With GAME_LIGHT, its
+// light() lights the pixel once a light through game_light, with game_albedo the surface's albedo,
+// and may change ALPHA. mesh_plain.hlsl defines NO_ALPHA_HASH, which leaves alpha hash out, for the
+// OpenGL devices' draws that don't use it. SLASH_GLSL, which the OpenGL devices' GLSL ES is
+// compiled with, leaves virtual shadow maps out: those devices draw them as four cascades, and
+// Apple's software OpenGL renderer doesn't finish compiling the mesh shader with them in it. It
+// leaves a runtime virtual texture's ground out too: those devices blend a terrain's layers.
 
 cbuffer Camera : register(b0, space1) {
     float4x4 view_projection;

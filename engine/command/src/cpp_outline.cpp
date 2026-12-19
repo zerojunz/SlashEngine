@@ -1212,7 +1212,6 @@ private:
             {source_text(first, last), std::move(doc), scope.access, first.line});
     }
 
-    // The comment after the code on a line, or "". One that only tells clang-tidy to pass the
     [[nodiscard]] std::string trailing(int line) const {
         const auto found = lexed_.trailing.find(line);
         return found == lexed_.trailing.end() || found->second.starts_with("NOLINT")

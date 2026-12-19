@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/scene3d/particle_collision.hpp"
 
 #include "geometry.hpp"
@@ -799,7 +800,7 @@ ParticleDepthContact particle_depth_contact(const ParticleDepthView& view, Vec3 
 void add_particle_sdf_type(asset::Assets& assets) {
     assets.add_type<render::Gray16>(
         "particle_sdf", {std::string(kParticleSdfSuffix)},
-        [](std::string_view bytes, std::string_view ) {
+        [](std::string_view bytes, std::string_view /*path*/) {
             return render::decode_gray16(bytes);
         },
         [](const render::Gray16& map) {

@@ -1,3 +1,5 @@
+// Color temperature and physical light units.
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "slash/core/math.hpp"
 #include "slash/render/light.hpp"

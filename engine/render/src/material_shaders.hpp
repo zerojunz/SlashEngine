@@ -4226,7 +4226,19 @@ fn fs_main(@location(0u) v_190 : vec2<f32>, @location(1u) v_191 : vec4<f32>, @lo
 }
 )wgsl";
 
-inline constexpr char kMaterialHlsl[] = R"hlsl(
+inline constexpr char kMaterialHlsl[] = R"hlsl(// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// The material shader: runs a material program (engine/render/include/slash/render/material.hpp)
+// for each pixel, then shades it with the frame's 2D lights (canvas.hlsl). Canvas materials
+// compile from node graphs to a few instructions, so they need no shader compiler at run time.
+// Keep it in step with run_program in src/material.cpp.
+
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// What every canvas shader shares: the vertex layout, the uniform buffers and the 2D lighting
+// (light.hpp). The material shader (material.hlsl) includes it, and so does each of a game's own
+// shaders, which the shader tools wrap around the game's fragment() and vertex() functions. Keep
+// the lighting in step with shade in src/light.cpp and the software device.
+// Registers follow SDL's GPU conventions: vertex uniforms in space1, fragment textures and
+// samplers in space2 and fragment uniforms in space3.
 
 cbuffer View : register(b0, space1) {
     float4x4 view_projection;
@@ -4537,7 +4549,8 @@ float4 material_op(uint op, uint aux, float4 a, float4 b, float4 c) {
     case 39u: o = hsv_to_rgb(a); break;
     default: break;
     }
-    return o;
+)hlsl"
+R"hlsl(    return o;
 }
 
 Texture2D<float4> texture0 : register(t0, space2);
@@ -4570,8 +4583,7 @@ float4 fetch(uint operand) {
     }
     uint pick = operand >> 8u;
     return float4(value[pick & 3u], value[(pick >> 2u) & 3u], value[(pick >> 4u) & 3u],
-)hlsl"
-R"hlsl(                  value[(pick >> 6u) & 3u]);
+                  value[(pick >> 6u) & 3u]);
 }
 
 float4 sample_slot(uint slot, float2 uv) {

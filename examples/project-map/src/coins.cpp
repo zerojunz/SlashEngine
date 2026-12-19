@@ -19,7 +19,7 @@ SLASH_COMPONENT(Wallet, coins)
 
 constexpr const char* kCoinPrefab = "prefabs/coin.prefab.json";
 
-void collect(slash::world::World& world, double ) {
+void collect(slash::world::World& world, double /*tick_seconds*/) {
     for (const slash::world::Event& event : world.events()) {
         if (event.kind != "area_entered") {
             continue;

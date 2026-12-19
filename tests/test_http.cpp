@@ -64,7 +64,7 @@ TEST_CASE("HTTP replies reach game code at the next tick, in the order asked") {
     std::optional<net::HttpReply> news;
     const std::uint64_t first =
         net::http_get(web.world, "https://api.example.com/news",
-                      [&](world::World& , const net::HttpReply& reply) { news = reply; });
+                      [&](world::World& /*world*/, const net::HttpReply& reply) { news = reply; });
     const std::uint64_t second = net::http_post_json(web.world, "https://api.example.com/scores",
                                                      parse(R"({"score": 12})"), web.note());
     CHECK(first == 1);
@@ -118,7 +118,7 @@ TEST_CASE("HTTP requests that can't go fail at the next tick, and cancelled ones
 
 TEST_CASE("a session answers game code's HTTP from fakes, then the network") {
     httplib::Server server;
-    server.Get("/motd", [](const httplib::Request& , httplib::Response& response) {
+    server.Get("/motd", [](const httplib::Request& /*request*/, httplib::Response& response) {
         response.set_header("X-Server", "local");
         response.set_content("Welcome back", "text/plain");
     });
@@ -141,7 +141,7 @@ TEST_CASE("a session answers game code's HTTP from fakes, then the network") {
         };
         world::World& world = session.world();
         std::vector<net::HttpReply> replies;
-        const auto keep = [&](world::World& , const net::HttpReply& reply) {
+        const auto keep = [&](world::World& /*world*/, const net::HttpReply& reply) {
             replies.push_back(reply);
         };
         const auto wait_for = [&](std::size_t count) {
@@ -194,7 +194,7 @@ TEST_CASE("a session answers game code's HTTP from fakes, then the network") {
         command::Session offline(components, commands, options);
         std::optional<net::HttpReply> got;
         net::http_get(offline.world(), base + "/motd",
-                      [&](world::World& , const net::HttpReply& reply) { got = reply; });
+                      [&](world::World& /*world*/, const net::HttpReply& reply) { got = reply; });
         offline.world().step(kTick);
         REQUIRE(got.has_value());
         CHECK(got.value().status == 0);

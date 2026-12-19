@@ -52,7 +52,7 @@ Reply export_run(command::Session& session, const json::Value& params) {
                           "the exported game failed its headless test", std::move(result.json));
 }
 
-Reply gameplay_build(command::Session& session, const json::Value& ) {
+Reply gameplay_build(command::Session& session, const json::Value& /*params*/) {
     const GameplayBuild built = build_gameplay(session.options().project_root);
     json::Value result = built.to_json();
     if (!built.ok) {
@@ -73,7 +73,7 @@ Reply gameplay_build(command::Session& session, const json::Value& ) {
     return Reply::success(std::move(result));
 }
 
-Reply build_check(command::Session& session, const json::Value& ) {
+Reply build_check(command::Session& session, const json::Value& /*params*/) {
     const GameplayCheck checked = check_gameplay(session.options().project_root);
     json::Value result = checked.to_json();
     if (!checked.ran) {

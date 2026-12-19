@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "internal.hpp"
 #include "tree_system.hpp"
@@ -575,7 +576,7 @@ struct PlayerState {
 void add_asset_types(asset::Assets& assets) {
     assets.add_type<AnimationLibrary>(
         "animation", {std::string(kAnimationSuffix)},
-        [](std::string_view text, std::string_view ) -> Result<AnimationLibrary> {
+        [](std::string_view text, std::string_view /*path*/) -> Result<AnimationLibrary> {
             auto doc = json::parse(text);
             if (!doc) {
                 return doc.error();
@@ -584,7 +585,7 @@ void add_asset_types(asset::Assets& assets) {
         });
     assets.add_type<AnimationTreeResource>(
         "animation_tree", {std::string(kTreeSuffix)},
-        [](std::string_view text, std::string_view ) -> Result<AnimationTreeResource> {
+        [](std::string_view text, std::string_view /*path*/) -> Result<AnimationTreeResource> {
             auto doc = json::parse(text);
             if (!doc) {
                 return doc.error();

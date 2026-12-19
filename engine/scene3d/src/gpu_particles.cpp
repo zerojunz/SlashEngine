@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/scene3d/gpu_particles.hpp"
 
 #include "slash/core/json.hpp"
@@ -951,12 +952,12 @@ void add_gpu_particles_system(world::World& world, ImageLoader images, SdfLoader
     system->sdfs = std::move(sdfs);
     system->models = std::move(models);
     world.ecs().ctx().emplace<std::shared_ptr<GpuParticleSystem3D>>(system);
-    world.add_reset([system](world::World& ) {
+    world.add_reset([system](world::World& /*world*/) {
         system->emitters.clear();
         system->height_fields.clear();
     });
     world.add_memory_source("gpu_particles_3d",
-                            [system](const world::World& ) { return system->memory(); });
+                            [system](const world::World& /*world*/) { return system->memory(); });
     world.add_system(
         "gpu_particles_3d",
         [system](world::World& w, double tick_seconds) { system->run_all(w, tick_seconds); },

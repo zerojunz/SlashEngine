@@ -9,7 +9,7 @@ namespace {
 
 std::string asked;
 
-void talk(slash::world::World& world, double ) {
+void talk(slash::world::World& world, double /*tick_seconds*/) {
     if (asked.empty()) {
         auto id = slash::ai::ask(world, "npc", "What's good today?");
         asked = id ? id.value() : "-";

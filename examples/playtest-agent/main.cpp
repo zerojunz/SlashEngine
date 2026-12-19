@@ -83,8 +83,8 @@ class RuleModel final : public ai::Provider {
 public:
     [[nodiscard]] const ai::Capabilities& capabilities() const override { return capabilities_; }
 
-    slash::Result<ai::Response> complete(const ai::Request& request, const ai::StreamSink& ,
-                                         const ai::CancelFlag* ) override {
+    slash::Result<ai::Response> complete(const ai::Request& request, const ai::StreamSink& /*sink*/,
+                                         const ai::CancelFlag* /*cancel*/) override {
         ++turn_;
         const ai::Message& last = request.messages.back();
         if (last.role == ai::Role::User) {

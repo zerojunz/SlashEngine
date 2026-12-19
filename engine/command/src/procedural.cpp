@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "procedural.hpp"
 
 #include "slash/asset/assets.hpp"

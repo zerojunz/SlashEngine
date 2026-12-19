@@ -1,3 +1,8 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// The material shader: runs a material program (engine/render/include/slash/render/material.hpp)
+// for each pixel, then shades it with the frame's 2D lights (canvas.hlsl). Canvas materials
+// compile from node graphs to a few instructions, so they need no shader compiler at run time.
+// Keep it in step with run_program in src/material.cpp.
 
 #include "canvas.hlsl"
 #include "material_ops.hlsl"

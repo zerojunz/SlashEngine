@@ -19,7 +19,7 @@ namespace json = slash::json;
 namespace npc = slash::npc;
 namespace world = slash::world;
 
-void answer_bell(world::World& world, double ) {
+void answer_bell(world::World& world, double /*seconds*/) {
     for (const world::Event& event : world.events()) {
         if (event.kind != "bell") {
             continue;

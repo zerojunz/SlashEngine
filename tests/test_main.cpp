@@ -47,7 +47,7 @@ constexpr int kStuckExitCode = 75;
 
 class Watchdog : public doctest::IReporter {
 public:
-    explicit Watchdog(const doctest::ContextOptions& ) {}
+    explicit Watchdog(const doctest::ContextOptions& /*options*/) {}
 
     Watchdog(const Watchdog&) = delete;
     Watchdog& operator=(const Watchdog&) = delete;
@@ -80,22 +80,22 @@ public:
         changed_.notify_all();
     }
 
-    void test_case_end(const doctest::CurrentTestCaseStats& ) override {
+    void test_case_end(const doctest::CurrentTestCaseStats& /*stats*/) override {
         const std::lock_guard lock(mutex_);
         running_ = false;
         note_time(std::chrono::steady_clock::now() - started_);
     }
 
-    void test_run_end(const doctest::TestRunStats& ) override { std::fflush(stdout); }
+    void test_run_end(const doctest::TestRunStats& /*stats*/) override { std::fflush(stdout); }
 
-    void report_query(const doctest::QueryData& ) override {}
-    void test_case_reenter(const doctest::TestCaseData& ) override {}
-    void test_case_exception(const doctest::TestCaseException& ) override {}
-    void subcase_start(const doctest::SubcaseSignature& ) override {}
+    void report_query(const doctest::QueryData& /*data*/) override {}
+    void test_case_reenter(const doctest::TestCaseData& /*data*/) override {}
+    void test_case_exception(const doctest::TestCaseException& /*exception*/) override {}
+    void subcase_start(const doctest::SubcaseSignature& /*signature*/) override {}
     void subcase_end() override {}
-    void log_assert(const doctest::AssertData& ) override {}
-    void log_message(const doctest::MessageData& ) override {}
-    void test_case_skipped(const doctest::TestCaseData& ) override {}
+    void log_assert(const doctest::AssertData& /*data*/) override {}
+    void log_message(const doctest::MessageData& /*data*/) override {}
+    void test_case_skipped(const doctest::TestCaseData& /*data*/) override {}
 
 private:
     void note_time(std::chrono::steady_clock::duration took) const {

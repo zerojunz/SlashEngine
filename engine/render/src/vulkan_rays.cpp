@@ -1835,7 +1835,7 @@ void* VulkanRayOptions::options() const {
     return nullptr;
 }
 
-std::unique_ptr<GpuRays> make_vulkan_rays(SDL_GPUDevice* ) {
+std::unique_ptr<GpuRays> make_vulkan_rays(SDL_GPUDevice* /*device*/) {
     return nullptr;
 }
 

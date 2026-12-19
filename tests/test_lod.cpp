@@ -81,7 +81,7 @@ Gltf sphere(int rings, int segments) {
     return out;
 }
 
-slash::Result<std::string> no_file(std::string_view ) {
+slash::Result<std::string> no_file(std::string_view /*path*/) {
     return slash::make_error(slash::ErrorCode::NotFound, "no such file");
 }
 

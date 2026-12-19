@@ -1,3 +1,6 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Expressions: a tokenizer, a parser that binds operators by priority, and a tree of nodes that
+// runs over JSON values, with the operator rules of the types JSON has.
 
 #include "slash/core/expression.hpp"
 

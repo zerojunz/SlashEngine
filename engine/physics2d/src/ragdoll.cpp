@@ -674,7 +674,7 @@ void add_ragdoll_systems(world::World& world) {
     }
     auto runtime = std::make_shared<Runtime>();
     world.ecs().ctx().emplace<std::shared_ptr<Runtime>>(runtime);
-    world.add_reset([runtime](world::World& ) { runtime->ragdolls.clear(); });
+    world.add_reset([runtime](world::World& /*world*/) { runtime->ragdolls.clear(); });
     world.add_system(
         "ragdoll_2d",
         [runtime](world::World& w, double tick_seconds) {
@@ -698,7 +698,7 @@ void add_ragdoll_systems(world::World& world) {
          .priority = 940});
     world.add_system(
         "ragdoll_2d_pose",
-        [runtime](world::World& w, double ) {
+        [runtime](world::World& w, double /*tick_seconds*/) {
             for (auto& [entity, state] : runtime->ragdolls) {
                 if (!w.valid(entity)) {
                     continue;

@@ -24,7 +24,7 @@ namespace world = slash::world;
 std::string role;
 
 void arena(world::GameModule& game) {
-    game.add_system("lobby", [](world::World& game_world, double ) {
+    game.add_system("lobby", [](world::World& game_world, double /*tick_seconds*/) {
         if (!role.empty()) {
             return;
         }

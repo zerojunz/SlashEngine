@@ -1,3 +1,5 @@
+// Soft bodies, on Jolt's soft body support.
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "space.hpp"
 
 #include "slash/core/json.hpp"

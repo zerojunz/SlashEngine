@@ -1,3 +1,8 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// SDFGI's passes over its cascades: one compute shader whose uniforms say which pass runs.
+// src/sdfgi.cpp is its CPU twin, and src/sdfgi_gpu.hpp lays out its buffers and lists the passes
+// (SdfgiPass). Keep them in step. sdfgi_voxelize.hlsl sums the triangles into cells first and
+// sdfgi_gather.hlsl gives each pixel its light after.
 
 #ifdef SLASH_MSL
 #define UNIFORMS register(b0)

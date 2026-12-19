@@ -106,7 +106,7 @@ float half_db() {
 class TestContext final : public audio::MixContext {
 public:
     [[nodiscard]] int mix_rate() const override { return kRate; }
-    [[nodiscard]] Frame* bus_buffer(std::string_view , int ) override {
+    [[nodiscard]] Frame* bus_buffer(std::string_view /*bus*/, int /*channel*/) override {
         return silence_.data();
     }
 
@@ -917,7 +917,7 @@ TEST_CASE("a game pushes frames to a generator player and plays streams on a pol
         sounds.add("synth", "SoundPlayer",
                    R"({"stream": "audio/synth.audio.json", "autoplay": true, "max_polyphony": 3})");
     bool pushing = true;
-    sounds.world.add_system("synth", [&](world::World& w, double ) {
+    sounds.world.add_system("synth", [&](world::World& w, double /*seconds*/) {
         audio::Playback* playback = audio::stream_playback(w, synth);
         if (!pushing || playback == nullptr) {
             return;
@@ -1235,7 +1235,7 @@ TEST_CASE("a bus goes quiet after the project's channel disable time under its t
         audio::Server server(kRate);
         server.set_channel_disable(threshold_db, seconds);
         bool mixing = true;
-        server.set_bus_listener([&mixing](int bus, int , std::span<const Frame> frames) {
+        server.set_bus_listener([&mixing](int bus, int /*channel*/, std::span<const Frame> frames) {
             if (bus == 0) {
                 mixing = !frames.empty();
             }

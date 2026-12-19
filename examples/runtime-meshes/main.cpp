@@ -116,7 +116,7 @@ slash::render::Image paint_minimap(const std::vector<float>& height) {
     return image;
 }
 
-void grow_hills(World& world, double ) {
+void grow_hills(World& world, double /*tick_seconds*/) {
     for (const auto [entity, ground] : world.ecs().view<hills::Ground>().each()) {
         if (ground.built == ground.seed) {
             continue;

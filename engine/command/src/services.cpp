@@ -377,7 +377,7 @@ json::Value online_test_json(const services::OnlineTestSettings& test) {
     return out;
 }
 
-Reply online_state(Session& session, const json::Value& ) {
+Reply online_state(Session& session, const json::Value& /*params*/) {
     json::Value out = services::online_state_json(session.world());
     if (const services::OnlineTestSettings* test = services::online_test_settings(session.world());
         test != nullptr) {

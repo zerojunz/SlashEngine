@@ -457,7 +457,7 @@ void for_each_link(const Kind& kind, const json::Value& entry, Visit&& visit) {
 
 bool links_to(const Kind& kind, const json::Value& entry, std::string_view target) {
     bool found = false;
-    for_each_link(kind, entry, [&](const std::string& link, const std::string& ) {
+    for_each_link(kind, entry, [&](const std::string& link, const std::string& /*path*/) {
         found = found || covers(link, target);
     });
     if (found) {
@@ -1311,7 +1311,7 @@ Brief brief(const json::Object& entries, const std::vector<std::string>& ids,
             const std::vector<std::string>& paths) {
     const auto links_any = [&](const Kind& kind, const json::Value& entry) {
         bool found = false;
-        for_each_link(kind, entry, [&](const std::string& link, const std::string& ) {
+        for_each_link(kind, entry, [&](const std::string& link, const std::string& /*path*/) {
             found = found || std::ranges::any_of(paths, [&](const std::string& path) {
                         return covers(link, path);
                     });

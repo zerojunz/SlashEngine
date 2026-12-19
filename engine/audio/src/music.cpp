@@ -1,3 +1,5 @@
+// Music: playlist, synchronized and interactive streams and their playbacks.
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "slash/audio/audio.hpp"
 
@@ -118,7 +120,7 @@ public:
         changes_.clear();
     }
 
-    int mix(Frame* buffer, float , int frames) override {
+    int mix(Frame* buffer, float /*rate_scale*/, int frames) override {
         if (!active_) {
             return 0;
         }
@@ -499,7 +501,7 @@ public:
         }
     }
 
-    void start(double ) override {
+    void start(double /*from_seconds*/) override {
         if (active_) {
             stop();
         }
@@ -534,7 +536,7 @@ public:
         return playback_current_ >= 0 ? state(playback_current_).playback->position() : 0.0;
     }
 
-    int mix(Frame* buffer, float , int frames) override {
+    int mix(Frame* buffer, float /*rate_scale*/, int frames) override {
         if (switch_request_ != -1) {
             if (switch_request_ != heading()) {
                 queue(switch_request_, false);

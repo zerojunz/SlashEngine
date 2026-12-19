@@ -493,7 +493,7 @@ void add_asset_types(asset::Assets& assets) {
     };
     assets.add_type<NavigationMesh>(
         "navmesh", {std::string(kMeshSuffix)},
-        [](std::string_view text, std::string_view ) -> Result<NavigationMesh> {
+        [](std::string_view text, std::string_view /*path*/) -> Result<NavigationMesh> {
             auto doc = json::parse(text);
             if (!doc) {
                 return doc.error();
@@ -506,7 +506,7 @@ void add_asset_types(asset::Assets& assets) {
         });
     assets.add_type<NavigationPolygon>(
         "navmesh2d", world::suffixes_of(kPolygonSuffix),
-        [](std::string_view text, std::string_view ) -> Result<NavigationPolygon> {
+        [](std::string_view text, std::string_view /*path*/) -> Result<NavigationPolygon> {
             auto doc = json::parse(text);
             if (!doc) {
                 return doc.error();

@@ -1,3 +1,8 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Shadow maps: which lights cast shadows, the passes that draw their maps and the matrices the
+// forward pass samples them through, as the compatibility renderer works them out, and the CPU
+// twins of shaders/shadow.hlsl and of sampling a shadow atlas. Float math throughout, built with
+// -ffp-contract=off, so the software device's shadows are the same pixels on every machine.
 
 #include "mesh_shading.hpp"
 

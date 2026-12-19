@@ -223,7 +223,7 @@ TEST_CASE("hair: strands keep off spheres, capsules and boxes, and blow downwind
     step.stiffness = 0.1F;
     step.tip_stiffness = 0.0F;
     step.drag_coefficient = 1.0F;
-    step.wind = [](Vec3 ) { return Vec3{4.0F, 0.0F, 0.0F}; };
+    step.wind = [](Vec3 /*at*/) { return Vec3{4.0F, 0.0F, 0.0F}; };
     for (int i = 0; i < 120; ++i) {
         world::step_strands(blown, 5, up, step);
     }

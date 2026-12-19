@@ -15,7 +15,7 @@ namespace {
 int faces(const SMikkTSpaceContext* context) {
     return static_cast<int>(static_cast<Triangles*>(context->m_pUserData)->indices.size() / 3);
 }
-int corners(const SMikkTSpaceContext* , int ) {
+int corners(const SMikkTSpaceContext* /*context*/, int /*face*/) {
     return 3;
 }
 render::Vertex3D& corner(const SMikkTSpaceContext* context, int face, int vert) {

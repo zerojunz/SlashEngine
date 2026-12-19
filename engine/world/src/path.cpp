@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/world/path.hpp"
 
 #include "hash_math.hpp"
@@ -781,7 +782,7 @@ void add_path_systems(World& world) {
     if (find_cache(world) == nullptr) {
         auto cache = std::make_shared<PathCache>();
         world.ecs().ctx().emplace<std::shared_ptr<PathCache>>(cache);
-        world.add_reset([cache](World& ) {
+        world.add_reset([cache](World& /*world*/) {
             const std::scoped_lock lock(cache->mutex);
             cache->curves_2d.clear();
             cache->curves_3d.clear();
@@ -789,7 +790,7 @@ void add_path_systems(World& world) {
     }
     world.add_system(
         "path_follow",
-        [](World& w, double ) {
+        [](World& w, double /*tick_seconds*/) {
             auto& ecs = w.ecs();
             if (const auto followers = ecs.view<SplineFollower2D, Transform2D>();
                 followers.begin() != followers.end()) {

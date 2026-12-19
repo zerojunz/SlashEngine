@@ -1,5 +1,6 @@
 using UnityEngine;
 
+// A coin the frog collects by touching it.
 public class Coin : MonoBehaviour
 {
     public int value = 1;

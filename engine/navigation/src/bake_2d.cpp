@@ -1,3 +1,7 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Baking 2D navigation polygons: Clipper2 merges the traversable outlines, takes the obstructions
+// out, shrinks the rest by agent_radius and takes carving obstacles out, then polypartition splits
+// it into convex polygons or triangles.
 
 #include "slash/navigation/navigation.hpp"
 

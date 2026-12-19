@@ -1392,7 +1392,7 @@ std::unique_ptr<GpuRays> make_d3d12_rays(SDL_GPUDevice* device) {
 
 namespace slash::render::detail {
 
-std::unique_ptr<GpuRays> make_d3d12_rays(SDL_GPUDevice* ) {
+std::unique_ptr<GpuRays> make_d3d12_rays(SDL_GPUDevice* /*device*/) {
     return nullptr;
 }
 

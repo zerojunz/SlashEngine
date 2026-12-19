@@ -1,6 +1,7 @@
 using UnityEngine;
 using UnityEngine.Events;
 
+/// <summary>Drifts to its lily pad as it falls, picking up the coins on the way.</summary>
 [RequireComponent(typeof(Rigidbody2D))]
 public class Frog : MonoBehaviour
 {

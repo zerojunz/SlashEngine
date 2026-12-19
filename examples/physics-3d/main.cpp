@@ -39,7 +39,7 @@ void control_hero(world::World& world, double seconds) {
     }
 }
 
-void take_coins(world::World& world, double ) {
+void take_coins(world::World& world, double /*seconds*/) {
     const entt::entity hero = world.find("hero");
     std::vector<entt::entity> taken;
     for (const entt::entity coin : world.ecs().view<world::Zone3D>()) {

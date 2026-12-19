@@ -165,7 +165,7 @@ TEST_CASE("games add their own asset types") {
     MemoryFiles files;
     files.write("levels/one.level", "3");
     asset::Assets assets(files.source());
-    assets.add_type<int>("level", {".level"}, [](std::string_view text, std::string_view ) {
+    assets.add_type<int>("level", {".level"}, [](std::string_view text, std::string_view /*path*/) {
         return slash::Result<int>(static_cast<int>(text.size()) + 2);
     });
     auto level = assets.load<int>("levels/one.level");
@@ -179,10 +179,10 @@ TEST_CASE("registering an asset type again replaces it") {
     asset::Assets assets(files.source());
     assets.add_type<int>(
         "level", {".level"},
-        [](std::string_view , std::string_view ) { return slash::Result<int>(1); });
+        [](std::string_view /*text*/, std::string_view /*path*/) { return slash::Result<int>(1); });
     assets.add_type<int>(
         "level", {".level"},
-        [](std::string_view , std::string_view ) { return slash::Result<int>(2); });
+        [](std::string_view /*text*/, std::string_view /*path*/) { return slash::Result<int>(2); });
     auto level = assets.load<int>("levels/one.level");
     REQUIRE(level.ok());
     CHECK(*level.value() == 2);
@@ -195,7 +195,7 @@ TEST_CASE("an asset reloads when a file it read as it loaded changes") {
     files.write("parts/b.txt", "bbb");
     asset::Assets assets(files.source());
     assets.add_type<int>(
-        "level", {".level"}, [&assets](std::string_view text, std::string_view ) {
+        "level", {".level"}, [&assets](std::string_view text, std::string_view /*path*/) {
             int total = 0;
             for (const std::string_view part : {text.substr(0, 11), text.substr(12)}) {
                 auto read = assets.read(part, "part");

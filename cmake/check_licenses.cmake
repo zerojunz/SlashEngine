@@ -1,3 +1,17 @@
+# Checks that every third-party dependency is pinned with an allowed license (docs/design.md, "No
+# proprietary code"). CI runs it on every pull request as the "licenses" test.
+#
+#   cmake -DROOT=<repo> -DDEPENDENCIES=<names> -DSOURCE_<name>=<fetched source> ...
+#         -P check_licenses.cmake
+#
+# DEPENDENCIES lists the dependencies this build fetched, separated by '|'. It fails when:
+# - a license in cmake/dependencies.json is not on the allowed list below;
+# - a dependency's license file at its pinned tag is missing or differs from the reviewed text
+#   (license_sha256, over the text with LF line endings), so a license change gets a review;
+# - a pin is a branch rather than an exact tag;
+# - THIRD_PARTY.md has no row for a dependency or vendored file at its pinned version;
+# - a CMake file fetches code without slash_add_dependency, which reads the manifest;
+# - a source file carries a GPL, LGPL or AGPL notice.
 
 cmake_minimum_required(VERSION 3.25)
 
@@ -50,6 +64,11 @@ function(spdx_allowed expression out)
     set(${out} ${ok} PARENT_SCOPE)
 endfunction()
 
+# Rust crates, in place of the rest: with -DCARGO=<cargo> -DCRATE_MANIFEST=<Cargo.toml>
+# -DCRATE_TARGETS=<Rust targets separated by '|'>, every crate its Cargo.lock builds for each
+# target, build scripts' and macros' included, must have an allowed license, and THIRD_PARTY.md
+# must list each crate that goes into games (its normal dependencies, not its macros) at its
+# locked version. The crate_licenses test runs it on AccessKit (cmake/Dependencies.cmake).
 if(CRATE_MANIFEST)
     string(REPLACE "|" ";" targets "${CRATE_TARGETS}")
     set(checked "")

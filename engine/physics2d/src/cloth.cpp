@@ -98,7 +98,7 @@ bool collect_solid(b2ShapeId shape, void* context) {
 
 void Space::step_cloths(world::World& world, const world::Tree2D& tree, float seconds) {
     const entt::registry& registry = world.ecs();
-    cloths_.erase_if([&](entt::entity entity, const std::unique_ptr<Cloth2DBody>& ) {
+    cloths_.erase_if([&](entt::entity entity, const std::unique_ptr<Cloth2DBody>& /*cloth*/) {
         return !world.valid(entity) || !registry.all_of<world::Cloth2D>(entity);
     });
     const auto view = registry.view<const world::Cloth2D>();

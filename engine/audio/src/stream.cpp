@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "slash/audio/audio.hpp"
 #include "slash/audio/sound_graph.hpp"
@@ -367,7 +368,7 @@ public:
     GeneratorPlaybackImpl(float rate, std::size_t size, int mix_rate)
         : Resampled(mix_rate), ring_(size), rate_(rate) {}
 
-    void start(double ) override {
+    void start(double /*from_seconds*/) override {
         if (mixed_ == 0.0) {
             begin_resample();
         }
@@ -460,7 +461,7 @@ public:
     MicrophonePlayback& operator=(MicrophonePlayback&&) = delete;
 
     void attach(Server& server) override { server_ = &server; }
-    void start(double ) override {
+    void start(double /*from_seconds*/) override {
         if (active_ || server_ == nullptr || !server_->acquire_input()) {
             return;
         }
@@ -517,7 +518,7 @@ public:
     PolyphonicPlaybackImpl(int polyphony, int mix_rate, std::uint32_t random)
         : slots_(static_cast<std::size_t>(polyphony)), mix_rate_(mix_rate), random_(random) {}
 
-    void start(double ) override {
+    void start(double /*from_seconds*/) override {
         if (active_) {
             stop();
         }
@@ -722,7 +723,7 @@ public:
         : sound_(std::move(sound)), settings_(std::move(settings)) {}
 
     [[nodiscard]] std::unique_ptr<Playback> instantiate(int mix_rate,
-                                                        std::uint32_t ) const override {
+                                                        std::uint32_t /*random*/) const override {
         if (sound_->format == Sound::Format::Wav) {
             return std::make_unique<PcmPlayback>(sound_, settings_, mix_rate);
         }
@@ -844,7 +845,7 @@ public:
           buffer_length_(settings.buffer_length) {}
 
     [[nodiscard]] std::unique_ptr<Playback> instantiate(int mix_rate,
-                                                        std::uint32_t ) const override {
+                                                        std::uint32_t /*random*/) const override {
         const float rate = mode_ == MixRateMode::Custom ? mix_rate_ : static_cast<float>(mix_rate);
         const auto target = static_cast<std::uint32_t>(rate * buffer_length_);
         return std::make_unique<GeneratorPlaybackImpl>(
@@ -878,7 +879,7 @@ private:
 class MicrophoneStream final : public Stream {
 public:
     [[nodiscard]] std::unique_ptr<Playback> instantiate(int mix_rate,
-                                                        std::uint32_t ) const override {
+                                                        std::uint32_t /*random*/) const override {
         return std::make_unique<MicrophonePlayback>(mix_rate);
     }
     [[nodiscard]] double length() const override { return 0.0; }

@@ -701,7 +701,7 @@ public:
 
     [[nodiscard]] Backend backend() const override { return Backend::Null; }
 
-    [[nodiscard]] bool supports(TextureFormat ) const override { return true; }
+    [[nodiscard]] bool supports(TextureFormat /*format*/) const override { return true; }
 
     Result<TextureId> create_texture(const TextureDesc& desc,
                                      std::span<const std::uint8_t> texels) override {
@@ -811,7 +811,7 @@ public:
 
     Result<void> fill_particle_mesh(Particles3DId particles, MeshId mesh,
                                     std::span<const Vertex3D> source,
-                                    const ParticleMeshDraw3D& ) override {
+                                    const ParticleMeshDraw3D& /*draw*/) override {
         const auto it = particles_3d_.find(particles);
         if (it == particles_3d_.end()) {
             return make_error(ErrorCode::NotFound, "no such 3D particle system");
@@ -990,7 +990,7 @@ public:
     }
 
     Result<void> draw_mesh(MeshId mesh, const Mat4& transform, const Material3D& material,
-                           std::uint32_t , ShadowCasting ,
+                           std::uint32_t /*layers*/, ShadowCasting /*shadows*/,
                            const std::optional<Mat4>& previous, std::uint32_t lod) override {
         if (!in_frame_) {
             return detail::no_frame("draw_mesh");

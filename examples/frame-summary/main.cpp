@@ -92,7 +92,7 @@ int main() {
         const int dy = (2 * y) + 1 - 8;
         return (dx * dx) + (dy * dy) <= 64;
     });
-    write_texture("ground.png", 16, 16, {110, 80, 50}, [](int , int ) { return true; });
+    write_texture("ground.png", 16, 16, {110, 80, 50}, [](int /*x*/, int /*y*/) { return true; });
 
     const Agent agent;
     (void)agent.call("scene.open", R"({"path": "main.scene.json"})");

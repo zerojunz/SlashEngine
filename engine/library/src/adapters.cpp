@@ -687,7 +687,7 @@ protected:
         return http;
     }
 
-    [[nodiscard]] Result<Generated> read(const GenerateRequest& ,
+    [[nodiscard]] Result<Generated> read(const GenerateRequest& /*request*/,
                                          const ai::HttpResponse& reply) const override {
         Generated out{.data = {}, .format = {}, .model = service().model, .seed = std::nullopt};
         const json::Value* asked =
@@ -792,7 +792,7 @@ protected:
                                   elevenlabs_format(service().options));
     }
 
-    [[nodiscard]] Result<Generated> read(const GenerateRequest& ,
+    [[nodiscard]] Result<Generated> read(const GenerateRequest& /*request*/,
                                          const ai::HttpResponse& reply) const override {
         return elevenlabs_audio(reply, elevenlabs_format(service().options), 1, service().model,
                                 who());
@@ -822,7 +822,7 @@ protected:
                                   elevenlabs_format(service().options));
     }
 
-    [[nodiscard]] Result<Generated> read(const GenerateRequest& ,
+    [[nodiscard]] Result<Generated> read(const GenerateRequest& /*request*/,
                                          const ai::HttpResponse& reply) const override {
         return elevenlabs_audio(reply, elevenlabs_format(service().options), 2, service().model,
                                 who());

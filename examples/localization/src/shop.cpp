@@ -13,7 +13,7 @@ struct ShopSign {
 };
 SLASH_COMPONENT(ShopSign, open, coins, sign, till)
 
-void show_signs(slash::world::World& world, double ) {
+void show_signs(slash::world::World& world, double /*tick_seconds*/) {
     world.ecs().view<ShopSign>().each([&world](ShopSign& shop) {
         shop.sign = shop.open ? slash::l10n::tr(world, "Open", "shop")
                               : slash::l10n::tr(world, "Thanks for shopping!");

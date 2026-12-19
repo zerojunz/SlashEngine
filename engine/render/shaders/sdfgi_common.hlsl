@@ -1,3 +1,11 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// What SDFGI's compute shaders share: the cascades' words as src/sdfgi.hpp lays them out, and the
+// helpers of src/sdfgi.cpp, its CPU twin, line for line. A shader that includes this declares
+// cell_words, field_words, probe_words and items first (read-only or not), and Params.
+//
+// items holds, as words: kSdfgiItemCascade words a cascade (SdfgiCascadeItem in
+// src/sdfgi_gpu.hpp), then the lights from kSdfgiItemLights, kSdfgiItemLight words each, then each
+// cascade's probes' ray offsets where its item says.
 
 static const uint kProbeAxis = 17u;
 static const uint kProbeCount = 4913u;

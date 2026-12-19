@@ -1,3 +1,8 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Volumetric fog in the clustered renderer: the froxels' size and uniforms, and the CPU twins of
+// the density, filter and fog passes, which shaders/volumetric_fog.hlsl follows line for line; a
+// change to one goes in the other. pow is exp(y * ln(x)) through core/math, so the software
+// device's fog is the same on every machine. Float math, built with -ffp-contract=off.
 
 #include "volumetric_fog.hpp"
 

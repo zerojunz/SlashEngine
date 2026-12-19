@@ -78,6 +78,8 @@ endif()
 
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/.. slashengine EXCLUDE_FROM_ALL)
 
+# The engine's notices ship in the game's data, in licenses/slashengine/: its license,
+# THIRD_PARTY.md and each fetched dependency's license file.
 get_property(slash_dependency_sources GLOBAL PROPERTY SLASH_DEPENDENCY_SOURCES)
 list(JOIN slash_dependency_sources "|" slash_dependency_sources)
 execute_process(

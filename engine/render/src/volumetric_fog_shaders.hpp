@@ -5310,7 +5310,22 @@ fn tint_load_row_major_column(v_401 : ptr<uniform, mat4x4<f32>>, v_402 : u32) ->
 }
 )wgsl"};
 
-inline constexpr char kVolumetricFogHlsl[] = R"hlsl(
+inline constexpr char kVolumetricFogHlsl[] = R"hlsl(// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Volumetric fog's passes, for the clustered renderer, a thread a froxel (a column of them,
+// gathering): each froxel's light and density (Density), the blur across (FilterX) and down
+// (FilterY), and the light the fog in front of each froxel adds and how much it lets through
+// (Integrate). Its CPU twin is src/volumetric_fog.cpp, which this follows line for line; a change
+// to one goes in the other.
+//
+// The volume is a storage buffer of a float4 a froxel, in rows across, then down, then slices
+// deeper, read from source and written to target: the density pass reads the frame before's
+// density from source and writes this frame's, which the next frame reads. Shadow atlases are read
+// a texel at a time and filtered here, and the omni and spot lights are the meshes' clusters.
+//
+// Metal has one list of buffers, uniforms first, so its SPIR-V is compiled with SLASH_MSL and
+// numbers the buffers after the uniforms. The others keep SDL's sets: sampled textures and
+// read-only buffers in 0, read-write buffers in 1, uniforms in 2.
+
 #ifdef SLASH_MSL
 #define FOG_UNIFORMS register(b0)
 #define SHADOW_UNIFORMS register(b1)
@@ -5329,6 +5344,9 @@ inline constexpr char kVolumetricFogHlsl[] = R"hlsl(
 #define TARGET_BUFFER register(u0, space1)
 #endif
 
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Color conversions and tonemappers, which mesh.hlsl and post.hlsl share. Keep it in step with
+// tonemap in src/post.cpp, its CPU twin.
 
 float3 srgb_to_linear(float3 color) {
     return color * (color * (color * 0.305306011 + 0.682171111) + 0.012522878);
@@ -5627,7 +5645,8 @@ bool virtual_fog_shadow_at(uint slot, float3 world, out float4 hit) {
     hit = (float4)0.0;
     float tile = virtual_shadow.y;
     float border = 4.0 * directional_shadows[slot].options.y / tile;
-    uint columns = (uint)virtual_shadow.z;
+)hlsl"
+R"hlsl(    uint columns = (uint)virtual_shadow.z;
     uint first = (uint)virtual_shadow.w;
     [loop] for (uint level = 0u; level < 4u; ++level) {
         float4 at = mul(directional_shadows[slot].matrices[level], float4(world, 1.0));
@@ -5661,8 +5680,7 @@ float directional_fog_shadow(uint slot, float3 world, float view_z) {
     float2 uv;
     float reference;
     float z_range;
-)hlsl"
-R"hlsl(    bool found = true;
+    bool found = true;
     [branch] if (virtual_shadow.x == (float)(slot + 1u)) {
         float4 hit;
         found = virtual_fog_shadow_at(slot, world, hit);
@@ -5913,7 +5931,8 @@ float4 density_pass(uint3 id) {
     float3 turned = float3(dot(sky_rows[0].xyz, ray), dot(sky_rows[1].xyz, ray),
                            dot(sky_rows[2].xyz, ray));
     float3 isotropic_texel = radiance_map.SampleLevel(radiance_sampler, float3(0.0, 1.0, 0.0),
-                                                      level).rgb;
+)hlsl"
+R"hlsl(                                                      level).rgb;
     float3 anisotropic_texel = radiance_map.SampleLevel(radiance_sampler, turned, level).rgb;
     if (total_density > 0.00005) {
         uint directional = (uint)sky.w;
@@ -5944,8 +5963,7 @@ float4 density_pass(uint3 id) {
                 }
             }
             total_light += lerp(ambient.rgb, lerp(isotropic, anisotropic, abs(g)), sky.y) *
-)hlsl"
-R"hlsl(                           ambient.w;
+                           ambient.w;
         }
 
         uint tile_x = (uint)(unit.x * screen.x) / kClusterSize;

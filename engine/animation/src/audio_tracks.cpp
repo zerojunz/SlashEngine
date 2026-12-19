@@ -1,3 +1,6 @@
+// Audio tracks: how animations play them, through the sound engine/audio sets
+// on the world (world::AudioTrackSound).
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "slash/world/audio_tracks.hpp"
 

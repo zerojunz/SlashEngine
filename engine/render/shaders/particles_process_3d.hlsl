@@ -1,3 +1,9 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Runs steps on a 3D particle system, a thread a particle: the particles shader and the code
+// ParticleProcessMaterial generates for 3D. Its CPU twin is process_particles_3d in
+// src/particles3d.cpp, which this follows line for line; a change to one goes in the other. The
+// process material and steps are words laid out as src/particle_layout_3d.hpp says. The noise,
+// random numbers and curves are particles_process.hlsl's, at this layout's places.
 
 #include "particles_3d.hlsl"
 

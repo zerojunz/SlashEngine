@@ -118,13 +118,13 @@ void jolt_trace(const char* format, ...) {
     log::warn("Jolt Physics", {{"message", std::string(text.data())}});
 }
 
-float combine_friction(const JPH::Body& a, const JPH::SubShapeID& , const JPH::Body& b,
-                       const JPH::SubShapeID& ) {
+float combine_friction(const JPH::Body& a, const JPH::SubShapeID& /*a_part*/, const JPH::Body& b,
+                       const JPH::SubShapeID& /*b_part*/) {
     return std::abs(std::min(a.GetFriction(), b.GetFriction()));
 }
 
-float combine_bounce(const JPH::Body& a, const JPH::SubShapeID& , const JPH::Body& b,
-                     const JPH::SubShapeID& ) {
+float combine_bounce(const JPH::Body& a, const JPH::SubShapeID& /*a_part*/, const JPH::Body& b,
+                     const JPH::SubShapeID& /*b_part*/) {
     return std::clamp(a.GetRestitution() + b.GetRestitution(), 0.0F, 1.0F);
 }
 
@@ -521,8 +521,8 @@ bool Layers::ShouldCollide(JPH::ObjectLayer a, JPH::ObjectLayer b) const {
 
 
 JPH::ValidateResult ContactListener::OnContactValidate(const JPH::Body& a, const JPH::Body& b,
-                                                       JPH::RVec3Arg ,
-                                                       const JPH::CollideShapeResult& ) {
+                                                       JPH::RVec3Arg /*base_offset*/,
+                                                       const JPH::CollideShapeResult& /*result*/) {
     const Body* first = Space::body_of(a);
     const Body* second = Space::body_of(b);
     if (first != nullptr && second != nullptr && space_->excepted(first->entity, second->entity)) {

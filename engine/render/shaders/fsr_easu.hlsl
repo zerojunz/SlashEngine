@@ -21,6 +21,8 @@
 // DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+// ffx_a.h's APrxLoRcpF1 and APrxLoRsqF1: a reciprocal and a reciprocal square root from the
+// bits, finite at 0.
 float easu_rcp(float a) {
     return asfloat(0x7ef07ebbu - asuint(a));
 }
@@ -29,14 +31,21 @@ float easu_rsq(float a) {
     return asfloat(0x5f347d74u - (asuint(a) >> 1u));
 }
 
+// The texel at a position of the render, clamped to its edges by the sampler.
 float4 easu_texel(float2 at) {
     return texture(TEXTURE, (at + 0.5) * TEXTURE_PIXEL_SIZE);
 }
 
+// Luma times 2, the cheapest FSR takes.
 float easu_luma(float3 c) {
     return c.b * 0.5 + (c.r * 0.5 + c.g);
 }
 
+// FsrEasuSetF: adds the direction and length of the edge at c, from the cross around it, with
+// bilinear weight w.
+//    a
+//  b c d
+//    e
 void easu_set(inout float2 dir, inout float len, float w, float la, float lb, float lc, float ld,
               float le) {
     float dc = ld - lc;
@@ -59,6 +68,7 @@ void easu_set(inout float2 dir, inout float len, float w, float la, float lb, fl
     len += len_y * w;
 }
 
+// FsrEasuTapF: adds one texel, weighted by its offset turned along the edge.
 void easu_tap(inout float3 color, inout float weight, float2 off, float2 dir, float2 len,
               float lob, float clp, float3 c) {
     float2 v;
@@ -67,6 +77,7 @@ void easu_tap(inout float3 color, inout float weight, float2 off, float2 dir, fl
     v *= len;
     float d2 = v.x * v.x + v.y * v.y;
     d2 = min(d2, clp);
+    // (25/16 * (2/5 * x^2 - 1)^2 - (25/16 - 1)) * (lob * x^2 - 1)^2, Lanczos 2 without a sine.
     float wb = (2.0 / 5.0) * d2 + (-1.0);
     float wa = lob * d2 + (-1.0);
     wb *= wb;
@@ -78,10 +89,15 @@ void easu_tap(inout float3 color, inout float weight, float2 off, float2 dir, fl
 }
 
 void fragment() {
+    // Where the pixel's center falls in the render, from its top left texel f.
     float2 size = round(1.0 / TEXTURE_PIXEL_SIZE);
     float2 pp = UV * size - 0.5;
     float2 fp = floor(pp);
     pp -= fp;
+    //    b c
+    //  e f g h
+    //  i j k l
+    //    n o
     float3 b = easu_texel(fp + float2(0.0, -1.0)).rgb;
     float3 c = easu_texel(fp + float2(1.0, -1.0)).rgb;
     float3 e = easu_texel(fp + float2(-1.0, 0.0)).rgb;
@@ -108,6 +124,7 @@ void fragment() {
     float nl = easu_luma(n);
     float ol = easu_luma(o);
 
+    // The edge's direction and length, bilinearly from the four texels around the pixel.
     float2 dir = float2(0.0, 0.0);
     float len = 0.0;
     easu_set(dir, len, (1.0 - pp.x) * (1.0 - pp.y), bl, el, fl, gl, jl);
@@ -123,6 +140,8 @@ void fragment() {
     dir *= dir_r;
     len = len * 0.5;
     len *= len;
+    // The kernel stretches from 1 along the axes to sqrt(2) on diagonals, and narrows across
+    // edges, its window shifting from sqrt(2) to just past 2.
     float stretch = (dir.x * dir.x + dir.y * dir.y) * easu_rcp(max(abs(dir.x), abs(dir.y)));
     float2 len2 = float2(1.0 + (stretch - 1.0) * len, 1.0 + (-0.5) * len);
     float lob = 0.5 + ((1.0 / 4.0 - 0.04) - 0.5) * len;
@@ -144,5 +163,6 @@ void fragment() {
     easu_tap(color, weight, float2(1.0, 0.0) - pp, dir, len2, lob, clp, g);
     easu_tap(color, weight, float2(1.0, 2.0) - pp, dir, len2, lob, clp, o);
     easu_tap(color, weight, float2(0.0, 2.0) - pp, dir, len2, lob, clp, n);
+    // Normalized, and kept within the four nearest texels so edges don't ring.
     COLOR = float4(min(max4, max(min4, color * (1.0 / weight))), f4.a);
 }

@@ -339,10 +339,10 @@ bool cancelled(const Fetch& fetch) {
 
 class HttpTransport final : public Transport {
 public:
-    explicit HttpTransport(HttpOptions ) {}
+    explicit HttpTransport(HttpOptions /*options*/) {}
 
-    Result<HttpResponse> post(const HttpRequest& request, const BodySink& ,
-                              const CancelFlag* ) override {
+    Result<HttpResponse> post(const HttpRequest& request, const BodySink& /*sink*/,
+                              const CancelFlag* /*cancel*/) override {
         return make_error(ErrorCode::PlatformFailure,
                           "can't reach " + request.url +
                               ": the web has no threads to wait on a request; use post_async");
@@ -533,8 +533,8 @@ public:
             }
             return !cancelled();
         };
-        http.content_receiver = [&](const char* data, std::size_t size, std::uint64_t ,
-                                    std::uint64_t ) {
+        http.content_receiver = [&](const char* data, std::size_t size, std::uint64_t /*offset*/,
+                                    std::uint64_t /*total*/) {
             if (cancelled()) {
                 return false;
             }
@@ -780,8 +780,8 @@ std::shared_ptr<Transport> refusing_transport(std::string message) {
     public:
         explicit Refusing(std::string message) : message_(std::move(message)) {}
 
-        Result<HttpResponse> post(const HttpRequest& , const BodySink& ,
-                                  const CancelFlag* ) override {
+        Result<HttpResponse> post(const HttpRequest& /*request*/, const BodySink& /*sink*/,
+                                  const CancelFlag* /*cancel*/) override {
             return make_error(ErrorCode::PermissionDenied, message_);
         }
 

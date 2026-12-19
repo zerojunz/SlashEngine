@@ -69,7 +69,7 @@ void write_textures() {
         return middle ? Rgba{255, 255, 255, 160} : Rgba{0, 0, 0, 255};
     });
     write_png("panel.png", 48, 12,
-              [](std::uint32_t , std::uint32_t ) { return Rgba{230, 210, 160, 255}; });
+              [](std::uint32_t /*x*/, std::uint32_t /*y*/) { return Rgba{230, 210, 160, 255}; });
 }
 
 struct Agent {

@@ -332,22 +332,22 @@ void install(world::World& world, const Settings& settings) {
     }
     auto space = std::make_shared<Space>(settings);
     world.ecs().ctx().emplace<std::shared_ptr<Space>>(space);
-    world.add_reset([space](world::World& ) { space->reset(); });
+    world.add_reset([space](world::World& /*world*/) { space->reset(); });
     world::add_wind_system(world);
     scene3d::set_soft_body_source(world,
-                                  [space](const world::World& , entt::entity entity)
+                                  [space](const world::World& /*world*/, entt::entity entity)
                                       -> std::shared_ptr<const scene3d::SoftBodyPose> {
                                       const detail::SoftBody* soft = space->soft_body(entity);
                                       return soft != nullptr ? soft->pose : nullptr;
                                   });
     world::install_hair(world);
-    world::set_hair_source_3d(world, [space](const world::World& , entt::entity entity) {
+    world::set_hair_source_3d(world, [space](const world::World& /*world*/, entt::entity entity) {
         return space->hair_strands(entity);
     });
     world::set_fluid_host_3d(world, detail::fluid_host(space));
     world::set_water_host_3d(world, detail::water_host(world));
     world.add_memory_source("physics3d",
-                            [space](const world::World& ) { return space->memory(); });
+                            [space](const world::World& /*world*/) { return space->memory(); });
     world.add_system(
         "physics3d",
         [space](world::World& w, double tick_seconds) {

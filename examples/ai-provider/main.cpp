@@ -133,7 +133,7 @@ private:
         last["usage"] = std::move(usage);
         events += "data: " + json::write(last, json::Style::Compact) + "\n\ndata: [DONE]\n\n";
         response.set_chunked_content_provider(
-            "text/event-stream", [events](std::size_t , httplib::DataSink& sink) {
+            "text/event-stream", [events](std::size_t /*offset*/, httplib::DataSink& sink) {
                 sink.write(events.data(), events.size());
                 sink.done();
                 return true;

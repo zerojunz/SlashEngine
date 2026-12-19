@@ -1,3 +1,9 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// VoxelLighting3D: the voxelizer, its distance field, the light injection (on the CPU, on the
+// job pool) and baking a VoxelLighting3D entity. Its triangle and box test is Tomas
+// Akenine-Möller's, its distance transform Pedro Felzenszwalb and Daniel
+// Huttenlocher's (after Philip Rideout's code), and its RGBE9995 packing Microsoft's MiniEngine
+// (MIT).
 
 #include "slash/scene3d/voxel_gi.hpp"
 
@@ -1863,7 +1869,7 @@ json::Value voxel_gi_json(const VoxelGIData& data) {
 void add_voxel_gi_types(asset::Assets& assets) {
     assets.add_type<VoxelGIData>(
         "voxel_light", world::suffixes_of(kVoxelGISuffix),
-        [](std::string_view text, std::string_view ) -> Result<VoxelGIData> {
+        [](std::string_view text, std::string_view /*path*/) -> Result<VoxelGIData> {
             auto doc = json::parse(text);
             if (!doc) {
                 return doc.error();

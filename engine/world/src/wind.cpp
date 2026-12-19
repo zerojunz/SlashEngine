@@ -179,10 +179,10 @@ void add_wind_system(World& world) {
     }
     auto clock = std::make_shared<WindClock>();
     world.ecs().ctx().insert_or_assign(clock);
-    world.add_reset([clock](World& ) { clock->seconds = 0.0; });
+    world.add_reset([clock](World& /*world*/) { clock->seconds = 0.0; });
     world.add_system(
         std::string(kSystem),
-        [clock](World& , double tick_seconds) { clock->seconds += tick_seconds; },
+        [clock](World& /*world*/, double tick_seconds) { clock->seconds += tick_seconds; },
         {.doc = "Counts the seconds the wind has blown, which WindSource3Ds' gusts follow.",
          .priority = -650});
 }

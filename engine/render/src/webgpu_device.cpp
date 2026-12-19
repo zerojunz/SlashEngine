@@ -1,4 +1,3 @@
-// source, such as clang-tidy, from compiling it elsewhere.
 #ifdef __EMSCRIPTEN__
 
 #include "webgpu_device.hpp"
@@ -830,9 +829,9 @@ public:
             for (std::size_t i = 0; i < kErrorFilters.size(); ++i) {
                 WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
                 callback.mode = WGPUCallbackMode_AllowSpontaneous;
-                callback.callback = [](WGPUPopErrorScopeStatus , WGPUErrorType ,
-                                       WGPUStringView , void* ,
-                                       void* ) {};
+                callback.callback = [](WGPUPopErrorScopeStatus /*status*/, WGPUErrorType /*type*/,
+                                       WGPUStringView /*text*/, void* /*userdata1*/,
+                                       void* /*userdata2*/) {};
                 wgpuDevicePopErrorScope(device_, callback);
             }
         }
@@ -3096,7 +3095,7 @@ private:
             WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
             callback.mode = WGPUCallbackMode_WaitAnyOnly;
             callback.callback = [](WGPUPopErrorScopeStatus status, WGPUErrorType type,
-                                   WGPUStringView text, void* userdata, void* ) {
+                                   WGPUStringView text, void* userdata, void* /*unused*/) {
                 auto* out = static_cast<Popped*>(userdata);
                 out->type =
                     status == WGPUPopErrorScopeStatus_Success ? type : WGPUErrorType_Unknown;
@@ -3171,7 +3170,7 @@ private:
         WGPUBufferMapCallbackInfo callback = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
         callback.mode = WGPUCallbackMode_WaitAnyOnly;
         callback.callback = [](WGPUMapAsyncStatus status, WGPUStringView message, void* userdata,
-                               void* ) {
+                               void* /*unused*/) {
             auto* result = static_cast<Mapping*>(userdata);
             result->done = true;
             result->status = status;

@@ -93,7 +93,7 @@ struct Scene {
             }
             return found->second;
         },
-        .stamp = [](std::string_view ) -> std::optional<asset::FileStamp> {
+        .stamp = [](std::string_view /*path*/) -> std::optional<asset::FileStamp> {
             return std::nullopt;
         },
     }};

@@ -89,7 +89,7 @@ public:
 
     [[nodiscard]] std::string_view name() const override { return kName; }
 
-    void start(const std::shared_ptr<Reports>& ) override {
+    void start(const std::shared_ptr<Reports>& /*reports*/) override {
         load();
         if (device_.empty()) {
             device_ = options_.new_id();

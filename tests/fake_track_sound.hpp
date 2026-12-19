@@ -42,15 +42,15 @@ struct FakeSound {
             const auto length = lengths.find(stream);
             return world::AudioTrackPlay{id, length != lengths.end() ? length->second : 0.0};
         };
-        sound.stop = [this](world::World& , std::int64_t id) {
+        sound.stop = [this](world::World& /*w*/, std::int64_t id) {
             streams[id].playing = false;
             calls.push_back("stop " + std::to_string(id));
         };
-        sound.playing = [this](const world::World& , std::int64_t id) {
+        sound.playing = [this](const world::World& /*w*/, std::int64_t id) {
             const auto found = streams.find(id);
             return found != streams.end() && found->second.playing;
         };
-        sound.set_volume = [this](world::World& , std::int64_t id, float db) {
+        sound.set_volume = [this](world::World& /*w*/, std::int64_t id, float db) {
             char text[32];
             std::snprintf(text, sizeof(text), "%g", static_cast<double>(db));
             calls.push_back("volume " + std::to_string(id) + " " + text);

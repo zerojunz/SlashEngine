@@ -317,7 +317,7 @@ TEST_CASE("an action is pressed from the tick its events apply") {
 TEST_CASE("a tap within one tick is both just pressed and just released") {
     Input in;
     bool seen = false;
-    in.world.add_system("player", [&](world::World& w, double ) {
+    in.world.add_system("player", [&](world::World& w, double /*dt*/) {
         seen = seen || input::is_action_just_pressed(w, "jump");
     });
     in.send(R"({"type": "key", "key": "Space", "pressed": true})");
@@ -724,7 +724,7 @@ TEST_CASE("the input recorder hears what is queued from outside the systems") {
                                           json::Style::Compact));
     });
     in.world.add_system("echo",
-                        [](world::World& w, double ) { input::action_press(w, "left"); });
+                        [](world::World& w, double /*dt*/) { input::action_press(w, "left"); });
     in.send(R"({"type": "key", "key": "Space", "pressed": true})");
     input::release_pressed(in.world);
     in.step();

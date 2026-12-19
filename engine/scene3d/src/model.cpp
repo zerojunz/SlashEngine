@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/scene3d/model.hpp"
 
 #include "model_internal.hpp"
@@ -87,7 +88,7 @@ struct Files {
     std::string error;
 };
 
-cgltf_result read_file(const cgltf_memory_options* , const cgltf_file_options* options,
+cgltf_result read_file(const cgltf_memory_options* /*memory*/, const cgltf_file_options* options,
                        const char* path, cgltf_size* size, void** data) {
     auto* files = static_cast<Files*>(options->user_data);
     auto clean = normalized(path);
@@ -112,7 +113,7 @@ cgltf_result read_file(const cgltf_memory_options* , const cgltf_file_options* o
     return cgltf_result_success;
 }
 
-void release_file(const cgltf_memory_options* , const cgltf_file_options* ,
+void release_file(const cgltf_memory_options* /*memory*/, const cgltf_file_options* /*options*/,
                   void* data) {
     std::free(data); // NOLINT(cppcoreguidelines-no-malloc)
 }

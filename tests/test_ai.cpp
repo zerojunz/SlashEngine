@@ -86,7 +86,7 @@ public:
     explicit FakeTransport(std::vector<Reply> replies) : replies_(std::move(replies)) {}
 
     Result<ai::HttpResponse> post(const ai::HttpRequest& request, const ai::BodySink& sink,
-                                  const ai::CancelFlag* ) override {
+                                  const ai::CancelFlag* /*cancel*/) override {
         const std::scoped_lock lock(mutex_);
         requests.push_back(request);
         const Reply& reply = replies_[std::min(requests.size(), replies_.size()) - 1];
@@ -130,8 +130,8 @@ public:
     explicit DeferredTransport(std::vector<FakeTransport::Reply> replies)
         : replies_(std::move(replies)) {}
 
-    Result<ai::HttpResponse> post(const ai::HttpRequest& , const ai::BodySink& ,
-                                  const ai::CancelFlag* ) override {
+    Result<ai::HttpResponse> post(const ai::HttpRequest& /*request*/, const ai::BodySink& /*sink*/,
+                                  const ai::CancelFlag* /*cancel*/) override {
         return make_error(ErrorCode::PlatformFailure, "only post_async here");
     }
 
@@ -330,7 +330,7 @@ public:
             finish["delta"] = json::Object{};
             events += "data: " + json::write(last, json::Style::Compact) + "\n\ndata: [DONE]\n\n";
             response.set_chunked_content_provider(
-                "text/event-stream", [events](std::size_t , httplib::DataSink& sink) {
+                "text/event-stream", [events](std::size_t /*offset*/, httplib::DataSink& sink) {
                     for (const std::string& piece : pieces(events, 16)) {
                         sink.write(piece.data(), piece.size());
                     }
@@ -1002,7 +1002,7 @@ TEST_CASE("https trusts the system's certificates, or the ones given") {
     std::filesystem::remove_all(folder);
     const Certificate certificate = make_certificate(folder);
     FakeModelServer server({chat_reply("Welcome, traveler.")}, &certificate);
-    const auto none = [](const std::string& ) { return std::string(); };
+    const auto none = [](const std::string& /*name*/) { return std::string(); };
     const auto complete = [](const std::string& url, ai::HttpOptions http, bool stream = false) {
         ai::AdapterOptions options;
         options.url = url;
@@ -1277,7 +1277,7 @@ TEST_CASE("a call runs on its own thread and stops when destroyed") {
     public:
         explicit Slow(bool hang, bool stubborn = false) : hang_(hang), stubborn_(stubborn) {}
         const ai::Capabilities& capabilities() const override { return capabilities_; }
-        Result<ai::Response> complete(const ai::Request& , const ai::StreamSink& sink,
+        Result<ai::Response> complete(const ai::Request& /*request*/, const ai::StreamSink& sink,
                                       const ai::CancelFlag* cancel) override {
             if (sink) {
                 sink("Hi");
@@ -1402,9 +1402,9 @@ TEST_CASE("start runs a request on the transport's event loop, as the web's fetc
     class Plain final : public ai::Provider {
     public:
         const ai::Capabilities& capabilities() const override { return capabilities_; }
-        Result<ai::Response> complete(const ai::Request& ,
-                                      const ai::StreamSink& ,
-                                      const ai::CancelFlag* ) override {
+        Result<ai::Response> complete(const ai::Request& /*request*/,
+                                      const ai::StreamSink& /*sink*/,
+                                      const ai::CancelFlag* /*cancel*/) override {
             ai::Response response;
             response.message.text = "Plain.";
             return response;

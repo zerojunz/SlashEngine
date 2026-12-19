@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/scene3d/gridmap.hpp"
 
 #include "world_access.hpp"
@@ -862,7 +863,7 @@ Result<MeshLibrary> parse_mesh_library(const json::Value& given) {
 void add_mesh_library_type(asset::Assets& assets) {
     assets.add_type<MeshLibrary>(
         "blocks", world::suffixes_of(kMeshLibrarySuffix),
-        [](std::string_view text, std::string_view ) -> Result<MeshLibrary> {
+        [](std::string_view text, std::string_view /*path*/) -> Result<MeshLibrary> {
             auto doc = json::parse(text);
             if (!doc) {
                 return doc.error();
@@ -1097,12 +1098,12 @@ void install_gridmap(world::World& world, ModelLoader models, MeshLibraryLoader 
     cache->models = std::move(models);
     cache->libraries = std::move(libraries);
     world.ecs().ctx().emplace<std::shared_ptr<GridCache>>(cache);
-    world.add_reset([cache](world::World& ) {
+    world.add_reset([cache](world::World& /*world*/) {
         const std::scoped_lock lock(cache->mutex);
         cache->entries.clear();
     });
     world.add_memory_source("gridmap",
-                            [cache](const world::World& ) { return cache->memory(); });
+                            [cache](const world::World& /*world*/) { return cache->memory(); });
 }
 
 std::vector<GridBody> grid_bodies(const world::World& world) {

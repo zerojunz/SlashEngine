@@ -92,8 +92,8 @@ public:
 
     const ai::Capabilities& capabilities() const override { return capabilities_; }
 
-    slash::Result<ai::Response> complete(const ai::Request& request, const ai::StreamSink& ,
-                                         const ai::CancelFlag* ) override {
+    slash::Result<ai::Response> complete(const ai::Request& request, const ai::StreamSink& /*sink*/,
+                                         const ai::CancelFlag* /*cancel*/) override {
         requests.push_back(request);
         if (next_ >= replies_.size()) {
             return slash::make_error(slash::ErrorCode::PlatformFailure, "the script ran out");

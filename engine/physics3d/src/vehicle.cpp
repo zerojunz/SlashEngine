@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "space.hpp"
 
 #include <Jolt/Physics/Body/BodyInterface.h>
@@ -9,6 +10,9 @@
 #include <optional>
 #include <vector>
 
+// The raycast vehicle, ported from Bullet's: after each step every wheel of an awake vehicle
+// casts a ray down its suspension, and its spring, damper and tire friction push the vehicle's
+// body.
 namespace slash::physics3d::detail {
 
 namespace {
@@ -99,10 +103,10 @@ struct Ground {
 
 void Space::pre_step_vehicles(world::World& world, const world::Tree3D& tree, float seconds) {
     entt::registry& registry = world.ecs();
-    wheels_.erase_if([&](entt::entity entity, const Wheel& ) {
+    wheels_.erase_if([&](entt::entity entity, const Wheel& /*wheel*/) {
         return !registry.valid(entity) || !registry.all_of<Wheel3D, Transform3D>(entity);
     });
-    vehicles_.erase_if([&](entt::entity entity, const VehicleInputs& ) {
+    vehicles_.erase_if([&](entt::entity entity, const VehicleInputs& /*inputs*/) {
         return !registry.valid(entity) || !registry.all_of<WheeledBody3D>(entity);
     });
     for (auto& [entity, body] : bodies_) {

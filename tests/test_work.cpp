@@ -1515,7 +1515,7 @@ TEST_CASE("an attached editor mirrors a session's world and sends it the person'
         .effect = command::Effect::Compound,
         .params = open,
         .handler =
-            [](command::Session& session, const json::Value& ) {
+            [](command::Session& session, const json::Value& /*params*/) {
                 return session.call("entity.create", parse(R"({"id": "made"})"));
             },
     });

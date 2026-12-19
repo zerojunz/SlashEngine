@@ -386,6 +386,7 @@ jobs:
           .github/scripts/check-linux-game.sh build/empty-game/build/export/linux amd64
           test -f build/empty-game/build/export/linux/libhello.so
           test -f build/empty-game/build/export/linux/data/licenses/hello/LICENSE.txt
+          # And the engine's notices: its license, THIRD_PARTY.md and its dependencies'.
           test -f build/empty-game/build/export/linux/data/licenses/slashengine/LICENSE.txt
           test -f build/empty-game/build/export/linux/data/licenses/slashengine/THIRD_PARTY.md
           test -f build/empty-game/build/export/linux/data/licenses/slashengine/SDL3/LICENSE.txt
@@ -954,7 +955,6 @@ jobs:
       - name: Check licenses
         run: ctest --preset ci -R licenses
 
-      # Files clang-tidy passed before with the same preprocessed source, flags and configuration
       - name: Restore clang-tidy results
         uses: actions/cache/restore@v4
         with:
@@ -963,7 +963,6 @@ jobs:
           restore-keys: clang-tidy-
 
       - name: Run clang-tidy
-        # One clang-tidy per core: run one after another, the files take over an hour. An Unreal
         run: |
           touch build/clang-tidy-start
           find engine tools examples -name '*.cpp' -not -path '*/unreal/Source/*' \

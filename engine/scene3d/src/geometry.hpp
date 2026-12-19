@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #pragma once
 
 // Float vector math that the bakes follow bit for bit (vectors, planes, boxes, faces and a

@@ -8,7 +8,6 @@ namespace slash::history {
 
 struct WorldChange {
     std::string scene;
-    // Objects, not null. clang-tidy 18 takes json::Object{} for the default.
     // NOLINTBEGIN(readability-redundant-member-init)
     json::Value changed = json::Object{};
     json::Value added = json::Object{};

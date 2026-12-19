@@ -95,7 +95,7 @@ constexpr void for_each_field(Fn&& fn) {
     , ::slash::reflect::make_field<Type>(#member, &Type::member)
 
 #define SLASH_DETAIL_REFLECT(Type, is_component, ...)                                              \
-    [[maybe_unused]] constexpr auto slash_reflect(::slash::reflect::Tag<Type> ) {           \
+    [[maybe_unused]] constexpr auto slash_reflect(::slash::reflect::Tag<Type> /*tag*/) {           \
         return ::slash::reflect::make_type<Type>(                                                  \
             #Type, is_component SLASH_DETAIL_FOR_EACH(SLASH_DETAIL_FIELD, Type, __VA_ARGS__));     \
     }

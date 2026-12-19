@@ -317,16 +317,16 @@ TEST_CASE("upscalers are built in or added by name, and temporal ones are refuse
     CHECK_FALSE(slash::render::find_upscaler("dlss").has_value());
 
     struct Copy final : slash::render::Upscaler {
-        slash::Result<TextureId> input(RenderDevice& ,
-                                       const UpscaleSize& ) override {
+        slash::Result<TextureId> input(RenderDevice& /*device*/,
+                                       const UpscaleSize& /*size*/) override {
             return TextureId::None;
         }
-        slash::Result<slash::render::UpscaleDraw> upscale(RenderDevice& ,
-                                                          const UpscaleSize& ,
-                                                          const Scaling& ) override {
+        slash::Result<slash::render::UpscaleDraw> upscale(RenderDevice& /*device*/,
+                                                          const UpscaleSize& /*size*/,
+                                                          const Scaling& /*scaling*/) override {
             return slash::render::UpscaleDraw{};
         }
-        void release(RenderDevice& ) override {}
+        void release(RenderDevice& /*device*/) override {}
     };
     const auto make = [] {
         return std::unique_ptr<slash::render::Upscaler>(std::make_unique<Copy>());

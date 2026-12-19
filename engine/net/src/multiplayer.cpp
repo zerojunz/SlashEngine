@@ -1,3 +1,7 @@
+// The multiplayer, cache, RPC and replication interfaces. Entities are named by their IDs; an
+// RPC's arguments, a spawn's argument and state and a sync's properties are JSON, sent as compact
+// JSON text.
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/net/multiplayer.hpp"
 
 #include "properties.hpp"
@@ -2596,7 +2600,7 @@ void install(world::World& world) {
                                    .emplace<Handle>(Handle{std::make_unique<Multiplayer>(world)})
                                    .multiplayer.get();
     world.add_memory_source(
-        "multiplayer", [owned](const world::World& ) { return owned->state_->memory(); });
+        "multiplayer", [owned](const world::World& /*world*/) { return owned->state_->memory(); });
     world.add_system(
         "multiplayer",
         [](world::World& w, double tick_seconds) { multiplayer(w).poll(tick_seconds); },
@@ -2612,7 +2616,7 @@ void install(world::World& world) {
                              "control, interpolated.",
                       .priority = 1220});
     world.add_system("multiplayer_visibility",
-                     [](world::World& w, double ) {
+                     [](world::World& w, double /*tick_seconds*/) {
                          multiplayer(w).state_->update_filtered_visibility("physics");
                      },
                      {.doc = "Checks the visibility filters of synchronizers whose "

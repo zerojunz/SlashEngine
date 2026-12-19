@@ -1,8 +1,8 @@
 # Contributing to SlashEngine
 
-[AGENTS.md](AGENTS.md) holds the project's single standing rule: only comments containing a URL
-link (`http://` or `https://`) are allowed (excluding legal/license notices, shebangs, and tool
-directives).
+[AGENTS.md](AGENTS.md) holds the project's single standing rule: only comments containing a full
+URL link (`http://<host>...` or `https://<host>...`) are allowed (excluding legal/license notices,
+shebangs, `/*param*/` parameter-name comments, and tool directives).
 
 ## Build and test
 

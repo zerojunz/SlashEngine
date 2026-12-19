@@ -60,7 +60,7 @@ void write_fonts() {
     write_font("fonts/japanese.ttf", text::box_font(U"みら未来", "Japanese Boxes"));
 }
 
-void profile(world::World& w, double ) {
+void profile(world::World& w, double /*tick_seconds*/) {
     auto* state = w.ecs().try_get<game::Profile>(w.find("form"));
     if (state == nullptr) {
         return;

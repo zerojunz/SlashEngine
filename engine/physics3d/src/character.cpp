@@ -1,3 +1,5 @@
+// Character movement: move_and_slide, on Space::test_motion.
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "space.hpp"
 

@@ -776,7 +776,7 @@ TEST_CASE("SurfaceTool builds surfaces") {
 
 TEST_CASE("gameplay code makes textures and meshes that draw") {
     int warnings = 0;
-    slash::log::set_sink([&warnings](slash::log::Level level, std::string_view ) {
+    slash::log::set_sink([&warnings](slash::log::Level level, std::string_view /*line*/) {
         warnings += level == slash::log::Level::Warn ? 1 : 0;
     });
     struct ResetSink {

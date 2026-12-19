@@ -91,7 +91,7 @@ Reply subtitles_check(Session& session, const json::Value& params) {
     return Reply::success(std::move(out));
 }
 
-Reply subtitles_get(Session& session, const json::Value& ) {
+Reply subtitles_get(Session& session, const json::Value& /*params*/) {
     json::Array lines;
     for (const audio::ShownSubtitle& shown : audio::shown_subtitles(session.world())) {
         json::Value item = cue_json(shown.line);

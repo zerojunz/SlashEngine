@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #pragma once
 
 #include "slash/core/assert.hpp"
@@ -75,7 +76,7 @@ public:
         }
     }
     void erase(entt::entity entity) {
-        erase_if([entity](entt::entity other, const T& ) { return other == entity; });
+        erase_if([entity](entt::entity other, const T& /*value*/) { return other == entity; });
     }
     void clear() {
         entries_.clear();

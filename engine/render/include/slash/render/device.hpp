@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #pragma once
 
 #include "slash/core/result.hpp"
@@ -456,17 +457,17 @@ public:
 
     [[nodiscard]] virtual bool gpu_skinning() const { return false; }
     [[nodiscard]] virtual bool gpu_culling() const { return false; }
-    [[nodiscard]] virtual Result<SkinId> create_skin(const SkinDesc& ) {
+    [[nodiscard]] virtual Result<SkinId> create_skin(const SkinDesc& /*desc*/) {
         return Error{ErrorCode::NotFound, "this device skins on the CPU"};
     }
-    [[nodiscard]] virtual Result<void> skin_mesh(MeshId , SkinId ,
-                                                 std::span<const SkinJoint> ,
-                                                 std::span<const float> ,
-                                                 std::array<float, 3> ,
-                                                 std::array<float, 3> ) {
+    [[nodiscard]] virtual Result<void> skin_mesh(MeshId /*mesh*/, SkinId /*skin*/,
+                                                 std::span<const SkinJoint> /*joints*/,
+                                                 std::span<const float> /*shape_weights*/,
+                                                 std::array<float, 3> /*low*/,
+                                                 std::array<float, 3> /*high*/) {
         return Error{ErrorCode::NotFound, "this device skins on the CPU"};
     }
-    virtual void destroy_skin(SkinId ) {}
+    virtual void destroy_skin(SkinId /*skin*/) {}
 
     [[nodiscard]] virtual bool gpu_texture_graphs() const { return false; }
     [[nodiscard]] virtual Result<std::vector<GraphTexels>>
@@ -500,21 +501,21 @@ public:
     [[nodiscard]] virtual Stats stats() const = 0;
 
     [[nodiscard]] virtual std::vector<PipelineKey> pipelines() const { return {}; }
-    virtual Result<WarmUp> warm_up(std::span<const PipelineKey> ) { return WarmUp{}; }
+    virtual Result<WarmUp> warm_up(std::span<const PipelineKey> /*keys*/) { return WarmUp{}; }
 
     [[nodiscard]] virtual MetalFxSupport metalfx() const { return {}; }
-    [[nodiscard]] virtual std::uint32_t path_samples(TextureId ) const { return 0; }
+    [[nodiscard]] virtual std::uint32_t path_samples(TextureId /*target*/) const { return 0; }
     [[nodiscard]] virtual bool ray_tracing() const { return false; }
-    virtual Result<LightmapTraced> trace_lightmap(const LightmapTrace& ) {
+    virtual Result<LightmapTraced> trace_lightmap(const LightmapTrace& /*trace*/) {
         return Error{ErrorCode::NotFound, "this device doesn't trace rays"};
     }
-    [[nodiscard]] virtual Result<void> metalfx_spatial(TextureId , TextureId ) {
+    [[nodiscard]] virtual Result<void> metalfx_spatial(TextureId /*source*/, TextureId /*target*/) {
         return make_error(ErrorCode::InvalidArgument,
                           "this device has no MetalFX scaler: only the GPU device on Metal does, "
                           "on macOS 13 and iOS 16 or later");
     }
 
-    [[nodiscard]] virtual Result<void> generate_frame(TextureId , TextureId ) {
+    [[nodiscard]] virtual Result<void> generate_frame(TextureId /*target*/, TextureId /*into*/) {
         return make_error(ErrorCode::InvalidArgument,
                           "this device doesn't generate frames: the software, GPU and WebGPU "
                           "devices do");
@@ -536,7 +537,7 @@ public:
     }
 
     [[nodiscard]] virtual NativeDevice native_device() const { return {}; }
-    virtual Result<void> copy_to_native(TextureId , const NativeTexture& ) {
+    virtual Result<void> copy_to_native(TextureId /*source*/, const NativeTexture& /*target*/) {
         return make_error(ErrorCode::InvalidArgument,
                           "this device can't copy into native images: only the GPU device on "
                           "Vulkan and Direct3D 12 and the OpenGL devices can");
@@ -550,8 +551,8 @@ public:
     }
 
 protected:
-    virtual void set_mesh_bounds(MeshId , std::array<float, 3> ,
-                                 std::array<float, 3> ) {}
+    virtual void set_mesh_bounds(MeshId /*mesh*/, std::array<float, 3> /*low*/,
+                                 std::array<float, 3> /*high*/) {}
 
 private:
     detail::ParticleStore3D particles_3d_;

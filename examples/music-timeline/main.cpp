@@ -45,7 +45,7 @@ namespace world = slash::world;
 
 constexpr int kRate = 44100;
 
-void fight(world::World& w, double ) {
+void fight(world::World& w, double /*tick_seconds*/) {
     for (const entt::entity entity : w.ecs().view<game::Arena>()) {
         auto& arena = w.ecs().get<game::Arena>(entity);
         ++arena.ticks;
@@ -67,7 +67,7 @@ void fight(world::World& w, double ) {
     }
 }
 
-void direct_music(world::World& w, double ) {
+void direct_music(world::World& w, double /*tick_seconds*/) {
     const entt::entity music = w.find("music");
     auto* player = music != entt::null ? w.ecs().try_get<world::SoundPlayer>(music) : nullptr;
     for (const entt::entity entity : w.ecs().view<game::Arena>()) {

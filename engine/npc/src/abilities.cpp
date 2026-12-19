@@ -1177,7 +1177,7 @@ Result<std::shared_ptr<const AbilitySet>> load_ability_set(world::World& world,
 void install_abilities(world::World& world, asset::Assets& assets) {
     assets.add_type<AbilitySet>(
         "abilities", {std::string(kAbilitiesSuffix)},
-        [](std::string_view text, std::string_view ) -> Result<AbilitySet> {
+        [](std::string_view text, std::string_view /*path*/) -> Result<AbilitySet> {
             auto doc = json::parse(text);
             if (!doc) {
                 return doc.error();

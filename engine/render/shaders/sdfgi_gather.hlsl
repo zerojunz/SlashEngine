@@ -1,3 +1,8 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Each pixel's SDFGI light, for the GI buffers: one triangle over the screen texture's layers 5
+// (ambient light and how much it covers) and 6 (reflections and how much), from the prepass's depth
+// and normals and the cascades sdfgi.hlsl keeps. run_sdfgi in src/sdfgi.cpp is its CPU twin; keep
+// them in step.
 
 float4 vs_main(uint id : SV_VertexID) : SV_Position {
     float2 corner = float2((float)((id << 1u) & 2u), (float)(id & 2u));

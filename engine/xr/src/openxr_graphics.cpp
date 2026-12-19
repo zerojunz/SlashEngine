@@ -1,3 +1,7 @@
+// The graphics extensions OpenXR sessions draw with (Vulkan, D3D12 and OpenGL): each function
+// names the reference function it follows.
+// Metal's follows the extension's specification in the same shape.
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "openxr_graphics.hpp"
 
 #include <vulkan/vulkan_core.h>
@@ -156,7 +160,7 @@ public:
     }
 
     Result<const void*> binding(const render::NativeDevice& device,
-                                const std::set<std::string, std::less<>>& ) override {
+                                const std::set<std::string, std::less<>>& /*enabled*/) override {
         binding_ = made<XrGraphicsBindingVulkan2KHR>(XR_TYPE_GRAPHICS_BINDING_VULKAN2_KHR);
         binding_.instance = static_cast<VkInstance>(device.instance);
         binding_.physicalDevice = static_cast<VkPhysicalDevice>(device.physical_device);
@@ -219,7 +223,7 @@ public:
     }
 
     Result<const void*> binding(const render::NativeDevice& device,
-                                const std::set<std::string, std::less<>>& ) override {
+                                const std::set<std::string, std::less<>>& /*enabled*/) override {
         binding_ = made<XrGraphicsBindingD3D12KHR>(XR_TYPE_GRAPHICS_BINDING_D3D12_KHR);
         binding_.device = static_cast<ID3D12Device*>(device.device);
         binding_.queue = static_cast<ID3D12CommandQueue*>(device.queue);
@@ -258,7 +262,7 @@ public:
     [[nodiscard]] std::string_view driver() const override { return "opengl"; }
 
     Result<void> prepare(XrInstance instance, XrSystemId system,
-                         render::XrDeviceHooks& ) override {
+                         render::XrDeviceHooks& /*hooks*/) override {
         const auto requirements = instance_call<PFN_xrGetOpenGLGraphicsRequirementsKHR>(
             instance, "xrGetOpenGLGraphicsRequirementsKHR");
         if (requirements == nullptr) {
@@ -351,7 +355,7 @@ public:
     [[nodiscard]] std::string_view driver() const override { return "opengl_es"; }
 
     Result<void> prepare(XrInstance instance, XrSystemId system,
-                         render::XrDeviceHooks& ) override {
+                         render::XrDeviceHooks& /*hooks*/) override {
         const auto requirements = instance_call<PFN_xrGetOpenGLESGraphicsRequirementsKHR>(
             instance, "xrGetOpenGLESGraphicsRequirementsKHR");
         if (requirements == nullptr) {
@@ -371,7 +375,7 @@ public:
     }
 
     Result<const void*> binding(const render::NativeDevice& device,
-                                const std::set<std::string, std::less<>>& ) override {
+                                const std::set<std::string, std::less<>>& /*enabled*/) override {
         if (device.gl != render::NativeDevice::GlSystem::Egl) {
             return make_error(ErrorCode::PlatformFailure,
                               "OpenXR: the OpenGL ES context isn't EGL's");
@@ -429,7 +433,7 @@ public:
     }
 
     Result<const void*> binding(const render::NativeDevice& device,
-                                const std::set<std::string, std::less<>>& ) override {
+                                const std::set<std::string, std::less<>>& /*enabled*/) override {
         binding_ = made<XrGraphicsBindingMetalKHR>(XR_TYPE_GRAPHICS_BINDING_METAL_KHR);
         binding_.commandQueue = device.queue;
         return static_cast<const void*>(&binding_);

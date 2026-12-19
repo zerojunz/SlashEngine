@@ -536,7 +536,7 @@ asset::Assets* detail::assets_of(const world::World& world) {
 
 void add_asset_types(asset::Assets& assets) {
     assets.add_type<Quest>("quest", {std::string(kQuestSuffix)},
-                           [](std::string_view text, std::string_view ) -> Result<Quest> {
+                           [](std::string_view text, std::string_view /*path*/) -> Result<Quest> {
                                auto doc = json::parse(text);
                                if (!doc) {
                                    return doc.error();
@@ -545,7 +545,7 @@ void add_asset_types(asset::Assets& assets) {
                            });
     assets.add_type<Dialogue>(
         "dialogue", {std::string(kDialogueSuffix)},
-        [](std::string_view text, std::string_view ) -> Result<Dialogue> {
+        [](std::string_view text, std::string_view /*path*/) -> Result<Dialogue> {
             auto doc = json::parse(text);
             if (!doc) {
                 return doc.error();
@@ -554,7 +554,7 @@ void add_asset_types(asset::Assets& assets) {
         });
     assets.add_type<Brain>(
         "npc_brain", {std::string(kBrainSuffix)},
-        [&assets](std::string_view text, std::string_view ) -> Result<Brain> {
+        [&assets](std::string_view text, std::string_view /*path*/) -> Result<Brain> {
             auto doc = json::parse(text);
             if (!doc) {
                 return doc.error();
@@ -646,7 +646,7 @@ void install(world::World& world, asset::Assets& assets, const Settings& setting
     state->assets = &assets;
     state->settings = settings;
     world.ecs().ctx().emplace<std::shared_ptr<State>>(state);
-    world.add_reset([state](world::World& ) { state->warned.clear(); });
+    world.add_reset([state](world::World& /*world*/) { state->warned.clear(); });
     add_fauna(world);
     install_abilities(world, assets);
     install_perception(world);
@@ -658,7 +658,7 @@ void install(world::World& world, asset::Assets& assets, const Settings& setting
          .priority = 965});
     world.add_system(
         "quests",
-        [](world::World& w, double ) {
+        [](world::World& w, double /*tick_seconds*/) {
             std::vector<entt::entity> logs;
             for (const entt::entity entity : w.ecs().view<world::QuestLog>()) {
                 logs.push_back(entity);

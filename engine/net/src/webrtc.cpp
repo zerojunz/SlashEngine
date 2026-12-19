@@ -364,7 +364,7 @@ int WebRtcMultiplayerPeer::packet_channel() const {
     return state_->packets.empty() ? 0 : state_->packets.front().channel;
 }
 
-void WebRtcMultiplayerPeer::disconnect_peer(int peer, bool ) {
+void WebRtcMultiplayerPeer::disconnect_peer(int peer, bool /*force*/) {
     remove_peer(peer);
 }
 

@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "slash/xr/xr.hpp"
 
@@ -474,7 +475,7 @@ void install(world::World& world, const Settings& settings) {
         }
         raw->data.signals.clear();
     });
-    world.add_memory_source("xr", [raw](const world::World& ) {
+    world.add_memory_source("xr", [raw](const world::World& /*world*/) {
         world::MemoryPart part{"xr", 0, {}, {}};
         std::uint64_t poses = 0;
         for (const auto& [name, tracker] : raw->data.trackers) {
@@ -490,7 +491,7 @@ void install(world::World& world, const Settings& settings) {
         return part;
     });
     world.add_system(
-        "xr", [raw](world::World& w, double ) { raw->run(w); },
+        "xr", [raw](world::World& w, double /*tick_seconds*/) { raw->run(w); },
         {.doc = "Has each XR interface update its trackers and places the XR nodes by their "
                 "poses.",
          .priority = -850});

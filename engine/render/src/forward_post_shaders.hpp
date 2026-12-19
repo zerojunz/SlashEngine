@@ -10577,7 +10577,17 @@ fn fs_main(@builtin(position) position : vec4<f32>) -> @location(0u) vec4<f32> {
 )wgsl"};
 
 inline constexpr const char* kForwardPostHlsl[] = {
-R"hlsl(
+R"hlsl(// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Post-processing for a frame's 3D world in the clustered renderer (a gaussian glow, a luminance
+// reduction and the tonemapper): the sky and meshes draw linear into a texture of half floats; with
+// auto exposure, the luminance passes average its brightness down to one texel; glow's passes blur
+// its bright parts into up to seven textures, the first half the target's size and each next one
+// half the last; and the tonemap pass exposes the colors, blends the glow in, tonemaps, adjusts and
+// corrects them as it draws over the frame's target. Every pass draws one triangle over its whole
+// target. Depth of field (bokeh_dof.glsl) comes first, as the world's texture is drawn: each
+// pixel's blur size from the depth buffer, the blur and a composite that blends it in. Keep it in
+// step with src/forward_post.cpp, its CPU twin.
+
 float4 vs_main(uint id : SV_VertexID) : SV_Position {
     float2 corner = float2((float)((id << 1u) & 2u), (float)(id & 2u));
     return float4(corner * 2.0 - 1.0, 0.0, 1.0);
@@ -10890,7 +10900,8 @@ float4 glow_pass(int2 pixel, bool first) {
 float3 tonemap_reinhard(float3 color) {
     float white_squared = tonemapper.x;
     float3 white_squared_color = white_squared * color;
-    return (white_squared_color + color * color) / (white_squared_color + white_squared);
+)hlsl",
+R"hlsl(    return (white_squared_color + color * color) / (white_squared_color + white_squared);
 }
 
 float3 tonemap_filmic(float3 color) {
@@ -10916,8 +10927,7 @@ float3 tonemap_aces(float3 color) {
     const float D = 0.432951;
     const float E = 0.238081;
     const float3x3 rgb_to_rrt = float3x3(
-)hlsl",
-R"hlsl(        float3(0.59719 * bias, 0.35458 * bias, 0.04823 * bias),
+        float3(0.59719 * bias, 0.35458 * bias, 0.04823 * bias),
         float3(0.07600 * bias, 0.90834 * bias, 0.01566 * bias),
         float3(0.02840 * bias, 0.13383 * bias, 0.83777 * bias));
     const float3x3 odt_to_rgb = float3x3(float3(1.60475, -0.53108, -0.07367),
@@ -11223,7 +11233,8 @@ float2 blur_motion(int2 pixel) {
         return float2(0.0, 0.0);
     }
     float px = previous.x / previous.w;
-    float py = previous.y / previous.w;
+)hlsl",
+R"hlsl(    float py = previous.y / previous.w;
     return float2((0.5 + px * 0.5) - uv.x, (0.5 - py * 0.5) - uv.y);
 }
 
@@ -11248,8 +11259,7 @@ static const float2 kBlurDirections[8] = {
 
 float4 motion_blur_pass(int2 pixel) {
     float4 here = source.Load(int3(pixel, 0));
-)hlsl",
-R"hlsl(    int2 most = (int2)target.xy - 1;
+    int2 most = (int2)target.xy - 1;
     float2 moved = float2(0.0, 0.0);
     float longest = -1.0;
     float depth = motion.w == 0.0 ? blur_depth(pixel) : 0.0;

@@ -208,7 +208,7 @@ TEST_CASE("a warning or an error logged while a test runs fails it") {
             .effect = command::Effect::Read,
             .params = parse(R"({"type": "object"})"),
             .handler =
-                [](command::Session& , const json::Value& ) {
+                [](command::Session& /*session*/, const json::Value& /*params*/) {
                     slash::log::error("the crate fell out of the world", {{"id", "crate"}});
                     return command::Reply::success(json::Object{});
                 },
@@ -225,7 +225,7 @@ TEST_CASE("a warning or an error logged while a test runs fails it") {
 
     std::vector<std::string> lines;
     slash::log::set_sink(
-        [&](slash::log::Level , std::string_view line) { lines.emplace_back(line); });
+        [&](slash::log::Level /*level*/, std::string_view line) { lines.emplace_back(line); });
     const json::Value result = project.run(R"({"paths": ["tests"]})");
     slash::log::write(slash::log::Level::Warn, "after the tests");
     slash::log::reset_sink();

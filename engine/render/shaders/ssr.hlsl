@@ -1,3 +1,11 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Screen-space reflections for a frame's 3D world, in the clustered renderer: a pyramid of the
+// prepass's nearest depths (Hi-Z), a ray from each pixel stepped across it to where it hits the
+// frame before, a pyramid of the reflections blurred for rough surfaces, and the reflections at the
+// frame's size for the meshes' color pass. The passes draw one triangle over their target; they
+// load texels and filter in code, so every device draws the same values. ssr_trace.hlsl defines
+// SSR_TRACE for the trace, which draws its reflection and mip level into two targets. Keep it in
+// step with src/ssr.cpp, its CPU twin.
 
 float4 vs_main(uint id : SV_VertexID) : SV_Position {
     float2 corner = float2((float)((id << 1u) & 2u), (float)(id & 2u));

@@ -845,7 +845,7 @@ public:
 
     [[nodiscard]] slash::Result<slash::ai::Response>
     complete(const slash::ai::Request& request, const slash::ai::StreamSink& sink = nullptr,
-             const slash::ai::CancelFlag*  = nullptr) override {
+             const slash::ai::CancelFlag* /*cancel*/ = nullptr) override {
         while (gated.load()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
@@ -1989,7 +1989,7 @@ TEST_CASE("the History tab asks for the log only when the history changes") {
     int statuses = 0;
     int logs = 0;
     editing.session->set_call_listener(
-        [&](std::string_view name, const json::Value& , std::uint64_t ) {
+        [&](std::string_view name, const json::Value& /*params*/, std::uint64_t /*tick*/) {
             statuses += name == "history.status" ? 1 : 0;
             logs += name == "history.log" ? 1 : 0;
         });
@@ -2060,7 +2060,7 @@ TEST_CASE("a burst of the editor's edits asks the History tab for little") {
     int statuses = 0;
     int logs = 0;
     editing.session->set_call_listener(
-        [&](std::string_view name, const json::Value& , std::uint64_t ) {
+        [&](std::string_view name, const json::Value& /*params*/, std::uint64_t /*tick*/) {
             statuses += name == "history.status" ? 1 : 0;
             logs += name == "history.log" ? 1 : 0;
         });
@@ -2139,7 +2139,7 @@ TEST_CASE("the History tab says when history is off") {
 
     int asked = 0;
     editing.session->set_call_listener(
-        [&](std::string_view name, const json::Value& , std::uint64_t ) {
+        [&](std::string_view name, const json::Value& /*params*/, std::uint64_t /*tick*/) {
             asked += name.starts_with("history.") ? 1 : 0;
         });
     const auto red = [&] {
@@ -2671,7 +2671,7 @@ TEST_CASE("Snapshot keeps a labelled snapshot and shows it with its picture") {
 
     int snapshots = 0;
     editing.session->set_call_listener(
-        [&](std::string_view name, const json::Value& , std::uint64_t ) {
+        [&](std::string_view name, const json::Value& /*params*/, std::uint64_t /*tick*/) {
             snapshots += name == "history.snapshot" ? 1 : 0;
         });
     CHECK(editing.click(editing.center_of("history_snapshot")));
@@ -2882,7 +2882,7 @@ TEST_CASE("the Snapshots list shows files-only snapshots, dropped worlds and los
 
     int frames = 0;
     editing.session->set_call_listener(
-        [&](std::string_view name, const json::Value& params, std::uint64_t ) {
+        [&](std::string_view name, const json::Value& params, std::uint64_t /*tick*/) {
             if (name == "history.show" && params.find("frame") != nullptr) {
                 ++frames;
             }
@@ -2959,7 +2959,7 @@ TEST_CASE("the History tab fetches each snapshot's picture once") {
     int statuses = 0;
     int diffs = 0;
     editing.session->set_call_listener(
-        [&](std::string_view name, const json::Value& params, std::uint64_t ) {
+        [&](std::string_view name, const json::Value& params, std::uint64_t /*tick*/) {
             if (name == "history.show" && params.find("frame") != nullptr) {
                 ++frames;
             }

@@ -373,6 +373,6 @@ kernel void main0(constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0
 
 inline constexpr int kRayShadowsMslIds[][2] = {{0, -1}, {1, 2}, {3, 4}, {5, -1}, {6, -1}, {7, -1}, {8, -1}, {9, -1}};
 
-inline constexpr std::uint64_t kRayShadowsMslFrom = 0xc7b40e971d4c34b2ULL;
+inline constexpr std::uint64_t kRayShadowsMslFrom = 0xc32f97927d9b64ffULL;
 
 }

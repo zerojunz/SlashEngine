@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #pragma once
 
@@ -202,17 +203,17 @@ public:
     Playback(Playback&&) = delete;
     Playback& operator=(Playback&&) = delete;
 
-    virtual void attach(Server& ) {}
+    virtual void attach(Server& /*server*/) {}
     virtual void start(double from_seconds) = 0;
     virtual void stop() = 0;
     [[nodiscard]] virtual bool is_playing() const = 0;
     [[nodiscard]] virtual double position() const = 0;
     [[nodiscard]] virtual int loop_count() const { return 0; }
     virtual int mix(Frame* buffer, float rate_scale, int frames) = 0;
-    virtual void set_parameter(std::string_view , const json::Value& ) {}
-    [[nodiscard]] virtual json::Value parameter(std::string_view ) const { return {}; }
+    virtual void set_parameter(std::string_view /*name*/, const json::Value& /*value*/) {}
+    [[nodiscard]] virtual json::Value parameter(std::string_view /*name*/) const { return {}; }
     [[nodiscard]] virtual std::string_view clip() const { return {}; }
-    virtual void take_clip_changes(std::vector<ClipChange>& ) {}
+    virtual void take_clip_changes(std::vector<ClipChange>& /*changes*/) {}
     [[nodiscard]] virtual GeneratorPlayback* generator() { return nullptr; }
     [[nodiscard]] virtual const GeneratorPlayback* generator() const { return nullptr; }
     [[nodiscard]] virtual PolyphonicPlayback* polyphonic() { return nullptr; }

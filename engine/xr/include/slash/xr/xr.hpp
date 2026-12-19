@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #pragma once
 
@@ -117,7 +118,7 @@ public:
     [[nodiscard]] virtual bool is_initialized() const = 0;
     virtual Result<void> initialize(world::World& world) = 0;
     virtual void uninitialize(world::World& world) = 0;
-    virtual void reset(world::World& ) {}
+    virtual void reset(world::World& /*world*/) {}
     [[nodiscard]] virtual TrackingStatus tracking_status() const { return TrackingStatus::Unknown; }
     virtual void process(world::World& world) = 0;
     [[nodiscard]] virtual world::Affine3D camera_transform(const world::World& world) const = 0;
@@ -129,15 +130,15 @@ public:
         (void)view;
         return cam_transform * camera_transform(world);
     }
-    [[nodiscard]] virtual Fov fov_for_view(std::uint32_t ) const { return {}; }
+    [[nodiscard]] virtual Fov fov_for_view(std::uint32_t /*view*/) const { return {}; }
     [[nodiscard]] virtual PlayArea play_area_mode() const { return PlayArea::Unknown; }
     [[nodiscard]] virtual bool supports_play_area_mode(PlayArea mode) const {
         return mode == PlayArea::Unknown;
     }
-    virtual bool set_play_area_mode(world::World& , PlayArea mode) {
+    virtual bool set_play_area_mode(world::World& /*world*/, PlayArea mode) {
         return mode == PlayArea::Unknown;
     }
-    [[nodiscard]] virtual std::vector<Vec3> play_area(const world::World& ) const {
+    [[nodiscard]] virtual std::vector<Vec3> play_area(const world::World& /*world*/) const {
         return {};
     }
     [[nodiscard]] virtual std::vector<BlendMode> supported_environment_blend_modes() const {
@@ -145,9 +146,9 @@ public:
     }
     [[nodiscard]] virtual BlendMode environment_blend_mode() const { return BlendMode::Opaque; }
     virtual bool set_environment_blend_mode(BlendMode mode) { return mode == BlendMode::Opaque; }
-    virtual void trigger_haptic_pulse(world::World& , std::string_view ,
-                                      std::string_view , double ,
-                                      double , double , double ) {
+    virtual void trigger_haptic_pulse(world::World& /*world*/, std::string_view /*action_name*/,
+                                      std::string_view /*tracker_name*/, double /*frequency*/,
+                                      double /*amplitude*/, double /*duration*/, double /*delay*/) {
     }
 };
 

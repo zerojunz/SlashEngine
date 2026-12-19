@@ -52,10 +52,10 @@ json::Value parse(std::string_view text) {
 
 asset::FileSource no_files() {
     return {
-        .read = [](std::string_view ) -> slash::Result<std::string> {
+        .read = [](std::string_view /*path*/) -> slash::Result<std::string> {
             return slash::make_error(slash::ErrorCode::NotFound, "no such file");
         },
-        .stamp = [](std::string_view ) -> std::optional<asset::FileStamp> {
+        .stamp = [](std::string_view /*path*/) -> std::optional<asset::FileStamp> {
             return std::nullopt;
         },
     };

@@ -163,8 +163,8 @@ std::set<NativeConnection*>& sctp_connections() {
     return connections;
 }
 
-int sctp_output(void* address, void* buffer, std::size_t length, std::uint8_t ,
-                std::uint8_t );
+int sctp_output(void* address, void* buffer, std::size_t length, std::uint8_t /*tos*/,
+                std::uint8_t /*set_df*/);
 
 void start_sctp() {
     static const bool started = [] {
@@ -324,7 +324,7 @@ public:
         return {};
     }
 
-    Result<void> set_local_description(std::string_view type, std::string_view ) override {
+    Result<void> set_local_description(std::string_view type, std::string_view /*sdp*/) override {
         if (auto started = ensure_initialized(); !started) {
             return started.error();
         }
@@ -420,7 +420,7 @@ public:
         return {};
     }
 
-    Result<void> add_ice_candidate(std::string_view , int ,
+    Result<void> add_ice_candidate(std::string_view /*media*/, int /*index*/,
                                    std::string_view name) override {
         if (auto started = ensure_initialized(); !started) {
             return started.error();
@@ -1677,8 +1677,8 @@ private:
     std::deque<std::shared_ptr<WebRtcDataChannel>> pending_channels_;
 };
 
-int sctp_output(void* address, void* buffer, std::size_t length, std::uint8_t ,
-                std::uint8_t ) {
+int sctp_output(void* address, void* buffer, std::size_t length, std::uint8_t /*tos*/,
+                std::uint8_t /*set_df*/) {
     const std::lock_guard lock(sctp_mutex());
     auto* connection = static_cast<NativeConnection*>(address);
     if (!sctp_connections().contains(connection)) {
@@ -1704,25 +1704,25 @@ namespace {
 
 class NoConnection final : public WebRtcPeerConnection::Impl {
 public:
-    Result<void> initialize(const WebRtcConfiguration& ) override {
+    Result<void> initialize(const WebRtcConfiguration& /*configuration*/) override {
         return unsupported();
     }
     Result<std::shared_ptr<WebRtcDataChannel>>
-    create_data_channel(std::string_view ,
-                        const DataChannelOptions& ) override {
+    create_data_channel(std::string_view /*label*/,
+                        const DataChannelOptions& /*options*/) override {
         return unsupported().error();
     }
     Result<void> create_offer() override { return unsupported(); }
-    Result<void> set_local_description(std::string_view ,
-                                       std::string_view ) override {
+    Result<void> set_local_description(std::string_view /*type*/,
+                                       std::string_view /*sdp*/) override {
         return unsupported();
     }
-    Result<void> set_remote_description(std::string_view ,
-                                        std::string_view ) override {
+    Result<void> set_remote_description(std::string_view /*type*/,
+                                        std::string_view /*sdp*/) override {
         return unsupported();
     }
-    Result<void> add_ice_candidate(std::string_view , int ,
-                                   std::string_view ) override {
+    Result<void> add_ice_candidate(std::string_view /*media*/, int /*index*/,
+                                   std::string_view /*name*/) override {
         return unsupported();
     }
     void poll() override {}

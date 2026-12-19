@@ -1,4 +1,3 @@
-// read every source, such as clang-tidy, from compiling it elsewhere.
 #ifdef __EMSCRIPTEN__
 
 #include "slash/accessibility/web.hpp"
@@ -233,7 +232,7 @@ bool available() {
     return false;
 }
 
-std::unique_ptr<Backend> Backend::attach(SDL_Window* , std::string name) {
+std::unique_ptr<Backend> Backend::attach(SDL_Window* /*window*/, std::string name) {
     if (slash_a11y_start() == 0) {
         return nullptr;
     }

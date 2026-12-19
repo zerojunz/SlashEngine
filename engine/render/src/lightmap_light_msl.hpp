@@ -1414,6 +1414,6 @@ kernel void main0(constant spvDescriptorSetBuffer0& spvDescriptorSe)msl"
 
 inline constexpr int kLightmapLightMslIds[][2] = {{0, -1}, {1, -1}, {2, -1}, {3, -1}, {4, -1}, {5, -1}, {6, -1}, {7, -1}, {8, -1}, {9, -1}, {10, -1}, {11, -1}, {12, -1}, {13, -1}, {14, -1}};
 
-inline constexpr std::uint64_t kLightmapLightMslFrom = 0xf7059d858aa9911bULL;
+inline constexpr std::uint64_t kLightmapLightMslFrom = 0xe11aa7bf35619c2eULL;
 
 }

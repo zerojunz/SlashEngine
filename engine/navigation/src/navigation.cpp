@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/navigation/navigation.hpp"
 
 #include "core.hpp"
@@ -1588,9 +1589,9 @@ void install(world::World& world, asset::Assets& assets, const Settings& setting
     }
     auto state = std::make_shared<State>(assets, settings);
     world.ecs().ctx().emplace<std::shared_ptr<State>>(state);
-    world.add_reset([state](world::World& ) { state->reset(); });
+    world.add_reset([state](world::World& /*world*/) { state->reset(); });
     world.add_memory_source("navigation",
-                            [state](const world::World& ) { return memory_of(*state); });
+                            [state](const world::World& /*world*/) { return memory_of(*state); });
     world.add_system(
         "navigation",
         [state](world::World& w, double tick_seconds) { step(w, *state, tick_seconds); },

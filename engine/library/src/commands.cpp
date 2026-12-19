@@ -778,7 +778,7 @@ std::optional<std::vector<std::string>> style_problems(Session& session, const s
     if (is_model_file(path)) {
         storyboard::check_models(
             entries, {path},
-            [&](std::string_view ) -> std::optional<storyboard::ModelFacts> {
+            [&](std::string_view /*path*/) -> std::optional<storyboard::ModelFacts> {
                 covered = true;
                 auto model = scene3d::load_model(data, path, project_reader(session));
                 if (!model) {
@@ -790,7 +790,7 @@ std::optional<std::vector<std::string>> style_problems(Session& session, const s
     } else {
         storyboard::check_textures(
             entries, {path},
-            [&](std::string_view ) -> std::optional<storyboard::Texture> {
+            [&](std::string_view /*path*/) -> std::optional<storyboard::Texture> {
                 covered = true;
                 auto image = render::decode_image(data);
                 if (!image) {
@@ -3224,7 +3224,7 @@ const Feedback* last_judged(const Record& record) {
     return nullptr;
 }
 
-Reply asset_style(Session& session, const json::Value& ) {
+Reply asset_style(Session& session, const json::Value& /*params*/) {
     auto assets = project_assets(session);
     if (!assets) {
         return Reply::failure(assets.error());
@@ -3448,7 +3448,7 @@ Reply asset_review(Session& session, const json::Value& params) {
         std::vector<storyboard::FileError> found;
         storyboard::check_models(
             entries, {path},
-            [&](std::string_view ) -> std::optional<storyboard::ModelFacts> {
+            [&](std::string_view /*path*/) -> std::optional<storyboard::ModelFacts> {
                 storyboard::ModelFacts facts = model_facts(reader, model.value());
                 return facts;
             },

@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/canvas/gpu_particles.hpp"
 
 #include "entity_order.hpp"
@@ -956,9 +957,9 @@ void add_gpu_particles_system(world::World& world, asset::Assets* assets) {
     auto system = std::make_shared<GpuParticleSystem>();
     system->assets = assets;
     world.ecs().ctx().emplace<std::shared_ptr<GpuParticleSystem>>(system);
-    world.add_reset([system](world::World& ) { system->emitters.clear(); });
+    world.add_reset([system](world::World& /*world*/) { system->emitters.clear(); });
     world.add_memory_source("gpu_particles_2d",
-                            [system](const world::World& ) { return system->memory(); });
+                            [system](const world::World& /*world*/) { return system->memory(); });
     world.add_system(
         "gpu_particles_2d",
         [system](world::World& w, double tick_seconds) { system->run_all(w, tick_seconds); },

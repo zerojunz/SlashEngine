@@ -835,7 +835,7 @@ public:
     }
 
     Result<Generated> generate(const GenerateRequest& request,
-                               const ai::CancelFlag* ) override {
+                               const ai::CancelFlag* /*cancel*/) override {
         std::int64_t seed = request.seed.value_or(0);
         Generated out;
         out.model = std::string(kTest);

@@ -588,7 +588,7 @@ struct Engine {
 
 volatile std::sig_atomic_t g_stop_requested = 0;
 
-void request_stop(int ) {
+void request_stop(int /*signal*/) {
     g_stop_requested = 1;
 }
 
@@ -2628,7 +2628,7 @@ int watch_window(const std::string& project, const std::string& id, bool headles
     }
     const slash::platform::RunStats stats = slash::platform::run(
         loop.value(),
-        [&](std::uint64_t tick, double ) {
+        [&](std::uint64_t tick, double /*tick_seconds*/) {
             if (tick % kAssetPollTicks == 0) {
                 engine.session->poll_assets();
             }

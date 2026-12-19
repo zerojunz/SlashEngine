@@ -164,9 +164,9 @@ void install(world::World& world, asset::Assets& assets) {
     auto system = std::make_shared<VideoSystem>();
     system->assets = &assets;
     world.ecs().ctx().emplace<std::shared_ptr<VideoSystem>>(system);
-    world.add_reset([system](world::World& ) { system->players.clear(); });
+    world.add_reset([system](world::World& /*world*/) { system->players.clear(); });
     world.add_memory_source("video",
-                            [system](const world::World& ) { return system->memory(); });
+                            [system](const world::World& /*world*/) { return system->memory(); });
     world.add_system(
         "video", [system](world::World& w, double tick_seconds) { system->run(w, tick_seconds); },
         {.doc = "Plays each Video and decodes the frame it shows.", .priority = 1140});

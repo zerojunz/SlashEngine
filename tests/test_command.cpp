@@ -509,7 +509,7 @@ TEST_CASE("events.subscribe queues entity, command and game events") {
     engine.ok("entity.create", R"({"id": "coin", "components": {"Transform2D": {}}})");
     engine.ok("entity.create", R"({"id": "wall"})");
     engine.ok("component.set", R"({"id": "coin", "components": {"Transform2D": {"rotation": 1}}})");
-    engine.session->world().add_system("pickup", [](world::World& w, double ) {
+    engine.session->world().add_system("pickup", [](world::World& w, double /*seconds*/) {
         if (const entt::entity coin = w.find("coin"); coin != entt::null) {
             w.emit("coin_collected", "coin", parse(R"({"value": 5})"));
             w.destroy(coin);
@@ -1134,7 +1134,7 @@ TEST_CASE("a file changed on disk while a command ran is not overwritten") {
         .effect = command::Effect::Edit,
         .params = parse(R"({"type": "object"})"),
         .handler =
-            [&](command::Session& session, const json::Value& ) {
+            [&](command::Session& session, const json::Value& /*params*/) {
                 REQUIRE(session.read_project_file("notes.txt").value() == "first");
                 REQUIRE(slash::platform::write_file(root + "/notes.txt", "theirs").ok());
                 REQUIRE(session.stage_file("notes.txt", "mine").ok());
@@ -1198,7 +1198,7 @@ TEST_CASE("run.until steps until entities match, or until none do") {
             "Transform2D": {}, "Health": {}}}},
         {"command": "entity.create", "params": {"id": "wall", "components": {
             "Transform2D": {"position": [0, -50]}}}}]})");
-    engine.session->world().add_system("fall", [](world::World& w, double ) {
+    engine.session->world().add_system("fall", [](world::World& w, double /*seconds*/) {
         w.ecs().view<world::Transform2D, cmdtest::Health>().each(
             [&](world::Transform2D& transform, cmdtest::Health& health) {
                 transform.position.y += 1.0F;
@@ -1259,9 +1259,9 @@ TEST_CASE("run.until steps until entities match, or until none do") {
 TEST_CASE("engine.describe lists systems in the order they run") {
     Engine engine;
     world::World& world = engine.session->world();
-    world.add_system("movement", [](world::World& , double ) {},
+    world.add_system("movement", [](world::World& /*w*/, double /*dt*/) {},
                      {.doc = "Moves things by their velocity."});
-    world.add_system("controls", [](world::World& , double ) {}, {.priority = -1});
+    world.add_system("controls", [](world::World& /*w*/, double /*dt*/) {}, {.priority = -1});
     CHECK(
         *engine.ok("engine.describe").find("systems") ==
         parse(
@@ -1597,7 +1597,7 @@ TEST_CASE("a running game path traces its frames while display.set's path_trace 
 
 TEST_CASE("perf.stats lists tick and system times in any session, the slowest systems first") {
     Engine engine;
-    engine.session->world().add_system("slow", [](world::World& , double ) {
+    engine.session->world().add_system("slow", [](world::World& /*w*/, double /*seconds*/) {
         const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(500);
         while (std::chrono::steady_clock::now() < until) {
         }

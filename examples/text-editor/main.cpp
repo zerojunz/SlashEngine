@@ -31,7 +31,7 @@ void check(const slash::Result<void>& result) {
     }
 }
 
-void word_count(world::World& w, double ) {
+void word_count(world::World& w, double /*tick_seconds*/) {
     for (const ui::UiEvent& event : ui::events(w)) {
         if (event.kind != "text_changed" || event.id != "letter") {
             continue;

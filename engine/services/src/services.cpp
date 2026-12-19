@@ -1145,7 +1145,7 @@ void install(world::World& world, Settings settings) {
     });
     detail::install_online(world);
     world.add_system(
-        "services", [](world::World& in_world, double ) { run(in_world); },
+        "services", [](world::World& in_world, double /*tick_seconds*/) { run(in_world); },
         {.doc = "Hands what the ads, analytics, purchases and games backends reported to the "
                 "game as events.",
          .priority = -800});

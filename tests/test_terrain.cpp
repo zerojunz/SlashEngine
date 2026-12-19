@@ -476,7 +476,7 @@ TEST_CASE("terrain normals are Terrain3D's, turned by map_scale") {
     REQUIRE(normals.width == 65);
     CHECK(pixel(normals, 10, 20) == Rgba{128, 255, 128, 255});
     const TerrainData slope =
-        data_of(65, heights_of(65, [](int x, int ) { return static_cast<float>(x); }));
+        data_of(65, heights_of(65, [](int x, int /*z*/) { return static_cast<float>(x); }));
     const Vec3 n = scene3d::terrain_normal(slope, {1.0F, 1.0F, 1.0F}, 20.0F, 20.0F);
     CHECK(n.x == doctest::Approx(-0.70711F));
     CHECK(n.y == doctest::Approx(0.70711F));

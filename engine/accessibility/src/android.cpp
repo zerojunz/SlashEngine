@@ -1,4 +1,3 @@
-// read every source, such as clang-tidy, from compiling it elsewhere.
 #ifdef __ANDROID__
 
 #include "changes.hpp"
@@ -131,7 +130,7 @@ public:
         sent_ = std::move(now);
     }
 
-    void handle_event(const SDL_Event& ) override {}
+    void handle_event(const SDL_Event& /*event*/) override {}
 
     [[nodiscard]] bool active() const override { return reading_; }
 
@@ -153,7 +152,7 @@ bool available() {
     return false;
 }
 
-std::unique_ptr<Backend> Backend::attach(SDL_Window* , std::string name) {
+std::unique_ptr<Backend> Backend::attach(SDL_Window* /*window*/, std::string name) {
     JNIEnv* jni = env();
     auto* activity = static_cast<jobject>(SDL_GetAndroidActivity());
     if (jni == nullptr || activity == nullptr) {

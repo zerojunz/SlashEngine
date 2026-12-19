@@ -8507,7 +8507,33 @@ fn fs_main(@location(0u) v_587 : vec3<f32>, @location(1u) v_588 : vec3<f32>, @lo
 )wgsl"};
 
 inline constexpr const char* kMeshHlsl[] = {
-R"hlsl(
+R"hlsl(// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// The 3D shader: meshes lit by a frame's lights as the compatibility renderer lights them, with a
+// Surface3D's albedo, metallic, roughness, specular, emission and normal map, or a terrain's
+// splat-mapped ground as the Terrain3D plugin's Classic4 shader blends it, shadowed by the lights'
+// shadow maps (shadow.hlsl draws them) and lit by the sky's radiance (radiance.hlsl filters it) or
+// a baked lightmap, then fogged. Colors are worked in linear, tonemapped (tonemap.hlsl) and written
+// as sRGB, with approximations of the two, or for the clustered renderer written linear for
+// forward_post.hlsl. Keep it in step with shade_mesh in src/mesh.cpp, its CPU twin. Registers
+// follow SDL's GPU conventions: vertex uniforms in space1, fragment textures and samplers in
+// space2, fragment uniforms in space3. mesh_clustered.hlsl defines CLUSTERED and includes this file
+// for the clustered renderer, whose omni and spot lights and decals come from clusters of the
+// screen instead of the scene's uniforms, and which reads screen-space ambient occlusion and
+// reflections (ssao.hlsl and ssr.hlsl draw them). mesh_normal.hlsl defines NORMAL_ROUGHNESS for the
+// clustered renderer's prepass, which draws the normals and roughness that ssao.hlsl and ssr.hlsl
+// read, and mesh_motion.hlsl MOTION_VECTORS too for the prepass of a frame with TAA, which draws
+// each pixel's motion vector into a second target. With GAME_SHADER defined, a game's spatial
+// shader gives each pixel's surface: the shader tools (tools/shader_compiler) put its code before
+// this file's, with GameSurface, game_surface and game_specular, and its texture params in the
+// Surface3D's slots. With GAME_VERTEX too, its vertex() places the corners, through GameVertex and
+// game_vertex, with its texture params in the vertex stage's slots 0 to 4. With GAME_LIGHT, its
+// light() lights the pixel once a light through game_light, with game_albedo the surface's albedo,
+// and may change ALPHA. mesh_plain.hlsl defines NO_ALPHA_HASH, which leaves alpha hash out, for the
+// OpenGL devices' draws that don't use it. SLASH_GLSL, which the OpenGL devices' GLSL ES is
+// compiled with, leaves virtual shadow maps out: those devices draw them as four cascades, and
+// Apple's software OpenGL renderer doesn't finish compiling the mesh shader with them in it. It
+// leaves a runtime virtual texture's ground out too: those devices blend a terrain's layers.
+
 cbuffer Camera : register(b0, space1) {
     float4x4 view_projection;
     float4x4 previous_view_projection;
@@ -8800,7 +8826,8 @@ struct PositionalShadow {
 };
 
 cbuffer Shadows : register(b2, space3) {
-    float4 camera_z;
+)hlsl",
+R"hlsl(    float4 camera_z;
     float4 filters;
     DirectionalShadow directional_shadows[4];
     PositionalShadow positional_shadows[16];
@@ -8863,14 +8890,16 @@ static const uint kClusterSize = 32u;
 static const uint kClusterSlices = 32u;
 #endif
 
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Color conversions and tonemappers, which mesh.hlsl and post.hlsl share. Keep it in step with
+// tonemap in src/post.cpp, its CPU twin.
 
 float3 srgb_to_linear(float3 color) {
     return color * (color * (color * 0.305306011 + 0.682171111) + 0.012522878);
 }
 
 float3 linear_to_srgb(float3 color) {
-)hlsl",
-R"hlsl(    return max(1.055 * pow(max(color, 0.0), 0.416666667) - 0.055, 0.0);
+    return max(1.055 * pow(max(color, 0.0), 0.416666667) - 0.055, 0.0);
 }
 
 static const uint kTonemapLinear = 0u;
@@ -9111,7 +9140,8 @@ void light_compute(float3 n, float3 l, float3 v, float3 light_color, float atten
     float n_dot_l = min(dot(n, l), 1.0);
     float c_n_dot_l = max(n_dot_l, 0.0);
     float c_n_dot_v = max(dot(n, v), 1e-4);
-    [branch] if (layers.transmittance) {
+)hlsl",
+R"hlsl(    [branch] if (layers.transmittance) {
         float d = 8.25 / layers.transmittance_depth * abs(transmittance_z);
         float dd = -d * d;
         float3 through;
@@ -9164,8 +9194,7 @@ void light_compute(float3 n, float3 l, float3 v, float3 light_color, float atten
             d = d_ggx_anisotropic(c_n_dot_h, ax, ay, dot(t, h), dot(b, h));
             g = v_ggx_anisotropic(ax, ay, dot(t, v), dot(t, l), dot(b, v), dot(b, l), c_n_dot_v,
                                   c_n_dot_l);
-)hlsl",
-R"hlsl(        } else {
+        } else {
             d = d_ggx(c_n_dot_h, alpha_ggx);
             g = v_ggx(c_n_dot_l, c_n_dot_v, alpha_ggx);
         }
@@ -9400,7 +9429,8 @@ float atlas_depth(bool positional, float2 uv, float texel) {
     [branch] if (positional) {
         d = float4(positional_atlas.Load(int3(low.x, low.y, 0)).r,
                    positional_atlas.Load(int3(high.x, low.y, 0)).r,
-                   positional_atlas.Load(int3(low.x, high.y, 0)).r,
+)hlsl",
+R"hlsl(                   positional_atlas.Load(int3(low.x, high.y, 0)).r,
                    positional_atlas.Load(int3(high.x, high.y, 0)).r);
     } else {
         d = float4(directional_atlas.Load(int3(low.x, low.y, 0)).r,
@@ -9466,8 +9496,7 @@ float shadow_thickness(bool directional, uint slot, float3 world, float3 normal,
     if (positional_shadows[slot].params.w > 1.5) {
         float3 local = mul(positional_shadows[slot].light, float4(p, 1.0)).xyz;
         float3 a = abs(local);
-)hlsl",
-R"hlsl(        if (a.x >= a.y && a.x >= a.z) {
+        if (a.x >= a.y && a.x >= a.z) {
             face = local.x > 0.0 ? 0u : 1u;
         } else if (a.y >= a.z) {
             face = local.y < 0.0 ? 2u : 3u;
@@ -9707,7 +9736,8 @@ void surface_steps(float3 world, float3 geometry, out float3 dx, out float3 dy) 
                        -((dot(clip_rows[1].xyz, t1) * w - y * dw1) / (w * w)) * (0.5 * screen.y));
     float2 s2 = float2((dot(clip_rows[0].xyz, t2) * w - x * dw2) / (w * w) * (0.5 * screen.x),
                        -((dot(clip_rows[1].xyz, t2) * w - y * dw2) / (w * w)) * (0.5 * screen.y));
-    float det = s1.x * s2.y - s2.x * s1.y;
+)hlsl",
+R"hlsl(    float det = s1.x * s2.y - s2.x * s1.y;
     if (!(abs(det) > 1.0e-20)) {
         dx = t1 * 1.0e10;
         dy = t2 * 1.0e10;
@@ -9774,8 +9804,7 @@ void apply_decal(Decal decal, float3 world, float3 geometry, float3 dx, float3 d
         }
     }
     if (has_rect(decal.rects[3])) {
-)hlsl",
-R"hlsl(        emitted += texels[3].rgb * decal.modulate.rgb * (decal.params.x * fade);
+        emitted += texels[3].rgb * decal.modulate.rgb * (decal.params.x * fade);
     }
 }
 
@@ -9982,7 +10011,8 @@ void voxel_gi_compute(uint index, float3 world, float3 normal, float3 reflection
         return;
     }
     float3 blendv = abs(position / bounds * 2.0 - 1.0);
-    float blend = saturate(1.0 - max(blendv.x, max(blendv.y, blendv.z)));
+)hlsl",
+R"hlsl(    float blend = saturate(1.0 - max(blendv.x, max(blendv.y, blendv.z)));
     float max_distance = length(bounds);
     float3 cell_size = 1.0 / bounds;
     float4 light = (float4)0.0;
@@ -10043,8 +10073,7 @@ void trace_voxel_gis(float3 world, float3 normal, float3 view, float roughness,
 float bicubic_w0(float a) {
     return (1.0 / 6.0) * (a * (a * (-a + 3.0) - 3.0) + 1.0);
 }
-)hlsl",
-R"hlsl(float bicubic_w1(float a) {
+float bicubic_w1(float a) {
     return (1.0 / 6.0) * (a * a * (3.0 * a - 6.0) + 4.0);
 }
 float bicubic_w2(float a) {
@@ -10249,7 +10278,8 @@ float3 lit_color(VertexOutput input, float3 base, float3 normal, float3 geometry
         float4 gi_reflection;
         trace_voxel_gis(input.world, normal, view, roughness, gi_ambient, gi_reflection);
         ambient_light = lerp(ambient_light, gi_ambient.rgb, gi_ambient.a);
-        reflected = lerp(reflected, gi_reflection.rgb, gi_reflection.a);
+)hlsl",
+R"hlsl(        reflected = lerp(reflected, gi_reflection.rgb, gi_reflection.a);
     }
     if (reflections.x > 0.0) {
         float4 reflection_accum = (float4)0.0;
@@ -10311,8 +10341,7 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
 #endif
 #ifdef GAME_SHADER
     uint flags = options.x;
-)hlsl",
-R"hlsl(    GameSurface game =
+    GameSurface game =
         game_surface(input.world, input.normal, input.tangent, input.binormal, input.uv,
                      input.uv2, input.color, float4(input.position.xyz, 1.0), front,
                      (flags & kSideCheck) != 0u && !front);

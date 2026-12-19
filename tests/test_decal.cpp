@@ -108,7 +108,7 @@ render::Scene3D decal_scene(render::DecalFilter filter) {
         const auto ny = static_cast<std::uint8_t>(128 + (((y % 4) < 2) ? 40 : -40));
         return Rgba{nx, ny, 255, 255};
     });
-    decal.orm = image_of(8, 8, [](std::uint32_t x, std::uint32_t ) {
+    decal.orm = image_of(8, 8, [](std::uint32_t x, std::uint32_t /*y*/) {
         return x < 4 ? Rgba{255, 230, 0, 255} : Rgba{180, 60, 90, 255};
     });
     decal.emission = image_of(16, 16, [](std::uint32_t x, std::uint32_t y) {

@@ -130,7 +130,7 @@ TEST_CASE("providers.json's library names the team's folder or server") {
     REQUIRE(team.value() != nullptr);
     CHECK(team.value()->where() == "https://library.example");
 
-    options.environment = [](const std::string& ) { return std::string(); };
+    options.environment = [](const std::string& /*name*/) { return std::string(); };
     CHECK(library::open_team(config.value(), options).error().message ==
           "the team's library server https://library.example needs its token in "
           "STUDIO_LIBRARY_TOKEN");
@@ -156,7 +156,7 @@ TEST_CASE("providers.json's library names the team's folder or server") {
           "the team's library folder \"" + (root / "project" / "unmounted").generic_string() +
               "\" doesn't exist; is the share mounted?");
 
-    options.environment = [](const std::string& ) { return std::string(); };
+    options.environment = [](const std::string& /*name*/) { return std::string(); };
     team = library::open_team(slash::ai::Config{}, options);
     REQUIRE(team.ok());
     CHECK(team.value() == nullptr);

@@ -4,7 +4,7 @@
 
 namespace game {
 
-void move_runner(slash::world::World& world, double ) {
+void move_runner(slash::world::World& world, double /*tick_seconds*/) {
     if (slash::input::is_action_just_pressed(world, "jump")) {
         world.emit("jumped", "runner");
     }

@@ -1,3 +1,6 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// SDFGI on the CPU (sdfgi.hpp): creating, updating, rendering regions, lighting and probes, and the
+// shaders they run, step by step.
 
 #include "sdfgi.hpp"
 

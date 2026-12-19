@@ -1,3 +1,19 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Runs steps on a particle system, a thread a particle: the particles shader and the code
+// ParticleProcessMaterial generates for 2D. Its CPU twin is process_particle_chain in
+// src/particles.cpp, which this follows line for line; a change to one goes in the other. The
+// process material and steps are words laid out as src/particle_layout.hpp says.
+//
+// In a chain of sub-emitters it runs one step of one system: what the particles start in the
+// next system goes to target, and a sub-emitter takes what the system before started from
+// source, after particles_emit.hlsl has numbered it.
+//
+// A system with trails keeps its trails' copies after its particles; the thread that runs a
+// particle runs its copies after it, each step, each running the step its place in the trail
+// puts it behind. The steps start with history steps the particles ran already.
+//
+// A process material's particle graphs run as the material shader runs its programs
+// (material_ops.hlsl): the start graph after start(), the process graph in process().
 
 #include "particles.hlsl"
 #include "material_ops.hlsl"

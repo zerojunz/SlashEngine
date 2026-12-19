@@ -37,11 +37,11 @@ FileSource folder_source(std::string folder) {
 Assets::Assets(FileSource source) : source_(std::move(source)) {
     add_type<json::Value>(
         "json", {".json"},
-        [](std::string_view text, std::string_view ) { return json::parse(text); },
+        [](std::string_view text, std::string_view /*path*/) { return json::parse(text); },
         [](const json::Value& value) { return sizeof(json::Value) + json::heap_bytes(value); });
     add_type<std::string>(
         "text", {".txt", ".csv"},
-        [](std::string_view text, std::string_view ) -> Result<std::string> {
+        [](std::string_view text, std::string_view /*path*/) -> Result<std::string> {
             return std::string(text);
         },
         [](const std::string& text) { return sizeof(std::string) + json::heap_bytes(text); });

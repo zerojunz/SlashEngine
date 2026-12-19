@@ -13,7 +13,7 @@ inline EOS_RTCHandle rtc_handle;
 inline EOS_RTCAudioHandle rtc_audio_handle;
 }
 
-inline EOS_HRTC EOS_Platform_GetRTCInterface(EOS_HPlatform ) {
+inline EOS_HRTC EOS_Platform_GetRTCInterface(EOS_HPlatform /*platform*/) {
     return fake_eos::state.rtc ? &fake_eos::rtc_handle : nullptr;
 }
 

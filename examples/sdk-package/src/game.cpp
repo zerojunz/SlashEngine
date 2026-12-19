@@ -15,7 +15,7 @@ struct Greeter {
 };
 SLASH_COMPONENT(Greeter, greeting, sdk_started)
 
-void greet(slash::world::World& world, double ) {
+void greet(slash::world::World& world, double /*tick_seconds*/) {
 #ifdef SLASH_SDK_HELLO
     static const bool started = hello_init(HELLO_APP_ID) != 0;
     const char* greeting = hello_greeting();

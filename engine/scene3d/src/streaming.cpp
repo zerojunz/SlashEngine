@@ -131,9 +131,9 @@ std::string streamed_root_id(std::string_view id) {
 
 void add_streaming_system(world::World& world) {
     auto state = std::make_shared<StreamingState>();
-    world.add_reset([state](world::World& ) { state->failed.clear(); });
+    world.add_reset([state](world::World& /*world*/) { state->failed.clear(); });
     world.add_system(
-        "world_streaming", [state](world::World& w, double ) { run(w, *state); },
+        "world_streaming", [state](world::World& w, double /*tick_seconds*/) { run(w, *state); },
         {.doc = "Loads each StreamedScene3D's scene while a StreamingSource3D is near and unloads "
                 "it when they have all gone, as Unreal's World Partition streams cells.",
          .priority = -700});

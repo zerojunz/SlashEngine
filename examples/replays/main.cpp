@@ -58,7 +58,7 @@ struct Game {
             {.doc = "Walks and jumps the hero by its actions."});
         session->world().add_system(
             "take_coin",
-            [](world::World& w, double ) {
+            [](world::World& w, double /*seconds*/) {
                 const entt::entity coin = w.find("coin");
                 if (coin == entt::null) {
                     return;

@@ -137,7 +137,7 @@ void Work::add_editor_command(command::Registry& registry) {
         .effect = command::Effect::Read,
         .params = std::move(params),
         .handler =
-            [this](command::Session& , const json::Value& ) {
+            [this](command::Session& /*session*/, const json::Value& /*params*/) {
                 if (watched_ == nullptr || watched_->entry().edit_token.empty()) {
                     return command::Reply::failure(
                         command::code::kInvalidArgument,

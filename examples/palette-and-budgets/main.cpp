@@ -106,7 +106,7 @@ int main() {
              const bool edge = x == 0 || y == 0 || x == 7 || y == 7 || x == y;
              return std::optional(edge ? Rgb{0x2a, 0x1a, 0x10} : Rgb{0xb0, 0x55, 0x30});
          }));
-    save("art/title.png", draw(320, 64, [](std::uint32_t , std::uint32_t y) {
+    save("art/title.png", draw(320, 64, [](std::uint32_t /*x*/, std::uint32_t y) {
              return std::optional(y < 32 ? kPalette[1] : kPalette[2]);
          }));
 
@@ -146,7 +146,7 @@ int main() {
         pixel[2] = (*nearest)[2];
     }
     save("art/sprites/crate.png", crate.value());
-    save("art/title.png", draw(256, 64, [](std::uint32_t , std::uint32_t y) {
+    save("art/title.png", draw(256, 64, [](std::uint32_t /*x*/, std::uint32_t y) {
              return std::optional(y < 32 ? kPalette[1] : kPalette[2]);
          }));
     agent.call("storyboard.check", "{}");

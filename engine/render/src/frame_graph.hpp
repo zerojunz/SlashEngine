@@ -118,7 +118,7 @@ public:
 
     template <typename Make, typename Drop>
     Result<std::vector<Handle>> acquire(const CompiledGraph& compiled, const Make& make,
-                                        const Drop& ) {
+                                        const Drop& /*drop*/) {
         std::vector<bool> taken(entries_.size(), false);
         std::vector<Handle> handles;
         handles.reserve(compiled.allocations.size());

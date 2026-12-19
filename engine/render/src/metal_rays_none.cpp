@@ -2,7 +2,7 @@
 
 namespace slash::render::detail {
 
-std::unique_ptr<GpuRays> make_metal_rays(SDL_GPUDevice* ) {
+std::unique_ptr<GpuRays> make_metal_rays(SDL_GPUDevice* /*device*/) {
     return nullptr;
 }
 

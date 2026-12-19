@@ -322,7 +322,7 @@ struct Server::Impl {
                                    : httplib::Server::HandlerResponse::Handled;
         });
 
-        http.set_error_handler([](const httplib::Request& , httplib::Response& res) {
+        http.set_error_handler([](const httplib::Request& /*req*/, httplib::Response& res) {
             if (res.body.empty() && res.status == 404) {
                 send_json(res, 404,
                           error_body(command::code::kMethodNotFound,
@@ -331,7 +331,7 @@ struct Server::Impl {
             }
         });
 
-        http.Get("/v1/commands", [this](const httplib::Request& , httplib::Response& res) {
+        http.Get("/v1/commands", [this](const httplib::Request& /*req*/, httplib::Response& res) {
             send_json(res, 200, commands_json(session->commands()));
         });
 
@@ -352,7 +352,7 @@ struct Server::Impl {
         });
 
         http.Get("/v1/openapi.json",
-                 [this](const httplib::Request& , httplib::Response& res) {
+                 [this](const httplib::Request& /*req*/, httplib::Response& res) {
                      send_json(res, 200, openapi(session->commands(), endpoint.url()));
                  });
 
@@ -423,7 +423,7 @@ struct Server::Impl {
             res.set_content(response, "application/json");
         });
 
-        http.Get("/mcp", [](const httplib::Request& , httplib::Response& res) {
+        http.Get("/mcp", [](const httplib::Request& /*req*/, httplib::Response& res) {
             res.set_header("Allow", "POST");
             send_json(res, 405,
                       error_body(command::code::kInvalidRequest,

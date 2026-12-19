@@ -83,7 +83,7 @@ int main() {
     int loud_ticks = 0;
     int lit = 0;
     session.world().add_system(
-        "lanterns", [&](world::World& w, double ) { lanterns(w, loud_ticks, lit); });
+        "lanterns", [&](world::World& w, double /*seconds*/) { lanterns(w, loud_ticks, lit); });
 
     call(session, "scene.open", R"({"path": "main.scene.json"})");
     call(session, "events.subscribe", R"({"kinds": ["lantern_lit"]})");

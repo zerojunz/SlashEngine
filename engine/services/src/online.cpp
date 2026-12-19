@@ -703,7 +703,7 @@ void install_online(world::World& world) {
         state->events.clear();
     });
     world.add_system(
-        "online", [](world::World& in_world, double ) { run(in_world); },
+        "online", [](world::World& in_world, double /*tick_seconds*/) { run(in_world); },
         {.doc = "Hands what the online backend reported about the player's login, lobbies and "
                 "voice rooms to the game as events.",
          .priority = -799});

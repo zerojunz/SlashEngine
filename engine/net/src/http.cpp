@@ -130,7 +130,7 @@ void install_http(world::World& world, HttpSender sender) {
     state->sender = std::move(sender);
     world.ecs().ctx().emplace<Handle>(std::move(state));
     world.add_system(
-        "http", [](world::World& in_world, double ) { deliver(in_world); },
+        "http", [](world::World& in_world, double /*tick_seconds*/) { deliver(in_world); },
         {.doc = "Hands HTTP replies that arrived since the last tick to game code's callbacks.",
          .priority = -940});
 }

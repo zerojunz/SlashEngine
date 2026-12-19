@@ -261,7 +261,7 @@ void register_commands(command::Registry& registry, Overlay& overlay) {
         .effect = command::Effect::Read,
         .params = std::move(params),
         .handler =
-            [&overlay](command::Session& , const json::Value& given) {
+            [&overlay](command::Session& /*session*/, const json::Value& given) {
                 if (const json::Value* visible = given.find("visible"); visible != nullptr) {
                     overlay.set_visible(visible->as_bool());
                 }

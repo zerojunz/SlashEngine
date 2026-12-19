@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "space.hpp"
 
 #include "polygon.hpp"
@@ -37,7 +38,7 @@ using world::Zone2D;
 constexpr float kMaxMotorTorque = 1.0e9F;
 constexpr float kMaxJointAngle = 0.99F * std::numbers::pi_v<float>;
 
-bool should_collide(b2ShapeId a, b2ShapeId b, void* ) {
+bool should_collide(b2ShapeId a, b2ShapeId b, void* /*context*/) {
     const ShapeInfo* first = info_of(a);
     const ShapeInfo* second = info_of(b);
     if (first == nullptr || second == nullptr) {
@@ -59,7 +60,7 @@ bool one_way_allows(b2ShapeId shape, const ShapeInfo& info, b2Vec2 normal,
     return separation >= -info.one_way_margin;
 }
 
-bool pre_solve(b2ShapeId a, b2ShapeId b, b2Manifold* manifold, void* ) {
+bool pre_solve(b2ShapeId a, b2ShapeId b, b2Manifold* manifold, void* /*context*/) {
     const ShapeInfo* first = info_of(a);
     if (first != nullptr && first->one_way &&
         !one_way_allows(a, *first, manifold->normal, *manifold)) {

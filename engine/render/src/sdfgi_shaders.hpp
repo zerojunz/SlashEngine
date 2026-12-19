@@ -12511,7 +12511,12 @@ R"wgsl(                        v_27[1i] = vec2<i32>(6i, 5i);
 }
 )wgsl"};
 
-inline constexpr char kSdfgiHlsl[] = R"hlsl(
+inline constexpr char kSdfgiHlsl[] = R"hlsl(// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// SDFGI's passes over its cascades: one compute shader whose uniforms say which pass runs.
+// src/sdfgi.cpp is its CPU twin, and src/sdfgi_gpu.hpp lays out its buffers and lists the passes
+// (SdfgiPass). Keep them in step. sdfgi_voxelize.hlsl sums the triangles into cells first and
+// sdfgi_gather.hlsl gives each pixel its light after.
+
 #ifdef SLASH_MSL
 #define UNIFORMS register(b0)
 #define ITEMS register(t1)
@@ -12551,6 +12556,14 @@ RWStructuredBuffer<uint> probe_words : PROBES;
 RWStructuredBuffer<uint> scratch : SCRATCH;
 RWStructuredBuffer<uint> history_words : HISTORY;
 
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// What SDFGI's compute shaders share: the cascades' words as src/sdfgi.hpp lays them out, and the
+// helpers of src/sdfgi.cpp, its CPU twin, line for line. A shader that includes this declares
+// cell_words, field_words, probe_words and items first (read-only or not), and Params.
+//
+// items holds, as words: kSdfgiItemCascade words a cascade (SdfgiCascadeItem in
+// src/sdfgi_gpu.hpp), then the lights from kSdfgiItemLights, kSdfgiItemLight words each, then each
+// cascade's probes' ray offsets where its item says.
 
 static const uint kProbeAxis = 17u;
 static const uint kProbeCount = 4913u;
@@ -12849,7 +12862,8 @@ static const uint kStore = 4u;
 static const uint kOcclusion = 5u;
 static const uint kOcclusionStore = 6u;
 static const uint kLight = 7u;
-static const uint kLightMerge = 8u;
+)hlsl"
+R"hlsl(static const uint kLightMerge = 8u;
 static const uint kLightGather = 9u;
 static const uint kIntegrate = 10u;
 static const uint kProbeStore = 11u;
@@ -12882,8 +12896,7 @@ void resolve(uint i) {
     Cascade c = cascade_at(step.y);
     int3 p = cell_place(i);
     uint2 cell = uint2(0u, 0u);
-)hlsl"
-R"hlsl(    if (shift.w != 0 && inside_grid(p + shift.xyz)) {
+    if (shift.w != 0 && inside_grid(p + shift.xyz)) {
         uint from = c.cells + cell_index(p + shift.xyz) * 2u;
         if ((cell_words[from] & kSolid) != 0u) {
             cell = uint2(cell_words[from], cell_words[from + 1u]);
@@ -13179,7 +13192,8 @@ bool lit_cell(Cascade c, uint i) {
     return (cell_words[c.cells + i * 2u] & kSolid) != 0u && (i % grid.z) == grid.w;
 }
 
-float omni_attenuation(float distance, float inv_range, float decay) {
+)hlsl"
+R"hlsl(float omni_attenuation(float distance, float inv_range, float decay) {
     float nd = distance * inv_range;
     nd *= nd;
     nd *= nd;
@@ -13216,8 +13230,7 @@ void light_cell(uint i) {
     }
     float feedback_amount = params.y;
     if (feedback_amount > 0.001) {
-)hlsl"
-R"hlsl(        float3 feedback = feedback_amount < 1.0
+        float3 feedback = feedback_amount < 1.0
                               ? albedo * feedback_amount
                               : lerp(albedo, float3(1.0, 1.0, 1.0), feedback_amount - 1.0);
         float3 pos = cell_center * (16.0 / float(size));
@@ -13489,7 +13502,8 @@ void probe_store(uint p) {
     Cascade c = cascade_at(step.y);
     int3 probe = probe_place(p);
     int ox = ((probe.x + (probe.z * int(kProbeAxis))) * int(kOctBorder)) + 1;
-    int oy = (probe.y * int(kOctBorder)) + 1;
+)hlsl"
+R"hlsl(    int oy = (probe.y * int(kOctBorder)) + 1;
     const float l_mult[16] = {1.0,  2.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0, 0.25, 0.25, 0.25, 0.25,
                               0.25, 0.0,       0.0,       0.0,       0.0,  0.0,  0.0,  0.0};
     uint average = probe_average_at(c);
@@ -13507,8 +13521,7 @@ void probe_store(uint p) {
             [unroll] for (uint s = 0u; s < 16u; ++s) {
                 uint a = average + ((p * kShSize) + s) * 4u;
                 float3 m = float3(float(asint(probe_words[a])) * k,
-)hlsl"
-R"hlsl(                                  float(asint(probe_words[a + 1u])) * k,
+                                  float(asint(probe_words[a + 1u])) * k,
                                   float(asint(probe_words[a + 2u])) * k) *
                            (basis[s] * 4.0);
                 irradiance += m * l_mult[s];

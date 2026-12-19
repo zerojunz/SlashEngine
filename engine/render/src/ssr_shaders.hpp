@@ -4173,7 +4173,15 @@ fn fs_main(@builtin(position) position : vec4<f32>) -> @location(0u) vec4<f32> {
 )wgsl"};
 
 inline constexpr const char* kSsrHlsl[] = {
-R"hlsl(
+R"hlsl(// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Screen-space reflections for a frame's 3D world, in the clustered renderer: a pyramid of the
+// prepass's nearest depths (Hi-Z), a ray from each pixel stepped across it to where it hits the
+// frame before, a pyramid of the reflections blurred for rough surfaces, and the reflections at the
+// frame's size for the meshes' color pass. The passes draw one triangle over their target; they
+// load texels and filter in code, so every device draws the same values. ssr_trace.hlsl defines
+// SSR_TRACE for the trace, which draws its reflection and mip level into two targets. Keep it in
+// step with src/ssr.cpp, its CPU twin.
+
 float4 vs_main(uint id : SV_VertexID) : SV_Position {
     float2 corner = float2((float)((id << 1u) & 2u), (float)(id & 2u));
     return float4(corner * 2.0 - 1.0, 0.0, 1.0);
@@ -4471,7 +4479,8 @@ void trace_pass(int2 p, out float4 color, out float mip_level_out) {
                                                   cur_screen_pos.z, 1.0));
     float2 reprojected_uv = (reprojected.xy / reprojected.w) * 0.5 + 0.5;
     float validity = 1.0;
-    int2 cur_p = int2((int)(cur_screen_pos.x * width), (int)(cur_screen_pos.y * height));
+)hlsl",
+R"hlsl(    int2 cur_p = int2((int)(cur_screen_pos.x * width), (int)(cur_screen_pos.y * height));
     float hit_depth = hiz_at(0, cur_p);
     if (t >= t_max || hit_depth == 0.0) {
         validity = 0.0;
@@ -4487,8 +4496,7 @@ void trace_pass(int2 p, out float4 color, out float mip_level_out) {
     float delta = length(cur_pos - hit_pos);
     float confidence = 1.0 - smoothstep(0.0, fade.z, delta);
     validity *= saturate(confidence * confidence);
-)hlsl",
-R"hlsl(    float2 reprojected_pixel = reprojected_uv * float2(width, height);
+    float2 reprojected_pixel = reprojected_uv * float2(width, height);
     float margin = (width + height) * 0.05;
     float2 margin_grad = float2(
         reprojected_pixel.x < width * 0.5 ? reprojected_pixel.x : width - reprojected_pixel.x,

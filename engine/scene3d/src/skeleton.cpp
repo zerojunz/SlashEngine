@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/scene3d/skeleton.hpp"
 
 #include "small_helpers.hpp"
@@ -300,7 +301,7 @@ void blend_animation(const Model& target, const Model& source, const ModelAnimat
                      std::vector<NodePose>& pose) {
     blend_tracks(
         target, source, animation, time,
-        [weight](std::size_t ) -> std::optional<float> { return weight; }, map, pose);
+        [weight](std::size_t /*node*/) -> std::optional<float> { return weight; }, map, pose);
 }
 
 void blend_animation(const Model& target, const Model& source, const ModelAnimation& animation,

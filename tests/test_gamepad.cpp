@@ -301,7 +301,7 @@ TEST_CASE("SdlReader reads a virtual gamepad's type and sensors and plays rumble
         ++into->calls;
         return true;
     };
-    desc.SetSensorsEnabled = [](void* , bool ) { return true; };
+    desc.SetSensorsEnabled = [](void* /*userdata*/, bool /*enabled*/) { return true; };
     const SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
     REQUIRE_MESSAGE(id != 0, SDL_GetError());
     {

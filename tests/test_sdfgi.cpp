@@ -147,12 +147,12 @@ Image draw_frames(RenderDevice& device, const render::Scene3D& scene, std::uint3
 
 class White final : public render::detail::PathTextures {
 public:
-    [[nodiscard]] render::detail::Float4 sample(std::size_t , std::size_t ,
-                                                std::array<float, 2> ) const override {
+    [[nodiscard]] render::detail::Float4 sample(std::size_t /*draw*/, std::size_t /*slot*/,
+                                                std::array<float, 2> /*uv*/) const override {
         return {1.0F, 1.0F, 1.0F, 1.0F};
     }
-    [[nodiscard]] render::detail::Float4 sky(bool ,
-                                             std::array<float, 2> ) const override {
+    [[nodiscard]] render::detail::Float4 sky(bool /*radiance*/,
+                                             std::array<float, 2> /*coords*/) const override {
         return {1.0F, 1.0F, 1.0F, 1.0F};
     }
 };

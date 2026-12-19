@@ -43,7 +43,7 @@ struct Game {
                                       std::to_string(multiplayer().remote_sender_id()));
                    });
         mp.add_rpc("open", {.call_local = true},
-                   [this](world::World& w, entt::entity entity, const json::Value& ) {
+                   [this](world::World& w, entt::entity entity, const json::Value& /*args*/) {
                        said.push_back(std::string(w.id_of(entity)) + ":open from " +
                                       std::to_string(multiplayer().remote_sender_id()));
                    });
@@ -243,7 +243,7 @@ TEST_CASE("peers authenticate before they are admitted") {
             (void)server.multiplayer().complete_auth(peer);
         }
     });
-    client.multiplayer().set_auth_callback([&](int , std::span<const std::uint8_t>) {});
+    client.multiplayer().set_auth_callback([&](int /*peer*/, std::span<const std::uint8_t>) {});
     int port = 0;
     REQUIRE(server.multiplayer().set_peer(serve(port)).ok());
     REQUIRE(client.multiplayer().set_peer(join(port)).ok());

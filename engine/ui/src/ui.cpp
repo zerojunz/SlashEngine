@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/ui/ui.hpp"
 
 #include "internal.hpp"
@@ -185,7 +186,7 @@ void install(world::World& world, asset::Assets& assets, const Settings& setting
     state->fonts = std::make_unique<text::Fonts>(assets);
     state->fonts->set_system_fallback(settings.allow_system_fallback);
     state->settings = settings;
-    world.add_memory_source("text", [state](const world::World& ) {
+    world.add_memory_source("text", [state](const world::World& /*world*/) {
         world::MemoryPart part{"text", 0, {}, {}};
         for (const text::AtlasPage& page : state->fonts->pages()) {
             part.bytes += page.rgba.capacity();
@@ -789,7 +790,7 @@ std::vector<json::ValidationError> check_scene(const world::ComponentRegistry& c
             }
             return reader(path);
         },
-        .stamp = [](std::string_view ) { return std::optional<asset::FileStamp>(); },
+        .stamp = [](std::string_view /*path*/) { return std::optional<asset::FileStamp>(); },
     });
     world::World world(components);
     world.set_file_reader(reader);

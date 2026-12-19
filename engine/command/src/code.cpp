@@ -148,7 +148,7 @@ Reply write_source(Session& session, const std::string& path, std::optional<std:
     return Reply::success(std::move(result));
 }
 
-Reply code_list(Session& session, const json::Value& ) {
+Reply code_list(Session& session, const json::Value& /*params*/) {
     const std::vector<std::string> roots = source_roots(session);
     json::Value result;
     json::Array listed_roots;

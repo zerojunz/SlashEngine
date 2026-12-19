@@ -119,11 +119,11 @@ ComponentType& ComponentRegistry::add() {
                   "components must be default-constructible and copyable");
 
     const ComponentType::Ops ops{
-        .has = [](const entt::registry& registry, entt::id_type ,
+        .has = [](const entt::registry& registry, entt::id_type /*type*/,
                   entt::entity entity) { return registry.all_of<T>(entity); },
-        .remove = [](entt::registry& registry, entt::id_type ,
+        .remove = [](entt::registry& registry, entt::id_type /*type*/,
                      entt::entity entity) { registry.remove<T>(entity); },
-        .save = [](const World& world [[maybe_unused]], entt::id_type ,
+        .save = [](const World& world [[maybe_unused]], entt::id_type /*type*/,
                    entt::entity entity [[maybe_unused]]) -> json::Value {
             if constexpr (std::is_empty_v<T>) {
                 return json::Object{};
@@ -131,7 +131,7 @@ ComponentType& ComponentRegistry::add() {
                 return to_json(world, world.ecs().get<T>(entity));
             }
         },
-        .assign = [](World& world, entt::id_type , entt::entity entity,
+        .assign = [](World& world, entt::id_type /*type*/, entt::entity entity,
                      const json::Value& fields, std::string& path) -> Result<void> {
             entt::registry& registry = world.ecs();
             T value{};
@@ -152,13 +152,13 @@ ComponentType& ComponentRegistry::add() {
             }
             return {};
         },
-        .schema = [](SchemaBuilder& builder, entt::id_type ) { return builder.ref<T>(); },
-        .rename = [](entt::id_type , json::Value& fields,
+        .schema = [](SchemaBuilder& builder, entt::id_type /*type*/) { return builder.ref<T>(); },
+        .rename = [](entt::id_type /*type*/, json::Value& fields,
                      const EntityRename& rename) { world::rename_entities<T>(fields, rename); },
         .assure = [](entt::registry& registry,
-                     entt::id_type ) { static_cast<void>(registry.storage<T>()); },
+                     entt::id_type /*type*/) { static_cast<void>(registry.storage<T>()); },
         .bytes = [](const entt::registry& registry [[maybe_unused]],
-                    entt::id_type ) -> std::size_t {
+                    entt::id_type /*type*/) -> std::size_t {
             if constexpr (std::is_empty_v<T>) {
                 return 0;
             } else {

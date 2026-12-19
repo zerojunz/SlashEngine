@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/canvas/canvas.hpp"
 #include "slash/canvas/debug_draw.hpp"
 #include "slash/canvas/distortion.hpp"
@@ -2403,7 +2404,7 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
         return (across > 0.0F && std::abs(moved.x) * 2.0F >= across) ||
                (down > 0.0F && std::abs(moved.y) * 2.0F >= down);
     };
-    const auto transform_of = [&](entt::entity entity, const world::Transform2D& ) {
+    const auto transform_of = [&](entt::entity entity, const world::Transform2D& /*current*/) {
         world::Transform2D now = tree.global(entity);
         if (options.interpolation < 1.0) {
             if (const auto before = previous_.find(entity); before != previous_.end()) {

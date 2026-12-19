@@ -1,3 +1,4 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #include "slash/canvas/canvas.hpp"
 
 #include "slash/canvas/aseprite.hpp"
@@ -230,7 +231,7 @@ void add_asset_types(asset::Assets& assets) {
     scene3d::add_asset_types(assets);
     assets.add_type<render::Image>(
         "texture", {render::kImageSuffixes.begin(), render::kImageSuffixes.end()},
-        [](std::string_view bytes, std::string_view ) {
+        [](std::string_view bytes, std::string_view /*path*/) {
             return render::decode_image(bytes);
         },
         [](const render::Image& image) {
@@ -265,7 +266,7 @@ void add_asset_types(asset::Assets& assets) {
         });
     assets.add_type<SpriteFrames>(
         "sprite_frames", {std::string(kSpriteFramesSuffix)},
-        [](std::string_view text, std::string_view ) -> Result<SpriteFrames> {
+        [](std::string_view text, std::string_view /*path*/) -> Result<SpriteFrames> {
             auto doc = json::parse(text);
             if (!doc) {
                 return doc.error();
@@ -274,7 +275,7 @@ void add_asset_types(asset::Assets& assets) {
         });
     assets.add_type<CanvasMaterial>(
         "material", {std::string(kMaterialSuffix)},
-        [](std::string_view text, std::string_view ) -> Result<CanvasMaterial> {
+        [](std::string_view text, std::string_view /*path*/) -> Result<CanvasMaterial> {
             auto doc = json::parse(text);
             if (!doc) {
                 return doc.error();
@@ -282,12 +283,12 @@ void add_asset_types(asset::Assets& assets) {
             return parse_material(doc.value());
         });
     assets.add_type<std::string>("shader", {std::string(kShaderSuffix)},
-                                 [](std::string_view text, std::string_view ) {
+                                 [](std::string_view text, std::string_view /*path*/) {
                                      return Result<std::string>(std::string(text));
                                  });
     assets.add_type<ProcessMaterial>(
         "particles", world::suffixes_of(kProcessMaterialSuffix),
-        [](std::string_view text, std::string_view ) -> Result<ProcessMaterial> {
+        [](std::string_view text, std::string_view /*path*/) -> Result<ProcessMaterial> {
             auto doc = json::parse(text);
             if (!doc) {
                 return doc.error();
@@ -296,7 +297,7 @@ void add_asset_types(asset::Assets& assets) {
         });
     assets.add_type<TileSet>(
         "tile_set", {std::string(kTileSetSuffix)},
-        [](std::string_view text, std::string_view ) -> Result<TileSet> {
+        [](std::string_view text, std::string_view /*path*/) -> Result<TileSet> {
             auto doc = json::parse(text);
             if (!doc) {
                 return doc.error();

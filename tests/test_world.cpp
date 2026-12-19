@@ -119,7 +119,7 @@ TEST_CASE("systems run in the order they were added, once per step") {
         calls.push_back("input " + std::to_string(w.tick()) + " " + std::to_string(dt));
     });
     world.add_system("physics",
-                     [&](World& , double ) { calls.emplace_back("physics"); });
+                     [&](World& /*w*/, double /*dt*/) { calls.emplace_back("physics"); });
     world.step(0.5);
     world.step(0.5);
     CHECK(world.tick() == 2);
@@ -133,7 +133,7 @@ TEST_CASE("systems run in order of priority, then in the order they were added")
     World world(registry);
     std::vector<std::string> calls;
     const auto record = [&](std::string name) {
-        return [&calls, name](World& , double ) { calls.push_back(name); };
+        return [&calls, name](World& /*w*/, double /*dt*/) { calls.push_back(name); };
     };
     world.add_system("render", record("render"), {.doc = "Draws.", .priority = 100});
     world.add_system("movement", record("movement"));
@@ -156,7 +156,7 @@ TEST_CASE("systems see each event once, at the tick after it came, whatever thei
     std::vector<std::string> early;
     std::vector<std::string> late;
     const auto record = [](std::vector<std::string>& seen) {
-        return [&seen](World& w, double ) {
+        return [&seen](World& w, double /*dt*/) {
             for (const slash::world::Event& event : w.events()) {
                 seen.push_back(std::to_string(w.tick()) + " " + event.kind + " " + event.id + " " +
                                std::to_string(event.tick));
@@ -164,7 +164,7 @@ TEST_CASE("systems see each event once, at the tick after it came, whatever thei
         };
     };
     world.add_system("early", record(early), {.priority = -10});
-    world.add_system("emitter", [](World& w, double ) {
+    world.add_system("emitter", [](World& w, double /*dt*/) {
         if (w.tick() == 1) {
             w.emit("hit", "coin", slash::json::Value(slash::json::Object{{"damage", 2}}));
         }
@@ -197,8 +197,8 @@ TEST_CASE("reset_state forgets what systems keep, and the step listener hears ea
     const ComponentRegistry registry;
     World world(registry);
     int counted = 0;
-    world.add_system("count", [&](World& w, double ) { counted += w.stepping() ? 1 : 100; });
-    world.add_reset([&](World& ) { counted = 0; });
+    world.add_system("count", [&](World& w, double /*dt*/) { counted += w.stepping() ? 1 : 100; });
+    world.add_reset([&](World& /*w*/) { counted = 0; });
     std::vector<std::string> heard;
     world.set_step_listener([&](World& w, double dt) {
         heard.push_back(std::to_string(w.tick()) + " " + std::to_string(dt) +
@@ -224,27 +224,27 @@ TEST_CASE("deferred calls run after the system that made them, and at once outsi
     const ComponentRegistry registry;
     World world(registry);
     std::vector<std::string> calls;
-    world.add_system("first", [&](World& w, double ) {
+    world.add_system("first", [&](World& w, double /*dt*/) {
         w.defer([&](World& later) {
             calls.push_back("deferred " + std::to_string(later.size()));
-            later.defer([&](World& ) { calls.emplace_back("deferred again"); });
+            later.defer([&](World& /*again*/) { calls.emplace_back("deferred again"); });
             REQUIRE(later.create("made").ok());
         });
         calls.emplace_back("first");
     });
-    world.add_system("second", [&](World& w, double ) {
+    world.add_system("second", [&](World& w, double /*dt*/) {
         calls.push_back("second " + std::to_string(w.size()));
     });
     world.step(0.5);
     CHECK(calls == std::vector<std::string>{"first", "deferred 0", "deferred again", "second 1"});
-    world.defer([&](World& ) { calls.emplace_back("now"); });
+    world.defer([&](World& /*w*/) { calls.emplace_back("now"); });
     CHECK(calls.back() == "now");
 }
 
 TEST_CASE("threaded systems next to each other share a stage unless they clash") {
     const ComponentRegistry registry;
     World world(registry);
-    const auto none = [](World& , double ) {};
+    const auto none = [](World& /*w*/, double /*dt*/) {};
     world.add_system("a", none,
                      {.priority = 1, .threaded = true, .reads = {"Heat"}, .writes = {"Charge"}});
     world.add_system("b", none, {.priority = 2, .threaded = true, .reads = {"Heat"}});
@@ -284,7 +284,7 @@ std::vector<std::string> run_threaded(int threads) {
         world.ecs().emplace<stage_test::Charge>(entity);
     }
     world.add_system("warm",
-                     [](World& w, double ) {
+                     [](World& w, double /*dt*/) {
                          for (auto [entity, heat] : w.ecs().view<stage_test::Heat>().each()) {
                              heat.value += 1.5F;
                              if (heat.value > 25.0F && heat.value <= 26.5F) {
@@ -297,7 +297,7 @@ std::vector<std::string> run_threaded(int threads) {
                      },
                      {.threaded = true, .writes = {"Heat"}});
     world.add_system("charge",
-                     [](World& w, double ) {
+                     [](World& w, double /*dt*/) {
                          auto view = w.ecs().view<stage_test::Charge>();
                          const std::vector<entt::entity> entities(view.begin(), view.end());
                          w.pool().parallel_for(entities.size(), [&](std::size_t i) {
@@ -307,7 +307,7 @@ std::vector<std::string> run_threaded(int threads) {
                          w.emit("charged");
                      },
                      {.threaded = true, .writes = {"Charge"}});
-    world.add_system("count", [&lines](World& w, double ) {
+    world.add_system("count", [&lines](World& w, double /*dt*/) {
         lines.push_back(std::to_string(w.tick()) + " count " + std::to_string(w.size()));
     });
     for (int i = 0; i < 5; ++i) {
@@ -358,21 +358,21 @@ TEST_CASE("the world times each tick and system over the last 120 ticks") {
     World world(registry);
     world.set_pool(pool);
     CHECK(world.tick_timing().avg_ms == 0.0);
-    world.add_system("burst", [](World& w, double ) {
+    world.add_system("burst", [](World& w, double /*dt*/) {
         if (w.tick() < 10) {
             spin(std::chrono::milliseconds(20));
         }
     });
     world.add_system("busy",
-                     [](World& , double ) { spin(std::chrono::microseconds(300)); },
+                     [](World& /*w*/, double /*dt*/) { spin(std::chrono::microseconds(300)); },
                      {.priority = 1});
     world.add_system("left",
-                     [](World& w, double ) {
+                     [](World& w, double /*dt*/) {
                          spin(std::chrono::microseconds(200));
-                         w.defer([](World& ) { spin(std::chrono::microseconds(200)); });
+                         w.defer([](World& /*later*/) { spin(std::chrono::microseconds(200)); });
                      },
                      {.priority = 2, .threaded = true, .writes = {"left"}});
-    world.add_system("right", [](World& , double ) {},
+    world.add_system("right", [](World& /*w*/, double /*dt*/) {},
                      {.priority = 2, .threaded = true, .writes = {"right"}});
     CHECK(system_named(world.systems(), "busy").timing.max_ms == 0.0);
 
@@ -474,10 +474,10 @@ TEST_CASE("the world reports what it holds in memory, the largest part first") {
     parts = world.memory();
     CHECK(part_named(parts, "components")->items.front().bytes >= before + (996 * 200));
 
-    world.add_memory_source("cache", [](const World& ) {
+    world.add_memory_source("cache", [](const World& /*world*/) {
         return slash::world::MemoryPart{"ignored", std::uint64_t{1} << 40, {{"entries", 3}}, {}};
     });
-    world.add_memory_source("small", [](const World& ) {
+    world.add_memory_source("small", [](const World& /*world*/) {
         return slash::world::MemoryPart{"small", 1, {}, {{"a", 1, 1}, {"b", 9, 1}}};
     });
     parts = world.memory();
@@ -487,7 +487,7 @@ TEST_CASE("the world reports what it holds in memory, the largest part first") {
         CHECK(parts[i].bytes <= parts[i - 1].bytes);
     }
     CHECK(part_named(parts, "small")->items.front().name == "b");
-    world.add_memory_source("cache", [](const World& ) {
+    world.add_memory_source("cache", [](const World& /*world*/) {
         return slash::world::MemoryPart{"cache", 2, {}, {}};
     });
     parts = world.memory();

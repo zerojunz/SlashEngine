@@ -521,14 +521,14 @@ void install_subtitles(world::World& world, asset::Assets& assets) {
     auto state = std::make_shared<State>();
     state->assets = &assets;
     world.ecs().ctx().emplace<Handle>(Handle{state});
-    world.add_reset([state](world::World& ) {
+    world.add_reset([state](world::World& /*world*/) {
         state->shown.clear();
         for (auto& [path, source] : state->sources) {
             source.retry_tick = 0;
         }
     });
     world.add_system(
-        "subtitles", [state](world::World& w, double ) { run(*state, w); },
+        "subtitles", [state](world::World& w, double /*tick_seconds*/) { run(*state, w); },
         {.doc = "Shows the subtitle lines of each playing sound or video with Subtitles on every "
                 "SubtitleDisplay's Label.",
          .priority = 1210});

@@ -1,3 +1,7 @@
+// Body test motion on Jolt: a body is first pushed out of what it overlaps, then
+// each of its convex shapes is swept along the motion by a binary search, then what it touches
+// where it stops is collected, deepest first.
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 
 #include "space.hpp"
 
@@ -48,7 +52,7 @@ private:
 template <typename Base>
 class Any final : public Base {
 public:
-    void AddHit(const typename Base::ResultType& ) override {
+    void AddHit(const typename Base::ResultType& /*hit*/) override {
         hit = true;
         Base::ForceEarlyOut();
     }
@@ -122,27 +126,27 @@ public:
     }
     [[nodiscard]] float GetInnerRadius() const override { return inner_->GetInnerRadius(); }
     [[nodiscard]] JPH::MassProperties GetMassProperties() const override { return {}; }
-    [[nodiscard]] JPH::Vec3 GetSurfaceNormal(const JPH::SubShapeID& ,
-                                             JPH::Vec3Arg ) const override {
+    [[nodiscard]] JPH::Vec3 GetSurfaceNormal(const JPH::SubShapeID& /*id*/,
+                                             JPH::Vec3Arg /*position*/) const override {
         return JPH::Vec3::sZero();
     }
-    void GetSupportingFace(const JPH::SubShapeID& , JPH::Vec3Arg ,
-                           JPH::Vec3Arg , JPH::Mat44Arg ,
-                           SupportingFace& ) const override {}
+    void GetSupportingFace(const JPH::SubShapeID& /*id*/, JPH::Vec3Arg /*direction*/,
+                           JPH::Vec3Arg /*scale*/, JPH::Mat44Arg /*transform*/,
+                           SupportingFace& /*vertices*/) const override {}
     [[nodiscard]] const Support* GetSupportFunction(ESupportMode mode, SupportBuffer& buffer,
                                                     JPH::Vec3Arg scale) const override {
         return new (&buffer)
             MotionSupport(motion_, inner_->GetSupportFunction(mode, inner_buffer_, scale));
     }
-    void CollideSoftBodyVertices(JPH::Mat44Arg , JPH::Vec3Arg ,
-                                 const JPH::CollideSoftBodyVertexIterator& ,
-                                 JPH::uint , int ) const override {}
+    void CollideSoftBodyVertices(JPH::Mat44Arg /*transform*/, JPH::Vec3Arg /*scale*/,
+                                 const JPH::CollideSoftBodyVertexIterator& /*vertices*/,
+                                 JPH::uint /*count*/, int /*index*/) const override {}
     [[nodiscard]] Stats GetStats() const override { return {sizeof(*this), 0}; }
     [[nodiscard]] float GetVolume() const override { return 0.0F; }
 #ifdef JPH_DEBUG_RENDERER
-    void Draw(JPH::DebugRenderer* , JPH::RMat44Arg ,
-              JPH::Vec3Arg , JPH::ColorArg , bool ,
-              bool ) const override {}
+    void Draw(JPH::DebugRenderer* /*renderer*/, JPH::RMat44Arg /*transform*/,
+              JPH::Vec3Arg /*scale*/, JPH::ColorArg /*color*/, bool /*materials*/,
+              bool /*wireframe*/) const override {}
 #endif
 
 private:

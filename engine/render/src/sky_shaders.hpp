@@ -6901,7 +6901,16 @@ fn fs_main(@builtin(position) position : vec4<f32>) -> @location(0u) vec4<f32> {
 )wgsl"};
 
 inline constexpr const char* kSkyHlsl[] = {
-R"hlsl(
+R"hlsl(// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// The background of a frame's 3D world, as the compatibility renderer draws it: a SkyGradient,
+// SkyScattering or SkyPanorama worked out for each pixel's view direction, or the background color
+// when fog covers it, then fogged, exposed and tonemapped as meshes are; or for the clustered
+// renderer, from linear colors and left linear for forward_post.hlsl. It draws one triangle over
+// the whole target, before the meshes. Keep it in step with shade_sky in src/sky.cpp, its CPU twin.
+
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Color conversions and tonemappers, which mesh.hlsl and post.hlsl share. Keep it in step with
+// tonemap in src/post.cpp, its CPU twin.
 
 float3 srgb_to_linear(float3 color) {
     return color * (color * (color * 0.305306011 + 0.682171111) + 0.012522878);
@@ -7208,7 +7217,8 @@ float3 atmosphere_sky(float3 eye) {
         float end = hits_ground ? ground.x : top.y;
         float step_length = (end - start) / (float)kAtmosphereSteps;
         float g = params[1].w;
-        float isotropic = params[2].w / (4.0 * kPi);
+)hlsl",
+R"hlsl(        float isotropic = params[2].w / (4.0 * kPi);
         uint count = options.y;
         float3 transmittance = (float3)1.0;
         [loop] for (uint i = 0u; i < kAtmosphereSteps; ++i) {
@@ -7223,8 +7233,7 @@ float3 atmosphere_sky(float3 eye) {
             [loop] for (uint l = 0u; l < count; ++l) {
                 float3 toward = lights[l].direction_energy.xyz;
                 float c = dot(eye, toward);
-)hlsl",
-R"hlsl(                float3 phased = params[0].rgb * densities.x * (rayleigh_phase(c) + isotropic) +
+                float3 phased = params[0].rgb * densities.x * (rayleigh_phase(c) + isotropic) +
                                 params[1].x * densities.y * (henyey_greenstein(c, g) + isotropic);
                 scattered += sky_light_color(l) * sun_transmittance(height, dot(up, toward)) *
                              phased;

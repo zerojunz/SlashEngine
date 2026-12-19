@@ -1,3 +1,8 @@
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Skinning on the GPU, which moves a skinned surface's vertices: a thread a vertex, its rest vertex
+// moved by the blend shapes at their weights, then by its joints' transforms summed by its weights,
+// into the mesh's vertex buffer. scene3d's blend_vertices and skin_vertices are its CPU twins
+// (src/blend_shapes.cpp, src/skeleton.cpp); keep them in step.
 
 #ifdef SLASH_MSL
 #define UNIFORMS register(b0)

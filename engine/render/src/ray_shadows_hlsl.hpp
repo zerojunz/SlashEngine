@@ -297,6 +297,6 @@ inline constexpr int kRayShadowsHlslSlots[][2] = {{1, -1}, {2, 0}, {3, 1}, {5, -
 
 inline constexpr std::uint32_t kRayShadowsHlslSamplers = 2;
 
-inline constexpr std::uint64_t kRayShadowsHlslFrom = 0xc7b40e971d4c34b2ULL;
+inline constexpr std::uint64_t kRayShadowsHlslFrom = 0xc32f97927d9b64ffULL;
 
 }

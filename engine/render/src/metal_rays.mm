@@ -125,7 +125,7 @@ public:
         release_unused();
         slot.busy->store(true);
         std::shared_ptr<std::atomic<bool>> busy = slot.busy;
-        [buffer addCompletedHandler:^(id<MTLCommandBuffer> ) {
+        [buffer addCompletedHandler:^(id<MTLCommandBuffer> /*done*/) {
           busy->store(false);
         }];
 

@@ -29,7 +29,7 @@ float length(Vec2 v) {
     return std::sqrt((v.x * v.x) + (v.y * v.y));
 }
 
-void steer(world::World& world, double ) {
+void steer(world::World& world, double /*seconds*/) {
     for (const auto [entity, agent, transform] :
          world.ecs().view<world::NavAgent2D, world::Transform2D>().each()) {
         if (navigation::is_navigation_finished(world, entity)) {

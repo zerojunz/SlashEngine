@@ -37,7 +37,7 @@
 namespace slash::platform {
 namespace {
 
-SDL_EnumerationResult SDLCALL collect_name(void* userdata, const char* ,
+SDL_EnumerationResult SDLCALL collect_name(void* userdata, const char* /*dirname*/,
                                            const char* name) {
     static_cast<std::vector<std::string>*>(userdata)->emplace_back(name);
     return SDL_ENUM_CONTINUE;
@@ -343,11 +343,11 @@ Result<void> create_parent_folder(std::string_view path) {
 }
 
 #if defined(__EMSCRIPTEN__)
-Result<std::intptr_t> open_for_lock(const std::string& ) {
+Result<std::intptr_t> open_for_lock(const std::string& /*name*/) {
     return std::intptr_t{0};
 }
 
-Result<bool> lock_handle(std::intptr_t handle, std::string_view , bool ) {
+Result<bool> lock_handle(std::intptr_t handle, std::string_view /*name*/, bool /*wait*/) {
     (void)handle;
     return true;
 }

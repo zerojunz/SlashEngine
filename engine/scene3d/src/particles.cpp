@@ -22,6 +22,9 @@
 #include <string>
 #include <utility>
 
+// Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
+// Emission timing and random values follow Emitter2D's port
+// (engine/canvas/src/particles.cpp), so the two behave alike tick for tick.
 namespace slash::scene3d {
 namespace {
 
@@ -1029,9 +1032,9 @@ void add_particles_system(world::World& world) {
     }
     auto system = std::make_shared<ParticleSystem3D>();
     world.ecs().ctx().emplace<std::shared_ptr<ParticleSystem3D>>(system);
-    world.add_reset([system](world::World& ) { system->emitters.clear(); });
+    world.add_reset([system](world::World& /*world*/) { system->emitters.clear(); });
     world.add_memory_source("cpu_particles_3d",
-                            [system](const world::World& ) { return system->memory(); });
+                            [system](const world::World& /*world*/) { return system->memory(); });
     world.add_system(
         "cpu_particles_3d",
         [system](world::World& w, double tick_seconds) { system->run_all(w, tick_seconds); },

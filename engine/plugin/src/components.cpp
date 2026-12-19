@@ -440,7 +440,7 @@ const Layout* layout_by_name(std::string_view name) {
 
 std::unique_ptr<world::ComponentType> component_type(const Layout& layout) {
     const world::ComponentType::Ops ops =
-        with_blob(layout.size_class, []<class B>(B ) { return blob_ops<B>(); });
+        with_blob(layout.size_class, []<class B>(B /*unused*/) { return blob_ops<B>(); });
     std::vector<std::string> names;
     json::Object defaults;
     for (const Field& field : layout.fields) {
@@ -459,7 +459,7 @@ void* get(world::World& world, const Layout& layout, entt::entity entity) {
     if (!world.valid(entity)) {
         return nullptr;
     }
-    return with_blob(layout.size_class, [&]<class B>(B ) -> void* {
+    return with_blob(layout.size_class, [&]<class B>(B /*unused*/) -> void* {
         auto* storage = static_cast<entt::storage_for_t<B>*>(world.ecs().storage(layout.hash));
         return storage != nullptr && storage->contains(entity) ? storage->get(entity).bytes.data()
                                                                : nullptr;
@@ -470,7 +470,7 @@ void* add(world::World& world, const Layout& layout, entt::entity entity) {
     if (!world.valid(entity)) {
         return nullptr;
     }
-    return with_blob(layout.size_class, [&]<class B>(B ) -> void* {
+    return with_blob(layout.size_class, [&]<class B>(B /*unused*/) -> void* {
         auto& storage = world.ecs().storage<B>(layout.hash);
         if (!storage.contains(entity)) {
             B blob{};
@@ -485,13 +485,13 @@ bool remove(world::World& world, const Layout& layout, entt::entity entity) {
     if (!world.valid(entity)) {
         return false;
     }
-    return with_blob(layout.size_class, [&]<class B>(B ) {
+    return with_blob(layout.size_class, [&]<class B>(B /*unused*/) {
         return static_cast<bool>(world.ecs().storage<B>(layout.hash).remove(entity));
     });
 }
 
 entt::sparse_set& storage(world::World& world, const Layout& layout) {
-    return with_blob(layout.size_class, [&]<class B>(B ) -> entt::sparse_set& {
+    return with_blob(layout.size_class, [&]<class B>(B /*unused*/) -> entt::sparse_set& {
         return world.ecs().storage<B>(layout.hash);
     });
 }

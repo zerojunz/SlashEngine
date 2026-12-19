@@ -48,7 +48,7 @@ float wrap(float x) {
 
 void add_systems(World& world) {
     world.add_system("grow",
-                     [](World& w, double ) {
+                     [](World& w, double /*tick_seconds*/) {
                          auto view = w.ecs().view<meadow::Plant, Transform2D>();
                          const std::vector<entt::entity> plants(view.begin(), view.end());
                          std::vector<char> ripe(plants.size(), 0);
@@ -86,7 +86,7 @@ void add_systems(World& world) {
 
     world.add_system(
         "hunger",
-        [](World& w, double ) {
+        [](World& w, double /*tick_seconds*/) {
             for (auto [entity, grazer] : w.ecs().view<meadow::Grazer>().each()) {
                 const bool was_hungry = grazer.hunger >= 1.0F;
                 grazer.hunger += grazer.rate;
@@ -113,7 +113,7 @@ void add_systems(World& world) {
                       .writes = {"Transform2D"}});
 
     world.add_system("graze",
-                     [](World& w, double ) {
+                     [](World& w, double /*tick_seconds*/) {
                          auto& ecs = w.ecs();
                          for (auto [grazer_entity, grazer, at] :
                               ecs.view<meadow::Grazer, const Transform2D>().each()) {

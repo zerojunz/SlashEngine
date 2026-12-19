@@ -77,7 +77,7 @@ void write_textures() {
         return normal_pixel(bevel(x), -bevel(y), 1.0F);
     });
     write_png("hero.png", 16, 16,
-              [](std::uint32_t , std::uint32_t ) { return Rgba{80, 200, 120, 255}; });
+              [](std::uint32_t /*x*/, std::uint32_t /*y*/) { return Rgba{80, 200, 120, 255}; });
     write_png("sign.png", 32, 12, [](std::uint32_t x, std::uint32_t y) {
         const bool tube = x == 1 || y == 1 || x == 30 || y == 10;
         return tube ? Rgba{120, 240, 255, 255} : Rgba{20, 40, 60, 255};

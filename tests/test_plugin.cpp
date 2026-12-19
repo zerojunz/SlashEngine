@@ -108,7 +108,7 @@ SlashComponentInfo g_component{};
 SlashSystemInfo g_system{};
 int g_refuse = 0;
 
-int test_entry(SlashGetProc get_proc, SlashPlugin* plugin, SlashPluginInit* ) {
+int test_entry(SlashGetProc get_proc, SlashPlugin* plugin, SlashPluginInit* /*init*/) {
     if (g_refuse != 0) {
         return 0;
     }
@@ -123,7 +123,7 @@ int test_entry(SlashGetProc get_proc, SlashPlugin* plugin, SlashPluginInit* ) {
     return 1;
 }
 
-void no_op(void* , SlashWorld* , double ) {}
+void no_op(void* /*userdata*/, SlashWorld* /*world*/, double /*seconds*/) {}
 
 struct Probe {
     float value = 0.0F;
