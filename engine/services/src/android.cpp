@@ -261,6 +261,15 @@ void report_purchase(Reports& reports, const std::string& text) {
                       .error = string_at(item, "error")});
 }
 
+void report_finish_failed(Reports& reports, const std::string& product, const std::string& text) {
+    auto parsed = json::parse(text);
+    if (!parsed || !parsed.value().is_object()) {
+        return;
+    }
+    const json::Value& item = parsed.value();
+    reports.finish_failed(product, string_at(item, "transaction"), string_at(item, "error"));
+}
+
 // The games service's reports: the leaderboard, achievement or player's ID comes as placement.
 void report_games(Reports& reports, const std::string& kind, const std::string& name,
                   std::string message) {
@@ -313,6 +322,8 @@ void JNICALL native_report(JNIEnv* jni, jclass /*reports_class*/, jlong handle, 
         reports->products_failed(message);
     } else if (kind == "purchase") {
         report_purchase(*reports, message);
+    } else if (kind == "finish_failed") {
+        report_finish_failed(*reports, placement, message);
     } else if (kind == "restore_finished") {
         reports->restore_finished(message);
     } else {

@@ -78,6 +78,13 @@ public final class Reports {
         report(handle, "purchase", null, json, 0.0);
     }
 
+    /** Finishing a purchase failed after retries; the game can call finish again. */
+    public void finishFailed(String product, String transaction, String error) {
+        String json =
+                "{\"transaction\":" + quoted(transaction) + ",\"error\":" + quoted(error) + "}";
+        report(handle, "finish_failed", product, json, 0.0);
+    }
+
     /** restore is done. */
     public void restoreFinished() {
         report(handle, "restore_finished", null, null, 0.0);

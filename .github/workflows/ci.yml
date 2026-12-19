@@ -400,6 +400,19 @@ jobs:
               jq -e '.test.skipped or .test.services.purchases == "storekit"' build/export.json ;;
           esac
 
+      - name: Test Play Billing finish retries
+        if: matrix.platform == 'android'
+        shell: bash
+        run: |
+          jdk_javac=$(find "$HOME/.slash/toolchains" -maxdepth 5 -path "$HOME/.slash/toolchains/jdk-*" -name javac -type f | head -n 1)
+          test -x "$jdk_javac" || { echo "no javac under $HOME/.slash/toolchains" >&2; exit 1; }
+          jdk_bin=$(dirname "$jdk_javac")
+          rm -rf build/java-tests && mkdir -p build/java-tests
+          "$jdk_bin/javac" -encoding UTF-8 -source 11 -target 11 -d build/java-tests \
+            export/sdks/play-billing/android/org/slashengine/billing/FinishRetries.java \
+            tests/java/PlayBillingFinishTest.java
+          "$jdk_bin/java" -cp build/java-tests PlayBillingFinishTest
+
       - name: Ask a model from the web game through fetch()
         if: matrix.platform == 'web'
         run: |

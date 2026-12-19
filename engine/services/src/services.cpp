@@ -873,6 +873,23 @@ void apply(world::World& world, State& state, Report& report) {
     case Report::Kind::Purchase:
         apply_purchase(world, state, report.purchase);
         return;
+    case Report::Kind::FinishFailed: {
+        const Purchase& failed = report.purchase;
+        if (!failed.transaction.empty() &&
+            std::ranges::find(state.unfinished, failed.transaction, &Purchase::transaction) ==
+                state.unfinished.end()) {
+            state.unfinished.push_back(failed);
+        }
+        event = event_for(failed.product);
+        event.kind = "finish_failed";
+        event.purchase = failed;
+        event.error = report.error;
+        data["product"] = failed.product;
+        data["transaction"] = failed.transaction;
+        data["error"] = report.error;
+        emit(world, state, std::move(event), std::move(data));
+        return;
+    }
     case Report::Kind::RestoreFinished:
         state.restoring = false;
         event.kind = "restore_finished";
@@ -1017,6 +1034,18 @@ void Reports::products_failed(std::string_view error) {
 
 void Reports::purchase(Purchase purchase) {
     add(purchase_report(std::move(purchase)));
+}
+
+void Reports::finish_failed(std::string_view product, std::string_view transaction,
+                            std::string_view error) {
+    Report report;
+    report.kind = Report::Kind::FinishFailed;
+    report.purchase.product = product;
+    report.purchase.transaction = transaction;
+    report.purchase.state = PurchaseState::Purchased;
+    report.purchase.error = error;
+    report.error = error;
+    add(std::move(report));
 }
 
 void Reports::restore_finished(std::string_view error) {

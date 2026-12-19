@@ -750,6 +750,123 @@ std::set<std::string, std::less<>> exact_textures(const fs::path& project_dir) {
     return maps;
 }
 
+std::vector<std::string> parse_install_names(std::string_view otool_output) {
+    std::vector<std::string> names;
+    std::size_t start = 0;
+    while (start < otool_output.size()) {
+        const std::size_t end = otool_output.find('\n', start);
+        std::string_view line = end == std::string_view::npos
+                                    ? otool_output.substr(start)
+                                    : otool_output.substr(start, end - start);
+        while (!line.empty() &&
+               (line.front() == ' ' || line.front() == '\t' || line.front() == '\r')) {
+            line.remove_prefix(1);
+        }
+        while (!line.empty() &&
+               (line.back() == ' ' || line.back() == '\t' || line.back() == '\r')) {
+            line.remove_suffix(1);
+        }
+        if (!line.empty() && !line.ends_with(':') &&
+            std::ranges::find(names, line) == names.end()) {
+            names.emplace_back(line);
+        }
+        if (end == std::string_view::npos) {
+            break;
+        }
+        start = end + 1;
+    }
+    return names;
+}
+
+std::optional<fs::path> framework_binary(const fs::path& entry) {
+    std::error_code error;
+    if (entry.extension() == ".dylib") {
+        if (fs::is_regular_file(entry, error)) {
+            return entry;
+        }
+        return std::nullopt;
+    }
+    if (entry.extension() == ".framework" && fs::is_directory(entry, error)) {
+        const fs::path name = entry.stem();
+        for (const fs::path& candidate : {entry / name, entry / "Versions" / "Current" / name}) {
+            error.clear();
+            if (fs::is_regular_file(candidate, error)) {
+                return candidate;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+InstallNameTarget install_name_for(const fs::path& binary, const fs::path& frameworks) {
+    if (binary.extension() != ".dylib") {
+        std::error_code error;
+        const fs::path resolved_frameworks = fs::canonical(frameworks, error);
+        if (!error) {
+            const fs::path resolved_binary = fs::canonical(binary, error);
+            if (!error) {
+                const fs::path relative = resolved_binary.lexically_relative(resolved_frameworks);
+                if (!relative.empty() && *relative.begin() != "..") {
+                    return {resolved_binary, "@rpath/" + display(relative)};
+                }
+            }
+        }
+        const fs::path relative =
+            binary.lexically_normal().lexically_relative(frameworks.lexically_normal());
+        if (!relative.empty() && *relative.begin() != "..") {
+            return {binary, "@rpath/" + display(relative)};
+        }
+    }
+    return {binary, "@rpath/" + binary.filename().string()};
+}
+
+bool fix_install_names(const fs::path& frameworks, const fs::path& executable,
+                       const platform::ProcessOptions& process, Failure& failure) {
+    std::error_code error;
+    if (!fs::is_directory(frameworks, error)) {
+        return true;
+    }
+    platform::ProcessOptions quiet = process;
+    quiet.tail_lines = 1000;
+    quiet.max_line_length = 0;
+    error.clear();
+    for (const fs::directory_entry& entry : fs::directory_iterator(frameworks, error)) {
+        const std::optional<fs::path> found = detail::framework_binary(entry.path());
+        if (!found) {
+            continue;
+        }
+        const InstallNameTarget target = detail::install_name_for(*found, frameworks);
+        // "<file>:" then the install name, once per architecture in a universal library.
+        auto shown = platform::run_process({"otool", "-D", target.file.string()}, quiet);
+        if (!shown || shown.value().exit_code != 0) {
+            failure = {"sign", "otool could not read " + display(target.file), {}};
+            return false;
+        }
+        std::vector<std::string> to_change;
+        for (const std::string& name : detail::parse_install_names(shown.value().tail)) {
+            if (!name.starts_with("@rpath/")) {
+                to_change.push_back(name);
+            }
+        }
+        if (to_change.empty()) {
+            continue;
+        }
+        if (!step("sign", {"install_name_tool", "-id", target.install_name, target.file.string()},
+                  process, failure)) {
+            return false;
+        }
+        for (const std::string& name : to_change) {
+            if (!step("sign",
+                      {"install_name_tool", "-change", name, target.install_name,
+                       executable.string()},
+                      process, failure)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 } // namespace detail
 
 namespace {
@@ -1350,46 +1467,6 @@ bool merge_entitlements(const fs::path& existing, const json::Value& entries, bo
     return true;
 }
 
-// Gives each dylib an SDK package put in a Mac app's Frameworks folder an @rpath install name and
-// points the game at it, so libraries made to sit beside the executable (@loader_path) or at a
-// vendor's install path load from Frameworks.
-bool fix_install_names(const fs::path& frameworks, const fs::path& executable,
-                       const platform::ProcessOptions& process, Failure& failure) {
-    std::error_code error;
-    if (!fs::is_directory(frameworks, error)) {
-        return true;
-    }
-    platform::ProcessOptions quiet = process;
-    quiet.tail_lines = 1;
-    for (const fs::directory_entry& entry : fs::directory_iterator(frameworks, error)) {
-        if (entry.path().extension() != ".dylib" || !entry.is_regular_file(error)) {
-            continue;
-        }
-        // "<file>:" then the install name, once per architecture in a universal library.
-        auto shown = platform::run_process({"otool", "-D", entry.path().string()}, quiet);
-        if (!shown || shown.value().exit_code != 0) {
-            failure = {"sign", "otool could not read " + display(entry.path()), {}};
-            return false;
-        }
-        std::string name = shown.value().tail;
-        while (!name.empty() &&
-               (name.back() == '\n' || name.back() == '\r' || name.back() == ' ')) {
-            name.pop_back();
-        }
-        const std::string wanted = "@rpath/" + entry.path().filename().string();
-        if (name.empty() || name.ends_with(':') || name == wanted) {
-            continue;
-        }
-        if (!step("sign", {"install_name_tool", "-id", wanted, entry.path().string()}, process,
-                  failure) ||
-            !step("sign", {"install_name_tool", "-change", name, wanted, executable.string()},
-                  process, failure)) {
-            return false;
-        }
-    }
-    return true;
-}
-
 // Signs the packaged game in place, before it is published, and records what it signed with in
 // signed_with. Leaves signed_with null when the preset doesn't sign.
 bool sign(const Preset& preset, const Signing& signing, const fs::path& package,
@@ -1407,8 +1484,8 @@ bool sign(const Preset& preset, const Signing& signing, const fs::path& package,
         }
         // What SDK packages put in Contents/Frameworks is signed first, without entitlements.
         const fs::path contents = fs::path(app) / "Contents";
-        if (!fix_install_names(contents / "Frameworks", contents / "MacOS" / binary, process,
-                               failure) ||
+        if (!detail::fix_install_names(contents / "Frameworks", contents / "MacOS" / binary,
+                                       process, failure) ||
             !detail::sign_nested(contents / "Frameworks", args, process, failure)) {
             return false;
         }

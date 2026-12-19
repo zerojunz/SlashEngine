@@ -172,6 +172,7 @@ non-consumable or subscription.
 | `products_fetched` | `available`: product IDs | The store's details arrived |
 | `products_failed` | `error` | The store is unavailable |
 | `purchase_completed` | `transaction`, `state` (`purchased` or `restored`), `receipt` | Grant it, then `finish` it. `receipt` is what the game's server checks with the store |
+| `finish_failed` | `product`, `transaction`, `error` | Finishing a purchase failed. `event.purchase` holds `product`, `transaction`, state `purchased` and `error`, and `event.error` matches `error`. The purchase goes back into `unfinished` so the game can call `finish` again |
 | `purchase_pending` | `transaction` | Waiting on the player or a parent (Ask to Buy, cash payments). It completes or fails later |
 | `purchase_cancelled` | | The player cancelled it |
 | `purchase_failed` | `error` | The store refused it |
@@ -200,9 +201,14 @@ its `receipt` is the app's App Store receipt (base64) for the game's server to c
 a purchase waiting for Ask to Buy is `pending`, and `finish` finishes the transaction. Google
 Play reports each purchase by its purchase token, which is also its `receipt` for the Google Play
 Developer API; `finish` consumes a consumable and acknowledges anything else, and a subscription
-is bought through its base plan, whose renewal price is its `price`. Play Billing's library is
-Google's and not open source, so it is never part of the repository: `sdk lock` fetches it from
-Google's Maven repository and pins it by SHA-256, and Android exports merge it in.
+is bought through its base plan, whose renewal price is its `price`. If consuming or acknowledging
+fails with a retryable response code (`SERVICE_DISCONNECTED` `-1`, `SERVICE_UNAVAILABLE` `2`,
+`ERROR` `6` or `NETWORK_ERROR` `12`), the backend retries up to three times with delays of 1, 2
+and 4 seconds (four attempts in total). A non-retryable code or a failed Billing connection
+reports `finish_failed` at once, leaving the purchase unfinished so it can be finished again. Play
+Billing's library is Google's and not open source, so it is never part of the repository:
+`sdk lock` fetches it from Google's Maven repository and pins it by SHA-256, and Android exports
+merge it in.
 
 ## Achievements and leaderboards
 
@@ -470,7 +476,7 @@ services::set_backends(world, std::move(backends));
 
 `start` hands a backend a `Reports` object, which it keeps and calls from any thread when the
 SDK calls back: `ad_loaded`, `ad_failed`, `ad_shown`, `ad_rewarded`, `ad_closed`, `products`,
-`products_failed`, `purchase`, `restore_finished`, `signed_in`, `sign_in_failed`,
+`products_failed`, `purchase`, `finish_failed`, `restore_finished`, `signed_in`, `sign_in_failed`,
 `achievements`, `achievement_failed`, `score_submitted`, `score_failed`, `scores`,
 `scores_failed` and `games_ui_closed`. The `services` system (priority -800, after
 input and the GUI) takes the reports at the start of the next tick and turns them into events,
@@ -481,7 +487,7 @@ game's thread, for SDKs that must be polled.
 | --- | --- | --- |
 | `AdsBackend` | `load`, `show` and `hide` an `AdUnit`: the placement, its format, its ad unit ID on this platform from the placement's `ids` and a banner's `position`; `move` a banner that shows (by default it hides it and shows it again) | `ad_loaded` or `ad_failed`; `ad_shown`, then `ad_rewarded` if earned and `ad_closed` |
 | `AnalyticsBackend` | `log_event`, `set_user_property`, `set_user_id`, `flush` | Nothing |
-| `PurchasesBackend` | `fetch_products` with the catalog, `purchase`, `finish` (acknowledge, or consume a consumable), `restore` | `products` or `products_failed`, then any unfinished purchases; each purchase's outcome; restored purchases, then `restore_finished` |
+| `PurchasesBackend` | `fetch_products` with the catalog, `purchase`, `finish` (acknowledge, or consume a consumable), `restore` | `products` or `products_failed`, then any unfinished purchases; each purchase's outcome; `finish_failed` if `finish` fails; restored purchases, then `restore_finished` |
 | `GamesBackend` | `sign_in` (`interactive` is false at start), `load_achievements`, `unlock` and `set_steps` an `AchievementUnit` (its name, its ID on this platform and its steps), `submit_score` and `load_scores` on a `LeaderboardUnit`, `show_achievements`, `show_leaderboards` | `signed_in` or `sign_in_failed`; the player's progress with `achievements`; `achievement_failed` if the platform refuses progress; `score_submitted` or `score_failed`; `scores` or `scores_failed`; `games_ui_closed` |
 
 Every backend also gets `set_consent` after `start` and whenever consent changes. Analytics
