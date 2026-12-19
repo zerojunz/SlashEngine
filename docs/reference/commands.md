@@ -2015,7 +2015,12 @@ steps run in this order:
 4. `scale`, or `height`, sizes it.
 5. `pivot` moves it so its origin is at that point of its box.
 6. With `uvs`, each surface whose vertices all share one texture coordinate (none, in effect) is
-   unwrapped with xatlas, as lightmap UVs are.
+   unwrapped with xatlas, as lightmap UVs are, one surface at a time. With `replace_uvs`, every
+   surface of every mesh is given new coordinates, replacing any it has, from one unwrap of the
+   whole model: all of them lie in one atlas at one texel scale, read from the positions the
+   model's parts put them at, so textures painted or baked over the model (`paint.bake` merges
+   every surface into one set of textures) cover each part once. A mesh drawn by several parts
+   is unwrapped once, where its first part puts it, and its copies share its texels.
 7. `collision` makes what it collides as from the triangles it draws, as one of these shape types:
    `"trimesh"` the triangles, `"convex"` one convex hull of at most 32 corners, `"decompose"` convex
    hulls from V-HACD 4, the same hulls on every platform. It replaces the
@@ -2032,6 +2037,7 @@ steps run in this order:
 | `pivot` | array | | Where its origin goes in its box, 0 to 1 on each axis, as `model.inspect`'s brief `pivot`: `[0.5, 0, 0.5]` stands it on the ground, centered |
 | `triangles` | integer | the storyboard's | The most triangles it may have, 0 for no limit; left out, the tightest [budget](storyboard-format.md#checks) covering `out` that sets `triangles` |
 | `uvs` | boolean | `true` | Unwrap surfaces without texture coordinates |
+| `replace_uvs` | boolean | `false` | Give every surface new texture coordinates in one atlas shared by the whole model, replacing any it has, so painted textures cover each part once; implies `uvs` |
 | `collision` | string | | Collision to make: `"trimesh"`, `"convex"` or `"decompose"` |
 | `max_hulls` | integer | `16` | The most hulls `"decompose"` makes, 1 to 256; only with it |
 | `delight` | number | `0` | How much of the light baked into its albedo textures to take out, 0 to 1: 1 for scans and generated models lit in their textures |
@@ -2053,7 +2059,8 @@ can't read (`/delight`).
 `triangles` are the model's before and after, counting each mesh once for every part that draws
 it; `budget` is the storyboard entry the limit came from; `size` and `pivot` are the result's, as
 `model.inspect`'s brief form gives them; `unwrapped` counts the surfaces given texture
-coordinates, when there are any; `collision` counts the result's collision shapes by kind, as
+coordinates, when there are any, and `shared` the meshes drawn by several parts that `replace_uvs`
+unwrapped once; `collision` counts the result's collision shapes by kind, as
 `{"convex": 6}`, when it has any; `delit` counts the textures `delight` changed and `light` is
 the direction the light it took out came from, in the result's space, when it found one; and
 `unchanged` is `true` when `out` already held the same bytes.
@@ -9795,7 +9802,7 @@ another format is imported (see [importing models](#importing-models)). Needs: `
 | `beat_count` | integer | the whole beats in it | Music: its length in beats |
 | `stems` | object | | Music: its stems by name (lowercase letters, digits, `_` and `-`), each a sound file within a second of the mix's length, such as `{"drums": "music/stems/drums.wav"}`; up to 32 |
 | `checks` | object | the last version's | A model: what it and its versions must be, as a recipe's [`checks`](scene-format.md#model-checks) |
-| `cleanup` | object | the last version's | A model: import it cleaned up with [`model.cleanup`](#modelcleanup)'s options (`up`, `scale`, `height`, `pivot`, `triangles`, `uvs`, `delight`, `collision`, `max_hulls`) |
+| `cleanup` | object | the last version's | A model: import it cleaned up with [`model.cleanup`](#modelcleanup)'s options (`up`, `scale`, `height`, `pivot`, `triangles`, `uvs`, `replace_uvs`, `delight`, `collision`, `max_hulls`) |
 | `review` | boolean | false | A model: review it as [`asset.review`](#assetreview) does once kept, recording the verdict; the reply's `review` is its result |
 
 ```json

@@ -827,7 +827,9 @@ everything. `model.cleanup` (`engine/command/src/model_cleanup.cpp`, on `scene3d
 `src/cleanup.cpp`) makes a generated or imported model game-ready as a `.glb`: up turned to y,
 delit, simplified with meshoptimizer to the storyboard's triangle budget (`storyboard::budget_for`)
 with LODs made again, sized, moved to a pivot, unwrapped with xatlas where it has no texture
-coordinates and given collision; `examples/model-cleanup` cleans a CAD crate and a dense boulder.
+coordinates (or, with `replace_uvs`, every surface of every mesh into one atlas shared by the
+whole model, read from where its parts put it, so paint and bakes cover each part once) and
+given collision; `examples/model-cleanup` cleans a CAD crate and a dense boulder.
 Models collide as their names say (`slash/scene3d/collision.hpp`, `src/collision.cpp`):
 `apply_import_hints` reads `-col`, `-convcol`, `-colonly` and `-convcolonly` on nodes' names into
 `Model::collision` when a model loads, `generate_collision` makes a trimesh, a hull or V-HACD's

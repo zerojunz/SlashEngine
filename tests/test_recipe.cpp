@@ -1,4 +1,6 @@
 #include "slash/core/json.hpp"
+#include "slash/scene3d/cleanup.hpp"
+#include "slash/scene3d/mesh_maps.hpp"
 #include "slash/scene3d/model.hpp"
 #include "slash/scene3d/recipe.hpp"
 
@@ -524,4 +526,90 @@ TEST_CASE("checks name a model's bones and animations, telling a bone from a pla
     CHECK(errors[2].path == "/animations/1");
     CHECK(errors[2].message ==
           "the model has no animation \"walkloop\" (did you mean \"walk-loop\"?)");
+}
+
+namespace {
+
+// Two boxes side by side as two parts of their own, with different materials: two meshes, one
+// surface each.
+constexpr std::string_view kTwoBoxes = R"({
+  "format": 1,
+  "materials": {"wood": {"albedo_color": [0.6, 0.4, 0.2, 1]}, "steel": {"metallic": 1}},
+  "parts": [
+    {"name": "left", "shape": "box", "material": "wood", "size": [1, 1, 1],
+     "position": [-0.7, 0.5, 0]},
+    {"name": "right", "shape": "box", "material": "steel", "size": [0.8, 0.6, 0.8],
+     "position": [0.7, 0.3, 0]}
+  ]
+})";
+
+// How much of the covered texels two triangles share, baking the model's first coordinates.
+float overlap_of(const scene3d::Model& model) {
+    scene3d::MeshMapSettings settings;
+    settings.width = 128;
+    settings.height = 128;
+    settings.maps = {scene3d::MeshMap::Position};
+    auto baked = scene3d::bake_mesh_maps(scene3d::mesh_map_mesh(model), nullptr, settings);
+    REQUIRE_MESSAGE(baked.ok(), (baked.ok() ? "" : baked.error().message));
+    return baked.value().overlap;
+}
+
+} // namespace
+
+TEST_CASE("replace_uvs unwraps every surface of every mesh into one shared atlas") {
+    const scene3d::Model made = build(kTwoBoxes);
+    REQUIRE(made.meshes.size() == 2);
+    REQUIRE(made.parts.size() == 2);
+
+    // As built, and with uvs alone (which leaves surfaces that have coordinates), each box has
+    // the whole texture to itself, so they lie over each other.
+    CHECK(overlap_of(made) > 0.0F);
+    scene3d::Model only_uvs = made;
+    auto skipped = scene3d::cleanup_model(only_uvs, {.uvs = true});
+    REQUIRE(skipped.ok());
+    CHECK(skipped.value().unwrapped == 0);
+    CHECK(overlap_of(only_uvs) > 0.0F);
+
+    scene3d::Model shared = made;
+    auto report = scene3d::cleanup_model(shared, {.replace_uvs = true});
+    REQUIRE_MESSAGE(report.ok(), (report.ok() ? "" : report.error().message));
+    CHECK(report.value().unwrapped == 2);
+    CHECK(report.value().shared == 0);
+    CHECK(overlap_of(shared) == 0.0F);
+    CHECK(triangles(shared) == triangles(made));
+    // Each surface keeps its material and its vertices in its mesh's space.
+    for (std::size_t m = 0; m < made.meshes.size(); ++m) {
+        REQUIRE(shared.meshes[m].surfaces.size() == made.meshes[m].surfaces.size());
+        for (std::size_t s = 0; s < made.meshes[m].surfaces.size(); ++s) {
+            const auto& before = made.meshes[m].surfaces[s];
+            const auto& after = shared.meshes[m].surfaces[s];
+            CHECK(after.material == before.material);
+            float low = 1e9F;
+            float high = -1e9F;
+            for (const auto& vertex : after.vertices) {
+                low = std::min(low, vertex.position[1]);
+                high = std::max(high, vertex.position[1]);
+                CHECK(vertex.uv == vertex.uv2);
+            }
+            float before_low = 1e9F;
+            float before_high = -1e9F;
+            for (const auto& vertex : before.vertices) {
+                before_low = std::min(before_low, vertex.position[1]);
+                before_high = std::max(before_high, vertex.position[1]);
+            }
+            CHECK(near(low, before_low));
+            CHECK(near(high, before_high));
+        }
+    }
+}
+
+TEST_CASE("replace_uvs unwraps a mesh drawn by several parts once and says so") {
+    scene3d::Model model = build(kTwoBoxes);
+    // The second part draws the first mesh again, further along.
+    model.parts[1].mesh = 0;
+    model.parts[1].transform.origin.x += 3.0F;
+    auto report = scene3d::cleanup_model(model, {.replace_uvs = true});
+    REQUIRE_MESSAGE(report.ok(), (report.ok() ? "" : report.error().message));
+    CHECK(report.value().shared == 1);
+    CHECK(report.value().unwrapped == 2);
 }

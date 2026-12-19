@@ -10,6 +10,7 @@
 #include "slash/world/tree3d.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <meshoptimizer.h>
@@ -190,6 +191,123 @@ bool has_uvs(const ModelSurface& surface) {
     });
 }
 
+// A vertex's position and normal where a part puts its mesh: the normal through the inverse's
+// transpose, so scaling keeps it square.
+void place_vertex(render::Vertex3D& vertex, const world::Affine3D& to_model,
+                  const world::Affine3D& inverse) {
+    const Vec3 at = to_model.apply({vertex.position[0], vertex.position[1], vertex.position[2]});
+    const Vec3 n{vertex.normal[0], vertex.normal[1], vertex.normal[2]};
+    const auto dot = [&n](const Vec3& row) {
+        return (row.x * n.x) + (row.y * n.y) + (row.z * n.z);
+    };
+    Vec3 normal{dot(inverse.x), dot(inverse.y), dot(inverse.z)};
+    const real_t length = std::sqrt((normal.x * normal.x) + (normal.y * normal.y) +
+                                    (normal.z * normal.z));
+    if (length > 0.0F) {
+        normal = normal * (real_t{1} / length);
+    }
+    vertex.position = {static_cast<float>(at.x), static_cast<float>(at.y),
+                       static_cast<float>(at.z)};
+    vertex.normal = {static_cast<float>(normal.x), static_cast<float>(normal.y),
+                     static_cast<float>(normal.z)};
+}
+
+// Gives every surface of every mesh new texture coordinates from one unwrap of the whole model,
+// so all of them share one atlas at one texel scale. Positions are read where the model's parts
+// put them (as mesh_map_mesh merges them), while the vertices stay in their mesh's space. A mesh
+// is unwrapped where its first part puts it, one drawn by no part in its own space; copies of a
+// mesh drawn by several parts share its texels, and are counted in report.shared.
+void unwrap_shared(Model& model, CleanupReport& report) {
+    struct Placed {
+        std::size_t mesh = 0;
+        std::size_t surface = 0;
+        std::uint32_t first = 0; // its first vertex in the joint list
+    };
+    std::vector<Placed> placed;
+    std::vector<render::Vertex3D> vertices;
+    std::vector<std::uint32_t> indices;
+    std::vector<std::uint32_t> owner; // each joint vertex's index into placed
+    for (std::size_t m = 0; m < model.meshes.size(); ++m) {
+        const ModelPart* first_part = nullptr;
+        std::size_t parts = 0;
+        for (const ModelPart& part : model.parts) {
+            if (part.mesh == m && parts++ == 0) {
+                first_part = &part;
+            }
+        }
+        if (parts > 1) {
+            ++report.shared;
+        }
+        const world::Affine3D inverse =
+            first_part != nullptr ? first_part->transform.inverse() : world::Affine3D{};
+        for (std::size_t s = 0; s < model.meshes[m].surfaces.size(); ++s) {
+            const ModelSurface& surface = model.meshes[m].surfaces[s];
+            if (surface.indices.size() < 3) {
+                continue;
+            }
+            const auto first = static_cast<std::uint32_t>(vertices.size());
+            for (render::Vertex3D vertex : surface.vertices) {
+                if (first_part != nullptr) {
+                    place_vertex(vertex, first_part->transform, inverse);
+                }
+                vertices.push_back(vertex);
+                owner.push_back(static_cast<std::uint32_t>(placed.size()));
+            }
+            for (const std::uint32_t index : surface.indices) {
+                indices.push_back(first + index);
+            }
+            placed.push_back({.mesh = m, .surface = s, .first = first});
+        }
+    }
+    if (placed.empty()) {
+        return;
+    }
+    auto unwrap = unwrap_lightmap(vertices, indices);
+    if (!unwrap) {
+        return; // nothing of any area to map
+    }
+    const LightmapUnwrap& out = unwrap.value();
+    // Which surface each unwrapped triangle belongs to, by the source vertex of its first
+    // corner (no triangle mixes surfaces, whose vertices are apart), whatever order the
+    // triangles come in.
+    struct Rebuilt {
+        std::vector<render::Vertex3D> vertices;
+        std::vector<std::uint32_t> sources;
+        std::vector<std::uint32_t> indices;
+    };
+    std::vector<Rebuilt> rebuilt(placed.size());
+    std::vector<std::uint32_t> remap(out.xref.size(), UINT32_MAX);
+    for (std::size_t i = 0; i + 2 < out.indices.size(); i += 3) {
+        const std::uint32_t who = owner[out.xref[out.indices[i]]];
+        Rebuilt& into = rebuilt[who];
+        const ModelSurface& surface = model.meshes[placed[who].mesh].surfaces[placed[who].surface];
+        for (std::size_t k = 0; k < 3; ++k) {
+            const std::uint32_t corner = out.indices[i + k];
+            if (remap[corner] == UINT32_MAX) {
+                const std::uint32_t source = out.xref[corner] - placed[who].first;
+                render::Vertex3D vertex = surface.vertices[source];
+                vertex.uv = out.uv2[corner];
+                vertex.uv2 = out.uv2[corner];
+                remap[corner] = static_cast<std::uint32_t>(into.vertices.size());
+                into.vertices.push_back(vertex);
+                into.sources.push_back(source);
+            }
+            into.indices.push_back(remap[corner]);
+        }
+    }
+    for (std::size_t i = 0; i < placed.size(); ++i) {
+        if (rebuilt[i].indices.empty()) {
+            continue; // every triangle without area: left as it was
+        }
+        ModelSurface& surface = model.meshes[placed[i].mesh].surfaces[placed[i].surface];
+        surface.vertices = std::move(rebuilt[i].vertices);
+        follow_vertices(surface, rebuilt[i].sources);
+        surface.indices = std::move(rebuilt[i].indices);
+        generate_lods(surface);
+        ++report.unwrapped;
+    }
+}
+
 } // namespace
 
 Result<CleanupReport> cleanup_model(Model& model, const CleanupOptions& options) {
@@ -244,7 +362,9 @@ Result<CleanupReport> cleanup_model(Model& model, const CleanupOptions& options)
                              now.min.z + (size.z * options.pivot->z)};
         transform_root(model, {}, 1.0F, Vec3{} - origin);
     }
-    if (options.uvs) {
+    if (options.replace_uvs) {
+        unwrap_shared(model, report);
+    } else if (options.uvs) {
         for (ModelMesh& mesh : model.meshes) {
             for (ModelSurface& surface : mesh.surfaces) {
                 if (surface.indices.size() < 3 || has_uvs(surface)) {

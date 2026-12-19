@@ -4,11 +4,13 @@
 
 #include "slash/procedural/paint.hpp"
 
+#include "paint_bake.hpp"
 #include "procedural.hpp"
 #include "stage.hpp"
 #include "staging.hpp"
 #include "values.hpp"
 
+#include "slash/asset/assets.hpp"
 #include "slash/canvas/canvas.hpp"
 #include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
@@ -109,8 +111,11 @@ Result<render::Image> read_image(Session& session, const std::string& path) {
 }
 
 // What a stack paints on. write lets the model's mesh maps bake into their folder, as
-// model.bake_maps writes them; without it a bake the folder doesn't hold stays in memory.
-Result<Prepared> prepare(Session& session, const json::Value& doc, bool write) {
+// model.bake_maps writes them; without it a bake the folder doesn't hold stays in memory. With
+// held, the model is that one in memory in place of the file the stack's "model" names (which
+// it still has to name).
+Result<Prepared> prepare(Session& session, const json::Value& doc, bool write,
+                         const scene3d::Model* held = nullptr) {
     Prepared out;
     auto resolved = procedural::resolve_paint(doc, graph_reader(session), &out.files);
     if (!resolved) {
@@ -164,11 +169,16 @@ Result<Prepared> prepare(Session& session, const json::Value& doc, bool write) {
                 " isn't a model file: give a .gltf, .glb, .obj, .fbx, .blend, USD, Alembic or "
                 ".model.json file");
     }
-    auto loaded = session.assets().load<scene3d::Model>(out.model);
-    if (!loaded) {
-        return make_error(loaded.error().code, "/model: " + loaded.error().message);
+    asset::Handle<scene3d::Model> loaded_model;
+    if (held == nullptr) {
+        auto loaded = session.assets().load<scene3d::Model>(out.model);
+        if (!loaded) {
+            return make_error(loaded.error().code, "/model: " + loaded.error().message);
+        }
+        loaded_model = std::move(loaded).value();
+        held = &*loaded_model;
     }
-    const scene3d::MeshMapMesh low = scene3d::mesh_map_mesh(*loaded.value());
+    const scene3d::MeshMapMesh low = scene3d::mesh_map_mesh(*held);
     std::uint32_t width = 1024;
     std::uint32_t height = 1024;
     if (const json::Value* size = stack.find("size"); size != nullptr) {
@@ -237,7 +247,7 @@ Result<Prepared> prepare(Session& session, const json::Value& doc, bool write) {
                                               (box[2] + box[5]) * 0.5F};
         }
     }
-    const scene3d::Model& shape = *loaded.value();
+    const scene3d::Model& shape = *held;
     if (!shape.nodes.empty()) {
         const std::vector<world::Affine3D> globals =
             scene3d::node_globals(shape, scene3d::rest_pose(shape));
@@ -279,7 +289,7 @@ Result<Prepared> prepare(Session& session, const json::Value& doc, bool write) {
         }
     }
     std::map<std::string, render::Image, std::less<>> images;
-    const Reply baked = bake_model_maps(session, params, write, &images);
+    const Reply baked = bake_model_maps(session, params, write, &images, held);
     if (!baked.ok) {
         return make_error(ErrorCode::InvalidArgument, "the model's mesh maps: " + baked.message);
     }
@@ -379,12 +389,18 @@ Reply stack_error(const std::string& file, std::string_view at, const Error& err
         quoted(file) + (error.message.starts_with('/') ? " at " : ": ") + error.message);
 }
 
-// Writes a bake's textures beside the stack (stem_<output>.png) and, for a model, points its
-// material at them; adds what it wrote to result.
-Result<void> write_bake(Session& session, const Prepared& p, const Baked& baked,
-                        const std::string& stem, const std::string& suffix, json::Value& result,
-                        bool& changed) {
-    json::Value textures = json::Object{};
+// The files a bake makes: its textures (stem_<output>.png, in output order) then, for a model,
+// the material pointing at them, which keeps the fields of the one already there.
+struct BakeFiles {
+    std::vector<PaintBakeFile> files;
+    json::Value textures; // each output's file by name
+    std::string material;                  // its path; empty for a sprite
+};
+
+Result<BakeFiles> build_bake_files(Session& session, const Prepared& p, const Baked& baked,
+                                   const std::string& stem, const std::string& suffix) {
+    BakeFiles out;
+    out.textures = json::Object{};
     for (std::size_t i = 0; i < baked.compiled.outputs.size(); ++i) {
         const std::string& name = baked.compiled.outputs[i];
         auto png = render::encode_png(baked.images[i]);
@@ -395,14 +411,10 @@ Result<void> write_bake(Session& session, const Prepared& p, const Baked& baked,
         file += "_";
         file += name;
         file += ".png";
-        auto staged = stage_with_undo(session, file, std::move(png).value());
-        if (!staged) {
-            return staged.error();
-        }
-        changed = changed || staged.value();
-        textures[name] = file;
+        out.textures[name] = file;
+        out.files.push_back({.path = std::move(file), .bytes = std::move(png).value()});
     }
-    result["textures"] = textures;
+    const json::Value& textures = out.textures;
 
     // A model's material points at the textures, keeping its other fields.
     if (!p.model.empty()) {
@@ -455,12 +467,31 @@ Result<void> write_bake(Session& session, const Prepared& p, const Baked& baked,
             doc["emission_texture"] = *emission;
             doc["emission"] = json::Array{0, 0, 0, 1};
         }
-        auto staged = stage_with_undo(session, material, json::write(doc));
+        out.files.push_back({.path = material, .bytes = json::write(doc)});
+        out.material = std::move(material);
+    }
+    return out;
+}
+
+// Writes a bake's textures beside the stack (stem_<output>.png) and, for a model, points its
+// material at them; adds what it wrote to result.
+Result<void> write_bake(Session& session, const Prepared& p, const Baked& baked,
+                        const std::string& stem, const std::string& suffix, json::Value& result,
+                        bool& changed) {
+    auto made = build_bake_files(session, p, baked, stem, suffix);
+    if (!made) {
+        return made.error();
+    }
+    for (PaintBakeFile& file : made.value().files) {
+        auto staged = stage_with_undo(session, file.path, std::move(file.bytes));
         if (!staged) {
             return staged.error();
         }
         changed = changed || staged.value();
-        result["material"] = material;
+    }
+    result["textures"] = std::move(made.value().textures);
+    if (!made.value().material.empty()) {
+        result["material"] = std::move(made.value().material);
     }
     summarize(baked, p, result);
     return {};
@@ -1296,6 +1327,29 @@ void register_paint_commands(Registry& registry) {
             json::Array{"path"}),
         .handler = paint_preview,
     });
+}
+
+
+Result<std::vector<PaintBakeFile>> bake_paint(Session& session, const scene3d::Model& model,
+                                              const json::Value& stack, std::string_view stem) {
+    auto prepared = prepare(session, stack, false, &model);
+    if (!prepared) {
+        return prepared.error();
+    }
+    if (prepared.value().model.empty()) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "/sprite: a stack that paints a sprite doesn't bake a model; name a "
+                          "\"model\" and no \"sprite\"");
+    }
+    auto baked = bake(session, prepared.value(), {});
+    if (!baked) {
+        return baked.error();
+    }
+    auto made = build_bake_files(session, prepared.value(), baked.value(), std::string(stem), "");
+    if (!made) {
+        return made.error();
+    }
+    return std::move(made.value().files);
 }
 
 } // namespace slash::command
