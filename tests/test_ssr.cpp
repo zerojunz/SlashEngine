@@ -30,8 +30,6 @@ using render::Vertex3D;
 
 namespace {
 
-// The devices that draw with the clustered renderer: the software device and the GPU device.
-// The OpenGL devices always draw with the compatibility renderer, which has no SSR.
 std::vector<std::unique_ptr<RenderDevice>> forward_devices() {
     std::vector<std::unique_ptr<RenderDevice>> devices;
     devices.push_back(render::create_software_device());
@@ -53,7 +51,6 @@ int difference(const Image& a, const Image& b) {
     return worst;
 }
 
-// How many of the channels of a and b differ by more than by.
 std::size_t differing(const Image& a, const Image& b, int by) {
     std::size_t count = 0;
     for (std::size_t i = 0; i < a.pixels.size(); ++i) {
@@ -62,7 +59,6 @@ std::size_t differing(const Image& a, const Image& b, int by) {
     return count;
 }
 
-// A square facing +Z, one unit across, its corners clockwise from the front.
 std::vector<Vertex3D> square() {
     const auto corner = [](float x, float y) {
         return Vertex3D{.position = {x * 0.5F, y * 0.5F, 0.0F},
@@ -74,23 +70,18 @@ std::vector<Vertex3D> square() {
             corner(-1, 1), corner(1, -1), corner(-1, -1)};
 }
 
-// What draw_mirror draws.
 struct Mirror {
     render::Ssr3D ssr{};
     render::RenderMethod method = render::RenderMethod::ForwardPlus;
-    float roughness = 0.1F;   // the floor's
-    Material3D standing{};    // the square standing on the floor in front of the wall
-    std::uint32_t size = 64;  // the frame's width and height
-    std::uint32_t frames = 1; // drawn in a row on one target
-    bool orthogonal = false;  // seen in an orthogonal projection
-    float turn = 0.0F;        // how far the camera moves right each frame
-    bool glass_floor = false; // the floor drawn as transparent, at 90% alpha
+    float roughness = 0.1F;
+    Material3D standing{};
+    std::uint32_t size = 64;
+    std::uint32_t frames = 1;
+    bool orthogonal = false;
+    float turn = 0.0F;
+    bool glass_floor = false;
 };
 
-// A shiny metal floor before a red wall half a meter behind the middle, lit by grey ambient light,
-// seen in perspective from above the floor, and a square standing on the floor in front of the
-// wall, to the left: SSR reflects the wall and the square in the floor, which has no other
-// reflection to show, since the scene has no sky.
 Image draw_mirror(RenderDevice& device, const Mirror& mirror) {
     auto target =
         device.create_texture({.width = mirror.size, .height = mirror.size, .render_target = true});
@@ -111,8 +102,6 @@ Image draw_mirror(RenderDevice& device, const Mirror& mirror) {
                 .begin_frame(
                     {.target = target.value(), .clear = {0.1F, 0.2F, 0.3F, 1.0F}, .scene = scene})
                 .ok());
-        // The square laid down 4 times as large at the origin, one standing 4 wide and 2 tall
-        // behind it, and one standing half a meter across on the floor in front of the wall.
         constexpr std::array<float, 16> kFloor{4, 0, 0, 0, 0, 0, -4, 0, 0, 4, 0, 0, 0, 0, 0, 1};
         constexpr std::array<float, 16> kWall{4, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, 0, 1, -0.5F, 1};
         constexpr std::array<float, 16> kStanding{0.5F, 0, 0, 0, 0,     0.5F,  0,    0,
@@ -140,13 +129,10 @@ Image draw_mirror(RenderDevice& device, const Mirror& mirror) {
     return image.value();
 }
 
-// The red channel at a point.
 int red(const Image& image, std::array<std::uint32_t, 2> point) {
     return channel(image, point[0], point[1], 0);
 }
 
-// Points in draw_mirror's 64x64 frame: the floor where it reflects the wall left and right of
-// the square, and where it reflects the square; the wall above the floor.
 constexpr std::array<std::uint32_t, 2> kWallLeft{6, 40};
 constexpr std::array<std::uint32_t, 2> kWallRight{50, 40};
 constexpr std::array<std::uint32_t, 2> kSquare{18, 44};
@@ -166,7 +152,6 @@ const detail::SsrStep& step_of(const detail::SsrPlan& plan, SsrPass pass) {
                                  [&](const detail::SsrStep& step) { return step.pass == pass; });
 }
 
-// A point times a matrix of columns, divided by w.
 std::array<float, 3> project(const std::array<float, 16>& m, std::array<float, 3> p) {
     std::array<float, 4> out{};
     for (std::size_t row = 0; row < 4; ++row) {
@@ -190,21 +175,19 @@ std::array<float, 16> times(const std::array<float, 16>& a, const std::array<flo
     return out;
 }
 
-} // namespace
+}
 
 TEST_CASE("SSR plans its passes at half and full size") {
     using detail::kSsrColor;
     using detail::kSsrFinal;
     using detail::kSsrHiz;
     using detail::kSsrRows;
-    // At half size a 64x48 frame traces at 32x24, with levels down to 2x1.
     const detail::SsrPlan half = detail::ssr_plan({}, 64, 48);
     CHECK(sized(half.size, 32, 24));
     CHECK(half.levels == 5);
     CHECK(sized(half.sizes.at(kSsrHiz), 32, 24));
     CHECK(sized(half.sizes.at(kSsrHiz + 4), 2, 1));
     CHECK(sized(half.sizes.at(kSsrColor + 1), 16, 12));
-    // The filter's rows keep three more above and below, for the blur along columns.
     CHECK(sized(half.sizes.at(kSsrRows + 1), 16, 18));
     CHECK(half.sizes.at(kSsrRows).width == 0);
     CHECK(sized(half.sizes.at(detail::kSsrNormalsHalf), 32, 24));
@@ -218,13 +201,11 @@ TEST_CASE("SSR plans its passes at half and full size") {
     CHECK(count(half, SsrPass::FilterColumns) == 4);
     CHECK(half.steps.back().pass == SsrPass::Resolve);
     CHECK(half.steps.back().target == kSsrFinal);
-    // The trace reads the normals at its size, Hi-Z's levels and the frame before.
     const detail::SsrStep& trace = step_of(half, SsrPass::Trace);
     CHECK(trace.target == kSsrColor);
     CHECK(trace.slots.at(1) == detail::kSsrNormalsHalf);
     CHECK(trace.slots.at(2) == detail::kSsrHizMips);
     CHECK(trace.slots.at(3) == detail::kSsrLastFrame);
-    // At full size the depth buffer is Hi-Z's first level and each pixel reads its mip level.
     const detail::SsrPlan full = detail::ssr_plan({.half_size = false}, 64, 48);
     CHECK(sized(full.size, 64, 48));
     CHECK(full.levels == 6);
@@ -233,7 +214,6 @@ TEST_CASE("SSR plans its passes at half and full size") {
     CHECK(full.sizes.at(detail::kSsrNormalsHalf).width == 0);
     CHECK(step_of(full, SsrPass::Trace).slots.at(1) == detail::kSsrNormals);
     CHECK(full.steps.back().pass == SsrPass::Mip);
-    // The frame before is kept from the world's colors, at SSR's size.
     const detail::SsrStep last = detail::ssr_last_frame_step();
     CHECK(last.target == detail::kSsrLastFrame);
     CHECK(last.slots.at(0) == detail::kSsrWorld);
@@ -244,7 +224,6 @@ TEST_CASE("SSR's uniforms are its push constants and scene data") {
     scene.camera = render::look_at({0.0F, 1.0F, 2.5F}, {0.0F, 0.3F, 0.0F}, {0.0F, 1.0F, 0.0F});
     scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 20.0F);
     const detail::SsrCamera camera = detail::ssr_camera(scene);
-    // The corrected projection: y runs down, as texture coordinates do.
     for (std::size_t i = 0; i < 16; ++i) {
         CHECK(camera.projection.at(i) ==
               (i % 4 == 1 ? -scene.projection.at(i) : scene.projection.at(i)));
@@ -263,8 +242,6 @@ TEST_CASE("SSR's uniforms are its push constants and scene data") {
     CHECK(u.frame == std::array<std::uint32_t, 4>{64, 48, 32, 24});
     CHECK(u.steps[0] == 32);
     CHECK(u.fade == detail::Float4{3.0F, 0.5F, 0.25F, 0.0F});
-    // The inverse projection undoes the projection, and seen from where it was last frame, a
-    // point lands where it was.
     const std::array<float, 16> round = times(u.projection, u.inv_projection);
     for (std::size_t i = 0; i < 16; ++i) {
         CHECK(round.at(i) == doctest::Approx(i % 5 == 0 ? 1.0F : 0.0F).epsilon(1e-4));
@@ -272,7 +249,6 @@ TEST_CASE("SSR's uniforms are its push constants and scene data") {
     for (std::size_t i = 0; i < 16; ++i) {
         CHECK(u.reprojection.at(i) == doctest::Approx(i % 5 == 0 ? 1.0F : 0.0F).epsilon(1e-4));
     }
-    // When the camera has moved, a point's clip position now goes to where it was before.
     render::Scene3D before = scene;
     before.camera = render::look_at({0.3F, 1.0F, 2.5F}, {0.0F, 0.3F, 0.0F}, {0.0F, 1.0F, 0.0F});
     const detail::SsrCamera last = detail::ssr_camera(before);
@@ -285,13 +261,11 @@ TEST_CASE("SSR's uniforms are its push constants and scene data") {
     for (std::size_t i = 0; i < 3; ++i) {
         CHECK(reprojected.at(i) == doctest::Approx(then.at(i)).epsilon(1e-3));
     }
-    // A Hi-Z level from a source of odd size reads its third column and row too.
     const detail::SsrPlan odd = detail::ssr_plan({}, 90, 46);
     const detail::SsrStep& hiz = step_of(odd, SsrPass::Hiz);
     const detail::SsrUniforms odd_u = detail::ssr_uniforms(ssr, hiz, camera, camera, 90, 46);
     CHECK(odd_u.sizes == std::array<std::uint32_t, 4>{22, 11, 45, 23});
     CHECK(odd_u.options[2] == (detail::kSsrOddWidth | detail::kSsrOddHeight));
-    // An orthogonal camera is flagged.
     scene.projection = render::orthogonal(3.0F, 1.0F, 0.1F, 20.0F);
     const detail::SsrUniforms flat = detail::ssr_uniforms(
         ssr, step_of(plan, SsrPass::Trace), detail::ssr_camera(scene), camera, 64, 48);
@@ -299,11 +273,8 @@ TEST_CASE("SSR's uniforms are its push constants and scene data") {
 }
 
 TEST_CASE("SSR's pyramid keeps the nearest depth") {
-    // Reversed depth: the nearest is the largest. A 5x3 frame halves to 2x1, each texel taking
-    // the nearest of the pixels it covers.
-    const std::vector<float> depth{0.1F, 0.2F, 0.3F, 0.4F, 0.9F, //
-                                   0.5F, 0.1F, 0.1F, 0.2F, 0.1F, //
-                                   0.1F, 0.1F, 0.8F, 0.1F, 0.1F};
+    const std::vector<float> depth{0.1F, 0.2F, 0.3F, 0.4F, 0.9F, 0.5F, 0.1F, 0.1F,
+                                   0.2F, 0.1F, 0.1F, 0.1F, 0.8F, 0.1F, 0.1F};
     const render::Ssr3D ssr{.enabled = true};
     const detail::SsrPlan plan = detail::ssr_plan(ssr.settings, 5, 3);
     REQUIRE(sized(plan.size, 2, 1));
@@ -312,8 +283,6 @@ TEST_CASE("SSR's pyramid keeps the nearest depth") {
     CHECK(u.options[2] == (detail::kSsrOddWidth | detail::kSsrOddHeight));
     detail::SsrImage target{.width = 2, .height = 1, .channels = 1, .values = {}};
     detail::run_ssr_pass(u, down, {}, {.depth = depth}, target);
-    // Since the source is odd, each texel covers a third column and row past its 2x2:
-    // the first takes 0.8 from the second's corner.
     CHECK(target.values == std::vector<float>{0.8F, 0.9F});
 }
 
@@ -321,7 +290,6 @@ TEST_CASE("SSR settings come from project.json's rendering.ssr") {
     auto parsed = slash::json::parse(R"({"half_size": false})");
     REQUIRE(parsed.ok());
     CHECK_FALSE(render::ssr_settings_from_json(parsed.value()).half_size);
-    // What is missing or not valid keeps its default.
     auto wrong = slash::json::parse(R"({"half_size": 1})");
     REQUIRE(wrong.ok());
     CHECK(render::ssr_settings_from_json(wrong.value()) == render::SsrSettings{});
@@ -330,11 +298,9 @@ TEST_CASE("SSR settings come from project.json's rendering.ssr") {
 TEST_CASE("clustered-renderer SSR reflects the wall and a square standing on a shiny floor") {
     for (auto& device : forward_devices()) {
         CAPTURE(render::backend_name(device->backend()));
-        // The scene has no sky, so without SSR the metal floor reflects nothing and stays black.
         const Image plain = draw_mirror(*device, {});
         CHECK(red(plain, kWallLeft) < 3);
         CHECK(red(plain, kSquare) < 3);
-        // With it, the floor shows the red wall behind and the white square standing on it.
         const Image on = draw_mirror(*device, {.ssr = {.enabled = true}});
         for (const auto point : {kWallLeft, kWallRight}) {
             CHECK(red(on, point) > 90);
@@ -342,20 +308,15 @@ TEST_CASE("clustered-renderer SSR reflects the wall and a square standing on a s
         }
         CHECK(red(on, kSquare) > 90);
         CHECK(std::abs(red(on, kSquare) - channel(on, kSquare[0], kSquare[1], 2)) < 12);
-        // The rough wall takes no reflections, which fades them out from roughness
-        // 0.6 to 0.7.
         for (std::size_t c = 0; c < 3; ++c) {
             CHECK(channel(on, kWall[0], kWall[1], c) == channel(plain, kWall[0], kWall[1], c));
         }
-        // At full size the reflections are the same, sharper at their edges.
         render::Ssr3D full{.enabled = true};
         full.settings.half_size = false;
         const Image sharp = draw_mirror(*device, {.ssr = full});
         for (const auto point : {kWallLeft, kWallRight, kSquare}) {
             CHECK(std::abs(red(sharp, point) - red(on, point)) <= 4);
         }
-        // In an orthogonal projection, and with the camera moving between frames, the floor
-        // reflects as well.
         const Image flat = draw_mirror(*device, {.ssr = {.enabled = true}, .orthogonal = true});
         CHECK(red(flat, kWallLeft) > 90);
         CHECK(red(flat, kSquare) > 90);
@@ -363,7 +324,6 @@ TEST_CASE("clustered-renderer SSR reflects the wall and a square standing on a s
             draw_mirror(*device, {.ssr = {.enabled = true}, .frames = 3, .turn = 0.2F});
         CHECK(red(moving, kWallLeft) > 90);
         CHECK(red(moving, kWallRight) > 90);
-        // A ray of 4 steps reaches only part of the way to the wall.
         const Image short_rays = draw_mirror(*device, {.ssr = {.enabled = true, .max_steps = 4}});
         CHECK(red(short_rays, kWallLeft) < red(on, kWallLeft) - 20);
     }
@@ -372,18 +332,14 @@ TEST_CASE("clustered-renderer SSR reflects the wall and a square standing on a s
 TEST_CASE("SSR dims on rough floors and leaves transparent meshes and Compatibility alone") {
     for (auto& device : forward_devices()) {
         CAPTURE(render::backend_name(device->backend()));
-        // At roughness 0.5 the reflection reads a blurrier level, a little dimmer.
         const Image smooth = draw_mirror(*device, {.ssr = {.enabled = true}});
         const Image rough = draw_mirror(*device, {.ssr = {.enabled = true}, .roughness = 0.5F});
         CHECK(red(rough, kWallLeft) > 60);
         CHECK(red(rough, kWallLeft) < red(smooth, kWallLeft));
-        // From roughness 0.7 there is none.
         CHECK(difference(draw_mirror(*device, {.ssr = {.enabled = true}, .roughness = 0.8F}),
                          draw_mirror(*device, {.roughness = 0.8F})) == 0);
-        // A transparent floor takes none.
         CHECK(difference(draw_mirror(*device, {.ssr = {.enabled = true}, .glass_floor = true}),
                          draw_mirror(*device, {.glass_floor = true})) == 0);
-        // the compatibility renderer has no SSR.
         const auto compatibility = render::RenderMethod::Compatibility;
         CHECK(difference(draw_mirror(*device, {.ssr = {.enabled = true}, .method = compatibility}),
                          draw_mirror(*device, {.method = compatibility})) == 0);
@@ -417,7 +373,6 @@ TEST_CASE("GPUs draw SSR as the software device does") {
         CAPTURE(i);
         const Image expected = draw_mirror(*software, mirrors[i]);
         const Image drawn = draw_mirror(*gpu, mirrors[i]);
-        // Floats round differently on each GPU, which moves a ray's hit by a cell now and then.
         CHECK(differing(drawn, expected, 3) <= drawn.pixels.size() / 100);
         CHECK(difference(drawn, expected) <= 40);
     }
@@ -435,14 +390,11 @@ TEST_CASE("the GPU device runs SSR as a frame graph whose textures the pool keep
         CAPTURE(ssr.settings.half_size);
         const detail::SsrPlan plan = detail::ssr_plan(ssr.settings, 64, 64);
         draw_mirror(*gpu, {.ssr = ssr});
-        // SSR's passes (copying the levels into textures with mipmaps among them), the resolve
-        // into the screen array, then the tonemap pass.
         const render::Stats stats = gpu->stats();
         CHECK(stats.graph_passes == plan.steps.size() + 1);
         CHECK(stats.graph_culled == 0);
         CHECK(stats.transient_bytes > 0);
         CHECK(stats.transient_allocated_bytes <= stats.transient_bytes);
-        // A second frame takes the same textures from the pool.
         draw_mirror(*gpu, {.ssr = ssr});
         CHECK(gpu->stats().transient_allocated_bytes == stats.transient_allocated_bytes);
     }

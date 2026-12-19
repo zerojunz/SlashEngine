@@ -38,14 +38,11 @@ namespace slash::scene3d {
 
 namespace {
 
-// The most copies an array makes, and the most shapes a recipe makes in all.
 constexpr std::int64_t kMaxCopies = 1024;
 constexpr std::size_t kMaxShapes = 4096;
 constexpr float kPi = std::numbers::pi_v<float>;
 
 using detail::builtin_components;
-
-// ---- Fields ----
 
 enum class Kind : std::uint8_t { Number, Integer, Boolean, Vector, Polygon, Choice, Path };
 
@@ -53,12 +50,10 @@ struct Field {
     std::string_view name;
     Kind kind;
     std::string_view doc;
-    // The component whose field of the same name gives its limits and default, or "".
     std::string_view component;
     std::vector<std::string_view> choices{}; // NOLINT(readability-redundant-member-init)
 };
 
-// The fields a part's shape takes, beyond those every part has.
 const std::vector<Field>& shape_fields() {
     static const std::vector<Field> fields{
         {"size", Kind::Vector, "box and prism: width, height and depth in meters, as [x, y, z].",
@@ -135,7 +130,6 @@ const Field* find_field(std::string_view name) {
     return found == fields.end() ? nullptr : &*found;
 }
 
-// Each shape and the fields it takes.
 struct ShapeKind {
     std::string_view name;
     std::vector<std::string_view> fields;
@@ -167,9 +161,6 @@ const ShapeKind& shape_kind(std::string_view name) {
     return found == kinds.end() ? kinds.front() : *found;
 }
 
-// ---- Schema ----
-
-// The limits a component gives its field of the same name.
 json::Value component_limits(std::string_view component, std::string_view field) {
     json::Value out;
     if (component.empty()) {
@@ -194,7 +185,6 @@ json::Value component_limits(std::string_view component, std::string_view field)
     return out;
 }
 
-// A number, or with loose an expression in its place.
 json::Value number_schema(std::string_view type, std::string_view doc, bool loose,
                           const json::Value& limits = {}) {
     json::Value number;
@@ -250,7 +240,6 @@ json::Value choice_schema(const std::vector<std::string_view>& choices, std::str
 
 json::Value field_schema(const Field& field, bool loose, world::SchemaBuilder& builder) {
     json::Value limits = component_limits(field.component, field.name);
-    // Shapes differ in these defaults, which the fields' docs give.
     if (limits.is_object() && (field.name == "radial_segments" || field.name == "rings" ||
                                field.name == "smooth_faces")) {
         limits.as_object().erase("default");
@@ -390,7 +379,6 @@ json::Value make_schema(bool loose) {
     schema["properties"]["parameters"]["description"] =
         "Numbers by name (letters, digits and '_', not starting with a digit), which parts' "
         "expressions read.";
-    // Form names go in paths after "::", so they keep to letters, digits, '_' and '-'.
     constexpr std::string_view kFormName = "^[A-Za-z0-9_-]+$";
     json::Value form;
     form["type"] = "object";
@@ -470,8 +458,6 @@ json::Value make_schema(bool loose) {
     return schema;
 }
 
-// ---- Expressions ----
-
 bool is_expression(const json::Value& value) {
     return value.is_string() && value.as_string().starts_with('=');
 }
@@ -486,8 +472,6 @@ bool is_identifier(std::string_view name) {
     });
 }
 
-// Works out every parameter and every expression in the parts, in place, reporting each
-// failure at its pointer and leaving 0 where it was.
 class Evaluator {
 public:
     Evaluator(json::Value& doc, std::vector<json::ValidationError>& errors)
@@ -527,7 +511,6 @@ private:
     static inline const std::set<std::string, std::less<>> kReserved = {
         "PI", "TAU", "INF", "NAN", "true", "false", "null", "and", "or", "not"};
 
-    // A parameter's value, working it out the first time; nullopt when it fails.
     std::optional<json::Value> parameter(const std::string& name) {
         if (const auto found = values_.find(name); found != values_.end()) {
             return found->second;
@@ -631,15 +614,12 @@ private:
     std::vector<std::string> stack_;
 };
 
-// ---- Bevels ----
-
 using detail::normalized_or_zero;
 
 Vec3 cross(Vec3 a, Vec3 b) {
     return {(a.y * b.z) - (a.z * b.y), (a.z * b.x) - (a.x * b.z), (a.x * b.y) - (a.y * b.x)};
 }
 
-// Planar texture coordinates in meters, across the axis a face mostly faces.
 std::array<float, 2> planar_uv(Vec3 p, Vec3 n) {
     const float ax = std::abs(n.x);
     const float ay = std::abs(n.y);
@@ -653,8 +633,6 @@ std::array<float, 2> planar_uv(Vec3 p, Vec3 n) {
     return {static_cast<float>(p.x), static_cast<float>(-p.y)};
 }
 
-// The convex hull of points as a model of one surface in clockwise winding, each corner's normal
-// pointing away from the nearest point of the shape inside (inner), or with flat each face's.
 std::shared_ptr<const Model> hull_model(const std::vector<Vec3>& points,
                                         const std::function<Vec3(Vec3)>& inner, bool flat) {
     std::vector<manifold::vec3> corners;
@@ -684,7 +662,6 @@ std::shared_ptr<const Model> hull_model(const std::vector<Vec3>& points,
         }
     }
     for (std::size_t t = 0; t + 2 < mesh.triVerts.size(); t += 3) {
-        // Manifold's faces are counter-clockwise from outside; ours are clockwise.
         const std::array<std::uint32_t, 3> corner{mesh.triVerts[t], mesh.triVerts[t + 2],
                                                   mesh.triVerts[t + 1]};
         if (!flat) {
@@ -709,8 +686,6 @@ std::shared_ptr<const Model> hull_model(const std::vector<Vec3>& points,
     return model;
 }
 
-// A box of size with its edges rounded by radius in segments steps: the hull of an eighth of a
-// sphere at each corner.
 std::shared_ptr<const Model> beveled_box(Vec3 size, float radius, int segments) {
     const Vec3 half{(size.x * 0.5F) - radius, (size.y * 0.5F) - radius, (size.z * 0.5F) - radius};
     std::vector<Vec3> points;
@@ -737,7 +712,6 @@ std::shared_ptr<const Model> beveled_box(Vec3 size, float radius, int segments) 
     return hull_model(points, inner, segments == 1);
 }
 
-// A cylinder of radius and height with its rims rounded by bevel in segments steps.
 std::shared_ptr<const Model> beveled_cylinder(float radius, float height, int sides, float bevel,
                                               int segments, bool smooth) {
     const float core = radius - bevel;
@@ -761,8 +735,6 @@ std::shared_ptr<const Model> beveled_cylinder(float radius, float height, int si
     };
     return hull_model(points, inner, segments == 1 || !smooth);
 }
-
-// ---- Reading parts ----
 
 world::Affine3D transform_of(const json::Value& object) {
     world::Transform3D transform;
@@ -789,13 +761,12 @@ float number_of(const json::Value& object, std::string_view field, float fallbac
     return value != nullptr ? static_cast<float>(value->as_double()) : fallback;
 }
 
-// A copy of a top-level part: its name, where it is and its shapes.
 struct Root {
     std::string name;
     world::Affine3D place;
     CsgTree tree;
-    std::string model; // a model part's file, whose nodes go under its node
-    std::string at;    // its part's JSON Pointer
+    std::string model;
+    std::string at;
 };
 
 class Reader {
@@ -819,7 +790,6 @@ public:
         }
     }
 
-    // The copies a part makes, each with its shapes.
     std::vector<CsgTree> read_part(const json::Value& part, const std::string& at,
                                    const std::optional<world::Surface3D>& inherited) {
         std::vector<CsgTree> out;
@@ -904,7 +874,6 @@ public:
                 }
                 break;
             }
-            // The first copy's children counted themselves as they were read.
             shapes_ += i == 0 ? 1 : 1 + count_shapes(*made);
             CsgTree copy = *made;
             copy.local = place;
@@ -927,7 +896,6 @@ private:
         return total;
     }
 
-    // The part's component, read from its fields as the component's.
     template <typename T>
     std::optional<T> component(const json::Value& part, std::string_view shape,
                                const std::string& at, bool flips = true) {
@@ -954,7 +922,6 @@ private:
         return out;
     }
 
-    // A SolidMesh3D of a primitive mesh or a model.
     static world::SolidMesh3D mesh_shape(const json::Value& part, const std::string& operation) {
         world::SolidMesh3D mesh;
         mesh.operation = operation;
@@ -1095,25 +1062,20 @@ private:
     bool too_many_ = false;
 };
 
-// An attachment point: its name, the root it is placed in (into Read::roots, or -1 for the
-// model's origin) and where.
 struct Point {
     std::string name;
     int root = -1;
     world::Affine3D place;
 };
 
-// The recipe with its expressions worked out and its parts read, and every error on the way.
 struct Read {
     json::Value doc;
     std::vector<Root> roots;
     std::vector<Point> points;
     std::map<std::string, world::Surface3D, std::less<>> materials;
-    json::Value checks; // null for none
+    json::Value checks;
 };
 
-// A top-level part that is another model file: a root for it and each copy its array makes.
-// Named after the file without its folders and suffix unless it has a name.
 void read_model_part(const json::Value& part, const std::string& at, const std::string& path,
                      NameSet& taken, std::vector<json::ValidationError>& errors,
                      std::vector<Root>& roots) {
@@ -1155,7 +1117,6 @@ void read_model_part(const json::Value& part, const std::string& at, const std::
     }
 }
 
-// The material file a recipe's material names, alone or under extends, or "".
 std::string material_file(const json::Value& material) {
     if (material.is_string()) {
         return material.as_string();
@@ -1164,7 +1125,6 @@ std::string material_file(const json::Value& material) {
     return extends != nullptr && extends->is_string() ? extends->as_string() : std::string();
 }
 
-// The JSON Pointer of the first material that names a material file, or "".
 std::string first_material_file(const json::Value& doc) {
     const json::Value* materials = doc.is_object() ? doc.find("materials") : nullptr;
     if (materials == nullptr || !materials->is_object()) {
@@ -1178,9 +1138,6 @@ std::string first_material_file(const json::Value& doc) {
     return {};
 }
 
-// Turns each material that names a material file into the file's fields with its own over them,
-// the file read through files. Without files only the material's own fields are kept, as when
-// a recipe is checked on its own.
 void resolve_materials(json::Value& doc, const ModelReader& files,
                        std::vector<json::ValidationError>& errors) {
     json::Value* materials = doc.find("materials");
@@ -1232,7 +1189,6 @@ void resolve_materials(json::Value& doc, const ModelReader& files,
     }
 }
 
-// The recipe with its materials' old field names, and those of its forms' materials, made current.
 json::Value current_recipe_names(const json::Value& doc) {
     json::Value out = doc;
     const auto upgrade = [](json::Value& holder) {
@@ -1265,10 +1221,8 @@ Read read_recipe(const json::Value& written, std::vector<json::ValidationError>&
         errors = std::move(loose);
         return out;
     }
-    // Forms are checked as the recipes they make (validate_model_recipe).
     out.doc.as_object().erase(std::string(kVariants));
     out.doc.as_object().erase(std::string(kQuality));
-    // Checks are read as written, once the model is built.
     if (const json::Value* checks = out.doc.find("checks"); checks != nullptr) {
         out.checks = *checks;
         out.doc.as_object().erase("checks");
@@ -1325,7 +1279,6 @@ Read read_recipe(const json::Value& written, std::vector<json::ValidationError>&
         const std::string at = "/points/" + std::to_string(i);
         Point point;
         point.name = given.find("name")->as_string();
-        // Kept as given, so the name a BoneSocket3D gives is the one the node has.
         if (taken.contains(point.name)) {
             errors.push_back({at + "/name", "a part or point is already named " +
                                                 quoted(point.name) +
@@ -1358,7 +1311,6 @@ Read read_recipe(const json::Value& written, std::vector<json::ValidationError>&
     return out;
 }
 
-// A placed node's position, rotation and scale, as a ModelNode keeps them.
 void decompose(const world::Affine3D& place, ModelNode& node) {
     const auto length = [](Vec3 v) { return std::sqrt((v.x * v.x) + (v.y * v.y) + (v.z * v.z)); };
     node.position = place.origin;
@@ -1374,7 +1326,6 @@ void decompose(const world::Affine3D& place, ModelNode& node) {
     node.rotation = world::quaternion(world::euler(rotation));
 }
 
-// The image index of a texture path, adding it to the model's images.
 int image_of(Model& model, std::string& path) {
     if (path.empty()) {
         return -1;
@@ -1390,7 +1341,7 @@ int image_of(Model& model, std::string& path) {
     return index;
 }
 
-} // namespace
+}
 
 void add_model(Model& into, const Model& from, int parent, const world::Affine3D& place,
                NameSet& taken) {
@@ -1409,7 +1360,6 @@ void add_model(Model& into, const Model& from, int parent, const world::Affine3D
     const auto image = [&](int index) {
         return index < 0 ? -1 : images[static_cast<std::size_t>(index)];
     };
-    // A material the model has already, as another copy of the same part brings, is shared.
     std::vector<int> materials;
     for (ModelMaterial material : from.materials) {
         material.albedo_image = image(material.albedo_image);
@@ -1473,7 +1423,6 @@ void add_model(Model& into, const Model& from, int parent, const world::Affine3D
         part.transform = place * part.transform;
         into.parts.push_back(std::move(part));
     }
-    // What it collides as comes with it, where it is placed.
     for (ModelCollision collision : from.collision) {
         for (Vec3& point : collision.points) {
             point = place.apply(point);
@@ -1578,7 +1527,6 @@ Model build(const Read& read, std::vector<json::ValidationError>* problems,
                                .node_index = index});
         model.meshes.push_back(std::move(out));
     }
-    // Points after the parts, each under its part's node, so the parts keep their indices.
     for (const Point& point : read.points) {
         ModelNode node;
         node.name = point.name;
@@ -1589,7 +1537,6 @@ Model build(const Read& read, std::vector<json::ValidationError>* problems,
     return model;
 }
 
-// The parts named name under parts (top-level or children), as (array, index) pairs.
 void find_parts(json::Value& parts, std::string_view name,
                 std::vector<std::pair<json::Array*, std::size_t>>& found,
                 std::vector<std::string>& names) {
@@ -1625,7 +1572,7 @@ std::string unknown(std::string_view what, std::string_view name,
     return message;
 }
 
-} // namespace
+}
 
 std::vector<std::string> recipe_forms(const json::Value& doc, std::string_view group) {
     std::vector<std::string> names;
@@ -1696,7 +1643,6 @@ Result<json::Value> recipe_form(const json::Value& written, std::string_view gro
                 where += part;
                 return failed(where, unknown("part", part, names));
             }
-            // Removed from the back, so the indices before stay right.
             for (const auto& [array, index] : std::views::reverse(found)) {
                 if (change.is_null()) {
                     array->erase(array->begin() + static_cast<std::ptrdiff_t>(index));
@@ -1721,7 +1667,6 @@ Result<json::Value> recipe_form(const json::Value& written, std::string_view gro
 
 namespace {
 
-// Every form's errors, each at the form, saying where in the recipe it made them.
 void check_forms(const json::Value& doc, const ModelPartLoader& load, const ModelReader& files,
                  std::vector<json::ValidationError>& errors) {
     for (const std::string_view group : {kQuality, kVariants}) {
@@ -1745,7 +1690,7 @@ void check_forms(const json::Value& doc, const ModelPartLoader& load, const Mode
     }
 }
 
-} // namespace
+}
 
 json::Value model_recipe_schema() {
     static const json::Value schema = make_schema(true);
@@ -1811,4 +1756,4 @@ Result<Model> build_model_recipe(const json::Value& doc, const ModelPartLoader& 
     return model;
 }
 
-} // namespace slash::scene3d
+}

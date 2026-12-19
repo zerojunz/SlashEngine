@@ -1,6 +1,3 @@
-// The galaxy package's games backend: the GOG player, achievements and leaderboards through the
-// GOG Galaxy SDK, from the developer's own copy. Calls finish in listeners, which
-// galaxy::api::ProcessData runs each tick on the game's thread.
 
 #include "slash/services/services.hpp"
 
@@ -16,8 +13,6 @@
 #include <utility>
 #include <vector>
 
-// The game's Galaxy SDK credentials, from the GOG Developer Portal, given to the export in the
-// environment (see the package's keys).
 #ifndef SLASH_GALAXY_CLIENT_ID
 #define SLASH_GALAXY_CLIENT_ID ""
 #endif
@@ -36,13 +31,11 @@ constexpr std::string_view kNotRunning =
     "GOG_GALAXY_CLIENT_SECRET set, from the game's page in the GOG Developer Portal";
 constexpr std::string_view kSignedOut = "sign the player in with GOG first";
 
-// The error the SDK's last call left, as text; "" when it left none.
 std::string last_error() {
     const auto* error = api::GetError();
     return error == nullptr ? std::string() : std::string(error->GetMsg());
 }
 
-// A listener the backend owns until its call is over.
 class Listener {
 public:
     Listener() = default;
@@ -142,7 +135,6 @@ public:
         done = true;
         then_(true);
     }
-    // A score no better than the player's best leaves the best, as Steam's KeepBest does.
     void OnLeaderboardScoreUpdateFailure(const char* name, int32_t score,
                                          FailureReason failureReason) override {
         (void)name;
@@ -166,7 +158,6 @@ public:
     void OnLeaderboardEntriesRetrieveFailure(const char* name,
                                              FailureReason failureReason) override {
         (void)name;
-        // A player with no score yet has no entry around them.
         done = true;
         then_(failureReason == FAILURE_REASON_NOT_FOUND, 0);
     }
@@ -203,8 +194,6 @@ public:
                       [](const std::unique_ptr<Listener>& listener) { return listener->done; });
     }
 
-    // The GOG Galaxy client signs the player in: the game must be started from it, or with it
-    // running and signed in.
     void sign_in(bool interactive) override {
         (void)interactive;
         if (!running_) {
@@ -226,7 +215,6 @@ public:
             }));
     }
 
-    // GOG's achievements are named by their API keys, which are the game's names.
     void load_achievements(std::span<const services::AchievementUnit> units) override {
         if (!ready("", &services::Reports::achievement_failed)) {
             return;
@@ -255,8 +243,6 @@ public:
         store(unit.achievement);
     }
 
-    // GOG counts progress in a stat: the steps go to the stat named like the achievement, and
-    // reaching the achievement's unlock it.
     void set_steps(const services::AchievementUnit& unit, int steps) override {
         if (!ready(unit.achievement, &services::Reports::achievement_failed)) {
             return;
@@ -338,7 +324,6 @@ public:
         });
     }
 
-    // GOG's overlay has no achievements or leaderboards screens: games draw their own.
     void show_achievements() override { reports_->games_ui_closed(); }
 
     void show_leaderboards(const services::LeaderboardUnit* unit) override {
@@ -409,7 +394,6 @@ private:
         return progress;
     }
 
-    // The entries the last request loaded.
     static std::vector<services::Score> read_entries(std::uint32_t loaded) {
         std::vector<services::Score> entries;
         for (std::uint32_t i = 0; i < loaded; ++i) {
@@ -431,7 +415,6 @@ private:
         return entries;
     }
 
-    // The player's own entry, then the scores.
     void load_own(const std::string& leaderboard, services::Scores scores) {
         const std::string you = std::to_string(api::User()->GetGalaxyID().ToUint64());
         for (const services::Score& score : scores.entries) {
@@ -455,7 +438,6 @@ private:
             }));
     }
 
-    // Finds a leaderboard once, then calls then with whether GOG has it.
     void find(const std::string& leaderboard, std::function<void(bool)> then) {
         if (found_.contains(leaderboard)) {
             then(true);
@@ -477,11 +459,10 @@ private:
     std::set<std::string, std::less<>> found_;
 };
 
-} // namespace
+}
 
-// The package's register function: GOG Galaxy is the game's games backend.
 void register_backends(slash::services::Backends& backends) {
     backends.games = std::make_unique<GogGames>();
 }
 
-} // namespace slash_galaxy
+}

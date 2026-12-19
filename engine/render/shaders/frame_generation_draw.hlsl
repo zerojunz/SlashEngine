@@ -1,5 +1,3 @@
-// Draws a generated frame (frame_generation.hlsl's output, a uint of RGBA bytes a pixel) into a
-// render target of its size: one triangle over the target.
 
 float4 vs_main(uint id : SV_VertexID) : SV_Position {
     float2 corner = float2((float)((id << 1u) & 2u), (float)(id & 2u));
@@ -7,10 +5,9 @@ float4 vs_main(uint id : SV_VertexID) : SV_Position {
 }
 
 cbuffer Generated : register(b0, space3) {
-    uint4 frame; // the width in pixels and where the frame starts in the words
+    uint4 frame;
 };
 
-// Metal numbers storage buffers after the uniforms, and WebGPU's go in a bind group of their own.
 #if defined(SLASH_MSL)
 StructuredBuffer<uint> words : register(t1, space2);
 #elif defined(SLASH_WGSL)

@@ -70,4 +70,4 @@ LightsUniforms lights_uniforms(const Lighting& lighting) {
     return out;
 }
 
-} // namespace slash::render::detail
+}

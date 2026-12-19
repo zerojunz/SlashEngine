@@ -37,12 +37,10 @@ float cos_of(float x) {
     return cos_sin(x).x;
 }
 
-// std::pow(2, x).
 float exp2_of(float x) {
     return slash::exp(x * std::numbers::ln2_v<float>);
 }
 
-// std::pow(x, y) for x of 0 or more.
 float pow_of(float x, float y) {
     return x <= 0.0F ? 0.0F : slash::exp(y * slash::ln(x));
 }
@@ -114,7 +112,6 @@ float poly_in_out(float t, float b, float c, float d) {
     }
 }
 
-// Quad out and in_out, written as Penner wrote them.
 float quad_out(float t, float b, float c, float d) {
     t /= d;
     return (-c * t * (t - 2)) + b;
@@ -285,7 +282,6 @@ float spring_in(float t, float b, float c, float d) {
     return c - spring_out(d - t, 0, c, d) + b;
 }
 
-// Tween's interpolaters table, by transition then ease.
 constexpr std::array<std::array<Equation, 4>, 12> kEquations{{
     {linear, linear, linear, linear},
     {sine_in, sine_out, sine_in_out, out_in<sine_out, sine_in>},
@@ -306,7 +302,7 @@ constexpr std::array<std::string_view, 12> kTransitionNames{
     "elastic", "cubic", "circ",  "bounce", "back", "spring"};
 constexpr std::array<std::string_view, 4> kEaseNames{"in", "out", "in_out", "out_in"};
 
-} // namespace
+}
 
 bool parse_transition(std::string_view name, Transition& out) {
     for (std::size_t i = 0; i < kTransitionNames.size(); ++i) {
@@ -331,7 +327,6 @@ bool parse_ease(std::string_view name, Ease& out) {
 float run_equation(Transition transition, Ease ease, float time, float initial, float delta,
                    float duration) {
     if (duration == 0) {
-        // Special case to avoid dividing by 0 in equations.
         return initial + delta;
     }
     const Equation equation =
@@ -339,4 +334,4 @@ float run_equation(Transition transition, Ease ease, float time, float initial, 
     return equation(time, initial, delta, duration);
 }
 
-} // namespace slash
+}

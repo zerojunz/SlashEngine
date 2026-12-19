@@ -1,6 +1,3 @@
-// Lossy AV1 through libaom's encoder, set up as aomenc's good quality mode with
-// --end-usage=q: one thread, the frames' timing as the IVF file's, and key frames placed only
-// where kf_interval asks.
 
 #include "slash/video/lossy_encoder.hpp"
 
@@ -14,7 +11,6 @@
 namespace slash::video {
 namespace {
 
-// Closes the encoder whichever way encode_lossy returns.
 struct Codec {
     aom_codec_ctx_t context{};
     bool open = false;
@@ -35,7 +31,7 @@ Error aom_error(Codec& codec, const std::string& what) {
                           (detail != nullptr ? std::string(" (") + detail + ")" : std::string()));
 }
 
-} // namespace
+}
 
 Result<std::vector<std::uint8_t>> encode_lossy(std::span<const render::Image> frames,
                                                std::uint32_t rate, std::uint32_t scale,
@@ -112,7 +108,6 @@ Result<std::vector<std::uint8_t>> encode_lossy(std::span<const render::Image> fr
         return aom_error(codec, "take its settings");
     }
 
-    // Each packet is a temporal unit that shows one frame; hidden frames ride with the next.
     std::vector<std::vector<std::uint8_t>> units;
     const auto take_packets = [&codec, &units] {
         bool any = false;
@@ -147,7 +142,6 @@ Result<std::vector<std::uint8_t>> encode_lossy(std::span<const render::Image> fr
         }
         take_packets();
     }
-    // Then the frames it held back to look ahead.
     do {
         if (aom_codec_encode(&codec.context, nullptr, 0, 0, 0) != AOM_CODEC_OK) {
             return aom_error(codec, "finish");
@@ -161,4 +155,4 @@ Result<std::vector<std::uint8_t>> encode_lossy(std::span<const render::Image> fr
     return write_ivf(width, height, rate, scale, units);
 }
 
-} // namespace slash::video
+}

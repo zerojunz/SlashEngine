@@ -22,7 +22,6 @@ using namespace rig; // NOLINT(google-build-using-namespace)
 
 namespace {
 
-// A box's eight corners and its twelve triangles, as a convex shape.
 ModelCollision box_collision(Vec3 low, Vec3 high) {
     ModelCollision out;
     out.node = "Body";
@@ -45,7 +44,6 @@ MeshData unit_box() {
     return box_mesh(box);
 }
 
-// A part's shape a meter across, centered on its origin, as its side view's outline is.
 MeshData unit_shape(const std::string& shape) {
     if (shape == "cylinder") {
         world::CylinderGeometry cylinder;
@@ -66,7 +64,6 @@ MeshData unit_shape(const std::string& shape) {
     return unit_box();
 }
 
-// Where a part is in the vehicle's space: turned by its rotation, scaled by its size.
 world::Affine3D part_place(const world::VehiclePart& part) {
     world::Transform3D at;
     at.position = part.position;
@@ -79,7 +76,7 @@ bool body_material(std::string_view name) {
     return name == "paint" || name == "trim" || name == "glass";
 }
 
-} // namespace
+}
 
 Model build_vehicle(const VehicleRecipe& recipe, const Model* body,
                     std::span<const Model* const> part_models) {
@@ -92,7 +89,6 @@ Model build_vehicle(const VehicleRecipe& recipe, const Model* body,
     const real_t half = b.length * 0.5F;
     const real_t low = b.clearance;
     const real_t waist = low + ((b.height - low) * (b.cabin > 0.0F ? 0.55F : 1.0F));
-    // A box from low to high corner, drawn with material.
     const auto box = [&](Vec3 from, Vec3 to, int material) {
         out.add(cube, placed(to - from, (from + to) * 0.5F), material, 0);
     };
@@ -103,12 +99,11 @@ Model build_vehicle(const VehicleRecipe& recipe, const Model* body,
             box({-w * 0.5F, low + 0.15F, -half * 0.6F}, {w * 0.5F, b.height * 0.55F, half * 0.6F},
                 paint);
             box({-w * 0.6F, b.height * 0.55F, -half * 0.35F},
-                {w * 0.6F, b.height * 0.62F, half * 0.05F}, trim); // the saddle
+                {w * 0.6F, b.height * 0.62F, half * 0.05F}, trim);
             box({-b.width * 0.5F, b.height * 0.78F, half * 0.5F},
-                {b.width * 0.5F, b.height * 0.82F, half * 0.58F}, trim); // the handlebar
+                {b.width * 0.5F, b.height * 0.82F, half * 0.58F}, trim);
         } else if (kind == "boat") {
             box({-b.width * 0.5F, 0.0F, -half}, {b.width * 0.5F, waist, half * 0.6F}, paint);
-            // The bow, narrower toward its point.
             box({-b.width * 0.35F, waist * 0.2F, half * 0.6F}, {b.width * 0.35F, waist, half},
                 paint);
         } else {
@@ -127,7 +122,6 @@ Model build_vehicle(const VehicleRecipe& recipe, const Model* body,
                 {b.width * 0.5F * narrow, b.height, back + cabin},
                 kind == "tracked" ? paint : glass);
             if (kind == "tracked") {
-                // The gun, ahead of the turret.
                 box({-0.08F, waist + ((b.height - waist) * 0.45F), back + cabin},
                     {0.08F, waist + ((b.height - waist) * 0.6F), half + (b.length * 0.25F)}, trim);
             }
@@ -137,10 +131,9 @@ Model build_vehicle(const VehicleRecipe& recipe, const Model* body,
             box({-recipe.wing_span * 0.5F, waist - 0.12F, -chord * 0.5F},
                 {recipe.wing_span * 0.5F, waist, chord * 0.5F}, paint);
             box({-b.width * 1.2F, waist - 0.08F, -half}, {b.width * 1.2F, waist, -half + chord},
-                paint); // the tailplane
+                paint);
             box({-0.05F, waist, -half},
-                {0.05F, b.height + ((b.height - low) * 0.4F), -half + (chord * 0.8F)},
-                paint); // the fin
+                {0.05F, b.height + ((b.height - low) * 0.4F), -half + (chord * 0.8F)}, paint);
         }
     }
     if (kind == "tracked") {
@@ -152,7 +145,6 @@ Model build_vehicle(const VehicleRecipe& recipe, const Model* body,
                 {x + (track * 0.5F), r * 2.0F, half - 0.1F}, trim);
         }
     }
-    // The recipe's own parts, drawn in the body's materials or colors of their own.
     for (const world::VehiclePart& part : recipe.parts) {
         if (!part.model.empty()) {
             continue;
@@ -168,7 +160,6 @@ Model build_vehicle(const VehicleRecipe& recipe, const Model* body,
         }
         out.add(unit_shape(part.shape), part_place(part), material, 0);
     }
-    // The body's mesh: one surface per material, unskinned.
     for (ModelSurface& surface : out.body.surfaces) {
         surface.weights.clear();
     }
@@ -187,13 +178,11 @@ Model build_vehicle(const VehicleRecipe& recipe, const Model* body,
     if (body != nullptr) {
         add_model(out.model, *body, 0, {}, taken);
     }
-    // Parts that are model files, each placed under the body where the part is.
     for (std::size_t i = 0; i < recipe.parts.size() && i < part_models.size(); ++i) {
         if (part_models[i] != nullptr) {
             add_model(out.model, *part_models[i], 0, part_place(recipe.parts[i]), taken);
         }
     }
-    // Seats, and beside each seat with a door where one stands to get in.
     const auto point = [&](const std::string& name, Vec3 at) {
         ModelNode node;
         node.name = unique_name(taken, name);
@@ -211,8 +200,6 @@ Model build_vehicle(const VehicleRecipe& recipe, const Model* body,
             point("door_" + seat.name, {side * ((b.width * 0.5F) + 0.6F), 0.0F, seat.position.z});
         }
     }
-    // What it collides as: its body's box, and an aircraft's wings. A model the body names
-    // brings its own.
     if (body == nullptr || body->collision.empty()) {
         const real_t bottom = kind == "boat" ? 0.0F : low;
         out.model.collision.push_back(
@@ -225,7 +212,6 @@ Model build_vehicle(const VehicleRecipe& recipe, const Model* body,
                               {recipe.wing_span * 0.5F, waist, chord * 0.5F}));
         }
     }
-    // And each part that collides, as its turned box.
     for (const world::VehiclePart& part : recipe.parts) {
         if (part.collide) {
             ModelCollision shape = box_collision({-0.5F, -0.5F, -0.5F}, {0.5F, 0.5F, 0.5F});
@@ -248,7 +234,6 @@ Result<Model> load_vehicle_model(std::string_view bytes, const ModelReader& read
     if (!recipe) {
         return recipe.error();
     }
-    // A model file the recipe names: its body's or a part's.
     const auto load = [&](const std::string& file, const std::string& field) -> Result<Model> {
         auto text = read(file);
         if (!text) {
@@ -329,4 +314,4 @@ std::vector<json::ValidationError> check_vehicle_model(std::string_view bytes,
     return errors;
 }
 
-} // namespace slash::scene3d
+}

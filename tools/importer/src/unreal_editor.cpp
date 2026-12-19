@@ -16,10 +16,9 @@
 
 namespace slash::importer {
 namespace detail {
-// unreal_export.py, built in by cmake/embed.cmake.
 extern const unsigned char kUnrealExportPy[];
 extern const std::size_t kUnrealExportPy_size;
-} // namespace detail
+}
 
 namespace unreal {
 namespace {
@@ -39,7 +38,6 @@ bool same_name(std::string_view a, std::string_view b) {
     return lowercase(a) == lowercase(b);
 }
 
-// The editor program inside an engine folder (the one holding Engine/), if it is there.
 std::optional<std::string> editor_in(const fs::path& engine) {
     std::error_code error;
 #if defined(_WIN32)
@@ -59,13 +57,11 @@ std::optional<std::string> editor_in(const fs::path& engine) {
     return std::nullopt;
 }
 
-// "5.4" from an install folder named "UE_5.4", or "".
 std::string version_of(const fs::path& folder) {
     const std::string name = folder.filename().generic_string();
     return name.starts_with("UE_") ? name.substr(3) : std::string();
 }
 
-// Orders "5.10" after "5.4".
 bool newer(std::string_view a, std::string_view b) {
     const std::vector<std::string_view> left = split_path(a, '.');
     const std::vector<std::string_view> right = split_path(b, '.');
@@ -87,7 +83,6 @@ std::string home() {
 #endif
 }
 
-// The engine folders the Epic Games Launcher installed, from its LauncherInstalled.dat.
 std::vector<fs::path> launcher_installs() {
 #if defined(_WIN32)
     const std::string list = "C:/ProgramData/Epic/UnrealEngineLauncher/LauncherInstalled.dat";
@@ -117,7 +112,6 @@ std::vector<fs::path> launcher_installs() {
     return out;
 }
 
-// The folders the launcher puts engines in by default.
 std::vector<fs::path> default_installs() {
 #if defined(_WIN32)
     const fs::path root = "C:/Program Files/Epic Games";
@@ -136,8 +130,6 @@ std::vector<fs::path> default_installs() {
     return out;
 }
 
-// A source build registered under a GUID, as the project's EngineAssociation names it: Install.ini
-// on macOS and Linux (Windows keeps them in the registry, which SLASH_UNREAL_EDITOR stands in for).
 std::optional<fs::path> registered_build(std::string_view association) {
 #if defined(__APPLE__)
     const std::string ini = home() + "/Library/Application Support/Epic/UnrealEngine/Install.ini";
@@ -183,7 +175,6 @@ Result<Editor> given_editor(const std::string& given, std::string_view from) {
         return Error{.code = ErrorCode::NotFound,
                      .message = std::string(from) + " names " + given + ", which doesn't exist"};
     }
-    // .../UE_5.4/Engine/Binaries/<Platform>/UnrealEditor-Cmd: the version from the engine folder.
     std::string version;
     for (fs::path folder = fs::path(given).parent_path(); folder.has_relative_path();
          folder = folder.parent_path()) {
@@ -209,7 +200,7 @@ std::string unquote(std::string_view value) {
     return text;
 }
 
-} // namespace
+}
 
 std::optional<fs::path> find_project(const fs::path& folder) {
     std::error_code error;
@@ -246,7 +237,7 @@ Result<Editor> find_editor(const fs::path& project, const std::string& given) {
             installs.push_back(std::move(folder));
         }
     }
-    Editor best; // the newest version found, if its program isn't empty
+    Editor best;
     for (const fs::path& folder : installs) {
         const std::string version = version_of(folder);
         if (!version.starts_with("5.")) {
@@ -278,12 +269,18 @@ std::string_view export_script() {
 
 std::vector<std::string> export_command(const Editor& editor, const fs::path& project,
                                         const fs::path& script) {
-    return {editor.program, project.generic_string(), "-run=pythonscript",
-            "-script=" + script.generic_string(), "-EnablePlugins=PythonScriptPlugin,GLTFExporter",
-            // Commandlets start no renderer otherwise, and the glTF exporter bakes materials
-            // with one.
-            "-AllowCommandletRendering", "-unattended", "-nosplash", "-nopause", "-nosound",
-            "-stdout", "-FullStdOutLogOutput"};
+    return {editor.program,
+            project.generic_string(),
+            "-run=pythonscript",
+            "-script=" + script.generic_string(),
+            "-EnablePlugins=PythonScriptPlugin,GLTFExporter",
+            "-AllowCommandletRendering",
+            "-unattended",
+            "-nosplash",
+            "-nopause",
+            "-nosound",
+            "-stdout",
+            "-FullStdOutLogOutput"};
 }
 
 Result<json::Value> run_export(const Editor& editor, const fs::path& project, const fs::path& work,
@@ -465,5 +462,5 @@ std::vector<std::pair<std::string, std::string>> parse_struct(std::string_view v
     return out;
 }
 
-} // namespace unreal
-} // namespace slash::importer
+}
+}

@@ -50,7 +50,6 @@ json::Value parse(std::string_view text) {
     return std::move(value).value();
 }
 
-// No files: particles here draw primitive meshes.
 asset::FileSource no_files() {
     return {
         .read = [](std::string_view /*path*/) -> slash::Result<std::string> {
@@ -62,7 +61,6 @@ asset::FileSource no_files() {
     };
 }
 
-// A world with the canvas and 3D systems, the 3D particles among them, and the events it emits.
 struct Scene {
     asset::Assets assets{no_files()};
     world::ComponentRegistry components;
@@ -89,7 +87,6 @@ struct Scene {
         return entity;
     }
 
-    // An emitter at a position with a Emitter3D whose fields the JSON sets.
     entt::entity add(std::string_view id, Vec3 position, std::string_view fields) {
         const entt::entity entity = world.create(id).value();
         world.ecs().emplace<world::Transform3D>(entity).position = position;
@@ -138,7 +135,7 @@ Rgba pixel(const render::Image& image, std::uint32_t x, std::uint32_t y) {
     return {image.pixels[at], image.pixels[at + 1], image.pixels[at + 2], image.pixels[at + 3]};
 }
 
-} // namespace
+}
 
 TEST_CASE("3D particles emit evenly over their lifetime, move and die at its end") {
     Scene scene;
@@ -149,17 +146,14 @@ TEST_CASE("3D particles emit evenly over their lifetime, move and die at its end
                       "initial_velocity_max": 2})");
     scene.step();
     REQUIRE(scene.live(fountain).size() == 1);
-    // A quarter of the cycle in, the second slot emits.
     scene.step(15);
     const std::vector<scene3d::Particle3D> live = scene.live(fountain);
     REQUIRE(live.size() == 2);
-    // Straight up from the emitter at 2 meters a second.
     CHECK(near(live[0].velocity, {0.0F, 2.0F, 0.0F}));
     CHECK(live[0].transform.origin.x == doctest::Approx(1.0));
     CHECK(live[0].transform.origin.z == doctest::Approx(3.0));
     CHECK(live[0].transform.origin.y == doctest::Approx(2.0 + (2.0 * live[0].age)).epsilon(1e-4));
     CHECK(live[1].age < live[0].age);
-    // A full cycle on, the first has died and been emitted again.
     scene.step(45);
     CHECK(scene.live(fountain).size() == 4);
     for (const scene3d::Particle3D& particle : scene.live(fountain)) {
@@ -180,7 +174,6 @@ TEST_CASE("3D particles spread in a cone about direction, flattened by flatness"
     scene.step();
     float cone_y = 0.0F;
     for (const scene3d::Particle3D& particle : scene.live(cone)) {
-        // Within 30 degrees of +x each way across.
         const float most = std::cos(30.0F * std::numbers::pi_v<float> / 180.0F);
         CHECK(length(particle.velocity) == doctest::Approx(1.0));
         CHECK(particle.velocity.x >= (most * most) - 1e-5F);
@@ -188,7 +181,6 @@ TEST_CASE("3D particles spread in a cone about direction, flattened by flatness"
     }
     CHECK(cone_y > 0.1F);
     for (const scene3d::Particle3D& particle : scene.live(fan)) {
-        // Flat across y.
         CHECK(std::abs(particle.velocity.y) < 1e-6F);
     }
 }
@@ -240,20 +232,16 @@ TEST_CASE("3D emission shapes place new particles") {
         CHECK(std::abs(d.z) <= 3.0F);
     }
     for (const scene3d::Particle3D& p : scene.live(ring)) {
-        // A cylinder's side round y, 4 meters tall.
         const Vec3 d = p.transform.origin - center;
         CHECK(std::sqrt((d.x * d.x) + (d.z * d.z)) == doctest::Approx(2.0).epsilon(1e-4));
         CHECK(std::abs(d.y) <= 2.0001F);
     }
     for (const scene3d::Particle3D& p : scene.live(cone_ring)) {
-        // The side leans in by a meter over its meter of height: 2 meters across at the bottom,
-        // 1 at the top.
         const Vec3 d = p.transform.origin - center;
         const float across = std::sqrt((d.x * d.x) + (d.z * d.z));
         CHECK(across == doctest::Approx(2.0 - (d.y + 0.5)).epsilon(1e-3));
     }
     for (const scene3d::Particle3D& p : scene.live(points)) {
-        // Each point emits along its normal, tinted by its color.
         const bool up = p.transform.origin.y > 0.0F;
         CHECK(near(p.velocity, {0.0F, up ? 3.0F : -3.0F, 0.0F}));
         CHECK(p.color.x == (up ? 1.0F : 0.0F));
@@ -292,16 +280,13 @@ TEST_CASE("3D particle forces, damping and flags move and turn particles") {
     CHECK(fell.velocity.x == doctest::Approx(1.0));
     const scene3d::Particle3D slowed = scene.live(damped).at(0);
     CHECK(length(slowed.velocity) == doctest::Approx(0.5).epsilon(1e-3));
-    // Its y axis along its velocity, +z.
     const scene3d::Particle3D along = scene.live(aligned).at(0);
     CHECK(near(along.transform.y, {0.0F, 0.0F, 1.0F}));
     CHECK(std::abs(dot(along.transform.x, along.transform.y)) < 1e-5F);
-    // In the xy plane, turned about z by its angle.
     const scene3d::Particle3D in_plane = scene.live(flat).at(0);
     CHECK(in_plane.transform.origin.z == 0.0F);
     CHECK(in_plane.velocity.z == 0.0F);
     CHECK(near(in_plane.transform.x, {0.0F, -1.0F, 0.0F}));
-    // Turned about y and scaled.
     const scene3d::Particle3D turned = scene.live(spinning).at(0);
     CHECK(near(turned.transform.x, {0.0F, 0.0F, -2.0F}));
     CHECK(near(turned.transform.y, {0.0F, 2.0F, 0.0F}));
@@ -321,7 +306,6 @@ TEST_CASE("3D particles in local coordinates move with their emitter; others sta
     scene.step();
     CHECK(scene.live(local).at(0).transform.origin == Vec3{});
     CHECK(scene.live(loose).at(0).transform.origin == Vec3{});
-    // particles.eval-style placing: the local one is where its emitter is now.
     const world::Affine3D placed = world::Tree3D(scene.world).global(local);
     CHECK((placed * scene.live(local).at(0).transform).origin.x == 5.0F);
 }
@@ -389,7 +373,7 @@ TEST_CASE("3D particles repeat, step the same on threads, and simulate as the sy
 
 TEST_CASE("billboards face the camera by their billboard modes") {
     world::Affine3D camera;
-    camera.x = {0.0F, 0.0F, -1.0F}; // a camera on the +x side, looking back toward -x
+    camera.x = {0.0F, 0.0F, -1.0F};
     camera.z = {1.0F, 0.0F, 0.0F};
     camera.origin = {10.0F, 0.0F, 0.0F};
     world::Affine3D model;
@@ -415,7 +399,6 @@ TEST_CASE("billboards face the camera by their billboard modes") {
     CHECK(upright.y == Vec3{0.0F, 1.0F, 0.0F});
     CHECK(near(upright.x, {0.0F, 0.0F, -1.0F}));
 
-    // Particles turn about the view by their angle: a quarter turn puts x along the camera's -y.
     const world::Affine3D particle = scene3d::billboard(
         model, camera, scene3d::Billboard::Particles, false, std::numbers::pi_v<float> / 2.0F);
     CHECK(near(particle.x, {0.0F, -1.0F, 0.0F}));
@@ -427,10 +410,8 @@ TEST_CASE("billboards face the camera by their billboard modes") {
 }
 
 TEST_CASE("particle frames move texture coordinates by the particle animation") {
-    // 2 by 2 frames: halfway through is the third frame, bottom left.
     CHECK(scene3d::particle_frame_uv({1.0F, 1.0F}, 0.5F, 2, 2, false) == Vec2{0.5F, 1.0F});
     CHECK(scene3d::particle_frame_uv({0.0F, 0.0F}, 0.75F, 2, 2, false) == Vec2{0.5F, 0.5F});
-    // Past the end it stays on the last, or loops round.
     CHECK(scene3d::particle_frame_uv({0.0F, 0.0F}, 1.5F, 2, 2, false) == Vec2{0.5F, 0.5F});
     CHECK(scene3d::particle_frame_uv({0.0F, 0.0F}, 1.25F, 2, 2, true) == Vec2{0.5F, 0.0F});
 }
@@ -438,7 +419,6 @@ TEST_CASE("particle frames move texture coordinates by the particle animation") 
 TEST_CASE("3D particles draw their mesh at each particle, colored and facing the camera") {
     Scene scene;
     scene.create("camera", R"({"Transform3D": {"position": [0, 0, 4]}, "Camera3D": {}})");
-    // Unshaded quads turned edge on by their emitters, which billboards turn back to the camera.
     const auto sparks = [&](std::string_view id, std::string_view point, std::string_view color) {
         return scene.create(id, std::string(R"({"Transform3D": {"rotation": [0, 1.5707964, 0]},
                       "Emitter3D": {"amount": 1, "lifetime": 10, "explosiveness": 1,
@@ -472,14 +452,11 @@ TEST_CASE("3D particles draw their mesh at each particle, colored and facing the
     CHECK(renderer.meshes_drawn() == 2);
     const auto drawn = device->read_texture(target.value());
     REQUIRE(drawn.ok());
-    // The emitter turned the points onto the z axis: one in front of the other, the nearer
-    // (red, at z = 1) drawn over the blue one in the middle of the frame.
     const Rgba middle = pixel(drawn.value(), 16, 16);
     CHECK(middle[0] > 200);
     CHECK(middle[2] < 50);
     device->destroy_texture(target.value());
 
-    // Without the billboard, the quads stay edge on to the camera and show nothing.
     for (const entt::entity entity : {red, blue}) {
         scene.world.ecs().get<world::Surface3D>(entity).billboard = "disabled";
     }

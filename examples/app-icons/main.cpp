@@ -1,8 +1,3 @@
-// App icons for every platform, made from one image.
-//
-// project.json's "icon" names a square image; exports make each platform's icons from it, and
-// presets can change a few things per platform. This makes a project in code whose icon is a gold
-// coin on a clear background, then the icon files each platform's export ships.
 
 #include "slash/core/json.hpp"
 #include "slash/exporter/icons.hpp"
@@ -31,7 +26,6 @@ void write(const std::string& path, std::string_view text) {
     }
 }
 
-// A gold coin with a darker rim, on a clear background, size pixels on a side.
 render::Image coin(std::uint32_t size) {
     render::Image image{.width = size, .height = size, .pixels = {}};
     const std::int64_t center = size / 2;
@@ -72,14 +66,13 @@ std::uint32_t be32(std::string_view bytes, std::size_t at) {
     return value;
 }
 
-} // namespace
+}
 
 int main() {
     (void)slash::platform::create_directories("game/art");
     write("game/project.json", R"({"format": 1, "name": "Coins", "main_scene": "main.scene.json",
         "icon": "art/coin.png"})");
     write("game/art/coin.png", render::encode_png(coin(1024)).value());
-    // Android's adaptive icon and iOS's opaque icon get a night-blue background.
     write("game/export_presets.json", R"({"format": 1, "presets": {
         "android": {"platform": "android", "android": {"icon_background": "#1d2b53"}},
         "ios": {"platform": "ios", "ios": {"icon_background": "#1d2b53"}}}})");
@@ -107,7 +100,6 @@ int main() {
                             color(image, 0, 0).c_str(),
                             color(image, image.width / 2, image.height / 2).c_str());
             } else if (file.path.ends_with(".icns")) {
-                // Each image's type, then its PNG's size where it has one.
                 for (std::size_t at = 8; at < file.bytes.size();) {
                     const std::string type = file.bytes.substr(at, 4);
                     const std::uint32_t length = be32(file.bytes, at + 4);
@@ -127,7 +119,6 @@ int main() {
         }
     }
 
-    // Icons are square: a wide image is refused, by exports and by project validate.
     std::puts("--- a wide icon");
     render::Image wide = coin(64);
     wide.width = 128;

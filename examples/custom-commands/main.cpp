@@ -1,8 +1,3 @@
-// A game's own command, served like the built-in ones.
-//
-// Every change to a world goes through a command, so agents can make it over MCP, JSON-RPC, REST
-// or the CLI, and undo it. A command has a name, a short description (agents read it as the tool
-// description), the capabilities it needs, its effect, a JSON Schema for its params and a handler.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -29,7 +24,7 @@ struct Health {
 };
 SLASH_COMPONENT(Health, current, max)
 
-} // namespace game
+}
 
 namespace {
 
@@ -37,8 +32,6 @@ namespace command = slash::command;
 namespace json = slash::json;
 namespace world = slash::world;
 
-// Params are checked against the schema before the handler runs, so the handler can rely on
-// "id" being a string and "amount" a positive number.
 constexpr const char* kDamageParams = R"({
     "type": "object",
     "properties": {
@@ -55,7 +48,6 @@ command::Reply damage(command::Session& session, const json::Value& params) {
     const entt::entity entity = w.find(id);
     auto* health = entity == entt::null ? nullptr : w.ecs().try_get<game::Health>(entity);
     if (health == nullptr) {
-        // Errors name the bad value's JSON Pointer and, for a misspelled name, the closest one.
         std::string message = "/id: no entity with Health has the id \"" + id + "\"";
         std::vector<std::string_view> candidates;
         for (const entt::entity other : w.ecs().view<const game::Health>()) {
@@ -71,7 +63,6 @@ command::Reply damage(command::Session& session, const json::Value& params) {
     }
     const auto amount = static_cast<float>(params.find("amount")->as_double());
     health->current = std::max(0.0F, health->current - amount);
-    // Return only what the caller needs.
     json::Value result;
     result["id"] = id;
     result["current"] = health->current;
@@ -83,7 +74,7 @@ void print(const command::Reply& reply) {
                   .c_str());
 }
 
-} // namespace
+}
 
 int main() {
     world::ComponentRegistry components;
@@ -96,7 +87,6 @@ int main() {
         .name = "health.damage",
         .description = "Takes hit points from an entity, down to 0.",
         .capabilities = {command::Capability::Edit},
-        // Edit: the session records an undo step, and the command takes "dry_run".
         .effect = command::Effect::Edit,
         .params = json::parse(kDamageParams).value(),
         .handler = damage,
@@ -108,7 +98,6 @@ int main() {
     print(session.call("entity.create",
                        json::parse(R"({"id": "knight", "components": {"Health": {}}})").value()));
     print(session.call("health.damage", json::parse(R"({"id": "knight", "amount": 30})").value()));
-    // Over JSON-RPC it is the same command, as it is over MCP (tool "health_damage") and REST.
     std::puts(command::rpc::handle(session, R"({"jsonrpc": "2.0", "id": 1,
         "method": "health.damage", "params": {"id": "knight", "amount": 90}})")
                   .c_str());

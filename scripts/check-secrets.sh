@@ -1,32 +1,8 @@
 #!/usr/bin/env bash
-# check-secrets.sh: fail if a credential is committed: an API key, token, password, private key,
-# signing certificate or store login, or a file that holds one.
-#
-# Rule (the owner, 27 Nov 2026): the owner's own credentials, and every developer's, never reach
-# the repository. They live in environment variables only: GitHub Actions secrets in CI (APPLE_*,
-# BENCH_*), the developer's own shell for exports and store publishing (BUTLER_API_KEY,
-# STEAM_USERNAME, EPIC_CLIENT_SECRET, GOG_PASSWORD, SLASH_*_PASSWORD, ...). Scripts read them from
-# there and never print them.
-#
-# It also fails a commit whose author or committer e-mail is a machine's own (login@host.local),
-# which carries the login and computer name.
-#
-# Usage:
-#   scripts/check-secrets.sh            check tracked file names, and the commits in origin/main..HEAD
-#   scripts/check-secrets.sh --range    check the commits in BASE_SHA..HEAD_SHA (set by CI)
-#   scripts/check-secrets.sh --all      check every commit in the history (slow)
-# Commit contents go through gitleaks (MIT) with .gitleaks.toml: its own rules plus this project's
-# credential variables. gitleaks runs from PATH (brew install gitleaks), else the pinned release
-# below is downloaded and its SHA-256 checked (Linux and macOS). Findings print redacted, so the
-# log never carries the secret on. A false positive goes in .gitleaks.toml's allowlist, or its line
-# gets a "gitleaks:allow" comment.
-#
-# If this fails on a real secret: rotate it first (removing the commit doesn't un-leak it), then
-# drop it from the branch before it merges.
 set -uo pipefail
 
 gitleaks_version=8.24.3
-sha256_for() {   # the release archive's SHA-256, from its checksums.txt
+sha256_for() {
   case "$1" in
     linux_x64) echo 9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c ;;
     linux_arm64) echo 5f2edbe1f49f7b920f9e06e90759947d3c5dfc16f752fb93aaafc17e9d14cf07 ;;
@@ -35,7 +11,6 @@ sha256_for() {   # the release archive's SHA-256, from its checksums.txt
   esac
 }
 
-# Files that hold credentials, by name; .gitignore keeps them out of `git add .` too.
 files_pat='(^|/)(\.env(\.[^/]*)?|[^/]*\.(p12|pfx|p8|pem|key|keystore|jks|mobileprovision|provisionprofile|cer|certSigningRequest|keychain|keychain-db)|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|\.netrc|\.npmrc|\.pypirc|credentials\.json|service-account[^/]*\.json|google-services\.json|GoogleService-Info\.plist|config\.vdf|ssfn[^/]*|butler_creds)$'
 files_ok='(^|/)\.env\.example$'
 
@@ -53,7 +28,6 @@ fi
 case "${1:-}" in
   --range)
     base=${BASE_SHA:-}; head=${HEAD_SHA:-HEAD}
-    # A push of a new ref, a tag or a forced push has no usable base: check the last commit.
     if [ -z "$base" ] || [ -z "${base//0/}" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
       base="$head~1"
     fi
@@ -64,8 +38,6 @@ case "${1:-}" in
   *) echo "usage: $0 [--range|--all]" >&2; exit 2 ;;
 esac
 
-# A commit made on a machine with no user.email set records the login and host name
-# (name@Someones-MacBook.local): personal details, not a credential, but they don't belong either.
 if [ "$log_opts" != "--all" ]; then
   local_mail='@(.*[.](local|lan|localdomain|home|internal)|[(]none[)]|localhost)$'
   hosts=$(git log --format='%h %ae %ce' "$log_opts" 2>/dev/null \

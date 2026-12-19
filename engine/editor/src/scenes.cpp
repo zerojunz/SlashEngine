@@ -1,4 +1,3 @@
-// The scene panel's Scenes tab: the project's scenes, to check any of them at any time.
 #include "slash/editor/editor.hpp"
 #include "slash/platform/process.hpp"
 #include "slash/ui/ui.hpp"
@@ -14,7 +13,6 @@ void Editor::show_scenes(bool shown) {
     if (shown) {
         assets_shown_ = false;
         history_shown_ = false;
-        // The files as they are now.
         scenes_dirty_ = true;
         scene_files_.clear();
         scenes_note_.clear();
@@ -51,7 +49,6 @@ Result<std::string> Editor::open_scene_file(const std::string& path) {
         (void)select({});
         return std::string("here");
     }
-    // In a window of its own: the agent's session keeps its scene, and unsaved edits stay.
     if (!window_opener_) {
         const std::string& root = session_->options().project_root;
         window_opener_ = [root](const std::string& scene) -> Result<void> {
@@ -61,7 +58,6 @@ Result<std::string> Editor::open_scene_file(const std::string& path) {
             }
             platform::ProcessOptions options;
             options.working_directory = root;
-            // A window of its own, which stays open after this one closes.
             auto started = platform::start_detached({cli, "edit", scene}, options);
             if (!started) {
                 return started.error();
@@ -94,7 +90,6 @@ void Editor::sync_scenes() {
         row["Widget"]["sizing_horizontal"] = "expand_fill";
         const entt::entity made = make("scene_file_" + std::to_string(i), row);
         auto& button = ecs.get<world::Button>(made);
-        // The scene open now stands out.
         button.flat = scene_files_[i] != session_->scene_path();
         rows.push_back(made);
     }
@@ -109,4 +104,4 @@ void Editor::sync_scenes() {
             : scenes_note_;
 }
 
-} // namespace slash::editor
+}

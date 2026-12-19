@@ -1,5 +1,3 @@
-// Hair and fur: groom files, the strand solver, guides following, 2D growth along a line, and
-// grooms grown over a model, stepped by 3D and 2D physics and drawn.
 #include "slash/canvas/canvas.hpp"
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -44,7 +42,6 @@ float distance(Vec3 a, Vec3 b) {
     return static_cast<float>(std::sqrt((d.x * d.x) + (d.y * d.y) + (d.z * d.z)));
 }
 
-// A strand of points straight along way from root, spaced by gap.
 std::vector<Vec3> straight(Vec3 root, Vec3 way, int points, float gap) {
     std::vector<Vec3> out;
     for (int k = 0; k < points; ++k) {
@@ -64,7 +61,6 @@ world::StrandStep loose_step() {
     return step;
 }
 
-// A head of two spheres, its scalp a material of its own, and a ball covered in fur.
 constexpr std::string_view kHead = R"({"format": 1,
     "materials": {"skin": {"albedo_color": [0.8, 0.6, 0.5, 1]},
                   "scalp": {"albedo_color": [0.3, 0.2, 0.1, 1]}},
@@ -82,7 +78,6 @@ constexpr std::string_view kMane = R"({"format": 1, "space": "2d", "guides": 4,
     "root_color": [1, 0, 0, 1], "tip_color": [1, 0, 0, 1], "width": 4, "tip_width": 4,
     "simulation": {"stiffness": 0.1, "tip_stiffness": 0.0}})";
 
-// A project with the files above, the scene's entities and a session on it.
 struct Project {
     std::string root;
     world::ComponentRegistry components;
@@ -140,7 +135,7 @@ constexpr std::string_view kHeadEntity = R"("head": {"components": {
   "camera": {"components": {"Transform3D": {"position": [0, 0, 0.8]},
     "Camera3D": {"current": true}}})";
 
-} // namespace
+}
 
 TEST_CASE("hair: groom files are checked and read with their defaults") {
     auto groom = world::parse_groom(parse(R"({"format": 1})"));
@@ -148,7 +143,6 @@ TEST_CASE("hair: groom files are checked and read with their defaults") {
     CHECK(groom.value().space == "3d");
     CHECK(groom.value().length == doctest::Approx(0.1));
     CHECK(groom.value().guides == 32);
-    // A 2D groom's lengths are pixels.
     auto flat = world::parse_groom(parse(R"({"format": 1, "space": "2d"})"));
     REQUIRE(flat.ok());
     CHECK(flat.value().length == doctest::Approx(24.0));
@@ -178,14 +172,12 @@ TEST_CASE("hair: strands start at their groomed shape, sag under gravity and kee
     for (int i = 0; i < 120; ++i) {
         world::step_strands(strands, 5, targets, step);
     }
-    // The root stays, the tip hangs below it, and each segment keeps its length.
     CHECK(distance(strands.current[0], targets[0]) == doctest::Approx(0.0));
     CHECK(strands.current[4].y < -0.3F);
     for (std::size_t k = 1; k < 5; ++k) {
         CHECK(distance(strands.current[k], strands.current[k - 1]) ==
               doctest::Approx(0.1).epsilon(0.02));
     }
-    // A stiff groom holds its shape against gravity.
     world::Strands stiff;
     step.stiffness = 1.0F;
     step.tip_stiffness = 1.0F;
@@ -225,7 +217,6 @@ TEST_CASE("hair: strands keep off spheres, capsules and boxes, and blow downwind
                             std::abs(point.z) < 0.1F;
         CHECK_FALSE(inside);
     }
-    // The wind carries a strand standing up over toward where it blows.
     const std::vector<Vec3> up = straight({0, 0, 0}, {0, 1, 0}, 5, 0.1F);
     world::Strands blown;
     world::StrandStep step = loose_step();
@@ -247,10 +238,8 @@ TEST_CASE("hair: a strand follows its guide, gathered toward it at the tip") {
     REQUIRE(out.size() == 5);
     CHECK(distance(out[0], {0.05F, 0, 0}) == doctest::Approx(0.0));
     CHECK(distance(out[4], {0.05F, 0.4F, 0}) == doctest::Approx(0.0).epsilon(1e-5));
-    // Half as long, and clumped onto the guide at its tip.
     world::follow_guide(guide, {0.05F, 0, 0}, 0.5F, 1.0F, 0.0F, 0.0F, 0.0F, {1, 0, 0}, false, out);
     CHECK(distance(out[4], {0.0F, 0.2F, 0}) < 1e-4F);
-    // A curl in a plane stays in it.
     world::follow_guide(guide, {}, 1.0F, 0.0F, 0.02F, 2.0F, 0.0F, {1, 0, 0}, true, out);
     for (const Vec3 point : out) {
         CHECK(point.z == doctest::Approx(0.0));
@@ -268,7 +257,6 @@ TEST_CASE("hair: a 2D groom grows guides and strands along its line, to its left
         CHECK(guide.root.y == doctest::Approx(0.0));
         CHECK(guide.root.x >= 0.0F);
         CHECK(guide.root.x <= 100.0F);
-        // Drawn left to right, up the screen.
         CHECK(guide.normal.y < -0.9F);
         CHECK(guide.rest.size() == 5);
         CHECK(guide.rest.back().y == doctest::Approx(-30.0).epsilon(0.25));
@@ -285,11 +273,9 @@ TEST_CASE("hair: a Hair3D grows over its section, steps in physics and swings") 
     CHECK(growth.guides.size() == 12);
     CHECK(growth.points == 6);
     CHECK(growth.strands.size() > 12);
-    // Grown on the scalp only: every root is on its sphere.
     for (const scene3d::HairRoot& root : growth.guides) {
         CHECK(distance(root.position, {0, 0.03F, 0}) == doctest::Approx(0.118).epsilon(0.05));
     }
-    // Grown once, kept by its key.
     CHECK(scene3d::hair_growth(w, head).value() == grown.value());
     json::Value before = project.ok("hair.get", R"({"entity": "head"})");
     CHECK_FALSE(before["simulated"].as_bool());
@@ -298,7 +284,6 @@ TEST_CASE("hair: a Hair3D grows over its section, steps in physics and swings") 
     json::Value hanging = project.ok("hair.get", R"({"entity": "head"})");
     CHECK(hanging["simulated"].as_bool());
     CHECK(hanging["tip_moved"]["max"].as_double() > 0.005);
-    // Moving the head leaves its hair trailing, then it settles.
     project.ok("component.set",
                R"({"id": "head", "components": {"Transform3D": {"position": [0.3, 0, 0]}}})");
     project.steps(3);
@@ -345,12 +330,10 @@ TEST_CASE("hair: strands, cards and fur shells draw over the model") {
     const std::int64_t alone = meshes(bald);
     Project hairy("hair_strands_project", kHeadEntity);
     CHECK(meshes(hairy) == alone + 1);
-    // Fur draws a layer of shells each.
     hairy.ok("component.set",
              R"({"id": "head", "components": {"Hair3D": {"groom": "fur.groom.json",
                  "section": ""}}})");
     CHECK(meshes(hairy) == alone + 6);
-    // The pattern the shells cut out is the same everywhere.
     const slash::render::Image image = scene3d::hair_shell_image();
     CHECK(image.width == 128);
     std::size_t bare = 0;
@@ -370,21 +353,18 @@ TEST_CASE("hair: a Hair2D hangs, blows in a 2D draft and draws its strands") {
                          "turbulence": 0}}})");
     json::Value at_rest = project.ok("hair.get", R"({"entity": "doll", "points": true})");
     CHECK_FALSE(at_rest["simulated"].as_bool());
-    // Drawn right to left, the line hangs its hair down the screen.
     CHECK(at_rest["bounds"]["max"].as_array()[1].as_double() ==
           doctest::Approx(50.0).epsilon(0.05));
     project.steps(60);
     json::Value blown = project.ok("hair.get", R"({"entity": "doll"})");
     CHECK(blown["simulated"].as_bool());
     CHECK(blown["tip_moved"]["max"].as_double() > 2.0);
-    // Its strands draw in its colors below the line.
     json::Value captured = project.ok("frame.capture", R"({"points": [[80, 30]]})");
     CHECK(captured["colors"].as_array()[0].as_array()[0].as_double() > 0.9);
     CHECK(captured["colors"].as_array()[0].as_array()[1].as_double() < 0.1);
 }
 
 TEST_CASE("hair: hair.get describes a Hair2D whose root line grows no guides") {
-    // A root line of no length grows nothing, so the reply has counts and no places.
     Project project("hair_2d_bare_project", R"("doll": {"components": {
         "Transform2D": {},
         "Hair2D": {"groom": "mane.groom.json", "root_line": [[10, 0], [10, 0]]}}})");

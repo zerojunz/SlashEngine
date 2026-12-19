@@ -52,7 +52,6 @@ int number(const json::Value& params, std::string_view key, int fallback) {
     return member != nullptr ? static_cast<int>(member->as_int()) : fallback;
 }
 
-// A frame of an image: the whole of it, or cell frame of a sheet of hframes by vframes.
 Result<render::Image> cut(const render::Image& image, int hframes, int vframes, int frame) {
     if (hframes <= 1 && vframes <= 1) {
         return image;
@@ -77,7 +76,6 @@ Result<render::Image> load_image(Session& session, const std::string& path) {
     return *image.value();
 }
 
-// An animation's frames as images, one per frame.
 Result<std::vector<render::Image>> frames_of(Session& session, const canvas::Animation& animation) {
     std::vector<render::Image> out;
     for (const canvas::SpriteFrame& frame : animation.frames) {
@@ -94,7 +92,6 @@ Result<std::vector<render::Image>> frames_of(Session& session, const canvas::Ani
     return out;
 }
 
-// The frames of the "frames" param: each a texture path.
 Result<std::vector<render::Image>> listed_frames(Session& session, const json::Array& paths,
                                                  std::string& at) {
     std::vector<render::Image> out;
@@ -158,8 +155,6 @@ struct Generated {
     std::optional<canvas::Rgba> outline;
 };
 
-// Each frame refined by the generator from the one before it (the first from the reference),
-// then held to the reference's palette and outline.
 Result<Generated> generated_frames(Session& session, const json::Value& generate, std::string& at) {
     std::vector<std::string> prompts;
     if (const json::Value* listed = generate.find("prompts"); listed != nullptr) {
@@ -265,7 +260,6 @@ Reply sprite_sheet(Session& session, const json::Value& params) {
     if (!frames_full) {
         return failure_at(frames_full.error(), "/frames_file");
     }
-    // What the frames file holds now, which keeps its other animations.
     json::Value doc;
     if (platform::exists(frames_full.value())) {
         auto existing = platform::read_file(frames_full.value());
@@ -380,7 +374,6 @@ Reply sprite_check(Session& session, const json::Value& params) {
     if (!animations) {
         return failure_at(animations.error(), "/path");
     }
-    // The reference's palette, which drift is measured from instead of each first frame's.
     std::vector<canvas::Rgba> palette;
     if (const std::string reference = text(params, "reference"); !reference.empty()) {
         auto bytes = asset_bytes(session, reference);
@@ -421,7 +414,7 @@ Reply sprite_check(Session& session, const json::Value& params) {
     return Reply::success(std::move(out));
 }
 
-} // namespace
+}
 
 void register_sprite_commands(command::Registry& registry) {
     json::Value frames = property("array", "Each frame's image, as a texture path.");
@@ -521,4 +514,4 @@ void register_sprite_commands(command::Registry& registry) {
     });
 }
 
-} // namespace slash::library
+}

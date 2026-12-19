@@ -50,7 +50,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// A world with the built-in components.
 struct Scene {
     world::ComponentRegistry components;
     world::World world{components};
@@ -69,8 +68,6 @@ struct Scene {
     }
 };
 
-// A floor of 4 by 4 meters with a box of 1 meter on it, lit from above at a slant by a sun whose
-// light is baked, under a grey sky color, and a BakedLighting3D baking them with few rays.
 struct Room : Scene {
     entt::entity gi = entt::null;
 
@@ -88,7 +85,6 @@ struct Room : Scene {
     }
 };
 
-// A texel's light, by where it is in a user's rectangle of the baked texture.
 std::array<float, 3> light_at(const scene3d::LightmapBake& bake, std::string_view entity,
                               const std::array<float, 2>& uv2) {
     for (const scene3d::LightmapUser& user : bake.data.users) {
@@ -110,7 +106,6 @@ std::array<float, 3> light_at(const scene3d::LightmapBake& bake, std::string_vie
     return {};
 }
 
-// Where on the floor's lightmap a point of the floor is: the UV2 of its unwrap's triangle there.
 std::array<float, 2> floor_uv2(const scene3d::LightmapBake& bake, float x, float z) {
     world::PlaneGeometry floor;
     floor.size = {4.0F, 4.0F};
@@ -146,7 +141,7 @@ float brightness(const std::array<float, 3>& rgb) {
     return (rgb[0] + rgb[1] + rgb[2]) / 3.0F;
 }
 
-} // namespace
+}
 
 TEST_CASE("half floats and Radiance HDR files keep a lightmap's light") {
     CHECK(render::float_to_half(1.0F) == 0x3C00);
@@ -154,7 +149,6 @@ TEST_CASE("half floats and Radiance HDR files keep a lightmap's light") {
     CHECK(render::float_to_half(65504.0F) == 0x7BFF);
     CHECK(render::float_to_half(70000.0F) == 0x7C00);
     CHECK(render::float_to_half(5.9604645e-8F) == 0x0001);
-    // Ties go to the even half.
     CHECK(render::float_to_half(1.0F + (1.0F / 2048.0F)) == 0x3C00);
     CHECK(render::float_to_half(1.0F + (3.0F / 2048.0F)) == 0x3C02);
     for (std::uint32_t bits = 0; bits < 0x7C00; ++bits) {
@@ -174,13 +168,11 @@ TEST_CASE("half floats and Radiance HDR files keep a lightmap's light") {
     for (std::size_t i = 0; i < image.rgb.size(); ++i) {
         CAPTURE(i);
         const float want = std::max(image.rgb[i], 0.0F);
-        // RGBE keeps 8 bits of each color under the brightest's exponent.
         const std::size_t first = i - (i % 3);
         const float largest =
             std::max({image.rgb[first], image.rgb[first + 1], image.rgb[first + 2]});
         CHECK(std::abs(read.rgb[i] - want) <= largest / 128.0F);
     }
-    // Encoding what was decoded gives the same bytes.
     CHECK(render::encode_hdr(read).value() == bytes);
     CHECK_FALSE(render::decode_hdr("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 1\n").ok());
 }
@@ -189,7 +181,6 @@ TEST_CASE("meshes unwrap into lightmap UVs, the same every time") {
     const scene3d::MeshData box = scene3d::box_mesh({});
     const scene3d::LightmapUnwrap unwrap =
         scene3d::unwrap_lightmap(box.vertices, box.indices).value();
-    // Six faces of 5 by 5 texels at 0.2 meters a texel, a texel apart.
     CHECK(unwrap.width > 10);
     CHECK(unwrap.height > 10);
     CHECK(unwrap.width < 40);
@@ -202,12 +193,10 @@ TEST_CASE("meshes unwrap into lightmap UVs, the same every time") {
         CHECK(unwrap.uv2[i][1] >= 0.0F);
         CHECK(unwrap.uv2[i][1] <= 1.0F);
     }
-    // Each triangle is the source's, by its corners' source vertices.
     for (std::size_t i = 0; i < box.indices.size(); ++i) {
         CHECK(unwrap.xref[unwrap.indices[i]] == box.indices[i]);
     }
     CHECK(scene3d::unwrap_lightmap(box.vertices, box.indices).value() == unwrap);
-    // Smaller texels make more of them.
     const scene3d::LightmapUnwrap fine =
         scene3d::unwrap_lightmap(box.vertices, box.indices, 0.05F).value();
     CHECK(fine.width > unwrap.width * 3);
@@ -246,14 +235,13 @@ TEST_CASE(".lightmap.json files keep unwraps and users, and say what's wrong wit
     CHECK(scene3d::validate_lightmap(doc).empty());
     CHECK(scene3d::parse_lightmap(doc).value() == data);
     CHECK(doc.find("users")->as_array()[0].find("part") == nullptr);
-    // What it writes reads back the same.
     CHECK(scene3d::parse_lightmap(parse(json::write(doc, json::Style::Compact))).value() == data);
 
     json::Value bad = doc;
     bad["users"].as_array()[0]["mesh"] = "0000000000000000";
     bad["users"].as_array()[0]["slice"] = 2;
     bad["users"].as_array()[0]["uv_rect"] = json::Array{0.75, 0.0, 0.5, 0.5};
-    bad["meshes"][hash]["indices"] = "AAAAAAAAAAAAAAAAAAAAAA=="; // four zeros
+    bad["meshes"][hash]["indices"] = "AAAAAAAAAAAAAAAAAAAAAA==";
     const auto errors = scene3d::validate_lightmap(bad);
     REQUIRE(errors.size() == 4);
     CHECK(errors[0].path == "/meshes/" + hash + "/indices");
@@ -280,8 +268,6 @@ TEST_CASE("a BakedLighting3D bakes its static meshes' light, shadows and bounces
     CHECK(bake.data.users[0].entity == "floor");
     CHECK(bake.data.users[1].entity == "box");
     CHECK(bake.data.meshes.size() == 2);
-    // Two slices of the smallest square hold the two as cheaply as one slice twice as wide, and
-    // The first it tried is kept.
     CHECK(bake.data.slices == 2);
     CHECK(bake.texels.width == bake.data.width);
     CHECK(bake.texels.height == bake.data.height * bake.data.slices);
@@ -289,8 +275,6 @@ TEST_CASE("a BakedLighting3D bakes its static meshes' light, shadows and bounces
         REQUIRE(std::isfinite(value));
         REQUIRE(value >= 0.0F);
     }
-    // The sun shines down at a slant, toward -x and -z: the floor beside the box is lit, the
-    // floor in its shadow takes only the sky's light and the bounces.
     const float lit = brightness(light_at(bake, "floor", floor_uv2(bake, -1.5F, -1.5F)));
     const float shadowed = brightness(light_at(bake, "floor", floor_uv2(bake, -0.6F, -0.7F)));
     CAPTURE(lit);
@@ -309,8 +293,7 @@ TEST_CASE("project.json's rendering.lightmaps sets bakes' rays and passes") {
             "region_size": 64},
         "probe_capture": {"update_speed": 2.5}}})")
                                       .value();
-    CHECK(json::validate(*rendering.find("lightmaps"), scene3d::lightmapping_schema()).size() ==
-          1); // ultra_quality_ray_count 0
+    CHECK(json::validate(*rendering.find("lightmaps"), scene3d::lightmapping_schema()).size() == 1);
     const scene3d::LightmappingSettings settings = scene3d::lightmapping_settings(rendering);
     CHECK(settings.ray_count == std::array<std::uint32_t, 4>{8, 16, 4096, 2048});
     CHECK(settings.probe_ray_count == std::array<std::uint32_t, 4>{16, 256, 512, 8192});
@@ -321,7 +304,6 @@ TEST_CASE("project.json's rendering.lightmaps sets bakes' rays and passes") {
     CHECK(scene3d::lightmapping_settings(json::parse("{}").value()) ==
           scene3d::LightmappingSettings{});
 
-    // Fewer rays at the room's low quality and smaller passes make other bakes, lit and finite.
     Room room;
     room.world.ecs().get<world::BakedLighting3D>(room.gi).use_denoiser = false;
     const scene3d::LightmapBake standard = scene3d::bake_lightmap(room.world, room.gi, {}).value();
@@ -371,7 +353,6 @@ TEST_CASE("devices that trace rays bake lightmaps as the CPU does") {
     };
     const scene3d::LightmapBake cpu = bake_room(nullptr);
     CHECK_FALSE(cpu.traced_on_gpu);
-    // The software device traces frames' rays but leaves bakes to the CPU.
     const auto software = render::create_software_device();
     const scene3d::LightmapBake on_software = bake_room(software.get());
     CHECK_FALSE(on_software.traced_on_gpu);
@@ -389,7 +370,6 @@ TEST_CASE("devices that trace rays bake lightmaps as the CPU does") {
     }
     CHECK(baked.data.users == cpu.data.users);
     REQUIRE(baked.texels.rgb.size() == cpu.texels.rgb.size());
-    // The same light but for rounding, which can end a path a bounce sooner or later.
     double total = 0.0;
     double off = 0.0;
     std::size_t far = 0;
@@ -406,12 +386,10 @@ TEST_CASE("devices that trace rays bake lightmaps as the CPU does") {
     CAPTURE(off);
     CHECK(off < total * 0.02);
     CHECK(far <= cpu.texels.rgb.size() / 100);
-    // So the floor beside the box is lit, and in its shadow isn't.
     const float lit = brightness(light_at(baked, "floor", floor_uv2(baked, -1.5F, -1.5F)));
     const float shadowed = brightness(light_at(baked, "floor", floor_uv2(baked, -0.6F, -0.7F)));
     CHECK(lit > 0.5F);
     CHECK(shadowed < lit * 0.5F);
-    // And the probes.
     const scene3d::LightmapProbes& probes = baked.data.probes;
     REQUIRE(probes.sh.size() == cpu.data.probes.sh.size());
     double probe_total = 0.0;
@@ -433,7 +411,6 @@ namespace {
 
 using Point = std::array<float, 3>;
 
-// A repeatable stream of numbers from 0 up to 1.
 struct Numbers {
     std::uint32_t state = 12345;
 
@@ -443,7 +420,6 @@ struct Numbers {
     }
 };
 
-// Six times a tetrahedron's volume, signed.
 double volume6(std::span<const Point> points, const std::array<std::uint32_t, 4>& t) {
     std::array<std::array<double, 3>, 3> e{};
     for (std::size_t k = 0; k < 3; ++k) {
@@ -457,7 +433,6 @@ double volume6(std::span<const Point> points, const std::array<std::uint32_t, 4>
            (e[0][2] * ((e[1][0] * e[2][1]) - (e[1][1] * e[2][0])));
 }
 
-// The corners of a box, then its middle.
 std::vector<Point> box_points(const Point& low, const Point& high) {
     std::vector<Point> points;
     for (int i = 0; i < 8; ++i) {
@@ -469,7 +444,6 @@ std::vector<Point> box_points(const Point& low, const Point& high) {
     return points;
 }
 
-// Probes at points between low and high, each lit from every direction by light at its place.
 scene3d::LightmapProbes probes_at(std::vector<Point> points, const Point& low, const Point& high,
                                   const std::function<std::array<float, 3>(const Point&)>& light) {
     scene3d::LightmapProbes probes;
@@ -486,7 +460,6 @@ scene3d::LightmapProbes probes_at(std::vector<Point> points, const Point& low, c
     return probes;
 }
 
-// Little-endian 32-bit words as base64, as .lightmap.json files keep them.
 std::string words(std::initializer_list<std::uint32_t> values) {
     std::string bytes;
     for (const std::uint32_t value : values) {
@@ -497,7 +470,6 @@ std::string words(std::initializer_list<std::uint32_t> values) {
     return slash::base64_encode(bytes);
 }
 
-// The light along a direction from spherical harmonics in their order.
 float sh_value(const scene3d::LightmapSh& sh, std::size_t c, const Point& n) {
     return (0.282095F * sh[0].at(c)) +
            (0.488603F * ((sh[1].at(c) * n[1]) + (sh[2].at(c) * n[2]) + (sh[3].at(c) * n[0]))) +
@@ -507,10 +479,9 @@ float sh_value(const scene3d::LightmapSh& sh, std::size_t c, const Point& n) {
            (0.546274F * sh[8].at(c) * ((n[0] * n[0]) - (n[1] * n[1])));
 }
 
-} // namespace
+}
 
 TEST_CASE("light probes go where the baker places them") {
-    // A floor of 4 by 4 meters, and a LightProbe3D in a doorway above it.
     const std::vector<Point> floor{{-2.0F, 0.0F, -2.0F}, {2.0F, 0.0F, -2.0F}, {2.0F, 0.0F, 2.0F},
                                    {-2.0F, 0.0F, -2.0F}, {2.0F, 0.0F, 2.0F},  {-2.0F, 0.0F, 2.0F}};
     const std::vector<Point> doorway{{0.5F, 1.0F, 0.5F}};
@@ -524,8 +495,6 @@ TEST_CASE("light probes go where the baker places them") {
         return true;
     };
 
-    // With no octree, the LightProbe3D first and then the bounds' corners, the bounds grown a
-    // little around the floor and the LightProbe3D.
     const scene3d::LightmapProbes corners = scene3d::place_lightmap_probes(floor, doorway, 0);
     REQUIRE(corners.points.size() == 9);
     CHECK(corners.points[0] == doorway[0]);
@@ -538,12 +507,10 @@ TEST_CASE("light probes go where the baker places them") {
         CHECK(inside(corners, p));
     }
 
-    // An octree of 4 cells along the floor puts probes on the corners of the cells the floor
-    // touches, none of them within half a cell of the LightProbe3D or twice in one place.
     const scene3d::LightmapProbes octree = scene3d::place_lightmap_probes(floor, doorway, 4);
     const float cell = octree.bounds_size[0] / 4.0F;
     CHECK(octree.bounds_size[2] == doctest::Approx(cell * 4.0F));
-    CHECK(octree.bounds_size[1] == doctest::Approx(cell * 2.0F)); // grown to whole cells
+    CHECK(octree.bounds_size[1] == doctest::Approx(cell * 2.0F));
     REQUIRE(octree.points.size() > 9);
     CHECK(octree.points[0] == doorway[0]);
     std::set<Point> seen;
@@ -557,18 +524,15 @@ TEST_CASE("light probes go where the baker places them") {
             const float dy = p[1] - doorway[0][1];
             const float dz = p[2] - doorway[0][2];
             CHECK(std::sqrt((dx * dx) + (dy * dy) + (dz * dz)) >= cell * 0.5F);
-            // On a corner of the cells.
             const float row = (p[1] - octree.bounds_position[1]) / cell;
             CHECK(std::abs(row - std::round(row)) < 1e-3F);
         }
     }
     CHECK(scene3d::place_lightmap_probes(floor, doorway, 4) == octree);
-    // More cells, more probes.
     CHECK(scene3d::place_lightmap_probes(floor, doorway, 8).points.size() > octree.points.size());
 }
 
 TEST_CASE("light probes are joined into Delaunay tetrahedra, the same every time") {
-    // A cube's corners and middle fill it with tetrahedra.
     const std::vector<Point> cube = box_points({0.0F, 0.0F, 0.0F}, {1.0F, 1.0F, 1.0F});
     const auto tetrahedra = scene3d::tetrahedralize(cube);
     REQUIRE_FALSE(tetrahedra.empty());
@@ -585,7 +549,6 @@ TEST_CASE("light probes are joined into Delaunay tetrahedra, the same every time
     CHECK(scene3d::tetrahedralize(cube) == tetrahedra);
     CHECK(scene3d::tetrahedralize(std::span(cube).first(3)).empty());
 
-    // Points scattered in a box: no tetrahedron's sphere holds another point.
     std::vector<Point> points = box_points({-3.0F, 0.0F, -2.0F}, {3.0F, 2.0F, 2.0F});
     Numbers numbers;
     for (int i = 0; i < 60; ++i) {
@@ -597,7 +560,6 @@ TEST_CASE("light probes are joined into Delaunay tetrahedra, the same every time
     volume = 0.0;
     for (const auto& t : scattered) {
         volume += std::abs(volume6(points, t)) / 6.0;
-        // The sphere through its corners, where |c - p|² is the same for all four.
         std::array<std::array<double, 4>, 3> rows{};
         const auto at = [&](std::uint32_t i, std::size_t c) {
             return static_cast<double>(points[i].at(c));
@@ -643,16 +605,11 @@ TEST_CASE("light probes are joined into Delaunay tetrahedra, the same every time
             }
         }
     }
-    // Tetrahedra touching the starting tetrahedron's corners go, which can leave
-    // slivers by the hull empty.
     CHECK(volume <= 48.001);
     CHECK(volume > 47.9);
 }
 
 TEST_CASE("light probes over a bare floor fill their bounds with tetrahedra that don't overlap") {
-    // A floor's probes lie in two flat layers of a grid, where every cell's corners share a
-    // sphere: the tolerant circumsphere test lets tetrahedra overlap there (twice the bounds'
-    // volume, and a BSP tree that ran for minutes); the exact test doesn't.
     const std::vector<Point> floor{{-2.0F, 0.0F, -2.0F}, {2.0F, 0.0F, -2.0F}, {2.0F, 0.0F, 2.0F},
                                    {-2.0F, 0.0F, -2.0F}, {2.0F, 0.0F, 2.0F},  {-2.0F, 0.0F, 2.0F}};
     for (const int subdiv : {8, 16}) {
@@ -688,8 +645,6 @@ TEST_CASE("light probes over a bare floor fill their bounds with tetrahedra that
 }
 
 TEST_CASE("a BSP tree finds the tetrahedron of probes around a point, whose light blends") {
-    // Probes whose light is their place: blending by the point's barycentric coordinates gives
-    // back the place of any point among them.
     const Point low{-3.0F, 0.0F, -2.0F};
     const Point high{3.0F, 2.0F, 2.0F};
     std::vector<Point> points = box_points(low, high);
@@ -718,14 +673,12 @@ TEST_CASE("a BSP tree finds the tetrahedron of probes around a point, whose ligh
         }
         CHECK(sh[1] == std::array<float, 3>{0.0F, 0.0F, 0.0F});
     }
-    // The same tree on any number of threads; none for one tetrahedron.
     jobs::Pool pool(3);
     CHECK(scene3d::lightmap_bsp_tree(probes.points, probes.tetrahedra, &pool) == probes.bsp);
     CHECK(scene3d::lightmap_bsp_tree(probes.points, std::span(probes.tetrahedra).first(1)).empty());
 }
 
 TEST_CASE("light probes' light turns with their BakedLighting3D, and blends where meshes are") {
-    // Turned light, looked at along a turned direction, is the light along the direction.
     scene3d::LightmapSh sh{};
     Numbers numbers;
     for (auto& coefficient : sh) {
@@ -735,7 +688,7 @@ TEST_CASE("light probes' light turns with their BakedLighting3D, and blends wher
     }
     world::Transform3D placed;
     placed.rotation = {0.4F, -1.1F, 0.3F};
-    placed.scale = {2.0F, 2.0F, 2.0F}; // only its axes count
+    placed.scale = {2.0F, 2.0F, 2.0F};
     const world::Affine3D turn = world::affine(placed);
     scene3d::LightmapSh turned = sh;
     scene3d::rotate_sh(turned, turn);
@@ -755,8 +708,6 @@ TEST_CASE("light probes' light turns with their BakedLighting3D, and blends wher
         }
     }
 
-    // A BakedLighting3D turned half round y, 10 meters along x, whose probes are lit only from
-    // their +x: a mesh in it is lit from the world's -x, times the exposure.
     const Point low{-2.0F, -2.0F, -2.0F};
     const Point high{2.0F, 2.0F, 2.0F};
     scene3d::LightmapProbes probes = probes_at(
@@ -775,11 +726,8 @@ TEST_CASE("light probes' light turns with their BakedLighting3D, and blends wher
     CHECK((*captured)[0][0] == doctest::Approx(2.0F));
     CHECK((*captured)[3][0] == doctest::Approx(-1.0F));
     CHECK(std::abs((*captured)[2][0]) < 1e-5F);
-    // Outside every lightmap's bounds, none.
     CHECK_FALSE(scene3d::lightmap_capture(sources, {0.0F, 0.0F, 0.0F}).has_value());
 
-    // Two lightmaps blend by how far inside each the mesh is; an interior one stands in for the
-    // others.
     scene3d::LightmapProbes dark = probes;
     for (scene3d::LightmapSh& light : dark.sh) {
         light = {};
@@ -855,10 +803,8 @@ TEST_CASE("a BakedLighting3D bakes light probes over its static meshes") {
                 REQUIRE(std::isfinite(c));
             }
         }
-        CHECK(sh[0][0] > 0.0F); // the sky's light at least
+        CHECK(sh[0][0] > 0.0F);
     }
-    // Light comes up from the floor where the sun lights it more than from the floor in the box's
-    // shadow.
     const Point down{0.0F, -1.0F, 0.0F};
     const float lit = sh_value(scene3d::tap_lightmap_probes(probes, {-1.5F, 0.2F, -1.5F}), 0, down);
     const float shadowed =
@@ -867,7 +813,6 @@ TEST_CASE("a BakedLighting3D bakes light probes over its static meshes") {
     CAPTURE(shadowed);
     CHECK(lit > shadowed * 1.5F);
 
-    // Without an octree, the bounds' corners only; an interior BakedLighting3D says so.
     auto& gi = room.world.ecs().get<world::BakedLighting3D>(room.gi);
     gi.generate_probes_subdiv = "disabled";
     gi.interior = true;
@@ -878,8 +823,6 @@ TEST_CASE("a BakedLighting3D bakes light probes over its static meshes") {
 
 namespace {
 
-// The room on a 160 by 90 screen, seen from 4 meters straight above, with its files in memory and
-// the canvas installed as games do.
 struct DrawnRoom {
     std::map<std::string, std::string, std::less<>> files;
     asset::Assets assets{asset::FileSource{
@@ -914,10 +857,8 @@ struct DrawnRoom {
     }
 };
 
-// How bright the floor's pixel is where a point of it shows: the camera looks down -y with +x to
-// the right and -z up, about 14.7 pixels a meter at the floor.
 float floor_pixel(const render::Image& image, float x, float z) {
-    constexpr float kPixelsPerMeter = 45.0F / (4.0F * 0.76732698F); // tan(37.5 degrees)
+    constexpr float kPixelsPerMeter = 45.0F / (4.0F * 0.76732698F);
     const auto px = static_cast<std::uint32_t>(80.0F + (x * kPixelsPerMeter));
     const auto py = static_cast<std::uint32_t>(45.0F + (z * kPixelsPerMeter));
     const std::size_t at = ((std::size_t{py} * image.width) + px) * 4;
@@ -925,7 +866,6 @@ float floor_pixel(const render::Image& image, float x, float z) {
            (3.0F * 255.0F);
 }
 
-// The color of the pixel where a point y meters up shows.
 std::array<int, 3> seen_pixel(const render::Image& image, float x, float y, float z) {
     const float pixels_per_meter = 45.0F / ((4.0F - y) * 0.76732698F);
     const auto px = static_cast<std::uint32_t>(80.0F + (x * pixels_per_meter));
@@ -934,11 +874,10 @@ std::array<int, 3> seen_pixel(const render::Image& image, float x, float y, floa
     return {image.pixels.at(at), image.pixels.at(at + 1), image.pixels.at(at + 2)};
 }
 
-} // namespace
+}
 
 TEST_CASE("lightmapped meshes draw their baked light in place of baked lights") {
     DrawnRoom drawn;
-    // Unbaked, the sun lights the floor live and casts no shadow, since its shadow is off.
     const render::Image live = drawn.capture();
     const float live_lit = floor_pixel(live, -1.5F, -1.5F);
     const float live_shadowed = floor_pixel(live, -0.2F, -0.95F);
@@ -954,8 +893,6 @@ TEST_CASE("lightmapped meshes draw their baked light in place of baked lights") 
     drawn.files["room.lightmap.hdr"] = render::encode_hdr(bake.texels).value();
     drawn.room.world.ecs().get<world::BakedLighting3D>(drawn.room.gi).light_data =
         "room.lightmap.json";
-    // Baked, the floor takes the sun from the lightmap, with the box's shadow in it, and the sun
-    // no longer lights it live.
     const render::Image baked = drawn.capture();
     const float lit = floor_pixel(baked, -1.5F, -1.5F);
     const float shadowed = floor_pixel(baked, -0.2F, -0.95F);
@@ -965,7 +902,6 @@ TEST_CASE("lightmapped meshes draw their baked light in place of baked lights") 
     CHECK(shadowed < lit * 0.6F);
     CHECK(shadowed > 0.0F);
 
-    // A mesh changed since the bake draws without its lightmap.
     drawn.room.world.ecs().get<world::PlaneGeometry>(drawn.room.world.find("floor")).size = {4.0F,
                                                                                              4.5F};
     const render::Image changed = drawn.capture();
@@ -982,7 +918,6 @@ TEST_CASE("moving meshes take their ambient light from a BakedLighting3D's probe
     place.position = {1.2F, 2.0F, 1.2F};
     const render::Image unbaked_high = drawn.capture();
 
-    // Baked, the ball isn't in the lightmap, but the probes' light lights it besides the sun.
     scene3d::LightmapBake bake =
         scene3d::bake_lightmap(drawn.room.world, drawn.room.gi, {}).value();
     CHECK(bake.meshes == 2);
@@ -1000,9 +935,6 @@ TEST_CASE("moving meshes take their ambient light from a BakedLighting3D's probe
     CAPTURE(after[0]);
     CHECK(after[0] > before[0] + 5);
 
-    // Probes red on the left and blue on the right, with the sun off: the ball takes the color
-    // where it is, eased toward it as it moves, 15 times the time a frame takes, its update
-    // speed.
     const Point low{-2.5F, -0.5F, -2.5F};
     const Point high{2.5F, 1.5F, 2.5F};
     bake.data.probes = probes_at(box_points(low, high), low, high, [&](const Point& p) {
@@ -1025,7 +957,6 @@ TEST_CASE("moving meshes take their ambient light from a BakedLighting3D's probe
     CHECK(left[0] > left[2] + 20);
     CHECK(right[2] > right[0] + 20);
     CHECK(std::abs(moving[0] - moving[2]) < 10);
-    // Above the probes' bounds, the scene's ambient light again.
     sun.light_energy = 1.0F;
     place.position = {1.2F, 2.0F, 1.2F};
     CHECK(seen_pixel(drawn.capture(7.0), 1.2F, 2.4F, 1.2F) ==
@@ -1034,10 +965,6 @@ TEST_CASE("moving meshes take their ambient light from a BakedLighting3D's probe
 
 namespace {
 
-// A floor two meters across seen from above, lit by a 4 by 4 lightmap: warm in one corner, dim
-// blue in the opposite one. The scene's ambient light and a baked sun leave it alone, and a
-// live omni light by one edge still lights it. Its left half samples bicubically, its right half
-// bilinearly, from the lower half of the lightmap.
 render::Image draw_lightmapped(render::RenderDevice& device,
                                render::RenderMethod method = render::RenderMethod::ForwardPlus,
                                bool lights = true) {
@@ -1058,7 +985,6 @@ render::Image draw_lightmapped(render::RenderDevice& device,
     auto lightmap = device.create_texture(
         {.width = 4, .height = 4, .format = render::TextureFormat::Rgba16F}, texels);
     REQUIRE(lightmap.ok());
-    // Half of the floor: its uv2 goes 0 to 1 across it.
     const auto half_floor = [](float left) {
         const auto corner = [&](float x, float z) {
             return render::Vertex3D{
@@ -1117,13 +1043,11 @@ std::array<int, 4> image_pixel(const render::Image& image, std::uint32_t x, std:
             image.pixels.at(at + 3)};
 }
 
-} // namespace
+}
 
 TEST_CASE("every device draws lightmaps as the software device does") {
     const auto software = render::create_software_device();
     const render::Image forward = draw_lightmapped(*software);
-    // The lightmap's warm corner and its blue one show, and the baked sun adds nothing: only the
-    // omni light by the right edge changes the picture.
     const std::array<int, 4> warm = image_pixel(forward, 12, 10);
     const std::array<int, 4> cool = image_pixel(forward, 20, 40);
     CAPTURE(warm[0]);
@@ -1163,9 +1087,6 @@ TEST_CASE("every device draws lightmaps as the software device does") {
 
 namespace {
 
-// A ball a meter and a half across seen from above, its ambient light from light probes with
-// light from above, warm from the right and a little of every band, or the scene's when capture
-// is false. No lights shine on it.
 render::Image draw_captured(render::RenderDevice& device, bool capture = true,
                             std::array<float, 3> ambient = {0.6F, 0.6F, 0.6F},
                             render::RenderMethod method = render::RenderMethod::ForwardPlus) {
@@ -1205,13 +1126,11 @@ render::Image draw_captured(render::RenderDevice& device, bool capture = true,
     return std::move(image).value();
 }
 
-} // namespace
+}
 
 TEST_CASE("every device draws light probes' light as the software device does") {
     const auto software = render::create_software_device();
     const render::Image forward = draw_captured(*software);
-    // The probes' light stands in for the scene's ambient light: warmer to the right, where the
-    // probes' light is.
     CHECK(draw_captured(*software, true, {0.0F, 0.0F, 1.0F}).pixels == forward.pixels);
     CHECK(draw_captured(*software, false).pixels != forward.pixels);
     const std::array<int, 4> right = image_pixel(forward, 34, 24);
@@ -1270,7 +1189,6 @@ TEST_CASE("a sized light's soft shadows stay on its disk with few rays") {
     CHECK(lit > 0.5F);
     CHECK(shadowed < lit);
 
-    // A device that traces the bake counts the same rays.
     const auto gpu = slash::test::gpu_device();
     if (gpu == nullptr || !gpu->ray_tracing()) {
         return;

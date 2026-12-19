@@ -29,18 +29,13 @@
 #include <utility>
 #include <vector>
 
-// creature.place, creature.populate, creature.interact and creature.state, over .creature.json
-// recipes (slash/world/creature.hpp) and the fauna system that runs them (slash/npc/fauna.hpp).
-// Built with -ffp-contract=off, so a populated herd stands in the same places everywhere.
 namespace slash::command {
 namespace {
 
 double rounded(double value, double places = 1000.0) {
-    // Adding zero turns a rounded -0 into 0.
     return (std::round(value * places) / places) + 0.0;
 }
 
-// The recipe a param names, or the reply that says why it can't be read.
 Result<std::shared_ptr<const world::CreatureRecipe>> recipe_param(world::World& world,
                                                                   const std::string& path) {
     if (!world::is_creature_path(path)) {
@@ -58,7 +53,6 @@ Result<std::shared_ptr<const world::CreatureRecipe>> recipe_param(world::World& 
     return recipe;
 }
 
-// A number from 0 to 1, the same everywhere: a hash of the seed, the try and which number.
 float random(std::uint64_t seed, std::uint64_t index, std::uint64_t salt) {
     std::uint64_t h = (seed * 0x9E3779B97F4A7C15ULL) ^ (index * 0xBF58476D1CE4E5B9ULL) ^
                       (salt * 0x94D049BB133111EBULL);
@@ -68,7 +62,6 @@ float random(std::uint64_t seed, std::uint64_t index, std::uint64_t salt) {
     return static_cast<float>(h >> 40U) / static_cast<float>(1U << 24U);
 }
 
-// The height of the highest triangle of the world's geometry over (x, z), if any is.
 std::optional<real_t> ground_at(const std::vector<navigation::EntityGeometry>& geometry, real_t x,
                                 real_t z) {
     std::optional<real_t> best;
@@ -83,7 +76,6 @@ std::optional<real_t> ground_at(const std::vector<navigation::EntityGeometry>& g
             const Vec3 a = vertex(indices[i]);
             const Vec3 b = vertex(indices[i + 1]);
             const Vec3 c = vertex(indices[i + 2]);
-            // Where (x, z) is across the triangle seen from above.
             const real_t d = ((b.z - c.z) * (a.x - c.x)) + ((c.x - b.x) * (a.z - c.z));
             if (std::abs(d) < 1e-9F) {
                 continue;
@@ -105,17 +97,15 @@ std::optional<real_t> ground_at(const std::vector<navigation::EntityGeometry>& g
 struct Placing {
     std::string recipe;
     std::string id;
-    Vec3 at; // 3D meters, or 2D pixels in x and y
+    Vec3 at;
     bool flat = false;
     real_t yaw = 0.0F;
     float pixels_per_meter = 100.0F;
     bool flip_h = false;
     entt::entity parent{entt::null};
-    json::Value motion; // a merge patch over the recipe's motion block, for this one
+    json::Value motion;
 };
 
-// Makes a creature's entity: in 3D a model, its animations and its Creature3D; in 2D its
-// Creature2D. Returns the components it has.
 json::Array make_creature(world::World& world, entt::entity entity, const Placing& placing) {
     auto& ecs = world.ecs();
     if (placing.flat) {
@@ -268,7 +258,6 @@ Reply creature_populate(Session& session, const json::Value& params) {
     if (!parent) {
         return unknown_entity(world, parent.error().message, "/parent");
     }
-    // The ground, which walkers stand on and fliers fly above.
     std::vector<std::string> warnings;
     std::vector<navigation::EntityGeometry> geometry;
     if (!flat) {
@@ -288,7 +277,6 @@ Reply creature_populate(Session& session, const json::Value& params) {
         const real_t r = radius * std::sqrt(random(seed, attempt, 2));
         Vec3 spot;
         if (flat) {
-            // Pixels, y down: walkers along the line at y, fliers and swimmers about it.
             spot = {center.x + (r * c), center.y, 0.0F};
             if (flies || swims) {
                 spot.y = center.y + (r * s * 0.4F);
@@ -402,7 +390,6 @@ Reply creature_interact(Session& session, const json::Value& params) {
                                flat ? "a 2D creature steers by [x, y]"
                                     : "a 3D creature steers by [x, y, z]");
         }
-        // 2D directions come as the screen goes, y down.
         const Vec3 way = flat ? Vec3{static_cast<real_t>(d[0].as_double()),
                                      -static_cast<real_t>(d[1].as_double()), 0.0F}
                               : Vec3{static_cast<real_t>(d[0].as_double()),
@@ -478,7 +465,6 @@ Reply creature_state(Session& session, const json::Value& params) {
         result["creatures"] = json::Array{state_of(world, creature.value(), tree3, tree2)};
         return Reply::success(std::move(result));
     }
-    // Every creature, in the order they were made.
     std::vector<entt::entity> all;
     for (const entt::entity entity : world.ecs().view<const world::Creature3D>()) {
         all.push_back(entity);
@@ -495,8 +481,6 @@ Reply creature_state(Session& session, const json::Value& params) {
     result["creatures"] = std::move(out);
     return Reply::success(std::move(result));
 }
-
-// ---- animation.preview and animation.tune ----
 
 Quat turn_about(Vec3 axis, float angle) {
     const auto [c, s] = cos_sin(angle * 0.5F);
@@ -520,8 +504,6 @@ Vec3 rotate(Quat q, Vec3 v) {
     return v + (t * q.w) + cross(u, t);
 }
 
-// Where each leg's foot is in the model's space at a moment, turned as the 3D model's keys turn
-// its bones (the leg a straight bone from its head to the ground at rest).
 struct Feet {
     std::vector<std::string> legs;
     std::vector<Vec3> at;
@@ -537,7 +519,6 @@ Feet feet_at(const std::vector<world::CreatureBone>& bones,
             }
         }
     }
-    // Parents come before their children.
     std::vector<Quat> global(bones.size());
     std::vector<Vec3> head(bones.size());
     for (std::size_t b = 0; b < bones.size(); ++b) {
@@ -562,14 +543,10 @@ Feet feet_at(const std::vector<world::CreatureBone>& bones,
     return out;
 }
 
-// How an animation moves, sampled through one cycle.
 struct Motion {
     double length = 0.0;
     bool loop = true;
-    // Each bone's turns about pitch, yaw and roll: least and most, in radians.
     std::map<std::string, std::array<std::array<float, 2>, 3>, std::less<>> ranges;
-    // The gait: how far feet sweep fore and aft, how fast they sweep back while planted (the half
-    // of the cycle each moves back), and how fast the body moves while it plays.
     std::size_t legs = 0;
     double stride = 0.0;
     double foot_speed = 0.0;
@@ -578,7 +555,6 @@ struct Motion {
 
 constexpr std::array<std::string_view, 3> kAxisNames{"pitch", "yaw", "roll"};
 
-// The built-in animation a recipe's animation plays as: its own name, or its motion's from.
 std::string base_animation(const world::CreatureRecipe& recipe, std::string_view animation) {
     if (const auto found = recipe.motion.find(animation);
         found != recipe.motion.end() && !found->second.from.empty()) {
@@ -587,8 +563,6 @@ std::string base_animation(const world::CreatureRecipe& recipe, std::string_view
     return std::string(animation);
 }
 
-// How fast the fauna system moves a creature while the animation plays at its own length: walk
-// at its walk speed, run at its run speed, the rest standing.
 double move_speed_of(const world::CreatureRecipe& recipe, std::string_view animation) {
     const std::string base = base_animation(recipe, animation);
     if (base == "walk") {
@@ -616,7 +590,6 @@ Motion measure_motion(const world::CreatureRecipe& recipe, std::string_view anim
         const double time = out.length * static_cast<double>(i) / static_cast<double>(samples);
         const std::vector<world::CreatureTurn> turns =
             world::creature_pose(recipe, animation, time);
-        // Each bone's angle about each axis at this moment.
         std::map<std::string, std::array<float, 3>, std::less<>> angles;
         for (const world::CreatureTurn& turn : turns) {
             std::array<float, 3>& a = angles[turn.bone];
@@ -658,7 +631,6 @@ Motion measure_motion(const world::CreatureRecipe& recipe, std::string_view anim
             if (i + 1 == feet.size() && !out.loop) {
                 break;
             }
-            // Its nose is toward +z, so a planted foot moves toward -z under the body.
             const double dz = feet[(i + 1) % feet.size()].at[leg].z - feet[i].at[leg].z;
             if (dz < 0.0) {
                 back -= dz;
@@ -702,8 +674,6 @@ json::Value motion_json(const Motion& m, const std::vector<std::string>& only) {
         gait["foot_speed"] = rounded(m.foot_speed);
         gait["move_speed"] = rounded(m.move_speed);
         if (m.move_speed > 0.0) {
-            // Positive: the body outruns its feet and they skate forward; negative: they slip
-            // back.
             gait["slide"] = rounded(m.move_speed - m.foot_speed);
         }
         out["gait"] = std::move(gait);
@@ -711,7 +681,6 @@ json::Value motion_json(const Motion& m, const std::vector<std::string>& only) {
     return out;
 }
 
-// The swing of a bone: the most any of its axes turns through, in radians.
 float swing_of(const Motion& m, std::string_view bone) {
     float most = 0.0F;
     if (const auto found = m.ranges.find(bone); found != m.ranges.end()) {
@@ -722,13 +691,11 @@ float swing_of(const Motion& m, std::string_view bone) {
     return most;
 }
 
-// What a preview or tune works on: the recipe file, the creature (if one was named) and the
-// motion patched over the recipe's (the creature's own, for an instance).
 struct MotionTarget {
     std::string path;
     entt::entity creature{entt::null};
     bool flat = false;
-    json::Value prior; // the creature's motion, or null
+    json::Value prior;
     std::shared_ptr<const world::CreatureRecipe> file;
 };
 
@@ -778,7 +745,6 @@ Reply target_error(const world::World& world, const Error& error, const json::Va
     return param_error(code::kInvalidParams, path, error.message);
 }
 
-// The animation a param names, or why it can't be measured.
 Result<std::string> animation_param(const world::CreatureRecipe& recipe,
                                     const json::Value& params) {
     std::string name = params.find("animation")->as_string();
@@ -801,8 +767,6 @@ int int_or(const json::Value& params, std::string_view key, int fallback) {
     return given != nullptr ? static_cast<int>(given->as_int()) : fallback;
 }
 
-// Draws frames of the animation through one cycle side by side on a stage of its own, as the
-// creature is drawn in a scene: its 3D model from its near side, or its 2D cut-out.
 Result<json::Value> filmstrip(Session& session, const MotionTarget& target,
                               const json::Value& motion, std::string_view animation,
                               const world::CreatureRecipe& tuned, const json::Value& options) {
@@ -843,7 +807,6 @@ Result<json::Value> filmstrip(Session& session, const MotionTarget& target,
     placing.recipe = target.path;
     placing.id = "preview";
     placing.flat = flat;
-    // 2D: as many pixels a meter as fit it in a frame with room around it.
     placing.pixels_per_meter = std::min(static_cast<float>(size[0]), static_cast<float>(size[1])) *
                                0.7F / std::max(static_cast<float>(extent), 0.05F);
     auto made = world.create(placing.id);
@@ -866,7 +829,6 @@ Result<json::Value> filmstrip(Session& session, const MotionTarget& target,
         auto& c3 = ecs.get<world::Creature3D>(creature);
         c3.motion = motion;
         c3.enabled = false;
-        // From its near side (+x), looking across at its middle.
         world::Transform3D place;
         place.position = {(extent * 1.1F) + 0.3F, m.height * 0.5F, m.body_z};
         place.rotation = {0.0F, std::numbers::pi_v<real_t> * 0.5F, 0.0F};
@@ -880,12 +842,10 @@ Result<json::Value> filmstrip(Session& session, const MotionTarget& target,
         ecs.emplace<world::Transform3D>(sun, sun_place);
         ecs.emplace<world::SunLight3D>(sun);
     }
-    // One step makes the 2D cut-out's bones.
     world.step(1.0 / 60.0);
     const double length = world::creature_length(tuned, animation);
     double library = length;
     if (!flat) {
-        // The model's animations are the recipe's; the creature's motion retimes them.
         library = world::creature_length(*target.file, animation);
         if (library <= 0.0) {
             library = length;
@@ -985,18 +945,14 @@ Reply animation_preview(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// Tunes one animation's motion entry toward goals, trying each change on the recipe as it
-// would play.
 struct Tuner {
     const MotionTarget& target;
     bool into_recipe = false;
     std::string animation;
     int samples = 16;
     std::optional<double> move_speed;
-    // An object, not null: a null patch would remove the animation's entry.
     json::Value change = json::Object{}; // NOLINT(readability-redundant-member-init)
 
-    // The motion patch the change makes: over the creature's own, or over the recipe's.
     [[nodiscard]] json::Value patch() const {
         json::Value wrapped = json::Object{};
         wrapped[animation] = change;
@@ -1018,7 +974,6 @@ struct Tuner {
         return measure_motion(made.value(), animation, samples, move_speed);
     }
 
-    // The value a motion entry's field has in the recipe as tuned so far, or its default.
     [[nodiscard]] float field(const world::CreatureRecipe& made, std::string_view bone,
                               float fallback) const {
         const auto found = made.motion.find(animation);
@@ -1074,7 +1029,6 @@ Reply animation_tune(Session& session, const json::Value& params) {
     auto animation = animation_param(start.value(), params);
     const bool added = !animation;
     if (added) {
-        // A new animation the change itself adds, which only the recipe can.
         tuner.animation = params.find("animation")->as_string();
         auto with_set = tuner.recipe();
         if (!with_set || !with_set.value().motion.contains(tuner.animation)) {
@@ -1100,7 +1054,6 @@ Reply animation_tune(Session& session, const json::Value& params) {
     for (const world::CreatureBone& bone : world::creature_skeleton(*t.file)) {
         bone_names.push_back(bone.name);
     }
-    // Bones' swings toward what ranges asks, a few times over, as added waves don't scale.
     if (const json::Value* ranges = params.find("ranges"); ranges != nullptr) {
         for (const auto& [bone, want] : ranges->as_object()) {
             if (std::ranges::find(bone_names, bone) == bone_names.end()) {
@@ -1122,7 +1075,7 @@ Reply animation_tune(Session& session, const json::Value& params) {
             for (const auto& [bone, want] : ranges->as_object()) {
                 const float swing = swing_of(now, bone);
                 if (swing <= 1e-5F) {
-                    continue; // nothing to scale; add a wave with set instead
+                    continue;
                 }
                 const float scale = std::clamp(tuner.field(made.value(), bone, 1.0F) *
                                                    static_cast<float>(want.as_double()) / swing,
@@ -1131,8 +1084,6 @@ Reply animation_tune(Session& session, const json::Value& params) {
             }
         }
     }
-    // The feet planted as fast as the body moves: by cadence (speed) or by swing (the legs'
-    // scale).
     if (const json::Value* slide = params.find("slide"); slide != nullptr) {
         const bool by_swing = slide->as_string() == "swing";
         for (int round = 0; round < (by_swing ? 8 : 3); ++round) {
@@ -1163,7 +1114,6 @@ Reply animation_tune(Session& session, const json::Value& params) {
                     tuner.change["bones"][bone]["scale"] = rounded(scale, 10000.0);
                 }
             } else {
-                // The feet sweep back as fast as the animation plays.
                 const double speed = std::clamp(
                     static_cast<double>(tuner.field(made.value(), "", 1.0F)) * ratio, 0.01, 10.0);
                 tuner.change["speed"] = rounded(speed, 10000.0);
@@ -1174,7 +1124,6 @@ Reply animation_tune(Session& session, const json::Value& params) {
     if (!after) {
         return param_error(code::kInvalidParams, "/set", after.error().message);
     }
-    // Writes the change where it goes.
     const json::Value wrapped = [&] {
         json::Value w = json::Object{};
         w[tuner.animation] = tuner.change;
@@ -1234,7 +1183,7 @@ json::Value motion_property(std::string_view description) {
     return out;
 }
 
-} // namespace
+}
 
 void register_creature_commands(Registry& registry) {
     using enum Capability;
@@ -1421,4 +1370,4 @@ void register_creature_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

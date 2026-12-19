@@ -1,13 +1,3 @@
-# Hands SlashEngine the native objects behind SDL3's GPU API, which doesn't show them:
-# the device's (VkInstance,
-# VkPhysicalDevice, VkDevice, VkQueue and its family on Vulkan; ID3D12Device and
-# ID3D12CommandQueue on Direct3D 12; MTLDevice and MTLCommandQueue on Metal), the image an SDL
-# texture draws into now (with its full VkImageView and VkFormat on Vulkan, DXGI_FORMAT on
-# Direct3D 12, MTLPixelFormat on Metal) and an SDL command buffer's (VkCommandBuffer,
-# ID3D12GraphicsCommandList or MTLCommandBuffer), each unretained. Apple's MetalFX scalers
-# (engine/render/src/metalfx.mm) and a game's temporal upscalers (render::TemporalUpscaler) take
-# them. SDL_SlashGPURestoreState binds SDL's Direct3D 12 descriptor heaps again after other code
-# set its own. slash_add_dependency(SDL3) runs it in SDL's source folder after the Vulkan patch.
 
 function(slash_patch file marker end checks calls)
     file(READ ${file} text)
@@ -151,7 +141,6 @@ void SDL_SlashD3D12RestoreState(SDL_GPUCommandBuffer *commandBuffer)
 
 ]=])
 
-# What SlashEngine calls: each by the device's backend, so a platform without a backend links.
 file(READ src/gpu/SDL_gpu.c text)
 if(NOT text MATCHES "SDL_SlashGPUNativeDevice")
     string(FIND "${text}" "#include \"SDL_sysgpu.h\"" found)

@@ -37,7 +37,6 @@ real_t length(Vec3 v) {
     return std::sqrt(dot(v, v));
 }
 
-// Smooth noise from 0 to 1 along a line: the lattice values on each side of x, eased together.
 float noise(double x, std::uint32_t seed) {
     const double whole = std::floor(x);
     const auto t = static_cast<float>(x - whole);
@@ -48,10 +47,9 @@ float noise(double x, std::uint32_t seed) {
     return a + ((b - a) * eased);
 }
 
-} // namespace
+}
 
 WindField::WindField(const World& world, const Tree3D& tree) {
-    // In the registry's storage order, so sums come out the same in every session.
     std::vector<entt::entity> entities;
     for (const auto [entity, source] : world.ecs().view<const WindSource3D>().each()) {
         if (source.enabled && tree.visible(entity)) {
@@ -90,7 +88,6 @@ Vec3 WindField::at(Vec3 position, double time) const {
             along = distance;
             falloff = 1.0F - (distance / wind.radius);
         }
-        // Gusts travel with the wind at its speed, so a gust reaches a point downwind later.
         double phase = static_cast<double>(wind.gust_frequency) * time;
         if (wind.strength > 0.0F) {
             phase -= static_cast<double>(along) * static_cast<double>(wind.gust_frequency) /
@@ -190,4 +187,4 @@ void add_wind_system(World& world) {
          .priority = -650});
 }
 
-} // namespace slash::world
+}

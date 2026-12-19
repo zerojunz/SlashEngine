@@ -93,8 +93,8 @@ enum class TokenType : std::uint8_t {
 
 struct Token {
     TokenType type = TokenType::Eof;
-    std::string text; // identifier, string or number text
-    Value value;      // a color's value
+    std::string text;
+    Value value;
 };
 
 bool is_digit(char c) {
@@ -139,7 +139,6 @@ Value make_float(double number) {
     return value;
 }
 
-// Color::html: "#rgb", "#rgba", "#rrggbb" or "#rrggbbaa".
 Value html_color(std::string_view digits) {
     Value color;
     color.kind = Value::Kind::Call;
@@ -160,7 +159,6 @@ Value html_color(std::string_view digits) {
     return color;
 }
 
-// Godot's VariantParser over UTF-8 text.
 class Parser {
 public:
     explicit Parser(std::string_view text) : text_(text) {}
@@ -298,7 +296,6 @@ public:
         }
     }
 
-    // A tag, after its '[': its name and fields up to the ']'.
     bool parse_tag(Section& section, bool simple) {
         section.line = line_;
         if (simple) {
@@ -359,8 +356,6 @@ public:
         }
     }
 
-    // Godot's parse_tag_assign_eof over a whole file: tags start sections, and "key = value"
-    // lines add properties to the latest one.
     bool parse_sections(std::vector<Section>& sections, bool simple_tags) {
         std::string key;
         while (pos_ < text_.size()) {
@@ -456,7 +451,7 @@ private:
 
     bool read_string(std::string& out) {
         out.clear();
-        std::uint32_t lead = 0; // a UTF-16 lead surrogate waiting for its trail
+        std::uint32_t lead = 0;
         while (true) {
             if (pos_ >= text_.size()) {
                 return fail("unterminated string");
@@ -585,7 +580,6 @@ private:
         if (!get_token(token)) {
             return false;
         }
-        // Typed containers: Array[int]([1, 2]) and Dictionary[String, int]({"a": 1}).
         if ((id == "Array" || id == "Dictionary") && token.type == TokenType::BracketOpen) {
             int depth = 1;
             while (depth > 0) {
@@ -615,7 +609,6 @@ private:
         return parse_array(value, TokenType::ParenClose);
     }
 
-    // Object(Type, "property": value, ...).
     bool parse_object(Value& value) {
         Token token;
         if (!get_token(token)) {
@@ -658,7 +651,6 @@ private:
         }
     }
 
-    // Values separated by commas up to the closing token, into value.items.
     bool parse_array(Value& value, TokenType close) {
         if (value.kind != Value::Kind::Call) {
             value.kind = Value::Kind::Array;
@@ -744,7 +736,7 @@ Result<std::vector<Section>> parse_sections(std::string_view text, bool simple_t
     return sections;
 }
 
-} // namespace
+}
 
 Result<Value> parse_value(std::string_view text) {
     Parser parser(text);
@@ -773,9 +765,6 @@ Result<std::vector<Section>> parse_project_settings(std::string_view text) {
 
 namespace {
 
-// A number as Godot's rtos_fix writes it: the shortest decimal that reads back as the same
-// double, whole numbers without a fraction unless `decimal` asks for ".0" (a float of its own,
-// not a component of a vector).
 std::string real_text(double number, bool decimal) {
     if (std::isnan(number)) {
         return "nan";
@@ -794,7 +783,6 @@ std::string real_text(double number, bool decimal) {
     return json::write(json::Value(number), json::Style::Compact);
 }
 
-// String::c_escape, or c_escape_multiline when `multiline` keeps new lines as they are.
 std::string escape(std::string_view text, bool multiline) {
     std::string out;
     for (const char c : text) {
@@ -887,7 +875,6 @@ void write_value_to(const Value& value, std::string& out, bool component, bool m
     }
 }
 
-// String::property_name_encode: quoted when it holds characters a key can't.
 std::string property_name(std::string_view name) {
     const bool plain = !name.empty() && std::ranges::none_of(name, [](char c) {
         const auto code = static_cast<unsigned char>(c);
@@ -905,7 +892,7 @@ std::string tag_line(const Section& section) {
     return out + "]\n";
 }
 
-} // namespace
+}
 
 std::string write_value(const Value& value) {
     std::string out;
@@ -956,4 +943,4 @@ std::string write_project_settings(const std::vector<Section>& sections) {
     return out;
 }
 
-} // namespace slash::importer::godot
+}

@@ -8,7 +8,6 @@
 
 #include "particles_3d.hlsl"
 
-// Three buffers read, one written, so Metal's indexes follow on from the uniforms'.
 #ifdef SLASH_MSL
 #define READ_ONLY_DATA register(t1)
 #define READ_ONLY_PARTICLES register(t2)
@@ -22,14 +21,14 @@
 #endif
 
 cbuffer Params : UNIFORMS {
-    uint4 counts;  // amount, corners, where the vertices are in words, threads a row
-    uint4 look;    // lifetime_split, align, billboard, flags
-    float4 frames; // h_frames, v_frames, remainder, 0
+    uint4 counts;
+    uint4 look;
+    float4 frames;
     float4 transform[3];
     float4 camera[3];
     float4 sort_direction;
     float4 align_up;
-    float4 uv; // scale, offset
+    float4 uv;
 };
 
 StructuredBuffer<uint4> data : READ_ONLY_DATA;
@@ -38,7 +37,6 @@ StructuredBuffer<uint2> keys : READ_ONLY_KEYS;
 RWByteAddressBuffer vertices : READ_WRITE_VERTICES;
 
 static const uint kVertexWords = 15u;
-// ParticleAlign and ParticleBillboard.
 static const uint kAlignZBillboard = 1u;
 static const uint kAlignYToVelocity = 2u;
 static const uint kAlignZBillboardYToVelocity = 3u;
@@ -46,7 +44,6 @@ static const uint kBillboardDisabled = 0u;
 static const uint kBillboardEnabled = 1u;
 static const uint kBillboardFixedY = 2u;
 static const uint kBillboardParticles = 3u;
-// The flags in look.w (src/particle_layout_3d.hpp).
 static const uint kKeepScale = 1u;
 static const uint kAnimLoop = 2u;
 static const uint kSorted = 4u;
@@ -66,7 +63,6 @@ float3 source_float3(uint at) {
     return float3(source_float(at), source_float(at + 1u), source_float(at + 2u));
 }
 
-// The rows of a ParticleTransform as an Affine: x, y, z, then the origin.
 Affine affine_of(float4 rows[3]) {
     Affine a;
     a.x = rows[0].xyz;
@@ -85,7 +81,6 @@ Affine times(Affine a, Affine b) {
     return out_;
 }
 
-// particle_draw_index_3d: the particle a slot shows in Lifetime and ReverseLifetime order.
 uint draw_index(uint slot) {
     uint total = counts.x;
     bool reverse = (look.w & kReverseLifetime) != 0u;
@@ -121,11 +116,9 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
     Particle3D particle = particles[index];
     uint from = c * kVertexWords;
     uint address = thread * kVertexWords * 4u;
-    // Everything but the position, normal, tangent, texture coordinate and color is the source's.
     store(address + 52u, source_word(from + 13u));
     store(address + 56u, source_word(from + 14u));
     if ((particle.flags & kParticleActive) == 0u) {
-        // Folded onto one point, as a zero scale does.
         store_float3(address, float3(0.0, 0.0, 0.0));
         for (uint w = 3u; w < 13u; ++w) {
             store(address + (w * 4u), source_word(from + w));
@@ -171,7 +164,6 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
     }
     place.origin = place.origin + (v * frames.z);
     Affine model = times(affine_of(transform), place);
-    // BaseMaterial3D's billboard: the camera's basis in place of the model's.
     Affine placed = model;
     uint billboard = look.z;
     if (billboard != kBillboardDisabled) {
@@ -199,14 +191,12 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
             placed.z = placed.z * length_of(model.z);
         }
     }
-    // Normals turn with the basis: as it is for a billboard, by its inverse's transpose otherwise.
     Affine turned = inverse(placed);
     float3 n = source_float3(from + 3u);
     float3 normal = billboard != kBillboardDisabled
                         ? unit(basis(placed, n))
                         : unit(float3(dot(turned.x, n), dot(turned.y, n), dot(turned.z, n)));
     float4 tint = clamp(particle.color, 0.0, 1.0);
-    // The frame a Particles billboard shows.
     float h = frames.x;
     float vf = frames.y;
     float frame = 0.0;

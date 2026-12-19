@@ -204,7 +204,6 @@ Key key_from_keycode(SDL_Keycode code) {
     }
 }
 
-// Where a key sits on a US QWERTY keyboard, whatever the layout says.
 Key key_from_scancode(SDL_Scancode code) {
     if (code >= SDL_SCANCODE_A && code <= SDL_SCANCODE_Z) {
         return static_cast<Key>(static_cast<unsigned>(Key::A) +
@@ -249,7 +248,6 @@ Key key_from_scancode(SDL_Scancode code) {
         return static_cast<Key>(static_cast<unsigned>(Key::Kp1) +
                                 static_cast<unsigned>(code - SDL_SCANCODE_KP_1));
     }
-    // The rest are the same key whatever the layout.
     return key_from_keycode(SDL_GetKeyFromScancode(code, SDL_KMOD_NONE, false));
 }
 
@@ -277,7 +275,6 @@ std::optional<MouseButton> mouse_button_of(Uint8 button) {
     }
 }
 
-// The lowest number not in use.
 template <typename Map>
 int lowest_free(const Map& used) {
     int index = 0;
@@ -335,13 +332,12 @@ GamepadType gamepad_type(SDL_Gamepad* gamepad) {
     }
 }
 
-// SDL takes motor strengths from 0 to 65535.
 Uint16 motor(float strength) {
     constexpr float kFull = 65535.0F;
     return static_cast<Uint16>(std::lround(std::clamp(strength, 0.0F, 1.0F) * kFull));
 }
 
-} // namespace
+}
 
 SdlReader::~SdlReader() {
     for (const auto& [device, gamepad] : gamepads_) {
@@ -394,7 +390,6 @@ void SdlReader::read(const SDL_Event& event, world::World& world) {
         if (key.key == Key::None && key.physical_key == Key::None) {
             return;
         }
-        // An event names its key both ways, as parse_event reads one back.
         if (key.key == Key::None) {
             key.key = key.physical_key;
         } else if (key.physical_key == Key::None) {
@@ -502,7 +497,6 @@ void SdlReader::read(const SDL_Event& event, world::World& world) {
         const SDL_PropertiesID properties = SDL_GetGamepadProperties(gamepad);
         connected.can_rumble =
             SDL_GetBooleanProperty(properties, SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false);
-        // Both sensors on, so gyro aiming and tilt work without asking.
         connected.has_motion = SDL_GamepadHasSensor(gamepad, SDL_SENSOR_GYRO) &&
                                SDL_GamepadHasSensor(gamepad, SDL_SENSOR_ACCEL) &&
                                SDL_SetGamepadSensorEnabled(gamepad, SDL_SENSOR_GYRO, true) &&
@@ -518,7 +512,6 @@ void SdlReader::read(const SDL_Event& event, world::World& world) {
         if (found == devices_.end()) {
             return;
         }
-        // SDL reports the two sensors apart; the event carries both, as last read.
         auto& [gyro, accel] = sensors_[found->second];
         const Vec3f value{event.gsensor.data[0], event.gsensor.data[1], event.gsensor.data[2]};
         if (event.gsensor.sensor == SDL_SENSOR_GYRO) {
@@ -546,8 +539,6 @@ void SdlReader::read(const SDL_Event& event, world::World& world) {
         gamepads_.erase(device);
         sensors_.erase(device);
         devices_.erase(found);
-        // Unplugged mid-press, it lets go of its buttons and sticks (the input state does that
-        // for a disconnection).
         Event disconnected;
         disconnected.type = EventType::JoypadConnection;
         disconnected.device = device;
@@ -597,7 +588,6 @@ void SdlReader::read(const SDL_Event& event, world::World& world) {
         ime.type = EventType::Ime;
         ime.text = event.edit.text != nullptr ? event.edit.text : "";
         const int length = static_cast<int>(to_utf32(ime.text).size());
-        // SDL says -1 when the input method names no selection: the caret is at the end.
         ime.selection_start = event.edit.start >= 0 ? std::min(event.edit.start, length) : length;
         ime.selection_length =
             event.edit.length >= 0 ? std::min(event.edit.length, length - ime.selection_start) : 0;
@@ -629,12 +619,9 @@ void SdlReader::set_text_input(SDL_Window* window, const TextInput& request) {
         if (text_input_.active) {
             SDL_StopTextInput(window);
         }
-        // SDL shows the on-screen keyboard when text input starts, where there is no hardware
-        // keyboard, unless this hint says not to.
         SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, request.show_keyboard ? "auto" : "0");
         const SDL_PropertiesID props = SDL_CreateProperties();
         SDL_TextInputType type = SDL_TEXTINPUT_TYPE_TEXT;
-        // Android's InputType for the kinds SDL has no type for.
         constexpr std::int64_t kClassText = 0x1;
         constexpr std::int64_t kClassNumber = 0x2;
         constexpr std::int64_t kClassPhone = 0x3;
@@ -675,4 +662,4 @@ void SdlReader::set_text_input(SDL_Window* window, const TextInput& request) {
     text_input_ = request;
 }
 
-} // namespace slash::input
+}

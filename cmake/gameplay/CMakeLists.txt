@@ -1,23 +1,3 @@
-# Builds a game's own C++ code (project.json's "gameplay") into the library slash-cli, slash-mcp
-# and slash-game load and reload (slash/gameplay/host.hpp). gameplay.build and slash-cli build
-# configure it with "-C <engine build>/gameplay-sdk.cmake", which sets the compiler, flags,
-# include folders and definitions the engine was built with, and:
-#
-#   SLASH_PROJECT_DIR       the game's folder, absolute
-#   SLASH_GAMEPLAY_SOURCES  its gameplay sources, absolute: folders (every .cpp file in them and
-#                           their subfolders) and files (.cpp files are compiled; the folders of
-#                           headers are searched for includes)
-#
-# build.check builds the game_objects target alone: each changed file compiled, nothing linked.
-#
-# The library is linked with the engine's functions left unresolved: the program loading it has
-# them. It lands in <project>/.slash/gameplay/game.so (game.dll on Windows), replaced in one step
-# so a program polling the file never reads half of it.
-#
-# On Windows the engine's functions come through SLASH_SDK_HOST_LIBRARY, an import library of
-# what the tools export, which the library delay-loads; delay_load.cpp, compiled in, hands the
-# loader the program that loads the library. Engine data is not imported: a game's code calls the
-# engine's functions, and reads its variables through them.
 cmake_minimum_required(VERSION 3.25)
 
 project(SlashGameplay LANGUAGES CXX)
@@ -53,18 +33,11 @@ if(NOT sources)
     message(FATAL_ERROR "the gameplay sources have no .cpp files")
 endif()
 
-# The objects first, so build.check can compile the files that changed without linking; the
-# compile commands tell it which source each object is.
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 add_library(game_objects OBJECT ${sources})
 set_target_properties(game_objects PROPERTIES POSITION_INDEPENDENT_CODE ON)
-# Includes are found next to the file, from each source folder, and in the engine.
 target_include_directories(game_objects PRIVATE ${folders} ${SLASH_SDK_INCLUDE_DIRECTORIES})
 target_compile_definitions(game_objects PRIVATE ${SLASH_SDK_COMPILE_DEFINITIONS})
-# As the engine is built: no exceptions or RTTI. GCC's unique symbols would tie each rebuilt
-# library to the statics of the first one loaded. Suggested fixes are printed as data
-# ("fix-it:"file":{line:column-line:column}:"text""), which build.check returns. MSVC needs
-# its standard preprocessor for the reflection macros' __VA_OPT__.
 if(MSVC)
     target_compile_options(game_objects PRIVATE /EHs-c- /GR- /W4 /permissive- /Zc:preprocessor
         /utf-8 /bigobj)

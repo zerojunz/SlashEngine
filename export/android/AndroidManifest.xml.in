@@ -1,6 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Configured by export/CMakeLists.txt. slash-cli export adds the version and SDK levels when it
-     links the APK. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="@SLASH_ANDROID_PACKAGE@"
     android:installLocation="auto">

@@ -1,12 +1,3 @@
-// Parent transforms: entities placed in another's space.
-//
-// The scene is a boat in a 320x180 window, a static body. Its Transform2D lists a deck (the body's
-// shape), a mast and a cannon as children, and the mast lists a flag, so they all move, turn and
-// draw with the boat. A rock made after the boat draws over it. The agent reads where the flag is,
-// sails and rocks the boat, lifts it over the rock, drops a barrel into it, fires a top-level shot,
-// puts the cannon under the boat, tries to make the tree a loop and sinks the boat. Games ship PNG
-// files made in an image editor; this example draws its textures in code, so the repository holds
-// no images.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -32,7 +23,6 @@ namespace json = slash::json;
 namespace render = slash::render;
 namespace world = slash::world;
 
-// Writes an opaque texture in one color.
 void write_texture(const std::string& path, std::uint32_t width, std::uint32_t height,
                    std::array<std::uint8_t, 3> color) {
     render::Image image{.width = width, .height = height, .pixels = {}};
@@ -62,7 +52,6 @@ struct Agent {
         session = std::make_unique<command::Session>(components, commands, options);
     }
 
-    // Prints the call as an agent would make it, then the reply.
     void call(std::string_view name, std::string_view params) const {
         const json::Value value = json::parse(params).value();
         std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -73,7 +62,7 @@ struct Agent {
     }
 };
 
-} // namespace
+}
 
 int main() {
     write_texture("boat.png", 48, 12, {150, 90, 50});
@@ -127,8 +116,6 @@ int main() {
     agent.call("component.set", R"({"id": "boat", "components": {
         "Transform2D": {"position": [110, 120], "rotation": 0}}})");
     agent.call("entity.get", R"({"id": "shot", "components": ["Transform2D"]})");
-    // Without the boat's z_index it draws under the boat; in tree order, before the rock made
-    // after the boat.
     agent.call("frame.summary", R"({"ids": ["boat", "cannon", "shot", "rock"]})");
 
     std::puts("-- the cannon's z_index of -1, not added to the boat's, puts it under the boat and "

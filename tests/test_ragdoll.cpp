@@ -90,8 +90,6 @@ bool near(Vec3 a, Vec3 b, float tolerance = 1e-3F) {
     return length(a - b) < tolerance;
 }
 
-// An arm of five bones a meter long, straight up from the origin: Shoulder, Elbow, Wrist, Hand,
-// then Tip at its end, under a Rig node beside a quad mesh.
 std::string arm_model() {
     slash::test::Gltf out = slash::test::quad();
     out.document["nodes"] = parse(R"([
@@ -107,8 +105,6 @@ std::string arm_model() {
     return out.gltf();
 }
 
-// A world with the built-in components, models, the animation and modifier systems and 3D
-// physics, with a floor whose top is at y 0.
 struct Scene {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -145,8 +141,6 @@ struct Scene {
         return entity;
     }
 
-    // The arm at position, turned about z, with a simulator whose physical bones are capsules
-    // along the shoulder, elbow and wrist, each held to the one above by a joint of joint_json.
     entt::entity arm(Vec3 position, float turn,
                      std::string_view joint_json = R"("joint_type": "pin")") {
         const std::string joint(joint_json);
@@ -179,11 +173,9 @@ struct Scene {
         return world.ecs().get<world::BoneSimulation3D>(world.find("ragdoll"));
     }
 
-    // Where an entity is in the world.
     world::Affine3D global(std::string_view id) const {
         return world::Tree3D(world).global(world.find(id));
     }
-    // The ends of a physical bone's capsule's bone: where the bone starts and where it ends.
     std::pair<Vec3, Vec3> ends(std::string_view id) {
         const world::Affine3D body = global(id);
         return {body.apply({0.0F, -0.5F, 0.0F}), body.apply({0.0F, 0.5F, 0.0F})};
@@ -192,7 +184,6 @@ struct Scene {
         return world.ecs().get<world::Transform3D>(world.find(id)).top_level;
     }
 
-    // The arm's bones in the world, as drawn.
     std::map<std::string, Vec3> positions(entt::entity entity) {
         const auto& instance = world.ecs().get<world::Model3D>(entity);
         auto model = load(instance.mesh);
@@ -213,7 +204,6 @@ struct Scene {
         return out;
     }
 
-    // The mode each physical bone takes in physics, by ID.
     std::map<std::string, world::PhysicalBoneMode> modes() const {
         std::map<std::string, world::PhysicalBoneMode> out;
         for (const auto& [entity, link] : world::physical_bone_links(world)) {
@@ -225,7 +215,7 @@ struct Scene {
 
 using Mode = world::PhysicalBoneMode;
 
-} // namespace
+}
 
 TEST_CASE("physical bones follow their bones while the simulator is active") {
     Scene scene;
@@ -233,7 +223,6 @@ TEST_CASE("physical bones follow their bones while the simulator is active") {
     CHECK(scene3d::check_meshes(scene.world).empty());
     scene.step();
 
-    // Each body is half way along its bone, and each joins the one of the bone above.
     CHECK(near(scene.global("shoulder").origin, {0.0F, 1.5F, 0.0F}));
     CHECK(near(scene.global("elbow").origin, {0.0F, 2.5F, 0.0F}));
     CHECK(near(scene.global("wrist").origin, {0.0F, 3.5F, 0.0F}));
@@ -248,13 +237,11 @@ TEST_CASE("physical bones follow their bones while the simulator is active") {
     CHECK(parents["elbow"] == scene.world.find("shoulder"));
     CHECK(parents["wrist"] == scene.world.find("elbow"));
 
-    // Following bodies don't fall, and the pose is the model's.
     scene.step(30);
     CHECK(near(scene.global("wrist").origin, {0.0F, 3.5F, 0.0F}));
     CHECK(!scene.top_level("wrist"));
     CHECK(near(scene.positions(arm)["Hand"], {0.0F, 4.0F, 0.0F}));
 
-    // They turn with their bones.
     scene.world.ecs().emplace<world::Skeleton3D>(arm).bone_rotations["Shoulder"] = {
         0.0F, 0.0F, -std::numbers::pi_v<float> / 2.0F};
     scene.step();
@@ -263,7 +250,6 @@ TEST_CASE("physical bones follow their bones while the simulator is active") {
     CHECK(near(shoulder.basis({0.0F, 1.0F, 0.0F}), {1.0F, 0.0F, 0.0F}));
     CHECK(near(scene.global("wrist").origin, {2.5F, 1.0F, 0.0F}));
 
-    // A crate lands on them, since bodies that follow collide.
     scene.create("crate", R"({"Transform3D": {"position": [1.5, 3, 0]}, "RigidBody3D": {},
         "Collider3D": {"size": [0.4, 0.4, 0.4]}})");
     scene.step(90);
@@ -285,14 +271,11 @@ TEST_CASE("a ragdoll falls when it simulates, and its bones go where their bodie
     scene.step(180);
     for (const std::string_view id : {"shoulder", "elbow", "wrist"}) {
         CAPTURE(id);
-        // Each capsule lies on the floor.
         CHECK(std::abs(scene.global(id).origin.y - 0.1F) < 0.02F);
     }
-    // The joints hold the arm together.
     CHECK(near(scene.ends("shoulder").second, scene.ends("elbow").first, 0.02F));
     CHECK(near(scene.ends("elbow").second, scene.ends("wrist").first, 0.02F));
 
-    // The bones are where their bodies are, and the bones under them follow.
     auto at = scene.positions(arm);
     CHECK(near(at["Shoulder"], scene.ends("shoulder").first));
     CHECK(near(at["Elbow"], scene.ends("elbow").first));
@@ -300,14 +283,12 @@ TEST_CASE("a ragdoll falls when it simulates, and its bones go where their bodie
     CHECK(near(at["Hand"], scene.ends("wrist").second));
     CHECK(std::abs(length(at["Tip"] - at["Hand"]) - 1.0F) < 1e-3F);
 
-    // At half influence the shoulder goes half way between its pose and its body.
     scene.simulator().influence = 0.5F;
     const Vec3 posed = scene.global("arm").origin;
     at = scene.positions(arm);
     CHECK(near(at["Shoulder"], (posed + scene.ends("shoulder").first) * 0.5F));
     scene.simulator().influence = 1.0F;
 
-    // Stopping puts the bodies back on the pose.
     scene.simulator().simulating = false;
     scene.step();
     CHECK(!scene.top_level("shoulder"));
@@ -327,7 +308,6 @@ TEST_CASE("simulated_bones simulates the bones it names and those under them") {
                                                        {"wrist", Mode::Simulate}});
     const world::Affine3D shoulder = scene.global("shoulder");
 
-    // The forearm falls and hangs from the shoulder, which keeps to its pose.
     scene.step(120);
     CHECK(!scene.top_level("shoulder"));
     CHECK(scene.top_level("elbow"));
@@ -340,7 +320,6 @@ TEST_CASE("simulated_bones simulates the bones it names and those under them") {
 }
 
 TEST_CASE("physical bone joints keep to their limits") {
-    // A hinge about z that bends at most half a radian: the forearm falls and stops there.
     Scene scene;
     scene.arm({0.0F, 1.0F, 0.0F}, 0.0F,
               R"("joint_type": "hinge", "angular_limit_enabled": true,
@@ -356,13 +335,10 @@ TEST_CASE("physical bone joints keep to their limits") {
     const Vec3 upper = shoulder_end - shoulder_start;
     const Vec3 fore = elbow_end - elbow_start;
     const float bend = std::acos(std::clamp(dot(upper, fore), -1.0F, 1.0F));
-    // Half a radian past the 0.1 it was bent when the joint was made.
     CHECK(bend > 0.55F);
     CHECK(bend < 0.65F);
-    // A hinge about z keeps the forearm in the plane it bends in.
     CHECK(std::abs(fore.z) < 1e-3F);
 
-    // A pin lets it fall all the way.
     Scene pinned;
     pinned.arm({0.0F, 1.0F, 0.0F}, 0.0F);
     pinned.world.ecs()
@@ -385,20 +361,17 @@ TEST_CASE("a simulator that isn't active turns its physical bones off") {
     CHECK(scene.modes() == std::map<std::string, Mode>{{"elbow", Mode::Off},
                                                        {"shoulder", Mode::Off},
                                                        {"wrist", Mode::Off}});
-    // The bodies stay where they were while the bones turn, and nothing collides with them.
     scene.world.ecs().emplace<world::Skeleton3D>(arm).bone_rotations["Shoulder"] = {
         0.0F, 0.0F, -std::numbers::pi_v<float> / 2.0F};
     scene.step();
     CHECK(near(scene.global("elbow").origin, {0.0F, 2.5F, 0.0F}));
     CHECK(!physics3d::raycast(scene.world, {-1.0F, 2.5F, 0.0F}, {1.0F, 2.5F, 0.0F}).has_value());
-    // Simulating, the bodies fall, but the bones keep to the pose while it isn't active.
     scene.simulator().simulating = true;
     scene.step(10);
     CHECK(scene.modes().at("elbow") == Mode::Simulate);
     CHECK(scene.global("elbow").origin.y < 2.4F);
     CHECK(near(scene.positions(arm)["Elbow"], {1.0F, 1.0F, 0.0F}));
 
-    // Active again, they collide.
     scene.simulator().active = true;
     scene.simulator().simulating = false;
     scene.step();
@@ -438,7 +411,6 @@ TEST_CASE("physical bones are checked against the model, with did you mean") {
               "there",
           });
 
-    // Bones a simulator can't bind are off; one outside any simulator is a static body.
     scene.step();
     CHECK(scene.modes() == std::map<std::string, Mode>{{"again", Mode::Off},
                                                        {"fore", Mode::Off},

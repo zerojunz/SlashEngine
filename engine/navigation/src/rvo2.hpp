@@ -42,9 +42,6 @@ inline float sqr(float a) {
     return a * a;
 }
 
-// ---- 2D, as rvo2_2d.
-
-// RVO2's Vector2.
 struct V2 {
     float x = 0.0F;
     float y = 0.0F;
@@ -83,7 +80,6 @@ inline float det(V2 a, V2 b) {
 inline V2 normalize(V2 a) {
     return a / abs(a);
 }
-// How far c is left of the line from a to b, times its length.
 inline float left_of(V2 a, V2 b, V2 c) {
     return det(a - c, b - a);
 }
@@ -93,7 +89,6 @@ struct Line {
     V2 direction;
 };
 
-// One vertex of a static obstacle, and the edge from it to the next, as Obstacle2D.
 struct Obstacle2D {
     bool convex = false;
     std::size_t next = 0;
@@ -105,8 +100,6 @@ struct Obstacle2D {
     std::uint32_t avoidance_layers = 1;
 };
 
-// An agent, as Agent2D. velocity is what it moved at last; step sets new_velocity, then
-// velocity to it.
 struct Agent2D {
     std::size_t max_neighbors = 0;
     float max_speed = 0.0F;
@@ -125,17 +118,12 @@ struct Agent2D {
     float avoidance_priority = 1.0F;
 };
 
-// RVOSimulator2D with its k-d trees: agents and static obstacles, stepped together.
 class Simulation2D {
 public:
     std::vector<Agent2D> agents;
 
-    // Adds a static obstacle of at least two vertices: agents keep to the right of each edge, so a
-    // counterclockwise outline keeps them out.
     void add_obstacle(const std::vector<V2>& vertices, float height, float elevation,
                       std::uint32_t avoidance_layers);
-    // Builds the trees, computes each agent's new velocity over time_step seconds, then moves
-    // each agent at it.
     void step(float time_step);
 
 private:
@@ -171,15 +159,11 @@ private:
     std::vector<AgentTreeNode> agent_tree_;
     std::vector<ObstacleTreeNode> obstacle_tree_;
     std::size_t obstacle_root_ = kNone;
-    // One agent's, while its new velocity is computed.
     std::vector<std::pair<float, std::size_t>> agent_neighbors_;
     std::vector<std::pair<float, std::size_t>> obstacle_neighbors_;
     std::vector<Line> orca_lines_;
 };
 
-// ---- 3D, as rvo2_3d.
-
-// RVO2-3D's Vector3.
 struct V3 {
     float x = 0.0F;
     float y = 0.0F;
@@ -232,7 +216,6 @@ struct Plane {
     V3 normal;
 };
 
-// An agent, as Agent3D: avoidance in every direction, with no static obstacles.
 struct Agent3D {
     std::size_t max_neighbors = 0;
     float max_speed = 0.0F;
@@ -248,7 +231,6 @@ struct Agent3D {
     float avoidance_priority = 1.0F;
 };
 
-// RVOSimulator3D with its k-d tree.
 class Simulation3D {
 public:
     std::vector<Agent3D> agents;
@@ -277,4 +259,4 @@ private:
     std::vector<Plane> orca_planes_;
 };
 
-} // namespace slash::navigation::rvo
+}

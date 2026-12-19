@@ -23,8 +23,6 @@
 
 #include "fsr2.hlsl"
 
-// The dilate pass's motion vectors and depths, the world, the frame before's dilated motion vectors
-// and the prepass's motion vectors and depth, which make the sky's motion vectors.
 Texture2D<float4> dilated_motion : register(t0, space2);
 Texture2D<float4> dilated_depth : register(t1, space2);
 Texture2D<float4> input_color : register(t2, space2);
@@ -38,8 +36,6 @@ SamplerState previous_dilated_motion_sampler : register(s3, space2);
 SamplerState input_motion_sampler : register(s4, space2);
 SamplerState input_depth_sampler : register(s5, space2);
 
-// The reconstruct pass's depths as bits. Metal numbers storage buffers after the uniforms, and
-// WebGPU's go in a bind group of their own.
 #if defined(SLASH_MSL)
 StructuredBuffer<uint> reconstructed : register(t1, space2);
 #elif defined(SLASH_WGSL)
@@ -69,7 +65,6 @@ float LoadReconstructedPrevDepth(int2 iPxPos) {
     int2 iPos = Inside(iPxPos, RenderSize());
     return asfloat(reconstructed[iPos.y * RenderSize().x + iPos.x]);
 }
-// SamplePreviousDilatedMotionVector: filtered linearly at uv, clamped to the edges.
 float2 SamplePreviousDilatedMotionVector(float2 fUv) {
     int2 iBase;
     float2 fFrac = LinearWeights(fUv, RenderSize(), iBase);
@@ -194,7 +189,6 @@ Clipped fs_main(float4 position : SV_Position) {
     int2 iPxPos = int2(position.xy);
     float2 fDepthUv = (float2(iPxPos) + 0.5) / float2(RenderSize());
     float2 fMotionVector = LoadDilatedMotionVector(iPxPos);
-    // Discard tiny mvs
     fMotionVector *= float(length(fMotionVector * float2(DisplaySize())) > 0.01);
     float2 fDilatedUv = fDepthUv + fMotionVector;
     float fDilatedDepth = LoadDilatedDepth(iPxPos);
@@ -205,7 +199,6 @@ Clipped fs_main(float4 position : SV_Position) {
     float fMotionDivergence = ComputeMotionDivergence(iPxPos, RenderSize());
     float fTemporalMotionDifference =
         ffxSaturate(ComputeTemporalMotionDivergence(iPxPos) - ComputeDepthDivergence(iPxPos));
-    // PreProcessReactiveMasks with both masks 0.
     result.reactive = float4(0.0, max(fTemporalMotionDifference, fMotionDivergence), 0.0, 0.0);
     return result;
 }

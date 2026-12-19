@@ -29,8 +29,6 @@ namespace {
 
 constexpr float kSh0 = 0.28209479177387814F;
 
-// A splat at place, round with the standard deviation size, of the sRGB color color (its
-// degree-0 coefficients), with higher coefficients 0.
 void add_splat(render::GaussianSplats& splats, std::array<float, 3> place, float size,
                std::array<float, 3> color, float opacity = 0.999F) {
     splats.positions.push_back(place);
@@ -44,7 +42,6 @@ void add_splat(render::GaussianSplats& splats, std::array<float, 3> place, float
     }
 }
 
-// A camera at the origin looking down -z, square, 60 degrees across.
 render::detail::SplatFrame frame(std::uint32_t size) {
     render::detail::SplatFrame out;
     out.width = size;
@@ -71,7 +68,7 @@ std::array<float, 4> pixel(const std::vector<float>& blend, std::uint32_t size, 
     return {blend[at], blend[at + 1], blend[at + 2], blend[at + 3]};
 }
 
-} // namespace
+}
 
 TEST_CASE("Gaussian splat .ply files are read as 3D Gaussian Splatting writes them") {
     render::GaussianSplats splats;
@@ -79,7 +76,7 @@ TEST_CASE("Gaussian splat .ply files are read as 3D Gaussian Splatting writes th
     add_splat(splats, {1.0F, 2.0F, 3.0F}, 0.25F, {0.8F, 0.4F, 0.2F}, 0.75F);
     add_splat(splats, {-1.0F, 0.5F, -2.0F}, 0.5F, {0.1F, 0.9F, 0.3F}, 0.2F);
     splats.rotations[1] = {0.0F, 1.0F, 0.0F, 0.0F};
-    splats.sh[3] = 0.25F; // splat 0's first degree-1 coefficient in red
+    splats.sh[3] = 0.25F;
     splats.sh[(4 * 3) + 11] = -0.5F;
     const std::string file = render::write_splat_ply(splats);
     CHECK(file.starts_with("ply\nformat binary_little_endian 1.0\nelement vertex 2\n"));
@@ -98,8 +95,6 @@ TEST_CASE("Gaussian splat .ply files are read as 3D Gaussian Splatting writes th
         CHECK(back.scales[i][0] == doctest::Approx(splats.scales[i][0]).epsilon(1e-5));
     }
 
-    // ASCII files, with normals and an element before the vertices, read the same; rotations are
-    // made unit length.
     const std::string ascii = "ply\r\nformat ascii 1.0\ncomment from a tool\nelement camera 1\n"
                               "property float fx\nelement vertex 1\nproperty float x\n"
                               "property float y\nproperty float z\nproperty float nx\n"
@@ -119,7 +114,6 @@ TEST_CASE("Gaussian splat .ply files are read as 3D Gaussian Splatting writes th
     CHECK(text.value().scales[0] == std::array<float, 3>{1.0F, 1.0F, 1.0F});
     CHECK(text.value().rotations[0] == std::array<float, 4>{1.0F, 0.0F, 0.0F, 0.0F});
 
-    // Big-endian files read too.
     std::string big = "ply\nformat binary_big_endian 1.0\nelement vertex 1\n";
     for (const char* name : {"x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", "opacity", "scale_0",
                              "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3"}) {
@@ -143,7 +137,6 @@ TEST_CASE("Gaussian splat .ply files are read as 3D Gaussian Splatting writes th
     REQUIRE_MESSAGE(swapped.ok(), swapped.error().message);
     CHECK(swapped.value().positions[0] == std::array<float, 3>{4.0F, 5.0F, 6.0F});
 
-    // Errors say what is wrong.
     CHECK(render::read_splat_ply("solid cube").error().message ==
           "not a .ply file: it doesn't start with ply");
     CHECK(render::read_splat_ply("ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\n"
@@ -167,18 +160,16 @@ TEST_CASE("splats' colors come from their spherical harmonics toward the camera"
     render::GaussianSplats splats;
     splats.sh_degree = 1;
     add_splat(splats, {0.0F, 0.0F, 0.0F}, 1.0F, {0.5F, 0.25F, 0.0F});
-    // Red brightens toward -x (the trainer's sign: -C1 * x * coefficient 3).
     splats.sh[(3 * 3) + 0] = 1.0F;
     const auto flat = render::detail::splat_color(splats, 0, 0, {-1.0F, 0.0F, 0.0F});
     CHECK(flat[0] == doctest::Approx(0.5F));
     CHECK(flat[1] == doctest::Approx(0.25F));
-    CHECK(flat[2] == doctest::Approx(0.0F)); // clamped at 0
+    CHECK(flat[2] == doctest::Approx(0.0F));
     const auto left = render::detail::splat_color(splats, 0, 1, {-1.0F, 0.0F, 0.0F});
     const auto right = render::detail::splat_color(splats, 0, 1, {1.0F, 0.0F, 0.0F});
     CHECK(left[0] == doctest::Approx(0.5F + 0.4886025F));
     CHECK(right[0] == doctest::Approx(0.5F - 0.4886025F));
     CHECK(left[1] == doctest::Approx(0.25F));
-    // The camera's place comes from its view matrix.
     const std::array<float, 16> view{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -1, -2, -3, 1};
     CHECK(render::detail::camera_place(view) == std::array<float, 3>{1.0F, 2.0F, 3.0F});
 }
@@ -190,8 +181,6 @@ TEST_CASE("splats blend front to back over the frame, behind what the meshes dre
     const std::vector<float> nothing(std::size_t{kSize} * kSize, 0.0F);
     const std::vector<float> blend =
         render::detail::run_splats(cloud(one), frame(kSize), nothing, nullptr);
-    // Its center is between pixels 15 and 16 both ways: they're the same, nearly opaque, and of
-    // its color made linear.
     const auto center = pixel(blend, kSize, 15, 15);
     CHECK(center == pixel(blend, kSize, 16, 16));
     CHECK(center == pixel(blend, kSize, 15, 16));
@@ -200,11 +189,9 @@ TEST_CASE("splats blend front to back over the frame, behind what the meshes dre
     CHECK(center[1] ==
           doctest::Approx((1.0F - center[3]) * render::detail::srgb_to_linear_exact(0.5F))
               .epsilon(1e-4));
-    // It fades out from there, and leaves the corners alone.
     CHECK(pixel(blend, kSize, 18, 15)[3] > center[3]);
     CHECK(pixel(blend, kSize, 0, 0) == std::array<float, 4>{0.0F, 0.0F, 0.0F, 1.0F});
 
-    // A blue splat behind it shows only around it; in front, it hides the red one.
     render::GaussianSplats two = one;
     add_splat(two, {0.0F, 0.0F, -6.0F}, 0.4F, {0.0F, 0.0F, 1.0F});
     const auto behind = pixel(
@@ -217,22 +204,19 @@ TEST_CASE("splats blend front to back over the frame, behind what the meshes dre
     CHECK(front[0] < 0.05F);
     CHECK(front[2] > 0.9F);
 
-    // A mesh nearer than the splat's center at a pixel keeps it out there.
     std::vector<float> wall(std::size_t{kSize} * kSize, 0.0F);
-    wall[(std::size_t{15} * kSize) + 15] = 0.5F; // reversed depth: nearer than 5 m
+    wall[(std::size_t{15} * kSize) + 15] = 0.5F;
     const std::vector<float> walled =
         render::detail::run_splats(cloud(one), frame(kSize), wall, nullptr);
     CHECK(pixel(walled, kSize, 15, 15) == std::array<float, 4>{0.0F, 0.0F, 0.0F, 1.0F});
     CHECK(pixel(walled, kSize, 16, 16) == center);
 
-    // A cloud's transform places it: moved a meter right, it is drawn some 5.5 pixels right.
     const std::vector<float> moved =
         render::detail::run_splats(cloud(one, {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1.0F, 0, 0, 1}),
                                    frame(kSize), nothing, nullptr);
     CHECK(pixel(moved, kSize, 15, 15)[3] > 0.5F);
     CHECK(pixel(moved, kSize, 21, 15)[3] < 0.1F);
 
-    // Behind the camera, or with no splats, nothing is drawn.
     render::GaussianSplats back;
     add_splat(back, {0.0F, 0.0F, 5.0F}, 0.2F, {1.0F, 1.0F, 1.0F});
     const std::vector<float> none =

@@ -41,7 +41,6 @@ ParticleProcess process_of(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// "path: message" for each of a process material's mistakes.
 std::vector<std::string> errors_of(std::string_view text) {
     std::vector<std::string> out;
     for (const json::ValidationError& error : canvas::validate_process_material(parse(text))) {
@@ -50,7 +49,6 @@ std::vector<std::string> errors_of(std::string_view text) {
     return out;
 }
 
-// Steps of a system emitting 30 particles a second with a lifetime of a second, from (50, 60).
 std::vector<ParticleStep> run_steps(int count) {
     std::vector<ParticleStep> steps;
     double phase = 0.0;
@@ -83,10 +81,9 @@ std::vector<Particle> run(const ParticleProcess& process, int steps, std::uint32
 }
 
 float age_of(const Particle& particle) {
-    return particle.custom.y; // the steps' lifetime is a second
+    return particle.custom.y;
 }
 
-// Whether two particles agree to within what different float units give.
 bool close(const Particle& a, const Particle& b) {
     if (a.flags != b.flags) {
         return false;
@@ -112,7 +109,6 @@ bool close(const Particle& a, const Particle& b) {
            near({a.custom.x, a.custom.z}, {b.custom.x, b.custom.z});
 }
 
-// A particle's fields, for a failed check to show.
 std::string describe(const Particle& p) {
     std::string out = "flags " + std::to_string(p.flags);
     for (const float value :
@@ -123,7 +119,7 @@ std::string describe(const Particle& p) {
     return out;
 }
 
-} // namespace
+}
 
 TEST_CASE("portable exp and ln agree with the C library's to the last few bits") {
     const auto within = [](float ours, double exact) {
@@ -148,7 +144,6 @@ TEST_CASE("portable exp and ln agree with the C library's to the last few bits")
 }
 
 TEST_CASE("a process graph changes the step's velocity and color, and the change carries on") {
-    // Pushed right at 30 pixels per second squared, with nothing else moving them.
     const ParticleProcess process = process_of(R"({
       "format": 1,
       "gravity": [0, 0],
@@ -170,7 +165,6 @@ TEST_CASE("a process graph changes the step's velocity and color, and the change
         CHECK(particle.velocity.x == doctest::Approx(30.0F * age_of(particle)).epsilon(1e-3));
         CHECK(particle.velocity.y == 0.0F);
         CHECK(particle.userdata.x == doctest::Approx(particle.velocity.x));
-        // Moved by each step's velocity, which grows a step at a time.
         CHECK(particle.origin.x > 50.0F);
         CHECK(particle.origin.x < 50.0F + (15.0F * age_of(particle) * age_of(particle)) + 1.0F);
         CHECK(particle.origin.y == 60.0F);
@@ -227,13 +221,11 @@ TEST_CASE("a process graph turns, sizes, animates and ends particles") {
         CHECK(age_of(particle) <= 0.5F);
         CHECK(particle.custom.x == 0.5F);
         CHECK(particle.custom.z == doctest::Approx(age_of(particle) / particle.custom.w));
-        // The angle given turns it, not its velocity, though it aligns along it.
         const Vec2 turn = slash::cos_sin(0.5F);
         CHECK(particle.basis.x == doctest::Approx(turn.x * 2.0F));
         CHECK(particle.basis.y == doctest::Approx(-turn.y * 2.0F));
         CHECK(particle.basis.z == doctest::Approx(turn.y * 2.0F));
     }
-    // Those older than half a second have gone.
     CHECK(live >= 14);
     CHECK(live <= 16);
 }
@@ -266,13 +258,11 @@ TEST_CASE("a start graph places particles, sets their velocity and leaves some o
         CHECK(early[i].origin.y == doctest::Approx(60.0F - (20.0F * age_of(early[i]))));
         CHECK(early[i].velocity.x == 0.0F);
         CHECK(early[i].velocity.y == -20.0F);
-        // Its random numbers stay the same for its life.
         if (later[i].active() && age_of(later[i]) > age_of(early[i])) {
             CHECK(later[i].color.x == early[i].color.x);
             CHECK(later[i].color.z == early[i].color.z);
         }
     }
-    // About half are left out.
     CHECK(live >= 4);
     CHECK(live <= 16);
 }
@@ -282,7 +272,6 @@ TEST_CASE("the GPU device runs particle graphs as the CPU twin does") {
     if (device == nullptr) {
         return;
     }
-    // Every kind of op, on what each stage reads.
     const ParticleProcess process = process_of(R"({
       "format": 1,
       "emission_shape": "sphere",
@@ -369,7 +358,6 @@ TEST_CASE("every device refuses particle graphs it can't run") {
 }
 
 TEST_CASE("process material graphs name the particle built-ins and report each mistake") {
-    // A graph's stage names what it changes; params are numbers it reads.
     const ParticleProcess process = process_of(R"({
       "format": 1,
       "params": {"push": {"type": "vec2", "value": [10, 0], "doc": "Wind."}},
@@ -387,7 +375,6 @@ TEST_CASE("process material graphs name the particle built-ins and report each m
         errors_of(R"({"format": 1, "process": {"position": "age"}})") ==
         std::vector<std::string>{
             R"(/process/position: position is a vec2, not a float; make one, as {"op": "vec2", "args": [x]})"});
-    // What start() runs before is refused there, where a node uses it too.
     CHECK(errors_of(R"({"format": 1,
                         "nodes": {"hit": {"op": "mul", "args": ["collision_normal", 5]}},
                         "start": {"velocity": {"op": "vec2", "args": ["age", 0]}},
@@ -399,16 +386,13 @@ TEST_CASE("process material graphs name the particle built-ins and report each m
                         "start": {"velocity": "hit"}})") ==
           std::vector<std::string>{
               R"(/nodes/hit/args/0: "collision_normal" is only known in process, not start)"});
-    // Unused nodes are checked too.
     CHECK(errors_of(R"({"format": 1, "nodes": {"spare": {"op": "sine", "args": [1]}}})") ==
           std::vector<std::string>{R"(/nodes/spare/op: no op "sine"; did you mean "sin"?)"});
-    // A graph has no textures.
     CHECK_FALSE(errors_of(R"({"format": 1, "params": {"t": {"type": "texture"}}})").empty());
     CHECK(
         errors_of(
             R"({"format": 1, "process": {"color": {"op": "texture", "args": ["texture", "position"]}}})") ==
         std::vector<std::string>{R"(/process/color/args/0: no node, param or input "texture")"});
-    // Start changes only where a particle is, how it moves and whether it lives.
     const std::vector<std::string> color_at_start =
         errors_of(R"({"format": 1, "start": {"color": [1, 0, 0, 1]}})");
     REQUIRE(color_at_start.size() == 1);
@@ -421,7 +405,6 @@ TEST_CASE("process material schemas describe particle graphs") {
     REQUIRE(start != nullptr);
     CHECK(start->find("properties")->as_object().size() == 3);
     CHECK(schema.find("properties")->find("process")->find("properties")->as_object().size() == 7);
-    // The ops are listed for whoever writes a graph.
     const json::Value* op =
         schema.find("$defs")->find("node")->find("properties")->find("op")->find("enum");
     REQUIRE(op != nullptr);

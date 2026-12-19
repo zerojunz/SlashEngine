@@ -20,7 +20,6 @@ json::Value slot_property() {
     return schema;
 }
 
-// The project's save folder, and the version project.json gives the game.
 platform::SaveStore project_store(Session& session) {
     std::string version = "0.1.0";
     auto text = session.read_project_file("project.json");
@@ -106,7 +105,7 @@ Reply save_delete(Session& session, const json::Value& params) {
     return Reply::success(std::move(out));
 }
 
-} // namespace
+}
 
 void register_save_commands(Registry& registry) {
     using enum Capability;
@@ -151,4 +150,4 @@ void register_save_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

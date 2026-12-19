@@ -11,7 +11,6 @@
 #include <doctest/doctest.h>
 
 #if defined(_WIN32)
-// The renderer's own headers, for its HLSL and Windows' compiler.
 #include "../engine/render/src/frame_generation_draw_shaders.hpp"
 #include "../engine/render/src/frame_generation_shaders.hpp"
 #include "../engine/render/src/hlsl_compiler.hpp"
@@ -75,7 +74,6 @@ namespace {
 
 using Rgba = std::array<std::uint8_t, 4>;
 
-// Two triangles covering a rectangle, with the whole texture stretched over it.
 std::vector<Vertex2D> rect(float x0, float y0, float x1, float y1,
                            Rgba rgba = {255, 255, 255, 255}) {
     const Vertex2D top_left{.x = x0, .y = y0, .u = 0.0F, .v = 0.0F, .rgba = rgba};
@@ -89,7 +87,6 @@ TextureDesc target_desc(std::uint32_t size) {
     return {.width = size, .height = size, .filter = Filter::Linear, .render_target = true};
 }
 
-// "" when the pixel at (x, y) is within 1 of expected in every channel, else what differs.
 std::string pixel_is(const Image& image, std::uint32_t x, std::uint32_t y, Rgba expected) {
     const std::size_t at = (std::size_t{y} * image.width + x) * 4;
     std::string actual;
@@ -107,7 +104,6 @@ std::string pixel_is(const Image& image, std::uint32_t x, std::uint32_t y, Rgba 
            std::to_string(expected[2]) + "," + std::to_string(expected[3]);
 }
 
-// The error a call failed with, or "(succeeded)".
 template <typename T>
 std::string error_of(const slash::Result<T>& result) {
     return result.ok() ? "(succeeded)" : result.error().message;
@@ -129,7 +125,6 @@ Image render(RenderDevice& device, TextureId target, const Frame& frame,
     return std::move(image).value();
 }
 
-// Both devices refuse the same mistakes with the same errors.
 void check_refusals(RenderDevice& device) {
     CHECK(error_of(device.create_texture(
               {.width = 0, .height = 4, .filter = Filter::Linear, .render_target = false})) ==
@@ -137,7 +132,6 @@ void check_refusals(RenderDevice& device) {
     const std::vector<std::uint8_t> short_pixels(15);
     CHECK(error_of(device.create_texture(target_desc(2), short_pixels)) ==
           "a 2x2 texture takes 16 bytes of RGBA, not 15");
-    // Compressed textures are whole blocks, are never drawn into and start with their blocks.
     TextureDesc bc7{.width = 6,
                     .height = 4,
                     .filter = Filter::Linear,
@@ -202,8 +196,6 @@ void check_refusals(RenderDevice& device) {
     CHECK(device.stats().texture_bytes == slash::render::texture_bytes(target_desc(4)));
 }
 
-// A program that runs one op on the pixel's texture coordinate (u, v, u, v), a constant and the
-// vertex color, and draws the result with alpha 1, so the target shows it unblended.
 MaterialProgram one_op(Op op, std::uint32_t aux = 0) {
     MaterialProgram program;
     program.constants = {{0.3F, 0.6F, 0.5F, 0.2F}, {1.0F, 1.0F, 1.0F, 1.0F}};
@@ -222,7 +214,7 @@ std::array<float, 4> saturated(std::array<float, 4> color) {
     return color;
 }
 
-} // namespace
+}
 
 TEST_CASE("material programs are checked before anything runs them") {
     using slash::render::check_program;
@@ -249,7 +241,6 @@ TEST_CASE("material programs are checked before anything runs them") {
     program.code = {instruction(Op::Sample, 4, operand(0), 0, 0, 4)};
     CHECK(error_of(check_program(program)) ==
           "instruction 0 samples texture slot 4; slots are 0 to 3");
-    // Operands an op doesn't read aren't checked.
     program.code = {instruction(Op::Abs, 4, operand(0), operand(9), operand(63))};
     CHECK(check_program(program).ok());
     program.constants.assign(33, {});
@@ -267,34 +258,28 @@ TEST_CASE("run_program runs a material program on the CPU") {
                                           .color = {0.9F, 0.4F, 0.7F, 1.0F},
                                           .frag_coord = {3.5F, 1.5F},
                                           .texel = {0.5F, 0.25F}};
-    // With no code, register 0 still holds the texture coordinate.
     CHECK(run_program({}, input, never) == std::array<float, 4>{0.25F, 0.75F, 0.0F, 0.0F});
 
     MaterialProgram program;
     program.constants = {{2.0F, 2.0F, 2.0F, 2.0F}, {-1.5F, 0.5F, 2.5F, -0.5F}};
-    // Swizzles pick components: (v, u, u, u) times 2.
     program.code = {instruction(Op::Mul, 0, operand(0, {1, 0, 0, 0}), operand(32))};
     CHECK(run_program(program, input, never) == std::array<float, 4>{1.5F, 0.5F, 0.5F, 0.5F});
-    // GLSL's mod, round halves up, and frag_coord and texel registers.
     program.code = {instruction(Op::Mod, 0, operand(33), operand(32))};
     CHECK(run_program(program, input, never) == std::array<float, 4>{0.5F, 0.5F, 0.5F, 1.5F});
     program.code = {instruction(Op::Round, 0, operand(33))};
     CHECK(run_program(program, input, never) == std::array<float, 4>{-1.0F, 1.0F, 3.0F, 0.0F});
     program.code = {instruction(Op::Add, 0, operand(2), operand(3))};
     CHECK(run_program(program, input, never) == std::array<float, 4>{4.0F, 1.75F, 0.0F, 0.0F});
-    // Dot over two components, in every component; merge takes b where the mask says.
     program.code = {instruction(Op::Dot, 0, operand(1), operand(33), 0, 2)};
     CHECK(run_program(program, input, never)[3] == doctest::Approx(-1.15F));
     program.code = {instruction(Op::Merge, 0, operand(1), operand(33), 0, 0b0110)};
     CHECK(run_program(program, input, never) == std::array<float, 4>{0.9F, 0.5F, 2.5F, 1.0F});
-    // HSV round trips.
     program.code = {instruction(Op::RgbToHsv, 4, operand(1)),
                     instruction(Op::HsvToRgb, 0, operand(4))};
     const auto rgb = run_program(program, input, never);
     CHECK(rgb[0] == doctest::Approx(0.9F));
     CHECK(rgb[1] == doctest::Approx(0.4F));
     CHECK(rgb[2] == doctest::Approx(0.7F));
-    // Sampling hands the slot and coordinate to the sampler.
     program.code = {instruction(Op::Sample, 0, operand(0, {1, 0, 0, 0}), 0, 0, 2)};
     const auto sampled = run_program(program, input, [](std::uint32_t slot, float u, float v) {
         return std::array<float, 4>{static_cast<float>(slot), u, v, 1.0F};
@@ -304,15 +289,12 @@ TEST_CASE("run_program runs a material program on the CPU") {
 
 TEST_CASE("sample_image filters and wraps as a GPU samples") {
     using slash::render::sample_image;
-    // A 2x1 image: black, white.
     const Image image{.width = 2, .height = 1, .pixels = {0, 0, 0, 255, 255, 255, 255, 255}};
     CHECK(sample_image(image, Filter::Nearest, false, 0.4F, 0.5F)[0] == 0.0F);
     CHECK(sample_image(image, Filter::Nearest, false, 0.6F, 0.5F)[0] == 1.0F);
     CHECK(sample_image(image, Filter::Linear, false, 0.5F, 0.5F)[0] == doctest::Approx(0.5F));
-    // At the texel centers, linear filtering gives the texels; past the edge they stretch on.
     CHECK(sample_image(image, Filter::Linear, false, 0.25F, 0.5F)[0] == 0.0F);
     CHECK(sample_image(image, Filter::Linear, false, 1.5F, 0.5F)[0] == 1.0F);
-    // Repeating tiles: past the right edge comes the left texel again.
     CHECK(sample_image(image, Filter::Nearest, true, 1.25F, 0.5F)[0] == 0.0F);
     CHECK(sample_image(image, Filter::Linear, true, 1.0F, 0.5F)[0] == doctest::Approx(0.5F));
     CHECK(sample_image({}, Filter::Linear, false, 0.5F, 0.5F) ==
@@ -366,7 +348,6 @@ TEST_CASE("the software and GPU devices run every material op as run_program doe
         constexpr std::uint32_t kSize = 8;
         auto target = device->create_texture(target_desc(kSize));
         REQUIRE(target.ok());
-        // Slot 0: red, green / blue, white. Slot 1: a 4x1 gradient that repeats.
         const Image quarters{
             .width = 2,
             .height = 2,
@@ -399,14 +380,12 @@ TEST_CASE("the software and GPU devices run every material op as run_program doe
             }
             programs.emplace_back("op " + std::to_string(number), one_op(op, aux));
         }
-        // Sampling both slots, the second at twice the coordinate so it repeats.
         MaterialProgram sample0 = one_op(Op::Sample, 0);
         MaterialProgram sample1 = one_op(Op::Sample, 1);
         sample1.code.insert(sample1.code.begin(), instruction(Op::Add, 5, operand(0), operand(0)));
         sample1.code[1].a = operand(5);
         programs.emplace_back("sample slot 0", sample0);
         programs.emplace_back("sample slot 1, repeating", sample1);
-        // frag_coord over the target's size, and texel times 4.
         MaterialProgram frag;
         frag.constants = {{0.125F, 0.125F, 0.125F, 0.125F}, {1.0F, 1.0F, 1.0F, 1.0F}};
         frag.code = {instruction(Op::Mul, 4, operand(2), operand(32)),
@@ -528,10 +507,10 @@ TEST_CASE("the null device keeps textures, counts batched draws and reads back i
     CHECK(pixel_is(image, 1, 1, {255, 128, 0, 255}).empty());
     const auto stats = device->stats();
     CHECK(stats.frames == 1);
-    CHECK(stats.draws == 2); // the two untextured draws share one
+    CHECK(stats.draws == 2);
     CHECK(stats.triangles == 6);
     CHECK(stats.textures == 2);
-    CHECK(stats.texture_bytes == 4 + 16); // 1x1 and 2x2, RGBA
+    CHECK(stats.texture_bytes == 4 + 16);
 }
 
 TEST_CASE("the null device refuses mistakes") {
@@ -551,7 +530,6 @@ TEST_CASE("pixel_projection maps a target's pixels to clip space") {
 }
 
 TEST_CASE("multiply applies one matrix, then the other") {
-    // Doubled, then moved 3 pixels right on a 200x100 target.
     Mat4 doubled{};
     doubled[0] = 2.0F;
     doubled[5] = 2.0F;
@@ -578,14 +556,12 @@ TEST_CASE("the software and GPU devices draw, blend, sample and read back pixels
         auto target = device->create_texture(target_desc(8));
         REQUIRE(target.ok());
 
-        // A new render target is transparent black.
         {
             auto image = device->read_texture(target.value());
             REQUIRE(image.ok());
             CHECK(pixel_is(image.value(), 3, 3, {0, 0, 0, 0}).empty());
         }
 
-        // Clearing and drawing plain color.
         {
             const Image image =
                 render(*device, target.value(),
@@ -597,7 +573,6 @@ TEST_CASE("the software and GPU devices draw, blend, sample and read back pixels
             CHECK(pixel_is(image, 7, 7, {64, 128, 191, 255}).empty());
         }
 
-        // Blending straight alpha over the clear color.
         {
             const Image image =
                 render(*device, target.value(),
@@ -606,9 +581,7 @@ TEST_CASE("the software and GPU devices draw, blend, sample and read back pixels
             CHECK(pixel_is(image, 4, 4, {128, 128, 128, 255}).empty());
         }
 
-        // Sampling a texture with nearest filtering.
         {
-            // Red, green / blue, white: each texel fills a quarter of the target.
             const std::vector<std::uint8_t> texels{255, 0, 0,   255, 0,   255, 0,   255,
                                                    0,   0, 255, 255, 255, 255, 255, 255};
             auto texture = device->create_texture(
@@ -622,7 +595,6 @@ TEST_CASE("the software and GPU devices draw, blend, sample and read back pixels
             CHECK(pixel_is(image, 1, 6, {0, 0, 255, 255}).empty());
             CHECK(pixel_is(image, 6, 6, {255, 255, 255, 255}).empty());
 
-            // The vertex color multiplies the texture, and an update shows in the next frame.
             const std::vector<std::uint8_t> gray{200, 200, 200, 255, 200, 200, 200, 255,
                                                  200, 200, 200, 255, 200, 200, 200, 255};
             REQUIRE(device->update_texture(texture.value(), gray).ok());
@@ -631,9 +603,7 @@ TEST_CASE("the software and GPU devices draw, blend, sample and read back pixels
             CHECK(pixel_is(image, 5, 5, {200, 100, 0, 255}).empty());
         }
 
-        // A view matrix that moves everything 4 pixels right.
         {
-            // Not symmetric, so a transposed upload would put the shift in w and draw nothing here.
             Mat4 view = pixel_projection(8.0F, 8.0F);
             view[12] += view[0] * 4.0F;
             const Image image =
@@ -643,8 +613,6 @@ TEST_CASE("the software and GPU devices draw, blend, sample and read back pixels
             CHECK(pixel_is(image, 6, 4, {0, 255, 0, 255}).empty());
         }
 
-        // A draw's transform moves it before the view does, as a camera moves the world, and
-        // the draws after it without one are where the view alone puts them.
         {
             Material moved;
             moved.transform = Mat4{2.0F, 0.0F, 0.0F, 0.0F, 0.0F, 2.0F, 0.0F, 0.0F,
@@ -662,7 +630,6 @@ TEST_CASE("the software and GPU devices draw, blend, sample and read back pixels
             CHECK(pixel_is(image.value(), 1, 7, {0, 0, 255, 255}).empty());
         }
 
-        // Batching draws and destroying a texture mid-frame.
         {
             auto texture = device->create_texture(
                 {.width = 1, .height = 1, .filter = Filter::Linear, .render_target = false},
@@ -673,7 +640,7 @@ TEST_CASE("the software and GPU devices draw, blend, sample and read back pixels
             REQUIRE(device->draw(TextureId::None, rect(0, 0, 8, 4)).ok());
             REQUIRE(device->draw(TextureId::None, rect(0, 4, 4, 8, {255, 0, 0, 255})).ok());
             REQUIRE(device->draw(texture.value(), rect(4, 4, 8, 8)).ok());
-            device->destroy_texture(texture.value()); // still drawn: it goes after the frame
+            device->destroy_texture(texture.value());
             REQUIRE(device->end_frame().ok());
             auto image = device->read_texture(target.value());
             REQUIRE(image.ok());
@@ -685,7 +652,6 @@ TEST_CASE("the software and GPU devices draw, blend, sample and read back pixels
             CHECK(device->stats().textures == before.textures - 1);
         }
 
-        // Destroying the frame's own target mid-frame: the frame still ends, and the texture goes.
         {
             auto doomed = device->create_texture(target_desc(4));
             REQUIRE(doomed.ok());
@@ -700,18 +666,13 @@ TEST_CASE("the software and GPU devices draw, blend, sample and read back pixels
     }
 }
 
-// Direct3D 12 compiles the HLSL when it first needs a shader, with Windows' own compiler, so a
-// shader that SPIR-V and MSL were made from could still fail there. CI runs this on Windows.
 TEST_CASE("distance_field_coverage reads a multichannel distance field") {
     const DistanceField field{.pixel_range = 4.0F, .outline = 0.0F};
-    // The median of red, green and blue is the distance: 0.5 is the edge, half covered.
     CHECK(distance_field_coverage({0.6F, 0.5F, 0.4F, 0.0F}, field, 1.0F) == doctest::Approx(0.5F));
     CHECK(distance_field_coverage({0.9F, 0.7F, 0.1F, 0.0F}, field, 1.0F) == 1.0F);
     CHECK(distance_field_coverage({0.3F, 0.2F, 0.9F, 0.0F}, field, 1.0F) == 0.0F);
-    // Drawn twice as big, the edge is twice as sharp: 4 texels of range over 8 pixels.
     CHECK(distance_field_coverage({0.55F, 0.55F, 0.55F, 0.0F}, field, 2.0F) ==
           doctest::Approx(0.9F));
-    // An outline widens the shape, and takes the true distance in alpha into account.
     const DistanceField outlined{.pixel_range = 4.0F, .outline = 1.0F};
     CHECK(distance_field_coverage({0.4F, 0.4F, 0.4F, 0.4F}, outlined, 1.0F) ==
           doctest::Approx(0.6F));
@@ -719,10 +680,8 @@ TEST_CASE("distance_field_coverage reads a multichannel distance field") {
 }
 
 TEST_CASE("distance_field_coverage takes an outline wider than a narrow pixel range") {
-    // With a range under 2 texels the outline's upper limit is below zero, so it is that limit.
     const DistanceField narrow{.pixel_range = 1.0F, .outline = 1.0F};
     CHECK(distance_field_coverage({0.4F, 0.4F, 0.4F, 0.4F}, narrow, 1.0F) == 0.0F);
-    // As the shader's clamp, min(max(outline, 0), limit): 1.5 texels of range give -0.25 texels.
     const DistanceField thin{.pixel_range = 1.5F, .outline = 1.0F};
     CHECK(distance_field_coverage({1.0F, 1.0F, 1.0F, 1.0F}, thin, 1.0F) == doctest::Approx(0.5F));
 }
@@ -733,8 +692,6 @@ TEST_CASE("the software and GPU devices draw distance fields as distance_field_c
         constexpr std::uint32_t kSize = 8;
         auto target = device->create_texture(target_desc(kSize));
         REQUIRE(target.ok());
-        // A field near the edge everywhere, so most pixels are partly covered; red, green and blue
-        // differ so the median matters, and alpha is lower, for outlines.
         std::vector<std::uint8_t> texels;
         for (std::uint32_t y = 0; y < kSize; ++y) {
             for (std::uint32_t x = 0; x < kSize; ++x) {
@@ -767,7 +724,6 @@ TEST_CASE("the software and GPU devices draw distance fields as distance_field_c
                                                      static_cast<float>(texels[at + 1]) / 255.0F,
                                                      static_cast<float>(texels[at + 2]) / 255.0F,
                                                      static_cast<float>(texels[at + 3]) / 255.0F};
-                    // White over black, so each pixel is the coverage.
                     const auto gray = static_cast<std::uint8_t>(
                         std::lround(distance_field_coverage(texel, material.field, 1.0F) * 255.0F));
                     CHECK(pixel_is(image.value(), x, y, {gray, gray, gray, 255}).empty());
@@ -798,7 +754,6 @@ TEST_CASE("every shader compiles with Windows' HLSL compiler") {
                           (compiled.ok() ? std::string() : compiled.error().message));
         }
     }
-    // the clustered renderer's mesh shader has only a fragment stage.
     const auto clustered = slash::render::detail::compile_hlsl(
         slash::render::detail::joined(shaders::kMeshClusteredHlsl), "fs_main", "ps_5_1");
     CHECK_MESSAGE(clustered.ok(), "mesh_clustered fs_main: ",
@@ -861,7 +816,6 @@ TEST_CASE("the OpenGL devices refuse the same mistakes as the null device") {
     }
 }
 
-// Linux has both: Mesa's OpenGL 4.5 and OpenGL ES 3.2. macOS has OpenGL 4.1 and no OpenGL ES.
 TEST_CASE("the opengl driver draws with OpenGL 3.3, and opengl_es with OpenGL ES 3.0") {
     if (auto device = gl_device("opengl"); device != nullptr) {
         CHECK(device->backend() == slash::render::Backend::OpenGl);
@@ -875,7 +829,6 @@ TEST_CASE("the opengl driver draws with OpenGL 3.3, and opengl_es with OpenGL ES
 
 TEST_CASE("a GPU driver falls back to OpenGL where its backend doesn't work") {
     using slash::render::choose_driver;
-    // A backend this system never has.
 #ifdef __APPLE__
     const std::string missing = "d3d12";
 #else
@@ -886,7 +839,6 @@ TEST_CASE("a GPU driver falls back to OpenGL where its backend doesn't work") {
     for (const std::string driver : {"opengl", "opengl_es", "null"}) {
         CHECK(choose_driver(driver, true) == driver);
     }
-    // auto stays where a GPU backend works.
     if (gpu_device() != nullptr) {
         CHECK(choose_driver("auto", true) == "auto");
     }
@@ -894,7 +846,6 @@ TEST_CASE("a GPU driver falls back to OpenGL where its backend doesn't work") {
     CHECK_FALSE(slash::render::uses_opengl("vulkan"));
     CHECK_FALSE(slash::render::uses_opengl("webgpu"));
 #ifdef __EMSCRIPTEN__
-    // WebGPU, where the browser has it, needs no fallback; auto is WebGL 2 where it doesn't.
     if (gpu_device() != nullptr) {
         CHECK(choose_driver("webgpu", true) == "webgpu");
         CHECK_FALSE(slash::render::uses_opengl("auto"));
@@ -919,7 +870,6 @@ TEST_CASE("the software device covers the pixels a GPU does") {
     REQUIRE(target.ok());
     const Frame black{.target = {}, .clear = {0.0F, 0.0F, 0.0F, 1.0F}, .view = {}};
 
-    // Pixel centers on a top or left edge are inside; on a bottom or right edge, outside.
     Image image =
         render(*device, target.value(), black, {{TextureId::None, rect(0.5F, 0.5F, 2.5F, 2.5F)}});
     CHECK(pixel_is(image, 0, 0, {255, 255, 255, 255}).empty());
@@ -927,8 +877,6 @@ TEST_CASE("the software device covers the pixels a GPU does") {
     CHECK(pixel_is(image, 2, 1, {0, 0, 0, 255}).empty());
     CHECK(pixel_is(image, 1, 2, {0, 0, 0, 255}).empty());
 
-    // Triangles that share an edge cover each pixel on it once: added at half alpha, nothing
-    // is added twice.
     Material add;
     add.blend = BlendMode::Add;
     REQUIRE(device->begin_frame({.target = target.value(), .clear = black.clear, .view = {}}).ok());
@@ -940,15 +888,13 @@ TEST_CASE("the software device covers the pixels a GPU does") {
         CHECK(pixel_is(image, 7 - i, i, {128, 128, 128, 255}).empty());
     }
 
-    // Slivers and edges through pixel centers land on the same pixels as on a GPU.
     const auto corner = [](float x, float y) {
         return Vertex2D{.x = x, .y = y, .u = 0.0F, .v = 0.0F, .rgba = {255, 255, 255, 255}};
     };
     const std::vector<Vertex2D> triangles{
-        corner(0.3F, 0.2F), corner(7.9F, 1.1F), corner(2.2F, 7.6F), // thin and slanted
-        corner(5.5F, 0.5F), corner(7.5F, 7.5F), corner(5.5F, 7.5F), // edges through centers
-        corner(1.0F, 4.5F), corner(1.0F, 7.0F), corner(4.0F, 4.5F), // wound the other way
-        corner(6.1F, 0.1F), corner(6.3F, 0.1F), corner(6.2F, 3.9F), // narrower than a pixel
+        corner(0.3F, 0.2F), corner(7.9F, 1.1F), corner(2.2F, 7.6F), corner(5.5F, 0.5F),
+        corner(7.5F, 7.5F), corner(5.5F, 7.5F), corner(1.0F, 4.5F), corner(1.0F, 7.0F),
+        corner(4.0F, 4.5F), corner(6.1F, 0.1F), corner(6.3F, 0.1F), corner(6.2F, 3.9F),
     };
     image = render(*device, target.value(), black, {{TextureId::None, triangles}});
     auto gpu = gpu_device();
@@ -997,10 +943,7 @@ TEST_CASE("a device with no window records the V-Sync mode it is given") {
     }
 }
 
-// Windows need a page to draw in, which the web build, run in Node, has none of.
 #ifndef __EMSCRIPTEN__
-// A window on SDL's offscreen video driver, which can make a Vulkan surface: Linux CI runs this
-// on software Vulkan. Elsewhere, or with no Vulkan driver, it is skipped.
 TEST_CASE("a window's V-Sync mode changes its present mode, falling back to enabled") {
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
     auto platform = slash::platform::Platform::create(
@@ -1024,7 +967,6 @@ TEST_CASE("a window's V-Sync mode changes its present mode, falling back to enab
         return;
     }
     CHECK(device->vsync() == VsyncMode::Enabled);
-    // SDL has no adaptive present mode; the others are used where the driver has them.
     CHECK(device->set_vsync(VsyncMode::Adaptive) == VsyncMode::Enabled);
     const VsyncMode mailbox = device->set_vsync(VsyncMode::Mailbox);
     CHECK((mailbox == VsyncMode::Mailbox || mailbox == VsyncMode::Enabled));
@@ -1037,10 +979,6 @@ TEST_CASE("a window's V-Sync mode changes its present mode, falling back to enab
     CHECK(device->stats().frames == 2);
 }
 
-// A window made for OpenGL on SDL's offscreen video driver, which draws with EGL: Linux CI runs
-// this on Mesa, with OpenGL 3.3 and OpenGL ES 3.0. Frames draw into a texture and are copied to
-// the window turned the right way up, so a frame that reaches the window has gone through every
-// step.
 namespace {
 void check_gl_window(bool es) {
     const char* driver = es ? "opengl_es" : "opengl";
@@ -1076,13 +1014,11 @@ void check_gl_window(bool es) {
     CHECK(device->backend() ==
           (es ? slash::render::Backend::OpenGlEs : slash::render::Backend::OpenGl));
     CHECK(device->vsync() == VsyncMode::Enabled);
-    // GL has no mailbox mode; the others are used where the driver has them.
     CHECK(device->set_vsync(VsyncMode::Mailbox) == VsyncMode::Enabled);
     const VsyncMode adaptive = device->set_vsync(VsyncMode::Adaptive);
     CHECK((adaptive == VsyncMode::Adaptive || adaptive == VsyncMode::Enabled));
     CHECK(slash::render::draw_empty_frame(*device, slash::render::kDefaultClearColor).ok());
 
-    // A frame with draws, then a resized window, which gets a new texture to draw into.
     REQUIRE(device->begin_frame({.target = TextureId::None, .clear = {}, .view = {}}).value());
     REQUIRE(device->draw(TextureId::None, rect(0, 0, 32, 24, {255, 0, 0, 255})).ok());
     CHECK(device->end_frame().ok());
@@ -1093,7 +1029,7 @@ void check_gl_window(bool es) {
     CHECK(device->stats().draws == 1);
 }
 
-} // namespace
+}
 
 TEST_CASE("an OpenGL window draws frames and changes its swap interval") {
     check_gl_window(false);

@@ -1,6 +1,3 @@
-// Making a model game-ready (cleanup.hpp): turning, scaling and moving it by its root, then
-// taking the light out of its textures, simplifying and unwrapping its surfaces, and making what
-// it collides as.
 
 #include "slash/scene3d/cleanup.hpp"
 
@@ -23,13 +20,9 @@ namespace slash::scene3d {
 
 namespace {
 
-// sin and cos of 45 degrees: a quarter turn's quaternion.
 constexpr float kHalfTurn = 0.70710678F;
-// How many times the simplifier is asked again, aiming lower, when the surfaces' shares don't
-// add up to the budget.
 constexpr int kSimplifyTries = 4;
 
-// The turn that takes an axis to +y.
 Result<Quat> up_turn(std::string_view up) {
     if (up.empty() || up == "y") {
         return Quat{};
@@ -54,8 +47,6 @@ Result<Quat> up_turn(std::string_view up) {
                           std::string(up) + "\"");
 }
 
-// Puts the whole model through a turn, then a uniform scale, then a move, by its root: the nodes
-// without a parent and the parts where they are.
 void transform_root(Model& model, const Quat& turn, float scale, Vec3 move) {
     const world::Affine3D basis = world::rotation_basis(turn);
     world::Affine3D whole = basis;
@@ -81,8 +72,6 @@ void transform_root(Model& model, const Quat& turn, float scale, Vec3 move) {
     }
 }
 
-// A surface's per-vertex lists (skin weights and blend shapes' offsets) taken from the vertices
-// sources names, one for each vertex it now has.
 void follow_vertices(ModelSurface& surface, const std::vector<std::uint32_t>& sources) {
     const auto pick = [&sources](auto& list) {
         if (list.empty()) {
@@ -103,7 +92,6 @@ void follow_vertices(ModelSurface& surface, const std::vector<std::uint32_t>& so
     }
 }
 
-// The surface with only the vertices its triangles use, in the order they first use them.
 void compact(ModelSurface& surface) {
     std::vector<std::uint32_t> remap(surface.vertices.size(), UINT32_MAX);
     std::vector<render::Vertex3D> kept;
@@ -120,7 +108,6 @@ void compact(ModelSurface& surface) {
     follow_vertices(surface, sources);
 }
 
-// Each mesh's triangles times the parts that draw it.
 std::size_t drawn_triangles(const Model& model) {
     std::size_t total = 0;
     for (const ModelPart& part : model.parts) {
@@ -134,7 +121,6 @@ std::size_t drawn_triangles(const Model& model) {
     return total;
 }
 
-// Simplifies every surface to its share of the budget, from the surfaces as they were.
 Result<void> simplify(Model& model, std::size_t budget) {
     const std::size_t before = drawn_triangles(model);
     if (before <= budget) {
@@ -190,7 +176,7 @@ bool has_uvs(const ModelSurface& surface) {
     });
 }
 
-} // namespace
+}
 
 Result<CleanupReport> cleanup_model(Model& model, const CleanupOptions& options) {
     if (!model.skins.empty() || !model.animations.empty()) {
@@ -210,7 +196,6 @@ Result<CleanupReport> cleanup_model(Model& model, const CleanupOptions& options)
     if (turn.value() != Quat{}) {
         transform_root(model, turn.value(), 1.0F, {});
     }
-    // The light comes out of its textures while it has all its detail to shade them with.
     if (options.delight > 0.0F) {
         auto delit = delight_textures(model, options.read, options.delight);
         if (!delit) {
@@ -219,7 +204,6 @@ Result<CleanupReport> cleanup_model(Model& model, const CleanupOptions& options)
         report.delit = delit.value().textures;
         report.light = delit.value().light;
     }
-    // Simplified before it is measured, since simplifying moves its bounds a little.
     if (options.triangles > 0) {
         if (auto simplified = simplify(model, options.triangles); !simplified) {
             return simplified.error();
@@ -252,7 +236,7 @@ Result<CleanupReport> cleanup_model(Model& model, const CleanupOptions& options)
                 }
                 auto unwrap = unwrap_lightmap(surface.vertices, surface.indices);
                 if (!unwrap) {
-                    continue; // nothing of any area to map
+                    continue;
                 }
                 std::vector<render::Vertex3D> vertices;
                 vertices.reserve(unwrap.value().xref.size());
@@ -287,4 +271,4 @@ Result<CleanupReport> cleanup_model(Model& model, const CleanupOptions& options)
     return report;
 }
 
-} // namespace slash::scene3d
+}

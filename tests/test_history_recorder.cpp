@@ -67,12 +67,11 @@ history::EntryInput entry(std::string client, std::string command) {
 }
 
 std::int64_t entry_time(const std::string& time_text) {
-    // Only used for the one known time in these tests.
     REQUIRE(time_text == "2026-11-22T13:05:03.120Z");
     return 1795352703120;
 }
 
-} // namespace
+}
 
 TEST_CASE("open_scenes lists live writers' scenes and skips dead ones") {
     const TempDir root("history_recorder_open_scenes");
@@ -94,7 +93,6 @@ TEST_CASE("open_scenes lists live writers' scenes and skips dead ones") {
     CHECK(scenes[1].client == "editor");
     CHECK(scenes[1].pid == platform::process_id());
 
-    // A dead process's file, a malformed file and one missing a field are skipped.
     const std::string open_dir = root.path + "/.slash/history-state/open";
     REQUIRE(platform::create_directories(open_dir).ok());
     REQUIRE(
@@ -124,7 +122,6 @@ TEST_CASE("open_scenes reports unsaved worlds") {
     REQUIRE(scenes.size() == 1);
     CHECK_FALSE(scenes[0].unsaved);
 
-    // Only a change of the flag rewrites the file.
     REQUIRE(a->set_open_scene("a.scene.json", "agent", true).ok());
     scenes = history::open_scenes(root.path);
     REQUIRE(scenes.size() == 1);
@@ -174,7 +171,7 @@ TEST_CASE("an idle gap, another client or close_change starts a new change") {
     REQUIRE(recorder->record(entry("claude-code", "entity.create")).ok());
     *now = 2000;
     REQUIRE(recorder->record(entry("claude-code", "component.set")).ok());
-    *now = 5001; // 3,001 ms after the last entry
+    *now = 5001;
     REQUIRE(recorder->record(entry("claude-code", "entity.destroy")).ok());
     *now = 5100;
     REQUIRE(recorder->record(entry("editor", "component.set")).ok());
@@ -234,7 +231,6 @@ TEST_CASE("a label names the client's latest change") {
     CHECK_FALSE(lines.value()[1].find("n") != nullptr);
     CHECK(lines.value()[1].find("label")->find("change")->as_int() == 1);
 
-    // A closed change is still the client's latest.
     recorder->close_change();
     auto closed = recorder->label_client("closed", "claude-code");
     REQUIRE(closed.ok());
@@ -267,21 +263,20 @@ TEST_CASE("a held change takes its client's entries across quiet time and other 
     };
 
     recorder->hold("editor");
-    record("editor", "entity.create"); // the held change: 1
+    record("editor", "entity.create");
     *now = 4000;
-    record("outside", "outside"); // 2
+    record("outside", "outside");
     *now = 8000;
-    record("editor", "component.set");      // back to 1, past the quiet time
-    record("claude-code", "entity.create"); // 3
-    recorder->close_change();               // a scene.save doesn't end a held change
+    record("editor", "component.set");
+    record("claude-code", "entity.create");
+    recorder->close_change();
     *now = 12000;
-    record("editor", "entity.destroy"); // 1
+    record("editor", "entity.destroy");
     recorder->release();
-    // The held change was the last written, so it stays open for its client.
     *now = 12100;
-    record("editor", "component.set"); // 1
+    record("editor", "component.set");
     *now = 20000;
-    record("editor", "component.set"); // 4
+    record("editor", "component.set");
 
     auto lines = recorder->store().read_log({"m1", "s1"});
     REQUIRE(lines.ok());
@@ -291,7 +286,6 @@ TEST_CASE("a held change takes its client's entries across quiet time and other 
     }
     CHECK(numbers == std::vector<std::int64_t>{1, 2, 1, 3, 1, 1, 4});
 
-    // Readers group a change's entries wherever they are in the log.
     auto changes = history::read_changes(recorder->store());
     REQUIRE(changes.ok());
     REQUIRE(changes.value().size() == 4);
@@ -335,7 +329,6 @@ TEST_CASE("a writer reopened on a held change that isn't the last written opens 
     REQUIRE(lines.value().size() == 4);
     CHECK(lines.value()[1].find("change")->as_int() == 2);
     CHECK(lines.value()[2].find("change")->as_int() == 1);
-    // Not the outside change 2 the log's numbers end on: a change of its own.
     CHECK(lines.value()[3].find("change")->as_int() == 3);
 }
 
@@ -435,7 +428,7 @@ TEST_CASE("an entry's ID is the hash of its line without the ID") {
     const std::string expected =
         slash::sha256_hex(json::write(json::Value(without_id), json::Style::Compact));
     CHECK(id.value() == expected);
-    CHECK(line.find("seen") == nullptr); // No other writer: nothing seen.
+    CHECK(line.find("seen") == nullptr);
     CHECK(line.find("world") == nullptr);
     CHECK(line.find("files") == nullptr);
     CHECK(line.find("draft") == nullptr);
@@ -456,7 +449,7 @@ TEST_CASE("seen names the other writers that moved since the writer's last entry
     REQUIRE(store.append({"m1", "s2"}, parse(R"({"id":"a","n":1})")).ok());
     REQUIRE(store.append({"m1", "s2"}, parse(R"({"id":"b","n":2})")).ok());
 
-    *now = 500; // Other writers are looked at again only after a second.
+    *now = 500;
     REQUIRE(recorder->record(entry("claude-code", "component.set")).ok());
     *now = 1000;
     REQUIRE(recorder->record(entry("claude-code", "component.set")).ok());
@@ -478,7 +471,6 @@ TEST_CASE("seen names the other writers that moved since the writer's last entry
     REQUIRE(lines.value().size() == 4);
     CHECK(lines.value()[3].find("seen")->find("m1/s2")->as_int() == 3);
 
-    // Nothing moved since: no "seen" at all.
     *now = 3000;
     REQUIRE(recorder->record(entry("claude-code", "component.set")).ok());
     lines = store.read_log({"m1", "s1"});
@@ -524,7 +516,6 @@ TEST_CASE("a reopened writer's first entry names every writer it sees") {
     auto lines = second->store().read_log({"m1", "s1"});
     REQUIRE(lines.ok());
     REQUIRE(lines.value().size() == 2);
-    // A reader starting at the second entry sees the whole view without the first.
     const json::Value* seen = lines.value()[1].find("seen");
     REQUIRE(seen != nullptr);
     REQUIRE(seen->find("m1/s2") != nullptr);
@@ -541,7 +532,6 @@ TEST_CASE("short IDs grow until unique") {
     CHECK(history::short_id(id2, {id1, id2}) == id2.substr(0, 10));
     CHECK(history::short_id(id1, {id1}) == id1.substr(0, 8));
 
-    // Worked out once for many: the same forms, from each ID's sorted neighbours.
     const std::string id3 = shared + "a1" + std::string(53, '0');
     const history::ShortIds ids({id2, id3, id1, id1});
     CHECK(ids.of(id1) == history::short_id(id1, {id1, id2, id3}));
@@ -668,7 +658,6 @@ TEST_CASE("a writer reopened after the idle time starts a new change and still l
     *now = 100 + 3001;
     auto second = open_recorder(root.path, [now] { return *now; });
     CHECK_FALSE(second->open_change().has_value());
-    // Each client's latest change is kept across the reopen.
     auto labelled = second->label_client("first", "claude-code");
     REQUIRE_MESSAGE(labelled.ok(), (labelled.ok() ? std::string() : labelled.error().message));
     CHECK(labelled.value() == 1);

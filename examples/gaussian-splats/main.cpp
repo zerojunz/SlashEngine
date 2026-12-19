@@ -1,18 +1,3 @@
-// Gaussian splats: a captured boulder in a scene of meshes (research, software device only).
-//
-// Scenery captured from photos with 3D Gaussian Splatting (Postshot, Polycam, Luma or nerfstudio's
-// splatfacto) comes as a .ply file of splats: each a small, see-through 3D Gaussian with a place,
-// a size along three axes, a turn, an opacity and a color that changes with the side it is seen
-// from (spherical harmonics). A Splat3D names such a file; the software device blends its
-// splats over the opaque meshes, nearest first, and a mesh in front hides them.
-//
-// Games ship captures made with those tools; this example makes its boulder in code, so the
-// repository holds no binary files: 1500 splats on a squashed sphere, gray stone below and moss
-// on top, the moss wet so it shines toward the camera (a first-degree spherical harmonic). It
-// opens a scene with a floor, a sun and a white post, puts the boulder behind the post, and asks
-// frame.capture for colors: the moss, the stone, the post over the boulder and the sky. Then it
-// turns the shine off with sh_degree 0, moves the boulder in front of the post, and fades it.
-// Splats overlap many deep, so a capture stays solid until its opacity is low.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -43,8 +28,6 @@ constexpr float kSh0 = 0.28209479177387814F;
 constexpr int kSplats = 1500;
 constexpr float kGoldenAngle = 2.39996323F;
 
-// The boulder: splats over a sphere squashed to 0.7 by 0.45 by 0.6 meters, each 5 cm across,
-// stone below and moss above, with a little of each one's color varied by a hash of its number.
 render::GaussianSplats boulder() {
     render::GaussianSplats out;
     out.sh_degree = 1;
@@ -62,8 +45,6 @@ render::GaussianSplats boulder() {
         const float red = (moss ? 0.30F : 0.52F) + vary;
         const float green = (moss ? 0.55F : 0.50F) + vary;
         const float blue = (moss ? 0.20F : 0.46F) + vary;
-        // Degree 0, then degree 1's three coefficients: wet moss is brighter seen from +z, where
-        // the camera is (the trainer's term is C1 * z * coefficient 2, z toward the splat).
         for (const float color : {red, green, blue}) {
             out.sh.push_back((color - 0.5F) / kSh0);
         }
@@ -89,7 +70,6 @@ struct Agent {
         session = std::make_unique<command::Session>(components, commands, options);
     }
 
-    // Prints the call as an agent would make it, then the reply.
     [[nodiscard]] json::Value call(std::string_view name, std::string_view params) const {
         const json::Value value = json::parse(params).value();
         std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -101,10 +81,9 @@ struct Agent {
     }
 };
 
-// The moss, the stone, the post over the boulder's right side and the sky.
 constexpr std::string_view kPoints = R"({"points": [[78, 40], [72, 52], [94, 48], [80, 10]]})";
 
-} // namespace
+}
 
 int main() {
     const std::string file = render::write_splat_ply(boulder());

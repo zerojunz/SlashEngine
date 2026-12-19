@@ -40,11 +40,8 @@ static_assert(std::endian::native == std::endian::little,
               "lightmap files and hashes hold the machine's bytes, little-endian");
 
 constexpr float kPi = std::numbers::pi_v<float>;
-// The panorama a scene's environment is baked into for a lightmap.
 constexpr std::uint32_t kEnvironmentWidth = 128;
 constexpr std::uint32_t kEnvironmentHeight = 64;
-
-// ---- The file
 
 json::Value count_schema(std::string_view description, std::int64_t minimum) {
     json::Value out;
@@ -181,7 +178,6 @@ const json::Value& file_schema() {
 
 static_assert(sizeof(LightmapBspNode) == 24, "BSP nodes are kept as their bytes");
 
-// The light probes of a document the schema passed, each error into errors.
 LightmapProbes read_probes(const json::Value& doc, std::vector<json::ValidationError>& errors) {
     LightmapProbes out;
     const json::Array& bounds = doc.find("bounds")->as_array();
@@ -272,8 +268,6 @@ LightmapProbes read_probes(const json::Value& doc, std::vector<json::ValidationE
     return out;
 }
 
-// The meshes and users of a document the schema passed: into data where given, each error into
-// errors.
 void read_lightmap(const json::Value& doc, LightmapData* data,
                    std::vector<json::ValidationError>& errors) {
     const auto slices = static_cast<std::uint32_t>(doc.find("slices")->as_int());
@@ -389,9 +383,6 @@ std::size_t lightmap_bytes(const LightmapData& data) {
     return bytes;
 }
 
-// ---- Baking a world
-
-// sRGB to linear, as GPUs read an sRGB texture, the same on every platform.
 float srgb_to_linear(float c) {
     if (c <= 0.04045F) {
         return c / 12.92F;
@@ -426,16 +417,12 @@ float channel_of(const std::array<float, 4>& texel, const std::string& name) {
     return texel[0];
 }
 
-// A material's textures, as images where they could be found.
 struct MaterialImages {
     std::shared_ptr<const render::Image> albedo;
     std::shared_ptr<const render::Image> metallic;
     std::shared_ptr<const render::Image> emission;
 };
 
-// A Surface3D as a bake sees it: what Surface3D's shader gives as albedo and
-// emission at a point, with metals' albedo taken out (they reflect
-// rather than scatter light). With physical light units (units), emission shines by its nits.
 void set_material(LightmapMesh::Surface& surface, const world::Surface3D& standard,
                   const MaterialImages& images, bool units = false) {
     const bool nearest = standard.filter.starts_with("nearest");
@@ -494,12 +481,10 @@ void set_material(LightmapMesh::Surface& surface, const world::Surface3D& standa
     };
 }
 
-// The default material: white, lit, back faces culled.
 void set_default_material(LightmapMesh::Surface& surface) {
     set_material(surface, world::Surface3D{}, {});
 }
 
-// Whether entity is in the subtree under scope (every entity for a null scope).
 bool under(const world::Tree3D& tree, entt::entity entity, entt::entity scope) {
     if (scope == entt::null) {
         return true;
@@ -519,7 +504,6 @@ public:
 
     const world::Tree3D& tree() const { return tree_; }
 
-    // The image at a project path, or none with a problem.
     std::shared_ptr<const render::Image> image(const std::string& path, entt::entity entity,
                                                const std::string& field) {
         if (path.empty()) {
@@ -546,8 +530,6 @@ public:
                                                       : nullptr};
     }
 
-    // The LightmapProbes under scope, in the order they were made, as places in space (a
-    // BakedLighting3D's), as LightmapGI::_find_meshes_and_lights finds them.
     void add_probes(entt::entity scope, const world::Affine3D& space,
                     std::vector<std::array<float, 3>>& probes) const {
         for (const entt::entity entity : made<world::LightProbe3D>(world_)) {
@@ -586,7 +568,7 @@ public:
             }
             auto primitive = primitive_of(world_, entity);
             if (!primitive) {
-                continue; // nothing drawn, which the renderer reports
+                continue;
             }
             const auto& shape = primitive.value();
             if (!shape) {
@@ -635,7 +617,6 @@ private:
             return;
         }
         const std::shared_ptr<const Model> model = loaded.value();
-        // Each of the model's materials, made once.
         std::vector<std::optional<LightmapMesh::Surface>> materials(model->materials.size());
         const auto model_image = [&](int index) -> std::shared_ptr<const render::Image> {
             if (index < 0 || static_cast<std::size_t>(index) >= model->images.size()) {
@@ -645,7 +626,6 @@ private:
             if (!found.path.empty()) {
                 return image(found.path, entity, field);
             }
-            // Kept alive with the model.
             return {model, &found.image};
         };
         for (std::size_t p = 0; p < model->parts.size(); ++p) {
@@ -716,7 +696,6 @@ private:
                     continue;
                 }
                 out.type = render::LightType::Directional;
-                // As LightmapperRD::add_directional_light: the tangent of the angular distance.
                 const Vec2 cs = slash::cos_sin(light.light_angular_distance * kPi / 180.0F);
                 out.size = cs.x != 0.0F ? cs.y / cs.x : 0.0F;
             } else if constexpr (std::is_same_v<T, world::PointLight3D>) {
@@ -735,7 +714,6 @@ private:
             out.color = linear_rgb(light.light_color);
             out.energy = light.light_energy;
             if (physical_light_units(world_)) {
-                // Physical light units, as the frame's lights take them.
                 const std::array<float, 3> tint =
                     render::color_temperature(light.light_temperature);
                 out.color = {out.color[0] * srgb_to_linear(tint[0]),
@@ -769,7 +747,6 @@ private:
     LightmapBake& out_;
 };
 
-// The light rays that leave the scene bring, as LightmapGI::bake's environment.
 render::HdrImage environment_of(const world::World& world, const world::Tree3D& tree,
                                 const world::BakedLighting3D& gi, Gatherer& gatherer) {
     render::HdrImage out;
@@ -779,7 +756,6 @@ render::HdrImage environment_of(const world::World& world, const world::Tree3D& 
     out.width = kEnvironmentWidth;
     out.height = kEnvironmentHeight;
     if (gi.environment_mode == "custom_color") {
-        // The color times its energy, as it is.
         const Vec4& c = gi.environment_custom_color;
         const float energy = gi.environment_custom_energy;
         out.rgb.reserve(std::size_t{out.width} * out.height * 3);
@@ -790,8 +766,6 @@ render::HdrImage environment_of(const world::World& world, const world::Tree3D& 
         }
         return out;
     }
-    // "scene": the ambient light the Environment3D gives lit surfaces, before any camera's
-    // exposure.
     const Environment env = world_environment(world, {});
     render::Scene3D scene;
     scene.ambient = env.ambient;
@@ -814,7 +788,7 @@ render::HdrImage environment_of(const world::World& world, const world::Tree3D& 
         });
 }
 
-} // namespace
+}
 
 Result<LightmapUnwrap> unwrap_lightmap(std::span<const render::Vertex3D> vertices,
                                        std::span<const std::uint32_t> indices, float texel_size) {
@@ -839,7 +813,6 @@ Result<LightmapUnwrap> unwrap_lightmap(std::span<const render::Vertex3D> vertice
         positions.insert(positions.end(), v.position.begin(), v.position.end());
         normals.insert(normals.end(), v.normal.begin(), v.normal.end());
     }
-    // xatlas keeps its print function and allocator in globals; one unwrap at a time.
     static std::mutex mutex;
     const std::scoped_lock lock(mutex);
     xatlas::SetPrint(nullptr, false);
@@ -863,7 +836,7 @@ Result<LightmapUnwrap> unwrap_lightmap(std::span<const render::Vertex3D> vertice
     chart_options.fixWinding = true;
     xatlas::PackOptions pack_options;
     pack_options.padding = 1;
-    pack_options.maxChartSize = 4094; // lightmap atlases put 2 texels between meshes
+    pack_options.maxChartSize = 4094;
     pack_options.blockAlign = true;
     pack_options.texelsPerUnit = 1.0F / texel_size;
     xatlas::Generate(atlas, chart_options, pack_options);
@@ -1043,7 +1016,6 @@ void add_lightmap_types(asset::Assets& assets) {
 
 namespace {
 
-// A quality's index among low, medium, high and ultra; medium for anything else.
 std::size_t quality_index(std::string_view quality) {
     if (quality == "low") {
         return 0;
@@ -1060,7 +1032,7 @@ std::size_t quality_index(std::string_view quality) {
 constexpr std::array<const char*, 4> kQualityNames{"low", "medium", "high", "ultra"};
 constexpr std::uint32_t kMaxBakeRays = 65536;
 
-} // namespace
+}
 
 LightmappingSettings lightmapping_settings(const json::Value& rendering) {
     LightmappingSettings out;
@@ -1072,7 +1044,6 @@ LightmappingSettings lightmapping_settings(const json::Value& rendering) {
         const json::Value* value = found->find(name);
         return value != nullptr && value->is_object() ? value : nullptr;
     };
-    // Sets field to the group's whole number name when it is from low to high.
     const auto whole = [](const json::Value* in, const std::string& name, std::uint32_t low,
                           std::uint32_t high, std::uint32_t& field) {
         const json::Value* value = in != nullptr ? in->find(name) : nullptr;
@@ -1197,8 +1168,6 @@ Result<LightmapBake> bake_lightmap(const world::World& world, entt::entity entit
     gatherer.add_lights(scope, lights);
     const render::HdrImage environment = environment_of(world, gatherer.tree(), gi, gatherer);
 
-    // The light probes, placed in the BakedLighting3D's space as LightmapGI::bake places them, from
-    // the meshes' triangles and the LightmapProbes.
     const world::Affine3D space = gatherer.tree().global(entity);
     const world::Affine3D to_space = space.inverse();
     std::vector<std::array<float, 3>> triangles;
@@ -1227,7 +1196,6 @@ Result<LightmapBake> bake_lightmap(const world::World& world, entt::entity entit
         request.points.push_back(
             {static_cast<float>(at.x), static_cast<float>(at.y), static_cast<float>(at.z)});
     }
-    // rendering/lightmapping/bake_quality/*_quality_probe_ray_count.
     request.rays = project.probe_ray_count.at(quality);
 
     auto baked = bake_lightmap(meshes, lights, environment, settings, &world.pool(), request);
@@ -1313,4 +1281,4 @@ std::string lightmap_texture_path(std::string_view data_path) {
     return std::string(data_path) + ".hdr";
 }
 
-} // namespace slash::scene3d
+}

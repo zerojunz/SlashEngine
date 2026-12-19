@@ -1,4 +1,3 @@
-// Holes, degenerate triangles and texel density, for reviewing a model (geometry.hpp).
 
 #include "slash/scene3d/geometry.hpp"
 
@@ -25,10 +24,8 @@ namespace {
 using detail::cross;
 using detail::length;
 
-// Corners within this share of the model's size of each other are one corner.
 constexpr float kWeld = 1e-5F;
 
-// The union-find of open edges' corners, so loops count once.
 struct Loops {
     std::vector<std::size_t> parent;
 
@@ -48,7 +45,6 @@ struct Loops {
     }
 };
 
-// An image's width and height, from its pixels or its file.
 Result<std::pair<std::uint32_t, std::uint32_t>> size_of(const ModelImage& image,
                                                         const ModelReader& read) {
     if (!image.image.pixels.empty() || image.path.empty() || !read) {
@@ -66,7 +62,7 @@ Result<std::pair<std::uint32_t, std::uint32_t>> size_of(const ModelImage& image,
     return std::pair{decoded.value().width, decoded.value().height};
 }
 
-} // namespace
+}
 
 Result<GeometryReport> check_geometry(const Model& model, const ModelReader& read) {
     GeometryReport out;
@@ -162,4 +158,4 @@ Result<GeometryReport> check_geometry(const Model& model, const ModelReader& rea
     return out;
 }
 
-} // namespace slash::scene3d
+}

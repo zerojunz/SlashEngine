@@ -18,10 +18,6 @@
 #include <utility>
 #include <vector>
 
-// FBX models, binary and ASCII, read with ufbx: in meters with y up,
-// the file's tree as the model's nodes, each node with a mesh a part where the tree puts it, each
-// of a mesh's materials a surface, skin deformers as skins and animation stacks as animations.
-// Blend shapes, cameras and lights are left out, as they are of glTF models.
 namespace slash::scene3d {
 namespace {
 
@@ -35,16 +31,12 @@ struct BakedDeleter {
 };
 using BakedPtr = std::unique_ptr<ufbx_baked_anim, BakedDeleter>;
 
-// The rate FBX animations are baked at: the default animation/fps.
 constexpr double kBakeRate = 30.0;
 
-// The folders a texture is looked for in, in each folder from the model's
-// up to the project's.
 constexpr std::array<std::string_view, 11> kTextureFolders{
     "",           "textures/", "Textures/", "images/", "Images/", "materials/",
     "Materials/", "maps/",     "Maps/",     "tex/",    "Tex/"};
 
-// How many warnings of one kind are reported.
 constexpr int kWarningsPerKind = 10;
 
 std::string text_of(ufbx_string s) {
@@ -59,8 +51,6 @@ Vec4 srgb(Vec4 c) {
     return {linear_to_srgb(c.x), linear_to_srgb(c.y), linear_to_srgb(c.z), c.w};
 }
 
-// A map's value as a color. A four-part value takes its alpha from its
-// third part.
 Vec4 material_color(const ufbx_material_map& map) {
     if (map.value_components == 1) {
         const auto r = static_cast<float>(map.value_real);
@@ -84,7 +74,6 @@ Vec4 material_color(const ufbx_material_map& map, const ufbx_material_map& facto
     return color;
 }
 
-// The first file a texture samples, or null.
 const ufbx_texture* file_texture(const ufbx_texture* texture) {
     if (texture == nullptr) {
         return nullptr;
@@ -97,7 +86,6 @@ const ufbx_texture* file_texture(const ufbx_texture* texture) {
     return nullptr;
 }
 
-// Alpha detection on an image's pixels.
 enum class AlphaMode : std::uint8_t { None, Bit, Blend };
 
 AlphaMode detect_alpha(const render::Image& image) {
@@ -123,8 +111,6 @@ world::Affine3D affine_of(const ufbx_matrix& m) {
             .origin = vec3_of(m.cols[3])};
 }
 
-// A vertex's first weights in its skin, the largest as ufbx sorts them,
-// scaled to add up to one.
 VertexWeights weights_of(const ufbx_skin_deformer& skin, std::uint32_t vertex,
                          std::uint32_t places) {
     VertexWeights out;
@@ -153,14 +139,12 @@ std::array<float, 4> value_of(ufbx_vec3 v) {
 }
 
 std::array<float, 4> value_of(ufbx_quat q) {
-    // Normalized for comparison.
     const double length = std::sqrt((q.x * q.x) + (q.y * q.y) + (q.z * q.z) + (q.w * q.w));
     const double scale = length > 0.0 ? 1.0 / length : 0.0;
     return {static_cast<float>(q.x * scale), static_cast<float>(q.y * scale),
             static_cast<float>(q.z * scale), static_cast<float>(q.w * scale)};
 }
 
-// Approximate equality, for each part.
 bool equal_approx(const std::array<float, 4>& a, const std::array<float, 4>& b) {
     for (std::size_t i = 0; i < 4; ++i) {
         const float tolerance = std::max(0.00001F * std::abs(a.at(i)), 0.00001F);
@@ -194,23 +178,21 @@ private:
     void animations();
 
     std::string path_;
-    std::string folder_; // the model's folder, without its trailing '/'
+    std::string folder_;
     const ModelReader& read_;
     Problems problems_;
     ScenePtr scene_;
     Model model_;
-    std::vector<int> images_; // the model's image for each of the file's texture files, or -1
+    std::vector<int> images_;
     std::map<int, AlphaMode> alpha_;
     std::optional<int> colored_default_;
     NameSet names_ = node_names();
-    std::vector<int> nodes_;      // the model's node for each of the file's nodes, or -1
-    std::vector<int> skins_;      // the model's skin for each of the file's skin deformers, or -1
-    std::vector<int> mesh_skins_; // the skin that deforms each of the file's meshes, or -1
+    std::vector<int> nodes_;
+    std::vector<int> skins_;
+    std::vector<int> mesh_skins_;
 };
 
 Result<Model> FbxReader::run(std::string_view bytes) {
-    // Parses with the default of no helper nodes. Formats are not guessed
-    // from the bytes, so a file named .fbx reads as FBX or not at all.
     ufbx_load_opts options{};
     options.target_axes = ufbx_axes_right_handed_y_up;
     options.target_unit_meters = 1.0;
@@ -238,7 +220,6 @@ Result<Model> FbxReader::run(std::string_view bytes) {
     for (std::size_t i = 0; i < scene_->materials.count; ++i) {
         model_.materials.push_back(material(*scene_->materials.data[i], i));
     }
-    // The scene starts at the root's children, whose transforms carry the axis conversion.
     nodes_.assign(scene_->nodes.count, -1);
     for (const ufbx_node* child : scene_->root_node->children) {
         add_nodes(*child, -1, child->node_to_parent);
@@ -285,18 +266,13 @@ void FbxReader::warnings() {
     }
 }
 
-// Each texture file the model names, decoded if the model carries it,
-// else found by its file name. One that can't be drawn is left out of the
-// materials that sample it.
 void FbxReader::images() {
     for (const ufbx_texture_file& file : scene_->texture_files) {
-        // The path relative to the model, or with none the one the exporter's machine had.
         std::string named = text_of(file.filename);
         if (named.empty()) {
             named = text_of(file.absolute_filename);
         }
         std::ranges::replace(named, '\\', '/');
-        // Only the name of an absolute path is kept, as another machine won't have the path.
         if (named.starts_with('/') || named.find(":/") != std::string::npos) {
             named = named.substr(named.rfind('/') + 1);
         }
@@ -338,9 +314,6 @@ void FbxReader::images() {
     }
 }
 
-// The file as named, relative to the model, or else one of its name
-// in the model's folder or a texture folder in it, then in each folder above it up to the
-// project's; "" if there's none.
 std::string FbxReader::find_texture(const std::string& named) {
     const auto readable = [&](const std::string& path) {
         return is_project_path(path) && read_(path).ok();
@@ -389,8 +362,6 @@ AlphaMode FbxReader::alpha_of(int image) {
     return mode;
 }
 
-// A separate transparency texture, which would multiply into the
-// albedo texture's alpha, and ambient occlusion are left out.
 ModelMaterial FbxReader::material(const ufbx_material& in, std::size_t index) {
     ModelMaterial out;
     out.name = in.name.length > 0 ? text_of(in.name) : "material_" + std::to_string(index);
@@ -414,8 +385,6 @@ ModelMaterial FbxReader::material(const ufbx_material& in, std::size_t index) {
                 standard.transparency = "alpha_scissor";
             }
         }
-        // The texture's own colors, times the base factor, as combined colors and
-        // textures are unreliable in FBX files; the factor scales alpha too.
         const float factor =
             pbr.base_factor.has_value ? static_cast<float>(pbr.base_factor.value_real) : 1.0F;
         standard.albedo_color = srgb({factor, factor, factor, factor});
@@ -458,8 +427,6 @@ ModelMaterial FbxReader::material(const ufbx_material& in, std::size_t index) {
     return out;
 }
 
-// Each of a mesh's materials a surface of its triangles; points and lines
-// are left out, as they don't draw.
 Result<ModelMesh> FbxReader::mesh(const ufbx_mesh& in) {
     ModelMesh out;
     if (in.name.length > 0) {
@@ -470,8 +437,6 @@ Result<ModelMesh> FbxReader::mesh(const ufbx_mesh& in) {
     if (out.name.empty()) {
         out.name = "mesh";
     }
-    // A mesh is skinned with the first of its skin deformers it keeps, with four
-    // weights a vertex, or eight when a vertex of the skin has more than four.
     const ufbx_skin_deformer* skin = nullptr;
     for (const ufbx_skin_deformer* deformer : in.skin_deformers) {
         if (skins_[deformer->typed_id] >= 0) {
@@ -514,8 +479,6 @@ Result<ModelMesh> FbxReader::mesh(const ufbx_mesh& in) {
                 if (in.vertex_tangent.exists) {
                     const Vec3 t = vec3_of(in.vertex_tangent[corner]);
                     float sign = 1.0F;
-                    // The bitangent sign: whether the file's bitangent faces the normal
-                    // crossed with the tangent.
                     if (in.vertex_bitangent.exists) {
                         const Vec3 b = vec3_of(in.vertex_bitangent[corner]);
                         const Vec3 made{(n.y * t.z) - (n.z * t.y), (n.z * t.x) - (n.x * t.z),
@@ -545,8 +508,6 @@ Result<ModelMesh> FbxReader::mesh(const ufbx_mesh& in) {
                 }
             }
         }
-        // Equal corners merged, with MikkTSpace's tangents where
-        // the file has none, or with no texture coordinates either, stand-in ones.
         if (in.vertex_tangent.exists) {
             reindex(triangles);
         } else if (in.vertex_uv.exists) {
@@ -562,7 +523,6 @@ Result<ModelMesh> FbxReader::mesh(const ufbx_mesh& in) {
                                   " vertices; at most " + std::to_string(render::kMaxMeshVertices) +
                                   " draw");
         }
-        // Each triangle is reversed, for clockwise front faces.
         for (std::size_t i = 0; i + 2 < triangles.indices.size(); i += 3) {
             std::swap(triangles.indices[i + 1], triangles.indices[i + 2]);
         }
@@ -573,7 +533,6 @@ Result<ModelMesh> FbxReader::mesh(const ufbx_mesh& in) {
         if (part.index < in.materials.count && in.materials.data[part.index] != nullptr) {
             surface.material = static_cast<int>(in.materials.data[part.index]->typed_id);
         } else if (in.vertex_color.exists) {
-            // A surface with corner colors and no material gets one that shows them.
             if (!colored_default_) {
                 ModelMaterial colored;
                 colored.name = "vertex_colors";
@@ -588,8 +547,6 @@ Result<ModelMesh> FbxReader::mesh(const ufbx_mesh& in) {
     return out;
 }
 
-// A node and those under it, in tree order, and the parts among them, each where the nodes
-// above it put it.
 void FbxReader::add_nodes(const ufbx_node& node, int parent, const ufbx_matrix& to_model) {
     const auto index = static_cast<int>(model_.nodes.size());
     std::string name = text_of(node.name);
@@ -621,8 +578,6 @@ void FbxReader::add_nodes(const ufbx_node& node, int parent, const ufbx_matrix& 
     }
 }
 
-// Each skin deformer with bones and weights a skin, its clusters' bones its
-// joints and their geometry-to-bone matrices its inverse binds.
 void FbxReader::skins() {
     skins_.assign(scene_->skin_deformers.count, -1);
     for (const ufbx_skin_deformer* in : scene_->skin_deformers) {
@@ -654,10 +609,6 @@ void FbxReader::skins() {
     }
 }
 
-// Each animation stack baked into linear keys
-// at 30 a second, a track for each part of a node it moves, as long as the stack. Tracks that
-// only hold the node where it is, and tracks on a skinned mesh's own node, which doesn't move it,
-// are left out.
 void FbxReader::animations() {
     std::vector<bool> joints(model_.nodes.size(), false);
     for (const ModelSkin& skin : model_.skins) {
@@ -722,17 +673,16 @@ void FbxReader::animations() {
                 {static_cast<float>(node.scale.x), static_cast<float>(node.scale.y),
                  static_cast<float>(node.scale.z), 0.0F});
         }
-        // The shortest animation length.
         out.length = std::max(stack->time_end, 0.001);
         model_.animations.push_back(std::move(out));
     }
 }
 
-} // namespace
+}
 
 Result<Model> load_fbx(std::string_view bytes, std::string_view path, const ModelReader& read,
                        std::vector<json::ValidationError>* problems) {
     return FbxReader(path, read, Problems{problems}).run(bytes);
 }
 
-} // namespace slash::scene3d
+}

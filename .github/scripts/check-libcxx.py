@@ -65,7 +65,6 @@ def changed_files():
     return sorted({n for n in names if n.endswith(".cpp")})
 
 
-# Flags from the GCC command that mean the same to Clang and don't name the host.
 KEPT_PREFIXES = ("-I", "-D", "-U", "-std=", "-isystem", "-include", "-fno-exceptions",
                  "-fexceptions", "-fno-rtti", "-frtti")
 

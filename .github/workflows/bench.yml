@@ -1,17 +1,5 @@
 name: Agent benchmark
 
-# Each week a model does the benchmark's tasks (bench/tasks) from their prompts alone, through
-# the same MCP tools agents use, and the calls and tokens it took go in the job summary
-# (slash-cli bench --live; docs/reference/benchmark.md). It runs each model the repository names,
-# one after another, with these Actions variables and secrets:
-#
-#   BENCH_PROVIDER_TYPE      openai-responses (OpenAI's own models), openai, anthropic or gemini
-#   BENCH_MODEL              the model's ID
-#   BENCH_URL                a server's API URL, for openai-compatible servers of your own (optional)
-#   BENCH_API_KEY            the key (a secret; optional for a server that needs none)
-#
-#   BENCH_ANTHROPIC_MODEL    a second model, on Anthropic's API (optional)
-#   BENCH_ANTHROPIC_API_KEY  its key (a secret)
 
 on:
   schedule:
@@ -55,9 +43,6 @@ jobs:
           cmake --preset dev
           cmake --build --preset dev --target slash-cli
 
-      # Each model's key stays in the environment; its providers.json only names the variable. A
-      # model that fails its run doesn't stop the next one, but fails the job. The summary goes to
-      # the log too, so the API's job logs show why a run failed.
       - name: Run the tasks
         env:
           TYPE: ${{ vars.BENCH_PROVIDER_TYPE }}
@@ -70,7 +55,7 @@ jobs:
         run: |
           mkdir -p build/bench
           failed=0
-          bench() { # name type model key_variable url
+          bench() {
             jq -n --arg type "$2" --arg model "$3" --arg key "$4" --arg url "$5" '{providers: {bench:
               ({type: $type, model: $model, api_key_env: $key}
                + (if $url == "" then {} else {url: $url} end))}}' > "build/bench/$1-providers.json"

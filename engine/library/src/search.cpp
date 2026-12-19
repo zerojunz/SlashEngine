@@ -16,8 +16,6 @@ namespace {
 constexpr std::array<std::string_view, 14> kStopWords = {
     "a", "an", "and", "as", "at", "for", "in", "is", "it", "of", "on", "the", "to", "with"};
 
-// Lowercase words of letters and digits, with a plural "s" dropped so "coins" finds "coin".
-// Bytes past ASCII count as letters, so words in any language match whole.
 std::set<std::string, std::less<>> words(std::string_view text) {
     std::set<std::string, std::less<>> out;
     std::string word;
@@ -49,13 +47,12 @@ std::string prompt_of(const Record& record) {
     return prompt != nullptr && prompt->is_string() ? prompt->as_string() : std::string();
 }
 
-// The score, moved by the asset's feedback and rounded to two places.
 double with_feedback(double share, const Record& record) {
     const double moved = share + kFeedbackStep * std::clamp(net_feedback(record), -4, 4);
     return std::round(std::clamp(moved, 0.0, 1.0) * 100.0) / 100.0;
 }
 
-} // namespace
+}
 
 std::vector<Match> search(std::span<const Record> records, const Query& query) {
     const std::set<std::string, std::less<>> wanted = words(query.text);
@@ -101,8 +98,6 @@ std::vector<Match> search(std::span<const Record> records, const Query& query) {
     for (std::size_t i = 0; i < order.size(); ++i) {
         order[i] = i;
     }
-    // Best first; among equals, the better received, those whose tags matched more of the
-    // words, then by ID.
     std::ranges::sort(order, [&matches, &tag_hits](std::size_t a, std::size_t b) {
         if (matches[a].score != matches[b].score) {
             return matches[a].score > matches[b].score;
@@ -124,4 +119,4 @@ std::vector<Match> search(std::span<const Record> records, const Query& query) {
     return sorted;
 }
 
-} // namespace slash::library
+}

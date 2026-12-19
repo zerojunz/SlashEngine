@@ -1,6 +1,3 @@
-// The visual debugger's record of a 2D step, as Chaos's Visual Debugger keeps one: the contacts
-// the step solved, how hard each joint pulled and how far it stretched, and how many bodies were
-// awake. The fields' share is recorded where they act (fields.cpp).
 
 #include "space.hpp"
 
@@ -45,7 +42,7 @@ std::string joint_kind(const JointKey& key) {
         key);
 }
 
-} // namespace
+}
 
 void Space::finish_debug(const world::World& world, world::PhysicsDebugStep& step) const {
     std::map<std::pair<std::string, std::string>, world::DebugContact> contacts;
@@ -78,7 +75,7 @@ void Space::finish_debug(const world::World& world, world::PhysicsDebugStep& ste
                 middle = b2Add(middle, point.point);
             }
             if (separation > kLinearSlop) {
-                continue; // only near: Box2D keeps contacts a little ahead
+                continue;
             }
             middle = b2MulSV(1.0F / static_cast<float>(manifold.pointCount), middle);
             std::string a = id_of_shape(world, contact.shapeIdA);
@@ -86,7 +83,6 @@ void Space::finish_debug(const world::World& world, world::PhysicsDebugStep& ste
             if (a.empty() || b.empty()) {
                 continue;
             }
-            // Box2D's normal points from shape A toward shape B; the record names them in order.
             Vec3 normal{manifold.normal.x, manifold.normal.y, 0.0F};
             if (b < a) {
                 std::swap(a, b);
@@ -138,4 +134,4 @@ void Space::finish_debug(const world::World& world, world::PhysicsDebugStep& ste
     });
 }
 
-} // namespace slash::physics2d::detail
+}

@@ -34,7 +34,6 @@ std::string compact(const json::Value& value) {
 
 constexpr int kRate = soundtrack::kRenderRate;
 
-// Stereo frames, seconds long, each sample from sample(i, frames).
 template <typename Sample>
 std::string wav(double seconds, Sample sample) {
     const auto frames = static_cast<std::size_t>(seconds * kRate);
@@ -45,7 +44,6 @@ std::string wav(double seconds, Sample sample) {
     return soundtrack::encode_wav(samples, kRate);
 }
 
-// A triangle wave at 441 Hz, which loops cleanly at a whole number of its periods.
 std::string tone(double seconds, float level = 0.1F) {
     return wav(seconds, [level](std::size_t i, std::size_t) {
         const auto into = static_cast<float>(i % 100);
@@ -53,14 +51,12 @@ std::string tone(double seconds, float level = 0.1F) {
     });
 }
 
-// One rise from low to high across the sound, so its loop jumps back down.
 std::string ramp(double seconds) {
     return wav(seconds, [](std::size_t i, std::size_t frames) {
         return -0.5F + (static_cast<float>(i) / static_cast<float>(frames));
     });
 }
 
-// A short click on each beat at bpm.
 std::string pulse(double seconds, double bpm) {
     const auto beat = static_cast<std::size_t>(kRate * 60.0 / bpm);
     return wav(seconds, [beat](std::size_t i, std::size_t) {
@@ -69,7 +65,7 @@ std::string pulse(double seconds, double bpm) {
     });
 }
 
-} // namespace
+}
 
 TEST_CASE("soundtrack.check finds what keeps the music from playing as planned") {
     const std::string root = "command_soundtrack_check_project";
@@ -79,8 +75,6 @@ TEST_CASE("soundtrack.check finds what keeps the music from playing as planned")
     const auto write = [&](const std::string& path, std::string_view text) {
         REQUIRE(slash::platform::write_file(root + "/" + path, text).ok());
     };
-    // calm loops eight beats cleanly; short says four beats but lasts one; ramp clicks where it
-    // loops; pulse beats at 100 but says 120; fast is in a far key from calm's.
     write("music/calm.wav", tone(4.0));
     write("music/calm.audio.json", R"({"format": 1, "source": "music/calm.wav",
         "loop_mode": "forward", "bpm": 120, "beat_count": 8})");
@@ -135,7 +129,6 @@ TEST_CASE("soundtrack.check finds what keeps the music from playing as planned")
     REQUIRE_MESSAGE(reply.ok, reply.message);
     CHECK(reply.value["checked"].as_int() == 6);
     std::vector<std::string> errors = problems(reply.value["errors"]);
-    // Loudness is measured, so only its start and its advice are checked.
     REQUIRE(errors.size() == 5);
     CHECK(errors.back().starts_with(R"({"file":"music/calm.audio.json","message":"measures -2)"));
     CHECK(errors.back().find(R"( LUFS; loudness/calm asks for -16 ± 2, so raise it )") !=
@@ -174,7 +167,6 @@ TEST_CASE("soundtrack.check finds what keeps the music from playing as planned")
               R"(one to the other; a filler clip, or a nearer key, joins them","path":"/clips/1"})",
           });
 
-    // Only some music: a file and what it plays, and the cues that name it.
     reply = call("soundtrack.check", R"({"paths": ["music/short.audio.json"]})");
     REQUIRE_MESSAGE(reply.ok, reply.message);
     CHECK(reply.value["checked"].as_int() == 1);
@@ -182,7 +174,6 @@ TEST_CASE("soundtrack.check finds what keeps the music from playing as planned")
     CHECK(reply.value["errors"].as_array().size() == 1);
     CHECK(reply.value.find("warnings") == nullptr);
 
-    // A clean file is quiet: the loop fixed, the beats fitted and the target met.
     write("music/ramp.audio.json", R"({"format": 1, "source": "music/ramp.wav", "bpm": 120,
         "beat_count": 4})");
     write("music/short.audio.json", R"({"format": 1, "source": "music/short.wav", "bpm": 120,
@@ -192,7 +183,6 @@ TEST_CASE("soundtrack.check finds what keeps the music from playing as planned")
     REQUIRE_MESSAGE(reply.ok, reply.message);
     CHECK(compact(reply.value) == R"({"checked":2})");
 
-    // The whole project's test run fails on the music's errors, not its warnings.
     reply = call("test.run", "{}");
     REQUIRE_MESSAGE(reply.ok, reply.message);
     const std::vector<std::string> failed = problems(reply.value["failed"]);

@@ -31,8 +31,6 @@ bool is_loopback(std::string_view host) {
     return host == "127.0.0.1" || host == "::1" || host == "localhost";
 }
 
-// httplib's default sets SO_REUSEPORT, which would let a second server share a port with a running
-// one. Keep each port to one listener while still allowing a quick restart on POSIX.
 void exclusive_port(socket_t sock) {
 #ifdef _WIN32
     httplib::set_socket_opt(sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, 1);
@@ -41,7 +39,6 @@ void exclusive_port(socket_t sock) {
 #endif
 }
 
-// 128 random bits as 32 hex digits.
 std::string make_token() {
     constexpr std::string_view kHex = "0123456789abcdef";
     std::random_device device;
@@ -56,7 +53,6 @@ std::string make_token() {
     return token;
 }
 
-// Compares in time that depends only on the length, so the token can't be guessed byte by byte.
 bool same_secret(std::string_view a, std::string_view b) {
     if (a.size() != b.size()) {
         return false;
@@ -105,7 +101,7 @@ json::Value commands_json(const command::Registry& registry) {
     return result;
 }
 
-} // namespace
+}
 
 std::string Endpoint::url() const {
     const bool ipv6 = host.find(':') != std::string::npos;
@@ -154,10 +150,9 @@ Result<Endpoint> read_endpoint(std::string_view project_root) {
 }
 
 struct Server::Impl {
-    // A request waiting for the session's owner thread.
     struct Job {
         std::function<void()> run;
-        bool editor = false; // sent with the edit token: runs as the editor, not a watcher
+        bool editor = false;
         bool taken = false;
         bool done = false;
     };
@@ -167,7 +162,7 @@ struct Server::Impl {
 
     command::Session* session;
     ServerOptions options;
-    command::mcp::Server mcp; // used only on the owner thread
+    command::mcp::Server mcp;
     Endpoint endpoint;
     httplib::Server http;
     std::thread listener;
@@ -178,8 +173,6 @@ struct Server::Impl {
     std::deque<std::shared_ptr<Job>> jobs;
     bool stopping = false;
 
-    // Runs work on the owner thread and waits for it. Returns false if the server is stopping
-    // or the owner did not start the work within the request timeout.
     bool run_on_owner(std::function<void()> work, bool editor = false) {
         auto job = std::make_shared<Job>();
         job->run = std::move(work);
@@ -192,7 +185,6 @@ struct Server::Impl {
         queued.notify_one();
         finished.wait_for(lock, options.request_timeout, [&] { return job->done || stopping; });
         if (!job->done && job->taken) {
-            // The owner is running it now, so its locals must outlive the work.
             finished.wait(lock, [&] { return job->done; });
         }
         if (!job->done) {
@@ -217,7 +209,6 @@ struct Server::Impl {
                 session->set_watching(true);
             }
             if (job->editor) {
-                // The person's edits go in the journal as theirs; the agent's name comes back.
                 const std::string agent = session->client();
                 session->set_client(std::string(command::kEditorClient));
                 job->run();
@@ -264,8 +255,6 @@ struct Server::Impl {
                req.path == "/watch";
     }
 
-    // Checks Host, Origin and the bearer token. Fills the response and returns false if the
-    // request must be refused.
     bool admit(const httplib::Request& req, httplib::Response& res) const {
         if (!allowed_host(req.get_header_value("Host"))) {
             send_json(res, 403,
@@ -284,7 +273,7 @@ struct Server::Impl {
             }
         }
         if (is_watch_page(req)) {
-            return true; // the page holds no secret; it reads the token from the link
+            return true;
         }
         constexpr std::string_view kBearer = "Bearer ";
         const std::string authorization = req.get_header_value("Authorization");
@@ -302,7 +291,6 @@ struct Server::Impl {
         return true;
     }
 
-    // Whether a request carries the edit token of a watch server that has one.
     [[nodiscard]] bool from_editor(const httplib::Request& req) const {
         constexpr std::string_view kBearer = "Bearer ";
         const std::string authorization = req.get_header_value("Authorization");
@@ -344,7 +332,6 @@ struct Server::Impl {
         });
 
         http.Get("/v1/commands", [this](const httplib::Request& /*req*/, httplib::Response& res) {
-            // The registry never changes after setup, so it is safe to read here.
             send_json(res, 200, commands_json(session->commands()));
         });
 
@@ -422,8 +409,6 @@ struct Server::Impl {
                 }
             }
             std::string response;
-            // Plain HTTP can't push tools/list_changed after tools_load; clients see the new
-            // tools when they list them again, and slash-mcp --live tells its client itself.
             if (!run_on_owner([&] {
                     response = mcp.handle(req.body);
                     (void)mcp.take_notifications();
@@ -432,13 +417,12 @@ struct Server::Impl {
                 return;
             }
             if (response.empty()) {
-                res.status = 202; // notifications get no response
+                res.status = 202;
                 return;
             }
             res.set_content(response, "application/json");
         });
 
-        // The server never pushes messages, so there is no event stream to open.
         http.Get("/mcp", [](const httplib::Request& /*req*/, httplib::Response& res) {
             res.set_header("Allow", "POST");
             send_json(res, 405,
@@ -511,4 +495,4 @@ void Server::stop() {
     }
 }
 
-} // namespace slash::server
+}

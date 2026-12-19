@@ -12,4 +12,4 @@ void assert_failed(const char* expression, const char* message, const char* file
     std::abort();
 }
 
-} // namespace slash::detail
+}

@@ -141,7 +141,7 @@ struct RevertFixture {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("test_history_revert reverting a field set puts its before back") {
     RevertFixture f("field");
@@ -666,7 +666,6 @@ TEST_CASE("test_history_revert reverting a revert puts the change back") {
     revert_input.extra = json::Object{{"reverts", json::Array{id_a}}};
     const std::string id_revert = f.record(std::move(revert_input));
 
-    // Move the in-memory state to what the first revert would do.
     f.scenes[scene] = after;
     for (const history::FileEdit& edit : first.value().files) {
         if (edit.after.has_value()) {

@@ -30,7 +30,6 @@ Set up once per machine:
 | Linux | `sudo apt-get install` the `LINUX_SDL_DEPS` in `.github/workflows/ci.yml`, plus `mesa-vulkan-drivers libgl1 libgles2 libegl-mesa0 libgl1-mesa-dri` for the GPU tests, `at-spi2-core` for the screen reader test and `ccache clang-format-18 clang-tidy-18` |
 | macOS | Xcode's command line tools, then `brew install ninja ccache` |
 | Windows | Visual Studio 2022's C++ tools, `choco install ninja` and Git for Windows (libaom's build runs its Perl); run everything from a Developer PowerShell (x64) |
-| Claude Code cloud session | Nothing: `.claude/hooks/session-start.sh` installs the Linux packages, then configures `dev` with ccache, builds the tools and `slash_tests`, installs the web toolchain and, where dl.google.com is reachable, the Android SDK in the background (Wayland comes from Ubuntu's archive where gitlab.freedesktop.org is blocked). Wait for it with `flock /tmp/slash-session-setup.lock true`; it logs to `.slash/session-setup.log`. Build only the examples you need (`--target example-<folder>`): all of them take some 20 GB in a Debug build |
 
 Screen readers come through AccessKit, which builds with cargo: install Rust 1.87 or later with
 [rustup](https://rustup.rs) (CI's runners have it), and `rustup target add` the targets a build
@@ -84,12 +83,6 @@ On a fresh macOS runner, the first OpenGL context waits on the system's OpenGL c
 (`CGLChoosePixelFormat` blocks in `cvms_connection_create`), in CI for minutes, and longer while
 the shards ask at once. So CI makes one OpenGL device with `slash-cli run --driver opengl` before
 `ctest`, alone, and the shards then find the service ready.
-
-Claude Code sessions run `.claude/hooks/task_nudge.py` after each tool call. It says nothing
-until one task has taken 30 minutes, then adds a `[task-nudge]` line asking the agent to check
-whether it is going in circles (a subagent is told to hand back what it has), and again every
-30 minutes after. Waiting on a long run you started is fine. `TASK_NUDGE_MIN` changes the limit,
-and `TASK_NUDGE_OFF=1` turns it off.
 
 ## Headless tests
 

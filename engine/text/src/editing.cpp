@@ -13,12 +13,9 @@
 #include <utility>
 #include <vector>
 
-// Carets, selections and clicks over a shaped line, word breaks and the character positions, and
-// character breaks as Unicode's UAX #29 extended grapheme clusters, without the Prepend rule.
 namespace slash::text {
 namespace {
 
-// The Grapheme_Cluster_Break classes the rules need.
 enum class Break : std::uint8_t {
     Other,
     Cr,
@@ -39,14 +36,12 @@ SBGeneralCategory category(char32_t c) {
     return SBCodepointGetGeneralCategory(static_cast<SBCodepoint>(c));
 }
 
-// Extended_Pictographic, closely enough for emoji sequences: the emoji blocks and the older
-// symbols that have emoji forms.
 bool is_pictographic(char32_t c) {
     if (c >= 0x1F1E6U && c <= 0x1F1FFU) {
-        return false; // regional indicators
+        return false;
     }
     if (c >= 0x1F3FBU && c <= 0x1F3FFU) {
-        return false; // skin tone modifiers, which extend
+        return false;
     }
     return c == 0xA9U || c == 0xAEU || c == 0x203CU || c == 0x2049U || c == 0x2122U ||
            c == 0x2139U || (c >= 0x2194U && c <= 0x21AAU) || (c >= 0x231AU && c <= 0x23FFU) ||
@@ -102,53 +97,48 @@ Break break_of(char32_t c) {
     }
 }
 
-// Whether a character is whitespace.
 bool is_whitespace(char32_t c) {
     return c == U' ' || c == 0xA0U || c == 0x1680U || (c >= 0x2000U && c <= 0x200AU) ||
            c == 0x202FU || c == 0x205FU || c == 0x3000U || c == 0x2028U || c == 0x2029U ||
            (c >= 0x09U && c <= 0x0DU) || c == 0x85U;
 }
 
-// u_ispunct, without '_', as TextServerAdvanced flags GRAPHEME_IS_PUNCTUATION.
 bool is_punctuation(char32_t c) {
     const SBGeneralCategory found = category(c);
     return c != U'_' && found >= SBGeneralCategoryPC && found <= SBGeneralCategoryPO;
 }
 
-// Whether UAX #29's rules keep two characters in one extended grapheme cluster: previous and
-// next are their break properties, pictographic_run says an ExtPict Extend* ZWJ run ends at
-// previous, and regional counts the regional indicators up to it.
 bool joins(Break previous, Break next, char32_t c, bool pictographic_run, int regional) {
     if (previous == Break::Cr && next == Break::Lf) {
-        return true; // GB3
+        return true;
     }
     if (previous == Break::Cr || previous == Break::Lf || previous == Break::Widget ||
         next == Break::Cr || next == Break::Lf || next == Break::Widget) {
-        return false; // GB4, GB5
+        return false;
     }
     if (previous == Break::L &&
         (next == Break::L || next == Break::V || next == Break::Lv || next == Break::Lvt)) {
-        return true; // GB6
+        return true;
     }
     if ((previous == Break::Lv || previous == Break::V) && (next == Break::V || next == Break::T)) {
-        return true; // GB7
+        return true;
     }
     if ((previous == Break::Lvt || previous == Break::T) && next == Break::T) {
-        return true; // GB8
+        return true;
     }
     if (next == Break::Extend || next == Break::Zwj || next == Break::SpacingMark) {
-        return true; // GB9, GB9a
+        return true;
     }
     if (previous == Break::Zwj && pictographic_run && is_pictographic(c)) {
-        return true; // GB11
+        return true;
     }
     if (previous == Break::RegionalIndicator && next == Break::RegionalIndicator) {
-        return regional % 2 == 1; // GB12, GB13
+        return regional % 2 == 1;
     }
-    return false; // GB999
+    return false;
 }
 
-} // namespace
+}
 
 std::vector<std::uint32_t> character_breaks(std::u32string_view text) {
     std::vector<std::uint32_t> breaks;
@@ -156,7 +146,7 @@ std::vector<std::uint32_t> character_breaks(std::u32string_view text) {
         return breaks;
     }
     Break previous = break_of(text.front());
-    bool pictographic_run = is_pictographic(text.front()); // ExtPict Extend* (ZWJ)?
+    bool pictographic_run = is_pictographic(text.front());
     int regional = previous == Break::RegionalIndicator ? 1 : 0;
     for (std::size_t i = 1; i < text.size(); ++i) {
         const char32_t c = text[i];
@@ -164,7 +154,6 @@ std::vector<std::uint32_t> character_breaks(std::u32string_view text) {
         if (!joins(previous, next, c, pictographic_run, regional)) {
             breaks.push_back(static_cast<std::uint32_t>(i));
         }
-        // ExtPict Extend* ZWJ carries on to the next character.
         if (is_pictographic(c)) {
             pictographic_run = true;
         } else if (next != Break::Extend && next != Break::Zwj) {
@@ -183,7 +172,6 @@ ShapedLine::ShapedLine(std::string_view text, const TextLayout& layout, std::siz
     }
     const Line& at = layout.lines[line];
     height_ = layout.metrics.height();
-    // Character indices of the text's bytes.
     std::vector<std::uint32_t> char_of(text.size() + 1, 0);
     std::uint32_t count = 0;
     for (std::size_t i = 0; i < text.size(); ++i) {
@@ -197,7 +185,6 @@ ShapedLine::ShapedLine(std::string_view text, const TextLayout& layout, std::siz
     start_ = to_char(at.start);
     end_ = to_char(at.end);
 
-    // Each cluster ends where the next one in the text starts.
     std::vector<std::uint32_t> starts;
     for (std::uint32_t g = at.first; g < at.first + at.count; ++g) {
         starts.push_back(layout.glyphs[g].cluster);
@@ -250,7 +237,6 @@ ShapedLine::Carets ShapedLine::carets(std::uint32_t position) const {
         }
         const float char_advance =
             cluster.advance / static_cast<float>(cluster.end - cluster.start);
-        // Before the cluster.
         if (position == cluster.start) {
             Caret& caret = carets.trailing;
             caret.found = true;
@@ -259,7 +245,6 @@ ShapedLine::Carets ShapedLine::carets(std::uint32_t position) const {
             caret.x = cluster.rtl ? cluster.x + cluster.advance : cluster.x;
             caret.direction = cluster.rtl ? Direction::Rtl : Direction::Ltr;
         }
-        // After it.
         if (position == cluster.end) {
             Caret& caret = carets.leading;
             caret.found = true;
@@ -268,7 +253,6 @@ ShapedLine::Carets ShapedLine::carets(std::uint32_t position) const {
             caret.x = cluster.rtl ? cluster.x : cluster.x + cluster.advance;
             caret.direction = cluster.rtl ? Direction::Rtl : Direction::Ltr;
         }
-        // Inside it: a ligature, split evenly.
         if (position > cluster.start && position < cluster.end) {
             Caret caret;
             caret.found = true;
@@ -295,7 +279,7 @@ std::vector<std::pair<float, float>> ShapedLine::selection(std::uint32_t start,
         std::swap(start, end);
     }
     const auto push = [&ranges](float from, float to) {
-        constexpr float kEpsilon = 0.00001F; // UNIT_EPSILON
+        constexpr float kEpsilon = 0.00001F;
         if (!ranges.empty() && std::abs(ranges.back().second - from) <= kEpsilon) {
             ranges.back().second = to;
         } else {
@@ -315,21 +299,18 @@ std::vector<std::pair<float, float>> ShapedLine::selection(std::uint32_t start,
         if (cluster.start >= start && cluster.end <= end) {
             push(off, off + advance);
         } else if (cluster.start >= start) {
-            // Only its start is selected.
             if (cluster.rtl) {
                 push(off + (char_advance * chars(cluster.end, end)), off + advance);
             } else {
                 push(off, off + (char_advance * chars(end, cluster.start)));
             }
         } else if (cluster.end <= end) {
-            // Only its end.
             if (cluster.rtl) {
                 push(off, off + (char_advance * chars(cluster.end, start)));
             } else {
                 push(off + (char_advance * chars(start, cluster.start)), off + advance);
             }
         } else {
-            // The selection is inside it.
             if (cluster.rtl) {
                 push(off + (char_advance * chars(cluster.end, end)),
                      off + (char_advance * chars(cluster.end, start)));
@@ -361,7 +342,6 @@ std::uint32_t ShapedLine::hit_test(float x) const {
             continue;
         }
         if (cluster.end > cluster.start + 1) {
-            // A ligature: the nearer side of the character clicked.
             const std::uint32_t count = cluster.end - cluster.start;
             const float char_advance = advance / static_cast<float>(count);
             float sub = off;
@@ -466,4 +446,4 @@ Direction ShapedLine::dominant_direction(std::uint32_t start, std::uint32_t end)
     return ltr > rtl ? Direction::Ltr : Direction::Rtl;
 }
 
-} // namespace slash::text
+}

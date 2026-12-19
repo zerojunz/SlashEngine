@@ -1,6 +1,3 @@
-# Checks one sample game in a copy of its folder; see CMakeLists.txt.
-#
-#   cmake -DSAMPLE=<folder> -DWORKDIR=<dir> -DCLI=<slash-cli> -P run_sample.cmake
 
 function(run what)
     execute_process(

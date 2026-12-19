@@ -56,7 +56,7 @@ real_t component(const json::Value& array, std::size_t index) {
     return static_cast<real_t>(array.as_array()[index].as_double());
 }
 
-} // namespace
+}
 
 void register_commands(command::Registry& registry, Editor& editor) {
     registry.add({
@@ -205,7 +205,6 @@ void register_commands(command::Registry& registry, Editor& editor) {
                     }
                 }
                 bool moved = false;
-                // Fields not given stay where the view is now, the game's view included.
                 for (const char* field : {"center", "target", "zoom", "yaw", "pitch", "distance"}) {
                     if (params.find(field) != nullptr) {
                         editor.wake_camera();
@@ -407,4 +406,4 @@ void register_commands(command::Registry& registry, Editor& editor) {
     });
 }
 
-} // namespace slash::editor
+}

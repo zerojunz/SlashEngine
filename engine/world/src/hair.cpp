@@ -1,4 +1,3 @@
-// Hair's grooms, its strand solver and the colliders it keeps out of, shared by 2D and 3D hair.
 #include "slash/world/hair.hpp"
 
 #include "json_fields.hpp"
@@ -122,7 +121,6 @@ real_t length(Vec3 v) {
     return std::sqrt(dot(v, v));
 }
 
-// The share of a pull one of n small steps makes, so that n steps together make stiffness of it.
 float per_step(float stiffness, int steps) {
     const float s = std::clamp(stiffness, 0.0F, 1.0F);
     if (s >= 1.0F) {
@@ -134,7 +132,6 @@ float per_step(float stiffness, int steps) {
     return 1.0F - slash::exp(slash::ln(1.0F - s) / static_cast<float>(steps));
 }
 
-// Moves two points toward a length, each by its share.
 void hold(Vec3& a, Vec3& b, bool a_free, real_t rest, float stiffness) {
     const real_t w = a_free ? 2.0F : 1.0F;
     const Vec3 d = b - a;
@@ -149,7 +146,6 @@ void hold(Vec3& a, Vec3& b, bool a_free, real_t rest, float stiffness) {
     b = b - fix;
 }
 
-// The point of a segment nearest p.
 Vec3 nearest_on(Vec3 a, Vec3 b, Vec3 p) {
     const Vec3 ab = b - a;
     const real_t span = dot(ab, ab);
@@ -159,7 +155,6 @@ Vec3 nearest_on(Vec3 a, Vec3 b, Vec3 p) {
     return a + (ab * std::clamp<real_t>(dot(p - a, ab) / span, 0.0F, 1.0F));
 }
 
-// Pushes a point out of a collider to margin beyond its surface.
 void keep_out(Vec3& point, const StrandCollider& collider, real_t margin) {
     if (!collider.box) {
         const Vec3 near = nearest_on(collider.a, collider.b, point);
@@ -169,7 +164,6 @@ void keep_out(Vec3& point, const StrandCollider& collider, real_t margin) {
         if (d >= reach) {
             return;
         }
-        // At the very middle there is no way out; go up.
         point = d > 0.0F ? near + (away * (reach / d)) : near + Vec3{0.0F, reach, 0.0F};
         return;
     }
@@ -179,7 +173,6 @@ void keep_out(Vec3& point, const StrandCollider& collider, real_t margin) {
     if (std::abs(local.x) >= half.x || std::abs(local.y) >= half.y || std::abs(local.z) >= half.z) {
         return;
     }
-    // Out through the nearest face.
     const real_t dx = half.x - std::abs(local.x);
     const real_t dy = half.y - std::abs(local.y);
     const real_t dz = half.z - std::abs(local.z);
@@ -203,7 +196,6 @@ const HairStrands* strands_from(const World& world, entt::entity e) {
     return holder->source(world, e);
 }
 
-// Parsed grooms by path, kept while their file's version stays, and Hair2Ds' growths by key.
 struct GroomCache {
     std::mutex mutex;
     std::map<std::string, LoadedGroom, std::less<>> grooms;
@@ -224,7 +216,6 @@ struct HairSource2DHolder {
     HairSource source;
 };
 
-// Whether an entity, or the nearest above it in its tree with a body, is a character's body.
 template <typename Character, typename Tree>
 bool on_character(const World& world, const Tree& tree, entt::entity entity) {
     for (entt::entity at = entity; at != entt::null; at = tree.parent(at)) {
@@ -238,7 +229,6 @@ bool on_character(const World& world, const Tree& tree, entt::entity entity) {
     return false;
 }
 
-// Whether an entity is root or under it in its tree.
 template <typename Tree>
 bool under(const Tree& tree, entt::entity entity, entt::entity root) {
     for (entt::entity at = entity; at != entt::null; at = tree.parent(at)) {
@@ -249,7 +239,7 @@ bool under(const Tree& tree, entt::entity entity, entt::entity root) {
     return false;
 }
 
-} // namespace
+}
 
 bool is_groom_path(std::string_view path) {
     return path.ends_with(kGroomSuffix);
@@ -419,10 +409,7 @@ void step_strands(Strands& strands, int points, const std::vector<Vec3>& targets
     const int steps = std::clamp(step.steps, 1, 32);
     const real_t h = step.seconds / static_cast<float>(steps);
     const float bend = per_step(step.bend_stiffness, steps);
-    // How fast a point takes up the wind's speed at a drag coefficient of 1, per second.
     constexpr float kWindRate = 6.0F;
-    // How much of follow-the-leader's correction is taken back out of the velocity, as Müller's
-    // dynamic follow-the-leader damps the strand's stretching.
     constexpr float kLeaderDamping = 0.9F;
     std::vector<Vec3> place(count);
     std::vector<Vec3> start(count);
@@ -458,15 +445,12 @@ void step_strands(Strands& strands, int points, const std::vector<Vec3>& targets
                 v[i] = v[i] + (accelerate * h);
                 v[i] = v[i] * std::max<real_t>(0.0F, 1.0F - (step.damping * h));
                 x[i] = x[i] + (v[i] * h);
-                // Back toward the groomed shape, less so toward the tip.
                 x[i] = x[i] + ((place[i] - x[i]) * pull[k]);
             }
-            // Bends: each point and the one two along keep their groomed distance.
             for (std::size_t k = 2; k < n && bend > 0.0F; ++k) {
                 const std::size_t i = first + k;
                 hold(x[i - 2], x[i], k > 2, length(place[i] - place[i - 2]), bend);
             }
-            // Lengths, follow-the-leader: each point at its segment's length from the one before.
             for (std::size_t k = 1; k < n; ++k) {
                 const std::size_t i = first + k;
                 const Vec3 d = x[i] - x[i - 1];
@@ -510,7 +494,6 @@ std::vector<StrandCollider> strand_colliders_3d(const World& world, const Tree3D
         local.position = shape->position;
         local.rotation = shape->rotation;
         const Affine3D place = tree.global(entity) * affine(local);
-        // The shape's scale, from its place's axes: spheres and capsules take the largest.
         const real_t scale =
             std::max({length(place.x), length(place.y), length(place.z), real_t{0.0F}});
         if (shape->shape == "sphere") {
@@ -559,7 +542,6 @@ std::vector<StrandCollider> strand_colliders_2d(const World& world, const Tree2D
             flat.x = lift(place.x);
             flat.y = lift(place.y);
             flat.origin = lift(place.origin);
-            // Deep along z, so points in the plane are inside it wherever x and y say.
             out.push_back(box(flat, {shape->size.x * 0.5F, shape->size.y * 0.5F, 1.0e6F}));
         }
     }
@@ -610,7 +592,6 @@ Vec4 HairMap::at(float u, float v) const {
     if (empty() || height == 0) {
         return {1.0F, 1.0F, 1.0F, 1.0F};
     }
-    // The texel under the point, wrapping as a repeating texture does.
     const float fu = u - std::floor(u);
     const float fv = v - std::floor(v);
     const auto x = std::min(static_cast<std::uint32_t>(fu * static_cast<float>(width)), width - 1);
@@ -636,8 +617,6 @@ HairGrowth2D grow_hair_2d(const Groom& groom, std::span<const Vec2> line, const 
     if (total <= 0.0F) {
         return out;
     }
-    // Where a distance along the line is, and the line's normal there: its way turned a quarter
-    // to the left on screen (up for a line drawn left to right).
     const auto at = [&](real_t along, Vec2& point, Vec2& normal) {
         std::size_t i = 1;
         while (i + 1 < line.size() && starts[i] < along) {
@@ -800,7 +779,6 @@ void keep_hair_3d(const World& world, std::string key, std::shared_ptr<const voi
     }
     GroomCache& cache = **holder;
     const std::lock_guard lock(cache.mutex);
-    // Growths nothing else holds any more go first.
     std::erase_if(cache.grown_3d, [](const auto& entry) { return entry.second.use_count() <= 1; });
     cache.grown_3d[std::move(key)] = std::move(growth);
 }
@@ -816,7 +794,6 @@ void follow_guide(std::span<const Vec3> guide, Vec3 offset, float share_of_guide
     const float share = std::clamp(share_of_guide, 0.0F, 1.0F);
     for (std::size_t k = 0; k < n; ++k) {
         const float t = n > 1 ? static_cast<float>(k) / static_cast<float>(n - 1) : 0.0F;
-        // The guide at this strand's share of its length.
         const float at = t * share * static_cast<float>(n - 1);
         const auto i = std::min(static_cast<std::size_t>(at), n - 1);
         const std::size_t j = std::min(i + 1, n - 1);
@@ -824,7 +801,6 @@ void follow_guide(std::span<const Vec3> guide, Vec3 offset, float share_of_guide
         const Vec3 on = guide[i] + ((guide[j] - guide[i]) * f);
         Vec3 point = on + (offset * (1.0F - (clump * t)));
         if (curl_radius > 0.0F && n > 1) {
-            // Across the guide's way here: the curl turns about it.
             const Vec3 way = guide[std::min(i + 1, n - 1)] - guide[i == j ? i - 1 : i];
             const real_t way_size = length(way);
             if (way_size > 0.0F) {
@@ -840,7 +816,6 @@ void follow_guide(std::span<const Vec3> guide, Vec3 offset, float share_of_guide
                         slash::cos_sin(phase + (6.2831853F * curl_turns * t * share));
                     const float c = turn.x;
                     const float s = turn.y;
-                    // Grows in over the first part of the strand, so the root stays put.
                     const real_t reach = curl_radius * std::min(1.0F, t * 4.0F);
                     point = point + (across * (c * reach));
                     if (!flat) {
@@ -853,4 +828,4 @@ void follow_guide(std::span<const Vec3> guide, Vec3 offset, float share_of_guide
     }
 }
 
-} // namespace slash::world
+}

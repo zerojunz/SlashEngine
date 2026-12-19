@@ -1,10 +1,3 @@
-// A frame generated between two drawn ones, as AMD's FSR 3 frame generation makes it: a white
-// card slides right past a blue post, and after each frame the device makes the frame halfway
-// between it and the one before from the prepass's depth and motion vectors and from the optical
-// flow of the two pictures.
-//
-// This draws on the software device, which generates frames on the CPU and makes the same pixels
-// on every machine, so the output below is the same everywhere.
 
 #include "slash/render/device.hpp"
 #include "slash/render/image.hpp"
@@ -25,7 +18,6 @@ namespace render = slash::render;
 constexpr std::uint32_t kWidth = 48;
 constexpr std::uint32_t kHeight = 16;
 
-// Stops with the error if a call fails, so the output never hides one.
 void check(const slash::Result<void>& result) {
     if (!result) {
         std::fprintf(stderr, "%s\n", result.error().message.c_str());
@@ -42,7 +34,6 @@ T value(slash::Result<T> result) {
     return std::move(result.value());
 }
 
-// A rectangle w x h facing +Z at depth z, its corners clockwise from the front.
 std::vector<render::Vertex3D> rectangle(float w, float h, float z) {
     const auto corner = [&](float cx, float cy) {
         return render::Vertex3D{.position = {cx * w * 0.5F, cy * h * 0.5F, z},
@@ -58,8 +49,6 @@ render::Mat4 at_x(float x) {
     return {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 0, 0, 1};
 }
 
-// The middle row of an image: # the card, | the post, + a blend of them or of the card and the
-// background, . the background.
 std::string row(const render::Image& image) {
     std::string out;
     const std::size_t y = kHeight / 2;
@@ -78,7 +67,7 @@ std::string row(const render::Image& image) {
     return out;
 }
 
-} // namespace
+}
 
 int main() {
     const auto device = render::create_software_device();
@@ -86,7 +75,6 @@ int main() {
         value(device->create_texture({.width = kWidth, .height = kHeight, .render_target = true}));
     const render::TextureId generated =
         value(device->create_texture({.width = kWidth, .height = kHeight, .render_target = true}));
-    // The card, 6 pixels wide, in front of the post, 2 pixels wide (16 pixels a unit).
     const render::MeshId card = value(device->create_mesh(rectangle(0.375F, 0.5F, 0.1F), {}));
     const render::MeshId post = value(device->create_mesh(rectangle(0.125F, 0.75F, 0.0F), {}));
     const render::Material3D white{.albedo = {1.0F, 1.0F, 1.0F, 1.0F}, .unshaded = true};
@@ -94,7 +82,6 @@ int main() {
 
     std::optional<float> before;
     for (int frame = 0; frame < 6; ++frame) {
-        // It moves 6 pixels right a frame.
         const float x = -1.125F + (0.375F * static_cast<float>(frame));
         render::Scene3D scene;
         scene.method = render::RenderMethod::ForwardPlus;
@@ -116,7 +103,6 @@ int main() {
         if (frame > 0) {
             std::printf("generated  %s\n", row(value(device->read_texture(generated))).c_str());
         } else {
-            // A first frame has none before it, so the generated frame is the frame itself.
             const bool same = value(device->read_texture(generated)).pixels ==
                               value(device->read_texture(target)).pixels;
             std::printf("first frame generated as drawn: %s\n", same ? "yes" : "no");

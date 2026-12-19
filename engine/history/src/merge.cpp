@@ -142,9 +142,6 @@ std::vector<Change> side_changes(const std::vector<Line>& base, const std::vecto
     return changes;
 }
 
-// Whether a change and a region of base lines [start, end) touch the same lines, so they merge
-// as one: two insertions at one place do, an insertion inside a range does, and an insertion at
-// either edge of a range doesn't, any more than ranges that only meet.
 bool overlaps(const Change& change, std::size_t start, std::size_t end) {
     const bool change_inserts = change.base_start == change.base_end;
     const bool region_inserts = start == end;
@@ -237,7 +234,6 @@ MergeResult text_merge(std::string_view base, std::string_view mine, std::string
         } else if (lines_equal(tl, theirs_cursor, theirs_end, bl, cluster.base_start,
                                cluster.base_end) ||
                    lines_equal(ml, mine_cursor, mine_end, tl, theirs_cursor, theirs_end)) {
-            // Theirs left the region as it was, or both sides made the same change.
             append_lines(out, ml, mine_cursor, mine_end);
         } else {
             MergeConflict conflict;
@@ -258,7 +254,7 @@ MergeResult text_merge(std::string_view base, std::string_view mine, std::string
     return result;
 }
 
-} // namespace
+}
 
 MergeResult merge_files(std::string_view path, const std::optional<std::string>& base,
                         const std::optional<std::string>& mine,
@@ -312,8 +308,6 @@ MergeResult merge_files(std::string_view path, const std::optional<std::string>&
         }
     }
 
-    // A file one side removed and the other changed, or both made differently, is a conflict
-    // of the whole file; lines merge only where all three versions exist.
     if (base && mine && theirs && is_diffable_text(*base) && is_diffable_text(*mine) &&
         is_diffable_text(*theirs)) {
         return text_merge(*base, *mine, *theirs);
@@ -321,4 +315,4 @@ MergeResult merge_files(std::string_view path, const std::optional<std::string>&
     return whole_conflict(base, mine, theirs);
 }
 
-} // namespace slash::history
+}

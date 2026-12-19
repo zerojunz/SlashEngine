@@ -21,7 +21,6 @@ Matrix matrix_of(const Dav1dSequenceHeader& header) {
     case DAV1D_MC_BT2020_CL:
         return Matrix::Bt2020;
     default:
-        // BT.709, and what a video leaves unspecified.
         return Matrix::Bt709;
     }
 }
@@ -31,7 +30,7 @@ Error dav1d_error(std::string_view what, int code) {
                       std::string(what) + " (dav1d error " + std::to_string(-code) + ")");
 }
 
-} // namespace
+}
 
 struct Decoder::State {
     Dav1dContext* context = nullptr;
@@ -53,8 +52,6 @@ struct Decoder::State {
         }
         Dav1dSettings settings;
         dav1d_default_settings(&settings);
-        // One thread and no frames in flight: the caller's thread decodes each frame as it
-        // asks, and runs repeat.
         settings.n_threads = 1;
         settings.max_frame_delay = 1;
         if (const int opened = dav1d_open(&context, &settings); opened < 0) {
@@ -65,8 +62,6 @@ struct Decoder::State {
         return {};
     }
 
-    // Sends one temporal unit and takes the picture it shows; a decoder starting over gets the
-    // file's sequence header first, which Matroska keeps in the track rather than the frames.
     Result<void> send(const VideoFile& file, std::size_t index, bool starting,
                       Dav1dPicture& picture) const {
         const VideoFile::Frame& frame = file.frames[index];
@@ -84,7 +79,6 @@ struct Decoder::State {
         while (data.sz > 0) {
             const int sent = dav1d_send_data(context, &data);
             if (sent == DAV1D_ERR(EAGAIN)) {
-                // A picture waits: take it, then send the rest.
                 if (have) {
                     dav1d_picture_unref(&picture);
                 }
@@ -126,7 +120,6 @@ Result<void> Decoder::decode(const VideoFile& video, std::size_t index, render::
                               std::to_string(index + 1));
     }
     State& state = *state_;
-    // Go on from the frame before, or start again at the key frame at or before index.
     std::size_t start = index;
     while (start > 0 && !video.frames[start].key) {
         --start;
@@ -172,4 +165,4 @@ Result<void> Decoder::decode(const VideoFile& video, std::size_t index, render::
     return {};
 }
 
-} // namespace slash::video
+}

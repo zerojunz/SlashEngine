@@ -17,8 +17,6 @@
 namespace slash::debug {
 namespace {
 
-// The panel: stats, counts and what is under the mouse, over a row of buttons, in the top left
-// corner. Its controls take no focus, so keys stay with the game.
 constexpr std::string_view kPanel = R"({
   "format": 1,
   "entities": {
@@ -47,13 +45,10 @@ constexpr std::string_view kPanel = R"({
 })";
 
 constexpr std::array<std::string_view, 3> kLabels = {"stats", "counts", "hover"};
-// Fingers take the bits above the mouse buttons'.
 constexpr unsigned kFingerBit = 16;
 constexpr std::uint32_t kMouseBits = (1U << kFingerBit) - 1U;
-// Entities named under the mouse, at most.
 constexpr std::size_t kMaxHovered = 8;
 
-// A number rounded to no decimals or one.
 std::string fixed(double value, int decimals) {
     if (decimals == 0) {
         return std::to_string(std::llround(value));
@@ -71,12 +66,11 @@ std::string name_of(const world::World& world, entt::entity entity) {
     return id.empty() ? "entity " + std::to_string(entt::to_integral(entity)) : std::string(id);
 }
 
-} // namespace
+}
 
 Overlay::Overlay(asset::Assets& assets) : world_(components_) {
     world::register_builtin_components(components_);
     input::install(world_);
-    // The panel's text is ASCII, in the engine's own font.
     ui::Settings settings;
     settings.allow_system_fallback = false;
     ui::install(world_, assets, settings);
@@ -114,7 +108,6 @@ bool Overlay::handle(const input::Event& event) {
         return true;
     }
     const bool taken = visible_ && take(event);
-    // Where the mouse is over the game, for the hover line.
     if (!taken && (event.type == EventType::MouseButton || event.type == EventType::MouseMotion)) {
         mouse_ = event.position;
         has_mouse_ = true;
@@ -124,7 +117,6 @@ bool Overlay::handle(const input::Event& event) {
 
 bool Overlay::take(const input::Event& event) {
     using input::EventType;
-    // A press on the panel is its own, and so are its release and the drags between.
     const auto press = [&](std::uint32_t bit) {
         bool taken = false;
         if (event.pressed) {
@@ -143,7 +135,6 @@ bool Overlay::take(const input::Event& event) {
     case EventType::MouseButton:
         return press(1U << static_cast<unsigned>(event.button));
     case EventType::MouseMotion:
-        // The panel's buttons see the mouse leave them too.
         input::push(world_, event);
         return on_panel(event.position) || (pressing_ & kMouseBits) != 0;
     case EventType::ScreenTouch:
@@ -177,7 +168,6 @@ void Overlay::update(command::Session& session, const FrameStats& frames,
     sync_buttons(session.playing());
     world_.step(frames.tick_seconds);
 
-    // The buttons run the commands an agent would.
     const auto run = [&](std::string_view name, const json::Value& params) {
         const command::Reply reply = session.call(name, params);
         if (!reply.ok) {
@@ -219,7 +209,6 @@ void Overlay::update(command::Session& session, const FrameStats& frames,
     }
     ecs.get<world::Label>(world_.find("counts")).text = std::move(counts);
 
-    // What is under the mouse: its position, and the bodies and areas whose shapes hold it.
     const entt::entity hover = world_.find("hover");
     ecs.get<world::Widget>(hover).visible = has_mouse_;
     if (has_mouse_) {
@@ -235,7 +224,6 @@ void Overlay::update(command::Session& session, const FrameStats& frames,
         ecs.get<world::Label>(hover).text = std::move(text);
     }
 
-    // Where the panel is now, for the next events.
     const ui::Layout placed = ui::layout(world_, *ui::fonts(world_), viewport);
     if (const ui::Placed* panel = placed.find(world_.find("panel")); panel != nullptr) {
         panel_position_ = panel->transform.apply({0.0F, 0.0F});
@@ -289,4 +277,4 @@ void register_commands(command::Registry& registry, Overlay& overlay) {
     });
 }
 
-} // namespace slash::debug
+}

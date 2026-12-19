@@ -1,5 +1,3 @@
-// Creature recipes: their files, their measures and skeleton, which 3D builds and 2D cut-outs
-// share, and the 2D cut-out, which the character_2d system keeps.
 #include "slash/world/creature.hpp"
 
 #include "creature_cutout.hpp"
@@ -194,7 +192,6 @@ Result<json::Value> resolve(const json::Value& doc, const FileReader& read_file,
         [](const json::Value& file) { return json::validate(file, creature_schema()); });
 }
 
-// The plan a recipe's JSON says, or its kind's; "" when neither is in it.
 std::string plan_of(const json::Value& doc) {
     if (const json::Value* body = section(doc, "body"); body != nullptr) {
         if (const json::Value* plan = body->find("plan"); plan != nullptr) {
@@ -203,7 +200,6 @@ std::string plan_of(const json::Value& doc) {
     }
     const json::Value* kind = doc.find("kind");
     if (kind == nullptr) {
-        // A grazer's, unless what it extends says otherwise.
         return doc.find("extends") == nullptr ? "quadruped" : std::string();
     }
     const std::string& name = kind->as_string();
@@ -218,7 +214,6 @@ Vec2 flat(Vec3 p) {
     return {p.z, p.y};
 }
 
-// A rounded bar from a to b, radius wide, as a polygon.
 std::vector<Vec2> bar(Vec2 a, Vec2 b, real_t radius) {
     const float angle = slash::atan2(static_cast<float>(b.y - a.y), static_cast<float>(b.x - a.x));
     std::vector<Vec2> out;
@@ -236,7 +231,6 @@ std::vector<Vec2> bar(Vec2 a, Vec2 b, real_t radius) {
     return out;
 }
 
-// An ellipse about center, turned by angle.
 std::vector<Vec2> ellipse(Vec2 center, real_t rx, real_t ry, float angle = 0.0F, int sides = 16) {
     const auto [tc, ts] = slash::cos_sin(angle);
     std::vector<Vec2> out;
@@ -265,8 +259,6 @@ struct ShapeSink {
     }
 };
 
-// Where the pattern's marks go on a body seen from the side, as shares of its half length and
-// depth from its middle.
 constexpr std::array<std::array<float, 3>, 6> kSpots{{{-0.55F, 0.35F, 0.16F},
                                                       {-0.2F, 0.55F, 0.13F},
                                                       {0.15F, 0.3F, 0.15F},
@@ -274,7 +266,6 @@ constexpr std::array<std::array<float, 3>, 6> kSpots{{{-0.55F, 0.35F, 0.16F},
                                                       {-0.35F, -0.05F, 0.12F},
                                                       {0.3F, 0.0F, 0.11F}}};
 
-// The marks of a pattern on a body ellipse about center, half by depth.
 void add_pattern(ShapeSink& sink, std::string_view bone, const CreatureRecipe& recipe, Vec2 center,
                  real_t half, real_t depth) {
     const std::string& pattern = recipe.look.pattern;
@@ -315,14 +306,11 @@ std::size_t bone_at(const std::vector<CreatureBone>& bones, std::string_view nam
     return 0;
 }
 
-// A recipe and the text of each file it was made from (the recipe, then what it extends), so
-// it is parsed again only when one of them changes.
 struct CacheEntry {
     std::vector<std::pair<std::string, std::string>> files;
     std::shared_ptr<const CreatureRecipe> recipe;
 };
 
-// A recipe with an instance's motion over it: the recipe it was made from and the patch's text.
 struct TunedEntry {
     std::shared_ptr<const CreatureRecipe> base;
     std::string patch;
@@ -332,11 +320,10 @@ struct TunedEntry {
 struct CreatureCache {
     std::mutex mutex;
     std::map<std::string, CacheEntry, std::less<>> recipes;
-    std::vector<TunedEntry> tuned; // the newest last, at most kMaxTuned
+    std::vector<TunedEntry> tuned;
 };
 using CreatureCacheHolder = std::shared_ptr<CreatureCache>;
 
-// What each Creature2D's parts were last built from, so they change only when it does.
 struct CreatureCutouts {
     std::map<entt::entity, std::string> built;
     std::map<entt::entity, std::string> warned;
@@ -363,7 +350,6 @@ void run_creature(World& world, entt::entity entity, CreatureCutouts& state) {
     if (!ecs.all_of<Transform2D>(entity)) {
         ecs.emplace<Transform2D>(entity);
     }
-    // It faces right; flip_h mirrors the whole cut-out, so turning needs no rebuilding.
     auto& root = ecs.get<Transform2D>(entity);
     const real_t sx = std::abs(root.scale.x) > 0.0F ? std::abs(root.scale.x) : 1.0F;
     if (const real_t want = creature.flip_h ? -sx : sx; root.scale.x != want) {
@@ -401,7 +387,6 @@ void run_creature(World& world, entt::entity entity, CreatureCutouts& state) {
             continue;
         }
         if (part == entt::null) {
-            // An owner an instanced scene brought has parts that are the instance's too.
             auto created =
                 owner.find('/') != std::string::npos ? world.create_part(id) : world.create(id);
             if (!created) {
@@ -412,7 +397,6 @@ void run_creature(World& world, entt::entity entity, CreatureCutouts& state) {
             part = created.value();
             ecs.get<Transform2D>(parent).children.push_back(part);
         }
-        // Its place is the recipe's; the fauna system only turns it.
         Transform2D transform =
             ecs.all_of<Transform2D>(part) ? ecs.get<const Transform2D>(part) : Transform2D{};
         transform.position = pixels(bone.position);
@@ -438,7 +422,7 @@ void run_creature(World& world, entt::entity entity, CreatureCutouts& state) {
     }
 }
 
-} // namespace
+}
 
 bool is_creature_path(std::string_view path) {
     return path.ends_with(kCreatureSuffix);
@@ -531,8 +515,6 @@ Result<CreatureRecipe> parse_creature(const json::Value& source, const FileReade
         return resolved.error();
     }
     const json::Value& doc = resolved.value();
-    // A file and what it extends are checked together, so a plan from one and parts from the
-    // other still have to fit.
     if (const auto errors = validate_creature(doc); !errors.empty()) {
         return make_error(ErrorCode::InvalidArgument,
                           (errors.front().path.empty() ? "" : errors.front().path + ": ") +
@@ -684,7 +666,6 @@ CreatureMeasures creature_measures(const CreatureRecipe& recipe) {
         m.wing = recipe.parts.wings * 0.5F;
         return m;
     }
-    // A quadruped's legs meet its body a little above its belly.
     const real_t leg_share = std::clamp<real_t>(0.55F * b.legs, 0.25F, 0.8F);
     m.body_depth = (b.height * (1.0F - leg_share)) * 0.5F;
     m.back = b.height - m.body_depth;
@@ -776,7 +757,6 @@ std::vector<CreatureBone> creature_skeleton(const CreatureRecipe& recipe) {
 
 namespace {
 
-// The built-in animations, as creature_animations made them before motion blocks.
 std::vector<CreatureAnimation> builtin_animations(const CreatureRecipe& recipe) {
     const CreatureMeasures m = creature_measures(recipe);
     const double stride = std::max<double>(m.leg * 1.6, m.length * 0.4);
@@ -817,7 +797,6 @@ float number_or(const json::Value& doc, std::string_view key, float fallback) {
     return value != nullptr ? static_cast<float>(value->as_double()) : fallback;
 }
 
-// A built-in animation's turns at a point through its cycle, from 0 to 1.
 std::vector<CreatureTurn> builtin_pose(const CreatureRecipe& recipe, std::string_view name,
                                        double at) {
     const auto wave = [at](double shift, double cycles = 1.0) {
@@ -839,7 +818,6 @@ std::vector<CreatureTurn> builtin_pose(const CreatureRecipe& recipe, std::string
     const Vec3 roll{0.0F, 0.0F, 1.0F};
     const std::string& plan = recipe.body.plan;
     const bool moving = name == "walk" || name == "run";
-    // Wings are spread at rest, as they fly; on the ground they fold back along the body.
     if (name != "fly") {
         turn("wing_near", yaw, 1.4F);
         turn("wing_far", yaw, -1.4F);
@@ -873,7 +851,6 @@ std::vector<CreatureTurn> builtin_pose(const CreatureRecipe& recipe, std::string
     if (moving) {
         const bool run = name == "run";
         if (plan == "insect") {
-            // A tripod gait: front and back near with the middle far, then the others.
             const float swing = run ? 0.55F : 0.4F;
             for (const char* leg : {"leg_front_near", "leg_middle_far", "leg_back_near"}) {
                 turn(leg, pitch, swing * wave(0.0));
@@ -891,8 +868,6 @@ std::vector<CreatureTurn> builtin_pose(const CreatureRecipe& recipe, std::string
             turn("tail", pitch, 0.06F * wave(0.25, 2.0));
             return out;
         }
-        // A walk sets each foot down a quarter cycle after the last; a gallop moves the front
-        // legs together and the back legs together, half a cycle apart.
         const float swing = run ? 0.7F : 0.45F;
         const std::array<std::pair<const char*, double>, 4> walk{{{"leg_back_near", 0.0},
                                                                   {"leg_front_near", 0.25},
@@ -921,7 +896,6 @@ std::vector<CreatureTurn> builtin_pose(const CreatureRecipe& recipe, std::string
         return out;
     }
     if (name == "attack") {
-        // Draws back, strikes and comes back.
         float strike = 0.85F * static_cast<float>(1.0 - ((at - 0.5) / 0.5));
         if (at < 0.3) {
             strike = -0.45F * static_cast<float>(at / 0.3);
@@ -941,7 +915,6 @@ std::vector<CreatureTurn> builtin_pose(const CreatureRecipe& recipe, std::string
         }
         return out;
     }
-    // Idle: breathing, a tail that sways and wings that twitch.
     turn("tail", yaw, (plan == "quadruped" ? 0.25F : 0.08F) * wave(0.0));
     turn("neck", pitch, 0.04F * wave(0.3));
     if (plan == "insect") {
@@ -951,7 +924,7 @@ std::vector<CreatureTurn> builtin_pose(const CreatureRecipe& recipe, std::string
     return out;
 }
 
-} // namespace
+}
 
 std::vector<std::string> creature_builtin_animations(const CreatureRecipe& recipe) {
     std::vector<std::string> out;
@@ -1125,7 +1098,6 @@ std::vector<CreatureTurn> creature_pose(const CreatureRecipe& recipe, std::strin
     const auto found = std::ranges::find_if(
         animations, [&](const CreatureAnimation& a) { return a.name == animation; });
     const CreatureAnimation& playing = found != animations.end() ? *found : animations.front();
-    // How far through the animation it is, from 0 to 1.
     double at = time / playing.length;
     at = playing.loop ? at - std::floor(at) : std::clamp(at, 0.0, 1.0);
     const auto tuned = recipe.motion.find(playing.name);
@@ -1140,7 +1112,6 @@ std::vector<CreatureTurn> creature_pose(const CreatureRecipe& recipe, std::strin
         return playing.loop ? moved - std::floor(moved) : std::clamp(moved, 0.0, 1.0);
     };
     std::vector<CreatureTurn> out;
-    // Bones moved in time take their turns from later in the cycle.
     const std::vector<CreatureTurn> now = builtin_pose(recipe, base, at);
     std::map<float, std::vector<CreatureTurn>> later;
     for (const auto& [bone, change] : motion.bones) {
@@ -1224,7 +1195,6 @@ std::vector<CutoutBone> creature_cutout(const CreatureRecipe& recipe) {
     const Vec4 coat = look.coat;
     const Vec4 far_coat = darker(coat, 0.75F);
     const Vec4 marks = look.markings;
-    // The body, about its own middle.
     if (plan == "insect") {
         sink.add("body", ellipse({}, m.body_half * 1.1F, m.body_depth), coat);
         const real_t abdomen = m.tail * 0.55F;
@@ -1283,7 +1253,6 @@ std::vector<CutoutBone> creature_cutout(const CreatureRecipe& recipe) {
                  look.belly);
         add_pattern(sink, "body", recipe, {0.0F, m.body_depth * 0.1F}, m.body_half * 0.85F,
                     m.body_depth * 0.6F);
-        // The dorsal and side fins.
         sink.add("body",
                  {{m.body_half * 0.2F, m.body_depth * 0.9F},
                   {-m.body_half * 0.45F, m.body_depth * 1.45F},
@@ -1343,14 +1312,12 @@ std::vector<CutoutBone> creature_cutout(const CreatureRecipe& recipe) {
         }
         for (const char* wing : {"wing_far", "wing_near"}) {
             const bool far = std::string_view(wing) == "wing_far";
-            // Folded along the body; the fauna system raises and lowers it to fly.
             sink.add(wing,
                      ellipse({-m.wing * 0.3F, 0.0F}, m.wing * 0.34F, m.body_depth * 0.55F, 0.12F),
                      far ? darker(marks, 0.8F) : darker(coat, 0.8F));
         }
         return bones;
     }
-    // A quadruped.
     const Vec3 neck = skeleton[bone_at(skeleton, "neck")].head;
     const Vec3 head = skeleton[bone_at(skeleton, "head")].head;
     sink.add("neck", bar({}, flat(head - neck), hr * 0.62F), coat);
@@ -1439,8 +1406,6 @@ Result<std::shared_ptr<const CreatureRecipe>> load_creature(const World& world,
         return std::shared_ptr<const CreatureRecipe>(
             std::make_shared<const CreatureRecipe>(std::move(recipe).value()));
     }
-    // The model type loads .creature.json files as models (slash/scene3d/creature.hpp), so the
-    // recipe is read as a watched file, and parsed again only when a file of it changed.
     const auto* holder = world.ecs().ctx().find<CreatureCacheHolder>();
     CreatureCache* cache = holder != nullptr ? holder->get() : nullptr;
     std::unique_lock<std::mutex> lock;
@@ -1505,8 +1470,6 @@ load_creature(const World& world, std::string_view path, const json::Value& moti
     if (!tuned) {
         return make_error(ErrorCode::InvalidArgument, "/motion" + tuned.error().message);
     }
-    // A 3D creature's animations are its recipe's model's, so an instance tunes them and adds
-    // none.
     for (const auto& [name, each] : tuned.value().motion) {
         if (!each.from.empty() && !base.value()->motion.contains(name)) {
             return make_error(ErrorCode::InvalidArgument,
@@ -1554,7 +1517,6 @@ void keep_creature_cutouts(World& world) {
         return;
     }
     CreatureCutouts& state = **held;
-    // Storage order, so parts are made in the same order every run.
     std::vector<entt::entity> creatures;
     for (const entt::entity entity : world.ecs().view<const Creature2D>()) {
         creatures.push_back(entity);
@@ -1569,6 +1531,6 @@ void keep_creature_cutouts(World& world) {
     std::erase_if(state.warned, [&](const auto& e) { return !world.valid(e.first); });
 }
 
-} // namespace detail
+}
 
-} // namespace slash::world
+}

@@ -26,32 +26,20 @@ using world::Collider2D;
 using world::PolygonCollider2D;
 using world::Transform2D;
 
-// The epsilon for approximate comparisons.
 constexpr float kEpsilon = 0.00001F;
-// This is added to floor_max_angle and wall_min_slide_angle, so a surface right at the limit
-// counts.
 constexpr float kFloorAngleThreshold = 0.01F;
-// How rounded a polygon character's corners are as it moves, in pixels: enough for its sweeps to
-// stop it just touching what it hits, too little to see.
 constexpr float kSkin = 1.0F;
-// How far from a one-way shape's up side a surface may face and still hold a character: 45 degrees.
 constexpr float kOneWayCos = 0.7071F;
-// How much a motion must go into a surface it touches for that surface to stop it.
 constexpr float kOppose = 0.001F;
 
 bool zero_approx(b2Vec2 v) {
     return std::abs(v.x) < kEpsilon && std::abs(v.y) < kEpsilon;
 }
 
-// v without its part along the unit vector n.
 b2Vec2 slide(b2Vec2 v, b2Vec2 n) {
     return b2MulSub(v, b2Dot(v, n), n);
 }
 
-// The character's shape as it moves, around its position and turned as it is: a rounded polygon
-// (with two points, a capsule) or a circle. It is a linear slop larger than the body's shape,
-// because Box2D leaves what it moves a slop deep in what it stops against: that way the body's
-// own shape just touches.
 struct MoverShape {
     b2Polygon polygon{};
     b2Circle circle{};
@@ -70,7 +58,6 @@ MoverShape circle_mover(b2Vec2 center, float radius) {
     return mover;
 }
 
-// A capsule as a two-point polygon, as Box2D's own collision code makes one.
 MoverShape capsule_mover(b2Vec2 a, b2Vec2 b, float radius) {
     if (b2Distance(a, b) <= kLinearSlop) {
         return circle_mover(b2Lerp(a, b, 0.5F), radius);
@@ -88,8 +75,6 @@ MoverShape capsule_mover(b2Vec2 a, b2Vec2 b, float radius) {
     return mover;
 }
 
-// A convex polygon as the same outline with corners rounded by the skin: its corners move in by
-// the skin, then a radius of the skin goes round them.
 std::optional<MoverShape> polygon_mover(std::span<const b2Vec2> points) {
     if (points.size() < 3 || points.size() > B2_MAX_POLYGON_VERTICES) {
         return std::nullopt;
@@ -102,7 +87,6 @@ std::optional<MoverShape> polygon_mover(std::span<const b2Vec2> points) {
     const auto normal = [&](std::size_t i) {
         return b2Normalize(b2CrossVS(b2Sub(hull.points[(i + 1) % count], hull.points[i]), 1.0F));
     };
-    // A small polygon gets a smaller skin, though no thinner than Box2D's linear slop.
     static constexpr std::array kSkins{kSkin, kSkin * 0.5F};
     static_assert(kSkin * 0.5F >= kLinearSlop);
     for (const float skin : kSkins) {
@@ -115,7 +99,6 @@ std::optional<MoverShape> polygon_mover(std::span<const b2Vec2> points) {
             fits = bend > 0.1F;
             inset[i] = b2MulSub(hull.points[i], skin / std::max(bend, 0.1F), b2Add(before, after));
         }
-        // Every new corner must be at least the skin inside every edge.
         for (std::size_t i = 0; i < count && fits; ++i) {
             for (std::size_t edge = 0; edge < count && fits; ++edge) {
                 fits = b2Dot(normal(edge), b2Sub(inset[i], hull.points[edge])) <= -0.99F * skin;
@@ -133,8 +116,6 @@ std::optional<MoverShape> polygon_mover(std::span<const b2Vec2> points) {
     return mover;
 }
 
-// One source's shape to move as: its Collider2D, else the convex hull of its
-// PolygonCollider2D; none if it has neither.
 std::optional<MoverShape> mover_shape(const ShapeSource& source, const Transform2D& transform) {
     const b2Rot turn = b2MakeRot(transform.rotation);
     const std::optional<Collider2D>& shape = source.shape;
@@ -203,8 +184,6 @@ std::optional<MoverShape> mover_shape(const ShapeSource& source, const Transform
     return std::nullopt;
 }
 
-// The shape a character moves as: the first of its shapes (its own, then its children's) that
-// isn't disabled, a PolygonCollider2D as its convex hull; none if it has none.
 std::optional<MoverShape> mover_shape(const ShapeKey& key, const Transform2D& transform) {
     for (const ShapeSource& source : key.sources) {
         if (auto mover = mover_shape(source, transform)) {
@@ -214,7 +193,6 @@ std::optional<MoverShape> mover_shape(const ShapeKey& key, const Transform2D& tr
     return std::nullopt;
 }
 
-// A shape's outline for Box2D's distance and cast functions, in its body's frame.
 b2ShapeProxy proxy_of(b2ShapeId shape) {
     switch (b2Shape_GetType(shape)) {
     case b2_circleShape: {
@@ -253,30 +231,24 @@ float min_separation(const b2Manifold& manifold, int* deepest = nullptr) {
     return separation;
 }
 
-// Whether a one-way shape holds a character touching it along normal (from the shape) at a depth:
-// the character comes from within 45 degrees of its up side and is no deeper than the shape's
-// margin or its own, whichever is more.
 bool one_way_holds(b2ShapeId shape, const ShapeInfo& info, b2Vec2 normal, float depth,
                    float margin) {
     const b2Vec2 up = b2RotateVector(b2Body_GetRotation(b2Shape_GetBody(shape)), info.one_way_up);
     return b2Dot(normal, up) >= kOneWayCos && depth <= std::max(info.one_way_margin, margin);
 }
 
-// What one move found.
 struct MotionResult {
     bool collided = false;
-    b2Vec2 travel = b2Vec2_zero;    // how far it moved, recovery included
-    b2Vec2 remainder = b2Vec2_zero; // the part of the motion left
-    b2Vec2 normal = b2Vec2_zero;    // the surface's, toward the character
+    b2Vec2 travel = b2Vec2_zero;
+    b2Vec2 remainder = b2Vec2_zero;
+    b2Vec2 normal = b2Vec2_zero;
     entt::entity collider = entt::null;
     b2BodyId collider_body = b2_nullBodyId;
-    b2Vec2 collider_velocity = b2Vec2_zero; // where they touch
+    b2Vec2 collider_velocity = b2Vec2_zero;
     std::uint32_t collider_layer = 0;
     bool collider_is_character = false;
 };
 
-// A surface the character touches: plane.normal points from the shape to the character, and
-// plane.offset is how deep the grown shape is in it.
 struct Contact {
     b2Plane plane{};
     b2ShapeId shape = b2_nullShapeId;
@@ -296,7 +268,6 @@ struct CandidateQuery {
     std::vector<b2ShapeId>* found = nullptr;
 };
 
-// Shapes that may stop a character: not its own, not areas.
 bool collect_candidate(b2ShapeId shape, void* context) {
     const auto& query = *static_cast<CandidateQuery*>(context);
     const ShapeInfo* info = info_of(shape);
@@ -307,8 +278,6 @@ bool collect_candidate(b2ShapeId shape, void* context) {
     return true;
 }
 
-// Moves a character's shape through a Box2D world. What is within the margin counts as touching,
-// though never less than Box2D's linear slop: its shape casts stop that close.
 class Mover {
 public:
     Mover(b2WorldId world, entt::entity self, const MoverShape& shape, std::uint32_t mask,
@@ -316,9 +285,6 @@ public:
         : position(start), world_(world), self_(self), shape_(shape),
           filter_{.categoryBits = kQueryBit, .maskBits = mask}, margin_(margin) {}
 
-    // Moves by motion, or stops at what it hits: first out of what it overlaps, then a surface
-    // it touches and moves into stops it at once, else it sweeps along motion. With test_only it
-    // stays where it was. exclude is an entity to pass through.
     MotionResult move(b2Vec2 motion, bool test_only, entt::entity exclude = entt::null) {
         const b2Vec2 start = position;
         std::vector<Contact> contacts = touching(exclude);
@@ -363,7 +329,6 @@ public:
                 result = collided(hit->shape, hit->normal, hit->point);
                 result.remainder = b2MulSV(1.0F - fraction, motion);
             } else {
-                // Resting against something counts too; what it moves away from doesn't.
                 contacts = touching(exclude);
                 const Contact* rest = nullptr;
                 for (const Contact& contact : contacts) {
@@ -409,7 +374,6 @@ private:
         return found;
     }
 
-    // The contact manifold between a shape and the character, its normal from the shape.
     [[nodiscard]] b2Manifold manifold(b2ShapeId shape) const {
         const b2Transform obstacle = b2Body_GetTransform(b2Shape_GetBody(shape));
         const b2Transform mover{.p = position, .q = b2Rot_identity};
@@ -447,8 +411,6 @@ private:
         }
     }
 
-    // What the character touches or overlaps now: the grown shape overlaps it, or the body's
-    // own shape is within the margin of it.
     [[nodiscard]] std::vector<Contact> touching(entt::entity exclude) const {
         std::vector<Contact> contacts;
         const float within = std::max(0.0F, margin_ - kLinearSlop);
@@ -471,8 +433,6 @@ private:
         return contacts;
     }
 
-    // The first thing a sweep along motion hits. What the character already overlaps is not hit:
-    // recovery pushes it out.
     [[nodiscard]] std::optional<Hit> cast(b2Vec2 motion, entt::entity exclude) const {
         if (zero_approx(motion)) {
             return std::nullopt;
@@ -483,7 +443,6 @@ private:
         for (const b2ShapeId shape : candidates(motion, exclude)) {
             const ShapeInfo& info = *info_of(shape);
             if (info.one_way) {
-                // A one-way shape the character is already in doesn't stop it.
                 const float separation = min_separation(manifold(shape));
                 if (separation < FLT_MAX &&
                     -(separation + kLinearSlop) > std::max(info.one_way_margin, margin_)) {
@@ -536,7 +495,6 @@ private:
     float margin_;
 };
 
-// One move_and_slide.
 class Slide {
 public:
     Slide(Mover& mover, const CharacterMover2D& character, float seconds)
@@ -549,7 +507,6 @@ public:
     void run(const Body& body) {
         b2Vec2 platform_velocity = to_b2(character_.platform_velocity);
         if ((character_.on_floor || character_.on_wall) && body.platform != entt::null) {
-            // Only platforms in the layers it rides take it along.
             const std::uint32_t layers = character_.on_floor ? character_.platform_floor_layers
                                                              : character_.platform_wall_layers;
             if ((layers & body.platform_layer) != 0U && b2Body_IsValid(body.platform_body)) {
@@ -600,7 +557,6 @@ public:
                 body.touching.push_back(result.collider);
             }
         }
-        // The floor it snapped to counts too.
         if (floor_ && platform_ != entt::null) {
             body.touching.push_back(platform_);
         }
@@ -617,7 +573,6 @@ private:
         platform_layer_ = result.collider_layer;
     }
 
-    // Whether the surface is a floor, a wall or a ceiling.
     void set_direction(const MotionResult& result) {
         if (grounded_ && b2Dot(result.normal, up_) >= floor_cos_) {
             floor_ = true;
@@ -628,7 +583,6 @@ private:
         } else {
             wall_ = true;
             wall_normal_ = result.normal;
-            // A character it bumps into is no platform.
             if (!result.collider_is_character) {
                 set_platform(result);
             }
@@ -652,9 +606,7 @@ private:
         const b2Vec2 prev_floor_normal = floor_normal_;
         reset_platform();
 
-        // No sliding on the first try, so standing on a slope stays put.
         bool sliding_enabled = !character_.floor_stop_on_slope;
-        // Constant speed applies only the first time sliding is on.
         bool can_apply_constant_speed = sliding_enabled;
         bool apply_ceiling_velocity = false;
         bool first_slide = true;
@@ -669,7 +621,6 @@ private:
                 results_.push_back(result);
                 set_direction(result);
 
-                // A ceiling platform moving down pushes the character down with it.
                 if (ceiling_ && result.collider_velocity != b2Vec2_zero &&
                     b2Dot(result.collider_velocity, up_) < 0.0F) {
                     if (!character_.slide_on_ceiling || b2Dot(motion, up_) < 0.0F ||
@@ -685,7 +636,6 @@ private:
                     }
                 }
 
-                // Falling straight onto a floor with stop on slope: stop there.
                 if (floor_ && character_.floor_stop_on_slope &&
                     b2Length(b2Add(b2Normalize(velocity_), up_)) < 0.01F) {
                     if (b2Length(result.travel) <= margin_ + kEpsilon) {
@@ -703,9 +653,7 @@ private:
 
                 if (character_.floor_block_on_wall && wall_ &&
                     b2Dot(motion_slide_up, result.normal) <= 0.0F) {
-                    // Walking into a wall too steep to climb.
                     if (was_on_floor && !floor_ && !vel_dir_facing_up) {
-                        // A large move may stop short of the wall, so only a small one undoes.
                         if (b2Length(result.travel) <= margin_ + kEpsilon) {
                             mover_.position = b2Sub(mover_.position, result.travel);
                         }
@@ -715,7 +663,6 @@ private:
                         break;
                     }
                     if (!floor_) {
-                        // Off the floor, it may only slide along the wall up or down.
                         motion = slide(b2MulSV(b2Dot(up_, result.remainder), up_), result.normal);
                     } else {
                         motion = result.remainder;
@@ -723,7 +670,6 @@ private:
                 } else if (character_.floor_constant_speed && floor_only() &&
                            can_apply_constant_speed && was_on_floor &&
                            b2Dot(motion, result.normal) < 0.0F) {
-                    // Up a slope at the speed it walks on the flat.
                     can_apply_constant_speed = false;
                     const b2Vec2 along = b2Normalize(slide(result.remainder, result.normal));
                     motion =
@@ -736,8 +682,6 @@ private:
                     const b2Vec2 slide_motion = slide(result.remainder, result.normal);
                     motion = b2Dot(slide_motion, velocity_) > 0.0F ? slide_motion : b2Vec2_zero;
                     if (character_.slide_on_ceiling && ceiling_) {
-                        // Slide only along the input's direction, else stop, to avoid jitter
-                        // against a wall.
                         velocity_ = vel_dir_facing_up ? slide(velocity_, result.normal)
                                                       : b2MulSV(b2Dot(up_, velocity_), up_);
                     }
@@ -751,7 +695,6 @@ private:
                 last_travel = result.travel;
             } else if (character_.floor_constant_speed && first_slide &&
                        on_floor_if_snapped(was_on_floor, vel_dir_facing_up)) {
-                // Down a slope it would leave by going straight: along the floor at its speed.
                 can_apply_constant_speed = false;
                 sliding_enabled = true;
                 mover_.position = prev_position;
@@ -770,7 +713,6 @@ private:
 
         snap_on_floor(was_on_floor, vel_dir_facing_up, false);
 
-        // Against a wall in the air, keep only the velocity along it.
         if (wall_only() && b2Dot(motion_slide_up, results_.front().normal) < 0) {
             const b2Vec2 slide_motion = slide(velocity_, results_.front().normal);
             const b2Vec2 vertical = b2MulSV(b2Dot(up_, velocity_), up_);
@@ -779,19 +721,16 @@ private:
                             : b2Add(vertical, slide(slide_motion, up_));
         }
 
-        // Gravity stops adding up on a floor.
         if (floor_ && !vel_dir_facing_up) {
             velocity_ = slide(velocity_, up_);
         }
     }
 
-    // Where a floor snap would land: none if nothing is within floor_snap_length below.
     [[nodiscard]] MotionResult snap_test() const {
         const float length = std::max(character_.floor_snap_length, margin_);
         return mover_.move(b2MulSV(-length, up_), true);
     }
 
-    // Whether a snap would land on a floor.
     [[nodiscard]] bool on_floor_if_snapped(bool was_on_floor, bool vel_dir_facing_up) const {
         if (floor_ || !was_on_floor || vel_dir_facing_up) {
             return false;
@@ -800,8 +739,6 @@ private:
         return result.collided && b2Dot(result.normal, up_) >= floor_cos_;
     }
 
-    // A character that was on a floor and isn't going up stays on it if it is within
-    // floor_snap_length; with wall_as_floor, on anything but a ceiling.
     void snap_on_floor(bool was_on_floor, bool vel_dir_facing_up, bool wall_as_floor) {
         if (floor_ || !was_on_floor || vel_dir_facing_up) {
             return;
@@ -818,7 +755,6 @@ private:
         floor_ = true;
         floor_normal_ = result.normal;
         set_platform(result);
-        // Straight down only, so getting unstuck doesn't move it sideways.
         const b2Vec2 travel = b2Length(result.travel) > margin_
                                   ? b2MulSV(b2Dot(up_, result.travel), up_)
                                   : b2Vec2_zero;
@@ -842,9 +778,8 @@ private:
                 const float head_on = b2Dot(result.normal, b2Neg(b2Normalize(velocity_)));
                 if (character_.wall_min_slide_angle != 0.0F &&
                     (min_slide_angle >= std::numbers::pi_v<float> || head_on > min_slide_cos)) {
-                    motion = b2Vec2_zero; // too head-on to slide
+                    motion = b2Vec2_zero;
                 } else if (first_slide) {
-                    // The first slide keeps the motion's length.
                     const b2Vec2 along = b2Normalize(slide(result.remainder, result.normal));
                     motion = b2MulSV(b2Length(motion) - b2Length(result.travel), along);
                 } else {
@@ -873,8 +808,6 @@ private:
     bool floor_ = false;
     bool wall_ = false;
     bool ceiling_ = false;
-    // The floor normal is the last move's until this one resets it, so the constant speed down a
-    // slope can follow it.
     b2Vec2 floor_normal_;
     b2Vec2 wall_normal_ = b2Vec2_zero;
     entt::entity platform_ = entt::null;
@@ -884,13 +817,12 @@ private:
     std::vector<MotionResult> results_;
 };
 
-} // namespace
+}
 
 void move_character(b2WorldId space, Body& body, Transform2D& transform,
                     CharacterMover2D& character, float seconds) {
     const std::optional<MoverShape> shape = mover_shape(body.shape_key, transform);
     if (!shape) {
-        // With no shape it hits nothing.
         transform.position = transform.position + (character.velocity * seconds);
         character.on_floor = false;
         character.on_wall = false;
@@ -911,4 +843,4 @@ void move_character(b2WorldId space, Body& body, Transform2D& transform,
     slide.write(transform, character, body);
 }
 
-} // namespace slash::physics2d::detail
+}

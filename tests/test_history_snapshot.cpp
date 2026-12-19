@@ -76,7 +76,6 @@ std::vector<history::SnapshotInfo> list(history::Recorder& recorder) {
     return std::move(listed).value();
 }
 
-// What is on disk in the store: snapshot manifests, objects and log lines.
 struct StoreState {
     std::size_t snapshots = 0;
     std::size_t objects = 0;
@@ -152,7 +151,7 @@ history::SnapshotInput input_named(std::string label) {
     return input;
 }
 
-} // namespace
+}
 
 TEST_CASE("a snapshot records outside edits first and reuses unchanged objects") {
     const TempDir root("history_snapshot_outside");
@@ -243,7 +242,6 @@ TEST_CASE("the manifest extends start's") {
     CHECK(png.value() == "PNGBYTES");
     CHECK(recorder->store().has_snapshot(plain.id));
 
-    // Extra keys land in the manifest and change the ID.
     history::SnapshotInput checkpoint = input;
     checkpoint.extra = json::parse(R"({"checkpoint": {"n": 1}})").value();
     const history::SnapshotResult marked = take(*recorder, "with world", checkpoint);
@@ -393,7 +391,6 @@ TEST_CASE("snapshots and dropped worlds are listed newest first and found by ID,
     CHECK(manifest.value().find("world")->find("object")->as_string() == listed[0].id);
     CHECK(manifest.value().find("world")->find("unsaved")->as_bool());
 
-    // Two IDs that share their first four digits make a prefix ambiguous.
     std::string shared;
     std::map<std::string, std::string> by_prefix;
     for (int i = 0; i < 4000 && shared.empty(); ++i) {
@@ -466,7 +463,6 @@ TEST_CASE("plan_restore adds, changes and removes files, limited by paths") {
     CHECK(history::restore_path_problem("d/b.txt").empty());
     CHECK(history::restore_path_problem("d").empty());
 
-    // A missing object fails the plan and names the file.
     const std::string hash = slash::sha256_hex("1");
     REQUIRE(std::filesystem::remove(recorder->store().dir() + "/objects/" + hash.substr(0, 2) +
                                     "/" + hash.substr(2)));
@@ -495,7 +491,7 @@ TEST_CASE("a snapshot waits for the index lock and records the outside edit it f
     });
     const bool waited =
         pending.wait_for(std::chrono::milliseconds(200)) != std::future_status::ready;
-    held.reset(); // Lets the snapshot go on, so the test ends either way.
+    held.reset();
     auto taken = pending.get();
     CHECK(waited);
     REQUIRE_MESSAGE(taken.ok(), (taken.ok() ? std::string() : taken.error().message));
@@ -559,7 +555,6 @@ TEST_CASE("a refused snapshot writes nothing") {
 #ifndef _WIN32
 namespace {
 
-// Puts a file's permissions back, so the temp folder can be removed.
 struct RestoreMode {
     std::string path;
     ~RestoreMode() {
@@ -574,7 +569,7 @@ struct RestoreMode {
     RestoreMode& operator=(RestoreMode&&) = delete;
 };
 
-} // namespace
+}
 
 TEST_CASE("an unreadable tracked file fails the snapshot") {
     const TempDir root("history_snapshot_unreadable");
@@ -759,7 +754,6 @@ TEST_CASE("plan_restore leaves out the paths the history ignores") {
     const TempDir root("history_snapshot_ignored");
     write(root.path, "a.txt", "a");
     auto recorder = open_recorder(root.path, [] { return std::int64_t{1000}; });
-    // The store's own folder is always ignored; in shared mode it sits among the project's files.
     const std::string store_dir = recorder->options().settings.dir;
     CHECK(recorder->ignored(store_dir + "/logs/m2/s9.jsonl"));
     CHECK(recorder->ignored(store_dir));
@@ -784,7 +778,6 @@ TEST_CASE("plan_restore leaves out the paths the history ignores") {
     CHECK(plan.value().files[0].path == "a.txt");
     CHECK(plan.value().files[0].after == std::optional<std::string>("a.txt"));
 
-    // Naming an ignored folder changes nothing either.
     auto limited =
         history::plan_restore(recorder->store(), value, now_hashes, {"build"}, read_now, ignored);
     REQUIRE(limited.ok());
@@ -799,7 +792,6 @@ TEST_CASE("plan_restore reads the file now for every path it plans") {
     *now = 2000;
     const history::SnapshotResult taken = take(*recorder, "base");
 
-    // The recorder tracks nothing at a.txt now (an ignored path, say), yet bytes are there.
     const std::map<std::string, std::string, std::less<>> none;
     auto plan =
         history::plan_restore(recorder->store(), taken.manifest, none, {},
@@ -829,7 +821,6 @@ TEST_CASE("a hex prefix is found in upper case; a label that looks like hex is f
     CHECK(found.found->id == taken.id);
     CHECK(history::find_snapshot(listed, "BASE").found == nullptr);
 
-    // An ID that starts with a label's letters wins; here no ID starts with "cafe0".
     *now = 3000;
     take(*recorder, "cafe0");
     const std::vector<history::SnapshotInfo> more = list(*recorder);

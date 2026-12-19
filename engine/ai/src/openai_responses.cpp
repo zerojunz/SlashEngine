@@ -1,4 +1,3 @@
-// OpenAI's Responses API, which OpenAI's newer reasoning models need for tools.
 
 #include "http_provider.hpp"
 
@@ -15,7 +14,6 @@ namespace {
 
 constexpr std::string_view kType = "openai-responses";
 
-// The output items a reply sent, kept so its reasoning goes back with it.
 const json::Value* native_output(const Message& message) {
     const json::Value* type = message.native.find("type");
     if (type == nullptr || !type->is_string() || type->as_string() != kType) {
@@ -32,8 +30,6 @@ json::Value text_part(std::string_view type, const std::string& text) {
     return part;
 }
 
-// Adds a message to the input as the API's items: the role's content, or an assistant's output
-// items as they came, or its text and function calls.
 void add_items(const Message& message, json::Array& input) {
     switch (message.role) {
     case Role::System: {
@@ -143,8 +139,6 @@ public:
             } else if (type == "function_call") {
                 ToolCall call{.id = string_at(item, "call_id"), .name = string_at(item, "name")};
                 const std::string arguments = string_at(item, "arguments");
-                // Arguments that aren't JSON stay as text, so the tool fails with a clear error
-                // the model can see and correct.
                 auto parsed = json::parse(arguments.empty() ? "{}" : arguments);
                 call.arguments = parsed ? std::move(parsed).value() : json::Value(arguments);
                 response.message.tool_calls.push_back(std::move(call));
@@ -191,8 +185,6 @@ protected:
             format["schema"] = request.output_schema;
             format["strict"] = false;
         }
-        // Nothing is kept on OpenAI's side: each reply's reasoning comes back encrypted and goes
-        // back in the next request, as the conversation is sent whole each time.
         body["store"] = false;
         body["include"] = json::Array{"reasoning.encrypted_content"};
         if (stream) {
@@ -210,7 +202,6 @@ protected:
     [[nodiscard]] std::unique_ptr<StreamState> start_stream() const override;
 };
 
-// Streamed events carry the text as it comes, then the whole response when it ends.
 class ResponsesStream final : public StreamState {
 public:
     explicit ResponsesStream(const OpenAiResponses& adapter) : adapter_(&adapter) {}
@@ -263,10 +254,10 @@ std::unique_ptr<StreamState> OpenAiResponses::start_stream() const {
     return std::make_unique<ResponsesStream>(*this);
 }
 
-} // namespace
+}
 
 std::shared_ptr<Provider> make_openai_responses(AdapterOptions options) {
     return std::make_shared<OpenAiResponses>(std::move(options));
 }
 
-} // namespace slash::ai::detail
+}

@@ -1,12 +1,3 @@
-// Buttons, focus and hover: main.scene.json is a title menu. A column holds a Play button, three
-// toggle buttons in one button_group (at most one is on), an ImageButton that mutes the sound, a
-// disabled Online button and a Quit button whose shortcut is ui_cancel (Escape). The menu system
-// below reads the buttons' UI events, as gameplay code does.
-//
-// This program writes the ImageButton's three textures, checks the menu with ui.layout, then works
-// it as an agent does over MCP or JSON-RPC: it hovers and clicks with input.inject, moves focus
-// with the arrow keys, taps with a finger, presses Escape and calls ui.press, reading the UI events
-// with events.read. Then it draws the menu into a texture.
 
 #include "slash/canvas/canvas.hpp"
 #include "slash/command/builtin.hpp"
@@ -30,7 +21,6 @@
 
 namespace game {
 
-// What the menu chose.
 struct Menu {
     std::string difficulty = "normal";
     bool sound = true;
@@ -39,7 +29,7 @@ struct Menu {
 };
 SLASH_COMPONENT(Menu, difficulty, sound, playing, quitting)
 
-} // namespace game
+}
 
 namespace {
 
@@ -50,7 +40,6 @@ namespace render = slash::render;
 namespace ui = slash::ui;
 namespace world = slash::world;
 
-// Stops with the error if a call fails, so the output never hides one.
 void check(const slash::Result<void>& result) {
     if (!result) {
         std::fprintf(stderr, "%s\n", result.error().message.c_str());
@@ -67,8 +56,6 @@ void write_png(const std::string& path, const render::Image& image) {
     std::printf("wrote %s\n", path.c_str());
 }
 
-// Games ship their own images; this example draws its three so it has no binary file: a
-// speaker, the speaker crossed out, and a ring drawn over the button while it has focus.
 void write_textures() {
     constexpr int kSize = 24;
     const auto speaker = [](int x, int y) {
@@ -104,8 +91,6 @@ void write_textures() {
     write_png("ui/ring.png", ring);
 }
 
-// Reads the menu's UI events: which difficulty is on, whether the sound is muted, and whether
-// Play or Quit was pressed. It runs after the gui system, so it sees this tick's events.
 void menu(world::World& w, double /*tick_seconds*/) {
     auto* state = w.ecs().try_get<game::Menu>(w.find("screen"));
     if (state == nullptr) {
@@ -127,7 +112,6 @@ void menu(world::World& w, double /*tick_seconds*/) {
     state->quitting = state->quitting || ui::was_pressed(w, w.find("quit"));
 }
 
-// Prints the call as an agent would make it, then the reply.
 void call(command::Session& session, std::string_view name, std::string_view params) {
     const json::Value value = json::parse(params).value();
     std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -137,7 +121,7 @@ void call(command::Session& session, std::string_view name, std::string_view par
                   .c_str());
 }
 
-} // namespace
+}
 
 int main() {
     world::ComponentRegistry components;
@@ -164,13 +148,9 @@ int main() {
          R"({"kinds": ["mouse_entered", "mouse_exited", "focus_entered", "focus_exited",)"
          R"( "button_down", "button_up", "pressed", "toggled"]})");
 
-    // Where the buttons are and how each draws: Normal is on, so it draws pressed; Online is
-    // disabled. The texture button is as big as its texture.
     call(session, "ui.layout",
          R"({"ids": ["play", "easy", "normal", "hard", "sound", "online", "quit"]})");
 
-    // Move the mouse onto Hard and click it, all before one tick. The click gives it focus
-    // (hidden until a key moves it), turns it on and Normal off.
     call(session, "input.inject", R"({"events": [
         {"type": "mouse_motion", "position": [228, 116]},
         {"type": "mouse_button", "button": "left", "position": [228, 116], "pressed": true},
@@ -179,8 +159,6 @@ int main() {
     call(session, "events.read", R"({"subscription": "events_1"})");
     call(session, "ui.layout", R"({"ids": ["normal", "hard"]})");
 
-    // The arrow keys move focus to the closest button that way, and show it: Left to Normal,
-    // Up to Play. Enter presses the button with focus.
     call(session, "input.inject", R"({"events": [
         {"type": "key", "key": "Left", "pressed": true},
         {"type": "key", "key": "Left", "pressed": false},
@@ -194,15 +172,12 @@ int main() {
     call(session, "step", "{}");
     call(session, "events.read", R"({"subscription": "events_1"})");
 
-    // A finger taps the speaker: it toggles on, which mutes the sound, and draws muted.png.
     call(session, "input.inject", R"({"events": [
         {"type": "screen_touch", "position": [72, 150], "pressed": true},
         {"type": "screen_touch", "position": [72, 150], "pressed": false}]})");
     call(session, "step", "{}");
     call(session, "events.read", R"({"subscription": "events_1"})");
 
-    // Escape is Quit's shortcut, which lights the button up for a moment. ui.press presses a
-    // button by ID, as a click would: Easy turns on and Hard off.
     call(session, "input.inject", R"({"events": [
         {"type": "key", "key": "Escape", "pressed": true},
         {"type": "key", "key": "Escape", "pressed": false}]})");
@@ -212,12 +187,10 @@ int main() {
     call(session, "ui.layout", R"({"ids": ["easy", "hard", "sound", "quit"]})");
     call(session, "entity.get", R"({"id": "screen", "components": ["Menu"]})");
 
-    // A disabled button can't be pressed, and a Label can't take focus.
     call(session, "ui.press", R"({"id": "online"})");
     call(session, "ui.focus", R"({"id": "title"})");
     call(session, "ui.focus", R"({"id": "play"})");
 
-    // Draw into a 320x240 texture: style boxes per state, the focus outline and the textures.
     const auto device =
         render::create_device_or_null({.window = nullptr, .driver = "auto", .debug = false});
     canvas::CanvasRenderer renderer(*device, session.assets());

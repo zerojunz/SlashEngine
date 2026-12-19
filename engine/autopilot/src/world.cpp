@@ -1,6 +1,3 @@
-// The played world in Autopilot's kit frame: the player, things' transforms and bounds, what the
-// player sees (view) and what changes over time (watch). After the Godot addon's lib/world.gd and
-// lib/sight.gd (Autopilot, Apache 2.0), on SlashEngine's entities and components.
 
 #include "slash/world/world.hpp"
 
@@ -46,8 +43,6 @@ bool bool_arg(const json::Value& args, std::string_view key, bool fallback) {
     const json::Value* found = args.find(key);
     return found != nullptr && found->is_bool() ? found->as_bool() : fallback;
 }
-
-// ---- The kit frame ----
 
 double r2(double x) {
     if (!std::isfinite(x)) {
@@ -97,7 +92,7 @@ world::Affine3D rotation_only(const world::Affine3D& transform) {
     return basis;
 }
 
-} // namespace
+}
 
 Vec3 from_kit_dir(const json::Value* value) {
     return {number(value, "Y"), number(value, "Z"), -number(value, "X")};
@@ -188,8 +183,6 @@ void Rect2::merge(const Rect2& other) {
     }
 }
 
-// ---- Look ----
-
 namespace {
 
 template <typename... T>
@@ -205,7 +198,7 @@ std::string lower(std::string_view text) {
     return out;
 }
 
-} // namespace
+}
 
 Look::Look(command::Session& session_)
     : session(session_), world(session_.world()), tree3(world), tree2(world) {
@@ -231,7 +224,6 @@ Look::Look(command::Session& session_)
     }
     camera3d_ = world::current_camera(world, tree3);
     camera2d_ = world::current_camera(world, tree2);
-    // The body the current camera hangs from.
     for (const entt::entity camera : {camera3d_, camera2d_}) {
         for (entt::entity e = camera; e != entt::null && player_ == entt::null; e = parent(e)) {
             if (has_any<world::CharacterMover3D, world::RigidBody3D, world::MovingBody3D,
@@ -315,7 +307,6 @@ entt::entity Look::thing_of(entt::entity entity) const {
             return e;
         }
     }
-    // An instanced scene's entities are "<instance>/<id>": the instance is the thing.
     const std::string own = id(entity);
     if (const auto slash = own.find('/'); slash != std::string::npos) {
         const entt::entity root = world.find(std::string_view(own).substr(0, slash));
@@ -414,7 +405,6 @@ std::vector<entt::entity> Look::subtree(entt::entity root) const {
 
 namespace {
 
-// A collision shape's box in its entity's space.
 Box3 shape_box(const world::Collider3D& shape) {
     Box3 box;
     if (shape.disabled) {
@@ -485,7 +475,7 @@ Rect2 shape_rect(const world::Collider2D& shape, const world::Affine2D& global) 
     return out;
 }
 
-} // namespace
+}
 
 Box3 Look::mesh_bounds(entt::entity entity) const {
     if (const auto cached = mesh_boxes_.find(entity); cached != mesh_boxes_.end()) {
@@ -621,8 +611,6 @@ Look::Body Look::body2(entt::entity entity) const {
     return body;
 }
 
-// ---- find and transforms ----
-
 json::Value find(const Look& look, const json::Value& args) {
     const json::Value* cls_value = args.find("class");
     std::string cls = cls_value != nullptr && cls_value->is_string() ? cls_value->as_string() : "";
@@ -631,7 +619,6 @@ json::Value find(const Look& look, const json::Value& args) {
         lower(name_value != nullptr && name_value->is_string() ? name_value->as_string() : "");
     const auto limit = static_cast<std::size_t>(std::max(0.0, number_arg(args, "limit", 1000)));
     const bool things = bool_arg(args, "things", false);
-    // SlashEngine has no groups; "group:<name>" finds entities with a component of that name.
     if (cls.starts_with("group:")) {
         cls = cls.substr(6);
     }
@@ -646,8 +633,6 @@ json::Value find(const Look& look, const json::Value& args) {
             continue;
         }
         if (things) {
-            // The scene's things, as Unreal's actors: roots, bodies and areas, and instances'
-            // roots, not every mesh and shape under them.
             const bool root = look.parent(e) == entt::null;
             if (!root && !look.is_body(e) && look.world.prefab_of(e) == nullptr) {
                 continue;
@@ -712,8 +697,6 @@ json::Value transforms(const Look& look, const json::Value& args) {
     return result;
 }
 
-// ---- pose and movement ----
-
 Answer pose(const Look& look) {
     const entt::entity p = look.player();
     if (p == entt::null) {
@@ -754,8 +737,6 @@ Answer pose(const Look& look) {
 
 namespace {
 
-// A number the player's own components hold under a field whose name matches, as the addon
-// reads its script's variables: [value, "Component/field"].
 std::optional<std::pair<double, std::string>> component_number(const Look& look, entt::entity p,
                                                                const std::regex& pattern) {
     for (const auto& type : look.world.components().types()) {
@@ -775,7 +756,7 @@ std::optional<std::pair<double, std::string>> component_number(const Look& look,
     return std::nullopt;
 }
 
-} // namespace
+}
 
 Answer movement(const Look& look) {
     const entt::entity p = look.player();
@@ -795,7 +776,6 @@ Answer movement(const Look& look) {
     static const std::regex kJump("^(jump_?)(velocity|speed|force|impulse|strength|power)$");
     static const std::regex kJumpHeight("^(jump_?)(height)$");
     static const std::regex kGravity("^gravity$");
-    // Skip the engine's own components: a game's player component holds the tuning.
     if (const auto speed = component_number(look, p, kSpeed)) {
         out["walk_speed"] = r2(std::abs(speed->first) * scale);
         sources["walk_speed"] = "component " + speed->second;
@@ -838,8 +818,6 @@ Answer movement(const Look& look) {
     return Answer::success(std::move(out));
 }
 
-// ---- view ----
-
 namespace {
 
 const json::Array kOmitted{"held",      "scene.sun",         "openings",      "ways_up",
@@ -859,7 +837,6 @@ std::set<std::string> only_set(const json::Value& args) {
     return out;
 }
 
-// What a thing looks like: its parts (meshes' entity names), lights and animation.
 json::Value look_of(const Look& look, entt::entity thing) {
     json::Value out;
     json::Array parts;
@@ -912,7 +889,6 @@ struct Frustum {
     float half_w = 1.0F;
     float half_h = 1.0F;
 
-    // The point in -1..1 on the screen (right and up positive), with whether it is in front.
     [[nodiscard]] std::optional<Vec2> project(Vec3 p) const {
         const Vec3 c = to_camera.apply(p);
         if (orthogonal) {
@@ -929,7 +905,6 @@ struct Frustum {
     }
 };
 
-// Orders the items by their distance and keeps the nearest max_count.
 void nearest_first(json::Array& out, std::size_t max_count) {
     std::ranges::stable_sort(out, [](const json::Value& a, const json::Value& b) {
         return a.find("distance")->as_double() < b.find("distance")->as_double();
@@ -950,7 +925,6 @@ Answer view3d(Look& look, const json::Value& args) {
         static_cast<std::size_t>(std::max(0.0, number_arg(args, "max_count", 24.0)));
     const std::set<std::string> only = only_set(args);
     const auto& camera = look.world.ecs().get<world::Camera3D>(cam);
-    // The window's aspect: ui::settings' viewport, as frame.capture draws.
     float aspect = 16.0F / 9.0F;
     if (const Vec2 size = ui::settings(look.world).viewport; size.x > 0.0F && size.y > 0.0F) {
         aspect = size.x / size.y;
@@ -1031,7 +1005,6 @@ Answer view3d(Look& look, const json::Value& args) {
             body["falling"] = nullptr;
         }
     }
-    // Things: drawn parts grouped by thing.
     std::vector<entt::entity> order;
     std::unordered_map<entt::entity, Box3> boxes;
     for (const entt::entity e : look.entities()) {
@@ -1057,7 +1030,6 @@ Answer view3d(Look& look, const json::Value& args) {
         }
         boxes[t].merge(b);
     }
-    // What the crosshair is on.
     physics3d::QueryFilter with_areas = exclude;
     with_areas.collide_with_areas = true;
     const Vec3 forward = normalized(frustum.eye.basis({0.0F, 0.0F, -1.0F}));
@@ -1071,7 +1043,7 @@ Answer view3d(Look& look, const json::Value& args) {
         const Box3& box = boxes[t];
         const Vec3 size = box.size();
         if (t == standing_on && size.x > 10.0F && size.z > 10.0F) {
-            continue; // the ground
+            continue;
         }
         const Vec3 center = box.center();
         const Vec3 nearest{std::clamp(cam_pos.x, box.low.x, box.high.x),
@@ -1159,7 +1131,6 @@ Answer view2d(Look& look, const json::Value& args) {
         static_cast<std::size_t>(std::max(0.0, number_arg(args, "max_count", 24.0)));
     const auto max_d = static_cast<float>(number_arg(args, "max_distance", 5000.0));
     const std::set<std::string> only = only_set(args);
-    // What the screen shows of the world.
     Vec2 screen = ui::settings(look.world).viewport;
     if (screen.x <= 0.0F || screen.y <= 0.0F) {
         screen = {1280.0F, 720.0F};
@@ -1198,7 +1169,6 @@ Answer view2d(Look& look, const json::Value& args) {
             order.push_back(t);
             rects[t] = look.bounds2(t);
         }
-        // A sprite with no shape is its own position at least.
         rects[t].add(look.position2(e));
     }
     json::Array out;
@@ -1265,7 +1235,7 @@ Answer view2d(Look& look, const json::Value& args) {
     return Answer::success(std::move(result));
 }
 
-} // namespace
+}
 
 Answer view(Look& look, const json::Value& args) {
     const std::string dimension = look.dimension();
@@ -1283,8 +1253,6 @@ Answer view(Look& look, const json::Value& args) {
     result["omitted"] = kOmitted;
     return Answer::success(std::move(result));
 }
-
-// ---- watch ----
 
 namespace {
 
@@ -1338,7 +1306,7 @@ bool found_already(const Watch::Entry& entry, std::string_view what) {
     return std::ranges::any_of(entry.found, [&](const auto& f) { return f.first == what; });
 }
 
-} // namespace
+}
 
 Watch watch_start(const Look& look, const json::Value& args) {
     Watch watch;
@@ -1514,4 +1482,4 @@ json::Value watch_finish(const Watch& watch) {
     return out;
 }
 
-} // namespace slash::autopilot::detail
+}

@@ -1,9 +1,3 @@
-// One solver pass of glued grains on the GPU, a thread a grain: each grain gathers its own
-// corrections from the grains it overlaps (with friction), clumping, its glue and its attachment,
-// averages them (Jacobi) and moves by them, kept in its bounds. A substep runs iterations of these
-// passes, reading the last pass's places and writing the next. render::solve_grains
-// (src/grains_solve.cpp) is its CPU twin and world::step_grains' passes (engine/world/src/
-// grains.cpp) the engine's own; keep the three in step.
 
 #ifdef SLASH_MSL
 #define UNIFORMS register(b0)
@@ -22,28 +16,17 @@
 #endif
 
 cbuffer Params : UNIFORMS {
-    // The grains, 1 for 2D grains, 1 when they have bounds, the neighbors a grain has room for.
     uint4 counts;
-    // Twice the radius, friction, clumping, glue stiffness.
     float4 solve;
-    // Attachment stiffness, the radius.
     float4 more;
-    // The bounds' placement and its inverse, as rows: x, y and z of a point are
-    // dot(row.xyz, p) + row.w.
     float4 place[3];
     float4 unplace[3];
-    // The bounds' half size.
     float4 half_size;
 };
 
-// A grain's place before the substep and its attachment's place: 8 words.
 StructuredBuffer<float4> fixed_words : FIXED;
-// Each grain's neighbors' count, then counts.w slots a grain of their indices.
 StructuredBuffer<uint> neighbors : NEIGHBORS;
-// Each grain's first link (n + 1 starts), then a link's other grain and its rest length (negative
-// when torn), two words each.
 StructuredBuffer<uint> links : LINKS;
-// The last pass's places, each with its phase in w (0 free, 1 attached, 2 dormant).
 StructuredBuffer<float4> places : PLACES;
 RWStructuredBuffer<float4> moved : MOVED;
 
@@ -58,7 +41,6 @@ float3 placed(float4 rows[3], float3 p) {
                   dot(rows[2].xyz, p) + rows[2].w);
 }
 
-// Moves p back into the bounds.
 float3 keep_in(float3 p) {
     float4 rows[3] = {unplace[0], unplace[1], unplace[2]};
     float3 local = placed(rows, p);

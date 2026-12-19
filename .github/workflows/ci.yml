@@ -3,7 +3,6 @@ name: CI
 on:
   push:
     branches: [main]
-    # A version tag runs everything, then publishes the packages as a draft release.
     tags: ['v*']
   pull_request:
 
@@ -15,9 +14,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Compiles go through ccache, set on the command line so the builds exports run with other
-  # compilers are left alone. ccache can't keep compiles that use precompiled headers (SDL's and
-  # Jolt's), so those are off.
   CCACHE_CMAKE_ARGS: >-
     -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
     -DCMAKE_OBJC_COMPILER_LAUNCHER=ccache -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache
@@ -45,11 +41,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The Ubuntu runners come with toolchains this build never uses (.NET, Swift, GHC,
-      # PowerShell, CodeQL, PyPy, and the Android SDK where the job doesn't export for Android),
-      # which leave too little disk for a Debug build with its dependencies: jobs have run out
-      # while linking and while installing the emulator's system image. Clearing them frees some
-      # 25 GB. npm stays, since the web tests run with it.
       - name: Free disk space (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -70,10 +61,6 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install ninja
 
-      # Mesa's software Vulkan (lavapipe), OpenGL and OpenGL ES (llvmpipe) let the renderer's GPU
-      # tests run with no GPU, so a broken GPU or OpenGL path fails here instead of being skipped.
-      # AT-SPI's bus lets the screen reader test read a game as Orca does; the runners' cargo
-      # builds AccessKit.
       - name: Install tools (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -89,15 +76,11 @@ jobs:
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
 
-      # The ccache action can't unpack its own Windows download on runner images without Git's
-      # unzip (see the script), so ccache is put on the PATH first and the action installs none.
       - name: Install ccache (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./.github/scripts/install-ccache.ps1
 
-      # ccache keeps compiled objects between runs. Pushes to main save the cache and pull requests
-      # start from main's. MSVC's debug info goes in the objects (/Z7), which ccache can keep.
       - name: Cache compiled objects
         uses: hendrikmuhs/ccache-action@v1.2
         with:
@@ -114,10 +97,6 @@ jobs:
       - name: Build
         run: cmake --build --preset ci
 
-      # macOS's first OpenGL context waits on the system's OpenGL compiler service, for minutes
-      # on a fresh runner and longer while the test shards all ask at once, which ran test cases
-      # past the watchdog's eight minutes. One OpenGL device made first, alone, warms it up
-      # (docs/reference/build-and-test.md).
       - name: Warm up OpenGL (macOS)
         if: runner.os == 'macOS'
         timeout-minutes: 30
@@ -127,13 +106,11 @@ jobs:
       - name: Test
         run: ctest --preset ci
 
-      # Where the unit tests' time went: tests/test_main.cpp notes each case of 5 s or more.
       - name: Show the slowest unit test cases
         if: always()
         shell: bash
         run: cat build/ci/tests/unit_*-times.txt 2>/dev/null | sort -rn | head -n 40 || true
 
-      # The engine's reference, which the cli_docs_strict test writes with slash-cli docs.
       - name: Upload the engine reference
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4
@@ -142,19 +119,12 @@ jobs:
           path: build/ci/tests/api-docs/
           if-no-files-found: error
 
-  # A build that reports to the Tracy profiler (the tracy preset) must build and run too. With no
-  # profiler connected it collects nothing, so the examples print what they always do.
   tracy:
     name: Build with Tracy
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
-      # The Ubuntu runners come with toolchains this build never uses (.NET, Swift, GHC,
-      # PowerShell, CodeQL, PyPy, and the Android SDK where the job doesn't export for Android),
-      # which leave too little disk for a Debug build with its dependencies: jobs have run out
-      # while linking and while installing the emulator's system image. Clearing them frees some
-      # 25 GB. npm stays, since the web tests run with it.
       - name: Free disk space (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -182,8 +152,6 @@ jobs:
           save: ${{ github.event_name == 'push' }}
           evict-old-files: job
 
-      # Without debug info: the runner has died linking the examples with it, and Tracy's
-      # zones carry their own names and source places.
       - name: Configure
         run: >-
           cmake --preset tracy -DSLASH_WARNINGS_AS_ERRORS=ON -DSLASH_DEBUG_INFO=OFF
@@ -197,15 +165,12 @@ jobs:
           build/tracy/examples/example-job-system | diff examples/job-system/expected.txt -
           build/tracy/examples/example-profiling | diff examples/profiling/expected.txt -
 
-  # The double-precision build (the double preset, SLASH_PRECISION=double) must build with warnings
-  # as errors and pass the unit tests, the GPU ones on Mesa's software drivers included.
   double:
     name: Build and test in double precision
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
-      # As the tracy job: the runner's unused toolchains leave too little disk.
       - name: Free disk space (Linux)
         run: |
           df -h /
@@ -244,7 +209,6 @@ jobs:
       - name: Test
         run: ctest --preset double -R unit_
 
-  # Every platform's export of an empty game must build and run headless.
   export:
     name: Export (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
@@ -265,15 +229,10 @@ jobs:
           - platform: ios
             os: macos-15
     env:
-      HELLO_APP_ID: ci # the key examples/sdk-package's stand-in SDK reads
+      HELLO_APP_ID: ci
     steps:
       - uses: actions/checkout@v4
 
-      # The Ubuntu runners come with toolchains this build never uses (.NET, Swift, GHC,
-      # PowerShell, CodeQL, PyPy, and the Android SDK where the job doesn't export for Android),
-      # which leave too little disk for a Debug build with its dependencies: jobs have run out
-      # while linking and while installing the emulator's system image. Clearing them frees some
-      # 25 GB. npm stays, since the web tests run with it.
       - name: Free disk space (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -290,8 +249,6 @@ jobs:
           path: .cpm-cache
           key: cpm-${{ matrix.os }}-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/dependencies.json') }}
 
-      # Linux exports' cross toolchains, and the Emscripten, Node.js and Python web exports
-      # download when no emsdk is activated.
       - name: Cache downloaded toolchains
         if: matrix.platform == 'linux' || matrix.platform == 'web'
         uses: actions/cache@v4
@@ -315,15 +272,11 @@ jobs:
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
 
-      # The ccache action can't unpack its own Windows download on runner images without Git's
-      # unzip (see the script), so ccache is put on the PATH first and the action installs none.
       - name: Install ccache (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./.github/scripts/install-ccache.ps1
 
-      # Every export job on a runner builds the same slash-cli; the one exporting for that
-      # runner's own platform saves the cache.
       - name: Cache compiled objects
         uses: hendrikmuhs/ccache-action@v1.2
         with:
@@ -342,22 +295,16 @@ jobs:
         run: |
           cli=./build/release/tools/slash-cli/slash-cli
           $cli init build/empty-game
-          # An SDK package built from source with the game's compilers, which the game calls
-          # before main, so each export proves packages link, ship and load.
           $cli sdk add examples/sdk-package/sdks/hello --project build/empty-game
           cp .github/scripts/hello-sdk-check.cpp build/empty-game/src/
-          # A plugin compiled in from its C source, which the game enters at start.
           mkdir -p build/empty-game/addons && cp -r examples/plugins/addons/orbit build/empty-game/addons/
           jq '.plugins = ["addons/orbit/orbit.plugin.json"]' build/empty-game/project.json > build/project.json
           mv build/project.json build/empty-game/project.json
-          # The engine's store package for the platform, as a game selling things adds it.
           case "${{ matrix.platform }}" in
             macos|ios) $cli sdk add storekit --project build/empty-game ;;
             android) $cli sdk add play-billing --project build/empty-game ;;
           esac
           if [ "${{ matrix.platform }}" = android ]; then
-            # AndroidX and Play Billing from Google's Maven repository, resolved and pinned
-            # without Gradle.
             mkdir -p build/empty-game/sdks/androidx
             echo '{"format": 1, "name": "androidx", "version": "1.13.1", "license": "Apache-2.0", "platforms": {"android": {"maven": ["androidx.core:core:1.13.1"]}}}' \
               > build/empty-game/sdks/androidx/sdk.json
@@ -366,11 +313,8 @@ jobs:
             cat build/empty-game/sdks/androidx/sdk.lock.json
           fi
           if [ "${{ matrix.platform }}" = android ]; then
-            # A game that enables XR: its manifest asks for OpenXR, and on the emulator the
-            # loader starts through JNI and finds no runtime.
             jq '.xr = {"openxr": {"enabled": true}}' build/empty-game/project.json > build/project.json
             mv build/project.json build/empty-game/project.json
-            # The first export uses the JDK and SDK slash-cli installs, not the runner's.
             $cli toolchain install android --accept-android-sdk-license
             env -u ANDROID_HOME -u ANDROID_SDK_ROOT -u ANDROID_NDK_HOME -u ANDROID_NDK_ROOT \
               -u ANDROID_NDK -u JAVA_HOME \
@@ -385,8 +329,6 @@ jobs:
           cat build/export.json
           jq -e '.sdks[0].name == "hello"' build/export.json
           jq -e '.test.skipped or .test.plugins[0].components == ["Orbit"]' build/export.json
-          # The package's glue code registered its analytics backends: C++ everywhere, and
-          # Objective-C on macOS and iOS (Android's Java one is checked on the emulator below).
           case "${{ matrix.platform }}" in
             macos|ios) backend=hello_objc ;;
             *) backend=hello ;;
@@ -394,7 +336,6 @@ jobs:
           jq -e --arg backend "$backend" \
             '.test.skipped or (.test.services.analytics | index("hello") and index($backend))' \
             build/export.json
-          # The store package's Objective-C backend is the game's purchases backend.
           case "${{ matrix.platform }}" in
             macos|ios)
               jq -e '.test.skipped or .test.services.purchases == "storekit"' build/export.json ;;
@@ -412,9 +353,6 @@ jobs:
           jq -e '.test.passed' build/export-ai.json
           grep '"msg":"heard","text":"Honey cakes, still warm."' build/empty-game/.slash/export/web/export.log
 
-      # The renderer's tests built for the web, with the Emscripten the export downloaded, and run
-      # in Node.js on Dawn's WebGPU (the webgpu npm package) over Mesa's software Vulkan, so the
-      # WebGPU device is held to the same pixels as the others.
       - name: Test the WebGPU device
         if: matrix.platform == 'web'
         run: |
@@ -438,7 +376,6 @@ jobs:
           app=$(ls -d build/empty-game/build/export/macos/*.app)
           codesign --verify --strict --verbose=2 "$app"
           test "$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")" = "11.0"
-          # The SDK's dylib is embedded, universal, and found through @rpath.
           test "$(plutil -extract HelloAppID raw "$app/Contents/Info.plist")" = "ci"
           lipo -archs "$app/Contents/Frameworks/libhello.dylib" | grep -q x86_64
           otool -L "$app/Contents/MacOS/"* | grep -q "@rpath/libhello.dylib"
@@ -447,7 +384,6 @@ jobs:
         if: matrix.platform == 'linux'
         run: |
           .github/scripts/check-linux-game.sh build/empty-game/build/export/linux amd64
-          # The SDK's library ships beside the game, which finds it through $ORIGIN.
           test -f build/empty-game/build/export/linux/libhello.so
           test -f build/empty-game/build/export/linux/data/licenses/hello/LICENSE.txt
           # And the engine's notices: its license, THIRD_PARTY.md and its dependencies'.
@@ -465,7 +401,6 @@ jobs:
           binary="$app/$(plutil -extract CFBundleExecutable raw "$app/Info.plist")"
           lipo -archs "$binary" | grep -q x86_64
           lipo -archs "$binary" | grep -q arm64
-          # CI has no Apple Developer team, so the device build is signed ad hoc.
           echo '{"format": 1, "presets": {"device": {"platform": "ios", "ios": {"destination": "device", "codesign_identity": "-"}}}}' \
             > build/empty-game/export_presets.json
           ./build/release/tools/slash-cli/slash-cli export device --project build/empty-game
@@ -494,10 +429,8 @@ jobs:
           $exe = (Get-ChildItem build/empty-game/build/export/windows/*.exe)[0].FullName
           $headers = dumpbin /headers $exe
           if (-not ($headers -match '10\.00 subsystem version')) { $headers; exit 1 }
-          # The SDK's DLL ships beside the game.
           if (-not (dumpbin /dependents $exe | Select-String 'hello\.dll')) { exit 1 }
           if (-not (Test-Path build/empty-game/build/export/windows/hello.dll)) { exit 1 }
-          # A throwaway certificate, exported the way a developer would hand one over.
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=SlashEngine CI' `
             -CertStoreLocation Cert:\CurrentUser\My
           $password = ConvertTo-SecureString -String 'ci-only' -Force -AsPlainText
@@ -524,31 +457,23 @@ jobs:
           grep -q "targetSdkVersion:'36'" <<< "$badging"
           grep -q "native-code:.*'arm64-v8a'" <<< "$badging"
           grep -q "native-code:.*'x86_64'" <<< "$badging"
-          # The SDK's library is in each ABI, and its permission and meta-data in the manifest.
           unzip -l "$apk" | grep -q "lib/arm64-v8a/libhello.so"
           unzip -l "$apk" | grep -q "lib/x86_64/libhello.so"
           grep -q "uses-permission: name='android.permission.INTERNET'" <<< "$badging"
-          # The example's library folder: its permission, and its string resource in the merged
-          # manifest's <meta-data>.
           grep -q "uses-permission: name='android.permission.ACCESS_NETWORK_STATE'" <<< "$badging"
           "$tools/aapt2" dump resources "$apk" | grep -q "string/hello_sdk_version"
-          # AndroidX: its classes dexed, its manifest merged with ${applicationId} filled in.
           unzip -p "$apk" 'classes*.dex' | grep -aq "Landroidx/core/app/NotificationCompat;"
           manifest=$("$tools/aapt2" dump xmltree --file AndroidManifest.xml "$apk")
           grep -q "androidx.core.app.CoreComponentFactory" <<< "$manifest"
           grep -Eq "\.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" <<< "$manifest"
           ! grep -q 'applicationId' <<< "$manifest"
-          # OpenXR: the loader's permission and broker query, and the category that starts the
-          # game in a headset.
           grep -q "uses-permission: name='org.khronos.openxr.permission.OPENXR'" <<< "$badging"
           grep -q "org.khronos.openxr.runtime_broker" <<< "$manifest"
           grep -q "org.khronos.openxr.intent.category.IMMERSIVE_HMD" <<< "$manifest"
-          # Play Billing: the engine's glue and Google's library dexed, its permission merged.
           unzip -p "$apk" 'classes*.dex' | grep -aq "Lorg/slashengine/billing/PlayBillingPurchases;"
           unzip -p "$apk" 'classes*.dex' | grep -aq "Lcom/android/billingclient/api/BillingClient;"
           grep -q "uses-permission: name='com.android.vending.BILLING'" <<< "$badging"
           "$tools/apksigner" verify --min-sdk-version 30 "$apk"
-          # A throwaway release keystore, passed the way a developer would.
           keytool -genkeypair -noprompt -keystore "$RUNNER_TEMP/release.jks" -storepass ci-only \
             -alias game -keypass ci-only -keyalg RSA -keysize 2048 -validity 1 \
             -dname "CN=SlashEngine CI"
@@ -589,9 +514,6 @@ jobs:
           path: build/empty-game/.slash/export/*/export.log
           if-no-files-found: ignore
 
-  # The macOS and Windows releases (docs/getting-started.md; Linux's are release-linux): the tools and the engine's sources
-  # installed, packaged, then unpacked elsewhere and used with the checkout moved away, as a
-  # machine with no checkout would use them.
   release:
     name: Package the ${{ matrix.name }} release
     runs-on: ${{ matrix.os }}
@@ -609,13 +531,10 @@ jobs:
       run:
         shell: bash
     env:
-      # Whether the repository holds a Developer ID to sign and notarize the macOS tools with
-      # (.github/scripts/notarize-macos.sh names the secrets).
       DEVELOPER_ID: ${{ secrets.APPLE_DEVELOPER_ID_CERTIFICATE != '' }}
     steps:
       - uses: actions/checkout@v4
 
-      # As in the build job: a Debug export of the whole engine needs the disk.
       - name: Free disk space (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -632,7 +551,6 @@ jobs:
           path: .cpm-cache
           key: cpm-${{ matrix.os }}-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/dependencies.json') }}
 
-      # The Linux export's cross toolchain and sysroot, which the export job also caches.
       - name: Cache downloaded toolchains
         if: runner.os == 'Linux'
         uses: actions/cache@v4
@@ -656,14 +574,11 @@ jobs:
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
 
-      # The ccache action can't unpack its own Windows download on runner images without Git's
-      # unzip (see the script), so ccache is put on the PATH first and the action installs none.
       - name: Install ccache (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./.github/scripts/install-ccache.ps1
 
-      # The export job for each platform saves this cache; this one only reads it.
       - name: Cache compiled objects
         uses: hendrikmuhs/ccache-action@v1.2
         with:
@@ -679,8 +594,6 @@ jobs:
       - name: Install them
         run: cmake --install build/release --prefix "$RUNNER_TEMP/slashengine"
 
-      # A version tag's macOS tools, signed with the Developer ID and notarized, where the
-      # repository has one; otherwise they stay ad hoc signed, as every build is.
       - name: Sign and notarize them (macOS release)
         if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/v') && env.DEVELOPER_ID == 'true'
         env:
@@ -694,7 +607,6 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: .github/scripts/notarize-macos.sh "$RUNNER_TEMP/slashengine"
 
-      # A .tar.gz on macOS and Linux, a .zip on Windows: cmake's tar picks the format by name.
       - name: Package them
         run: |
           cd "$RUNNER_TEMP"
@@ -703,8 +615,6 @@ jobs:
             *) cmake -E tar czf "${{ matrix.archive }}" slashengine ;;
           esac
 
-      # From outside the checkout, which the script moves away: Windows won't move a folder a
-      # running shell started in or reads a script from.
       - name: Build and export a game from the unpacked package
         working-directory: ${{ runner.temp }}
         run: |
@@ -718,9 +628,6 @@ jobs:
           path: ${{ runner.temp }}/${{ matrix.archive }}
           if-no-files-found: error
 
-  # The Linux releases, for x86_64 and arm64: built in manylinux's AlmaLinux 8 image with GCC
-  # Toolset 14, whose libstdc++ links what glibc 2.28's system libstdc++ lacks into the programs,
-  # so the tools run on any Linux with glibc 2.28 or newer (Ubuntu 20.04, Debian 11, ...).
   release-linux:
     name: Package the Linux ${{ matrix.arch }} release
     runs-on: ${{ matrix.os }}
@@ -747,7 +654,6 @@ jobs:
           path: .cpm-cache
           key: cpm-manylinux-${{ matrix.arch }}-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/dependencies.json') }}
 
-      # SDL's X11, Wayland, sound and input headers; Rust for AccessKit; CMake and Ninja.
       - name: Install tools
         run: |
           dnf install -y libX11-devel libXext-devel libXrandr-devel libXcursor-devel \
@@ -772,7 +678,6 @@ jobs:
           cd "$RUNNER_TEMP"
           cmake -E tar czf slashengine-linux-${{ matrix.arch }}.tar.gz slashengine
 
-      # Nothing newer than glibc 2.28's symbols, so they run on every glibc from there on.
       - name: Check the glibc they need
         run: |
           for tool in slash-cli slash-mcp slash-game; do
@@ -792,9 +697,6 @@ jobs:
           path: ${{ runner.temp }}/slashengine-linux-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
 
-  # Each Linux package used as a person with no checkout would: on Ubuntu 20.04 (glibc 2.31), the
-  # oldest Linux games support, then on the runner's own system, where check-release.sh builds a
-  # game's code with the system's GCC, loads it and exports the game.
   release-linux-check:
     name: Use the Linux ${{ matrix.arch }} release
     needs: release-linux
@@ -842,8 +744,6 @@ jobs:
           cp "$GITHUB_WORKSPACE/.github/scripts/check-release.sh" .
           ./check-release.sh "$RUNNER_TEMP/slashengine-linux-${{ matrix.arch }}.tar.gz" "$GITHUB_WORKSPACE"
 
-  # A Mac builds Windows and Linux games with the toolchains slash-cli downloads; the runners
-  # for those platforms then run them.
   cross-export:
     name: Cross-export from macOS
     runs-on: macos-15
@@ -864,7 +764,6 @@ jobs:
           path: ~/.slash/toolchains
           key: toolchains-macos-15-${{ hashFiles('tools/exporter/src/toolchains.cpp') }}
 
-      # pkg-config finds the sysroot's Wayland, PulseAudio and PipeWire for Linux games.
       - name: Install tools
         run: brew install ninja pkgconf
 
@@ -900,16 +799,13 @@ jobs:
             fi
             cat build/$preset.json
             if [ $preset = web ]; then
-              # Built with the downloaded Emscripten and Python, and run on the downloaded Node.js.
               jq -e '.test.passed and .test.plugins[0].name == "orbit"' build/$preset.json
             else
               jq -e '.test.skipped' build/$preset.json
             fi
           done
-          # A tarball keeps the games' executable bits, which artifacts drop.
           tar -C build/empty-game/build/export -cf build/cross-exports.tar windows linux linux-arm64
 
-      # Not cached: the SDK is too big to keep, and installing it is what this checks.
       - name: Export an Android game with the JDK and SDK slash-cli installs
         env:
           SLASH_TOOLCHAINS_DIR: ${{ runner.temp }}/android-toolchains
@@ -973,13 +869,10 @@ jobs:
           $exe = (Get-ChildItem build/cross/windows/*.exe)[0].FullName
           $headers = dumpbin /headers $exe
           if (-not ($headers -match 'subsystem \(Windows GUI\)')) { $headers; exit 1 }
-          # libc++, libunwind and winpthreads are linked in, so the game needs only Windows DLLs.
           $dependents = dumpbin /dependents $exe
           $dependents
           if ($dependents -match '(c\+\+|unwind|winpthread|gcc).*\.dll') { exit 1 }
-          # Except the SDK package's, shipped beside it.
           if (-not ($dependents -match 'hello\.dll')) { exit 1 }
-          # Start-Process waits for the game, which uses the GUI subsystem, and keeps its exit code.
           $out = "$env:RUNNER_TEMP\game-out.txt"
           $err = "$env:RUNNER_TEMP\game-err.txt"
           $game = Start-Process -FilePath $exe -ArgumentList '--headless', '--ticks', '60' `
@@ -990,7 +883,6 @@ jobs:
           $output
           'exit code 0x{0:X8}' -f $game.ExitCode
           if ($game.ExitCode -ne 0 -or -not ($output -match '"ticks":60')) { $headers; exit 1 }
-          # The plugin compiled into it registered its component.
           if (-not ($output -match '"components":\["Orbit"\]')) { exit 1 }
 
       - name: Set up QEMU for arm64 (Linux)
@@ -1021,19 +913,12 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: bash scripts/check-owner-name.sh ${{ github.event_name == 'pull_request' && '--pr' || '' }}
 
-      # Credentials and signing files in the new commits (a pull request's, or a push's), redacted
-      # in the log; see the script for what it looks for.
       - name: Secret scan
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: bash scripts/check-secrets.sh --range
 
-      # The Ubuntu runners come with toolchains this build never uses (.NET, Swift, GHC,
-      # PowerShell, CodeQL, PyPy, and the Android SDK where the job doesn't export for Android),
-      # which leave too little disk for a Debug build with its dependencies: jobs have run out
-      # while linking and while installing the emulator's system image. Clearing them frees some
-      # 25 GB. npm stays, since the web tests run with it.
       - name: Free disk space (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -1053,6 +938,9 @@ jobs:
       - name: Install tools
         run: sudo apt-get update && sudo apt-get install -y clang-18 clang-format-18 clang-tidy-18 $LINUX_SDL_DEPS
 
+      - name: Check comments (URL links only)
+        run: python3 .github/scripts/check-comments.py --check
+
       - name: Check formatting
         run: |
           find engine tools tests examples -name '*.cpp' -o -name '*.hpp' \
@@ -1067,10 +955,6 @@ jobs:
       - name: Check licenses
         run: ctest --preset ci -R licenses
 
-      # Files clang-tidy passed before with the same preprocessed source, flags and configuration
-      # are skipped (see the script). Every run saves the hashes it used, failed runs too, so a
-      # fix pushed after one checks only what changed; a pull request's first run starts from
-      # main's.
       - name: Restore clang-tidy results
         uses: actions/cache/restore@v4
         with:
@@ -1079,8 +963,6 @@ jobs:
           restore-keys: clang-tidy-
 
       - name: Run clang-tidy
-        # One clang-tidy per core: run one after another, the files take over an hour. An Unreal
-        # project's own C++ (examples/import-unreal) is the importer's input, built only by Unreal.
         run: |
           touch build/clang-tidy-start
           find engine tools examples -name '*.cpp' -not -path '*/unreal/Source/*' \
@@ -1098,8 +980,6 @@ jobs:
           path: .clang-tidy-cache
           key: clang-tidy-${{ github.run_id }}-${{ github.run_attempt }}
 
-  # A version tag (v0.1.0) that passes every job publishes the packages as a draft release, which
-  # a maintainer reads over and publishes.
   publish:
     name: Draft the release
     if: startsWith(github.ref, 'refs/tags/v')

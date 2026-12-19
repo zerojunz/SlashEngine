@@ -1,12 +1,3 @@
-// Automatic review of a 3D model: asset.review checks a model's geometry against the storyboard,
-// draws it from four sides headless and asks a vision-capable model whether the views show what
-// was asked for, then records the verdict as the asset's feedback.
-//
-// The vision model is a stand-in on the loopback interface, so the example needs no network or
-// key: it decodes the views it is sent and looks for brass-colored pixels, as a real model would
-// look for the hinges the request asks for. An oak chest without hinges is rejected, the chest
-// with hinges added is accepted, and a sign with an open back and a stretched texture is checked
-// with no model asked.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -34,7 +25,6 @@ namespace {
 namespace command = slash::command;
 namespace json = slash::json;
 
-// Prints the call as an agent would make it, then the reply.
 json::Value call(command::Session& session, std::string_view name, std::string_view params) {
     const json::Value value = json::parse(params).value();
     std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -45,7 +35,6 @@ json::Value call(command::Session& session, std::string_view name, std::string_v
     return reply.ok ? reply.value : json::Value();
 }
 
-// Pixels of polished brass: much more red and green than blue, and bright.
 std::size_t brass_pixels(const slash::render::Image& image) {
     std::size_t count = 0;
     for (std::size_t i = 0; i + 3 < image.pixels.size(); i += 4) {
@@ -59,8 +48,6 @@ std::size_t brass_pixels(const slash::render::Image& image) {
     return count;
 }
 
-// An OpenAI-compatible chat server that looks at the images it is sent for brass, and answers
-// with a verdict in the schema asset.review asks for.
 class VisionModel {
 public:
     VisionModel() {
@@ -131,8 +118,6 @@ private:
     std::thread thread_;
 };
 
-// A sign board: a box of 1 by 0.5 m by 5 cm with its back face missing, and a 16-pixel texture
-// across its front, as a quick export from a modeling tool can come out.
 void write_sign() {
     std::string obj = "mtllib sign.mtl\nusemtl paint\n";
     const std::vector<std::pair<std::string_view, std::string_view>> corners{
@@ -142,7 +127,6 @@ void write_sign() {
     for (const auto& [position, uv] : corners) {
         obj += "v " + std::string(position) + "\nvt " + std::string(uv) + "\n";
     }
-    // Front, top, bottom, left and right; no back.
     obj += "f 1/1 2/2 3/3 4/4\nf 4/4 3/3 7/7 8/8\nf 5/5 6/6 2/2 1/1\nf 5/5 1/1 4/4 8/8\n"
            "f 2/2 6/6 7/7 3/3\n";
     (void)slash::platform::write_file("game/props/sign.obj", obj);
@@ -163,7 +147,6 @@ void write_sign() {
                                       slash::render::encode_png(image).value());
 }
 
-// Replaces the first from in a project file with to, as an agent's edit does.
 void edit(const std::string& path, std::string_view from, std::string_view to) {
     std::string text = slash::platform::read_file(path).value();
     text.replace(text.find(from), from.size(), to);
@@ -171,7 +154,7 @@ void edit(const std::string& path, std::string_view from, std::string_view to) {
     std::printf("edit %s\n", path.c_str());
 }
 
-} // namespace
+}
 
 int main() {
     slash::world::ComponentRegistry components;
@@ -180,7 +163,6 @@ int main() {
     command::register_builtin_commands(commands);
     slash::library::register_commands(commands);
 
-    // providers.json names the stand-in; the role "" is its one provider.
     const VisionModel vision;
     (void)slash::platform::write_file(
         "game/providers.json",
@@ -188,14 +170,12 @@ int main() {
             vision.url() + R"("}}})");
     write_sign();
 
-    // The library would be ~/.slash/library; the example keeps its own.
     command::SessionOptions options;
     options.capture_logs = false;
     options.library_dir = "library";
     options.project_root = "game";
     command::Session game(components, commands, options);
 
-    // An oak chest, kept in the library, then reviewed against the request it was made for.
     const std::string chest =
         call(game, "asset.add",
              R"({"path": "props/chest.model.json", "description": "An oak chest",
@@ -206,7 +186,6 @@ int main() {
         R"({"id": ")" + chest +
             R"(", "request": "An oak chest with brass hinges on its lid", "out": "review/chest"})");
 
-    // The agent adds the hinges the review asked for, keeps the new version and reviews it.
     edit("game/props/chest.model.json", R"("materials": {)",
          R"("materials": {"brass": {"albedo_color": [0.9, 0.75, 0.2, 1], "metallic": 0.2},
                 )");
@@ -220,8 +199,6 @@ int main() {
          R"({"id": ")" + hinged + R"(", "request": "An oak chest with brass hinges on its lid"})");
     call(game, "asset.info", R"({"id": ")" + hinged + R"("})");
 
-    // The sign is checked where it is, with no model asked: its back is open, and its texture
-    // is stretched far below the budget's texel density.
     call(game, "asset.review", R"({"path": "props/sign.obj", "ask": false})");
     return 0;
 }

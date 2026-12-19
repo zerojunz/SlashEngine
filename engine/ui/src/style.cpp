@@ -14,7 +14,6 @@
 #include <utility>
 #include <vector>
 
-// Style boxes (flat, texture, line and empty), read from JSON.
 namespace slash::ui {
 namespace {
 
@@ -32,7 +31,6 @@ constexpr std::array<std::pair<std::string_view, StyleBox::Stretch>, 3> kStretch
     {"tile", StyleBox::Stretch::Tile},
     {"tile_fit", StyleBox::Stretch::TileFit},
 }};
-// Which types a property applies to.
 enum Applies : std::uint8_t { kAll = 15, kFlat = 1, kTexture = 2, kFlatAndTexture = 3, kLine = 8 };
 
 std::uint8_t type_bit(StyleBox::Type type) {
@@ -114,7 +112,6 @@ struct Property {
     json::Value schema;
 };
 
-// A property for all four sides or corners, then one for each.
 void add_four(std::vector<Property>& out, std::string_view base,
               std::span<const std::string_view, 4> parts, std::uint8_t applies,
               const json::Value& schema, std::string_view what) {
@@ -230,7 +227,6 @@ Vec2 point(const json::Value& value) {
     return {static_cast<float>(xy[0].as_double()), static_cast<float>(xy[1].as_double())};
 }
 
-// Reads base, then base_<part> for each part, into four values.
 template <typename T>
 void read_four(const json::Value& doc, std::string_view base,
                std::span<const std::string_view, 4> parts, std::array<T, 4>& out) {
@@ -252,7 +248,6 @@ void read_four(const json::Value& doc, std::string_view base,
     }
 }
 
-// A float as JSON, without the noise of its binary fraction: 0.1F is 0.1.
 json::Value decimal(float value) {
     return std::round(static_cast<double>(value) * 1e6) / 1e6;
 }
@@ -261,8 +256,6 @@ json::Value color_json(Vec4 c) {
     return json::Array{decimal(c.x), decimal(c.y), decimal(c.z), decimal(c.w)};
 }
 
-// Writes four values as base when they are all the same, else the ones that differ from the
-// default as base_<part>.
 template <typename T>
 void write_four(json::Value& out, std::string_view base, std::span<const std::string_view, 4> parts,
                 const std::array<T, 4>& values, T fallback) {
@@ -290,7 +283,7 @@ void write_four(json::Value& out, std::string_view base, std::span<const std::st
     }
 }
 
-} // namespace
+}
 
 float StyleBox::margin(std::size_t side) const {
     const float content = content_margin.at(side);
@@ -303,7 +296,6 @@ float StyleBox::margin(std::size_t side) const {
     case Type::Texture:
         return texture_margin.at(side);
     case Type::Line:
-        // Half the line across it, on each side.
         if ((side % 2 == 1) != vertical) {
             return static_cast<float>(thickness) / 2.0F;
         }
@@ -320,8 +312,6 @@ Vec2 StyleBox::minimum_size() const {
 
 namespace {
 
-// The keys style boxes had before they took their own names, and their names now. A key with
-// sides ("expand_margin_left") is renamed as its base.
 constexpr std::array<StyleBoxAlias, 9> kStyleBoxAliases{{
     {"axis_stretch_horizontal", "stretch_horizontal"},
     {"axis_stretch_vertical", "stretch_vertical"},
@@ -334,7 +324,6 @@ constexpr std::array<StyleBoxAlias, 9> kStyleBoxAliases{{
     {"texture_margin", "slice_margin"},
 }};
 
-// The current name of a style box key, or the key as given.
 std::string current_key(std::string_view key) {
     for (const StyleBoxAlias& alias : kStyleBoxAliases) {
         if (key == alias.old_name) {
@@ -349,7 +338,7 @@ std::string current_key(std::string_view key) {
     return std::string(key);
 }
 
-} // namespace
+}
 
 std::span<const StyleBoxAlias> style_box_aliases() {
     return kStyleBoxAliases;
@@ -369,7 +358,6 @@ bool upgrade_style_box(json::Value& doc) {
             continue;
         }
         any = true;
-        // Given under both names, the current one wins.
         if (!given.contains(now)) {
             current[std::move(now)] = value;
         }
@@ -631,4 +619,4 @@ json::Value style_box_json(const StyleBox& style) {
     return out;
 }
 
-} // namespace slash::ui
+}

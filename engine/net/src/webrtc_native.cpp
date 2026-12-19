@@ -1,7 +1,3 @@
-// WebRTC natively: ICE (RFC 8445) over one UDP socket with host, server-reflexive and
-// peer-reflexive candidates, DTLS 1.2 (RFC 6347) by Mbed TLS keyed to the descriptions'
-// fingerprints, SCTP (RFC 8261) by usrsctp, and the data channel establishment protocol
-// (RFC 8832) on top.
 #include "webrtc_internal.hpp"
 
 #if SLASH_NET_WEBRTC
@@ -53,13 +49,10 @@ constexpr std::uint32_t kPpidBinaryEmpty = 57;
 constexpr std::uint8_t kDcepOpen = 0x03;
 constexpr std::uint8_t kDcepAck = 0x02;
 constexpr std::uint16_t kSctpStreams = 1024;
-// DTLS datagrams fit in IPv6's least MTU (1,280 bytes, less IPv6's and UDP's headers), and SCTP
-// packets fit in them with a record's 37 bytes of AES-GCM framing.
 constexpr std::uint16_t kDtlsMtu = 1232;
 constexpr std::uint32_t kSctpMtu = 1188;
 constexpr std::size_t kDatagram = 65536;
 
-// How often checks repeat, how many a pair gets, and how long ICE may take.
 constexpr milliseconds kCheckInterval{100};
 constexpr int kCheckAttempts = 60;
 constexpr milliseconds kServerInterval{500};
@@ -82,7 +75,6 @@ std::uint32_t swap32(std::uint32_t value) {
            (value >> 24U);
 }
 
-// SCTP's payload protocol IDs travel in network order.
 std::uint32_t network32(std::uint32_t value) {
     const std::uint32_t probe = 1;
     std::uint8_t first = 0;
@@ -158,8 +150,6 @@ bool start_enet() {
     return initialized;
 }
 
-// --- usrsctp, shared by every connection in the program ---
-
 class NativeConnection;
 
 std::recursive_mutex& sctp_mutex() {
@@ -175,7 +165,6 @@ std::set<NativeConnection*>& sctp_connections() {
 int sctp_output(void* address, void* buffer, std::size_t length, std::uint8_t /*tos*/,
                 std::uint8_t /*set_df*/);
 
-// Starts usrsctp once, with no threads: connections' polls run its timers.
 void start_sctp() {
     static const bool started = [] {
         usrsctp_init_nothreads(0, &sctp_output, nullptr);
@@ -191,7 +180,6 @@ void start_sctp() {
     (void)started;
 }
 
-// Runs usrsctp's timers for the time since the last call.
 void tick_sctp() {
     static Clock::time_point last = Clock::now();
     const Clock::time_point now = Clock::now();
@@ -201,8 +189,6 @@ void tick_sctp() {
         usrsctp_handle_timers(static_cast<std::uint32_t>(elapsed));
     }
 }
-
-// --- one connection ---
 
 class NativeConnection final : public WebRtcPeerConnection::Impl, public DataChannelBackend {
 public:
@@ -241,7 +227,6 @@ public:
         if (mbedtls_ctr_drbg_seed(&random_, mbedtls_entropy_func, &entropy_, nullptr, 0) != 0) {
             return make_error(ErrorCode::PlatformFailure, "WebRTC: no random numbers");
         }
-        // The DTLS certificate, which the descriptions' fingerprints name.
         auto made =
             generate_self_signed_certificate("CN=WebRTC", "20240101000000", "20440101000000");
         if (!made) {
@@ -414,7 +399,6 @@ public:
         }
         remote_known_ = true;
         remote_set_at_ = Clock::now();
-        // The answerer takes the DTLS client's part unless the offer insists on it.
         if (offer) {
             controlling_ = false;
             dtls_client_ = setup != "active";
@@ -440,7 +424,7 @@ public:
             return started.error();
         }
         if (name.empty()) {
-            return {}; // the end of the other side's candidates
+            return {};
         }
         if (!add_remote_candidate(name)) {
             return make_error(ErrorCode::InvalidArgument,
@@ -493,7 +477,6 @@ public:
         return signaling_;
     }
 
-    // DataChannelBackend.
     Result<void> send_message(WebRtcDataChannel::State& channel,
                               std::span<const std::uint8_t> message, bool text) override {
         const std::lock_guard lock(sctp_mutex());
@@ -542,7 +525,6 @@ public:
         return bytes;
     }
 
-    // usrsctp's packets for the other side, in DTLS.
     int send_sctp_packet(std::span<const std::uint8_t> packet) {
         if (!dtls_done_) {
             return -1;
@@ -552,7 +534,6 @@ public:
     }
 
 private:
-    // What a connection starts with, so initialize() starts over.
     void reset_state() {
         local_candidates_.clear();
         remote_candidates_.clear();
@@ -632,8 +613,6 @@ private:
         return initialize({});
     }
 
-    // --- random values and text ---
-
     std::uint64_t random64() {
         std::array<unsigned char, 8> bytes{};
         (void)mbedtls_ctr_drbg_random(&random_, bytes.data(), bytes.size());
@@ -696,11 +675,9 @@ private:
         return sdp;
     }
 
-    // --- candidates ---
-
     void add_stun_server(std::string_view url) {
         if (!starts_with(url, "stun:")) {
-            return; // TURN servers and stuns: aren't supported natively
+            return;
         }
         std::string_view rest = url.substr(5);
         std::uint16_t port = 3478;
@@ -725,13 +702,12 @@ private:
         servers_.push_back(server);
     }
 
-    // This machine's address on its default route (no packet is sent), and the loopback one.
     [[nodiscard]] std::vector<std::uint32_t> host_addresses() const {
         std::vector<std::uint32_t> hosts;
         const ENetSocket probe = enet_socket_create(ENET_SOCKET_TYPE_DATAGRAM);
         if (probe != ENET_SOCKET_NULL) {
             ENetAddress target{};
-            target.host = ENET_HOST_TO_NET_32(0xC0000201U); // 192.0.2.1, a documentation address
+            target.host = ENET_HOST_TO_NET_32(0xC0000201U);
             target.port = 9;
             ENetAddress local{};
             if (enet_socket_connect(probe, &target) == 0 &&
@@ -774,7 +750,6 @@ private:
         pending_candidates_.push_back(std::move(line));
     }
 
-    // Takes a candidate line; false for one this side can't use.
     bool add_remote_candidate(std::string_view line) {
         if (starts_with(line, "a=")) {
             line.remove_prefix(2);
@@ -790,7 +765,7 @@ private:
         std::from_chars(parts[5].data(), parts[5].data() + parts[5].size(), port);
         const auto host = parse_ipv4(parts[4]);
         if (!host || port == 0 || port > 65535) {
-            return false; // IPv6 and hidden (.local) addresses
+            return false;
         }
         remote_candidate(stun::Address{*host, static_cast<std::uint16_t>(port)},
                          static_cast<std::uint32_t>(priority));
@@ -818,8 +793,6 @@ private:
         }
         return nullptr;
     }
-
-    // --- the socket ---
 
     void send_to(const stun::Address& address, std::span<const std::uint8_t> bytes) {
         if (socket_ == ENET_SOCKET_NULL) {
@@ -853,7 +826,6 @@ private:
             if (stun::is_stun(packet)) {
                 on_stun(source, packet, now);
             } else if (packet[0] >= 20 && packet[0] <= 63) {
-                // DTLS, from an address checks know.
                 if (pair_for(source) != nullptr) {
                     if (selected_ &&
                         remote_candidates_[pairs_[*selected_].remote].address == source) {
@@ -864,8 +836,6 @@ private:
             }
         }
     }
-
-    // --- ICE ---
 
     [[nodiscard]] std::uint32_t local_priority() const {
         return candidate_priority(kTypePeerReflexive, 65535);
@@ -890,7 +860,6 @@ private:
             !stun::check_integrity(packet, local_pwd_)) {
             return;
         }
-        // Role conflicts (RFC 8445 7.3.1.1): the larger tie-breaker controls.
         if (controlling_ && request.ice_controlling) {
             if (tiebreaker_ >= *request.ice_controlling) {
                 respond_error(source, request, 487);
@@ -915,7 +884,7 @@ private:
             remote_candidate(source, request.priority.value_or(local_priority()));
         Pair* pair = pair_for(remote_candidates_[remote].address);
         if (pair != nullptr && pair->state != PairState::Succeeded) {
-            pair->due = true; // a triggered check
+            pair->due = true;
             if (pair->state == PairState::Failed) {
                 pair->state = PairState::Waiting;
                 pair->attempts = 0;
@@ -1039,7 +1008,6 @@ private:
         ++pair.attempts;
     }
 
-    // The pair checks go first on: the highest priority, as RFC 8445 6.1.2.3 orders them.
     [[nodiscard]] std::uint64_t pair_priority(const Pair& pair) const {
         const std::uint64_t local = candidate_priority(kTypeHost, 65535);
         const std::uint64_t remote = remote_candidates_[pair.remote].priority;
@@ -1053,7 +1021,6 @@ private:
             return;
         }
         if (selected_) {
-            // Consent: keep the pair open and hear that the other side is there.
             Pair& pair = pairs_[*selected_];
             if (now - pair.sent_at >= kConsentInterval) {
                 send_check(pair, false, now);
@@ -1074,7 +1041,6 @@ private:
             }
         }
         if (controlling_) {
-            // Nominates the best pair that works (regular nomination, RFC 8445 8.1.1).
             std::optional<std::size_t> best;
             for (std::size_t i = 0; i < pairs_.size(); ++i) {
                 if (pairs_[i].state == PairState::Succeeded &&
@@ -1100,7 +1066,6 @@ private:
         start_dtls();
     }
 
-    // Drops a connection the other side stopped answering.
     void watch(Clock::time_point now) {
         if (!selected_ || failed()) {
             return;
@@ -1115,8 +1080,6 @@ private:
             state_ = WebRtcPeerConnection::ConnectionState::Connected;
         }
     }
-
-    // --- DTLS ---
 
     static int dtls_send(void* context, const unsigned char* bytes, std::size_t size) {
         auto* self = static_cast<NativeConnection*>(context);
@@ -1177,12 +1140,9 @@ private:
         mbedtls_ssl_conf_min_tls_version(&dtls_config_, MBEDTLS_SSL_VERSION_TLS1_2);
         mbedtls_ssl_conf_max_tls_version(&dtls_config_, MBEDTLS_SSL_VERSION_TLS1_2);
         mbedtls_ssl_conf_rng(&dtls_config_, mbedtls_ctr_drbg_random, &random_);
-        // Each side's certificate is its own, checked against the description's fingerprint
-        // once the handshake ends.
         mbedtls_ssl_conf_authmode(&dtls_config_, MBEDTLS_SSL_VERIFY_OPTIONAL);
         mbedtls_ssl_conf_handshake_timeout(&dtls_config_, 400, 30000);
         if (!dtls_client_) {
-            // ICE checked the other side already: no cookie exchange.
             mbedtls_ssl_conf_dtls_cookies(&dtls_config_, nullptr, nullptr, nullptr);
         }
         if (mbedtls_ssl_conf_own_cert(&dtls_config_, &certificate_, &key_) != 0 ||
@@ -1205,7 +1165,6 @@ private:
             fail();
             return;
         }
-        // The other side's certificate must be the one its description named.
         const mbedtls_x509_crt* peer = mbedtls_ssl_get_peer_cert(&ssl_);
         if (peer == nullptr) {
             fail();
@@ -1249,8 +1208,6 @@ private:
         sctp_up_ = false;
         close_channels();
     }
-
-    // --- SCTP ---
 
     void start_sctp_association() {
         start_sctp();
@@ -1300,7 +1257,6 @@ private:
             fail();
             return;
         }
-        // Both sides connect, and SCTP joins the two attempts into one association.
         const int connected =
             usrsctp_connect(sctp_socket_, reinterpret_cast<sockaddr*>(&remote), sizeof(remote));
         // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
@@ -1360,8 +1316,6 @@ private:
         }
         std::memcpy(&type, bytes.data(), sizeof(type));
         if (type == SCTP_ASSOC_CHANGE && bytes.size() >= sizeof(sctp_assoc_change)) {
-            // Read field by field: the struct ends in a flexible array, which MSVC can't hold
-            // in a local.
             decltype(sctp_assoc_change::sac_state) state = 0;
             std::memcpy(&state, bytes.data() + offsetof(sctp_assoc_change, sac_state),
                         sizeof(state));
@@ -1394,7 +1348,6 @@ private:
         }
     }
 
-    // The other side closed a stream: its channel closes, and this side's half with it.
     void on_stream_reset(std::uint16_t stream) {
         for (auto it = channels_.begin(); it != channels_.end(); ++it) {
             WebRtcDataChannel::State& channel = **it;
@@ -1415,8 +1368,6 @@ private:
         if (sctp_socket_ == nullptr) {
             return;
         }
-        // Written field by field: the struct ends in a flexible array (the streams), which MSVC
-        // can't hold in a local.
         const std::size_t list = offsetof(sctp_reset_streams, srs_stream_list);
         std::vector<std::uint8_t> request(list + sizeof(stream));
         const decltype(sctp_reset_streams::srs_assoc_id) assoc = SCTP_ALL_ASSOC;
@@ -1443,7 +1394,7 @@ private:
             return;
         }
         if (channel->ready == WebRtcDataChannel::ReadyState::Connecting) {
-            channel->ready = WebRtcDataChannel::ReadyState::Open; // data acknowledges an open
+            channel->ready = WebRtcDataChannel::ReadyState::Open;
         }
         switch (ppid) {
         case kPpidString:
@@ -1465,7 +1416,6 @@ private:
         }
     }
 
-    // DATA_CHANNEL_OPEN and DATA_CHANNEL_ACK (RFC 8832).
     void on_control(std::uint16_t stream, const std::vector<std::uint8_t>& bytes) {
         if (bytes.empty()) {
             return;
@@ -1522,8 +1472,6 @@ private:
         return nullptr;
     }
 
-    // Streams for the channels this side announces: even for the DTLS client, odd for the
-    // server (RFC 8832 6).
     void assign_ids() {
         int next = dtls_client_ ? 0 : 1;
         for (const auto& channel : channels_) {
@@ -1576,7 +1524,6 @@ private:
         flush();
     }
 
-    // Sends what waits, in order, as far as SCTP's buffer takes it.
     void flush() {
         while (sctp_socket_ != nullptr && sctp_up_ && !outgoing_.empty()) {
             const Outgoing& out = outgoing_.front();
@@ -1597,7 +1544,6 @@ private:
                 if (errno == EWOULDBLOCK || errno == EAGAIN) {
                     return;
                 }
-                // A stream that was reset or a message SCTP refuses: drop it.
             }
             outgoing_.pop_front();
         }
@@ -1612,7 +1558,6 @@ private:
         outgoing_.clear();
     }
 
-    // Calls the callbacks with what waits.
     void deliver() {
         while (!pending_descriptions_.empty()) {
             const auto [type, sdp] = std::move(pending_descriptions_.front());
@@ -1637,7 +1582,6 @@ private:
         }
     }
 
-    // Lets go of the sockets and the association.
     void shut() {
         const std::lock_guard lock(sctp_mutex());
         close_channels();
@@ -1736,7 +1680,7 @@ int sctp_output(void* address, void* buffer, std::size_t length, std::uint8_t /*
         std::span<const std::uint8_t>(static_cast<const std::uint8_t*>(buffer), length));
 }
 
-} // namespace
+}
 
 bool webrtc_supported() {
     return true;
@@ -1750,7 +1694,6 @@ std::unique_ptr<WebRtcPeerConnection::Impl> make_webrtc_backend() {
 
 namespace {
 
-// A build with no WebRTC: every call fails.
 class NoConnection final : public WebRtcPeerConnection::Impl {
 public:
     Result<void> initialize(const WebRtcConfiguration& /*configuration*/) override {
@@ -1792,7 +1735,7 @@ private:
     }
 };
 
-} // namespace
+}
 
 bool webrtc_supported() {
     return false;
@@ -1804,4 +1747,4 @@ std::unique_ptr<WebRtcPeerConnection::Impl> make_webrtc_backend() {
 
 #endif
 
-} // namespace slash::net
+}

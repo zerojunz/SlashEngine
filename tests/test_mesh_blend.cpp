@@ -34,8 +34,6 @@ namespace {
 
 constexpr Mat4 kIdentity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 
-// The devices that draw with the clustered renderer: the software device and the GPU device.
-// The OpenGL devices always draw with the compatibility renderer, which has no mesh blending.
 std::vector<std::unique_ptr<RenderDevice>> forward_devices() {
     std::vector<std::unique_ptr<RenderDevice>> devices;
     devices.push_back(render::create_software_device());
@@ -51,7 +49,6 @@ std::array<int, 4> pixel(const Image& image, std::uint32_t x, std::uint32_t y) {
             image.pixels.at(at + 3)};
 }
 
-// How many pixels of a and b differ by more than by in a channel, and the most any does.
 std::pair<int, int> differing(const Image& a, const Image& b, int by) {
     int count = 0;
     int worst = 0;
@@ -70,7 +67,6 @@ std::pair<int, int> differing(const Image& a, const Image& b, int by) {
     return {count, worst};
 }
 
-// A cube of side 1 around the origin.
 std::vector<Vertex3D> cube() {
     struct Face {
         Float3 n;
@@ -108,7 +104,6 @@ MeshBlendShading blending(std::uint32_t id, float size = 0.1F) {
     return {.enabled = true, .id = id, .size = size};
 }
 
-// What draw_crossing draws.
 struct Crossing {
     render::RenderMethod method = render::RenderMethod::ForwardPlus;
     render::MeshBlendSettings settings{};
@@ -119,8 +114,6 @@ struct Crossing {
     std::uint32_t size = 48;
 };
 
-// A red box sunk into a green floor, seen from above and in front, both unshaded: the blend
-// softens the line where the box's sides meet the floor.
 Image draw_crossing(RenderDevice& device, const Crossing& crossing) {
     auto target = device.create_texture(
         {.width = crossing.size, .height = crossing.size, .render_target = true});
@@ -157,8 +150,6 @@ Image draw_crossing(RenderDevice& device, const Crossing& crossing) {
     return image.value();
 }
 
-// A width x height frame facing an orthogonal camera 2 meters off, 0.8 meters tall: slot a on
-// the left half, colored left, and slot b on the right, colored right, all at one depth.
 struct Halves {
     static constexpr std::uint32_t kWidth = 64;
     static constexpr std::uint32_t kHeight = 32;
@@ -186,7 +177,6 @@ struct Halves {
         return render::orthogonal(0.8F, static_cast<float>(kWidth) / kHeight, 0.1F, 10.0F);
     }
 
-    // Its pixels after the blend of settings, draws a and b being shaded so.
     [[nodiscard]] std::vector<float> blend(const render::MeshBlendSettings& settings,
                                            const MeshBlendShading& a,
                                            const MeshBlendShading& b) const {
@@ -210,7 +200,7 @@ float red_at(const std::vector<float>& pixels, std::uint32_t x, std::uint32_t y)
     return pixels.at(((std::size_t{y} * Halves::kWidth) + x) * 4);
 }
 
-} // namespace
+}
 
 TEST_CASE("mesh blending settings read project.json's") {
     const render::MeshBlendSettings defaults;
@@ -252,8 +242,6 @@ TEST_CASE("mesh blending settings read project.json's") {
     CHECK(read.curve == render::MeshBlendCurve::Linear);
     CHECK(!read.frame_dither);
     CHECK(read.debug == render::MeshBlendDebug::Weight);
-    // A profile named again keeps the fields it doesn't name; a new one starts from the
-    // defaults.
     REQUIRE(read.profiles.size() == 5);
     CHECK(read.profile("medium")->size == 0.15F);
     CHECK(read.profile("medium")->sharpness == 1.0F);
@@ -262,7 +250,6 @@ TEST_CASE("mesh blending settings read project.json's") {
     CHECK(read.profile("moss")->bias == 0.5F);
     CHECK(read.profile("moss")->strength == 1.0F);
 
-    // Values out of range or of the wrong kind keep their defaults.
     auto bad = json::parse(
         R"({"quality": "best", "directions": 17, "steps": -1, "strength": 2, "curve": 3,
             "frame_dither": "yes"})");
@@ -331,7 +318,6 @@ TEST_CASE("mesh blending's table gives each shading a slot, sharing them past it
                            detail::mesh_blend_draw(b, {0, 0, 0}, {1, 1, 1}, kIdentity),
                            detail::mesh_blend_draw(a, {5, 0, 0}, {6, 1, 1}, kIdentity)};
     const detail::MeshBlendTable table = detail::mesh_blend_table(draws);
-    // Draws shaded alike share a slot; 0 is no mesh.
     CHECK(table.slots == std::vector<std::uint32_t>{1, 2, 1});
     CHECK(table.used == 2);
     CHECK(table.dropped == 0);
@@ -342,8 +328,6 @@ TEST_CASE("mesh blending's table gives each shading a slot, sharing them past it
     CHECK(table.records.info.at(2)[2] == 5);
     CHECK(slash::bit_cast<float>(table.records.info.at(2)[3]) == 0.5F);
 
-    // Past 511 shadings, a draw shares a slot alike but for its id whose draws are out of its
-    // reach, and is dropped when every such slot is within it.
     std::vector<detail::MeshBlendDraw> many;
     for (std::uint32_t i = 0; i < detail::kMeshBlendSlots + 1; ++i) {
         Material3D m;
@@ -383,13 +367,10 @@ TEST_CASE("the blend softens a seam the same from both sides") {
     b.noise = 0.0F;
     const std::vector<float> out = halves.blend(settings, a, b);
     constexpr std::uint32_t kRow = 16;
-    // Far from the seam (a size is 4 pixels here), each side keeps its color.
     CHECK(red_at(out, 0, kRow) == 1.0F);
     CHECK(red_at(out, 20, kRow) == 1.0F);
     CHECK(red_at(out, 63, kRow) == 0.0F);
     CHECK(red_at(out, 44, kRow) == 0.0F);
-    // Across the seam, red fades out evenly over a size each side, the two sides mirroring each
-    // other: the hard step of 1 becomes steps of under a quarter.
     CHECK(red_at(out, 31, kRow) + red_at(out, 32, kRow) == doctest::Approx(1.0F).epsilon(0.01));
     CHECK(red_at(out, 30, kRow) + red_at(out, 33, kRow) == doctest::Approx(1.0F).epsilon(0.01));
     CHECK(red_at(out, 31, kRow) > 0.5F);
@@ -399,7 +380,6 @@ TEST_CASE("the blend softens a seam the same from both sides") {
         CHECK(red_at(out, x, kRow) - red_at(out, x + 1, kRow) < 0.25F);
     }
 
-    // With noise, the seam wanders, but its two sides still meet.
     a.noise = 1.0F;
     b.noise = 1.0F;
     const std::vector<float> noisy = halves.blend(settings, a, b);
@@ -409,7 +389,6 @@ TEST_CASE("the blend softens a seam the same from both sides") {
         CHECK(std::abs(red_at(noisy, 31, y) - red_at(noisy, 32, y)) < 0.35F);
     }
 
-    // A bias leans the blend onto the other side.
     a.noise = 0.0F;
     b.noise = 0.0F;
     a.bias = 1.0F;
@@ -426,9 +405,7 @@ TEST_CASE("the blend leaves alone what shouldn't blend") {
     const MeshBlendShading a = blending(1);
     const MeshBlendShading b = blending(2);
     CHECK(halves.blend(settings, a, b) != halves.world);
-    // One id: one mesh's surfaces, or a group's meshes.
     CHECK(halves.blend(settings, a, blending(1)) == halves.world);
-    // Layers the other doesn't blend with.
     MeshBlendShading masked = b;
     masked.mask = 2;
     CHECK(halves.blend(settings, a, masked) == halves.world);
@@ -438,16 +415,13 @@ TEST_CASE("the blend leaves alone what shouldn't blend") {
     MeshBlendShading choosy = a;
     choosy.mask = 1;
     CHECK(halves.blend(settings, choosy, layered) == halves.world);
-    // No strength.
     render::MeshBlendSettings weak = settings;
     weak.strength = 0.0F;
     CHECK(halves.blend(weak, a, b) == halves.world);
-    // Faded out by distance: the frame is 2 meters away.
     render::MeshBlendSettings faded = settings;
     faded.fade_start = 0.5F;
     faded.fade_end = 1.0F;
     CHECK(halves.blend(faded, a, b) == halves.world);
-    // Pixels of no blending mesh keep their color.
     const Halves background(0, 2, red, green);
     const std::vector<float> lone = background.blend(settings, a, b);
     CHECK(red_at(lone, 31, 16) == 1.0F);
@@ -471,7 +445,6 @@ TEST_CASE("mesh blending's debug views show its slots, sizes and weights") {
     CHECK(slots.at(0) != slots.at(63 * 4));
     settings.debug = render::MeshBlendDebug::Sizes;
     const std::vector<float> sizes = halves.blend(settings, a, b);
-    // Small is green, large red.
     CHECK(sizes.at(1) > sizes.at(0));
     CHECK(sizes.at(63 * 4) > sizes.at((63 * 4) + 1));
     settings.debug = render::MeshBlendDebug::Seams;
@@ -491,7 +464,6 @@ TEST_CASE("the size rule picks which of two meshes' sizes a seam takes") {
     small.noise = 0.0F;
     MeshBlendShading large = blending(2, 0.3F);
     large.noise = 0.0F;
-    // Counted in blended pixels on the red side.
     const auto reach = [&](const render::MeshBlendSettings& s) {
         const std::vector<float> out = halves.blend(s, small, large);
         int count = 0;
@@ -521,7 +493,6 @@ TEST_CASE("every clustered-renderer device blends meshes where they cross") {
         CAPTURE(worst);
         CHECK(count > 20);
         CHECK(pixel(blended, 0, 0) == pixel(plain, 0, 0));
-        // One id, no strength, disabled or in Compatibility: nothing blends.
         CHECK(differing(draw_crossing(*device, {.box_id = 1}), plain, 0).first == 0);
         CHECK(differing(draw_crossing(*device, {.strength = 0.0F}), plain, 0).first == 0);
         render::MeshBlendSettings off;
@@ -532,7 +503,6 @@ TEST_CASE("every clustered-renderer device blends meshes where they cross") {
                                                 .blend = false}),
                         0)
                   .first == 0);
-        // The slots view colors every blending mesh.
         render::MeshBlendSettings slots;
         slots.debug = render::MeshBlendDebug::Slots;
         CHECK(differing(draw_crossing(*device, {.settings = slots}), plain, 2).first > 200);
@@ -571,12 +541,10 @@ TEST_CASE("the GPU device blends meshes as a frame graph whose textures the pool
     }
     CAPTURE(render::backend_name(gpu->backend()));
     draw_crossing(*gpu, {});
-    // The blending meshes' slots, the world's copy and the blend, then the tonemap pass.
     const render::Stats stats = gpu->stats();
     CHECK(stats.graph_passes == 4);
     CHECK(stats.graph_culled == 0);
     CHECK(stats.transient_bytes > 0);
-    // A second frame takes the same textures from the pool.
     draw_crossing(*gpu, {});
     CHECK(gpu->stats().transient_allocated_bytes == stats.transient_allocated_bytes);
 }

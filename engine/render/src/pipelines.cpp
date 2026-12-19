@@ -21,7 +21,6 @@ constexpr std::array<std::string_view, 2> kKinds{"sprite", "material"};
 constexpr std::array<std::string_view, 8> kFields{"pass", "target", "shader",  "kind",
                                                   "cull", "blend",  "blended", "clustered"};
 
-// FNV-1a, 64 bits.
 void mix(std::uint64_t& hash, std::span<const unsigned char> bytes) {
     for (const unsigned char byte : bytes) {
         hash ^= byte;
@@ -37,7 +36,6 @@ void mix_words(std::uint64_t& hash, const std::vector<std::uint32_t>& words) {
                                                  static_cast<unsigned char>((word >> 24U) & 0xFFU)};
         mix(hash, bytes);
     }
-    // Ends each part, so moving words between parts changes the hash.
     const std::array<unsigned char, 1> end{0xFF};
     mix(hash, end);
 }
@@ -50,7 +48,7 @@ Error at(const std::string& pointer, std::string message) {
     return make_error(ErrorCode::InvalidArgument, pointer + ": " + std::move(message));
 }
 
-} // namespace
+}
 
 std::string shader_hash(const CompiledShader& shader) {
     std::uint64_t hash = 0xcbf29ce484222325ULL;
@@ -215,4 +213,4 @@ std::vector<PipelineKey> merge_pipelines(std::vector<PipelineKey> keys,
     return keys;
 }
 
-} // namespace slash::render
+}

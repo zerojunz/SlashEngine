@@ -1,16 +1,3 @@
-// Lit tiles and canvas layers.
-//
-// A dungeon floor of stone tiles lies in the dark under a torch. The tile set's atlas source has a
-// normal map that bevels each block's edges and a specular map that makes its middle shine, so the
-// torch lights the side of a block that faces it and leaves the far side dim. A HUD panel sits in a
-// ScreenLayer of layer 1, with its own AmbientTint2D and a lantern whose layer range is 1 to 1: the
-// lantern lights only the HUD, and the torch, whose range is 0 to 0, only the world, until its
-// range takes layer 1 too.
-//
-// This program draws the textures, asks light.sample how lit the panel is, asks frame.capture for
-// the colors of a few pixels, widens the torch's layer range and asks again. Games ship PNG files
-// made in an image editor; this example draws its textures in code, so the repository holds no
-// images.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -40,7 +27,6 @@ namespace world = slash::world;
 
 using Rgba = std::array<std::uint8_t, 4>;
 
-// Writes a PNG whose pixel at (x, y) is color(x, y).
 void write_png(const std::string& path, std::uint32_t width, std::uint32_t height,
                const std::function<Rgba(std::uint32_t, std::uint32_t)>& color) {
     render::Image image{.width = width, .height = height, .pixels = {}};
@@ -56,8 +42,6 @@ void write_png(const std::string& path, std::uint32_t width, std::uint32_t heigh
     }
 }
 
-// A normal map pixel, OpenGL style: red is x, green is up, blue is toward the viewer, each from -1
-// (0) to 1 (255).
 Rgba normal_pixel(float x, float up, float z) {
     const float length = std::sqrt((x * x) + (up * up) + (z * z));
     const auto channel = [&](float value) {
@@ -66,8 +50,6 @@ Rgba normal_pixel(float x, float up, float z) {
     return {channel(x), channel(up), channel(z), 255};
 }
 
-// Where a pixel of a 16-pixel block is: -1 within 3 pixels of its low edge, 1 within 3 of its
-// high one, else 0. Pixel 0 is the grout between blocks.
 float bevel(std::uint32_t at) {
     if (at >= 1 && at <= 3) {
         return -1.0F;
@@ -76,15 +58,12 @@ float bevel(std::uint32_t at) {
 }
 
 void write_textures() {
-    // A grey block with dark grout along its top and left.
     write_png("stone.png", 16, 16, [](std::uint32_t x, std::uint32_t y) {
         return x == 0 || y == 0 ? Rgba{70, 70, 80, 255} : Rgba{150, 150, 160, 255};
     });
-    // Its edges lean out: the left edge faces left, the top edge up the screen, and so on.
     write_png("stone_n.png", 16, 16, [](std::uint32_t x, std::uint32_t y) {
         return normal_pixel(bevel(x), -bevel(y), 1.0F);
     });
-    // Its middle shines; black elsewhere has no highlight. Alpha is the shininess.
     write_png("stone_s.png", 16, 16, [](std::uint32_t x, std::uint32_t y) {
         const bool middle = bevel(x) == 0.0F && bevel(y) == 0.0F && x != 0 && y != 0;
         return middle ? Rgba{255, 255, 255, 160} : Rgba{0, 0, 0, 255};
@@ -106,7 +85,6 @@ struct Agent {
         session = std::make_unique<command::Session>(components, commands, options);
     }
 
-    // Prints the call as an agent would make it, then the reply.
     void call(std::string_view name, std::string_view params) const {
         const json::Value value = json::parse(params).value();
         std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -117,7 +95,7 @@ struct Agent {
     }
 };
 
-} // namespace
+}
 
 int main() {
     write_textures();

@@ -9,10 +9,6 @@
 namespace slash::server {
 namespace {
 
-// The page, in pieces: MSVC takes string literals of at most 16 KiB. It reads the bearer token
-// from the URL's fragment, which browsers never send, and asks the session's watch server for
-// the journal (work.feed), the summary (work.digest), the plan (work.plan, where the engine has
-// it) and the frame (frame.capture), as any watcher does.
 constexpr std::string_view kHead = R"HTML(<!doctype html>
 <html lang="en">
 <head>
@@ -417,14 +413,13 @@ setInterval(() => { if (live) tick(); }, 1000);
 </html>
 )HTML";
 
-} // namespace
+}
 
 std::string watch_page(std::string_view session) {
     std::string page;
     page.reserve(kHead.size() + kBody.size() + kScript.size() + session.size() + 8);
     page += kHead;
     page += kBody;
-    // The ID as a JavaScript string: a JSON string is one, and "</" can't end the script.
     std::string quoted = json::write(json::Value(std::string(session)));
     for (std::size_t at = quoted.find("</"); at != std::string::npos; at = quoted.find("</", at)) {
         quoted.replace(at, 2, "<\\/");
@@ -436,4 +431,4 @@ std::string watch_page(std::string_view session) {
     return page;
 }
 
-} // namespace slash::server
+}

@@ -1,10 +1,5 @@
 #pragma once
 
-// A network inside one program, with lag and loss on demand, as Unreal's network emulation
-// (PktLag, PktLoss): a LocalNetwork links a server and its clients in memory, so tests, examples
-// and agents play a multiplayer game in one process, with or without a slow link, and the same
-// run gives the same result every time.
-
 #include "slash/net/peer.hpp"
 
 #include <cstdint>
@@ -15,16 +10,14 @@ namespace slash::net {
 
 class LocalPeer;
 
-// How a LocalNetwork's link behaves, counted in polls (a world's ticks) so runs repeat.
 struct LocalLink {
-    int latency = 0;        // polls of the receiver a packet waits before it arrives
-    float loss = 0.0F;      // the share of unreliable packets lost, 0 to 1; reliable ones arrive
-    std::uint32_t seed = 1; // the loss's random sequence
+    int latency = 0;
+    float loss = 0.0F;
+    std::uint32_t seed = 1;
 
     friend bool operator==(const LocalLink&, const LocalLink&) = default;
 };
 
-// An in-memory network: one server (host) and clients (join), which relay as ENet's server does.
 class LocalNetwork {
 public:
     explicit LocalNetwork(LocalLink link = {});
@@ -32,10 +25,7 @@ public:
     LocalNetwork(const LocalNetwork&) = delete;
     LocalNetwork& operator=(const LocalNetwork&) = delete;
 
-    // The server, peer 1; fails when the network has one.
     Result<std::shared_ptr<LocalPeer>> host();
-    // A client, connecting: connected once both it and the server have polled through the link's
-    // latency. IDs go 2, 3, 4 in the order clients join, unless one is given (above 1).
     Result<std::shared_ptr<LocalPeer>> join(int id = 0);
 
     void set_link(const LocalLink& link);
@@ -43,10 +33,6 @@ public:
 
     [[nodiscard]] bool has_server() const;
 
-    // Networks by port in this program, for sessions to host and join by port as they would over
-    // ENet. open gives a port's network with the link set, made if need be (port 0 picks the
-    // lowest free one), and fails when that port's network has a server; find gives a port's
-    // network, or null.
     static Result<std::pair<int, std::shared_ptr<LocalNetwork>>> open(int port, LocalLink link);
     [[nodiscard]] static std::shared_ptr<LocalNetwork> find(int port);
 
@@ -56,7 +42,6 @@ private:
     std::shared_ptr<Impl> impl_;
 };
 
-// One end of a LocalNetwork.
 class LocalPeer final : public Peer {
 public:
     LocalPeer(std::shared_ptr<LocalNetwork::Impl> network, int id);
@@ -92,4 +77,4 @@ private:
     std::unique_ptr<Inbox> inbox_;
 };
 
-} // namespace slash::net
+}

@@ -15,7 +15,7 @@ struct SoftBodySourceHolder {
     SoftBodySource source;
 };
 
-} // namespace
+}
 
 void set_soft_body_source(world::World& world, SoftBodySource source) {
     world.ecs().ctx().insert_or_assign(SoftBodySourceHolder{std::move(source)});
@@ -35,7 +35,6 @@ std::vector<Problem> check_soft_bodies(const world::World& world) {
     for (const entt::entity entity : ecs.view<const world::SoftBody3D>()) {
         const auto* instance = ecs.try_get<const world::Model3D>(entity);
         if (instance == nullptr) {
-            // The warning: "This body will be ignored until you set a mesh."
             problems.push_back({entity, "/components/SoftBody3D",
                                 "a soft body needs a Model3D drawing its mesh; it is "
                                 "ignored until it has one"});
@@ -49,11 +48,11 @@ std::vector<Problem> check_soft_bodies(const world::World& world) {
         }
         auto primitive = primitive_of(world, entity);
         if (!primitive || !primitive.value()) {
-            continue; // check_meshes reports it
+            continue;
         }
         auto mesh = make_mesh(*primitive.value());
         if (!mesh) {
-            continue; // the same
+            continue;
         }
         const auto& body = ecs.get<const world::SoftBody3D>(entity);
         const std::size_t vertices = mesh.value().vertices.size();
@@ -76,4 +75,4 @@ std::vector<Problem> check_soft_bodies(const world::World& world) {
     return problems;
 }
 
-} // namespace slash::scene3d
+}

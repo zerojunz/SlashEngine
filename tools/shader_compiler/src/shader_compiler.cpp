@@ -44,22 +44,20 @@ extern const unsigned char kTextureGraphOpsHlsl[];
 extern const std::size_t kTextureGraphOpsHlsl_size;
 extern const unsigned char kFastNoiseLiteHlsl[];
 extern const std::size_t kFastNoiseLiteHlsl_size;
-} // namespace detail
+}
 
 namespace {
 
-// What errors in the code wrapped around a shader name as their file.
 constexpr std::string_view kWrapperName = "slash-wrapper";
 
-// What a shader defines and reads, from its tokens outside comments and strings.
 struct Scan {
-    bool fragment = false; // defines fragment()
-    bool vertex = false;   // defines vertex()
-    bool light = false;    // defines light(), a spatial shader's
+    bool fragment = false;
+    bool vertex = false;
+    bool light = false;
     bool normal_map = false;
     bool specular = false;
-    bool alpha = false;         // ALPHA
-    bool alpha_scissor = false; // ALPHA_SCISSOR_THRESHOLD
+    bool alpha = false;
+    bool alpha_scissor = false;
 };
 
 Scan scan(std::string_view code) {
@@ -130,7 +128,6 @@ std::string_view canvas_hlsl() {
     return {reinterpret_cast<const char*>(detail::kCanvasHlsl), detail::kCanvasHlsl_size};
 }
 
-// mesh.hlsl with the tonemap.hlsl it includes in its place.
 std::string mesh_hlsl() {
     std::string out(reinterpret_cast<const char*>(detail::kMeshHlsl), detail::kMeshHlsl_size);
     const std::string include = "#include \"tonemap.hlsl\"\n";
@@ -145,15 +142,11 @@ std::string mesh_hlsl() {
 
 constexpr std::array<std::string_view, 5> kSwizzles{"", ".x", ".xy", ".xyz", ""};
 
-// Whether the shader reads WIND. Only those declare and load it, so shaders without it (the
-// engine's own FSR shaders among them) compile as they did before there was wind.
 bool reads_wind(const render::ShaderSource& source) {
     return source.code.find("WIND") != std::string::npos;
 }
 constexpr std::array<std::string_view, 5> kTypes{"", "float", "float2", "float3", "float4"};
 
-// The globals every wrapper declares before the shader's code: the material's params, the built-ins
-// and the texture() call.
 std::string declarations(const render::ShaderSource& source) {
     std::string out = "Texture2D<float4> TEXTURE : register(t0, space2);\n"
                       "SamplerState TEXTURE_sampler : register(s0, space2);\n";
@@ -184,8 +177,6 @@ std::string declarations(const render::ShaderSource& source) {
     return out;
 }
 
-// Statements that read the params and the time from an array of constants, and the texel size
-// unless texel is empty.
 std::string load_params(const render::ShaderSource& source, std::string_view constants,
                         std::string_view texel) {
     std::string out;
@@ -209,7 +200,6 @@ std::string load_params(const render::ShaderSource& source, std::string_view con
     return out;
 }
 
-// The code before and after the shader's.
 struct Parts {
     std::string before;
     std::string after;
@@ -262,7 +252,6 @@ Parts gpu_parts(const render::ShaderSource& source, const Scan& found) {
     return parts;
 }
 
-// The CPU's modules read the constants from binding 0 (render::cpu_shader).
 std::string cpu_uniforms() {
     return "cbuffer Params : register(b0, space3) {\n"
            "    float4 constants[32];\n"
@@ -328,27 +317,18 @@ Parts cpu_fragment_parts(const render::ShaderSource& source, const Scan& found) 
     return parts;
 }
 
-// A spatial shader's stages: the compatibility renderer's, then the clustered renderer's, lit by
-// clusters, and its prepass's without and with TAA's motion vectors (shaders/mesh_*.hlsl), and the
-// shadow passes' (shaders/shadow.hlsl).
 enum class MeshStage : std::uint8_t { Compatibility, Clustered, NormalRoughness, Motion, Shadow };
 
-// Which backend a stage's code is for, where mesh.hlsl declares storage buffers apart for it, or
-// leaves virtual shadow maps out for OpenGL's GLSL ES.
 enum class MeshTarget : std::uint8_t { Other, Msl, Wgsl, Glsl };
 
-// Where a spatial shader's wrappers declare its uniform buffer and textures, as SDL binds them
-// for the stage: vertex stages read textures with SampleLevel, as they have no derivatives.
 struct SpatialBindings {
-    std::string_view uniforms;      // the uniform buffer's register
-    std::string_view texture_space; // the texture params' space
+    std::string_view uniforms;
+    std::string_view texture_space;
     bool vertex = false;
 };
 
 constexpr SpatialBindings kVertexBindings{
     .uniforms = "b2, space1", .texture_space = "space0", .vertex = true};
-// WebGPU's vertex stages read the texture params in the fragment stage's group, as the WebGPU
-// device lays its groups out (the clustered renderer's clusters take group 0).
 constexpr SpatialBindings kWgslVertexBindings{
     .uniforms = "b2, space1", .texture_space = "space2", .vertex = true};
 constexpr SpatialBindings kMeshFragmentBindings{.uniforms = "b3, space3",
@@ -359,8 +339,6 @@ constexpr SpatialBindings kCpuFragmentBindings{.uniforms = "b0, space3", .textur
 constexpr SpatialBindings kCpuVertexBindings{
     .uniforms = "b0, space3", .texture_space = "space2", .vertex = true};
 
-// The globals a spatial shader's wrappers declare before its code: the uniform buffer, the texture
-// params, the built-ins and texture().
 std::string spatial_declarations(const render::ShaderSource& source, const Scan& found,
                                  const SpatialBindings& bindings) {
     std::string out = "cbuffer GameMaterial : register(" + std::string(bindings.uniforms) +
@@ -435,7 +413,6 @@ std::string spatial_declarations(const render::ShaderSource& source, const Scan&
         out += "static float3 WIND;\n";
     }
     if (found.light) {
-        // light()'s own: LIGHT, VIEW and NORMAL in the camera's space.
         out += "static float3 LIGHT;\n"
                "static float3 LIGHT_COLOR;\n"
                "static bool LIGHT_IS_DIRECTIONAL;\n"
@@ -456,7 +433,6 @@ std::string spatial_declarations(const render::ShaderSource& source, const Scan&
     return out;
 }
 
-// Sets the matrices and the places they give for a draw with the model.
 std::string spatial_matrices(std::string_view model) {
     return "    MODEL_MATRIX = " + std::string(model) +
            ";\n"
@@ -475,10 +451,6 @@ std::string spatial_matrices(std::string_view model) {
            "    NODE_POSITION_VIEW = mul(game_view, float4(NODE_POSITION_WORLD, 1.0)).xyz;\n";
 }
 
-// game_vertex, which mesh.hlsl's and shadow.hlsl's vertex stages and the CPU's module call: The
-// built-ins from a corner of the mesh, in its space (or the world's, with world_vertex_coords), its
-// vertex(), then the corner in the world. The frame before's model and time place it where it was,
-// for the motion prepass.
 std::string game_vertex(const render::ShaderSource& source) {
     std::string out =
         "\nstruct GameVertex {\n"
@@ -533,9 +505,6 @@ std::string game_vertex(const render::ShaderSource& source) {
     return out;
 }
 
-// game_surface, which mesh.hlsl's fragment stage and the CPU's module call: the built-ins from a
-// pixel's values in the world, its fragment(), then the surface it gives, the shading normal back
-// in the world (render::cpu_spatial).
 std::string game_surface(const render::ShaderSource& source, const Scan& found) {
     std::string out = "\nstruct GameSurface {\n"
                       "    float4 albedo;\n"
@@ -577,7 +546,6 @@ std::string game_surface(const render::ShaderSource& source, const Scan& found) 
     }
     out += "    float3 shading = NORMAL;\n";
     if (found.normal_map) {
-        // Bent with the unnormalized tangent frame.
         out += "    float3 mapped = NORMAL_MAP;\n"
                "    mapped.xy = mapped.xy * 2.0 - 1.0;\n"
                "    mapped.z = sqrt(max(0.0, 1.0 - dot(mapped.xy, mapped.xy)));\n"
@@ -595,9 +563,6 @@ std::string game_surface(const render::ShaderSource& source, const Scan& found) 
     return out;
 }
 
-// game_light, which mesh.hlsl's add_light calls for each light in place of its own light model, and
-// the CPU's light module: the light() built-ins from the light and the surface in the world, its
-// light(), then the light it sums. ALPHA, which it may change, is game_surface's.
 std::string game_light() {
     return "\nvoid game_light(float3 normal, float3 toward, float3 view, float3 color, bool "
            "directional,\n"
@@ -628,8 +593,6 @@ std::string_view shadow_hlsl() {
     return {reinterpret_cast<const char*>(detail::kShadowHlsl), detail::kShadowHlsl_size};
 }
 
-// A stage's code around the shader's: for the vertex stage (bindings.vertex) or the fragment
-// stage of a mesh pass or a shadow pass.
 Parts spatial_parts(const render::ShaderSource& source, const Scan& found, MeshStage stage,
                     MeshTarget target, bool vertex) {
     Parts parts;
@@ -719,7 +682,6 @@ Parts cpu_spatial_parts(const render::ShaderSource& source, const Scan& found) {
     return parts;
 }
 
-// The CPU's module for a spatial shader's vertex() (render::cpu_spatial's corners).
 Parts cpu_spatial_vertex_parts(const render::ShaderSource& source, const Scan& found) {
     Parts parts;
     parts.before = spatial_declarations(source, found, kCpuVertexBindings);
@@ -755,8 +717,6 @@ Parts cpu_spatial_vertex_parts(const render::ShaderSource& source, const Scan& f
     return parts;
 }
 
-// The CPU's module for a spatial shader's light() (render::cpu_spatial's lights): game_surface
-// first, on cpu_fragment's inputs, then game_light.
 Parts cpu_spatial_light_parts(const render::ShaderSource& source, const Scan& found) {
     Parts parts;
     parts.before = spatial_declarations(source, found, kCpuFragmentBindings);
@@ -802,10 +762,6 @@ Parts cpu_spatial_light_parts(const render::ShaderSource& source, const Scan& fo
     return parts;
 }
 
-// A compositor shader's globals (render::CompositorUniforms and the screen's textures), the
-// built-ins for it, the texture params after the screen's three textures, and the screen's reads:
-// screen_texture filters the world's texels in code and depth_texture and normal_roughness_texture
-// load the nearest, so every device and the CPU read the same values.
 std::string compositor_declarations(const render::ShaderSource& source) {
     std::string out = "cbuffer Compositor : register(b0, space3) {\n"
                       "    float4 compositor_constants[32];\n"
@@ -883,7 +839,6 @@ std::string compositor_declarations(const render::ShaderSource& source) {
     return out;
 }
 
-// What a compositor shader's stages run before fragment(), at the pixel's center.
 std::string compositor_setup(std::string_view frag_coord) {
     return "    FRAGCOORD = float4(" + std::string(frag_coord) +
            ", 0.0, 1.0);\n"
@@ -896,8 +851,6 @@ std::string compositor_setup(std::string_view frag_coord) {
            "    COLOR = compositor_texel(int2(floor(FRAGCOORD.xy)));\n";
 }
 
-// A compositor shader's GPU stages: one triangle over the screen, and fs_main, which writes the
-// world's new color.
 Parts compositor_parts(const render::ShaderSource& source, const Scan& found) {
     Parts parts;
     parts.before = "// A game's compositor shader (tools/shader_compiler).\n" +
@@ -916,7 +869,6 @@ Parts compositor_parts(const render::ShaderSource& source, const Scan& found) {
     return parts;
 }
 
-// Its CPU module, which reads the pixel's center at render::cpu_compositor::kFragCoord.
 Parts cpu_compositor_parts(const render::ShaderSource& source, const Scan& found) {
     Parts parts;
     parts.before = compositor_declarations(source);
@@ -939,7 +891,6 @@ Parts cpu_compositor_parts(const render::ShaderSource& source, const Scan& found
     return parts;
 }
 
-// glslang's info log as errors, each "<path>:<line>: message".
 void read_log(std::string_view log, const std::string& path, std::vector<std::string>& errors) {
     std::istringstream lines{std::string(log)};
     std::string line;
@@ -969,7 +920,6 @@ void read_log(std::string_view log, const std::string& path, std::vector<std::st
             error = path + ": ";
             error += rest;
         }
-        // One error a line: glslang's next ones on it follow from the first.
         const std::size_t line_end = error.find(": ");
         const std::string_view where = std::string_view(error).substr(0, line_end);
         bool seen = false;
@@ -987,21 +937,10 @@ void initialize_glslang() {
     std::call_once(once, [] { glslang::InitializeProcess(); });
 }
 
-// How a stage's SPIR-V binds textures: combined with their samplers, as Vulkan, Metal and OpenGL
-// ES take them, or apart, as WGSL has them, with each sampler 8 bindings after its texture (SDL's
-// bind groups, as the WebGPU device lays them out).
 enum class Samplers : std::uint8_t { Combined, Apart };
 
-// Whether to_spirv optimizes the SPIR-V it makes: on while compile() compiles a live texture
-// graph, whose shader inlines whole chains of nodes and every kind of noise, most of it ruled
-// out by settings that are constants. Drivers compile the unoptimized code slowly (Mesa's
-// Vulkan took minutes over two noise nodes), so the compiler folds those constants and drops the
-// branches they rule out first.
 thread_local bool t_optimize = false;
 
-// SPIR-V with its functions inlined, its constants folded and the branches they rule out
-// dropped, or as it was where SPIRV-Tools fails: the part of its performance passes that
-// shrinks the code, which takes a fraction of their time.
 std::vector<std::uint32_t> optimized(std::vector<std::uint32_t> spirv) {
     spvtools::Optimizer optimizer(SPV_ENV_VULKAN_1_0);
     optimizer.RegisterPass(spvtools::CreateMergeReturnPass())
@@ -1026,7 +965,6 @@ std::vector<std::uint32_t> optimized(std::vector<std::uint32_t> spirv) {
     return out;
 }
 
-// The code between parts compiled to SPIR-V for a stage, or nothing with errors added.
 std::vector<std::uint32_t> to_spirv(const Parts& parts, const render::ShaderSource& source,
                                     EShLanguage stage, const char* entry,
                                     std::vector<std::string>& errors,
@@ -1064,7 +1002,6 @@ std::vector<std::uint32_t> to_spirv(const Parts& parts, const render::ShaderSour
         read_log(program.getInfoLog(), source.path, errors);
         return {};
     }
-    // Moves the samplers to their own bindings, as glslangValidator's --shift-sampler-binding.
     if (samplers == Samplers::Apart && !program.mapIO()) {
         read_log(program.getInfoLog(), source.path, errors);
         return {};
@@ -1080,33 +1017,25 @@ std::string to_msl(const std::vector<std::uint32_t>& spirv) {
     spirv_cross::CompilerMSL compiler(spirv);
     auto options = compiler.get_msl_options();
     options.msl_version = spirv_cross::CompilerMSL::Options::make_msl_version(2, 1);
-    // Metal's texture, sampler and buffer indexes are the HLSL registers, as SDL binds them.
     options.enable_decoration_binding = true;
     compiler.set_msl_options(options);
     return compiler.compile();
 }
 
-// Names the GL device binds textures by, for each binding (gl_device.cpp).
 constexpr std::array<std::string_view, 8> kSamplerNames{"texture0",    "texture1",   "texture2",
                                                         "texture3",    "normal_map", "specular_map",
                                                         "light_atlas", "shadow_map"};
 
-// GLSL ES 3.00 can't place varyings by location, so both stages name them alike to link: the
-// canvas shader's, and the mesh shader's (cmake/compile_shaders.cmake names them so).
 constexpr std::array<std::string_view, 3> kCanvasVaryings{"v_uv", "v_color", "v_world"};
 constexpr std::array<std::string_view, 8> kMeshVaryings{
     "v_world", "v_normal", "v_tangent", "v_binormal", "v_uv", "v_color", "v_uv2", "v_object"};
 
-// The mesh shader's textures by the names the GL device binds by (gl_device.cpp), in binding
-// order: a spatial shader's texture params take the first five's slots.
 constexpr std::array<std::string_view, 14> kMeshSamplerNames{
     "albedo_texture",   "metallic_texture", "roughness_texture", "emission_texture",
     "normal_texture",   "ground_texture_2", "ground_texture_3",  "ground_normal_0",
     "ground_normal_1",  "ground_normal_2",  "ground_normal_3",   "directional_atlas",
     "positional_atlas", "radiance_map"};
 
-// With fixup_clipspace, a vertex stage maps its depth from 0..1 to OpenGL's -1..1 at the end, as
-// the mesh shaders' committed GLSL does (compile_shaders.cmake's FIXUP_CLIPSPACE).
 std::string to_glsl(const std::vector<std::uint32_t>& spirv, bool vertex,
                     std::span<const std::string_view> varying_names = kCanvasVaryings,
                     std::span<const std::string_view> sampler_names = kSamplerNames,
@@ -1143,7 +1072,6 @@ void initialize_tint() {
     std::call_once(once, [] { tint::Initialize(); });
 }
 
-// SPIR-V with its samplers apart as WGSL, through Tint, or nothing with an error added.
 std::string to_wgsl(const std::vector<std::uint32_t>& spirv, const std::string& path,
                     std::vector<std::string>& errors) {
     initialize_tint();
@@ -1152,8 +1080,6 @@ std::string to_wgsl(const std::vector<std::uint32_t>& spirv, const std::string& 
         errors.push_back(path + ": Tint can't read it: " + module.Failure().reason);
         return {};
     }
-    // HLSL, GLSL and MSL take derivatives anywhere, after a discard too; WGSL refuses them in
-    // control flow that can differ between pixels unless told not to check.
     tint::wgsl::writer::Options options;
     options.allow_non_uniform_derivatives = true;
     auto wgsl = tint::wgsl::writer::WgslFromIR(module.Get(), options);
@@ -1164,13 +1090,11 @@ std::string to_wgsl(const std::vector<std::uint32_t>& spirv, const std::string& 
     return wgsl->wgsl;
 }
 
-// The code of parts around a shader's, as one HLSL file.
 std::string joined(const Parts& parts, const render::ShaderSource& source) {
     return parts.before + "#line 1 \"" + source.path + "\"\n" + source.code + "\n#line 1 \"" +
            std::string(kWrapperName) + "\"\n" + parts.after;
 }
 
-// Every error as one message, one a line.
 Error compile_errors(const std::vector<std::string>& errors) {
     std::string message;
     for (const std::string& error : errors) {
@@ -1179,11 +1103,8 @@ Error compile_errors(const std::vector<std::string>& errors) {
     return make_error(ErrorCode::InvalidArgument, message);
 }
 
-// The mesh shader's samplers sit 16 bindings after its textures in WGSL, as it has more than 8.
 constexpr std::uint32_t kMeshSamplerShift = 16;
 
-// A spatial shader's stage for every backend into stage, OpenGL's only with glsl; nothing, with
-// errors added, where it doesn't compile.
 void compile_mesh_stage(const render::ShaderSource& source, const Scan& found, MeshStage which,
                         bool vertex, render::ShaderStage& stage, bool glsl,
                         std::vector<std::string>& errors) {
@@ -1194,7 +1115,6 @@ void compile_mesh_stage(const render::ShaderSource& source, const Scan& found, M
     if (!errors.empty()) {
         return;
     }
-    // The clustered renderer's stage reads storage buffers, which Metal and WebGPU number apart.
     const bool apart = which == MeshStage::Clustered && !vertex;
     std::vector<std::uint32_t> msl_spirv;
     if (apart) {
@@ -1205,7 +1125,6 @@ void compile_mesh_stage(const render::ShaderSource& source, const Scan& found, M
         to_spirv(spatial_parts(source, found, which,
                                apart || vertex ? MeshTarget::Wgsl : MeshTarget::Other, vertex),
                  source, language, entry, errors, Samplers::Apart, kMeshSamplerShift);
-    // A compatibility fragment stage's GLSL ES leaves virtual shadow maps out (mesh.hlsl).
     std::vector<std::uint32_t> glsl_spirv;
     if (glsl && which == MeshStage::Compatibility && !vertex && errors.empty()) {
         glsl_spirv = to_spirv(spatial_parts(source, found, which, MeshTarget::Glsl, vertex), source,
@@ -1231,8 +1150,6 @@ void compile_mesh_stage(const render::ShaderSource& source, const Scan& found, M
     stage.hlsl = joined(parts, source);
 }
 
-// The GPU stages of gpu as SPIR-V, and as WGSL with their samplers apart, into out; errors are
-// added where one doesn't compile.
 void compile_gpu_stages(const Parts& gpu, const render::ShaderSource& source,
                         render::CompiledShader& out, std::vector<std::string>& errors) {
     out.spirv_vertex = to_spirv(gpu, source, EShLangVertex, "vs_main", errors);
@@ -1255,7 +1172,6 @@ void compile_gpu_stages(const Parts& gpu, const render::ShaderSource& source,
     }
 }
 
-// An error for the first of the CPU modules, those not empty, that ShaderVm can't load.
 Result<void> check_cpu_modules(std::initializer_list<const std::vector<std::uint32_t>*> modules,
                                const std::string& path) {
     for (const auto* module : modules) {
@@ -1295,7 +1211,6 @@ Result<render::CompiledShader> compile_spatial(const render::ShaderSource& sourc
         stage(MeshStage::Compatibility, true, vertex, true);
         stage(MeshStage::Motion, true, out.motion_vertex, false);
     }
-    // Shadows run the shader where it moves the corners or cuts holes.
     if (out.shadows_used()) {
         stage(MeshStage::Shadow, true, out.shadow_vertex, true);
         stage(MeshStage::Shadow, false, out.shadow, true);
@@ -1361,7 +1276,7 @@ Result<render::CompiledShader> compile_compositor(const render::ShaderSource& so
     return out;
 }
 
-} // namespace
+}
 
 Wrapped wrap(const render::ShaderSource& source) {
     const Scan found = scan(source.code);
@@ -1394,8 +1309,6 @@ Wrapped wrap(const render::ShaderSource& source) {
 
 namespace {
 
-// The engine's shaders a game's code may include by name: a live texture graph's
-// (procedural::texture_graph_shader) includes the graph ops once a pass.
 std::string with_engine_includes(std::string code, int depth = 0) {
     struct Included {
         std::string_view name;
@@ -1458,7 +1371,6 @@ Result<render::CompiledShader> compile_source(const render::ShaderSource& source
                           source.path + ": SPIRV-Cross can't translate it: " + error.what());
     }
     out.hlsl = joined(gpu, source);
-    // The CPU must run what the GPUs do, or frame captures and material.eval would differ.
     if (auto checked = check_cpu_modules({&out.cpu_vertex, &out.cpu_fragment}, source.path);
         !checked) {
         return checked.error();
@@ -1466,7 +1378,7 @@ Result<render::CompiledShader> compile_source(const render::ShaderSource& source
     return out;
 }
 
-} // namespace
+}
 
 Result<render::CompiledShader> compile(const render::ShaderSource& source) {
     if (source.code.find("#include") == std::string::npos) {
@@ -1484,4 +1396,4 @@ void install() {
     render::set_shader_compiler(compile);
 }
 
-} // namespace slash::shader_compiler
+}

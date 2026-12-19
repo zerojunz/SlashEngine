@@ -146,15 +146,13 @@ std::string unified(const std::vector<Op>& ops) {
     return out;
 }
 
-} // namespace
+}
 
 bool is_diffable_text(std::string_view text) {
     return text.size() <= kMaxTextBytes && valid_utf8(text);
 }
 
 std::pair<std::size_t, std::size_t> line_counts(std::string_view before, std::string_view after) {
-    // Split as work.compare always has: a trailing newline ends the last line and adds no empty
-    // one.
     const auto lines_of = [](std::string_view text) {
         std::vector<std::string_view> lines;
         std::size_t at = 0;
@@ -220,4 +218,4 @@ std::string line_diff(std::string_view before, std::string_view after) {
     return unified(ops);
 }
 
-} // namespace slash::history
+}

@@ -1,9 +1,3 @@
-// Two rigged humanoids from different tools, retargeted to the humanoid skeleton so one's animation
-// plays on the other: a Mixamo-style hero a meter to the hips, standing in a T-pose with a wave,
-// and a Blender-style knight 80 centimeters to the hips, built in centimeters under an armature
-// scaled by 0.01, in an A-pose, its bones pointing along themselves as Blender's do.
-//
-// The models are made in code and written as .glb files, so none is committed.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -33,7 +27,6 @@ namespace world = slash::world;
 using slash::Quat;
 using slash::Vec3;
 
-// Prints the call as an agent would make it, then the reply.
 json::Value call(command::Session& session, std::string_view name, std::string_view params) {
     const json::Value value = json::parse(params).value();
     std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -47,11 +40,10 @@ json::Value call(command::Session& session, std::string_view name, std::string_v
 struct Bone {
     std::string name;
     std::string parent;
-    Vec3 head; // in the armature's space
+    Vec3 head;
     std::string tail;
 };
 
-// The shortest turn from one direction to another.
 Quat turn(Vec3 from, Vec3 to) {
     const auto norm = [](Vec3 v) {
         return v * (1.0F / std::sqrt((v.x * v.x) + (v.y * v.y) + (v.z * v.z)));
@@ -64,8 +56,6 @@ Quat turn(Vec3 from, Vec3 to) {
     return {c.x / s, c.y / s, c.z / s, s * 0.5F};
 }
 
-// A skeleton laid out from its bones' heads, under an armature node, skinned by a mesh with a
-// vertex at each head.
 scene3d::Model rig(const std::vector<Bone>& bones, bool along_bones, float armature_scale) {
     scene3d::Model model;
     scene3d::ModelNode armature;
@@ -142,7 +132,6 @@ scene3d::Model rig(const std::vector<Bone>& bones, bool along_bones, float armat
 std::vector<Bone> limbs(std::vector<Bone> bones, const std::string& chest, float unit,
                         float shoulder_y, float arm_drop, const char* left, const char* right,
                         const std::vector<std::string>& names) {
-    // names: shoulder, upper arm, forearm, hand, thigh, shin, foot, toe; each with a side.
     for (const float side : {1.0F, -1.0F}) {
         const std::string s = side > 0.0F ? left : right;
         const auto n = [&](std::size_t i) {
@@ -164,10 +153,9 @@ std::vector<Bone> limbs(std::vector<Bone> bones, const std::string& chest, float
     return bones;
 }
 
-} // namespace
+}
 
 int main() {
-    // The hero: Mixamo's names (import reads "mixamorig:Hips" as "mixamorig_Hips"), in meters.
     const auto m = [](const char* name) { return std::string("mixamorig_") + name; };
     std::vector<Bone> hero_bones = {
         {m("Hips"), "", {0.0F, 1.0F, 0.0F}, m("Spine")},
@@ -181,7 +169,6 @@ int main() {
         limbs(hero_bones, m("Spine2"), 1.0F, 1.44F, 0.0F, "mixamorig_Left", "mixamorig_Right",
               {"_Shoulder", "_Arm", "_ForeArm", "_Hand", "_UpLeg", "_Leg", "_Foot", "_ToeBase"});
     scene3d::Model hero = rig(hero_bones, false, 1.0F);
-    // A wave: the left arm raised 60 degrees, the elbow bent and the hips bobbing up 10 cm.
     scene3d::ModelAnimation wave;
     wave.name = "wave";
     wave.length = 1.0;
@@ -203,8 +190,6 @@ int main() {
           {{0.0F, 1.0F, 0.0F, 0.0F}, {0.0F, 1.1F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F, 0.0F}});
     hero.animations.push_back(wave);
 
-    // The knight: Blender's names (import reads "thigh.L" as "thigh_L"), in centimeters, the arms
-    // hanging 45 degrees down.
     std::vector<Bone> knight_bones = {
         {"hips", "", {0.0F, 80.0F, 0.0F}, "spine"},
         {"spine", "hips", {0.0F, 88.0F, 0.0F}, "chest"},
@@ -235,15 +220,11 @@ int main() {
     options.project_root = "game";
     command::Session game(components, commands, options);
 
-    // Each is retargeted with the bone map guessed from its names; the knight's arms are turned
-    // out to the profile's T-pose.
     call(game, "model.retarget", R"({"path": "source/hero.glb", "out": "characters/hero.glb"})");
     call(game, "model.retarget",
          R"({"path": "source/knight.glb", "out": "characters/knight.glb",
              "fix_silhouette": true})");
 
-    // The hero's wave played on both, half way through: the knight's hand rises as the hero's
-    // does, and its hips bob 8 centimeters, as far for its height.
     call(game, "entity.create",
          R"({"id": "hero", "components": {"Transform3D": {},
              "Model3D": {"mesh": "characters/hero.glb"},
@@ -258,7 +239,6 @@ int main() {
     call(game, "skeleton.get",
          R"({"id": "knight", "bones": ["Hips", "LeftLowerArm", "LeftHand"]})");
 
-    // A bone the knight doesn't have is refused, with the one it meant.
     call(game, "model.retarget",
          R"({"path": "source/knight.glb", "bone_map": {"LeftHand": "hand_l"}})");
     return 0;

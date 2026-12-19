@@ -13,7 +13,6 @@ target_include_directories(slash_navigation PUBLIC include)
 target_link_libraries(slash_navigation PUBLIC slash::core slash::world slash::asset)
 target_link_libraries(slash_navigation PRIVATE slash::canvas slash::scene3d slash::physics3d
     slash_recast slash_clipper2 slash_polypartition)
-# The same paths on every platform: no fused multiply-adds.
 target_compile_options(slash_navigation PRIVATE
     $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>)
 slash_engine_target(slash_navigation)

@@ -10,4 +10,4 @@ std::string_view version() noexcept {
     return SLASH_VERSION;
 }
 
-} // namespace slash
+}

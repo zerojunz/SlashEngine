@@ -1,6 +1,3 @@
-// Opus sound in videos, with libopus (RFC 6716) and the OpusHead of RFC 7845 that sets up its
-// decoder. libopus is built as fixed point (cmake/Dependencies.cmake), so encoding and decoding
-// are integer math and come out the same everywhere.
 #include "opus.hpp"
 
 #include <algorithm>
@@ -16,15 +13,11 @@ namespace detail {
 namespace {
 
 constexpr int kOpusRate = 48000;
-// Opus's longest packet: 120 milliseconds at 48 kHz.
 constexpr int kMaxPacketFrames = 5760;
-// The packets encode_opus writes: 20 milliseconds.
 constexpr int kPacketFrames = 960;
 constexpr std::size_t kHeadSize = 19;
 constexpr std::size_t kMaxPacketBytes = 4000;
 
-// Where each of Vorbis's speakers (RFC 7845 section 5.1.1.2) is in WAV's order: front left,
-// front right, center, LFE, rear left, rear right, side left, side right.
 constexpr std::array<int, 1> kOne{0};
 constexpr std::array<int, 2> kTwo{0, 1};
 constexpr std::array<int, 3> kThree{0, 2, 1};
@@ -45,7 +38,7 @@ Error opus_failed(const std::string& what, int code) {
     return Error{ErrorCode::InvalidArgument, what + ": " + opus_strerror(code)};
 }
 
-} // namespace
+}
 
 std::span<const int> wav_from_vorbis(int channels) {
     switch (channels) {
@@ -71,9 +64,6 @@ std::span<const int> wav_from_vorbis(int channels) {
 }
 
 Result<std::vector<float>> decode_opus(const VideoFile& video, const AudioTrack& track) {
-    // OpusHead: "OpusHead", the version, channels, pre-skip, the input's rate, the output gain in
-    // Q7.8 dB and the channel mapping family, then for families other than 0 the streams, the
-    // coupled streams and where each channel comes from.
     if (track.private_size < kHeadSize ||
         track.private_offset + track.private_size > video.data.size()) {
         return make_error(ErrorCode::InvalidArgument,
@@ -134,7 +124,6 @@ Result<std::vector<float>> decode_opus(const VideoFile& video, const AudioTrack&
             return opus_failed("the video's Opus packet " + std::to_string(i) + " can't be decoded",
                                frames);
         }
-        // The end that isn't sound, at 48 kHz.
         const auto padding = static_cast<std::int64_t>(
             ((packet.discard_padding * kOpusRate) + 500000000) / 1000000000);
         const auto kept = static_cast<std::size_t>(
@@ -155,7 +144,7 @@ Result<std::vector<float>> decode_opus(const VideoFile& video, const AudioTrack&
     return out;
 }
 
-} // namespace detail
+}
 
 Result<OpusAudio> encode_opus(const PcmAudio& audio, int bitrate) {
     if (audio.sample_rate != detail::kOpusRate) {
@@ -216,8 +205,6 @@ Result<OpusAudio> encode_opus(const PcmAudio& audio, int bitrate) {
         out.head.insert(out.head.end(), mapping.begin(), mapping.begin() + audio.channels);
     }
 
-    // The samples in Vorbis's order of speakers for family 1, and the pre-skip's worth of
-    // silence more at the end, so the last of the sound comes out of the encoder.
     const auto width = static_cast<std::size_t>(audio.channels);
     const std::size_t frames = (audio.samples.size() / width) + static_cast<std::size_t>(lookahead);
     const std::size_t packets = (frames + detail::kPacketFrames - 1) / detail::kPacketFrames;
@@ -243,4 +230,4 @@ Result<OpusAudio> encode_opus(const PcmAudio& audio, int bitrate) {
     return out;
 }
 
-} // namespace slash::video
+}

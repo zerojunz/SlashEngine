@@ -1,6 +1,3 @@
-// damage.apply, damage.state and damage.check: hurting and breaking Destructible3Ds and
-// Destructible2Ds by their .damage.json profiles (slash/world/damage.hpp), what they have left,
-// and what a profile takes to break.
 #include "slash/world/damage.hpp"
 
 #include "procedural.hpp"
@@ -36,7 +33,6 @@ double rounded(double v) {
     return std::round(v * 1000.0) / 1000.0;
 }
 
-// The kind a call names, or the reply that refuses it.
 std::optional<Reply> check_kind(std::string_view kind) {
     const auto& kinds = world::damage_kinds();
     if (std::ranges::find(kinds, kind) != kinds.end()) {
@@ -96,7 +92,6 @@ json::Value report_value(const Report& report) {
     return out;
 }
 
-// Whether damage of a kind tears cloth: cuts, shots and blasts do.
 bool tears(std::string_view kind) {
     return kind == "cut" || kind == "pierce" || kind == "explosive";
 }
@@ -173,7 +168,6 @@ Reply damage_apply(Session& session, const json::Value& params) {
         const bool cloth_2d = ecs.all_of<world::Cloth2D>(entity);
         if ((cloth_2d || ecs.any_of<world::SoftBody3D, world::Cloth3D>(entity)) &&
             !ecs.any_of<world::Destructible2D, world::Destructible3D>(entity)) {
-            // Cloth tears where a cut, a shot or a blast reaches it.
             if (!at || radius_value == nullptr) {
                 return param_error(code::kInvalidParams, at ? "/radius" : "/at",
                                    "tearing cloth takes a point at and a radius");
@@ -253,7 +247,6 @@ Reply damage_apply(Session& session, const json::Value& params) {
                 }
             }
         }
-        // Grains in reach wake and fly from the hit: a wall turns to rubble where it is struck.
         for (const auto& [entity, count] :
              world::wake_grains_area(world, *at, radius, flat_at, push)) {
             json::Value item;
@@ -273,7 +266,6 @@ Reply damage_apply(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// What damage.state says of one Destructible: its profile's numbers and what it has left.
 template <typename Destructible>
 json::Value destructible_state(const world::World& world, std::string_view id,
                                const Destructible& destructible, bool flat) {
@@ -310,7 +302,6 @@ json::Value destructible_state(const world::World& world, std::string_view id,
     return out;
 }
 
-// What damage.state says of a group of linked pieces.
 struct GroupState {
     int standing = 0;
     int loose = 0;
@@ -343,7 +334,6 @@ Reply damage_state(Session& session, const json::Value& params) {
     const auto included = [&](std::string_view id) {
         return wanted.empty() || std::ranges::find(wanted, id) != wanted.end();
     };
-    // Someone or something living out of health is dead; a vehicle, wrecked.
     const auto fate = [&](entt::entity entity, json::Value& body) {
         const json::Value* health = body.find("health");
         if (health == nullptr || health->as_double() > 0.0) {
@@ -383,7 +373,6 @@ Reply damage_state(Session& session, const json::Value& params) {
             bodies.emplace_back(std::move(body));
         }
     }
-    // Cloth torn, by how many edges (2D) or triangles (3D).
     json::Array torn;
     for (const auto [entity, cloth] : ecs.view<const world::Cloth2D>().each()) {
         const std::string_view id = world.id_of(entity);
@@ -435,7 +424,7 @@ Reply damage_state(Session& session, const json::Value& params) {
             out["standing"] = group.standing;
             out["loose"] = group.loose;
             out["anchored"] = group.anchored;
-            out["links"] = group.links / 2; // each link is kept by both its pieces
+            out["links"] = group.links / 2;
             list.emplace_back(std::move(out));
         }
         result["groups"] = std::move(list);
@@ -446,8 +435,6 @@ Reply damage_state(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-// What damage.check says of one profile: what it is and, for an amount, the hits of each kind it
-// takes to break.
 json::Value profile_summary(const world::DamageProfile& p, std::optional<float> amount) {
     json::Value out;
     if (!p.name.empty()) {
@@ -501,7 +488,6 @@ Reply damage_check(Session& session, const json::Value& params) {
         result["profile"] = profile_summary(*profile.value(), amount);
         return Reply::success(std::move(result));
     }
-    // Every Destructible's profile, each once, and the problems of those that can't be used.
     json::Array problems;
     json::Object profiles;
     const auto check = [&](entt::entity entity, const auto& destructible, bool flat) {
@@ -527,7 +513,6 @@ Reply damage_check(Session& session, const json::Value& params) {
             problem["message"] = "its pieces stand linked with no anchors, so all of them fall";
             problems.emplace_back(std::move(problem));
         }
-        // Files its effects leave that aren't there.
         const world::DamageEffects& effects = profile.value()->effects;
         for (const world::EffectSet* set : {&effects.hit, &effects.broken}) {
             for (const std::string* file : {&set->decal.texture, &set->sound.stream}) {
@@ -564,7 +549,7 @@ Reply damage_check(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-} // namespace
+}
 
 void register_damage_commands(Registry& registry) {
     {
@@ -648,4 +633,4 @@ void register_damage_commands(Registry& registry) {
     }
 }
 
-} // namespace slash::command
+}

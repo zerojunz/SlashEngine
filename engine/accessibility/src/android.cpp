@@ -1,9 +1,3 @@
-// TalkBack's backend (slash/accessibility/mobile.hpp): the controls' tree as virtual views of
-// org.slashengine.accessibility.Bridge, an AccessibilityNodeProvider on SDL's surface, which the
-// game's thread hands android_changes' JSON and takes TalkBack's actions from through JNI.
-//
-// Only Android builds compile it (engine/accessibility/CMakeLists.txt); the guard keeps tools that
-// read every source, such as clang-tidy, from compiling it elsewhere.
 #ifdef __ANDROID__
 
 #include "changes.hpp"
@@ -31,7 +25,6 @@ JNIEnv* env() {
     return static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
 }
 
-// Logs and clears a pending Java exception; true if there was one.
 bool failed(JNIEnv* jni, std::string_view what) {
     if (jni->ExceptionCheck() == JNI_FALSE) {
         return false;
@@ -42,8 +35,6 @@ bool failed(JNIEnv* jni, std::string_view what) {
     return true;
 }
 
-// The bridge's class, through the activity's class loader, which SDL's thread also reaches. A
-// global reference, or null.
 jclass load_bridge(JNIEnv* jni, jobject activity) {
     jclass activity_class = jni->GetObjectClass(activity);
     jmethodID get_loader =
@@ -139,7 +130,6 @@ public:
         sent_ = std::move(now);
     }
 
-    // The surface's size and place are read from the view when TalkBack asks.
     void handle_event(const SDL_Event& /*event*/) override {}
 
     [[nodiscard]] bool active() const override { return reading_; }
@@ -156,7 +146,7 @@ private:
     bool reading_ = false;
 };
 
-} // namespace
+}
 
 bool available() {
     return false;
@@ -188,6 +178,6 @@ std::unique_ptr<Backend> Backend::attach(SDL_Window* /*window*/, std::string nam
     return std::make_unique<AndroidBackend>(bridge, std::move(name));
 }
 
-} // namespace slash::accessibility
+}
 
 #endif

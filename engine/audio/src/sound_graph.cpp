@@ -99,7 +99,6 @@ bool is_list(GraphNodeType type) {
     return type == GraphNodeType::Add || type == GraphNodeType::Multiply;
 }
 
-// The settings each kind takes besides its pins.
 std::vector<std::string_view> settings_of(GraphNodeType type) {
     switch (type) {
     case GraphNodeType::Noise:
@@ -123,7 +122,6 @@ std::string did_you_mean(std::string_view name, const std::vector<std::string>& 
     return close.empty() ? "" : "; did you mean \"" + std::string(close) + "\"?";
 }
 
-// The names a pin can read: the graph's inputs and nodes.
 struct Names {
     std::vector<std::string> inputs;
     std::vector<std::string> nodes;
@@ -145,7 +143,6 @@ Names names_of(const json::Value& graph) {
     return out;
 }
 
-// What a pin's JSON value reads, or why it can't be read.
 Result<GraphValue> value_of(const json::Value& value, const Names& names) {
     if (value.is_number()) {
         return GraphValue{.constant = static_cast<float>(value.as_double())};
@@ -168,7 +165,6 @@ Result<GraphValue> value_of(const json::Value& value, const Names& names) {
                       "no input or node is named \"" + name + "\"" + did_you_mean(name, names.all));
 }
 
-// The output's left and right values, JSON.
 std::pair<const json::Value*, const json::Value*> outputs_of(const json::Value& graph) {
     const json::Value& output = *graph.find("output");
     if (output.is_object()) {
@@ -177,7 +173,7 @@ std::pair<const json::Value*, const json::Value*> outputs_of(const json::Value& 
     return {&output, &output};
 }
 
-} // namespace
+}
 
 std::span<const GraphNodeKind> graph_node_kinds() {
     return kKinds;
@@ -240,7 +236,6 @@ std::vector<json::ValidationError> validate_sound_graph(const json::Value& graph
         }
     }
     const json::Object& nodes = graph.find("nodes")->as_object();
-    // Each node's index, and the nodes it reads.
     std::vector<std::vector<int>> reads(nodes.size());
     std::size_t index = 0;
     for (const auto& [name, node] : nodes) {
@@ -338,8 +333,7 @@ std::vector<json::ValidationError> validate_sound_graph(const json::Value& graph
             errors.push_back({at + "/output", R"(an output object has only "left" and "right")"});
         }
     }
-    // A node that reads itself, through others or not, can't be made.
-    std::vector<int> state(nodes.size(), 0); // 0 unseen, 1 in the path, 2 done
+    std::vector<int> state(nodes.size(), 0);
     std::vector<int> path;
     bool round = false;
     const auto visit = [&](auto&& self, int node) -> void {
@@ -385,7 +379,6 @@ SoundGraph parse_sound_graph(const json::Value& graph) {
         auto parsed = value_of(json, names);
         return parsed ? parsed.value() : GraphValue{};
     };
-    // The nodes by name's order, then put in an order where each comes after what it reads.
     std::vector<GraphNode> by_name;
     for (const auto& [name, node] : graph.find("nodes")->as_object()) {
         GraphNode made;
@@ -475,22 +468,17 @@ namespace {
 
 constexpr double kTau = 2.0 * std::numbers::pi;
 
-// A node's state as it plays.
 struct NodeState {
     double phase = 0.0;
     std::uint32_t random = 1;
-    // Envelopes.
     float level = 0.0F;
     float release_from = 0.0F;
-    int stage = 4; // 0 attack, 1 decay, 2 sustain, 3 release, 4 done (until its gate opens)
+    int stage = 4;
     bool gate = false;
-    // Filters: the biquad's coefficients and history.
     std::array<float, 5> coefficients{};
     std::array<float, 4> history{};
-    // Delays.
     std::vector<float> line;
     std::size_t write = 0;
-    // Waves.
     std::unique_ptr<Playback> playback;
     std::vector<Frame> frames;
 };
@@ -507,7 +495,6 @@ public:
         for (std::size_t i = 0; i < graph_->nodes.size(); ++i) {
             const GraphNode& node = graph_->nodes[i];
             NodeState& state = states_[i];
-            // A seed of its own, from the node's and the player's.
             state.random = (node.seed * 0x9E3779B9U) ^ random ^ static_cast<std::uint32_t>(i + 1);
             if (state.random == 0) {
                 state.random = 0x6D2B79F5U;
@@ -612,7 +599,6 @@ private:
     }
 
     static float next_random(NodeState& state) {
-        // xorshift32
         std::uint32_t x = state.random;
         x ^= x << 13U;
         x ^= x >> 17U;
@@ -621,7 +607,6 @@ private:
         return (static_cast<float>(x) / 4294967295.0F * 2.0F) - 1.0F;
     }
 
-    // A biquad's coefficients for a cutoff and Q, from the Audio EQ Cookbook's formulas.
     void filter_coefficients(NodeState& state, GraphNodeType type, float cutoff, float q) const {
         const double nyquist = static_cast<double>(mix_rate_) * 0.5;
         const double w0 = kTau * std::clamp(static_cast<double>(cutoff), 1.0, nyquist * 0.99) /
@@ -757,7 +742,7 @@ private:
             case GraphNodeType::BandPass: {
                 filter_coefficients(state, node.type, pin(1, 0), pin(2, 0));
                 const auto& c = state.coefficients;
-                auto& h = state.history; // x1, x2, y1, y2
+                auto& h = state.history;
                 for (int f = 0; f < count; ++f) {
                     const float x = pin(0, f);
                     const float y =
@@ -826,7 +811,7 @@ private:
     std::vector<std::shared_ptr<const Stream>> waves_;
 };
 
-} // namespace
+}
 
 std::shared_ptr<const Stream> graph_stream(std::shared_ptr<const SoundGraph> graph,
                                            std::vector<std::shared_ptr<const Stream>> waves) {
@@ -857,4 +842,4 @@ std::vector<Frame> render_stream(const Stream& stream, int mix_rate, double seco
     return out;
 }
 
-} // namespace slash::audio
+}

@@ -38,7 +38,6 @@ bool parse_int(std::string_view text, int& out) {
     return error == std::errc() && end == text.data() + text.size() && !text.empty();
 }
 
-// A file the compiler named, relative to the project when inside it.
 std::string project_file(std::string_view file, const std::string& project) {
     std::string path(file);
     std::ranges::replace(path, '\\', '/');
@@ -56,8 +55,6 @@ struct Marker {
     Severity severity;
 };
 
-// Finds the earliest of markers in line, setting at, marker_size and severity when one is found
-// before at.
 void find_marker(std::string_view line, std::span<const Marker> markers, std::size_t& at,
                  std::size_t& marker_size, Severity& severity) {
     for (const Marker& marker : markers) {
@@ -70,8 +67,6 @@ void find_marker(std::string_view line, std::span<const Marker> markers, std::si
     }
 }
 
-// Reads "file:line:column: error: message" (GCC and Clang; also warnings and notes) or
-// "file(line,column): error C1234: message" (MSVC) from one line of output.
 bool read_diagnostic(std::string_view line, const std::string& project, CompileError& out,
                      Severity& severity) {
     constexpr std::array<Marker, 4> kMarkers{{{": fatal error: ", Severity::Error},
@@ -81,7 +76,6 @@ bool read_diagnostic(std::string_view line, const std::string& project, CompileE
     std::size_t at = std::string_view::npos;
     std::size_t marker_size = 0;
     find_marker(line, kMarkers, at, marker_size, severity);
-    // file:line:column, or file:line. MSVC's notes have ": note: " too, after "file(line)".
     std::string_view where = line.substr(0, at);
     const std::size_t last = at == std::string_view::npos ? at : where.rfind(':');
     int number = 0;
@@ -101,7 +95,6 @@ bool read_diagnostic(std::string_view line, const std::string& project, CompileE
         out.file = project_file(where, project);
         return !out.file.empty();
     }
-    // MSVC: file(line,column): error C2065: message, and its warnings and notes.
     at = std::string_view::npos;
     constexpr std::array<Marker, 4> kMsvcMarkers{{{"): fatal error ", Severity::Error},
                                                   {"): error ", Severity::Error},
@@ -122,7 +115,6 @@ bool read_diagnostic(std::string_view line, const std::string& project, CompileE
         return false;
     }
     std::string_view message = line.substr(at + marker_size);
-    // The code before the message ("C2065: "); notes have none.
     if (severity != Severity::Note) {
         if (const std::size_t colon = message.find(": "); colon != std::string_view::npos) {
             message.remove_prefix(colon + 2);
@@ -133,8 +125,6 @@ bool read_diagnostic(std::string_view line, const std::string& project, CompileE
     return !out.file.empty();
 }
 
-// Reads a quoted string as -fdiagnostics-parseable-fixits writes it (\\, \", \t, \n and
-// three octal digits escaped) from the start of text, past its closing quote.
 bool read_quoted(std::string_view& text, std::string& out) {
     if (!text.starts_with('"')) {
         return false;
@@ -171,7 +161,6 @@ bool read_quoted(std::string_view& text, std::string& out) {
     return true;
 }
 
-// Reads a number from the start of text and the character that must follow it.
 bool read_number(std::string_view& text, char then, int& out) {
     const std::size_t end = text.find(then);
     if (end == std::string_view::npos || !parse_int(text.substr(0, end), out)) {
@@ -181,7 +170,6 @@ bool read_number(std::string_view& text, char then, int& out) {
     return true;
 }
 
-// Reads a line of -fdiagnostics-parseable-fixits: fix-it:"file":{1:2-3:4}:"text".
 bool read_fix(std::string_view line, const std::string& project, CompileFix& out) {
     constexpr std::string_view kPrefix = "fix-it:";
     if (!line.starts_with(kPrefix)) {
@@ -250,7 +238,7 @@ json::Value diagnostics_json(const std::vector<CompileError>& errors) {
     return out;
 }
 
-} // namespace
+}
 
 json::Value GameplayBuild::to_json() const {
     json::Value out;
@@ -274,8 +262,8 @@ json::Value GameplayBuild::to_json() const {
 CompileDiagnostics read_compile_diagnostics(std::string_view log, const std::string& project,
                                             std::size_t limit) {
     CompileDiagnostics out;
-    CompileError* current = nullptr; // the error or warning notes and fixes belong to
-    bool in_note = false;            // a note's fixes are alternatives, not the compiler's fix
+    CompileError* current = nullptr;
+    bool in_note = false;
     while (!log.empty()) {
         const std::size_t end = log.find('\n');
         std::string_view line = log.substr(0, end);
@@ -292,7 +280,7 @@ CompileDiagnostics read_compile_diagnostics(std::string_view log, const std::str
         CompileError found;
         Severity severity = Severity::Error;
         if (!read_diagnostic(line, project, found, severity)) {
-            continue; // the source line and caret under it, and the like
+            continue;
         }
         if (severity == Severity::Note) {
             in_note = true;
@@ -326,29 +314,24 @@ std::vector<CompileError> read_compile_errors(std::string_view log, const std::s
 
 namespace {
 
-// Why a step of building or checking a game's code failed.
 struct Failure {
     std::string step;
     std::string message;
-    std::string tail; // the end of the step's output
+    std::string tail;
 };
 
-// A project's configured gameplay build.
 struct Workspace {
-    std::string root;  // the project, absolute
-    fs::path build;    // <project>/.slash/gameplay/build
-    fs::path log;      // where each step's output goes
-    std::string label; // the log, relative to the project
+    std::string root;
+    fs::path build;
+    fs::path log;
+    std::string label;
 };
 
-// Runs one step, its output appended to the log; false with failure set if it fails.
 bool run_step(const std::string& step, const std::vector<std::string>& args,
               const fs::path& log_path, Failure& failure) {
     log::info("building gameplay code", {{"step", step}});
     platform::ProcessOptions process;
     process.log_path = log_path.string();
-    // The compiler's messages in English with ASCII quotes, whatever the user's locale, so they
-    // read the same everywhere and errors and warnings are found by their English labels.
     process.environment = {{"LC_ALL", "C"}};
     auto result = platform::run_process(args, process);
     if (!result) {
@@ -364,8 +347,6 @@ bool run_step(const std::string& step, const std::vector<std::string>& args,
     return true;
 }
 
-// Checks what building a project's code needs, then configures its build in
-// <project>/.slash/gameplay/build with CMake, the output in <project>/.slash/gameplay/<log_name>.
 std::optional<Workspace> configure_gameplay(const std::string& project, const std::string& engine,
                                             std::string_view log_name, Failure& failure) {
     const auto fail = [&](std::string message) {
@@ -392,8 +373,6 @@ std::optional<Workspace> configure_gameplay(const std::string& project, const st
         return fail("could not find the engine sources; set SLASH_ENGINE_DIR to a SlashEngine "
                     "checkout");
     }
-    // An installed engine's SDK beside its sources (cmake/gameplay/install_sdk.cmake), else the
-    // one in the build tree this program came from.
     fs::path sdk = fs::path(*engine_dir) / "gameplay-sdk.cmake";
     if (!fs::exists(sdk, error)) {
         sdk = SLASH_GAMEPLAY_SDK;
@@ -410,7 +389,7 @@ std::optional<Workspace> configure_gameplay(const std::string& project, const st
     const fs::path root = fs::absolute(project, error).lexically_normal();
     out.root = root.generic_string();
     if (out.root.size() > 1 && out.root.back() == '/') {
-        out.root.pop_back(); // "game/." normalizes to "game/"
+        out.root.pop_back();
     }
     const fs::path work = root / ".slash" / "gameplay";
     out.build = work / "build";
@@ -435,8 +414,6 @@ std::optional<Workspace> configure_gameplay(const std::string& project, const st
                                        sdk.string(),
                                        "-DSLASH_PROJECT_DIR=" + out.root,
                                        "-DSLASH_GAMEPLAY_SOURCES=" + source_list};
-    // The engine's generator, unless it is Ninja and this machine has none (an installed engine
-    // on a Mac without Homebrew's), when CMake picks its own.
     const std::string_view generator = SLASH_GAMEPLAY_GENERATOR;
     if (!fs::exists(out.build / "CMakeCache.txt", error) && !generator.empty() &&
         (!generator.starts_with("Ninja") || detail::program_runs("ninja"))) {
@@ -451,8 +428,6 @@ std::optional<Workspace> configure_gameplay(const std::string& project, const st
     return out;
 }
 
-// The command building a configured gameplay build's target, going on past files that fail so
-// every file's errors are found.
 std::vector<std::string> build_command(const fs::path& build, std::string_view target) {
     std::vector<std::string> out{"cmake", "--build", build.string()};
     if (!target.empty()) {
@@ -474,10 +449,8 @@ std::vector<std::string> build_command(const fs::path& build, std::string_view t
     return out;
 }
 
-// The source files a build compiled, from the objects its log says it built ("Building CXX
-// object <object>", as Ninja and Make print it) and the build's compile_commands.json.
 std::vector<std::string> compiled_files(std::string_view log, const Workspace& workspace) {
-    std::vector<std::pair<std::string, std::string>> objects; // object, source
+    std::vector<std::pair<std::string, std::string>> objects;
     const auto commands = platform::read_file((workspace.build / "compile_commands.json").string());
     if (auto parsed = json::parse(commands ? commands.value() : "[]");
         parsed && parsed.value().is_array()) {
@@ -508,7 +481,7 @@ std::vector<std::string> compiled_files(std::string_view log, const Workspace& w
     return out;
 }
 
-} // namespace
+}
 
 GameplayBuild build_gameplay(const std::string& project, const std::string& engine) {
     GameplayBuild out;
@@ -527,7 +500,7 @@ GameplayBuild build_gameplay(const std::string& project, const std::string& engi
     out.step = failure.step;
     out.message = failure.message;
     out.tail = failure.tail;
-    if (workspace && out.message.empty()) { // the build ran and failed
+    if (workspace && out.message.empty()) {
         const auto text = platform::read_file(workspace->log.string());
         out.errors = read_compile_errors(text ? text.value() : std::string(), workspace->root);
         if (out.errors.empty()) {
@@ -574,7 +547,6 @@ GameplayCheck check_gameplay(const std::string& project, const std::string& engi
     const std::optional<Workspace> workspace =
         configure_gameplay(project, engine, "check.log", failure);
     if (workspace) {
-        // The objects alone: compiled where their sources changed, with nothing linked.
         const bool built = run_step("build", build_command(workspace->build, "game_objects"),
                                     workspace->log, failure);
         if (built || failure.message.empty()) {
@@ -598,4 +570,4 @@ GameplayCheck check_gameplay(const std::string& project, const std::string& engi
     return out;
 }
 
-} // namespace slash::exporter
+}

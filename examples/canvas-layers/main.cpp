@@ -1,11 +1,3 @@
-// Canvas layers and parallax.
-//
-// A level 1600 pixels wide scrolls in a 320x180 window behind a camera the player carries. The
-// hills are a Parallax2D's child: they move at a quarter of the camera's speed and repeat every 320
-// pixels, so they always fill the window. The clouds scroll at half speed and drift on their own.
-// The heart and the coin counter are in a ScreenLayer, so they stay put on the screen.
-// canvas.convert turns a window pixel, such as a click, into the world. Games ship PNG files made
-// in an image editor; this example draws its textures in code, so the repository holds no images.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -31,7 +23,6 @@ namespace json = slash::json;
 namespace render = slash::render;
 namespace world = slash::world;
 
-// Writes an opaque texture in one color.
 void write_texture(const std::string& path, std::uint32_t width, std::uint32_t height,
                    std::array<std::uint8_t, 3> color) {
     render::Image image{.width = width, .height = height, .pixels = {}};
@@ -61,7 +52,6 @@ struct Agent {
         session = std::make_unique<command::Session>(components, commands, options);
     }
 
-    // Prints the call as an agent would make it, then the reply.
     void call(std::string_view name, std::string_view params) const {
         const json::Value value = json::parse(params).value();
         std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -72,7 +62,7 @@ struct Agent {
     }
 };
 
-} // namespace
+}
 
 int main() {
     write_texture("hills.png", 320, 40, {70, 130, 90});

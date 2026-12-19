@@ -31,7 +31,7 @@ json::Value error_schema() {
     return schema;
 }
 
-} // namespace
+}
 
 json::Value openapi(const command::Registry& commands, std::string_view server_url) {
     json::Value paths = json::Object{};
@@ -105,4 +105,4 @@ int http_status(int error_code) noexcept {
     }
 }
 
-} // namespace slash::server
+}

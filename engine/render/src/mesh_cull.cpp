@@ -17,7 +17,7 @@ std::uint32_t word_of(float value) {
     return slash::bit_cast<std::uint32_t>(value);
 }
 
-} // namespace
+}
 
 void push_cull_record(std::vector<std::uint32_t>& words, const Mat4& view_projection,
                       const Mat4& transform, const Bounds& bounds, IndexRange range, bool keep) {
@@ -25,7 +25,6 @@ void push_cull_record(std::vector<std::uint32_t>& words, const Mat4& view_projec
     for (const float value : clip) {
         words.push_back(word_of(value));
     }
-    // A box turned inside out is never culled.
     const Float3 low = keep ? Float3{1.0F, 1.0F, 1.0F} : bounds.low;
     const Float3 high = keep ? Float3{-1.0F, -1.0F, -1.0F} : bounds.high;
     for (const float value : low) {
@@ -42,8 +41,6 @@ bool box_in_view(const Mat4& clip, const Float3& low, const Float3& high) {
     if (low[0] > high[0] || low[1] > high[1] || low[2] > high[2]) {
         return true;
     }
-    // Whether every corner is past each edge: left, right, down, up, near (reversed depth puts
-    // it at z = w) and far (z = 0).
     std::array<bool, 6> past{true, true, true, true, true, true};
     for (std::uint32_t corner = 0; corner < 8; ++corner) {
         const float x = (corner & 1U) != 0 ? high[0] : low[0];
@@ -125,4 +122,4 @@ std::uint32_t cull_groups(std::uint32_t count) {
     return (count + kCullThreads - 1) / kCullThreads;
 }
 
-} // namespace slash::render::detail
+}

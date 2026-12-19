@@ -14,30 +14,22 @@
 #include <utility>
 #include <vector>
 
-// TextArea's editing: key and mouse input, the caret and selection functions, the text operations
-// and the undo history, for its one caret. Multiple carets, drag and drop, the context
-// menu, selection handles, inertial and smooth scrolling and Alt codes aren't here.
 namespace slash::ui {
 namespace {
 
 using Operation = TextEditState::Operation;
 
-// A third click this soon after a double click, this near it, selects a line.
 constexpr double kTripleClickSeconds = 0.6;
 constexpr float kTripleClickTolerance = 5.0F;
-// click_select_held's wait: a drag selection held still follows the pointer this often, so it
-// scrolls.
 constexpr double kClickHeldSeconds = 0.05;
 constexpr double kTimerEpsilon = 1e-9;
 
-// Whether c is whitespace.
 bool is_whitespace(char32_t c) {
     return c == U' ' || c == 0x00A0U || c == 0x1680U || (c >= 0x2000U && c <= 0x200AU) ||
            c == 0x202FU || c == 0x205FU || c == 0x3000U || c == 0x2028U || c == 0x2029U ||
            (c >= 0x0009U && c <= 0x000DU) || c == 0x0085U;
 }
 
-// _is_line_col_in_range.
 bool in_range(int line, int column, int from_line, int from_column, int to_line, int to_column,
               bool include_edges) {
     if (line >= from_line && line <= to_line && (line > from_line || column > from_column) &&
@@ -48,11 +40,8 @@ bool in_range(int line, int column, int from_line, int from_column, int to_line,
                              (line == to_line && column == to_column));
 }
 
-// ---- The undo history, which needs no text ----
-
 void start_action(TextEditState& s, EditAction action);
 
-// _push_current_op: the operation being gathered becomes a step in the history.
 void push_current_op(TextEditState& s) {
     if (s.pending_action_end) {
         start_action(s, EditAction::None);
@@ -77,7 +66,6 @@ void push_current_op(TextEditState& s) {
     }
 }
 
-// begin_complex_operation: the operations until the matching end undo as one.
 void begin_complex(TextEditState& s) {
     push_current_op(s);
     if (s.complex_operation_count == 0) {
@@ -87,8 +75,6 @@ void begin_complex(TextEditState& s) {
     ++s.complex_operation_count;
 }
 
-// end_complex_operation. A complex operation that changed nothing leaves the last step of the
-// history alone.
 void end_complex(TextEditState& s) {
     push_current_op(s);
     s.complex_operation_count = std::max(s.complex_operation_count - 1, 0);
@@ -111,8 +97,6 @@ void end_complex(TextEditState& s) {
     back.chain_backward = true;
 }
 
-// start_action: typing, backspacing or deleting goes on as one step until something else
-// happens.
 void start_action(TextEditState& s, EditAction action) {
     if (s.current_action != action) {
         if (s.current_action != EditAction::None) {
@@ -136,7 +120,6 @@ void end_action(TextEditState& s) {
     }
 }
 
-// _clear_redo: the steps undone can't be redone once something else is done.
 void clear_redo(TextEditState& s) {
     if (s.undo_stack_pos < 0) {
         return;
@@ -149,18 +132,12 @@ void clear_redo(TextEditState& s) {
     s.undo_stack_pos = -1;
 }
 
-// ---- Editing ----
-
-// One TextArea being worked on: its lines in
-// the EditArea, its caret and history in its TextEditState and its caret, text and scroll in
-// the component, which finish() brings up to date.
 class Editor {
 public:
     Editor(const TextEditContext& context, world::TextArea& edit, TextEditState& state,
            EditArea& area)
         : context_(context), edit_(edit), s_(state), area_(area) {
         if (context_.world != nullptr) {
-            // gui/timers/text_edit_idle_detect_sec and gui/common/text_edit_undo_stack_max_size.
             const Settings gui = settings(*context_.world);
             idle_seconds_ = gui.text_edit_idle_detect_sec;
             s_.undo_stack_max = static_cast<std::size_t>(gui.text_edit_undo_stack_max_size);
@@ -169,8 +146,6 @@ public:
         area_.mark_lines();
     }
 
-    // What changed goes back to the component, after the scroll bars catch up as a redraw
-    // would make them.
     void finish() {
         area_.refresh();
         if (text_dirty_) {
@@ -185,8 +160,6 @@ public:
         edit_.scroll_horizontal = area_.h_scroll();
     }
 
-    // ---- gui_input ----
-
     bool gui_input(const input::Event& event, Vec2 local, Vec2 relative) {
         const double prev_v = area_.v_scroll();
         const int prev_h = area_.h_scroll();
@@ -200,11 +173,10 @@ public:
                 mouse_pressed(event, mpos, local);
             } else {
                 if (!s_.ime_text.empty()) {
-                    return false; // mouse up is ignored while composing
+                    return false;
                 }
                 if (event.button == input::MouseButton::Left) {
                     if (!context_.dragging && s_.selection_drag_attempt && over_selection(mpos)) {
-                        // Not a drag after all: the click places the caret.
                         s_.selection_drag_attempt = false;
                         deselect();
                         const auto [column, line] =
@@ -229,8 +201,6 @@ public:
                 s_.drag_accum = {};
                 s_.drag_from = {static_cast<float>(prev_h), static_cast<float>(prev_v)};
             }
-            // A double tap selects a word as it lands; a tap places the caret as it lifts, if
-            // it didn't drag.
             if ((event.pressed && event.double_click) ||
                 (!event.pressed && !event.double_click && !s_.touch_dragging_in_progress)) {
                 const Vec2 touch_pos = mirrored({std::trunc(local.x), std::trunc(local.y)});
@@ -252,7 +222,7 @@ public:
                     set_caret_column(col, false);
                     adjust_viewport_to_caret();
                 } else {
-                    s_.mouse = mirrored(local); // the emulated mouse is at the finger
+                    s_.mouse = mirrored(local);
                     s_.selecting_mode = SelectionMode::Word;
                     update_selection_mode_word(true);
                 }
@@ -273,7 +243,6 @@ public:
 
         if (event.type == input::EventType::ScreenDrag && !emulated) {
             if (s_.touch_dragging_starting) {
-                // A finger drags the text.
                 s_.touch_dragging_in_progress = true;
                 s_.drag_accum = s_.drag_accum - relative;
                 const float line_height = std::max(1.0F, static_cast<float>(area_.line_height()));
@@ -283,7 +252,6 @@ public:
                 accepted = true;
                 selection_mode_update();
             } else {
-                // After a double tap, it selects word by word.
                 s_.mouse = mirrored(local);
                 drag_or_mouse_motion(true);
             }
@@ -306,7 +274,6 @@ public:
         return accepted;
     }
 
-    // unhandled_key_input: a character typed with modifiers no shortcut took.
     bool unhandled_key_input(const input::Event& event) {
         if (event.type != input::EventType::Key || !event.pressed) {
             return false;
@@ -318,7 +285,6 @@ public:
         return false;
     }
 
-    // NOTIFICATION_OS_IME_UPDATE.
     void ime_update(std::u32string text, int selection_start, int selection_length) {
         if (!context_.focused || !edit_.editable) {
             return;
@@ -338,13 +304,11 @@ public:
         adjust_viewport_to_caret();
     }
 
-    // _click_selection_held: the selection follows the pointer held still, so it scrolls.
     void click_selection_held(Vec2 local) {
         s_.mouse = mirrored(local);
         selection_mode_update();
     }
 
-    // apply_ime: what the input method composed goes in at the caret.
     void apply_ime() {
         if (s_.ime_text.empty()) {
             return;
@@ -355,11 +319,6 @@ public:
     }
 
 private:
-    // ---- Keeping in step with the component ----
-
-    // Text changed from outside (a command or gameplay code) is set as set_text does, as one
-    // undoable step, keeping the component's caret; a caret moved from outside drops the
-    // selection. The first time, the text goes in quietly.
     void sync() {
         if (s_.known && s_.known_text == edit_.text) {
             if (edit_.caret_line != s_.caret.line || edit_.caret_column != s_.caret.column) {
@@ -389,9 +348,6 @@ private:
         }
     }
 
-    // ---- Signals ----
-
-    // Deferred signals: once each until the tick ends.
     void defer(std::string_view kind) {
         if (quiet_) {
             return;
@@ -412,7 +368,6 @@ private:
                      .line = 0,
                      .gutter = {}});
     }
-    // _text_changed: text_changed at the end of the tick, but not for set_text.
     void text_changed() {
         text_dirty_ = true;
         if (!setting_text_) {
@@ -421,9 +376,6 @@ private:
     }
     void caret_changed() { defer("caret_changed"); }
 
-    // ---- Text operations ----
-
-    // _base_insert_text.
     std::pair<int, int> base_insert_text(int line, int column, std::u32string_view text) {
         const auto [end_line, end_column] = area_.insert(line, column, text);
         const text::Direction dir =
@@ -436,7 +388,6 @@ private:
         return {end_line, end_column};
     }
 
-    // _base_remove_text.
     void base_remove_text(int from_line, int from_column, int to_line, int to_column) {
         area_.remove(from_line, from_column, to_line, to_column);
         text_changed();
@@ -459,7 +410,6 @@ private:
         s_.current_op = std::move(op);
     }
 
-    // _insert_text: an insertion, gathered for the history.
     std::pair<int, int> insert_text_op(int line, int column, std::u32string_view text) {
         begin_edit();
         const auto [end_line, end_column] = base_insert_text(line, column, text);
@@ -474,7 +424,6 @@ private:
         return {end_line, end_column};
     }
 
-    // _remove_text.
     void remove_text_op(int from_line, int from_column, int to_line, int to_column) {
         begin_edit();
         std::u32string removed = area_.get(from_line, from_column, to_line, to_column);
@@ -489,7 +438,6 @@ private:
         record_op(std::move(op));
     }
 
-    // _do_text_op.
     void do_text_op(const Operation& op, bool reverse) {
         bool insert = op.type == Operation::Type::Insert;
         if (reverse) {
@@ -502,7 +450,6 @@ private:
         }
     }
 
-    // _set_text.
     void set_text(std::u32string_view text) {
         setting_text_ = true;
         set_caret_line(0, true, 0);
@@ -519,7 +466,6 @@ private:
         emit("text_set", 0, 0);
     }
 
-    // insert_text_at_caret.
     void insert_text_at_caret(std::u32string_view text) {
         begin_complex(s_);
         delete_selection();
@@ -536,7 +482,6 @@ private:
         end_complex(s_);
     }
 
-    // insert_text.
     void insert_text(std::u32string_view text, int line, int column, bool before_selection_begin,
                      bool before_selection_end) {
         if (line < 0 || line >= area_.line_count() || column < 0 || column > area_.length(line)) {
@@ -549,7 +494,6 @@ private:
         end_complex(s_);
     }
 
-    // remove_line_at.
     void remove_line_at(int line) {
         if (line < 0 || line >= area_.line_count()) {
             return;
@@ -570,7 +514,6 @@ private:
         const int next_column = is_last_line ? area_.length(next_line) : 0;
         const TextEditState::Selection& selection = s_.caret.selection;
         if (!is_last_line) {
-            // Each caret's last x, to line up with.
             if (s_.caret.line == line) {
                 set_caret_column(s_.caret.column, false);
             }
@@ -598,15 +541,12 @@ private:
         end_complex(s_);
     }
 
-    // ---- Carets ----
-
     [[nodiscard]] bool has_selection() const { return s_.caret.selection.active; }
     void deselect() { s_.caret.selection.active = false; }
     [[nodiscard]] bool caret_at_origin() const {
         return s_.caret.line == s_.caret.selection.origin_line &&
                s_.caret.column == s_.caret.selection.origin_column;
     }
-    // is_caret_after_selection_origin.
     [[nodiscard]] bool caret_after_selection_origin() const {
         const TextEditState::Caret& caret = s_.caret;
         if (!has_selection()) {
@@ -620,8 +560,6 @@ private:
         return area_.wrap_index_at_column(s_.caret.line, s_.caret.column);
     }
 
-    // A column on a row at an x the caret or selection origin keeps, one back from a wrapped
-    // row's end so it stays on the row.
     [[nodiscard]] int column_at_fit_x(int x, int line, int wrap_index) const {
         int column = area_.char_pos_for_line(x, line, wrap_index, edit_.caret_mid_grapheme);
         if (column != 0 && area_.wrapping() && wrap_index < area_.wrap_count(line) &&
@@ -631,7 +569,6 @@ private:
         return column;
     }
 
-    // set_caret_line. With a wrap index, the caret goes to the row's column at its last x.
     void set_caret_line(int line, bool adjust_viewport, int wrap_index) {
         if (setting_caret_line_) {
             return;
@@ -656,7 +593,6 @@ private:
         }
     }
 
-    // set_caret_column.
     void set_caret_column(int column, bool adjust_viewport) {
         column = std::clamp(column, 0, area_.length(s_.caret.line));
         const bool caret_moved = s_.caret.column != column;
@@ -676,7 +612,6 @@ private:
         }
     }
 
-    // set_selection_origin_line.
     void set_selection_origin_line(int line, int wrap_index) {
         if (!edit_.selecting_enabled) {
             return;
@@ -692,7 +627,6 @@ private:
         }
     }
 
-    // set_selection_origin_column.
     void set_selection_origin_column(int column) {
         if (!edit_.selecting_enabled) {
             return;
@@ -711,7 +645,6 @@ private:
         }
     }
 
-    // select.
     void select(int origin_line, int origin_column, int caret_line, int caret_column) {
         caret_line = std::clamp(caret_line, 0, area_.line_count() - 1);
         caret_column = std::clamp(caret_column, 0, area_.length(caret_line));
@@ -727,7 +660,6 @@ private:
         s_.caret.selection.active = origin_line != caret_line || origin_column != caret_column;
     }
 
-    // delete_selection.
     void delete_selection() {
         begin_complex(s_);
         if (has_selection()) {
@@ -741,8 +673,6 @@ private:
         end_complex(s_);
     }
 
-    // _offset_carets_after: the caret and selection origin at or after a position move with the
-    // text inserted or removed there.
     void offset_carets_after(int old_line, int old_column, int new_line, int new_column,
                              bool include_selection_begin = true,
                              bool include_selection_end = true) {
@@ -789,7 +719,6 @@ private:
         }
     }
 
-    // collapse_carets: a caret or selection origin inside a range goes to its start.
     void collapse_carets(int from_line, int from_column, int to_line, int to_column,
                          bool inclusive = false) {
         const int collapse_line = std::clamp(from_line, 0, area_.line_count() - 1);
@@ -835,7 +764,6 @@ private:
         return point;
     }
 
-    // _reset_caret_blink_timer.
     void reset_caret_blink_timer() {
         if (!edit_.caret_blink) {
             return;
@@ -848,9 +776,6 @@ private:
 
     void show_virtual_keyboard() { s_.show_keyboard = edit_.virtual_keyboard_enabled; }
 
-    // ---- Input method ----
-
-    // _update_ime_text: the caret's line shows the composition at the caret.
     void update_ime_text() {
         const int line = s_.caret.line;
         if (!s_.ime_text.empty()) {
@@ -871,9 +796,6 @@ private:
         update_ime_text();
     }
 
-    // ---- Selection modes ----
-
-    // _selection_mode_update.
     void selection_mode_update() {
         switch (s_.selecting_mode) {
         case SelectionMode::Pointer:
@@ -894,7 +816,6 @@ private:
         return area_.line_column_at(s_.mouse, true, true, edit_.caret_mid_grapheme);
     }
 
-    // _update_selection_mode_pointer: dragging selects to the pointer.
     void update_selection_mode_pointer(bool initial) {
         const auto [column, line] = mouse_line_column();
         TextEditState::Selection& selection = s_.caret.selection;
@@ -917,7 +838,6 @@ private:
         s_.click_held = kClickHeldSeconds;
     }
 
-    // _update_selection_mode_word: after a double click, whole words.
     void update_selection_mode_word(bool initial) {
         s_.dragging_selection = true;
         const auto [column, line] = mouse_line_column();
@@ -953,7 +873,6 @@ private:
         s_.click_held = kClickHeldSeconds;
     }
 
-    // _update_selection_mode_line: after a triple click, whole lines.
     void update_selection_mode_line(bool initial) {
         s_.dragging_selection = true;
         const int line = mouse_line_column().second;
@@ -973,7 +892,6 @@ private:
         s_.click_held = kClickHeldSeconds;
     }
 
-    // _pre_shift_selection: Shift with a caret move selects from where the caret was.
     void pre_shift_selection() {
         if (!edit_.selecting_enabled) {
             return;
@@ -987,10 +905,6 @@ private:
         s_.caret.selection.active = true;
     }
 
-    // ---- Gutters ----
-
-    // gutter_clicked, then CodeEdit::_gutter_clicked: its main gutter toggles a breakpoint, or
-    // with Shift a bookmark, and a line number selects the line.
     void gutter_clicked(int line, int gutter, bool shift) {
         const TextEditGutterView& clicked =
             area_.view().gutters.at(static_cast<std::size_t>(gutter));
@@ -1034,11 +948,6 @@ private:
             {.kind = std::string(kind), .from_line = 0, .to_line = 0, .line = line, .gutter = {}});
     }
 
-    // What the gutters show moves with the lines the edits since mark_lines moved, and goes with a
-    // line removed: CodeEditor's lines, with
-    // breakpoint_toggled for each line a breakpoint left or came to (which can
-    // miss a line a breakpoint came to when another moved off it), and the TextArea's gutters'
-    // entries. Lines past the end, which nothing moves, stay as they are.
     void move_line_marks() {
         const std::vector<int> to = area_.moved_lines();
         const auto moved = [&to](int line) {
@@ -1084,8 +993,6 @@ private:
     [[nodiscard]] static bool has(const std::vector<int>& lines, int line) {
         return std::ranges::find(lines, line) != lines.end();
     }
-
-    // ---- Mouse ----
 
     void mouse_pressed(const input::Event& event, Vec2 mpos, Vec2 local) {
         const input::Modifiers& held = event.modifiers;
@@ -1135,8 +1042,6 @@ private:
         }
     }
 
-    // A click places the caret (Shift selects to it), a double click selects a word and a
-    // triple click the line. Alt+click places the one caret.
     void left_pressed(const input::Event& event, Vec2 mpos, Vec2 local) {
         reset_caret_blink_timer();
         apply_ime();
@@ -1157,7 +1062,6 @@ private:
         if (!event.double_click && !triple_click) {
             if (!event.modifiers.shift) {
                 if (edit_.drag_and_drop_selection_enabled && over_selection(mpos)) {
-                    // The selection may be dragged away; the caret waits to see.
                     s_.selecting_mode = SelectionMode::None;
                     s_.selection_drag_attempt = true;
                     s_.last_double_click = -1.0;
@@ -1188,7 +1092,6 @@ private:
         }
     }
 
-    // A right click moves the caret, unless it's on the selection.
     void right_pressed(Vec2 mpos) {
         if (!edit_.caret_move_on_right_click) {
             return;
@@ -1210,8 +1113,6 @@ private:
         }
     }
 
-    // _on_drag_or_mouse_motion_event: a held button selects, unless a drag is going on; a drag
-    // that can drop here moves the drag caret to where it would go.
     void drag_or_mouse_motion(bool left) {
         if (left && !context_.dragging) {
             reset_caret_blink_timer();
@@ -1231,14 +1132,12 @@ private:
         drag.last_fit_x = area_.column_x_offset(line, column, s_.input_direction);
         s_.drag_caret = drag;
         s_.drag_caret_force_displayed = true;
-        // set_caret_column with adjust_viewport, for the drag caret.
         std::swap(s_.caret, *s_.drag_caret);
         adjust_viewport_to_caret();
         std::swap(s_.caret, *s_.drag_caret);
         s_.dragging_selection = true;
     }
 
-    // is_mouse_over_selection: a point (mirrored) falls on the selection or its ends.
     [[nodiscard]] bool over_selection(Vec2 point) const {
         if (!has_selection()) {
             return false;
@@ -1251,9 +1150,6 @@ private:
     }
 
 public:
-    // drop_data, for text: in at a point in its rect, then selected. Dragged from its own
-    // selection, the selection moves there unless Command (Ctrl) is held to copy it; dropped
-    // on that selection, nothing changes. Whether the text went in.
     bool drop_text(Vec2 local, std::u32string_view text, bool command) {
         if (!edit_.editable) {
             return false;
@@ -1275,7 +1171,6 @@ public:
         if (s_.selection_drag_attempt) {
             s_.selection_drag_attempt = false;
             if (!command && has_selection()) {
-                // The drop point moves back over the selection taken out before it.
                 const bool after = drop_line > range.to_line ||
                                    (drop_line == range.to_line && drop_column >= range.to_column);
                 if (after) {
@@ -1297,7 +1192,6 @@ public:
         return true;
     }
 
-    // NOTIFICATION_DRAG_END, after its selection was dropped elsewhere.
     void drag_end(bool command) {
         s_.drag_caret.reset();
         if (s_.selection_drag_attempt) {
@@ -1313,11 +1207,9 @@ public:
     }
 
 private:
-    // _scroll_up and _scroll_down, without smooth scrolling.
     void scroll_up(double delta) { area_.set_v_scroll(area_.v_scroll() - delta); }
     void scroll_down(double delta) { area_.set_v_scroll(area_.v_scroll() + delta); }
 
-    // _scroll_lines_up: up a row, keeping the caret in view if nothing is selected.
     void scroll_lines_up() {
         area_.set_v_scroll(area_.v_scroll() - 1.0);
         if (!has_selection()) {
@@ -1344,14 +1236,10 @@ private:
         selection_mode_update();
     }
 
-    // ---- Keys ----
-
     [[nodiscard]] bool is_action(const input::Event& event, std::string_view action) const {
         return context_.map != nullptr && context_.map->find_event(action, event, true).has_value();
     }
 
-    // The key part of gui_input. Action events edit as keys do, so agents can send ui_text_*
-    // actions.
     bool key_input(const input::Event& event) {
         if (!event.pressed) {
             return false;
@@ -1366,7 +1254,6 @@ private:
         const input::Modifiers& held = event.modifiers;
         const bool allow_unicode_handling = !(held.ctrl || held.alt || held.meta);
 
-        // Newlines.
         if (is_action(event, "ui_text_newline_above")) {
             new_line(false, true);
             return true;
@@ -1379,7 +1266,6 @@ private:
             new_line(true, false);
             return true;
         }
-        // Backspace and delete.
         if (is_action(event, "ui_text_backspace_all_to_left")) {
             do_backspace(false, true);
             return true;
@@ -1404,7 +1290,6 @@ private:
             do_delete(false, false);
             return true;
         }
-        // Scrolling.
         if (is_action(event, "ui_text_scroll_up")) {
             scroll_lines_up();
             return true;
@@ -1416,9 +1301,8 @@ private:
         if (edit_.shortcut_keys_enabled && shortcut(event)) {
             return true;
         }
-        // Misc.
         if (is_action(event, "ui_menu")) {
-            push_current_op(s_); // no context menu here
+            push_current_op(s_);
             return true;
         }
         if (is_action(event, "ui_text_toggle_insert_mode")) {
@@ -1429,7 +1313,6 @@ private:
             swap_current_input_direction();
             return true;
         }
-        // Caret moves match without Shift, which selects.
         input::Event moved = event;
         const bool shift = moved.modifiers.shift;
         moved.modifiers.shift = false;
@@ -1481,7 +1364,6 @@ private:
             move_caret_page_down(shift);
             return true;
         }
-        // Tab types a tab, or moves focus once ui_focus_mode turns that off.
         if (is_action(moved, "ui_focus_mode")) {
             edit_.tab_input_mode = !edit_.tab_input_mode;
             return true;
@@ -1492,7 +1374,6 @@ private:
             }
             return true;
         }
-        // Typed characters, when no modifier but Shift is held.
         if (key && allow_unicode_handling && edit_.editable && event.unicode >= 0x20U) {
             handle_unicode_input(event.unicode);
             return true;
@@ -1500,8 +1381,6 @@ private:
         return false;
     }
 
-    // Select all, select the word under the caret, clear the selection, cut, copy, paste, undo
-    // and redo.
     bool shortcut(const input::Event& event) {
         if (is_action(event, "ui_text_select_all")) {
             select_all();
@@ -1511,7 +1390,6 @@ private:
             select_word_under_caret();
             return true;
         }
-        // Escape by default, so it's taken only if there was a selection to clear.
         if (is_action(event, "ui_text_clear_carets_and_selection") &&
             clear_carets_and_selection()) {
             return true;
@@ -1539,8 +1417,6 @@ private:
         return false;
     }
 
-    // handle_unicode_input: a typed character replaces the selection, or in overtype mode the
-    // character after the caret.
     void handle_unicode_input(char32_t c) {
         if (!edit_.editable) {
             return;
@@ -1557,14 +1433,12 @@ private:
         end_action(s_);
     }
 
-    // _swap_current_input_direction.
     void swap_current_input_direction() {
         s_.input_direction = s_.input_direction == text::Direction::Ltr ? text::Direction::Rtl
                                                                         : text::Direction::Ltr;
         set_caret_column(s_.caret.column, true);
     }
 
-    // _new_line: splits the line at the caret, or starts a blank line below or above it.
     void new_line(bool split_current_line, bool above) {
         if (!edit_.editable) {
             return;
@@ -1591,13 +1465,11 @@ private:
         }
     }
 
-    // _move_caret_left.
     void move_caret_left(bool select, bool by_word) {
         push_current_op(s_);
         if (select) {
             pre_shift_selection();
         } else if (has_selection() && !by_word) {
-            // To the selection's start.
             const SelectionRange range = selection_range(s_.caret);
             set_caret_line(range.from_line, false, -1);
             set_caret_column(range.from_column, true);
@@ -1635,13 +1507,11 @@ private:
         }
     }
 
-    // _move_caret_right.
     void move_caret_right(bool select, bool by_word) {
         push_current_op(s_);
         if (select) {
             pre_shift_selection();
         } else if (has_selection() && !by_word) {
-            // To the selection's end.
             const SelectionRange range = selection_range(s_.caret);
             set_caret_line(range.to_line, false, -1);
             set_caret_column(range.to_column, true);
@@ -1678,7 +1548,6 @@ private:
         }
     }
 
-    // _move_caret_up: up a row, keeping the caret's x.
     void move_caret_up(bool select) {
         begin_caret_move(select);
         const int wrap = caret_wrap_index();
@@ -1692,7 +1561,6 @@ private:
         }
     }
 
-    // _move_caret_down.
     void move_caret_down(bool select) {
         begin_caret_move(select);
         const int wrap = caret_wrap_index();
@@ -1705,7 +1573,6 @@ private:
         }
     }
 
-    // get_first_non_whitespace_column.
     [[nodiscard]] int first_non_whitespace_column(int line) const {
         const std::u32string& text = area_.line(line);
         int column = 0;
@@ -1716,8 +1583,6 @@ private:
         return column;
     }
 
-    // _move_caret_to_line_start: to the row's start, then the line's first non-space, then its
-    // start ("smart home").
     void move_caret_to_line_start(bool select) {
         begin_caret_move(select);
         const std::vector<std::pair<int, int>>& rows = area_.wrap_ranges(s_.caret.line);
@@ -1735,7 +1600,6 @@ private:
         }
     }
 
-    // _move_caret_to_line_end: to the row's end, then the line's.
     void move_caret_to_line_end(bool select) {
         begin_caret_move(select);
         const std::vector<std::pair<int, int>>& rows = area_.wrap_ranges(s_.caret.line);
@@ -1752,7 +1616,6 @@ private:
         }
     }
 
-    // _move_caret_page_up and _move_caret_page_down: a screenful of rows.
     void move_caret_page_up(bool select) {
         begin_caret_move(select);
         const auto [lines, wrap] = area_.next_visible_line_index_offset_from(
@@ -1767,7 +1630,6 @@ private:
         set_caret_line(s_.caret.line + lines - 1, true, wrap);
     }
 
-    // _move_caret_document_start and _move_caret_document_end.
     void move_caret_document_start(bool select) {
         if (select) {
             pre_shift_selection();
@@ -1788,7 +1650,6 @@ private:
         set_caret_column(area_.length(s_.caret.line), true);
     }
 
-    // _do_backspace: a character (backspace), back to the word's start, or to the line's.
     void do_backspace(bool word, bool all_to_left) {
         if (!edit_.editable) {
             return;
@@ -1809,7 +1670,6 @@ private:
             offset_carets_after(line, column, line, 0);
         } else {
             int to = column;
-            // "word <caret>" deletes the word, not just the space.
             if (is_whitespace(area_.line(line)[static_cast<std::size_t>(column - 1)])) {
                 to -= 1;
             }
@@ -1832,7 +1692,6 @@ private:
         end_action(s_);
     }
 
-    // _backspace_internal: the character before the caret, or the whole composite character.
     void backspace() {
         if (!edit_.editable) {
             return;
@@ -1864,7 +1723,6 @@ private:
         end_complex(s_);
     }
 
-    // _delete: the character after the caret, to the word's end, or to the line's.
     void do_delete(bool word, bool all_to_right) {
         if (!edit_.editable) {
             return;
@@ -1879,7 +1737,7 @@ private:
         const int column = s_.caret.column;
         const int length = area_.length(line);
         if (line == area_.line_count() - 1 && column == length) {
-            end_action(s_); // the last line's end: nothing to delete
+            end_action(s_);
             return;
         }
         int next_line = column < length ? line : line + 1;
@@ -1916,7 +1774,6 @@ private:
         end_action(s_);
     }
 
-    // select_all.
     void select_all() {
         push_current_op(s_);
         if (!edit_.selecting_enabled || (area_.line_count() == 1 && area_.line(0).empty())) {
@@ -1927,7 +1784,6 @@ private:
         select(0, 0, last, area_.length(last));
     }
 
-    // select_word_under_caret: a second press drops the selection.
     void select_word_under_caret() {
         push_current_op(s_);
         if (!edit_.selecting_enabled || (area_.line_count() == 1 && area_.line(0).empty())) {
@@ -1956,7 +1812,6 @@ private:
         select(s_.caret.line, begin, s_.caret.line, end);
     }
 
-    // _clear_carets_and_selection.
     bool clear_carets_and_selection() {
         push_current_op(s_);
         if (has_selection()) {
@@ -1974,8 +1829,6 @@ private:
         return area_.get(range.from_line, range.from_column, range.to_line, range.to_column);
     }
 
-    // _copy_internal: the selection, or with nothing selected the caret's line, to paste as a
-    // line.
     void copy() {
         if (context_.world == nullptr) {
             return;
@@ -1994,7 +1847,6 @@ private:
         s_.cut_copy_line = std::move(line);
     }
 
-    // _cut_internal.
     void cut() {
         copy();
         if (!edit_.editable) {
@@ -2012,7 +1864,6 @@ private:
         end_complex(s_);
     }
 
-    // _paste_internal: a line copied with nothing selected goes in above the caret's line.
     void paste() {
         if (!edit_.editable || context_.world == nullptr) {
             return;
@@ -2037,7 +1888,6 @@ private:
         end_complex(s_);
     }
 
-    // undo: back a step, and a complex operation's steps together.
     void undo() {
         if (!edit_.editable) {
             return;
@@ -2084,7 +1934,6 @@ private:
         adjust_viewport_to_caret();
     }
 
-    // redo.
     void redo() {
         if (!edit_.editable) {
             return;
@@ -2128,14 +1977,14 @@ private:
     world::TextArea& edit_;
     TextEditState& s_;
     EditArea& area_;
-    double idle_seconds_ = 3.0; // ui.text_edit_merge_seconds
-    bool quiet_ = false;        // signals aren't emitted
-    bool setting_text_ = false; // in set_text, which doesn't emit text_changed
+    double idle_seconds_ = 3.0;
+    bool quiet_ = false;
+    bool setting_text_ = false;
     bool setting_caret_line_ = false;
-    bool text_dirty_ = false; // the component's text needs writing
+    bool text_dirty_ = false;
 };
 
-} // namespace
+}
 
 void sync_text_edit(const TextEditContext& context, world::TextArea& edit, TextEditState& state,
                     EditArea& area) {
@@ -2190,7 +2039,7 @@ void text_edit_focus_exit(const TextEditContext& context, world::TextArea& edit,
     }
     state.show_keyboard = false;
     if (edit.caret_blink) {
-        state.draw_caret = false; // as a redraw without focus leaves it
+        state.draw_caret = false;
     }
     if (edit.deselect_on_focus_loss_enabled && !state.selection_drag_attempt) {
         state.caret.selection.active = false;
@@ -2230,7 +2079,6 @@ void text_edit_click_held(const TextEditContext& context, world::TextArea& edit,
 
 bool text_edit_tick(const world::TextArea& edit, TextEditState& state, bool focused,
                     double tick_seconds, bool left_held) {
-    // The caret's blink, while it has focus.
     if (edit.caret_blink && focused && edit.caret_blink_interval > 0.0F) {
         state.blink_timer += tick_seconds;
         if (state.blink_timer >= static_cast<double>(edit.caret_blink_interval) - kTimerEpsilon) {
@@ -2240,7 +2088,6 @@ bool text_edit_tick(const world::TextArea& edit, TextEditState& state, bool focu
     } else if (!edit.caret_blink) {
         state.draw_caret = true;
     }
-    // idle_detect: typing stopped, so the next typing is a new step to undo.
     if (state.idle_left >= 0.0) {
         state.idle_left -= tick_seconds;
         if (state.idle_left <= kTimerEpsilon) {
@@ -2248,7 +2095,6 @@ bool text_edit_tick(const world::TextArea& edit, TextEditState& state, bool focu
             push_current_op(state);
         }
     }
-    // click_select_held, while the left button is held.
     if (state.click_held >= 0.0) {
         state.click_held -= tick_seconds;
         if (state.click_held <= kTimerEpsilon) {
@@ -2262,4 +2108,4 @@ bool text_edit_tick(const world::TextArea& edit, TextEditState& state, bool focu
     return false;
 }
 
-} // namespace slash::ui
+}

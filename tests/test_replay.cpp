@@ -68,15 +68,14 @@ struct Engine {
     }
 };
 
-// A project with a floor, two crates from a prefab and a ball, and a run recorded over it.
 struct Recorded {
     std::string root = "replay_project";
     command::SessionOptions options;
-    json::Value at_30;   // the entities at tick 30
-    json::Value end;     // the entities when the recording stopped
-    json::Value stopped; // replay.stop's reply
+    json::Value at_30;
+    json::Value end;
+    json::Value stopped;
     std::uint64_t end_tick = 0;
-    std::unique_ptr<Engine> recorder; // the session that recorded it
+    std::unique_ptr<Engine> recorder;
 
     Recorded() {
         std::filesystem::remove_all(root);
@@ -92,7 +91,6 @@ struct Recorded {
         options.project_root = root;
         recorder = std::make_unique<Engine>(options);
         Engine& engine = *recorder;
-        // Entities come and go first, so their handles differ from a new session's.
         for (int i = 0; i < 20; ++i) {
             engine.ok("entity.create", R"({"id": "junk"})");
             engine.ok("entity.destroy", R"({"id": "junk"})");
@@ -129,7 +127,6 @@ struct Recorded {
         engine.ok("world.snapshot", R"({"name": "mid"})");
         engine.steps(15);
         engine.ok("world.restore", R"({"name": "mid"})");
-        // Neither reads, dry runs nor failures are kept.
         engine.ok("world.query", R"({"with": ["RigidBody2D"]})");
         engine.ok("entity.destroy", R"({"id": "ball", "dry_run": true})");
         engine.fails("entity.destroy", R"({"id": "nobody"})", command::code::kNotFound);
@@ -153,19 +150,16 @@ struct Recorded {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("a recorded run plays back exactly, in its own session and in a new one") {
     Recorded run;
     CHECK(run.end_tick == 155);
     CHECK(run.stopped == parse(R"({"path": "replays/run.replay.json", "ticks": 155,
                                    "commands": 5, "inputs": 2})"));
-    // Things moved: the crates fell and the ball rolled.
     CHECK(run.end.find("crate_a")->find("components")->find("Transform2D") !=
           run.at_30.find("crate_a")->find("components")->find("Transform2D"));
 
-    // The file is valid, holds the runs, input, commands and checks, and keeps a copy of the
-    // prefab, so it plays back without the file.
     const json::Value replay = run.file();
     CHECK(command::validate_replay(replay).empty());
     CHECK(*replay.find("steps") == parse(R"([
@@ -206,7 +200,6 @@ TEST_CASE("a recorded run plays back exactly, in its own session and in a new on
         CHECK(engine.ok("replay.run", R"({"path": "replays/run.replay.json", "tick": 30})") ==
               parse(R"({"tick": 30, "start": 0, "end": 155, "matched": true})"));
         CHECK(engine.scene() == run.at_30);
-        // A tick inside a command's steps stops where the command did.
         CHECK(engine.ok("replay.run", R"({"path": "replays/run.replay.json", "tick": 65})") ==
               parse(R"({"tick": 70, "start": 0, "end": 155, "matched": true})"));
     }
@@ -217,8 +210,6 @@ TEST_CASE("replay.run says where a run went another way") {
     Recorded run;
     Engine engine(run.options);
 
-    // A command with other params: its hash differs at once. Restoring a snapshot later puts
-    // the recorded entities back, so it still ends the same.
     json::Value changed = run.file();
     json::Value& set = changed.find("timeline")->as_array()[1];
     (*set.find("params"))["components"]["RigidBody2D"]["linear_velocity"] = json::Array{-60, 0};
@@ -226,7 +217,6 @@ TEST_CASE("replay.run says where a run went another way") {
     CHECK(engine.ok("replay.run", R"({"path": "replays/changed.replay.json"})") ==
           parse(R"({"tick": 155, "start": 0, "end": 155, "matched": false, "diverged": 40})"));
 
-    // Longer ticks after the last restore: the check at 120 differs, and so does the end.
     json::Value slower = run.file();
     (*slower.find("steps")->as_array()[2].find("seconds")) = 1.0 / 30.0;
     run.write("slower.replay.json", slower);
@@ -235,7 +225,6 @@ TEST_CASE("replay.run says where a run went another way") {
     CHECK(*result.find("diverged") == json::Value(120));
     CHECK(result.find("changes")->find("changed")->find("ball") != nullptr);
 
-    // A command that fails stops the replay there.
     json::Value failing = run.file();
     (*failing.find("timeline")->as_array()[1].find("params"))["id"] = "nobody";
     run.write("failing.replay.json", failing);
@@ -250,7 +239,6 @@ TEST_CASE("replay.run says where a run went another way") {
 TEST_CASE("replay.seek goes on from where it stopped, and back from the start") {
     Recorded run;
     Engine engine(run.options);
-    // Counts the ticks the session steps, to tell going on from playing again.
     int stepped = 0;
     engine.session->world().add_system("count", [&stepped](world::World&, double) { ++stepped; });
     const auto at = [](int tick) {
@@ -268,14 +256,12 @@ TEST_CASE("replay.seek goes on from where it stopped, and back from the start") 
     CHECK(engine.ok("replay.seek", R"({"ticks": -10})") == at(30));
     CHECK(stepped == 70);
     CHECK(engine.scene() == run.at_30);
-    // A tick inside a command's steps stops where the command did.
     CHECK(engine.ok("replay.seek", R"({"tick": 65})") == at(70));
 
     SUBCASE("a run walked a few ticks at a time ends where the recording did") {
         stepped = 0;
         engine.ok("replay.seek", R"({"tick": 0})");
         for (int tick = 5; tick <= 155; tick += 5) {
-            // The step command at tick 60 runs to 70, so 65 is behind.
             if (tick == 65) {
                 continue;
             }
@@ -291,14 +277,12 @@ TEST_CASE("replay.seek goes on from where it stopped, and back from the start") 
         CHECK(engine.ok("replay.seek", R"({"ticks": 5})") == at(75));
         CHECK(stepped == 75);
         CHECK(engine.scene().find("extra") == nullptr);
-        // So do ticks the host stepped, and input it queued.
         engine.steps(1);
         engine.ok("replay.seek", R"({"ticks": 0})");
         CHECK(stepped == 75 + 1 + 75);
         slash::input::action_press(engine.session->world(), "ui_accept");
         engine.ok("replay.seek", R"({"ticks": 0})");
         CHECK(stepped == 75 + 1 + 75 + 75);
-        // Queries don't.
         engine.ok("world.query", R"({"with": ["RigidBody2D"]})");
         engine.ok("replay.seek", R"({"ticks": 5})");
         CHECK(stepped == 75 + 1 + 75 + 75 + 5);
@@ -324,14 +308,12 @@ TEST_CASE("replay.seek finds the first tick an entity matches") {
     Recorded run;
     Engine engine(run.options);
 
-    // The ball rolls left from the command at tick 40.
     const std::string rolling = R"("with": ["RigidBody2D"], "where": [
         {"component": "Collider2D", "field": "shape", "value": "circle"},
         {"component": "RigidBody2D", "field": "linear_velocity.x", "op": "<", "value": 0}])";
     CHECK(engine.ok("replay.seek", R"({"path": "replays/run.replay.json", )" + rolling + "}") ==
           parse(R"({"found": true, "count": 1, "entities": ["ball"], "truncated": false,
                     "tick": 40, "start": 0, "end": 155, "matched": true})"));
-    // From a later tick, up to another, or until none does.
     const json::Value none = engine.ok("replay.seek", R"({"with": ["Sprite2D"], "from": 100,
                                                        "tick": 120})");
     CHECK(*none.find("found") == json::Value(false));
@@ -408,7 +390,6 @@ TEST_CASE("replay files are checked before they play") {
     schema_error.as_object().erase("end");
     CHECK_FALSE(errors_of(schema_error).empty());
 
-    // replay.run reports every error with the file's JSON Pointers.
     run.write("bad.replay.json", overlapping);
     Engine engine(run.options);
     const command::Reply reply = engine.fails(
@@ -461,7 +442,6 @@ TEST_CASE("replay commands refuse what would lose or mix up a recording") {
                      command::code::kInvalidArgument)
               .message == "/tick: the replay runs from tick 0 to 5");
 
-    // schema.get serves the file format.
     CHECK(engine.ok("schema.get", R"({"kind": "replay"})") == command::replay_schema());
     std::filesystem::remove_all(root);
 }

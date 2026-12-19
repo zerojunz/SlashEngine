@@ -24,19 +24,16 @@
 namespace slash::exporter {
 
 namespace detail {
-// The textures that exports ship as they are (defined in export.cpp).
 std::set<std::string, std::less<>> exact_textures(const std::filesystem::path& project_dir);
-} // namespace detail
+}
 
 namespace {
 
 namespace fs = std::filesystem;
 using render::TextureFormat;
 
-// Where the library keeps forms. The number changes whenever the encoders' settings do, so a
-// cache never hands back blocks the current settings wouldn't make.
 constexpr std::string_view kFormsFolder = "forms/1";
-constexpr std::uint32_t kBlock = 4; // texels on each side of a BC7 or ASTC 4x4 block
+constexpr std::uint32_t kBlock = 4;
 
 constexpr std::array<TextureFormat, 1> kDesktop{TextureFormat::Bc7};
 constexpr std::array<TextureFormat, 1> kPhone{TextureFormat::Astc4x4};
@@ -59,7 +56,6 @@ std::uint64_t gpu_bytes(const render::Image& image, TextureFormat format) {
                                   .format = format});
 }
 
-// Whether a texture's project path is one of paths or under one of them; any when there are none.
 bool selected(std::string_view file, std::span<const std::string> paths) {
     if (paths.empty()) {
         return true;
@@ -69,7 +65,7 @@ bool selected(std::string_view file, std::span<const std::string> paths) {
     });
 }
 
-} // namespace
+}
 
 std::span<const TextureFormat> platform_formats(std::string_view platform) {
     if (platform == "android" || platform == "ios") {
@@ -115,7 +111,7 @@ Result<TextureForm> texture_form(std::string_view texture, const render::Image& 
     render::Image form{.width = image.width, .height = image.height, .pixels = image.pixels};
     if (render::is_compressed(format)) {
         if (image.block_format == format && !image.blocks.empty()) {
-            form.blocks = image.blocks; // already in this format
+            form.blocks = image.blocks;
         } else {
             auto blocks = render::encode_texels(format, image.width, image.height, image.pixels);
             if (!blocks) {
@@ -173,7 +169,6 @@ Result<json::Value> describe_texture_forms(const std::string& project_dir,
         wanted.assign(kPlatforms.begin(), kPlatforms.end());
     }
 
-    // The textures in path order, so results are the same on every machine.
     std::vector<std::string> files;
     std::error_code error;
     const fs::path root(project_dir);
@@ -221,7 +216,6 @@ Result<json::Value> describe_texture_forms(const std::string& project_dir,
             json::Array{std::int64_t{image.value().width}, std::int64_t{image.value().height}};
         entry["bytes"] = static_cast<std::int64_t>(bytes.value().size());
 
-        // Each format the wanted platforms ship, made once however many platforms take it.
         std::vector<TextureFormat> formats;
         std::string note;
         const bool ships_as_is = as_is.contains(file);
@@ -246,7 +240,7 @@ Result<json::Value> describe_texture_forms(const std::string& project_dir,
             entry["note"] = note;
         }
         json::Array forms;
-        std::vector<std::uint64_t> form_bytes; // each format's KTX2 file, as formats lists them
+        std::vector<std::uint64_t> form_bytes;
         for (const TextureFormat format : formats) {
             auto form = texture_form(bytes.value(), image.value(), format, library_dir);
             if (!form) {
@@ -270,8 +264,6 @@ Result<json::Value> describe_texture_forms(const std::string& project_dir,
         }
         entry["forms"] = std::move(forms);
 
-        // What each platform ships and samples: the form it reads first, as games pick it
-        // (canvas::with_texture_forms), else the file as it is, decoded to RGBA8.
         for (const std::string& platform : wanted) {
             Total& total = totals[platform];
             const std::vector<TextureFormat> shipped =
@@ -303,4 +295,4 @@ Result<json::Value> describe_texture_forms(const std::string& project_dir,
     return result;
 }
 
-} // namespace slash::exporter
+}

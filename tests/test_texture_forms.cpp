@@ -42,7 +42,6 @@ bool contains(std::string_view text, std::string_view part) {
     return text.find(part) != std::string_view::npos;
 }
 
-// A picture with smooth color and alpha, as sprites have.
 render::Image gradient(std::uint32_t width, std::uint32_t height) {
     render::Image image{.width = width, .height = height, .pixels = {}};
     for (std::uint32_t y = 0; y < height; ++y) {
@@ -76,7 +75,7 @@ struct Engine {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("project.json's rendering.textures is read and checked, the longest path winning") {
     json::Value project = parse(R"({"format": 1, "name": "Forms", "main_scene": "main.scene.json",
@@ -90,8 +89,7 @@ TEST_CASE("project.json's rendering.textures is read and checked, the longest pa
     CHECK(textures.mode_for("ui/button.png") == "lossless");
     CHECK(textures.mode_for("ui/atlas/icons.png") == "vram_uncompressed");
     CHECK(textures.mode_for("ui/logo.png") == "vram_compressed");
-    CHECK(textures.mode_for("uix/button.png") == "vram_compressed"); // folders end in '/'
-    // Lossless unless a project says otherwise.
+    CHECK(textures.mode_for("uix/button.png") == "vram_compressed");
     json::Value plain = parse(R"({"format": 1, "name": "Plain", "main_scene": "m.scene.json"})");
     CHECK(slash::runtime::parse_project(plain).value().texture_import.mode_for("a.png") ==
           "lossless");
@@ -145,7 +143,6 @@ TEST_CASE("texture forms are made once and then read from the library's cache") 
         CHECK(again.value().cached);
         CHECK(again.value().ktx2 == made.value().ktx2);
 
-        // RGBA8 is the texels as they were; the blocks come close.
         const auto psnr = exporter::form_psnr(image, made.value());
         REQUIRE(psnr.ok());
         if (format == TextureFormat::Rgba8) {
@@ -155,14 +152,12 @@ TEST_CASE("texture forms are made once and then read from the library's cache") 
             CHECK(*psnr.value() >= 35);
         }
     }
-    // Keyed by the file's bytes and the format, under a folder of the hash's first two digits.
     std::size_t cached = 0;
     for (const auto& entry : std::filesystem::recursive_directory_iterator(library / "forms")) {
         cached += entry.is_regular_file() ? 1U : 0U;
     }
     CHECK(cached == 3);
 
-    // Blocks are 4x4 texels, so sides that aren't multiples of 4 can't take them.
     const render::Image odd = gradient(6, 4);
     auto refused = exporter::texture_form(png_of(odd), odd, TextureFormat::Bc7, library.string());
     REQUIRE_FALSE(refused.ok());
@@ -205,12 +200,11 @@ TEST_CASE("games read the texture form their device samples, else RGBA8, else an
     CHECK(read("c.png") == "rgba8");
     sampled = TextureFormat::Bc7;
     CHECK(read("a.png") == "bc7");
-    CHECK(read("b.png") == "astc"); // decoded when it loads
+    CHECK(read("b.png") == "astc");
     CHECK(read("c.png") == "bc7");
     sampled.reset();
     CHECK(read("a.png") == "bc7");
     CHECK(read("c.png") == "rgba8");
-    // A file that is there as it was is read as it is, and other files are left alone.
     CHECK(read("d.png") == "png");
     CHECK(read("notes.txt") == "text");
     CHECK(read("e.png") == "(e.png)");
@@ -231,15 +225,12 @@ TEST_CASE("exports ship textures in the forms project.json asks for, in place of
         "rendering": {"textures": {"compress_mode": "vram_compressed",
                                    "paths": {"ui/": "lossless",
                                              "ui/atlas.png": "vram_uncompressed"}}}})");
-    // A scene the export refuses, so it stops once the data is staged.
     write("main.scene.json", R"({"format": 1, "entities": {"a": {"components": {"Sprite2D":
         {"texture": 7}}}}})");
     write("hero.png", png_of(gradient(16, 16)));
     write("odd.png", png_of(gradient(6, 6)));
     write("ui/button.png", png_of(gradient(8, 8)));
     write("ui/atlas.png", png_of(gradient(8, 8)));
-    // A terrain's heightmap is data, and its splat and color maps ship as they are, since
-    // terrains read their pixels.
     write("land.scene.json", R"({"format": 1, "entities": {"land": {"components": {"Terrain3D": {
         "heightmap": "land.height.png", "splatmap": "land.splat.png",
         "colormap": "land.color.png"}}}}})");
@@ -251,7 +242,6 @@ TEST_CASE("exports ship textures in the forms project.json asks for, in place of
     write("land.splat.png", png_of(gradient(16, 16)));
     write("land.color.png", png_of(gradient(16, 16)));
 
-    // Desktops ship BC7. (A web export, which ships ASTC too, needs Emscripten before it stages.)
 #if defined(__APPLE__)
     const std::string host = "macos";
 #elif defined(_WIN32)
@@ -273,7 +263,6 @@ TEST_CASE("exports ship textures in the forms project.json asks for, in place of
     CHECK_FALSE(std::filesystem::exists(data / "hero.png"));
     CHECK(std::filesystem::exists(data / "hero.png.bc7.ktx2"));
     CHECK_FALSE(std::filesystem::exists(data / "hero.png.astc_4x4.ktx2"));
-    // Sides that blocks don't fit ship as they are.
     CHECK(std::filesystem::exists(data / "odd.png"));
     CHECK_FALSE(std::filesystem::exists(data / "odd.png.bc7.ktx2"));
     CHECK(std::filesystem::exists(data / "ui" / "button.png"));
@@ -285,7 +274,6 @@ TEST_CASE("exports ship textures in the forms project.json asks for, in place of
         CHECK(std::filesystem::exists(data / map));
         CHECK_FALSE(std::filesystem::exists(data / (std::string(map) + ".bc7.ktx2")));
     }
-    // The forms were kept in the library for the next export.
     CHECK(std::filesystem::exists(library / "forms"));
     std::filesystem::remove_all(folder);
     std::filesystem::remove_all(library);
@@ -332,7 +320,7 @@ TEST_CASE("texture.forms makes each texture's forms and reports their sizes and 
     const json::Array& hero_forms = hero.find("forms")->as_array();
     REQUIRE(hero_forms.size() == 2);
     CHECK(hero_forms[0].find("format")->as_string() == "bc7");
-    CHECK(hero_forms[0].find("gpu_bytes")->as_int() == 256); // a byte a texel
+    CHECK(hero_forms[0].find("gpu_bytes")->as_int() == 256);
     CHECK(hero_forms[0].find("psnr")->as_int() >= 35);
     CHECK_FALSE(hero_forms[0].find("cached")->as_bool());
     CHECK(hero_forms[1].find("format")->as_string() == "astc_4x4");
@@ -341,12 +329,10 @@ TEST_CASE("texture.forms makes each texture's forms and reports their sizes and 
     CHECK(contains(textures[2].find("note")->as_string(), "aren't multiples of 4"));
     CHECK(textures[3].find("mode")->as_string() == "lossless");
     CHECK(textures[3].find("forms")->as_array().empty());
-    // Linux ships hero.png in BC7 and the rest as they are, decoded to 4 bytes a texel.
     const json::Value& linux_total = *reply.value.find("platforms")->find("linux");
     CHECK(linux_total.find("gpu_bytes")->as_int() == 256 + (6 * 6 * 4) + (8 * 8 * 4));
     CHECK(reply.value.find("platforms")->find("macos") == nullptr);
 
-    // Made once: the next call reads them from the library.
     reply = engine.session->call("texture.forms", parse(R"({"paths": ["hero.png"]})"));
     REQUIRE_MESSAGE(reply.ok, reply.message);
     CHECK(reply.value.find("made")->as_int() == 0);
@@ -401,7 +387,6 @@ TEST_CASE("texture.forms reports the maps that exports ship as they are with no 
         const std::string& path = texture.find("path")->as_string();
         CAPTURE(path);
         CHECK(texture.find("forms")->as_array().size() == (path == "hero.png" ? 1U : 0U));
-        // Each map says why it has none.
         const json::Value* note = texture.find("note");
         CHECK((note != nullptr) == (path != "hero.png"));
         if (note != nullptr) {
@@ -409,7 +394,6 @@ TEST_CASE("texture.forms reports the maps that exports ship as they are with no 
                   "a terrain or a particle flow field reads its texels, so it ships as it is");
         }
     }
-    // The hero in BC7 (a byte a texel) and the other three as they are, 4 bytes a texel.
     CHECK(reply.value.find("platforms")->find("linux")->find("gpu_bytes")->as_int() ==
           256 + (3 * 16 * 16 * 4));
     std::filesystem::remove_all(folder);

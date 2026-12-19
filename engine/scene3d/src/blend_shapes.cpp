@@ -18,10 +18,9 @@ std::array<float, 3> unit(const std::array<float, 3>& v) {
     return {v[0] / length, v[1] / length, v[2] / length};
 }
 
-// A shape whose weight is this close to 0 is skipped.
 constexpr float kNoWeight = 0.0001F;
 
-} // namespace
+}
 
 float sample_blend_track(const BlendShapeTrack& track, double time, double length, bool loop) {
     const std::vector<float>& times = track.times;
@@ -44,7 +43,6 @@ float sample_blend_track(const BlendShapeTrack& track, double time, double lengt
         }
         return track.values[before - 1];
     }
-    // The keys either side of the time, on the same clock, as sample_track finds them.
     std::size_t a = before - 1;
     std::size_t b = before;
     double a_time = 0.0;
@@ -77,7 +75,6 @@ std::map<std::string, float> blend_shape_weights(const Model& model,
                                                  std::span<const ClipSample> clips,
                                                  const std::map<std::string, float>& set,
                                                  const ModelLoader& load) {
-    // Each name's value before the clips: its first mesh's weight, or the one set.
     std::map<std::string, float> base;
     for (const ModelMesh& mesh : model.meshes) {
         for (std::size_t k = 0; k < mesh.blend_shapes.size(); ++k) {
@@ -93,8 +90,6 @@ std::map<std::string, float> blend_shape_weights(const Model& model,
             value = found->second;
         }
     }
-    // Each track moves its value by blend times the way from the start to the
-    // track's value.
     std::map<std::string, float> out = base;
     for (const ClipSample& clip : clips) {
         std::shared_ptr<const Model> source = clip.source;
@@ -199,4 +194,4 @@ void blend_vertices(const ModelSurface& surface, std::span<const float> weights,
     }
 }
 
-} // namespace slash::scene3d
+}

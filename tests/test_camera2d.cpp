@@ -68,14 +68,11 @@ world::Transform2D at(Vec2 position, float rotation = 0.0F) {
     return transform;
 }
 
-// Where a world point shows on a 160x90 screen, through a camera with this state, its entity
-// at the transform, moved on by delta seconds.
 Vec2 shown(const world::Camera2D& camera, world::CameraState& state,
            const world::Transform2D& transform, Vec2 point, float delta = kTick) {
     return world::camera_transform(camera, state, transform, kScreen, delta).apply(point);
 }
 
-// Files in memory, for a world's assets.
 struct MemoryFiles {
     std::map<std::string, std::string, std::less<>> files;
 
@@ -101,7 +98,6 @@ struct MemoryFiles {
 
 using Rgba = std::array<std::uint8_t, 4>;
 
-// A size x size PNG of one color.
 std::string square_png(Rgba color, std::uint32_t size) {
     render::Image image{.width = size, .height = size, .pixels = {}};
     for (std::uint32_t i = 0; i < size * size; ++i) {
@@ -115,7 +111,6 @@ Rgba pixel(const render::Image& image, std::uint32_t x, std::uint32_t y) {
     return {image.pixels[at], image.pixels[at + 1], image.pixels[at + 2], image.pixels[at + 3]};
 }
 
-// A world with the built-in components and the canvas installed, on a 160x90 screen.
 struct Scene {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -147,7 +142,6 @@ struct Scene {
     }
 };
 
-// A 160x90 project with a 4x4 white texture, and a session over it.
 struct Project {
     std::string root;
     world::ComponentRegistry components;
@@ -184,22 +178,19 @@ struct Project {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("camera_transform shows the world") {
     world::Camera2D camera;
     world::CameraState state;
-    // The middle of the screen is at the camera, from its first update.
     check_near(shown(camera, state, at({500, 300}), {500, 300}), {80, 45});
     check_near(shown(camera, state, at({500, 300}), {510, 290}), {90, 35});
     CHECK_FALSE(state.first);
 
-    // fixed_top_left puts the screen's top left corner there instead.
     camera.anchor_mode = "fixed_top_left";
     state = {};
     check_near(shown(camera, state, at({500, 300}), {500, 300}), {0, 0});
 
-    // Zoom 2 shows things twice as big around the middle; 0 counts as 1.
     camera = {};
     camera.zoom = {2.0F, 2.0F};
     state = {};
@@ -208,14 +199,11 @@ TEST_CASE("camera_transform shows the world") {
     state = {};
     check_near(shown(camera, state, at({500, 300}), {510, 310}), {90, 50});
 
-    // The offset moves the view.
     camera = {};
     camera.offset = {10.0F, -5.0F};
     state = {};
     check_near(shown(camera, state, at({500, 300}), {500, 300}), {70, 50});
 
-    // The view stays upright unless it turns with the camera: turned a quarter clockwise, what
-    // is below the camera shows to its right.
     camera = {};
     state = {};
     check_near(shown(camera, state, at({500, 300}, kPi / 2.0F), {500, 310}), {80, 55});
@@ -232,22 +220,16 @@ TEST_CASE("limits keep the view inside them, and center it between limits narrow
     camera.limit_right = 1000;
     camera.limit_bottom = 200;
     world::CameraState state;
-    // Near the top left corner, the corner of the world is the corner of the screen.
     check_near(shown(camera, state, at({10, 10}), {0, 0}), {0, 0});
-    // Near the bottom right one, likewise.
     check_near(shown(camera, state, at({995, 195}), {1000, 200}), {160, 90});
-    // In the middle the camera is free.
     check_near(shown(camera, state, at({500, 100}), {500, 100}), {80, 45});
-    // A fixed_top_left screen stays inside too.
     camera.anchor_mode = "fixed_top_left";
     check_near(shown(camera, state, at({995, 195}), {1000, 200}), {160, 90});
     camera.anchor_mode = "drag_center";
 
-    // Limits narrower than the screen center it between them.
     camera.limit_right = 100;
     check_near(shown(camera, state, at({500, 100}), {50, 100}), {80, 45});
 
-    // limit_enabled off lets the camera go anywhere.
     camera.limit_enabled = false;
     check_near(shown(camera, state, at({10, 10}), {10, 10}), {80, 45});
 }
@@ -257,21 +239,16 @@ TEST_CASE("position smoothing closes a share of the gap each tick") {
     camera.position_smoothing_enabled = true;
     world::CameraState state;
     check_near(shown(camera, state, at({500, 300}), {500, 300}), {80, 45});
-    // Smoothing: speed times the tick's seconds of the way, 5 / 60 of 120 pixels.
     check_near(shown(camera, state, at({620, 300}), {510, 300}), {80, 45});
-    // No time leaves it where it is.
     check_near(shown(camera, state, at({620, 300}), {510, 300}, 0.0F), {80, 45});
     check_near(shown(camera, state, at({620, 300}), {519.1667F, 300}), {80, 45});
-    // reset_camera_smoothing's way: the smoothed position catches up.
     state.smoothed_camera_pos = state.camera_pos;
     check_near(shown(camera, state, at({620, 300}), {620, 300}), {80, 45});
 
-    // With limit_smoothed, the limits push the camera before smoothing, so it glides to them.
     camera.limit_right = 600;
     camera.limit_smoothed = true;
     state = {};
     check_near(shown(camera, state, at({500, 300}), {500, 300}), {80, 45});
-    // The camera wants 620, the limit holds it at 520, and it glides 5 / 60 of the way there.
     check_near(shown(camera, state, at({620, 300}), {501.6667F, 300}), {80, 45});
     CHECK(state.camera_pos.x == doctest::Approx(520.0F));
 }
@@ -281,14 +258,10 @@ TEST_CASE("drag margins let the entity move before the camera follows") {
     camera.drag_horizontal_enabled = true;
     world::CameraState state;
     check_near(shown(camera, state, at({500, 300}), {500, 300}), {80, 45});
-    // Within 16 pixels (0.2 of half the screen) the camera stays.
     check_near(shown(camera, state, at({510, 300}), {500, 300}), {80, 45});
-    // Past it, the camera is pulled along at the margin.
     check_near(shown(camera, state, at({530, 300}), {514, 300}), {80, 45});
     check_near(shown(camera, state, at({500, 300}), {514, 300}), {80, 45});
-    // Up and down it follows at once.
     check_near(shown(camera, state, at({500, 320}), {514, 320}), {80, 45});
-    // A new drag offset moves the camera to it at once: right by the whole left margin.
     camera.drag_horizontal_offset = 1.0F;
     check_near(shown(camera, state, at({500, 320}), {516, 320}), {80, 45});
     check_near(shown(camera, state, at({500, 320}), {516, 320}), {80, 45});
@@ -301,7 +274,6 @@ TEST_CASE("rotation smoothing turns the view a share of the way each tick") {
     world::CameraState state;
     (void)world::camera_transform(camera, state, at({0, 0}, 1.0F), kScreen, kTick);
     CHECK(state.camera_angle == doctest::Approx(5.0F / 60.0F));
-    // The angle lerp turns the short way round.
     state.camera_angle = 3.0F;
     (void)world::camera_transform(camera, state, at({0, 0}, -3.0F), kScreen, 0.1F);
     CHECK(state.camera_angle == doctest::Approx(3.0F + (((2.0F * kPi) - 6.0F) * 0.5F)));
@@ -314,7 +286,6 @@ TEST_CASE("the first enabled Camera2D in drawing order is current, and the syste
                                                  "Camera2D": {"position_smoothing_enabled": true}})");
     const entt::entity b = scene.create("b", R"({"Transform2D": {"position": [300, 300]},
                                                  "Camera2D": {}})");
-    // Without a Transform2D, a Camera2D is nowhere.
     scene.create("loose", R"({"Camera2D": {}})");
     const auto current = [&] {
         return world::current_camera(scene.world, world::Tree2D(scene.world));
@@ -322,24 +293,20 @@ TEST_CASE("the first enabled Camera2D in drawing order is current, and the syste
     CHECK((current() == a));
     scene.world.ecs().get<world::Camera2D>(a).enabled = false;
     CHECK((current() == b));
-    // A child of a draws before b.
     const entt::entity c = scene.create("c", R"({"Transform2D": {"position": [10, 0]},
                                                  "Camera2D": {}})");
     scene.transform("a").children = {c};
     CHECK((current() == c));
-    // The view is the current camera's, its child's global position at the middle.
     const world::CameraView view =
         world::camera_view(scene.world, world::Tree2D(scene.world), kScreen);
     CHECK((view.camera == c));
     check_near(view.canvas.apply({110, 100}), {80, 45});
 
-    // Each tick the system moves only the current camera's smoothing on.
     scene.transform("a").children = {};
     scene.world.ecs().get<world::Camera2D>(a).enabled = true;
     scene.world.step(kTick);
     scene.transform("a").position = {220, 100};
     scene.transform("b").position = {420, 300};
-    // Drawing between ticks doesn't move smoothing on.
     check_near(world::camera_view(scene.world, world::Tree2D(scene.world), kScreen)
                    .canvas.apply({100, 100}),
                {80, 45});
@@ -347,17 +314,14 @@ TEST_CASE("the first enabled Camera2D in drawing order is current, and the syste
     check_near(world::camera_view(scene.world, world::Tree2D(scene.world), kScreen)
                    .canvas.apply({110, 100}),
                {80, 45});
-    // reset_camera_smoothing catches it up.
     world::reset_camera_smoothing(scene.world, a);
     check_near(world::camera_view(scene.world, world::Tree2D(scene.world), kScreen)
                    .canvas.apply({220, 100}),
                {80, 45});
-    // A camera that was never current starts where its entity is.
     scene.world.ecs().get<world::Camera2D>(a).enabled = false;
     check_near(world::camera_view(scene.world, world::Tree2D(scene.world), kScreen)
                    .canvas.apply({420, 300}),
                {80, 45});
-    // reset_state forgets where smoothing had brought a camera.
     scene.world.ecs().get<world::Camera2D>(a).enabled = true;
     scene.world.reset_state();
     check_near(world::camera_view(scene.world, world::Tree2D(scene.world), kScreen)
@@ -381,7 +345,6 @@ TEST_CASE("frame.summary shows the world through the camera, with controls where
         "drawn": [{"id": "rock", "kind": "Sprite2D", "rect": [72, 37, 16, 16]},
                   {"id": "bar", "kind": "ColorFill", "rect": [0, 0, 40, 10]}]})")));
 
-    // Zoomed in twice and moved, as an agent's edit shows at once.
     project.ok("component.set", R"({"id": "cam", "components": {
         "Transform2D": {"position": [1004, 500]}, "Camera2D": {"zoom": [2, 2]}}})");
     CHECK(compact(project.ok("frame.summary")) == compact(parse(R"({"viewport": [160, 90],
@@ -389,13 +352,11 @@ TEST_CASE("frame.summary shows the world through the camera, with controls where
         "drawn": [{"id": "rock", "kind": "Sprite2D", "rect": [56, 29, 32, 32]},
                   {"id": "bar", "kind": "ColorFill", "rect": [0, 0, 40, 10]}]})")));
 
-    // With no camera, the window shows the world from [0, 0].
     project.ok("component.set", R"({"id": "cam", "components": {"Camera2D": {"enabled": false}}})");
     CHECK(compact(project.ok("frame.summary")) == compact(parse(R"({"viewport": [160, 90],
         "drawn": [{"id": "bar", "kind": "ColorFill", "rect": [0, 0, 40, 10]}],
         "offscreen": ["rock"]})")));
 
-    // A smoothed camera glides after its entity over the ticks.
     project.ok("component.set", R"({"id": "cam", "components": {
         "Transform2D": {"position": [1000, 500]},
         "Camera2D": {"enabled": true, "zoom": [1, 1], "position_smoothing_enabled": true}}})");
@@ -417,7 +378,6 @@ TEST_CASE("capture draws the world through the camera, lit where its lights are"
     canvas::set_settings(scene.world, settings);
     scene.files.files["red.png"] = square_png({255, 0, 0, 255}, 8);
     scene.files.files["light.png"] = square_png({255, 255, 255, 255}, 8);
-    // Two red sprites far from the origin, the first under a light, in the dark.
     scene.create("lit", R"({"Transform2D": {"position": [1000, 1000]},
                             "Sprite2D": {"texture": "red.png"}})");
     scene.create("dark", R"({"Transform2D": {"position": [1020, 1000]},
@@ -433,7 +393,6 @@ TEST_CASE("capture draws the world through the camera, lit where its lights are"
     CHECK(pixel(image, 100, 45) == Rgba{0, 0, 0, 255});
     CHECK(pixel(image, 80, 60) == Rgba{0, 0, 255, 255});
 
-    // Collision shapes draw through the camera too.
     scene.create("box", R"({"Transform2D": {"position": [960, 990]},
                             "StaticBody2D": {}, "Collider2D": {"size": [8, 8]}})");
     auto shapes = canvas::capture(scene.world, scene.assets, {.collisions = true});
@@ -457,7 +416,6 @@ TEST_CASE("frames between ticks draw the camera's view part of the way") {
     renderer.before_tick(scene.world);
     scene.transform("cam").position = {1020, 500};
     scene.world.step(kTick);
-    // Halfway, the camera is at 1010, so the rock is 10 pixels left of the middle.
     options.interpolation = 0.5;
     REQUIRE(renderer.draw(scene.world, options).ok());
     REQUIRE(contents.items.size() == 1);

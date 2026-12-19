@@ -38,12 +38,8 @@
 namespace slash::scene3d {
 namespace {
 
-// The most keys a baked cubic spline gets: an hour at 30 a second, so a key time that is huge or
-// not finite can't make the bake run on.
 constexpr int kMaxBakedFrames = 30 * 3600;
 
-// The extensions a model may require: those load_model reads, and lights, which it leaves out
-// as it leaves out cameras.
 constexpr std::array<std::string_view, 7> kRequirable{"EXT_mesh_gpu_instancing",
                                                       "KHR_lights_punctual",
                                                       "KHR_materials_emissive_strength",
@@ -71,7 +67,6 @@ std::string result_message(cgltf_result result) {
     }
 }
 
-// A URI the model names, as a project path: relative to the model's folder, percent-decoded.
 Result<std::string> project_path(std::string_view model, std::string_view uri) {
     const std::size_t slash = model.rfind('/');
     std::string combined(uri);
@@ -88,7 +83,6 @@ Result<std::string> project_path(std::string_view model, std::string_view uri) {
     return *std::move(path);
 }
 
-// What cgltf's file callbacks read through.
 struct Files {
     const ModelReader* read = nullptr;
     std::string error;
@@ -142,7 +136,6 @@ std::string label(const char* name, std::size_t index, const char* kind) {
     return out;
 }
 
-// An image inside the model: a buffer view's bytes or a base64 data URI.
 Result<render::Image> embedded_image(const cgltf_options& options, const cgltf_image& image) {
     std::string_view bytes;
     std::unique_ptr<void, decltype(&std::free)> decoded(nullptr, &std::free);
@@ -174,10 +167,9 @@ Result<render::Image> embedded_image(const cgltf_options& options, const cgltf_i
     return render::decode_image(bytes);
 }
 
-// The filter and wrap modes of a material's albedo texture sampler.
 void apply_sampler(const cgltf_sampler* sampler, world::Surface3D& standard) {
     if (sampler == nullptr) {
-        return; // the default sampler: linear with mipmaps, repeating
+        return;
     }
     switch (sampler->min_filter) {
     case cgltf_filter_type_nearest:
@@ -240,7 +232,6 @@ ModelMaterial material_of(const cgltf_data& data, std::size_t index) {
             standard.roughness_texture_channel = "green";
         }
     } else if (in.has_pbr_specular_glossiness != 0) {
-        // Its diffuse color and glossiness, as a non-metal; specular colors are left out.
         const cgltf_pbr_specular_glossiness& sg = in.pbr_specular_glossiness;
         standard.albedo_color = srgb_color(sg.diffuse_factor, true);
         out.albedo_image = image_of(data, sg.diffuse_texture);
@@ -262,7 +253,6 @@ ModelMaterial material_of(const cgltf_data& data, std::size_t index) {
     }
     out.emission_image = image_of(data, in.emissive_texture);
     if (out.emission_image >= 0) {
-        // The texture is added to black, and emissiveFactor is left out.
         standard.emission_enabled = true;
         standard.emission = {0.0F, 0.0F, 0.0F, 1.0F};
     }
@@ -295,8 +285,6 @@ std::vector<float> floats(const cgltf_accessor& accessor) {
     return out;
 }
 
-// A primitive's triangles as a surface with clockwise winding; nullopt for points and
-// lines, which don't draw.
 Result<std::optional<ModelSurface>>
 surface_of(const cgltf_data& data, const cgltf_primitive& primitive, const std::string& where) {
     if (primitive.type != cgltf_primitive_type_triangles &&
@@ -356,7 +344,6 @@ surface_of(const cgltf_data& data, const cgltf_primitive& primitive, const std::
         }
     }
 
-    // Joints and weights, four a vertex or eight with a second set, normalized to add up to 1.
     const cgltf_accessor* joints = attribute(primitive, cgltf_attribute_type_joints);
     const cgltf_accessor* weights = attribute(primitive, cgltf_attribute_type_weights);
     if (joints != nullptr && weights != nullptr) {
@@ -395,7 +382,6 @@ surface_of(const cgltf_data& data, const cgltf_primitive& primitive, const std::
         }
     }
 
-    // The corners in order, then as a list of triangles.
     std::vector<std::uint32_t> order;
     if (primitive.indices != nullptr) {
         order.resize(primitive.indices->count);
@@ -438,9 +424,6 @@ surface_of(const cgltf_data& data, const cgltf_primitive& primitive, const std::
                               " draw");
     }
 
-    // Morph targets' offsets, read from a primitive's targets into blend shapes; vertices
-    // remember where they came from while normals and
-    // tangents are made, so the offsets follow them.
     std::vector<SurfaceBlendShape> shapes(primitive.targets_count);
     for (cgltf_size t = 0; t < primitive.targets_count; ++t) {
         const cgltf_morph_target& target = primitive.targets[t];
@@ -482,7 +465,6 @@ surface_of(const cgltf_data& data, const cgltf_primitive& primitive, const std::
             dummy_tangents(triangles);
         }
     }
-    // Each triangle's last two corners are swapped, for clockwise front faces.
     for (std::size_t i = 0; i + 2 < triangles.indices.size(); i += 3) {
         std::swap(triangles.indices[i + 1], triangles.indices[i + 2]);
     }
@@ -505,18 +487,17 @@ world::Affine3D affine_of(const std::array<float, 16>& m) {
     return out;
 }
 
-// The scene's nodes in tree order, parents first, and the meshes they place.
 struct SceneReader {
     const cgltf_data& data;
     Model& model;
     std::unordered_map<const cgltf_node*, std::size_t> indices;
     NameSet names;
-    std::vector<const cgltf_node*> part_nodes; // the node of each part
+    std::vector<const cgltf_node*> part_nodes;
 
     void add(const cgltf_node& node, int parent) {
         const std::size_t index = model.nodes.size();
         if (!indices.emplace(&node, index).second) {
-            return; // a node listed twice keeps its first place
+            return;
         }
         ModelNode out;
         const bool named = node.name != nullptr && *node.name != '\0';
@@ -569,11 +550,6 @@ struct SceneReader {
         }
     }
 
-    // EXT_mesh_gpu_instancing, as Blender's geometry nodes and Houdini export scattered copies:
-    // the node draws its mesh at each instance's translation, rotation and scale in its space,
-    // never at itself. Each instance becomes a child node of its own drawing the mesh, named
-    // after the node and its number, so posing, collision, LODs and writing treat it as any
-    // other part. Attributes other than the three are left out, as is a skin.
     void add_instances(const cgltf_node& node, std::size_t index, const world::Affine3D& global) {
         const cgltf_mesh_gpu_instancing& instancing = node.mesh_gpu_instancing;
         const cgltf_accessor* translation = nullptr;
@@ -625,8 +601,6 @@ struct SceneReader {
     }
 };
 
-// The skins whose joints are all in the scene; a part whose skin is
-// left out draws where its node puts it.
 void read_skins(const cgltf_data& data, const SceneReader& scene, Model& model) {
     std::vector<int> made(data.skins_count, -1);
     for (cgltf_size i = 0; i < data.skins_count; ++i) {
@@ -664,8 +638,6 @@ void read_skins(const cgltf_data& data, const SceneReader& scene, Model& model) 
     }
 }
 
-// Hermite interpolation between two keys of a CUBICSPLINE sampler, as the glTF specification
-// gives it: from and to with from's out-tangent and to's in-tangent, over span seconds.
 std::array<float, 4> hermite(const std::array<float, 4>& from, const std::array<float, 4>& out,
                              const std::array<float, 4>& in, const std::array<float, 4>& to,
                              float t, float span) {
@@ -693,9 +665,6 @@ std::array<float, 4> normalized_rotation(std::array<float, 4> q) {
     return q;
 }
 
-// A channel of a node's morph target weights as a blend shape track for each of its mesh's
-// shapes: keys as they are, or a cubic spline baked
-// into linear keys at 30 a second.
 void read_weights(const cgltf_animation_sampler& sampler, std::size_t node, const ModelMesh& mesh,
                   std::vector<BlendShapeTrack>& tracks, float& end) {
     const std::size_t shapes = mesh.blend_shapes.size();
@@ -716,7 +685,6 @@ void read_weights(const cgltf_animation_sampler& sampler, std::size_t node, cons
         track.node = node;
         track.shape = mesh.blend_shapes[k];
         track.step = sampler.interpolation == cgltf_interpolation_type_step;
-        // A cubic spline key holds an in-tangent, the value and an out-tangent for every shape.
         const auto at = [&](std::size_t key, std::size_t part) {
             return values[(key * per_key) + (part * shapes) + k];
         };
@@ -756,9 +724,6 @@ void read_weights(const cgltf_animation_sampler& sampler, std::size_t node, cons
     }
 }
 
-// The model's animations: a track per channel that moves a node of the scene, and one per blend
-// shape for a channel of a node's morph target weights, cubic splines baked into linear keys at
-// 30 a second.
 void read_animations(const cgltf_data& data, const SceneReader& scene, Model& model) {
     NameSet taken;
     for (cgltf_size i = 0; i < data.animations_count; ++i) {
@@ -770,7 +735,7 @@ void read_animations(const cgltf_data& data, const SceneReader& scene, Model& mo
         struct Channel {
             NodeTrack track;
             bool cubic = false;
-            std::vector<std::array<float, 4>> spline; // in-tangent, value, out-tangent per key
+            std::vector<std::array<float, 4>> spline;
         };
         std::vector<Channel> channels;
         float end = 0.0F;
@@ -874,17 +839,14 @@ void read_animations(const cgltf_data& data, const SceneReader& scene, Model& mo
             }
             out.tracks.push_back(std::move(channel.track));
         }
-        // The shortest animation length.
         out.length = std::max(static_cast<double>(end), 0.001);
         model.animations.push_back(std::move(out));
     }
 }
 
-} // namespace
+}
 
 std::string unique_name(NameSet& taken, std::string_view name, bool animation) {
-    // The characters a name can't have become underscores; an animation's name can't also have
-    // ',' or '['.
     std::string base(name);
     for (char& c : base) {
         if (c == '.' || c == ':' || c == '@' || c == '/' || c == '"' || c == '%' ||
@@ -922,9 +884,7 @@ bool is_model_path(std::string_view path) {
 
 namespace {
 
-// A glTF model, or a .blend file's.
 Result<Model> read_gltf(std::string_view bytes, std::string_view path, const ModelReader& read) {
-    // A .blend, USD or Alembic file is read as the glTF Blender made of it (blend.hpp).
     if (converts_with_blender(path) && !is_converted_blend(bytes)) {
         return make_error(ErrorCode::InvalidArgument,
                           "it is " + std::string(blender_file_kind(path)) +
@@ -990,7 +950,6 @@ Result<Model> read_gltf(std::string_view bytes, std::string_view path, const Mod
     for (cgltf_size i = 0; i < data->materials_count; ++i) {
         model.materials.push_back(material_of(*data, i));
     }
-    // A primitive with corner colors multiplies them into its albedo.
     std::optional<int> colored_default;
     for (cgltf_size i = 0; i < data->meshes_count; ++i) {
         const cgltf_mesh& mesh = data->meshes[i];
@@ -1025,7 +984,6 @@ Result<Model> read_gltf(std::string_view bytes, std::string_view path, const Mod
             }
             out.surfaces.push_back(std::move(made));
         }
-        // Its blend shapes, named, with the mesh's weights.
         std::size_t shapes = 0;
         for (const ModelSurface& surface : out.surfaces) {
             shapes = std::max(shapes, surface.blend_shapes.size());
@@ -1042,7 +1000,6 @@ Result<Model> read_gltf(std::string_view bytes, std::string_view path, const Mod
         }
         model.meshes.push_back(std::move(out));
     }
-    // The scene's nodes, or with no scene every node without a parent.
     const cgltf_scene* scene = data->scene;
     if (scene == nullptr && data->scenes_count > 0) {
         scene = &data->scenes[0];
@@ -1065,8 +1022,6 @@ Result<Model> read_gltf(std::string_view bytes, std::string_view path, const Mod
     return model;
 }
 
-// Gives each surface its LODs, with meshes/generate_lods on: a mesh a
-// skin deforms as the first part drawing it with that skin places it at rest.
 void add_lods(Model& model) {
     std::vector<world::Affine3D> globals;
     if (!model.skins.empty()) {
@@ -1082,7 +1037,6 @@ void add_lods(Model& model) {
             }
         }
         for (ModelSurface& surface : model.meshes[m].surfaces) {
-            // A model part's surfaces came with theirs.
             if (!surface.lods.empty()) {
                 continue;
             }
@@ -1091,17 +1045,14 @@ void add_lods(Model& model) {
     }
 }
 
-} // namespace
+}
 
 namespace {
 
-// How deep model parts may nest: a recipe whose part is a recipe whose part is ...
 constexpr std::size_t kMaxModelDepth = 8;
 
-// The model files loading on this thread, outermost first, so a recipe can't take itself in.
 thread_local std::vector<std::string> loading_models;
 
-// Loads the model files a recipe's model parts name, through read.
 ModelPartLoader part_loader(const ModelReader& read) {
     return [&read](std::string_view path) -> Result<Model> {
         if (std::ranges::find(loading_models, path) != loading_models.end()) {
@@ -1121,7 +1072,6 @@ ModelPartLoader part_loader(const ModelReader& read) {
     };
 }
 
-// A recipe as the variant its path names after "::" makes it, or as it is.
 Result<json::Value> variant_of(json::Value doc, std::string_view path) {
     const std::string_view variant = asset::subresource_of(path);
     if (variant.empty()) {
@@ -1130,7 +1080,6 @@ Result<json::Value> variant_of(json::Value doc, std::string_view path) {
     return recipe_form(doc, kVariants, variant);
 }
 
-// A model recipe's model (recipe.hpp), its model parts read through read.
 Result<Model> load_recipe(std::string_view bytes, std::string_view path, const ModelReader& read) {
     auto doc = json::parse(bytes);
     if (!doc) {
@@ -1146,8 +1095,6 @@ Result<Model> load_recipe(std::string_view bytes, std::string_view path, const M
     return model;
 }
 
-// A model recipe's errors, and each texture its materials name that can't be read or decoded,
-// at the material's field.
 std::vector<json::ValidationError> check_recipe(std::string_view bytes, std::string_view path,
                                                 const ModelReader& read) {
     auto doc = json::parse(bytes);
@@ -1171,7 +1118,6 @@ std::vector<json::ValidationError> check_recipe(std::string_view bytes, std::str
     for (const auto& [name, fields] : materials->as_object()) {
         const std::string at = "/materials/" + json::pointer_escape(name);
         std::vector<json::ValidationError> found = check_material_textures(fields, read, at);
-        // A material file's textures, which validating the recipe read it for.
         const json::Value* extends = fields.is_object() ? fields.find("extends") : nullptr;
         const json::Value* file = fields.is_string() ? &fields : extends;
         if (file != nullptr) {
@@ -1188,12 +1134,10 @@ std::vector<json::ValidationError> check_recipe(std::string_view bytes, std::str
     return errors;
 }
 
-} // namespace
+}
 
 namespace {
 
-// Variants are a recipe's, and a character's forms (::skeleton and ::muscles): other model
-// files name nothing after "::".
 std::optional<std::string> variant_problem(std::string_view path) {
     const std::string_view variant = asset::subresource_of(path);
     if (variant.empty() || asset::file_of(path).ends_with(kModelRecipeSuffix)) {
@@ -1211,7 +1155,7 @@ std::optional<std::string> variant_problem(std::string_view path) {
            "after \"::\"";
 }
 
-} // namespace
+}
 
 Result<Model> load_model(std::string_view bytes, std::string_view path, const ModelReader& read) {
     if (auto problem = variant_problem(path)) {
@@ -1290,7 +1234,6 @@ std::vector<json::ValidationError> check_model(std::string_view bytes, std::stri
 
 namespace {
 
-// Each part's bounds in the model's space at rest; nullopt for a part with no vertices.
 std::vector<std::optional<Bounds>> part_bounds(const Model& model) {
     std::vector<std::optional<Bounds>> out;
     out.reserve(model.parts.size());
@@ -1303,7 +1246,6 @@ std::vector<std::optional<Bounds>> part_bounds(const Model& model) {
             joints = joint_transforms(model.skins[static_cast<std::size_t>(part.skin)], globals);
         }
         for (const ModelSurface& surface : model.meshes[part.mesh].surfaces) {
-            // A skinned surface is where its joints put it at rest.
             const bool skin = part.skin >= 0 && !surface.weights.empty();
             if (skin) {
                 skin_vertices(surface, joints, skinned);
@@ -1342,7 +1284,7 @@ std::optional<Bounds> joined(const std::vector<std::optional<Bounds>>& boxes) {
     return out;
 }
 
-} // namespace
+}
 
 Bounds bounds(const Model& model) {
     return joined(part_bounds(model)).value_or(Bounds{});
@@ -1381,7 +1323,6 @@ ModelSummary summarize(const Model& model) {
         out.triangles += made.triangles;
         out.parts.push_back(std::move(made));
     }
-    // Nodes that place a mesh, have children or are joints aren't points.
     std::vector<bool> taken(model.nodes.size(), false);
     std::vector<std::string> placing(model.nodes.size());
     for (const ModelPart& part : model.parts) {
@@ -1400,7 +1341,6 @@ ModelSummary summarize(const Model& model) {
             taken[joint] = true;
         }
     }
-    // Nor are the nodes collision came from, which become static bodies.
     for (const ModelCollision& collision : model.collision) {
         if (collision.node_index >= 0 &&
             static_cast<std::size_t>(collision.node_index) < taken.size()) {
@@ -1511,4 +1451,4 @@ void add_asset_types(asset::Assets& assets) {
     add_splat_type(assets);
 }
 
-} // namespace slash::scene3d
+}

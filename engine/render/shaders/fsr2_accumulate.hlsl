@@ -23,9 +23,6 @@
 
 #include "fsr2.hlsl"
 
-// The dilate pass's motion vectors, the depth clip pass's prepared color and reactive masks, the
-// frame before's color, locks and luma history at the display size, the lock pass's new locks and
-// the luminance pass's shading change mip.
 Texture2D<float4> dilated_motion : register(t0, space2);
 Texture2D<float4> prepared_color : register(t1, space2);
 Texture2D<float4> reactive_masks : register(t2, space2);
@@ -71,7 +68,6 @@ float4 LoadLumaHistory(int2 iPxPos) {
     return history_luma.Load(int3(Inside(iPxPos, DisplaySize()), 0));
 }
 
-// The linear clamped samplers of AMD's callbacks, filtered in code.
 float SampleDepthClip(float2 fUv) {
     int2 iBase;
     float2 fFrac = LinearWeights(fUv, RenderSize(), iBase);
@@ -127,8 +123,8 @@ struct AccumulationPassCommonParams {
 };
 
 struct LockState {
-    bool NewLock;            // set for both unique new and re-locked new
-    bool WasLockedPrevFrame; // set to identify if the pixel was already locked (relock)
+    bool NewLock;
+    bool WasLockedPrevFrame;
 };
 
 void KillLock(inout float2 fLockStatus) {
@@ -177,7 +173,6 @@ bool IsUvInside(float2 fUv) {
     return (fUv.x >= 0.0 && fUv.x <= 1.0) && (fUv.y >= 0.0 && fUv.y <= 1.0);
 }
 
-// ffx_fsr2_reproject.h
 
 void ReprojectHistoryColor(AccumulationPassCommonParams params, out float3 fHistoryColor,
                            out float fTemporalReactiveFactor, out bool bInMotionLastFrame) {
@@ -202,7 +197,6 @@ LockState ReprojectHistoryLockStatus(AccumulationPassCommonParams params,
     return state;
 }
 
-// ffx_fsr2_postprocess_lock_status.h
 
 float GetShadingChangeLuma(int2 iPxHrPos, float2 fUvCoord) {
     int2 iMipRenderSize = int2(float2(RenderSize()) / 32.0);
@@ -243,7 +237,6 @@ void UpdateLockStatus(AccumulationPassCommonParams params, inout float fReactive
         ffxSaturate(ffxSaturate(fLifetimeContribution * 4.0) * fShadingChangeContribution);
 }
 
-// ffx_fsr2_upsample.h
 
 float GetUpsampleLanczosWeight(float2 fSrcSampleOffset, float fKernelWeight) {
     float2 fSrcSampleOffsetBiased = fSrcSampleOffset * fKernelWeight;
@@ -258,17 +251,14 @@ float ComputeMaxKernelWeight() {
 
 float4 ComputeUpsampledColorAndWeight(AccumulationPassCommonParams params,
                                       inout RectificationBox clippingBox, float fReactiveFactor) {
-    // A sliced lanczos filter with 2 lobes (other slices are accumulated temporally).
     float2 fDstOutputPos = float2(params.iPxHrPos) + 0.5;
     float2 fSrcOutputPos = fDstOutputPos * DownscaleFactor();
     int2 iSrcInputPos = int2(floor(fSrcOutputPos));
     float3 fSamples[16];
-    // The un-jittered position of the sample at offset 0,0.
     float2 fSrcUnjitteredPos = (float2(iSrcInputPos) + 0.5) - Jitter();
     int2 offsetTL;
     offsetTL.x = (fSrcUnjitteredPos.x > fSrcOutputPos.x) ? -2 : -1;
     offsetTL.y = (fSrcUnjitteredPos.y > fSrcOutputPos.y) ? -2 : -1;
-    // Rows and columns flip where the offset is -2, so the first three of each make the box.
     bool bFlipRow = fSrcUnjitteredPos.y > fSrcOutputPos.y;
     bool bFlipCol = fSrcUnjitteredPos.x > fSrcOutputPos.x;
     float2 fOffsetTL = float2(offsetTL);
@@ -283,7 +273,6 @@ float4 ComputeUpsampledColorAndWeight(AccumulationPassCommonParams params,
     }
     float4 fColorAndWeight = float4(0.0, 0.0, 0.0, 0.0);
     float2 fBaseSampleOffset = fSrcUnjitteredPos - fSrcOutputPos;
-    // How much of each upsampled color this frame uses.
     float fKernelReactiveFactor = max(fReactiveFactor, float(params.bIsNewSample));
     float fKernelBiasMax = ComputeMaxKernelWeight() * (1.0 - fKernelReactiveFactor);
     float fKernelBiasMin = max(1.0, ((1.0 + fKernelBiasMax) * 0.3));
@@ -301,7 +290,6 @@ float4 ComputeUpsampledColorAndWeight(AccumulationPassCommonParams params,
             float fSampleWeight =
                 fOnScreenFactor * GetUpsampleLanczosWeight(fSrcSampleOffset, fKernelBias);
             fColorAndWeight += float4(fSamples[iSampleIndex] * fSampleWeight, fSampleWeight);
-            // The rectification box.
             float fSrcSampleOffsetSq = dot(fSrcSampleOffset, fSrcSampleOffset);
             float fBoxSampleWeight = exp(fRectificationCurveBias * fSrcSampleOffsetSq);
             bool bInitialSample = (row2 == 0) && (col2 == 0);
@@ -312,7 +300,6 @@ float4 ComputeUpsampledColorAndWeight(AccumulationPassCommonParams params,
     RectificationBoxComputeVarianceBoxData(clippingBox);
     fColorAndWeight.w *= float(fColorAndWeight.w > FSR2_EPSILON);
     if (fColorAndWeight.w > FSR2_EPSILON) {
-        // Normalized for deringing, which compares colors.
         fColorAndWeight.xyz = fColorAndWeight.xyz / fColorAndWeight.w;
         fColorAndWeight.w *= fUpsampleLanczosWeightScale;
         fColorAndWeight.xyz = clamp(fColorAndWeight.xyz, clippingBox.aabbMin, clippingBox.aabbMax);
@@ -320,14 +307,11 @@ float4 ComputeUpsampledColorAndWeight(AccumulationPassCommonParams params,
     return fColorAndWeight;
 }
 
-// ffx_fsr2_accumulate.h
 
 void Accumulate(AccumulationPassCommonParams params, inout float3 fHistoryColor,
                 float3 fAccumulation, float4 fUpsampledColorAndWeight) {
-    // Avoids invalid values when the accumulation and upsampled weight are 0.
     fAccumulation = max(float3(FSR2_EPSILON, FSR2_EPSILON, FSR2_EPSILON),
                         fAccumulation + fUpsampledColorAndWeight.www);
-    // YCoCg to RGB to tonemapped to YCoCg: the RGB tonemapper keeps colors from desaturating.
     fUpsampledColorAndWeight.xyz =
         RGBToYCoCg(Tonemap(YCoCgToRGB(fUpsampledColorAndWeight.xyz)));
     fHistoryColor = RGBToYCoCg(Tonemap(YCoCgToRGB(fHistoryColor)));
@@ -357,11 +341,8 @@ void RectifyHistory(AccumulationPassCommonParams params, RectificationBox clippi
         float fReactiveFactor = params.fDilatedReactiveFactor;
         float fReactiveContribution = 1.0 - ffxPow(fReactiveFactor, 1.0 / 2.0);
         fHistoryContribution *= fReactiveContribution;
-        // The history scaled by the rectification, the accumulation mask guarding against
-        // invalid colors.
         fHistoryColor =
             ffxLerp(fClampedHistoryColor, fHistoryColor, ffxSaturate(fHistoryContribution));
-        // The accumulation scaled by the rectification.
         float3 fAccumulationMin = min(fAccumulation, float3(0.1, 0.1, 0.1));
         fAccumulation = ffxLerp(fAccumulationMin, fAccumulation, ffxSaturate(fHistoryContribution));
     }
@@ -369,13 +350,10 @@ void RectifyHistory(AccumulationPassCommonParams params, RectificationBox clippi
 
 float2 FinalizeLockStatus(AccumulationPassCommonParams params, float2 fLockStatus,
                           float fUpsampledWeight) {
-    // Expecting similar motion next frame, a lock that will be off screen dies, so locks aren't
-    // clamped to the screen's edges.
     float2 fEstimatedUvNextFrame = params.fHrUv - params.fMotionVector;
     if (!IsUvInside(fEstimatedUvNextFrame)) {
         KillLock(fLockStatus);
     } else {
-        // The lock's lifetime decreases.
         float fLifetimeDecreaseLanczosMax = JitterSequenceLength() * fAverageLanczosWeightPerFrame;
         float fLifetimeDecrease = fUpsampledWeight / fLifetimeDecreaseLanczosMax;
         fLockStatus[LOCK_LIFETIME_REMAINING] =
@@ -387,7 +365,6 @@ float2 FinalizeLockStatus(AccumulationPassCommonParams params, float2 fLockStatu
 float3 ComputeBaseAccumulationWeight(AccumulationPassCommonParams params,
                                      float fThisFrameReactiveFactor, bool bInMotionLastFrame,
                                      float fUpsampledWeight) {
-    // Max accumulation is always taken as reached.
     float fBaseAccumulation = fMaxAccumulationLanczosWeight * float(params.bIsExistingSample) *
                               (1.0 - fThisFrameReactiveFactor) * (1.0 - params.fDepthClipFactor);
     fBaseAccumulation = min(fBaseAccumulation,
@@ -424,7 +401,6 @@ float ComputeLumaInstabilityFactor(AccumulationPassCommonParams params,
         for (int i = N_MINUS_2; i <= N_MINUS_4; i++) {
             float fDiffs1 = (fCurrentFrameLuma - fCurrentFrameLumaHistory[i]);
             if (sign(fDiffs0) == sign(fDiffs1)) {
-                // The difference scaled to protect historically similar values.
                 const float fMinBias = 1.0;
                 fMin = min(fMin, abs(fDiffs1) * fMinBias);
             }
@@ -436,7 +412,6 @@ float ComputeLumaInstabilityFactor(AccumulationPassCommonParams params,
         fLumaInstability *=
             1.0 - max(params.fAccumulationMask, ffxPow(fThisFrameReactiveFactor, 1.0 / 6.0));
     }
-    // The history shifts.
     fCurrentFrameLumaHistory[N_MINUS_4] = fCurrentFrameLumaHistory[N_MINUS_3];
     fCurrentFrameLumaHistory[N_MINUS_3] = fCurrentFrameLumaHistory[N_MINUS_2];
     fCurrentFrameLumaHistory[N_MINUS_2] = fCurrentFrameLumaHistory[N_MINUS_1];
@@ -451,7 +426,6 @@ float ComputeTemporalReactiveFactor(AccumulationPassCommonParams params,
     fNewFactor = max(fNewFactor, ffxLerp(fNewFactor, 0.4, ffxSaturate(params.fHrVelocity)));
     fNewFactor = max(fNewFactor * fNewFactor,
                      max(params.fDepthClipFactor * 0.1, params.fDilatedReactiveFactor));
-    // New samples are fully reactive.
     fNewFactor = params.bIsNewSample ? 1.0 : fNewFactor;
     if (ffxSaturate(params.fHrVelocity * 10.0) >= 1.0) {
         fNewFactor = max(FSR2_EPSILON, fNewFactor) * -1.0;
@@ -466,7 +440,6 @@ AccumulationPassCommonParams InitParams(int2 iPxHrPos) {
     params.fHrUv = fHrUv;
     float2 fLrUvJittered = fHrUv + Jitter() / float2(RenderSize());
     params.fLrUv_HwSampler = ClampUv(fLrUvJittered, RenderSize(), RenderSize());
-    // Low resolution motion vectors.
     params.fMotionVector = LoadDilatedMotionVector(int2(fHrUv * float2(RenderSize())));
     params.fHrVelocity = length(params.fMotionVector * float2(DisplaySize()));
     params.fReprojectedHrUv = params.fHrUv + params.fMotionVector;
@@ -481,8 +454,8 @@ AccumulationPassCommonParams InitParams(int2 iPxHrPos) {
 }
 
 struct Accumulated {
-    float4 color : SV_Target0;       // the internal color and temporal reactive factor
-    float4 lock_status : SV_Target1; // the lock's remaining lifetime and temporal luma
+    float4 color : SV_Target0;
+    float4 lock_status : SV_Target1;
     float4 luma_history : SV_Target2;
 };
 
@@ -505,7 +478,6 @@ Accumulated fs_main(float4 position : SV_Position) {
     float fLockContributionThisFrame = 0.0;
     UpdateLockStatus(params, fThisFrameReactiveFactor, lockState, fLockStatus,
                      fLockContributionThisFrame, fLuminanceDiff);
-    // The upsampled input color.
     RectificationBox clippingBox;
     clippingBox.boxCenter = float3(0.0, 0.0, 0.0);
     clippingBox.boxVec = float3(0.0, 0.0, 0.0);
@@ -529,7 +501,6 @@ Accumulated fs_main(float4 position : SV_Position) {
     }
     fHistoryColor = UnprepareRgb(fHistoryColor, Exposure());
     fLockStatus = FinalizeLockStatus(params, fLockStatus, fUpsampledColorAndWeight.w);
-    // The new temporal reactive factor.
     fTemporalReactiveFactor = ComputeTemporalReactiveFactor(params, fThisFrameReactiveFactor);
     result.color = float4(fHistoryColor, fTemporalReactiveFactor);
     result.lock_status = float4(fLockStatus, 0.0, 0.0);

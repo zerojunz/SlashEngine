@@ -48,7 +48,7 @@ void read_bool(const json::Value* object, std::string_view key, bool& out) {
     }
 }
 
-} // namespace
+}
 
 json::Value settings_schema() {
     json::Value openxr = object("The headset's runtime.");
@@ -102,4 +102,4 @@ Settings parse_settings(const json::Value& settings) {
     return out;
 }
 
-} // namespace slash::xr
+}

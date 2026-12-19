@@ -60,7 +60,6 @@ render::Vertex3D corner(float x, float y, float z, std::array<float, 3> normal) 
     return {.position = {x, y, z}, .normal = normal, .tangent = {1, 0, 0, 1}, .uv = {0, 0}};
 }
 
-// A plank 1 wide (x) and 2 long (z), its top at y 1 facing up and its right side at x 0.5.
 std::shared_ptr<const scene3d::Model> plank() {
     scene3d::ModelSurface surface;
     surface.vertices = {corner(-0.5F, 1, -1, {0, 1, 0}), corner(0.5F, 1, -1, {0, 1, 0}),
@@ -73,7 +72,6 @@ std::shared_ptr<const scene3d::Model> plank() {
     return model;
 }
 
-// A straight curve from the origin to (0, 0, -length).
 world::Curve3D straight(float length) {
     return world::Curve3D({{.position = {0, 0, 0}, .in = {}, .out = {}},
                            {.position = {0, 0, -length}, .in = {}, .out = {}}},
@@ -84,7 +82,7 @@ const render::Vertex3D& vertex(const scene3d::BentMesh& bent, std::size_t copy, 
     return bent.surfaces.at(0).vertices.at((copy * 6) + at);
 }
 
-} // namespace
+}
 
 TEST_CASE("bend_mesh lays a model's copies end to end along a curve") {
     world::SplineMesh3D spline;
@@ -98,8 +96,6 @@ TEST_CASE("bend_mesh lays a model's copies end to end along a curve") {
     CHECK(bent.value().surfaces[0].indices.size() == 30);
     CHECK(bent.value().surfaces[0].indices[6] == 6);
     CHECK(bent.value().surfaces[0].material.model_path == "plank.obj");
-    // The model's +z goes along the curve (-z here), its +x to the curve's left, as a 180 degree
-    // turn about y keeps it right-handed.
     CHECK(near(vertex(bent.value(), 0, 0).position, {0.5, 1, 0}));
     CHECK(near(vertex(bent.value(), 0, 2).position, {-0.5, 1, -2}));
     CHECK(near(vertex(bent.value(), 4, 2).position, {-0.5, 1, -10}));
@@ -109,13 +105,11 @@ TEST_CASE("bend_mesh lays a model's copies end to end along a curve") {
     CHECK(near(bent.value().max.z, 0.0F));
     CHECK(near(bent.value().min.z, -10.0F));
 
-    // A curve that isn't a whole number of models squeezes or stretches each copy to fit.
     bent = scene3d::bend_mesh(plank(), "plank.obj", straight(9.0F), spline, entt::null);
     REQUIRE(bent.ok());
     CHECK(bent.value().copies == 5);
     CHECK(near(vertex(bent.value(), 0, 2).position, {-0.5F, 1.0F, -1.8F}));
 
-    // Stretch lays one copy from start to end.
     spline.mode = "stretch";
     spline.start = 2.0F;
     spline.end = 6.0F;
@@ -124,7 +118,6 @@ TEST_CASE("bend_mesh lays a model's copies end to end along a curve") {
     CHECK(bent.value().copies == 1);
     CHECK(near(vertex(bent.value(), 0, 0).position, {0.5, 1, -2}));
     CHECK(near(vertex(bent.value(), 0, 2).position, {-0.5, 1, -6}));
-    // Beyond the curve, the stretch ends where it does.
     spline.end = 40.0F;
     bent = scene3d::bend_mesh(plank(), "plank.obj", straight(10.0F), spline, entt::null);
     REQUIRE(bent.ok());
@@ -140,11 +133,8 @@ TEST_CASE("bend_mesh scales and rolls the cross-section from start to end") {
     REQUIRE(bent.ok());
     CHECK(near(vertex(bent.value(), 0, 0).position, {1, 1, 0}));
     CHECK(near(vertex(bent.value(), 0, 2).position, {-1, 3, -10}));
-    // Normals stay unit length and turn with the frame.
     CHECK(near(vertex(bent.value(), 0, 4).normal, {-1, 0, 0}));
 
-    // A quarter turn about the curve puts the model's up to the curve's left (-x) and its left
-    // (+x) up.
     spline = {};
     spline.start_roll = std::numbers::pi_v<float> / 2.0F;
     spline.end_roll = spline.start_roll;
@@ -153,7 +143,6 @@ TEST_CASE("bend_mesh scales and rolls the cross-section from start to end") {
     CHECK(near(vertex(bent.value(), 0, 0).position, {-1, 0.5, 0}));
     CHECK(near(vertex(bent.value(), 0, 0).normal, {-1, 0, 0}));
 
-    // x forward: x along the curve, y up and z to the right, so the plank's -z edge is on the left.
     spline = {};
     spline.forward_axis = "x";
     scene3d::Model along_x = *plank();
@@ -272,7 +261,7 @@ struct Scene {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("SplineMesh3D draws its model bent along its path, and reports what it can't") {
     Scene scene;
@@ -284,7 +273,6 @@ TEST_CASE("SplineMesh3D draws its model bent along its path, and reports what it
     CHECK(contents.problems.empty());
     CHECK(meshes == 1);
 
-    // Under a path, or naming one, it bends along that.
     const entt::entity rail = scene.create("rail", R"({"Transform3D": {}, "SplineMesh3D":
         {"mesh": "models/plank.obj", "mode": "stretch"}})");
     scene.world.ecs().get<world::Transform3D>(road).children.push_back(rail);
@@ -360,7 +348,6 @@ TEST_CASE("bend_mesh rolls the cross-section by the cos_sin of the roll") {
     spline.end_roll = 1.23F;
     auto bent = scene3d::bend_mesh(plank(), "plank.obj", straight(2.0F), spline, entt::null);
     REQUIRE(bent.ok());
-    // The plank's right edge at the start sits half a meter out along the rolled side axis.
     const slash::Vec2f turn = slash::cos_sin(1.23F);
     const render::Vertex3D& edge = vertex(bent.value(), 0, 4);
     CHECK(edge.position[0] == -0.5F * turn.x);

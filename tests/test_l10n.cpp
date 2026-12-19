@@ -22,9 +22,6 @@
 #include <utility>
 #include <vector>
 
-// Localization: the translation server, translations, PO and CSV files, plural rules, and the
-// controls' auto translation and layout direction.
-
 namespace command = slash::command;
 namespace json = slash::json;
 namespace l10n = slash::l10n;
@@ -48,7 +45,6 @@ void put32(std::string& out, std::uint32_t value) {
     }
 }
 
-// A little-endian gettext .mo file of (source, translation) pairs, as msgfmt writes one.
 std::string mo_file(const std::vector<std::pair<std::string, std::string>>& entries) {
     const auto count = static_cast<std::uint32_t>(entries.size());
     const std::uint32_t originals = 28;
@@ -80,7 +76,6 @@ std::string mo_file(const std::vector<std::pair<std::string, std::string>>& entr
     return out + original_table + translation_table + strings;
 }
 
-// A session on a project with these files, project.json's "localization" and a scene.
 struct Project {
     std::filesystem::path root;
     world::ComponentRegistry components;
@@ -118,7 +113,6 @@ struct Project {
         return reply;
     }
 
-    // ui.layout's lines and rtl of each control, as "id: line|line (rtl)".
     std::string shown(std::string_view ids) {
         command::Reply reply = call("ui.layout", R"({"ids": )" + std::string(ids) + "}");
         REQUIRE_MESSAGE(reply.ok, reply.message);
@@ -150,16 +144,15 @@ constexpr std::string_view kMenuCsv = "keys,fr,ar\n"
                                       "Easy,Facile,سهل\n"
                                       "Hard,Difficile,صعب\n";
 
-} // namespace
+}
 
 TEST_CASE("locales are standardized and compared") {
     CHECK(l10n::standardize_locale("en-US") == "en_US");
-    CHECK(l10n::standardize_locale("en-us") == "en"); // a country is upper case
+    CHECK(l10n::standardize_locale("en-us") == "en");
     CHECK(l10n::standardize_locale("pt_BR") == "pt_BR");
     CHECK(l10n::standardize_locale("zh-TW", true) == "zh_Hant_TW");
     CHECK(l10n::standardize_locale("zh_Hans") == "zh_Hans");
     CHECK(l10n::standardize_locale("sr@latin") == "sr_Latn");
-    // Old codes take their new names.
     CHECK(l10n::standardize_locale("iw") == "he");
     CHECK(l10n::standardize_locale("in_ID") == "id_ID");
     CHECK(l10n::standardize_locale("en_UK") == "en_GB");
@@ -170,7 +163,6 @@ TEST_CASE("locales are standardized and compared") {
     CHECK(l10n::compare_locales("es_MX", "es_AR") == 4);
     CHECK(l10n::compare_locales("es_MX", "es_MX") == 10);
     CHECK(l10n::compare_locales("fr", "de") == 0);
-    // Defaults are added: Taiwanese Chinese is Traditional, so zh_TW is zh_Hant_TW.
     CHECK(l10n::compare_locales("zh_TW", "zh_Hant_TW") == 10);
     CHECK(l10n::compare_locales("zh_TW", "zh_CN") < l10n::compare_locales("zh_TW", "zh_Hant"));
 
@@ -210,7 +202,6 @@ TEST_CASE("plural rules pick forms as gettext's do") {
     CHECK(arabic.value().evaluate(5) == 3);
     CHECK(arabic.value().evaluate(11) == 4);
     CHECK(arabic.value().evaluate(100) == 5);
-    // A locale with one form, such as Japanese.
     auto japanese = l10n::PluralRules::parse(l10n::plural_rules_for("ja"));
     REQUIRE(japanese.ok());
     CHECK(japanese.value().nplurals() == 1);
@@ -235,10 +226,8 @@ TEST_CASE("translations find messages by context and pick plural forms") {
     CHECK(*polish.plural_message("%d coin", 3) == "%d monety");
     CHECK(*polish.plural_message("%d coin", 5) == "%d monet");
     CHECK(polish.plural_message("%d coin", -1) == nullptr);
-    // A plural message read as a singular one gives its first form.
     CHECK(*polish.message("%d coin") == "%d moneta");
 
-    // An override takes the place of the locale's own rule.
     polish.set_plural_rules_override("nplurals=2; plural=(n != 1);");
     CHECK(polish.plural_rules().nplurals() == 2);
     CHECK(*polish.plural_message("%d coin", 5) == "%d monety");
@@ -281,12 +270,10 @@ msgstr[2] "%d monet"
     REQUIRE(read.value().translations.size() == 1);
     const l10n::Translation& polish = read.value().translations[0];
     CHECK(polish.locale() == "pl");
-    // The header line is kept; PluralRules reads from its "nplurals=".
     CHECK(polish.plural_rules_override().find("nplurals=3;") != std::string::npos);
     CHECK(*polish.message("Quit") == "Wyjdź");
-    CHECK(polish.message("Options") == nullptr); // fuzzy entries are left out
+    CHECK(polish.message("Options") == nullptr);
     CHECK(*polish.message("Open", "door") == "Otwórz");
-    // An empty msgstr is kept, and lookups take it as missing.
     REQUIRE(polish.message("Untranslated") != nullptr);
     CHECK(polish.message("Untranslated")->empty());
     CHECK(*polish.message("Line\nbreak \"quoted\"") == "Wiersz\nłamany \"cytat\"");
@@ -297,7 +284,6 @@ msgstr[2] "%d monet"
     CHECK(bad.error().message.starts_with("line 2:"));
     CHECK_FALSE(l10n::read_po("msgid \"a\nmsgstr \"b\"\n").ok());
 
-    // The same as a compiled .mo file: the header, a context, then a plural message.
     const std::string mo = mo_file({
         {"", "Language: pl\nPlural-Forms: nplurals=3; plural=(n==1 ? 0 : n%10>=2 && n%10<=4 && "
              "(n%100<10 || n%100>=20) ? 1 : 2);\n"},
@@ -344,12 +330,11 @@ TEST_CASE("CSV files read as translations") {
     CHECK(*french.message("Open", "door") == "Ouvrir");
     CHECK(*spanish.message("Open", "shop") == "Abierto");
     CHECK(*french.message("Say \"hi\"") == "Dis \"salut\"");
-    // Translations are unescaped by default, keys not.
     CHECK(*spanish.message("Say \"hi\"") == "Di\thola");
     CHECK(*french.message("Two\\nlines") == "Deux\nlignes");
     CHECK(*spanish.message("Two\\nlines") == "Dos\nlíneas");
     CHECK(french.plural_rules_override() == "nplurals=2; plural=(n > 1);");
-    CHECK(*french.plural_message("%d apple", 0) == "%d pomme"); // French's 0 is singular
+    CHECK(*french.plural_message("%d apple", 0) == "%d pomme");
     CHECK(*french.plural_message("%d apple", 2) == "%d pommes");
     CHECK(*spanish.plural_message("%d apple", 0) == "%d manzanas");
 
@@ -384,7 +369,6 @@ TEST_CASE("placeholders are read by sprintf and format") {
 TEST_CASE("pseudolocalization makes text") {
     l10n::Pseudolocalization settings;
     CHECK(l10n::pseudolocalize(settings, "Start") == "[Ŝŧáŕŧ]");
-    // Placeholders are kept.
     CHECK(l10n::pseudolocalize(settings, "%d left") == "[%d łéf́ŧ]");
     settings.skip_placeholders = false;
     CHECK(l10n::pseudolocalize(settings, "%d") == "[%d́]");
@@ -435,13 +419,10 @@ TEST_CASE("controls show their text translated in the game's locale") {
     world::World& world = project.world();
     CHECK(l10n::locale(world) == "en");
     CHECK(l10n::tr(world, "Play") == "Play");
-    // A game sets the locale from its options menu.
     l10n::set_locale(world, "fr_BE");
     CHECK(l10n::locale(world) == "fr_BE");
     CHECK(l10n::tr(world, "Play") == "Jouer");
     CHECK(l10n::tr(world, "Credits") == "Credits");
-    // A disabled parent stops its children translating, unless one says always; an option's own
-    // mode overrides its button's.
     CHECK(project.shown(ids) ==
           "play: Jouer; quit: Quit; inner: Play; always: Jouer; level: Facile");
     REQUIRE(project.call("ui.popup", R"({"id": "level"})").ok);
@@ -452,14 +433,11 @@ TEST_CASE("controls show their text translated in the game's locale") {
     CHECK(items.as_array()[1].find("text")->as_string() == "Hard");
     REQUIRE(project.call("ui.popup", R"({"id": "level", "open": false})").ok);
 
-    // The tooltip and the placeholder translate too.
     REQUIRE(project.call("ui.tooltip", R"({"id": "hint"})").ok);
     layout = project.call("ui.layout", R"({"ids": ["hint"]})");
     REQUIRE(layout.ok);
     CHECK(layout.value.find("tooltip")->find("text")->as_string() == "Astuce");
 
-    // Arabic lays out right to left, since the root follows the application's locale; text
-    // keeps its own direction (text_direction "auto").
     l10n::set_locale(world, "ar");
     CHECK(project.shown(R"(["play", "quit"])") == "play: العب (rtl); quit: Quit");
     CHECK(l10n::text_language(world) == "ar");
@@ -472,7 +450,6 @@ TEST_CASE("the locale comes from the project, the player and the fallback") {
     CHECK(l10n::locale(tested.world()) == "fr");
     CHECK(tested.shown(R"(["play"])") == "play: Jouer");
 
-    // A game starts in the player's locale; sessions in the fallback, so they repeat.
     world::ComponentRegistry components;
     world::World world{components};
     slash::asset::Assets assets{{.read = [](std::string_view) -> slash::Result<std::string> {
@@ -483,16 +460,14 @@ TEST_CASE("the locale comes from the project, the player and the fallback") {
     l10n::install(world, assets, settings, "de-AT");
     CHECK(l10n::locale(world) == "de_AT");
     CHECK(l10n::system_locale(world) == "de_AT");
-    CHECK(l10n::text_language(world).empty()); // not localized: text shapes as before
+    CHECK(l10n::text_language(world).empty());
     l10n::set_locale(world, "it");
-    // Installing again with the same test locale keeps the one set.
     l10n::install(world, assets, settings, "en");
     CHECK(l10n::locale(world) == "it");
     settings.test = "ja";
     l10n::install(world, assets, settings, "en");
     CHECK(l10n::locale(world) == "ja");
     CHECK(l10n::text_language(world) == "ja");
-    // A world with no translation server returns messages as written.
     world::World bare{components};
     CHECK(l10n::tr(bare, "Play") == "Play");
     CHECK(l10n::tr_n(bare, "%d coin", "%d coins", 2) == "%d coins");
@@ -502,7 +477,6 @@ TEST_CASE("the locale comes from the project, the player and the fallback") {
 TEST_CASE("lookups take the best locale, then the fallback, then the source") {
     const std::string spanish = "keys,es,es_AR\nCar,Coche,Auto\nBus,Autobús,\n";
     const std::string english = "keys,en\nCar,Automobile\nTruck,Lorry\n";
-    // Written in Japanese and translated into English, the fallback.
     const std::string japanese = "keys,en\nはじめる,Start\n";
     Project project("fallback",
                     R"({"translations": ["es.csv", "en.csv", "ja.csv"], "fallback": "en"})",
@@ -511,10 +485,9 @@ TEST_CASE("lookups take the best locale, then the fallback, then the source") {
     CHECK(compact(json::Value(json::Array{"es", "es_AR", "en"})) ==
           compact(*project.call("l10n.state", "{}").value.find("locales")));
     l10n::set_locale(world, "es_MX");
-    CHECK(l10n::tr(world, "Car") == "Coche"); // es scores 5, es_AR 4
+    CHECK(l10n::tr(world, "Car") == "Coche");
     l10n::set_locale(world, "es_AR");
     CHECK(l10n::tr(world, "Car") == "Auto");
-    // The best match lacks it, so the next best answers.
     CHECK(l10n::tr(world, "Bus") == "Autobús");
     CHECK(l10n::tr(world, "Truck") == "Lorry");
     l10n::set_locale(world, "ja");
@@ -540,7 +513,6 @@ TEST_CASE("plural lookups and pseudolocalization in a session") {
     CHECK(l10n::tr_n(world, "%d coin", "%d coins", 14) == "%d monet");
     CHECK(l10n::tr_n(world, "%d cat", "%d cats", 1) == "%d cat");
     CHECK(l10n::tr_n(world, "%d cat", "%d cats", 2) == "%d cats");
-    // tr pseudolocalizes; tr_n doesn't.
     CHECK(l10n::tr(world, "Start") == "[Ŝŧáŕŧ]");
     CHECK(project.shown(R"(["title"])") == "title: [Ŝŧáŕŧ]");
     command::Reply reply = project.call(
@@ -556,7 +528,6 @@ TEST_CASE("layout direction follows the root and forced settings") {
         "ltr": {"components": {"Widget": {"layout_direction": "ltr"}, "Label": {"text": "A"}}},
         "inherits": {"components": {"Widget": {}, "Label": {"text": "B"}}}
     })";
-    // A right-to-left box places its first child on the right.
     const auto first_on_right = [](Project& project) {
         command::Reply reply = project.call("ui.layout", R"({"ids": ["ltr", "inherits"]})");
         REQUIRE_MESSAGE(reply.ok, reply.message);
@@ -574,7 +545,6 @@ TEST_CASE("layout direction follows the root and forced settings") {
     CHECK_FALSE(l10n::is_layout_rtl(forced.world(), "ltr", nullptr));
     Project normal("normal", "{}", {}, scene);
     CHECK_FALSE(first_on_right(normal));
-    // system_locale goes by the player's locale, which sessions take as the fallback.
     world::World& world = normal.world();
     CHECK_FALSE(l10n::is_layout_rtl(world, "system_locale", nullptr));
     l10n::set_locale(world, "he");
@@ -673,7 +643,6 @@ TEST_CASE("l10n.extract collects messages into a POT file") {
                                     "TextField": {"placeholder_text": "Your name"}}},
             "difficulty": {"components": {"Widget": {}, "Dropdown": {"items": [
                 {"text": "Easy"}, {"text": "Hard", "auto_translate_mode": "disabled"}]}}}})");
-    // A project's code is in gameplay.sources.
     project.write("project.json", R"({"format": 1, "name": "Menu",
         "main_scene": "main.scene.json", "gameplay": {"sources": ["src"]},
         "localization": {"translations": ["menu.csv", "pl.po"]}})");
@@ -684,7 +653,6 @@ TEST_CASE("l10n.extract collects messages into a POT file") {
     for (const json::Value& item : reply.value.find("list")->as_array()) {
         found.push_back(compact(item));
     }
-    // Files in path order: the prefab, the scene, then the code.
     CHECK(found == std::vector<std::string>{
                        R"({"message":"HP","where":["hud.prefab.json"]})",
                        R"({"message":"Health","where":["hud.prefab.json"]})",
@@ -697,7 +665,6 @@ TEST_CASE("l10n.extract collects messages into a POT file") {
                    });
     CHECK(reply.value.find("messages")->as_int() == 8);
 
-    // The POT file.
     reply = project.call("l10n.extract", R"({"pot": "menu.pot"})");
     REQUIRE_MESSAGE(reply.ok, reply.message);
     auto pot = slash::platform::read_file((project.root / "menu.pot").string());
@@ -708,16 +675,13 @@ TEST_CASE("l10n.extract collects messages into a POT file") {
           std::string::npos);
     CHECK(pot.value().find("#: src/hud.cpp:5\nmsgid \"%d coin\"\nmsgid_plural \"%d coins\"\n"
                            "msgstr[0] \"\"\nmsgstr[1] \"\"\n") != std::string::npos);
-    // Writing the same again changes nothing.
     reply = project.call("l10n.extract", R"({"pot": "menu.pot"})");
     REQUIRE(reply.ok);
     CHECK(project.call("undo", "{}").ok);
     CHECK_FALSE(std::filesystem::exists(project.root / "menu.pot"));
 
-    // The messages each file lacks, added untranslated.
     reply = project.call("l10n.extract", R"({"add_to": ["menu.csv", "pl.po"]})");
     REQUIRE_MESSAGE(reply.ok, reply.message);
-    // menu.csv has no ?context or ?plural column, so those two are skipped.
     CHECK(compact(*reply.value.find("added")) ==
           R"({"menu.csv":{"added":5,"skipped":2},"pl.po":{"added":7}})");
     auto csv = slash::platform::read_file((project.root / "menu.csv").string());
@@ -727,7 +691,6 @@ TEST_CASE("l10n.extract collects messages into a POT file") {
     REQUIRE(po.ok());
     CHECK(po.value().ends_with("\nmsgid \"%d coin\"\nmsgid_plural \"%d coins\"\n"
                                "msgstr[0] \"\"\nmsgstr[1] \"\"\nmsgstr[2] \"\"\n"));
-    // What was added reads back, so a second pass adds nothing.
     reply = project.call("l10n.extract", R"({"add_to": ["pl.po"]})");
     REQUIRE(reply.ok);
     CHECK(compact(*reply.value.find("added")) == R"({"pl.po":{"added":0}})");
@@ -735,7 +698,6 @@ TEST_CASE("l10n.extract collects messages into a POT file") {
     csv = slash::platform::read_file((project.root / "menu.csv").string());
     CHECK(csv.value() == "keys,fr\nPlay,Jouer\n");
 
-    // Files project.json doesn't list, and .mo files, are refused.
     reply = project.call("l10n.extract", R"({"add_to": ["menu.cvs"]})");
     REQUIRE_FALSE(reply.ok);
     CHECK(reply.data.find("path")->as_string() == "/add_to/0");
@@ -801,7 +763,6 @@ TEST_CASE("l10n.check finds placeholders, missing messages and text that doesn't
     CHECK(compact(*reply.value.find("checked")) ==
           R"({"locales":["fr","de"],"messages":5,"scenes":1})");
 
-    // One locale, at most one of each.
     reply = project.call("l10n.check", R"({"locales": ["de"], "max": 1})");
     REQUIRE(reply.ok);
     CHECK(reply.value.find("errors") == nullptr);
@@ -811,7 +772,6 @@ TEST_CASE("l10n.check finds placeholders, missing messages and text that doesn't
     REQUIRE_FALSE(reply.ok);
     CHECK(reply.data.find("path")->as_string() == "/locales/0");
 
-    // Pseudolocalized, as the project's settings make it: twice as long, "Play" no longer fits.
     project.write("project.json", R"({"format": 1, "name": "Menu",
         "main_scene": "main.scene.json", "gameplay": {"sources": ["src"]},
         "ui": {"system_font_fallback": false},
@@ -825,7 +785,6 @@ TEST_CASE("l10n.check finds placeholders, missing messages and text that doesn't
     CHECK(pseudo[0].find("locale") == nullptr);
     CHECK(pseudo[0].find("message")->as_string().find("pseudolocalized") != std::string::npos);
 
-    // test.run fails on the errors.
     reply = project.call("test.run", "{}");
     REQUIRE_MESSAGE(reply.ok, reply.message);
     CHECK(reply.value.find("failed")->as_array().size() == 3);
@@ -853,7 +812,6 @@ TEST_CASE(".mo files whose offsets point past the end are refused") {
     std::string mo = mo_file(
         {{"", "Language: pl\nPlural-Forms: nplurals=2; plural=(n!=1);\n"}, {"Quit", "Wyjdź"}});
     REQUIRE(l10n::read_mo(mo).ok());
-    // The first original string starts 0xFFFFFFF0 bytes in and is 0x20 long.
     std::string far = mo;
     far.replace(28, 8, std::string());
     std::string entry;
@@ -861,7 +819,6 @@ TEST_CASE(".mo files whose offsets point past the end are refused") {
     put32(entry, 0xFFFFFFF0U);
     far.insert(28, entry);
     CHECK_FALSE(l10n::read_mo(far).ok());
-    // The table of originals starts 4 bytes before the end of the file.
     std::string table = mo;
     table.replace(12, 4, std::string());
     std::string at;

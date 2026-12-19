@@ -26,7 +26,6 @@ Skeleton& Skeletons::add(const std::string& source, Script script,
                          world::ComponentRegistry& components) {
     Skeleton skeleton{.script = std::move(script), .code = {}, .kept = false};
     Script& code = skeleton.script;
-    // A file name of a folder and the script's, then a number, when that is taken.
     if (namespaces_taken_.contains(code.ns)) {
         const std::size_t slash = source.rfind('/');
         const std::string parent =
@@ -49,7 +48,6 @@ Skeleton& Skeletons::add(const std::string& source, Script script,
            components_taken_.contains(code.component)) {
         code.component += "Script";
     }
-    // A skeleton the destination has keeps its component, and its fields take values.
     if (const auto kept = existing_.code.find(skeleton.code); kept != existing_.code.end()) {
         skeleton.kept = true;
         const auto declared = runtime::declared_in(kept->second);
@@ -59,7 +57,7 @@ Skeleton& Skeletons::add(const std::string& source, Script script,
                 return !contains(declared.front().fields, field.name);
             });
         } else {
-            code.node = false; // its component is unknown: scenes leave it out
+            code.node = false;
         }
     }
     components_taken_.insert(code.component);
@@ -98,7 +96,6 @@ std::string Skeletons::write(const std::function<void(std::string, std::string)>
         if (!entry.kept) {
             add_file(entry.code, skeleton(code));
         }
-        // A skeleton kept as the agent left it registers what it has, if anything.
         const bool registers =
             entry.kept ? existing_.code.at(entry.code).find("void register_" + code.ns + "(") !=
                              std::string::npos
@@ -126,4 +123,4 @@ std::string Skeletons::write(const std::function<void(std::string, std::string)>
     return module;
 }
 
-} // namespace slash::importer
+}

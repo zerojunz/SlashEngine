@@ -22,36 +22,23 @@ namespace slash::audio {
 namespace {
 
 constexpr double kPi = std::numbers::pi;
-// Quieter than -60 dBFS is silence.
 constexpr float kSilence = 0.001F;
-// Samples this close to full scale count toward clipping: a 16-bit sound's largest is 0.99997.
 constexpr float kFullScale = 0.999F;
 constexpr std::size_t kClipRun = 3;
 constexpr double kMinGapSeconds = 0.5;
 constexpr std::size_t kMaxGaps = 8;
-// EBU R 128's absolute gate: nothing quieter counts.
 constexpr double kGateLufs = -70.0;
-// Tempo and key are measured on the sound low-passed and decimated to about this rate.
 constexpr int kAnalysisRate = 11025;
-// Tempos searched, in beats per minute, and the one the search leans toward, as most music is
-// near it: a beat at 60 could as well be heard at 120.
 constexpr double kMinTempoSeconds = 3.0;
 constexpr double kMinTempoConfidence = 0.25;
-// Onsets on the beat must rise by this share of the sound's average compressed spectrum, or
-// the "beat" is only a steady sound's ripple.
 constexpr double kMinOnsetStrength = 0.01;
-// Onsets are measured in octave bands from 150 Hz up, below it the first.
 constexpr double kLowestBandHz = 150.0;
 constexpr std::size_t kOnsetBands = 7;
-// The bands below 300 Hz, where kicks and bass notes are, and how surely they must keep to the
-// tempo to say where its beats fall.
 constexpr std::size_t kLowBands = 2;
 constexpr double kLowBeatConfidence = 0.5;
 constexpr double kMinKeyConfidence = 0.4;
-// Notes whose pitch classes count toward the key: A1 to A6.
 constexpr double kLowestNoteHz = 55.0;
 constexpr double kHighestNoteHz = 1760.0;
-// A join clicks when its jump is this much bigger than the sound's own changes, and audible.
 constexpr double kClickRatio = 4.0;
 constexpr double kClickLevel = 0.005;
 
@@ -67,8 +54,6 @@ float cosine(double radians) {
     return cos_sin(static_cast<float>(radians)).x;
 }
 
-// A radix-2 FFT of a power-of-two size, with a Hann window, its twiddles from slash::cos_sin
-// so spectra are the same on every platform.
 class Spectrum {
 public:
     explicit Spectrum(std::size_t size)
@@ -98,8 +83,6 @@ public:
         }
     }
 
-    // The power of two sounds together at each frequency from 0 to half the rate (size / 2 + 1
-    // bins), from one transform: left as the real part, right as the imaginary.
     void power(std::span<const float> left, std::span<const float> right,
                std::vector<double>& out) {
         for (std::size_t n = 0; n < size_; ++n) {
@@ -115,8 +98,6 @@ public:
         }
     }
 
-    // The power at each frequency from 0 to half the rate (size / 2 + 1 bins) of samples, which
-    // are zero past their end.
     void power(std::span<const float> samples, std::vector<double>& out) {
         for (std::size_t n = 0; n < size_; ++n) {
             re_[n] = n < samples.size() ? static_cast<double>(samples[n]) * window_[n] : 0.0;
@@ -166,8 +147,6 @@ private:
     std::vector<double> im_;
 };
 
-// The sound in mono, low-passed and decimated to about 11 kHz: enough to hear where notes start
-// and which notes they are, at a quarter of the work.
 struct Mono {
     std::vector<float> samples;
     double rate = 0.0;
@@ -185,10 +164,9 @@ Mono decimate(std::span<const Frame> frames, int mix_rate) {
         mono.samples = std::move(mid);
         return mono;
     }
-    // A windowed-sinc low-pass at 90% of the new Nyquist frequency, with a Blackman window.
     const int half = 8 * factor;
     const int taps = (2 * half) + 1;
-    const double cutoff = 0.45 / factor; // cycles per input sample
+    const double cutoff = 0.45 / factor;
     std::vector<float> kernel(static_cast<std::size_t>(taps));
     double sum = 0.0;
     for (int n = 0; n < taps; ++n) {
@@ -227,8 +205,6 @@ void measure_loudness(std::span<const Frame> frames, int mix_rate, Analysis& out
     if (state == nullptr) {
         return;
     }
-    // In tenths of a second, reading the short-term loudness after each once three seconds are
-    // in, as a meter does.
     const auto chunk = static_cast<std::size_t>(std::max(1, mix_rate / 10));
     const std::size_t three_seconds = 3 * static_cast<std::size_t>(mix_rate);
     std::vector<float> interleaved(chunk * 2);
@@ -281,8 +257,6 @@ double rms(std::span<const Frame> frames) {
 
 void measure_levels(std::span<const Frame> frames, int mix_rate, Analysis& out) {
     double peak = 0.0;
-    // A clip is a run of frames at full scale three long or more, or with a sample past it,
-    // which the output clips.
     std::size_t run = 0;
     bool past = false;
     std::int64_t first_clip = -1;
@@ -319,7 +293,6 @@ void measure_levels(std::span<const Frame> frames, int mix_rate, Analysis& out) 
         out.rms_db = to_db(rms(frames));
     }
 
-    // Silence, in windows of a hundredth of a second.
     const auto window = static_cast<std::size_t>(std::max(1, mix_rate / 100));
     const std::size_t windows = (frames.size() + window - 1) / window;
     std::vector<bool> silent(windows);
@@ -365,7 +338,6 @@ void measure_levels(std::span<const Frame> frames, int mix_rate, Analysis& out) 
     }
 }
 
-// Linear interpolation into values at a fractional index; 0 past either end.
 double sample_at(const std::vector<double>& values, double index) {
     if (index < 0.0) {
         return 0.0;
@@ -380,10 +352,9 @@ double sample_at(const std::vector<double>& values, double index) {
 
 struct Comb {
     double score = 0.0;
-    double phase = 0.0; // envelope frames
+    double phase = 0.0;
 };
 
-// The mean of values at every period from phase.
 double comb_at(const std::vector<double>& values, double period, double phase) {
     const auto last = static_cast<double>(values.size() - 1);
     double sum = 0.0;
@@ -394,8 +365,6 @@ double comb_at(const std::vector<double>& values, double period, double phase) {
     return beats > 0 ? sum / beats : 0.0;
 }
 
-// Onsets less their local average, so only rises stand out, then smoothed with a triangle 20 ms
-// either side, so beats that drift off a tempo's grid lose score gradually.
 double sum_of(const std::vector<double>& values) {
     double sum = 0.0;
     for (const double value : values) {
@@ -435,7 +404,6 @@ std::vector<double> onset_envelope(const std::vector<double>& onsets, double fps
     return envelope;
 }
 
-// How strongly beats every period frames line up with the onset envelope, at the best phase.
 Comb comb(const std::vector<double>& envelope, double period) {
     Comb best;
     constexpr double kPhaseStep = 0.25;
@@ -457,9 +425,6 @@ void measure_tempo(const Mono& mono, const TempoRange& tempo, Analysis& out) {
     if (out.seconds < kMinTempoSeconds || mono.samples.size() < window + (2 * hop)) {
         return;
     }
-    // Where notes start: how much the compressed spectrum grows from one frame to the next, in
-    // octave-wide bands. Each band with sound in it counts the same, so a kick and a bass note
-    // weigh as much as a hi-hat's noise across every high bin.
     const std::size_t frames = ((mono.samples.size() - window) / hop) + 1;
     std::vector<std::size_t> band_of(window / 2 + 1, 0);
     std::size_t bands = 0;
@@ -501,7 +466,6 @@ void measure_tempo(const Mono& mono, const TempoRange& tempo, Analysis& out) {
         for (const double flux : band_flux[b]) {
             sum += flux;
         }
-        // A band a thousand times quieter than the loudest holds only leakage.
         if (band_level[b] < 1e-3 * loudest_band || sum <= 0.0) {
             continue;
         }
@@ -519,7 +483,6 @@ void measure_tempo(const Mono& mono, const TempoRange& tempo, Analysis& out) {
         return;
     }
 
-    // The period: the autocorrelation's strongest lag, leaning toward the likely tempo.
     const auto shortest =
         static_cast<std::size_t>(std::max(1.0, std::floor(fps * 60.0 / tempo.fastest_bpm)));
     const auto longest =
@@ -553,7 +516,6 @@ void measure_tempo(const Mono& mono, const TempoRange& tempo, Analysis& out) {
     }
     const double rough = fps * 60.0 / lag;
 
-    // Then the tempo and phase whose beats line up best with the onsets, coarse then fine.
     const auto search = [&](double from, double to, double step, double& bpm, Comb& best) {
         const auto steps = static_cast<int>(std::floor(((to - from) / step) + 1e-6));
         for (int i = 0; i <= steps; ++i) {
@@ -569,7 +531,6 @@ void measure_tempo(const Mono& mono, const TempoRange& tempo, Analysis& out) {
     Comb best;
     search(rough * 0.98, rough * 1.02, 0.05, bpm, best);
     search(bpm - 0.05, bpm + 0.05, 0.005, bpm, best);
-    // Music is usually written at a whole tempo: take it when it lines up as well.
     const double whole = std::round(bpm);
     if (std::abs(whole - bpm) <= 0.15) {
         const Comb found = comb(envelope, fps * 60.0 / whole);
@@ -586,16 +547,12 @@ void measure_tempo(const Mono& mono, const TempoRange& tempo, Analysis& out) {
     }
     out.bpm = bpm;
     out.tempo_confidence = confidence;
-    // Kicks and bass notes mark the beat, more than hi-hats between beats: where the lows keep
-    // to the tempo, their phase is the beat's.
     const std::vector<double> low = onset_envelope(low_onsets, fps);
     const double low_mean = sum_of(low) / static_cast<double>(frames);
     const Comb low_best = comb(low, fps * 60.0 / bpm);
     if (low_best.score > 0.0 && 1.0 - (low_mean / low_best.score) >= kLowBeatConfidence) {
         best.phase = low_best.phase;
     }
-    // An onset rises fastest in the frame whose window it is three quarters into, where a Hann
-    // window grows steepest.
     const double beat = 60.0 / bpm;
     double offset =
         ((best.phase * static_cast<double>(hop)) + (0.75 * static_cast<double>(window))) /
@@ -607,7 +564,6 @@ void measure_tempo(const Mono& mono, const TempoRange& tempo, Analysis& out) {
     out.beat_offset = offset;
 }
 
-// Krumhansl and Kessler's probe-tone ratings of each pitch class above a major or minor tonic.
 constexpr std::array<double, 12> kMajorProfile{6.35, 2.23, 3.48, 2.33, 4.38, 4.09,
                                                2.52, 5.19, 2.39, 3.66, 2.29, 2.88};
 constexpr std::array<double, 12> kMinorProfile{6.33, 2.68, 3.52, 5.38, 2.60, 3.53,
@@ -615,7 +571,6 @@ constexpr std::array<double, 12> kMinorProfile{6.33, 2.68, 3.52, 5.38, 2.60, 3.5
 constexpr std::array<std::string_view, 12> kPitchNames{"C",  "C#", "D",  "Eb", "E",  "F",
                                                        "F#", "G",  "Ab", "A",  "Bb", "B"};
 
-// Pearson's correlation between chroma and a profile turned to a tonic.
 double correlation(const std::array<double, 12>& chroma, const std::array<double, 12>& profile,
                    std::size_t tonic) {
     double chroma_mean = 0.0;
@@ -648,7 +603,6 @@ void measure_key(const Mono& mono, Analysis& out) {
     if (mono.samples.size() < window / 2) {
         return;
     }
-    // Each bin's pitch class, for the bins between the lowest and highest notes counted.
     std::vector<int> pitch_class(window / 2 + 1, -1);
     for (std::size_t k = 1; k <= window / 2; ++k) {
         const double hz = static_cast<double>(k) * mono.rate / static_cast<double>(window);
@@ -719,7 +673,6 @@ void measure_bands(std::span<const Frame> frames, int mix_rate, Analysis& out) {
     if (total <= 0.0) {
         return;
     }
-    // A hundred-millionth of the energy and less is none.
     constexpr double kLeast = 1e-10;
     for (std::size_t b = 0; b < kOctaveBands.size(); ++b) {
         const double share = bands[b] / total;
@@ -737,8 +690,6 @@ std::optional<Analysis::Loop> measure_loop(std::span<const Frame> frames, int mi
     if (end - start < std::max(4, mix_rate / 20)) {
         return std::nullopt;
     }
-    // The sound as played around the join: what comes before it, then the loop's start with what
-    // followed the end fading out over it.
     const auto played_after = [&](std::int64_t k) {
         Frame frame = frames[static_cast<std::size_t>(start + k)];
         if (k < loop.crossfade && end + k < size) {
@@ -749,8 +700,6 @@ std::optional<Analysis::Loop> measure_loop(std::span<const Frame> frames, int mi
         }
         return frame;
     };
-    // Levels are compared over a beat each side (a quarter second with no tempo), and the jump
-    // against the 10 ms each side.
     const double level_seconds = bpm ? 60.0 / *bpm : 0.25;
     const std::int64_t level_frames = std::min<std::int64_t>(
         (end - start) / 2, static_cast<std::int64_t>(level_seconds * mix_rate));
@@ -776,7 +725,6 @@ std::optional<Analysis::Loop> measure_loop(std::span<const Frame> frames, int mi
     } else if (before > 0.0 || after > 0.0) {
         result.level_change_db = after > 0.0 ? kMostChange : -kMostChange;
     }
-    // The jump across the join against the sound's own sample to sample changes near it.
     const auto difference = [&](std::size_t i, int c) {
         return c == 0 ? static_cast<double>(joined[i].left) - joined[i - 1].left
                       : static_cast<double>(joined[i].right) - joined[i - 1].right;
@@ -803,7 +751,7 @@ std::optional<Analysis::Loop> measure_loop(std::span<const Frame> frames, int mi
     return result;
 }
 
-} // namespace
+}
 
 Analysis analyze(std::span<const Frame> frames, int mix_rate, std::optional<LoopPoints> loop,
                  const TempoRange& tempo) {
@@ -814,7 +762,7 @@ Analysis analyze(std::span<const Frame> frames, int mix_rate, std::optional<Loop
     out.seconds = static_cast<double>(frames.size()) / mix_rate;
     measure_levels(frames, mix_rate, out);
     if (!out.peak_db) {
-        return out; // silence: nothing more to measure
+        return out;
     }
     measure_loudness(frames, mix_rate, out);
     const Mono mono = decimate(frames, mix_rate);
@@ -892,4 +840,4 @@ Result<std::vector<Frame>> decode_frames(const Sound& sound) {
     return frames;
 }
 
-} // namespace slash::audio
+}

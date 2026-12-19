@@ -1,10 +1,3 @@
-// Culls a frame's mesh draws, as Unity's GPU-driven pipeline does before its indirect draws, and
-// draws runs of them (one mesh with one material, in the camera's order) as instances of one
-// indexed indirect draw, for repeated elements. Its first pass (counts.w 0) tests a draw a thread:
-// whether any corner of its box is in the camera's view. Its second (counts.w 1) lists a run a
-// thread the run's draws in view, in order, for mesh_instanced.hlsl to read, and writes the run's
-// arguments: its indices, as many instances as draws in view. mesh_cull.cpp's box_in_view and
-// cull_runs are its CPU twin; keep them in step.
 
 #ifdef SLASH_MSL
 #define UNIFORMS register(b0)
@@ -17,36 +10,25 @@
 #endif
 
 cbuffer Params : UNIFORMS {
-    uint4 counts; // the draws, the runs, the run's draws in all, and the pass
+    uint4 counts;
 };
 
-// Each draw's record: its box placed in clip space (16 words, column-major), its low and high
-// corners, and its indices' first and count; 24 words. A box turned inside out is never culled.
-// Then each run's first place in the order and its draws, 2 words, then the order: a draw's
-// index at each place.
 StructuredBuffer<uint> records : RECORDS;
-// Each run's indices, instances, first index, vertex offset and first instance (5 words), then
-// a word a draw that is 1 where it is in view, then the run's draws in view from each run's first
-// place.
 RWStructuredBuffer<uint> outputs : OUT;
 
 static const uint kRecordWords = 24u;
 static const uint kArgsWords = 5u;
-// mesh_cull.hpp's kCullMargin.
 static const float kMargin = 1.0 / 64.0;
 
 float word(uint at) {
     return asfloat(records[at]);
 }
 
-// Whether a draw's box may show: false only where every corner is past one edge of the view.
 bool in_view(uint draw) {
     uint at = draw * kRecordWords;
     float3 low = float3(word(at + 16u), word(at + 17u), word(at + 18u));
     float3 high = float3(word(at + 19u), word(at + 20u), word(at + 21u));
     bool shown = low.x > high.x || low.y > high.y || low.z > high.z;
-    // Whether every corner is past each edge: left, right, down, up, near (reversed depth puts
-    // it at z = w) and far (z = 0).
     bool left = true;
     bool right = true;
     bool down = true;
@@ -93,7 +75,6 @@ bool in_view(uint draw) {
     uint first = records[runs_at + run * 2u];
     uint count = records[runs_at + run * 2u + 1u];
     uint shown = 0u;
-    // No break or early return in the loop: Tint's SPIR-V reader can't take them.
     for (uint i = 0u; i < count; ++i) {
         uint draw = records[order_at + first + i];
         uint flag = outputs[flags + draw];

@@ -21,10 +21,7 @@ namespace slash::storyboard {
 
 namespace {
 
-// How far apart, per channel, two colors of a drafted palette are at least, and the tolerance it
-// gets: images drawn in a few flat colors keep them within that.
 constexpr int kDraftTolerance = 8;
-// The most colors a drafted palette has, and that one draft adds to a palette.
 constexpr std::size_t kMaxColors = 16;
 
 using Rgb = std::array<int, 3>;
@@ -33,12 +30,10 @@ bool everywhere(const json::Value& entry) {
     return entry.find("links") == nullptr && entry.find("refs") == nullptr;
 }
 
-// Whether a budget covers a path: by its links, or everything with neither links nor refs.
 bool budget_covers(const json::Value& entry, std::string_view path) {
     return everywhere(entry) || links(entry, path);
 }
 
-// The entries of one kind, by ID.
 std::vector<std::pair<std::string, const json::Value*>> of_kind(const json::Object& entries,
                                                                 std::string_view name) {
     std::vector<std::pair<std::string, const json::Value*>> out;
@@ -60,12 +55,11 @@ std::string hex_digits(const Rgb& rgb) {
     return text;
 }
 
-// A color named in words, as palettes name theirs: "dark_blue", "light_gray", "orange".
 std::string color_name(const Rgb& rgb) {
     const int most = std::max({rgb[0], rgb[1], rgb[2]});
     const int least = std::min({rgb[0], rgb[1], rgb[2]});
     const int range = most - least;
-    const int lightness = most + least; // 0 to 510
+    const int lightness = most + least;
     if (most == 0 || range * 100 < most * 15) {
         if (lightness < 77) {
             return "black";
@@ -78,7 +72,6 @@ std::string color_name(const Rgb& rgb) {
         }
         return lightness > 306 ? "light_gray" : "gray";
     }
-    // The hue in degrees, as HSV has it.
     int hue = 0;
     if (most == rgb[0]) {
         hue = (60 * (rgb[1] - rgb[2]) / range + 360) % 360;
@@ -109,7 +102,6 @@ std::string color_name(const Rgb& rgb) {
     return lightness > 357 ? "light_" + std::string(name) : std::string(name);
 }
 
-// A name for a color not among a palette's names.
 std::string free_name(const json::Value& colors, const Rgb& rgb) {
     const std::string base = color_name(rgb);
     std::string name = base;
@@ -156,7 +148,6 @@ struct Counted {
     std::size_t pixels = 0;
 };
 
-// An image's opaque colors, the most used first (ties by color), each with its pixel count.
 std::vector<Counted> colors_of(const Texture& texture) {
     std::unordered_map<std::uint32_t, std::size_t> counts;
     const std::size_t count = std::size_t{texture.width} * texture.height;
@@ -179,9 +170,6 @@ std::vector<Counted> colors_of(const Texture& texture) {
     return out;
 }
 
-// Colors gathered into at most limit groups, each the most used color of those within tolerance
-// of it, the most used first. Colors no group takes are left out; all_placed says whether any
-// was.
 std::vector<Counted> grouped(const std::vector<Counted>& colors, int tolerance, std::size_t limit,
                              bool* all_placed = nullptr) {
     std::vector<Counted> groups;
@@ -205,7 +193,6 @@ std::vector<Counted> grouped(const std::vector<Counted>& colors, int tolerance, 
     return groups;
 }
 
-// Text as an ID's name: lowercase letters, digits, '_' and '-', with the rest as one '_'.
 std::string slug(std::string_view text) {
     std::string out;
     for (char c : text) {
@@ -227,7 +214,6 @@ std::string slug(std::string_view text) {
     return out.empty() ? "asset" : out;
 }
 
-// "wooden_crate" as "Wooden crate".
 std::string title(std::string_view name) {
     std::string out(name);
     std::ranges::replace(out, '_', ' ');
@@ -238,19 +224,16 @@ std::string title(std::string_view name) {
     return out;
 }
 
-// A file's name without its folder or extensions.
 std::string_view stem(std::string_view path) {
     path = path.substr(path.rfind('/') + 1);
     return path.substr(0, path.find('.'));
 }
 
-// The folder a path is in, or "" at the top.
 std::string folder(std::string_view path) {
     const std::size_t slash = path.rfind('/');
     return slash == std::string_view::npos ? std::string() : std::string(path.substr(0, slash));
 }
 
-// n rounded up to two significant digits.
 std::int64_t round_up(std::int64_t n) {
     std::int64_t step = 1;
     while (n / step >= 100) {
@@ -267,7 +250,6 @@ std::int64_t power_of_two(std::int64_t n) {
     return out;
 }
 
-// An ID of the kind for name not among entries or taken, which it joins.
 std::string free_id(const json::Object& entries, std::set<std::string>& taken,
                     std::string_view kind, std::string_view name) {
     std::string id = std::string(kind) + "/" + std::string(name);
@@ -290,7 +272,7 @@ json::Value edit_of(const json::Object& entries, const std::string& id, json::Va
     return edit;
 }
 
-} // namespace
+}
 
 void check_models(const json::Object& entries, const std::vector<std::string>& models,
                   const std::function<std::optional<ModelFacts>(std::string_view path)>& load,
@@ -365,8 +347,6 @@ json::Array style_edits(const json::Object& entries, const std::vector<Accepted>
     json::Array edits;
     std::set<std::string> taken;
 
-    // Palettes: each covering palette gains the colors its accepted images use and it lacks, as
-    // check_textures would find them.
     struct Palette {
         std::string id;
         const json::Value* entry = nullptr;
@@ -390,7 +370,7 @@ json::Array style_edits(const json::Object& entries, const std::vector<Accepted>
             }
         }
     }
-    std::vector<Counted> pooled; // colors of flat images no palette covers
+    std::vector<Counted> pooled;
     std::set<std::string> pooled_folders;
     for (const Accepted& asset : accepted) {
         if (!asset.image) {
@@ -473,7 +453,6 @@ json::Array style_edits(const json::Object& entries, const std::vector<Accepted>
         set["tolerance"] = kDraftTolerance;
         json::Array folders;
         for (const std::string& each : pooled_folders) {
-            // An image at the top of the project links itself.
             if (each.empty()) {
                 for (const Accepted& asset : accepted) {
                     if (asset.image && folder(asset.path).empty()) {
@@ -489,7 +468,6 @@ json::Array style_edits(const json::Object& entries, const std::vector<Accepted>
             edit_of(entries, free_id(entries, taken, "palette", "main"), std::move(set)));
     }
 
-    // Budgets: what accepted assets no budget limits have at most.
     const auto budgets = of_kind(entries, "budget");
     const auto limited = [&](std::string_view path, std::string_view field) {
         return std::ranges::any_of(budgets, [&](const auto& budget) {
@@ -527,7 +505,6 @@ json::Array style_edits(const json::Object& entries, const std::vector<Accepted>
         }
     }
 
-    // References: accepted assets with a reason, so requests follow what worked.
     const auto references = of_kind(entries, "reference");
     for (const Accepted& asset : accepted) {
         if (asset.reason.empty() || std::ranges::any_of(references, [&](const auto& reference) {
@@ -546,4 +523,4 @@ json::Array style_edits(const json::Object& entries, const std::vector<Accepted>
     return edits;
 }
 
-} // namespace slash::storyboard
+}

@@ -83,8 +83,6 @@ bool near(Vec3 a, Vec3 b, float tolerance = 1e-3F) {
     return length(a - b) < tolerance;
 }
 
-// An arm of five bones a meter long, straight up from the origin: Shoulder, Elbow, Wrist, Hand,
-// then Tip at its end, under a Rig node beside a quad mesh.
 std::string arm_model() {
     slash::test::Gltf out = slash::test::quad();
     out.document["nodes"] = parse(R"([
@@ -100,7 +98,6 @@ std::string arm_model() {
     return out.gltf();
 }
 
-// A world with the built-in components, models and the animation and modifier systems.
 struct Scene {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -126,12 +123,10 @@ struct Scene {
         return entity;
     }
 
-    // Places an entity in the world.
     void move(entt::entity entity, Vec3 position) {
         world.ecs().get<world::Transform3D>(entity).position = position;
     }
 
-    // The arm's bones in the world, as drawn: animated, then turned by its modifiers.
     std::map<std::string, world::Affine3D> bones(entt::entity entity) {
         const auto& instance = world.ecs().get<world::Model3D>(entity);
         auto model = assets.load<scene3d::Model>(instance.mesh);
@@ -168,7 +163,6 @@ struct Scene {
     }
 };
 
-// Each bone of the chain from Shoulder keeps its meter.
 void check_lengths(const std::map<std::string, Vec3>& at, const std::vector<std::string>& chain) {
     for (std::size_t i = 1; i < chain.size(); ++i) {
         CAPTURE(chain[i]);
@@ -176,7 +170,7 @@ void check_lengths(const std::map<std::string, Vec3>& at, const std::vector<std:
     }
 }
 
-} // namespace
+}
 
 TEST_CASE("TwoBoneIK3D bends two bones so the end reaches the target, toward the pole") {
     Scene scene;
@@ -189,28 +183,23 @@ TEST_CASE("TwoBoneIK3D bends two bones so the end reaches the target, toward the
     CHECK(scene3d::has_modifiers(scene.world, arm));
     CHECK(scene3d::check_meshes(scene.world).empty());
 
-    // The wrist is on the target, and the elbow where the two circles meet on the pole's side.
     auto at = scene.positions(arm);
     CHECK(near(at["Shoulder"], {0.0F, 0.0F, 0.0F}));
     CHECK(near(at["Elbow"], {1.0F, 0.0F, 0.0F}));
     CHECK(near(at["Wrist"], {1.0F, 1.0F, 0.0F}));
     check_lengths(at, {"Shoulder", "Elbow", "Wrist", "Hand", "Tip"});
-    // The bones below the end follow it.
     CHECK(near(at["Hand"] - at["Wrist"], at["Wrist"] - at["Elbow"]));
 
-    // The other side's pole bends it the other way.
     scene.move(pole, {-1.0F, 2.0F, 0.0F});
     at = scene.positions(arm);
     CHECK(near(at["Elbow"], {0.0F, 1.0F, 0.0F}));
     CHECK(near(at["Wrist"], {1.0F, 1.0F, 0.0F}));
 
-    // Out of reach, the two bones point straight at the target.
     scene.move(goal, {3.0F, 0.0F, 0.0F});
     at = scene.positions(arm);
     CHECK(near(at["Elbow"], {1.0F, 0.0F, 0.0F}));
     CHECK(near(at["Wrist"], {2.0F, 0.0F, 0.0F}));
 
-    // Targets are found in the world, so moving the arm moves where they are from it.
     scene.move(goal, {1.0F, 1.0F, 0.0F});
     scene.move(pole, {2.0F, -1.0F, 0.0F});
     scene.world.ecs().get<world::Transform3D>(arm).position = {0.0F, 0.0F, 5.0F};
@@ -220,7 +209,6 @@ TEST_CASE("TwoBoneIK3D bends two bones so the end reaches the target, toward the
     CHECK(near(at["Elbow"], {1.0F, 0.0F, 5.0F}));
     CHECK(near(at["Wrist"], {1.0F, 1.0F, 5.0F}));
 
-    // With a pole direction, the middle bone rolls so that axis faces the pole.
     scene.world.ecs().get<world::Transform3D>(arm).position = {};
     scene.move(goal, {1.0F, 1.0F, 0.0F});
     scene.move(pole, {2.0F, -1.0F, 0.0F});
@@ -239,7 +227,6 @@ TEST_CASE("TwoBoneIK3D reaches with a point past its end bone") {
     Scene scene;
     scene.create("goal", R"({"Transform3D": {"position": [1, 0.5, 0]}})");
     scene.create("pole", R"({"Transform3D": {"position": [2, -1, 0]}})");
-    // A virtual end a meter past Elbow: Elbow is the middle and the end is where Wrist is.
     const entt::entity arm = scene.create("arm", R"({"Transform3D": {},
         "Model3D": {"mesh": "models/arm.gltf"},
         "TwoBoneIK3D": {"settings": [{"root_bone": "Shoulder", "middle_bone": "Elbow",
@@ -263,8 +250,6 @@ TEST_CASE("FabrikIK3D, CcdIK3D and JacobianIK3D carry their chains to the target
                 "target": "goal"}]}})");
         CHECK(scene3d::check_meshes(scene.world).empty());
 
-        // The solvers turn each joint at most angular_delta_limit a step, max_iterations
-        // steps a tick, so the chain gets there over ticks rather than at once.
         const Vec3 rest = scene.positions(arm).at("Tip");
         CHECK(near(rest, {0.0F, 4.0F, 0.0F}));
         scene.world.step(1.0 / 60.0);
@@ -277,7 +262,6 @@ TEST_CASE("FabrikIK3D, CcdIK3D and JacobianIK3D carry their chains to the target
         const auto at = scene.positions(arm);
         CHECK(length(at.at("Tip") - Vec3{2.0F, 2.0F, 0.0F}) < 0.01F);
         check_lengths(at, {"Shoulder", "Elbow", "Wrist", "Hand", "Tip"});
-        // Asking again doesn't step it.
         CHECK(near(scene.positions(arm).at("Tip"), at.at("Tip"), 1e-6F));
     }
 }
@@ -293,7 +277,6 @@ TEST_CASE("deterministic chains solve from the pose each time") {
             ")" + kind + R"(": {"deterministic": true, "max_iterations": 200,
                 "angular_delta_limit": 3.14, "settings": [{"root_bone": "Shoulder",
                 "end_bone": "Tip", "target": "goal"}]}})");
-        // No ticks: one solve from the rest pose gets there, and gives the same each time.
         const auto at = scene.positions(arm);
         CHECK(length(at.at("Tip") - Vec3{2.0F, 2.0F, 0.0F}) < 0.01F);
         check_lengths(at, {"Shoulder", "Elbow", "Wrist", "Hand", "Tip"});
@@ -310,7 +293,6 @@ TEST_CASE("chain joints keep to their rotation axes and cones") {
     for (const std::string kind : {"FabrikIK3D", "CcdIK3D", "JacobianIK3D"}) {
         CAPTURE(kind);
         Scene scene;
-        // Off the arm's plane: joints that only turn about z stay in it.
         scene.create("goal", R"({"Transform3D": {"position": [2, 2, 1]}})");
         const entt::entity arm =
             scene.create("arm",
@@ -338,7 +320,6 @@ TEST_CASE("a cone keeps a chain joint's bone near the way it points at rest") {
         CAPTURE(kind);
         Scene scene;
         scene.create("goal", R"({"Transform3D": {"position": [3, 0.5, 0]}})");
-        // Half a radian across, so the shoulder's bone stays within a quarter radian of up.
         const entt::entity arm =
             scene.create("arm",
                          R"({"Transform3D": {}, "Model3D": {"mesh": "models/arm.gltf"},
@@ -352,7 +333,6 @@ TEST_CASE("a cone keeps a chain joint's bone near the way it points at rest") {
         const auto at = scene.positions(arm);
         const Vec3 upper = at.at("Elbow") - at.at("Shoulder");
         CHECK(dot(upper, {0.0F, 1.0F, 0.0F}) / length(upper) >= std::cos(0.25F) - 1e-3F);
-        // The joints below bend the rest of the way.
         CHECK(at.at("Tip").x > 1.5F);
         check_lengths(at, {"Shoulder", "Elbow", "Wrist", "Hand", "Tip"});
     }
@@ -366,7 +346,6 @@ TEST_CASE("influence blends a modifier's result into the pose, and inactive ones
         "Model3D": {"mesh": "models/arm.gltf"},
         "TwoBoneIK3D": {"influence": 0.5, "settings": [{"root_bone": "Shoulder",
             "middle_bone": "Elbow", "end_bone": "Wrist", "target": "goal", "pole": "pole"}]}})");
-    // Pointing along x at full influence; halfway, the shoulder turns an eighth of a turn.
     auto at = scene.positions(arm);
     CHECK(near(at["Elbow"], {std::sqrt(0.5F), std::sqrt(0.5F), 0.0F}));
     check_lengths(at, {"Shoulder", "Elbow", "Wrist", "Hand", "Tip"});
@@ -396,18 +375,16 @@ TEST_CASE("modifiers run on the drawing entity, then on its Transform3D children
     const entt::entity arm = scene.create("arm", R"({"Transform3D": {"children": ["first",
         "second"]}, "Model3D": {"mesh": "models/arm.gltf"}})");
     CHECK(scene3d::has_modifiers(scene.world, arm));
-    // The last child's wins.
     CHECK(near(scene.positions(arm)["Wrist"], {2.0F, 0.0F, 0.0F}));
     scene.world.ecs().get<world::Transform3D>(arm).children = {second, first};
     CHECK(near(scene.positions(arm)["Wrist"], {-2.0F, 0.0F, 0.0F}));
-    // The drawing entity's own run before its children's.
     scene.world.ecs().emplace<world::TwoBoneIK3D>(arm) =
         scene.world.ecs().get<world::TwoBoneIK3D>(second);
     scene.world.ecs().get<world::Transform3D>(arm).children = {first};
     CHECK(near(scene.positions(arm)["Wrist"], {-2.0F, 0.0F, 0.0F}));
     scene.world.ecs().get<world::Transform3D>(arm).children = {};
     CHECK(near(scene.positions(arm)["Wrist"], {2.0F, 0.0F, 0.0F}));
-    CHECK(scene3d::check_meshes(scene.world).size() == 2); // first and second are strays now
+    CHECK(scene3d::check_meshes(scene.world).size() == 2);
 }
 
 TEST_CASE("modifier settings are checked against the model, with did you mean") {
@@ -459,24 +436,20 @@ TEST_CASE("BoneLookAt3D turns a bone's forward axis toward its target, within it
         "BoneLookAt3D": {"bone": "Wrist", "target_node": "goal", "forward_axis": "plus_y",
             "primary_rotation_axis": "z"}})");
     CHECK(scene3d::check_meshes(scene.world).empty());
-    // The wrist points its y at the goal, a quarter turn to the side; the bones above stay.
     auto at = scene.positions(arm);
     CHECK(near(at["Wrist"], {0.0F, 2.0F, 0.0F}));
     CHECK(near(at["Hand"], {1.0F, 2.0F, 0.0F}));
     CHECK(near(at["Elbow"], {0.0F, 1.0F, 0.0F}));
-    // Up and to the side, it looks there too, with its second axis.
     scene.move(goal, {1.0F, 3.0F, 1.0F});
     at = scene.positions(arm);
     const Vec3 way = at["Hand"] - at["Wrist"];
     CHECK(near(way, Vec3{1.0F, 1.0F, 1.0F} * (1.0F / std::sqrt(3.0F))));
-    // Limited to half a turn across, it stops a quarter of the way round each side.
     scene.move(goal, {3.0F, 2.0F, 0.0F});
     auto& look = scene.world.ecs().get<world::BoneLookAt3D>(arm);
     look.use_angle_limitation = true;
     look.primary_limit_angle = 1.5707964F;
     at = scene.positions(arm);
     CHECK(near(at["Hand"], {std::sqrt(0.5F), 2.0F + std::sqrt(0.5F), 0.0F}, 0.02F));
-    // Without a target it leaves the bone as it is.
     look.target = entt::null;
     CHECK(near(scene.positions(arm)["Hand"], {0.0F, 3.0F, 0.0F}));
 }
@@ -494,8 +467,6 @@ TEST_CASE("BoneLookAt3D eases into a new direction over its duration") {
         scene.world.step(1.0 / 60.0);
     }
     const Vec3 before = scene.positions(arm).at("Hand");
-    // The goal crosses the wrist's x axis close by, which the look-at takes as a flip: the
-    // bone swings over to the other side, easing through the half second.
     scene.move(goal, {-3.0F, 2.05F, 0.0F});
     for (int i = 0; i < 15; ++i) {
         scene.world.step(1.0 / 60.0);
@@ -513,7 +484,6 @@ TEST_CASE("BoneLookAt3D eases into a new direction over its duration") {
 
 TEST_CASE("BoneCopy3D copies another bone's turn about its axes, by amount") {
     Scene scene;
-    // The shoulder rolls a quarter turn about its y and tips forward a little about x.
     const entt::entity arm = scene.create("arm", R"({"Transform3D": {},
         "Model3D": {"mesh": "models/arm.gltf"},
         "Skeleton3D": {"bone_rotations": {"Shoulder": [0, 1.5707964, 0]}},
@@ -521,25 +491,21 @@ TEST_CASE("BoneCopy3D copies another bone's turn about its axes, by amount") {
             "reference_bone": "Shoulder", "amount": 0.5, "copy_position": false,
             "copy_scale": false, "axis_x_enabled": false, "axis_z_enabled": false}]}})");
     CHECK(scene3d::check_meshes(scene.world).empty());
-    // Half the roll on top of the shoulder's: the wrist's x is three eighths of a turn round.
     const auto x_of = [&](std::string_view bone) {
         const world::Affine3D t = scene.bones(arm).at(std::string(bone));
         return t.apply({1.0F, 0.0F, 0.0F}) - t.origin;
     };
     CHECK(near(x_of("Elbow"), {0.0F, 0.0F, -1.0F}));
     CHECK(near(x_of("Wrist"), {-std::sqrt(0.5F), 0.0F, -std::sqrt(0.5F)}));
-    // Inverted, it rolls back half the way.
     auto& setting = scene.world.ecs().get<world::BoneCopy3D>(arm).settings[0];
     setting.axis_y_inverted = true;
     CHECK(near(x_of("Wrist"), {std::sqrt(0.5F), 0.0F, -std::sqrt(0.5F)}));
-    // A turn about x alone has no roll about y to copy.
     setting.axis_y_inverted = false;
     scene.world.ecs().get<world::Skeleton3D>(arm).bone_rotations["Shoulder"] = {0.5F, 0.0F, 0.0F};
     const world::Affine3D elbow = scene.bones(arm).at("Elbow");
     const world::Affine3D wrist = scene.bones(arm).at("Wrist");
     CHECK(near(wrist.x, elbow.x));
     CHECK(near(wrist.z, elbow.z));
-    // A whole copy takes the turn as it is; the hand moves with the wrist.
     setting.amount = 1.0F;
     setting.axis_x_enabled = true;
     setting.axis_z_enabled = true;
@@ -547,7 +513,6 @@ TEST_CASE("BoneCopy3D copies another bone's turn about its axes, by amount") {
     const Vec3 forearm = at.at("Wrist") - at.at("Elbow");
     const Vec3 hand = at.at("Hand") - at.at("Wrist");
     CHECK(dot(forearm, hand) == doctest::Approx(std::cos(0.5F)).epsilon(0.001));
-    // Bad settings are named.
     setting.reference_bone = "Shouldr";
     setting.reference_type = "bones";
     std::vector<std::string> problems;

@@ -1,5 +1,3 @@
-// Fluids against 2D bodies: each particle a circle collided with the shapes near it by Box2D's
-// manifolds, and the push the fluid gives back to rigid bodies as impulses.
 #include "slash/world/fluid.hpp"
 
 #include "space.hpp"
@@ -21,7 +19,6 @@ namespace slash::physics2d::detail {
 
 namespace {
 
-// The most shapes one fluid tests in a step.
 constexpr std::size_t kMaxFluidShapes = 512;
 
 struct Found {
@@ -37,7 +34,6 @@ bool collect(b2ShapeId shape, void* context) {
     return out.shapes.size() < kMaxFluidShapes;
 }
 
-// The manifold between a shape and a circle at a point, its normal from the shape.
 b2Manifold manifold(b2ShapeId shape, const b2Circle& circle, b2Transform at) {
     const b2Transform place = b2Body_GetTransform(b2Shape_GetBody(shape));
     switch (b2Shape_GetType(shape)) {
@@ -66,7 +62,6 @@ b2Manifold manifold(b2ShapeId shape, const b2Circle& circle, b2Transform at) {
     }
 }
 
-// How thick a cloth's outline is to the fluid, past its points' radius, in pixels.
 constexpr float kSheetThickness = 1.0F;
 
 real_t dot(Vec2 a, Vec2 b) {
@@ -77,8 +72,6 @@ real_t length(Vec2 v) {
     return std::sqrt(dot(v, v));
 }
 
-// The side of a sheet's outline nearest a point, with the weight of its second end and how far
-// it is; nullopt where none is within reach.
 struct NearestSide {
     std::size_t side = 0;
     float along = 0.0F;
@@ -109,7 +102,6 @@ std::optional<NearestSide> nearest_side(const Cloth2DBody& cloth, Vec2 p, float 
     return best;
 }
 
-// Whether a point is inside one of the triangles a sheet draws.
 bool inside_cloth(const Cloth2DBody& cloth, Vec2 p) {
     const std::vector<Vec2>& x = cloth.points.current;
     const auto cross = [](Vec2 a, Vec2 b, Vec2 c) {
@@ -126,8 +118,6 @@ bool inside_cloth(const Cloth2DBody& cloth, Vec2 p) {
     });
 }
 
-// Particles against each Cloth2D sheet's outline, as thick as its points' radius; a particle
-// that got inside the sheet goes back out through the nearest side.
 void collide_cloths(const Space& space, std::span<const Vec3f> points, float radius,
                     std::vector<std::optional<world::FluidContact>>& out) {
     for (const auto& [entity, cloth] : space.cloth_bodies()) {
@@ -169,8 +159,6 @@ void collide_cloths(const Space& space, std::span<const Vec3f> points, float rad
     }
 }
 
-// Hands a sheet's points the push a particle of a mass gave it at a place: the nearest side's two
-// ends by how near each is, each as if it and the particle moved together.
 void push_cloth(Cloth2DBody& cloth, Vec2 impulse, Vec2 at, float mass) {
     if (cloth.inverse_mass.size() != cloth.points.current.size() ||
         cloth.velocity.size() != cloth.points.current.size()) {
@@ -210,7 +198,7 @@ void collide(const Space& space, std::span<const Vec3f> points, float radius,
     if (points.empty()) {
         return;
     }
-    if (!b2World_IsValid(world)) { // no bodies yet, but there may be cloth
+    if (!b2World_IsValid(world)) {
         collide_cloths(space, points, radius, out);
         return;
     }
@@ -224,7 +212,6 @@ void collide(const Space& space, std::span<const Vec3f> points, float radius,
     Found found;
     b2World_OverlapAABB(world, box, {.categoryBits = kQueryBit, .maskBits = ~std::uint64_t{0}},
                         collect, &found);
-    // In shape order, so steps repeat.
     std::sort(found.shapes.begin(), found.shapes.end(), by_id);
     const b2Circle circle{.center = b2Vec2_zero, .radius = radius};
     for (const b2ShapeId shape : found.shapes) {
@@ -263,7 +250,7 @@ void collide(const Space& space, std::span<const Vec3f> points, float radius,
     collide_cloths(space, points, radius, out);
 }
 
-} // namespace
+}
 
 world::FluidHost fluid_host_2d(const std::shared_ptr<Space>& space) {
     world::FluidHost host;
@@ -307,4 +294,4 @@ world::FluidHost fluid_host_2d(const std::shared_ptr<Space>& space) {
     return host;
 }
 
-} // namespace slash::physics2d::detail
+}

@@ -14,9 +14,6 @@ Result<MeshMapTraced> trace_mesh_maps(RenderDevice& device, const MeshMapTrace& 
         trace.kind == BakeKind::Lightmap) {
         return Error{ErrorCode::InvalidArgument, "a mesh map trace's texels don't fit it"};
     }
-    // The lightmap light shader's mesh map passes, over a lightmap trace of one slice whose
-    // triangles cull nothing. It reads no albedo, emission or environment, so those are the
-    // texels' points and one texel of black.
     static const std::array<std::array<float, 4>, 1> kNoEnvironment{};
     LightmapTrace lightmap;
     lightmap.kind = trace.kind;
@@ -50,4 +47,4 @@ Result<MeshMapTraced> trace_mesh_maps(RenderDevice& device, const MeshMapTrace& 
     return out;
 }
 
-} // namespace slash::render
+}

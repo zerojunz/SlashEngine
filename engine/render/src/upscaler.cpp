@@ -16,7 +16,6 @@ namespace slash::render {
 
 namespace {
 
-// Two triangles over a width x height rectangle at the origin, texture coordinates 0 to 1.
 std::array<Vertex2D, 6> quad(float width, float height) {
     const Vertex2D top_left{.x = 0.0F, .y = 0.0F, .u = 0.0F, .v = 0.0F};
     const Vertex2D top_right{.x = width, .y = 0.0F, .u = 1.0F, .v = 0.0F};
@@ -25,8 +24,6 @@ std::array<Vertex2D, 6> quad(float width, float height) {
     return {top_left, top_right, bottom_right, top_left, bottom_right, bottom_left};
 }
 
-// 2^-stops, the same on every platform (libm's exp2 may differ in the last bit): the whole
-// stops exactly, then the rest's exponential as a series in doubles.
 float exp2_negative(float stops) {
     const double whole = std::floor(static_cast<double>(stops));
     const double x = -(static_cast<double>(stops) - whole) * std::numbers::ln2;
@@ -39,7 +36,6 @@ float exp2_negative(float stops) {
     return static_cast<float>(std::ldexp(sum, -static_cast<int>(whole)));
 }
 
-// A render target of a size, made again when the size changes.
 class Target {
 public:
     Result<TextureId> get(RenderDevice& device, std::uint32_t width, std::uint32_t height,
@@ -74,8 +70,6 @@ private:
     std::uint32_t height_ = 0;
 };
 
-// Stretches the render over the screen, filtered: the bilinear mode. Scaling down by up to 2
-// averages the texels under each pixel.
 class Bilinear final : public Upscaler {
 public:
     Result<TextureId> input(RenderDevice& device, const UpscaleSize& size) override {
@@ -93,8 +87,6 @@ private:
     Target input_;
 };
 
-// AMD's FidelityFX Super Resolution 1, the fsr mode: EASU scales the render up into a texture of
-// the screen's size, then RCAS sharpens it as it draws over the screen.
 class Fsr final : public Upscaler {
 public:
     Result<TextureId> input(RenderDevice& device, const UpscaleSize& size) override {
@@ -163,9 +155,6 @@ private:
     ShaderId rcas_shader_ = ShaderId::None;
 };
 
-// Apple's MetalFX spatial scaler, the metalfx_spatial mode, on a device that has it: the device
-// scales the render up into a texture of the screen's size, which draws over the screen. The world
-// is drawn as it shows (its colors aren't linear), so it scales perceptually.
 class MetalFxSpatial final : public Upscaler {
 public:
     Result<TextureId> input(RenderDevice& device, const UpscaleSize& size) override {
@@ -234,7 +223,7 @@ std::vector<UpscalerInfo> built_in() {
     };
 }
 
-} // namespace
+}
 
 Scaling scaling_from_json(const json::Value& value) {
     Scaling out;
@@ -248,7 +237,6 @@ Scaling scaling_from_json(const json::Value& value) {
         out.scale =
             std::clamp(static_cast<float>(scale->as_double()), kMinRenderScale, kMaxRenderScale);
     }
-    // fsr_sharpness is its old name.
     const json::Value* sharpness = value.find("sharpness");
     if (sharpness == nullptr) {
         sharpness = value.find("fsr_sharpness");
@@ -333,7 +321,6 @@ Result<void> add_upscaler(UpscalerInfo info) {
                               (info.temporal ? "a temporal upscaler needs make_temporal"
                                              : "an upscaler needs make"));
     }
-    // Looked up and added under one lock, so two threads can't both add a name.
     const auto named = [&](const UpscalerInfo& other) { return other.name == info.name; };
     detail::Registry<UpscalerInfo>& added = detail::registry<UpscalerInfo>();
     const std::scoped_lock lock(added.mutex);
@@ -379,15 +366,12 @@ void clear_added_upscalers() {
 
 namespace {
 
-// Whether a frame can upscale its 3D in the device, as the temporal modes do: in the clustered
-// renderer, at a scale under 1, on a device that draws it.
 bool temporal_frame(const Scaling& scaling, RenderMethod method, const RenderDevice& device) {
     const Backend backend = device.backend();
     return scaling.scale < 1.0F && method == RenderMethod::ForwardPlus &&
            backend != Backend::OpenGl && backend != Backend::OpenGlEs;
 }
 
-// The game's temporal upscaler named by scaling, if it runs on device.
 std::optional<UpscalerInfo> added_temporal(const Scaling& scaling, const RenderDevice& device) {
     if (scaling.upscaler.empty()) {
         return std::nullopt;
@@ -404,7 +388,7 @@ std::optional<UpscalerInfo> added_temporal(const Scaling& scaling, const RenderD
     return info;
 }
 
-} // namespace
+}
 
 bool uses_fsr2(const Scaling& scaling, RenderMethod method, const RenderDevice& device) {
     if (!temporal_frame(scaling, method, device)) {
@@ -442,4 +426,4 @@ std::string choose_upscaler(const Scaling& scaling, const RenderDevice& device) 
     return std::string(kBilinear);
 }
 
-} // namespace slash::render
+}

@@ -32,7 +32,6 @@ std::string compact(const json::Value& value) {
     return json::write(value, json::Style::Compact);
 }
 
-// Each problem's message, with a '!' before those that keep a cue's music from playing.
 std::vector<std::string> messages(const std::vector<soundtrack::ArrangeProblem>& problems) {
     std::vector<std::string> out;
     for (const soundtrack::ArrangeProblem& problem : problems) {
@@ -41,7 +40,6 @@ std::vector<std::string> messages(const std::vector<soundtrack::ArrangeProblem>&
     return out;
 }
 
-// Stereo silence but for a quiet square wave, seconds long.
 std::string tone(double seconds) {
     const auto frames = static_cast<std::size_t>(seconds * soundtrack::kRenderRate);
     std::vector<float> samples(frames * 2);
@@ -51,7 +49,7 @@ std::string tone(double seconds) {
     return soundtrack::encode_wav(samples, soundtrack::kRenderRate);
 }
 
-} // namespace
+}
 
 TEST_CASE("arrange turns cues into clips, layers and stings of interactive music") {
     const json::Object entries = parse(R"({
@@ -105,7 +103,6 @@ TEST_CASE("arrange turns cues into clips, layers and stings of interactive music
               "cue/silence has no music yet; name its files in music",
           });
 
-    // Only some cues, starting with the one asked for.
     const soundtrack::Arranged some = soundtrack::arrange(entries,
                                                           {.out = "music/level.audio.json",
                                                            .cues = {"cue/combat", "cue/explore"},
@@ -115,7 +112,6 @@ TEST_CASE("arrange turns cues into clips, layers and stings of interactive music
     CHECK(some.music.find("initial_clip")->as_string() == "explore_calm");
     CHECK(some.files[0].first == "music/level/explore_tense_.audio.json");
 
-    // A stem a score renders says which score.
     const soundtrack::Arranged stems = soundtrack::arrange(
         parse(R"({"cue/a": {"music": ["music/a/lead.audio.json", "music/b/lead.audio.json"]}})")
             .as_object(),
@@ -136,7 +132,6 @@ TEST_CASE("soundtrack.arrange writes music a player switches through on the bar"
     const auto write = [&](const std::string& path, std::string_view text) {
         REQUIRE(slash::platform::write_file(root + "/" + path, text).ok());
     };
-    // Eight beats at 120: four seconds a loop.
     for (const std::string name : {"explore_base", "explore_drums"}) {
         write("music/" + name + ".wav", tone(4.0));
         write("music/" + name + ".audio.json",
@@ -181,7 +176,6 @@ TEST_CASE("soundtrack.arrange writes music a player switches through on the bar"
     CHECK(compact(reply.value["layers"]) == R"(["music/soundtrack/explore_tense.audio.json"])");
     REQUIRE(reply.value["clips"].as_array().size() == 4);
 
-    // A game plays it and switches clips by name.
     reply = call("entity.create", R"({"id": "music", "components": {"SoundPlayer":
         {"stream": "music/soundtrack.audio.json", "autoplay": true}}})");
     REQUIRE_MESSAGE(reply.ok, reply.message);
@@ -211,21 +205,18 @@ TEST_CASE("soundtrack.arrange writes music a player switches through on the bar"
     step(30);
     CHECK(clip() == "explore_calm");
 
-    // A layer change keeps the music's place, on the next beat.
-    step(30); // a second in
+    step(30);
     switch_to("explore_tense");
     step(30);
     CHECK(clip() == "explore_tense");
     CHECK(position() == doctest::Approx(1.5).epsilon(0.1));
 
-    // Another cue waits for the bar: two seconds in, at four beats to a bar.
     switch_to("boss");
     step(6);
     CHECK(clip() == "explore_tense");
     step(60);
     CHECK(clip() == "boss");
 
-    // Leaving the boss plays the win sting first.
     switch_to("explore_calm");
     std::vector<std::string> heard;
     for (int i = 0; i < 40 && (heard.empty() || heard.back() != "explore_calm"); ++i) {
@@ -236,7 +227,6 @@ TEST_CASE("soundtrack.arrange writes music a player switches through on the bar"
     }
     CHECK(heard == std::vector<std::string>{"boss", "win", "explore_calm"});
 
-    // Errors: an unknown cue, and no music at all.
     reply = call("soundtrack.arrange", R"({"cues": ["cue/explor"]})");
     REQUIRE_FALSE(reply.ok);
     CHECK(reply.message.find("did you mean \"cue/explore\"?") != std::string::npos);

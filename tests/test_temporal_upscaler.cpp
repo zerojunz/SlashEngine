@@ -35,7 +35,6 @@ using namespace slash::test::upscale;
 
 namespace {
 
-// What the test upscalers saw.
 struct Seen {
     std::vector<TemporalFrame> frames;
     std::vector<std::vector<float>> motion;
@@ -47,7 +46,6 @@ Seen& seen() {
     return value;
 }
 
-// On the software device, writes each output pixel from the color's nearest render pixel.
 class Nearest final : public render::TemporalUpscaler {
 public:
     slash::Result<void> upscale(const TemporalFrame& frame) override {
@@ -71,9 +69,6 @@ public:
     }
 };
 
-// Copies the color into the output's top left corner with the native API's own calls, as a
-// vendor's library works on the device's objects: Vulkan's and Direct3D 12's, and the software
-// device's floats.
 class Corner final : public render::TemporalUpscaler {
 public:
     slash::Result<void> upscale(const TemporalFrame& frame) override {
@@ -118,7 +113,6 @@ private:
         const auto copy =
             reinterpret_cast<PFN_vkCmdCopyImage>(device_calls(device, "vkCmdCopyImage"));
         auto* const commands = static_cast<VkCommandBuffer>(frame.commands);
-        // A pointer on 64-bit machines, a 64-bit number on others.
         const auto color = reinterpret_cast<VkImage>(frame.color.image);
         const auto output = reinterpret_cast<VkImage>(frame.output.image);
         const VkImageSubresourceRange whole{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -209,7 +203,6 @@ render::Scaling scaling(float scale, const char* upscaler) {
     return {.mode = "bilinear", .scale = scale, .fsr_sharpness = 0.2F, .upscaler = upscaler};
 }
 
-// The top left corner of image, side pixels square.
 Image corner(const Image& image, std::uint32_t side) {
     Image out{.width = side, .height = side, .pixels = {}};
     for (std::uint32_t y = 0; y < side; ++y) {
@@ -220,7 +213,7 @@ Image corner(const Image& image, std::uint32_t side) {
     return out;
 }
 
-} // namespace
+}
 
 TEST_CASE("a game's temporal upscaler runs in place of FSR 2 where a frame would run it") {
     render::clear_added_upscalers();
@@ -231,7 +224,6 @@ TEST_CASE("a game's temporal upscaler runs in place of FSR 2 where a frame would
     CHECK(render::temporal_upscaler_on(scaling(0.5F, "nearest"), RenderMethod::ForwardPlus,
                                        *software) == "nearest");
     CHECK(render::uses_fsr2(scaling(0.5F, "nearest"), RenderMethod::ForwardPlus, *software));
-    // Not at a scale of 1, in Compatibility or on a device without native objects or the CPU's.
     CHECK(
         render::temporal_upscaler_on(scaling(1.0F, "nearest"), RenderMethod::ForwardPlus, *software)
             .empty());
@@ -241,12 +233,10 @@ TEST_CASE("a game's temporal upscaler runs in place of FSR 2 where a frame would
     CHECK(render::temporal_upscaler_on(scaling(0.5F, "nearest"), RenderMethod::ForwardPlus, *null)
               .empty());
     CHECK_FALSE(render::uses_fsr2(scaling(0.5F, "nearest"), RenderMethod::ForwardPlus, *null));
-    // Where it doesn't run, the mode scales the world.
     CHECK(render::choose_upscaler(scaling(0.5F, "nearest"), *null) == "bilinear");
     CHECK(render::upscaler_names() ==
           std::vector<std::string>{"bilinear", "fsr", "metalfx_spatial", "nearest"});
 
-    // One whose supports says no doesn't run either.
     REQUIRE(render::add_upscaler({.name = "vendor",
                                   .temporal = true,
                                   .supports = [](const render::RenderDevice&) { return false; },
@@ -287,24 +277,19 @@ TEST_CASE("the software device hands a temporal upscaler its frame and shows wha
                                                 .output_width = 32,
                                                 .output_height = 32});
         CHECK(frame.reset == (i == 0));
-        // The jitter in render pixels, as FSR 2 takes it.
         const std::array<float, 2> clip =
             render::detail::camera_jitter(i, render::detail::fsr2_phase_count(16, 32), 16, 16);
         CHECK(frame.jitter[0] == doctest::Approx(clip[0] * 8.0F));
         CHECK(frame.jitter[1] == doctest::Approx(-clip[1] * 8.0F));
         CHECK(frame.sharpness == doctest::Approx(0.2F));
-        // The sky's motion vectors are worked out from the depth: none is left invalid.
         REQUIRE(seen().motion[i].size() == 16 * 16 * 2);
         CHECK(std::ranges::none_of(seen().motion[i], [](float v) {
             return v <= render::detail::kInvalidMotion || !std::isfinite(v);
         }));
-        // The square is nearer than the sky.
         CHECK(std::ranges::any_of(seen().depth[i], [](float d) { return d > 0.0F; }));
         CHECK(std::ranges::any_of(seen().depth[i], [](float d) { return d == 0.0F; }));
     }
-    // The camera turns, so the sky moves.
     CHECK(std::ranges::any_of(seen().motion[1], [](float v) { return v != 0.0F; }));
-    // What it wrote shows: the square's middle is white, nearest pixels come in pairs.
     CHECK(red(drawn, 16, 16) == 255);
     for (std::uint32_t y = 0; y < 32; y += 2) {
         for (std::uint32_t x = 0; x < 32; x += 2) {
@@ -354,7 +339,6 @@ TEST_CASE("GPU devices hand a temporal upscaler their native objects") {
         CHECK(frame.color.view != nullptr);
         CHECK(frame.color.format == VK_FORMAT_R16G16B16A16_SFLOAT);
     }
-    // The world drawn at the render size lands in the top left corner, as on the CPU.
     const Image want = corner(expected, 16);
     const Image got = corner(drawn, 16);
     CHECK(std::ranges::any_of(got.pixels, [](std::uint8_t v) { return v == 255; }));

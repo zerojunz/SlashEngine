@@ -1,5 +1,3 @@
-// Fluids against 3D bodies: each particle a sphere tested against the bodies whose bounds it
-// reaches, and the push the fluid gives back to rigid bodies as impulses.
 #include "slash/world/fluid.hpp"
 
 #include "space.hpp"
@@ -25,8 +23,6 @@ namespace slash::physics3d::detail {
 
 namespace {
 
-// The most bodies one fluid tests in a step, nearest the fluid's middle first in the broad
-// phase's order.
 constexpr std::size_t kMaxFluidBodies = 256;
 
 class BodiesFound final : public JPH::CollideShapeBodyCollector {
@@ -39,7 +35,6 @@ public:
     std::vector<JPH::BodyID> ids;
 };
 
-// The deepest contact of a sphere with one body.
 class Deepest final : public JPH::CollideShapeCollector {
 public:
     void AddHit(const JPH::CollideShapeResult& hit) override {
@@ -56,11 +51,8 @@ Vec3f to_vec3f(JPH::Vec3 v) {
     return {v.GetX(), v.GetY(), v.GetZ()};
 }
 
-// How thick a soft body's sheet is to the fluid on each side, past its points' own radius.
 constexpr float kSheetThickness = 0.01F;
 
-// The point of a triangle nearest p, as weights of its corners (Ericson's Real-Time Collision
-// Detection, 5.1.5).
 std::array<float, 3> nearest_weights(JPH::Vec3 p, JPH::Vec3 a, JPH::Vec3 b, JPH::Vec3 c) {
     const JPH::Vec3 ab = b - a;
     const JPH::Vec3 ac = c - a;
@@ -111,8 +103,6 @@ const JPH::SoftBodyMotionProperties& soft_motion(const JPH::Body& body) {
         *body.GetMotionPropertiesUnchecked());
 }
 
-// The face of a soft body nearest a point (relative to its center of mass), with its weights and
-// how far it is; nullopt for a body with no faces.
 struct NearestFace {
     std::size_t face = 0;
     std::array<float, 3> weights{};
@@ -147,7 +137,6 @@ std::optional<NearestFace> nearest_face(const JPH::SoftBodyMotionProperties& mot
     return best;
 }
 
-// Particles against a soft body's or a cloth's faces, a sheet as thick as its points' radius.
 void collide_soft(const JPH::Body& body, const SoftBody& soft, std::span<const Vec3f> points,
                   float radius, std::vector<std::optional<world::FluidContact>>& out) {
     const JPH::SoftBodyMotionProperties& motion = soft_motion(body);
@@ -195,9 +184,6 @@ void collide_soft(const JPH::Body& body, const SoftBody& soft, std::span<const V
     }
 }
 
-// Hands a soft body's points the push a particle of a mass gave it at a place: the nearest face's
-// corners by their weights, each as if it and the particle moved together, so a light point takes
-// no more speed than the particle had.
 void push_soft(Space& space, const SoftBody& soft, JPH::Vec3 impulse, JPH::RVec3 at, float mass) {
     JPH::PhysicsSystem* system = space.system();
     JPH::Body* body = system->GetBodyLockInterfaceNoLock().TryGetBody(soft.id);
@@ -235,7 +221,6 @@ void collide(const Space& space, std::span<const Vec3f> points, float radius,
     if (system == nullptr || points.empty()) {
         return;
     }
-    // The bodies the particles' bounds reach, in body ID order so steps repeat.
     JPH::Vec3 low(points[0].x, points[0].y, points[0].z);
     JPH::Vec3 high = low;
     for (const Vec3f& p : points) {
@@ -287,7 +272,6 @@ void collide(const Space& space, std::span<const Vec3f> points, float radius,
             if (out[i] && out[i]->depth >= deepest.best.mPenetrationDepth) {
                 continue;
             }
-            // The axis moves the body out of the sphere; the particle goes the other way.
             JPH::Vec3 axis = deepest.best.mPenetrationAxis;
             const float axis_length = axis.Length();
             if (axis_length <= 1e-9F) {
@@ -303,7 +287,7 @@ void collide(const Space& space, std::span<const Vec3f> points, float radius,
     }
 }
 
-} // namespace
+}
 
 world::FluidHost fluid_host(const std::shared_ptr<Space>& space) {
     world::FluidHost host;
@@ -351,4 +335,4 @@ world::FluidHost fluid_host(const std::shared_ptr<Space>& space) {
     return host;
 }
 
-} // namespace slash::physics3d::detail
+}

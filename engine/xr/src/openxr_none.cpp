@@ -1,4 +1,3 @@
-// Builds without the OpenXR loader (the web and iOS): no OpenXR interface.
 #include "slash/xr/openxr.hpp"
 
 namespace slash::xr {
@@ -37,4 +36,4 @@ Result<void> end_openxr_frame(world::World& /*world*/) {
     return {};
 }
 
-} // namespace slash::xr
+}

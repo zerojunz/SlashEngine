@@ -1,5 +1,3 @@
-// .quest.json and .dialogue.json files: their schemas, the errors JSON Schema can't find and
-// reading them.
 
 #include "slash/npc/story.hpp"
 
@@ -36,7 +34,6 @@ constexpr std::string_view kEffects =
     "Facts by name, each a value to set (true, false or a whole number) or a change such as "
     "\"+1\" or \"-2\".";
 
-// Where to go next: one id, or branches tried in order, the first whose when holds.
 json::Value goto_schema(std::string_view key, std::string_view description) {
     json::Value branch;
     branch["type"] = "object";
@@ -101,7 +98,6 @@ void check_effects(const json::Value* map, const std::string& at, bool self_allo
     }
 }
 
-// The errors of where a goto goes: ids that aren't in names.
 void check_goto(const json::Value* value, std::string_view key, const std::string& at,
                 const std::set<std::string, std::less<>>& names, std::string_view kind,
                 bool self_allowed, std::vector<json::ValidationError>& errors) {
@@ -131,7 +127,6 @@ std::vector<NamedCondition> conditions_of(const json::Value* map) {
         return out;
     }
     for (const auto& [name, value] : map->as_object()) {
-        // A list of conditions on one fact, all of which must hold.
         const std::span<const json::Value> items =
             value.is_array() ? std::span<const json::Value>(value.as_array())
                              : std::span<const json::Value>(&value, 1);
@@ -178,7 +173,7 @@ std::string string_of(const json::Value& doc, std::string_view key) {
     return value != nullptr ? value->as_string() : std::string();
 }
 
-} // namespace
+}
 
 const Stage* Quest::stage(std::string_view id) const {
     const auto found = std::ranges::find(stages, id, &Stage::id);
@@ -461,4 +456,4 @@ Result<Dialogue> parse_dialogue(const json::Value& doc) {
     return dialogue;
 }
 
-} // namespace slash::npc
+}

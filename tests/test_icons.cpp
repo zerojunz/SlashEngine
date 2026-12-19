@@ -74,7 +74,6 @@ std::uint32_t le32(std::string_view bytes, std::size_t at) {
     return le16(bytes, at) | (le16(bytes, at + 2) << 16U);
 }
 
-// Undoes Apple's run-length encoding of count bytes from at, returning where it stopped.
 std::size_t unpack_bits(std::string_view bytes, std::size_t at, std::size_t count,
                         std::vector<std::uint8_t>& out) {
     const std::size_t end = out.size() + count;
@@ -91,7 +90,6 @@ std::size_t unpack_bits(std::string_view bytes, std::size_t at, std::size_t coun
     return at;
 }
 
-// A picture with detail everywhere: stripes of two colors on a transparent-edged disc.
 render::Image picture(std::uint32_t size) {
     render::Image image{.width = size, .height = size, .pixels = {}};
     for (std::uint32_t y = 0; y < size; ++y) {
@@ -114,7 +112,7 @@ std::map<std::string, std::string> by_path(const std::vector<exporter::IconFile>
     return out;
 }
 
-} // namespace
+}
 
 TEST_CASE("images resize with a Lanczos filter that keeps flat colors and transparent edges") {
     const render::Image flat = solid(40, 40, 10, 120, 240, 255);
@@ -132,8 +130,6 @@ TEST_CASE("images resize with a Lanczos filter that keeps flat colors and transp
             }
         }
     }
-    // Transparent black around a red square: colors weighted by alpha stay red at the edge,
-    // where a filter on straight colors would darken them.
     render::Image square = solid(32, 32, 0, 0, 0, 0);
     for (std::uint32_t y = 8; y < 24; ++y) {
         for (std::uint32_t x = 8; x < 24; ++x) {
@@ -148,7 +144,6 @@ TEST_CASE("images resize with a Lanczos filter that keeps flat colors and transp
     CHECK(edge[3] < 255);
     CHECK(edge[0] == 255);
     CHECK(edge[1] == 0);
-    // Shrinking stripes averages them.
     const render::Image stripes = render::resize_image(picture(64), 4, 4);
     CHECK(pixel(stripes, 1, 1)[0] > 110);
     CHECK(pixel(stripes, 1, 1)[0] < 140);
@@ -161,9 +156,9 @@ TEST_CASE("the engine's icon is an opaque dark square with a white slash, and ic
     for (std::size_t i = 3; i < icon.pixels.size(); i += 4) {
         REQUIRE(icon.pixels[i] == 255);
     }
-    CHECK(pixel(icon, 32, 32)[0] == 255); // the slash's middle
+    CHECK(pixel(icon, 32, 32)[0] == 255);
     CHECK(pixel(icon, 32, 32)[2] == 255);
-    CHECK(pixel(icon, 2, 2)[0] < 64); // the dark corner
+    CHECK(pixel(icon, 2, 2)[0] < 64);
     CHECK(pixel(icon, 2, 2)[2] > pixel(icon, 2, 2)[0]);
     CHECK(runtime::default_icon(64).pixels == icon.pixels);
 
@@ -173,7 +168,6 @@ TEST_CASE("the engine's icon is an opaque dark square with a white slash, and ic
     CHECK(oblong.error().message == "icons are square, and this one is 8x4");
     CHECK_FALSE(runtime::decode_icon("not an image").ok());
 
-    // Windows show at most 256 pixels; with no icon, or a broken one, the engine's.
     const render::Image big =
         runtime::window_icon("icon.png", [](std::string_view) -> slash::Result<std::string> {
             return png_of(solid(512, 512, 9, 9, 9, 255));
@@ -253,7 +247,6 @@ TEST_CASE("an .icns file holds the icon at every size macOS asks for") {
     CHECK(decoded(images["ic10"]).width == 1024);
     CHECK(decoded(images["ic14"]).width == 512);
     CHECK(decoded(images["ic11"]).width == 32);
-    // The smallest two: each channel run-length encoded, the alpha as it is.
     const render::Image sixteen = render::resize_image(icon, 16, 16);
     std::vector<std::uint8_t> channels;
     const std::size_t used = unpack_bits(images["is32"], 0, std::size_t{16} * 16 * 3, channels);
@@ -296,11 +289,10 @@ TEST_CASE("macOS gets an opaque icon in Apple's rounded square, and iOS no trans
     const render::Image square = runtime::default_icon(512);
     const render::Image mac = exporter::macos_icon(square);
     REQUIRE(mac.width == 1024);
-    CHECK(pixel(mac, 50, 512)[3] == 0);    // the margin
-    CHECK(pixel(mac, 110, 110)[3] == 0);   // past the rounded corner
-    CHECK(pixel(mac, 512, 150)[3] == 255); // inside, by the top edge
+    CHECK(pixel(mac, 50, 512)[3] == 0);
+    CHECK(pixel(mac, 110, 110)[3] == 0);
+    CHECK(pixel(mac, 512, 150)[3] == 255);
     CHECK(pixel(mac, 512, 512)[3] == 255);
-    // An icon with its own shape is left as it is.
     render::Image round = solid(64, 64, 0, 0, 0, 0);
     round.pixels[((32 * 64) + 32) * 4 + 3] = 255;
     const render::Image kept = exporter::macos_icon(round);
@@ -343,14 +335,12 @@ TEST_CASE("each platform gets its icon files") {
     CHECK(android_files.at("res/mipmap-anydpi-v26/icon.xml").find("@color/icon_background") !=
           std::string::npos);
     CHECK(android_files.at("res/values/icon_background.xml").find("#1d2b53") != std::string::npos);
-    // The icon fills the middle two thirds of the layer, which launchers show.
     const render::Image foreground =
         decoded(android_files.at("res/mipmap-xxxhdpi/icon_foreground.png"));
     CHECK(foreground.width == 432);
     CHECK(pixel(foreground, 60, 216)[3] == 0);
     CHECK(pixel(foreground, 80, 216)[3] == 255);
     CHECK(decoded(android_files.at("res/mipmap-mdpi/icon_foreground.png")).width == 108);
-    // A background image instead of a color.
     settings.android_background_image = solid(64, 64, 1, 2, 3, 255);
     settings.android_foreground = solid(64, 64, 4, 5, 6, 255);
     auto layered = exporter::platform_icons("android", settings);
@@ -409,7 +399,6 @@ TEST_CASE("exports check the icons they make, and make them from the preset's or
     CHECK(problems[1].path == "/presets/phone/android/icon_foreground");
     CHECK(problems[1].message == "no file \"art/missing.png\"");
 
-    // The preset's icon wins over the project's; with neither, the engine's.
     exporter::Preset plain;
     plain.icon = "art/icon.png";
     auto icons = exporter::preset_icons(folder, project.value(), plain);
@@ -423,7 +412,6 @@ TEST_CASE("exports check the icons they make, and make them from the preset's or
     CHECK(engine.value().source.empty());
     CHECK(engine.value().settings.icon.width == runtime::kIconSize);
 
-    // An export stops at validate, naming the icon.
 #if defined(__APPLE__)
     const std::string host = "macos";
 #elif defined(_WIN32)

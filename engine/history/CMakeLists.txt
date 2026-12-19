@@ -1,4 +1,3 @@
-# stb's zlib compressor and inflater (src/object_zlib.c), for compressed objects in the store.
 add_library(slash_history_zlib STATIC src/object_zlib.c)
 target_include_directories(slash_history_zlib SYSTEM PRIVATE ${stb_SOURCE_DIR})
 target_compile_options(slash_history_zlib PRIVATE

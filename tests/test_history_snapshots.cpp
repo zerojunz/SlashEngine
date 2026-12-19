@@ -40,7 +40,6 @@ bool is_hex(const std::string& text) {
     return !text.empty();
 }
 
-// The manifest of the snapshot whose ID starts with `short_id`.
 json::Value manifest_of(HistorySession& run, const std::string& short_id) {
     auto manifests = run.recorder->store().snapshots();
     REQUIRE(manifests.ok());
@@ -59,7 +58,7 @@ std::size_t change_count(HistorySession& run) {
     return changes.value().size();
 }
 
-} // namespace
+}
 
 TEST_CASE("history.snapshot keeps the files, the unsaved world and a frame") {
     HistorySession run("snapshot_keeps");
@@ -82,13 +81,11 @@ TEST_CASE("history.snapshot keeps the files, the unsaved world and a frame") {
     const json::Value* frame = snapshot.value.find("frame");
     REQUIRE(frame != nullptr);
     REQUIRE(frame->is_object());
-    // The fixture's viewport is 1280x720: 480 wide, in proportion.
     CHECK(frame->find("width")->as_int() == 480);
     CHECK(frame->find("height")->as_int() == 270);
     CHECK(snapshot.value.find("files")->is_number());
     CHECK(snapshot.value.find("stored")->is_number());
 
-    // The manifest holds the world, unsaved, with the crate.
     const json::Value manifest = manifest_of(run, id);
     const json::Value* world = manifest.find("world");
     REQUIRE(world != nullptr);
@@ -102,8 +99,6 @@ TEST_CASE("history.snapshot keeps the files, the unsaved world and a frame") {
     REQUIRE(manifest.find("frame") != nullptr);
     CHECK(manifest.find("frame")->is_object());
 
-    // The snapshot adds no entry of its own, and closes the open change, so the next edit starts
-    // a new one.
     CHECK(change_count(run) == changes_before);
     const std::size_t changes = change_count(run);
     *run.now += 1000;
@@ -160,7 +155,7 @@ TEST_CASE("history.log lists snapshots and dropped worlds") {
                      R"({"id": "crate", "components": {"Transform2D": {"position": [9, 9]}}})")
                 .ok);
     *run.now += 1000;
-    REQUIRE(run.call("scene.new").ok); // keeps the unsaved edits as a dropped world
+    REQUIRE(run.call("scene.new").ok);
     *run.now += 1000;
     REQUIRE(run.call("history.snapshot", R"({"label": "two", "frame": false})").ok);
 
@@ -185,7 +180,6 @@ TEST_CASE("history.log lists snapshots and dropped worlds") {
     CHECK(list[0].find("client") != nullptr);
     CHECK(list[0].find("time") != nullptr);
 
-    // limit and since still apply.
     const command::Reply limited = run.call("history.log", R"({"snapshots": true, "limit": 2})");
     REQUIRE(limited.ok);
     CHECK(limited.value.find("snapshots")->as_array().size() == 2);
@@ -193,7 +187,6 @@ TEST_CASE("history.log lists snapshots and dropped worlds") {
     REQUIRE(more != nullptr);
     CHECK(more->as_bool());
 
-    // The change filters don't apply to snapshots.
     const command::Reply filtered =
         run.call("history.log", R"({"snapshots": true, "client": "x"})");
     CHECK_FALSE(filtered.ok);
@@ -219,7 +212,6 @@ TEST_CASE("history.snapshot keeps no world when no scene is open and nothing cha
     REQUIRE(manifest.find("world") != nullptr);
     CHECK(manifest.find("world")->is_null());
 
-    // The listing leaves the scene out too.
     const command::Reply listed = run.call("history.log", R"({"snapshots": true, "limit": 1})");
     REQUIRE(listed.ok);
     const json::Value& item = listed.value.find("snapshots")->as_array().front();
@@ -255,7 +247,6 @@ TEST_CASE("history.log pages snapshots with before and next") {
             run.call("history.snapshot", R"({"label": ")" + label + R"(", "frame": false})").ok);
     }
 
-    // Five snapshots and the start: pages of 2 reach all six, newest first.
     std::vector<std::string> seen;
     std::string before;
     for (int page = 0; page < 10; ++page) {
@@ -278,14 +269,12 @@ TEST_CASE("history.log pages snapshots with before and next") {
             break;
         }
         CHECK(listed.value.find("more") != nullptr);
-        // next is the last item listed, so the next page starts after it.
         CHECK(next->as_string() == json::string_at(items.back(), "id"));
         before = next->as_string();
     }
     const std::vector<std::string> expected = {"five", "four", "three", "two", "one", "start"};
     CHECK(seen == expected);
 
-    // A unique prefix of the ID works too, and "start" ends the listing.
     const command::Reply all = run.call("history.log", R"({"snapshots": true})");
     REQUIRE(all.ok);
     const std::string third = json::string_at(all.value.find("snapshots")->as_array()[2], "id");
@@ -385,7 +374,6 @@ TEST_CASE("history.snapshot of an unchanged project adds no objects") {
     *run.now += 1000;
     const command::Reply second = run.call("history.snapshot", R"({"label": "second"})");
     REQUIRE_MESSAGE(second.ok, second.message);
-    // The world, the files and the frame are the same bytes, so only the manifest is new.
     CHECK(second.value.find("stored")->as_int() == 0);
     CHECK(second.value.find("frame")->is_object());
 }
@@ -408,7 +396,6 @@ TEST_CASE("history.snapshot fits the frame in a 480 by 480 box") {
     CHECK(landscape.value.find("frame")->find("width")->as_int() == 480);
     CHECK(landscape.value.find("frame")->find("height")->as_int() == 270);
 
-    // A viewport inside the box is not scaled up.
     slash::ui::set_viewport(run.session->world(), {320.0F, 200.0F});
     *run.now += 1000;
     const command::Reply small = run.call("history.snapshot", R"({"label": "small"})");
@@ -426,7 +413,6 @@ TEST_CASE("history.snapshot labels are 1 to 200 characters") {
     REQUIRE(too_long.data.find("path") != nullptr);
     CHECK(too_long.data.find("path")->as_string() == "/label");
 
-    // 200 characters of two bytes each: the length counts characters.
     std::string accented;
     for (int i = 0; i < 200; ++i) {
         accented += "\xC3\xA9";
@@ -452,7 +438,6 @@ TEST_CASE("history.snapshot needs the edit capability") {
 
 namespace {
 
-// A command that writes one project file through the session, as an agent's own command would.
 void add_write_command(HistorySession& run) {
     run.commands.add({
         .name = "test.write",
@@ -479,7 +464,6 @@ void add_write_command(HistorySession& run) {
     });
 }
 
-// A command that removes one project file through the session.
 void add_remove_command(HistorySession& run) {
     run.commands.add({
         .name = "test.remove",
@@ -527,7 +511,6 @@ void write_text(HistorySession& run, const std::string& name, const std::string&
     REQUIRE(platform::write_file(run.root + "/" + name, text).ok());
 }
 
-// An entity's Transform2D position in the session's world, or null.
 json::Value world_position(HistorySession& run, const std::string& id) {
     const json::Value scene = run.session->save().scene;
     const json::Value* entities = scene.find("entities");
@@ -539,7 +522,6 @@ json::Value world_position(HistorySession& run, const std::string& id) {
     return position != nullptr ? *position : json::Value();
 }
 
-// Like world_position, through entity.get: components an entity gets from its prefab show too.
 json::Value entity_position(HistorySession& run, const std::string& id) {
     const command::Reply got = run.session->call("entity.get", json::Object{{"id", id}});
     REQUIRE_MESSAGE(got.ok, got.message);
@@ -556,7 +538,6 @@ bool world_has(HistorySession& run, const std::string& id) {
     return entities != nullptr && entities->find(id) != nullptr;
 }
 
-// The 64-hex ID of the snapshot a reply's short ID names.
 std::string full_snapshot_id(HistorySession& run, const std::string& short_id) {
     auto listed = history::list_snapshots(run.recorder->store());
     REQUIRE(listed.ok());
@@ -569,7 +550,6 @@ std::string full_snapshot_id(HistorySession& run, const std::string& short_id) {
     return {};
 }
 
-// The short ID of the newest snapshot or dropped world whose label is `label`.
 std::string snapshot_named(HistorySession& run, const std::string& label) {
     const command::Reply listed = run.call("history.log", R"({"snapshots": true, "limit": 50})");
     REQUIRE(listed.ok);
@@ -594,7 +574,6 @@ std::size_t outside_lines(history::Recorder& recorder, const history::Writer& wr
     return count;
 }
 
-// A saved yard with a crate at (10, 20), notes.txt, and a snapshot labelled "before" of it.
 std::string setup_yard_snapshot(HistorySession& run) {
     REQUIRE(run.call("entity.create",
                      R"({"id": "crate", "components": {"Transform2D": {"position": [10, 20]}}})")
@@ -614,7 +593,6 @@ const json::Value& files_of(const json::Value& value) {
     return *files;
 }
 
-// A member of `value` (or of the value `value` points at), failing the case when it is missing.
 const json::Value* at_key(const json::Value& value, std::string_view key) {
     const json::Value* found = value.find(key);
     REQUIRE_MESSAGE(found != nullptr, "missing key \"" << key << "\"");
@@ -626,7 +604,7 @@ const json::Value* at_key(const json::Value* value, std::string_view key) {
     return at_key(*value, key);
 }
 
-} // namespace
+}
 
 TEST_CASE("history.restore puts files and the world back as one entry and one undo step") {
     HistorySession run("restore_basic");
@@ -665,7 +643,6 @@ TEST_CASE("history.restore puts files and the world back as one entry and one un
     CHECK(run.session->scene_path() == "yard.scene.json");
     CHECK_FALSE(run.session->unsaved());
 
-    // One entry that names the snapshot, and one undo step.
     const std::vector<json::Value> entries = run.entries();
     REQUIRE(entries.size() == entries_before + 1);
     CHECK(entries.back().find("command")->as_string() == "history.restore");
@@ -680,7 +657,6 @@ TEST_CASE("history.restore puts files and the world back as one entry and one un
     REQUIRE(shown_entry.find("restores") != nullptr);
     CHECK(shown_entry.find("restores")->as_array().size() == 1);
 
-    // Undo puts all three back as they were before the restore.
     REQUIRE(run.call("undo").ok);
     CHECK(world_position(run, "crate") == parse("[30, 40]"));
     CHECK(file_text(run, "notes.txt") == "second");
@@ -712,7 +688,6 @@ TEST_CASE("a restore that writes the open scene's file reloads the world") {
         CHECK(restored.value.find("world")->find("reopened")->as_bool());
         CHECK(world_position(run, "crate") == parse("[10, 20]"));
         CHECK_FALSE(run.session->unsaved());
-        // The next save writes the restored world, not the old one over it.
         REQUIRE(run.call("scene.save").ok);
         const json::Value saved = parse(file_text(run, "yard.scene.json"));
         CHECK(*saved.find("entities")
@@ -792,7 +767,6 @@ TEST_CASE("undo puts back the world, scene and unsaved flag a restore replaced")
     CHECK(world_has(run, "crate"));
     CHECK_FALSE(world_has(run, "barrel"));
 
-    // The dropped world opens again, unsaved, and changes no file.
     const std::string notes = file_text(run, "notes.txt");
     const std::string yard = file_text(run, "yard.scene.json");
     *run.now += 5000;
@@ -835,8 +809,6 @@ TEST_CASE("a restored world reads the prefabs the same restore writes") {
 
     const command::Reply restored = run.call("history.restore", R"({"snapshot": "with prefab"})");
     REQUIRE_MESSAGE(restored.ok, restored.message);
-    // Before any other command refreshes the prefab: the restored instance's base is the
-    // snapshot-time prefab, read through the files this restore staged.
     const command::Session::SavedWorld saved = run.session->save();
     const auto link = saved.links.find("b");
     REQUIRE(link != saved.links.end());
@@ -889,7 +861,6 @@ TEST_CASE("history.restore refuses bad paths and scenes open in other sessions")
     CHECK(unknown.code == command::code::kNotFound);
     CHECK(unknown.message.find("did you mean") != std::string::npos);
 
-    // Another session with yard open blocks a restore that writes it.
     REQUIRE(run.call("component.set",
                      R"({"id": "crate", "components": {"Transform2D": {"position": [30, 40]}}})")
                 .ok);
@@ -918,7 +889,6 @@ TEST_CASE("history.restore refuses bad paths and scenes open in other sessions")
         CHECK(run.session->undo_labels().size() == steps);
     }
 
-    // A restore that leaves yard alone is fine.
     const command::Reply allowed =
         run.call("history.restore", R"({"snapshot": "before", "paths": ["notes.txt"]})");
     REQUIRE_MESSAGE(allowed.ok, allowed.message);
@@ -1010,7 +980,6 @@ std::size_t dropped_lines(HistorySession& run) {
     return count;
 }
 
-// The newest entry made by `command`, or null.
 json::Value last_entry_of(HistorySession& run, std::string_view command) {
     const std::vector<json::Value> entries = run.entries();
     for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
@@ -1026,7 +995,7 @@ bool names(const json::Value& world, const char* key, const char* id) {
     return group != nullptr && group->is_object() && group->find(id) != nullptr;
 }
 
-} // namespace
+}
 
 TEST_CASE(
     "undo of merged steps ending in a switching restore goes back to the first step's scene") {
@@ -1049,13 +1018,11 @@ TEST_CASE(
     CHECK(run.session->unsaved() == unsaved_before);
     CHECK_FALSE(world_has(run, "crate"));
     CHECK_FALSE(world_has(run, "barrel"));
-    // A save with no path has nowhere to write: yard's file is not overwritten.
     const command::Reply saved = run.call("scene.save");
     CHECK_FALSE(saved.ok);
     CHECK(file_text(run, "yard.scene.json") == yard);
     CHECK(run.session->scene_path().empty());
 
-    // Redo goes forward to where the session was after both steps.
     REQUIRE(run.call("redo").ok);
     CHECK(run.session->scene_path() == "yard.scene.json");
     CHECK_FALSE(run.session->unsaved());
@@ -1080,7 +1047,6 @@ TEST_CASE("a restore that opens its saved world with its scene file records the 
     CHECK(names(*world, "changed", "crate"));
     REQUIRE(entry.find("files") != nullptr);
     CHECK(entry.find("files")->find("yard.scene.json") != nullptr);
-    // The entity's history finds the restore.
     const command::Reply log_after = run.call("history.log", R"({"entity": "crate"})");
     REQUIRE(log_after.ok);
     CHECK(log_after.value.find("changes")->as_array().size() ==
@@ -1180,8 +1146,6 @@ TEST_CASE("reverting a restore that opened an unsaved world puts the scene file 
 
 namespace {
 
-// A saved yard whose crate was at [10, 20] in F1, taken to [15, 25] unsaved in snapshot "u", then
-// moved to [30, 40] and saved as F2.
 void setup_unsaved_snapshot(HistorySession& run) {
     REQUIRE(run.call("entity.create",
                      R"({"id": "crate", "components": {"Transform2D": {"position": [10, 20]}}})")
@@ -1200,7 +1164,7 @@ void setup_unsaved_snapshot(HistorySession& run) {
     *run.now += 5000;
 }
 
-} // namespace
+}
 
 TEST_CASE("a restore that was saved since can still be reverted, without include_later") {
     HistorySession run("restore_revert_saved_since");
@@ -1216,8 +1180,6 @@ TEST_CASE("a restore that was saved since can still be reverted, without include
     const command::Reply reverted =
         run.session->call("history.revert", json::Object{{"id", restore_entry}, {"entry", true}});
     REQUIRE_MESSAGE(reverted.ok, reverted.message);
-    // The world is as it was before the restore and unsaved: the file the save wrote is kept, and
-    // the next save writes the world.
     CHECK(world_position(run, "crate") == parse("[30, 40]"));
     CHECK(run.session->unsaved());
     CHECK(file_text(run, "yard.scene.json") == f3);
@@ -1228,8 +1190,6 @@ TEST_CASE("a restore that was saved since can still be reverted, without include
 
 namespace {
 
-// A saved yard (F1, crate at [10, 20]) moved to [30, 40] and saved as F2, then in one change a
-// file-only restore of "before" and an edit; returns the change's ID.
 std::string restore_and_edit_change(HistorySession& run) {
     setup_yard_snapshot(run);
     REQUIRE(run.call("component.set",
@@ -1247,13 +1207,12 @@ std::string restore_and_edit_change(HistorySession& run) {
     return log.value.find("changes")->as_array()[0].find("id")->as_string();
 }
 
-} // namespace
+}
 
 TEST_CASE(
     "reverting a change with a restore of the open scene's file and an edit goes edit by edit") {
     HistorySession run("restore_revert_edit_by_edit");
     const std::string change = restore_and_edit_change(run);
-    // F1 is what the restore wrote; F2 is what it found.
     const std::string f1 = file_text(run, "yard.scene.json");
 
     SUBCASE("with nothing after it") {
@@ -1265,7 +1224,6 @@ TEST_CASE(
         CHECK(world_position(run, "crate") == parse("[30, 40]"));
         CHECK_FALSE(run.session->unsaved());
         CHECK(run.session->scene_path() == "yard.scene.json");
-        // A later save changes nothing: the revert doesn't undo itself.
         REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
         CHECK(file_text(run, "yard.scene.json") == f2);
     }
@@ -1274,13 +1232,11 @@ TEST_CASE(
         const command::Reply reverted =
             run.session->call("history.revert", json::Object{{"id", change}});
         REQUIRE_MESSAGE(reverted.ok, reverted.message);
-        // The barrel is no entry's to revert: it stays, unsaved, over the file the revert wrote.
         const std::string f2 = file_text(run, "yard.scene.json");
         CHECK(f2 != f1);
         CHECK(world_has(run, "barrel"));
         CHECK(world_position(run, "crate") == parse("[30, 40]"));
         CHECK(run.session->unsaved());
-        // Saving writes the barrel with the crate.
         REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
         CHECK(file_text(run, "yard.scene.json") != f2);
         CHECK(world_has(run, "barrel"));
@@ -1291,8 +1247,6 @@ TEST_CASE(
         const command::Reply reverted =
             run.session->call("history.revert", json::Object{{"id", change}});
         REQUIRE_MESSAGE(reverted.ok, reverted.message);
-        // The save took the file over, so the restore's file edit is a save again: the world
-        // reverts, stays unsaved and the next save writes it.
         CHECK(world_position(run, "crate") == parse("[30, 40]"));
         CHECK(run.session->unsaved());
         CHECK(file_text(run, "yard.scene.json") == f3);
@@ -1303,7 +1257,6 @@ TEST_CASE(
 }
 
 TEST_CASE("a revert loses no unsaved edit that no entry records") {
-    // Review 3, finding 1: a batch that opens the scene and edits it records no world entry.
     HistorySession run("restore_revert_unrecorded_edit");
     const std::string change = restore_and_edit_change(run);
     const std::string f1 = file_text(run, "yard.scene.json");
@@ -1318,7 +1271,6 @@ TEST_CASE("a revert loses no unsaved edit that no entry records") {
 
     const command::Reply refused =
         run.session->call("history.revert", json::Object{{"id", change}});
-    // The set of the crate no longer holds what the entry says: a field conflict, and nothing lost.
     REQUIRE_FALSE(refused.ok);
     CHECK(refused.code == command::code::kConflict);
     const json::Value* conflicts = refused.data.find("conflicts");
@@ -1332,7 +1284,6 @@ TEST_CASE("a revert loses no unsaved edit that no entry records") {
 
 TEST_CASE(
     "a revert that crosses two restores of the open scene's file keeps what they don't cover") {
-    // Review 3, finding 2.
     HistorySession run("restore_revert_two_restores");
     setup_yard_snapshot(run);
     REQUIRE(run.call("component.set",
@@ -1360,8 +1311,6 @@ TEST_CASE(
         run.session->call("history.revert", json::Object{{"id", change}});
     REQUIRE_FALSE(refused.ok);
     CHECK(refused.code == command::code::kConflict);
-    // The set of the crate no longer holds what the entry says, and the second restore, which
-    // changed it, is named in the conflict.
     const json::Value* conflicts = refused.data.find("conflicts");
     REQUIRE(conflicts != nullptr);
     REQUIRE_FALSE(conflicts->as_array().empty());
@@ -1371,11 +1320,7 @@ TEST_CASE(
     const command::Reply reverted =
         run.session->call("history.revert", json::Object{{"id", change}, {"include_later", true}});
     REQUIRE_MESSAGE(reverted.ok, reverted.message);
-    // The world edits are really reverted, not skipped as covered by a reload.
     CHECK(reverted.value.find("scenes")->as_array().size() == 1);
-    // Every entry reported reverted is reverted: the crate is where the project had it, the
-    // barrel (no entry the revert names) stays, and the world, which differs from the file,
-    // is unsaved.
     CHECK(world_position(run, "crate") == parse("[30, 40]"));
     CHECK(world_has(run, "barrel"));
     CHECK(file_text(run, "yard.scene.json") == f2);
@@ -1387,7 +1332,6 @@ TEST_CASE(
 }
 
 TEST_CASE("a revert of a held change reverts its edits older than the restore too") {
-    // Review 3, finding 3: an editor prompt holds one change across a save and a restore.
     HistorySession run("restore_revert_held");
     setup_yard_snapshot(run);
     run.recorder->hold("agent");
@@ -1408,8 +1352,6 @@ TEST_CASE("a revert of a held change reverts its edits older than the restore to
     const command::Reply reverted =
         run.session->call("history.revert", json::Object{{"id", change}});
     REQUIRE_MESSAGE(reverted.ok, reverted.message);
-    // The first edit is reverted too: the crate is where the project had it before the change,
-    // and the world, which differs from the file, is unsaved.
     CHECK(world_position(run, "crate") == parse("[10, 20]"));
     CHECK(run.session->unsaved());
     REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
@@ -1419,7 +1361,6 @@ TEST_CASE("a revert of a held change reverts its edits older than the restore to
 }
 
 TEST_CASE("an outside edit after a save leaves a restore's change revertible") {
-    // Review 3, finding 4: with and without include_later.
     for (const bool include_later : {false, true}) {
         HistorySession run(include_later ? "restore_revert_outside_later"
                                          : "restore_revert_outside");
@@ -1437,8 +1378,6 @@ TEST_CASE("an outside edit after a save leaves a restore's change revertible") {
         const command::Reply reverted =
             run.session->call("history.revert", json::Value(std::move(params)));
         REQUIRE_MESSAGE(reverted.ok, reverted.message);
-        // The world is reverted; the file the outside edit changed is no restore's any more, so
-        // it stays, and the next save writes the world.
         CHECK(world_position(run, "crate") == parse("[30, 40]"));
         CHECK(run.session->unsaved());
         CHECK(file_text(run, "yard.scene.json") == outside);
@@ -1465,8 +1404,6 @@ TEST_CASE("two restores of the open scene's file, both selected, revert together
     REQUIRE(run.call("history.restore", R"({"snapshot": "mid"})").ok);
     *run.now += 5000;
 
-    // The first restore's world edit conflicts with the second's: include_later brings the second
-    // in, and the file, as the revert has planned it so far, is the first one's again.
     const command::Reply refused =
         run.session->call("history.revert", json::Object{{"id", first}, {"entry", true}});
     REQUIRE_FALSE(refused.ok);
@@ -1492,8 +1429,6 @@ TEST_CASE("reverting a restore of the open scene's file keeps unsaved edits no e
     *run.now += 5000;
     REQUIRE(run.call("entity.create", R"({"id": "barrel"})").ok);
 
-    // The restore's world edit and its file revert; the barrel, which the revert doesn't name,
-    // stays and keeps the world unsaved.
     const command::Reply reverted =
         run.session->call("history.revert", json::Object{{"id", restore_entry}, {"entry", true}});
     REQUIRE_MESSAGE(reverted.ok, reverted.message);
@@ -1543,7 +1478,6 @@ TEST_CASE("undo and redo across a scene switch are recorded under the scene ente
         const json::Value entry = last_entry_of(run, "undo");
         const json::Value* world = entry.find("world");
         REQUIRE(world != nullptr);
-        // The unsaved world came back: its barrel is added to nothing, and yard lost nothing.
         CHECK(json::string_at(*world, "scene").empty());
         CHECK(names(*world, "added", "barrel"));
         CHECK_FALSE(names(*world, "removed", "crate"));
@@ -1561,7 +1495,6 @@ TEST_CASE("undo and redo across a scene switch are recorded under the scene ente
         REQUIRE(run.call("redo").ok);
         CHECK(run.session->scene_path() == "yard.scene.json");
         CHECK(dropped_lines(run) == 2);
-        // Yard's world equals its file, so the entry records no world at all.
         const json::Value entry = last_entry_of(run, "redo");
         CHECK(entry.find("world") == nullptr);
     }
@@ -1604,8 +1537,6 @@ TEST_CASE("redo into an unsaved snapshot's scene records its diff from the scene
     const json::Value* redone_world = redone.find("world");
     REQUIRE(redone_world != nullptr);
     CHECK(json::string_at(*redone_world, "scene") == "yard.scene.json");
-    // The same diff the restore recorded: from the file the restore found (crate at [30, 40]),
-    // not from the file the redo's own writes leave.
     REQUIRE(redone_world->find("changed") != nullptr);
     CHECK(*redone_world->find("changed") == *restored_world->find("changed"));
 }
@@ -1625,7 +1556,6 @@ TEST_CASE("undoing out of a restored scene writes no dropped line for a world eq
     const std::size_t dropped_before = dropped_lines(run);
     REQUIRE(run.call("undo").ok);
     CHECK(dropped_lines(run) == dropped_before);
-    // The world is back to yard's file: leaving it loses nothing.
     REQUIRE(run.call("undo").ok);
     CHECK(run.session->scene_path().empty());
     CHECK(dropped_lines(run) == dropped_before);
@@ -1702,7 +1632,6 @@ TEST_CASE("a switching restore's entry diffs the world from the target scene fil
                      R"({"id": "crate", "components": {"Transform2D": {"position": [10, 20]}}})")
                 .ok);
     REQUIRE(run.call("scene.save", R"({"path": "yard.scene.json"})").ok);
-    // Snapshot an unsaved world: the crate moved, the file holds the old place.
     REQUIRE(run.call("component.set",
                      R"({"id": "crate", "components": {"Transform2D": {"position": [15, 25]}}})")
                 .ok);
@@ -1720,15 +1649,12 @@ TEST_CASE("a switching restore's entry diffs the world from the target scene fil
     const json::Value* world = entry.find("world");
     REQUIRE(world != nullptr);
     CHECK(json::string_at(*world, "scene") == "yard.scene.json");
-    // From the file: the crate's position changed. Not from the barrel world: no crate added.
     CHECK(names(*world, "changed", "crate"));
     CHECK_FALSE(names(*world, "added", "crate"));
     CHECK_FALSE(names(*world, "removed", "barrel"));
 }
 
 TEST_CASE("a revert that leaves the open scene's file unlike the world marks the world unsaved") {
-    // Review 4, finding 1: a later restore's file edit reverts as a file and the earlier one's
-    // is a save (an outside edit took the file over), so the world ends unlike its file.
     HistorySession run("restore_revert_unsaved_mark");
     setup_yard_snapshot(run);
     REQUIRE(run.call("component.set",
@@ -1752,7 +1678,6 @@ TEST_CASE("a revert that leaves the open scene's file unlike the world marks the
     CHECK(world_position(run, "crate") == parse("[30, 40]"));
     const std::string file = file_text(run, "yard.scene.json");
     CHECK(file.find("30") == std::string::npos);
-    // The world differs from its file, so it is unsaved and reopening keeps it as a dropped one.
     CHECK(run.session->unsaved());
     const std::size_t dropped = dropped_lines(run);
     REQUIRE(run.call("scene.open", R"({"path": "yard.scene.json"})").ok);
@@ -1760,8 +1685,6 @@ TEST_CASE("a revert that leaves the open scene's file unlike the world marks the
 }
 
 TEST_CASE("reverting a restore of a scene no longer open writes its file once, and undo works") {
-    // Review 4, finding 2: the restore's world edits and its file edit both put the closed scene
-    // back; they agree, so the file is written once and undo of the revert puts it back.
     HistorySession run("restore_revert_closed_scene");
     setup_yard_snapshot(run);
     REQUIRE(run.call("component.set",
@@ -1787,8 +1710,6 @@ TEST_CASE("reverting a restore of a scene no longer open writes its file once, a
 }
 
 TEST_CASE("a closed scene whose world edits and restore put it back differently is a conflict") {
-    // A held change edits and saves the scene, then restores it: its world edits go back past the
-    // restore, its file edit only to the save. Closed, the scene can't take both; open, it can.
     HistorySession run("restore_revert_closed_conflict");
     setup_yard_snapshot(run);
     run.recorder->hold("agent");
@@ -1814,7 +1735,6 @@ TEST_CASE("a closed scene whose world edits and restore put it back differently 
         }
         const command::Reply refused =
             run.session->call("history.revert", json::Value(std::move(params)));
-        // A dry run answers with what the real one would; the real one fails with the conflicts.
         const json::Value* result = dry_run ? refused.value.find("result") : &refused.data;
         REQUIRE(result != nullptr);
         const json::Value* conflicts = result->find("conflicts");
@@ -2248,8 +2168,6 @@ TEST_CASE("history.diff reports a component removed by destroy and re-create wit
 }
 
 TEST_CASE("history.diff patches keys inside a component the history stored as an object") {
-    // A component over 4 KiB added or removed whole is stored as an $object reference; a field
-    // set back to its default afterwards removes a key inside it.
     const std::string big(5000, 'x');
     HistorySession run("diff_stored_component");
     REQUIRE(run.session
@@ -2330,12 +2248,10 @@ TEST_CASE("history.diff nets a key added inside a stored component that is remov
     const command::Reply diff =
         run.session->call("history.diff", json::Object{{"from", first}, {"to", last}});
     REQUIRE_MESSAGE(diff.ok, diff.message);
-    // Nothing changed, so the unsaved world's scene isn't listed at all.
     CHECK(at_key(diff.value, "scenes")->find("") == nullptr);
 }
 
 TEST_CASE("history.diff lists no entity keys for an entity that has none") {
-    // An unsaved world's crate is edited, the world is thrown away, and a crate is made again.
     HistorySession run("diff_no_entity_keys");
     REQUIRE(run.call("entity.create",
                      R"({"id": "crate", "components": {"Transform2D": {"position": [1, 0]}}})")
@@ -2886,10 +2802,8 @@ TEST_CASE("snapshot_files records files only and names sessions with unsaved edi
 
     OtherSession other(run, history::Writer{"m1", "s2"});
     CHECK_FALSE(command::snapshot_files(*other.recorder, "").ok());
-    // history.restore names snapshots by labels of at most 200 characters.
     CHECK_FALSE(command::snapshot_files(*other.recorder, std::string(201, 'x')).ok());
     CHECK(command::snapshot_files(*other.recorder, std::string(200, 'x')).ok());
-    // Characters count, not bytes, as history.restore's schema counts them.
     std::string wide;
     for (int i = 0; i < 200; ++i) {
         wide += "\xC3\xA9";
@@ -2920,21 +2834,18 @@ TEST_CASE("snapshot_files records files only and names sessions with unsaved edi
 
 namespace {
 
-// How many snapshots the store holds.
 std::size_t snapshot_count(history::Recorder& recorder) {
     const auto snapshots = history::list_snapshots(recorder.store());
     REQUIRE(snapshots.ok());
     return snapshots.value().size();
 }
 
-// How many lines the writer's log holds (entries, labels, dropped worlds).
 std::size_t log_lines(history::Recorder& recorder, const history::Writer& writer) {
     const auto lines = recorder.store().read_log(writer);
     REQUIRE(lines.ok());
     return lines.value().size();
 }
 
-// How many history.restore entries the writer's log holds.
 std::size_t restore_entries(history::Recorder& recorder, const history::Writer& writer) {
     const auto lines = recorder.store().read_log(writer);
     REQUIRE(lines.ok());
@@ -2945,7 +2856,7 @@ std::size_t restore_entries(history::Recorder& recorder, const history::Writer& 
     return count;
 }
 
-} // namespace
+}
 
 TEST_CASE("restore_project refuses while a session runs and restores when none does") {
     HistorySession run("restore_project");
@@ -2964,15 +2875,12 @@ TEST_CASE("restore_project refuses while a session runs and restores when none d
         CHECK(refused.code == command::code::kConflict);
         CHECK(refused.message.find("s1") != std::string::npos);
         CHECK(json::string_at(refused.data, "session") == "s1");
-        // The host is there too, for a session with no client, whose message names its host.
         CHECK(refused.data.find("host") != nullptr);
         CHECK(platform::read_file(run.root + "/notes.txt").value() == "two");
-        // Refused before anything is kept or logged.
         CHECK(snapshot_count(*other.recorder) == snapshots_before);
         CHECK(log_lines(*other.recorder, history::Writer{"m1", "s2"}) == lines_before);
     }
 
-    // The first session ends, as a terminal's find the project when no agent is working.
     run.session.reset();
     run.recorder.reset();
     OtherSession later(run, history::Writer{"m1", "s3"});
@@ -2984,7 +2892,6 @@ TEST_CASE("restore_project refuses while a session runs and restores when none d
     REQUIRE_MESSAGE(dry.ok, dry.message);
     CHECK(dry.value.find("kept") == nullptr);
     CHECK(platform::read_file(run.root + "/notes.txt").value() == "two");
-    // A dry run keeps no snapshot, writes no file and records no restore.
     CHECK(snapshot_count(*later.recorder) == snapshots_before);
     CHECK(restore_entries(*later.recorder, history::Writer{"m1", "s3"}) == restores_before);
 
@@ -3005,7 +2912,6 @@ TEST_CASE("restore_project refuses while a session runs and restores when none d
     }
     CHECK(found);
 
-    // The restore's entry carries the session's client.
     const command::Reply log =
         later.session->call("history.log", json::Object{{"limit", std::int64_t{1}}});
     REQUIRE_MESSAGE(log.ok, log.message);
@@ -3021,7 +2927,6 @@ TEST_CASE("labels the engine makes are cut to 200 characters, never inside one")
     CHECK(command::label_length("abc") == 3);
     CHECK(command::label_length("\xC3\xA9\xF0\x9F\x98\x80") == 2);
     CHECK(command::fit_snapshot_label("short") == "short");
-    // 199 letters and a four-byte character fit; one more letter is cut whole.
     const std::string fits = std::string(199, 'a') + "\xF0\x9F\x98\x80";
     CHECK(command::fit_snapshot_label(fits) == fits);
     CHECK(command::fit_snapshot_label(fits + "b") == fits);
@@ -3032,7 +2937,6 @@ TEST_CASE("labels the engine makes are cut to 200 characters, never inside one")
 TEST_CASE("restore_project keeps a snapshot whose label restores it, even for a long label") {
     HistorySession run("restore_project_long");
     REQUIRE(platform::write_file(run.root + "/notes.txt", "one").ok());
-    // 200 characters of two bytes each: the longest label a snapshot takes.
     std::string label;
     for (int i = 0; i < 200; ++i) {
         label += "\xC3\xA9";
@@ -3059,11 +2963,9 @@ TEST_CASE("restore_project keeps a snapshot whose label restores it, even for a 
             kept_label = info.label;
         }
     }
-    // "before restoring " and the first 183 characters of the label: 200 in all.
     CHECK(command::label_length(kept_label) == 200);
     CHECK(kept_label == "before restoring " + label.substr(0, 183 * 2));
 
-    // The kept snapshot restores by its label, as any snapshot does.
     *run.now += 10000;
     const command::Reply back = command::restore_project(*later.session, kept_label, {}, false);
     REQUIRE_MESSAGE(back.ok, back.message);
@@ -3074,7 +2976,7 @@ TEST_CASE("restore_project refuses a dropped world before keeping anything") {
     HistorySession run("restore_project_dropped");
     REQUIRE(run.call("entity.create", R"({"id": "crate"})").ok);
     *run.now += 1000;
-    REQUIRE(run.call("scene.new").ok); // keeps the unsaved edits as a dropped world
+    REQUIRE(run.call("scene.new").ok);
     *run.now += 1000;
     run.session.reset();
     run.recorder.reset();
@@ -3083,8 +2985,6 @@ TEST_CASE("restore_project refuses a dropped world before keeping anything") {
     const std::size_t snapshots_before = snapshot_count(*later.recorder);
     const std::size_t restores_before =
         restore_entries(*later.recorder, history::Writer{"m1", "s3"});
-    // With paths too: the refusal says why, rather than the dry run's "restore it without
-    // paths", which would only lead to this refusal.
     const std::vector<std::vector<std::string>> path_lists = {{}, {"notes.txt"}};
     for (const std::vector<std::string>& paths : path_lists) {
         for (const bool dry_run : {true, false}) {
@@ -3181,7 +3081,6 @@ TEST_CASE("history.show gives a snapshot's files and its picture") {
     CHECK(image.value().width == 480);
     CHECK(image.value().height == 270);
 
-    // The snapshot is history.log's item for it, short IDs included.
     const command::Reply listed = run.call("history.log", R"({"snapshots": true, "limit": 200})");
     REQUIRE_MESSAGE(listed.ok, listed.message);
     const json::Value* logged = nullptr;
@@ -3193,7 +3092,6 @@ TEST_CASE("history.show gives a snapshot's files and its picture") {
     REQUIRE(logged != nullptr);
     CHECK(*item == *logged);
 
-    // Without frame: the files and no picture.
     const command::Reply plain = run.call("history.show", R"({"snapshot": "one"})");
     REQUIRE_MESSAGE(plain.ok, plain.message);
     CHECK(plain.value.find("png") == nullptr);
@@ -3203,7 +3101,6 @@ TEST_CASE("history.show gives a snapshot's files and its picture") {
 
 TEST_CASE("history.show lists at most 100 files and counts them all") {
     HistorySession run("show_snapshot_many");
-    // Over 256 files, so the snapshot keeps its list as an object of its own.
     for (int i = 0; i < 300; ++i) {
         REQUIRE(
             platform::write_file(run.root + "/f" + std::to_string(1000 + i) + ".txt", "x").ok());
@@ -3256,7 +3153,6 @@ TEST_CASE("history.show refuses a snapshot and an id together and frame with an 
     CHECK(typo.data.find("path")->as_string() == "/snapshot");
     CHECK(typo.message.find(R"(did you mean "one"?)") != std::string::npos);
 
-    // What applies only to a change is refused with a snapshot, unless it is its default.
     const command::Reply full = run.call("history.show", R"({"snapshot": "one", "full": true})");
     CHECK_FALSE(full.ok);
     CHECK(full.code == command::code::kInvalidArgument);
@@ -3268,7 +3164,6 @@ TEST_CASE("history.show refuses a snapshot and an id together and frame with an 
     CHECK(json::string_at(values.data, "path") == "/values");
     CHECK(run.call("history.show", R"({"snapshot": "one", "values": true, "full": false})").ok);
 
-    // A snapshot's ID given as id says how to ask for it.
     const command::Reply listed = run.call("history.log", R"({"snapshots": true})");
     REQUIRE(listed.ok);
     const std::string snapshot_id =
@@ -3278,7 +3173,6 @@ TEST_CASE("history.show refuses a snapshot and an id together and frame with an 
     CHECK_FALSE(as_id.ok);
     CHECK(as_id.message.find("that is a snapshot: pass it as snapshot") != std::string::npos);
 
-    // id with values and full still works as before.
     const command::Reply plain = run.session->call("history.show", json::Object{{"id", change}});
     CHECK(plain.ok);
     CHECK(plain.value.find("change") != nullptr);
@@ -3316,7 +3210,7 @@ TEST_CASE("history.show of a files-only snapshot and a dropped world has no pict
                      R"({"id": "crate", "components": {"Transform2D": {"position": [9, 9]}}})")
                 .ok);
     *run.now += 1000;
-    REQUIRE(run.call("scene.new").ok); // keeps the unsaved edits as a dropped world
+    REQUIRE(run.call("scene.new").ok);
 
     const command::Reply files_only =
         run.call("history.show", R"({"snapshot": "files only", "frame": true})");
@@ -3343,7 +3237,6 @@ TEST_CASE("restore_project names the snapshot it kept when the restore then fail
     run.session.reset();
     run.recorder.reset();
     std::filesystem::remove(run.root + "/sub/a.txt");
-    // Gives the folder its permissions back however the test ends.
     struct Writable {
         std::string path;
         ~Writable() {
@@ -3359,7 +3252,6 @@ TEST_CASE("restore_project names the snapshot it kept when the restore then fail
         OtherSession later(run, history::Writer{"m1", "s3"});
         const command::Reply failed = command::restore_project(*later.session, "one", {}, false);
         REQUIRE_FALSE(failed.ok);
-        // The restore's own code for the write it could not make.
         CHECK(failed.code == command::code::kPlatformFailure);
         const std::string kept = json::string_at(failed.data, "kept");
         REQUIRE_FALSE(kept.empty());

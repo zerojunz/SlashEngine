@@ -58,7 +58,6 @@ std::string extension_of(std::string_view path) {
         return {};
     }
     std::string extension = lowercase(path.substr(dot));
-    // A model recipe's extension is its whole suffix, as a .model.json file stays one.
     if (extension == ".json" && lowercase(path).ends_with(scene3d::kModelRecipeSuffix)) {
         extension = std::string(scene3d::kModelRecipeSuffix);
     } else if (extension == ".json" &&
@@ -68,7 +67,6 @@ std::string extension_of(std::string_view path) {
     return extension;
 }
 
-// The first texture a recipe's materials name, as "/materials/<name>/<field>", or "".
 std::string recipe_texture(const json::Value& recipe) {
     const json::Value* materials = recipe.find("materials");
     if (materials == nullptr || !materials->is_object()) {
@@ -91,20 +89,14 @@ std::string recipe_texture(const json::Value& recipe) {
     return {};
 }
 
-// Fills in a model's size, triangles, pivot, parts and points, and checks it passes the record's
-// checks.
 Result<void> describe_model(const scene3d::Model& model, Record& record);
 
-// Fills in a model recipe's summary, and checks it builds as written, its model parts read
-// through read by their library references.
 Result<void> describe_recipe(std::string_view data, Record& record,
                              const scene3d::ModelReader& read) {
     auto doc = json::parse(data);
     if (!doc) {
         return doc.error();
     }
-    // Project paths mean nothing in another project, so parts name library models and materials
-    // library materials.
     record.uses.clear();
     bool materials = false;
     for (const AssetRef& ref : asset_refs(doc.value(), scene3d::kModelRecipeSuffix)) {
@@ -153,7 +145,6 @@ Result<void> describe_recipe(std::string_view data, Record& record,
         return make_error(ErrorCode::InvalidArgument,
                           errors.front().path + ": " + errors.front().message);
     }
-    // Texture paths are a project's, so a recipe that names one couldn't be used elsewhere.
     if (const std::string texture = recipe_texture(doc.value()); !texture.empty()) {
         return make_error(ErrorCode::InvalidArgument,
                           texture + ": the library keeps recipes that name no texture files; "
@@ -166,8 +157,6 @@ Result<void> describe_recipe(std::string_view data, Record& record,
     return describe_model(model.value(), record);
 }
 
-// Fills in a material's textures (uses), the size of its first texture and how its albedo tiles,
-// and checks it reads as written, its textures library images read through read.
 Result<void> describe_material(std::string_view data, Record& record,
                                const scene3d::ModelReader& read) {
     auto doc = json::parse(data);
@@ -222,7 +211,6 @@ Result<void> describe_material(std::string_view data, Record& record,
     return {};
 }
 
-// Fills in a .glb model's summary, and checks it loads with nothing outside the file.
 Result<void> describe_glb(std::string_view data, std::string_view path, Record& record) {
     std::string outside;
     const auto reads_outside = [&] {
@@ -241,7 +229,6 @@ Result<void> describe_glb(std::string_view data, std::string_view path, Record& 
     if (!model) {
         return model.error();
     }
-    // Images are read when the model draws, so look for them here.
     for (const scene3d::ModelImage& image : model.value().images) {
         if (!image.path.empty()) {
             outside = image.path;
@@ -286,8 +273,6 @@ Result<void> describe_model(const scene3d::Model& model, Record& record) {
     return {};
 }
 
-// A name no other writer uses at the same time, for a file written whole then moved into place.
-// It starts with '.', so listings skip a file left half written.
 std::string temporary_name(const std::string& path) {
     static std::atomic<std::uint64_t> counter = 0;
     const std::size_t slash = path.find_last_of('/');
@@ -298,7 +283,7 @@ std::string temporary_name(const std::string& path) {
            std::to_string(stamp ^ thread) + "." + std::to_string(counter++) + ".tmp";
 }
 
-} // namespace
+}
 
 Result<void> write_whole(const std::string& path, std::string_view contents) {
     const std::size_t slash = path.find_last_of('/');
@@ -657,7 +642,6 @@ std::string asset_ref(const Record& record) {
 }
 
 std::string_view ref_id(std::string_view model) {
-    // A variant (recipe.hpp) is of the model the reference names.
     model = asset::file_of(model);
     if (!model.starts_with(kAssetRef)) {
         return {};
@@ -786,7 +770,6 @@ Result<Record> Library::put(std::string_view data, Record record) const {
                 changed = true;
             }
         }
-        // A sound added again as music, or a track again with its stems, learns what it lacked.
         if (record.type == "music" && kept.type != "music") {
             kept.type = record.type;
             kept.bpm = record.bpm;
@@ -896,7 +879,7 @@ Result<std::vector<Record>> Library::all() const {
         path += file;
         auto text = platform::read_file(path);
         if (!text) {
-            continue; // removed since the listing
+            continue;
         }
         auto document = json::parse(text.value());
         if (!document) {
@@ -960,4 +943,4 @@ std::string request_key(std::string_view generator, std::string_view model,
     return sha256_hex(json::write(keyed, json::Style::Compact));
 }
 
-} // namespace slash::library
+}

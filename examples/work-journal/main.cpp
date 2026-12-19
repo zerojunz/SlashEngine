@@ -1,11 +1,3 @@
-// Work journal: every session that serves an agent writes what its commands did to
-// .slash/work/<session>.jsonl, so a person, or another agent, can see what any agent is doing and
-// has done, whichever vendor's agent it is.
-//
-// An agent's session (Claude Code, say) builds a small scene: it creates a floor and a crate,
-// looks around, moves the crate, misspells an entity, runs the storyboard check and saves. Then a
-// reviewer's session reads that journal back with work.feed, in plain lines and as JSON, and sums
-// it up with work.digest. Both journals run on a fixed clock so the output repeats.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -27,7 +19,6 @@ namespace command = slash::command;
 namespace json = slash::json;
 namespace work = slash::command::work;
 
-// 2026-11-22T13:05:00Z, then a second on each time it is read.
 work::Clock clock_from(std::int64_t start) {
     auto time = std::make_shared<std::int64_t>(start);
     return [time] {
@@ -58,7 +49,6 @@ struct Agent {
     }
 };
 
-// Calls a command in a session and prints it.
 command::Reply call(command::Session& session, std::string_view name,
                     std::string_view params = "{}") {
     const command::Reply reply = session.call(name, json::parse(params).value());
@@ -71,10 +61,10 @@ void print(const json::Value& value) {
     std::printf("%s\n", json::write(value, json::Style::Compact).c_str());
 }
 
-} // namespace
+}
 
 int main() {
-    constexpr std::int64_t kStart = 1795352700000; // 2026-11-22T13:05:00Z
+    constexpr std::int64_t kStart = 1795352700000;
     {
         std::printf("-- the agent's session\n");
         Agent agent("20261122-130500-a1b2", "slash-mcp", kStart);
@@ -90,7 +80,7 @@ int main() {
         call(*agent.session, "entity.get", R"({"id": "crat"})");
         call(*agent.session, "storyboard.check");
         call(*agent.session, "scene.save", R"({"path": "main.scene.json"})");
-    } // the session ends; its journal's last line says so
+    }
 
     std::printf("-- a reviewer's session\n");
     Agent reviewer("20261122-131000-c3d4", "slash-cli rpc", kStart + 600000);
@@ -103,7 +93,6 @@ int main() {
     }
     command::Reply first = call(*reviewer.session, "work.feed",
                                 R"({"session": "20261122-130500-a1b2", "after": 1, "limit": 2})");
-    // Each line's "ms" is how long the command took on this machine, so it is left out here.
     for (json::Value& line : first.value["lines"].as_array()) {
         line.as_object().erase("ms");
     }

@@ -39,7 +39,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// A world as sessions make one: drawing, 3D physics and the events it emits.
 struct Scene {
     asset::Assets assets{asset::FileSource{
         .read = [](std::string_view /*path*/) -> slash::Result<std::string> {
@@ -95,7 +94,6 @@ constexpr std::string_view kWall = R"({
     "Surface3D": {"albedo_color": [0.8, 0.4, 0.3, 1]},
     "Destructible3D": {"pieces": 6, "damage_threshold": 10, "mass": 20}})";
 
-// A ball of 4 kg flying at the wall at speed meters per second.
 std::string ball(float speed) {
     return R"({"Transform3D": {"position": [0, 1, 1.5]},
         "RigidBody3D": {"mass": 4, "gravity_scale": 0, "linear_velocity": [0, 0, -)" +
@@ -103,7 +101,7 @@ std::string ball(float speed) {
         "Collider3D": {"shape": "sphere", "radius": 0.3}})";
 }
 
-} // namespace
+}
 
 TEST_CASE("destruction: a mesh breaks into Voronoi cells that share its volume and repeat") {
     scene3d::CsgTree box;
@@ -118,7 +116,6 @@ TEST_CASE("destruction: a mesh breaks into Voronoi cells that share its volume a
         CHECK(piece.volume > 0.0);
         CHECK(piece.hull.size() >= 4);
         CHECK(!piece.mesh.surfaces.empty());
-        // Every piece lies in the box.
         CHECK(piece.mesh.min.x >= -1.0001F);
         CHECK(piece.mesh.max.x <= 1.0001F);
         CHECK(piece.mesh.min.z >= -0.1501F);
@@ -127,7 +124,6 @@ TEST_CASE("destruction: a mesh breaks into Voronoi cells that share its volume a
     }
     CHECK(volume == doctest::Approx(2.0 * 2.0 * 0.3).epsilon(1.0e-4));
 
-    // The same seed cuts the same pieces; another seed, others.
     const auto again = scene3d::fracture(box, 6, 0);
     REQUIRE(again->pieces.size() == fracture->pieces.size());
     for (std::size_t i = 0; i < again->pieces.size(); ++i) {
@@ -136,7 +132,6 @@ TEST_CASE("destruction: a mesh breaks into Voronoi cells that share its volume a
     const auto other = scene3d::fracture(box, 6, 7);
     CHECK(other->pieces.front().hull != fracture->pieces.front().hull);
 
-    // A flat mesh has no inside.
     scene3d::CsgTree plane;
     plane.shape = world::SolidMesh3D{};
     plane.primitive = world::PlaneGeometry{};
@@ -150,7 +145,6 @@ TEST_CASE("destruction: an impact past the damage threshold breaks a body into p
     Scene scene;
     scene.create("wall", kWall);
     scene.create("ball", ball(10.0F));
-    // 4 kg against a static wall at 10 m/s is 40 kg m/s, past the threshold of 10.
     scene.step(12);
     const bool wall_gone = scene.world.find("wall") == entt::null;
     REQUIRE(wall_gone);
@@ -166,7 +160,6 @@ TEST_CASE("destruction: an impact past the damage threshold breaks a body into p
         }
     }
     CHECK(broken == 1);
-    // The pieces share the wall's 20 kg by volume and keep its look and layers.
     float mass = 0.0F;
     for (const std::string& id : pieces) {
         const entt::entity piece = scene.world.find(id);
@@ -177,7 +170,6 @@ TEST_CASE("destruction: an impact past the damage threshold breaks a body into p
         CHECK(ecs.get<world::FracturePiece3D>(piece).pieces == 6);
     }
     CHECK(mass == doctest::Approx(20.0F).epsilon(1.0e-4));
-    // The ball goes on into the pieces rather than bouncing off the wall, and pushes them back.
     scene.step(30);
     CHECK(scene.world.ecs().get<world::Transform3D>(scene.world.find("ball")).position.z < 1.0F);
     float pushed = 0.0F;
@@ -186,7 +178,6 @@ TEST_CASE("destruction: an impact past the damage threshold breaks a body into p
     }
     CHECK(pushed < 0.0F);
 
-    // A gentler ball bounces off a wall that holds.
     Scene gentle;
     gentle.create("wall", kWall);
     gentle.create("ball", ball(2.0F));
@@ -214,7 +205,6 @@ TEST_CASE("destruction: break_body pushes pieces away and keeps a rigid body's m
     for (const entt::entity piece : pieces) {
         const auto& body = scene.world.ecs().get<world::RigidBody3D>(piece);
         CHECK(body.gravity_scale == 0.0F);
-        // Each moves as the crate did, plus 2 m/s away from its middle.
         const Vec3 away = body.linear_velocity - Vec3{3.0F, 0.0F, 0.0F};
         CHECK(std::sqrt((away.x * away.x) + (away.y * away.y) + (away.z * away.z)) ==
               doctest::Approx(2.0F).epsilon(1.0e-4));
@@ -225,7 +215,6 @@ TEST_CASE("destruction: break_body pushes pieces away and keeps a rigid body's m
     scene.step(2);
     CHECK(scene.pieces().empty());
 
-    // What can't break says why, and changes nothing.
     const entt::entity rock = scene.create("rock", R"({"Transform3D": {}, "StaticBody3D": {},
         "Collider3D": {"shape": "box"}, "BoxGeometry": {}, "Model3D": {}})");
     auto refused = physics3d::break_body(scene.world, rock);
@@ -244,7 +233,6 @@ TEST_CASE("destruction: break_body pushes pieces away and keeps a rigid body's m
     CHECK(refused.error().message.find("can't break: its PlaneGeometry is flat") == 0);
     CHECK(scene.world.valid(sheet));
 
-    // scene validate reports both, through check_meshes.
     const std::vector<scene3d::Problem> problems = scene3d::check_destructibles(scene.world);
     REQUIRE(problems.size() == 2);
     CHECK(problems[0].entity == ghost);
@@ -267,9 +255,7 @@ TEST_CASE("destruction: each piece draws its own part of the mesh") {
     REQUIRE(broken.ok());
     REQUIRE(renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {}).has_value());
     CHECK(renderer.problems().empty());
-    // A mesh per piece, the cut faces in the same material as the outside.
     CHECK(renderer.meshes() == broken.value().size());
-    // A piece that doesn't exist is a problem at its index.
     scene.world.ecs().get<world::FracturePiece3D>(broken.value().front()).index = 40;
     REQUIRE(renderer.prepare(scene.world, 64.0F, 64.0F, 1.0, {}).has_value());
     REQUIRE(renderer.problems().size() == 1);

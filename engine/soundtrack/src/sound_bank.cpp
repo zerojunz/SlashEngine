@@ -12,30 +12,20 @@
 #include <utility>
 #include <vector>
 
-// The built-in sound bank: waveforms and drums synthesized with arithmetic and slash::cos_sin
-// only, laid out as a SoundFont 2 file (the RIFF "sfbk" form of the SoundFont 2.01 specification)
-// that TinySoundFont plays like any other.
 namespace slash::soundtrack {
 namespace {
 
 constexpr double kTwoPi = 6.283185307179586;
 
-// Melodic voices loop one cycle of kCycle samples, played at C3 (130.81 Hz) at kCycleRate.
 constexpr int kCycle = 256;
 constexpr int kCycleRoot = 48;
 constexpr std::uint32_t kCycleRate = 33488;
 constexpr std::uint32_t kDrumRate = 32000;
-// After a loop, a copy of its first samples, which interpolation reads past the loop's end.
 constexpr int kGuard = 8;
-// Zero samples after each sample, as SoundFont 2 requires.
 constexpr int kPadding = 46;
-// Samples peak 12 dB below full scale, drums 8 dB, so chords and several tracks together stay
-// clear of it. (In the samples rather than as initialAttenuation, which players scale
-// differently.)
 constexpr double kVoiceLevel = 0.25;
 constexpr double kDrumLevel = 0.4;
 
-// SoundFont 2 generators.
 enum Gen : std::uint8_t {
     kVibLfoToPitch = 6,
     kFilterFc = 8,
@@ -59,7 +49,6 @@ struct Generator {
     std::uint16_t amount;
 };
 
-// A generator's signed amount, stored as SoundFont 2 stores it.
 std::uint16_t amount(int value) {
     return static_cast<std::uint16_t>(static_cast<std::int16_t>(value));
 }
@@ -68,18 +57,14 @@ std::uint16_t key_range(int low, int high) {
     return static_cast<std::uint16_t>(low | (high << 8));
 }
 
-// Seconds as timecents, 1200 * log2(seconds).
 int timecents(double seconds) {
     return static_cast<int>(std::lround(1200.0 * std::log2(seconds)));
 }
 
-// e^-x for the small x of a decay from one sample to the next, by its series, so decays are the
-// same on every platform.
 double exp_neg(double x) {
     return 1.0 - x + (x * x / 2.0) - (x * x * x / 6.0) + (x * x * x * x / 24.0);
 }
 
-// The factor a level falls by each sample to fall to 1/e over the given seconds.
 double decay_factor(double seconds, double rate) {
     return exp_neg(1.0 / (seconds * rate));
 }
@@ -90,7 +75,6 @@ double sine(double phase) {
     return static_cast<double>(cos_sin(static_cast<float>(wrapped)).y);
 }
 
-// Samples scaled to peak at the given level, as 16-bit integers.
 std::vector<std::int16_t> to_pcm(std::span<const double> values, double level = kVoiceLevel) {
     double peak = 0.0;
     for (const double value : values) {
@@ -105,7 +89,6 @@ std::vector<std::int16_t> to_pcm(std::span<const double> values, double level = 
     return out;
 }
 
-// White noise from a xorshift generator, the same sequence everywhere.
 class Noise {
 public:
     double next() {
@@ -132,7 +115,6 @@ enum class Wave : std::uint8_t {
     Noise
 };
 
-// The amplitude of a wave's nth harmonic.
 double harmonic(Wave wave, int n) {
     const double odd = n % 2 == 1 ? 1.0 : 0.0;
     const double sign = ((n - 1) / 2) % 2 == 0 ? 1.0 : -1.0;
@@ -175,7 +157,6 @@ double harmonic(Wave wave, int n) {
     return 0.0;
 }
 
-// One cycle of a wave with its harmonics up to the given one, then the guard samples.
 std::vector<std::int16_t> cycle(Wave wave, int harmonics) {
     std::vector<double> values(kCycle);
     for (int i = 0; i < kCycle; ++i) {
@@ -208,7 +189,6 @@ std::vector<std::int16_t> looped_noise() {
     return out;
 }
 
-// The drums, each a short sound made from swept sines, noise and decays.
 enum class Drum : std::uint8_t {
     Kick,
     Snare,
@@ -224,7 +204,6 @@ enum class Drum : std::uint8_t {
     Whistle
 };
 
-// High-passes noise by taking differences, once per pass.
 class Bright {
 public:
     explicit Bright(int passes) : passes_(passes) {}
@@ -308,7 +287,7 @@ std::vector<std::int16_t> drum(Drum kind) {
     case Drum::Hat:
     case Drum::Crash:
     case Drum::Shaker: {
-        double seconds = 0.3; // a shaker's
+        double seconds = 0.3;
         double decay = 0.05;
         if (kind == Drum::Hat) {
             seconds = 0.9;
@@ -353,7 +332,6 @@ std::vector<std::int16_t> drum(Drum kind) {
     case Drum::Ride:
     case Drum::Metal:
     case Drum::Cowbell: {
-        // Partials that aren't harmonics of one another, as a struck plate's or bell's are.
         constexpr std::array<double, 4> kRide = {3127.0, 4421.0, 5683.0, 7193.0};
         constexpr std::array<double, 4> kMetal = {4180.0, 5650.0, 7020.0, 9100.0};
         constexpr std::array<double, 4> kCowbell = {560.0, 845.0, 1680.0, 2535.0};
@@ -420,15 +398,14 @@ std::vector<std::int16_t> drum(Drum kind) {
     return to_pcm(values, kDrumLevel);
 }
 
-// How one instrument sounds: its wave and its volume envelope, filter and vibrato.
 struct Voice {
     Wave wave = Wave::Saw;
     double attack = 0.005;
-    double decay = 0.0; // seconds to fall to sustain_cb; 0 holds full level
-    int sustain_cb = 0; // what the decay falls to, in centibels down; 960 is silence
+    double decay = 0.0;
+    int sustain_cb = 0;
     double release = 0.2;
-    int keynum_decay = 0;     // timecents shorter the decay is for each key higher
-    int filter_cents = 13500; // low-pass cutoff in absolute cents; 13500 is none
+    int keynum_decay = 0;
+    int filter_cents = 13500;
     int vibrato_cents = 0;
 };
 
@@ -450,8 +427,6 @@ Voice held(Wave wave, double attack, double release, int filter = 13500, int vib
             .vibrato_cents = vibrato};
 }
 
-// General MIDI's instruments, by family of eight, with the members that sound unlike their
-// family's first.
 Voice voice(int program) {
     switch (program) {
     case 4:
@@ -547,21 +522,21 @@ Voice voice(int program) {
         break;
     }
     switch (program / 8) {
-    case 0: // piano
+    case 0:
         return plucked(Wave::Pluck, 4.0, 0.35, 11500, 50);
-    case 1: // chromatic percussion
+    case 1:
         return plucked(Wave::Bell, 1.5, 0.4, 13500, 60);
-    case 2: // organ
+    case 2:
         return held(Wave::Organ, 0.008, 0.08);
-    case 3: // guitar
+    case 3:
         return plucked(Wave::Pluck, 2.0, 0.2, 10500, 40);
-    case 4: // bass
+    case 4:
         return plucked(Wave::Pluck, 2.5, 0.12, 10200, 20);
-    case 5: // strings
+    case 5:
         return held(Wave::Saw, 0.12, 0.3, 11300, 12);
-    case 6: // ensemble
+    case 6:
         return held(Wave::Saw, 0.18, 0.45, 11000, 8);
-    case 7: // brass
+    case 7:
         return {.wave = Wave::Saw,
                 .attack = 0.04,
                 .decay = 0.4,
@@ -569,27 +544,25 @@ Voice voice(int program) {
                 .release = 0.12,
                 .filter_cents = 10800,
                 .vibrato_cents = 6};
-    case 8: // reed
+    case 8:
         return held(Wave::Reed, 0.03, 0.1, 11000, 10);
-    case 9: // pipe
+    case 9:
         return held(Wave::Triangle, 0.05, 0.12, 13500, 14);
-    case 10: // synth lead
+    case 10:
         return held(Wave::Saw, 0.005, 0.1, 12000);
-    case 11: // synth pad
+    case 11:
         return held(Wave::Saw, 0.5, 1.2, 10500, 6);
-    case 12: // synth effects
+    case 12:
         return held(Wave::Triangle, 0.3, 1.5);
-    case 13: // ethnic
+    case 13:
         return plucked(Wave::Pluck, 1.5, 0.2, 11500, 40);
-    case 14: // percussive
+    case 14:
         return plucked(Wave::Bell, 0.5, 0.2, 13500, 40);
-    default: // sound effects
+    default:
         return held(Wave::Noise, 0.05, 0.4, 12000);
     }
 }
 
-// A drum key: which drum, how many semitones above its own pitch it plays, how fast it dies
-// away (0 for as long as the sound lasts) and which drums cut each other off.
 struct DrumKey {
     Drum drum = Drum::Kick;
     int tune = 0;
@@ -597,61 +570,58 @@ struct DrumKey {
     int exclusive = 0;
 };
 
-// General MIDI's drums, from key 35 (acoustic_kick) to 81 (open_triangle).
 constexpr std::array<DrumKey, 47> kDrumKeys = {{
-    {Drum::Kick, -2},          // acoustic_kick
-    {Drum::Kick},              // kick
-    {Drum::Click},             // side_stick
-    {Drum::Snare},             // snare
-    {Drum::Clap},              // clap
-    {Drum::Snare, 2},          // electric_snare
-    {Drum::Tom, -4},           // low_floor_tom
-    {Drum::Hat, 0, 0.06, 1},   // closed_hat
-    {Drum::Tom, -2},           // high_floor_tom
-    {Drum::Hat, -1, 0.08, 1},  // pedal_hat
-    {Drum::Tom},               // low_tom
-    {Drum::Hat, 0, 0.0, 1},    // open_hat
-    {Drum::Tom, 2},            // low_mid_tom
-    {Drum::Tom, 3},            // high_mid_tom
-    {Drum::Crash},             // crash
-    {Drum::Tom, 5},            // high_tom
-    {Drum::Ride},              // ride
-    {Drum::Crash, -3},         // china
-    {Drum::Ride, 7},           // ride_bell
-    {Drum::Shaker, 5, 0.25},   // tambourine
-    {Drum::Crash, 4, 0.8},     // splash
-    {Drum::Cowbell},           // cowbell
-    {Drum::Crash, 1},          // crash_2
-    {Drum::Shaker, -5},        // vibraslap
-    {Drum::Ride, -1},          // ride_2
-    {Drum::Tom, 17},           // high_bongo
-    {Drum::Tom, 12},           // low_bongo
-    {Drum::Tom, 10, 0.1},      // mute_high_conga
-    {Drum::Tom, 10},           // open_high_conga
-    {Drum::Tom, 7},            // low_conga
-    {Drum::Tom, 15},           // high_timbale
-    {Drum::Tom, 12},           // low_timbale
-    {Drum::Cowbell, 5},        // high_agogo
-    {Drum::Cowbell, 1},        // low_agogo
-    {Drum::Shaker},            // cabasa
-    {Drum::Shaker, 3, 0.06},   // maracas
-    {Drum::Whistle, 0, 0.15},  // short_whistle
-    {Drum::Whistle},           // long_whistle
-    {Drum::Shaker, -7, 0.1},   // short_guiro
-    {Drum::Shaker, -7},        // long_guiro
-    {Drum::Click, 7},          // claves
-    {Drum::Click, 3},          // high_wood_block
-    {Drum::Click, -2},         // low_wood_block
-    {Drum::Tom, 24, 0.1},      // mute_cuica
-    {Drum::Tom, 22},           // open_cuica
-    {Drum::Metal, 0, 0.12, 2}, // mute_triangle
-    {Drum::Metal, 0, 0.0, 2},  // open_triangle
+    {Drum::Kick, -2},
+    {Drum::Kick},
+    {Drum::Click},
+    {Drum::Snare},
+    {Drum::Clap},
+    {Drum::Snare, 2},
+    {Drum::Tom, -4},
+    {Drum::Hat, 0, 0.06, 1},
+    {Drum::Tom, -2},
+    {Drum::Hat, -1, 0.08, 1},
+    {Drum::Tom},
+    {Drum::Hat, 0, 0.0, 1},
+    {Drum::Tom, 2},
+    {Drum::Tom, 3},
+    {Drum::Crash},
+    {Drum::Tom, 5},
+    {Drum::Ride},
+    {Drum::Crash, -3},
+    {Drum::Ride, 7},
+    {Drum::Shaker, 5, 0.25},
+    {Drum::Crash, 4, 0.8},
+    {Drum::Cowbell},
+    {Drum::Crash, 1},
+    {Drum::Shaker, -5},
+    {Drum::Ride, -1},
+    {Drum::Tom, 17},
+    {Drum::Tom, 12},
+    {Drum::Tom, 10, 0.1},
+    {Drum::Tom, 10},
+    {Drum::Tom, 7},
+    {Drum::Tom, 15},
+    {Drum::Tom, 12},
+    {Drum::Cowbell, 5},
+    {Drum::Cowbell, 1},
+    {Drum::Shaker},
+    {Drum::Shaker, 3, 0.06},
+    {Drum::Whistle, 0, 0.15},
+    {Drum::Whistle},
+    {Drum::Shaker, -7, 0.1},
+    {Drum::Shaker, -7},
+    {Drum::Click, 7},
+    {Drum::Click, 3},
+    {Drum::Click, -2},
+    {Drum::Tom, 24, 0.1},
+    {Drum::Tom, 22},
+    {Drum::Metal, 0, 0.12, 2},
+    {Drum::Metal, 0, 0.0, 2},
 }};
 
-// The key a drum sample's header says plays it at its own pitch; each drum key overrides it.
 constexpr int kDrumRoot = 60;
 
-// Writes the chunks of a SoundFont 2 file.
 class Writer {
 public:
     void u8(std::uint8_t value) { out_.push_back(static_cast<char>(value)); }
@@ -663,7 +633,6 @@ public:
         u16(static_cast<std::uint16_t>(value & 0xFFFFU));
         u16(static_cast<std::uint16_t>(value >> 16U));
     }
-    // A name in a fixed field of 20 bytes, zero-filled.
     void name(std::string_view text) {
         for (std::size_t i = 0; i < 20; ++i) {
             u8(i < text.size() && i < 19 ? static_cast<std::uint8_t>(text[i]) : 0);
@@ -702,14 +671,13 @@ struct SampleHeader {
 
 struct Named {
     std::string name;
-    std::uint16_t bag; // its first zone
+    std::uint16_t bag;
     std::uint16_t program = 0;
     std::uint16_t bank = 0;
 };
 
 class Bank {
 public:
-    // Adds a sample, looped from its start over loop samples if loop is above 0.
     std::uint16_t add_sample(std::string name, std::span<const std::int16_t> data,
                              std::uint32_t rate, int root, int loop) {
         const auto start = static_cast<std::uint32_t>(samples_.size());
@@ -784,7 +752,6 @@ public:
     }
 
 private:
-    // Preset headers (38 bytes each) or instrument headers (22), with the terminal record.
     [[nodiscard]] static std::string headers(std::span<const Named> named, bool presets,
                                              std::size_t bags) {
         Writer out;
@@ -815,7 +782,6 @@ private:
         return out.take();
     }
 
-    // Preset zones, one generator each.
     [[nodiscard]] static std::string bags(std::size_t count, std::size_t gens) {
         Writer out;
         for (std::size_t i = 0; i <= count; ++i) {
@@ -858,9 +824,9 @@ private:
             out.u32(header.loop_end);
             out.u32(header.rate);
             out.u8(header.root);
-            out.u8(0);  // pitch correction
-            out.u16(0); // linked sample
-            out.u16(1); // mono
+            out.u8(0);
+            out.u16(0);
+            out.u16(1);
         }
         out.name("EOS");
         for (int i = 0; i < 26; ++i) {
@@ -891,8 +857,6 @@ constexpr std::string_view drum_sample_name(Drum drum) {
     return kNames.at(static_cast<std::size_t>(drum));
 }
 
-// A wave's samples by key range: rich harmonics for low notes, fewer up high, so no harmonic
-// passes half the output rate.
 struct Tier {
     int low;
     int high;
@@ -902,7 +866,6 @@ constexpr std::array<Tier, 3> kTiers = {{{0, 59, 32}, {60, 83, 12}, {84, 127, 4}
 
 std::string build() {
     Bank bank;
-    // Each wave's samples, one per tier, or one for a sine or noise.
     std::array<std::array<std::uint16_t, 3>, 10> waves{};
     for (int w = 0; w < 10; ++w) {
         const auto wave = static_cast<Wave>(w);
@@ -945,7 +908,6 @@ std::string build() {
                 gens.push_back({kFilterFc, amount(v.filter_cents)});
             }
             if (v.vibrato_cents != 0) {
-                // 5.5 Hz, after 0.3 seconds.
                 gens.push_back({kVibLfoToPitch, amount(v.vibrato_cents)});
                 gens.push_back({kFreqVibLfo, amount(-686)});
                 gens.push_back({kDelayVibLfo, amount(timecents(0.3))});
@@ -970,10 +932,7 @@ std::string build() {
         const int note = kFirstDrum + static_cast<int>(k);
         std::vector<Generator> gens = {
             {kKeyRange, key_range(note, note)},
-            // At least 2 ms: TinySoundFont plays shorter attacks as none, so a drum on the
-            // first beat of a loop would click where it joins.
             {kAttackVolEnv, amount(timecents(0.002))},
-            // Drums ring out when their notes end, as General MIDI's do.
             {kReleaseVolEnv, amount(timecents(2.0))},
         };
         if (key.decay > 0.0) {
@@ -992,11 +951,11 @@ std::string build() {
     return bank.bytes();
 }
 
-} // namespace
+}
 
 const std::string& builtin_sound_bank() {
     static const std::string bank = build();
     return bank;
 }
 
-} // namespace slash::soundtrack
+}

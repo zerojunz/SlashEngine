@@ -10,7 +10,6 @@ namespace {
 constexpr std::size_t kHeaderSize = 32;
 constexpr std::size_t kFrameHeaderSize = 12;
 
-// AV1's OBU types (section 6.2.2) and frame types (6.8.2).
 constexpr int kObuSequenceHeader = 1;
 constexpr int kObuFrameHeader = 3;
 constexpr int kObuFrame = 6;
@@ -47,7 +46,6 @@ void put_u64(std::vector<std::uint8_t>& out, std::uint64_t value) {
     put_u32(out, static_cast<std::uint32_t>(value >> 32U));
 }
 
-// leb128() (4.10.5): a size, or nothing if it runs past the end or past 8 bytes.
 std::optional<std::uint64_t> read_leb128(std::span<const std::uint8_t> bytes, std::size_t& at) {
     std::uint64_t value = 0;
     for (int i = 0; i < 8; ++i) {
@@ -63,7 +61,7 @@ std::optional<std::uint64_t> read_leb128(std::span<const std::uint8_t> bytes, st
     return std::nullopt;
 }
 
-} // namespace
+}
 
 double VideoFile::frame_time(std::size_t index) const {
     if (frames.empty() || rate == 0) {
@@ -121,13 +119,11 @@ bool is_key_frame(std::span<const std::uint8_t> temporal_unit) {
             return false;
         }
         if (type == kObuSequenceHeader && size > 0) {
-            // seq_profile (3 bits), still_picture (1), reduced_still_picture_header (1).
             reduced_still_picture_header = (temporal_unit[at] & 0x08U) != 0;
         } else if ((type == kObuFrameHeader || type == kObuFrame) && size > 0) {
             if (reduced_still_picture_header) {
                 return true;
             }
-            // show_existing_frame (1 bit), then frame_type (2 bits).
             const std::uint8_t first = temporal_unit[at];
             const bool show_existing = (first & 0x80U) != 0;
             return !show_existing && ((first >> 5U) & 0x3U) == kKeyFrame;
@@ -210,4 +206,4 @@ std::vector<std::uint8_t> write_ivf(std::uint32_t width, std::uint32_t height, s
     return out;
 }
 
-} // namespace slash::video
+}

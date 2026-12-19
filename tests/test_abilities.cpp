@@ -87,7 +87,6 @@ struct MemoryFiles {
     }
 };
 
-// A world with the abilities system, a mage at the origin and a goblin 5 meters away.
 struct Scene {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -139,7 +138,6 @@ struct Scene {
         return outcome.value();
     }
 
-    // The ability events since the last call, as "kind id detail".
     std::vector<std::string> said() {
         std::vector<std::string> out;
         for (const world::Event& event : events) {
@@ -175,14 +173,13 @@ std::vector<std::string> messages(std::string_view text) {
     return out;
 }
 
-} // namespace
+}
 
 TEST_CASE("an ability costs, cools down and applies effects that change attributes") {
     Scene scene;
     CHECK(scene.value(scene.mage, "health") == 100.0F);
     CHECK(scene.value(scene.goblin, "health") == 30.0F);
 
-    // The bolt takes 5 plus the mage's power; the burn takes 4 at once and every second.
     npc::AbilityOutcome outcome = scene.use(scene.mage, "firebolt", scene.goblin);
     CHECK(outcome.done);
     CHECK(outcome.applied == Lines{"bolt", "burn"});
@@ -203,7 +200,6 @@ TEST_CASE("an ability costs, cools down and applies effects that change attribut
     CHECK(scene.value(scene.goblin, "health") == 3.0F);
     CHECK(scene.of(scene.mage).cooldowns.empty());
 
-    // Again: the bolt empties its health (dead), and the burn stacks.
     outcome = scene.use(scene.mage, "firebolt", scene.goblin);
     CHECK(outcome.done);
     CHECK(scene.value(scene.goblin, "health") == 0.0F);
@@ -219,7 +215,6 @@ TEST_CASE("an ability costs, cools down and applies effects that change attribut
     scene.world.step(kTick);
     outcome = scene.use(scene.mage, "firebolt", scene.goblin);
     CHECK(outcome.reason == "the target's tag \"dead\" blocks it");
-    // Burn runs out after its 3 seconds.
     scene.run(1.0);
     CHECK(scene.of(scene.goblin).effects.empty());
     CHECK(scene.said() == Lines{"effect_removed goblin burn (expired)"});
@@ -232,7 +227,6 @@ TEST_CASE("an ability costs, cools down and applies effects that change attribut
 
 TEST_CASE("effects last, tick, stack, grant tags, and are blocked and removed by tags") {
     Scene scene;
-    // A periodic effect ticks as it applies and each period, three times in three seconds.
     CHECK(scene.apply(scene.mage, "burn").done);
     CHECK(scene.value(scene.mage, "health") == 96.0F);
     scene.run(1.0);
@@ -244,7 +238,6 @@ TEST_CASE("effects last, tick, stack, grant tags, and are blocked and removed by
     CHECK(scene.of(scene.mage).effects.empty());
     CHECK_FALSE(npc::has_tag(scene.of(scene.mage).owned, "status"));
 
-    // One with a duration changes the value while it works and leaves the base.
     npc::AbilityOutcome outcome = scene.use(scene.mage, "sprint");
     CHECK(outcome.done);
     CHECK(scene.value(scene.mage, "speed") == 7.5F);
@@ -252,7 +245,6 @@ TEST_CASE("effects last, tick, stack, grant tags, and are blocked and removed by
     scene.run(2.0);
     CHECK(scene.value(scene.mage, "speed") == 5.0F);
 
-    // An infinite one raises a max; an instant heal stops there.
     CHECK(scene.apply(scene.mage, "fortify").done);
     CHECK(scene.value(scene.mage, "max_health") == 150.0F);
     CHECK(scene.apply(scene.mage, "heal").done);
@@ -261,7 +253,6 @@ TEST_CASE("effects last, tick, stack, grant tags, and are blocked and removed by
     CHECK(scene.value(scene.mage, "health") == 100.0F);
     CHECK(npc::attribute_share(scene.world, scene.mage, "health") == 1.0F);
 
-    // Tags block abilities and effects; an effect that removes tags cleanses them.
     CHECK(scene.apply(scene.mage, "stun").done);
     outcome = scene.use(scene.mage, "firebolt", scene.goblin);
     CHECK(outcome.reason == "blocked by its tag \"status.stunned\"");
@@ -274,7 +265,6 @@ TEST_CASE("effects last, tick, stack, grant tags, and are blocked and removed by
     CHECK(outcome.applied == Lines{"bolt"});
     CHECK(scene.apply(scene.goblin, "burn").reason == "the target's tag \"immune.fire\" blocks it");
 
-    // Range.
     scene.world.ecs().get<world::Transform3D>(scene.goblin).position = {0.0F, 0.0F, -15.0F};
     scene.of(scene.mage).cooldowns.erase("firebolt");
     outcome = scene.use(scene.mage, "firebolt", scene.goblin);

@@ -23,9 +23,6 @@
 #include <utility>
 #include <vector>
 
-// Option buttons, menu buttons and popup menus in a viewport that embeds its popups. The sizes
-// expected here follow the default theme.
-
 namespace asset = slash::asset;
 namespace command = slash::command;
 namespace input = slash::input;
@@ -73,7 +70,6 @@ std::string compact(const json::Value& value) {
     return json::write(value, json::Style::Compact);
 }
 
-// A number as JSON writes it, whole numbers without ".0".
 std::string number(double value) {
     if (value == std::floor(value) && std::abs(value) < 1e15) {
         return std::to_string(static_cast<std::int64_t>(value));
@@ -107,13 +103,11 @@ std::string key(std::string_view name, bool pressed) {
     return R"({"type": "key", "key": ")" + std::string(name) +
            "\", \"pressed\": " + (pressed ? "true" : "false") + "}";
 }
-// A key typed: its press with the character it makes.
 std::string typed(std::string_view name, char unicode) {
     return R"({"type": "key", "key": ")" + std::string(name) +
            R"(", "pressed": true, "unicode": ")" + std::string(1, unicode) + "\"}";
 }
 
-// A world with the built-in components, ui and input, in a 400 x 300 viewport.
 struct Gui {
     MemoryFiles files;
     asset::Assets assets{files.source()};
@@ -147,7 +141,6 @@ struct Gui {
         input::push(world, std::move(parsed).value());
     }
 
-    // Queues events, steps one tick and returns that tick's UI events.
     std::string send(std::initializer_list<std::string_view> events) {
         for (const std::string_view event : events) {
             push(event);
@@ -155,23 +148,19 @@ struct Gui {
         return step();
     }
     std::string send(std::string_view event) { return send({event}); }
-    // A key pressed and let go within one tick.
     std::string tap(std::string_view name) { return send({key(name, true), key(name, false)}); }
-    // A click pressed and let go within one tick.
     std::string tap(int x, int y) { return send({click(x, y, true), click(x, y, false)}); }
 
     std::string step() {
         world.step(kTick);
         return events();
     }
-    // Steps until the time a held click picks an item has gone.
     void wait() {
         for (int i = 0; i < 30; ++i) {
             world.step(kTick);
         }
     }
 
-    // This tick's UI events, with an item's index and ID and a toggle's state.
     [[nodiscard]] std::string events() const {
         std::string out;
         for (const ui::UiEvent& event : ui::events(world)) {
@@ -195,7 +184,6 @@ struct Gui {
     text::Fonts& fonts() { return *ui::fonts(world); }
     ui::Layout layout() { return ui::layout(world, fonts(), ui::settings(world).viewport); }
 
-    // The open popups, the last on top, by ID.
     [[nodiscard]] std::string open() const {
         std::string out;
         for (const entt::entity entity : ui::open_popups(world)) {
@@ -204,18 +192,15 @@ struct Gui {
         return out;
     }
 
-    // The top popup as laid out.
     ui::PopupView popup() {
         ui::Layout placed = layout();
         REQUIRE_FALSE(placed.popups.empty());
         return placed.popups.back();
     }
-    // The top popup's rect as [x, y, w, h].
     std::string popup_rect() {
         const ui::PopupView view = popup();
         return numbers({view.position.x, view.position.y, view.size.x, view.size.y});
     }
-    // An item's middle in the viewport, in whole pixels.
     std::pair<int, int> item_point(int index) {
         const ui::PopupView view = popup();
         const ui::PopupItemView& item = view.items.at(static_cast<std::size_t>(index));
@@ -224,7 +209,6 @@ struct Gui {
             view.position.y + view.list_position.y - view.scroll + item.y + item.height / 2.0F;
         return {static_cast<int>(x), static_cast<int>(y)};
     }
-    // A control's rect as [x, y, w, h].
     std::string rect(std::string_view id) {
         const ui::Layout placed = layout();
         const ui::Placed* found = placed.find(world.find(id));
@@ -255,17 +239,15 @@ std::vector<std::string> problem_lines(const std::vector<ui::Problem>& problems)
     return lines;
 }
 
-// An Dropdown "size" at (20, 20) with three options, the second shown.
 constexpr std::string_view kSizes = R"({"Widget": {"offset_left": 20, "offset_top": 20},
     "Dropdown": {"selected": 1, "items": [
         {"text": "Small"}, {"text": "Medium"}, {"text": "Large"}]}})";
 
-} // namespace
+}
 
 TEST_CASE("an option button lists its options below it, and a click picks one") {
     Gui gui;
     gui.create("size", kSizes);
-    // As wide as its widest option, its margins and its arrow.
     CHECK(gui.rect("size") == "[20,20,90,30]");
     CHECK(gui.tap(30, 30) ==
           "mouse_entered size, focus_entered size, button_down size, toggled size on, "
@@ -273,9 +255,6 @@ TEST_CASE("an option button lists its options below it, and a click picks one") 
     CHECK(gui.open() == "size");
     CHECK(gui.pressed("size"));
 
-    // The list is below the button and at least as wide: the panel's margins, the scroll bar
-    // PopupList always leaves room for, a radio button and the widest text; each item is a line
-    // of text with v_separation between them. Opened by the mouse, no item is focused.
     CHECK(gui.popup_rect() == "[20,50,98,86]");
     ui::PopupView view = gui.popup();
     CHECK(view.focused == -1);
@@ -289,7 +268,6 @@ TEST_CASE("an option button lists its options below it, and a click picks one") 
     CHECK(view.items[2].height == 22.0F);
     CHECK(view.items[1].text == "Medium");
 
-    // The pointer over an item focuses it, and leaves the button.
     const auto [x, y] = gui.item_point(2);
     CHECK(gui.send(motion(x, y)) == "mouse_exited size");
     CHECK(gui.popup().focused == 2);
@@ -297,10 +275,8 @@ TEST_CASE("an option button lists its options below it, and a click picks one") 
     CHECK(gui.open().empty());
     CHECK(gui.selected() == 2);
     CHECK_FALSE(gui.pressed("size"));
-    // The button shows the option picked.
     CHECK(gui.layout().label(gui.world.find("size"))->source == "Large");
 
-    // Picking the option shown again emits nothing, unless allow_reselect says so.
     gui.tap(30, 30);
     CHECK(gui.tap(gui.item_point(2).first, gui.item_point(2).second) ==
           "mouse_exited size, toggled size off");
@@ -309,7 +285,6 @@ TEST_CASE("an option button lists its options below it, and a click picks one") 
     CHECK(gui.tap(gui.item_point(2).first, gui.item_point(2).second) ==
           "mouse_exited size, toggled size off, item_selected size 2");
 
-    // A click on the panel's margin does nothing; one on the button closes the list.
     gui.tap(30, 30);
     const ui::PopupView again = gui.popup();
     CHECK(gui.tap(static_cast<int>(again.position.x) + 1, static_cast<int>(again.position.y) + 1) ==
@@ -327,21 +302,17 @@ TEST_CASE("a click held from the button picks the item it is let go over, after 
           "mouse_entered size, focus_entered size, button_down size, toggled size on, "
           "pressed size, button_up size");
     const auto [x, y] = gui.item_point(0);
-    // Let go too soon, the list stays open, as PopupList ignores a release within 0.4 seconds
-    // of a held click opening it.
     gui.send(motion(x, y));
     CHECK(gui.send(click(x, y, false)).empty());
     CHECK(gui.open() == "size");
     gui.tap(30, 30);
 
-    // Held long enough, the release picks the item under it.
     gui.send(click(30, 30, true));
     gui.wait();
     gui.send(motion(x, y));
     CHECK(gui.send(click(x, y, false)) == "toggled size off, item_selected size 0");
     CHECK(gui.selected() == 0);
 
-    // Let go away from the items, it stays open, then a click outside closes it.
     gui.send(click(30, 30, true));
     gui.wait();
     CHECK(gui.send(click(300, 250, false)) == "mouse_exited size");
@@ -358,25 +329,20 @@ TEST_CASE("keys open the list on the option shown, skip separators and disabled 
             {"text": "Large", "id": 30}]}})");
     REQUIRE(ui::grab_focus(gui.world, gui.world.find("size")));
     gui.step();
-    // Opened by a key, the option shown is focused.
     CHECK(gui.tap("Enter") == "button_down size, toggled size on, pressed size");
     CHECK(gui.popup().focused == 0);
-    // Down goes past the separator and the disabled option, then round to the top.
     CHECK(gui.tap("Down") == "item_focused size 3");
     CHECK(gui.tap("Down") == "item_focused size 0");
     CHECK(gui.tap("Up") == "item_focused size 3");
-    // The key's release reaches the button once the list has closed.
     CHECK(gui.tap("Enter") == "toggled size off, item_selected size 3, button_up size");
     CHECK(gui.selected() == 3);
 
-    // ui_cancel closes the list and changes nothing.
     gui.tap("Enter");
     CHECK(gui.popup().focused == 3);
     CHECK(gui.tap("Escape") == "toggled size off");
     CHECK(gui.open().empty());
     CHECK(gui.selected() == 3);
 
-    // With the option shown disabled, the list starts on the first that isn't.
     gui.set("size", R"({"Dropdown": {"selected": 2}})");
     gui.tap("Enter");
     CHECK(gui.popup().focused == 0);
@@ -387,19 +353,16 @@ TEST_CASE("a popup menu opens at its position, fits in the viewport and scrolls"
     gui.create("menu", R"({"PopupList": {"position": [380, 10], "items": [
         {"text": "Copy", "id": 7}, {"text": "Paste"}]}})");
     CHECK(gui.open().empty());
-    // Made visible, it opens at the next tick, moved left to fit.
     gui.set("menu", R"({"PopupList": {"visible": true}})");
     CHECK(gui.step() == "about_to_popup menu");
     CHECK(gui.open() == "menu");
     const ui::PopupView view = gui.popup();
     CHECK(view.position == Vec2{400.0F - view.size.x, 10.0F});
-    // Picking an item emits its ID and index, and closes it.
     const auto [x, y] = gui.item_point(0);
     gui.send(motion(x, y));
     CHECK(gui.tap(x, y) == "popup_hide menu, id_pressed menu 0 #7, index_pressed menu 0");
     CHECK_FALSE(gui.world.ecs().get<world::PopupList>(gui.world.find("menu")).visible);
 
-    // Taller than the viewport, it is as tall as the viewport and scrolls.
     std::string items;
     for (int i = 0; i < 20; ++i) {
         items += (items.empty() ? "" : ", ") + std::string(R"({"text": "Item )") +
@@ -413,16 +376,12 @@ TEST_CASE("a popup menu opens at its position, fits in the viewport and scrolls"
     CHECK(tall.bar_width > 0.0F);
     CHECK(tall.scroll_max == 20.0F * 26.0F - 292.0F);
     CHECK(tall.scroll == 0.0F);
-    // The wheel scrolls it an eighth of its page.
     gui.send({click(20, 100, true, "wheel_down"), click(20, 100, false, "wheel_down")});
     CHECK(gui.popup().scroll == std::round(292.0F / 8.0F));
-    // The keys scroll to the item they move to: up goes round to the last.
     gui.tap("Up");
     tall = gui.popup();
     CHECK(tall.focused == 19);
-    // Scrolled until the item is in view, without the half separation after it.
     CHECK(tall.scroll == tall.scroll_max - 2.0F);
-    // A click outside closes it.
     CHECK(gui.tap(399, 299) == "popup_hide menu");
 }
 
@@ -432,16 +391,12 @@ TEST_CASE("typing the start of an item's text moves to it") {
         {"text": "blueberry"}, {"text": "Cherry"}]}})");
     REQUIRE(ui::open_popup(gui.world, gui.world.find("menu")));
     CHECK(gui.step() == "about_to_popup menu");
-    // The letters typed within two seconds of each other make up what it looks for, in any
-    // case.
     CHECK(gui.send(typed("B", 'b')) == "id_focused menu #1");
     CHECK(gui.send(typed("L", 'l')) == "id_focused menu #2");
-    // Later, it looks from the item focused.
     for (int i = 0; i < 130; ++i) {
         gui.step();
     }
     CHECK(gui.send(typed("A", 'a')) == "id_focused menu #0");
-    // The same letter again goes to the next item that starts with it.
     for (int i = 0; i < 130; ++i) {
         gui.step();
     }
@@ -449,7 +404,6 @@ TEST_CASE("typing the start of an item's text moves to it") {
     CHECK(gui.send(typed("B", 'b')) == "id_focused menu #2");
     CHECK(gui.send(typed("B", 'b')) == "id_focused menu #1");
 
-    // allow_search off, typing does nothing.
     gui.set("menu", R"({"PopupList": {"allow_search": false}})");
     CHECK(gui.send(typed("C", 'c')).empty());
 }
@@ -462,14 +416,11 @@ TEST_CASE("a click outside a popup closes it and still reaches the control under
         "hide_on_checkable_item_selection": false, "items": [
             {"text": "Grid", "checkable": "check", "checked": true}, {"text": "Quit"}]}})");
     gui.step();
-    // A checkable item picked keeps the menu open when hide_on_checkable_item_selection is off.
     const auto [x, y] = gui.item_point(0);
     gui.send(motion(x, y));
     CHECK(gui.tap(x, y) == "id_pressed menu 0 #0, index_pressed menu 0");
     CHECK(gui.open() == "menu");
-    // The menu draws a check box beside each checkable item.
     CHECK(gui.popup().size.x > 8.0F + 16.0F + 4.0F + 4.0F);
-    // A click outside closes it at the end of the tick, and presses what it lands on.
     CHECK(gui.tap(340, 270) ==
           "mouse_entered ok, focus_entered ok, button_down ok, pressed ok, button_up ok, "
           "popup_hide menu");
@@ -484,27 +435,22 @@ TEST_CASE("menu buttons open their menus, and switch on hover as a menu bar") {
     gui.create("edit", R"({"Widget": {"offset_left": 60, "offset_top": 0},
         "MenuButton": {"text": "Edit", "switch_on_hover": true, "items": [{"text": "Undo"}]}})");
     gui.create("bar", R"({"Widget": {"children": ["file", "edit"]}})");
-    // A MenuButton takes no focus, and is pressed while its menu is open.
     CHECK(gui.tap(10, 10) == "mouse_entered file, button_down file, toggled file on, "
                              "about_to_popup file, pressed file, button_up file");
     CHECK(gui.open() == "file");
-    // Its menu is below it, left aligned.
     const ui::Layout placed = gui.layout();
     const ui::Placed* file = placed.find(gui.world.find("file"));
     CHECK(placed.popups.back().position == Vec2{0.0F, file->size.y});
-    // Moving onto the other button opens its menu instead.
     CHECK(gui.send(motion(70, 10)) ==
           "mouse_exited file, mouse_entered edit, popup_hide file, toggled file off, "
           "about_to_popup edit, toggled edit on");
     CHECK(gui.open() == "edit");
     CHECK(gui.popup().focused == -1);
-    // An item picked comes from the button.
     gui.send(motion(70, 10));
     const auto [x, y] = gui.item_point(0);
     gui.send(motion(x, y));
     CHECK(gui.tap(x, y) == "popup_hide edit, toggled edit off, id_pressed edit 0 #0, "
                            "index_pressed edit 0");
-    // Opened by keys, the first item is focused.
     gui.set("file", R"({"Widget": {"focus_mode": "all"}})");
     REQUIRE(ui::grab_focus(gui.world, gui.world.find("file")));
     gui.tap("Enter");
@@ -515,7 +461,6 @@ TEST_CASE("menu buttons open their menus, and switch on hover as a menu bar") {
 TEST_CASE("a tap opens a list and picks from it, and ui::press opens one as a key would") {
     Gui gui;
     gui.create("size", kSizes);
-    // A touch counts as the mouse: no item is focused.
     CHECK(gui.send({touch(30, 30, true), touch(30, 30, false)}).find("pressed size") !=
           std::string::npos);
     CHECK(gui.open() == "size");
@@ -529,7 +474,6 @@ TEST_CASE("a tap opens a list and picks from it, and ui::press opens one as a ke
     ui::press(gui.world, gui.world.find("size"));
     CHECK(gui.step() == "toggled size on, pressed size");
     CHECK(gui.popup().focused == 0);
-    // Hidden, the button closes its list; destroyed, the list is gone too.
     gui.set("size", R"({"Widget": {"visible": false}})");
     CHECK(gui.step() == "focus_exited size, toggled size off");
     CHECK(gui.open().empty());
@@ -558,7 +502,6 @@ TEST_CASE("right to left, a popup menu puts its scroll bar on the left") {
     CHECK(view.list_position.x == view.margins[0] + view.bar_width);
     REQUIRE_FALSE(view.bar.empty());
     CHECK(view.bar.front().position.x == view.margins[0]);
-    // Its text ends at the right.
     REQUIRE_FALSE(view.labels.empty());
     CHECK(view.labels.front().pens.at(0).x > view.list_position.x + 8.0F);
 }
@@ -611,7 +554,7 @@ struct Session {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("ui.popup, ui.select and ui.layout open, pick from and report popup menus") {
     Session s;
@@ -626,8 +569,6 @@ TEST_CASE("ui.popup, ui.select and ui.layout open, pick from and report popup me
         {"command": "entity.create", "params": {"id": "title", "components": {
             "Widget": {}, "Label": {"text": "Menu"}}}}]})");
     CHECK(s.ok("ui.popup", R"({"id": "size"})") == parse(R"({"open": ["size"]})"));
-    // Opened by a command, not a click, the button isn't pressed and the option shown is
-    // focused. Item rects are in the viewport; a separator with no text is a line of no height.
     CHECK(s.ok("ui.layout", R"({"ids": ["size"]})") == parse(R"({"viewport": [1280, 720],
         "controls": [{"id": "size", "rect": [20, 20, 73, 30], "draw_mode": "normal",
                       "lines": ["Small"]}],
@@ -636,20 +577,16 @@ TEST_CASE("ui.popup, ui.select and ui.layout open, pick from and report popup me
             {"text": "", "rect": [24, 82, 73, 0], "selectable": false},
             {"text": "Large", "rect": [24, 86, 73, 22], "selectable": false},
             {"text": "Huge", "rect": [24, 112, 73, 22]}]}]})"));
-    // frame.summary shows the list over the button, with its items.
     const json::Value summary = s.ok("frame.summary", R"({"ids": ["size"]})");
     CHECK(*summary.find("drawn") == parse(R"([
         {"id": "size", "kind": "Dropdown", "rect": [20, 20, 73, 30], "text": "Small"},
         {"id": "size", "kind": "PopupList", "rect": [20, 50, 81, 90], "focused_item": 0,
          "items": ["Small", "", "Large", "Huge"]}])"));
-    // Opening another closes it.
     CHECK(s.ok("ui.popup", R"({"id": "menu"})") == parse(R"({"open": ["menu"]})"));
-    // Opened again before the next tick, the first stays open and the other closes.
     CHECK(s.ok("ui.popup", R"({"id": "size"})") == parse(R"({"open": ["size"]})"));
     s.ok("step");
     CHECK(s.ok("ui.popup", R"({"id": "size", "open": false})") == parse(R"({"open": []})"));
 
-    // Items are picked by index, ID or text, as a click would.
     CHECK(s.ok("ui.select", R"({"id": "size", "text": "Huge"})") ==
           parse(R"({"index": 3, "tick": 1})"));
     s.ok("step");

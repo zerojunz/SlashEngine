@@ -1,12 +1,8 @@
-// The material program's operations (engine/render/include/slash/render/material.hpp), which the
-// material shader runs for each pixel and particles_process.hlsl for particle graphs. Keep it in
-// step with run_instructions in src/material.cpp.
 
 float4 splat(float value) {
     return float4(value, value, value, value);
 }
 
-// 1 in the first count components, 0 in the rest.
 float4 first_components(uint count) {
     return float4(count > 0u ? 1.0 : 0.0, count > 1u ? 1.0 : 0.0, count > 2u ? 1.0 : 0.0,
                   count > 3u ? 1.0 : 0.0);
@@ -29,14 +25,10 @@ float4 hsv_to_rgb(float4 c) {
     return float4(rgb * c.z, 0.0);
 }
 
-// An angle moved into -pi to pi, where every GPU's sin, cos and tan are close to the CPU twin's:
-// Metal's fast ones, which SDL compiles with, drift far from it.
 float4 wrap_angle(float4 a) {
     return a - 6.28318530718 * floor(a * 0.159154943092 + splat(0.5));
 }
 
-// One instruction's result from its operands, for every op but Sample (37), which reads textures
-// and is the caller's: a stays as it is for that one and for unknown ops.
 float4 material_op(uint op, uint aux, float4 a, float4 b, float4 c) {
     float4 m = first_components(aux);
     float4 o = a;

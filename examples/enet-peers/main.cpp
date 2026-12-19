@@ -1,7 +1,3 @@
-// A server and two clients on this machine over ENet: the clients join, the server sends to one, to
-// all and to all but one, a client sends on its own channel unreliably, a third client gets no
-// answer from the full server and a client leaves. IDs and ports change every run, so the output
-// names peers by role.
 #include "slash/net/enet.hpp"
 
 #include <algorithm>
@@ -18,14 +14,13 @@ using namespace slash;
 
 namespace {
 
-std::map<int, std::string> names; // peer ID to role
+std::map<int, std::string> names;
 
 std::string name_of(int peer) {
     const auto found = names.find(peer);
     return found != names.end() ? found->second : "an unknown peer";
 }
 
-// Polls the peers until done says so, for up to five seconds.
 bool poll_until(std::initializer_list<net::Peer*> peers, const std::function<bool()>& done) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (std::chrono::steady_clock::now() < deadline) {
@@ -59,7 +54,6 @@ const char* mode_name(net::TransferMode mode) {
     return "reliable";
 }
 
-// Takes every waiting packet into lines; returns how many there were.
 int receive(net::Peer& peer, const std::string& who, std::vector<std::string>& lines) {
     int count = 0;
     while (peer.available_packet_count() > 0) {
@@ -97,7 +91,7 @@ void print_events(net::Peer& peer, const std::string& who) {
     }
 }
 
-} // namespace
+}
 
 int main() {
     if (!net::enet_supported()) {
@@ -145,7 +139,6 @@ int main() {
     send(server, "round one");
     server.set_target_peer(-alice.unique_id());
     send(server, "bob, you're up");
-    // Each peer's packets arrive in order; the two peers' may interleave, so print them apart.
     std::vector<std::string> to_alice;
     std::vector<std::string> to_bob;
     int got = 0;
@@ -163,7 +156,6 @@ int main() {
     alice.set_transfer_channel(1);
     alice.set_transfer_mode(net::TransferMode::Unreliable);
     send(alice, "x=12 y=40");
-    // Channels keep their own order, so the two may arrive either way round.
     std::vector<std::string> to_server;
     got = 0;
     poll_until({&server, &alice, &bob}, [&] {

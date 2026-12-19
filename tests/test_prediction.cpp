@@ -27,8 +27,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// Walks an entity along x at input "x" times 60 units a second, stopping at a "wall" entity's x
-// when the world has one: the server's world has a wall the client's doesn't know of.
 void walk(world::World& world, entt::entity entity, const json::Value& input, double seconds) {
     const json::Value* x = input.is_object() ? input.find("x") : nullptr;
     if (x == nullptr) {
@@ -41,7 +39,6 @@ void walk(world::World& world, entt::entity entity, const json::Value& input, do
     }
 }
 
-// One machine: a player the client with ID 2 controls, and a target the server moves.
 struct Game {
     world::ComponentRegistry components;
     std::unique_ptr<world::World> world;
@@ -101,7 +98,6 @@ void steps(std::initializer_list<Game*> games, int count) {
     }
 }
 
-// A server and two clients, 2 and 3, on a local network.
 void connect(net::LocalNetwork& network, Game& server, Game& a, Game& b) {
     REQUIRE(server.multiplayer().set_peer(network.host().value()));
     REQUIRE(a.multiplayer().set_peer(network.join().value()));
@@ -114,7 +110,7 @@ void connect(net::LocalNetwork& network, Game& server, Game& a, Game& b) {
     REQUIRE(b.multiplayer().peer_ids() == std::vector<int>{1, 2});
 }
 
-} // namespace
+}
 
 TEST_CASE("a local network connects through its lag, relays, and loses only unreliable packets") {
     net::LocalNetwork network({.latency = 3});
@@ -125,7 +121,6 @@ TEST_CASE("a local network connects through its lag, relays, and loses only unre
     REQUIRE(a.multiplayer().set_peer(network.join().value()));
     REQUIRE(b.multiplayer().set_peer(network.join(7).value()));
     CHECK(network.join(7).error().message.find("not taken") != std::string::npos);
-    // Hello, then welcome: four polls each way.
     steps({&server, &a, &b}, 4);
     CHECK(server.multiplayer().peer_ids() == std::vector<int>{2, 7});
     CHECK(a.multiplayer().peer().connection_status() == net::ConnectionStatus::Connecting);
@@ -134,7 +129,6 @@ TEST_CASE("a local network connects through its lag, relays, and loses only unre
     steps({&server, &a, &b}, 10);
     CHECK(a.multiplayer().peer_ids() == std::vector<int>{1, 7});
 
-    // A client's bytes reach the other through the server, a lag each way.
     const std::vector<std::uint8_t> hello{1, 2, 3};
     REQUIRE(a.multiplayer().send_bytes(hello, 7));
     steps({&server, &a, &b}, 8);
@@ -143,14 +137,12 @@ TEST_CASE("a local network connects through its lag, relays, and loses only unre
     CHECK(packets[0].peer == 2);
     CHECK(packets[0].bytes == hello);
 
-    // All of the unreliable lost, none of the reliable.
     network.set_link({.latency = 0, .loss = 1.0F});
     REQUIRE(a.multiplayer().send_bytes(hello, 1, net::TransferMode::Unreliable));
     REQUIRE(a.multiplayer().send_bytes(hello, 1, net::TransferMode::Reliable));
     steps({&server, &a, &b}, 2);
     CHECK(server.multiplayer().take_packets().size() == 1);
 
-    // Leaving: the others hear it.
     a.multiplayer().peer().close();
     steps({&server, &a, &b}, 3);
     CHECK(server.multiplayer().peer_ids() == std::vector<int>{7});
@@ -163,7 +155,6 @@ TEST_CASE("a controller predicts its inputs at once and the server agrees") {
     Game a;
     Game b;
     connect(network, server, a, b);
-    // Only the controller and the server may give inputs.
     CHECK(b.multiplayer().input("player", parse(R"({"x": 1})")).error().message ==
           "\"player\" is controlled by peer 2, not this one");
     CHECK(a.multiplayer().input("ghost", {}).error().code == ErrorCode::NotFound);
@@ -171,7 +162,6 @@ TEST_CASE("a controller predicts its inputs at once and the server agrees") {
     for (int tick = 0; tick < 30; ++tick) {
         REQUIRE(a.multiplayer().input("player", parse(R"({"x": 1})")));
         steps({&server, &a, &b}, 1);
-        // The controller moves at once; the server only once the input arrives.
         CHECK(a.x("player") == doctest::Approx(tick + 1.0));
     }
     CHECK(server.x("player") < a.x("player"));
@@ -190,7 +180,7 @@ TEST_CASE("a controller predicts its inputs at once and the server agrees") {
 
 TEST_CASE("the server corrects a wrong prediction and the controller replays its inputs") {
     net::LocalNetwork network({.latency = 2});
-    Game server(/*with_wall=*/true); // only the server's world has the wall at x 5
+    Game server(true);
     Game a;
     Game b;
     connect(network, server, a, b);
@@ -200,7 +190,6 @@ TEST_CASE("the server corrects a wrong prediction and the controller replays its
     }
     CHECK(server.x("player") == doctest::Approx(5.0));
     steps({&server, &a, &b}, 20);
-    // The controller took the server's word.
     CHECK(a.x("player") == doctest::Approx(5.0));
     CHECK(a.status("player").corrections > 0);
     CHECK(a.count("prediction_corrected") == a.status("player").corrections);
@@ -217,14 +206,12 @@ TEST_CASE("other peers show a predicted entity behind the server, blended") {
     Game a;
     Game b;
     connect(network, server, a, b);
-    // The server moves the target, which it controls, a unit a tick.
     std::vector<double> shown;
     for (int tick = 0; tick < 40; ++tick) {
         REQUIRE(server.multiplayer().input("target", parse(R"({"x": 1})")));
         steps({&server, &a, &b}, 1);
         shown.push_back(b.x("target"));
     }
-    // b shows it 0.1 seconds (6 ticks) behind, and the link's 1 more, moving every tick.
     CHECK(server.x("target") == doctest::Approx(40.0));
     CHECK(b.x("target") < 36.0);
     CHECK(b.x("target") > 28.0);
@@ -236,7 +223,6 @@ TEST_CASE("other peers show a predicted entity behind the server, blended") {
     steps({&server, &a, &b}, 20);
     CHECK(b.x("target") == doctest::Approx(40.0));
 
-    // With no interpolation, the newest state.
     b.world->ecs().get<world::NetPredict>(b.world->find("target")).interpolation = 0.0F;
     REQUIRE(server.multiplayer().input("target", parse(R"({"x": 1})")));
     steps({&server, &a, &b}, 3);
@@ -253,21 +239,19 @@ TEST_CASE("lag compensation checks a client's shot where that client saw its tar
         REQUIRE(server.multiplayer().input("target", parse(R"({"x": 1})")));
         steps({&server, &a, &b}, 1);
     }
-    // b aims at the target where it sees it, a fair way behind where the server has it.
     const double seen_x = b.x("target");
     CHECK(server.x("target") - seen_x > 6.0);
     const auto shot = [&] {
         return physics2d::raycast(*server.world, {static_cast<real_t>(seen_x), 0.0F},
                                   {static_cast<real_t>(seen_x), 200.0F});
     };
-    CHECK_FALSE(shot().has_value()); // where the server has it now: a miss
+    CHECK_FALSE(shot().has_value());
     const double tick = server.multiplayer().view_tick(3);
     CHECK(tick < static_cast<double>(server.world->tick()) - 6.0);
     bool hit = false;
     const double used = server.multiplayer().rewind(tick, [&] { hit = shot().has_value(); });
     CHECK(used == doctest::Approx(tick));
     CHECK(hit);
-    // Put back afterward.
     CHECK(server.x("target") == doctest::Approx(60.0));
     CHECK_FALSE(shot().has_value());
 }
@@ -332,7 +316,6 @@ TEST_CASE("net commands play a predicted game on local sessions") {
                                   .get<world::Transform2D>(server->world().find("player"))
                                   .position.x) == doctest::Approx(2.0));
 
-    // net.rewind runs read commands only, on the server.
     const json::Value rewound = ok(*server, "net.rewind",
                                    R"({"peer": 2, "command": "entity.get",
                                        "params": {"id": "player"}})");

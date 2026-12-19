@@ -29,12 +29,9 @@ constexpr std::string_view kBlender = "blender";
 constexpr int kDefaultImageSide = 64;
 constexpr int kSampleRate = 22050;
 constexpr double kDefaultSeconds = 0.5;
-// The test generator's music: 120 bpm, four beats to the bar and four bars unless asked.
 constexpr double kDefaultBpm = 120.0;
 constexpr int kDefaultBarBeats = 4;
 constexpr int kDefaultBars = 4;
-// The test generator's models: reliefs of a concept image, this many cells across at most, a
-// meter wide.
 constexpr int kReliefCells = 24;
 
 struct Rgb {
@@ -67,7 +64,6 @@ constexpr std::array<NamedColor, 16> kColors = {{
     {"silver", {192, 192, 192}},
 }};
 
-// The prompt's words, lowercase, in order.
 std::vector<std::string> words(std::string_view text) {
     std::vector<std::string> out;
     std::string word;
@@ -106,7 +102,6 @@ std::vector<Rgb> colors_in(const std::vector<std::string>& found) {
     return out;
 }
 
-// FNV-1a over the prompt and seed, then splitmix64 for each value drawn from it.
 class Hash {
 public:
     Hash(std::string_view text, std::int64_t seed) {
@@ -140,7 +135,6 @@ bool inside(Shape shape, int x, int y, int width, int height) {
     const std::int64_t h = height;
     switch (shape) {
     case Shape::Circle: {
-        // An ellipse filling seven eighths of the image, in doubled coordinates.
         const std::int64_t dx = 2 * std::int64_t{x} + 1 - w;
         const std::int64_t dy = 2 * std::int64_t{y} + 1 - h;
         const std::int64_t r = w * h * 7 / 8;
@@ -165,7 +159,6 @@ bool inside(Shape shape, int x, int y, int width, int height) {
 Result<std::string> make_image(const GenerateRequest& request, std::int64_t seed) {
     const std::vector<std::string> found = words(request.prompt);
     Hash hash(request.prompt, seed);
-    // One side alone makes a square, as with every generator.
     int width = request.width > 0 ? request.width : request.height;
     if (width <= 0) {
         width = kDefaultImageSide;
@@ -186,7 +179,6 @@ Result<std::string> make_image(const GenerateRequest& request, std::int64_t seed
     }
     const bool transparent =
         has_any(found, {"transparent", "sprite", "icon", "cutout", "isolated"});
-    // A texture fills the image: rows of stones in mortar, as a material's image is asked to.
     const bool texture = !transparent && has_any(found, {"texture", "tileable", "seamless"});
     const int band = 2 + hash.below(6);
     const int cell = std::max(4, width / 6);
@@ -208,11 +200,9 @@ Result<std::string> make_image(const GenerateRequest& request, std::int64_t seed
             Rgb color{main.r / 4, main.g / 4, main.b / 4};
             int alpha = transparent ? 0 : 255;
             if (texture) {
-                // Off the image's edges, as a photograph's stones are.
                 const int down = y + cell / 3;
                 const int row = down / cell;
                 const int along = x + cell / 3 + (row % 2) * (cell / 2);
-                // Lit unevenly, brighter at the top left, so it doesn't tile as it is.
                 const int light = 40 - (80 * (x + y)) / (width + height);
                 if (down % cell == 0 || along % cell == 0) {
                     color = {main.r / 3, main.g / 3, main.b / 3};
@@ -232,7 +222,6 @@ Result<std::string> make_image(const GenerateRequest& request, std::int64_t seed
                 } else if (((x + y) / band) % 4 == 0) {
                     color = accent;
                 } else {
-                    // Lit from the top left.
                     const int light = 24 - (48 * (x + y)) / (width + height);
                     color = {main.r + light, main.g + light, main.b + light};
                 }
@@ -250,14 +239,11 @@ Result<std::string> make_image(const GenerateRequest& request, std::int64_t seed
     return render::encode_png(image);
 }
 
-// One cell of a relief: whether the concept fills it, and its color.
 struct Cell {
     bool filled = false;
     std::array<std::uint8_t, 4> rgba{};
 };
 
-// The concept image in cells of whole pixels, each filled where most of its pixels are opaque
-// and, in an image with no transparent pixels, differ from its top left corner, the backdrop.
 std::vector<Cell> relief_cells(const render::Image& image, int columns, int rows) {
     const std::size_t width = image.width;
     bool see_through = false;
@@ -310,10 +296,6 @@ std::vector<Cell> relief_cells(const render::Image& image, int columns, int rows
     return cells;
 }
 
-// A placeholder model made from the concept image: its shape in cells a meter across, standing
-// on the ground, pushed back into a slab of each cell's color. The prompt says how deep: thin or
-// flat, deep or thick, else a sixth of its width.
-// The parent model rigged as a humanoid by its proportions.
 Result<std::string> rig_model(const GenerateRequest& request) {
     if (request.rig != "humanoid") {
         return make_error(ErrorCode::InvalidArgument,
@@ -357,8 +339,6 @@ Result<std::string> make_model(const GenerateRequest& request) {
                           "the concept image shows nothing to make a model of: it is all "
                           "transparent or all one color");
     }
-    // The depth in sixths of the width, as the last word about it says: "too thin; make it
-    // thick" is thick.
     int sixths = 1;
     for (const std::string& word : words(request.prompt)) {
         if (word == "thin" || word == "thinner" || word == "flat" || word == "flatter") {
@@ -376,8 +356,6 @@ Result<std::string> make_model(const GenerateRequest& request) {
                      static_cast<std::size_t>(column)]
                    .filled;
     };
-    // A cell's corner: x across from the middle of what is filled, y up from its lowest row
-    // (row 0 is the top), so the model stands on the ground around its origin.
     int first_column = columns;
     int last_column = 0;
     int last_row = 0;
@@ -397,7 +375,6 @@ Result<std::string> make_model(const GenerateRequest& request) {
 
     scene3d::ModelSurface surface;
     surface.material = 0;
-    // Four corners counterclockwise as seen from outside, indexed clockwise.
     const auto quad = [&surface](const std::array<std::array<float, 3>, 4>& corners,
                                  std::array<float, 3> normal, std::array<std::uint8_t, 4> rgba) {
         const auto first = static_cast<std::uint32_t>(surface.vertices.size());
@@ -422,7 +399,6 @@ Result<std::string> make_model(const GenerateRequest& request) {
     for (int row = 0; row < rows; ++row) {
         const float top = y_at(row);
         const float bottom = y_at(row + 1);
-        // The front and back of each run of cells of one color, then each cell's open sides.
         for (int column = 0; column < columns;) {
             if (!filled(column, row)) {
                 ++column;
@@ -537,7 +513,6 @@ Result<std::string> refine_image(const GenerateRequest& request, std::int64_t se
             }
             std::array<int, 3> rgb{pixel[0], pixel[1], pixel[2]};
             if (!colors.empty()) {
-                // The new color, as light or dark as the old one was.
                 const int luma = (rgb[0] * 3 + rgb[1] * 6 + rgb[2]) / 10;
                 rgb = {colors[0].r * luma / 160, colors[0].g * luma / 160,
                        colors[0].b * luma / 160};
@@ -550,7 +525,6 @@ Result<std::string> refine_image(const GenerateRequest& request, std::int64_t se
                        rgb[2] + (255 - rgb[2]) / 3};
             }
             if (!known) {
-                // Nothing it understood: a variation, with the channels turned round.
                 std::ranges::rotate(rgb, rgb.begin() + turn);
             }
             for (std::size_t c = 0; c < 3; ++c) {
@@ -571,15 +545,14 @@ void put_u32(std::string& out, std::uint32_t value) {
     put_u16(out, value >> 16U);
 }
 
-// A mono 16-bit PCM .wav file.
 std::string wav(const std::vector<std::int16_t>& samples) {
     const auto data_bytes = static_cast<std::uint32_t>(samples.size() * 2);
     std::string out = "RIFF";
     put_u32(out, 36 + data_bytes);
     out += "WAVEfmt ";
     put_u32(out, 16);
-    put_u16(out, 1); // PCM
-    put_u16(out, 1); // mono
+    put_u16(out, 1);
+    put_u16(out, 1);
     put_u32(out, kSampleRate);
     put_u32(out, kSampleRate * 2);
     put_u16(out, 2);
@@ -600,7 +573,6 @@ std::uint32_t get_u32(std::string_view data, std::size_t at) {
     return value;
 }
 
-// The samples of a mono 16-bit PCM .wav file at kSampleRate, as the test generator writes them.
 std::optional<std::vector<std::int16_t>> read_wav(std::string_view data) {
     if (data.size() < 44 || data.substr(0, 4) != "RIFF" || data.substr(8, 8) != "WAVEfmt " ||
         get_u32(data, 24) != kSampleRate || (get_u32(data, 20) & 0xFFFFU) != 1 ||
@@ -618,9 +590,8 @@ std::optional<std::vector<std::int16_t>> read_wav(std::string_view data) {
     return samples;
 }
 
-// A triangle wave's sample, -32767 to 32767, at a 32-bit phase.
 std::int32_t triangle(std::uint32_t phase) {
-    const auto ramp = static_cast<std::int32_t>(phase >> 15U); // 0 to 131071
+    const auto ramp = static_cast<std::int32_t>(phase >> 15U);
     return ramp < 65536 ? ramp - 32768 : 98303 - ramp;
 }
 
@@ -645,7 +616,6 @@ std::vector<std::int16_t> make_samples(const GenerateRequest& request, std::int6
     std::uint32_t phase = 0;
     auto lcg = static_cast<std::uint32_t>(hash.next());
     for (std::size_t i = 0; i < count; ++i) {
-        // The pitch doubles or halves over the sound when it rises or falls.
         std::uint64_t hz = frequency;
         if (rising) {
             hz = frequency + frequency * i / count;
@@ -676,8 +646,6 @@ Result<std::string> refine_sound(const GenerateRequest& request, std::int64_t se
                           "the test generator refines only the .wav sounds it makes");
     }
     const std::vector<std::string> found = words(request.prompt);
-    // Pitch and length as a ratio of numerator to denominator: each output sample reads the
-    // input at i * num / den.
     std::uint64_t num = 1;
     std::uint64_t den = 1;
     if (has_any(found, {"higher", "high", "faster"})) {
@@ -701,7 +669,6 @@ Result<std::string> refine_sound(const GenerateRequest& request, std::int64_t se
     }
     const bool reverse = has_any(found, {"reverse", "reversed", "backward", "backwards"});
     if (num == 1 && length == parent->size() && gain == 100 && !reverse) {
-        // Nothing it understood: a variation a little higher, by the seed.
         Hash hash(request.prompt, seed);
         num = 17 + static_cast<std::uint64_t>(hash.below(3));
         den = 16;
@@ -709,7 +676,6 @@ Result<std::string> refine_sound(const GenerateRequest& request, std::int64_t se
     }
     std::vector<std::int16_t> samples(length);
     for (std::size_t i = 0; i < length; ++i) {
-        // Past the end, a longer sound plays the original again.
         const std::size_t from = static_cast<std::size_t>(i * num / den) % parent->size();
         const std::int32_t value = (*parent)[reverse ? parent->size() - 1 - from : from];
         samples[i] = static_cast<std::int16_t>(std::clamp(value * gain / 100, -32767, 32767));
@@ -717,11 +683,9 @@ Result<std::string> refine_sound(const GenerateRequest& request, std::int64_t se
     return wav(samples);
 }
 
-// The frequency of each note from C4 to B4 in millihertz, equal tempered from A4 at 440 Hz.
 constexpr std::array<std::uint64_t, 12> kOctave4 = {261626, 277183, 293665, 311127, 329628, 349228,
                                                     369994, 391995, 415305, 440000, 466164, 493883};
 
-// The note semitones above (or below) C4, in millihertz.
 std::uint64_t note_millihertz(int semitones) {
     const int octave = (semitones >= 0 ? semitones : semitones - 11) / 12;
     const std::uint64_t base = kOctave4.at(static_cast<std::size_t>(semitones - (octave * 12)));
@@ -730,12 +694,10 @@ std::uint64_t note_millihertz(int semitones) {
 }
 
 struct Chord {
-    int root = 0; // semitones above the tonic
+    int root = 0;
     bool minor = false;
 };
 
-// Chord progressions, one chord a bar: I V vi IV and I vi IV V in a major key, i VI III VII and
-// i iv VII III in a minor one.
 constexpr std::array<std::array<Chord, 4>, 2> kMajorProgressions = {{
     {{{0, false}, {7, false}, {9, true}, {5, false}}},
     {{{0, false}, {9, true}, {5, false}, {7, false}}},
@@ -753,13 +715,10 @@ struct MusicPlan {
     int progression = 0;
 };
 
-// Chords on every beat over a bass line, each beat rising from silence and falling back to it, so
-// every beat is heard and the music loops cleanly after any whole bar.
 std::vector<std::int16_t> make_music(const MusicPlan& plan) {
     const auto millibpm = static_cast<std::uint64_t>(std::llround(plan.bpm * 1000.0));
     const auto beats =
         static_cast<std::uint64_t>(plan.bars) * static_cast<std::uint64_t>(plan.bar_beats);
-    // Beat b starts at frame b * 60 * rate / bpm, rounded down.
     const auto beat_start = [millibpm](std::uint64_t beat) {
         return beat * 60U * kSampleRate * 1000U / millibpm;
     };
@@ -767,22 +726,19 @@ std::vector<std::int16_t> make_music(const MusicPlan& plan) {
     const auto& progression =
         plan.key.minor ? kMinorProgressions.at(static_cast<std::size_t>(plan.progression))
                        : kMajorProgressions.at(static_cast<std::size_t>(plan.progression));
-    constexpr std::uint64_t kAttack = kSampleRate / 200; // 5 ms
+    constexpr std::uint64_t kAttack = kSampleRate / 200;
     constexpr std::uint64_t kRelease = kSampleRate / 100;
     std::array<std::uint32_t, 4> phases{};
     for (std::uint64_t beat = 0; beat < beats; ++beat) {
         const Chord chord = progression.at((beat / static_cast<std::uint64_t>(plan.bar_beats)) % 4);
         const int root = plan.key.tonic + chord.root;
-        // The bass two octaves below the chord, the chord's root, third and fifth around C4.
         const std::array<int, 4> notes = {root - 24, root, root + (chord.minor ? 3 : 4), root + 7};
-        constexpr std::array<std::int64_t, 4> kLevels = {300, 150, 150, 150}; // in thousandths
-        // The first beat of a bar is louder.
+        constexpr std::array<std::int64_t, 4> kLevels = {300, 150, 150, 150};
         const std::int64_t accent =
             beat % static_cast<std::uint64_t>(plan.bar_beats) == 0 ? 1000 : 800;
         const std::uint64_t from = beat_start(beat);
         const std::uint64_t length = beat_start(beat + 1) - from;
         for (std::uint64_t i = 0; i < length; ++i) {
-            // Up to full over the attack, down to 30% over the beat, to silence over the release.
             std::int64_t envelope = 1000 - static_cast<std::int64_t>(700 * i / length);
             if (i < kAttack) {
                 envelope =
@@ -805,8 +761,6 @@ std::vector<std::int16_t> make_music(const MusicPlan& plan) {
     return samples;
 }
 
-// What the request asks for: its tempo and beats per bar, its key (or one its prompt's mood
-// suggests), and as many whole bars as fill its seconds.
 MusicPlan plan_music(const GenerateRequest& request, std::int64_t seed) {
     MusicPlan plan;
     if (request.bpm > 0.0) {
@@ -829,9 +783,6 @@ MusicPlan plan_music(const GenerateRequest& request, std::int64_t seed) {
     return plan;
 }
 
-// The parent's music made faster, slower, higher, lower, longer or shorter, as the prompt says;
-// a variation in another progression if it says none of those. The seed picks the progression,
-// so the refined music's seed is its parent's, or the next one for a variation.
 Result<MusicPlan> refine_music(const GenerateRequest& request, std::int64_t& seed) {
     if (request.parent == nullptr || request.parent->generator != kTest ||
         request.parent->bpm <= 0.0) {
@@ -945,7 +896,6 @@ private:
                                         .rigs = true};
 };
 
-// "images", "sounds" or "music", for messages.
 std::string plural(std::string_view type) {
     if (type == "rig") {
         return "rigs";
@@ -980,7 +930,7 @@ Result<std::shared_ptr<Generator>> make_generator(const ai::GeneratorConfig& con
     return make_error(ErrorCode::InvalidArgument, std::move(message));
 }
 
-} // namespace
+}
 
 bool makes(const GeneratorCapabilities& can, std::string_view type) noexcept {
     if (type == "rig") {
@@ -1027,7 +977,7 @@ Result<OpenedGenerator> open_generator(const ai::Config& config, std::string_vie
             }
         }
         if (candidates.empty() && type == "script") {
-            candidates.emplace_back(kBlender); // the built-in one
+            candidates.emplace_back(kBlender);
         }
         if (candidates.empty()) {
             return make_error(ErrorCode::NotFound,
@@ -1087,4 +1037,4 @@ Result<OpenedGenerator> open_generator(const ai::Config& config, std::string_vie
     return opened;
 }
 
-} // namespace slash::library
+}

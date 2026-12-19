@@ -1,5 +1,3 @@
-// The scene panel's History tab: every change to the project, newest first, colored by who made
-// it. It reads with history.status and history.log through the session, as any agent does.
 #include "colors.hpp"
 
 #include "slash/core/text.hpp"
@@ -23,12 +21,9 @@
 namespace slash::editor {
 namespace {
 
-// What a tooltip lists of a change's entities and files.
 constexpr std::size_t kTooltipItems = 20;
-// The most changes history.log gives at once.
 constexpr std::size_t kMostLogged = 200;
 
-// "13:05:27" from "2026-11-22T13:05:27.000Z"; the time as it came when it has another shape.
 std::string clock_of(std::string_view time) {
     constexpr std::size_t kClockStart = 11;
     constexpr std::size_t kClockLength = 8;
@@ -45,7 +40,6 @@ std::string counted(std::int64_t count, std::string_view one, std::string_view m
     return out;
 }
 
-// The row's second line: who, when and how much.
 std::string detail_of(const HistoryRow& row) {
     std::string out = row.client;
     out += " \xC2\xB7 ";
@@ -67,7 +61,6 @@ std::string detail_of(const HistoryRow& row) {
     return out;
 }
 
-// A list of names as a tooltip's paragraph, cut after kTooltipItems.
 void add_names(std::string& tip, std::string_view title, const json::Value* names) {
     if (names == nullptr || !names->is_array() || names->as_array().empty()) {
         return;
@@ -98,7 +91,6 @@ std::size_t size_of(const json::Value& object, std::string_view key) {
     return value != nullptr && value->is_array() ? value->as_array().size() : 0;
 }
 
-// A change as history.log and history.show give it, as a row.
 HistoryRow row_of(const json::Value& change) {
     HistoryRow row;
     row.id = json::string_at(change, "id");
@@ -109,7 +101,6 @@ HistoryRow row_of(const json::Value& change) {
     row.added = count_of(change, "added");
     row.removed = count_of(change, "removed");
     row.changed = count_of(change, "changed");
-    // history.log lists at most 20 files and counts them when there are more.
     row.files = change.find("file_count") != nullptr
                     ? count_of(change, "file_count")
                     : static_cast<std::int64_t>(size_of(change, "files"));
@@ -121,7 +112,6 @@ bool flag_of(const json::Value& object, std::string_view key) {
     return value != nullptr && value->is_bool() && value->as_bool();
 }
 
-// A snapshot as history.log (with snapshots) and history.show give it, as a row.
 SnapshotRow snapshot_of(const json::Value& item) {
     SnapshotRow row;
     row.id = json::string_at(item, "id");
@@ -140,7 +130,6 @@ SnapshotRow snapshot_of(const json::Value& item) {
     return row;
 }
 
-// The row's second line: when, by whom or what, and whether the world was unsaved.
 std::string detail_of(const SnapshotRow& row) {
     std::string out = row.time;
     std::string kind;
@@ -162,7 +151,6 @@ std::string detail_of(const SnapshotRow& row) {
     return out;
 }
 
-// Where a snapshot's row picture is kept in the session's assets.
 std::string picture_path(std::string_view id) {
     std::string out = "made:editor/history/";
     out += id;
@@ -170,11 +158,8 @@ std::string picture_path(std::string_view id) {
     return out;
 }
 
-// Where the open snapshot's picture is kept, at the size history.show gave it; each selection
-// puts it again.
 constexpr std::string_view kOpenPicture = "made:editor/history/open.png";
 
-// Entities or files added, removed and changed, from a diff's counts.
 std::int64_t total_of(const json::Value* counts) {
     if (counts == nullptr || !counts->is_object()) {
         return 0;
@@ -182,21 +167,16 @@ std::int64_t total_of(const json::Value* counts) {
     return count_of(*counts, "added") + count_of(*counts, "removed") + count_of(*counts, "changed");
 }
 
-// What the snapshot's row and the details' picture are as high as, in pixels.
 constexpr float kPictureHeight = 72.0F;
 constexpr float kPictureWidth = 96.0F;
 constexpr float kDetailPictureHeight = 192.0F;
-// A row's picture is kept at most twice its box's size, for screens of twice the density.
 constexpr std::uint32_t kThumbnailWidth = 2 * static_cast<std::uint32_t>(kPictureWidth);
 constexpr std::uint32_t kThumbnailHeight = 2 * static_cast<std::uint32_t>(kPictureHeight);
 
-// The picture shrunk to fit kThumbnailWidth by kThumbnailHeight with its aspect kept; a smaller one
-// as it is.
 render::Image thumbnail_of(const render::Image& image) {
     if (image.width <= kThumbnailWidth && image.height <= kThumbnailHeight) {
         return image;
     }
-    // The side that fills its bound sets the scale, in whole pixels, rounded.
     const std::uint64_t across = std::uint64_t{kThumbnailWidth} * image.height;
     const std::uint64_t down = std::uint64_t{kThumbnailHeight} * image.width;
     std::uint64_t width = kThumbnailWidth;
@@ -211,12 +191,9 @@ render::Image thumbnail_of(const render::Image& image) {
                                 static_cast<std::uint32_t>(std::max<std::uint64_t>(height, 1)));
 }
 
-// The details never hold more than this many lines, a file's diff more than kDiffLines, or a
-// value more than kValueChars characters.
 constexpr std::size_t kDetailLines = 200;
 constexpr std::size_t kDiffLines = 40;
 constexpr std::size_t kValueChars = 120;
-// A blocked revert lists this many conflicts, and this many later entries of each.
 constexpr std::size_t kMostConflicts = 20;
 constexpr std::size_t kMostLater = 3;
 
@@ -224,11 +201,9 @@ constexpr std::string_view kEllipsis = "\xE2\x80\xA6";
 constexpr std::string_view kArrow = "\xE2\x86\x92";
 constexpr std::string_view kMinus = "\xE2\x88\x92";
 
-// The text cut to at most `most` characters (not bytes), ending in an ellipsis when it was cut.
 std::string cut_chars(std::string text, std::size_t most) {
     std::size_t chars = 0;
     for (std::size_t i = 0; i < text.size(); ++i) {
-        // Continuation bytes belong to the character before.
         if ((static_cast<std::uint8_t>(text[i]) & 0xC0U) == 0x80U) {
             continue;
         }
@@ -246,7 +221,6 @@ std::string value_text(const json::Value& value) {
     return cut_chars(json::write(value, json::Style::Compact), kValueChars);
 }
 
-// "<n> more lines", for the lines a cap left out.
 std::string more_lines(std::size_t left) {
     std::string out{kEllipsis};
     out += ' ';
@@ -254,7 +228,6 @@ std::string more_lines(std::size_t left) {
     return out;
 }
 
-// A line of text, and one that is a button alone or has a button after its text.
 HistoryDetail text_line(std::string text, HistoryDetail::Tone tone = HistoryDetail::Tone::Plain) {
     return HistoryDetail{.text = std::move(text),
                          .tone = tone,
@@ -273,11 +246,8 @@ HistoryDetail button_line(std::string text, std::string button, std::string butt
                          .picture = {}};
 }
 
-// The lines of the details, up to kDetailLines of them counting the one that says how many more
-// there were.
 class Lines {
 public:
-    // Whether the line was kept; once one isn't, none after it is.
     bool add(HistoryDetail line) {
         if (lines_.size() + 1 < kDetailLines) {
             lines_.push_back(std::move(line));
@@ -302,7 +272,6 @@ private:
     std::size_t left_ = 0;
 };
 
-// A conflict as one line: its kind and where it is.
 std::string conflict_text(const json::Value& conflict) {
     std::string where = json::string_at(conflict, "path");
     if (where.empty()) {
@@ -328,7 +297,6 @@ std::string conflict_text(const json::Value& conflict) {
     return cut_chars(std::move(out), kValueChars);
 }
 
-// A file's line: its path and how much changed, then the first lines of its diff.
 void add_file(Lines& lines, const std::string& path, const json::Value& info) {
     const std::string diff = json::string_at(info, "diff");
     if (diff == "binary" || diff == "too_large" || diff == "missing" || diff.empty()) {
@@ -338,8 +306,6 @@ void add_file(Lines& lines, const std::string& path, const json::Value& info) {
         lines.add(std::move(line));
         return;
     }
-    // Every line of the diff, except the two that name its sides, is counted; the first
-    // kDiffLines are shown.
     std::vector<HistoryDetail> shown;
     std::size_t plus = 0;
     std::size_t minus = 0;
@@ -384,7 +350,6 @@ void add_file(Lines& lines, const std::string& path, const json::Value& info) {
     }
 }
 
-// An entry's world changes: each field's before and after, and the entities added and removed.
 void add_world(Lines& lines, const json::Value& world) {
     if (const json::Value* changed = world.find("changed");
         changed != nullptr && changed->is_object()) {
@@ -402,8 +367,6 @@ void add_world(Lines& lines, const json::Value& world) {
                     lines.add(std::move(line));
                     continue;
                 }
-                // A missing side of a field is its default, left out of the scene; a missing
-                // side of a whole component, or of an entity key such as extends, wasn't there.
                 const bool whole = component == "$entity";
                 for (const auto& [pointer, pair] : pointers.as_object()) {
                     const char* missing = whole || pointer.empty() ? "(none)" : "(default)";
@@ -440,7 +403,6 @@ void add_world(Lines& lines, const json::Value& world) {
     }
 }
 
-// The color a line of the details has.
 Vec4 tone_color(HistoryDetail::Tone tone) {
     switch (tone) {
     case HistoryDetail::Tone::Dim:
@@ -462,7 +424,7 @@ json::Value color_json(const Vec4& color) {
                        static_cast<double>(color.z), static_cast<double>(color.w)};
 }
 
-} // namespace
+}
 
 Vec4 client_color(std::string_view client) {
     if (client == "editor") {
@@ -474,7 +436,6 @@ Vec4 client_color(std::string_view client) {
     if (client == "slash-cli") {
         return kCliClient;
     }
-    // FNV-1a, 32 bits.
     std::uint32_t hash = 2166136261U;
     for (const char c : client) {
         hash ^= static_cast<std::uint8_t>(c);
@@ -488,7 +449,6 @@ void Editor::show_history(bool shown) {
     if (shown) {
         assets_shown_ = false;
         scenes_shown_ = false;
-        // The log as it is now, and history asked about again, since it may have been off.
         history_dirty_ = true;
         history_off_ = false;
         history_poll_ = 0;
@@ -496,7 +456,6 @@ void Editor::show_history(bool shown) {
         history_note_.clear();
         history_message_.clear();
         history_message_error_ = false;
-        // The details may have been made while another tab was shown.
         history_details_dirty_ = true;
     }
     assets_dirty_ = true;
@@ -516,8 +475,6 @@ bool Editor::poll_history() {
     ++history_calls_;
     const command::Reply status = session_->call("history.status", json::Object{});
     if (!status.ok) {
-        // No recorder, or history is off: say why and ask nothing more until the tab is shown
-        // again.
         history_off_ = true;
         history_note_ = status.message;
         history_message_.clear();
@@ -528,8 +485,6 @@ bool Editor::poll_history() {
         history_rows_dirty_ = true;
         return false;
     }
-    // Entries and snapshots move with what is recorded, changes with a new one and bytes with
-    // anything appended, a label too.
     const std::array<std::int64_t, 4> counts{
         count_of(status.value, "entries"), count_of(status.value, "snapshots"),
         count_of(status.value, "changes"), count_of(status.value, "bytes")};
@@ -544,8 +499,6 @@ void Editor::read_history(bool more) {
     } else {
         read_changes(more);
     }
-    // A read follows a move of the project, so what differs from the open snapshot is asked again
-    // (history.diff), and the details change only when its words do.
     if (!more && !history_snapshot_.empty()) {
         const std::string before = snapshot_compare_;
         const bool failed = snapshot_compare_failed_;
@@ -559,7 +512,6 @@ void Editor::read_history(bool more) {
 void Editor::read_changes(bool more) {
     ++history_calls_;
     json::Value params;
-    // A refresh asks for as many as are shown, so the pages More added stay.
     const std::size_t limit =
         more ? kHistoryRows : std::min(kMostLogged, std::max(kHistoryRows, history_rows_.size()));
     params["limit"] = static_cast<std::int64_t>(limit);
@@ -586,7 +538,6 @@ void Editor::read_changes(bool more) {
         changes != nullptr && changes->is_array()) {
         for (const json::Value& change : changes->as_array()) {
             HistoryRow row = row_of(change);
-            // The label in full, since the row may cut it.
             std::string tip = row.label;
             add_names(tip, "entities", change.find("entities"));
             add_names(tip, "files", change.find("files"));
@@ -633,7 +584,6 @@ void Editor::show_history_rows() {
         button["Widget"]["sizing_horizontal"] = "expand_fill";
         button["Widget"]["tooltip_text"] = history_tips_[i];
         const entt::entity text = make("history_row_" + number, button);
-        // The selected change stands out.
         auto& look = ecs.get<world::Button>(text);
         look.pressed = change.id == history_selected_;
         look.flat = !look.pressed;
@@ -657,26 +607,21 @@ void Editor::sync_history() {
     if (history_shown_ && !history_off_) {
         if (session_->revision() != history_revision_) {
             history_revision_ = session_->revision();
-            // Attached, the revision moves as the agent's game plays, not with a change: the
-            // poll brings the agent's changes.
             if (attached_.empty()) {
                 history_edit_waiting_ = true;
             }
         }
         if (history_dirty_) {
-            // The tab opened, and history may be off: ask its status first.
             (void)poll_history();
             if (!history_off_) {
                 read_history(false);
             }
         } else if (history_poll_ >= kHistoryPollTicks) {
-            // Another session's change within the poll, and an edit of the editor's that waited.
             const bool moved = poll_history();
             if (!history_off_ && (moved || history_edit_waiting_)) {
                 read_history(false);
             }
         } else if (history_edit_waiting_ && history_since_edit_ >= kHistoryPollTicks) {
-            // A change of the editor's own shows at once, unless one did within the poll.
             history_since_edit_ = 0;
             read_history(false);
         }
@@ -704,7 +649,6 @@ void Editor::sync_history() {
         toggle.pressed = on;
         toggle.flat = !on;
     }
-    // The details take the inspector's place while the tab is shown.
     for (const char* id : {"inspector_title", "inspector_scroll"}) {
         ecs.get<world::Widget>(world_.find(id)).visible = !history_shown_;
     }
@@ -714,7 +658,6 @@ void Editor::sync_history() {
         ecs.get<world::Widget>(world_.find("add_component")).visible = false;
         history_inspector_hidden_ = true;
     } else if (history_inspector_hidden_) {
-        // The next tick shows the selection's inspector again.
         history_inspector_hidden_ = false;
         inspector_revision_ = ~std::uint64_t{0};
     }
@@ -730,7 +673,6 @@ void Editor::sync_history() {
             show_history_rows();
         }
     }
-    // The pictures, one a tick, only while the Snapshots list is up.
     if (history_snapshots_ && !history_off_) {
         fetch_snapshot_picture();
     }
@@ -744,14 +686,12 @@ void Editor::select_history(std::string id) {
     history_message_error_ = false;
     history_conflicts_.clear();
     if (!id.empty() && id == history_selected_ && history_detail_.is_object()) {
-        // Clicked again: it stays open.
         compose_history_details();
         return;
     }
     history_selected_.clear();
     history_detail_ = json::Value{};
     if (!id.empty()) {
-        // A change and a snapshot are never open together.
         close_snapshot();
         json::Value params;
         params["id"] = id;
@@ -772,7 +712,6 @@ void Editor::select_history(std::string id) {
 }
 
 void Editor::press_history_rows() {
-    // Both lists' rows, since selecting one kind closes the other; only the list shown has any.
     auto& ecs = world_.ecs();
     for (std::size_t i = 0; i < history_rows_.size(); ++i) {
         const entt::entity row = world_.find("history_row_" + std::to_string(i));
@@ -857,7 +796,6 @@ void Editor::compose_history_details() {
         (void)lines.add(std::move(picture));
         lines.add(snap.label);
         lines.add(detail_of(snap), HistoryDetail::Tone::Dim);
-        // A dropped world holds no file, only the world.
         std::string held = snap.dropped ? "world only" : counted(snap.files, "file", "files");
         if (!snap.scene.empty()) {
             held += " \xC2\xB7 ";
@@ -879,8 +817,6 @@ void Editor::compose_history_details() {
         const json::Value* entries = history_detail_.find("entries");
         if (entries != nullptr && entries->is_array()) {
             for (const json::Value& entry : entries->as_array()) {
-                // An entry's Revert is made only when its line fits under the cap, so the
-                // buttons are numbered 0 to n - 1 with n the IDs kept.
                 const std::size_t number = history_entry_ids_.size();
                 std::string head = json::string_at(entry, "command");
                 head += " \xC2\xB7 ";
@@ -947,7 +883,6 @@ void Editor::show_history_details() {
             label["Widget"]["theme_colors"]["font_color"] = color_json(tone_color(line.tone));
             parts.push_back(make("history_detail_text_" + number, label));
         } else {
-            // A row that had text once.
             const entt::entity old = world_.find("history_detail_text_" + number);
             if (old != entt::null) {
                 world_.destroy(old);
@@ -970,8 +905,6 @@ void Editor::show_history_details() {
         set_children(made, parts);
         rows.push_back(made);
     }
-    // Rows and buttons the lines no longer need. The three buttons that stand alone stay, hidden,
-    // so they can always be asked about.
     for (std::size_t i = history_details_.size(); i < history_made_; ++i) {
         const entt::entity gone = world_.find("history_detail_text_" + std::to_string(i));
         if (gone != entt::null) {
@@ -1044,8 +977,6 @@ void Editor::read_history_now() {
     if (!history_shown_ || history_off_) {
         return;
     }
-    // The counts the revert, snapshot or restore moved are taken in, so the next poll finds
-    // nothing new, and the read counts as the one the editor's own edit asks for.
     (void)poll_history();
     if (!history_off_) {
         read_history(false);
@@ -1077,7 +1008,6 @@ void Editor::apply_history_events() {
         (void)restore_snapshot(history_snapshot_);
         return;
     }
-    // The snapshot rows' clicks, read off the tick's events: there can be hundreds of rows.
     for (const ui::UiEvent& event : ui::events(world_)) {
         constexpr std::string_view kRow = "history_snap_row_";
         if (event.kind != "pressed" || !std::string_view{event.id}.starts_with(kRow)) {
@@ -1119,20 +1049,15 @@ void Editor::apply_history_events() {
     }
 }
 
-// ---- Snapshots ----
-
 void Editor::show_history_snapshots(bool shown) {
-    // With history off there is no list to pick, and the note keeps saying why.
     if (shown == history_snapshots_ || history_off_) {
         return;
     }
     history_snapshots_ = shown;
-    // The other list's rows, made again when the tick shows them, and the log read as it is now.
     history_dirty_ = true;
     history_rows_dirty_ = true;
     history_next_.clear();
     history_note_.clear();
-    // The list left is taken down at once, so no control of it waits without a parent.
     set_children(world_.find("history_list"), {});
     drop_snapshot_controls(0);
     drop_from("history_line_", 0);
@@ -1144,7 +1069,6 @@ void Editor::read_snapshots(bool more) {
     ++history_calls_;
     json::Value params;
     params["snapshots"] = true;
-    // A refresh asks for as many as are shown, so the pages More added stay.
     const std::size_t limit =
         more ? kHistoryRows : std::min(kMostLogged, std::max(kHistoryRows, snapshot_rows_.size()));
     params["limit"] = static_cast<std::int64_t>(limit);
@@ -1177,7 +1101,6 @@ void Editor::read_snapshots(bool more) {
         snapshot_rows_ = std::move(rows);
         history_rows_dirty_ = true;
     }
-    // The pictures are looked at again from the first row; those known are passed over.
     snapshot_cursor_ = 0;
     if (snapshot_rows_.empty()) {
         history_note_ = "No snapshots yet";
@@ -1185,8 +1108,6 @@ void Editor::read_snapshots(bool more) {
 }
 
 void Editor::drop_snapshot_controls(std::size_t from) {
-    // A row holds either a picture or a placeholder, and which changes, so the numbers of the
-    // ones that exist have gaps: each row is asked for by its own ID.
     for (std::size_t i = from; i < snapshot_made_; ++i) {
         const std::string number = std::to_string(i);
         for (const char* prefix : {"history_snap_line_", "history_snap_row_", "history_snap_pic_",
@@ -1220,7 +1141,6 @@ void Editor::show_snapshot_rows() {
         button["Widget"]["sizing_horizontal"] = "expand_fill";
         button["Widget"]["tooltip_text"] = snap.label;
         const entt::entity text = make("history_snap_row_" + number, button);
-        // The selected snapshot stands out.
         auto& look = world_.ecs().get<world::Button>(text);
         look.pressed = snap.id == history_snapshot_;
         look.flat = !look.pressed;
@@ -1231,7 +1151,6 @@ void Editor::show_snapshot_rows() {
         line["Widget"]["theme_constants"]["separation"] = std::int64_t{4};
         lines.push_back(make("history_snap_line_" + number, line));
     }
-    // Rows the list no longer has, then the pictures and placeholders of those it has.
     drop_snapshot_controls(snapshot_rows_.size());
     snapshot_made_ = snapshot_rows_.size();
     for (std::size_t i = 0; i < snapshot_rows_.size(); ++i) {
@@ -1241,7 +1160,6 @@ void Editor::show_snapshot_rows() {
 }
 
 void Editor::show_snapshot_picture(std::size_t row) {
-    // Rows still to be made take what is known of their pictures as they are.
     if (history_rows_dirty_ || row >= snapshot_made_) {
         return;
     }
@@ -1267,7 +1185,6 @@ void Editor::show_snapshot_picture(std::size_t row) {
         fill["Widget"]["pointer_mode"] = "ignore";
         slot = make("history_snap_fill_" + number, fill);
     }
-    // The other kind of slot this row had.
     const entt::entity other =
         world_.find((has ? "history_snap_fill_" : "history_snap_pic_") + number);
     if (other != entt::null) {
@@ -1286,7 +1203,6 @@ void Editor::fetch_snapshot_picture() {
             continue;
         }
         if (!snapshot_rows_[row].frame) {
-            // Files only, or a dropped world: nothing to ask.
             snapshot_pictures_.emplace(id, false);
             ++snapshot_cursor_;
             continue;
@@ -1294,7 +1210,6 @@ void Editor::fetch_snapshot_picture() {
         ++snapshot_cursor_;
         (void)fetch_snapshot(id, nullptr, false);
         show_snapshot_picture(row);
-        // One a tick, so a long list never stalls one.
         return;
     }
 }
@@ -1308,11 +1223,8 @@ command::Reply Editor::fetch_snapshot(const std::string& id, SnapshotRow* item, 
         snapshot_picture_open_ = false;
     }
     if (!shown.ok) {
-        // Nothing is known: a later read's pass asks again.
         return shown;
     }
-    // The picture is kept under the snapshot's own ID, which the reply names when the caller
-    // gave a label or a prefix.
     std::string key = id;
     if (item != nullptr) {
         if (const json::Value* about = shown.value.find("snapshot"); about != nullptr) {
@@ -1327,15 +1239,12 @@ command::Reply Editor::fetch_snapshot(const std::string& id, SnapshotRow* item, 
     };
     const auto known = snapshot_pictures_.find(key);
     bool kept = known != snapshot_pictures_.end() && known->second;
-    // A snapshot with no frame, a frame gone from the store or a PNG that won't decode keeps no
-    // picture, and the placeholder shows.
     const json::Value* png = shown.value.find("png");
     if (png != nullptr && png->is_string()) {
         const std::optional<std::string> bytes = base64_decode(png->as_string());
         if (bytes.has_value()) {
             Result<render::Image> image = render::decode_image(*bytes);
             if (image.ok()) {
-                // The row's is shrunk to its box, and kept; the open snapshot's is as it came.
                 if (!kept) {
                     kept = keep(picture_path(key), thumbnail_of(image.value()));
                 }
@@ -1345,9 +1254,7 @@ command::Reply Editor::fetch_snapshot(const std::string& id, SnapshotRow* item, 
             }
         }
     }
-    // Asked once for the list: a snapshot never changes, so what had no picture has none again.
     snapshot_pictures_[key] = kept;
-    // The picture itself is not kept in the reply.
     shown.value = json::Value{};
     return shown;
 }
@@ -1384,7 +1291,6 @@ void Editor::compare_snapshot() {
         snapshot_compare_failed_ = true;
         return;
     }
-    // A dropped world has no files to compare, and a files-only snapshot no world.
     const auto holds = [](const json::Value* side) {
         return side != nullptr && side->is_object() && side->find("missing") == nullptr;
     };
@@ -1421,21 +1327,17 @@ void Editor::select_snapshot(const std::string& id) {
     history_message_error_ = false;
     history_conflicts_.clear();
     if (!id.empty() && id == history_snapshot_) {
-        // Clicked again: it stays open.
         compose_history_details();
         return;
     }
     close_snapshot();
     if (!id.empty()) {
-        // A change and a snapshot are never open together.
         history_selected_.clear();
         history_detail_ = json::Value{};
         history_revert_id_.clear();
         SnapshotRow row;
         if (const SnapshotRow* known = snapshot_row(id); known != nullptr) {
             row = *known;
-            // Its picture at the details' size, unless it has none (files only, a dropped world, a
-            // frame known lost); the row's comes with it when the list has not got to it yet.
             const auto found = snapshot_pictures_.find(row.id);
             const bool listed = found != snapshot_pictures_.end();
             if (row.frame && (!listed || found->second)) {
@@ -1451,7 +1353,6 @@ void Editor::select_snapshot(const std::string& id) {
             history_message_error_ = true;
             row = SnapshotRow{};
         } else if (const SnapshotRow* listed = snapshot_row(row.id); listed != nullptr) {
-            // Named by its label or a prefix: its row's picture came with it.
             show_snapshot_picture(static_cast<std::size_t>(listed - snapshot_rows_.data()));
         }
         if (!row.id.empty()) {
@@ -1495,9 +1396,7 @@ command::Reply Editor::take_snapshot(std::string label) {
     if (history_shown_) {
         world_.ecs().get<world::TextField>(world_.find("history_label")).text.clear();
         show_history_snapshots(true);
-        // The snapshot open before is let go first, so the read compares nothing it won't show.
         close_snapshot();
-        // The counts it moved are taken in, and the list is read now, so the new one is in it.
         read_history_now();
         select_snapshot(json::string_at(reply.value, "id"));
     }
@@ -1518,10 +1417,9 @@ command::Reply Editor::restore_snapshot(const std::string& id) {
     }
     compose_history_details();
     if (reply.ok) {
-        // The read asks what differs from now again, which the restore changed.
         read_history_now();
     }
     return reply;
 }
 
-} // namespace slash::editor
+}

@@ -32,12 +32,10 @@ std::vector<std::string> strings(const json::Value& entry, std::string_view fiel
     return out;
 }
 
-// Whether a link names the path, or a folder the path is in.
 bool covers(std::string_view link, std::string_view path) {
     return path.starts_with(link) && (path.size() == link.size() || path[link.size()] == '/');
 }
 
-// Text as an ID's name: lowercase letters, digits, '_' and '-', with the rest as one '_'.
 std::string slug(std::string_view text) {
     std::string out;
     for (char c : text) {
@@ -59,7 +57,6 @@ std::string slug(std::string_view text) {
     return out.empty() ? "music" : out;
 }
 
-// "level_2" as "Level 2".
 std::string title(std::string_view name) {
     std::string out(name);
     std::ranges::replace(out, '_', ' ');
@@ -70,7 +67,6 @@ std::string title(std::string_view name) {
     return out;
 }
 
-// Which subjects pick a cue's theme first: where it is set, then who.
 int rank(std::string_view id) {
     const std::string_view kind = kind_name(id);
     if (kind == "place") {
@@ -114,7 +110,6 @@ public:
         if (stem.ends_with(kSceneSuffix)) {
             stem.remove_suffix(kSceneSuffix.size());
         }
-        // The beats set in this scene that no cue plays during yet.
         json::Array beats;
         const auto take = [&](const std::string& beat) {
             if (kind_name(beat) == "beat" && entries_.contains(beat) &&
@@ -185,9 +180,6 @@ private:
         return it != entries_.end() ? &it->second : nullptr;
     }
 
-    // The entries ids name and those they name in turn (a beat's place and characters, a
-    // character's home and faction, a place's region), places first, then factions, then
-    // characters, each kind in the order found.
     [[nodiscard]] std::vector<std::string> subjects(const std::vector<std::string>& ids) const {
         std::vector<std::string> found;
         const auto add = [&](const std::string& id) {
@@ -198,7 +190,6 @@ private:
         for (const std::string& id : ids) {
             add(id);
         }
-        // found grows as it is read.
         for (std::size_t next = 0; next < found.size();) {
             const std::string id = found[next++];
             const json::Value* entry = find(id);
@@ -222,8 +213,6 @@ private:
         return found;
     }
 
-    // Sets the cue's theme: the one whose links name the scene, else the first subject's.
-    // A cue left without one records the subject a theme should be written for.
     void add_theme(json::Value& set, const std::vector<std::string>& about,
                    std::string_view scene) {
         for (const std::string& theme : themes_) {
@@ -248,7 +237,6 @@ private:
         }
     }
 
-    // A new cue named name, or name_2 and so on if that ID is taken.
     void add(const std::string& name, json::Value set) {
         std::string id = "cue/" + name;
         for (int n = 2; taken_.contains(id); ++n) {
@@ -273,7 +261,7 @@ private:
     json::Array edits_;
 };
 
-} // namespace
+}
 
 Plan plan_cues(const json::Object& entries, const std::vector<PlanScene>& scenes,
                const std::vector<std::string>& states) {
@@ -288,4 +276,4 @@ Plan plan_cues(const json::Object& entries, const std::vector<PlanScene>& scenes
     return std::move(planner).finish();
 }
 
-} // namespace slash::soundtrack
+}

@@ -1,18 +1,3 @@
-// Project history: every command that changes a scene or a project file is recorded in
-// .slash/history, field by field and file by file, and a session's edits are grouped into
-// changes. A session opens a two-entity project, adds a crate, moves and turns it, and then a
-// text file is edited outside the engine. history.log lists the changes newest first,
-// history.show opens the first of them with its file's sizes and line diff (full: true would add
-// the text), and history.status says what the store holds. Then the crate is moved twice more in
-// separate changes; reverting the first move conflicts with the second and names it, reverting
-// with include_later undoes both, and reverting that revert puts both moves back. Last, the
-// history.snapshot keeps the project (files, the open world and a frame) under a label, and
-// history.log lists the snapshots. After a bad edit of the crate and of the text file,
-// history.diff shows what changed since the snapshot, history.restore puts the snapshot back as
-// one undo step, and undo makes the bad edit again. Then the session ends and a second does what
-// slash-cli history snapshot and restore do from a terminal: snapshot_files keeps the files, a
-// file is scribbled on, and restore_project puts the snapshot back, keeping what it replaced as
-// "before restoring ...". The clock and writer are fixed so the output repeats.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -59,7 +44,6 @@ command::Reply invoke(command::Session& session, std::string_view name, std::str
     return session.call(name, parsed.value());
 }
 
-// Prints a history command's call and result as compact JSON.
 command::Reply report(command::Session& session, std::string_view name,
                       std::string_view params = "{}") {
     const command::Reply reply = invoke(session, name, params);
@@ -76,10 +60,10 @@ command::Reply report(command::Session& session, std::string_view name,
     return reply;
 }
 
-} // namespace
+}
 
 int main() {
-    constexpr std::int64_t kStart = 1795352700000; // 2026-11-22T13:05:00.000Z
+    constexpr std::int64_t kStart = 1795352700000;
     const std::string root = "project_history_example";
     std::filesystem::remove_all(root);
     write(
@@ -118,7 +102,6 @@ int main() {
     now = kStart + 2500;
     (void)invoke(session, "component.set",
                  R"({"id": "crate", "components": {"Transform2D": {"rotation": 0.5}}})");
-    // An edit made outside the engine, such as in a text editor.
     write(root, "notes.txt", "first line\nsecond line edited\n");
     now = kStart + 6000;
 
@@ -145,7 +128,6 @@ int main() {
         return changes->as_array().front().find("id")->as_string();
     };
 
-    // Two more moves, in changes of their own.
     now = kStart + 7000;
     (void)invoke(session, "component.set",
                  R"({"id": "crate", "components": {"Transform2D": {"position": [96, 180]}}})");
@@ -155,7 +137,6 @@ int main() {
                  R"({"id": "crate", "components": {"Transform2D": {"position": [128, 180]}}})");
     (void)newest_change();
 
-    // Reverting the first move conflicts with the later one, which it names.
     const auto revert_params = [](const std::string& id, bool include_later) {
         json::Object params{{"id", id}};
         if (include_later) {
@@ -167,15 +148,11 @@ int main() {
     (void)report(session, "history.revert", revert_params(middle, false));
     now = kStart + 19000;
     (void)report(session, "history.revert", revert_params(middle, true));
-    // Reverting the revert puts both moves back.
     now = kStart + 23000;
     const std::string revert_change = newest_change();
     const command::Reply back =
         report(session, "history.revert", revert_params(revert_change, false));
 
-    // history.snapshot keeps every tracked file, the open world and a small frame under a label.
-    // The files are already in the store, so only the world and the frame are newly stored. The
-    // ID follows from the clock, the writer and the bytes kept, which are the same every run.
     now = kStart + 27000;
     const command::Reply taken =
         invoke(session, "history.snapshot", R"({"label": "before cleanup"})");
@@ -203,9 +180,6 @@ int main() {
         print(json::Value(std::move(labels)));
     }
 
-    // A bad edit of the world and of a file, then history.diff shows what differs from the
-    // snapshot, history.restore puts the snapshot back (files and world) as one undo step, and
-    // undo brings the bad edit back.
     now = kStart + 31000;
     (void)invoke(session, "component.set",
                  R"({"id": "crate", "components": {"Transform2D": {"position": [0, 0]}}})");
@@ -227,9 +201,6 @@ int main() {
     std::printf("crate at %s, notes.txt %s", crate_position().c_str(),
                 read_text(root, "notes.txt").c_str());
 
-    // The session ends, as when the agent is done. A terminal's session (slash-cli history
-    // snapshot and restore) keeps the files as a snapshot with no world, and restore_project puts
-    // them back after a stray edit, first keeping what it replaces.
     session_owner.reset();
     recorder.reset();
     now = kStart + 40000;
@@ -243,7 +214,6 @@ int main() {
     terminal_session_options.capture_logs = false;
     terminal_session_options.history = terminal_recorder.get();
     command::Session terminal(components, commands, terminal_session_options);
-    // As slash-cli history does before any call.
     terminal.set_client("slash-cli");
 
     const slash::Result<json::Value> terminal_snapshot =

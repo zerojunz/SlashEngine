@@ -1,18 +1,9 @@
-# Plays an agent's session through `slash-cli rpc` in a project made by `slash-cli init`, then
-# restores its first checkpoint with `slash-cli work restore`, makes a video of its checkpoints
-# with `work video` and checks both with project history turned off.
-#
-#   cmake -DCLI=<slash-cli> -DWORKDIR=<dir> -P cli_work.cmake
-#
-# WORKDIR is emptied first.
 
 file(REMOVE_RECURSE "${WORKDIR}")
 file(MAKE_DIRECTORY "${WORKDIR}")
-# The history's machine ID is kept here, not in the home folder of whoever runs the test.
 set(ENV{SLASH_HOME} "${WORKDIR}/home")
 set(project "${WORKDIR}/game")
 
-# Runs slash-cli with the arguments, setting `status`, `out` and `err` in the caller.
 function(run_cli)
     cmake_parse_arguments(RUN "" "INPUT" "ARGS" ${ARGN})
     set(input)
@@ -48,7 +39,6 @@ endfunction()
 run_cli(ARGS init "${project}")
 expect_status(0 "init")
 
-# The agent: a crate saved at x 111, moved to x 777 and saved again. Each save is a checkpoint.
 file(WRITE "${WORKDIR}/session.jsonl"
 "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"entity.create\",\"params\":{\"id\":\"crate\",\"components\":{\"Transform2D\":{\"position\":[111,0]}}}}
 {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"scene.save\",\"params\":{\"path\":\"level.scene.json\"}}
@@ -64,8 +54,6 @@ run_cli(ARGS work checkpoints --json --project "${project}")
 expect_status(0 "work checkpoints")
 expect_contains("\"n\":2" "${out}" "work checkpoints")
 
-# A checkpoint that isn't there and a session that isn't there fail before anything is made: no
-# new log in the history's store and no writer in the project's history state.
 function(history_files result)
     file(GLOB_RECURSE found RELATIVE "${project}/.slash" "${project}/.slash/history/logs/*"
          "${project}/.slash/history-state/*")
@@ -84,7 +72,6 @@ if(NOT "${files_before}" STREQUAL "${files_after}")
                         "before: ${files_before}\nafter: ${files_after}")
 endif()
 
-# Back to the first checkpoint.
 run_cli(ARGS work restore 1 --project "${project}")
 expect_status(0 "work restore 1")
 expect_contains("\"restored\":1" "${out}" "work restore 1")
@@ -95,7 +82,6 @@ if(NOT moved EQUAL -1)
     message(FATAL_ERROR "the restored level still has x 777:\n${level}")
 endif()
 
-# A video of the checkpoints leaves none of its frames behind.
 run_cli(ARGS work video --out work.ivf --project "${project}")
 expect_status(0 "work video")
 if(NOT EXISTS "${project}/work.ivf")
@@ -105,14 +91,12 @@ if(EXISTS "${project}/.slash/work/video")
     message(FATAL_ERROR "work video left ${project}/.slash/work/video behind")
 endif()
 
-# A video that can't be written (its file is a folder) fails and leaves no frames behind either.
 run_cli(ARGS work video --out "${project}/.slash" --project "${project}")
 expect_status(1 "work video into a folder")
 if(EXISTS "${project}/.slash/work/video")
     message(FATAL_ERROR "a failed work video left ${project}/.slash/work/video behind")
 endif()
 
-# With history off, restore and video say so and exit 1.
 file(READ "${project}/project.json" settings)
 string(REGEX REPLACE "^{" "{\"history\": {\"mode\": \"off\"}," settings "${settings}")
 file(WRITE "${project}/project.json" "${settings}")

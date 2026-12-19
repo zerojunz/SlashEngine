@@ -17,11 +17,6 @@
 #include <utility>
 #include <vector>
 
-// Godot's exported formats written from its text ones, as its export writes them: binary
-// resources (ResourceFormatSaverBinaryInstance::save), scenes packed as SceneState::pack packs
-// them, values as marshalls.cpp's encode_variant encodes them, project.binary
-// (ProjectSettings::_save_settings_binary), imported textures and sounds, and the pack
-// (EditorExportPlatform::save_pack).
 namespace slash::importer::godot {
 namespace {
 
@@ -29,15 +24,12 @@ std::string res_path(std::string_view path) {
     return path.starts_with("res://") ? std::string(path) : "res://" + std::string(path);
 }
 
-// --- Values ------------------------------------------------------------------------------------
-
-// The fixed-size math types, by their text constructor, with how both binary formats code them.
 struct MathType {
     std::string_view name;
     std::size_t count;
     bool integers;
-    VariantType type;   // marshalls.cpp's
-    std::uint32_t code; // resource_format_binary.cpp's
+    VariantType type;
+    std::uint32_t code;
 };
 
 constexpr std::array<MathType, 16> kMathTypes = {{
@@ -64,7 +56,7 @@ enum class Element : std::uint8_t { Byte, Int32, Int64, Float32, Float64, String
 struct PackedType {
     std::string_view name;
     Element element;
-    std::size_t components; // numbers per element, for Reals
+    std::size_t components;
     VariantType type;
     std::uint32_t code;
 };
@@ -113,7 +105,6 @@ Error value_error(const std::string& message) {
     return make_error(ErrorCode::InvalidArgument, message);
 }
 
-// A math type's numbers, checked against its size.
 Result<std::vector<double>> math_numbers(const Value& value, const MathType& type) {
     auto numbers = value.numbers();
     if (!numbers || numbers->size() != type.count) {
@@ -133,7 +124,6 @@ void write_math(ByteWriter& out, const MathType& type, const std::vector<double>
     }
 }
 
-// A PackedByteArray's bytes: base64, as Godot 4.3 and later write them, or a list of numbers.
 Result<std::string> byte_array_bytes(const Value& value) {
     if (value.items.size() == 1 && value.items.front().is_string()) {
         auto bytes = base64_decode(value.items.front().text);
@@ -149,7 +139,6 @@ Result<std::string> byte_array_bytes(const Value& value) {
     return bytes;
 }
 
-// Writes a packed array's count and elements; `string` writes one of a PackedStringArray's.
 template <typename WriteString>
 Result<void> write_packed(ByteWriter& out, const Value& value, const PackedType& type,
                           WriteString&& string) {
@@ -161,7 +150,7 @@ Result<void> write_packed(ByteWriter& out, const Value& value, const PackedType&
         const std::size_t size = bytes.value().size();
         out.u32(static_cast<std::uint32_t>(size));
         out.bytes(bytes.value());
-        out.bytes(std::string((4 - (size % 4)) % 4, '\0')); // by the size, not the position
+        out.bytes(std::string((4 - (size % 4)) % 4, '\0'));
         return {};
     }
     if (type.element == Element::String) {
@@ -202,13 +191,10 @@ bool fits_int32(std::int64_t value) {
            value <= std::numeric_limits<std::int32_t>::max();
 }
 
-// Whether a float survives as 32 bits; NaN doesn't, as Godot's check has it.
 bool fits_float(double value) {
     return static_cast<double>(static_cast<float>(value)) == value;
 }
 
-// NodePath's parts as its constructor splits its text: names between '/', then subnames after
-// each ':'.
 struct NodePathParts {
     std::vector<std::string> names;
     std::vector<std::string> subnames;
@@ -236,8 +222,6 @@ NodePathParts node_path_parts(std::string_view text) {
     }
     return parts;
 }
-
-// --- marshalls.cpp's encode_variant, objects in full ---
 
 void marshal_string(ByteWriter& out, std::string_view text) {
     out.u32(static_cast<std::uint32_t>(text.size()));
@@ -319,7 +303,6 @@ Result<void> marshal(ByteWriter& out, const Value& value, int depth) {
     if (const PackedType* type = packed_type(value.text); type != nullptr) {
         header(type->type);
         return write_packed(out, value, *type, [&](std::string_view text) {
-            // A PackedStringArray's strings keep their terminating zero.
             out.u32(static_cast<std::uint32_t>(text.size() + 1));
             out.bytes(text);
             out.u8(0);
@@ -359,7 +342,7 @@ Result<void> marshal(ByteWriter& out, const Value& value, int depth) {
     return value_error(value.text + "(...) can't be encoded as a value");
 }
 
-} // namespace
+}
 
 Result<std::string> encode_variant(const Value& value) {
     ByteWriter out;
@@ -370,8 +353,6 @@ Result<std::string> encode_variant(const Value& value) {
 }
 
 namespace {
-
-// --- SceneState::pack, from a .tscn file's node, connection and editable sections ---
 
 class ScenePacker {
 public:
@@ -385,7 +366,6 @@ public:
         if (nodes.empty()) {
             return value_error("a scene with no nodes");
         }
-        // An inherited scene's base comes first, as pack() adds it before any node.
         if (nodes.front()->field("parent") == nullptr) {
             if (const Value* instance = nodes.front()->field("instance"); instance != nullptr) {
                 base_scene_ = value_index(*instance);
@@ -454,7 +434,6 @@ private:
         return it->second;
     }
 
-    // Values listed once, as pack()'s variant map compares them.
     std::int32_t value_index(const Value& value) {
         std::string key = std::to_string(static_cast<int>(value.kind)) + write_value(value);
         const auto [it, added] =
@@ -465,7 +444,6 @@ private:
         return it->second;
     }
 
-    // A saved node by its path from the root, or a path in node_paths flagged as one.
     std::int32_t target(const std::string& path) {
         if (const auto it = node_ids_.find(path.empty() ? "." : path); it != node_ids_.end()) {
             return it->second;
@@ -520,8 +498,6 @@ private:
         }
         const std::int32_t type_id = type != nullptr ? name_index(type->text) : kTypeInstantiated;
 
-        // The text loader's owner: the root's for a node it made, none for one an instanced
-        // scene made.
         std::int32_t owner = -1;
         if (node.field("owner") != nullptr) {
             owner = target(node.field_string("owner"));
@@ -587,15 +563,13 @@ private:
     std::map<std::string, std::int32_t> variant_ids_;
     std::vector<std::string> node_paths_;
     std::map<std::string, std::int32_t> path_ids_;
-    std::map<std::string, std::int32_t> node_ids_; // saved nodes by path from the root
+    std::map<std::string, std::int32_t> node_ids_;
     std::vector<std::int32_t> node_data_;
     std::vector<std::int32_t> connection_data_;
     std::int64_t connection_count_ = 0;
     std::vector<Value> editables_;
     std::int64_t base_scene_ = -1;
 };
-
-// --- ResourceFormatSaverBinaryInstance ---
 
 constexpr std::uint32_t kGodotMinor = 5;
 constexpr std::uint32_t kCompressedBlockSize = 4096;
@@ -634,8 +608,6 @@ public:
             main_properties = resource->properties;
         }
 
-        // _find_resources: externals by first use, sub-resources after what they hold, node
-        // path names into the string table; then each resource's property names.
         for (const auto& property : main_properties) {
             if (auto found = find(property.second, 0); !found) {
                 return found.error();
@@ -651,13 +623,13 @@ public:
         }
 
         ByteWriter out;
-        out.u32(0); // little-endian
-        out.u32(0); // 32-bit reals
+        out.u32(0);
+        out.u32(0);
         out.u32(4);
         out.u32(kGodotMinor);
         out.u32(kFormatVersion);
         string(out, main_type);
-        out.u64(0); // import metadata offset
+        out.u64(0);
         const std::string script_class = header->field_string("script_class");
         out.u32(kFlagNamedSceneIds | kFlagUids |
                 (script_class.empty() ? 0U : static_cast<std::uint32_t>(kFlagHasScriptClass)));
@@ -685,14 +657,11 @@ public:
             offsets.push_back(out.size());
             out.u64(0);
         }
-        // A packed scene is saved new, so it is built in; a resource keeps its path.
         string(out, scene ? "local://PackedScene_" + md5_hex(options.path).substr(0, 5)
                           : res_path(options.path));
         offsets.push_back(out.size());
         out.u64(0);
 
-        // Offsets count from the file's start, "RSRC" included, or from the start of what a
-        // compressed file holds.
         const std::size_t base = options.compress ? 0 : 4;
         const auto write_one = [&](const std::string& type,
                                    const std::vector<std::pair<std::string, Value>>& properties,
@@ -733,7 +702,6 @@ private:
         const std::vector<std::pair<std::string, Value>>* properties = nullptr;
     };
 
-    // FileAccessCompressed: the block size, the total, each block's packed size, then the blocks.
     static std::string compressed(std::string_view body) {
         std::vector<std::string> blocks;
         for (std::size_t at = 0; at <= body.size(); at += kCompressedBlockSize) {
@@ -753,7 +721,6 @@ private:
         return out.take();
     }
 
-    // save_unicode_string: the size with its terminating zero, the text and the zero.
     static void string(ByteWriter& out, std::string_view text) {
         out.u32(static_cast<std::uint32_t>(text.size() + 1));
         out.bytes(text);
@@ -805,7 +772,7 @@ private:
                 return value_error("SubResource(\"" + id + "\") names no [sub_resource]");
             }
             if (internal_ids_.contains(id) || !visiting_.insert(id).second) {
-                return {}; // saved already, or holds itself
+                return {};
             }
             for (const auto& property : it->second->properties) {
                 if (auto found = find(property.second, depth + 1); !found) {
@@ -928,7 +895,7 @@ private:
             const auto it = ids.find(id);
             out.u32(kVariantObject);
             if (it == ids.end()) {
-                out.u32(kObjectEmpty); // a sub-resource that holds itself
+                out.u32(kObjectEmpty);
                 return {};
             }
             out.u32(external ? kObjectExternalResourceIndex : kObjectInternalResource);
@@ -949,15 +916,10 @@ private:
     std::map<std::string, std::uint32_t> string_ids_;
 };
 
-// --- Imported assets (editor/import) ---
-
-// CompressedTexture2D's header bits as Godot's importer sets them for a 2D texture: detect 3D,
-// normal and roughness use, and no mipmap limit.
 constexpr std::uint32_t kTextureFlags = 0x0D000000;
 constexpr std::uint32_t kTextureVersion = 1;
 constexpr std::uint32_t kDataFormatPng = 1;
 
-// Image::Format of a PNG file as Godot's loader decodes it, by its IHDR color type.
 std::uint32_t png_image_format(std::string_view png) {
     constexpr std::size_t kColorType = 25;
     if (png.size() <= kColorType) {
@@ -965,20 +927,18 @@ std::uint32_t png_image_format(std::string_view png) {
     }
     switch (static_cast<std::uint8_t>(png[kColorType])) {
     case 0:
-        return 0; // L8
+        return 0;
     case 2:
-        return 4; // RGB8
+        return 4;
     case 3:
         return png.find("tRNS") != std::string_view::npos ? 5 : 4;
     case 4:
-        return 1; // LA8
+        return 1;
     default:
-        return 5; // RGBA8
+        return 5;
     }
 }
 
-// A PNG file as a CompressedTexture2D (.ctex) stored lossless as PNG, as the importer writes one
-// with rendering/textures/lossless_compression/force_png on.
 Result<std::string> png_texture(std::string_view png) {
     const auto size = png_size(png);
     if (!size) {
@@ -992,17 +952,17 @@ Result<std::string> png_texture(std::string_view png) {
     out.u32(width);
     out.u32(height);
     out.u32(kTextureFlags);
-    out.u32(0xFFFFFFFFU); // mipmap limit: none
+    out.u32(0xFFFFFFFFU);
     for (int i = 0; i < 3; ++i) {
         out.u32(0);
     }
     out.u32(kDataFormatPng);
     out.u16(width);
     out.u16(height);
-    out.u32(0); // mipmaps
+    out.u32(0);
     out.u32(png_image_format(png));
     out.u32(static_cast<std::uint32_t>(png.size() + 4));
-    out.bytes("PNG "); // Godot's own prefix
+    out.bytes("PNG ");
     out.bytes(png);
     return out.take();
 }
@@ -1020,7 +980,6 @@ std::uint32_t le16(std::string_view bytes, std::size_t at) {
            (static_cast<std::uint32_t>(static_cast<std::uint8_t>(bytes[at + 1])) << 8U);
 }
 
-// A binary resource of one type with the given properties and no sub-resources.
 Result<std::string> plain_resource(const std::string& type,
                                    std::vector<std::pair<std::string, Value>> properties,
                                    const std::string& path) {
@@ -1033,8 +992,6 @@ Result<std::string> plain_resource(const std::string& type,
     return write_binary_resource({header, resource}, {.path = path, .compress = false});
 }
 
-// A PCM WAV file as an AudioStreamWAV resource (.sample), as the importer writes one with its
-// compression off: 8-bit samples signed, 16-bit ones as they are, a "smpl" loop kept.
 Result<std::string> wav_sample(std::string_view wav, const std::string& path) {
     if (wav.size() < 12 || wav.substr(0, 4) != "RIFF" || wav.substr(8, 4) != "WAVE") {
         return value_error("not a WAV file");
@@ -1077,7 +1034,6 @@ Result<std::string> wav_sample(std::string_view wav, const std::string& path) {
             byte = static_cast<char>(static_cast<std::uint8_t>(byte) ^ 0x80U);
         }
     }
-    // Properties equal to their defaults are left out, as the saver leaves them.
     std::vector<std::pair<std::string, Value>> properties;
     properties.emplace_back("data", byte_array(*data));
     if (bits == 16) {
@@ -1100,7 +1056,6 @@ Result<std::string> wav_sample(std::string_view wav, const std::string& path) {
     return plain_resource("AudioStreamWAV", std::move(properties), path);
 }
 
-// The .import file an export keeps: only its [remap] section, ending in a zero as Godot's do.
 std::string import_file(std::string_view importer, std::string_view type, std::int64_t uid,
                         std::string_view path, bool texture) {
     std::string out = "[remap]\n\nimporter=\"" + std::string(importer) + "\"\ntype=\"" +
@@ -1117,7 +1072,6 @@ std::string remap_file(std::string_view target) {
     return "[remap]\n\npath=\"res://" + std::string(target) + "\"\n";
 }
 
-// A UID for an asset whose project gives it none, made from its path so exports repeat.
 std::int64_t path_uid(std::string_view path) {
     std::uint64_t id = 0;
     for (const std::uint8_t byte : md5_digest(path)) {
@@ -1126,7 +1080,6 @@ std::int64_t path_uid(std::string_view path) {
     return static_cast<std::int64_t>(id & 0x7FFFFFFFFFFFFFFFU);
 }
 
-// Where the importer saves an asset's imported form: its name and its path's MD5.
 std::string imported_path(const std::string& path, std::string_view extension) {
     return ".godot/imported/" + path.substr(path.rfind('/') + 1) + "-" + md5_hex("res://" + path) +
            std::string(extension);
@@ -1140,7 +1093,7 @@ std::string trimmed(std::string_view text) {
     return std::string(text);
 }
 
-} // namespace
+}
 
 Result<std::string> write_binary_resource(const std::vector<Section>& sections,
                                           const ResourceOptions& options) {
@@ -1148,7 +1101,6 @@ Result<std::string> write_binary_resource(const std::vector<Section>& sections,
 }
 
 Result<std::string> write_project_binary(const std::vector<Section>& sections) {
-    // ProjectSettings::save_custom writes the sections in name order.
     std::vector<const Section*> sorted;
     sorted.reserve(sections.size());
     for (const Section& section : sections) {
@@ -1161,7 +1113,7 @@ Result<std::string> write_project_binary(const std::vector<Section>& sections) {
         const Section& section = *section_pointer;
         for (const auto& [name, value] : section.properties) {
             if (section.tag.empty() && name == "config_version") {
-                continue; // the text file's own, not a setting
+                continue;
             }
             const std::string key = section.tag.empty() ? name : section.tag + "/" + name;
             auto encoded = encode_variant(value);
@@ -1209,10 +1161,9 @@ std::string write_pack(const std::map<std::string, std::string>& files,
         out.u64(0);
     }
     for (int i = 0; i < 16; ++i) {
-        out.u32(0); // reserved
+        out.u32(0);
     }
 
-    // Each file's offset from the files' base, every file padded to 16 bytes.
     std::vector<std::uint64_t> offsets;
     std::uint64_t running = 0;
     for (const auto& [path, data] : files) {
@@ -1224,7 +1175,6 @@ std::string write_pack(const std::map<std::string, std::string>& files,
         out.u32(static_cast<std::uint32_t>(files.size()));
         std::size_t i = 0;
         for (const auto& [path, data] : files) {
-            // Godot 4.5 stopped storing "res://" in front of each path.
             const std::string stored = directory_first ? "res://" + path : path;
             const std::size_t padded = stored.size() + ((4 - (stored.size() % 4)) % 4);
             out.u32(static_cast<std::uint32_t>(padded));
@@ -1255,7 +1205,6 @@ std::string write_pack(const std::map<std::string, std::string>& files,
         write_directory();
     }
     if (!options.executable.empty()) {
-        // The pack's end, with its size and the magic after it, lands on a multiple of 8.
         while ((out.size() - embed_at + 12) % 8 != 0) {
             out.u8(0);
         }
@@ -1268,11 +1217,10 @@ std::string write_pack(const std::map<std::string, std::string>& files,
 Result<std::map<std::string, std::string>>
 export_project(const std::map<std::string, std::string>& project, const ExportOptions& options) {
     std::map<std::string, std::string> pack;
-    std::map<std::string, std::int64_t> uids; // by res:// path
+    std::map<std::string, std::int64_t> uids;
     const auto fail = [](const std::string& path, const Error& error) {
         return make_error(ErrorCode::InvalidArgument, path + ": " + error.message);
     };
-    // The UID the project's .import file gives an asset, or one made from its path.
     const auto asset_uid = [&](const std::string& path) {
         if (const auto it = project.find(path + ".import"); it != project.end()) {
             if (auto sections = parse_project_settings(it->second); sections) {
@@ -1328,7 +1276,6 @@ export_project(const std::map<std::string, std::string>& project, const ExportOp
                     if (const std::int64_t id = uid_id(section.field_string("uid")); id >= 0) {
                         uids["res://" + path] = id;
                     }
-                    // Saved under the exported path, which has no UID: the cache keeps it.
                     std::erase_if(section.fields,
                                   [](const auto& field) { return field.first == "uid"; });
                 }
@@ -1341,7 +1288,6 @@ export_project(const std::map<std::string, std::string>& project, const ExportOp
             if (!binary) {
                 return fail(path, binary.error());
             }
-            // Godot names the folder by a hash of its export plugins; any name does.
             const std::string target = ".godot/exported/0/export-" + md5_hex("res://" + path) +
                                        "-" + file_stem(path) +
                                        (extension == ".tscn" ? ".scn" : ".res");
@@ -1384,7 +1330,6 @@ export_project(const std::map<std::string, std::string>& project, const ExportOp
         }
     }
     if (!uids.empty()) {
-        // ResourceUID::save_to_cache.
         ByteWriter cache;
         cache.u32(static_cast<std::uint32_t>(uids.size()));
         for (const auto& [path, id] : uids) {
@@ -1397,4 +1342,4 @@ export_project(const std::map<std::string, std::string>& project, const ExportOp
     return pack;
 }
 
-} // namespace slash::importer::godot
+}

@@ -13,7 +13,6 @@
 
 #include <slash/core/sha256.hpp>
 
-// The DXIL headers come from the "DXIL shaders" workflow (.github/workflows/dxil.yml).
 #if __has_include("../engine/render/src/ray_shadows_dxil.hpp")
 #include "../engine/render/src/lightmap_light_dxil.hpp"
 #include "../engine/render/src/ray_light_dxil.hpp"
@@ -41,20 +40,16 @@ std::uint64_t fnv1a(std::string_view text) {
     return hash;
 }
 
-// A texture handle that is never dereferenced.
 SDL_GPUTexture* fake_texture(std::uintptr_t n) {
     return reinterpret_cast<SDL_GPUTexture*>(n * 16); // NOLINT(performance-no-int-to-ptr)
 }
 
-} // namespace
+}
 
 TEST_CASE("the ray shaders' MSL was made from the GLSL their SPIR-V was") {
-    // slash-ray-msl writes the hash of the GLSL it compiled; the SPIR-V headers hold the GLSL,
-    // which shaders_up_to_date_* hold to the shaders.
     CHECK(fnv1a(shaders::kRayShadowsGlsl) == shaders::kRayShadowsMslFrom);
     CHECK(fnv1a(shaders::kRayLightGlsl) == shaders::kRayLightMslFrom);
     CHECK(fnv1a(shaders::kLightmapLightGlsl) == shaders::kLightmapLightMslFrom);
-    // Metal samples the prepass's depth as a depth texture.
     CHECK(std::string_view(shaders::kRayShadowsMsl).find("depth2d<float> depth_texture") !=
           std::string_view::npos);
 }
@@ -63,7 +58,6 @@ TEST_CASE("the ray shaders' HLSL was made from their GLSL, and their DXIL from t
     CHECK(fnv1a(shaders::kRayShadowsGlsl) == shaders::kRayShadowsHlslFrom);
     CHECK(fnv1a(shaders::kRayLightGlsl) == shaders::kRayLightHlslFrom);
     CHECK(fnv1a(shaders::kLightmapLightGlsl) == shaders::kLightmapLightHlslFrom);
-    // Each names the root signature Direct3D 12 makes from its DXIL.
     for (const std::string_view hlsl :
          {std::string_view(shaders::kRayShadowsHlsl), std::string_view(shaders::kRayLightHlsl),
           std::string_view(shaders::kLightmapLightHlsl)}) {
@@ -78,8 +72,6 @@ TEST_CASE("the ray shaders' HLSL was made from their GLSL, and their DXIL from t
 }
 
 TEST_CASE("the ray shaders' descriptor tables hold each binding in its range") {
-    // The light's shader: one constant buffer, then its 71 read-only views (its 64 textures among
-    // them, then the sky's cube), its 4 storage textures and the meshes' unbounded buffers.
     const auto& light = shaders::kRayLightHlslSlots;
     REQUIRE(std::size(light) == 14);
     CHECK(light[4][0] == 0);
@@ -95,7 +87,6 @@ TEST_CASE("the ray shaders' descriptor tables hold each binding in its range") {
 }
 
 TEST_CASE("the ray shaders' argument buffers place each binding where Metal's side sets it") {
-    // The light's shader's textures take kRayTextures places, then their samplers as many.
     const auto& light = shaders::kRayLightMslIds;
     REQUIRE(std::size(light) == 13);
     CHECK(light[9][0] - light[8][0] == static_cast<int>(2 * kRayTextures));
@@ -109,7 +100,6 @@ TEST_CASE("the ray shaders' argument buffers place each binding where Metal's si
     CHECK(shadows[1][1] >= 0);
     CHECK(shadows[2][1] >= 0);
     CHECK(shadows[7][1] == -1);
-    // The bake's structure and its fourteen buffers.
     CHECK(std::size(shaders::kLightmapLightMslIds) == 15);
 }
 
@@ -225,8 +215,6 @@ TEST_CASE("a lightmap's dispatches go a region of a slice, then a pass of rays, 
                                     }
                                     return {};
                                 }));
-    // 300000 texels a slice in regions of 512 x 512; rays 32 a pass of bounces and 64 a pass of
-    // the probes'.
     CHECK(runs[0] == 4);
     CHECK(direct_texels == 600000);
     CHECK(runs[1] == 12);

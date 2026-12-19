@@ -14,7 +14,7 @@
 namespace slash::ui {
 namespace {
 
-constexpr float kEpsilon = 0.00001F; // CMP_EPSILON, for Math::is_zero_approx
+constexpr float kEpsilon = 0.00001F;
 
 bool is_zero(float value) {
     return std::abs(value) < kEpsilon;
@@ -24,7 +24,6 @@ int to_int(float value) {
     return static_cast<int>(value);
 }
 
-// A plain rect in one color, as canvas_item_add_rect draws.
 Box rect_box(Vec2 position, Vec2 size, Vec4 color) {
     Box box;
     box.style.bg_color = color;
@@ -34,17 +33,15 @@ Box rect_box(Vec2 position, Vec2 size, Vec4 color) {
     return box;
 }
 
-// What a TextField shows for one character: line breaks and other controls as spaces, so each
-// character keeps its place and the text stays one line.
 char32_t displayable(char32_t c) {
     if (c < 0x20U) {
         return U' ';
     }
     if (c == 0x2028U || c == 0x2029U) {
-        return 0x205FU; // as wide in UTF-8, so bytes keep their places too
+        return 0x205FU;
     }
     if (c == 0x85U) {
-        return 0xA0U; // a next line character is two bytes in UTF-8, as a no-break space is
+        return 0xA0U;
     }
     return c;
 }
@@ -56,7 +53,7 @@ text::Direction direction_of(const world::TextField& edit, bool rtl) {
     return text::parse_direction(edit.text_direction).value_or(text::Direction::Auto);
 }
 
-} // namespace
+}
 
 std::u32string characters(const world::TextField& edit) {
     return to_utf32(edit.text);
@@ -74,7 +71,6 @@ Field::Field(text::Fonts& fonts, const LineEditView& view, Vec2 size)
     if (metrics) {
         font_height_ = metrics.value().height();
     }
-    // Font::get_char_size('W').
     if (auto w = fonts.layout("W", {.font = font, .font_size = view.font_size}); w) {
         em_ = w.value().width;
     }
@@ -159,7 +155,6 @@ float Field::x_ofs(const world::TextField& edit, const EditState& state, bool dr
     const float right = style.margin(2);
     const float width = draw ? static_cast<float>(to_int(size_.x)) : size_.x;
     const float text_width = full_width();
-    // The right-aligned start: drawing rounds the text's end up.
     const int end_aligned =
         draw ? to_int(width - std::ceil(right + text_width)) : to_int(width - right - text_width);
     int x = 0;
@@ -245,7 +240,6 @@ void Field::fit(const world::TextField& edit, EditState& state) const {
     } else if (high >= max) {
         state.scroll_offset += max - high;
     }
-    // Show as much text as fits.
     if (full_width() + state.scroll_offset + x < max) {
         state.scroll_offset = max - x - full_width();
     }
@@ -274,7 +268,6 @@ bool Field::over_clear_button(const world::TextField& edit, Vec2 point) const {
 Vec2 Field::minimum_size(const world::TextField& edit) const {
     Vec2 size{static_cast<float>(view_->minimum_character_width) * em_, 0.0F};
     if (edit.expand_to_text_length) {
-        // Room for the caret at the end.
         size.x = std::max<real_t>(size.x, full_width() + static_cast<float>(view_->caret_width));
     }
     size.y = std::max(text_height(), font_height_);
@@ -324,7 +317,6 @@ void Field::draw(const world::TextField& edit, const EditState& state, bool focu
         font_color = view.font_placeholder_color;
     }
 
-    // The right icon, or the clear button.
     if (icon_shown(edit)) {
         const bool clear = clear_icon_shown(edit);
         const Vec2 icon = icon_size(edit, clear);
@@ -340,7 +332,6 @@ void Field::draw(const world::TextField& edit, const EditState& state, bool focu
             at.x = style.margin(0);
         }
         if (clear) {
-            // The clear icon: a cross of two strokes 2 pixels wide in 16.
             const float sx = icon.x / kClearIconSize;
             const float sy = icon.y / kClearIconSize;
             for (const float skew : {-1.0F, 1.0F}) {
@@ -366,7 +357,6 @@ void Field::draw(const world::TextField& edit, const EditState& state, bool focu
         }
     }
 
-    // The selection, cut to the room the text has.
     const Vec2 ofs{x_start + state.scroll_offset, y};
     const auto spans = [&](int from, int to, float top, float span_height, bool clip_both,
                            Vec4 color, std::vector<Box>& into) {
@@ -397,7 +387,6 @@ void Field::draw(const world::TextField& edit, const EditState& state, bool focu
               view.selection_color, under);
     }
 
-    // The text: whole glyphs that fit between the start and the end of the room.
     text.source = shown_;
     text.font = error_.empty() ? view.font : std::string();
     text.font_size = view.font_size;
@@ -439,7 +428,6 @@ void Field::draw(const world::TextField& edit, const EditState& state, bool focu
         text.selected_color = view.font_selected_color;
     }
 
-    // What shows of the text, for ui.layout.
     out.scroll_offset = state.scroll_offset;
     out.visible_start = 0;
     out.visible_end = 0;
@@ -457,7 +445,6 @@ void Field::draw(const world::TextField& edit, const EditState& state, bool focu
     }
     out.caret_x = caret_pixel_pos(edit, state).x;
 
-    // Carets, while editing (or forced), in the blink's shown phase, or where a drag would drop.
     const bool can_draw = edit.caret_force_displayed || (state.editing && focused);
     if ((!can_draw || !state.draw_caret) && !state.drag_caret_force_displayed) {
         return;
@@ -468,7 +455,6 @@ void Field::draw(const world::TextField& edit, const EditState& state, bool focu
         const text::ShapedLine::Carets carets = line_.carets(static_cast<std::uint32_t>(
             state.ime_text.empty() ? caret : caret + state.ime_selection_start));
         if (placeholder_ || (!carets.leading.found && !carets.trailing.found)) {
-            // No carets: one at the start.
             const int h = to_int(font_height_);
             const auto top = static_cast<float>(
                 to_int(style.margin(1) + std::trunc(static_cast<float>(y_area - h) / 2.0F)));
@@ -492,12 +478,10 @@ void Field::draw(const world::TextField& edit, const EditState& state, bool focu
             const text::ShapedLine::Caret& leading = carets.leading;
             const text::ShapedLine::Caret& trailing = carets.trailing;
             if (leading.found && leading.direction == text::Direction::Auto) {
-                // A marker over a caret inside a ligature.
                 over.push_back(
                     rect_box({ofs.x + leading.x - (2.5F * caret_width), ofs.y + leading.top},
                              {6.0F * caret_width, caret_width}, view.caret_color));
             } else if (leading.found && trailing.found && leading.direction != trailing.direction) {
-                // Where directions meet, a flag on each half says which way it goes.
                 float d = leading.direction == text::Direction::Ltr ? 0.5F : -3.0F;
                 over.push_back(rect_box({ofs.x + leading.x + (d * caret_width),
                                          ofs.y + leading.top + leading.height - caret_width},
@@ -516,7 +500,6 @@ void Field::draw(const world::TextField& edit, const EditState& state, bool focu
         }
     }
     if (!state.ime_text.empty()) {
-        // The composition underlined on the baseline, its selection thicker.
         const float baseline = ofs.y + layout_.metrics.ascent;
         spans(caret, caret + static_cast<int>(state.ime_text.size()), baseline, caret_width, false,
               view.caret_color, over);
@@ -528,4 +511,4 @@ void Field::draw(const world::TextField& edit, const EditState& state, bool focu
     }
 }
 
-} // namespace slash::ui
+}

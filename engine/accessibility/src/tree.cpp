@@ -7,7 +7,6 @@
 namespace slash::accessibility {
 namespace {
 
-// A node ID's low 16 bits say what of its entity it is: the control, its open menu, or an item.
 constexpr std::uint64_t kControl = 0;
 constexpr std::uint64_t kMenu = 1;
 constexpr std::uint64_t kFirstItem = 2;
@@ -18,7 +17,6 @@ std::uint64_t element_id(const ui::AccessElement& element) {
     return node_id(element.entity, element.menu, element.item);
 }
 
-// The IDs of the controls an element names, as their elements' IDs.
 std::vector<std::uint64_t> ids_of(const std::vector<entt::entity>& entities) {
     std::vector<std::uint64_t> ids;
     ids.reserve(entities.size());
@@ -28,10 +26,9 @@ std::vector<std::uint64_t> ids_of(const std::vector<entt::entity>& entities) {
     return ids;
 }
 
-} // namespace
+}
 
 std::uint64_t node_id(entt::entity entity, bool menu, int item) {
-    // Never the window's: entities start at 1 << 16.
     const std::uint64_t base = (static_cast<std::uint64_t>(entt::to_integral(entity)) + 1)
                                << kKindBits;
     if (item >= 0) {
@@ -80,7 +77,6 @@ Snapshot snapshot(const ui::AccessTree& tree, std::string_view name, double scal
         node.bounds = std::array<double, 4>{x * scale, y * scale, (x + w) * scale, (y + h) * scale};
         node.selected = element.selected;
         node.flags.assign(element.flags.begin(), element.flags.end());
-        // Menus and their items take what they take; controls also take the common actions.
         if (!element.menu && element.item < 0) {
             node.actions.assign(ui::kCommonActions.begin(), ui::kCommonActions.end());
         }
@@ -135,7 +131,6 @@ Result<void> perform(world::World& world, const Request& request, double scale) 
     json::Value data = request.data;
     if (request.action == "set_scroll_offset" && data.is_array() && data.as_array().size() == 2 &&
         scale > 0.0) {
-        // Back into the viewport's units.
         json::Array point;
         point.emplace_back(data.as_array()[0].as_double() / scale);
         point.emplace_back(data.as_array()[1].as_double() / scale);
@@ -144,4 +139,4 @@ Result<void> perform(world::World& world, const Request& request, double scale) 
     return ui::accessibility_action(world, target->entity, request.action, data, target->item);
 }
 
-} // namespace slash::accessibility
+}

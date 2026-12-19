@@ -1,10 +1,3 @@
-// Finding the slow system with perf.stats, then making it fast.
-//
-// A flock of 600 boids steers by its neighbours. The first flock system compares every boid with
-// every other; perf.stats, which every session has, names it as the slowest system. Swapping in
-// one that sorts the boids into a grid first, so each looks only at the cells around it, makes it
-// faster, and perf.stats shows by how much. Times vary by machine, so this prints what they say,
-// not the times themselves.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -33,7 +26,7 @@ struct Boid {
 };
 SLASH_COMPONENT(Boid, velocity)
 
-} // namespace flock
+}
 
 namespace {
 
@@ -45,7 +38,7 @@ using slash::world::World;
 
 constexpr int kBoids = 600;
 constexpr float kSize = 800.0F;
-constexpr float kRadius = 24.0F; // how far a boid sees
+constexpr float kRadius = 24.0F;
 constexpr float kMaxSpeed = 60.0F;
 
 struct Neighbours {
@@ -54,7 +47,6 @@ struct Neighbours {
     int count = 0;
 };
 
-// What one boid makes of another.
 void see(Neighbours& seen, Vec2 self, Vec2 other) {
     const Vec2 d = other - self;
     const float distance = (d.x * d.x) + (d.y * d.y);
@@ -65,7 +57,6 @@ void see(Neighbours& seen, Vec2 self, Vec2 other) {
     }
 }
 
-// Turns each boid towards its neighbours' center and away from the closest, then moves it.
 void steer(World& world, const std::vector<entt::entity>& boids,
            const std::vector<Neighbours>& seen, float seconds) {
     for (std::size_t i = 0; i < boids.size(); ++i) {
@@ -91,7 +82,6 @@ std::vector<entt::entity> all_boids(World& world) {
     return {view.begin(), view.end()};
 }
 
-// Every boid looks at every other: 600 x 600 checks a tick.
 void flock_every_pair(World& world, double tick_seconds) {
     const std::vector<entt::entity> boids = all_boids(world);
     std::vector<Neighbours> seen(boids.size());
@@ -104,7 +94,6 @@ void flock_every_pair(World& world, double tick_seconds) {
     steer(world, boids, seen, static_cast<float>(tick_seconds));
 }
 
-// Boids go into cells as wide as they see, so each looks only at the nine cells around it.
 void flock_by_grid(World& world, double tick_seconds) {
     const std::vector<entt::entity> boids = all_boids(world);
     const auto cell_of = [](Vec2 at) {
@@ -145,7 +134,7 @@ json::Value call(command::Session& session, std::string_view name, std::string_v
     return std::move(reply.value);
 }
 
-} // namespace
+}
 
 int main() {
     slash::world::ComponentRegistry components;
@@ -170,7 +159,6 @@ int main() {
                                                            (random() * 60.0F) - 30.0F};
     }
 
-    // Two seconds of the flock, then what took the time.
     world.add_system("flock", flock_every_pair, {.doc = "Steers each boid by its neighbours."});
     call(session, "step", R"({"ticks": 120})");
     const json::Value before = call(session, "perf.stats", R"({"top": 3})");
@@ -185,7 +173,6 @@ int main() {
     std::printf("  a tick takes at least as long as it: %s\n",
                 before.find("tick_ms")->find("avg")->as_double() >= every_pair_ms ? "yes" : "no");
 
-    // The same flock, by grid. Systems are swapped between ticks, as a game's code reloads.
     world.remove_system("flock");
     world.add_system("flock", flock_by_grid, {.doc = "Steers each boid by its neighbours."});
     call(session, "step", R"({"ticks": 120})");

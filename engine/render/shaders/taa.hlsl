@@ -11,8 +11,6 @@ float4 vs_main(uint id : SV_VertexID) : SV_Position {
     return float4(corner * 2.0 - 1.0, 0.0, 1.0);
 }
 
-// The frame's color, the prepass's depth, its motion vectors and the frame before's, and the
-// history. All are loaded, never sampled.
 Texture2D<float4> color_buffer : register(t0, space2);
 Texture2D<float4> depth_buffer : register(t1, space2);
 Texture2D<float4> velocity_buffer : register(t2, space2);
@@ -25,15 +23,14 @@ SamplerState last_velocity_sampler : register(s3, space2);
 SamplerState history_sampler : register(s4, space2);
 
 cbuffer Taa : register(b0, space3) {
-    uint4 size;    // the frame's width and height
-    float4 params; // the disocclusion threshold in texels, the variance clipping's box size
+    uint4 size;
+    float4 params;
 };
 
 static const float FLT_MIN = 0.00000001;
 static const float FLT_MAX = 32767.0;
 static const float RPC_9 = 0.11111111111;
 static const float RPC_16 = 0.0625;
-// Scales the weight of a pixel whose motion changed by more than the threshold.
 static const float DISOCCLUSION_SCALE = 0.01;
 static const int2 kOffsets3x3[9] = {int2(-1, -1), int2(0, -1), int2(1, -1),
                                     int2(-1, 0),  int2(0, 0),  int2(1, 0),
@@ -64,8 +61,6 @@ float3 reinhard_inverse(float3 sdr) {
     return sdr / (1.0 - sdr);
 }
 
-// The history filtered linearly at uv, clamped to its edges, as a linear sampler with repeat
-// disabled reads it.
 float3 history_linear(float2 uv) {
     float2 position = uv * float2(size.xy) - 0.5;
     float2 base = floor(position);
@@ -76,7 +71,6 @@ float3 history_linear(float2 uv) {
     return lerp(top, bottom, f.y);
 }
 
-// The history at uv, filtered with a Catmull-Rom spline over 4x4 texels in nine linear reads.
 float3 sample_catmull_rom_9(float2 uv, float2 resolution) {
     float2 sample_pos = uv * resolution;
     float2 texPos1 = floor(sample_pos - 0.5) + 0.5;
@@ -106,7 +100,6 @@ float3 sample_catmull_rom_9(float2 uv, float2 resolution) {
     return max(result, 0.0);
 }
 
-// Clips to the box, from Playdead's "Temporal Reprojection Anti-Aliasing".
 float3 clip_aabb(float3 aabb_min, float3 aabb_max, float3 p, float3 q) {
     float3 r = q - p;
     float3 rmax = aabb_max - p;
@@ -145,8 +138,10 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     float3 color_input = load_color(pos_screen);
     float3 color_history = sample_catmull_rom_9(uv_reprojected, resolution);
 
-    // Departs from Godot's get_closest_pixel_velocity_3x3, which takes the least depth: under
-    // reversed depth (1 near, 0 far) that is the farthest, so this takes the greatest, the nearest.
+    /* Departs from Godot's get_closest_pixel_velocity_3x3
+       (https://github.com/godotengine/godot/blob/master/servers/rendering/renderer_rd/shaders/effects/taa_resolve.glsl),
+       which takes the least depth: under reversed depth (1 near, 0 far) that is the farthest, so
+       this takes the greatest, the nearest. */
     float max_depth = 0.0;
     int2 max_pos = pos_screen;
     [unroll] for (uint i = 0u; i < 9u; ++i) {
@@ -158,7 +153,6 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     }
     float2 velocity_closest = load_velocity(max_pos);
 
-    // clip_history_3x3: variance clipping to the neighborhood, its box shrinking with motion.
     float3 color_avg = float3(0.0, 0.0, 0.0);
     float3 color_avg2 = float3(0.0, 0.0, 0.0);
     [unroll] for (uint j = 0u; j < 9u; ++j) {
@@ -168,7 +162,6 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     }
     color_avg *= RPC_9;
     color_avg2 *= RPC_9;
-    // smoothstep(0.02, 0.0, length), written out, as SPIR-V leaves it undefined.
     float t = saturate((length(velocity_closest) - 0.02) / (0.0 - 0.02));
     float box_size = lerp(0.0, params.y, t * t * (3.0 - 2.0 * t));
     float3 dev = sqrt(abs(color_avg2 - (color_avg * color_avg))) * box_size;
@@ -181,7 +174,6 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     float blend_factor = RPC_16;
     {
         float factor_screen = any(uv_reprojected < 0.0) || any(uv_reprojected > 1.0) ? 1.0 : 0.0;
-        // get_factor_disocclusion: more of the frame where the motion changed.
         float2 velocity_previous =
             last_velocity_buffer.Load(int3(inside(int2(uv_reprojected * resolution)), 0)).xy;
         float2 velocity_texels = velocity * resolution;
@@ -193,7 +185,6 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
 
     color_history = reinhard(color_history);
     color_input = reinhard(color_input);
-    // Less of the frame where it flickers against the history.
     float lum_color = luminance(color_input);
     float lum_history = luminance(color_history);
     float diff = abs(lum_color - lum_history) / max(lum_color, max(lum_history, 1.001));

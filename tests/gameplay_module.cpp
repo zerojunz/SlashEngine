@@ -1,5 +1,3 @@
-// Gameplay libraries for test_gameplay.cpp, one per SLASH_TEST_MODULE_* definition, built as
-// cmake/gameplay builds a game's code.
 
 #include "slash/world/game_module.hpp"
 
@@ -8,13 +6,11 @@
 namespace test_game {
 
 #if defined(SLASH_TEST_MODULE_V3)
-// Version 3 holds text where version 1 held a number.
 struct Health {
     std::string current = "full";
 };
 SLASH_COMPONENT(Health, current)
 #elif defined(SLASH_TEST_MODULE_V2)
-// Version 2 drops armor and adds shield.
 struct Health {
     float current = 10.0F;
     int shield = 0;
@@ -33,21 +29,19 @@ struct Health {
 SLASH_COMPONENT(Health, current, armor)
 #endif
 
-// Never registered: reloading can't keep it.
 struct Scratch {
     int value = 0;
 };
 SLASH_COMPONENT(Scratch, value)
 
 #if defined(SLASH_TEST_MODULE_ENGINE_COMPONENT)
-// The same name as one of the engine's.
 struct Transform2D {
     float x = 0.0F;
 };
 SLASH_COMPONENT(Transform2D, x)
 #endif
 
-} // namespace test_game
+}
 
 #if defined(SLASH_TEST_MODULE_BAD_ABI)
 extern "C" SLASH_GAME_MODULE_EXPORT const slash::world::GameModuleAbi* slash_game_module_abi() {

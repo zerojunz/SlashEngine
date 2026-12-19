@@ -33,7 +33,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// Each error in a material document, as "path: message".
 std::vector<std::string> errors(std::string_view text) {
     std::vector<std::string> out;
     for (const json::ValidationError& error : canvas::validate_material(parse(text))) {
@@ -53,7 +52,6 @@ canvas::CanvasMaterial compile(std::string_view text) {
     return std::move(material).value();
 }
 
-// Images by path, for evaluate.
 struct Images {
     std::map<std::string, render::Image, std::less<>> images;
 
@@ -68,7 +66,6 @@ struct Images {
     }
 };
 
-// An image one pixel high, one pixel per color.
 render::Image row(const std::vector<std::array<std::uint8_t, 4>>& colors) {
     render::Image image;
     image.width = static_cast<std::uint32_t>(colors.size());
@@ -79,7 +76,6 @@ render::Image row(const std::vector<std::array<std::uint8_t, 4>>& colors) {
     return image;
 }
 
-// The colors a material draws at each uv.
 std::vector<Color> colors(const canvas::CanvasMaterial& material, std::span<const Uv> uvs,
                           const std::map<std::string, json::Value>& params = {},
                           const canvas::PixelInputs& inputs = {}, double time = 0.0,
@@ -109,8 +105,6 @@ bool near(const Color& a, const Color& b) {
     return true;
 }
 
-// The flash material from the materials docs: the texture times the vertex color, mixed toward
-// a flash color.
 constexpr std::string_view kFlash = R"({
   "color": {"op": "vec4", "args": [
     {"op": "mix", "args": ["base.rgb", "flash_color.rgb", "flash"]}, "base.a"]},
@@ -126,7 +120,6 @@ constexpr std::string_view kFlash = R"({
 
 constexpr canvas::PixelInputs kRed{.color = {1.0F, 0.0F, 0.0F, 1.0F}, .frag_coord = {}};
 
-// Ops of a given kind in a program.
 std::size_t count(const render::MaterialProgram& program, render::Op op) {
     return static_cast<std::size_t>(
         std::ranges::count_if(program.code, [op](const render::Instruction& instruction) {
@@ -138,7 +131,7 @@ std::uint32_t destination(const render::Instruction& instruction) {
     return (instruction.head >> 8U) & 0xFFU;
 }
 
-} // namespace
+}
 
 TEST_CASE("a material file compiles its graph to a program the GPU runs") {
     const canvas::CanvasMaterial material = compile(kFlash);
@@ -170,7 +163,6 @@ TEST_CASE("a material with no color draws the texture times the vertex color") {
     const auto out = colors(material, uvs, {}, half, 0.0, "two.png", images);
     CHECK(near(out[0], {1.0F, 0.0F, 0.0F, 0.5F}));
     CHECK(near(out[1], {0.0F, 0.0F, 1.0F, 0.5F}));
-    // Every blend mode has its name.
     for (const char* blend : {"mix", "add", "sub", "mul", "premul_alpha"}) {
         CHECK(first_error(R"({"format": 1, "blend": ")" + std::string(blend) + "\"}") == "(valid)");
     }
@@ -212,13 +204,11 @@ TEST_CASE("material errors point at the bad value and suggest the closest name")
                 "/color: color is a vec3; make a vec4, as {\"op\": \"vec4\", \"args\": [rgb, 1]}",
             });
 
-    // The schema's own errors come first, and stop the graph from compiling.
     CHECK(first_error(R"({"format": 1, "colour": "color"})") ==
           "/colour: unknown property \"colour\"; did you mean \"color\"?");
     CHECK(first_error(R"({"color": "color"})") == ": missing required property \"format\"");
     CHECK(first_error(R"({"format": 1, "blend": "multiply"})").starts_with("/blend: "));
 
-    // Names.
     CHECK(first_error(R"({"format": 1, "params": {"Tint": {"type": "float"}}})") ==
           "/params/Tint: names use lowercase letters, digits and _, and don't start with a digit");
     CHECK(first_error(R"({"format": 1, "nodes": {"2x": {"op": "abs", "args": [1]}}})") ==
@@ -229,7 +219,6 @@ TEST_CASE("material errors point at the bad value and suggest the closest name")
                           "nodes": {"k": {"op": "abs", "args": [1]}}})") ==
           "/nodes/k: \"k\" is also a param; names must differ");
 
-    // Components.
     CHECK(first_error(R"({"format": 1, "color": "time.x"})") ==
           "/color: \"time\" is a float; it has no components to pick");
     CHECK(first_error(R"({"format": 1, "color": "color.xr"})") ==
@@ -237,7 +226,6 @@ TEST_CASE("material errors point at the bad value and suggest the closest name")
     CHECK(first_error(R"({"format": 1, "color": "texture.r"})") ==
           "/color: \"texture\" is a texture; it has no components to pick");
 
-    // Args.
     CHECK(first_error(R"({"format": 1, "color": {"op": "mul", "args": ["texture", 2]}})") ==
           "/color: mul can't take a texture; sample it with the texture op first");
     CHECK(first_error(R"({"format": 1, "color": {"op": "texture", "args": ["uv", "uv"]}})") ==
@@ -259,7 +247,6 @@ TEST_CASE("material errors point at the bad value and suggest the closest name")
     CHECK(first_error(R"({"format": 1, "color": {"op": "abs"}})") ==
           "/color/args: abs takes 1 arg (a), not 0");
 
-    // Params.
     CHECK(first_error(R"({"format": 1, "params": {"k": {"type": "float", "repeat": true}}})") ==
           "/params/k/repeat: only texture params have repeat");
     CHECK(first_error(R"({"format": 1, "params": {"t": {"type": "texture", "min": 0}}})") ==
@@ -281,7 +268,6 @@ TEST_CASE("material errors point at the bad value and suggest the closest name")
                           "c": {"type": "texture"}, "d": {"type": "texture"}}})") ==
           "/params/d: a material samples at most 3 textures of its own, besides the sprite's");
 
-    // parse_material reports the first error.
     auto parsed = canvas::parse_material(parse(R"({"format": 1, "color": "colr"})"));
     REQUIRE_FALSE(parsed.ok());
     CHECK(parsed.error().message ==
@@ -290,8 +276,6 @@ TEST_CASE("material errors point at the bad value and suggest the closest name")
 
 namespace {
 
-// A material whose nodes are named n0, n1 and so on, each made by node(i) from the one before,
-// with the last as the color.
 std::string chain(int count, const std::function<std::string(int)>& node,
                   std::string_view color = "") {
     std::string nodes;
@@ -307,10 +291,9 @@ std::string previous(int i) {
     return "\"n" + std::to_string(i - 1) + "\"";
 }
 
-} // namespace
+}
 
 TEST_CASE("a material's graph fits the shader's limits or says what to change") {
-    // 17 vec4s of four instructions each.
     CHECK(first_error(chain(17,
                             [](int i) {
                                 const std::string from = i == 0 ? "\"uv\"" : previous(i);
@@ -321,7 +304,6 @@ TEST_CASE("a material's graph fits the shader's limits or says what to change") 
           "/color: the graph makes 68 instructions; a material runs at most 64. Name values "
           "used more than once, so they are computed once");
 
-    // 33 different numbers, and a 0.5.
     CHECK(first_error(chain(
               33,
               [](int i) {
@@ -331,7 +313,6 @@ TEST_CASE("a material's graph fits the shader's limits or says what to change") 
               R"({"op": "vec4", "args": ["n32"]})")) ==
           "/color: the graph uses 34 constants and params; a material holds at most 32");
 
-    // 29 values alive at once: each add's sine waits for the adds after it.
     CHECK(first_error(chain(
               28,
               [](int i) {
@@ -344,8 +325,6 @@ TEST_CASE("a material's graph fits the shader's limits or says what to change") 
           "/color: the graph needs more than 28 values at once; compute fewer things side by "
           "side");
 
-    // Too many nodes to run, or nodes nested too deep to read, fail before anything else. Nodes
-    // are counted in name order, so n9 comes last.
     CHECK(first_error(chain(65,
                             [](int i) {
                                 return R"({"op": "sin", "args": [)" +
@@ -364,7 +343,6 @@ TEST_CASE("a material's graph fits the shader's limits or says what to change") 
 }
 
 TEST_CASE("a material's graph reuses registers, constants and named nodes") {
-    // A long chain keeps one value at a time, so it reuses one register.
     const canvas::CanvasMaterial long_chain = compile(chain(
         40,
         [](int i) {
@@ -376,7 +354,6 @@ TEST_CASE("a material's graph reuses registers, constants and named nodes") {
         CHECK((destination(instruction) == 0 || destination(instruction) == 4));
     }
 
-    // Equal numbers share a constant; a param keeps its own, since sprites change it.
     const canvas::CanvasMaterial shared = compile(R"({
       "color": {"op": "vec4", "args": [
         {"op": "add", "args": [{"op": "mul", "args": ["uv.x", 2]}, 2]}, "k", 2, 2]},
@@ -386,7 +363,6 @@ TEST_CASE("a material's graph reuses registers, constants and named nodes") {
     CHECK(shared.program.constants.size() == 2);
     CHECK(near(color_at(shared, {0.25F, 0.0F}, {{"k", 0.5}}), {1.0F, 0.5F, 1.0F, 1.0F}));
 
-    // A named node is computed once, however many args read it.
     const canvas::CanvasMaterial named = compile(R"({
       "color": {"op": "vec4", "args": ["s", "s", {"op": "one_minus", "args": ["s"]}, 1]},
       "format": 1,
@@ -395,7 +371,6 @@ TEST_CASE("a material's graph reuses registers, constants and named nodes") {
     CHECK(count(named.program, render::Op::Sin) == 1);
     CHECK(near(color_at(named, {0.5F, 0.0F}), {0.479F, 0.479F, 0.521F, 1.0F}));
 
-    // The color can read the texture coordinate after writing its first components.
     const canvas::CanvasMaterial swapped =
         compile(R"({"format": 1, "color": {"op": "vec4", "args": ["uv.y", "uv.x", 0, 1]}})");
     CHECK(near(color_at(swapped, {0.25F, 0.75F}), {0.75F, 0.25F, 0.0F, 1.0F}));
@@ -425,7 +400,6 @@ TEST_CASE("instantiate fills in a sprite's params and the time") {
     CHECK(canvas::instantiate(flash, {{"flash", 1}}, 0.0, &failed).ok());
     CHECK(failed.empty());
 
-    // Time wraps every hour, and never runs backward past 0.
     const canvas::CanvasMaterial clock = compile(
         R"({"format": 1, "color": {"op": "vec4", "args": [
                 {"op": "vec3", "args": [{"op": "fract", "args": ["time"]}]}, 1]}})");
@@ -435,7 +409,6 @@ TEST_CASE("instantiate fills in a sprite's params and the time") {
                {0.5F, 0.5F, 0.5F, 1.0F}));
     CHECK(near(color_at(clock, {}, {}, {}, -3.0), {0.0F, 0.0F, 0.0F, 1.0F}));
 
-    // Texture params name their files; a sprite can swap them.
     const canvas::CanvasMaterial overlay = compile(R"({
       "color": {"op": "texture", "args": ["noise", "uv"]},
       "format": 1,
@@ -488,7 +461,6 @@ TEST_CASE("evaluate samples textures and reads inputs as the GPU does") {
                           row({{0, 0, 0, 255}, {0, 0, 0, 255}, {0, 0, 0, 255}, {0, 0, 0, 255}}));
     const std::array<Uv, 2> uvs{{{0.6F, 0.5F}, {0.9F, 0.5F}}};
 
-    // Twice across: a repeating texture tiles, a clamped one stretches its edge.
     constexpr std::string_view kTiled = R"({
       "color": {"op": "texture", "args": ["stripes", {"op": "mul", "args": ["uv", 2]}]},
       "format": 1,
@@ -505,19 +477,15 @@ TEST_CASE("evaluate samples textures and reads inputs as the GPU does") {
     CHECK(near(out[0], {0.0F, 0.0F, 1.0F, 1.0F}));
     CHECK(near(out[1], {0.0F, 0.0F, 1.0F, 1.0F}));
 
-    // A texture param left at "" samples white.
     out = colors(compile(tiled), uvs, {{"stripes", ""}}, {}, 0.0, "", images);
     CHECK(near(out[0], {1.0F, 1.0F, 1.0F, 1.0F}));
 
-    // A missing file fails the whole evaluation.
     auto instance = canvas::instantiate(compile(tiled), {{"stripes", "gone.png"}}, 0.0);
     REQUIRE(instance.ok());
     CHECK_FALSE(
         canvas::evaluate(instance.value(), "", render::Filter::Nearest, {}, uvs, images.source())
             .ok());
 
-    // texture_pixel_size is one over the sprite texture's size; fragcoord is the pixel's
-    // position in the target.
     const canvas::CanvasMaterial inputs = compile(R"({
       "color": {"op": "vec4", "args": ["texture_pixel_size", {"op": "div",
                                                                "args": ["fragcoord", 100]}]},
@@ -527,7 +495,6 @@ TEST_CASE("evaluate samples textures and reads inputs as the GPU does") {
     out = colors(inputs, uvs, {}, at, 0.0, "four.png", images);
     CHECK(near(out[0], {0.25F, 1.0F, 0.5F, 0.25F}));
 
-    // Hue turned a third of the way round: red becomes green.
     const canvas::CanvasMaterial hue = compile(R"({
       "color": {"op": "vec4", "args": [{"op": "hsv_to_rgb", "args": [
         {"op": "add", "args": [{"op": "rgb_to_hsv", "args": ["color.rgb"]},

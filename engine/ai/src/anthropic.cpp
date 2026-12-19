@@ -1,4 +1,3 @@
-// Anthropic's Messages API.
 
 #include "http_provider.hpp"
 
@@ -43,7 +42,6 @@ json::Value text_block(const std::string& text) {
     return block;
 }
 
-// The content blocks of a message the user side sends: images, then text, or a tool's result.
 json::Array user_blocks(const Message& message) {
     json::Array blocks;
     if (message.role == Role::Tool) {
@@ -71,7 +69,6 @@ json::Array user_blocks(const Message& message) {
     return blocks;
 }
 
-// The request's tools as the API takes them.
 json::Array tool_items(const Request& request) {
     json::Array items;
     for (const ToolSpec& tool : request.tools) {
@@ -84,8 +81,6 @@ json::Array tool_items(const Request& request) {
     return items;
 }
 
-// The hash of the request's tools. The API binds each thinking block to the tools of the
-// request it came from, and refuses it in a request with others.
 std::string tools_key(const Request& request) {
     return sha256_hex(json::write(json::Value(tool_items(request)), json::Style::Compact));
 }
@@ -95,9 +90,6 @@ bool is_thinking(const json::Value& block) {
     return type == "thinking" || type == "redacted_thinking";
 }
 
-// An assistant message's content: the blocks the API sent, unchanged, so its thinking blocks
-// and their signatures go back as the API requires, unless the tools have changed since (an MCP
-// client loading tools); otherwise its text and tool calls.
 json::Value assistant_content(const Message& message, const std::string& tools) {
     if (const json::Value* type = message.native.find("type");
         type != nullptr && type->is_string() && type->as_string() == "anthropic") {
@@ -190,7 +182,7 @@ protected:
             if (message.role == Role::Assistant) {
                 json::Value content = assistant_content(message, tools);
                 if (content.size() == 0) {
-                    continue; // the API refuses empty messages
+                    continue;
                 }
                 json::Value item;
                 item["role"] = "assistant";
@@ -198,8 +190,6 @@ protected:
                 messages.push_back(std::move(item));
                 continue;
             }
-            // Tool results and what the user says next go in one user message, as the API
-            // expects all of a turn's results together.
             json::Array blocks = user_blocks(message);
             if (!messages.empty() && messages.back()["role"].as_string() == "user") {
                 for (json::Value& block : blocks) {
@@ -245,7 +235,6 @@ protected:
     [[nodiscard]] std::unique_ptr<StreamState> start_stream() const override;
 };
 
-// Rebuilds the message the stream describes, block by block, then reads it as a whole reply.
 class AnthropicStream final : public StreamState {
 public:
     explicit AnthropicStream(const Anthropic& adapter) : adapter_(&adapter) {}
@@ -336,17 +325,17 @@ private:
     const Anthropic* adapter_;
     json::Value message_;
     std::map<std::int64_t, json::Value> blocks_;
-    std::map<std::int64_t, std::string> inputs_; // tool input JSON, as it streams
+    std::map<std::int64_t, std::string> inputs_;
 };
 
 std::unique_ptr<StreamState> Anthropic::start_stream() const {
     return std::make_unique<AnthropicStream>(*this);
 }
 
-} // namespace
+}
 
 std::shared_ptr<Provider> make_anthropic(AdapterOptions options) {
     return std::make_shared<Anthropic>(std::move(options));
 }
 
-} // namespace slash::ai::detail
+}

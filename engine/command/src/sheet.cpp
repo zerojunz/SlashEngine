@@ -23,13 +23,10 @@ std::uint8_t to_byte(float value) {
     return static_cast<std::uint8_t>(std::lround(std::clamp(value, 0.0F, 1.0F) * 255.0F));
 }
 
-// The byte offset of a pixel in an RGBA buffer of width pixels a row.
 std::size_t pixel_offset(std::uint32_t width, int x, int y) {
     return ((static_cast<std::size_t>(y) * width) + static_cast<std::size_t>(x)) * 4;
 }
 
-// Blends a source pixel over a destination pixel in place, source over destination, in straight
-// alpha with whole-number math, so the same input makes the same bytes everywhere.
 void blend_over(std::uint8_t* into, const std::uint8_t* from) {
     const std::uint32_t source_alpha = from[3];
     if (source_alpha == 0) {
@@ -64,7 +61,6 @@ void blend_over(std::uint8_t* into, const std::uint8_t* from) {
     into[3] = static_cast<std::uint8_t>(out_alpha);
 }
 
-// Whether the canvas is light at (x, y): a pixel clear or brighter than mid-gray by luma.
 bool light_under(const Canvas& canvas, int x, int y) {
     const render::Image& image = canvas.image();
     if (x < 0 || y < 0 || std::cmp_greater_equal(x, image.width) ||
@@ -79,7 +75,7 @@ bool light_under(const Canvas& canvas, int x, int y) {
     return luma >= 128U * 1000U;
 }
 
-} // namespace
+}
 
 Canvas::Canvas(int width, int height, Vec4 background) {
     image_.width = static_cast<std::uint32_t>(std::max(width, 0));
@@ -119,7 +115,6 @@ Rect Canvas::blit(const render::Image& image, Rect into) {
     }
     const render::Image fitted =
         render::resize_image(image, std::max(fit_width, 1U), std::max(fit_height, 1U));
-    // Centered across the rect, standing on its bottom edge.
     const int left = into.x + ((into.width - static_cast<int>(fitted.width)) / 2);
     const int top = into.y + (into.height - static_cast<int>(fitted.height));
     for (std::uint32_t row = 0; row < fitted.height; ++row) {
@@ -186,11 +181,8 @@ void swatches(Canvas& canvas, Session& session, std::span<const Swatch> colors, 
     constexpr int kGap = 8;
     constexpr float kLabelMinSize = 8.0F;
     constexpr float kLabelMaxSize = 16.0F;
-    // A line of Roboto is about 1.17 times its size tall, and a stamp has a two-pixel margin
-    // on each side.
     constexpr float kLabelLineHeight = 1.25F;
     constexpr int kLabelMargin = 4;
-    // A hex code at the smallest size is about 35 pixels wide.
     constexpr int kLabelMinCell = 40;
     constexpr Vec4 kLightLabel{0.86F, 0.87F, 0.89F, 1.0F};
     constexpr Vec4 kDarkLabel{0.14F, 0.15F, 0.17F, 1.0F};
@@ -200,8 +192,6 @@ void swatches(Canvas& canvas, Session& session, std::span<const Swatch> colors, 
         std::clamp(static_cast<float>(cell) / 5.0F, kLabelMinSize, kLabelMaxSize);
     const int label_height =
         static_cast<int>(std::ceil(label_size * kLabelLineHeight)) + kLabelMargin;
-    // Each square leaves a gap and room for its hex code beneath it inside the row, when the
-    // codes fit.
     const bool labels = cell >= kLabelMinCell && row.height > label_height + kGap;
     const int side =
         std::max(1, std::min(cell, labels ? row.height - label_height - kGap : row.height));
@@ -229,4 +219,4 @@ void swatches(Canvas& canvas, Session& session, std::span<const Swatch> colors, 
     }
 }
 
-} // namespace slash::command::sheet
+}

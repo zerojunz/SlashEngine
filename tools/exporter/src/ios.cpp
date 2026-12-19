@@ -38,7 +38,6 @@ constexpr std::string_view kHostArchitecture = "x86_64";
 constexpr std::string_view kHostArchitecture = "arm64";
 #endif
 
-// Runs a tool and returns its trimmed output, or nullopt if it failed.
 std::optional<std::string> run_tool(const std::vector<std::string>& args, int lines = 1) {
     platform::ProcessOptions process;
     process.tail_lines = lines;
@@ -49,7 +48,6 @@ std::optional<std::string> run_tool(const std::vector<std::string>& args, int li
     return trimmed(std::move(result).value().tail);
 }
 
-// The last count lines of text.
 std::string last_lines(const std::string& text, std::size_t count) {
     std::size_t start = text.size();
     for (std::size_t seen = 0; start > 0 && seen <= count;) {
@@ -61,7 +59,6 @@ std::string last_lines(const std::string& text, std::size_t count) {
     return trimmed(text.substr(start == 0 ? 0 : start + 1));
 }
 
-// "com.apple.CoreSimulator.SimRuntime.iOS-17-5" -> {17, 5}; empty for other runtimes.
 std::vector<int> runtime_version(std::string_view key) {
     const std::size_t at = key.find(kRuntimePrefix);
     if (at == std::string_view::npos) {
@@ -88,7 +85,6 @@ std::vector<int> runtime_version(std::string_view key) {
     return parts;
 }
 
-// The current time as ExpirationDate appears in provisioning profiles: 2026-10-14T09:30:00Z.
 std::string now_utc() {
     const std::time_t now = std::time(nullptr);
     std::tm utc{};
@@ -104,15 +100,14 @@ std::string now_utc() {
 
 struct Profile {
     fs::path file;
-    fs::path plist; // the decoded profile
+    fs::path plist;
     std::string name;
     std::string team;
     std::string app_id;
     std::string expires;
-    bool debuggable = false; // get-task-allow: development profiles allow debuggers
+    bool debuggable = false;
 };
 
-// Decodes a .mobileprovision into plist and reads the fields signing needs.
 std::optional<Profile> read_profile(const fs::path& file, const fs::path& plist) {
     std::error_code error;
     fs::create_directories(plist.parent_path(), error);
@@ -133,7 +128,7 @@ std::optional<Profile> read_profile(const fs::path& file, const fs::path& plist)
     return profile;
 }
 
-} // namespace
+}
 
 std::optional<Simulator> pick_simulator(const json::Value& list) {
     const json::Value* devices = list.is_object() ? list.find("devices") : nullptr;
@@ -175,7 +170,6 @@ std::optional<Simulator> pick_simulator(const json::Value& list) {
 
 Result<CodesignIdentity> find_codesign_identity(std::string_view identities,
                                                 std::string_view wanted, std::string_view team) {
-    // Lines look like:   1) 0123456789ABCDEF0123456789ABCDEF01234567 "Apple Distribution: ..."
     std::vector<CodesignIdentity> matches;
     std::string_view rest = identities;
     while (!rest.empty()) {
@@ -258,7 +252,6 @@ bool prepare_ios(const IosOptions& ios, const std::string& bundle_id, bool debug
         return true;
     }
     signing.device = true;
-    // An ad hoc .ipa needs no team or profile, and installs nowhere until it is re-signed.
     if (ios.codesign_identity == kAdHocIdentity) {
         return true;
     }
@@ -302,8 +295,6 @@ bool prepare_ios(const IosOptions& ios, const std::string& bundle_id, bool debug
             return false;
         }
     } else {
-        // The profiles Xcode downloaded: development ones for debug builds, distribution ones
-        // for release. Exact bundle IDs beat wildcards, then the one that lasts longest.
         const fs::path home = environment("HOME");
         int index = 0;
         for (const fs::path& folder :
@@ -343,7 +334,6 @@ bool prepare_ios(const IosOptions& ios, const std::string& bundle_id, bool debug
     }
     signing.profile = chosen->file;
     signing.profile_name = chosen->name;
-    // The profile's entitlements, with a wildcard app ID made concrete, as Xcode does.
     signing.entitlements = profiles / "entitlements.plist";
     if (!run_tool({"plutil", "-extract", "Entitlements", "xml1", "-o",
                    signing.entitlements.string(), chosen->plist.string()}) ||
@@ -358,8 +348,6 @@ bool prepare_ios(const IosOptions& ios, const std::string& bundle_id, bool debug
 std::vector<std::string> ios_configure_args(const IosOptions& ios, bool debug,
                                             const std::string& bundle_id) {
     const bool simulator = ios.destination == kIosSimulator;
-    // Release builds run in the Simulator on Apple silicon and Intel Macs; debug builds only on
-    // this one.
     std::string architectures = "arm64";
     if (simulator) {
         architectures = debug ? std::string(kHostArchitecture) : "arm64;x86_64";
@@ -378,8 +366,6 @@ bool compile_ios_icons(const fs::path& catalog, const fs::path& app, std::string
                        const fs::path& work, const platform::ProcessOptions& process,
                        Failure& failure) {
     std::error_code error;
-    // actool writes Assets.car and the icons older iOS versions read, and the Info.plist keys
-    // that name them, which PlistBuddy merges in.
     const std::string partial = fs::absolute(work / "icons.plist", error).string();
     return step("icons",
                 {"xcrun",
@@ -427,7 +413,6 @@ bool sign_ios_app(const IosSigning& signing, const fs::path& app,
                                  "--generate-entitlement-der"});
     }
     args.push_back(bundle);
-    // What SDK packages embed is signed first, with the same identity and no entitlements.
     if (!sign_nested(app / "Frameworks",
                      {"codesign", "--force", "--sign", signing.identity, "--timestamp=none"},
                      process, failure)) {
@@ -494,7 +479,6 @@ json::Value test_ios(const fs::path& app, const std::string& bundle_id, const fs
         }
         return test;
     };
-    // bootstatus -b boots the Simulator if needed and waits until it is ready.
     if (!simulator->booted) {
         auto booted = run({"xcrun", "simctl", "bootstatus", simulator->udid, "-b"});
         if (!succeeded(booted)) {
@@ -524,8 +508,6 @@ json::Value test_ios(const fs::path& app, const std::string& bundle_id, const fs
         shut_down();
         return failed("could not launch the app in the Simulator", launched);
     }
-    // simctl prints "<bundle id>: <pid>". Simulator apps are processes of this Mac, so ps sees
-    // whether the game is still running.
     const std::string started_line = trimmed(launched.value().tail);
     const std::string pid = started_line.substr(started_line.find_last_of(' ') + 1);
 
@@ -541,7 +523,6 @@ json::Value test_ios(const fs::path& app, const std::string& bundle_id, const fs
             break;
         }
         if (!run_tool({"ps", "-p", pid})) {
-            // One more look, in case the game printed its summary just before exiting.
             summary = read_summary();
             break;
         }
@@ -564,5 +545,5 @@ json::Value test_ios(const fs::path& app, const std::string& bundle_id, const fs
     return test;
 }
 
-} // namespace detail
-} // namespace slash::exporter
+}
+}

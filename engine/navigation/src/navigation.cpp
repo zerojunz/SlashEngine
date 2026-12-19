@@ -38,10 +38,8 @@ using world::NavLink3D;
 using world::NavObstacle2D;
 using world::NavObstacle3D;
 
-// NavigationDefaults3D::NAV_MESH_CELL_SIZE_MIN, the smallest cell a map takes.
 constexpr float kCellSizeMin = 0.01F;
 
-// The 2D map holds its points at (x, 0, y).
 Vec3 to_map(Vec2 point) {
     return {point.x, 0.0F, point.y};
 }
@@ -49,8 +47,6 @@ Vec2 to_2d(Vec3 point) {
     return {point.x, point.z};
 }
 
-// A float's bits. std::bit_cast would do, but the glibc 2.31 sysroot Linux exports build
-// against has libstdc++ 10, which lacks it.
 std::uint32_t bits_of(float value) {
     std::uint32_t bits = 0;
     std::memcpy(&bits, &value, sizeof(bits));
@@ -62,8 +58,6 @@ bool same_bits(Vec3 a, Vec3 b) {
            bits_of(a.z) == bits_of(b.z);
 }
 
-// The order regions, links and agents go in: entities with IDs by ID, then the rest by handle,
-// so a map is built the same however its entities came to be.
 struct Order {
     std::string id;
     entt::entity entity = entt::null;
@@ -89,8 +83,6 @@ std::vector<Order> ordered(const world::World& world) {
     return out;
 }
 
-// What a region was built from, besides its entity: when only its entity changes (a session
-// put the world back), the map is rebuilt with the same polygons and counts as unchanged.
 struct RegionInput {
     std::string id;
     entt::entity entity = entt::null;
@@ -101,8 +93,7 @@ struct RegionInput {
     float enter_cost = 0.0F;
     float travel_cost = 1.0F;
     std::array<float, 12> transform{};
-    std::shared_ptr<const void> file; // the loaded mesh or polygon, kept so a reload is new
-    // Kept so the file stays loaded while the map uses it, and isn't read again each tick.
+    std::shared_ptr<const void> file;
     asset::Handle<NavigationMesh> mesh;
     asset::Handle<NavigationPolygon> polygon;
 
@@ -129,7 +120,7 @@ struct LinkInput {
     bool enabled = true;
     bool bidirectional = true;
     std::uint32_t navigation_layers = 1;
-    Vec3 start; // in the map's space
+    Vec3 start;
     Vec3 end;
     float enter_cost = 0.0F;
     float travel_cost = 1.0F;
@@ -147,7 +138,6 @@ struct MapError {
     std::string message;
 };
 
-// One map: what it was built from and the map itself.
 struct MapState {
     Map kind = Map::ThreeD;
     bool built = false;
@@ -159,10 +149,9 @@ struct MapState {
     std::vector<MapError> errors;
 };
 
-// An agent's path and progress. Paths are in the map's space.
 struct AgentState {
     bool seen = false;
-    Vec3 last_target; // target_position as last seen, to tell when it changes
+    Vec3 last_target;
     bool target_position_submitted = false;
     bool target_reached = false;
     bool navigation_finished = true;
@@ -170,24 +159,19 @@ struct AgentState {
     std::size_t path_index = 0;
     std::uint64_t last_map_iteration_id = 0;
     Path<Vec3> path;
-    // Avoidance, in the map's space: the velocity the last step gave it (RVO2's velocity_, which
-    // the next step starts from), the velocity it last asked for, and the safe velocity it was last
-    // given.
     Vec3 rvo_velocity;
     Vec3 preferred_velocity;
     Vec3 safe_velocity;
-    float stored_y_velocity = 0.0F; // NavAgent3D's, put back on the safe velocity
-    bool forced_submitted = false;  // set_velocity_forced was called
+    float stored_y_velocity = 0.0F;
+    bool forced_submitted = false;
     Vec3 velocity_forced;
 };
 
-// A tile's navigation polygon in one navigation layer, by its tile, how a cell turns it and the
-// layer.
 struct TileBakeKey {
     std::string source;
     Vec2i atlas;
     int alternative = 0;
-    int turns = 0; // flip_h, flip_v and transpose as bits 0, 1 and 2
+    int turns = 0;
     std::size_t layer = 0;
 
     friend auto operator<=>(const TileBakeKey& a, const TileBakeKey& b) {
@@ -196,23 +180,19 @@ struct TileBakeKey {
     }
 };
 
-// One tile set's tiles' navigation polygons, baked when a cell first needs them and kept while a
-// layer uses the set, with a tile's navigation polygons and their turned copies.
 struct TileBakes {
     std::map<TileBakeKey, std::shared_ptr<const NavigationPolygon>> polygons;
 };
 
-// A tile map layer's regions as last gathered, and what they were gathered from, so a layer that
-// is as it was isn't read again each tick.
 struct TileLayerRegions {
     std::string id;
     std::string tile_set;
     Vec2i origin;
     std::map<std::string, std::string> legend;
     std::vector<std::string> rows;
-    asset::Handle<canvas::TileSet> handle; // keeps the tile set loaded while the layer uses it
-    std::shared_ptr<const void> loaded;    // the tile set file, so a reload gathers anew
-    std::array<float, 12> transform{};     // the layer's
+    asset::Handle<canvas::TileSet> handle;
+    std::shared_ptr<const void> loaded;
+    std::array<float, 12> transform{};
     std::vector<RegionInput> regions;
     std::vector<MapError> errors;
     bool used = false;
@@ -227,26 +207,20 @@ struct TileLayerRegions {
     }
 };
 
-// A BlockMap3D's regions as last gathered, and what they were gathered from, so a BlockMap3D that
-// is as it was isn't gathered again each tick.
 struct GridMapRegions {
     std::shared_ptr<const scene3d::GridMesh> mesh;
-    std::array<float, 12> transform{}; // the BlockMap3D's
-    // Each navigation mesh its cells name, loaded, so a reload gathers anew; kept loaded while
-    // the BlockMap3D uses it.
+    std::array<float, 12> transform{};
     std::vector<std::pair<std::string, asset::Handle<NavigationMesh>>> files;
-    std::vector<std::string> failed; // files that didn't load, with why, in the same order
+    std::vector<std::string> failed;
     std::vector<RegionInput> regions;
     std::vector<MapError> errors;
     bool used = false;
 };
 
-// What avoidance keeps of an obstacle between ticks: its RVO agent's velocity.
 struct ObstacleState {
     Vec3 rvo_velocity;
 };
 
-// The fields of either agent component.
 struct AgentParams {
     Vec3 target;
     float path_desired_distance = 1.0F;
@@ -306,7 +280,7 @@ struct State {
     std::map<entt::entity, AgentState> agents_3d;
     std::map<entt::entity, ObstacleState> obstacles_2d;
     std::map<entt::entity, ObstacleState> obstacles_3d;
-    std::map<const void*, TileBakes> tile_bakes; // by loaded tile set
+    std::map<const void*, TileBakes> tile_bakes;
     std::map<entt::entity, TileLayerRegions> tile_layers;
     std::map<entt::entity, GridMapRegions> gridmaps;
 
@@ -337,9 +311,6 @@ State* find_state(const world::World& world) {
     return found != nullptr ? found->get() : nullptr;
 }
 
-// ---- Building maps.
-
-// The global transform of a region or link, in the map's space.
 struct Placement {
     world::Affine2D affine_2d;
     world::Affine3D affine_3d;
@@ -395,7 +366,6 @@ struct Trees {
 };
 
 Vec3 merge_cell_size(Map kind, const MapSettings& settings) {
-    // NavMap3D::set_merge_rasterizer_cell_scale and _update_merge_rasterizer_cell_dimensions.
     const float scale =
         std::max(std::min(settings.merge_rasterizer_cell_scale, 0.1F), kCellSizeMin);
     const float cell = std::max(settings.cell_size, kCellSizeMin);
@@ -444,11 +414,6 @@ void gather_regions(const world::World& world, const State& state, const Trees& 
     }
 }
 
-// A tile's navigation polygon in one layer: its outlines there baked as
-// TileDataNavigationEditor::_get_painted_value bakes them (each an outline of the polygon and a
-// traversable outline, with no agent radius), then turned as TileData::get_navigation_polygon
-// turns it: the vertices turned and, when the turn mirrors them, each polygon reversed. Null
-// when the tile has no outlines there.
 Result<std::shared_ptr<const NavigationPolygon>> tile_polygon(const canvas::TileSet& set,
                                                               const canvas::TileRef& tile,
                                                               std::size_t layer, TileBakes& bakes) {
@@ -507,7 +472,7 @@ Result<std::shared_ptr<const NavigationPolygon>> tile_polygon(const canvas::Tile
                     std::ranges::reverse(polygon);
                 }
             }
-            turned.outlines.clear(); // regions use only the polygons
+            turned.outlines.clear();
             out = std::make_shared<const NavigationPolygon>(std::move(turned));
         }
     }
@@ -515,9 +480,6 @@ Result<std::shared_ptr<const NavigationPolygon>> tile_polygon(const canvas::Tile
     return out;
 }
 
-// TileMapLayer::_navigation_update_cell: for each cell of each layer with navigation_enabled, a
-// region in each navigation layer its tile has polygons in, at the layer's global transform
-// moved to the cell's center, in the tile set's navigation layer's layers.
 void gather_tile_regions(const world::World& world, State& state, const Trees& trees,
                          std::vector<RegionInput>& out, std::vector<MapError>& errors) {
     for (auto& [entity, cached] : state.tile_layers) {
@@ -578,7 +540,7 @@ void gather_tile_regions(const world::World& world, State& state, const Trees& t
                         cached.regions.push_back(
                             {.id = order.id,
                              .entity = order.entity,
-                             .path = {}, // the polygon stands for the file
+                             .path = {},
                              .enabled = true,
                              .use_edge_connections = true,
                              .navigation_layers = set.navigation_layers[i].layers,
@@ -596,7 +558,6 @@ void gather_tile_regions(const world::World& world, State& state, const Trees& t
         errors.insert(errors.end(), cached.errors.begin(), cached.errors.end());
     }
     std::erase_if(state.tile_layers, [](const auto& entry) { return !entry.second.used; });
-    // Bakes go with the last layer that uses their set.
     std::erase_if(state.tile_bakes, [&](const auto& entry) {
         return std::ranges::none_of(state.tile_layers, [&](const auto& layer) {
             return layer.second.loaded.get() == entry.first;
@@ -604,9 +565,6 @@ void gather_tile_regions(const world::World& world, State& state, const Trees& t
     });
 }
 
-// GridMap::_octant_update with bake_navigation: a region for each cell whose item has a
-// navigation mesh, at the BlockMap3D's global transform times the cell's, in the item's navigation
-// layers.
 void gather_gridmap_regions(const world::World& world, State& state, const Trees& trees,
                             std::vector<RegionInput>& out, std::vector<MapError>& errors) {
     for (auto& [entity, cached] : state.gridmaps) {
@@ -776,8 +734,6 @@ void sync_map(const world::World& world, State& state, const Trees& trees, MapSt
         return;
     }
 
-    // Regions that are as they were keep their polygons. They are looked up by entity, file and
-    // transform, since a tile map layer has a region for each cell.
     using ReuseKey = std::tuple<std::uint64_t, const void*, std::array<std::uint32_t, 12>>;
     const auto reuse_key = [](const RegionInput& input) {
         std::array<std::uint32_t, 12> bits{};
@@ -850,8 +806,6 @@ State* synced(world::World& world) {
     return state;
 }
 
-// ---- Queries.
-
 detail::PathTask task_of(Vec3 start, Vec3 target, const PathOptions& options) {
     detail::PathTask task;
     task.start_position = start;
@@ -893,8 +847,6 @@ Path<Vec3> run_query(const MapState& m, Vec3 start, Vec3 target, const PathOptio
     return out;
 }
 
-// ---- Agents.
-
 json::Value point_json(Map kind, Vec3 point) {
     if (kind == Map::TwoD) {
         return json::Array{point.x, point.z};
@@ -922,7 +874,6 @@ public:
         : world_(world), state_(state), kind_(kind), entity_(entity), agent_(agent),
           params_(agent_params(world, kind, entity)), id_(world.id_of(entity)) {}
 
-    // NavigationAgent3D::set_target_position and _request_repath.
     void submit(Vec3 target) {
         agent_.last_target = target;
         agent_.target_position_submitted = true;
@@ -932,8 +883,6 @@ public:
         agent_.last_waypoint_reached = false;
     }
 
-    // A target_position changed since it was last seen counts as set; a new agent's counts if it
-    // isn't the origin, as a scene's saved property sets it.
     void notice_target() {
         if (!agent_.seen) {
             agent_.seen = true;
@@ -946,7 +895,6 @@ public:
         }
     }
 
-    // NavigationAgent3D::_update_navigation.
     void update() {
         if (!agent_.target_position_submitted) {
             return;
@@ -955,13 +903,11 @@ public:
         const MapState& m = state_.map(kind_);
 
         bool reload = false;
-        // NavAgent3D::is_map_changed, which notes the iteration it saw.
         const bool map_changed = m.iteration_id != agent_.last_map_iteration_id;
         agent_.last_map_iteration_id = m.iteration_id;
         if (map_changed || agent_.path.points.empty()) {
             reload = true;
         } else if (agent_.path_index > 0) {
-            // Too far from the path: find it again.
             Vec3 segment_a = agent_.path.points[agent_.path_index - 1];
             Vec3 segment_b = agent_.path.points[agent_.path_index];
             segment_a.y -= params_.path_height_offset;
@@ -982,14 +928,12 @@ public:
             return;
         }
         if (within_target_distance(origin)) {
-            // waypoint_reached too, in case it came within distance of one.
             advance_waypoints(origin);
             agent_.target_reached = true;
             world_.emit("target_reached", id_);
             finish();
         } else {
             advance_waypoints(origin);
-            // Navigation goes on past the last waypoint while the target can be reached.
             if (agent_.last_waypoint_reached && !target_reachable()) {
                 finish();
             }
@@ -1033,7 +977,6 @@ private:
         if (agent_.last_waypoint_reached) {
             return;
         }
-        // To the farthest waypoint it can.
         while (within_waypoint_distance(origin)) {
             waypoint_reached();
             if (agent_.path_index == agent_.path.points.size() - 1) {
@@ -1044,7 +987,6 @@ private:
         }
     }
 
-    // NavigationAgent3D::_trigger_waypoint_reached, with every metadata flag on.
     void waypoint_reached() {
         const std::size_t index = agent_.path_index;
         const Vec3 waypoint = agent_.path.points[index];
@@ -1089,7 +1031,6 @@ private:
         }
     }
 
-    // NavigationAgent3D::_transition_to_navigation_finished, which stops its avoidance.
     void finish() {
         agent_.navigation_finished = true;
         agent_.target_position_submitted = false;
@@ -1118,13 +1059,10 @@ bool has_agent(const world::World& world, Map kind, entt::entity entity) {
                                : world.ecs().all_of<NavAgent2D>(entity);
 }
 
-// Which map an agent is on: its 3D agent's, or else its 2D agent's.
 Map agent_map(const world::World& world, entt::entity entity) {
     return has_agent(world, Map::ThreeD, entity) ? Map::ThreeD : Map::TwoD;
 }
 
-// The agent's state, brought up to date with the maps and its target_position, then its path, as
-// the getters do. Null if the entity has no agent.
 AgentState* refreshed(world::World& world, entt::entity entity, Map kind) {
     State* state = synced(world);
     if (state == nullptr || !has_agent(world, kind, entity)) {
@@ -1150,9 +1088,6 @@ void drop_stale_agents(const world::World& world, State& state) {
     });
 }
 
-// ---- Avoidance: each avoiding agent and obstacle goes into an
-// RVO2 simulation, which gives each agent a safe velocity.
-
 rvo::V2 ground(Vec3 point) {
     return {static_cast<float>(point.x), static_cast<float>(point.z)};
 }
@@ -1160,7 +1095,6 @@ rvo::V3 rvo_point(Vec3 point) {
     return {static_cast<float>(point.x), static_cast<float>(point.y), static_cast<float>(point.z)};
 }
 
-// Limits a vector's length (and a 2D one's, for (x, 0, y)).
 Vec3 limit_length(Vec3 v, float length) {
     const float l = std::sqrt((v.x * v.x) + (v.y * v.y) + (v.z * v.z));
     if (l > 0.0F && length < l) {
@@ -1170,8 +1104,6 @@ Vec3 limit_length(Vec3 v, float length) {
     return v;
 }
 
-// An outline for RVO2, with points that repeat the one before left out, since RVO2 can't turn
-// along an edge of no length. Null when fewer than two are left.
 std::vector<rvo::V2> outline_of(const std::vector<rvo::V2>& points) {
     std::vector<rvo::V2> out;
     out.reserve(points.size());
@@ -1190,7 +1122,6 @@ std::vector<rvo::V2> outline_of(const std::vector<rvo::V2>& points) {
     return out;
 }
 
-// The fields of either agent component that avoidance uses, in the map's space.
 struct Avoider {
     entt::entity entity = entt::null;
     Vec3 velocity;
@@ -1246,8 +1177,6 @@ std::size_t neighbors_of(int max_neighbors) {
     return static_cast<std::size_t>(std::max(max_neighbors, 0));
 }
 
-// One map's avoidance step. The 3D map's agents avoid on the ground in a 2D simulation, by
-// elevation and height, unless they use 3D avoidance; the 2D map's are all on the ground.
 class AvoidanceStep {
 public:
     AvoidanceStep(world::World& world, State& state, Map kind)
@@ -1264,7 +1193,6 @@ public:
         if (sim_2d_.agents.empty() && sim_3d_.agents.empty()) {
             return;
         }
-        // NavMap::step: compute and move, then call each agent back, 2D ones first.
         sim_2d_.step(delta);
         sim_3d_.step(delta);
         for (const Entry& entry : entries_2d_) {
@@ -1281,7 +1209,7 @@ private:
     struct Entry {
         entt::entity entity = entt::null;
         bool obstacle = false;
-        std::size_t index = 0; // in its simulation's agents
+        std::size_t index = 0;
         float max_speed = 0.0F;
         bool use_3d_avoidance = false;
     };
@@ -1299,8 +1227,6 @@ private:
             const auto& component = world_.ecs().template get<const Component>(order.entity);
             AgentState& agent = state_.agents(kind_)[order.entity];
             const Avoider a = avoider_of(order.entity, component);
-            // The agent's physics process: while it follows a path, it asks for its velocity
-            // (on the ground, keeping y for later, without 3D avoidance) and takes a forced one.
             if (agent.target_position_submitted) {
                 if (component.avoidance_enabled) {
                     Vec3 velocity = a.velocity;
@@ -1360,12 +1286,9 @@ private:
         }
     }
 
-    // NavigationObstacle's _update_transform and NavObstacle's agent: a circle that moves at
-    // velocity and avoids nothing, and an outline in the 2D simulation.
     template <typename Component>
     void add_obstacles() {
         constexpr bool kThreeD = std::is_same_v<Component, NavObstacle3D>;
-        // NavigationDefaults2D and 3D's AVOIDANCE_AGENT_MAX_SPEED, which obstacles' agents keep.
         constexpr float kMaxSpeed = kThreeD ? 10.0F : 100.0F;
         for (const Order& order : ordered<Component>(world_)) {
             const auto& obstacle = world_.ecs().template get<const Component>(order.entity);
@@ -1383,7 +1306,7 @@ private:
                                             0.001F) *
                            obstacle.height;
                 } else {
-                    return 1.0F; // the 2D map's outlines keep Obstacle2D's default height
+                    return 1.0F;
                 }
             }();
             std::vector<rvo::V2> outline;
@@ -1398,7 +1321,6 @@ private:
                 };
                 const Vec3 scale{safe(global.x), safe(global.y), safe(global.z)};
                 radius = std::max({scale.x, scale.y, scale.z}) * obstacle.radius;
-                // Only the turn about y counts: Basis().scaled(scale).rotated(up, rotation.y).
                 const Vec2 cs = cos_sin(world::euler(global).y);
                 outline.reserve(obstacle.vertices.size());
                 for (const Vec3 v : obstacle.vertices) {
@@ -1416,7 +1338,6 @@ private:
                                             0.001F);
                 };
                 radius = std::max(safe(global.x), safe(global.y)) * obstacle.radius;
-                // The global transform less its translation, then the position added.
                 outline.reserve(obstacle.vertices.size());
                 for (const Vec2 v : obstacle.vertices) {
                     const Vec2 turned{(global.x.x * v.x) + (global.y.x * v.y),
@@ -1432,8 +1353,6 @@ private:
                     return false;
                 }
             }();
-            // Its agent: no neighbors, no mask and the highest priority, so agents avoid it and
-            // it avoids nothing.
             if (use_3d) {
                 rvo::Agent3D& r = sim_3d_.agents.emplace_back();
                 r.max_speed = kMaxSpeed;
@@ -1461,7 +1380,6 @@ private:
                 entries_2d_.push_back(
                     {order.entity, true, sim_2d_.agents.size() - 1, kMaxSpeed, false});
             }
-            // Its outline, always on the ground, from its elevation up.
             if (const std::vector<rvo::V2> points = outline_of(outline); !points.empty()) {
                 if constexpr (kThreeD) {
                     sim_2d_.add_obstacle(points, height, position.y, obstacle.avoidance_layers);
@@ -1472,7 +1390,6 @@ private:
         }
     }
 
-    // NavAgent::dispatch_avoidance_callback and the node's _avoidance_done.
     void done(const Entry& entry, Vec3 velocity) {
         if (entry.obstacle) {
             state_.obstacles(kind_)[entry.entity].rvo_velocity = velocity;
@@ -1522,11 +1439,9 @@ void step(world::World& world, State& state, double tick_seconds) {
     AvoidanceStep(world, state, Map::ThreeD).run(static_cast<float>(tick_seconds));
 }
 
-// ---- Snapshots.
-
 struct SavedAgent {
     AgentState state;
-    std::vector<std::string> owners; // the path's owners by ID
+    std::vector<std::string> owners;
 };
 
 struct Saved {
@@ -1574,9 +1489,7 @@ world::MemoryPart memory_of(const State& state) {
     return part;
 }
 
-} // namespace
-
-// ---- Settings.
+}
 
 json::Value settings_schema(Map map) {
     const MapSettings defaults = map == Map::TwoD ? Settings{}.map_2d : Settings{}.map_3d;
@@ -1601,7 +1514,6 @@ json::Value settings_schema(Map map) {
         properties["cell_height"] =
             number("The map's cell height in meters.", defaults.cell_height);
     }
-    // Cells can't be empty: edge ends are rounded to them.
     for (const char* key : {"cell_size", "cell_height"}) {
         if (json::Value* cell = properties.find(key); cell != nullptr) {
             cell->as_object().erase("minimum");
@@ -1687,8 +1599,6 @@ void set_settings(world::World& world, const Settings& settings) {
         state->settings = settings;
     }
 }
-
-// ---- Paths and points.
 
 std::string_view postprocessing_name(Postprocessing postprocessing) {
     switch (postprocessing) {
@@ -1803,8 +1713,6 @@ void sync(world::World& world) {
     (void)synced(world);
 }
 
-// ---- Agents.
-
 void set_target_position(world::World& world, entt::entity agent, Vec2 position) {
     if (!has_agent(world, Map::TwoD, agent)) {
         return;
@@ -1901,7 +1809,6 @@ float distance_to_target(const world::World& world, entt::entity agent) {
 
 namespace {
 
-// The agent's safe velocity in the map's space, or its velocity without avoidance.
 Vec3 safe_velocity(const world::World& world, entt::entity agent, Map kind) {
     if (!has_agent(world, kind, agent)) {
         return {};
@@ -1939,7 +1846,7 @@ void force_velocity(world::World& world, entt::entity agent, Map kind, Vec3 velo
     agent_state.velocity_forced = velocity;
 }
 
-} // namespace
+}
 
 Vec2 safe_velocity_2d(const world::World& world, entt::entity agent) {
     return to_2d(safe_velocity(world, agent, Map::TwoD));
@@ -1985,8 +1892,6 @@ AgentInfo agent_info(world::World& world, entt::entity agent) {
     }
     return out;
 }
-
-// ---- Snapshots.
 
 Snapshot save(const world::World& world) {
     const State* state = find_state(world);
@@ -2065,8 +1970,6 @@ void restore(world::World& world, const Snapshot& snapshot) {
     restore_obstacles(saved.obstacles_3d, state->obstacles_3d);
 }
 
-// ---- Scene checks.
-
 std::vector<json::ValidationError> check_scene(const json::Value& as_written,
                                                const world::FileReader& reader) {
     json::Value current;
@@ -2075,7 +1978,6 @@ std::vector<json::ValidationError> check_scene(const json::Value& as_written,
     if (!reader) {
         return errors;
     }
-    // Each file's error, or "", by whether it is a mesh and its path.
     std::map<std::pair<bool, std::string>, std::string> checked;
     const auto check_file = [&](const std::string& path, bool three_d) -> std::string {
         if (const auto found = checked.find({three_d, path}); found != checked.end()) {
@@ -2131,4 +2033,4 @@ std::vector<json::ValidationError> check_scene(const json::Value& as_written,
     return errors;
 }
 
-} // namespace slash::navigation
+}

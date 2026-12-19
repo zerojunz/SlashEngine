@@ -1,5 +1,3 @@
-// The precision build option: engines configured with SLASH_PRECISION=double keep positions
-// in doubles (slash::real_t), and draw the 3D world around a render origin near the camera.
 
 #include "slash/asset/assets.hpp"
 #include "slash/canvas/canvas.hpp"
@@ -38,7 +36,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// A world with the built-in components and the canvas asset types, in a viewport of 64x64.
 struct Scene {
     asset::Assets assets{{
         .read = [](std::string_view) -> slash::Result<std::string> {
@@ -68,7 +65,6 @@ struct Scene {
         return entity;
     }
 
-    // Moves every entity with a Transform3D by offset.
     void move_all(Vec3 offset) {
         for (const auto [entity, transform] : world.ecs().view<world::Transform3D>().each()) {
             transform.position = transform.position + offset;
@@ -76,7 +72,7 @@ struct Scene {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("positions are real_t: doubles in double-precision builds") {
 #if defined(SLASH_REAL_T_IS_DOUBLE)
@@ -87,13 +83,10 @@ TEST_CASE("positions are real_t: doubles in double-precision builds") {
     CHECK(std::is_same_v<decltype(Vec3::x), real_t>);
     CHECK(std::is_same_v<decltype(slash::Vec2::x), real_t>);
     CHECK(std::is_same_v<decltype(slash::Quat::w), real_t>);
-    // What the render device takes stays in floats.
     CHECK(std::is_same_v<decltype(slash::Vec3f::x), float>);
     CHECK(std::is_same_v<decltype(slash::Vec2f::x), float>);
     CHECK(sizeof(slash::Vec3f) == 3 * sizeof(float));
 
-    // A place ten thousand kilometers out keeps its centimeters through a scene file only in
-    // doubles: a float there is a whole meter apart from the next.
     Scene scene;
     const entt::entity probe =
         scene.create("probe", R"({"Transform3D": {"position": [10000000.25, 0, -0.5]}})");
@@ -120,9 +113,6 @@ TEST_CASE("the render origin follows the camera by whole kilometers in double-pr
 }
 
 TEST_CASE("a world far from the origin draws as it does near it, in double-precision builds") {
-    // A lit, shadowed and fogged room seen from inside, with an omni light and a decal-free floor;
-    // drawn again moved a billion meters out (a whole number of render origin grid cells, so its
-    // places relative to the render origin are the same bits).
     const auto make = [](Scene& scene) {
         scene.create("camera",
                      R"({"Transform3D": {"position": [0, 1, 4]}, "Camera3D": {"far": 100}})");
@@ -156,7 +146,6 @@ TEST_CASE("a world far from the origin draws as it does near it, in double-preci
 
 namespace {
 
-// A world like Scene's, whose assets come from files given as text.
 struct FileBackedScene {
     std::map<std::string, std::string, std::less<>> files;
     asset::Assets assets{{
@@ -204,7 +193,7 @@ struct FileBackedScene {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("hair far from the origin faces the camera as it does near it") {
     constexpr std::string_view kHead = R"({"format": 1,

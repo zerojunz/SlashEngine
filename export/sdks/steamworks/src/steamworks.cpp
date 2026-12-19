@@ -1,6 +1,3 @@
-// The steamworks package's games backend: achievements, leaderboards and the overlay through
-// Valve's Steamworks API, from the developer's own copy of the SDK. Calls finish through manual
-// callback dispatch, polled each tick on the game's thread.
 
 #include "slash/services/services.hpp"
 
@@ -27,7 +24,6 @@ constexpr std::string_view kNotRunning =
     "Steam isn't running, or the game wasn't started from it; outside Steam, a steam_appid.txt "
     "with the app id beside the game lets it start";
 
-// A Steam API call waiting for its result.
 struct Pending {
     int callback = 0;
     std::size_t size = 0;
@@ -91,7 +87,6 @@ public:
         reports_->signed_in(std::move(player));
     }
 
-    // Steam's achievements are named by their API names, which are the game's names.
     void load_achievements(std::span<const services::AchievementUnit> units) override {
         if (!running_) {
             reports_->achievement_failed("", kNotRunning);
@@ -128,8 +123,6 @@ public:
         }
     }
 
-    // Steam counts progress in stats of its own; the steps show as a progress notification until
-    // they reach the achievement's, which unlocks it.
     void set_steps(const services::AchievementUnit& unit, int steps) override {
         if (steps >= unit.steps) {
             unlock(unit);
@@ -214,7 +207,6 @@ public:
                         reports_->scores(leaderboard, std::move(scores));
                         return;
                     }
-                    // The player's own score, when it isn't among the best.
                     expect<LeaderboardScoresDownloaded_t>(
                         SteamUserStats()->DownloadLeaderboardEntries(
                             *board, k_ELeaderboardDataRequestGlobalAroundUser, 0, 0),
@@ -255,7 +247,6 @@ private:
         SteamFriends()->ActivateGameOverlay(dialog);
     }
 
-    // Up to count entries of a download into scores, marking the player's.
     static void read_entries(const LeaderboardScoresDownloaded_t& downloaded, int count,
                              services::Scores& scores) {
         const std::uint64_t you = SteamUser()->GetSteamID().ConvertToUint64();
@@ -279,8 +270,6 @@ private:
         }
     }
 
-    // Finds a leaderboard by its API name, once, then hands its handle to then (or nothing when
-    // Steam has none by that name).
     void find(const services::LeaderboardUnit& unit,
               std::function<void(std::optional<SteamLeaderboard_t>)> then) {
         if (const auto it = boards_.find(unit.leaderboard); it != boards_.end()) {
@@ -300,7 +289,6 @@ private:
                                         });
     }
 
-    // Calls done with call's result when Steam finishes it, or with failed set.
     template <typename Result>
     void expect(SteamAPICall_t call, std::function<void(const Result&, bool failed)> done) {
         auto handler = [done = std::move(done)](const std::uint8_t* data, bool failed) {
@@ -339,11 +327,10 @@ private:
     std::map<std::string, SteamLeaderboard_t, std::less<>> boards_;
 };
 
-} // namespace
+}
 
-// The package's register function: Steam is the game's games backend.
 void register_backends(slash::services::Backends& backends) {
     backends.games = std::make_unique<SteamGames>();
 }
 
-} // namespace slash_steamworks
+}

@@ -26,15 +26,8 @@
 namespace slash::animation {
 namespace {
 
-// Time added up tick by tick drifts by tiny amounts, as 1/60 has no exact binary form. Within this
-// of a key or an end, playback has reached it, so a key at 0.5 seconds is passed on tick 30 at
-// 60 Hz and a half-second animation ends on that tick.
 constexpr double kEpsilon = 1.0e-9;
 
-// A stretch of the animation that playback passed in one tick, from `from` to `to`, which runs
-// backward when to < from. It passes the keys after where playback was, up to and
-// including where it got to, and the key at `from` too when with_from is set: when playback
-// starts at the start of the animation.
 struct Span {
     double from = 0.0;
     double to = 0.0;
@@ -49,7 +42,6 @@ struct Span {
                time >= to - kEpsilon;
     }
 
-    // The keys of a track in the span, in the order playback passed them.
     [[nodiscard]] std::vector<const Key*> keys_of(const Track& track) const {
         std::vector<const Key*> out;
         for (const Key& key : track.keys) {
@@ -64,12 +56,10 @@ struct Span {
     }
 };
 
-// One tick of playback: where it went, and whether an animation that doesn't loop finished.
 struct Step {
     std::vector<Span> spans;
     bool finished = false;
 
-    // The last key of a track that any span passed, or null.
     [[nodiscard]] const Key* last_key(const Track& track) const {
         const Key* last = nullptr;
         for (const Span& span : spans) {
@@ -81,11 +71,6 @@ struct Step {
     }
 };
 
-// Moves a player on by one tick: time runs at speed_scale,
-// backward while backwards is set. An animation that doesn't loop stops at its end, and plays
-// again from the start if asked to play from there; a linear loop wraps to the start, passing
-// keys at both; a pingpong loop turns round at each end and flips backwards. Whole loops skipped
-// in one tick pass no keys.
 Step advance(world::Animator& player, const Animation& animation, double tick_seconds) {
     Step step;
     const double length = animation.length;
@@ -104,7 +89,6 @@ Step advance(world::Animator& player, const Animation& animation, double tick_se
             time = length;
         }
     }
-    // Whether playback starts at the start of the animation, for the direction it plays in.
     const bool at_start = forward ? time <= kEpsilon : time >= length - kEpsilon;
     switch (animation.loop) {
     case LoopMode::None: {
@@ -124,8 +108,6 @@ Step advance(world::Animator& player, const Animation& animation, double tick_se
             time = next;
             break;
         }
-        // The end and the start are one moment of a loop, so a key at either is passed. Landing
-        // on the end stays there, and the next tick starts the next loop.
         const double edge = forward ? length : 0.0;
         const double over = std::fmod(std::max(0.0, forward ? next - length : -next), length);
         step.spans.push_back({time, edge, at_start});
@@ -144,7 +126,6 @@ Step advance(world::Animator& player, const Animation& animation, double tick_se
         while (true) {
             const double edge = ahead ? length : 0.0;
             const double room = std::abs(edge - time);
-            // Landing on an end stays there; the next tick turns round.
             if (remaining <= room + kEpsilon) {
                 const double next = std::abs(remaining - room) <= kEpsilon
                                         ? edge
@@ -170,8 +151,6 @@ Step advance(world::Animator& player, const Animation& animation, double tick_se
     return step;
 }
 
-// The entity a track acts on: the player's own, or the one its targets name; null, with why in
-// error, for a target that names none.
 entt::entity track_entity(const world::World& world, entt::entity entity,
                           const world::Animator& player, const Track& track, std::string& error) {
     if (track.target.empty()) {
@@ -194,7 +173,6 @@ entt::entity track_entity(const world::World& world, entt::entity entity,
     return it->second;
 }
 
-// An animation of a library, or null with why in error.
 const Animation* find_animation(const AnimationLibrary& library, const std::string& path,
                                 const std::string& name, std::string& error) {
     const auto found = library.animations.find(name);
@@ -209,9 +187,6 @@ const Animation* find_animation(const AnimationLibrary& library, const std::stri
     return nullptr;
 }
 
-// Where an animation track's player is in the animation a key started, the track's playback at
-// time: the time since the key, held at the end,
-// round a loop or back and forth.
 double started_position(const Animation& started, double since) {
     const double end = started.length;
     switch (started.loop) {
@@ -225,12 +200,8 @@ double started_position(const Animation& started, double since) {
     return 0.0;
 }
 
-// How deep animation tracks seek players that play players: as deep as any cinematic nests.
 constexpr int kMaxSeekDepth = 8;
 
-// Seeks a player and the players its animation tracks play:
-// sets the values its value and bezier tracks have there,
-// and moves each player an animation track started to where it would be.
 Result<void> seek_player(world::World& world, detail::LibraryCache& cache, entt::entity entity,
                          double time, std::string_view name, int depth) {
     auto& ecs = world.ecs();
@@ -269,8 +240,6 @@ Result<void> seek_player(world::World& world, detail::LibraryCache& cache, entt:
         stored.animation = animation_name;
         stored.time = time;
     }
-    // Audio tracks start nothing, but streams playing stop where the seek went back before
-    // their key or past their end.
     detail::begin_audio(world, entity, detail::Mixer::Player);
     for (std::size_t i = 0; i < animation.tracks.size(); ++i) {
         if (animation.tracks[i].type == TrackType::Audio) {
@@ -302,7 +271,6 @@ Result<void> seek_player(world::World& world, detail::LibraryCache& cache, entt:
             continue;
         }
         if (track.type == TrackType::Animation) {
-            // The key at or before the time, and the animation it started there.
             const Key* key = detail::find_key(track, animation.length, time, true, true);
             if (key == nullptr || !key->value.is_string()) {
                 continue;
@@ -332,7 +300,7 @@ Result<void> seek_player(world::World& world, detail::LibraryCache& cache, entt:
     return {};
 }
 
-} // namespace
+}
 
 namespace detail {
 
@@ -402,13 +370,10 @@ Result<void> play_started(world::World& world, LibraryCache& cache, entt::entity
     return {};
 }
 
-} // namespace detail
+}
 
 namespace {
 
-// Plays Animator components. Its state is only a cache of loaded .anim.json files and
-// models, the targets their tracks resolve to and the warnings already logged, so a world's
-// snapshot, undo or dry run is never out of step with it.
 struct PlayerState {
     explicit PlayerState(asset::Assets& assets) : libraries(assets) {}
 
@@ -442,18 +407,14 @@ struct PlayerState {
 
     void play(world::World& world, entt::entity entity, double tick_seconds) {
         auto& ecs = world.ecs();
-        // A copy, since a track may set the player's own fields.
         world::Animator player = ecs.get<world::Animator>(entity);
         if (player.library.empty() || player.animation.empty() || !player.playing) {
-            // A player that stopped, paused or finished stops its audio tracks' sounds, as
-            // its caches are cleared.
             detail::stop_audio(world, entity, detail::Mixer::Player);
         }
         if (player.library.empty() || player.animation.empty()) {
             return;
         }
         const std::string id(world.id_of(entity));
-        // Loaded while paused too, since a paused player still poses its entity's model.
         detail::LibraryCache::Entry* cached = library(player.library, id);
         if (cached == nullptr || !player.playing) {
             return;
@@ -475,7 +436,6 @@ struct PlayerState {
             stored.backwards = player.backwards;
         }
 
-        // The entity a track acts on: the player's own, or the one its targets name.
         const auto entity_of = [&](const Track& track) -> entt::entity {
             std::string why;
             const entt::entity on = track_entity(world, entity, player, track, why);
@@ -485,9 +445,6 @@ struct PlayerState {
             return on;
         };
 
-        // Value tracks: continuous ones take their value at the new time, and discrete ones the
-        // value of the last key playback passed. Bezier tracks are
-        // continuous.
         const std::vector<detail::LibraryCache::Resolved>& resolved =
             detail::LibraryCache::targets(*cached, player.animation, animation, world.components());
         for (std::size_t i = 0; i < animation.tracks.size(); ++i) {
@@ -529,8 +486,6 @@ struct PlayerState {
             }
         }
 
-        // Animation tracks: the last key playback passed plays its animation on the track's
-        // player.
         for (const Track& track : animation.tracks) {
             if (track.type != TrackType::Animation) {
                 continue;
@@ -549,9 +504,6 @@ struct PlayerState {
             }
         }
 
-        // Audio tracks: the last key playback passed starts its stream on the track's audio
-        // player, and streams stop where playback went back before their key or
-        // past their end offset.
         detail::begin_audio(world, entity, detail::Mixer::Player);
         for (std::size_t i = 0; i < animation.tracks.size(); ++i) {
             const Track& track = animation.tracks[i];
@@ -577,8 +529,6 @@ struct PlayerState {
         }
         detail::end_audio(world, entity, detail::Mixer::Player);
 
-        // Event tracks: each key passed, in the order playback passed them, from the entity the
-        // track acts on.
         std::vector<std::optional<std::string>> sources(animation.tracks.size());
         for (std::size_t i = 0; i < animation.tracks.size(); ++i) {
             const Track& track = animation.tracks[i];
@@ -621,7 +571,7 @@ struct PlayerState {
     }
 };
 
-} // namespace
+}
 
 void add_asset_types(asset::Assets& assets) {
     assets.add_type<AnimationLibrary>(
@@ -648,9 +598,6 @@ void add_systems(world::World& world, asset::Assets& assets) {
     auto state = std::make_shared<PlayerState>(assets);
     auto trees = std::make_shared<detail::TreePlayer>(assets);
     auto matching = std::make_shared<MotionMatching>(assets);
-    // A tree's animations from models pose the nodes of the model its entity draws,
-    // driving a Skeleton3D's bones; without one, a motion matcher's do, and without either, a
-    // player's animation does, playing or paused.
     scene3d::set_clip_source(
         world, [state, trees, matching](const world::World& w, entt::entity entity) {
             if (auto clips = trees->clips(w, entity)) {
@@ -683,7 +630,6 @@ void add_systems(world::World& world, asset::Assets& assets) {
                                .weight = 1.0F,
                                .source = animation.layered});
             } else if (cached->nodes != nullptr && has_node_tracks(animation)) {
-                // Its node tracks, as the library's model of them has them.
                 out.push_back({.model = player->library,
                                .animation = player->animation,
                                .time = time,
@@ -707,7 +653,6 @@ void add_systems(world::World& world, asset::Assets& assets) {
         [trees](world::World& w, double tick_seconds) { trees->run(w, tick_seconds); },
         {.doc = "Blends each AnimationGraph's animations into its entity's components.",
          .priority = 910});
-    // IK modifiers turn bones after the animations.
     const scene3d::ModelLoader models =
         [&assets](const std::string& path) -> Result<std::shared_ptr<const scene3d::Model>> {
         auto found = assets.load<scene3d::Model>(path);
@@ -716,7 +661,6 @@ void add_systems(world::World& world, asset::Assets& assets) {
         }
         return found.value().share();
     };
-    // Ragdolls set their simulators and bodies before the modifiers run them.
     scene3d::add_ragdoll_system(world, models);
     scene3d::add_modifier_system(world, models);
 }
@@ -735,4 +679,4 @@ void install(world::World& world, asset::Assets& assets) {
     add_systems(world, assets);
 }
 
-} // namespace slash::animation
+}

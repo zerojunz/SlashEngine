@@ -1,9 +1,3 @@
-// project.map: where things are in a project, made from its files on every call, so it can't go
-// stale as notes do. Scenes and prefabs list their entities' components, the prefabs they extend,
-// the files they use and the storyboard entries they stand for; the game's C++ sources (read with
-// outline_cpp, not compiled) list their types, functions, components, systems, events and input
-// actions; and across both, each component, system, event and action says where it is declared
-// and used.
 #include "project_map.hpp"
 
 #include "slash/command/cpp_outline.hpp"
@@ -36,7 +30,6 @@ using Names = std::set<std::string, std::less<>>;
 constexpr std::array<std::string_view, 7> kSections = {
     "scenes", "prefabs", "sources", "components", "systems", "events", "actions"};
 
-// Functions of slash/input/input.hpp whose string arguments are action names.
 constexpr std::array<std::string_view, 9> kActionCalls = {"is_action_pressed",
                                                           "is_action_just_pressed",
                                                           "is_action_just_released",
@@ -52,7 +45,6 @@ bool source_file(std::string_view path) {
            path.ends_with(".h") || path.ends_with(".inl");
 }
 
-// Whether path is the file or folder within, or inside that folder.
 bool inside(std::string_view path, std::string_view within) {
     if (path == within) {
         return true;
@@ -76,7 +68,6 @@ std::string folder_of(std::string_view path) {
     return slash == std::string_view::npos ? std::string() : std::string(path.substr(0, slash));
 }
 
-// a/b/../c as a/c; nullopt if it leaves the project.
 std::optional<std::string> normalized_path(std::string_view path) {
     std::vector<std::string_view> parts;
     while (!path.empty()) {
@@ -118,23 +109,19 @@ std::string at_line(std::string_view path, int line) {
     return std::string(path) + ":" + std::to_string(line);
 }
 
-// What one scene, prefab or source file holds and touches.
 struct FileMap {
     json::Value out;
-    Names names;   // components, systems, events, actions, types and functions it names
-    Names touches; // project files it extends, uses or includes
+    Names names;
+    Names touches;
 };
 
-// A system the sources add with add_system("name", function, options): where its function is
-// defined, or else where it is added.
 struct SourceSystem {
     std::string location;
     std::string function;
     std::optional<std::int64_t> priority;
-    Names components; // that its function's body names
+    Names components;
 };
 
-// A function a source defines.
 struct Definition {
     std::string file;
     const CppSymbol* symbol = nullptr;
@@ -166,7 +153,6 @@ public:
                 }
             }
         }
-        // The map works with a broken storyboard too; storyboard.check reports what is wrong.
         if (auto loaded = storyboard::load(
                 [this](std::string_view path) { return session_.read_project_file(path); })) {
             entries_ = std::move(loaded.value().entries);
@@ -215,7 +201,6 @@ public:
                 outlines_.emplace(path, outline_cpp(*contents));
             }
         }
-        // Components the sources declare count as components even before the code is built.
         for (const auto& [path, outline] : outlines_) {
             for (const CppMacro& macro : outline.macros) {
                 if (macro.name == "SLASH_COMPONENT" && !macro.args.empty()) {
@@ -236,7 +221,7 @@ public:
             }
             json::Value document;
             if (file == open) {
-                document = session_.save().scene; // as it is now, unsaved edits included
+                document = session_.save().scene;
             } else {
                 auto text = session_.read_project_file(file);
                 if (!text) {
@@ -248,7 +233,7 @@ public:
                 }
                 auto parsed = json::parse(*contents);
                 if (!parsed || !parsed.value().is_object()) {
-                    continue; // scene validate reports it
+                    continue;
                 }
                 document = std::move(parsed).value();
             }
@@ -278,7 +263,6 @@ public:
         }
     }
 
-    // Narrows the map to files in or touching paths, and to what they name.
     void keep_paths(const std::vector<std::string>& paths) {
         const auto selected = [&](const std::string& file, const FileMap& map) {
             return std::ranges::any_of(paths, [&](const std::string& path) {
@@ -300,7 +284,6 @@ public:
         }
     }
 
-    // Narrows the map to names containing find, and the files that name them.
     void keep_matching(std::string_view find) {
         find_ = lowered(find);
         for (auto* files : {&scenes_, &prefabs_, &sources_}) {
@@ -370,12 +353,10 @@ private:
         return find_.empty() || lowered(name).find(find_) != std::string::npos;
     }
 
-    // Whether a name survives the filters: named by a kept file, and containing find.
     [[nodiscard]] bool kept(std::string_view name) const {
         return (!kept_names_ || kept_names_->contains(name)) && matches(name);
     }
 
-    // Keeps only matching names in a file's lists, and drops its lists of files and entries.
     void filter_lists(json::Value& out) const {
         for (auto& [key, value] : out.as_object()) {
             if (key == "prefabs" || key == "uses" || key == "includes" || key == "story") {
@@ -395,7 +376,6 @@ private:
         });
     }
 
-    // Storyboard entries whose links name a file or a folder it is in.
     [[nodiscard]] Names linked_entries(std::string_view file) const {
         Names ids;
         for (const json::Value& entry :
@@ -405,7 +385,6 @@ private:
         return ids;
     }
 
-    // Every string in a document that names another project file.
     void collect_uses(const json::Value& value, std::string_view self, Names& uses) const {
         if (value.is_string()) {
             const std::string& text = value.as_string();
@@ -425,8 +404,6 @@ private:
         }
     }
 
-    // The components an entity or prefab has: those of the prefab it extends, then its own,
-    // where null removes one.
     [[nodiscard]] Names components_of(const json::Value& entity, int depth = 0) const {
         Names names;
         if (!entity.is_object()) {
@@ -511,7 +488,6 @@ private:
         return map;
     }
 
-    // An include as the compiler finds it: beside the file, or in a source folder.
     [[nodiscard]] std::optional<std::string> resolve_include(std::string_view file,
                                                              const std::string& include) const {
         const std::string folder = folder_of(file);
@@ -636,7 +612,6 @@ private:
         return system;
     }
 
-    // The priority in a system's options, such as {.doc = "...", .priority = 50}.
     static std::optional<std::int64_t> priority_in(std::string_view options) {
         const std::size_t at = options.find(".priority");
         if (at == std::string_view::npos) {
@@ -731,7 +706,6 @@ private:
             const std::string name(system.name);
             listed.insert(name);
             const bool ours = source_systems_.contains(name);
-            // With a filter, the engine's systems go: no file of the project names them.
             if ((kept_names_ || !find_.empty()) && !(ours && kept(name))) {
                 continue;
             }
@@ -746,7 +720,6 @@ private:
             }
             systems.push_back(std::move(item));
         }
-        // Systems the sources add that aren't running: the code isn't built, or failed to load.
         for (const auto& [name, info] : source_systems_) {
             if (listed.contains(name) || !kept(name)) {
                 continue;
@@ -793,7 +766,6 @@ private:
 
     void add_actions(json::Value& out) const {
         std::map<std::string, Names, std::less<>> actions = action_uses_;
-        // Actions project.json defines that no code reads still belong on the map.
         if (const json::Value* input = project_.find("input");
             input != nullptr && input->is_object()) {
             for (const auto& [name, action] : input->as_object()) {
@@ -811,7 +783,6 @@ private:
         }
     }
 
-    // file:line locations in sources still on the map.
     [[nodiscard]] json::Array kept_locations(const Names& locations) const {
         json::Array out;
         for (const std::string& location : locations) {
@@ -828,8 +799,8 @@ private:
     Names folders_;
     json::Value project_;
     json::Object entries_;
-    Names components_; // registered or declared in the sources
-    std::map<std::string, std::string, std::less<>> declared_; // component: file:line
+    Names components_;
+    std::map<std::string, std::string, std::less<>> declared_;
     std::vector<std::string> source_roots_;
     Names source_paths_;
     std::map<std::string, CppOutline, std::less<>> outlines_;
@@ -838,14 +809,14 @@ private:
     std::map<std::string, FileMap, std::less<>> scenes_;
     std::map<std::string, FileMap, std::less<>> prefabs_;
     std::map<std::string, FileMap, std::less<>> sources_;
-    std::map<std::string, Names, std::less<>> scene_uses_;       // component: scenes
-    std::map<std::string, Names, std::less<>> prefab_uses_;      // component: prefabs
-    std::map<std::string, Names, std::less<>> source_uses_;      // component: sources
-    std::map<std::string, Definition, std::less<>> definitions_; // by name without classes
+    std::map<std::string, Names, std::less<>> scene_uses_;
+    std::map<std::string, Names, std::less<>> prefab_uses_;
+    std::map<std::string, Names, std::less<>> source_uses_;
+    std::map<std::string, Definition, std::less<>> definitions_;
     std::map<std::string, SourceSystem, std::less<>> source_systems_;
-    std::map<std::string, Names, std::less<>> emitted_;     // event: file:line
-    std::map<std::string, Names, std::less<>> read_;        // event: file:line
-    std::map<std::string, Names, std::less<>> action_uses_; // action: file:line
+    std::map<std::string, Names, std::less<>> emitted_;
+    std::map<std::string, Names, std::less<>> read_;
+    std::map<std::string, Names, std::less<>> action_uses_;
 
     std::optional<Names> kept_names_;
     std::string find_;
@@ -916,7 +887,7 @@ json::Value string_array(std::string_view description) {
     return schema;
 }
 
-} // namespace
+}
 
 void register_project_map(Registry& registry) {
     json::Value sections = string_array("Only these parts of the map. Default: all.");
@@ -953,4 +924,4 @@ void register_project_map(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

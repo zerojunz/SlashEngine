@@ -8,12 +8,10 @@ namespace slash::navigation::detail {
 
 namespace {
 
-// THREE_POINTS_CROSS_PRODUCT in nav_mesh_queries_3d.cpp.
 Vec3 three_points_cross(Vec3 a, Vec3 b, Vec3 c) {
     return cross(c - a, b - a);
 }
 
-// Geometry3D::segment_intersects_sphere.
 bool segment_intersects_sphere(Vec3 from, Vec3 to, Vec3 sphere_position, float sphere_radius,
                                Vec3& result) {
     const Vec3 sphere = sphere_position - from;
@@ -40,7 +38,6 @@ bool segment_intersects_sphere(Vec3 from, Vec3 to, Vec3 sphere_position, float s
     return true;
 }
 
-// Plane::intersects_segment, for a plane through origin_d along normal.
 bool plane_intersects_segment(Vec3 normal, float d, Vec3 begin, Vec3 end, Vec3& intersection) {
     const Vec3 segment = begin - end;
     const float den = dot(normal, segment);
@@ -56,16 +53,13 @@ bool plane_intersects_segment(Vec3 normal, float d, Vec3 begin, Vec3 end, Vec3& 
     return true;
 }
 
-// Two polygon edges that share an edge key.
 struct EdgeConnectionPair {
     Connection connections[2]; // NOLINT(modernize-avoid-c-arrays)
     int size = 0;
 };
 
-// A map that keeps its keys in the order they went in, which the builders walk.
 class PairMap {
 public:
-    // The pair for a key, and whether it is new.
     std::pair<EdgeConnectionPair*, bool> find_or_insert(const EdgeKey& key) {
         const auto [found, inserted] = index_.try_emplace(key, entries_.size());
         if (inserted) {
@@ -82,7 +76,7 @@ private:
     std::vector<std::pair<EdgeKey, EdgeConnectionPair>> entries_;
 };
 
-} // namespace
+}
 
 Vec3 closest_point_to_segment(Vec3 point, Vec3 a, Vec3 b) {
     const Vec3 p = point - a;
@@ -220,7 +214,6 @@ int Random::between(int from, int to) {
     if (to <= from) {
         return from;
     }
-    // pcg32_boundedrand_r: no bias toward low values.
     const auto bound = static_cast<std::uint32_t>(to - from) + 1U;
     const std::uint32_t threshold = (~bound + 1U) % bound;
     while (true) {
@@ -264,7 +257,6 @@ std::shared_ptr<const Region> build_region(const RegionSource& source, Vec3 merg
     region->owner = source.owner;
     region->use_edge_connections = source.use_edge_connections;
 
-    // _build_step_process_navmesh_data.
     if (!source.vertices.empty() && !source.polygons.empty()) {
         const auto vertex_count = static_cast<int>(source.vertices.size());
         region->polygons.resize(source.polygons.size());
@@ -307,7 +299,6 @@ std::shared_ptr<const Region> build_region(const RegionSource& source, Vec3 merg
         region->bounds = bounds;
     }
 
-    // _build_step_find_edge_connection_pairs.
     PairMap pairs;
     region->internal_connections.resize(region->polygons.size());
     for (const Polygon& polygon : region->polygons) {
@@ -329,7 +320,6 @@ std::shared_ptr<const Region> build_region(const RegionSource& source, Vec3 merg
         }
     }
 
-    // _build_step_merge_edge_connection_pairs.
     for (const auto& [key, pair] : pairs.entries()) {
         if (pair.size == 2) {
             const Connection& c1 = pair.connections[0];
@@ -348,10 +338,7 @@ std::shared_ptr<const Region> build_region(const RegionSource& source, Vec3 merg
     return region;
 }
 
-// ---- Heap.
-
 bool Heap::less(const NavigationPoly* a, const NavigationPoly* b) {
-    // NavPolyTravelCostGreaterThan.
     const float f_cost_a = a->total_travel_cost();
     const float f_cost_b = b->total_travel_cost();
     if (f_cost_a != f_cost_b) {
@@ -436,8 +423,6 @@ bool Heap::shift_down(std::uint32_t index) {
     return false;
 }
 
-// ---- The map.
-
 void build_map(Map& map, const MapBuild& build) {
     map.up = build.up;
     map.external.clear();
@@ -447,14 +432,12 @@ void build_map(Map& map, const MapBuild& build) {
     map.edge_free_count = 0;
     map.edge_merge_errors = 0;
 
-    // _build_step_gather_region_polygons.
     int polygon_count = 0;
     for (const auto& region : map.regions) {
         polygon_count += static_cast<int>(region->polygons.size());
         map.external[region.get()].resize(region->polygons.size());
     }
 
-    // _build_step_find_edge_connection_pairs.
     PairMap pairs;
     for (const auto& region : map.regions) {
         for (const ConnectableEdge& edge : region->external_edges) {
@@ -472,7 +455,6 @@ void build_map(Map& map, const MapBuild& build) {
         }
     }
 
-    // _build_step_merge_edge_connection_pairs.
     std::vector<Connection> free_edges;
     for (const auto& [key, pair] : pairs.entries()) {
         if (pair.size == 2) {
@@ -487,8 +469,6 @@ void build_map(Map& map, const MapBuild& build) {
         }
     }
 
-    // _build_step_edge_connection_margin_connections: free edges of different regions close
-    // enough to each other connect, through a pathway between them.
     map.edge_free_count = static_cast<int>(free_edges.size());
     const float margin_squared = build.edge_connection_margin * build.edge_connection_margin;
     for (std::size_t i = 0; i < free_edges.size(); ++i) {
@@ -503,7 +483,6 @@ void build_map(Map& map, const MapBuild& build) {
             const Vec3 other_edge_p1 = other_edge.pathway_start;
             const Vec3 other_edge_p2 = other_edge.pathway_end;
 
-            // The other edge projected on this one.
             const Vec3 edge_vector = edge_p2 - edge_p1;
             const float projected_p1_ratio =
                 dot(edge_vector, other_edge_p1 - edge_p1) / length_squared(edge_vector);
@@ -514,7 +493,6 @@ void build_map(Map& map, const MapBuild& build) {
                 continue;
             }
 
-            // The division is in double precision here, its 1.0 and 0.0 being doubles.
             const Vec3 self1 = (edge_vector * std::clamp(projected_p1_ratio, 0.0F, 1.0F)) + edge_p1;
             Vec3 other1;
             if (projected_p1_ratio >= 0.0F && projected_p1_ratio <= 1.0F) {
@@ -551,8 +529,6 @@ void build_map(Map& map, const MapBuild& build) {
         }
     }
 
-    // _build_step_navlink_connections: each link becomes a thin polygon from the closest point
-    // within reach of its start to the closest within reach of its end.
     const float radius = build.link_connection_radius;
     const float radius_squared = radius * radius;
     map.link_polygons.resize(map.links.size());
@@ -606,7 +582,6 @@ void build_map(Map& map, const MapBuild& build) {
         link_polygon.vertices = {closest_start_point, closest_start_point, closest_end_point,
                                  closest_end_point};
         std::vector<std::vector<Connection>>& exits = map.external[link.get()];
-        // Forward through the link.
         map.external[closest_start_polygon->owner][closest_start_polygon->id].push_back(
             {.polygon = &link_polygon,
              .edge = -1,
@@ -617,7 +592,6 @@ void build_map(Map& map, const MapBuild& build) {
                             .edge = -1,
                             .pathway_start = link_polygon.vertices[2],
                             .pathway_end = link_polygon.vertices[3]});
-        // And back, for a bidirectional link.
         if (link->bidirectional) {
             map.external[closest_end_polygon->owner][closest_end_polygon->id].push_back(
                 {.polygon = &link_polygon,
@@ -632,7 +606,6 @@ void build_map(Map& map, const MapBuild& build) {
     }
     map.polygon_count = polygon_count;
 
-    // _build_update_map_iteration: every polygon's place in a search.
     map.path_corridor.assign(static_cast<std::size_t>(polygon_count), NavigationPoly{});
     map.traversable_polys.clear();
     std::uint32_t polygon_id = 0;
@@ -646,8 +619,6 @@ void build_map(Map& map, const MapBuild& build) {
     }
 }
 
-// ---- Queries.
-
 namespace {
 
 bool owner_usable(const PathTask& task, const Base* owner) {
@@ -660,8 +631,6 @@ bool owner_usable(const PathTask& task, const Base* owner) {
         return true;
     }
     if (owner->type == OwnerType::Link) {
-        // The regions a link joins are looked for among the link's own polygons, which it never
-        // has, so a link is never usable while regions are excluded or included.
         return false;
     }
     if (exclude &&
@@ -694,7 +663,6 @@ std::uint32_t id_of(const Map& map, const Polygon* polygon) {
     return map.poly_to_id.at(polygon);
 }
 
-// _query_task_find_start_end_positions.
 void find_start_end_positions(const Map& map, PathTask& task) {
     float begin_d = kFloatMax;
     float end_d = kFloatMax;
@@ -726,7 +694,6 @@ void find_start_end_positions(const Map& map, PathTask& task) {
     }
 }
 
-// _query_task_search_polygon_connections.
 void search_connection(const Map& map, PathTask& task, const Connection& connection,
                        std::uint32_t least_cost_id, const NavigationPoly& least_cost_poly,
                        float poly_enter_cost, Vec3 end_point) {
@@ -760,7 +727,6 @@ void search_connection(const Map& map, PathTask& task, const Connection& connect
     }
 }
 
-// The point of a polygon's faces closest to target, if closer than best_squared.
 void closest_on_polygon(const Polygon& polygon, Vec3 target, Vec3& point, float& best_squared,
                         bool* found = nullptr) {
     for (std::size_t i = 2; i < polygon.vertices.size(); ++i) {
@@ -777,8 +743,6 @@ void closest_on_polygon(const Polygon& polygon, Vec3 target, Vec3& point, float&
     }
 }
 
-// _query_task_build_path_corridor: A* from the begin polygon to the end polygon, or, if it
-// can't be reached, to the reachable polygon closest to the target.
 void build_path_corridor(const Map& map, PathTask& task) {
     const Vec3 target_position = task.target_position;
     const Polygon* begin_poly = task.begin_polygon;
@@ -829,7 +793,6 @@ void build_path_corridor(const Map& map, PathTask& task) {
                                   poly_enter_cost, end_point);
             }
         }
-        // Connections to other regions by shared and nearby edges, and links.
         if (const auto external = map.external.find(least_cost_navbase);
             external != map.external.end() && local_id < external->second.size()) {
             for (const Connection& connection : external->second[local_id]) {
@@ -848,7 +811,6 @@ void build_path_corridor(const Map& map, PathTask& task) {
 
         poly_enter_cost = 0.0F;
         if (traversable_polys.empty()) {
-            // The end polygon can't be reached: aim for the reachable one closest to the target.
             if (!is_reachable) {
                 break;
             }
@@ -863,7 +825,6 @@ void build_path_corridor(const Map& map, PathTask& task) {
             closest_on_polygon(*begin_poly, target_position, end_point, end_d,
                                &closest_point_on_start_poly);
             if (closest_point_on_start_poly) {
-                // No point post-processing a path within one convex polygon.
                 clear_path(task);
                 push_point(task, begin_point, begin_poly);
                 push_point(task, end_point, begin_poly);
@@ -900,7 +861,6 @@ void build_path_corridor(const Map& map, PathTask& task) {
     }
 
     if (!found_route) {
-        // Usually the begin polygon is a single polygon with no connected edges.
         float end_d = kFloatMax;
         closest_on_polygon(*begin_poly, target_position, end_point, end_d);
         clear_path(task);
@@ -916,8 +876,6 @@ void build_path_corridor(const Map& map, PathTask& task) {
     task.least_cost_id = least_cost_id;
 }
 
-// _query_task_clip_path: where a straight line from the last point to to_point crosses the
-// pathways between from_poly and to_poly.
 void clip_path(const Map& map, PathTask& task, const NavigationPoly* from_poly, Vec3 to_point,
                const NavigationPoly* to_poly) {
     const Vec3 from = task.path_points.back();
@@ -950,8 +908,6 @@ void clip_path(const Map& map, PathTask& task, const NavigationPoly* from_poly, 
     }
 }
 
-// _query_task_post_process_corridorfunnel: the shortest path through the corridor's pathways,
-// built from the end.
 void post_process_corridor_funnel(const Map& map, PathTask& task) {
     const Vec3 end_point = task.end_position;
     const Vec3 begin_point = task.begin_position;
@@ -963,7 +919,6 @@ void post_process_corridor_funnel(const Map& map, PathTask& task) {
         closest_point_to_segment(end_point, apex_poly->back_navigation_edge_pathway_start,
                                  apex_poly->back_navigation_edge_pathway_end);
     if (is_equal_approx(end_point, back_edge_closest_point)) {
-        // The end point is on the last pathway: funneling would at best do nothing.
         if (apex_poly->back_navigation_poly_id != -1) {
             apex_poly =
                 &navigation_polys[static_cast<std::size_t>(apex_poly->back_navigation_poly_id)];
@@ -1034,7 +989,6 @@ void post_process_corridor_funnel(const Map& map, PathTask& task) {
     }
 }
 
-// _query_task_post_process_edgecentered: through the middle of each edge crossed.
 void post_process_edge_centered(const Map& map, PathTask& task) {
     const std::vector<NavigationPoly>& navigation_polys = map.path_corridor;
     push_point(task, task.end_position, task.end_polygon);
@@ -1055,7 +1009,6 @@ void post_process_edge_centered(const Map& map, PathTask& task) {
     push_point(task, task.begin_position, task.begin_polygon);
 }
 
-// _query_task_post_process_nopostprocessing: through where the search entered each polygon.
 void post_process_none(const Map& map, PathTask& task) {
     const std::vector<NavigationPoly>& navigation_polys = map.path_corridor;
     push_point(task, task.end_position, task.end_polygon);
@@ -1069,7 +1022,6 @@ void post_process_none(const Map& map, PathTask& task) {
     push_point(task, task.begin_position, task.begin_polygon);
 }
 
-// simplify_path_segment: Ramer-Douglas-Peucker.
 void simplify_segment(std::size_t start, std::size_t end, const std::vector<Vec3>& points,
                       float epsilon_squared, std::vector<std::size_t>& indices) {
     const Vec3 a = points[start];
@@ -1091,7 +1043,6 @@ void simplify_segment(std::size_t start, std::size_t end, const std::vector<Vec3
     }
 }
 
-// _query_task_simplified_path_points.
 void simplify_path(PathTask& task) {
     if (!task.simplify_path || task.path_points.size() <= 2) {
         return;
@@ -1112,8 +1063,6 @@ void simplify_path(PathTask& task) {
     task.path_owners.resize(indices.size());
 }
 
-// _query_task_process_path_result_limits: the path's length, cut short at
-// path_return_max_length or where it leaves path_return_max_radius around its start.
 void process_path_result_limits(PathTask& task) {
     std::vector<Vec3>& path = task.path_points;
     if (path.size() < 2) {
@@ -1170,7 +1119,7 @@ void process_path_result_limits(PathTask& task) {
     }
 }
 
-} // namespace
+}
 
 void query_path(const Map& map, PathTask& task) {
     clear_path(task);
@@ -1231,7 +1180,6 @@ ClosestPoint closest_point(const Map& map, Vec3 point) {
                 const Vec3 edge = vertex - previous;
                 const Vec3 to_point = point - previous;
                 const bool clockwise = dot(cross(edge, to_point), plane_normal) > 0.0F;
-                // Outside one edge, the closest point is on an edge.
                 if (!clockwise) {
                     inside = false;
                     const float projected = dot(edge, to_point);
@@ -1283,7 +1231,6 @@ ClosestPoint closest_point(const Map& map, Vec3 point) {
 
 namespace {
 
-// RBMap::find_closest over a map of accumulated areas: the entry at or before position.
 std::uint32_t find_closest(const std::map<float, std::uint32_t>& areas, float position) {
     auto found = areas.upper_bound(position);
     if (found != areas.begin()) {
@@ -1292,7 +1239,6 @@ std::uint32_t find_closest(const std::map<float, std::uint32_t>& areas, float po
     return found->second;
 }
 
-// NavMeshQueries3D::polygons_get_random_point.
 Vec3 polygons_random_point(const std::vector<Polygon>& polygons, bool uniformly, Random& random) {
     if (polygons.empty()) {
         return {};
@@ -1338,7 +1284,6 @@ Vec3 polygons_random_point(const std::vector<Polygon>& polygons, bool uniformly,
         face = static_cast<std::size_t>(
             random.between(2, static_cast<int>(polygon->vertices.size()) - 1));
     }
-    // Face3::get_random_point_inside.
     float a = random.unit();
     float b = random.unit();
     if (a > b) {
@@ -1348,7 +1293,7 @@ Vec3 polygons_random_point(const std::vector<Polygon>& polygons, bool uniformly,
            (polygon->vertices[face] * (1.0F - b));
 }
 
-} // namespace
+}
 
 Vec3 random_point(const Map& map, std::uint32_t navigation_layers, bool uniformly, Random& random) {
     std::vector<const Region*> accessible;
@@ -1381,4 +1326,4 @@ Vec3 random_point(const Map& map, std::uint32_t navigation_layers, bool uniforml
     return polygons_random_point(region->polygons, uniformly, random);
 }
 
-} // namespace slash::navigation::detail
+}

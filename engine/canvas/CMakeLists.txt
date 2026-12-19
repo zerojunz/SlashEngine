@@ -22,7 +22,5 @@ target_link_libraries(slash_canvas
            slash::world
     PRIVATE slash::procedural)
 slash_engine_target(slash_canvas)
-# Particles move the same on every platform: no fused multiply-adds, which arm64 compilers
-# would otherwise emit and x86-64 ones not.
 target_compile_options(slash_canvas PRIVATE
     $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>)

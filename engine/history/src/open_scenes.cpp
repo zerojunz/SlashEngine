@@ -17,7 +17,7 @@ using detail::join_path;
 constexpr std::string_view kOpenFolder = ".slash/history-state/open";
 constexpr std::string_view kJsonSuffix = ".json";
 
-} // namespace
+}
 
 std::vector<OpenScene> open_scenes(std::string_view project_root) {
     const std::string folder =
@@ -64,4 +64,4 @@ std::vector<OpenScene> open_scenes(std::string_view project_root) {
     return out;
 }
 
-} // namespace slash::history
+}

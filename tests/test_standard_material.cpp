@@ -29,7 +29,6 @@ json::Value parse(std::string_view text) {
     return std::move(doc).value();
 }
 
-// A reader over files kept in memory, by path.
 scene3d::ModelReader reader(const std::map<std::string, std::string, std::less<>>& files) {
     return [&files](std::string_view path) -> slash::Result<std::string> {
         if (const auto found = files.find(path); found != files.end()) {
@@ -61,7 +60,6 @@ std::array<std::uint8_t, 4> pixel(const render::Image& image, std::uint32_t x, s
     return {image.pixels[at], image.pixels[at + 1], image.pixels[at + 2], image.pixels[at + 3]};
 }
 
-// A diagonal ramp, brighter down and to the right, which doesn't tile: its edges are far apart.
 render::Image ramp(std::uint32_t side) {
     render::Image image = image_of(side, side);
     for (std::uint32_t y = 0; y < side; ++y) {
@@ -79,7 +77,7 @@ std::string png(const render::Image& image) {
     return std::move(bytes).value();
 }
 
-} // namespace
+}
 
 TEST_CASE("a material file is a Surface3D that recipes share, alone or changed") {
     const std::map<std::string, std::string, std::less<>> files{
@@ -93,7 +91,6 @@ TEST_CASE("a material file is a Surface3D that recipes share, alone or changed")
     };
     const scene3d::ModelReader read = reader(files);
 
-    // The file on its own: its schema, fields and textures.
     CHECK(scene3d::check_standard_material(files.at("materials/stone.standard_material.json"), read)
               .empty());
     auto stone =
@@ -109,8 +106,6 @@ TEST_CASE("a material file is a Surface3D that recipes share, alone or changed")
     CHECK(lost[0].path == "/albedo_texture");
     CHECK(lost[0].message == "\"materials/lost.png\" could not be read: no such file");
 
-    // A recipe's material names the file, as it is or with fields over it, and a variant can
-    // change its fields or swap the file.
     const std::string wall = R"({"format": 1,
         "materials": {
           "stone": "materials/stone.standard_material.json",
@@ -126,7 +121,6 @@ TEST_CASE("a material file is a Surface3D that recipes share, alone or changed")
     CHECK(model.value().materials[0].standard.roughness == doctest::Approx(0.7));
     CHECK(model.value().materials[0].standard.albedo_color.x == doctest::Approx(0.5));
     CHECK(model.value().materials[1].standard.roughness == doctest::Approx(0.2));
-    // Both draw the file's texture, which the model holds once.
     REQUIRE(model.value().images.size() == 1);
     CHECK(model.value().images[0].path == "materials/stone_albedo.png");
     CHECK(model.value().materials[0].albedo_image == 0);
@@ -137,7 +131,6 @@ TEST_CASE("a material file is a Surface3D that recipes share, alone or changed")
     CHECK(mossy.value().materials[0].standard.albedo_color.y == doctest::Approx(0.5));
     CHECK(mossy.value().materials[0].standard.roughness == doctest::Approx(0.7));
 
-    // Checked alone, a recipe keeps to its own fields; built, it needs the files.
     CHECK(scene3d::validate_model_recipe(parse(wall)).empty());
     auto unread = scene3d::build_model_recipe(parse(wall));
     REQUIRE_FALSE(unread.ok());
@@ -145,7 +138,6 @@ TEST_CASE("a material file is a Surface3D that recipes share, alone or changed")
           "/materials/stone: a material file is read from the project: load the recipe as a "
           "model, through its Model3D or load_model");
 
-    // Each problem with a file is the material's.
     const auto first = [&read](std::string_view material) {
         const std::string recipe = R"({"format": 1, "materials": {"m": )" + std::string(material) +
                                    R"(}, "parts": [{"shape": "box", "material": "m"}]})";
@@ -170,7 +162,6 @@ TEST_CASE("a material file is a Surface3D that recipes share, alone or changed")
 }
 
 TEST_CASE("a material's image is made to tile, and its normal and roughness maps tile with it") {
-    // One flat color has no seam; a ramp's edges are far apart.
     render::Image flat = image_of(8, 8);
     for (std::uint32_t y = 0; y < 8; ++y) {
         for (std::uint32_t x = 0; x < 8; ++x) {
@@ -181,17 +172,14 @@ TEST_CASE("a material's image is made to tile, and its normal and roughness maps
     const render::Image slope = ramp(32);
     CHECK(library::seam_ratio(slope) > 20.0);
 
-    // Made to tile, its middle stays close to what it was and its edges meet.
     const render::Image tiled = library::make_seamless(slope);
     CHECK(library::seam_ratio(tiled) < library::kSeamless);
     CHECK(library::seam_ratio(tiled) < 1.0);
     const auto middle = pixel(tiled, 16, 16);
     CHECK(std::abs(static_cast<int>(middle[0]) - static_cast<int>(pixel(slope, 16, 16)[0])) <= 12);
     CHECK(middle[3] == 255);
-    // The same bytes every time.
     CHECK(library::make_seamless(slope).pixels == tiled.pixels);
 
-    // A flat image's normals point straight out; a slope's lean away from where it rises.
     const render::Image level = library::normal_map(flat);
     CHECK(pixel(level, 3, 3) == std::array<std::uint8_t, 4>{128, 128, 255, 255});
     render::Image rising = image_of(16, 16);
@@ -202,11 +190,10 @@ TEST_CASE("a material's image is made to tile, and its normal and roughness maps
         }
     }
     const auto leaning = pixel(library::normal_map(rising), 8, 8);
-    CHECK(leaning[0] < 128); // rising to the right leans left
+    CHECK(leaning[0] < 128);
     CHECK(leaning[1] == 128);
     CHECK(leaning[2] > 200);
 
-    // Darker is rougher.
     render::Image two = image_of(2, 1);
     set(two, 0, 0, 255, 255, 255);
     set(two, 1, 0, 0, 0, 0);

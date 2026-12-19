@@ -24,23 +24,18 @@
 #include <utility>
 #include <vector>
 
-// Scene assembly: entity.place puts entities where an agent asks, then drops each onto what is
-// below it (a ray from a meter above the bottom of its bounds, down at most 500 meters) and moves
-// it aside to the nearest spot where its bounds overlap nothing. What is below and what is in the
-// way are the meshes and static bodies navigation bakes from (navigation::world_geometry), so a
-// floor needs no collision shape to be stood on.
 namespace slash::command {
 namespace {
 
 using world::Affine3D;
 
-constexpr float kSnapHeight = 500.0F; // how far down the snap ray goes
-constexpr float kSnapMargin = 1.0F;   // the ray starts this far above the bottom
-constexpr float kTouch = 1.0e-3F;     // boxes sharing less than this don't overlap
-constexpr int kRings = 16;            // rings of spots tried around one that is taken
+constexpr float kSnapHeight = 500.0F;
+constexpr float kSnapMargin = 1.0F;
+constexpr float kTouch = 1.0e-3F;
+constexpr int kRings = 16;
 constexpr float kMinStep = 0.05F;
 constexpr std::int64_t kMaxEntities = 256;
-constexpr int kMaxCells = 256; // per side of the grid finding what is below a point
+constexpr int kMaxCells = 256;
 
 json::Value point_3d_property(std::string_view description) {
     json::Value schema = property("array", description);
@@ -73,16 +68,12 @@ struct Box {
     }
 };
 
-// Whether a overlaps b grown by margin across the ground, sharing more than kTouch on each axis,
-// so boxes that only touch, such as a crate on a floor, don't overlap.
 bool overlaps(const Box& a, const Box& b, float margin) {
     return a.min.x < b.max.x + margin - kTouch && b.min.x - margin < a.max.x - kTouch &&
            a.min.y < b.max.y - kTouch && b.min.y < a.max.y - kTouch &&
            a.min.z < b.max.z + margin - kTouch && b.min.z - margin < a.max.z - kTouch;
 }
 
-// The triangles things stand on, in cells across the ground, so a point finds what is below it
-// by looking at a few.
 class Ground {
 public:
     struct Triangle {
@@ -129,8 +120,6 @@ public:
         }
     }
 
-    // The highest point of a triangle straight below from, at most depth down; the first
-    // triangle of those as high.
     [[nodiscard]] std::optional<Hit> below(Vec3 from, float depth) const {
         if (triangles_.empty()) {
             return std::nullopt;
@@ -163,7 +152,6 @@ private:
                static_cast<std::size_t>(x);
     }
 
-    // The triangle's height at x and z, if they are over it; none for a wall seen edge on.
     static std::optional<float> height(const Triangle& t, float x, float z) {
         const double ax = t.a.x;
         const double az = t.a.z;
@@ -199,17 +187,14 @@ struct Target {
     entt::entity entity = entt::null;
     std::string id;
     std::optional<Vec3> at;
-    std::vector<Vec3> points; // its and its children's geometry, in its own space
+    std::vector<Vec3> points;
 };
 
-// Something in the way: an entity's bounds where it is.
 struct Obstacle {
     Box box;
     entt::entity owner = entt::null;
 };
 
-// The target under transform_parent links that moves an entity: the entity itself, or the
-// nearest above it; -1 for none.
 int target_moving(const world::Tree3D& tree, const std::unordered_map<entt::entity, int>& targets,
                   entt::entity entity) {
     for (entt::entity at = entity; at != entt::null; at = tree.transform_parent(at)) {
@@ -231,14 +216,12 @@ Box box_of(const std::vector<Vec3>& points, const Affine3D& place) {
     return box;
 }
 
-// The rotation basis without the transform's origin and scale.
 Affine3D rotation_of(const Affine3D& transform) {
     Affine3D out = world::orthonormalized(transform);
     out.origin = {};
     return out;
 }
 
-// Puts warnings in a reply, when there are any.
 void add_warnings(json::Value& out, std::vector<std::string>& warnings) {
     if (warnings.empty()) {
         return;
@@ -332,7 +315,6 @@ Reply entity_place(Session& session, const json::Value& params) {
             spacing = static_cast<float>(each->as_double());
         }
     }
-    // What may be stood on: the entities on names and those under them, else anything.
     std::unordered_map<entt::entity, int> stands;
     if (const json::Value* on = params.find("on"); on != nullptr) {
         const json::Array& ids = on->as_array();
@@ -351,8 +333,6 @@ Reply entity_place(Session& session, const json::Value& params) {
     const float margin =
         margin_value == nullptr ? 0.0F : static_cast<float>(margin_value->as_double());
 
-    // What is there: each entity's own geometry, as the targets' points where it moves with one,
-    // else as ground and obstacles.
     std::vector<std::string> warnings;
     const navigation::NavigationMesh settings;
     std::vector<Ground::Triangle> triangles;
@@ -438,8 +418,6 @@ Reply entity_place(Session& session, const json::Value& params) {
             origin = *target.at;
         }
 
-        // Where it goes with its origin at a point: dropped onto what is below, and what it
-        // stands on.
         struct Spot {
             Vec3 origin;
             Box box;
@@ -546,7 +524,7 @@ Reply entity_place(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-} // namespace
+}
 
 void register_place_commands(Registry& registry) {
     using enum Capability;
@@ -616,4 +594,4 @@ void register_place_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command
+}

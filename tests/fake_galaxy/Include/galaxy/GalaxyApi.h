@@ -1,11 +1,5 @@
 #pragma once
 
-// A stand-in for the GOG Galaxy SDK's GalaxyApi.h, so the galaxy package's glue code compiles and
-// runs in the tests without GOG's SDK, which comes from the GOG Developer Portal. It declares only
-// what the glue calls, with the names and shapes GOG's public documentation gives, and plays GOG
-// Galaxy from fake_galaxy::state: the tests set the player, achievements, stats and leaderboards
-// there, and read back what the glue did. Listeners are called from ProcessData, as GOG's are.
-
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -157,7 +151,7 @@ public:
     virtual uint32_t GetLeaderboardEntryCount(const char* name) = 0;
 };
 
-} // namespace galaxy::api
+}
 
 namespace fake_galaxy {
 
@@ -169,23 +163,19 @@ struct Entry {
     std::int32_t score = 0;
 };
 
-// What the fake Galaxy holds. The tests set it up, then read back what the glue did.
 struct State {
-    // Set up by the tests.
-    bool configured = true;     // Init works (the package's keys were set)
-    bool galaxy_running = true; // the GOG Galaxy client runs, signed in
+    bool configured = true;
+    bool galaxy_running = true;
     std::uint64_t player = 46988745391538100ULL;
     std::string name = "Player";
-    std::map<std::string, bool> achievements;               // unlocked, by API key
-    std::map<std::string, std::int32_t> stats;              // by name
-    std::map<std::string, std::vector<Entry>> leaderboards; // best first
+    std::map<std::string, bool> achievements;
+    std::map<std::string, std::int32_t> stats;
+    std::map<std::string, std::vector<Entry>> leaderboards;
 
-    // Seen by the tests.
     bool initialized = false;
-    std::vector<std::string> stored;  // what each StoreStatsAndAchievements stored
-    std::vector<std::string> pending; // stats and achievements set since the last store
+    std::vector<std::string> stored;
+    std::vector<std::string> pending;
 
-    // Inside the fake.
     std::deque<std::function<void()>> queue;
     std::vector<Entry> requested;
     std::string error;
@@ -369,7 +359,6 @@ public:
             return;
         }
         const Entry& entry = state.requested[index];
-        // Ranks as the whole leaderboard has them.
         const std::vector<Entry>& all = state.leaderboards.begin()->second;
         rank = 0;
         for (std::size_t i = 0; i < all.size(); ++i) {
@@ -390,7 +379,7 @@ inline User user;
 inline Friends friends;
 inline Stats stats;
 
-} // namespace fake_galaxy
+}
 
 namespace galaxy::api {
 
@@ -426,4 +415,4 @@ inline IStats* Stats() {
     return &fake_galaxy::stats;
 }
 
-} // namespace galaxy::api
+}

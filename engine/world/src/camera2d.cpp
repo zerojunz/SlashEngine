@@ -23,7 +23,6 @@ using detail::rotated;
 
 constexpr float kTau = 2.0F * std::numbers::pi_v<float>;
 
-// The shortest signed difference between two angles.
 float angle_difference(float from, float to) {
     const float difference = std::fmod(to - from, kTau);
     return std::fmod(2.0F * difference, kTau) - difference;
@@ -33,7 +32,6 @@ float lerp_angle(float from, float to, float weight) {
     return from + (angle_difference(from, to) * weight);
 }
 
-// A vector scaled to length 1; a zero vector stays as it is.
 Vec2 normalized(Vec2 v) {
     const float length_squared = (v.x * v.x) + (v.y * v.y);
     if (length_squared == 0.0F) {
@@ -43,19 +41,15 @@ Vec2 normalized(Vec2 v) {
     return {v.x / length, v.y / length};
 }
 
-// A limit plus another, without overflowing.
 float sum(int a, int b) {
     return static_cast<float>(std::int64_t{a} + std::int64_t{b});
 }
 
-// What a camera's state is kept under: its ID, which outlives the entity handles that restoring
-// a copy of the world (a failed command, a dry run, undo) hands out anew.
 std::string key_of(const World& world, entt::entity entity) {
     const std::string_view id = world.id_of(entity);
     return id.empty() ? "#" + std::to_string(entt::to_integral(entity)) : std::string(id);
 }
 
-// Every camera's state, kept with the world.
 struct Cameras {
     std::function<Vec2(const World&)> screen_size;
     std::map<std::string, CameraState, std::less<>> states;
@@ -72,18 +66,16 @@ struct Cameras {
         if (camera == entt::null) {
             return;
         }
-        // Only the current camera moves on.
         (void)camera_transform(ecs.get<Camera2D>(camera), states[key_of(world, camera)],
                                tree.global(camera), screen_size(world),
                                static_cast<float>(tick_seconds));
     }
 };
 
-} // namespace
+}
 
 Affine2D camera_transform(const Camera2D& camera, CameraState& state, const Transform2D& global,
                           Vec2 screen_size, float delta) {
-    // The camera's transform, step by step.
     const Vec2 zoom_scale{camera.zoom.x != 0.0F ? 1.0F / camera.zoom.x : 1.0F,
                           camera.zoom.y != 0.0F ? 1.0F / camera.zoom.y : 1.0F};
     const bool drag_center = camera.anchor_mode != "fixed_top_left";
@@ -101,7 +93,6 @@ Affine2D camera_transform(const Camera2D& camera, CameraState& state, const Tran
 
     if (!state.first) {
         if (drag_center) {
-            // The margins are worked out in double.
             const double sx = static_cast<double>(screen_size.x) * 0.5;
             const double sy = static_cast<double>(screen_size.y) * 0.5;
             if (camera.drag_horizontal_enabled &&
@@ -140,7 +131,6 @@ Affine2D camera_transform(const Camera2D& camera, CameraState& state, const Tran
         if (camera.limit_enabled && camera.limit_smoothed) {
             const Vec2 position{camera_pos.x - half_screen.x, camera_pos.y - half_screen.y};
             if (left > right - size.x) {
-                // Narrower than the limits: centered between them.
                 camera_pos.x -= position.x + ((size.x - right - left) / 2.0F);
             } else if (position.x < left) {
                 camera_pos.x -= position.x - left;
@@ -183,9 +173,6 @@ Affine2D camera_transform(const Camera2D& camera, CameraState& state, const Tran
 
     Vec2 position{ret_camera_pos.x - screen_offset.x, ret_camera_pos.y - screen_offset.y};
     if (camera.limit_enabled && (!camera.position_smoothing_enabled || !camera.limit_smoothed)) {
-        // The corner opposite the position, rotation included: as far again past the camera for
-        // drag_center; the formula takes the camera for the screen's center, so a fixed_top_left
-        // screen's corner is its size away.
         Vec2 corner = camera.ignore_rotation ? size : rotated(size, state.camera_angle);
         if (drag_center) {
             corner = {2.0F * (ret_camera_pos.x - position.x),
@@ -212,7 +199,6 @@ Affine2D camera_transform(const Camera2D& camera, CameraState& state, const Tran
         position = {position.x + camera.offset.x, position.y + camera.offset.y};
     }
 
-    // Scale_basis(zoom_scale), set_rotation(camera_angle), set_origin.
     Affine2D xform{.x = {zoom_scale.x, 0.0F}, .y = {0.0F, zoom_scale.y}, .origin = position};
     if (!camera.ignore_rotation) {
         const float sign = zoom_scale.x * zoom_scale.y < 0.0F ? -1.0F : 1.0F;
@@ -283,7 +269,7 @@ void reset_camera_smoothing(World& world, entt::entity camera) {
     }
     const auto kept = (*cameras)->states.find(key_of(world, camera));
     if (kept == (*cameras)->states.end() || kept->second.first) {
-        return; // its first update puts it where its entity is anyway
+        return;
     }
     CameraState& state = kept->second;
     const Tree2D tree(world);
@@ -292,4 +278,4 @@ void reset_camera_smoothing(World& world, entt::entity camera) {
     state.smoothed_camera_pos = state.camera_pos;
 }
 
-} // namespace slash::world
+}

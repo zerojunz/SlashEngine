@@ -1,5 +1,3 @@
-// The fauna system: creatures that roam, herd, flee, hunt, eat from hands, follow their owners
-// and carry riders, in 3D and 2D.
 #include "slash/npc/fauna.hpp"
 
 #include "slash/core/log.hpp"
@@ -25,10 +23,9 @@ namespace {
 using world::CreatureMind;
 using world::CreatureRecipe;
 
-// A creature's recipe (defined below).
 Result<std::shared_ptr<const CreatureRecipe>> recipe_of(world::World& world, entt::entity creature);
 
-constexpr real_t kMoving = 0.05F; // meters a second below which it stands
+constexpr real_t kMoving = 0.05F;
 
 real_t dot(Vec3 a, Vec3 b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
@@ -43,7 +40,6 @@ Vec3 normalized(Vec3 v) {
     return l > 0.0F ? v * (1.0F / l) : Vec3{};
 }
 
-// A number from 0 to 1, the same in every run: a hash of the creature's ID, the tick and salt.
 float random(std::string_view id, std::uint64_t tick, std::uint64_t salt) {
     std::uint64_t h = 1469598103934665603ULL;
     for (const char c : id) {
@@ -56,18 +52,14 @@ float random(std::string_view id, std::uint64_t tick, std::uint64_t salt) {
     return static_cast<float>(h >> 40U) / static_cast<float>(1U << 24U);
 }
 
-// A creature or a person, where it is this tick in meters with y up (2D: in pixels, turned into
-// meters by each creature's own scale).
 struct Thing {
     entt::entity entity{entt::null};
     bool two_d = false;
-    Vec3 place;     // 3D: meters; 2D: pixels with y down
-    real_t ppm = 1; // a 2D creature's pixels a meter
+    Vec3 place;
+    real_t ppm = 1;
     std::shared_ptr<const CreatureRecipe> recipe;
 };
 
-// What the system keeps between ticks outside components: the facts it last gave each agent and
-// the problems it has reported.
 struct FaunaState {
     std::map<entt::entity, std::array<int, 3>> facts;
     std::map<entt::entity, std::string> warned;
@@ -91,7 +83,6 @@ struct Tick {
     std::vector<Thing> people;
 };
 
-// Where other is, in this creature's meters.
 Vec3 seen(const Thing& self, const Thing& other) {
     if (!self.two_d) {
         return other.place;
@@ -105,7 +96,6 @@ const Thing* find_thing(const std::vector<Thing>& things, entt::entity entity) {
     return found != things.end() ? &*found : nullptr;
 }
 
-// The nearest of things in self's dimension within range that pass keep, and how far.
 template <typename Keep>
 std::pair<const Thing*, real_t> nearest(const Thing& self, Vec3 at,
                                         const std::vector<Thing>& things, real_t range, Keep keep) {
@@ -136,7 +126,6 @@ void emit(world::World& world, std::string kind, entt::entity creature, std::str
     world.emit(std::move(kind), world.id_of(creature), std::move(data));
 }
 
-// Which animation fits what it is doing, and how fast to play it.
 std::pair<std::string, float> animation_for(const CreatureRecipe& recipe, const CreatureMind& mind,
                                             real_t speed) {
     const world::CreatureBehavior& b = recipe.behavior;
@@ -161,7 +150,6 @@ std::pair<std::string, float> animation_for(const CreatureRecipe& recipe, const 
     return {"idle", 1.0F};
 }
 
-// Turns a 2D creature's cut-out bones as the animation poses them at its gait.
 void pose_cutout(world::World& world, entt::entity entity, const CreatureRecipe& recipe,
                  std::string_view animation, double time) {
     auto& ecs = world.ecs();
@@ -172,8 +160,6 @@ void pose_cutout(world::World& world, entt::entity entity, const CreatureRecipe&
         if (part == entt::null || !ecs.all_of<world::Transform2D>(part)) {
             continue;
         }
-        // Seen from the side: pitches turn in the picture, a tail's wag shows half as much and a
-        // wing's flap as its tip rising and falling.
         float angle = 0.0F;
         const bool wing = bone.name.starts_with("wing");
         for (const world::CreatureTurn& turn : turns) {
@@ -195,7 +181,6 @@ void pose_cutout(world::World& world, entt::entity entity, const CreatureRecipe&
     }
 }
 
-// Keeps its rider on its back.
 void carry_rider(world::World& world, const Thing& self, const CreatureMind& mind,
                  const CreatureRecipe& recipe) {
     auto& ecs = world.ecs();
@@ -222,7 +207,6 @@ void carry_rider(world::World& world, const Thing& self, const CreatureMind& min
     }
 }
 
-// Decides what one creature does this tick and moves it.
 void step_creature(Tick& tick, FaunaState& state, const Thing& self) {
     world::World& world = tick.world;
     auto& ecs = world.ecs();
@@ -273,7 +257,6 @@ void step_creature(Tick& tick, FaunaState& state, const Thing& self) {
     if (mind.mode == "caught") {
         decided = true;
     }
-    // Ridden: its rider steers.
     if (!decided && mind.rider != entt::null) {
         if (!world.valid(mind.rider)) {
             const entt::entity rider = mind.rider;
@@ -293,7 +276,6 @@ void step_creature(Tick& tick, FaunaState& state, const Thing& self) {
             decided = true;
         }
     }
-    // Fleeing what it was scared by, what hunts it and people, by its temperament.
     if (!decided) {
         const real_t notice = b.notice;
         const auto [hunter, hunter_distance] =
@@ -314,7 +296,6 @@ void step_creature(Tick& tick, FaunaState& state, const Thing& self) {
         } else if (person != nullptr) {
             threat = person->entity;
         }
-        // Keeps fleeing until well clear, or until a scare wears off.
         if (threat == entt::null && mind.mode == "fleeing" && mind.target != entt::null) {
             const auto from = place_of(mind.target);
             const real_t clear = std::max<real_t>(std::max<real_t>(b.flee, notice), 1.0F) * 1.5F;
@@ -334,7 +315,6 @@ void step_creature(Tick& tick, FaunaState& state, const Thing& self) {
             }
         }
     }
-    // Attacking people it notices, if aggressive.
     if (!decided && b.temperament == "aggressive") {
         real_t range = b.notice;
         if (mind.mode == "attacking") {
@@ -358,7 +338,6 @@ void step_creature(Tick& tick, FaunaState& state, const Thing& self) {
             decided = true;
         }
     }
-    // Hunting, once hungry.
     if (!decided && !b.hunts.empty() && (mind.hunger > b.hunt_hunger || mind.mode == "hunting")) {
         const auto [prey, distance] =
             nearest(self, at, tick.creatures, b.notice, [&](const Thing& other) {
@@ -385,7 +364,6 @@ void step_creature(Tick& tick, FaunaState& state, const Thing& self) {
             mind.target = entt::null;
         }
     }
-    // Following its owner, or coming to people when friendly.
     if (!decided && mind.mode != "eating") {
         entt::entity lead = entt::null;
         Vec3 lead_place{};
@@ -418,7 +396,6 @@ void step_creature(Tick& tick, FaunaState& state, const Thing& self) {
             decided = true;
         }
     }
-    // Roaming: resting, grazing and wandering around home, with its herd.
     if (!decided) {
         if (mind.mode == "fleeing" || mind.mode == "following" || mind.mode == "attacking" ||
             mind.mode == "hunting" || mind.mode == "ridden") {
@@ -426,7 +403,6 @@ void step_creature(Tick& tick, FaunaState& state, const Thing& self) {
             mind.timer = 1.0F;
         }
         mind.target = entt::null;
-        // Its herd's middle, from those of its species near enough to see.
         Vec3 middle = at;
         int herd = 1;
         if (b.herd) {
@@ -449,7 +425,6 @@ void step_creature(Tick& tick, FaunaState& state, const Thing& self) {
             const float span = random(id, world.tick(), 2);
             if (strayed || free_moving || roll < 0.35F) {
                 mind.mode = "wandering";
-                // Somewhere near the herd, or around home.
                 const Vec3 center = herd > 1 ? middle : mind.home;
                 const real_t reach = herd > 1 ? b.herd_radius * 0.6F : b.roam;
                 const auto [c, s] = cos_sin(random(id, world.tick(), 3) * 6.2831853F);
@@ -485,7 +460,6 @@ void step_creature(Tick& tick, FaunaState& state, const Thing& self) {
             }
         }
     }
-    // A herd keeps apart, heads the same way and holds together as it moves.
     if (b.herd && length(want) > 0.0F) {
         Vec3 apart;
         Vec3 heading;
@@ -516,7 +490,6 @@ void step_creature(Tick& tick, FaunaState& state, const Thing& self) {
         }
         want = normalized(want) * speed;
     }
-    // Fliers and swimmers drift back toward their height.
     if (free_moving && mind.mode != "fleeing") {
         want.y =
             want.y + std::clamp<real_t>((mind.home.y - at.y) * 0.5F, -b.walk_speed, b.walk_speed);
@@ -524,7 +497,6 @@ void step_creature(Tick& tick, FaunaState& state, const Thing& self) {
     if (self.two_d) {
         want.z = 0.0F;
     }
-    // Speeds up and slows down at three times its run speed a second.
     const real_t step = b.run_speed * 3.0F * dt;
     const Vec3 change = want - mind.velocity;
     mind.velocity = length(change) <= step ? want : mind.velocity + (normalized(change) * step);
@@ -539,7 +511,6 @@ void step_creature(Tick& tick, FaunaState& state, const Thing& self) {
         emit(world, "creature_fled", self.entity, "from", mind.target);
     }
 
-    // Moves and faces it.
     const std::pair<std::string, float> chosen = animation_for(recipe, mind, speed);
     const std::string& animation = chosen.first;
     const float rate = chosen.second;
@@ -567,8 +538,6 @@ void step_creature(Tick& tick, FaunaState& state, const Thing& self) {
                 player->time = 0.0;
             }
             player->playing = true;
-            // The player keeps the library's lengths; a tuned one's cycle plays at its own pace
-            // (scene3d's clips sample its animations through that cycle).
             float pace = 1.0F;
             if (!creature.motion.is_null()) {
                 if (auto library = world::load_creature(world, creature.recipe)) {
@@ -593,8 +562,6 @@ void step_creature(Tick& tick, FaunaState& state, const Thing& self) {
         if (std::abs(velocity.x) > kMoving) {
             creature.flip_h = velocity.x < 0.0F;
         }
-        // The gait is how far through the animation it is, in cycles; an attack plays from
-        // when it struck.
         const std::vector<world::CreatureAnimation> animations = world::creature_animations(recipe);
         const auto playing = std::ranges::find_if(
             animations, [&](const world::CreatureAnimation& a) { return a.name == animation; });
@@ -612,7 +579,6 @@ void step_creature(Tick& tick, FaunaState& state, const Thing& self) {
     }
     carry_rider(world, self, mind_of(world, self), recipe);
 
-    // An agent's brain hears what it feels.
     if (ecs.all_of<world::NpcAgent>(self.entity)) {
         const CreatureMind& now = mind_of(world, self);
         const std::array<int, 3> facts{now.mode == "fleeing" ? 1 : 0,
@@ -632,7 +598,6 @@ void step_creature(Tick& tick, FaunaState& state, const Thing& self) {
 void step(world::World& world, FaunaState& state, double dt) {
     auto& ecs = world.ecs();
     Tick tick{.world = world, .dt = dt, .creatures = {}, .people = {}};
-    // Everyone in storage order, the order they were made, so every run goes the same way.
     const auto in_order = [](auto view) {
         std::vector<entt::entity> out(view.begin(), view.end());
         std::ranges::reverse(out);
@@ -679,7 +644,6 @@ void step(world::World& world, FaunaState& state, double dt) {
                                   .ppm = std::max(creature.pixels_per_meter, 1.0F),
                                   .recipe = recipe.value()});
     }
-    // People: character bodies and characters, which creatures notice, flee, attack and follow.
     for (const entt::entity entity : in_order(ecs.view<const world::Transform3D>())) {
         if (ecs.all_of<world::Creature3D>(entity)) {
             continue;
@@ -707,7 +671,6 @@ void step(world::World& world, FaunaState& state, double dt) {
                                .ppm = 1.0F,
                                .recipe = nullptr});
     }
-    // Struck by someone: the creature runs from them, or, if aggressive, turns on them.
     for (const world::Event& event : world.events()) {
         if (event.kind != "damaged" || !event.data.is_object()) {
             continue;
@@ -759,7 +722,7 @@ Result<std::shared_ptr<const CreatureRecipe>> recipe_of(world::World& world,
                                                       "\" has no Creature3D or Creature2D");
 }
 
-} // namespace
+}
 
 void pose_creature_cutout(world::World& world, entt::entity creature, const CreatureRecipe& recipe,
                           std::string_view animation, double time) {
@@ -929,4 +892,4 @@ Result<void> scare(world::World& world, entt::entity creature, entt::entity from
     return {};
 }
 
-} // namespace slash::npc
+}

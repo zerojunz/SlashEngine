@@ -53,8 +53,6 @@
 namespace slash::render::detail {
 namespace {
 
-// OpenGL's types and the enums the device uses, so it needs no GL headers: the functions come
-// from SDL_GL_GetProcAddress.
 using GLenum = unsigned int;
 using GLuint = unsigned int;
 using GLint = int;
@@ -149,13 +147,11 @@ constexpr GLenum kColorAttachment0 = 0x8CE0;
 constexpr GLenum kDepthAttachment = 0x8D00;
 constexpr GLenum kFramebuffer = 0x8D40;
 constexpr GLenum kRenderbuffer = 0x8D41;
-constexpr GLenum kCompressedRgbaBptcUnorm = 0x8E8C; // ARB_ and EXT_texture_compression_bptc
-constexpr GLenum kCompressedRgbaAstc4x4 = 0x93B0;   // KHR_texture_compression_astc_ldr
+constexpr GLenum kCompressedRgbaBptcUnorm = 0x8E8C;
+constexpr GLenum kCompressedRgbaAstc4x4 = 0x93B0;
 constexpr GLuint kInvalidIndex = 0xFFFFFFFF;
-} // namespace gl
+}
 
-// Each function the device calls, in both OpenGL 3.3 and OpenGL ES 3.0: X(name after "gl", member,
-// result, parameters).
 // NOLINTBEGIN(bugprone-macro-parentheses): the arguments are types and parameter lists
 #define SLASH_GL_FUNCTIONS(X)                                                                      \
     X(ActiveTexture, active_texture, void, (GLenum))                                               \
@@ -248,7 +244,6 @@ struct Gl {
 #undef SLASH_GL_MEMBER
 };
 
-// The functions of the context that is current. On the web they are WebGL's, linked in.
 Result<Gl> load_gl() {
     Gl gl;
 #ifdef __EMSCRIPTEN__
@@ -267,30 +262,23 @@ Result<Gl> load_gl() {
 }
 // NOLINTEND(bugprone-macro-parentheses)
 
-// Uniform block bindings, as the shaders' cbuffers are numbered.
 constexpr GLuint kViewBinding = 0;
 constexpr GLuint kProgramBinding = 1;
 constexpr GLuint kLightsBinding = 2;
-// A game's shader's vertex stage reads the material's constants (tools/shader_compiler).
 constexpr GLuint kVertexProgramBinding = 3;
-// The mesh shader's.
 constexpr GLuint kCameraBinding = 4;
 constexpr GLuint kInstanceBinding = 5;
 constexpr GLuint kSurfaceBinding = 6;
 constexpr GLuint kSceneBinding = 7;
 constexpr GLuint kShadowPassBinding = 8;
 constexpr GLuint kShadowsBinding = 9;
-// The post-processing shader's, and the sky's.
 constexpr GLuint kPostBinding = 10;
 constexpr GLuint kSkyBinding = 11;
-constexpr GLuint kFilterBinding = 12; // the radiance filter's
-constexpr GLuint kGameBinding = 13;   // a game's spatial shader's material
+constexpr GLuint kFilterBinding = 12;
+constexpr GLuint kGameBinding = 13;
 
-// The two shaders: plain sprites, and materials that run a program.
 enum class ShaderKind : std::uint8_t { Sprite, Material };
 
-// Each shader's samplers by the names SPIRV-Cross gives them, in the units the device binds:
-// the order of a batch's textures (see kMaterialSamplers).
 constexpr std::array<std::string_view, 1> kSpriteSamplers{"sprite_texture"};
 constexpr std::array<std::string_view, kMaterialSamplers> kMaterialSamplerNames{
     "texture0",   "texture1",     "texture2",    "texture3",
@@ -300,16 +288,11 @@ constexpr std::array<std::string_view, kMeshTextures + 3> kMeshSamplerNames{
     "normal_texture",   "ground_texture_2", "ground_texture_3",  "ground_normal_0",
     "ground_normal_1",  "ground_normal_2",  "ground_normal_3",   "directional_atlas",
     "positional_atlas", "radiance_map"};
-// The shadow shader's one texture, read for alpha scissor and alpha hash.
 constexpr std::array<std::string_view, 1> kShadowSamplers{"albedo_texture"};
 constexpr std::array<std::string_view, 3> kPostSamplerNames{"source", "glow_texture", "lut"};
 constexpr std::array<std::string_view, 1> kSkySamplerNames{"sky_texture"};
 constexpr std::array<std::string_view, 1> kRadianceSamplerNames{"source_cube"};
 
-// Turns clip space upside down. GL puts clip space's top at a framebuffer's last row, where the
-// other backends put it at the first, so frames draw upside down into textures, which leaves
-// rows, texture coordinates and gl_FragCoord as they are everywhere else; the window gets its
-// frame turned back when it is copied there.
 constexpr Mat4 kFlipY{1.0F, 0.0F, 0.0F, 0.0F, 0.0F, -1.0F, 0.0F, 0.0F,
                       0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F,  0.0F, 1.0F};
 
@@ -322,17 +305,12 @@ std::string hex(GLenum value) {
     return out;
 }
 
-// The two APIs the device draws with: desktop OpenGL 3.3 (core profile), and OpenGL ES 3.0, which
-// is WebGL 2 on the web.
 enum class GlApi : std::uint8_t { Desktop, Es };
 
 std::string_view api_name(GlApi api) {
     return api == GlApi::Desktop ? "OpenGL 3.3" : "OpenGL ES 3.0";
 }
 
-// The APIs a driver tries, in order: "opengl" is OpenGL 3.3, falling back to OpenGL ES 3.0 where
-// that doesn't start; "opengl_es" is only OpenGL ES 3.0, which is all the web, Android and iOS
-// have.
 std::vector<GlApi> gl_apis(std::string_view driver) {
 #if defined(__EMSCRIPTEN__) || defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
     (void)driver;
@@ -360,8 +338,6 @@ void request_gl_context(GlApi api) {
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
 }
 
-// Whether a context's GL_VERSION is the API asked for: "OpenGL ES 3.x ..." for OpenGL ES, and
-// "major.minor ..." of at least 3.3 for desktop OpenGL ("4.6.0 NVIDIA 560.35", "4.1 Metal - 89").
 bool version_matches(GlApi api, std::string_view version) {
     if (api == GlApi::Es) {
         return version.starts_with("OpenGL ES 3");
@@ -377,24 +353,12 @@ bool version_matches(GlApi api, std::string_view version) {
     return major > 3 || (major == 3 && minor >= 3);
 }
 
-// The shaders are GLSL ES 3.00. Desktop OpenGL compiles them as GLSL 3.30, which has everything
-// they use and takes their precision qualifiers.
 constexpr std::string_view kEsVersionLine = "#version 300 es";
 constexpr std::string_view kDesktopVersionLine = "#version 330 core";
 
-// Apple's software OpenGL renderer, which Macs without a GPU run (CI's among them), loses
-// triangles that cross a screen edge unless each corner's w is 1. 3D shaders get around it
-// exactly: a corner in front of the camera is scaled by 1/w, which names the same point and is
-// clipped the same, and its outputs are scaled with it and divided back in each fragment by the
-// interpolated scale, which gives the perspective-correct values they had. Corners behind the
-// camera keep their w. at_w1_vertex rewrites a vertex shader so, and at_w1_fragment the fragment
-// shader that reads its outputs.
-
-// The names of a shader's non-flat inputs or outputs, declared as "<keyword> [precision] <type>
-// <name>;" lines, and the lines' starts.
 struct Varying {
     std::size_t line = 0;
-    std::size_t end = 0; // past the line's ';'
+    std::size_t end = 0;
     std::string precision;
     std::string type;
     std::string name;
@@ -429,8 +393,6 @@ std::vector<Varying> varyings(std::string_view source, std::string_view keyword)
     return out;
 }
 
-// Declares each varying of a shader under "slash_<name>" and its own name as a global that main
-// reads or writes, so the rewrites below can scale it between the two.
 std::string renamed(std::string_view source, const std::vector<Varying>& found,
                     std::string_view keyword) {
     std::string out(source);
@@ -479,8 +441,6 @@ class GlDevice final : public RenderDevice {
 public:
     using RenderDevice::draw;
 
-    // window is the game's when presents is set, or else a hidden one the device owns. apis are
-    // the ones to try, in order.
     GlDevice(SDL_Window* window, bool presents, bool owns_video, std::vector<GlApi> apis)
         : window_(window), presents_(presents), owns_video_(owns_video), apis_(std::move(apis)) {}
 
@@ -569,8 +529,6 @@ public:
         }
     }
 
-    // Makes the context, loads its functions, then the sprite program, samplers, buffers and
-    // the white texture. The material program waits for the first material.
     Result<void> init() {
         std::string failures;
         for (const GlApi api : apis_) {
@@ -592,7 +550,6 @@ public:
 
         gl_.disable(gl::kDither);
         if (api_ == GlApi::Desktop) {
-            // Cube textures filter across their faces' edges, as they always do in OpenGL ES.
             gl_.enable(gl::kTextureCubeMapSeamless);
         }
         gl_.disable(gl::kDepthTest);
@@ -670,7 +627,6 @@ public:
             return make_error(ErrorCode::InvalidArgument,
                               "the OpenGL devices draw no reflection probes, so keep no atlas");
         }
-        // A format the GPU doesn't sample is kept as RGBA8.
         TextureDesc stored = desc;
         std::vector<std::uint8_t> decoded;
         if (!supports(desc.format)) {
@@ -712,10 +668,9 @@ public:
             texels = decoded;
         }
         if (radiance_.key && radiance_.key->texture == texture) {
-            radiance_.key.reset(); // drawn from the old texels
+            radiance_.key.reset();
         }
         make_current();
-        // Draws are sent at end_frame, so every draw of the frame being built sees the new pixels.
         gl_.bind_texture(gl::kTexture2D, it->second.gl);
         const auto width = static_cast<GLsizei>(desc.width);
         const auto height = static_cast<GLsizei>(desc.height);
@@ -735,7 +690,6 @@ public:
         if (it == textures_.end()) {
             return;
         }
-        // The frame being built may still draw with it, so it goes once the frame is sent.
         if (in_frame_) {
             pending_release_.push_back(it->second);
         } else {
@@ -750,15 +704,11 @@ public:
             return checked.error();
         }
         if (shader.type == ShaderType::Compositor) {
-            // OpenGL draws the compatibility renderer, which runs no compositor effects, so the
-            // shader is only kept by its ID.
             const auto id = static_cast<ShaderId>(next_shader_++);
             compositor_shaders_.insert(id);
             return id;
         }
         make_current();
-        // A spatial shader's fragment stage goes with its vertex stage, or the mesh shader's when
-        // it has no vertex(); its shadows draw with its own stages where it runs them there.
         const bool spatial = shader.type == ShaderType::Spatial;
         auto program =
             spatial ? link(at_w1_vertex(shader.vertex_used ? shader.glsl_vertex
@@ -798,7 +748,6 @@ public:
         if (it == programs.end()) {
             return;
         }
-        // The frame being built may still draw with it, so it goes once the frame is sent.
         std::vector<GLuint> going{it->second};
         if (const auto shadow = spatial_shadow_programs_.find(shader);
             shadow != spatial_shadow_programs_.end()) {
@@ -835,7 +784,6 @@ public:
             !made) {
             return made;
         }
-        // As the GPU device, each draw of particles is a draw of its own.
         break_batch_ = true;
         auto drawn = draw(texture, particle_vertices_, material);
         break_batch_ = true;
@@ -883,7 +831,6 @@ public:
         for (GLuint location = 0; location < 6; ++location) {
             gl_.enable_vertex_attrib_array(location);
         }
-        // The vertex array keeps the index buffer bound to it.
         gl_.bind_buffer(gl::kElementArrayBuffer, mesh.indices);
         gl_.buffer_data(gl::kElementArrayBuffer, static_cast<GLsizeiptr>(indices.size_bytes()),
                         indices.data(), gl::kStaticDraw);
@@ -931,7 +878,6 @@ public:
             return checked;
         }
         make_current();
-        // The vertex array keeps the index buffer bound to it, so it is bound to reach the buffer.
         gl_.bind_vertex_array(found.vertex_array);
         gl_.bind_buffer(gl::kElementArrayBuffer, found.indices);
         const auto bytes = static_cast<GLsizeiptr>(indices.size_bytes());
@@ -964,7 +910,6 @@ public:
             return;
         }
         if (in_frame_) {
-            // The frame's draws still read it when it is sent.
             pending_meshes_.push_back(it->second);
         } else {
             make_current();
@@ -979,8 +924,6 @@ public:
         if (!in_frame_) {
             return no_frame("draw_mesh");
         }
-        // The mesh shader's GLSL ES leaves a virtual texture's ground out (SLASH_GLSL in
-        // mesh.hlsl), so a terrain blends its layers here.
         const Material3D material = without_virtual_ground(given);
         const auto it = meshes_.find(mesh);
         if (auto checked = check_mesh_draw(frame_.scene.has_value(), it != meshes_.end(), mesh,
@@ -999,9 +942,8 @@ public:
             return not_spatial_shader(material.shader);
         }
         if (frame_width_ == 0 || !frame_.scene) {
-            return {}; // a skipped frame (check_mesh_draw refused one with no scene)
+            return {};
         }
-        // Made at the first draw that needs them, so a failure shows there.
         make_current();
         if (auto program = mesh_program(); !program) {
             return program.error();
@@ -1125,8 +1067,6 @@ public:
             !checked) {
             return checked.error();
         }
-        // The framebuffer is made now, so a failure leaves nothing started and a target destroyed
-        // during the frame is still drawn into.
         GLuint framebuffer = 0;
         if (width != 0) {
             make_current();
@@ -1150,8 +1090,6 @@ public:
         in_frame_ = true;
         frame_ = frame;
         if (frame_.scene) {
-            // OpenGL ES 3.0 has no storage buffers for the clustered renderer's clusters, so OpenGL
-            // is always the compatibility renderer.
             frame_.scene->method = RenderMethod::Compatibility;
         }
         frame_framebuffer_ = framebuffer;
@@ -1164,7 +1102,6 @@ public:
         shadow_plan_.reset();
         radiance_prepared_ = false;
         radiance_draws_ = false;
-        // Minimized or hidden: there is nothing to draw to this time.
         return width != 0;
     }
 
@@ -1196,7 +1133,7 @@ public:
             return checked;
         }
         if (vertices.empty() || frame_width_ == 0) {
-            return {}; // nothing to draw, or a skipped frame
+            return {};
         }
         const auto first = static_cast<GLint>(vertices_.size());
         const auto count = static_cast<GLsizei>(vertices.size());
@@ -1259,17 +1196,12 @@ public:
         if (radiance_draws_ && frame_.scene) {
             draw_radiance(*frame_.scene);
         }
-        // A scene that post-processes draws its meshes into a texture first, which the post
-        // passes draw over the frame's framebuffer.
         const bool post = frame_.scene && post_processes(frame_.scene->post);
         scene_framebuffer_ = post ? post_targets_.world.framebuffer : frame_framebuffer_;
         gl_.bind_framebuffer(gl::kFramebuffer, scene_framebuffer_);
         gl_.viewport(0, 0, static_cast<GLsizei>(frame_width_), static_cast<GLsizei>(frame_height_));
         gl_.clear_color(frame_.clear.r, frame_.clear.g, frame_.clear.b, frame_.clear.a);
         gl_.clear(gl::kColorBufferBit);
-        // The sky and meshes draw first, and the 2D draws go over them.
-        // Mesh draws need a scene, and the first planned the shadows, so a frame with them has
-        // both.
         if (frame_.scene && sky_draws(*frame_.scene)) {
             draw_sky(*frame_.scene);
         }
@@ -1283,7 +1215,6 @@ public:
             draw_batches();
         }
         if (frame_.target == TextureId::None) {
-            // The frame was drawn upside down (see kFlipY), so it is copied over turned back.
             const auto w = static_cast<GLint>(frame_width_);
             const auto h = static_cast<GLint>(frame_height_);
             gl_.bind_framebuffer(gl::kReadFramebuffer, frame_framebuffer_);
@@ -1323,7 +1254,6 @@ public:
         Image image{.width = desc.width, .height = desc.height, .pixels = {}};
         image.pixels.resize(std::size_t{desc.width} * desc.height * 4);
         gl_.bind_framebuffer(gl::kFramebuffer, framebuffer.value());
-        // Rows come from the first up, which is the top: frames draw upside down (see kFlipY).
         gl_.read_pixels(0, 0, static_cast<GLsizei>(desc.width), static_cast<GLsizei>(desc.height),
                         gl::kRgba, gl::kUnsignedByte, image.pixels.data());
         gl_.bind_framebuffer(gl::kFramebuffer, 0);
@@ -1333,8 +1263,6 @@ public:
         return image;
     }
 
-    // The context and what an OpenXR runtime's graphics binding needs of it (XR_KHR_opengl_enable,
-    // XR_MNDX_egl_enable).
     [[nodiscard]] NativeDevice native_device() const override {
         make_current();
         NativeDevice native{.backend = backend(), .device = context_};
@@ -1363,9 +1291,6 @@ public:
         return native;
     }
 
-    // Turned over, since OpenXR's rows go from the bottom up and frames draw upside down (see
-    // kFlipY), and with no sRGB conversion: desktop GL converts in blits only with
-    // GL_FRAMEBUFFER_SRGB on, which this device never turns on.
     Result<void> copy_to_native(TextureId source, const NativeTexture& target) override {
         if (in_frame_) {
             return frame_in_progress("copy_to_native");
@@ -1412,8 +1337,6 @@ public:
             return vsync_;
         }
         make_current();
-        // Swap intervals: 0 presents at once, 1 waits for the refresh and -1 is adaptive. GL has
-        // no mailbox mode, so it, like an unsupported mode, falls back to waiting.
         if (mode == VsyncMode::Disabled && SDL_GL_SetSwapInterval(0)) {
             vsync_ = VsyncMode::Disabled;
         } else if (mode == VsyncMode::Adaptive && SDL_GL_SetSwapInterval(-1)) {
@@ -1441,14 +1364,11 @@ public:
 private:
     struct Texture {
         GLuint gl = 0;
-        GLuint framebuffer = 0; // made the first time a frame draws into it
-        // As it was made, in the format update_texture takes.
+        GLuint framebuffer = 0;
         TextureDesc desc;
-        // The format on the GPU: desc's, or RGBA8 where the GPU doesn't sample that.
         TextureFormat stored = TextureFormat::Rgba8;
     };
 
-    // The type of an uncompressed format's channels.
     static GLenum texel_type(TextureFormat format) {
         return format == TextureFormat::Rgba16F ? gl::kHalfFloat : gl::kUnsignedByte;
     }
@@ -1458,8 +1378,6 @@ private:
                                             : gl::kCompressedRgbaAstc4x4;
     }
 
-    // Which compressed formats the context samples, by its extensions: OpenGL's and OpenGL ES's
-    // names, or WebGL's, which Emscripten lists with and without "GL_" in front.
     void find_compressed_formats() {
         GLint count = 0;
         gl_.get_integerv(gl::kNumExtensions, &count);
@@ -1482,7 +1400,6 @@ private:
                 sampled_.at(static_cast<std::size_t>(TextureFormat::Astc4x4)) = true;
             }
         }
-        // Reading past the list leaves an error the next check would report.
         (void)gl_.get_error();
     }
 
@@ -1491,49 +1408,41 @@ private:
         GLuint sampler = 0;
     };
 
-    // Draws in a row with the same texture and material, sent as one GL draw.
     struct Batch {
         TextureId texture = TextureId::None;
         Material material;
         ShaderKind kind = ShaderKind::Sprite;
         GLuint program = 0;
-        // The draw's texture, the material's, the shading's and the frame's lighting textures.
         std::array<Unit, kMaterialSamplers> units{};
         std::array<float, 4> texel{};
         GLint first = 0;
         GLsizei count = 0;
     };
 
-    // A mesh's vertex array, which holds its buffers.
     struct GlMesh {
         GLuint vertex_array = 0;
         GLuint vertices = 0;
         GLuint indices = 0;
         std::size_t vertex_count = 0;
         Bounds bounds;
-        // Its own triangles' indices, then each LOD's.
         std::vector<IndexRange> ranges{}; // NOLINT(readability-redundant-member-init)
-        // The bytes the index buffer holds, which update_mesh_indices fills in place while it fits.
         std::size_t index_capacity = 0;
     };
 
-    // A shadow atlas: a depth texture the shadow passes draw into and the mesh pass samples.
     struct GlShadowAtlas {
         GLuint texture = 0;
         std::uint32_t size = 0;
     };
 
-    // What a mesh draw binds, found when it is made: its mesh may be destroyed before end_frame.
     struct MeshBatch {
         GLuint vertex_array = 0;
         Bounds bounds;
-        IndexRange range; // the triangles it draws: the mesh's own or a LOD's
+        IndexRange range;
         std::array<Unit, kMeshTextures> units{};
-        GLuint program = 0;        // a game's spatial shader's, or 0
-        GLuint shadow_program = 0; // the one that draws its shadows, or 0
+        GLuint program = 0;
+        GLuint shadow_program = 0;
     };
 
-    // Draws a batch's triangles, its vertex array bound.
     void draw_triangles(const MeshBatch& batch) const {
         gl_.draw_elements(gl::kTriangles, static_cast<GLsizei>(batch.range.count), gl::kUnsignedInt,
                           offset(std::size_t{batch.range.first} * sizeof(std::uint32_t)));
@@ -1543,13 +1452,10 @@ private:
         return (static_cast<std::size_t>(filter) * 2) + (repeat ? 1 : 0);
     }
 
-    // A byte offset into the bound buffer, as GL takes one.
     static const void* offset(std::size_t bytes) {
         return reinterpret_cast<const void*>(bytes); // NOLINT(performance-no-int-to-ptr)
     }
 
-    // A context of the API, with its functions, or an error naming the API. A context that
-    // starts but isn't the API asked for is let go.
     Result<void> start_context(GlApi api) {
         request_gl_context(api);
         context_ = SDL_GL_CreateContext(window_);
@@ -1576,8 +1482,6 @@ private:
     }
 
 #if !defined(_WIN32)
-    // A GLX context's framebuffer config and visual, which XR_KHR_opengl_enable's Xlib binding
-    // names, asked of GLX through the functions SDL loaded it with.
     void glx_config(NativeDevice& native, void* display, std::uint64_t window) const {
         using QueryContext = int (*)(void*, void*, int, int*);
         using ChooseConfig = void** (*)(void*, int, const int*, int*);
@@ -1588,11 +1492,11 @@ private:
         const auto attribute =
             reinterpret_cast<ConfigAttrib>(SDL_GL_GetProcAddress("glXGetFBConfigAttrib"));
         if (query == nullptr || choose == nullptr || attribute == nullptr) {
-            return; // not GLX
+            return;
         }
-        constexpr int kScreen = 0x800C;   // GLX_SCREEN
-        constexpr int kConfigId = 0x8013; // GLX_FBCONFIG_ID
-        constexpr int kVisualId = 0x800B; // GLX_VISUAL_ID
+        constexpr int kScreen = 0x800C;
+        constexpr int kConfigId = 0x8013;
+        constexpr int kVisualId = 0x800B;
         int screen = 0;
         int id = 0;
         query(display, context_, kScreen, &screen);
@@ -1610,7 +1514,6 @@ private:
         int visual = 0;
         attribute(display, configs[0], kVisualId, &visual);
         native.visual = static_cast<std::uint32_t>(visual);
-        // The array is Xlib's to free; libX11 is loaded, since GLX came from it.
         if (SDL_SharedObject* x11 = SDL_LoadObject("libX11.so.6"); x11 != nullptr) {
             if (const auto free =
                     reinterpret_cast<int (*)(void*)>(SDL_LoadFunction(x11, "XFree"))) {
@@ -1627,7 +1530,6 @@ private:
         }
     }
 
-    // GL's errors since the last check, as one error.
     Result<void> check_errors(std::string_view what) const {
         std::string codes;
         for (GLenum code = gl_.get_error(); code != gl::kNoError; code = gl_.get_error()) {
@@ -1640,7 +1542,6 @@ private:
                           std::string(what) + " failed with OpenGL error " + codes);
     }
 
-    // A texture and its sampler; None is white. The texture must exist.
     Unit binding(TextureId texture, bool repeat) const {
         if (texture == TextureId::None) {
             return {.texture = white_,
@@ -1651,7 +1552,6 @@ private:
                 .sampler = samplers_.at(sampler_index(found.desc.filter, repeat))};
     }
 
-    // A texture of desc's format, filled with texels in it or, for RGBA8, transparent black.
     Result<GLuint> create_gl_texture(const TextureDesc& desc,
                                      std::span<const std::uint8_t> texels) {
         const auto limit = static_cast<std::uint32_t>(std::max(max_texture_size_, 1));
@@ -1661,7 +1561,6 @@ private:
                                   " pixels wide and high, not " + std::to_string(desc.width) + "x" +
                                   std::to_string(desc.height));
         }
-        // New GPU memory holds whatever was there before, so it starts as transparent black.
         std::vector<std::uint8_t> zeros;
         if (texels.empty()) {
             zeros.resize(static_cast<std::size_t>(texture_bytes(desc)));
@@ -1705,7 +1604,6 @@ private:
         }
     }
 
-    // A framebuffer that draws into the texture.
     Result<GLuint> attach(Texture& texture) const {
         if (texture.framebuffer != 0) {
             return texture.framebuffer;
@@ -1726,7 +1624,6 @@ private:
         return texture.framebuffer;
     }
 
-    // The texture window frames draw into, at the window's size, before being copied to it.
     Result<GLuint> present_framebuffer(std::uint32_t width, std::uint32_t height) {
         if (present_.desc.width != width || present_.desc.height != height) {
             delete_texture(present_);
@@ -1742,7 +1639,6 @@ private:
         return attach(present_);
     }
 
-    // The program for a shader, made the first time a frame needs it.
     Result<GLuint> program_for(ShaderKind kind) {
         GLuint& slot = programs_.at(static_cast<std::size_t>(kind));
         if (slot != 0) {
@@ -1760,8 +1656,6 @@ private:
         return slot;
     }
 
-    // A program made of the two stages, with its uniform blocks and samplers bound where the
-    // device puts them.
     Result<GLuint> link(std::string_view vertex_source, std::string_view fragment_source,
                         std::span<const std::string_view> samplers, std::string_view what) {
         auto vertex = compile(gl::kVertexShader, vertex_source);
@@ -1850,7 +1744,6 @@ private:
         return log;
     }
 
-    // The canvas blend modes, for straight-alpha colors.
     void set_blend(BlendMode mode) const {
         switch (mode) {
         case BlendMode::Mix:
@@ -1877,7 +1770,6 @@ private:
         }
     }
 
-    // Puts bytes in the frame's uniform data at the next offset GL can bind, and returns it.
     std::size_t place_uniforms(const void* data, std::size_t size) {
         const auto alignment = static_cast<std::size_t>(uniform_alignment_);
         const std::size_t at = (uniform_bytes_.size() + alignment - 1) / alignment * alignment;
@@ -1886,14 +1778,12 @@ private:
         return at;
     }
 
-    // Sends the frame's uniform data to the uniform buffer.
     void upload_uniforms() const {
         gl_.bind_buffer(gl::kUniformBuffer, uniform_buffer_);
         gl_.buffer_data(gl::kUniformBuffer, static_cast<GLsizeiptr>(uniform_bytes_.size()),
                         uniform_bytes_.data(), gl::kStreamDraw);
     }
 
-    // Binds the instance and surface uniforms placed for one mesh draw.
     void bind_draw_uniforms(const std::pair<std::size_t, std::size_t>& at) const {
         gl_.bind_buffer_range(gl::kUniformBuffer, kInstanceBinding, uniform_buffer_,
                               static_cast<GLintptr>(at.first),
@@ -1903,7 +1793,6 @@ private:
                               static_cast<GLsizeiptr>(sizeof(MeshSurfaceUniforms)));
     }
 
-    // Binds the first `count` texture units of a draw.
     template <class Units>
     void bind_units(const Units& units, std::size_t count) const {
         for (std::size_t unit = 0; unit < count; ++unit) {
@@ -1913,7 +1802,6 @@ private:
         }
     }
 
-    // Sends the frame's vertices and uniforms in one buffer each, then draws each batch.
     void draw_batches() {
         gl_.bind_vertex_array(vertex_array_);
         gl_.bind_buffer(gl::kArrayBuffer, vertex_buffer_);
@@ -1921,7 +1809,6 @@ private:
                         static_cast<GLsizeiptr>(vertices_.size() * sizeof(Vertex2D)),
                         vertices_.data(), gl::kStreamDraw);
 
-        // Each batch's view and program, deduplicated in a row, and the frame's lights.
         const Mat4 view = frame_.view.value_or(
             pixel_projection(static_cast<float>(frame_width_), static_cast<float>(frame_height_)));
         uniform_bytes_.clear();
@@ -2010,15 +1897,11 @@ private:
         gl_.delete_buffers(1, &mesh.indices);
     }
 
-    // Whether a draw cuts its surface by alpha hash, which only the hashed programs do. The
-    // others leave it out (mesh_plain.hlsl, shadow_plain.hlsl): Apple's software OpenGL
-    // renderer takes minutes compiling the mesh shader with it.
     static bool alpha_hashed(const Material3D& material) {
         return material.transparency == Transparency::AlphaHash &&
                material.shader == ShaderId::None;
     }
 
-    // The mesh program, made the first time a frame draws a mesh.
     Result<GLuint> mesh_program() {
         if (mesh_program_ != 0) {
             return mesh_program_;
@@ -2033,7 +1916,6 @@ private:
         return mesh_program_;
     }
 
-    // The mesh program with alpha hash, made the first time a frame draws a mesh with it.
     Result<GLuint> hashed_mesh_program() {
         if (hashed_mesh_program_ != 0) {
             return hashed_mesh_program_;
@@ -2048,8 +1930,6 @@ private:
         return hashed_mesh_program_;
     }
 
-    // The depth buffer meshes draw over, made again when the target's size changes. It is
-    // attached to the frame's framebuffer only while the meshes draw.
     Result<GLuint> depth_buffer(std::uint32_t width, std::uint32_t height) {
         if (depth_ != 0 && depth_width_ == width && depth_height_ == height) {
             return depth_;
@@ -2071,14 +1951,11 @@ private:
         return depth_;
     }
 
-    // The frame's shadow plan, and the atlases, program, sampler and framebuffer it draws with,
-    // made at the frame's first mesh draw so a failure shows there.
     Result<void> prepare_shadows(const Scene3D& scene) {
         if (shadow_plan_) {
             return {};
         }
         if (shadow_sampler_ == 0) {
-            // Each tap compares four texels and blends the results.
             gl_.gen_samplers(1, &shadow_sampler_);
             for (const auto& [name, value] :
                  {std::pair{gl::kTextureMinFilter, gl::kLinear},
@@ -2098,12 +1975,10 @@ private:
             }
             no_shadows_ = {.texture = made.value(), .size = 1};
         }
-        // The largest power of two the context's textures reach.
         std::uint32_t limit = 1;
         while (limit < kMaxTextureSize && static_cast<GLint>(limit * 2) <= max_texture_size_) {
             limit *= 2;
         }
-        // Virtual shadow maps take four cascades: the mesh shader's GLSL ES leaves them out.
         ShadowPlan plan = plan_shadows(scene, limit, false);
         const std::array<std::uint32_t, 2> sizes{plan.directional_size, plan.positional_size};
         for (std::size_t i = 0; i < 2; ++i) {
@@ -2149,9 +2024,6 @@ private:
         return texture;
     }
 
-    // The frame's shadow passes, each atlas cleared and drawn through the shadow framebuffer.
-    // They draw upside down, as frames do (see kFlipY), so the atlas's rows are the other
-    // devices'; each rect's first row is GL's bottom, and front faces turn counterclockwise.
     void draw_shadows(const ShadowPlan& plan, std::span<const std::size_t> pass_uniforms,
                       std::span<const std::pair<std::size_t, std::size_t>> placed,
                       std::span<const std::size_t> shadow_games) {
@@ -2203,8 +2075,6 @@ private:
                     }
                     set_cull(shadow_cull(pass, draw));
                     bind_draw_uniforms(placed[i]);
-                    // A spatial shader that draws its shadows reads its texture params, the
-                    // material's first units, in both stages.
                     const bool own = batch.shadow_program != 0;
                     if (own) {
                         gl_.use_program(batch.shadow_program);
@@ -2240,9 +2110,6 @@ private:
         }
     }
 
-    // The frame's meshes: first into the shadow atlases, then in the order mesh_draw_order gives,
-    // over the depth buffer cleared to the far plane. Frames draw upside down (see kFlipY), which
-    // turns the clockwise front faces counterclockwise.
     void draw_meshes(const Scene3D& scene, const ShadowPlan& plan) {
         uniform_bytes_.clear();
         MeshCameraUniforms camera = mesh_camera_uniforms(scene);
@@ -2250,8 +2117,6 @@ private:
         const std::size_t camera_at = place_uniforms(&camera, sizeof(camera));
         const auto lights = std::make_unique<MeshSceneUniforms>(mesh_scene_uniforms(scene));
         const std::size_t scene_at = place_uniforms(lights.get(), sizeof(MeshSceneUniforms));
-        // The camera's passes leave out the draws the software device culls, by the same test.
-        // Draws with a game shader stay, and shadow passes draw every caster.
         const Mat4 seen_from = multiply(scene.projection, scene.camera);
         std::vector<std::size_t> order;
         for (const std::size_t i :
@@ -2263,7 +2128,6 @@ private:
                             bounds.high)) {
                 order.push_back(i);
             } else if (mesh_draws_[i].shadows != ShadowCasting::ShadowsOnly) {
-                // Shadows-only draws are never in the camera's passes, so they aren't culled.
                 ++stats_.meshes_culled;
             }
         }
@@ -2276,7 +2140,6 @@ private:
             pass_uniforms.push_back(place_uniforms(&uniforms, sizeof(uniforms)));
         }
         std::vector<std::pair<std::size_t, std::size_t>> placed(mesh_draws_.size());
-        // Each draw's spatial shader uniforms, for those with a game's shader.
         std::vector<std::size_t> games(mesh_draws_.size());
         for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
             const MeshInstanceUniforms instance =
@@ -2292,7 +2155,6 @@ private:
                 games[i] = place_uniforms(&game, sizeof(game));
             }
         }
-        // A spatial shader that draws its shadows sees each pass's draw from the light.
         std::vector<std::size_t> shadow_games(plan.passes.size() * mesh_draws_.size());
         for (std::size_t p = 0; p < plan.passes.size(); ++p) {
             for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
@@ -2373,7 +2235,6 @@ private:
             gl_.bind_vertex_array(batch.vertex_array);
             draw_triangles(batch);
         }
-        // Back to the 2D state the rest of the device draws with.
         for (std::size_t atlas = 0; atlas < 2; ++atlas) {
             gl_.active_texture(gl::kTexture0 + static_cast<GLenum>(kMeshTextures + atlas));
             gl_.bind_texture(gl::kTexture2D, 0);
@@ -2392,7 +2253,6 @@ private:
         gl_.framebuffer_renderbuffer(gl::kFramebuffer, gl::kDepthAttachment, gl::kRenderbuffer, 0);
     }
 
-    // An RGB10A2 cube texture size texels across, with levels levels.
     Result<GLuint> make_cube(std::uint32_t size, std::uint32_t levels) {
         GLuint texture = 0;
         gl_.gen_textures(1, &texture);
@@ -2416,7 +2276,6 @@ private:
         return texture;
     }
 
-    // Points the radiance framebuffer at a level of one face of a cube, and the viewport at it.
     void target_cube(GLuint cube, std::uint32_t face, std::uint32_t level,
                      std::uint32_t size) const {
         gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kColorAttachment0,
@@ -2426,9 +2285,6 @@ private:
         gl_.viewport(0, 0, n, n);
     }
 
-    // What the frame's meshes take the radiance from, made at its first mesh draw: the sampler,
-    // framebuffer and a black cube for meshes with none, and for a scene with radiance, the
-    // programs and cubes, drawn again at end_frame when what they are drawn from changed.
     Result<void> prepare_radiance(const Scene3D& scene) {
         if (radiance_prepared_) {
             return {};
@@ -2451,7 +2307,6 @@ private:
                 return made.error();
             }
             no_radiance_ = made.value();
-            // Cleared once, so that it is never read undefined.
             gl_.bind_framebuffer(gl::kFramebuffer, radiance_framebuffer_);
             gl_.clear_color(0.0F, 0.0F, 0.0F, 1.0F);
             for (std::uint32_t face = 0; face < kCubeFaces; ++face) {
@@ -2504,8 +2359,6 @@ private:
         return {};
     }
 
-    // The scene's radiance, as the compatibility renderer draws its radiance map: the sky into each
-    // face of the raw cube, its mipmaps, then each level of each face filtered from it.
     void draw_radiance(const Scene3D& scene) {
         const std::uint32_t size = radiance_.size;
         const std::uint32_t levels = radiance_levels(size);
@@ -2557,7 +2410,6 @@ private:
                 gl_.draw_arrays(gl::kTriangles, 0, 3);
             }
         }
-        // Back to the 2D state the rest of the device draws with.
         gl_.bind_texture(gl::kTextureCubeMap, 0);
         gl_.bind_sampler(0, 0);
         gl_.framebuffer_texture_2d(gl::kFramebuffer, gl::kColorAttachment0, gl::kTexture2D, 0, 0);
@@ -2567,8 +2419,6 @@ private:
         gl_.enable(gl::kBlend);
     }
 
-    // The sky's program, made at the start of the first frame with a sky so a failure shows
-    // there.
     Result<void> prepare_sky() {
         if (sky_program_ != 0) {
             return {};
@@ -2579,12 +2429,10 @@ private:
             return program.error();
         }
         sky_program_ = program.value();
-        // Its triangle has no vertices to read, but a vertex array must be bound.
         gl_.gen_vertex_arrays(1, &sky_vertex_array_);
         return {};
     }
 
-    // sky.hlsl's one triangle over the whole of the bound framebuffer, before the meshes.
     void draw_sky(const Scene3D& scene) {
         uniform_bytes_.clear();
         const SkyUniforms uniforms = sky_uniforms(scene, frame_width_, frame_height_);
@@ -2600,7 +2448,6 @@ private:
         gl_.bind_texture(gl::kTexture2D, texture.texture);
         gl_.bind_sampler(0, texture.sampler);
         gl_.draw_arrays(gl::kTriangles, 0, 3);
-        // Back to the 2D state the rest of the device draws with.
         gl_.bind_texture(gl::kTexture2D, 0);
         gl_.bind_sampler(0, 0);
         gl_.bind_vertex_array(0);
@@ -2608,8 +2455,6 @@ private:
         gl_.enable(gl::kBlend);
     }
 
-    // The post-processing program, and the textures the meshes and glow draw into at the frame's
-    // size, made at the start of a frame that post-processes so a failure shows there.
     Result<void> prepare_post(std::uint32_t width, std::uint32_t height) {
         if (post_program_ == 0) {
             auto program = link(shaders::kPostVertexGlsl, shaders::kPostFragmentGlsl,
@@ -2618,7 +2463,6 @@ private:
                 return program.error();
             }
             post_program_ = program.value();
-            // The passes' triangle has no vertices to read, but a vertex array must be bound.
             gl_.gen_vertex_arrays(1, &post_vertex_array_);
         }
         if (post_targets_.world.gl != 0 && post_targets_.world.desc.width == width &&
@@ -2663,14 +2507,11 @@ private:
         }
     }
 
-    // post.hlsl's passes, as the GPU device draws them: glow's filter, downsampling and
-    // upsampling through its four textures, then the post pass from the meshes' texture over the
-    // frame's framebuffer, which is left bound.
     void draw_post(const PostProcess& post) {
         struct PostDraw {
             GLuint framebuffer = 0;
             PostSize size;
-            std::array<GLuint, 3> textures{}; // the source, glow and the color correction
+            std::array<GLuint, 3> textures{};
             std::size_t uniforms = 0;
         };
         std::vector<PostDraw> draws;
@@ -2733,7 +2574,6 @@ private:
             }
             gl_.draw_arrays(gl::kTriangles, 0, 3);
         }
-        // Back to the 2D state the rest of the device draws with.
         for (std::size_t unit = 0; unit < 3; ++unit) {
             gl_.active_texture(gl::kTexture0 + static_cast<GLenum>(unit));
             gl_.bind_texture(gl::kTexture2D, 0);
@@ -2784,11 +2624,10 @@ private:
     std::string renderer_;
     std::string version_;
     GLint max_texture_size_ = 0;
-    // Which formats the context samples, by TextureFormat.
     std::array<bool, 4> sampled_{true, false, false, true};
     GLint uniform_alignment_ = 256;
-    std::array<GLuint, 2> programs_{}; // by ShaderKind
-    std::array<GLuint, 4> samplers_{}; // by sampler_index
+    std::array<GLuint, 2> programs_{};
+    std::array<GLuint, 4> samplers_{};
     GLuint white_ = 0;
     GLuint vertex_buffer_ = 0;
     GLuint uniform_buffer_ = 0;
@@ -2797,9 +2636,8 @@ private:
     std::uint32_t next_texture_ = 1;
     std::vector<Texture> pending_release_;
     std::unordered_map<ShaderId, GLuint> game_programs_;
-    std::unordered_map<ShaderId, GLuint> spatial_programs_; // a game's spatial shaders'
-    std::unordered_set<ShaderId> compositor_shaders_;       // kept, never drawn
-    // A game's spatial shaders' shadow programs, where they draw their shadows.
+    std::unordered_map<ShaderId, GLuint> spatial_programs_;
+    std::unordered_set<ShaderId> compositor_shaders_;
     std::unordered_map<ShaderId, GLuint> spatial_shadow_programs_;
     std::uint32_t next_shader_ = 1;
     std::vector<GLuint> pending_programs_;
@@ -2807,14 +2645,13 @@ private:
     std::uint32_t next_mesh_ = 1;
     std::vector<GlMesh> pending_meshes_;
     GLuint mesh_program_ = 0;
-    GLuint depth_ = 0; // a renderbuffer
-    // The frame's shadow plan, made at its first mesh draw, and what its passes draw with.
+    GLuint depth_ = 0;
     std::optional<ShadowPlan> shadow_plan_;
-    std::array<GlShadowAtlas, 2> shadow_atlases_{}; // directional, then positional
-    GlShadowAtlas no_shadows_;                      // bound for an atlas the frame doesn't draw
+    std::array<GlShadowAtlas, 2> shadow_atlases_{};
+    GlShadowAtlas no_shadows_;
     GLuint shadow_program_ = 0;
-    GLuint hashed_mesh_program_ = 0;   // with alpha hash, made at the first draw using it
-    GLuint hashed_shadow_program_ = 0; // the same for shadows
+    GLuint hashed_mesh_program_ = 0;
+    GLuint hashed_shadow_program_ = 0;
     GLuint shadow_sampler_ = 0;
     GLuint shadow_framebuffer_ = 0;
     std::uint32_t depth_width_ = 0;
@@ -2822,7 +2659,6 @@ private:
     detail::CpuParticles particles_;
     std::vector<Vertex2D> particle_vertices_;
     Texture present_;
-    // What a frame that post-processes draws with: the meshes' texture and glow's.
     struct PostTargets {
         Texture world;
         std::array<Texture, kGlowLevels> glow{};
@@ -2832,8 +2668,6 @@ private:
     GLuint post_vertex_array_ = 0;
     GLuint sky_program_ = 0;
     GLuint sky_vertex_array_ = 0;
-    // The radiance meshes are lit by: the raw cube the sky draws into and the one filtered from
-    // it, and what they hold (nullopt to draw them again).
     struct RadianceCubes {
         GLuint raw = 0;
         GLuint filtered = 0;
@@ -2844,35 +2678,32 @@ private:
     GLuint radiance_program_ = 0;
     GLuint radiance_sampler_ = 0;
     GLuint radiance_framebuffer_ = 0;
-    GLuint no_radiance_ = 0;         // bound when the frame's meshes have none
-    bool radiance_prepared_ = false; // at the frame's first mesh draw
-    bool radiance_draws_ = false;    // whether end_frame draws the radiance again
+    GLuint no_radiance_ = 0;
+    bool radiance_prepared_ = false;
+    bool radiance_draws_ = false;
 
-    // The frame being built. A skipped frame is 0 wide.
     bool in_frame_ = false;
     Frame frame_;
     GLuint frame_framebuffer_ = 0;
-    GLuint scene_framebuffer_ = 0; // what the sky and meshes draw into
+    GLuint scene_framebuffer_ = 0;
     std::uint32_t frame_width_ = 0;
     std::uint32_t frame_height_ = 0;
     std::vector<Vertex2D> vertices_;
     std::vector<Batch> batches_;
-    // The frame's mesh draws, and what each binds.
     std::vector<MeshDraw> mesh_draws_;
     std::vector<MeshBatch> mesh_batches_;
-    bool break_batch_ = false; // the next draw starts a batch
+    bool break_batch_ = false;
     std::vector<std::uint8_t> uniform_bytes_;
     VsyncMode vsync_ = VsyncMode::Enabled;
     Stats stats_;
 };
 
-} // namespace
+}
 
 bool gl_library_loads() {
     if (auto started = init_video(); !started) {
         return false;
     }
-    // SDL counts loads, and a window made for OpenGL loads the library again.
     const bool loads = SDL_GL_LoadLibrary(nullptr);
     if (loads) {
         SDL_GL_UnloadLibrary();
@@ -2912,4 +2743,4 @@ Result<std::unique_ptr<RenderDevice>> create_gl_device(const DeviceOptions& opti
     return std::unique_ptr<RenderDevice>(std::move(device));
 }
 
-} // namespace slash::render::detail
+}

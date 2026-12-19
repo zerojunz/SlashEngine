@@ -38,7 +38,6 @@ struct Walker {
 };
 SLASH_COMPONENT(Walker, speed)
 
-// Walks right while move_right is held and left while move_left is.
 void walk(world::World& w, double seconds) {
     for (const entt::entity e : w.ecs().view<world::Transform2D, Walker>()) {
         const float axis = slash::input::get_axis(w, "move_left", "move_right");
@@ -52,7 +51,7 @@ void module(world::GameModule& game) {
     game.add_system("walk", walk);
 }
 
-} // namespace autopilot_game
+}
 
 namespace {
 
@@ -73,7 +72,6 @@ void write(const fs::path& path, std::string_view text) {
     REQUIRE(slash::platform::write_file(path.string(), text).ok());
 }
 
-// A walker, a HUD that counts more coins than there are and a start button.
 fs::path write_project(std::string_view name) {
     const fs::path root = fs::absolute(name);
     fs::remove_all(root);
@@ -99,7 +97,6 @@ fs::path write_project(std::string_view name) {
     return root;
 }
 
-// The other end of a fake connection: what the agent service sends and what it got.
 struct Link {
     slash::autopilot::Transport::State state = slash::autopilot::Transport::State::Open;
     std::vector<std::string> to_game;
@@ -129,14 +126,13 @@ private:
     std::shared_ptr<Link> link_;
 };
 
-// A game with the bridge, driven by a scripted agent service on a fake clock.
 struct Game {
     world::ComponentRegistry components;
     command::Registry commands;
     std::unique_ptr<slash::gameplay::Host> host;
     std::unique_ptr<command::Session> session;
-    std::vector<std::shared_ptr<Link>> links; // one per connection the bridge made
-    bool refuse = false;                      // connections fail to start
+    std::vector<std::shared_ptr<Link>> links;
+    bool refuse = false;
     double now = 0.0;
     std::unique_ptr<autopilot::Bridge> bridge;
     int next_id = 1;
@@ -172,7 +168,6 @@ struct Game {
         return *links.back();
     }
 
-    // One frame: the bridge, then a tick of the world.
     void frame() {
         bridge->poll(kTick);
         REQUIRE(
@@ -189,7 +184,6 @@ struct Game {
 
     void say(const json::Value& frame) { link().to_game.push_back(compact(frame)); }
 
-    // Connects and is welcomed; returns the hello.
     json::Value welcome() {
         frame();
         REQUIRE(link().from_game.size() == 1);
@@ -201,7 +195,6 @@ struct Game {
         return hello;
     }
 
-    // The frames of a type the game sent since the last call, taken out.
     std::vector<json::Value> take(std::string_view type) {
         std::vector<json::Value> out;
         std::vector<json::Value>& sent = link().from_game;
@@ -216,7 +209,6 @@ struct Game {
         return out;
     }
 
-    // Sends a request and waits up to `limit` frames for its answer.
     json::Value ask(std::string_view op, std::string_view args = "{}", int limit = 120) {
         const int id = next_id++;
         json::Value request;
@@ -263,7 +255,7 @@ std::string read(const fs::path& path) {
     return text.value();
 }
 
-} // namespace
+}
 
 TEST_CASE("autopilot: hello and the probes the agent service sends every plugin") {
     autopilot::Options options;
@@ -279,7 +271,6 @@ TEST_CASE("autopilot: hello and the probes the agent service sends every plugin"
     CHECK(compact(*hello.find("run")) ==
           R"({"claim":"The start button starts the game","kind":"verify"})");
 
-    // The agent service checks each op it needs answers anything but "unknown op".
     for (const auto& [op, args] : std::vector<std::pair<std::string, std::string>>{
              {"context", "{}"},
              {"session", R"({"action": "status"})"},
@@ -309,7 +300,6 @@ TEST_CASE("autopilot: hello and the probes the agent service sends every plugin"
     CHECK(context.find("game_name")->as_string() == "Walker");
     CHECK(context.find("scene")->as_string() == "level.scene.json");
 
-    // Where the player is, in the kit frame: 2D x stays X and y goes up as Z.
     const json::Value pose = game.ok("pose");
     CHECK(pose.find("path")->as_string() == "player");
     CHECK(compact(*pose.find("at")) == R"({"X":100.0,"Y":0.0,"Z":-200.0})");
@@ -320,12 +310,10 @@ TEST_CASE("autopilot: keys, actions and moves reach the game as input") {
     game.welcome();
     const float start = game.player_x();
 
-    // A tap holds the key for 0.05 s and two frames before the answer.
     game.ok("key", R"({"key": "D", "mode": "press"})");
     const float tapped = game.player_x();
     CHECK(tapped > start);
 
-    // A held key walks until it is let go.
     game.ok("key", R"({"key": "D", "mode": "hold"})");
     game.frames(30);
     CHECK(game.player_x() > tapped + 50.0F);
@@ -334,7 +322,6 @@ TEST_CASE("autopilot: keys, actions and moves reach the game as input") {
     game.frames(10);
     CHECK(game.player_x() == doctest::Approx(stopped));
 
-    // A hold that isn't renewed ends with its lease.
     game.ok("key", R"({"key": "A", "mode": "hold", "lease": 0.5})");
     game.frames(60);
     const float leased = game.player_x();
@@ -342,7 +329,6 @@ TEST_CASE("autopilot: keys, actions and moves reach the game as input") {
     CHECK(game.player_x() == doctest::Approx(leased));
     CHECK(leased < stopped);
 
-    // Actions by name, and a move by the WASD actions: X is right in 2D.
     game.ok("input", R"({"action": "move_right", "mode": "hold"})");
     game.frames(10);
     game.ok("input", R"({"action": "move_right", "mode": "release"})");
@@ -356,7 +342,6 @@ TEST_CASE("autopilot: keys, actions and moves reach the game as input") {
     CHECK(moved.find("moved")->as_double() > 40.0);
     CHECK(game.player_x() > before + 40.0F);
 
-    // The controls the game binds, by Unreal's key names.
     const json::Value context = game.ok("context");
     CHECK(compact(*context.find("controls")).find("move_right") != std::string::npos);
 }
@@ -406,7 +391,6 @@ TEST_CASE("autopilot: the screen's texts and controls, and working them") {
               "screen": {"x": 250, "y": 120}})")));
     CHECK(elements[1].find("kind")->as_string() == "slider");
 
-    // A click goes in as the mouse; the button says it was pressed.
     CHECK(compact(game.ok("ui_act", R"({"id": "Screen.start"})")) == R"({"via":"mouse"})");
     game.ok("ui_act", R"({"id": "volume", "action": "set", "value": 80})");
     CHECK(game.session->world()
@@ -533,7 +517,7 @@ TEST_CASE("autopilot: runs fail when the agent service can't be reached or goes 
         game.frame();
         CHECK_FALSE(game.bridge->finished());
         CHECK(game.links.size() == 1);
-        game.frames(70); // a second later
+        game.frames(70);
         CHECK(game.links.size() == 2);
         CHECK(game.link().from_game.front().find("type")->as_string() == "hello");
     }
@@ -564,7 +548,6 @@ TEST_CASE("autopilot: the bridge talks to an agent service over a WebSocket") {
     autopilot::Bridge bridge(session, autopilot::websocket_connector(url, "secret"),
                              std::move(options));
 
-    // Polls both ends until the server has a text message from the game.
     int client = 0;
     const auto next_message = [&]() -> json::Value {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);

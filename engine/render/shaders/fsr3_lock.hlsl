@@ -24,7 +24,6 @@
 
 #include "fsr3.hlsl"
 
-// The prepare inputs pass's luma.
 Texture2D<float4> current_luma : register(t0, space2);
 SamplerState current_luma_sampler : register(s0, space2);
 
@@ -32,13 +31,7 @@ float LoadCurrentLuma(int2 iPxPos) {
     return current_luma.Load(int3(Inside(iPxPos, RenderSize()), 0)).r;
 }
 
-// AMD's, which divides by the range of the lumas around: where they are all one luma, every one is
-// dissimilar through a NaN, so nothing is a ridge. That is written out here, as some GPUs' fast
-// math doesn't keep NaNs.
 float ComputeThinFeatureConfidence(int2 iPxPos) {
-    //  1 2 3
-    //  4 0 5
-    //  6 7 8
     const int iNucleusIndex = 0;
     const int iSampleCount = 9;
     const int2 iSampleOffsets[9] = {int2(+0, +0), int2(-1, -1), int2(+0, -1),
@@ -60,12 +53,12 @@ float ComputeThinFeatureConfidence(int2 iPxPos) {
     const float fThreshold = 0.9;
     float fDissimilarLumaMin = FSR3UPSCALER_FP32_MAX;
     float fDissimilarLumaMax = 0.0;
-    uint uPatternMask = 1u << iNucleusIndex; // the nucleus is similar
+    uint uPatternMask = 1u << iNucleusIndex;
     const uint uRejectionMasks[4] = {
-        (1u << 1) | (1u << 2) | (1u << 4) | (1u << iNucleusIndex), // upper left
-        (1u << 2) | (1u << 3) | (1u << 5) | (1u << iNucleusIndex), // upper right
-        (1u << 4) | (1u << 6) | (1u << 7) | (1u << iNucleusIndex), // lower left
-        (1u << 5) | (1u << 7) | (1u << 8) | (1u << iNucleusIndex)  // lower right
+        (1u << 1) | (1u << 2) | (1u << 4) | (1u << iNucleusIndex),
+        (1u << 2) | (1u << 3) | (1u << 5) | (1u << iNucleusIndex),
+        (1u << 4) | (1u << 6) | (1u << 7) | (1u << iNucleusIndex),
+        (1u << 5) | (1u << 7) | (1u << 8) | (1u << iNucleusIndex)
     };
     for (int iSample = 1; iSample < iSampleCount; ++iSample) {
         float fDifference = abs(fSamples[iSample] - fSamples[iNucleusIndex]) / fRange;
@@ -91,8 +84,6 @@ float ComputeThinFeatureConfidence(int2 iPxPos) {
 
 float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     int2 iPxHrPos = int2(position.xy);
-    // The render pixels that ComputeHrPosFromLrPos takes to this display pixel lie within half a
-    // render pixel of this point: one at most, as display pixels are no larger.
     float2 fCenter = (float2(iPxHrPos) + 0.5) * float2(RenderSize()) / float2(UpscaleSize()) -
                      0.5 + Jitter();
     int2 iBase = int2(floor(fCenter));

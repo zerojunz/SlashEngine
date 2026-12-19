@@ -1,10 +1,3 @@
-// Tile collision: level.tileset.json gives its tiles collision polygons, and each TileLayer2D whose
-// tiles have them is a static body in 2D physics.
-//
-// The level in main.scene.json has blocks, a slope, a one-way ledge, a springy tile on a second
-// physics layer and a see-through alternative of the block with no collision. Four balls show each:
-// one rolls down the slope, one bounces on the spring, one falls through the see-through block and
-// one rises up through the ledge and lands on it.
 
 #include "slash/canvas/tilemap.hpp"
 #include "slash/command/builtin.hpp"
@@ -41,7 +34,6 @@ constexpr Rgba kSpring{220, 60, 50, 255};
 constexpr Rgba kCoil{250, 210, 60, 255};
 constexpr Rgba kClear{0, 0, 0, 0};
 
-// Stops with the error if a call fails, so the output never hides one.
 void check(const slash::Result<void>& result) {
     if (!result) {
         std::fprintf(stderr, "%s\n", result.error().message.c_str());
@@ -49,9 +41,6 @@ void check(const slash::Result<void>& result) {
     }
 }
 
-// The atlas, four 16x16 tiles drawn to match their collision polygons: a stone block, a slope
-// rising to the right, a ledge four pixels thick and a spring filling the lower half. Games ship
-// PNG files; this one is made here so the example has no binary file.
 void write_atlas(const canvas::TileSet& set) {
     const canvas::AtlasSource& source = set.sources.at("blocks");
     render::Image image{.width = 64, .height = 16, .pixels = {}};
@@ -82,7 +71,6 @@ void write_atlas(const canvas::TileSet& set) {
                 source.tiles.size());
 }
 
-// Prints the call as an agent would make it, then the reply.
 json::Value call(command::Session& session, std::string_view name, std::string_view params) {
     const json::Value value = json::parse(params).value();
     std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -100,12 +88,11 @@ void print_balls(const world::World& world) {
         const slash::Vec2 at = world.ecs().get<world::Transform2D>(ball).position;
         const slash::Vec2 velocity = world.ecs().get<world::RigidBody2D>(ball).linear_velocity;
         std::printf("  %-10.*s at (%.1f, %.1f), moving (%.1f, %.1f)\n", static_cast<int>(id.size()),
-                    id.data(), at.x, at.y, velocity.x + 0.0F,
-                    velocity.y + 0.0F); // + 0 prints -0 as 0
+                    id.data(), at.x, at.y, velocity.x + 0.0F, velocity.y + 0.0F);
     }
 }
 
-} // namespace
+}
 
 int main() {
     world::ComponentRegistry components;
@@ -119,25 +106,19 @@ int main() {
     write_atlas(*session.assets().load<canvas::TileSet>("level.tileset.json").value());
     call(session, "scene.open", R"({"path": "main.scene.json"})");
 
-    // A slope turned to fall the other way, beside the wall: "h" flips the tile and its
-    // collision polygon left to right. The layer gets a new legend key for it.
     call(session, "tilemap.set", R"({"id": "level", "cells": [[1, 6]], "tile": "slope:h"})");
     const json::Value map = call(session, "tilemap.get", R"({"id": "level"})");
     for (const json::Value& row : map.find("rows")->as_array()) {
         std::printf("  %s\n", row.as_string().c_str());
     }
 
-    // Two seconds, half a second at a time: the layer's tiles are solid where their polygons
-    // are, and each physics layer has its own friction and bounce.
     for (int step = 0; step < 4; ++step) {
         session.call("step", json::parse(R"({"ticks": 30})").value());
         print_balls(session.world());
     }
 
-    // A ray that hits a tile reports the layer and the cell it hit.
     call(session, "physics.raycast", R"({"from": [72, 0], "to": [72, 128]})");
 
-    // Tiles and turns are checked, with what there is.
     call(session, "tilemap.set", R"({"id": "level", "cells": [[0, 0]], "tile": "block:2"})");
     call(session, "tilemap.set", R"({"id": "level", "cells": [[0, 0]], "tile": "slope:hh"})");
     return 0;

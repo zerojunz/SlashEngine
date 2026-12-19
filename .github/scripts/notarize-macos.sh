@@ -1,27 +1,4 @@
 #!/usr/bin/env bash
-# Signs the installed macOS tools with a Developer ID and the hardened runtime, then has Apple
-# notarize them, so a downloaded copy opens without a warning. The release job of
-# .github/workflows/ci.yml runs it on a version tag when the repository has these secrets:
-#
-#   APPLE_DEVELOPER_ID_CERTIFICATE           the Developer ID Application certificate and its key,
-#                                            exported from Keychain Access as .p12, in base64
-#   APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD  the password the .p12 was exported with
-#
-# and, to notarize, either an App Store Connect team key:
-#
-#   APPLE_API_KEY                            an App Store Connect API key (.p8), in base64
-#   APPLE_API_KEY_ID, APPLE_API_ISSUER       that key's ID and its issuer ID
-#
-# or, as individual accounts have no team keys, an Apple ID with an app-specific password:
-#
-#   APPLE_ID                                 the Apple ID's email
-#   APPLE_APP_PASSWORD                       an app-specific password made for it
-#   APPLE_TEAM_ID                            the developer team's 10-character ID
-#
-#   notarize-macos.sh <install prefix>
-#
-# Bare executables can't carry a stapled ticket, so Gatekeeper looks the notarization up online
-# the first time a tool runs.
 set -euo pipefail
 prefix=$(cd "$1" && pwd)
 if [ -n "${APPLE_API_KEY:-}" ]; then
@@ -38,7 +15,6 @@ done
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# A keychain of its own, which the runner throws away, holding only the certificate.
 keychain=$work/release.keychain-db
 keychain_password=$(uuidgen)
 security create-keychain -p "$keychain_password" "$keychain"
@@ -58,8 +34,6 @@ if [ -z "$identity" ]; then
   exit 1
 fi
 
-# The tools load a game's own code (.slash/gameplay/game.so) and plugins, which nobody signed
-# with this team's ID, so the hardened runtime lets them load other teams' libraries.
 cat > "$work/tools.entitlements" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -84,7 +58,6 @@ if [ "${#signed[@]}" -eq 0 ]; then
   exit 1
 fi
 
-# Apple takes the signed tools in a zip and says whether they pass.
 ditto -c -k --keepParent "$prefix/bin" "$work/tools.zip"
 if [ -n "${APPLE_API_KEY:-}" ]; then
   printf '%s' "$APPLE_API_KEY" | base64 --decode > "$work/AuthKey.p8"

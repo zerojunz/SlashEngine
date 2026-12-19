@@ -1,5 +1,3 @@
-// A character's anatomy as meshes on its rig (src/anatomy.hpp): the bones of its skeleton and,
-// for "::muscles", its muscles over them, each moved by the rig's bones as flesh moves them.
 #include "anatomy.hpp"
 
 #include <algorithm>
@@ -24,8 +22,6 @@ void add_bone(const world::AnatomyBone& bone, const std::vector<Bone>& bones, Bu
     }
 }
 
-// A muscle as tapered tubes between its rings and round ends at its tendons, each corner moved
-// by its origin's, insertion's and resting bones as its flesh's points are.
 void add_muscle(const world::AnatomyMuscle& muscle, const std::vector<Bone>& bones, Builder& out,
                 int belly, int tendon) {
     if (muscle.rings.size() < 2) {
@@ -54,7 +50,6 @@ void add_muscle(const world::AnatomyMuscle& muscle, const std::vector<Bone>& bon
         if (long_way < 0.0001F || high.rv <= 0.0F) {
             continue;
         }
-        // Its section square to this stretch: x across (v), y along, z toward its front (u).
         const Vec3 y = span * (1.0F / long_way);
         const Vec3 z = normalized(high.u - (y * dot(high.u, y)));
         Affine3D turn;
@@ -70,7 +65,7 @@ void add_muscle(const world::AnatomyMuscle& muscle, const std::vector<Bone>& bon
     }
 }
 
-} // namespace
+}
 
 void add_anatomy(const world::Anatomy& anatomy, const std::vector<Bone>& bones, Builder& out,
                  bool muscles) {
@@ -88,4 +83,4 @@ void add_anatomy(const world::Anatomy& anatomy, const std::vector<Bone>& bones, 
     }
 }
 
-} // namespace slash::scene3d::rig
+}

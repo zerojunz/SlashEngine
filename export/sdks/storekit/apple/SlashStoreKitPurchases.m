@@ -1,14 +1,8 @@
-// The purchases backend over Apple's StoreKit:
-// SKProductsRequest for the products, SKPaymentQueue for purchases and restore, and the App
-// Store receipt for the game's server to check. StoreKit 1 is the API Objective-C can call on
-// macOS 11 and iOS 14; StoreKit 2 is Swift only. Built with ARC.
 
 #import "slash/services/apple.h"
 
 #import <StoreKit/StoreKit.h>
 
-// StoreKit 1 is deprecated from iOS 18 and macOS 15 on, but it is what reaches back to the
-// systems games support.
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 
 @interface SlashStoreKitPurchases
@@ -18,9 +12,7 @@
 @implementation SlashStoreKitPurchases {
     SlashServiceReports* _reports;
     SKProductsRequest* _request;
-    // What the store said about each product, by its ID.
     NSMutableDictionary<NSString*, SKProduct*>* _products;
-    // Transactions the game hasn't finished, by their identifiers.
     NSMutableDictionary<NSString*, SKPaymentTransaction*>* _transactions;
     BOOL _observing;
 }
@@ -41,8 +33,6 @@
     }
 }
 
-// StoreKit delivers the transactions it holds once an observer is added, so purchases the game
-// didn't finish come after the products, as the engine expects.
 - (void)observe {
     if (!_observing) {
         _observing = YES;
@@ -125,7 +115,6 @@
     [[SKPaymentQueue defaultQueue] restoreCompletedTransactions];
 }
 
-// The app's receipt, which holds every purchase, for the game's server to check with Apple.
 - (nullable NSString*)receipt {
     NSURL* url = [NSBundle mainBundle].appStoreReceiptURL;
     NSData* data = url != nil ? [NSData dataWithContentsOfURL:url] : nil;
@@ -154,7 +143,6 @@
             break;
         }
         case SKPaymentTransactionStateDeferred:
-            // Waiting for a parent's approval (Ask to Buy); the purchase comes later.
             [_reports purchase:product transaction:nil state:@"pending" receipt:nil error:nil];
             break;
         case SKPaymentTransactionStateFailed: {

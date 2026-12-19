@@ -49,7 +49,6 @@ void check_same(const std::vector<Note>& a, const std::vector<Note>& b) {
     }
 }
 
-// A Standard MIDI File put together by hand.
 std::string vlq(std::uint32_t value) {
     std::string out(1, static_cast<char>(value & 0x7FU));
     while ((value >>= 7U) != 0) {
@@ -78,7 +77,7 @@ std::string header(int format, int tracks, int division) {
     return chunk("MThd", raw({0, format, 0, tracks, division >> 8, division & 0xFF}));
 }
 
-} // namespace
+}
 
 TEST_CASE("scores name notes, drums, instruments and keys") {
     CHECK(soundtrack::parse_pitch("C4", false) == 60);
@@ -113,7 +112,6 @@ TEST_CASE("scores name notes, drums, instruments and keys") {
     CHECK(d_minor->sharps == -1);
     CHECK(soundtrack::parse_key("F# major")->sharps == 6);
     CHECK(soundtrack::parse_key("Eb major")->sharps == -3);
-    // Spelled another way, a key takes the plainest signature with its tonic.
     CHECK(soundtrack::parse_key("D# major")->sharps == -3);
     CHECK_FALSE(soundtrack::parse_key("H major"));
     CHECK_FALSE(soundtrack::parse_key("C dorian"));
@@ -131,7 +129,6 @@ TEST_CASE("a bar's text plays notes one after another, with chords, rests and vo
                            {9.0, 1.0, 53, 100},
                            {10.0, 1.0, 57, 100},
                            {11.0, 1.0, 62, 110}});
-    // A chord, a rest, then halves of a beat; triplets in thirds.
     check_same(notes_of("C4+E4+G4:2 r:1 F4:1/2 G4"), {{0.0, 2.0, 60, 100},
                                                       {0.0, 2.0, 64, 100},
                                                       {0.0, 2.0, 67, 100},
@@ -142,7 +139,6 @@ TEST_CASE("a bar's text plays notes one after another, with chords, rests and vo
                                                     {2.0 / 3.0, 1.0 / 3.0, 64, 100},
                                                     {1.0, 1.0, 65, 100},
                                                     {2.0, 2.0, 67, 100}});
-    // The last note may ring past the bar line; no other can.
     check_same(notes_of("C4:2 E4:4"), {{0.0, 2.0, 60, 100}, {2.0, 4.0, 64, 100}});
     CHECK(notes_of("").empty());
     CHECK(notes_of("kick:0.5 snare 36", true).size() == 3);
@@ -171,7 +167,6 @@ TEST_CASE("notes are written back as the shortest bar text that plays them") {
     const auto encode = [](const std::vector<Note>& notes, bool drums = false) {
         return soundtrack::encode_bars(notes, 4, 100, drums, false, soundtrack::kDefaultGrid);
     };
-    // A held bass note takes the first voice.
     const std::vector<Note> walk = notes_of("D3:1 F3 A3 D4@110 ; D2:4");
     std::vector<std::string> bars = encode(walk);
     REQUIRE(bars.size() == 1);
@@ -183,11 +178,9 @@ TEST_CASE("notes are written back as the shortest bar text that plays them") {
     const std::string beat = "kick+closed_hat:0.5 closed_hat snare+closed_hat closed_hat "
                              "kick+closed_hat closed_hat snare+closed_hat closed_hat";
     CHECK(encode(notes_of(beat, true), true)[0] == beat);
-    // Flats, and notes in later bars, with an empty bar between.
     std::vector<Note> spread = {{0.0, 1.0, 61, 100}, {8.0, 8.0, 46, 90}};
     bars = soundtrack::encode_bars(spread, 4, 100, false, true, soundtrack::kDefaultGrid);
     CHECK(bars == std::vector<std::string>{"Db4", "", "Bb2:8@90"});
-    // Starts and lengths snap to the grid; a note too short for it lasts one step.
     bars = encode({{0.01, 0.98, 60, 100}, {1.0, 0.001, 62, 100}});
     CHECK(bars[0] == "C4 D4:1/24");
     CHECK(encode({}).empty());
@@ -270,8 +263,6 @@ TEST_CASE("scores go to MIDI files and back unchanged") {
     CHECK(back.value().notes == 25);
     CHECK(json::write(soundtrack::score_to_json(back.value().score)) == json::write(doc));
 
-    // Two notes of one pitch can't overlap on a MIDI channel: the first ends where the second
-    // starts.
     soundtrack::Score overlap;
     overlap.bars = 1;
     soundtrack::Track piano;
@@ -282,7 +273,6 @@ TEST_CASE("scores go to MIDI files and back unchanged") {
     REQUIRE(read.ok());
     CHECK(read.value().score.tracks[0].bars == std::vector<std::string>{"C4 C4"});
 
-    // MIDI has 15 channels besides the drums.
     soundtrack::Score crowded;
     crowded.bars = 1;
     for (int i = 0; i < 16; ++i) {
@@ -294,32 +284,29 @@ TEST_CASE("scores go to MIDI files and back unchanged") {
 }
 
 TEST_CASE("read_midi keeps what a score holds and says what it left out") {
-    // Format 0: one track with two channels, a tempo change, a bend, the sustain pedal, a note
-    // off the grid and a marker between bar lines, at 96 ticks a quarter note, read on a grid of
-    // quarter beats.
     std::string track;
     track += vlq(0) + raw({0xFF, 0x03, 4}) + "Band";
-    track += vlq(0) + raw({0xFF, 0x51, 3, 0x09, 0x27, 0xC0}); // 600000: 100 bpm
-    track += vlq(0) + raw({0xFF, 0x58, 4, 6, 3, 24, 8});      // 6/8
-    track += vlq(0) + raw({0xFF, 0x59, 2, 0xFE, 1});          // two flats, minor: G minor
-    track += vlq(0) + raw({0xC1, 40});                        // violin on channel 2
+    track += vlq(0) + raw({0xFF, 0x51, 3, 0x09, 0x27, 0xC0});
+    track += vlq(0) + raw({0xFF, 0x58, 4, 6, 3, 24, 8});
+    track += vlq(0) + raw({0xFF, 0x59, 2, 0xFE, 1});
+    track += vlq(0) + raw({0xC1, 40});
     track += vlq(0) + raw({0xB1, 7, 100});
-    track += vlq(0) + raw({0x91, 67, 80});            // G4
-    track += vlq(0) + raw({0x90, 58, 64});            // Bb3 on channel 1, piano
-    track += vlq(48) + raw({0x81, 67, 0});            // an eighth: one beat in 6/8
-    track += vlq(0) + raw({0xE0, 0, 0x50});           // a bend
-    track += vlq(0) + raw({0xB0, 64, 127});           // sustain on
-    track += vlq(5) + raw({0x91, 70, 80});            // Bb4, five ticks late
-    track += vlq(0) + raw({0xFF, 0x06, 5}) + "verse"; // a marker, off the bar line
+    track += vlq(0) + raw({0x91, 67, 80});
+    track += vlq(0) + raw({0x90, 58, 64});
+    track += vlq(48) + raw({0x81, 67, 0});
+    track += vlq(0) + raw({0xE0, 0, 0x50});
+    track += vlq(0) + raw({0xB0, 64, 127});
+    track += vlq(5) + raw({0x91, 70, 80});
+    track += vlq(0) + raw({0xFF, 0x06, 5}) + "verse";
     track += vlq(43) + raw({0x80, 58, 0});
-    track += vlq(0) + raw({0xFF, 0x51, 3, 0x07, 0xA1, 0x20}); // 500000: a tempo change
+    track += vlq(0) + raw({0xFF, 0x51, 3, 0x07, 0xA1, 0x20});
     track += vlq(48) + raw({0x81, 70, 0});
     track += vlq(0) + raw({0xFF, 0x2F, 0});
     const std::string file = header(0, 1, 96) + chunk("MTrk", track);
     const auto imported = soundtrack::read_midi(file, 4);
     REQUIRE_MESSAGE(imported.ok(), imported.error().message);
     const soundtrack::Score& score = imported.value().score;
-    CHECK(score.bpm == 200.0); // a quarter note at 100 bpm is two eighths
+    CHECK(score.bpm == 200.0);
     CHECK(score.bar_beats == 6);
     CHECK(score.beat_unit == 8);
     CHECK(score.key == "G minor");
@@ -405,7 +392,6 @@ TEST_CASE("score.import and score.export turn MIDI files into scores and back") 
           R"({"bpm":90,"format":1,"key":"A minor","sections":[{"bar":0,"name":"intro"},)"
           R"({"bar":1,"name":"loop"}],"tracks":[{"bars":["A3:4 ; A4:2 C5","E5:4"],)"
           R"("instrument":"oboe","name":"lead"}]})");
-    // Without "out", the score goes beside the MIDI file.
     reply = call("score.import", R"({"path": "music/theme.mid", "grid": 4})");
     REQUIRE_MESSAGE(reply.ok, reply.message);
     CHECK(slash::platform::exists(root + "/music/theme.score.json"));
@@ -435,7 +421,6 @@ TEST_CASE("score.import and score.export turn MIDI files into scores and back") 
 }
 
 TEST_CASE("read_midi refuses a file longer than a score holds before it makes any bars") {
-    // Four maximal delays, one tick a beat: the note starts a billion beats in.
     std::string track;
     for (int i = 0; i < 4; ++i) {
         track += vlq(268435455) + raw({0xB0, 7, 100});
@@ -448,7 +433,6 @@ TEST_CASE("read_midi refuses a file longer than a score holds before it makes an
     CHECK(far.error().message.starts_with("is "));
     CHECK(far.error().message.ends_with(" bars long; a score holds 1024"));
 
-    // A note a thousand bars in (4 beats of 96 ticks each) still imports.
     std::string near_track = vlq(1000 * 4 * 96) + raw({0x90, 60, 80});
     near_track += vlq(96) + raw({0x80, 60, 0});
     near_track += vlq(0) + raw({0xFF, 0x2F, 0});

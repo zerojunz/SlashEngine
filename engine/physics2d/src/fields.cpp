@@ -1,6 +1,3 @@
-// Physics materials and fields on 2D bodies: the .physics_material.json files bodies name, and
-// what PhysicsField2Ds do to rigid bodies each step, as Unreal's Chaos physical materials and
-// fields.
 
 #include "space.hpp"
 
@@ -32,7 +29,6 @@ std::optional<world::PhysicsMaterial> Space::material(const world::World& world,
         }
         return std::nullopt;
     }
-    // Versions start at 1, so 1 above is never a loaded one's; keep them apart by two.
     const std::uint64_t version = loaded.value().version() + 1;
     if (cached.version != version) {
         auto parsed = world::parse_physics_material(*loaded.value());
@@ -49,7 +45,6 @@ std::optional<world::PhysicsMaterial> Space::material(const world::World& world,
 
 void Space::apply_fields(world::World& world, const world::Tree2D& tree, float seconds) {
     const world::PhysicsFields2D fields(world, tree);
-    // Whole ticks of game time, so noise is the same at the same tick in every session.
     const double time = static_cast<double>(world.tick()) * static_cast<double>(seconds);
     for (auto& [entity, body] : bodies_) {
         if (body->kind != Kind::Rigid) {
@@ -67,7 +62,6 @@ void Space::apply_fields(world::World& world, const world::Tree2D& tree, float s
                                       .anchored = effect.anchored,
                                       .killed = effect.killed});
         }
-        // Anchors hold dynamic bodies as kinematic ones, and let go when they leave.
         if (effect.anchored && !body->anchored && b2Body_GetType(body->id) == b2_dynamicBody) {
             body->anchored = true;
             body->anchored_mass = b2Body_GetMassData(body->id);
@@ -89,7 +83,6 @@ void Space::apply_fields(world::World& world, const world::Tree2D& tree, float s
                 b2Body_SetType(body->id, type);
                 if (type == b2_dynamicBody) {
                     b2Body_SetMassData(body->id, body->anchored_mass);
-                    // It goes on as its components last said.
                     b2Body_SetLinearVelocity(body->id, to_b2(body->linear_velocity));
                     b2Body_SetAngularVelocity(body->id, body->angular_velocity);
                     b2Body_SetAwake(body->id, true);
@@ -97,7 +90,6 @@ void Space::apply_fields(world::World& world, const world::Tree2D& tree, float s
             }
         }
         if (body->anchored) {
-            // Held where it is, whatever velocity its components were given since.
             b2Body_SetLinearVelocity(body->id, b2Vec2_zero);
             b2Body_SetAngularVelocity(body->id, 0.0F);
             continue;
@@ -133,4 +125,4 @@ void Space::destroy_doomed(world::World& world) {
     }
 }
 
-} // namespace slash::physics2d::detail
+}

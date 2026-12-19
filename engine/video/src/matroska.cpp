@@ -1,5 +1,3 @@
-// WebM and Matroska files (RFC 9559), read for their AV1 video and audio tracks and written with
-// PCM or Opus audio.
 
 #include "opus.hpp"
 
@@ -17,7 +15,6 @@
 namespace slash::video {
 namespace {
 
-// Element IDs, with their marker bits, as RFC 9559 writes them.
 constexpr std::uint32_t kEbml = 0x1A45DFA3;
 constexpr std::uint32_t kEbmlVersion = 0x4286;
 constexpr std::uint32_t kEbmlReadVersion = 0x42F7;
@@ -66,14 +63,13 @@ constexpr std::uint32_t kAttachments = 0x1941A469;
 
 constexpr std::uint64_t kTrackTypeVideo = 1;
 constexpr std::uint64_t kTrackTypeAudio = 2;
-constexpr std::uint64_t kDefaultTimestampScale = 1000000; // nanoseconds a tick: milliseconds
+constexpr std::uint64_t kDefaultTimestampScale = 1000000;
 constexpr double kNanoseconds = 1e9;
 constexpr std::uint64_t kUnknownSize = std::numeric_limits<std::uint64_t>::max();
 constexpr std::size_t kAv1cHeader = 4;
 constexpr std::size_t kOpusHeadSize = 19;
 constexpr int kObuSequenceHeader = 1;
 
-// An element: its ID, and where its data starts and ends.
 struct Element {
     std::uint32_t id = 0;
     std::size_t start = 0;
@@ -87,7 +83,6 @@ public:
 
     [[nodiscard]] std::span<const std::uint8_t> bytes() const { return bytes_; }
 
-    // The element at at, inside a parent ending at end. An unknown size runs to the parent's end.
     [[nodiscard]] Result<Element> element(std::size_t at, std::size_t end) const {
         if (at >= end || end > bytes_.size()) {
             return truncated(at);
@@ -118,8 +113,6 @@ public:
         return out;
     }
 
-    // A variable-size integer without its marker, advancing at; kUnknownSize when every bit of
-    // its value is set.
     [[nodiscard]] std::optional<std::uint64_t> vint(std::size_t& at, std::size_t end) const {
         if (at >= end) {
             return std::nullopt;
@@ -168,7 +161,6 @@ public:
     [[nodiscard]] std::string string_value(const Element& element) const {
         std::string out(reinterpret_cast<const char*>(bytes_.data() + element.start),
                         element.end - element.start);
-        // Strings may be padded with zeros.
         out.erase(std::find(out.begin(), out.end(), '\0'), out.end());
         return out;
     }
@@ -182,7 +174,6 @@ private:
     std::span<const std::uint8_t> bytes_;
 };
 
-// Calls visit(child) for each child of an element of known size.
 template <typename Visit>
 Result<void> children(const Reader& reader, const Element& parent, Visit&& visit) {
     std::size_t at = parent.start;
@@ -217,7 +208,7 @@ struct Track {
     std::uint64_t bits = 0;
     std::string name;
     std::string language = "eng";
-    bool encoded = false; // compressed or encrypted
+    bool encoded = false;
 };
 
 Result<Track> read_track(const Reader& reader, const Element& entry) {
@@ -289,12 +280,9 @@ struct Parse {
     const Track* video = nullptr;
     std::vector<std::int64_t> frame_ticks;
     VideoFile file;
-    // The file's audio tracks by track number, as indices into file.audio.
     std::vector<std::pair<std::uint64_t, std::size_t>> audio_tracks;
 };
 
-// A block's frames: its track, its time relative to the cluster's, and each frame's bytes
-// (more than one when it is laced).
 Result<void> read_block(const Reader& reader, std::size_t start, std::size_t end,
                         std::int64_t cluster_ticks, Parse& parse,
                         AudioTrack::Packet** last_audio = nullptr) {
@@ -321,7 +309,6 @@ Result<void> read_block(const Reader& reader, std::size_t start, std::size_t end
         const std::size_t count = static_cast<std::size_t>(bytes[at++]) + 1;
         std::size_t known = 0;
         if (lacing == 1) {
-            // Xiph lacing: each size but the last as bytes of 255 and a last byte below it.
             for (std::size_t i = 0; i + 1 < count; ++i) {
                 std::size_t size = 0;
                 std::uint8_t byte = 0xFF;
@@ -338,7 +325,6 @@ Result<void> read_block(const Reader& reader, std::size_t start, std::size_t end
                 known += size;
             }
         } else if (lacing == 3) {
-            // EBML lacing: the first size, then each next one as a signed difference.
             std::int64_t size = 0;
             for (std::size_t i = 0; i + 1 < count; ++i) {
                 const std::size_t before = at;
@@ -369,7 +355,6 @@ Result<void> read_block(const Reader& reader, std::size_t start, std::size_t end
                 known += static_cast<std::size_t>(size);
             }
         } else {
-            // Fixed lacing: equal frames.
             if ((end - at) % count != 0) {
                 return make_error(ErrorCode::InvalidArgument,
                                   "the block at byte " + std::to_string(start) +
@@ -414,8 +399,6 @@ Result<void> read_block(const Reader& reader, std::size_t start, std::size_t end
     return {};
 }
 
-// A cluster's blocks; returns where it ends, which for an unknown size is the next element that
-// can't be in a cluster.
 Result<std::size_t> read_cluster(const Reader& reader, const Element& cluster, Parse& parse) {
     std::int64_t ticks = 0;
     std::size_t at = cluster.start;
@@ -440,7 +423,6 @@ Result<std::size_t> read_cluster(const Reader& reader, const Element& cluster, P
                 return read.error();
             }
         } else if (element.id == kBlockGroup) {
-            // A block of audio may say how much of its end isn't sound (DiscardPadding).
             AudioTrack::Packet* packet = nullptr;
             std::int64_t padding = 0;
             auto read = children(reader, element, [&](const Element& field) -> Result<void> {
@@ -517,7 +499,6 @@ Result<void> read_tracks(const Reader& reader, const Element& tracks, Parse& par
             audio.private_offset = track.private_offset;
             audio.private_size = track.private_size;
             if (audio.codec == AudioTrack::Codec::Opus && track.private_size >= kOpusHeadSize) {
-                // OpusHead: its channel count at byte 9, the pre-skip at 10 and 11.
                 const auto bytes = reader.bytes().subspan(track.private_offset);
                 audio.channels = bytes[9];
                 audio.pre_skip = bytes[10] | (bytes[11] << 8U);
@@ -530,7 +511,7 @@ Result<void> read_tracks(const Reader& reader, const Element& tracks, Parse& par
     return {};
 }
 
-} // namespace
+}
 
 Result<VideoFile> read_matroska(std::span<const std::uint8_t> bytes) {
     const Reader reader(bytes);
@@ -646,7 +627,6 @@ Result<VideoFile> read_matroska(std::span<const std::uint8_t> bytes) {
         file.duration = (parse.duration_ticks - static_cast<double>(first)) *
                         static_cast<double>(parse.timestamp_scale) / kNanoseconds;
     }
-    // av1C: four bytes of fields, then the sequence header OBUs decoding starts with.
     if (parse.video->private_size > kAv1cHeader) {
         const auto config = bytes.subspan(parse.video->private_offset + kAv1cHeader,
                                           parse.video->private_size - kAv1cHeader);
@@ -658,7 +638,6 @@ Result<VideoFile> read_matroska(std::span<const std::uint8_t> bytes) {
 
 namespace {
 
-// Writes elements, each as its ID, its size as a variable-size integer and its data.
 class Writer {
 public:
     void id(std::uint32_t id) {
@@ -705,7 +684,6 @@ public:
         bytes(element, data);
     }
 
-    // A signed integer in as few bytes as hold it, its top bit its sign.
     void signed_value(std::uint32_t element, std::int64_t value) {
         unsigned length = 1;
         while (length < 8) {
@@ -745,7 +723,6 @@ private:
     std::vector<std::uint8_t> out_;
 };
 
-// The first sequence header OBU in a temporal unit, with its header.
 std::span<const std::uint8_t> sequence_header_obu(std::span<const std::uint8_t> unit) {
     std::size_t at = 0;
     while (at < unit.size()) {
@@ -777,8 +754,6 @@ std::span<const std::uint8_t> sequence_header_obu(std::span<const std::uint8_t> 
     return {};
 }
 
-// AV1's CodecPrivate (av1C): the sequence header's profile, level, tier and color format, then
-// the sequence header OBU itself.
 std::vector<std::uint8_t> av1_codec_private(std::span<const std::uint8_t> first_unit) {
     const std::span<const std::uint8_t> obu = sequence_header_obu(first_unit);
     Dav1dSequenceHeader header{};
@@ -791,7 +766,7 @@ std::vector<std::uint8_t> av1_codec_private(std::span<const std::uint8_t> first_
         header.layout == DAV1D_PIXEL_LAYOUT_I420 || header.layout == DAV1D_PIXEL_LAYOUT_I422;
     const bool subsampled_y = header.layout == DAV1D_PIXEL_LAYOUT_I420;
     std::vector<std::uint8_t> out{
-        0x81, // marker and version 1
+        0x81,
         static_cast<std::uint8_t>((static_cast<unsigned>(header.profile) << 5U) |
                                   (static_cast<unsigned>(level) & 0x1FU)),
         static_cast<std::uint8_t>(
@@ -800,7 +775,7 @@ std::vector<std::uint8_t> av1_codec_private(std::span<const std::uint8_t> first_
             ((header.layout == DAV1D_PIXEL_LAYOUT_I400 ? 1U : 0U) << 4U) |
             ((subsampled_x ? 1U : 0U) << 3U) | ((subsampled_y ? 1U : 0U) << 2U) |
             (static_cast<unsigned>(header.chr) & 0x3U)),
-        0x00, // no initial presentation delay
+        0x00,
     };
     out.insert(out.end(), obu.begin(), obu.end());
     return out;
@@ -811,10 +786,10 @@ struct Block {
     std::uint8_t track = 0;
     std::span<const std::uint8_t> data;
     bool key = true;
-    std::int64_t discard_padding = 0; // nanoseconds at its end that aren't sound
+    std::int64_t discard_padding = 0;
 };
 
-} // namespace
+}
 
 std::vector<std::uint8_t> write_matroska(std::uint32_t width, std::uint32_t height,
                                          std::uint32_t rate, std::uint32_t scale,
@@ -891,7 +866,6 @@ std::vector<std::uint8_t> write_matroska(std::uint32_t width, std::uint32_t heig
             samples.push_back(static_cast<std::uint8_t>(bits & 0xFFU));
             samples.push_back(static_cast<std::uint8_t>(bits >> 8U));
         }
-        // Blocks of 20 milliseconds, each at the time of its first frame.
         const auto frame_bytes = static_cast<std::size_t>(audio->channels) * 2;
         const auto block_frames = static_cast<std::size_t>(std::max(audio->sample_rate / 50, 1));
         const std::size_t total = samples.size() / frame_bytes;
@@ -906,9 +880,6 @@ std::vector<std::uint8_t> write_matroska(std::uint32_t width, std::uint32_t heig
         }
     }
     if (opus != nullptr && opus->channels > 0) {
-        // As RFC 7845's Matroska mapping: the OpusHead, the pre-skip as the codec's delay and 80
-        // milliseconds of pre-roll; each 20 millisecond packet a block at its first sample's
-        // time, counted from before the pre-skip.
         constexpr std::uint64_t kOpusRate = 48000;
         constexpr std::uint64_t kPreRollNanoseconds = 80000000;
         constexpr std::size_t kPacketMilliseconds = 20;
@@ -946,7 +917,6 @@ std::vector<std::uint8_t> write_matroska(std::uint32_t width, std::uint32_t heig
                                                 : a.track < b.track;
     });
 
-    // Clusters of about five seconds, each starting at a key frame where it can.
     std::size_t next = 0;
     while (next < blocks.size()) {
         const std::int64_t start = blocks[next].milliseconds;
@@ -968,7 +938,6 @@ std::vector<std::uint8_t> write_matroska(std::uint32_t width, std::uint32_t heig
                 static_cast<std::uint8_t>(block.key ? 0x80U : 0x00U)};
             body.insert(body.end(), block.data.begin(), block.data.end());
             if (block.discard_padding > 0) {
-                // A Block in a BlockGroup has no key flag; its DiscardPadding trims its end.
                 body[3] = 0;
                 Writer group;
                 group.bytes(kBlock, body);
@@ -1012,7 +981,6 @@ Result<std::vector<std::uint8_t>> encode_matroska(std::span<const render::Image>
 
 namespace {
 
-// A PCM track's samples, from -1 to 1.
 std::vector<float> read_pcm(const VideoFile& video, const AudioTrack& source) {
     std::vector<float> input;
     const auto bytes_per_sample = static_cast<std::size_t>(source.bits / 8);
@@ -1041,7 +1009,7 @@ std::vector<float> read_pcm(const VideoFile& video, const AudioTrack& source) {
     return input;
 }
 
-} // namespace
+}
 
 Result<DecodedAudio> decode_audio(const VideoFile& video, std::size_t track) {
     if (track >= video.audio.size()) {
@@ -1090,9 +1058,6 @@ Result<DecodedAudio> decode_audio(const VideoFile& video, std::size_t track) {
         sound.samples.resize(frames * channels);
         return sound;
     }
-    // More channels fold to stereo as ITU-R BS.775 does, in WAV's order of speaker pairs (front,
-    // center and LFE, rear, side): the center and the surrounds at -3 dB into each side, the LFE
-    // left out. Odd counts keep their first two.
     constexpr float kMinus3Db = 0.70710678F;
     sound.channels = 2;
     sound.samples.reserve(frames * 2);
@@ -1116,4 +1081,4 @@ Result<DecodedAudio> decode_audio(const VideoFile& video, std::size_t track) {
     return sound;
 }
 
-} // namespace slash::video
+}

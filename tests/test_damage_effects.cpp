@@ -1,6 +1,3 @@
-// What damage leaves and does beyond a body's shape: debris, dust, decals and sounds where hits
-// land and things break, the living dying and vehicles wrecked, creatures and NPCs feeling it,
-// break budgets spreading breaks over ticks, and fracture cut the same on any number of threads.
 
 #include "slash/asset/assets.hpp"
 #include "slash/canvas/canvas.hpp"
@@ -51,7 +48,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// A field of the first item of a reply's list, or null.
 json::Value first(const json::Value& reply, std::string_view list, std::string_view key) {
     const json::Value* items = reply.find(list);
     if (items == nullptr || items->size() == 0) {
@@ -61,7 +57,6 @@ json::Value first(const json::Value& reply, std::string_view list, std::string_v
     return found == nullptr ? json::Value{} : *found;
 }
 
-// A world with files in memory and both physics.
 struct Scene {
     std::map<std::string, std::string, std::less<>> files;
     asset::Assets assets{asset::FileSource{
@@ -116,7 +111,6 @@ struct Scene {
     }
 };
 
-// A wooden crate whose hits throw chips, leave a scorch and knock.
 constexpr std::string_view kCrateProfile = R"({"format": 1, "material": "wood", "health": 1000,
     "deform": {"dent": 0, "hole": 0, "carve": 0},
     "effects": {"hit_scale": 20,
@@ -139,7 +133,7 @@ constexpr std::string_view kCrate2D = R"({
     "Polygon2D": {"polygon": [[-32, -32], [32, -32], [32, 32], [-32, 32]]},
     "Destructible2D": {"profile": "crate.damage.json"}})";
 
-} // namespace
+}
 
 TEST_CASE("damage effects: profiles name what hits and breaks leave, over their material's") {
     auto wood = world::parse_damage(parse(R"({"format": 1, "material": "wood"})"));
@@ -163,7 +157,6 @@ TEST_CASE("damage effects: a hit leaves debris, a decal and a sound that go in t
     const entt::entity crate = scene.create("crate", kCrate3D);
     scene.step(1);
 
-    // Half of hit_scale's damage throws half the chips.
     auto light = physics3d::damage_body(scene.world, crate, 10.0F, "blunt", Vec3{0, 0.5F, 0.5F});
     REQUIRE(light.ok());
     CHECK(light.value().effects ==
@@ -173,7 +166,6 @@ TEST_CASE("damage effects: a hit leaves debris, a decal and a sound that go in t
     REQUIRE((chips != entt::null));
     CHECK(ecs.get<const world::Emitter3D>(chips).amount == 10);
     CHECK(ecs.get<const world::Emitter3D>(chips).one_shot);
-    // The decal faces back the way the hit came, out of the crate's front.
     const entt::entity decal = scene.world.find("crate_decal");
     REQUIRE((decal != entt::null));
     CHECK(ecs.get<const world::Decal>(decal).texture_albedo == "scorch.png");
@@ -181,20 +173,18 @@ TEST_CASE("damage effects: a hit leaves debris, a decal and a sound that go in t
     REQUIRE((sound != entt::null));
     CHECK(ecs.get<const world::SoundPlayer3D>(sound).stream == "knock.wav");
 
-    // A heavier hit throws them all, under names of their own.
     auto heavy = physics3d::damage_body(scene.world, crate, 60.0F, "blunt", Vec3{0, 1.0F, 0});
     REQUIRE(heavy.ok());
     CHECK(ecs.get<const world::Emitter3D>(scene.world.find("crate_debris_2")).amount == 20);
-    // Damage with no point leaves nothing.
     auto unseen = physics3d::damage_body(scene.world, crate, 10.0F, "blunt", std::nullopt);
     REQUIRE(unseen.ok());
     CHECK(unseen.value().effects.empty());
 
-    scene.step(40); // two thirds of a second: the sounds are done
+    scene.step(40);
     CHECK_FALSE(scene.has("crate_sound"));
     CHECK(scene.has("crate_debris"));
     CHECK(scene.has("crate_decal"));
-    scene.step(60); // a second and two thirds: the chips are gone
+    scene.step(60);
     CHECK_FALSE(scene.has("crate_debris"));
     CHECK(scene.has("crate_decal"));
     scene.step(30);
@@ -218,7 +208,6 @@ TEST_CASE("damage effects: a 2D hit leaves its effects in pixels, and a break it
     CHECK(ecs.get<const world::Sprite2D>(scene.world.find("crate_decal")).texture == "scorch.png");
     CHECK(ecs.all_of<world::SoundPlayer2D>(scene.world.find("crate_sound")));
 
-    // Breaking it leaves wood's break effects: chips and dust.
     auto broke = physics2d::damage_body_2d(scene.world, crate, 5000.0F, "blunt", Vec2{0, 0});
     REQUIRE(broke.ok());
     REQUIRE(broke.value().broke);
@@ -253,7 +242,6 @@ TEST_CASE("damage effects: a break budget spreads breaks from impacts over ticks
         const auto view = scene.world.ecs().view<const world::FracturePiece3D>();
         return static_cast<int>(std::distance(view.begin(), view.end()));
     };
-    // They land together; one breaks that tick, the others wait a tick each.
     int ticks = 0;
     while (pieces() == 0 && ticks < 120) {
         scene.step(1);
@@ -387,11 +375,10 @@ struct Project {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("damage effects: creatures run from or turn on whoever hurt them, and die") {
     Project project("damage_creatures_project");
-    // The living die rather than break, so they need no body to be valid.
     CHECK(slash::scene3d::check_destructibles(project.session->world()).empty());
     project.steps(1);
     const json::Value shot = project.ok(
@@ -412,7 +399,6 @@ TEST_CASE("damage effects: creatures run from or turn on whoever hurt them, and 
     CHECK(first(killed, "hurt", "broke").is_null());
     CHECK(project.mind("deer").mode == "dead");
     CHECK_FALSE(w.ecs().get<const world::Creature3D>(w.find("deer")).enabled);
-    // The dead take no more damage, and stay dead.
     const json::Value again = project.ok("damage.apply", R"({"id": "deer", "amount": 5})");
     CHECK(first(again, "hurt", "dealt") == 0.0);
     const json::Value state = project.ok("damage.state", R"({"ids": ["deer"]})");

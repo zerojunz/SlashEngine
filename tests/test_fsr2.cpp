@@ -26,11 +26,9 @@ TEST_CASE("FSR 2 draws at its render size with its jitter phases") {
     CHECK(detail::fsr2_render_size(scene, 1920, 1080) == std::array<std::uint32_t, 2>{1478, 831});
     scene.fsr2->scale = 0.0001F;
     CHECK(detail::fsr2_render_size(scene, 100, 100) == std::array<std::uint32_t, 2>{1, 1});
-    // ffxFsr2GetJitterPhaseCount: 8 at the display size, 32 at half of it.
     CHECK(detail::fsr2_phase_count(1920, 1920) == 8);
     CHECK(detail::fsr2_phase_count(960, 1920) == 32);
     CHECK(detail::fsr2_phase_count(1478, 1920) == 13);
-    // The jitter is the Halton sequence over the render size, within half a render pixel.
     for (std::uint64_t frame = 0; frame < 40; ++frame) {
         const std::array<float, 2> jitter = detail::camera_jitter(frame, 32, 16, 8);
         CHECK(std::abs(jitter[0]) <= 1.0F / 16.0F);
@@ -41,8 +39,6 @@ TEST_CASE("FSR 2 draws at its render size with its jitter phases") {
     CHECK(detail::fsr2_luma_mip_size(1478, 831) == std::array<std::uint32_t, 2>{46, 25});
     CHECK(detail::fsr2_luma_mip_size(16, 16) == std::array<std::uint32_t, 2>{1, 1});
 
-    // Only the clustered renderer at a scale under 1, and never a probe's capture; TAA is off with
-    // it.
     scene.fsr2->scale = 0.5F;
     scene.use_taa = true;
     CHECK(detail::uses_fsr2(scene));
@@ -72,13 +68,10 @@ TEST_CASE("FSR 2's uniforms follow AMD's dispatch from the settings") {
                                .frame_index = 3,
                                .phases = 32.0F});
     CHECK(uniforms.sizes == std::array<std::int32_t, 4>{64, 32, 128, 64});
-    // In render pixels, y down.
     CHECK(uniforms.jitter_scale[0] == doctest::Approx(0.25F));
     CHECK(uniforms.jitter_scale[1] == doctest::Approx(0.125F));
     CHECK(uniforms.jitter_scale[2] == 0.5F);
     CHECK(uniforms.jitter_scale[3] == 0.5F);
-    // deviceToViewDepth turns reversed depth back into the distance: at the near plane (1) and
-    // the far plane (0).
     const auto distance = [&](float depth) {
         return uniforms.view_depth[1] / (depth - uniforms.view_depth[0]);
     };
@@ -87,12 +80,10 @@ TEST_CASE("FSR 2's uniforms follow AMD's dispatch from the settings") {
     CHECK(uniforms.view_depth[2] == doctest::Approx(1.0F / projection[0]));
     CHECK(uniforms.view_depth[3] == doctest::Approx(1.0F / projection[5]));
     CHECK(uniforms.options[3] == 0);
-    // A sharpness of 0.2 is RCAS's 0.9: a lobe scale of 2^(2 * 0.9 - 2).
     CHECK(uniforms.frame[1] == 32.0F);
     CHECK(uniforms.frame[2] == 3.0F);
     CHECK(uniforms.frame[3] == doctest::Approx(std::exp2(-0.2F)));
     CHECK(uniforms.options[2] == 0);
-    // 2 turns sharpening off: the last pass copies.
     CHECK(detail::fsr2_uniforms({.render_width = 64,
                                  .render_height = 32,
                                  .display_width = 128,
@@ -100,7 +91,6 @@ TEST_CASE("FSR 2's uniforms follow AMD's dispatch from the settings") {
                                  .projection = projection,
                                  .sharpness = 2.0F})
               .options[2] == 1);
-    // An orthogonal camera's depth is linear.
     const detail::Fsr2Uniforms ortho =
         detail::fsr2_uniforms({.render_width = 8,
                                .render_height = 8,
@@ -130,10 +120,8 @@ TEST_CASE("the clustered renderer's FSR 2 rebuilds a still square's edges at the
           "its frames") {
     for (auto& device : forward_devices()) {
         CAPTURE(render::backend_name(device->backend()));
-        // Drawn at the full size without it, and with TAA, which smooths the edges.
         const Image plain = draw_square(*device, {.fsr2 = std::nullopt, .frames = 32});
         const Image taa = draw_square(*device, {.fsr2 = std::nullopt, .taa = true, .frames = 32});
-        // A first frame is the render size's pixels made larger, then each frame fills in more.
         const Image first = draw_square(*device, {});
         const Image upscaled = draw_square(*device, {.frames = 32});
         CHECK(red(upscaled, 16, 16) > 250);
@@ -141,7 +129,6 @@ TEST_CASE("the clustered renderer's FSR 2 rebuilds a still square's edges at the
         CHECK(blended(upscaled) > 20);
         CHECK(differing(upscaled, taa, 40) < differing(first, taa, 40));
         CHECK(differing(upscaled, taa, 60) < 300);
-        // TAA has no say with FSR 2, and Compatibility has neither.
         CHECK(difference(draw_square(*device, {.taa = true, .frames = 6}),
                          draw_square(*device, {.frames = 6})) == 0);
         const auto compatibility = render::RenderMethod::Compatibility;
@@ -149,7 +136,6 @@ TEST_CASE("the clustered renderer's FSR 2 rebuilds a still square's edges at the
                   draw_square(*device, {.method = compatibility, .frames = 3}),
                   draw_square(*device,
                               {.fsr2 = std::nullopt, .method = compatibility, .frames = 3})) == 0);
-        // A scale of 1 draws as without it.
         CHECK(difference(
                   draw_square(*device, {.fsr2 = render::Fsr2Scaling{.scale = 1.0F}, .frames = 3}),
                   draw_square(*device, {.fsr2 = std::nullopt, .frames = 3})) == 0);
@@ -160,13 +146,11 @@ TEST_CASE("the clustered renderer's FSR 2 follows moving meshes and a moving cam
           "motion vectors") {
     for (auto& device : forward_devices()) {
         CAPTURE(render::backend_name(device->backend()));
-        // Moved by its transform, the square ends where the still one is and looks as it does.
         const Image still = draw_square(*device, {.frames = 32});
         const Image moved = draw_square(*device, {.frames = 32, .step = 0.07F});
         CHECK(red(moved, 16, 16) > 250);
         CHECK(blended(moved) > 20);
         CHECK(differing(moved, still, 60) < 200);
-        // Seen by a moving camera, it ends as TAA at the full size draws it.
         const Image panned = draw_square(*device, {.frames = 32, .turn = 0.05F});
         const Image taa_panned =
             draw_square(*device, {.fsr2 = std::nullopt, .taa = true, .frames = 32, .turn = 0.05F});
@@ -178,8 +162,6 @@ TEST_CASE("the clustered renderer's FSR 2 follows moving meshes and a moving cam
 }
 
 TEST_CASE("FSR 2 works out the sky's motion vectors from the depth") {
-    // The motion vector is checked against where a point is now and was in the frame
-    // before through a camera that turned and moved, as the prepass's motion vectors are.
     const std::array<float, 16> projection = render::perspective(60.0F, 2.0F, 0.1F, 100.0F);
     const std::array<float, 16> before = render::look_at({0, 0, 0}, {0, 0, -1}, {0, 1, 0});
     const std::array<float, 16> now = render::look_at({0.5F, 0.2F, 0}, {0.3F, 0.2F, -1}, {0, 1, 0});
@@ -212,7 +194,6 @@ TEST_CASE("FSR 2 works out the sky's motion vectors from the depth") {
                                                                  .projection = projection,
                                                                  .view_projection = view_projection,
                                                                  .previous = previous});
-    // A near point, a far one and one on the far plane, where the sky is.
     for (const std::array<float, 4>& point :
          {std::array<float, 4>{0.2F, 0.1F, -2.0F, 1.0F}, std::array<float, 4>{-3, 2, -40, 1},
           std::array<float, 4>{0.6F, 0.2F, -99.9F, 1.0F}}) {
@@ -225,7 +206,6 @@ TEST_CASE("FSR 2 works out the sky's motion vectors from the depth") {
         CHECK(derived[0] == doctest::Approx(expected[0]).epsilon(1e-3));
         CHECK(derived[1] == doctest::Approx(expected[1]).epsilon(1e-3));
     }
-    // A camera that didn't move gives no motion.
     const detail::Fsr2Uniforms still = detail::fsr2_uniforms({.render_width = 64,
                                                               .render_height = 32,
                                                               .display_width = 128,
@@ -238,16 +218,12 @@ TEST_CASE("FSR 2 works out the sky's motion vectors from the depth") {
     CHECK(std::abs(none[0]) < 1e-6F);
     CHECK(std::abs(none[1]) < 1e-6F);
 
-    // A camera turning over a striped sky ends as one that stood still: the frames before are
-    // moved with the sky, so its stripes stay sharp.
     for (auto& device : forward_devices()) {
         CAPTURE(render::backend_name(device->backend()));
         const Image still_sky =
             draw_square(*device, {.frames = 16, .perspective = true, .sky = true});
         const Image turned =
             draw_square(*device, {.frames = 16, .perspective = true, .yaw = 0.03F, .sky = true});
-        // Some 1400 channels differ when the sky's motion vectors are left at 0, and the right
-        // edge, which the frames before never saw, differs here too.
         CHECK(differing(turned, still_sky, 40) < 400);
     }
 }
@@ -275,7 +251,6 @@ TEST_CASE("GPUs draw FSR 2 as the software device does") {
         CAPTURE(i);
         const Image expected = draw_square(*software, squares[i]);
         const Image drawn = draw_square(*gpu, squares[i]);
-        // Floats round differently on each GPU, which moves an edge's coverage now and then.
         CHECK(differing(drawn, expected, 3) <= drawn.pixels.size() / 50);
         CHECK(difference(drawn, expected) <= 24);
     }

@@ -1,11 +1,3 @@
-// Text in every language: main.scene.json is a title menu in Arabic, laid out right to left by the
-// menu's layout_direction, with a Hebrew greeting and an exit sign in Japanese and in Chinese.
-// fonts/ui.font.json is Roboto with fallback fonts for the characters Roboto lacks, and the
-// project's theme makes it every control's font.
-//
-// This program writes the fonts, checks the menu with ui.layout, prints which font drew each label,
-// measures text with text.measure, lays the menu out left to right for comparison, then draws it
-// into a texture.
 
 #include "slash/canvas/canvas.hpp"
 #include "slash/command/builtin.hpp"
@@ -37,7 +29,6 @@ namespace text = slash::text;
 namespace ui = slash::ui;
 namespace world = slash::world;
 
-// Stops with the error if a call fails, so the output never hides one.
 void check(const slash::Result<void>& result) {
     if (!result) {
         std::fprintf(stderr, "%s\n", result.error().message.c_str());
@@ -51,10 +42,6 @@ void write_font(const std::string& path, std::span<const std::uint8_t> bytes) {
     std::printf("wrote %s\n", path.c_str());
 }
 
-// Games ship real fonts (Noto Sans Arabic, Noto Sans Hebrew, Noto Sans JP and so on). So that it
-// has no binary file, this example writes Roboto, the engine's built-in font, and placeholder
-// fonts whose glyphs are boxes for the rest: every Arabic and Hebrew letter, and 出口 ("exit")
-// twice, standing in for a Japanese and a Chinese font.
 void write_fonts() {
     std::u32string arabic;
     for (char32_t c = U'ء'; c <= U'ي'; ++c) {
@@ -71,7 +58,6 @@ void write_fonts() {
     write_font("fonts/chinese.ttf", text::box_font(U"出口", "Chinese Boxes"));
 }
 
-// Prints the call as an agent would make it, then the reply.
 void call(command::Session& session, std::string_view name, std::string_view params) {
     const json::Value value = json::parse(params).value();
     std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -81,7 +67,6 @@ void call(command::Session& session, std::string_view name, std::string_view par
                   .c_str());
 }
 
-// The fonts that drew a label's glyphs, left to right, from C++: each glyph names its font face.
 void print_fonts(world::World& w, const ui::Layout& layout, std::string_view id) {
     const text::Fonts& fonts = *ui::fonts(w);
     const ui::LabelText* label = layout.label(w.find(id));
@@ -97,7 +82,7 @@ void print_fonts(world::World& w, const ui::Layout& layout, std::string_view id)
     std::printf("%.*s: %s\n", static_cast<int>(id.size()), id.data(), used.c_str());
 }
 
-} // namespace
+}
 
 int main() {
     world::ComponentRegistry components;
@@ -113,38 +98,24 @@ int main() {
     write_fonts();
     call(session, "scene.open", R"({"path": "main.scene.json"})");
 
-    // The menu is mirrored: its column hugs the right edge, the title starts at the right, Start
-    // is right of Quit, and the bar fills from the right. Lines that go right to left say rtl;
-    // the Hebrew greeting goes right to left too, but its control is laid out left to right, so
-    // it stays on the left.
     call(session, "ui.layout", "{}");
 
-    // Each character comes from the first font in fonts/ui.font.json that has it: Arabic from
-    // arabic.ttf, the version's digits and Latin letters from Roboto. A language picks between
-    // fonts that both have a character: the Japanese sign takes japanese.ttf, the Chinese one
-    // chinese.ttf.
     const ui::Layout layout = ui::layout(w, *ui::fonts(w), ui::settings(w).viewport);
     for (const std::string_view id : {"title", "version", "greeting", "sign", "sign_chinese"}) {
         print_fonts(w, layout, id);
     }
 
-    // text.measure takes a direction and a language too. Roboto alone has no Arabic, so the last
-    // call counts the letters as missing: project.json turns off fonts installed on the machine,
-    // which would otherwise draw them (counted in system_glyphs), so this output is the same
-    // everywhere.
     call(session, "text.measure",
          R"json({"text": "الإصدار 1.2 (beta)", "font": "fonts/ui.font.json"})json");
     call(session, "text.measure",
          R"({"text": "Score: 120", "direction": "rtl", "font": "fonts/ui.font.json"})");
     call(session, "text.measure", R"({"text": "مرحبا", "font": "fonts/roboto.ttf"})");
 
-    // Laid out left to right, the same menu starts at the left.
     call(session, "component.set",
          R"({"id": "menu", "components": {"Widget": {"layout_direction": "ltr"}}})");
     call(session, "ui.layout", R"({"ids": ["menu", "title", "start", "quit"]})");
     call(session, "undo", "{}");
 
-    // Draw into a 400x240 texture: the boxes draw where each letter would.
     const auto device =
         render::create_device_or_null({.window = nullptr, .driver = "auto", .debug = false});
     canvas::CanvasRenderer renderer(*device, session.assets());

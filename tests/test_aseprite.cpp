@@ -1,6 +1,3 @@
-// Aseprite files (slash/canvas/aseprite.hpp): files written here by the format's specification,
-// read as layers, frames, tags and slices, drawn as sheets and slices, played as animations by
-// Flipbook2D, reloaded when they change, and described by aseprite.info.
 
 #include "slash/asset/assets.hpp"
 #include "slash/canvas/aseprite.hpp"
@@ -39,7 +36,6 @@ namespace {
 
 using Rgba = std::array<std::uint8_t, 4>;
 
-// Little-endian bytes, as Aseprite writes them.
 struct Bytes {
     std::string out;
     template <typename T>
@@ -68,7 +64,6 @@ struct Bytes {
     }
 };
 
-// A zlib stream of the bytes in stored (uncompressed) blocks.
 std::string zlib_stored(std::string_view data) {
     Bytes z;
     z.byte(0x78);
@@ -107,14 +102,13 @@ Chunk layer_chunk(std::string_view name, bool visible, int level, bool group = f
     b.word(group ? 1 : 0);
     b.word(level);
     b.zeros(4);
-    b.word(0); // normal
+    b.word(0);
     b.byte(opacity);
     b.zeros(3);
     b.string(name);
     return {0x2004, b.out};
 }
 
-// A cel of one color, w x h at x, y: raw, or compressed.
 Chunk cel_chunk(int layer, int x, int y, int w, int h, Rgba color, bool compressed = false,
                 int opacity = 255) {
     std::string pixels;
@@ -174,7 +168,7 @@ Chunk tags_chunk(const std::vector<Tag>& tags) {
 Chunk slice_chunk(std::string_view name, int x, int y, int w, int h) {
     Bytes b;
     b.dword(1);
-    b.dword(1 | 2); // nine-patch and pivot
+    b.dword(1 | 2);
     b.dword(0);
     b.string(name);
     b.dword(0);
@@ -236,7 +230,7 @@ std::string ase_file(int width, int height, int depth, const std::vector<Frame>&
     head.word(width);
     head.word(height);
     head.word(depth);
-    head.dword(1); // layer opacity is valid
+    head.dword(1);
     head.word(100);
     head.zeros(8);
     head.byte(transparent);
@@ -254,10 +248,6 @@ constexpr Rgba kGreen{0, 255, 0, 255};
 constexpr Rgba kBlue{0, 0, 255, 255};
 constexpr Rgba kClear{0, 0, 0, 0};
 
-// A 4x4 hero of three frames (100, 100 and 200 ms): a "Body" layer, a hidden "Hat" and an "FX"
-// group holding "Glow". Frame 0's body is red, frame 1's green (compressed), frame 2 links frame
-// 0's; Glow puts a half-transparent blue pixel at (3, 3) in frame 0. Tags "walk" (0 to 1) and
-// "bounce" (0 to 2, ping-pong, played twice); a slice "Sword" at (1, 1), 2x2.
 std::string hero(Rgba body0 = kRed) {
     Frame first;
     first.chunks = {layer_chunk("Body", true, 0),
@@ -282,7 +272,6 @@ Rgba pixel(const render::Image& image, std::uint32_t x, std::uint32_t y) {
     return {image.pixels[at], image.pixels[at + 1], image.pixels[at + 2], image.pixels[at + 3]};
 }
 
-// Files in memory; writing one again gives it a new stamp.
 struct MemoryFiles {
     std::map<std::string, std::string, std::less<>> files;
     std::map<std::string, std::int64_t, std::less<>> edits;
@@ -313,7 +302,7 @@ struct MemoryFiles {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("An Aseprite file's layers, frames, tags and slices are read") {
     auto file = canvas::parse_aseprite(hero());
@@ -336,8 +325,6 @@ TEST_CASE("An Aseprite file's layers, frames, tags and slices are read") {
     CHECK(ase.slices[0].keys[0].has_center);
     CHECK(ase.slices[0].keys[0].pivot_x == 1);
 
-    // Visible layers drawn over each other: the hidden hat leaves no blue on the top row, and
-    // the half-transparent glow mixes into the red.
     auto layers = canvas::aseprite_layers(ase, "");
     const render::Image first = canvas::aseprite_frame(ase, 0, layers.value());
     CHECK(pixel(first, 0, 0) == kRed);
@@ -345,7 +332,6 @@ TEST_CASE("An Aseprite file's layers, frames, tags and slices are read") {
     CHECK(glowing[0] > 100);
     CHECK(glowing[2] > 100);
     CHECK(glowing[3] == 255);
-    // The compressed cel, and the linked one.
     CHECK(pixel(canvas::aseprite_frame(ase, 1, layers.value()), 0, 0) == kGreen);
     CHECK(pixel(canvas::aseprite_frame(ase, 2, layers.value()), 0, 0) == kRed);
 
@@ -355,7 +341,6 @@ TEST_CASE("An Aseprite file's layers, frames, tags and slices are read") {
 
 TEST_CASE("An Aseprite file is a sheet, a layer's sheet, a slice and animations") {
     const canvas::AsepriteFile ase = canvas::parse_aseprite(hero()).value();
-    // Three frames make a 2x2 sheet.
     auto sheet = canvas::aseprite_texture(ase, "");
     REQUIRE(sheet.ok());
     CHECK(sheet.value().width == 8);
@@ -363,9 +348,8 @@ TEST_CASE("An Aseprite file is a sheet, a layer's sheet, a slice and animations"
     CHECK(pixel(sheet.value(), 0, 0) == kRed);
     CHECK(pixel(sheet.value(), 4, 0) == kGreen);
     CHECK(pixel(sheet.value(), 0, 4) == kRed);
-    CHECK(pixel(sheet.value(), 4, 4) == kClear); // no fourth frame
+    CHECK(pixel(sheet.value(), 4, 4) == kClear);
 
-    // One layer: the hidden hat, asked for by name; a group's layers.
     auto hat = canvas::aseprite_texture(ase, "Hat");
     REQUIRE(hat.ok());
     CHECK(pixel(hat.value(), 0, 0) == kBlue);
@@ -385,7 +369,6 @@ TEST_CASE("An Aseprite file is a sheet, a layer's sheet, a slice and animations"
     CHECK(pixel(sword.value(), 0, 0) == kRed);
     CHECK_FALSE(canvas::aseprite_texture(ase, "slice/Shield").ok());
 
-    // Animations: each tag, and "default" with every frame, at the common duration's rate.
     auto frames = canvas::aseprite_animations(ase, "", "hero.aseprite");
     REQUIRE(frames.ok());
     const auto& animations = frames.value().animations;
@@ -399,7 +382,6 @@ TEST_CASE("An Aseprite file is a sheet, a layer's sheet, a slice and animations"
     CHECK(all.frames[2].vframes == 2);
     CHECK(all.frames[2].frame == 2);
     CHECK(animations.at("walk").loop);
-    // Ping-pong 0 1 2 1, twice, then stop.
     const canvas::Animation& bounce = animations.at("bounce");
     CHECK_FALSE(bounce.loop);
     std::vector<int> order;
@@ -422,8 +404,8 @@ TEST_CASE("An indexed Aseprite file uses its palette, with its transparent color
     cel.zeros(5);
     cel.word(2);
     cel.word(1);
-    cel.byte(1); // red
-    cel.byte(0); // the transparent index
+    cel.byte(1);
+    cel.byte(0);
     frame.chunks = {layer_chunk("Ink", true, 0), {0x2005, cel.out}, palette_chunk({kBlue, kRed})};
     auto file = canvas::parse_aseprite(ase_file(2, 1, 8, {frame}, 0));
     REQUIRE_MESSAGE(file.ok(), (file.ok() ? std::string() : file.error().message));
@@ -442,7 +424,6 @@ TEST_CASE("Flipbook2D plays an Aseprite file's tags with each frame's duration, 
     world::World world(components);
     canvas::install(world, assets);
 
-    // The same file as a texture and as animations.
     auto texture = assets.load<render::Image>("hero.aseprite::Body");
     REQUIRE_MESSAGE(texture.ok(), (texture.ok() ? std::string() : texture.error().message));
     CHECK(texture.value()->width == 8);
@@ -451,7 +432,6 @@ TEST_CASE("Flipbook2D plays an Aseprite file's tags with each frame's duration, 
     const entt::entity hero_entity = world.create("hero").value();
     auto& flipbook = world.ecs().emplace<world::Flipbook2D>(hero_entity);
     flipbook.sprite_frames = "hero.aseprite";
-    // At 10 frames a second, ticks of 0.1 s: frames 0 and 1 a tick each, frame 2 two ticks.
     std::vector<int> shown;
     for (int i = 0; i < 6; ++i) {
         world.step(0.1);
@@ -461,7 +441,6 @@ TEST_CASE("Flipbook2D plays an Aseprite file's tags with each frame's duration, 
     CHECK(world.ecs().get<world::Sprite2D>(hero_entity).texture == "hero.aseprite");
     CHECK(world.ecs().get<world::Sprite2D>(hero_entity).columns == 2);
 
-    // A save in Aseprite reloads the sheet.
     files.write("hero.aseprite", hero(kBlue));
     assets.poll();
     CHECK(pixel(*texture.value(), 0, 0) == kBlue);

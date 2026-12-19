@@ -39,9 +39,7 @@ Vec3 lerp(Vec3 a, Vec3 b, float t) {
     return a + ((b - a) * t);
 }
 
-// A quaternion from a rotation basis whose columns are x, y and z.
 Quat basis_quaternion(const world::Affine3D& m) {
-    // rows[r][c] is column c's component r.
     const std::array<std::array<float, 3>, 3> rows{
         {{static_cast<float>(m.x.x), static_cast<float>(m.y.x), static_cast<float>(m.z.x)},
          {static_cast<float>(m.x.y), static_cast<float>(m.y.y), static_cast<float>(m.z.y)},
@@ -90,12 +88,11 @@ Vec3 vec_of(const std::array<float, 4>& v) {
     return {v[0], v[1], v[2]};
 }
 
-// Where the clip source is kept, in the world's context.
 struct ClipSourceHolder {
     ClipSource source;
 };
 
-} // namespace
+}
 
 Quat normalized(const Quat& q) {
     const float length = std::sqrt(dot(q, q));
@@ -126,7 +123,7 @@ Quat slerp(const Quat& from, const Quat& to, float weight) {
     }
     float scale0 = 1.0F - weight;
     float scale1 = weight;
-    if (1.0F - cosom > 0.00001F) { // the epsilon for approximate comparisons
+    if (1.0F - cosom > 0.00001F) {
         const float sinom = std::sqrt(std::max(0.0F, 1.0F - (cosom * cosom)));
         const float omega = atan2(sinom, cosom);
         scale0 = cos_sin((1.0F - weight) * omega).y / sinom;
@@ -137,7 +134,6 @@ Quat slerp(const Quat& from, const Quat& to, float weight) {
 }
 
 Vec3 xform_inv(const Quat& q, Vec3 v) {
-    // The vector turned by the inverse.
     const Vec3 u{-q.x, -q.y, -q.z};
     const Vec3 uv{(u.y * v.z) - (u.z * v.y), (u.z * v.x) - (u.x * v.z), (u.x * v.y) - (u.y * v.x)};
     const Vec3 uuv{(u.y * uv.z) - (u.z * uv.y), (u.z * uv.x) - (u.x * uv.z),
@@ -199,8 +195,6 @@ std::array<float, 4> sample_track(const NodeTrack& track, double time, double le
         }
         return track.values[before - 1];
     }
-    // The keys either side of the time, on the same clock: round the loop for a looping track
-    // before its first key or after its last.
     std::size_t a = before - 1;
     std::size_t b = before;
     double a_time = 0.0;
@@ -237,15 +231,11 @@ std::array<float, 4> sample_track(const NodeTrack& track, double time, double le
 
 namespace {
 
-// Blends a model animation's tracks: each position and scale moves its node's weight of
-// the way from rest to the track's value, and each rotation turns that much of the way.
 template <typename WeightOf>
 void blend_tracks(const Model& target, const Model& source, const ModelAnimation& animation,
                   double time, const WeightOf& weight_of, std::span<const int> map,
                   std::vector<NodePose>& pose) {
     const bool same = map.empty();
-    // A bone's position track is multiplied by its skeleton's motion scale, which
-    // retargeting sets; a model's tracks keep its own scale, so they change by the ratio here.
     float ratio = 1.0F;
     std::vector<bool> bones;
     if (!same) {
@@ -304,7 +294,7 @@ void blend_tracks(const Model& target, const Model& source, const ModelAnimation
     }
 }
 
-} // namespace
+}
 
 void blend_animation(const Model& target, const Model& source, const ModelAnimation& animation,
                      double time, float weight, std::span<const int> map,
@@ -320,7 +310,7 @@ void blend_animation(const Model& target, const Model& source, const ModelAnimat
     blend_tracks(
         target, source, animation, time,
         [weights](std::size_t node) -> std::optional<float> {
-            if (node >= weights.size() || std::abs(weights[node]) < 0.00001F) { // CMP_EPSILON
+            if (node >= weights.size() || std::abs(weights[node]) < 0.00001F) {
                 return std::nullopt;
             }
             return weights[node];
@@ -360,8 +350,6 @@ NodePose decompose(const world::Affine3D& transform) {
         Vec3{std::sqrt(dot(transform.x, transform.x)), std::sqrt(dot(transform.y, transform.y)),
              std::sqrt(dot(transform.z, transform.z))} *
         sign;
-    // Orthonormalized: Gram-Schmidt on the columns, x first; then turned into a
-    // proper rotation when it mirrors.
     world::Affine3D m = transform;
     m.x = normalized(m.x);
     m.y = normalized(m.y - (m.x * dot(m.x, m.y)));
@@ -544,4 +532,4 @@ std::vector<SkeletonProblem> check_skeleton(const world::Skeleton3D& skeleton, c
     return out;
 }
 
-} // namespace slash::scene3d
+}

@@ -1,11 +1,3 @@
-// Crash reports (slash/platform/crash.hpp): a game catches its own crashes and writes a report
-// (why, the stack, the last log lines, the game's version and the platform), and crash.analyze
-// groups reports and names the likely cause in the game's code.
-//
-// This program starts the game headless from this folder, which installs the handler with the
-// project's crash folder, and writes a report as a crash would. Then it analyzes, as an agent
-// does, that folder and the reports a player sent for player-game/, whose sources it reads to
-// name the function the crashes start in.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -35,8 +27,6 @@ std::string text_of(const json::Value& value) {
     return json::write(value, json::Style::Compact);
 }
 
-// Each group: its reason, count, versions and the cause in the game's code; with details, when it
-// last happened and its newest report's last log line.
 void print_groups(const json::Value& analysis, bool details) {
     std::printf("reports: %lld in %lld groups\n",
                 static_cast<long long>(analysis.find("reports")->as_int()),
@@ -61,10 +51,9 @@ void print_groups(const json::Value& analysis, bool details) {
     }
 }
 
-} // namespace
+}
 
 int main() {
-    // Each run starts from no reports.
     const std::string folder = platform::project_crash_folder(".");
     if (auto old = platform::list_files(folder); old) {
         for (const std::string& file : old.value()) {
@@ -80,7 +69,6 @@ int main() {
     std::printf("handler: %s, reports in .slash/crashes/ (headless)\n",
                 platform::crash_handler_installed() ? "installed" : "off");
 
-    // A crash writes its report as it dies; write_crash_report writes one now, the same way.
     slash::log::info("loading level", {{"level", 3}});
     auto written = platform::write_crash_report("example");
     if (!written) {
@@ -107,7 +95,6 @@ int main() {
     slash::command::Session session(components, commands, {.project_root = "."});
     print_groups(session.call("crash.analyze", parse("{}")).value, false);
 
-    // A player's reports, copied into the project they came from.
     std::printf("crash.analyze of a player's reports for player-game/:\n");
     slash::command::Session player(components, commands, {.project_root = "player-game"});
     print_groups(player.call("crash.analyze", parse(R"({"folder": "crashes"})")).value, true);

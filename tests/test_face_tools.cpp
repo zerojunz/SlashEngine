@@ -1,5 +1,3 @@
-// The face tool's commands: face.check against the storyboard's face_rules and the cast,
-// face.generate from a brief and face.portrait's 3D and 2D portraits.
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
 #include "slash/command/session.hpp"
@@ -93,10 +91,8 @@ constexpr std::string_view kToon = R"({"format": 1, "name": "Toon", "style": "to
     "marks": [{"kind": "tattoo", "at": "cheekbone_left"}, {"kind": "scar", "at": "eye_left"}]})";
 constexpr std::string_view kPreset = R"({"format": 1, "name": "Preset",
     "controls": {"brow.ridge": 0.7, "cheeks.hollow": 0.6}})";
-// A character made from the preset: the preset is left out of the cast.
 constexpr std::string_view kHero = R"({"format": 1, "name": "Hero",
     "face": {"from": "faces/preset.face.json", "eyes": [0.2, 0.4, 0.7]}})";
-// A generated character's face, which character.check tells apart, not face.check.
 constexpr std::string_view kExtra = R"({"format": 1, "name": "Extra",
     "face": {"nose": 1.1}})";
 constexpr std::string_view kRules = R"({"format": 1, "entries": {
@@ -124,7 +120,7 @@ const json::Value* pair_of(const json::Array& pairs, std::string_view a, std::st
     return nullptr;
 }
 
-} // namespace
+}
 
 TEST_CASE("face tools: face.check measures the cast against each other and the face rules") {
     Project project("face_check_project", {{"faces/base.face.json", kBase},
@@ -137,18 +133,15 @@ TEST_CASE("face tools: face.check measures the cast against each other and the f
                                            {"characters/extra.character.json", kExtra},
                                            {"storyboard/design.json", kRules}});
     json::Value checked = project.ok("face.check", R"({"measures": true})");
-    // base, copy, wide, beak, toon and the hero; the preset and the extra aren't measured.
     CHECK(checked["faces"].as_int() == 6);
     const json::Array& errors = checked["errors"].as_array();
     const json::Array& pairs = checked["pairs"].as_array();
     CHECK(pairs.size() == 15);
-    // The same sculpt is no distance apart, front or side.
     const json::Value* same = pair_of(pairs, "faces/base.face.json", "faces/copy.face.json");
     REQUIRE(same != nullptr);
     CHECK(same->find("shape")->as_double() == 0.0);
     CHECK(same->find("profile")->as_double() == 0.0);
     CHECK(has(errors, "faces/base.face.json", "", "face is too like faces/copy.face.json"));
-    // A wider face differs from the front but hardly from the side; a beak shows in both.
     const json::Value* wide = pair_of(pairs, "faces/base.face.json", "faces/wide.face.json");
     const json::Value* beak = pair_of(pairs, "faces/base.face.json", "faces/beak.face.json");
     REQUIRE(wide != nullptr);
@@ -158,25 +151,20 @@ TEST_CASE("face tools: face.check measures the cast against each other and the f
     CHECK(beak->find("profile")->as_double() > 2.0);
     CHECK(has(errors, "faces/base.face.json", "", "profile is too like faces/wide.face.json"));
     CHECK(wide->find("profile")->as_double() < beak->find("profile")->as_double());
-    // The toon breaks the rules: its style, a tattoo, two marks and its chin.
     CHECK(has(errors, "faces/toon.face.json", "/style", "face_rules/cast asks realistic"));
     CHECK(has(errors, "faces/toon.face.json", "/marks/0/kind", "\"tattoo\" marks"));
     CHECK(has(errors, "faces/toon.face.json", "/marks", "2 marks"));
     CHECK(has(errors, "faces/toon.face.json", "/controls/chin.length", "-0.5 to 0.5"));
-    // A misspelled control in the rules is named, with the one meant.
     CHECK(has(errors, "storyboard/design.json", "/entries/face_rules/cast/controls/nose.lenght",
               "did you mean \"nose.length\""));
-    // The hero's face is its preset's; it is checked as a character's face.
     CHECK(pair_of(pairs, "characters/hero.character.json", "faces/base.face.json") != nullptr);
     CHECK(pair_of(pairs, "faces/preset.face.json", "faces/base.face.json") == nullptr);
 
-    // Checking one face reports only its own problems.
     json::Value one = project.ok("face.check", R"({"paths": ["faces/toon.face.json"]})");
     for (const json::Value& error : one["errors"].as_array()) {
         CHECK(error.find("file")->as_string() == "faces/toon.face.json");
     }
     CHECK(project.call("face.check", R"({"paths": ["faces/toon.json"]})").ok == false);
-    // test.run fails on them too.
     json::Value run = project.ok("test.run", "{}");
     CHECK(json::write(run).find("face is too like") != std::string::npos);
 }
@@ -198,7 +186,6 @@ TEST_CASE("face tools: face.generate drafts a face from a brief, unlike the othe
         CHECK_MESSAGE(understood.find(word) != std::string::npos, word);
     }
     CHECK(made.find("ignored") == nullptr);
-    // Freckles aren't among the marks the rules allow.
     CHECK(made["marks_left_out"].as_int() == 1);
     CHECK(made["nearest"]["path"].as_string() == "faces/base.face.json");
     CHECK(made["nearest"]["shape"].as_double() >= 0.6);
@@ -212,10 +199,8 @@ TEST_CASE("face tools: face.generate drafts a face from a brief, unlike the othe
     CHECK(face["beard"].as_string() == "short");
     REQUIRE(face["marks"].as_array().size() == 1);
     CHECK(face["marks"].as_array()[0]["kind"].as_string() == "scar");
-    // It keeps the rules: face.check passes on it.
     json::Value checked = project.ok("face.check", R"({"paths": ["faces/old_brann.face.json"]})");
     CHECK(checked["errors"].as_array().empty());
-    // The same name, brief and seed make the same file; undo takes it away.
     project.ok("undo");
     CHECK_FALSE(slash::platform::exists(project.root + "/faces/old_brann.face.json"));
     project.ok(
@@ -225,7 +210,6 @@ TEST_CASE("face tools: face.generate drafts a face from a brief, unlike the othe
     REQUIRE(again.ok());
     CHECK(again.value() == text.value());
 
-    // Words it doesn't know come back; styles come from the brief; controls are kept.
     json::Value toon =
         project.ok("face.generate",
                    R"({"name": "Pip", "brief": "a cheerful cartoon kid with big eyes and wings",
@@ -252,7 +236,6 @@ TEST_CASE("face tools: face.portrait draws a face in 3D and as its 2D cut-out") 
         REQUIRE(image.ok());
         return std::move(image).value();
     };
-    // How many pixels aren't the background.
     const auto drawn = [](const slash::render::Image& image) {
         std::size_t count = 0;
         for (std::size_t i = 0; i + 3 < image.pixels.size(); i += 4) {
@@ -272,10 +255,8 @@ TEST_CASE("face tools: face.portrait draws a face in 3D and as its 2D cut-out") 
     CHECK(made["height"].as_int() == 80);
     const slash::render::Image three_quarter = pixels("portraits/beak_face_json.png");
     CHECK(three_quarter.width == 64);
-    // The head fills much of the frame, and the corners are the background.
     CHECK(drawn(three_quarter) > 64 * 80 / 4);
     CHECK(drawn(three_quarter) < 64 * 80 * 9 / 10);
-    // A smile and the front view change it; the cut-out draws the side-on head in 2D.
     project.ok("face.portrait", R"({"face": "characters/hero.character.json", "out": "a.png",
         "view": "front", "size": [64, 64]})");
     project.ok("face.portrait", R"({"face": "characters/hero.character.json", "out": "b.png",

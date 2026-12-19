@@ -41,8 +41,6 @@ SLASH_COMPONENT(Coin, value)
 
 constexpr std::string_view kCoinPrefab = "prefabs/coin.prefab.json";
 
-// Runs right while move_right is held, emits "jumped" when jump is pressed, and picks up coins
-// it passes; a coin from the prefab is replaced by another 48 pixels on.
 void run(world::World& w, double seconds) {
     std::vector<std::pair<std::string, entt::entity>> collected;
     for (const entt::entity runner : w.ecs().view<world::Transform2D, Runner>()) {
@@ -82,7 +80,7 @@ void module(world::GameModule& game) {
     game.add_system("run", run);
 }
 
-} // namespace playtest_game
+}
 
 namespace {
 
@@ -97,7 +95,6 @@ void write(const fs::path& path, std::string_view text) {
     REQUIRE(slash::platform::write_file(path.string(), text).ok());
 }
 
-// A project with the two actions the bot presses and the coin prefab.
 fs::path write_project(std::string_view name) {
     const fs::path root = fs::absolute(name);
     fs::remove_all(root);
@@ -138,7 +135,6 @@ struct Game {
     }
 };
 
-// A runner at x = 0 and coins where it passes, made by commands and never saved.
 void build_level(const Game& game) {
     game.call("batch", R"({"commands": [
         {"command": "entity.create", "params": {"id": "runner",
@@ -149,13 +145,12 @@ void build_level(const Game& game) {
             "components": {"Transform2D": {"position": [148, 0]}, "Coin": {}}}}]})");
 }
 
-} // namespace
+}
 
 TEST_CASE("playtest.run sweeps values over runs of the open world and sums them up") {
     const Game game(write_project("playtest_sweep"));
     build_level(game);
 
-    // Ticks of 1/64 s move the runner 2 or 4 pixels each, so it reaches x = 300 exactly.
     CHECK(game.call("playtest.run", R"({"vary": {"runner/Runner/speed": [128, 256]},
         "bot": [{"action": "move_right"}], "tick_seconds": 0.015625,
         "end": {"far": {"with": ["Runner"],
@@ -176,14 +171,11 @@ TEST_CASE("playtest.run sweeps values over runs of the open world and sums them 
                      "runner/Runner/coins": {"min": 2, "mean": 2, "max": 2},
                      "coin_a/Coin/value": {"missing": 1}}}]})"));
 
-    // The runs had their own worlds: the session's hasn't moved.
     CHECK(game.session->world().tick() == 0);
     CHECK(game.call("entity.get", R"({"id": "runner", "components": ["Transform2D"],
         "omit_defaults": true})") ==
           parse(R"({"components": {"Transform2D": {}}, "id": "runner"})"));
 
-    // With no bot nothing moves, and runs with no end condition met are timeouts. "*" sets every
-    // entity with the component, and count names the events to count.
     CHECK(game.call("playtest.run", R"({"vary": {"*/Coin/value": [3]}, "ticks": 10,
         "end": {"never": {"with": ["Runner"], "until": "none"}}, "count": ["jumped"],
         "measure": ["coin_a/Coin/value", "runner/Runner/coins"]})") ==
@@ -198,8 +190,6 @@ TEST_CASE("playtest.run's bot presses on a schedule, while entities match, and a
     const Game game(write_project("playtest_bot"));
     build_level(game);
 
-    // Every 30 ticks from 10 until 100, for 5 ticks each: 3 presses. While the runner is between
-    // x = 100 and 140: held from when it gets there, so one press.
     CHECK(game.call("playtest.run", R"({"ticks": 120, "tick_seconds": 0.015625, "bot": [
         {"action": "jump", "every": 30, "from": 10, "to": 100, "for": 5}]})") ==
           parse(R"({"runs": 1, "results": [{"ticks": {"min": 120, "mean": 120, "max": 120},
@@ -211,7 +201,6 @@ TEST_CASE("playtest.run's bot presses on a schedule, while entities match, and a
           parse(R"({"runs": 1, "results": [{"ticks": {"min": 120, "mean": 120, "max": 120},
               "events": {"jumped": 1}}]})"));
 
-    // Chance presses differ from run to run, the same on every call, and with another seed.
     const std::string random = R"({"runs": 8, "ticks": 200, "count": ["jumped"],
         "bot": [{"action": "jump", "chance": 0.05}]})";
     const json::Value first = game.call("playtest.run", random);
@@ -233,7 +222,6 @@ TEST_CASE("playtest.run sets a prefab's value on its instances, made before and 
     const Game game(project);
     game.call("scene.open", R"({"path": "level.scene.json"})");
 
-    // The coin in the scene and the one that replaces it while the run plays both have the value.
     const std::string params = R"({"vary": {"prefabs/coin.prefab.json/Coin/value": [1, 5]},
         "bot": [{"action": "move_right"}], "ticks": 60, "tick_seconds": 0.015625,
         "count": ["coin_collected"], "measure": ["runner/Runner/coins"]})";
@@ -245,13 +233,11 @@ TEST_CASE("playtest.run sets a prefab's value on its instances, made before and 
          "ticks": {"min": 60, "mean": 60, "max": 60}, "events": {"coin_collected": 2},
          "measure": {"runner/Runner/coins": {"min": 10, "mean": 10, "max": 10}}}]})");
     CHECK(game.call("playtest.run", params) == expected);
-    // The same from the scene file.
     json::Value from_file = parse(params);
     from_file["scene"] = "level.scene.json";
     command::Reply reply = game.session->call("playtest.run", from_file);
     REQUIRE_MESSAGE(reply.ok, reply.message);
     CHECK(reply.value == expected);
-    // The prefab file is as it was.
     CHECK(slash::platform::read_file((project / playtest_game::kCoinPrefab).string()).value() ==
           R"({"components": {"Coin": {}, "Transform2D": {}}, "format": 1})");
 }

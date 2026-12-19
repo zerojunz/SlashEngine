@@ -4,7 +4,6 @@
 
 namespace slash::text {
 
-// One UTF-8 character's length from its first byte; a stray continuation byte counts as one.
 inline std::size_t utf8_length(unsigned char first) {
     if (first >= 0xF0U) {
         return 4;
@@ -18,4 +17,4 @@ inline std::size_t utf8_length(unsigned char first) {
     return 1;
 }
 
-} // namespace slash::text
+}

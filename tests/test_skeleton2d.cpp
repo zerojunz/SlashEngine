@@ -35,8 +35,6 @@ json::Value parse(std::string_view text) {
     return std::move(value).value();
 }
 
-// An arm: a skeleton at (100, 100) with an upper bone and a lower bone 50 pixels along it, and
-// a strip of skin 100 pixels long and 20 wide over both, beside the bones under the skeleton.
 struct Arm {
     world::ComponentRegistry components;
     world::World world{components};
@@ -78,7 +76,6 @@ struct Arm {
         const world::Polygon2D& polygon = world.ecs().get<const world::Polygon2D>(skin);
         return world::skin_2d(world, world::Tree2D(world), skin, polygon.polygon);
     }
-    // The skinned points, or none and a problem saying it isn't skinned.
     [[nodiscard]] world::Skin2D bent() const {
         return skinned().value_or(
             world::Skin2D{.points = {}, .path = {}, .problem = "not skinned"});
@@ -91,51 +88,44 @@ void check_near(Vec2 got, Vec2 expected) {
     CHECK(std::abs(static_cast<double>(got.y - expected.y)) < 1e-3);
 }
 
-} // namespace
+}
 
 TEST_CASE("a skinned Polygon2D's points move as its bones move from rest") {
     Arm arm;
-    // Not skinned: no skeleton, then no weights.
     CHECK_FALSE(arm.skinned().has_value());
     arm.weigh({});
     CHECK_FALSE(arm.skinned().has_value());
 
-    // The first three points follow the lower bone, the last three the upper.
     arm.weigh({{.bone = arm.lower, .weights = {0, 0.5F, 1, 1, 0.5F}},
                {.bone = arm.upper, .weights = {1, 0.5F, 0, 0, 0.5F, 1}}});
     world::Skin2D skin = arm.bent();
     CHECK(skin.problem.empty());
     REQUIRE(skin.points.size() == 6);
-    // At rest nothing moves.
     check_near(skin.points[2], {100, -10});
     check_near(skin.points[5], {0, 10});
 
-    // The lower bone turns a quarter clockwise about the elbow at (50, 0).
     arm.world.ecs().get<world::Transform2D>(arm.lower).rotation = kQuarterTurn;
     skin = arm.bent();
     REQUIRE(skin.points.size() == 6);
     check_near(skin.points[0], {0, -10});
-    check_near(skin.points[1], {55, -5}); // halfway between (50, -10) and (60, 0)
+    check_near(skin.points[1], {55, -5});
     check_near(skin.points[2], {60, 50});
     check_near(skin.points[3], {40, 50});
     check_near(skin.points[4], {45, 5});
     check_near(skin.points[5], {0, 10});
 
-    // Moving the skeleton, which carries the skin with it, moves nothing more.
     arm.world.ecs().get<world::Transform2D>(arm.skeleton).position = {-300, 40};
     arm.world.ecs().get<world::Transform2D>(arm.skeleton).rotation = 1.0F;
     skin = arm.bent();
     REQUIRE(skin.points.size() == 6);
     check_near(skin.points[2], {60, 50});
 
-    // The upper bone moves the whole arm, the lower bone with it.
     arm.world.ecs().get<world::Transform2D>(arm.upper).position = {0, 20};
     skin = arm.bent();
     REQUIRE(skin.points.size() == 6);
     check_near(skin.points[2], {60, 70});
     check_near(skin.points[5], {0, 30});
 
-    // Showing the rest leaves the points where they are.
     arm.world.ecs().get<world::Skeleton2D>(arm.skeleton).show_rest_only = true;
     CHECK_FALSE(arm.skinned().has_value());
 }
@@ -171,7 +161,6 @@ TEST_CASE("skeleton bones list parents first, and auto weights favor the nearest
     CHECK(bones[0].parent == entt::entity{entt::null});
     CHECK(bones[1].entity == arm.lower);
     CHECK(bones[1].parent == arm.upper);
-    // The upper bone (length 0) reaches to the lower; the lower is 50 long.
     check_near(bones[0].tip, {50, 0});
     check_near(bones[1].tip, {100, 0});
 
@@ -189,14 +178,12 @@ TEST_CASE("skeleton bones list parents first, and auto weights favor the nearest
     CHECK(weights[1].weights[2] > 0.99F);
     CHECK(weights[1].weights[3] > 0.99F);
 
-    // One bone a point: each point wholly to its nearest.
     const std::vector<world::BoneWeights2D> single =
         world::auto_weights_2d(arm.world, tree, arm.skeleton, arm.skin, 1);
     REQUIRE(single.size() == 2);
     CHECK(single[0].weights == std::vector<float>{1, 1, 0, 0, 1, 1});
     CHECK(single[1].weights == std::vector<float>{0, 0, 1, 1, 0, 0});
 
-    // Rest takes the pose.
     arm.world.ecs().get<world::Transform2D>(arm.lower).rotation = 0.25F;
     CHECK(world::set_rest_2d(arm.world, arm.skeleton) == 2);
     CHECK(arm.world.ecs().get<world::Bone2D>(arm.lower).rest_rotation == 0.25F);
@@ -221,7 +208,6 @@ TEST_CASE("the canvas draws a skinned polygon bent and names a bad skin") {
     canvas::CanvasOptions options;
     options.target = target.value();
     options.contents = &contents;
-    // The width and height of what the polygon drew.
     const auto drawn_size = [&] {
         REQUIRE(renderer.draw(arm.world, options).ok());
         const auto item = std::ranges::find(contents.items, canvas::FrameItem::Kind::Polygon,
@@ -303,7 +289,6 @@ TEST_CASE("skeleton.bind weights polygons to a Skeleton2D and skeleton.get lists
     CHECK(bones[1].find("tip")->as_array() == json::Array{100.0, 0.0});
     CHECK(reply.value.find("polygons")->as_array() == json::Array{"skin"});
 
-    // Binding again with the polygons it bends, without new weights.
     reply = call("skeleton.bind", R"({"id": "arm", "rest": false, "weights": false})");
     REQUIRE_MESSAGE(reply.ok, reply.message);
     CHECK(reply.value.find("rested") == nullptr);

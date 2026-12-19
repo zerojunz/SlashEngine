@@ -81,7 +81,7 @@ struct FunctionInfo {
     std::string_view name;
     Function function;
     int min_args;
-    int max_args; // -1: any number from min_args
+    int max_args;
 };
 
 constexpr std::array<FunctionInfo, 17> kFunctions{{
@@ -104,9 +104,9 @@ constexpr std::array<FunctionInfo, 17> kFunctions{{
     {"bool", Function::Bool, 1, 1},
 }};
 
-constexpr double kCmpEpsilon = 0.00001; // The epsilon for approximate comparisons.
+constexpr double kCmpEpsilon = 0.00001;
 
-} // namespace
+}
 
 struct Expression::Node {
     enum class Kind : std::uint8_t { Constant, Name, Unary, Binary, Call };
@@ -116,7 +116,7 @@ struct Expression::Node {
     json::Value value;
     std::string name;
     std::vector<std::unique_ptr<Node>> children;
-    int depth = 0; // levels of nodes below this one, so running and dropping a tree stay shallow
+    int depth = 0;
 };
 
 namespace {
@@ -127,15 +127,12 @@ enum class TokenKind : std::uint8_t { End, Constant, Name, Op, LParen, RParen, C
 
 struct Token {
     TokenKind kind = TokenKind::End;
-    std::size_t at = 0; // its first character, from 0
-    std::string text;   // a name's
-    json::Value value;  // a constant's
-    Op op = Op::Add;    // an operator's; "-" and "+" are Sub and Add until the parser knows
+    std::size_t at = 0;
+    std::string text;
+    json::Value value;
+    Op op = Op::Add;
 };
 
-// How many levels of the parser may nest in the text (a pair of parentheses or a call is four of
-// them, so some 128 pairs fit), and how tall the tree may grow (a long chain of "a + b + c" is a
-// tall tree), so parsing, running and dropping one never overflow the stack.
 constexpr int kMaxNesting = 512;
 constexpr int kMaxTreeDepth = 500;
 
@@ -152,7 +149,6 @@ bool is_digit(char c) {
     return c >= '0' && c <= '9';
 }
 
-// The next token, for the tokens expressions over values use.
 class Tokenizer {
 public:
     explicit Tokenizer(std::string_view text) : text_(text) {}
@@ -258,8 +254,6 @@ private:
         }
     }
 
-    // Decimal, "0x" hexadecimal and "0b" binary, with "_" between digits; a "." or an exponent
-    // makes a float.
     Result<Token> number(Token& token) {
         token.kind = TokenKind::Constant;
         const std::size_t begin = pos_;
@@ -284,7 +278,6 @@ private:
             if (digit_of(c)) {
                 digits += c;
             } else if (c == '_' && !digits.empty()) {
-                // A separator.
             } else if (base == 10 && c == '.' && !is_float &&
                        digits.find_first_of("eE") == std::string::npos) {
                 is_float = true;
@@ -325,7 +318,7 @@ private:
              value > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))) {
             return error_at(begin, "the integer is too big; write it as a float");
         }
-        token.value = static_cast<std::int64_t>(value); // hexadecimal and binary wrap
+        token.value = static_cast<std::int64_t>(value);
         return token;
     }
 
@@ -427,7 +420,6 @@ private:
     std::size_t pos_ = 0;
 };
 
-// Builds the node tree, binding operators by their priorities.
 class Parser {
 public:
     Parser(std::vector<Token> tokens, std::vector<std::string>& names)
@@ -445,7 +437,6 @@ public:
     }
 
 private:
-    // Counts one level of nesting while it lives.
     class Nest {
     public:
         explicit Nest(int& depth) : depth_(depth) { ++depth_; }
@@ -481,7 +472,6 @@ private:
         return node;
     }
 
-    // One level of left-to-right binary operators over the next level's operands.
     template <typename Next>
     Result<std::unique_ptr<Node>> level(std::initializer_list<Op> ops, Next next) {
         auto left = (this->*next)();
@@ -612,7 +602,6 @@ private:
             return name();
         case TokenKind::Op:
             if (token.op == Op::Not) {
-                // "a == not b": "not" takes what follows as its operand.
                 return parse_not();
             }
             if (token.op == Op::Sub || token.op == Op::Add || token.op == Op::BitNot) {
@@ -656,7 +645,7 @@ private:
             }
             return error_at(token.at, message);
         }
-        ++pos_; // (
+        ++pos_;
         auto node = std::make_unique<Node>();
         node->kind = Node::Kind::Call;
         node->function = info->function;
@@ -677,7 +666,7 @@ private:
                 break;
             }
         }
-        ++pos_; // )
+        ++pos_;
         int deepest = 0;
         for (const auto& child : node->children) {
             deepest = std::max(deepest, child->depth);
@@ -737,7 +726,6 @@ Error function_error(std::string_view function, const json::Value& value) {
                       std::string(function) + "() doesn't take " + std::string(type_name(value)));
 }
 
-// Integers wrap, without overflowing in C++.
 std::int64_t wrap(std::uint64_t value) {
     return static_cast<std::int64_t>(value);
 }
@@ -745,7 +733,6 @@ std::uint64_t bits(std::int64_t value) {
     return static_cast<std::uint64_t>(value);
 }
 
-// x to a whole power by squaring, the same on every platform.
 double power_by_squaring(double x, std::int64_t n) {
     const bool invert = n < 0;
     std::uint64_t e = invert ? bits(-(n + 1)) + 1 : bits(n);
@@ -793,7 +780,6 @@ Result<json::Value> integer_power(std::int64_t a, std::int64_t b) {
     return json::Value(wrap(result));
 }
 
-// -1, 0 or 1 as a is below, at or above b.
 template <typename T>
 int three_way(T a, T b) {
     return static_cast<int>(a > b) - static_cast<int>(a < b);
@@ -868,7 +854,7 @@ Result<json::Value> arithmetic(Op op, const json::Value& a, const json::Value& b
             if (y == 0) {
                 return make_error(ErrorCode::InvalidArgument, "division by zero");
             }
-            if (y == -1) { // INT64_MIN / -1 would overflow
+            if (y == -1) {
                 return json::Value(op == Op::Div ? wrap(0 - bits(x)) : std::int64_t{0});
             }
             return json::Value(op == Op::Div ? x / y : x % y);
@@ -962,7 +948,7 @@ Result<json::Value> apply(Op op, const json::Value& a) {
             return a;
         }
         break;
-    default: // BitNot
+    default:
         if (a.is_int()) {
             return json::Value(~a.as_int());
         }
@@ -1021,15 +1007,12 @@ Result<json::Value> call(Function function, const std::vector<json::Value>& args
     case Function::Pow:
         return json::Value(power(x.as_double(), args[1].as_double()));
     case Function::Lerp: {
-        // Never fused into a multiply-add, which only some CPUs have and which changes the last
-        // bit: this file builds with contractions off.
         const double step = (args[1].as_double() - x.as_double()) * args[2].as_double();
         return json::Value(x.as_double() + step);
     }
     case Function::Fmod:
         return json::Value(std::fmod(x.as_double(), args[1].as_double()));
     case Function::IsEqualApprox: {
-        // Approximate equality.
         const double a = x.as_double();
         const double b = args[1].as_double();
         if (a == b) {
@@ -1059,7 +1042,7 @@ Result<json::Value> call(Function function, const std::vector<json::Value>& args
             return json::Value(x.as_double());
         }
         return function_error(name, x);
-    default: // Bool
+    default:
         return json::Value(truthy(x));
     }
 }
@@ -1108,7 +1091,7 @@ Result<json::Value> run(const Node& node, const Expression::Lookup& lookup) {
     }
 }
 
-} // namespace
+}
 
 Result<Expression> Expression::parse(std::string_view text) {
     auto tokens = Tokenizer(text).run();
@@ -1150,4 +1133,4 @@ bool truthy(const json::Value& value) {
     }
 }
 
-} // namespace slash
+}

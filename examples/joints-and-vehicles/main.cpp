@@ -1,9 +1,3 @@
-// 3D joints and a car on Jolt: main.scene.json hangs a lamp from a pin and a bell from a cone twist
-// joint, puts a door on a hinge and a drawer on a slider, and parks a car on four wheels.
-//
-// The program drives them as an agent would, with component.set: it turns on the door's motor, then
-// gives the car throttle, steering and the brake, a few seconds at a time, and prints where
-// everything got to.
 
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -24,7 +18,6 @@ namespace command = slash::command;
 namespace json = slash::json;
 namespace world = slash::world;
 
-// Prints the call as an agent would make it, then the reply.
 json::Value call(command::Session& session, std::string_view name, std::string_view params) {
     const json::Value value = json::parse(params).value();
     std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -71,7 +64,7 @@ void print_car(const world::World& world) {
     }
 }
 
-} // namespace
+}
 
 int main() {
     world::ComponentRegistry components;
@@ -84,28 +77,22 @@ int main() {
 
     call(session, "scene.open", R"({"path": "main.scene.json"})");
 
-    // A second: the car settles on its springs, the lamp and bell swing and the drawer slides
-    // to its stop.
     step(session, 60);
     print_car(session.world());
     print_props(session.world());
 
-    // The door's motor opens it until its upper limit stops it.
     call(session, "component.set",
          R"({"id": "door_hinge", "components": {"HingeJoint3D": {"motor_enabled": true}}})");
-    // Throttle for two seconds: the rear wheels drive the car toward +z.
     call(session, "component.set",
          R"({"id": "car", "components": {"WheeledBody3D": {"engine_force": 60}}})");
     step(session, 120);
     print_car(session.world());
 
-    // Steering left (toward +x) for two seconds, still on the throttle.
     call(session, "component.set",
          R"({"id": "car", "components": {"WheeledBody3D": {"steering": 0.3}}})");
     step(session, 120);
     print_car(session.world());
 
-    // Off the throttle, wheels straight and the brake on: the car stops.
     call(
         session, "component.set",
         R"({"id": "car", "components": {"WheeledBody3D": {"engine_force": 0, "steering": 0, "brake": 2}}})");

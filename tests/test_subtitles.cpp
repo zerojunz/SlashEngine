@@ -1,6 +1,3 @@
-// Subtitles and captions (slash/audio/subtitles.hpp): .subtitles.json, .srt and .vtt files read
-// into cues, checked against subtitling guides, and shown on a SubtitleDisplay's Label while the
-// sound plays, with the subtitles.check and subtitles.get commands.
 
 #include "slash/audio/audio.hpp"
 #include "slash/audio/subtitles.hpp"
@@ -59,7 +56,7 @@ std::vector<std::string> problems_of(const audio::SubtitleFile& file) {
     return out;
 }
 
-} // namespace
+}
 
 TEST_CASE("SubRip files read into cues, with tags dropped and bracketed cues as captions") {
     const audio::SubtitleFile file = read("\xEF\xBB\xBF"
@@ -148,7 +145,6 @@ TEST_CASE("a SubtitleDisplay shows the lines of the sounds playing, and the comm
     const std::string root = "subtitles_project";
     std::filesystem::remove_all(root);
     std::filesystem::create_directories(root);
-    // A second of sound, with three lines over it.
     const std::vector<audio::Frame> silence(44100, audio::Frame{0.0F, 0.0F});
     REQUIRE(platform::write_file(root + "/voice.wav", audio::encode_wav(silence, 44100)).ok());
     REQUIRE(platform::write_file(root + "/voice.subtitles.json",
@@ -187,7 +183,7 @@ TEST_CASE("a SubtitleDisplay shows the lines of the sounds playing, and the comm
     };
     (void)call("scene.open", R"({"path": "main.scene.json"})");
 
-    (void)call("step", R"({"ticks": 18})"); // about 0.3 s in
+    (void)call("step", R"({"ticks": 18})");
     CHECK(text("lines") == "Mara: Hi");
     CHECK(text("captions") == "[Wind]");
     const json::Value shown = call("subtitles.get", "{}");
@@ -197,9 +193,9 @@ TEST_CASE("a SubtitleDisplay shows the lines of the sounds playing, and the comm
         {"caption": true, "cue": 1, "end": 0.6, "file": "voice.subtitles.json", "id": "voice",
          "start": 0.2, "text": "Wind"}]})"));
 
-    (void)call("step", R"({"ticks": 18})"); // about 0.6 s in
+    (void)call("step", R"({"ticks": 18})");
     CHECK(text("lines") == "Run");
-    (void)call("step", R"({"ticks": 30})"); // past the end of the sound
+    (void)call("step", R"({"ticks": 30})");
     CHECK(text("lines").empty());
     CHECK(text("captions").empty());
 
@@ -278,13 +274,11 @@ TEST_CASE("a subtitles file that failed to load is tried again when the world st
         return reply.value;
     };
     (void)call("scene.open", R"({"path": "main.scene.json"})");
-    // The file fails to load twice, so the next try waits for a tick well past the start.
     (void)call("step", R"({"ticks": 70})");
     REQUIRE(platform::write_file(root + "/late.subtitles.json",
                                  R"({"cues": [{"start": 0, "end": 4, "text": "Hello"}]})")
                 .ok());
 
-    // A replay puts the world back to its start, ticks included: the wait must not outlast it.
     world::World& world = session.world();
     world.reset_state();
     world::World::Counters counters = world.counters();

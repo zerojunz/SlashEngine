@@ -28,7 +28,6 @@ float smoothstep(float edge0, float edge1, float x) {
     return t * t * (3.0F - (2.0F * t));
 }
 
-// An image's texel, its channels from 0 to 1.
 Color texel(const render::Image& image, std::int64_t x, std::int64_t y) {
     const std::size_t at =
         ((static_cast<std::size_t>(y) * image.width) + static_cast<std::size_t>(x)) * 4;
@@ -38,8 +37,6 @@ Color texel(const render::Image& image, std::int64_t x, std::int64_t y) {
             static_cast<float>(image.pixels[at + 3]) / 255.0F};
 }
 
-// An image sampled bilinearly at uv, as a linear sampler does: wrapping when repeat, else clamped
-// to its edge.
 Color sample(const render::Image& image, float u, float v, bool repeat) {
     if (image.width == 0 || image.height == 0 ||
         image.pixels.size() < static_cast<std::size_t>(image.width) * image.height * 4) {
@@ -71,7 +68,6 @@ Color sample(const render::Image& image, float u, float v, bool repeat) {
     return out;
 }
 
-// The terrain's height at a point between cells, before its placement.
 float height_at(const TerrainData& data, float x, float z) {
     const float fx = std::floor(x);
     const float fz = std::floor(z);
@@ -85,8 +81,6 @@ float height_at(const TerrainData& data, float x, float z) {
     return top + ((bottom - top) * tz);
 }
 
-// The splat map's weights sharpened where one layer's bump stands above the others, as terrain
-// shading's depth blending does.
 std::array<float, 4> depth_blended(const std::array<float, 4>& splat,
                                    const std::array<float, 4>& bumps) {
     constexpr float kDh = 0.2F;
@@ -109,15 +103,12 @@ std::array<float, 4> depth_blended(const std::array<float, 4>& splat,
     return d;
 }
 
-// The ground at a texel: its color (linear), roughness and ground normal.
 struct Ground {
     std::array<float, 3> color{1.0F, 1.0F, 1.0F};
     float roughness = 1.0F;
     Vec3 normal{0.0F, 1.0F, 0.0F};
 };
 
-// A layer's normal_roughness texel as a ground normal: OpenGL style, its green along -z and
-// blue along +y.
 Vec3 unpack(const Color& nr) {
     return {(nr[0] * 2.0F) - 1.0F, (nr[2] * 2.0F) - 1.0F, -((nr[1] * 2.0F) - 1.0F)};
 }
@@ -171,8 +162,6 @@ Ground terrain_ground(const VirtualGround& ground, float cx, float cz) {
     return out;
 }
 
-// A decal over the ground at a point of the world, as decals draw: its albedo mixed in where its
-// alpha says, faded toward its box's top and bottom, its roughness and normal with it.
 void apply_decal(const VirtualDecal& decal, Vec3 point, Ground& ground) {
     const world::Decal& d = decal.decal;
     if (d.size.x <= 0.0F || d.size.y <= 0.0F || d.size.z <= 0.0F) {
@@ -208,7 +197,6 @@ void apply_decal(const VirtualDecal& decal, Vec3 point, Ground& ground) {
         ground.roughness += (orm[1] - ground.roughness) * alpha;
     }
     if (decal.normal) {
-        // Y down, as most tools draw normal maps, turned from the decal's space, whose up is y.
         const Color texel = sample(*decal.normal, x, z, false);
         const float nx = (texel[0] * 2.0F) - 1.0F;
         const float ny = (texel[1] * -2.0F) + 1.0F;
@@ -223,7 +211,7 @@ void apply_decal(const VirtualDecal& decal, Vec3 point, Ground& ground) {
     }
 }
 
-} // namespace
+}
 
 Vec2 VirtualTextureLayout::extent(int level) const {
     const float across = std::ldexp(1.0F, -std::clamp(level, 0, 30));
@@ -276,7 +264,6 @@ std::optional<VirtualTile> virtual_tile_for(const VirtualTextureLayout& layout, 
         const int count = 1 << l;
         const auto cell = [&](real_t at, real_t min, real_t across, bool upper) {
             real_t t = (at - min) / across;
-            // A box ending on a tile's edge belongs to the tile before it.
             t = upper ? std::ceil(t - (slack / across)) - 1 : std::floor(t + (slack / across));
             return std::clamp(static_cast<int>(t), 0, count - 1);
         };
@@ -355,4 +342,4 @@ VirtualTileImages bake_virtual_tile(const VirtualTextureLayout& layout, const Vi
     return out;
 }
 
-} // namespace slash::scene3d
+}

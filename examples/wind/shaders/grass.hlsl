@@ -1,5 +1,3 @@
-// A tuft of grass that leans with the wind. WIND is the wind at the mesh's origin, in meters per
-// second in the world, so the tips move further the harder it blows and the bases stay put.
 void vertex() {
     float height = saturate(VERTEX.y + 0.6);
     VERTEX.xz += WIND.xz * bend * height * height;

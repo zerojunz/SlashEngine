@@ -28,7 +28,7 @@ constexpr std::string_view kGame = "#include \"slash/world/game_module.hpp\"\n"
                                    "\n"
                                    "int score() { return 1; }\n";
 
-} // namespace
+}
 
 TEST_CASE("code.* read and change the game's C++ as undoable steps") {
     const std::string root = "code_project";
@@ -60,7 +60,6 @@ TEST_CASE("code.* read and change the game's C++ as undoable steps") {
     CHECK(ok("code.read", R"({"path": "src/game.cpp", "from": 3, "count": 1})")["text"] ==
           json::Value("int score() { return 1; }\n"));
 
-    // An edit replaces text found once; undo puts it back.
     ok("code.edit",
        R"({"path": "src/game.cpp", "edits": [{"find": "return 1", "replace": "return 2"}]})");
     CHECK(file("src/game.cpp").find("return 2;") != std::string::npos);
@@ -69,7 +68,6 @@ TEST_CASE("code.* read and change the game's C++ as undoable steps") {
     ok("redo", "{}");
     CHECK(file("src/game.cpp").find("return 2;") != std::string::npos);
 
-    // A find that is missing or found twice changes nothing.
     command::Reply twice = session.call(
         "code.edit",
         parse(R"({"path": "src/game.cpp", "edits": [{"find": "e", "replace": "E"}]})"));
@@ -77,7 +75,6 @@ TEST_CASE("code.* read and change the game's C++ as undoable steps") {
     CHECK(twice.data["path"] == json::Value("/edits/0/find"));
     CHECK(file("src/game.cpp").find("return 2;") != std::string::npos);
 
-    // code.write makes new files in the sources only, and only C++.
     json::Value made = ok("code.write", R"({"path": "src/enemy.hpp", "text": "#pragma once\n"})");
     CHECK(made["created"].as_bool());
     CHECK(file("src/enemy.hpp") == "#pragma once\n");
@@ -116,13 +113,11 @@ TEST_CASE("code.* keep to the project: one spelling of a path, no links out, no 
         return session.call(name, parse(params));
     };
 
-    // src/./game.cpp and src//game.cpp are src/game.cpp.
     command::Reply read = call("code.read", R"({"path": "src/./game.cpp"})");
     REQUIRE_MESSAGE(read.ok, read.message);
     CHECK(read.value["path"] == json::Value("src/game.cpp"));
     CHECK(call("code.read", R"({"path": "src//game.cpp"})").ok);
 
-    // Out of the project, by .., an absolute path or a link, fails.
     CHECK_FALSE(call("code.read", R"({"path": "../code_project_outside/secret.h"})").ok);
     const std::string absolute =
         std::filesystem::absolute("code_project_outside/secret.h").generic_string();
@@ -137,14 +132,12 @@ TEST_CASE("code.* keep to the project: one spelling of a path, no links out, no 
     CHECK_FALSE(std::filesystem::exists("code_project_outside/new.cpp"));
 #endif
 
-    // A find with \n in a file whose lines end in \r\n says so.
     const command::Reply missed = call(
         "code.edit",
         R"({"path": "src/game.cpp", "edits": [{"find": "int a;\nint b;", "replace": "int c;"}]})");
     CHECK_FALSE(missed.ok);
     CHECK(missed.message.find("\\r\\n") != std::string::npos);
 
-    // A whole file over 1 MB is read in parts.
     REQUIRE(platform::write_file(root + "/src/big.cpp", std::string((1U << 20U) + 10U, ' ')).ok());
     CHECK_FALSE(call("code.read", R"({"path": "src/big.cpp"})").ok);
     CHECK(call("code.read", R"({"path": "src/big.cpp", "from": 1, "count": 1})").ok);

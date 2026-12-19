@@ -21,7 +21,6 @@
 namespace slash::soundtrack {
 namespace {
 
-// General MIDI's instruments in program order.
 constexpr std::array<std::string_view, 128> kInstruments = {
     "acoustic_grand_piano",
     "bright_acoustic_piano",
@@ -153,7 +152,6 @@ constexpr std::array<std::string_view, 128> kInstruments = {
     "gunshot",
 };
 
-// General MIDI's percussion key map, from note 35.
 constexpr std::array<std::string_view, 47> kDrums = {
     "acoustic_kick",
     "kick",
@@ -210,7 +208,6 @@ constexpr std::array<std::string_view, 12> kSharpNames = {"C",  "C#", "D",  "D#"
                                                           "F#", "G",  "G#", "A",  "A#", "B"};
 constexpr std::array<std::string_view, 12> kFlatNames = {"C",  "Db", "D",  "Eb", "E",  "F",
                                                          "Gb", "G",  "Ab", "A",  "Bb", "B"};
-// Keys by signature, from seven flats to seven sharps.
 constexpr std::array<std::string_view, 15> kMajorKeys = {
     "Cb", "Gb", "Db", "Ab", "Eb", "Bb", "F", "C", "G", "D", "A", "E", "B", "F#", "C#"};
 constexpr std::array<std::string_view, 15> kMinorKeys = {
@@ -224,8 +221,6 @@ constexpr int kDefaultVelocity = 100;
 constexpr int kMaxBars = 1024;
 constexpr int kMaxTracks = 64;
 constexpr double kMaxLength = 1024.0;
-// Lengths and positions within this much of a beat are the same: fractions such as 1/3 don't
-// add up exactly in floating point.
 constexpr double kSlack = 1.0e-6;
 
 int letter_class(char letter) {
@@ -249,7 +244,6 @@ int letter_class(char letter) {
     }
 }
 
-// The pitch class of a note name with at most one accidental, such as "F#" or "Bb".
 int name_class(std::string_view name) {
     int pitch = letter_class(name.front());
     if (name.size() == 2) {
@@ -262,7 +256,6 @@ bool is_digit(char c) {
     return c >= '0' && c <= '9';
 }
 
-// A whole number of up to six digits.
 std::optional<int> parse_int(std::string_view text) {
     if (text.empty() || text.size() > 6 || !std::ranges::all_of(text, is_digit)) {
         return std::nullopt;
@@ -274,7 +267,6 @@ std::optional<int> parse_int(std::string_view text) {
     return value;
 }
 
-// Beats as 1, 0.5 or 3/2.
 std::optional<double> parse_beats(std::string_view text) {
     if (const std::size_t slash = text.find('/'); slash != std::string_view::npos) {
         const auto top = parse_int(text.substr(0, slash));
@@ -300,7 +292,6 @@ std::optional<double> parse_beats(std::string_view text) {
     return *whole + (*part / std::pow(10.0, static_cast<double>(decimals.size())));
 }
 
-// A number of beats in replies and errors: whole, or to three decimals.
 std::string beats_text(double beats) {
     const double rounded = std::round(beats * 1000.0) / 1000.0;
     if (rounded == std::floor(rounded)) {
@@ -313,8 +304,6 @@ std::string beats_text(double beats) {
     return text;
 }
 
-// A length of units 1/grid of a beat each: whole, a decimal of halves, quarters, eighths or
-// sixteenths, else a fraction.
 std::string units_text(std::int64_t units, int grid) {
     const std::int64_t divisor = std::gcd(units, static_cast<std::int64_t>(grid));
     const std::int64_t top = units / divisor;
@@ -364,7 +353,6 @@ json::Value text(std::string_view doc, int max_length) {
     return value;
 }
 
-// Why a pitch didn't read, with the closest drum for a misspelled one.
 std::string pitch_error(std::string_view name, bool drums) {
     if (!drums && parse_pitch(name, true)) {
         return quoted(name) + " is a drum; drums play on a track whose instrument is \"drums\"";
@@ -406,7 +394,7 @@ T value_or(const json::Value& doc, std::string_view key, T fallback) {
     }
 }
 
-} // namespace
+}
 
 std::span<const std::string_view> instrument_names() {
     return kInstruments;
@@ -493,7 +481,6 @@ std::optional<Key> parse_key(std::string_view text) {
     key.minor = mode == "minor";
     key.tonic = name_class(tonic);
     const auto& keys = key.minor ? kMinorKeys : kMajorKeys;
-    // The signature it is spelled with, else the plainest one with the same tonic.
     int best = kMaxSharps + 1;
     for (std::size_t i = 0; i < keys.size(); ++i) {
         const int sharps = static_cast<int>(i) - kMaxSharps;
@@ -650,7 +637,6 @@ std::vector<std::string> encode_bars(std::span<const Note> notes, int bar_beats,
     }
     bars.resize(static_cast<std::size_t>(by_bar.rbegin()->first + 1));
     for (auto& [bar, in_bar] : by_bar) {
-        // Longest first at each start, so a held note takes the first voice; then chords.
         std::ranges::sort(in_bar, [](const Snapped& a, const Snapped& b) {
             if (a.start != b.start) {
                 return a.start < b.start;
@@ -668,7 +654,7 @@ std::vector<std::string> encode_bars(std::span<const Note> notes, int bar_beats,
         };
         struct Voice {
             std::int64_t cursor = 0;
-            bool closed = false; // its last chord rings past the bar line
+            bool closed = false;
             std::vector<Chord> chords;
         };
         std::vector<Voice> voices;
@@ -982,4 +968,4 @@ json::Value score_to_json(const Score& score) {
     return doc;
 }
 
-} // namespace slash::soundtrack
+}

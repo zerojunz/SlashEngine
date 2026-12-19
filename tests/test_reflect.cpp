@@ -28,7 +28,7 @@ struct Plain {
     int value = 0;
 };
 
-} // namespace game
+}
 
 namespace reflect = slash::reflect;
 

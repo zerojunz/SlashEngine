@@ -37,7 +37,6 @@ GraphPass pass(GraphOp op, std::uint32_t out, std::initializer_list<std::uint32_
     return made;
 }
 
-// A ramp of two points at kGraphRampAt: black to orange.
 void add_ramp(GraphPass& to) {
     const std::size_t at = render::kGraphRampAt;
     to.params.at(at) = 2.0F;
@@ -45,14 +44,12 @@ void add_ramp(GraphPass& to) {
     std::copy(points.begin(), points.end(), to.params.begin() + at + 1);
 }
 
-// Every op once, each into a slot of its own, reading what came before.
 render::TextureGraphProgram every_op(bool tiling) {
     render::TextureGraphProgram program;
     program.width = 48;
     program.height = 40;
     program.tiling = tiling;
     std::vector<GraphPass>& p = program.passes;
-    // 0: fractal noise with a warp, seamless when tiling.
     p.push_back(pass(GraphOp::Noise, 0, {}, {{0, 0.0F},   {1, 7.0F},   {2, 0.03F},
                                              {3, 1.0F},   {4, 4.0F},   {5, 2.0F},
                                              {6, 0.5F},   {8, 2.0F},   {9, 1.0F},
@@ -61,7 +58,6 @@ render::TextureGraphProgram every_op(bool tiling) {
                                              {17, 3.0F},  {18, 2.0F},  {19, 0.5F},
                                              {23, 48.0F}, {24, 40.0F}, {25, tiling ? 1.0F : 0.0F},
                                              {26, 0.1F}}));
-    // 1: cellular noise.
     p.push_back(pass(GraphOp::Noise, 1, {},
                      {{0, 2.0F},
                       {1, 3.0F},
@@ -129,7 +125,7 @@ render::TextureGraphProgram every_op(bool tiling) {
     return program;
 }
 
-} // namespace
+}
 
 TEST_CASE("every device bakes every texture graph op as the CPU twin does") {
     for (const bool tiling : {false, true}) {
@@ -152,8 +148,6 @@ TEST_CASE("every device bakes every texture graph op as the CPU twin does") {
                 const render::GraphTexels& a = baked.value()[slot];
                 const render::GraphTexels& b = expected.value()[slot];
                 REQUIRE(a.size() == b.size());
-                // Within an 8-bit step, but for a few values where float rounding tips a hard
-                // edge (a threshold, a posterize step, a cell's border) either way.
                 std::size_t off = 0;
                 float worst = 0.0F;
                 for (std::size_t k = 0; k < a.size(); ++k) {
@@ -170,7 +164,7 @@ TEST_CASE("every device bakes every texture graph op as the CPU twin does") {
 
 TEST_CASE("devices refuse texture graph programs the twin refuses") {
     render::TextureGraphProgram program = every_op(false);
-    program.passes.at(9).in.at(0) = 31; // a slot no earlier pass wrote
+    program.passes.at(9).in.at(0) = 31;
     const std::vector<std::uint32_t> outputs{0};
     for (const auto& device : test::drawing_devices()) {
         CAPTURE(render::backend_name(device->backend()));

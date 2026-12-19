@@ -20,8 +20,6 @@ namespace slash::render::detail {
 
 namespace {
 
-// Loaded at run time, so building needs no import library and a missing DLL is an error, not a
-// failure to start.
 class Compiler {
 public:
     Compiler() : library_(SDL_LoadObject("d3dcompiler_47.dll")) {
@@ -53,7 +51,7 @@ std::string blob_text(ID3DBlob* blob) {
     return {static_cast<const char*>(blob->GetBufferPointer()), blob->GetBufferSize()};
 }
 
-} // namespace
+}
 
 Result<std::vector<std::uint8_t>> compile_hlsl(std::string_view source, const char* entry,
                                                const char* target) {
@@ -93,4 +91,4 @@ Result<std::vector<std::uint8_t>> compile_hlsl(std::string_view /*source*/, cons
 
 #endif
 
-} // namespace slash::render::detail
+}

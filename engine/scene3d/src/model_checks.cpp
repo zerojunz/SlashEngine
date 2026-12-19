@@ -17,8 +17,6 @@ namespace slash::scene3d {
 namespace {
 
 constexpr std::array<std::string_view, 3> kAxes = {"x", "y", "z"};
-// How far a size may pass its bound and a pivot stray, so numbers rounded as summaries round
-// them still pass.
 constexpr float kSizeSlack = 1e-4F;
 constexpr float kPivotSlack = 0.01F;
 
@@ -45,7 +43,6 @@ json::Value names(std::string_view doc) {
     return out;
 }
 
-// A number as messages give it: to a ten-thousandth, with no trailing zeros.
 std::string number(float value) {
     const double tenths = std::round(static_cast<double>(value) * 1e4);
     if (std::fmod(tenths, 1e4) == 0.0) {
@@ -62,8 +59,6 @@ std::string at(std::string_view list, std::size_t index) {
     return out;
 }
 
-// Each name of list the model lacks, with the closest one it has; a bone that is a node of the
-// model but no skin's joint is named so.
 void require(const json::Value& checks, std::string_view list, std::string_view what,
              const std::vector<std::string>& have, std::vector<json::ValidationError>& errors,
              const std::vector<std::string>& nodes = {}) {
@@ -95,7 +90,7 @@ void require(const json::Value& checks, std::string_view list, std::string_view 
     }
 }
 
-} // namespace
+}
 
 json::Value model_checks_schema() {
     json::Value schema;
@@ -197,7 +192,6 @@ std::vector<json::ValidationError> check_model_against(const Model& model,
         }
     }
     require(checks, "materials", "material", materials, errors);
-    // An OBJ model has no nodes, only the parts its objects make.
     std::vector<std::string> nodes;
     nodes.reserve(model.nodes.size() + model.parts.size());
     for (const ModelNode& node : model.nodes) {
@@ -223,4 +217,4 @@ std::vector<json::ValidationError> check_model_against(const Model& model,
     return errors;
 }
 
-} // namespace slash::scene3d
+}

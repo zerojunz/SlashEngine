@@ -9,8 +9,6 @@
 
 namespace slash::net {
 
-// --- WebRtcDataChannel ---
-
 WebRtcDataChannel::WebRtcDataChannel(std::shared_ptr<State> state) : state_(std::move(state)) {}
 
 WebRtcDataChannel::~WebRtcDataChannel() = default;
@@ -106,8 +104,6 @@ Result<void> check_data_channel_options(std::string_view label, const DataChanne
     return {};
 }
 
-// --- WebRtcPeerConnection ---
-
 WebRtcPeerConnection::WebRtcPeerConnection() : impl_(make_webrtc_backend()) {}
 
 WebRtcPeerConnection::~WebRtcPeerConnection() {
@@ -181,15 +177,11 @@ void WebRtcPeerConnection::set_on_data_channel(DataChannelCallback callback) {
     impl_->on_data_channel = std::move(callback);
 }
 
-// --- WebRtcMultiplayerPeer ---
-
 namespace {
 
-// The three channels each peer has before the game's own: reliable, unreliable in order, and
-// unreliable.
 constexpr std::size_t kReservedChannels = 3;
 
-} // namespace
+}
 
 struct WebRtcMultiplayerPeer::State {
     enum class Mode : std::uint8_t { None, Server, Client, Mesh };
@@ -210,8 +202,8 @@ struct WebRtcMultiplayerPeer::State {
     int id = 0;
     std::vector<TransferMode> channels;
     int target = kTargetPeerBroadcast;
-    bool connected = false;   // a client: once the server is
-    bool server_lost = false; // a client: the server's connection is gone
+    bool connected = false;
+    bool server_lost = false;
     std::map<int, Remote> peers;
     std::deque<Packet> packets;
     Packet current;
@@ -513,4 +505,4 @@ int WebRtcMultiplayerPeer::max_packet_size() const {
     return static_cast<int>(kMaxDataChannelMessage);
 }
 
-} // namespace slash::net
+}

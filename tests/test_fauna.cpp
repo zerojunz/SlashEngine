@@ -1,5 +1,3 @@
-// Fauna: .creature.json recipes, their measures, skeletons, animations, the rigged models and 2D
-// cut-outs they build, the fauna system that runs them, and the creature.* commands.
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
 #include "slash/command/session.hpp"
@@ -37,8 +35,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// A deer that herds and is wary, a wolf that hunts deer, a dog that can be tamed and ridden, a
-// sparrow, a school fish and a beetle.
 constexpr std::string_view kDeer = R"({"format": 1, "name": "Deer", "kind": "grazer",
     "body": {"length": 1.6, "height": 1.1, "build": 0.4, "legs": 1.2},
     "look": {"coat": [0.6, 0.4, 0.22], "pattern": "spots", "markings": [0.95, 0.92, 0.85]},
@@ -115,14 +111,12 @@ struct Project {
         return session->call(name, parse(params));
     }
 
-    // One creature's state from creature.state.
     json::Value state(std::string_view id) {
         return ok("creature.state", R"({"creature": ")" + std::string(id) + R"("})")["creatures"]
             .as_array()
             .front();
     }
 
-    // The kinds of the game events read since the last read.
     std::vector<std::string> events(std::string_view subscription) {
         std::vector<std::string> out;
         const json::Value read =
@@ -134,7 +128,6 @@ struct Project {
     }
 };
 
-// A field that must be there.
 const json::Value& field(const json::Value& value, std::string_view key) {
     const json::Value* found = value.find(key);
     REQUIRE_MESSAGE(found != nullptr, key);
@@ -160,7 +153,7 @@ double distance(const json::Value& a, const json::Value& b) {
     return std::sqrt(sum);
 }
 
-} // namespace
+}
 
 TEST_CASE("fauna: recipes are checked: parts the plan has a place for, riding needs taming") {
     CHECK(world::validate_creature(parse(kDeer)).empty());
@@ -177,7 +170,6 @@ TEST_CASE("fauna: recipes are checked: parts the plan has a place for, riding ne
     CHECK(first(R"({"format": 1, "behavior": {"walk_speed": 3, "run_speed": 2}})").path ==
           "/behavior/run_speed");
     CHECK(first(R"({"format": 1, "kind": "dragon"})").path == "/kind");
-    // A file and what it extends are checked together.
     const auto read = [](std::string_view path) -> slash::Result<std::string> {
         if (path == "fish.creature.json") {
             return std::string(R"({"format": 1, "kind": "fish"})");
@@ -211,11 +203,11 @@ TEST_CASE("fauna: a recipe extends another, and its plan follows its kind") {
     CHECK(fawn.value().behavior.herd);
     const world::CreatureRecipe sparrow = recipe_of(kSparrow);
     CHECK(sparrow.body.plan == "bird");
-    CHECK(sparrow.parts.wings == doctest::Approx(0.32)); // twice its length
+    CHECK(sparrow.parts.wings == doctest::Approx(0.32));
     CHECK(world::creature_flies(sparrow));
     CHECK(sparrow.behavior.altitude == doctest::Approx(4.0));
     const world::CreatureRecipe beetle = recipe_of(kBeetle);
-    CHECK_FALSE(world::creature_flies(beetle)); // no wings
+    CHECK_FALSE(world::creature_flies(beetle));
     CHECK(world::creature_swims(recipe_of(kFish)));
 }
 
@@ -237,8 +229,7 @@ TEST_CASE("fauna: skeletons by plan, with the back at the recipe's height") {
                                                                  "leg_near", "leg_far", "wing_near",
                                                                  "wing_far"});
     CHECK(names(recipe_of(kFish)) == std::vector<std::string>{"body", "head", "tail"});
-    CHECK(names(recipe_of(kBeetle)).size() == 9); // body, head, tail and six legs
-    // Every bone's parent comes before it, and the nose is ahead of the tail.
+    CHECK(names(recipe_of(kBeetle)).size() == 9);
     for (const world::CreatureRecipe& recipe :
          {deer, recipe_of(kSparrow), recipe_of(kFish), recipe_of(kBeetle)}) {
         const auto bones = world::creature_skeleton(recipe);
@@ -270,13 +261,11 @@ TEST_CASE("fauna: animations pose legs, wings and tails, and loop") {
         }
         return angle;
     };
-    // A walk swings the legs a quarter cycle apart, and comes round again.
     CHECK(turn_of("walk", walk.length * 0.25, "leg_back_near") == doctest::Approx(0.45));
     CHECK(turn_of("walk", walk.length * 0.25, "leg_back_far") == doctest::Approx(-0.45));
     CHECK(turn_of("walk", walk.length * 1.25, "leg_back_near") ==
           doctest::Approx(turn_of("walk", walk.length * 0.25, "leg_back_near")));
     CHECK(turn_of("eat", 0.0, "neck") > 0.8F);
-    // Birds fly with their wings, opposite each other, and fold them on the ground.
     const world::CreatureRecipe sparrow = recipe_of(kSparrow);
     const auto wings = [&](std::string_view animation, double time) {
         std::map<std::string, float> out;
@@ -306,7 +295,6 @@ TEST_CASE("fauna: a recipe builds a rigged, animated model and loads as any mode
     for (const char* name : {"coat", "belly", "markings", "eyes", "antler"}) {
         CHECK_MESSAGE(has(materials, name), name);
     }
-    // It stands on the ground, its antlers above its back.
     float low = 1e9F;
     float high = -1e9F;
     for (const scene3d::ModelSurface& surface : model.meshes[0].surfaces) {
@@ -329,7 +317,6 @@ TEST_CASE("fauna: a recipe builds a rigged, animated model and loads as any mode
     }
     CHECK(has(nodes, "saddle"));
     CHECK(has(nodes, "mouth"));
-    // A bird's model flies; an insect's wings are see-through.
     const scene3d::Model sparrow = scene3d::build_creature(recipe_of(kSparrow));
     CHECK(std::ranges::any_of(sparrow.animations, [](const auto& a) { return a.name == "fly"; }));
     const scene3d::Model fly = scene3d::build_creature(recipe_of(
@@ -339,7 +326,6 @@ TEST_CASE("fauna: a recipe builds a rigged, animated model and loads as any mode
         fly.materials, [](const scene3d::ModelMaterial& m) { return m.name == "wings"; });
     REQUIRE(glass != fly.materials.end());
     CHECK(glass->standard.transparency == "alpha");
-    // Through load_model and check_model, by its path.
     auto loaded = scene3d::load_model(kDeer, "deer.creature.json", nullptr);
     REQUIRE_MESSAGE(loaded.ok(), loaded.error().message);
     CHECK(loaded.value().animations.size() == 5);
@@ -373,14 +359,12 @@ TEST_CASE("fauna: a wary herd roams, keeps together and flees a person") {
     CHECK(herd["placed"].as_array().front().as_string() == "deer_1");
     project.ok("events.subscribe", R"({"kinds": ["creature_fled", "creature_noticed"]})");
     project.ok("step", R"({"ticks": 600})");
-    // Ten seconds on, they are near home and near each other.
     for (const json::Value& id : herd["placed"].as_array()) {
         const json::Value state = project.state(id.as_string());
         CHECK(distance(field(state, "position"), parse("[0, 0, 0]")) < 15.0 + 1.0);
         CHECK(field(state, "mode").as_string() != "fleeing");
     }
     CHECK(project.events("events_1").empty());
-    // A person walks into the herd: they run.
     project.ok("entity.create", R"({"id": "hunter", "components": {
         "Transform3D": {"position": [0, 0, 0]}, "CharacterMover3D": {}}})");
     project.ok("step", R"({"ticks": 30})");
@@ -391,7 +375,6 @@ TEST_CASE("fauna: a wary herd roams, keeps together and flees a person") {
     CHECK(field(fleeing, "mode").as_string() == "fleeing");
     CHECK(field(fleeing, "target").as_string() == "hunter");
     CHECK(field(fleeing, "speed").as_double() > 3.0);
-    // They face where they run.
     const auto& transform = project.session->world().ecs().get<world::Transform3D>(
         project.session->world().find("deer_1"));
     const world::CreatureMind& mind =
@@ -401,7 +384,6 @@ TEST_CASE("fauna: a wary herd roams, keeps together and flees a person") {
             .mind;
     CHECK(std::abs(std::sin(transform.rotation.y) -
                    (mind.velocity.x / std::hypot(mind.velocity.x, mind.velocity.z))) < 0.05);
-    // Their AnimationPlayers run.
     const auto& player = project.session->world().ecs().get<world::Animator>(
         project.session->world().find("deer_1"));
     CHECK(player.animation == "run");
@@ -459,7 +441,6 @@ TEST_CASE("fauna: fed enough, a friendly dog is tamed, follows and can be ridden
     project.ok("creature.place",
                R"({"recipe": "fauna/dog.creature.json", "id": "dog", "at": [6, 0, 0]})");
     project.ok("step", R"({"ticks": 240})");
-    // Friendly: it comes to the kid.
     CHECK(distance(project.state("dog")["position"], parse("[0, 0, 0]")) < 2.5);
     command::Reply wrong =
         project.call("creature.interact",
@@ -477,12 +458,10 @@ TEST_CASE("fauna: fed enough, a friendly dog is tamed, follows and can be ridden
                      R"({"creature": "dog", "action": "feed", "by": "kid", "food": "bone"})");
     CHECK(fed["tamed"].as_bool());
     CHECK(project.state("dog")["owner"].as_string() == "kid");
-    // Tame, it follows its owner.
     project.ok("component.set",
                R"({"id": "kid", "components": {"Transform3D": {"position": [10, 0, 0]}}})");
     project.ok("step", R"({"ticks": 300})");
     CHECK(distance(project.state("dog")["position"], parse("[10, 0, 0]")) < 5.0);
-    // Ridden, it carries the kid where it is steered.
     project.ok("creature.interact", R"({"creature": "dog", "action": "ride", "by": "kid"})");
     project.ok("creature.interact",
                R"({"creature": "dog", "action": "steer", "direction": [0, 0, 1]})");
@@ -516,7 +495,6 @@ TEST_CASE("fauna: 2D creatures walk along the ground, swim and fly, turning thei
     REQUIRE((world.find("doe_body") != entt::null));
     REQUIRE((world.find("doe_leg_front_near") != entt::null));
     CHECK(world.ecs().all_of<world::Polygon2D>(world.find("doe_head")));
-    // A person comes close from the left: the doe runs right along the ground.
     project.ok("entity.create", R"({"id": "walker", "components": {
         "Transform2D": {"position": [-150, 400]}, "CharacterMover2D": {}}})");
     project.ok("step", R"({"ticks": 45})");
@@ -525,12 +503,10 @@ TEST_CASE("fauna: 2D creatures walk along the ground, swim and fly, turning thei
     CHECK(field(doe, "position").as_array()[0].as_double() > 150.0);
     CHECK(field(doe, "position").as_array()[1].as_double() == doctest::Approx(400.0));
     CHECK_FALSE(world.ecs().get<world::Creature2D>(world.find("doe")).flip_h);
-    // Its legs swing as it runs.
     const float swing =
         world.ecs().get<world::Transform2D>(world.find("doe_leg_front_near")).rotation;
     project.ok("step", R"({"ticks": 7})");
     CHECK(world.ecs().get<world::Transform2D>(world.find("doe_leg_front_near")).rotation != swing);
-    // Fish wander in x and y; a fish swimming left is mirrored.
     project.ok("step", R"({"ticks": 600})");
     bool vertical = false;
     for (const json::Value& id : school["placed"].as_array()) {
@@ -542,7 +518,6 @@ TEST_CASE("fauna: 2D creatures walk along the ground, swim and fly, turning thei
         CHECK((root.scale.x < 0.0F) == fish.flip_h);
     }
     CHECK(vertical);
-    // A ragdoll fits the cut-out: a body per bone, a capsule along each leg's polygon.
     const json::Value ragdoll =
         project.ok("ragdoll.generate", R"({"id": "doe", "out": "fauna/doe.ragdoll.json"})");
     CHECK(field(ragdoll, "bones").as_array().size() == 8);
@@ -567,7 +542,6 @@ TEST_CASE("fauna: runs repeat, and creature commands report their errors by path
     const json::Value first = run();
     CHECK(field(first, "creatures").as_array().size() == 6);
     CHECK(first == run());
-    // Sparrows fly at their altitude.
     for (const json::Value& state : field(first, "creatures").as_array()) {
         if (field(state, "id").as_string().starts_with("sparrow")) {
             CHECK(field(state, "position").as_array()[1].as_double() > 2.0);
@@ -601,7 +575,6 @@ TEST_CASE("fauna: motion blocks tune a recipe's animations and add new ones") {
         "run": {"amplitude": 0},
         "trot": {"from": "walk", "length": 1.5, "bones": {"leg_front_near": {"scale": 2}}}}})";
     const world::CreatureRecipe tuned = recipe_of(tuned_text);
-    // Lengths: walk's own over its speed, and the new trot after the built-in ones.
     CHECK(world::creature_length(tuned, "walk") == doctest::Approx(1.0));
     CHECK(world::creature_length(tuned, "trot") == doctest::Approx(1.5));
     CHECK(world::creature_length(plain, "trot") == 0.0);
@@ -619,14 +592,12 @@ TEST_CASE("fauna: motion blocks tune a recipe's animations and add new ones") {
         }
         return sum;
     };
-    // A hold all through, and a wave at its peak a quarter of the way through.
     const double idle = world::creature_length(tuned, "idle");
     const auto plain_idle = world::creature_pose(plain, "idle", idle * 0.25);
     const auto tuned_idle = world::creature_pose(tuned, "idle", idle * 0.25);
     CHECK(angle(tuned_idle, "tail", 1) - angle(plain_idle, "tail", 1) == doctest::Approx(0.3));
     CHECK(angle(tuned_idle, "head", 0) - angle(plain_idle, "head", 0) ==
           doctest::Approx(0.2).epsilon(0.01));
-    // No amplitude stands still; trot swings its front near leg twice as far as walk.
     for (const world::CreatureTurn& turn : world::creature_pose(tuned, "run", 0.1)) {
         CHECK(turn.angle == doctest::Approx(0.0));
     }
@@ -634,7 +605,6 @@ TEST_CASE("fauna: motion blocks tune a recipe's animations and add new ones") {
     CHECK(angle(world::creature_pose(tuned, "trot", 0.375), "leg_front_near", 0) ==
           doctest::Approx(
               2.0 * angle(world::creature_pose(plain, "walk", walk * 0.25), "leg_front_near", 0)));
-    // Problems at their pointers, with the names meant.
     std::string bad(kDeer);
     bad.pop_back();
     bad += R"(, "motion": {"idle": {"bones": {"tial": {"scale": 2}}}, "wlak": {"speed": 2}}})";
@@ -660,7 +630,6 @@ TEST_CASE("fauna: a creature's own motion retimes its model's animations and add
         "at": [0, 0, 0]})");
     project.ok("creature.place", R"({"recipe": "fauna/deer.creature.json", "id": "quick",
         "at": [3, 0, 0], "motion": {"walk": {"speed": 2, "amplitude": 0.5}}})");
-    // Both paused a fifth of a second into walk.
     for (const char* id : {"plain", "quick"}) {
         project.ok("component.set", R"({"id": ")" + std::string(id) + R"(", "components": {
             "Creature3D": {"enabled": false},
@@ -694,12 +663,10 @@ TEST_CASE("fauna: animation.preview measures turns and gait, and animation.tune 
     CHECK(field(gait, "move_speed").as_double() == doctest::Approx(1.2));
     CHECK(field(field(walk, "bones"), "leg_front_near").find("pitch") != nullptr);
     CHECK(field(walk, "bones").as_object().size() <= 2);
-    // A change tried, not made.
     const json::Value slow = project.ok("animation.preview", R"({"recipe":
         "fauna/deer.creature.json", "animation": "walk", "motion": {"walk": {"speed": 0.5}}})");
     CHECK(field(slow, "length").as_double() ==
           doctest::Approx(2.0 * field(walk, "length").as_double()).epsilon(0.002));
-    // Planted by cadence in the recipe, which undo puts back.
     const std::string path = project.root + "/fauna/deer.creature.json";
     const json::Value by_length = project.ok("animation.tune", R"({"recipe":
         "fauna/deer.creature.json", "animation": "walk", "slide": "length"})");
@@ -712,7 +679,6 @@ TEST_CASE("fauna: animation.preview measures turns and gait, and animation.tune 
     written = slash::platform::read_file(path);
     REQUIRE(written.ok());
     CHECK(written.value() == kDeer);
-    // Planted by swing on one deer only, and a tail's swing set.
     project.ok("creature.place",
                R"({"recipe": "fauna/deer.creature.json", "id": "doe", "at": [0, 0, 0]})");
     const json::Value by_swing = project.ok("animation.tune", R"({"creature": "doe",
@@ -728,7 +694,6 @@ TEST_CASE("fauna: animation.preview measures turns and gait, and animation.tune 
         most = std::max(most, range.as_array()[1].as_double() - range.as_array()[0].as_double());
     }
     CHECK(most == doctest::Approx(0.4).epsilon(0.02));
-    // A filmstrip of the 3D model and of a 2D cut-out.
     const json::Value strip = project.ok("animation.preview", R"({"creature": "doe",
         "animation": "walk", "filmstrip": {"out": "previews/doe.png", "frames": 3,
         "size": [64, 48]}})");
@@ -738,7 +703,6 @@ TEST_CASE("fauna: animation.preview measures turns and gait, and animation.tune 
         "fauna/dog.creature.json", "animation": "run", "filmstrip": {"out": "previews/dog.png",
         "frames": 2, "size": [48, 48], "two_d": true}})");
     CHECK(field(field(flat, "filmstrip"), "frames").as_int() == 2);
-    // Errors by path, with the names meant.
     CHECK(
         project.call("animation.preview", R"({"creature": "doe", "animation": "wlak"})").message ==
         "/animation: \"wlak\" is not one of its animations; did you mean "
@@ -812,7 +776,6 @@ TEST_CASE("fauna: a Creature2D in an instanced scene gets its cut-out parts") {
     REQUIRE((world.find("herd/doe_body") != entt::null));
     CHECK(world.ecs().all_of<world::Polygon2D>(world.find("herd/doe_head")));
     CHECK_FALSE(world.ecs().get<world::Transform2D>(doe).children.empty());
-    // A bone's ID keeps its instance and cuts only its own part to an ID's length.
     const std::string owner = "herd/" + std::string(60, 'a');
     CHECK(world::creature_bone_id(owner, "leg_front_near") == owner + "_leg");
 }

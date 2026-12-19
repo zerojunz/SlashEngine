@@ -51,9 +51,7 @@ static_assert(std::endian::native == std::endian::little,
               ".voxellight.json files hold the machine's bytes, little-endian");
 static_assert(sizeof(VoxelGICell) == 16, "cells are kept as their bytes");
 
-// The deepest octree a file may hold, for "512".
 constexpr std::size_t kMaxLevels = 10;
-// The width of the scan of a cell for its color.
 constexpr int kScan = 4;
 constexpr int kMaterialSize = static_cast<int>(kVoxelGIMaterialSize);
 
@@ -61,7 +59,6 @@ Vec3 vec(const std::array<float, 3>& v) {
     return {v[0], v[1], v[2]};
 }
 
-// A cell's place in its level, as voxel_gi.glsl reads it.
 std::array<std::uint32_t, 3> cell_position(const VoxelGICell& cell) {
     return {cell[0] & 0x7FFU, (cell[0] >> 11U) & 0x3FFU, cell[0] >> 21U};
 }
@@ -74,8 +71,6 @@ std::uint64_t cell_key(const VoxelGICell& cell) {
     const auto p = cell_position(cell);
     return cell_key(p[0], p[1], p[2]);
 }
-
-// ---- The file
 
 json::Value make_schema() {
     json::Value schema;
@@ -128,7 +123,6 @@ const json::Value& file_schema() {
     return schema;
 }
 
-// The data of a document the schema passed: into data where given, each error into errors.
 void read_voxel_gi(const json::Value& doc, VoxelGIData* data,
                    std::vector<json::ValidationError>& errors) {
     VoxelGIData out;
@@ -185,7 +179,6 @@ void read_voxel_gi(const json::Value& doc, VoxelGIData* data,
                                         std::to_string(total)});
         return;
     }
-    // Each level's cells in order, inside their level, each below a cell of the level above.
     std::size_t first = 0;
     for (std::size_t level = 0; level < levels; ++level) {
         const auto shift = static_cast<std::uint32_t>(levels - 1 - level);
@@ -235,9 +228,6 @@ std::size_t voxel_gi_bytes(const VoxelGIData& data) {
            (data.level_counts.capacity() * sizeof(std::uint32_t));
 }
 
-// ---- Materials
-
-// sRGB to linear, its pow the same on every platform.
 float srgb_to_linear(float c) {
     if (c < 0.04045F) {
         return c * (1.0F / 12.92F);
@@ -246,7 +236,6 @@ float srgb_to_linear(float c) {
     return slash::exp(2.4F * slash::ln(base));
 }
 
-// Image::_bicubic_interp_kernel.
 double cubic_kernel(double x) {
     x = std::abs(x);
     if (x <= 1.0) {
@@ -258,8 +247,6 @@ double cubic_kernel(double x) {
     return 0.0;
 }
 
-// Image::resize to kMaterialSize square with INTERPOLATE_CUBIC (_scale_cubic over RGBA8), or the
-// image as it is when it is that size already.
 std::vector<std::uint8_t> material_texels(const render::Image& image) {
     const auto width = static_cast<int>(image.width);
     const auto height = static_cast<int>(image.height);
@@ -296,7 +283,6 @@ std::vector<std::uint8_t> material_texels(const render::Image& image) {
                                     static_cast<std::size_t>(x)) *
                                    4;
             for (std::size_t c = 0; c < 4; ++c) {
-                // Math::fast_ftoi: rounded to nearest, ties to even.
                 const float rounded = std::nearbyint(static_cast<float>(color.at(c)));
                 out[to + c] = static_cast<std::uint8_t>(std::clamp(rounded, 0.0F, 255.0F));
             }
@@ -305,8 +291,6 @@ std::vector<std::uint8_t> material_texels(const render::Image& image) {
     return out;
 }
 
-// Voxelizer::_get_bake_texture: each texel linear, times mul, plus add; add alone without an
-// image.
 std::vector<std::array<float, 3>> bake_texture(const render::Image* image,
                                                const std::array<float, 3>& mul,
                                                const std::array<float, 3>& add) {
@@ -326,11 +310,8 @@ std::vector<std::array<float, 3>> bake_texture(const render::Image* image,
     return out;
 }
 
-// ---- The voxelizer
-
 constexpr std::uint32_t kChildEmpty = kVoxelGIEmpty;
 
-// Voxelizer::Cell.
 struct Cell {
     std::array<std::uint32_t, 8> children{kChildEmpty, kChildEmpty, kChildEmpty, kChildEmpty,
                                           kChildEmpty, kChildEmpty, kChildEmpty, kChildEmpty};
@@ -344,7 +325,6 @@ struct Cell {
     std::uint16_t level = 0;
 };
 
-// A point's texture coordinate and normal from its triangle's.
 void uv_and_normal(Vec3 pos, const std::array<Vec3, 3>& vtx, const std::array<Vec2, 3>& uv,
                    const std::array<Vec3, 3>& normal, Vec2& r_uv, Vec3& r_normal) {
     for (std::size_t i = 0; i < 3; ++i) {
@@ -375,7 +355,6 @@ void uv_and_normal(Vec3 pos, const std::array<Vec3, 3>& vtx, const std::array<Ve
     r_normal = normalized((normal[0] * u) + (normal[1] * v) + (normal[2] * w));
 }
 
-// Math::fposmod(x, 1).
 float wrap(float x) {
     float value = std::fmod(x, 1.0F);
     if (value < 0.0F) {
@@ -389,7 +368,6 @@ int texel_of(float coordinate) {
                       kMaterialSize - 1);
 }
 
-// The material of surfaces without one: the default, white.
 const VoxelGIMaterial& default_material() {
     static const VoxelGIMaterial material{
         .albedo = std::vector<std::array<float, 3>>(
@@ -401,7 +379,6 @@ const VoxelGIMaterial& default_material() {
 
 class Voxelizer {
 public:
-    // Voxelizer::begin_bake.
     Voxelizer(int subdiv, const Box& bounds) : subdiv_(subdiv), original_bounds_(bounds) {
         cells_.resize(1);
         po2_bounds_ = bounds;
@@ -413,7 +390,6 @@ public:
             }
             int cells = 1 << subdiv;
             float axis_size = component(po2_bounds_.size, longest);
-            // Shrink until it fits; stopped at one cell, where it would run on (a size of 0).
             while (cells > 1 && static_cast<double>(axis_size) / 2.0 >=
                                     static_cast<double>(component(po2_bounds_.size, i))) {
                 axis_size /= 2.0F;
@@ -430,9 +406,7 @@ public:
                 static_cast<std::uint32_t>(axis_cell_size_[2])};
     }
 
-    // Voxelizer::plot_mesh.
     void plot_mesh(const VoxelGIMesh& mesh) {
-        // The normals' transform: the basis' inverse, transposed.
         const world::Affine3D inv = mesh.transform.inverse();
         const auto normal_xform = [&inv](Vec3 n) {
             return Vec3{dot(inv.x, n), dot(inv.y, n), dot(inv.z, n)};
@@ -469,7 +443,6 @@ public:
         }
     }
 
-    // The end of the bake, then the data handed to the renderer.
     VoxelGIData finish(float exposure) {
         sort();
         fixup(0, 0);
@@ -492,7 +465,6 @@ public:
     }
 
 private:
-    // Voxelizer::_plot_face.
     void plot_face(std::uint32_t idx, int level, int x, int y, int z,
                    const std::array<Vec3, 3>& vtx, const std::array<Vec3, 3>& normals,
                    const std::array<Vec2, 3>& uvs, const VoxelGIMaterial& material,
@@ -544,8 +516,6 @@ private:
         }
     }
 
-    // _plot_face at the deepest level: the triangle's albedo, emission and normal over a 4x4 scan
-    // of the cell along the axis it faces most.
     void plot_leaf(std::uint32_t idx, const std::array<Vec3, 3>& vtx,
                    const std::array<Vec3, 3>& normals, const std::array<Vec2, 3>& uvs,
                    const VoxelGIMaterial& material, const Box& aabb) {
@@ -585,7 +555,6 @@ private:
                 if (!triangle_box_overlap(from + half, half, vtx)) {
                     continue;
                 }
-                // From -size to +size * 2, to not skip collisions.
                 Vec3 ray_from = from + ((t1 + t2) * 0.5F) - (axis * axis_size);
                 Vec3 ray_to = ray_from + ((axis * axis_size) * 2.0F);
                 if (dot(normal, ray_from - ray_to) < 0.0F) {
@@ -605,7 +574,7 @@ private:
                 Vec3 lnormal;
                 uv_and_normal(intersection, vtx, uvs, normals, uv, lnormal);
                 if (lnormal == Vec3{}) {
-                    lnormal = normal; // in case normals aren't given
+                    lnormal = normal;
                 }
                 const std::size_t ofs =
                     (static_cast<std::size_t>(texel_of(uv.y)) * kVoxelGIMaterialSize) +
@@ -619,9 +588,6 @@ private:
             }
         }
         if (alpha == 0.0F) {
-            // No texture information at all: the point nearest the cell's middle. Its
-            // normal is the triangle's there (written over the plane's normal and
-            // then taken).
             const Vec3 inters = closest_point_on_triangle(face, aabb.center());
             Vec2 uv;
             uv_and_normal(inters, vtx, uvs, normals, uv, normal);
@@ -655,7 +621,6 @@ private:
         cell.alpha += alpha;
     }
 
-    // Voxelizer::_sort: by level, then x, y and z, children renumbered.
     void sort() {
         std::vector<std::pair<std::uint64_t, std::uint32_t>> order(cells_.size());
         for (std::size_t i = 0; i < cells_.size(); ++i) {
@@ -682,7 +647,6 @@ private:
         cells_ = std::move(sorted);
     }
 
-    // Voxelizer::_fixup_plot.
     void fixup(std::uint32_t idx, int level) {
         if (level == subdiv_) {
             Cell& cell = cells_[idx];
@@ -694,7 +658,7 @@ private:
             }
             const Vec3 n = vec(cell.normal);
             if (static_cast<double>(length(n)) < 0.01) {
-                cell.normal = {0.0F, 0.0F, 0.0F}; // too much fight over the normal
+                cell.normal = {0.0F, 0.0F, 0.0F};
             } else {
                 const Vec3 unit = normalized(n);
                 cell.normal = {static_cast<float>(unit.x), static_cast<float>(unit.y),
@@ -718,7 +682,6 @@ private:
         cells_[idx].alpha = static_cast<float>(static_cast<double>(alpha_average) / 8.0);
     }
 
-    // A cell as Voxelizer::get_voxel_gi_data_cells writes it.
     static VoxelGICell data_cell(const Cell& cell) {
         VoxelGICell out{};
         out[0] =
@@ -739,7 +702,6 @@ private:
         return out;
     }
 
-    // Color::to_rgbe9995, Microsoft's MiniEngine code.
     static std::uint32_t rgbe9995(const std::array<float, 3>& color) {
         const auto max_value = static_cast<float>(0x1FF << 7);
         const float min_value = 1.0F / static_cast<float>(1 << 16);
@@ -748,8 +710,8 @@ private:
         const float b = std::clamp(color[2], 0.0F, max_value);
         const float max_channel = std::max(std::max(r, g), std::max(b, min_value));
         auto e = slash::bit_cast<std::uint32_t>(max_channel);
-        e += 0x07804000U; // 15 more in the exponent, 0x4000 more in the mantissa
-        e &= 0x7F800000U; // the mantissa zeroed
+        e += 0x07804000U;
+        e &= 0x7F800000U;
         const auto e_f = slash::bit_cast<float>(e);
         const auto ri = slash::bit_cast<std::uint32_t>(r + e_f);
         const auto gi = slash::bit_cast<std::uint32_t>(g + e_f);
@@ -766,12 +728,8 @@ private:
     std::vector<Cell> cells_;
 };
 
-// ---- The distance field
-
 constexpr float kBig = 1e20F;
 
-// edt: the distance transform of n squared distances along a row, Pedro Felzenszwalb and Daniel
-// Huttenlocher's, in floats.
 void edt(float* f, std::size_t stride, int n, std::vector<float>& d, std::vector<int>& v,
          std::vector<float>& z) {
     d.resize(static_cast<std::size_t>(n));
@@ -820,15 +778,12 @@ void run(jobs::Pool* pool, std::size_t count, const std::function<void(std::size
     }
 }
 
-// ---- Light injection: voxel_gi.glsl
-
-// A cell as the shaders read it.
 struct LitCell {
-    Vec3 pos;    // its middle, in cells
-    Vec3 albedo; // unpackUnorm4x8
+    Vec3 pos;
+    Vec3 albedo;
     std::uint8_t solid_byte = 0;
-    Vec3 emission; // RGBE9995 decoded
-    Vec3 normal;   // unpackSnorm4x8
+    Vec3 emission;
+    Vec3 normal;
 };
 
 float snorm8(std::uint32_t bits) {
@@ -854,12 +809,10 @@ LitCell lit_cell(const VoxelGICell& cell) {
     return out;
 }
 
-// GLSL's pow for x > 0, the same on every platform.
 float power(float x, float y) {
     return slash::exp(y * slash::ln(x));
 }
 
-// GLSL's mod.
 float glsl_mod(float x, float y) {
     return x - (y * std::floor(x / y));
 }
@@ -871,7 +824,6 @@ float sign_of(float v) {
     return v < 0.0F ? -1.0F : 0.0F;
 }
 
-// Float to an 8-bit unorm, as a shader's image store rounds it.
 std::uint8_t unorm8(float v) {
     if (!(v > 0.0F)) {
         return 0;
@@ -882,13 +834,11 @@ std::uint8_t unorm8(float v) {
     return static_cast<std::uint8_t>(std::lround(v * 255.0F));
 }
 
-// One level of a 3D texture of bytes, sampled with linear filtering and clamped edges.
 struct Grid3D {
     std::array<std::uint32_t, 3> size{};
     const std::uint8_t* texels = nullptr;
     std::size_t components = 1;
 
-    // The filtered value of a component at a texel coordinate (texel middles at .5), in bytes.
     template <std::size_t N>
     [[nodiscard]] std::array<float, N> sample(Vec3 at) const {
         std::array<int, 3> i0{};
@@ -929,8 +879,6 @@ struct Grid3D {
     }
 };
 
-// The light lights bring places in a VoxelLighting3D's cells, as voxel_gi.glsl's
-// compute_light_at_pos: shadows are marched through the cells' distance field.
 class LightField {
 public:
     LightField(const VoxelGIData& data, const VoxelGIOctree& octree,
@@ -946,12 +894,10 @@ public:
         sdf_.components = 1;
     }
 
-    // The cells along each axis.
     [[nodiscard]] Vec3 limits() const { return limits_; }
     [[nodiscard]] std::span<const VoxelGILight> lights() const { return lights_; }
 
 private:
-    // compute_light_vector.
     bool light_vector(const VoxelGILight& light, Vec3 pos, float& attenuation,
                       Vec3& light_pos) const {
         if (light.type == render::LightType::Directional) {
@@ -964,7 +910,6 @@ private:
         if (distance >= light.radius) {
             return false;
         }
-        // get_omni_attenuation.
         const float d = distance * cell_size_;
         const float inv_range = 1.0F / (light.radius * cell_size_);
         float nd = d * inv_range;
@@ -986,7 +931,6 @@ private:
         return true;
     }
 
-    // get_normal_advance.
     static float normal_advance(Vec3 normal) {
         const Vec3 unorm{std::abs(normal.x), std::abs(normal.y), std::abs(normal.z)};
         Vec3 axis{1.0F, 0.0F, 0.0F};
@@ -1000,8 +944,6 @@ private:
         return 1.0F / dot(normal, axis);
     }
 
-    // clip_segment. It never clips: the segment always runs away from the face's
-    // plane, so its den is never positive.
     static void clip_segment(Vec3 plane_normal, float plane_d, Vec3 begin, Vec3& end) {
         const Vec3 segment = begin - end;
         const float den = dot(plane_normal, segment);
@@ -1015,7 +957,6 @@ private:
         end = begin + (segment * -dist);
     }
 
-    // raymarch: how much of the light gets through, marched through the distance field.
     [[nodiscard]] float raymarch(float distance, float distance_adv, Vec3 from,
                                  Vec3 direction) const {
         float occlusion = 1.0F;
@@ -1034,8 +975,6 @@ private:
     }
 
 public:
-    // compute_light_at_pos: the light from light at pos (in cells) on a surface facing normal, and
-    // the way it shines; false where it brings none.
     bool light_at(const VoxelGILight& light, Vec3 pos, Vec3 normal, Vec3& out,
                   Vec3& light_dir) const {
         float attenuation = 0.0F;
@@ -1046,7 +985,7 @@ public:
         light_dir = normalized(pos - light_pos);
         const bool has_normal = length(normal) > 0.2F;
         if (attenuation < 0.01F || (has_normal && dot(normal, light_dir) >= 0.0F)) {
-            return false; // facing away, or too faint
+            return false;
         }
         if (light.has_shadow) {
             const float distance_adv = normal_advance(light_dir);
@@ -1054,7 +993,6 @@ public:
             if (has_normal) {
                 to = to + (normal * distance_adv * 0.51F);
             } else {
-                // Near the edge towards the light, against shadowing itself.
                 to = to - (Vec3{sign_of(light_dir.x), sign_of(light_dir.y), sign_of(light_dir.z)} *
                            0.45F);
             }
@@ -1073,7 +1011,6 @@ public:
             if (distance < 0.1F) {
                 return false;
             }
-            // Always to the middle of the box.
             distance += distance_adv - glsl_mod(distance, distance_adv);
             light_pos = to - (light_dir * distance);
             const float occlusion = raymarch(distance, distance_adv, light_pos, light_dir);
@@ -1132,7 +1069,6 @@ public:
     }
 
 private:
-    // MODE_COMPUTE_LIGHT.
     void compute_light(std::size_t index) {
         const LitCell& cell = cells_[index];
         Vec3 accum;
@@ -1146,13 +1082,12 @@ private:
             if (length(cell.normal) > 0.2F) {
                 accum = accum + (light_color * std::max(0.0F, dot(cell.normal, light_dir * -1.0F)));
             } else {
-                accum = accum + light_color; // every way
+                accum = accum + light_color;
             }
         }
         outputs_[index] = accum + cell.emission;
     }
 
-    // textureLod on the light texture with trilinear filtering, clamped, as RGBA.
     [[nodiscard]] std::array<float, 4> sample_lod(const VoxelGITexture& texture, Vec3 uvw,
                                                   float lod) const {
         const auto last = static_cast<float>(texture.levels.size() - 1);
@@ -1181,7 +1116,6 @@ private:
         return out;
     }
 
-    // MODE_SECOND_BOUNCE: six cones traced through the first bounce's texture.
     void second_bounce(std::size_t index, const VoxelGITexture& texture) {
         const LitCell& cell = cells_[index];
         Vec3 accum = outputs_[index];
@@ -1220,7 +1154,6 @@ private:
                     }
                     dist += half_diameter;
                 }
-                // color *= weight * vec4(albedo, 1) * dynamic_range, restoring the range.
                 const Vec3 factor = (cell.albedo * kConeWeights.at(i)) * settings_.dynamic_range;
                 accum = accum + multiply(Vec3{color[0], color[1], color[2]}, factor);
             }
@@ -1228,7 +1161,6 @@ private:
         outputs_[index] = accum;
     }
 
-    // MODE_UPDATE_MIPMAPS, from the level above the deepest up to the root.
     void mipmaps() {
         const std::size_t levels = data_.level_counts.size();
         for (std::size_t level = levels - 1; level-- > 0;) {
@@ -1253,7 +1185,6 @@ private:
         }
     }
 
-    // MODE_WRITE_TEXTURE.
     void write(VoxelGITexture& texture) const {
         const std::size_t levels = data_.level_counts.size();
         for (std::size_t level = 0; level < levels; ++level) {
@@ -1285,9 +1216,6 @@ private:
     std::vector<Vec3> outputs_;
 };
 
-// ---- Baking a world
-
-// The box around a mesh's vertices placed by transform, as Transform3D::xform(AABB).
 Box placed_box(std::span<const render::Vertex3D> vertices, const world::Affine3D& transform) {
     Box local;
     bool first = true;
@@ -1313,15 +1241,12 @@ Box placed_box(std::span<const render::Vertex3D> vertices, const world::Affine3D
     return out;
 }
 
-// Reads entities' meshes as a VoxelLighting3D takes them, their materials' images through sources
-// and their emission at exposure; what can't be read is a problem.
 class MeshReader {
 public:
     MeshReader(const world::World& world, const LightmapSources& sources, float exposure,
                std::vector<Problem>& problems)
         : world_(world), sources_(sources), exposure_(exposure), problems_(problems) {}
 
-    // The meshes of the entity's Model3D in its own space (voxel_gi_meshes).
     void read(entt::entity entity, std::vector<VoxelGIMesh>& out) {
         const auto& ecs = world_.ecs();
         const auto& instance = ecs.get<const world::Model3D>(entity);
@@ -1336,7 +1261,7 @@ public:
         }
         auto primitive = primitive_of(world_, entity);
         if (!primitive) {
-            return; // nothing drawn, which the renderer reports
+            return;
         }
         const auto& shape = primitive.value();
         if (!shape) {
@@ -1371,8 +1296,6 @@ private:
         return loaded.value();
     }
 
-    // A Surface3D as baked; its textures are those of a model where given, else its
-    // own project paths.
     std::shared_ptr<const VoxelGIMaterial>
     material(const world::Surface3D& standard, entt::entity entity,
              const std::function<std::shared_ptr<const render::Image>(bool emission)>& model) {
@@ -1416,10 +1339,9 @@ private:
             if (!found.path.empty()) {
                 return image(found.path, entity, field);
             }
-            return {model, &found.image}; // kept alive with the model
+            return {model, &found.image};
         };
         for (const ModelPart& part : model->parts) {
-            // A skinned part is taken at rest, like a mesh's own vertices.
             const ModelMesh& from = model->meshes[part.mesh];
             VoxelGIMesh mesh;
             mesh.transform = part.transform;
@@ -1459,15 +1381,9 @@ private:
     std::vector<Problem>& problems_;
 };
 
-// ---- Moving meshes: VoxelGIInstance::update's dynamic objects and voxel_gi.glsl's MODE_DYNAMIC
-
-// The finest dynamic map is 2^4 times finer than the cells.
 constexpr int kOversample = 4;
 constexpr int kMultiplier = 1 << kOversample;
 
-// A side a mesh is drawn from, as set_look_at from a face of its box toward its middle with
-// render_z and render_up: the cells' axes across and up the map, the axis it looks along,
-// whether it looks down that axis from the far face, and the way it looks.
 struct Side {
     int x_axis = 0;
     int y_axis = 0;
@@ -1493,7 +1409,6 @@ const std::array<Side, 6>& sides() {
             Vec3{0.0F, 1.0F, 0.0F}, Vec3{0.0F, 0.0F, 1.0F}, Vec3{0.0F, 1.0F, 0.0F}};
         std::array<Side, 6> out{};
         for (std::size_t j = 0; j < out.size(); ++j) {
-            // Basis::looking_at: z back toward the eye, x the up cross z, y z cross x.
             const Vec3 z = kRenderZ.at(j) * -1.0F;
             const Vec3 x = cross(kRenderUp.at(j), z);
             const Vec3 y = cross(z, x);
@@ -1508,8 +1423,6 @@ const std::array<Side, 6>& sides() {
     return made;
 }
 
-// A pixel of the material pass (MODE_RENDER_MATERIAL): the nearest surface's albedo, how much of
-// it is there (0 where none), its normal in the cells' space, emission and distance from the side.
 struct MaterialTexel {
     Vec3 albedo;
     float alpha = 0.0F;
@@ -1519,8 +1432,6 @@ struct MaterialTexel {
     float nearest = std::numeric_limits<float>::infinity();
 };
 
-// A texel of a dynamic map: light and how much of it is covered, and its place along the side's
-// axis in the map's units.
 struct DynamicTexel {
     std::array<float, 4> light{};
     float z = 0.0F;
@@ -1543,8 +1454,6 @@ public:
     void plot(const VoxelGIMesh& mesh) {
         const world::Affine3D place = to_map_ * mesh.transform;
         const Box box = placed_box(mesh.vertices, place);
-        // Wrapped to the map's texels against jitter, a texel more each way, and even across for
-        // halving.
         std::array<int, 3> begin{};
         std::array<int, 3> end{};
         for (int a = 0; a < 3; ++a) {
@@ -1558,7 +1467,7 @@ public:
             begin.at(i) = std::max(begin.at(i), 0);
             end.at(i) = std::min(end.at(i), static_cast<int>(octree_size_.at(i)) * kMultiplier);
             if (end.at(i) <= begin.at(i)) {
-                return; // outside the cells
+                return;
             }
         }
         for (const Side& side : sides()) {
@@ -1583,7 +1492,6 @@ private:
                                             static_cast<std::size_t>(rect_size[1]));
         draw_material(mesh, place, side, rect_pos, rect_size, z_base, z_sign, far, material);
 
-        // MODE_DYNAMIC_LIGHTING: each covered pixel lit at its place in the cells.
         std::vector<DynamicTexel> map(material.size());
         run(pool_, static_cast<std::size_t>(rect_size[1]), [&](std::size_t row) {
             const auto py = static_cast<int>(row);
@@ -1595,7 +1503,7 @@ private:
                 const float z = z_base + (m.depth * z_sign);
                 out.z = z;
                 if (m.alpha == 0.0F) {
-                    continue; // nothing lit, as the cleared albedo and emission
+                    continue;
                 }
                 Vec3 pos;
                 set_component(pos, side.x_axis, static_cast<float>(rect_pos[0] + px));
@@ -1618,8 +1526,6 @@ private:
             }
         });
 
-        // MODE_DYNAMIC_SHRINK: halved down to the cells, then down the texture's levels, plotted
-        // into each level from level 0.
         const std::size_t levels = texture_.levels.size();
         const std::size_t maps = kOversample + levels;
         for (std::size_t k = 1; k < maps; ++k) {
@@ -1657,16 +1563,15 @@ private:
                                                         static_cast<std::size_t>(prev_size[0])) +
                                                        static_cast<std::size_t>(ox)];
                         if (from.light[3] == 0.0F) {
-                            continue; // empty
+                            continue;
                         }
                         for (std::size_t c = 0; c < 4; ++c) {
                             accum.at(c) += from.light.at(c);
                         }
-                        accum_z += from.z * 0.5F; // halved too
+                        accum_z += from.z * 0.5F;
                         count += 1.0F;
                     }
                     if (on_mipmap) {
-                        // mix(8, count, propagation).
                         const float divisor = (8.0F * (1.0F - settings_.propagation)) +
                                               (count * settings_.propagation);
                         for (std::size_t c = 0; c < 3; ++c) {
@@ -1694,9 +1599,6 @@ private:
         }
     }
 
-    // The mesh drawn from the side into the map, nearest surface first, drawn
-    // orthographically from the box's face: faces its material culls are left out, and
-    // where it culls none, a face seen from behind has its normal turned round.
     void draw_material(const VoxelGIMesh& mesh, const world::Affine3D& place, const Side& side,
                        const std::array<int, 2>& rect_pos, const std::array<int, 2>& rect_size,
                        float z_base, float z_sign, float far,
@@ -1705,7 +1607,6 @@ private:
         const auto normal_xform = [&inv](Vec3 n) {
             return Vec3{dot(inv.x, n), dot(inv.y, n), dot(inv.z, n)};
         };
-        // A mirrored mesh's faces turn the other way.
         const bool mirrored = dot(place.x, cross(place.y, place.z)) < 0.0F;
         for (std::size_t s = 0; s < mesh.surfaces.size(); ++s) {
             const VoxelGIMesh::Surface& surface = mesh.surfaces[s];
@@ -1732,8 +1633,6 @@ private:
                 if (!valid) {
                     continue;
                 }
-                // Clockwise as the side sees it, the front, is a normal by the right hand
-                // pointing the way it looks.
                 const bool front =
                     (dot(cross(p[1] - p[0], p[2] - p[0]), side.dir) > 0.0F) != mirrored;
                 if ((from.cull_mode == render::CullMode::Back && !front) ||
@@ -1750,7 +1649,6 @@ private:
         }
     }
 
-    // One triangle's pixels, sampled at their middles, with a top-left rule on shared edges.
     static void raster(const std::array<Vec3, 3>& p, const std::array<Vec2, 3>& uv,
                        const std::array<Vec3, 3>& n, const VoxelGIMaterial& from, const Side& side,
                        const std::array<int, 2>& rect_pos, const std::array<int, 2>& rect_size,
@@ -1788,8 +1686,6 @@ private:
         const int y0 = static_cast<int>(std::max(0.0, std::floor(low_y)));
         const int y1 =
             static_cast<int>(std::min(static_cast<double>(rect_size[1] - 1), std::ceil(high_y)));
-        // Each edge from a corner to the next: a pixel on it counts for the triangle it bounds
-        // on its top or left.
         const auto counts_on = [&](std::size_t a) {
             const std::size_t b = (a + 1) % 3;
             const double dy = y.at(b) - y.at(a);
@@ -1800,7 +1696,6 @@ private:
             const double cy = py + 0.5;
             for (int px = x0; px <= x1; ++px) {
                 const double cx = px + 0.5;
-                // Each weight is that of the corner across from the edge.
                 const std::array<double, 3> w{edge(x[1], y[1], x[2], y[2], cx, cy),
                                               edge(x[2], y[2], x[0], y[0], cx, cy),
                                               edge(x[0], y[0], x[1], y[1], cx, cy)};
@@ -1821,7 +1716,6 @@ private:
                 const std::size_t i1 = order[1];
                 const std::size_t i2 = order[2];
                 const float depth = (d.at(i0) * b[0]) + (d.at(i1) * b[1]) + (d.at(i2) * b[2]);
-                // The orthographic view's near and far planes.
                 if (!(depth >= 0.0001F) || depth > far) {
                     continue;
                 }
@@ -1847,12 +1741,10 @@ private:
         }
     }
 
-    // MODE_DYNAMIC_SHRINK_PLOT: a texel of light blended over a level of the texture, split
-    // between the two texels along the side's axis its place falls between.
     void blit(std::size_t level, const Side& side, std::array<int, 2> at,
               const std::array<float, 4>& accum, float accum_z) {
         if (accum[3] < 0.001F) {
-            return; // too faint to blit
+            return;
         }
         const auto& size = texture_.sizes[level];
         std::vector<std::uint8_t>& texels = texture_.levels[level];
@@ -1891,7 +1783,6 @@ private:
             }
             const float sa = 1.0F - blit[3];
             const float alpha = (color[3] * sa) + blit[3];
-            // Where nothing shows, the texel's color is left as it was.
             if (alpha != 0.0F) {
                 for (std::size_t c = 0; c < 3; ++c) {
                     color.at(c) = ((color.at(c) * color[3] * sa) + (blit.at(c) * blit[3])) / alpha;
@@ -1912,10 +1803,10 @@ private:
     const VoxelGISettings& settings_;
     jobs::Pool* pool_;
     std::array<std::uint32_t, 3> octree_size_;
-    world::Affine3D to_map_; // the VoxelLighting3D's space to the finest map's texels
+    world::Affine3D to_map_;
 };
 
-} // namespace
+}
 
 json::Value voxel_gi_schema() {
     return file_schema();
@@ -2069,7 +1960,7 @@ VoxelGIOctree voxel_gi_octree(const VoxelGIData& data, jobs::Pool* pool) {
                     return cell_key(c) < k;
                 });
             if (found == end || cell_key(*found) != key) {
-                continue; // not valid data
+                continue;
             }
             const auto parent = static_cast<std::size_t>(found - data.cells.begin());
             const std::size_t slot = (p[0] & 1U) | ((p[1] & 1U) << 1U) | ((p[2] & 1U) << 2U);
@@ -2077,7 +1968,6 @@ VoxelGIOctree voxel_gi_octree(const VoxelGIData& data, jobs::Pool* pool) {
         }
     }
 
-    // Voxelizer::get_sdf_3d_image.
     const auto sx = static_cast<std::size_t>(data.octree_size[0]);
     const auto sy = static_cast<std::size_t>(data.octree_size[1]);
     const auto sz = static_cast<std::size_t>(data.octree_size[2]);
@@ -2107,14 +1997,12 @@ VoxelGIOctree voxel_gi_octree(const VoxelGIData& data, jobs::Pool* pool) {
             edt(&work[start(row)], stride, static_cast<int>(n), s.d, s.v, s.z);
         });
     };
-    // xy -> z, xz -> y, yz -> x.
     pass(sx * sy, [&](std::size_t r) { return (r / sy) + ((r % sy) * y_mult); }, z_mult, sz);
     pass(sx * sz, [&](std::size_t r) { return (r / sz) + ((r % sz) * z_mult); }, y_mult, sy);
     pass(sy * sz, [&](std::size_t r) { return ((r / sz) * y_mult) + ((r % sz) * z_mult); }, 1, sx);
     out.distance_field.resize(work.size());
     for (std::size_t i = 0; i < work.size(); ++i) {
         const float root = std::sqrt(work[i]);
-        // uint32_t(sqrt): no place is farther than 255 that matters.
         const std::uint32_t d = root >= 255.0F ? 255U : static_cast<std::uint32_t>(root);
         out.distance_field[i] = d == 0 ? 0 : static_cast<std::uint8_t>(std::min(d, 254U) + 1);
     }
@@ -2303,8 +2191,6 @@ Result<VoxelGIBake> bake_voxel_gi(const world::World& world, entt::entity entity
     const std::array<float, 3> size{static_cast<float>(gi.size.x), static_cast<float>(gi.size.y),
                                     static_cast<float>(gi.size.z)};
     const Box box{gi.size * -0.5F, gi.size};
-    // The static MeshInstance3Ds at or under its parent touching its box, as
-    // VoxelGI::_find_meshes finds them.
     MeshReader reader(world, sources, exposure, out.problems);
     std::vector<VoxelGIMesh> meshes;
     for (const entt::entity found : made<world::Model3D>(world)) {
@@ -2384,4 +2270,4 @@ std::vector<Problem> check_voxel_gis(const world::World& world) {
     return problems;
 }
 
-} // namespace slash::scene3d
+}

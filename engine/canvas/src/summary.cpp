@@ -19,22 +19,16 @@ namespace slash::canvas {
 
 namespace {
 
-// The null device and renderer summaries draw with, kept between summaries.
 struct Summarizer {
     asset::Assets* assets = nullptr;
     std::unique_ptr<render::RenderDevice> device;
     std::unique_ptr<CanvasRenderer> renderer;
 };
 
-// Copies of a world's context hold this, so it is shared rather than copied.
 using SummarizerHandle = std::shared_ptr<Summarizer>;
 
-// Barycentric weights a hair below zero still count as inside, so a pixel center on the edge
-// two triangles share hits one of them.
 constexpr float kEdge = -1e-5F;
-// Things are sampled at up to this many pixels across and down.
 constexpr float kMaxSamples = 64.0F;
-// Bins are at least this many pixels square, and at most this many go across or down.
 constexpr float kMinBin = 16.0F;
 constexpr float kMaxBins = 128.0F;
 
@@ -63,15 +57,12 @@ struct Bounds {
     }
 };
 
-// One of an item's triangles.
 struct Triangle {
     std::size_t item = 0;
     const FramePiece* piece = nullptr;
-    const render::Vertex2D* corners = nullptr; // three
+    const render::Vertex2D* corners = nullptr;
 };
 
-// The alpha a triangle draws at a point: its texture's there times its color's, or -1 when the
-// point is outside it.
 float alpha_at(const Triangle& triangle, float x, float y) {
     const render::Vertex2D& a = triangle.corners[0];
     const render::Vertex2D& b = triangle.corners[1];
@@ -94,7 +85,6 @@ float alpha_at(const Triangle& triangle, float x, float y) {
     if (piece.pixels == nullptr || piece.width == 0 || piece.height == 0) {
         return color;
     }
-    // The texel the point samples, nearest.
     const float u = (wa * a.u) + (wb * b.u) + (wc * c.u);
     const float v = (wa * a.v) + (wb * b.v) + (wc * c.v);
     const auto width = static_cast<float>(piece.width);
@@ -104,7 +94,6 @@ float alpha_at(const Triangle& triangle, float x, float y) {
     const auto row = static_cast<std::size_t>(std::clamp(std::floor(v * height), 0.0F, height - 1));
     const std::uint8_t* texel = piece.pixels + (((row * piece.width) + column) * 4);
     if (piece.field.pixel_range > 0.0F) {
-        // Pixels of the window per texel, from the triangle's size in each.
         const float texels =
             (((b.u - a.u) * (c.v - a.v)) - ((c.u - a.u) * (b.v - a.v))) * width * height;
         const float scale = texels != 0.0F ? std::sqrt(std::abs(area / texels)) : 1.0F;
@@ -116,7 +105,6 @@ float alpha_at(const Triangle& triangle, float x, float y) {
     return color * static_cast<float>(texel[3]) / 255.0F;
 }
 
-// Triangles by where they are: each bin lists those whose bounds reach it, in drawing order.
 class Bins {
 public:
     Bins(const Bounds& area, std::span<const Triangle> triangles) : triangles_(triangles) {
@@ -148,7 +136,6 @@ public:
         }
     }
 
-    // The triangles that may hold a point, in drawing order.
     [[nodiscard]] std::span<const std::size_t> at(float x, float y) const {
         if (bins_.empty()) {
             return {};
@@ -178,17 +165,11 @@ private:
 };
 
 constexpr std::size_t kNothing = std::numeric_limits<std::size_t>::max();
-// The share a thing too thin for its samples gets when the map finds it.
 constexpr float kLeastShare = 0.01F;
-// For contrast: a thing makes a pixel's color when its share is at least kCoreShare, and adds
-// nothing to it at kClearShare or less; between them is its smoothed edge, which a sample may
-// look this many steps past.
 constexpr float kCoreShare = 0.75F;
 constexpr float kClearShare = 0.02F;
 constexpr std::ptrdiff_t kEdgeReach = 3;
 
-// Samples a rect at pixel centers, at most kMaxSamples across and down, calling visit(x, y) for
-// each. Returns the pixels each sample stands for.
 template <typename Visit>
 float sample(const Bounds& rect, const Visit& visit) {
     const float across = std::max(1.0F, std::ceil((rect.x1 - rect.x0) / kMaxSamples));
@@ -204,14 +185,11 @@ float sample(const Bounds& rect, const Visit& visit) {
     return across * down;
 }
 
-// The items drawn at a point, last drawn first, each with its alpha there: its triangles' over
-// one another, as blending lays each over the last. Calls visit(item, alpha) for each until it
-// returns false.
 template <typename Visit>
 void layers_at(const Bins& bins, float x, float y, const Visit& visit) {
     const std::span<const std::size_t> near = bins.at(x, y);
     std::size_t item = kNothing;
-    float through = 1.0F; // what the item's triangles so far let through
+    float through = 1.0F;
     for (const std::size_t index : std::ranges::reverse_view(near)) {
         const Triangle& triangle = bins.triangle(index);
         const float alpha = alpha_at(triangle, x, y);
@@ -232,11 +210,9 @@ void layers_at(const Bins& bins, float x, float y, const Visit& visit) {
     }
 }
 
-// The item that shows most on top at a point: the last drawn whose share of the pixel's color
-// is kShownShare or more, or kNothing.
 std::size_t top_at(const Bins& bins, float x, float y) {
     std::size_t top = kNothing;
-    float through = 1.0F; // what the items drawn over this one let through
+    float through = 1.0F;
     layers_at(bins, x, y, [&](std::size_t item, float alpha) {
         if (alpha * through >= kShownShare) {
             top = item;
@@ -248,8 +224,6 @@ std::size_t top_at(const Bins& bins, float x, float y) {
     return top;
 }
 
-// The linear light of each 8-bit sRGB channel value, as WCAG's relative luminance reads it. The
-// power is taken by Newton's method rather than libm's pow, so the table is the same everywhere.
 const std::array<double, 256>& linear_channels() {
     static const std::array<double, 256> table = [] {
         std::array<double, 256> out{};
@@ -259,7 +233,6 @@ const std::array<double, 256>& linear_channels() {
                 out.at(i) = value / 12.92;
                 continue;
             }
-            // ((value + 0.055) / 1.055)^2.4: the square times the square's fifth root.
             const double base = (value + 0.055) / 1.055;
             const double square = base * base;
             double root = 1.0;
@@ -274,18 +247,12 @@ const std::array<double, 256>& linear_channels() {
     return table;
 }
 
-// WCAG's relative luminance of a pixel, 0 for black to 1 for white.
 double luminance(const std::uint8_t* pixel) {
     const std::array<double, 256>& linear = linear_channels();
     return (0.2126 * linear.at(pixel[0])) + (0.7152 * linear.at(pixel[1])) +
            (0.0722 * linear.at(pixel[2]));
 }
 
-// The contrast across an item's edge in the captured frame, as Shown::contrast. On a grid over
-// the part of its bounds in the area, reaching a few steps out on each side, each sample where
-// the item makes most of the color is compared with the nearest sample across, down, left and
-// right that it adds nothing to, over the samples it only tints, as its smoothed edge: so the
-// contrast is between its own colors and what is around it rather than their blend.
 void measure_contrast(const Bins& bins, std::size_t item, const Bounds& bounds, const Bounds& area,
                       const render::Image& image, Shown& shown) {
     const Bounds inner{.x0 = std::max(bounds.x0, area.x0),
@@ -304,8 +271,6 @@ void measure_contrast(const Bins& bins, std::size_t item, const Bounds& bounds, 
     const auto wide = static_cast<float>(image.width);
     const auto high = static_cast<float>(image.height);
 
-    // What each sample sees of the item: it makes most of the color, it adds nothing, it only
-    // tints the color, it is under something else, or there is no pixel of the frame.
     enum class Seen : std::uint8_t { Core, Clear, Tint, Under, Away };
     std::vector<Seen> grid(columns * rows, Seen::Away);
     for (std::size_t r = 0; r < rows; ++r) {
@@ -363,7 +328,7 @@ void measure_contrast(const Bins& bins, std::size_t item, const Bounds& bounds, 
                     const auto at_c = static_cast<std::size_t>(nc);
                     const Seen seen = grid[(at_r * columns) + at_c];
                     if (seen == Seen::Tint) {
-                        continue; // its smoothed edge
+                        continue;
                     }
                     if (seen == Seen::Clear) {
                         const double outside = pixel(at_r, at_c);
@@ -387,7 +352,6 @@ void measure_contrast(const Bins& bins, std::size_t item, const Bounds& bounds, 
     shown.darker = darker * 2 > ratios.size();
 }
 
-// A control's rect on screen, turned and scaled as it draws, as ui.layout reports it.
 Bounds control_rect(const ui::Placed& placed) {
     Bounds bounds;
     for (const Vec2 corner : {Vec2{0.0F, 0.0F}, Vec2{placed.size.x, 0.0F},
@@ -398,7 +362,7 @@ Bounds control_rect(const ui::Placed& placed) {
     return bounds;
 }
 
-} // namespace
+}
 
 Result<FrameSummary> summarize(world::World& world, asset::Assets& assets,
                                const SummaryOptions& options) {
@@ -438,8 +402,6 @@ Result<FrameSummary> summarize(world::World& world, asset::Assets& assets,
         area = {.x0 = x, .y0 = y, .x1 = x + width, .y1 = y + height};
     }
 
-    // What each item drew and where; those that reach the area are sampled, their triangles in
-    // drawing order.
     std::vector<Bounds> drawn(items.size());
     std::vector<std::pair<std::size_t, Triangle>> ordered;
     Bounds reach;
@@ -469,15 +431,11 @@ Result<FrameSummary> summarize(world::World& world, asset::Assets& assets,
     }
     const Bins bins(reach, triangles);
 
-    // How much of each item shows, by its pixels: drawn, in the area, and not under another.
-    // The part in the area is sampled on its own, so a large thing that reaches far outside it
-    // is read as closely there as a small one.
     enum class Fate : std::uint8_t { Unseen, Shown, Offscreen, Covered, Clear, Clipped };
     std::vector<Fate> fates(items.size(), Fate::Unseen);
     std::vector<float> shares(items.size(), 0.0F);
     for (std::size_t i = 0; i < items.size(); ++i) {
         const Bounds& bounds = drawn[i];
-        // A control's pixels as it would draw whole, for one a clip cut.
         Bounds whole;
         std::vector<Triangle> uncut;
         for (const FramePiece& piece : items[i].uncut) {
@@ -500,7 +458,6 @@ Result<FrameSummary> summarize(world::World& world, asset::Assets& assets,
             }
             continue;
         }
-        // Its alpha at a point, and what the items drawn over it let through there.
         const auto layers = [&](float x, float y, float& own, float& through) {
             own = 0.0F;
             through = 1.0F;
@@ -517,8 +474,8 @@ Result<FrameSummary> summarize(world::World& world, asset::Assets& assets,
                            .y0 = std::max(bounds.y0, area.y0),
                            .x1 = std::min(bounds.x1, area.x1),
                            .y1 = std::min(bounds.y1, area.y1)};
-        float inside = 0.0F; // its pixels in the area
-        float shows = 0.0F;  // those that show
+        float inside = 0.0F;
+        float shows = 0.0F;
         const float inner_weight = sample(inner, [&](float x, float y) {
             if (!area.contains(x, y)) {
                 return;
@@ -535,7 +492,7 @@ Result<FrameSummary> summarize(world::World& world, asset::Assets& assets,
         });
         inside *= inner_weight;
         shows *= inner_weight;
-        float all = inside; // all its pixels
+        float all = inside;
         if (bounds.x0 < area.x0 || bounds.y0 < area.y0 || bounds.x1 > area.x1 ||
             bounds.y1 > area.y1) {
             float count = 0.0F;
@@ -550,7 +507,6 @@ Result<FrameSummary> summarize(world::World& world, asset::Assets& assets,
             all = std::max(all, count * weight);
         }
         if (!uncut.empty()) {
-            // Cut by a clip: its share is of all it would draw.
             const Bins own_bins(whole, uncut);
             float count = 0.0F;
             const float weight = sample(whole, [&](float x, float y) {
@@ -577,8 +533,6 @@ Result<FrameSummary> summarize(world::World& world, asset::Assets& assets,
         }
     }
 
-    // The map: what shows at each cell's center. Something too thin for its samples to find
-    // shows there all the same.
     std::vector<std::vector<std::size_t>> cells;
     if (options.columns > 0 && options.rows > 0) {
         const float cell_w = (area.x1 - area.x0) / static_cast<float>(options.columns);
@@ -598,7 +552,6 @@ Result<FrameSummary> summarize(world::World& world, asset::Assets& assets,
         }
     }
 
-    // The frame as it draws, lights and materials included, for contrast.
     std::optional<Capture> captured;
     if (options.contrast) {
         auto made = capture(world, assets);
@@ -619,7 +572,6 @@ Result<FrameSummary> summarize(world::World& world, asset::Assets& assets,
                     placed != nullptr) {
                     rect = control_rect(*placed);
                     if (placed->clip) {
-                        // The part its clip leaves.
                         rect.x0 = std::clamp(rect.x0, placed->clip->x, placed->clip->z);
                         rect.y0 = std::clamp(rect.y0, placed->clip->y, placed->clip->w);
                         rect.x1 = std::clamp(rect.x1, placed->clip->x, placed->clip->z);
@@ -683,4 +635,4 @@ Result<FrameSummary> summarize(world::World& world, asset::Assets& assets,
     return summary;
 }
 
-} // namespace slash::canvas
+}

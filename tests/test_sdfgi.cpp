@@ -42,7 +42,6 @@ Float3 sum(const Float3& a, const Float3& b) {
     return {a[0] + b[0], a[1] + b[1], a[2] + b[2]};
 }
 
-// A square of side size around center, facing normal, its corners clockwise from the front.
 std::vector<Vertex3D> quad(const Float3& center, const Float3& u, const Float3& up,
                            const Float3& normal, float size) {
     const auto corner = [&](float s, float t) {
@@ -59,7 +58,6 @@ std::vector<Vertex3D> quad(const Float3& center, const Float3& u, const Float3& 
     return {top_left, top_right, bottom_right, top_left, bottom_right, bottom_left};
 }
 
-// A cube of side 1 around the origin.
 std::vector<Vertex3D> cube() {
     struct Face {
         Float3 normal;
@@ -87,7 +85,6 @@ Mat4 moved(float x, float y, float z) {
     return {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1};
 }
 
-// Scaled by size, then moved to at.
 Mat4 placed(const Float3& size, const Float3& at) {
     return {size[0], 0, 0, 0, 0, size[1], 0, 0, 0, 0, size[2], 0, at[0], at[1], at[2], 1};
 }
@@ -96,8 +93,6 @@ int channel(const Image& image, std::uint32_t x, std::uint32_t y, std::size_t c)
     return image.pixels.at(((std::size_t{y} * image.width + x) * 4) + c);
 }
 
-// A camera above a gray floor and a red cube standing on it, lit by the sun from -X with no
-// ambient light, with SDFGI where on: small cascades that settle in a few frames.
 render::Scene3D lit_cube(bool on = true) {
     render::Scene3D scene;
     scene.camera = render::look_at({0.0F, 6.0F, 0.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, -1.0F});
@@ -119,12 +114,8 @@ render::Scene3D lit_cube(bool on = true) {
     return scene;
 }
 
-// What stands on the floor: a red cube in the middle, or a tall red wall to its right whose
-// left face the sun lights.
 enum class Stand : std::uint8_t { Cube, Wall };
 
-// Draws the floor and what stands on it frames times into one target, size pixels across, and
-// returns the last frame.
 Image draw_frames(RenderDevice& device, const render::Scene3D& scene, std::uint32_t frames,
                   Stand stand = Stand::Cube, std::uint32_t size = 32) {
     auto target = device.create_texture({.width = size, .height = size, .render_target = true});
@@ -154,7 +145,6 @@ Image draw_frames(RenderDevice& device, const render::Scene3D& scene, std::uint3
     return image.value();
 }
 
-// Textures that are white everywhere.
 class White final : public render::detail::PathTextures {
 public:
     [[nodiscard]] render::detail::Float4 sample(std::size_t /*draw*/, std::size_t /*slot*/,
@@ -167,12 +157,9 @@ public:
     }
 };
 
-// Where the 32-pixel image shows the floor in front of the wall's lit face, and the floor in the
-// cube's shadow.
 constexpr std::array<std::uint32_t, 2> kBounce{18, 16};
 constexpr std::array<std::uint32_t, 2> kShaded{22, 16};
 
-// The image's green, summed.
 long greens(const Image& image) {
     long sum = 0;
     for (std::size_t i = 1; i < image.pixels.size(); i += 4) {
@@ -181,7 +168,6 @@ long greens(const Image& image) {
     return sum;
 }
 
-// The largest difference between a and b's channels.
 int difference(const Image& a, const Image& b) {
     int worst = 0;
     for (std::size_t i = 0; i < a.pixels.size(); ++i) {
@@ -190,7 +176,6 @@ int difference(const Image& a, const Image& b) {
     return worst;
 }
 
-// How many of the channels of a and b differ by more than by.
 std::size_t differing(const Image& a, const Image& b, int by) {
     std::size_t count = 0;
     for (std::size_t i = 0; i < a.pixels.size(); ++i) {
@@ -199,7 +184,7 @@ std::size_t differing(const Image& a, const Image& b, int by) {
     return count;
 }
 
-} // namespace
+}
 
 TEST_CASE("SDFGI's light round-trips through RGB9E5") {
     for (const Float3 color : {Float3{0.0F, 0.0F, 0.0F}, Float3{1.0F, 0.5F, 0.25F},
@@ -209,7 +194,6 @@ TEST_CASE("SDFGI's light round-trips through RGB9E5") {
             render::detail::sdfgi_rgbe_decode(render::detail::sdfgi_rgbe_encode(color));
         const float largest = std::max({color[0], color[1], color[2]});
         for (std::size_t c = 0; c < 3; ++c) {
-            // 9 bits under the largest channel's exponent.
             CHECK(std::abs(back.at(c) - color.at(c)) <= (largest / 256.0F) + 1e-6F);
         }
     }
@@ -225,13 +209,10 @@ TEST_CASE("SDFGI's cascades follow the camera, each twice as coarse as the one b
     REQUIRE(state.cascades.size() == 2);
     CHECK(state.cascades[0].cell_size == doctest::Approx(0.25F));
     CHECK(state.cascades[1].cell_size == doctest::Approx(0.5F));
-    // With nothing in them, no cell is solid and every distance is as far as it goes.
     const render::detail::SdfgiCascade& first = state.cascades[0];
     CHECK(std::none_of(first.cells.begin(), first.cells.end(),
                        [](std::uint32_t w) { return (w & render::detail::kSdfgiSolid) != 0; }));
     CHECK(render::detail::sdfgi_sdf(first, 0) == 255);
-    // A step of less than the drag margin leaves a cascade where it is; past it, the cascade
-    // moves by whole probes (4 cells each here).
     const std::array<std::int32_t, 3> start = state.cascades[0].position;
     render::detail::update_sdfgi(state, scene, {0.1F, 0.0F, 0.0F}, empty, textures, nullptr);
     CHECK(state.cascades[0].position == start);
@@ -245,10 +226,8 @@ TEST_CASE("SDFGI bounces the sun off the floor and a red wall, the same on any n
     auto device = render::create_software_device();
     const Image plain = draw_frames(*device, lit_cube(false), 1);
     const Image gi = draw_frames(*device, lit_cube(), 6);
-    // Without it, the cube's shadow is black; with it, the sunlit floor's light reaches it.
     CHECK(channel(plain, kShaded[0], kShaded[1], 1) == 0);
     CHECK(channel(gi, kShaded[0], kShaded[1], 1) > 0);
-    // The floor in front of the wall's sunlit red face turns red.
     const Image flat = draw_frames(*device, lit_cube(false), 1, Stand::Wall);
     const Image wall = draw_frames(*device, lit_cube(), 6, Stand::Wall);
     const auto redness = [](const Image& image) {
@@ -257,7 +236,6 @@ TEST_CASE("SDFGI bounces the sun off the floor and a red wall, the same on any n
     };
     CHECK(redness(flat) == 0);
     CHECK(redness(wall) > 4);
-    // The same on any number of threads.
     slash::jobs::Pool pool(4);
     auto shared = render::create_software_device(&pool);
     CHECK(draw_frames(*shared, lit_cube(), 6).pixels == gi.pixels);
@@ -272,12 +250,10 @@ TEST_CASE("SDFGI's probes settle over frames_to_converge frames") {
     CHECK(first > 0);
     CHECK(first < second);
     CHECK(second < settled);
-    // Past frames_to_converge, it holds.
     CHECK(std::abs(greens(draw_frames(*device, lit_cube(), 8)) - plain - settled) < settled / 20);
 }
 
 TEST_CASE("SDFGI's cascades scroll: a moved cascade keeps its cells and makes those that came in") {
-    // A floor of four cubes along x, lit by nothing, so only cells are compared.
     render::Scene3D scene = lit_cube();
     scene.lights.clear();
     const std::vector<Vertex3D> box = cube();
@@ -300,7 +276,6 @@ TEST_CASE("SDFGI's cascades scroll: a moved cascade keeps its cells and makes th
     const render::detail::PathScene paths =
         render::detail::build_path_scene(scene, meshes, 16, 16, {});
     const White textures;
-    // One state follows the camera along x; the other is made where it ends up.
     render::detail::SdfgiState moving;
     render::detail::update_sdfgi(moving, scene, {0.0F, 0.0F, 0.0F}, paths, textures, nullptr);
     const std::array<std::int32_t, 3> start = moving.cascades[0].position;
@@ -313,8 +288,6 @@ TEST_CASE("SDFGI's cascades scroll: a moved cascade keeps its cells and makes th
         CAPTURE(c);
         const render::detail::SdfgiCascade& a = moving.cascades[c];
         const render::detail::SdfgiCascade& b = fresh.cascades[c];
-        // The cells (albedo, facing, emission and the neighbor empty cells take light from)
-        // and the distance field come out the same, to the bit.
         CHECK(a.cells == b.cells);
         REQUIRE(a.field.size() == b.field.size());
         for (std::size_t i = 0; i < a.field.size() / 2; ++i) {
@@ -341,7 +314,6 @@ TEST_CASE("SDFGI's settings read project.json's") {
     CHECK(set.probe_ray_count == 96);
     CHECK(set.frames_to_converge == 10);
     CHECK(set.frames_to_update_lights == 16);
-    // Values the settings don't offer, or of the wrong kind, keep their defaults.
     CHECK(read(R"({"field_lighting": {"probe_ray_count": 12,
         "frames_to_converge": "fast", "frames_to_update_lights": 3}})") == defaults);
     CHECK(read(R"({"voxel_lighting": {"quality": "high"}})") == defaults);
@@ -349,8 +321,6 @@ TEST_CASE("SDFGI's settings read project.json's") {
 }
 
 TEST_CASE("SDFGI's probe occlusion floods out from each probe and stops at walls") {
-    // A cascade of 64 cells (a probe every 4) at the origin, with a wall one cell thick across x
-    // at cell 34, facing both ways.
     constexpr std::uint32_t kSize = 64;
     render::detail::SdfgiCascade cascade;
     cascade.cells.resize(std::size_t{kSize} * kSize * kSize * 2);
@@ -365,26 +335,19 @@ TEST_CASE("SDFGI's probe occlusion floods out from each probe and stops at walls
     }
     render::detail::make_sdfgi_occlusion(cascade, kSize, nullptr);
     REQUIRE(cascade.occlusion.size() == cascade.cells.size() / 2);
-    // Probe 8 (between cells 31 and 32 on each axis) is of parity 0; probe 9 (between 35 and
-    // 36 in x) of parity 1.
     const auto seen = [&](std::size_t x, std::uint32_t parity) {
         return render::detail::sdfgi_occlusion(cascade, index(x, 32, 32), parity);
     };
-    // Probe 8 sees the cells on its side of the wall and the wall's face toward it, and not
-    // the cell behind the wall.
     CHECK(seen(32, 0) == 1.0F);
     CHECK(seen(33, 0) == 1.0F);
     CHECK(seen(34, 0) == 1.0F);
     CHECK(seen(35, 0) == 0.0F);
-    // Probe 9, on the other side, sees that cell and not those on probe 8's side.
     CHECK(seen(35, 1) == 1.0F);
     CHECK(seen(33, 1) == 0.0F);
-    // The same on any number of threads.
     slash::jobs::Pool pool(4);
     render::detail::SdfgiCascade shared = cascade;
     render::detail::make_sdfgi_occlusion(shared, kSize, &pool);
     CHECK(shared.occlusion == cascade.occlusion);
-    // With no wall, every probe sees every cell within its spacing.
     render::detail::SdfgiCascade open;
     open.cells.resize(cascade.cells.size());
     render::detail::make_sdfgi_occlusion(open, kSize, nullptr);
@@ -394,25 +357,20 @@ TEST_CASE("SDFGI's probe occlusion floods out from each probe and stops at walls
 
 TEST_CASE("SDFGI with occlusion keeps a wall's bounce from leaking behind it") {
     auto device = render::create_software_device();
-    // Looking at the floor behind the wall, in its shadow, from beyond it.
     render::Scene3D leaky = lit_cube();
     leaky.camera = render::look_at({4.5F, 4.0F, 0.0F}, {2.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
     render::Scene3D occluded = leaky;
     occluded.sdfgi.use_occlusion = true;
     const Image without = draw_frames(*device, leaky, 6, Stand::Wall);
     const Image with = draw_frames(*device, occluded, 6, Stand::Wall);
-    // Without occlusion, the probes on the sunlit side light the floor behind the wall through
-    // it; with it, they don't.
     constexpr std::array<std::uint32_t, 2> kBehind{12, 15};
     CHECK(channel(without, kBehind[0], kBehind[1], 0) >= 20);
     CHECK(channel(with, kBehind[0], kBehind[1], 0) <= 4);
     CHECK(greens(with) < greens(without));
-    // The floor in front of the wall's lit face still turns red.
     render::Scene3D front = lit_cube();
     front.sdfgi.use_occlusion = true;
     const Image lit = draw_frames(*device, front, 6, Stand::Wall);
     CHECK(channel(lit, kBounce[0], kBounce[1], 0) - channel(lit, kBounce[0], kBounce[1], 1) > 4);
-    // The same on any number of threads.
     slash::jobs::Pool pool(4);
     auto shared = render::create_software_device(&pool);
     CHECK(draw_frames(*shared, occluded, 6, Stand::Wall).pixels == with.pixels);
@@ -426,12 +384,10 @@ TEST_CASE("SDFGI's GPU buffers hold each cascade's words, and its steps follow u
     CHECK(layout.cells == 3 * cells);
     CHECK(layout.fields == 3 * cells);
     CHECK(layout.scratch >= 8 * cells);
-    // Groups run across first, then down, so no dispatch's x passes 65535.
     CHECK(detail::sdfgi_groups(64) == std::array<std::uint32_t, 2>{1, 1});
     CHECK(detail::sdfgi_groups(65) == std::array<std::uint32_t, 2>{2, 1});
     CHECK(detail::sdfgi_groups(cells) ==
           std::array<std::uint32_t, 2>{detail::kSdfgiGroupsAcross, cells / 65536});
-    // A fresh state's first frame voxelizes every cascade and clears its probes.
     detail::SdfgiState state;
     const render::Scene3D scene = lit_cube();
     const detail::SdfgiFramePlan plan = detail::plan_sdfgi_frame(state, scene, {0, 0, 0}, 1);
@@ -443,7 +399,6 @@ TEST_CASE("SDFGI's GPU buffers hold each cascade's words, and its steps follow u
     };
     CHECK(count(detail::SdfgiStep::Kind::Voxelize) == 2);
     CHECK(count(detail::SdfgiStep::Kind::CopyCells) == 2);
-    // Each cascade's cells come before any light, and every probe is stored last.
     const auto pass = [](const detail::SdfgiStep& step) {
         return step.kind == detail::SdfgiStep::Kind::Dispatch
                    ? static_cast<detail::SdfgiPass>(step.uniforms.step[0])
@@ -484,10 +439,8 @@ TEST_CASE("GPUs draw SDFGI as the software device does") {
         const Image expected =
             draw_frames(*software, cases[i].scene, cases[i].frames, cases[i].stand);
         const Image drawn = draw_frames(*gpu, cases[i].scene, cases[i].frames, cases[i].stand);
-        // Floats round differently on each GPU, and shadow edges move a texel now and then.
         CHECK(differing(drawn, expected, 3) <= drawn.pixels.size() / 50);
         CHECK(difference(drawn, expected) <= 24);
     }
-    // The GPU's own light reaches the cube's shadow.
     CHECK(channel(draw_frames(*gpu, lit_cube(), 6), kShaded[0], kShaded[1], 1) > 0);
 }

@@ -1,9 +1,3 @@
-// Plays a video's sound with its picture. The clip is made here: four colors, a quarter of a
-// second each, written by the engine's own AV1 encoder into a Matroska file with two audio
-// tracks of a square wave that halves in loudness with each color: PCM, then the same at 48 kHz
-// encoded as Opus. The Video "tv" plays it on the "Cutscenes" bus, and the output is
-// what audio.state and audio.capture say as it plays, gets quieter, pauses, seeks, finishes and
-// plays its Opus track.
 #include "slash/command/builtin.hpp"
 #include "slash/command/session.hpp"
 #include "slash/platform/file.hpp"
@@ -22,12 +16,10 @@ using namespace slash;
 
 namespace {
 
-// The mix rate, so the square wave's corners stay square.
 constexpr int kRate = 44100;
 constexpr std::array<std::array<std::uint8_t, 3>, 4> kColors{
     {{200, 40, 40}, {40, 160, 60}, {40, 70, 200}, {230, 190, 40}}};
 
-// The clip's frames: 64x32, each one color.
 std::vector<render::Image> clip_frames() {
     std::vector<render::Image> frames;
     for (const auto& color : kColors) {
@@ -46,8 +38,6 @@ std::vector<render::Image> clip_frames() {
     return frames;
 }
 
-// Its sound at a rate: a square wave in stereo, its half period 120 samples, at half of full
-// scale for the first frame and half as loud again for each frame after.
 video::PcmAudio clip_sound(int rate) {
     video::PcmAudio audio;
     audio.sample_rate = rate;
@@ -86,7 +76,6 @@ struct Game {
         return std::move(reply.value);
     }
 
-    // Steps ticks of 1/20 s.
     void step(int ticks) const {
         (void)ok("step", R"({"ticks": )" + std::to_string(ticks) + R"(, "tick_seconds": 0.05})");
     }
@@ -96,8 +85,6 @@ struct Game {
                  R"({"id": "tv", "components": {"Video": )" + std::string(fields) + "}}");
     }
 
-    // The picture's position, the sound as audio.state lists it, and how loud the Cutscenes bus
-    // was over the last 0.02 s, after any change of volume has ramped.
     void show(const char* what) const {
         const json::Value got = ok("entity.get", R"({"id": "tv"})");
         const json::Value* position =
@@ -119,7 +106,7 @@ struct Game {
     }
 };
 
-} // namespace
+}
 
 int main() {
     const video::PcmAudio sound = clip_sound(kRate);

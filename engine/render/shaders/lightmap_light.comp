@@ -1,23 +1,6 @@
 #version 460
 #extension GL_EXT_ray_query : require
 
-// A lightmap's light on a GPU that traces rays (RenderDevice::trace_lightmap): the hardware twin of
-// the direct_light, bounce_light and light_probes passes of scene3d's lightmapper
-// (engine/scene3d/src/lightmapper.cpp), which holds the steps' reasons. Rays find the nearest
-// triangle as its Bvh::trace does: every triangle comes to the query as a candidate, is tested with
-// lm_compute.glsl's ray_hits_triangle (a front face's distance less the bias, so it wins over a
-// back face in its plane) and kept when nearer than the best so far; front faces are committed, so
-// the query stops looking beyond them. The random numbers and the order light is summed in are the
-// CPU's, so a bake comes out as the CPU's but for rounding.
-//
-// Built as five pipelines by kPass: 0 the direct light of a region of a slice's texels, 1 a pass
-// of their bounces, adding to accum, 2 a pass of the light probes' rays, adding to probe_sums.
-// 3 and 4 are a mesh map bake's (render::trace_mesh_maps), the twin of scene3d's
-// src/mesh_maps.cpp: 3 each texel's ambient occlusion, sky and thickness, 4 where its ray from
-// the cage meets the triangles, both into light_source.
-//
-// GLSL rather than HLSL, as glslang's HLSL has no ray queries; cmake/compile_ray_shaders.cmake
-// compiles it into lightmap_light_shaders.hpp.
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
@@ -31,23 +14,18 @@ const uint kMiss = 0u;
 const uint kFront = 1u;
 const uint kBack = 2u;
 
-// Every triangle of the bake, in the world, as one instance.
 layout(set = 0, binding = 0) uniform accelerationStructureEXT scene;
 
-// LightmapParams in src/vulkan_rays.cpp.
 layout(set = 0, binding = 1, std430) readonly buffer Params {
-    uvec4 size;   // the atlas's width, height and slices, the environment's width
-    uvec4 counts; // the environment's height, the lights, a texel's rays, the bounces
-    uvec4 step;   // the slice, the first ray of this pass and the one after its last, the probes
-    uvec4 flags;  // 1 to take bounces' direct light from light_source, then the texels of
-                  // the slice this dispatch lights: the first and the one after its last
-    vec4 values;  // the bias, the supersampling, the exposure, the world's size
-    vec4 more;    // the bounces' indirect energy; a mesh map bake's occlusion distance,
-                  // thickness distance and cage distance
-    vec4 space[3]; // the probes' space, a column each
+    uvec4 size;
+    uvec4 counts;
+    uvec4 step;
+    uvec4 flags;
+    vec4 values;
+    vec4 more;
+    vec4 space[3];
 };
 
-// render::BakeVertex: the position and u, the normal and v.
 struct Vertex {
     vec4 position_u;
     vec4 normal_v;
@@ -58,18 +36,16 @@ layout(set = 0, binding = 2, std430) readonly buffer Vertices {
 layout(set = 0, binding = 3, std430) readonly buffer Indices {
     uint indices[];
 };
-// A triangle's slice, then its cull mode: 0 back, 1 front, 2 none.
 layout(set = 0, binding = 4, std430) readonly buffer Triangles {
     uvec2 triangles[];
 };
 
-// LightmapLight in src/vulkan_rays.cpp.
 struct Light {
-    vec4 position;  // xyz, then its kind: 0 directional, 1 omni, 2 spot
-    vec4 direction; // xyz, then its energy
-    vec4 color;     // xyz, then its indirect energy
-    vec4 shape;     // its size, range, attenuation and spot cosine
-    vec4 more;      // its inverse spot attenuation, shadow blur, 1 when it bakes whole
+    vec4 position;
+    vec4 direction;
+    vec4 color;
+    vec4 shape;
+    vec4 more;
 };
 layout(set = 0, binding = 5, std430) readonly buffer Lights {
     Light lights[];
@@ -100,7 +76,7 @@ layout(set = 0, binding = 13, std430) readonly buffer Probes {
     vec4 probes[];
 };
 layout(set = 0, binding = 14, std430) buffer ProbeSums {
-    vec4 probe_sums[]; // nine a probe
+    vec4 probe_sums[];
 };
 
 const vec2 kHalton[16] = vec2[16](
@@ -111,9 +87,7 @@ const vec2 kHalton[16] = vec2[16](
     vec2(0.6875, 0.48148148), vec2(0.4375, 0.81481481), vec2(0.9375, 0.25925926),
     vec2(0.03125, 0.59259259));
 
-// ---- Vectors and random numbers, as the lightmapper's
 
-// A unit vector; the zero vector stays zero.
 vec3 unit(vec3 v) {
     float l = length(v);
     return l > 0.0 ? v / l : vec3(0.0);
@@ -163,7 +137,6 @@ vec3 ray_dir_from_normal(vec3 normal, inout uint noise) {
     return tangent * h.x + bitangent * h.y + normal * h.z;
 }
 
-// ---- The atlas
 
 uint texel_at(int slice, int x, int y) {
     return uint((slice * int(size.y) + y) * int(size.x) + x);
@@ -181,7 +154,6 @@ int wrap(int i, int count) {
     return int(mod(float(i), float(count)));
 }
 
-// The lightmapper's linear sampler, which repeats: of albedo (0), emission (1) or light_source (2).
 vec4 sample_atlas(uint layer, int slice, float u, float v) {
     float x = u * float(size.x) - 0.5;
     float y = v * float(size.y) - 0.5;
@@ -222,7 +194,6 @@ vec4 sample_atlas(uint layer, int slice, float u, float v) {
     return top + (bottom - top) * ty;
 }
 
-// trace_environment_color, from the panorama with the same sampler.
 vec3 environment_color(vec3 ray_dir) {
     vec3 sky_dir = unit(ray_dir);
     float s = atan(sky_dir.x, sky_dir.z);
@@ -252,7 +223,6 @@ vec3 environment_color(vec3 ray_dir) {
     return (top + (bottom - top) * ty).rgb;
 }
 
-// ---- Rays
 
 struct Hit {
     uint kind;
@@ -261,8 +231,6 @@ struct Hit {
     vec3 barycentric;
 };
 
-// lm_compute.glsl's ray_hits_triangle and the rest of trace_ray's test of one triangle: whether
-// it is now the nearest.
 bool test(uint index, vec3 from, vec3 dir, float max_distance, float bias, inout float best,
           inout Hit hit) {
     vec3 p0 = vertices[indices[index * 3u]].position_u.xyz;
@@ -310,7 +278,6 @@ bool test(uint index, vec3 from, vec3 dir, float max_distance, float bias, inout
     return true;
 }
 
-// The nearest hit from from toward to, no nearer than the bias.
 Hit trace(vec3 from, vec3 to) {
     Hit hit;
     hit.kind = kMiss;
@@ -320,7 +287,7 @@ Hit trace(vec3 from, vec3 to) {
     vec3 rel = to - from;
     float rel_len = length(rel);
     if (!(rel_len > 0.0)) {
-        return hit; // no way to go, which meets nothing on the CPU either
+        return hit;
     }
     vec3 dir = unit(rel);
     float best = 1e20;
@@ -357,7 +324,6 @@ Surface surface_of(Hit hit) {
     return s;
 }
 
-// ---- Direct light
 
 float omni_attenuation(float distance, float inv_range, float decay) {
     float nd = distance * inv_range;
@@ -375,7 +341,6 @@ vec2 vogel_disk(float i, float rotation, float sample_count_sqrt) {
     return vec2(cos(theta) * r, sin(theta) * r);
 }
 
-// One shadow ray's light, through surfaces that let some through: its power, then its color.
 vec4 shadow_ray(vec3 from, vec3 to, vec3 light_dir, vec3 light_color, bool count,
                 inout uint hits) {
     const float kEpsilon = 0.00001;
@@ -416,7 +381,6 @@ vec4 shadow_ray(vec3 from, vec3 to, vec3 light_dir, vec3 light_color, bool count
     return vec4(power_left, color);
 }
 
-// trace_direct_light: a light's light reaching a point, shadowed.
 vec3 direct_light(vec3 position, vec3 normal, uint index, bool soft_shadowing, inout uint noise,
                   float texel_size) {
     Light light = lights[index];
@@ -533,7 +497,6 @@ vec3 direct_light(vec3 position, vec3 normal, uint index, bool soft_shadowing, i
     return penumbra_color * (light.direction.w * attenuation * penumbra);
 }
 
-// ---- Bounces
 
 vec3 bounce_direct(Surface s, vec3 position, vec3 normal, inout uint noise, float texel_size) {
     if (flags.x != 0u) {
@@ -547,7 +510,6 @@ vec3 bounce_direct(Surface s, vec3 position, vec3 normal, inout uint noise, floa
     return direct * values.z;
 }
 
-// trace_indirect_light: the light a path brings back from a direction.
 vec3 indirect_light(vec3 start, vec3 start_dir, inout uint noise, float texel_size) {
     vec3 position = start;
     vec3 ray_dir = start_dir;
@@ -608,7 +570,6 @@ vec3 indirect_light(vec3 start, vec3 start_dir, inout uint noise, float texel_si
     return light;
 }
 
-// ---- The passes
 
 void direct_pass(int slice, int x, int y) {
     uint at = texel_at(slice, x, y);
@@ -682,12 +643,7 @@ void probe_pass(uint probe) {
     }
 }
 
-// ---- Mesh maps
 
-// The share of rays cosine-weighted about the normal that meet nothing within the occlusion
-// distance, the share that go up and meet nothing on the way to the sky, and the mean distance
-// rays about the opposite of the normal go before leaving the mesh, at most the thickness
-// distance, over it: each kind with random numbers of its own.
 void mesh_occlusion_pass(int x, int y) {
     uint at = texel_at(0, x, y);
     vec3 normal = normals[at].xyz;
@@ -723,7 +679,6 @@ void mesh_occlusion_pass(int x, int y) {
     light_source[at] = vec4(open / count, sky / count, through / (count * more.z), 1.0);
 }
 
-// The nearest triangle a ray from the cage distance out along the normal to as far in meets.
 void mesh_hits_pass(int x, int y) {
     uint at = texel_at(0, x, y);
     vec3 normal = normals[at].xyz;

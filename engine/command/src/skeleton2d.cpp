@@ -13,7 +13,6 @@
 #include <utility>
 #include <vector>
 
-// skeleton.bind, and skeleton.get of a Skeleton2D, over slash/world/skeleton2d.hpp.
 namespace slash::command::detail {
 namespace {
 
@@ -25,7 +24,6 @@ json::Value vec(Vec2 v) {
     return json::Array{rounded(v.x), rounded(v.y)};
 }
 
-// The entity an id names, or a reply saying there is none.
 Result<entt::entity> named(const world::World& world, const std::string& id) {
     const entt::entity entity = world.find(id);
     if (entity == entt::null) {
@@ -38,7 +36,6 @@ Result<entt::entity> named(const world::World& world, const std::string& id) {
     return entity;
 }
 
-// The polygons a skeleton bends: each Polygon2D whose skeleton it is, in the order made.
 std::vector<entt::entity> skinned_by(const world::World& world, entt::entity skeleton) {
     std::vector<entt::entity> out;
     const auto view = world.ecs().view<const world::Polygon2D>();
@@ -133,7 +130,7 @@ Reply skeleton_bind(Session& session, const json::Value& params) {
     return Reply::success(std::move(result));
 }
 
-} // namespace
+}
 
 Reply skeleton_get_2d(Session& session, entt::entity skeleton, const json::Value& params) {
     const world::World& world = session.world();
@@ -204,4 +201,4 @@ void register_skeleton2d_commands(Registry& registry) {
     });
 }
 
-} // namespace slash::command::detail
+}

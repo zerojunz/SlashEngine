@@ -26,12 +26,9 @@
 #include <unistd.h>
 #endif
 
-// The web build (tests/web) has only the drawing tests, and no threads.
 #ifndef __EMSCRIPTEN__
 namespace {
 
-// Tests never touch the person's own ~/.slash (the machine's history ID): SLASH_HOME, which ctest
-// sets too, defaults to a folder where the tests run.
 [[maybe_unused]] const bool kSlashHomeSet = [] {
     if (slash::platform::environment_variable("SLASH_HOME").empty()) {
         const std::string folder = (std::filesystem::current_path() / "slash-home").string();
@@ -40,21 +37,13 @@ namespace {
     return true;
 }();
 
-// The tests compile a game's shaders, as the tools do.
 [[maybe_unused]] const bool kShaderCompilerInstalled = [] {
     slash::shader_compiler::install();
     return true;
 }();
 
-// A test case that runs this long is stuck. The watchdog names it and ends the run, so CI fails
-// with the culprit instead of waiting for the job's time limit. The first case in a run to use
-// Metal compiles its shaders cold, which takes a slow macOS runner over five minutes for the 3D
-// particle shader (300 KB of MSL); stopping it mid-compile leaves Metal's cache cold for the
-// retry, which then stops in the same place. Eight stays under ctest's ten. It exits with
-// kStuckExitCode, on which tests/retry_stuck.cmake runs the shard once more: a GPU driver that
-// hangs now and then doesn't fail the run, one that hangs every time still does.
 constexpr auto kTestCaseLimit = std::chrono::minutes(8);
-constexpr int kStuckExitCode = 75; // EX_TEMPFAIL
+constexpr int kStuckExitCode = 75;
 
 class Watchdog : public doctest::IReporter {
 public:
@@ -97,7 +86,6 @@ public:
         note_time(std::chrono::steady_clock::now() - started_);
     }
 
-    // ctest prints a stuck run's output only if it reached the pipe.
     void test_run_end(const doctest::TestRunStats& /*stats*/) override { std::fflush(stdout); }
 
     void report_query(const doctest::QueryData& /*data*/) override {}
@@ -110,9 +98,6 @@ public:
     void test_case_skipped(const doctest::TestCaseData& /*data*/) override {}
 
 private:
-    // A test case that took kSlowTestCase or longer goes on a line of SLASH_TEST_TIMES' file, when
-    // it is set (tests/retry_stuck.cmake sets it per shard), so CI can show where a slow shard's
-    // time went though ctest shows only a failed test's output.
     void note_time(std::chrono::steady_clock::duration took) const {
         constexpr auto kSlowTestCase = std::chrono::seconds(5);
         if (took < kSlowTestCase) {
@@ -129,14 +114,11 @@ private:
         file << seconds.data() << name_ << " (" << file_ << ")\n";
     }
 
-    // Every thread's stack, so that a stuck case shows where it waits: on macOS from sample,
-    // which comes with the system, into the run's output. Elsewhere nothing.
     static void print_stacks() {
 #ifdef __APPLE__
         const std::string file = "/tmp/slash-stuck-" + std::to_string(getpid()) + ".txt";
         const std::string sample =
             "/usr/bin/sample " + std::to_string(getpid()) + " 1 -file " + file;
-        // CI's runners let sudo run without a password, should sample need it.
         const std::string command =
             "(" + sample + " || sudo -n " + sample + ") >/dev/null 2>&1 && cat " + file + " >&2";
         const int printed = std::system(command.c_str());
@@ -180,10 +162,8 @@ private:
 
 REGISTER_LISTENER("watchdog", 1, Watchdog);
 
-} // namespace
+}
 #else
-// Waiting for the GPU unwinds main with Asyncify, which loses what it returns, so the web build
-// exits with the tests' result itself.
 int main(int argc, char** argv) {
     doctest::Context context(argc, argv);
     std::exit(context.run());

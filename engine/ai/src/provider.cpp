@@ -41,7 +41,7 @@ std::string_view trim(std::string_view text) {
     return text.substr(start, end - start + 1);
 }
 
-} // namespace
+}
 
 std::string_view to_string(Role role) noexcept {
     switch (role) {
@@ -125,7 +125,6 @@ Result<Request> fit_request(const Request& request, const Capabilities& capabili
 
 Result<json::Value> parse_output(std::string_view text, const json::Value& schema) {
     std::string_view body = trim(text);
-    // Models without native schema output often wrap JSON in a Markdown fence.
     if (body.starts_with("```")) {
         const std::size_t line_end = body.find('\n');
         body = line_end == std::string_view::npos ? std::string_view() : body.substr(line_end + 1);
@@ -437,7 +436,6 @@ std::string Call::text() const {
 }
 
 const Result<Response>* Call::result() const noexcept {
-    // The result is set before done and never changes after.
     if (!done()) {
         return nullptr;
     }
@@ -451,4 +449,4 @@ void Call::wait() {
     }
 }
 
-} // namespace slash::ai
+}

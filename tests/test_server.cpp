@@ -32,8 +32,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// A session served over HTTP. The test thread owns the session: it polls the server while a
-// helper thread waits for each response.
 struct Live {
     slash::world::ComponentRegistry components;
     command::Registry commands;
@@ -51,7 +49,6 @@ struct Live {
         http = std::move(started).value();
     }
 
-    // Runs work on a helper thread, polling the server until it finishes.
     template <typename Work>
     auto serve_while(Work work) {
         auto future = std::async(std::launch::async, std::move(work));
@@ -86,7 +83,7 @@ struct Live {
     }
 };
 
-} // namespace
+}
 
 TEST_CASE("the REST mirror runs commands and maps errors to HTTP statuses") {
     Live live;
@@ -170,13 +167,11 @@ TEST_CASE("a watch server serves its watch page without the token, to local page
     const server::HttpResponse shown = live.send_to(anyone, page);
     CHECK(shown.status == 200);
     CHECK(shown.content_type == "text/html; charset=utf-8");
-    // The ID is a JavaScript string, and can't end the script.
     CHECK(shown.body.find(R"(const SESSION = "20261122-150000-w1n2<\/script>";)") !=
           std::string::npos);
     CHECK(shown.body.find("w1n2</script>") == std::string::npos);
     CHECK(shown.body.find("location.hash") != std::string::npos);
 
-    // The commands still need the token, and the page a local Host.
     server::HttpRequest query;
     query.path = "/v1/commands/world.query";
     CHECK(live.send_to(anyone, query).status == 401);
@@ -184,7 +179,6 @@ TEST_CASE("a watch server serves its watch page without the token, to local page
     rebinding.headers = {{"Host", "evil.example"}};
     CHECK(live.send(rebinding).status == 403);
 
-    // Other servers have no watch page, and say so only to those with the token.
     Live plain;
     server::Endpoint stranger = plain.http->endpoint();
     stranger.token.clear();
@@ -237,7 +231,6 @@ TEST_CASE("a request fails with 503 when the owner never runs it") {
     Live live(options);
     server::HttpRequest request;
     request.path = "/v1/commands/entity.create";
-    // Nothing polls, so the request times out and is dropped from the queue.
     const auto result = server::send(live.http->endpoint(), request);
     REQUIRE(result.ok());
     CHECK(result.value().status == 503);
@@ -324,7 +317,6 @@ TEST_CASE("forward_mcp relays messages and explains why delivery failed") {
         parse(forward(wrong_token, R"({"jsonrpc": "2.0", "id": 1, "method": "ping"})"));
     CHECK(refused.find("error")->find("message")->as_string().find("401") != std::string::npos);
 
-    // A server that has stopped no longer answers.
     server::Endpoint stopped;
     {
         Live gone;

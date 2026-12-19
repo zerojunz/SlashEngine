@@ -1,8 +1,3 @@
-// Tile maps: ground.tileset.json cuts ground.png into 16x16 tiles and names the terrains they
-// connect, and the TileLayer2D in main.scene.json holds its cells as rows of legend keys.
-//
-// This program draws the atlas from the tile set's own peering, paints an island with a pond as an
-// agent would, reads the cells back, then draws the layer into a texture.
 
 #include "slash/canvas/canvas.hpp"
 #include "slash/canvas/tilemap.hpp"
@@ -37,7 +32,6 @@ constexpr Rgba kWater{33, 150, 243, 255};
 constexpr Rgba kRock{120, 120, 120, 255};
 constexpr Rgba kFlower{255, 235, 59, 255};
 
-// Stops with the error if a call fails, so the output never hides one.
 void check(const slash::Result<void>& result) {
     if (!result) {
         std::fprintf(stderr, "%s\n", result.error().message.c_str());
@@ -45,14 +39,10 @@ void check(const slash::Result<void>& result) {
     }
 }
 
-// The atlas: each tile split into a 3x3 grid, its middle in the tile's terrain and each side and
-// corner in the terrain its peering asks for there. Games ship PNG files made in an image editor
-// or by a generator; this one is made here so the example has no binary file.
 void write_atlas(const canvas::TileSet& set) {
     const canvas::AtlasSource& source = set.sources.at("ground");
     render::Image image{.width = 64, .height = 64, .pixels = {}};
     image.pixels.resize(std::size_t{image.width} * image.height * 4);
-    // The Neighbor for each part of the 3x3 grid; -1 is the middle.
     constexpr std::array<int, 9> kParts = {14, 0, 2, 12, -1, 4, 10, 8, 6};
     for (const auto& [atlas, tile] : source.tiles) {
         const auto [left, top, width, height] = canvas::tile_region(source, atlas);
@@ -81,7 +71,6 @@ void write_atlas(const canvas::TileSet& set) {
                 source.tiles.size());
 }
 
-// Prints the call as an agent would make it, then the reply.
 json::Value call(command::Session& session, std::string_view name, std::string_view params) {
     const json::Value value = json::parse(params).value();
     std::printf("%.*s %s\n", static_cast<int>(name.size()), name.data(),
@@ -92,7 +81,7 @@ json::Value call(command::Session& session, std::string_view name, std::string_v
     return reply.value;
 }
 
-} // namespace
+}
 
 int main() {
     world::ComponentRegistry components;
@@ -106,29 +95,21 @@ int main() {
     write_atlas(*session.assets().load<canvas::TileSet>("ground.tileset.json").value());
     call(session, "scene.open", R"({"path": "main.scene.json"})");
 
-    // Water everywhere, then an island of grass: tilemap.paint picks each grass tile whose
-    // edges match its neighbors, so the shore draws itself.
     call(session, "tilemap.paint",
          R"({"id": "ground", "rect": [0, 0, 12, 8], "terrain": "water"})");
     call(session, "tilemap.paint", R"({"id": "ground", "rect": [2, 1, 8, 6], "terrain": "grass"})");
-    // A pond: its neighbors turn to face it, inner corners at the diagonals.
     call(session, "tilemap.paint", R"({"id": "ground", "cells": [[4, 3]], "terrain": "water"})");
-    // tilemap.set places one tile by name, or as "source:column,row".
     call(session, "tilemap.set", R"({"id": "ground", "cells": [[8, 2]], "tile": "rock"})");
 
-    // The layer's cells: rows of legend keys from the origin, "." for an empty cell.
     const json::Value map = call(session, "tilemap.get", R"({"id": "ground"})");
     for (const json::Value& row : map.find("rows")->as_array()) {
         std::printf("  %s\n", row.as_string().c_str());
     }
-    // A window around the pond, in the same keys.
     call(session, "tilemap.get", R"({"id": "ground", "rect": [3, 2, 3, 3]})");
 
-    // Misspelled names are refused with the closest match.
     call(session, "tilemap.paint", R"({"id": "ground", "cells": [[0, 0]], "terrain": "watr"})");
     call(session, "tilemap.set", R"({"id": "ground", "cells": [[0, 0]], "tile": "grass_nn"})");
 
-    // Draw into a 192x128 texture: one GPU draw, since every tile is in one atlas.
     const auto device =
         render::create_device_or_null({.window = nullptr, .driver = "auto", .debug = false});
     canvas::CanvasRenderer renderer(*device, session.assets());

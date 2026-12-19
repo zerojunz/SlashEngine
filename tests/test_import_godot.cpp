@@ -80,7 +80,6 @@ void write_png(const fs::path& path, std::uint32_t width, std::uint32_t height) 
     write(path, slash::render::encode_png(image).value());
 }
 
-// The files a plan writes, by path.
 std::map<std::string, std::string> files_of(const importer::ImportPlan& plan) {
     std::map<std::string, std::string> files;
     for (const auto& [path, contents] : plan.files) {
@@ -89,7 +88,6 @@ std::map<std::string, std::string> files_of(const importer::ImportPlan& plan) {
     return files;
 }
 
-// Reads the files a plan writes, so its scenes can instance the scenes it writes.
 slash::world::FileReader reader_of(const std::map<std::string, std::string>& files) {
     return [&files](std::string_view path) -> slash::Result<std::string> {
         const auto it = files.find(std::string(path));
@@ -100,8 +98,6 @@ slash::world::FileReader reader_of(const std::map<std::string, std::string>& fil
     };
 }
 
-// The engine's components, and stand-ins for those of the C++ skeletons a plan writes, as the
-// tools have them before the game's code is built.
 void add_types(slash::world::ComponentRegistry& components,
                const std::map<std::string, std::string>& files) {
     slash::world::register_builtin_components(components);
@@ -117,8 +113,6 @@ void add_types(slash::world::ComponentRegistry& components,
     }
 }
 
-// The components one entity of a planned scene ends up with, with what it extends and its
-// overrides applied.
 json::Value entity(const std::map<std::string, std::string>& files, const std::string& scene,
                    std::string_view id) {
     REQUIRE(files.contains(scene));
@@ -138,7 +132,6 @@ json::Value entity(const std::map<std::string, std::string>& files, const std::s
     return result;
 }
 
-// One entity's entry in a planned scene's file.
 json::Value entry(const std::map<std::string, std::string>& files, const std::string& scene,
                   std::string_view id) {
     REQUIRE(files.contains(scene));
@@ -148,7 +141,6 @@ json::Value entry(const std::map<std::string, std::string>& files, const std::st
     return *found;
 }
 
-// The report's unsupported entry for what, or null.
 json::Value unsupported(const json::Value& report, std::string_view what) {
     for (const json::Value& item : report.find("unsupported")->as_array()) {
         if (item.find("what")->as_string() == what) {
@@ -158,7 +150,6 @@ json::Value unsupported(const json::Value& report, std::string_view what) {
     return nullptr;
 }
 
-// A converted tile map layer's cells, as "source:column,row" and any suffix by "x,y".
 std::map<std::string, std::string> cells_of(const std::map<std::string, std::string>& files,
                                             const json::Value& component) {
     const std::string& path = component.find("tile_set")->as_string();
@@ -180,7 +171,6 @@ std::map<std::string, std::string> cells_of(const std::map<std::string, std::str
     REQUIRE(cells.ok());
     std::map<std::string, std::string> out;
     for (const auto& [cell, tile] : cells.value()) {
-        // As tile_text writes an unnamed tile, with its alternative and turns.
         out[std::to_string(cell.x) + "," + std::to_string(cell.y)] =
             tile.source + ":" + std::to_string(tile.atlas.x) + "," + std::to_string(tile.atlas.y) +
             slash::canvas::tile_text(set.value(), tile)
@@ -284,7 +274,6 @@ texture_filter = 1
 shape = SubResource("CircleShape2D_1")
 )";
 
-// The level instances enemy.tscn by a stale path; the UID finds it.
 constexpr std::string_view kLevel = R"([gd_scene load_steps=12 format=3 uid="uid://level0scene"]
 
 [ext_resource type="PackedScene" uid="uid://enemy0scene" path="res://scenes/old_enemy_path.tscn" id="1_enemy"]
@@ -477,8 +466,6 @@ item_1/shortcut = null
 [connection signal="pressed" from="UI/Menu/Play" to="." method="_on_play_pressed"]
 )";
 
-// A tile set with two terrains connected by their sides, an alternative tile, collision, a tile
-// two cells wide and an animated tile.
 constexpr std::string_view kTileSet = R"([gd_resource type="TileSet" load_steps=4 format=3]
 
 [ext_resource type="Texture2D" path="res://art/tiles.png" id="1_tex"]
@@ -557,7 +544,6 @@ Title/base_type = &"Label"
 Title/font_sizes/font_size = 24
 )";
 
-// Godot uses res://default_bus_layout.tres with no setting naming it.
 constexpr std::string_view kBusLayout = R"([gd_resource type="AudioBusLayout" load_steps=6 format=3]
 
 [sub_resource type="AudioEffectReverb" id="AudioEffectReverb_1"]
@@ -628,7 +614,6 @@ bus/2/effect/4/effect = SubResource("AudioEffectLimiter_1")
 bus/2/effect/4/enabled = true
 )";
 
-// A Godot project in a folder of the build tree, with its textures.
 fs::path make_project(const fs::path& folder) {
     fs::remove_all(folder);
     write(folder / "project.godot", kProject);
@@ -652,7 +637,6 @@ fs::path make_project(const fs::path& folder) {
     return folder;
 }
 
-// Plans importing project/godot into project.
 importer::ImportPlan plan_inside(const fs::path& project) {
     auto plan = importer::plan_import(
         {.source = (project / "godot").string(), .destination = project.string()});
@@ -660,7 +644,7 @@ importer::ImportPlan plan_inside(const fs::path& project) {
     return std::move(plan).value();
 }
 
-} // namespace
+}
 
 TEST_CASE("Godot values parse as Godot's VariantParser reads them") {
     CHECK(value_of("42").kind == godot::Value::Kind::Int);
@@ -670,7 +654,7 @@ TEST_CASE("Godot values parse as Godot's VariantParser reads them") {
     CHECK(value_of("true").boolean);
     CHECK(value_of("null").kind == godot::Value::Kind::Nil);
     CHECK(value_of(R"("a\"b\né")").text == "a\"b\n\xC3\xA9");
-    CHECK(value_of(R"("😀")").text == "\xF0\x9F\x98\x80"); // a surrogate pair
+    CHECK(value_of(R"("😀")").text == "\xF0\x9F\x98\x80");
     const godot::Value name = value_of("&\"idle\"");
     CHECK(name.kind == godot::Value::Kind::StringName);
     CHECK(name.is_string());
@@ -781,7 +765,6 @@ TEST_CASE("importing a Godot project converts its settings and input map") {
     CHECK(settings.find("window")->find("linux_display_driver")->as_string() == "wayland");
     CHECK(settings.find("max_fps")->as_int() == 120);
     CHECK(settings.find("tick_hz")->as_double() == 30.0);
-    // 3 is Godot's Nearest Mipmap.
     CHECK(settings.find("rendering")->find("texture_filter")->as_string() == "nearest");
     CHECK(settings.find("rendering")->find("driver")->as_string() == "opengl");
     CHECK(settings.find("rendering")->find("renderer")->as_string() == "compatibility");
@@ -815,7 +798,6 @@ TEST_CASE("importing a Godot project converts its settings and input map") {
                      "silence_threshold_db": -80.0, "silence_seconds": 0.5})"));
     CHECK(unsupported(report, "file type .gdshader").find("where")->as_string() ==
           "shaders/glow.gdshader");
-    // Godot's own folders and add-ons stay out.
     for (const auto& [path, contents] : files) {
         CHECK(path.find(".godot") == std::string::npos);
         CHECK(path.find("addons") == std::string::npos);
@@ -832,7 +814,6 @@ TEST_CASE("importing a Godot scene maps its nodes to entities and components") {
     REQUIRE(files.contains(level));
     REQUIRE(files.contains("godot/scenes/enemy.scene.json"));
 
-    // Every scene it writes validates and is in canonical form.
     slash::world::ComponentRegistry components;
     add_types(components, files);
     for (const auto& [path, contents] : files) {
@@ -845,9 +826,6 @@ TEST_CASE("importing a Godot scene maps its nodes to entities and components") {
         }
     }
 
-    // Plain nodes under a plain root keep their children in place, so Godot's drawing order
-    // holds; Node2D children hang from their parent's Transform2D. A CanvasLayer holds what
-    // draws at the top of its canvas.
     CHECK(*entity(files, level, "level").find("Transform2D")->find("children") ==
           parse(R"(["world"])"));
     CHECK(*entity(files, level, "ui").find("ScreenLayer") ==
@@ -856,7 +834,6 @@ TEST_CASE("importing a Godot scene maps its nodes to entities and components") {
           parse(R"(["floor", "enemy", "enemy2", "pin", "crate", "torch", "sparks", "tiles",
                     "old"])"));
 
-    // Physics materials, shapes and their nodes' transforms.
     const json::Value floor = entity(files, level, "floor");
     CHECK(floor.find("StaticBody2D")->find("friction")->as_double() == doctest::Approx(0.2));
     CHECK(floor.find("StaticBody2D")->find("bounce")->as_double() == doctest::Approx(0.6));
@@ -869,8 +846,6 @@ TEST_CASE("importing a Godot scene maps its nodes to entities and components") {
               ->as_string()
               .find("PolygonCollider2D") != std::string::npos);
 
-    // An instanced scene's root extends the scene's file, and the nodes it brings have IDs under
-    // the instance's; the level holds only its overrides.
     CHECK(entry(files, level, "enemy") == parse(R"({"extends": "godot/scenes/enemy.scene.json",
                     "components": {"Enemy": {"health": 5},
                                    "Transform2D": {"position": [100.0, 50.0]}}})"));
@@ -895,12 +870,10 @@ TEST_CASE("importing a Godot scene maps its nodes to entities and components") {
     CHECK(entity(files, level, "enemy/shape").find("Collider2D")->find("shape")->as_string() ==
           "circle");
 
-    // Node paths become entity IDs.
     const json::Value pin = entity(files, level, "pin");
     CHECK(pin.find("PinJoint2D")->find("body_a")->as_string() == "floor");
     CHECK(pin.find("PinJoint2D")->find("body_b")->as_string() == "enemy");
 
-    // Resources inside fields: occluders, curves and color ramps.
     CHECK(*entity(files, level, "crate").find("Occluder2D") ==
           parse(R"({"closed": false, "cull_mode": "clockwise",
                     "polygon": [[0.0, 0.0], [16.0, 0.0], [16.0, 16.0]]})"));
@@ -915,7 +888,6 @@ TEST_CASE("importing a Godot scene maps its nodes to entities and components") {
           parse(R"([{"color": [1.0, 1.0, 0.0, 1.0]},
                     {"offset": 1.0, "color": [1.0, 0.0, 0.0, 0.0]}])"));
 
-    // Sounds and controls.
     const json::Value music = entity(files, level, "music");
     CHECK(music.find("Transform2D") == nullptr);
     CHECK(music.find("SoundPlayer")->find("bus")->as_string() == "Music");
@@ -937,15 +909,13 @@ TEST_CASE("importing a Godot scene maps its nodes to entities and components") {
     CHECK(play.find("Widget")->find("focus_mode")->as_string() == "all");
     CHECK(play.find("Widget")->find("tooltip_text")->as_string() == "Start a new game");
     CHECK(*play.find("Button")->find("button_mask") == parse(R"(["left", "right"])"));
-    CHECK(play.find("Button")->find("alignment") == nullptr); // fill has no equivalent
+    CHECK(play.find("Button")->find("alignment") == nullptr);
     CHECK(*play.find("Widget")->find("theme_styles")->find("normal") ==
           parse(R"({"type": "flat", "background_color": [0.1, 0.1, 0.2, 0.9],
                     "corner_radius_top_left": 6, "border_width_bottom": 2})"));
     CHECK(*entity(files, level, "volume").find("Slider") ==
           parse(R"({"max_value": 10.0, "vertical": true})"));
 
-    // Option buttons, menu buttons and popup menus keep their items; an item's ID is left out
-    // when it is its index, and an option button's text comes from the option selected.
     CHECK(*entity(files, level, "size").find("Dropdown") ==
           parse(R"({"selected": 1, "fit_to_longest_item": false, "items": [
               {"text": "Small"}, {"text": "Medium", "id": 5}, {"separator": true}]})"));
@@ -964,7 +934,6 @@ TEST_CASE("importing a Godot scene maps its nodes to entities and components") {
           "a popup menu is as big as its items");
     CHECK(!unsupported(plan.report, "PopupMenu.item_*/shortcut").is_null());
 
-    // What doesn't convert is reported once by kind, and kept in the report for porting.
     CHECK(!unsupported(plan.report, "node type ItemList").is_null());
     CHECK(unsupported(plan.report, "ItemList.max_columns").is_null());
     CHECK(!unsupported(plan.report, "Node2D under a Control").is_null());
@@ -991,8 +960,6 @@ TEST_CASE("importing Godot tile maps, themes and bus layouts writes their SlashE
                     "audio_streams": 0, "input_actions": 1, "assets": 3})"));
     const std::string level = "godot/scenes/level.scene.json";
 
-    // The tile set: its terrains by set, and each tile's terrain and the terrain each side must
-    // touch, left out where it is the tile's own.
     const std::string tileset = "godot/tiles/terrain.tileset.json";
     REQUIRE(files.contains(tileset));
     CHECK(slash::canvas::validate_tileset(parse(files.at(tileset))).empty());
@@ -1018,10 +985,8 @@ TEST_CASE("importing Godot tile maps, themes and bus layouts writes their SlashE
     CHECK(
         unsupported(plan.report, "alternative tile property z_index").find("where")->as_string() ==
         "tiles/terrain.tres: TileSetAtlasSource_1");
-    // Godot 4.0 and 4.1 save zero velocities too; only others are reported.
     CHECK(unsupported(plan.report, "tile constant velocities").find("count")->as_int() == 1);
 
-    // A TileMapLayer's cells, with an alternative tile and a cell flipped and transposed.
     const json::Value tiles = entity(files, level, "tiles");
     CHECK(tiles.find("TileLayer2D")->find("tile_set")->as_string() == tileset);
     CHECK(*tiles.find("TileLayer2D")->find("tint") == parse("[1.0, 1.0, 1.0, 0.5]"));
@@ -1031,7 +996,6 @@ TEST_CASE("importing Godot tile maps, themes and bus layouts writes their SlashE
                                              {"-1,2", "tiles:1,0:1"},
                                              {"3,0", "tiles:0,1:ht"}});
 
-    // An old TileMap's layers are entities under it, each with its own settings.
     const json::Value old = entity(files, level, "old");
     CHECK(*old.find("TileLayer2D") == parse(R"({"tile_set": "godot/tiles/terrain.tileset.json"})"));
     CHECK(*old.find("Transform2D")->find("children") == parse(R"(["old_ground", "old_top"])"));
@@ -1046,10 +1010,8 @@ TEST_CASE("importing Godot tile maps, themes and bus layouts writes their SlashE
     CHECK(cells_of(files, *top.find("TileLayer2D")) ==
           std::map<std::string, std::string>{{"0,-1", "tiles:1,0"}});
     CHECK(!unsupported(plan.report, "TileMap layer y_sort_enabled").is_null());
-    // Every scene's tile map layers fit their tile sets.
     CHECK(slash::canvas::check_tile_layers(parse(files.at(level)), reader_of(files)).empty());
 
-    // The theme, used by the project and by a control.
     const std::string theme = "godot/ui/theme.theme.json";
     REQUIRE(files.contains(theme));
     CHECK(parse(files.at(theme)) == parse(R"({
@@ -1065,7 +1027,6 @@ TEST_CASE("importing Godot tile maps, themes and bus layouts writes their SlashE
           "StyleBoxLine style boxes");
     CHECK(entity(files, level, "menu").find("Widget")->find("theme")->as_string() == theme);
 
-    // The bus layout, with each effect in SlashEngine's form.
     const std::string buses = "godot/default_bus_layout.bus_layout.json";
     REQUIRE(files.contains(buses));
     CHECK(parse(files.at(buses)) == parse(R"({
@@ -1084,7 +1045,6 @@ TEST_CASE("importing Godot tile maps, themes and bus layouts writes their SlashE
                  "fft_size": 1024}]}]})"));
     CHECK(unsupported(plan.report, "audio effect").find("why")->as_string() ==
           "AudioEffectLimiter has no SlashEngine equivalent yet");
-    // Nothing these files hold is reported as an unconverted resource.
     CHECK(unsupported(plan.report, "resource Theme").is_null());
     CHECK(unsupported(plan.report, "resource TileSet").is_null());
     CHECK(unsupported(plan.report, "resource AudioBusLayout").is_null());
@@ -1096,9 +1056,6 @@ TEST_CASE("importing a Godot hexagon tile set keeps its shape, layout and corner
     write(project / "godot/project.godot",
           "config_version=5\n\n[application]\n\nconfig/name=\"Hexes\"\n");
     write_png(project / "godot/art/hex.png", 64, 28);
-    // Columns of hexagons in a diamond layout. The right corner, a corner of a hexagon in
-    // offset columns, is on the shape's e; the bottom right corner, between its se and s sides,
-    // is sse. Godot's bottom corner is no corner of this shape, so it goes.
     write(project / "godot/tiles/hex.tres", R"([gd_resource type="TileSet" load_steps=3 format=3]
 
 [ext_resource type="Texture2D" path="res://art/hex.png" id="1_tex"]
@@ -1162,9 +1119,6 @@ TEST_CASE("importing a Godot tile set keeps its occluders and custom data") {
     write(project / "godot/project.godot",
           "config_version=5\n\n[application]\n\nconfig/name=\"Dungeon\"\n");
     write_png(project / "godot/art/dungeon.png", 48, 16);
-    // Godot 4.4 saves each occluder as polygon_M/polygon; before, a tile had one, as polygon.
-    // Every tile saves a value for each custom data layer; those equal to the type's default
-    // go, as do occluders on layers the tile set lacks, which Godot drops too.
     write(project / "godot/level.tscn", R"([gd_scene format=3]
 
 [ext_resource type="Texture2D" path="res://art/dungeon.png" id="1_tex"]
@@ -1275,8 +1229,6 @@ TEST_CASE("importing a Godot tile set keeps its navigation layers and tiles' out
     write(project / "godot/project.godot",
           "config_version=5\n\n[application]\n\nconfig/name=\"Maze\"\n");
     write_png(project / "godot/art/maze.png", 48, 16);
-    // The tile set editor saves outlines; a polygon with only vertices and polygons covers the
-    // same area. Outlines on layers the tile set lacks go, as Godot drops them.
     write(project / "godot/level.tscn", R"([gd_scene format=3]
 
 [ext_resource type="Texture2D" path="res://art/maze.png" id="1_tex"]
@@ -1379,7 +1331,6 @@ position = Vector2(64, 0)
     REQUIRE(files.contains(house));
     CHECK(*entity(files, "godot/room.scene.json", "room").find("Transform2D")->find("children") ==
           parse(R"(["room_ground", "room_top"])"));
-    // The layers are the instance's parts; the house holds only what it changes.
     CHECK(*entity(files, house, "room1").find("Transform2D")->find("children") ==
           parse(R"(["room1/room_ground", "room1/room_top"])"));
     CHECK(entry(files, house, "room1/room_top") ==
@@ -1452,8 +1403,6 @@ text = "0"
     CHECK(
         slash::world::validate_scene(components, parse(files.at(level)), reader_of(files)).empty());
 
-    // A ParallaxBackground that ignores the camera's zoom is a CanvasLayer at its layer, -100,
-    // holding its ParallaxLayers, which are Parallax2Ds.
     const json::Value back = entity(files, level, "back");
     CHECK(back.find("Transform2D") == nullptr);
     CHECK(*back.find("ScreenLayer") == parse(R"({"layer": -100, "children": ["clouds"]})"));
@@ -1463,7 +1412,6 @@ text = "0"
         "limit_begin": [0.0, -10000000.0], "limit_end": [2000.0, 10000000.0],
         "follow_viewport": false})"));
     CHECK(*clouds.find("Transform2D") == parse(R"({"children": ["sky"]})"));
-    // One that follows the zoom is drawn with the world, as a Node2D.
     const json::Value hills = entity(files, level, "hills");
     CHECK(hills.find("ScreenLayer") == nullptr);
     CHECK(*hills.find("Transform2D") == parse(R"({"children": ["far"]})"));
@@ -1474,7 +1422,6 @@ text = "0"
     CHECK(*entity(files, level, "level").find("Transform2D")->find("children") ==
           parse(R"(["hills", "trees"])"));
 
-    // A CanvasLayer keeps its fields; a plain node in it holds its children in place.
     const json::Value hud = entity(files, level, "hud");
     CHECK(hud.find("Transform2D") == nullptr);
     CHECK(*hud.find("ScreenLayer") ==
@@ -1727,12 +1674,10 @@ range_layer_max = 2
     const std::string level = "godot/level.scene.json";
     REQUIRE(files.contains(level));
 
-    // A sprite's CanvasTexture becomes its texture, normal and specular maps.
     CHECK(*entity(files, level, "wall").find("Sprite2D") == parse(R"({
         "texture": "godot/art/wall.png", "normal_texture": "godot/art/wall_n.png",
         "specular_texture": "godot/art/wall_s.png", "specular_color": [1.0, 0.5, 0.25, 1.0],
         "specular_shininess": 0.5})"));
-    // So does a tile set source's.
     const std::string tileset =
         entity(files, level, "ground").find("TileLayer2D")->find("tile_set")->as_string();
     REQUIRE(files.contains(tileset));
@@ -1742,7 +1687,6 @@ range_layer_max = 2
         "specular_texture": "godot/art/wall_s.png", "specular_color": [1.0, 0.5, 0.25, 1.0],
         "specular_shininess": 0.5, "tiles": {"0,0": {}}})"));
     CHECK(unsupported(plan.report, "CanvasTexture texture_filter").find("count")->as_int() == 2);
-    // Light layer ranges come as they are.
     const json::Value torch = entity(files, level, "torch");
     CHECK(torch.find("PointLight2D")->find("range_layer_min")->as_int() == -1);
     CHECK(torch.find("PointLight2D")->find("range_layer_max")->as_int() == 2);
@@ -1865,7 +1809,6 @@ tracker = &"table"
     fs::remove_all(project);
 }
 
-// A Godot 3D project: a level of meshes, models, lights, a sky and bodies.
 fs::path make_3d_project(const fs::path& folder) {
     fs::remove_all(folder);
     write(folder / "project.godot", R"(config_version=5
@@ -2166,7 +2109,6 @@ TEST_CASE("importing a Godot 3D scene keeps its nodes, meshes, materials, lights
     const std::string level = "godot/level.scene.json";
     REQUIRE(files.contains(level));
 
-    // Transforms decompose as Godot's Node3D does, and Node3D children nest.
     CHECK(*entity(files, level, "level").find("Transform3D") == parse(R"({
         "children": ["wall", "wall_occluder", "roof_occluder", "rock", "blob", "cart", "camera", "sun", "lamp", "torch", "probe",
                      "lightmap", "doorway", "crate", "ground", "hero", "mirror", "sparks", "rig"]})"));
@@ -2179,22 +2121,17 @@ TEST_CASE("importing a Godot 3D scene keeps its nodes, meshes, materials, lights
           parse(R"({"position": [0.0, 0.0, 5.0], "rotation": [1.047197, 0.0, 0.0]})"));
     CHECK(*entity(files, level, "sun").find("Transform3D") ==
           parse(R"({"position": [0.0, 10.0, 0.0], "rotation": [-0.785398, 0.0, 0.0]})"));
-    // A mirrored basis, as Godot reads it: turned half round x with every axis flipped.
     CHECK(*entity(files, level, "mirror").find("Transform3D") ==
           parse(R"({"rotation": [3.141593, 0.0, 0.0], "scale": [-1.0, -1.0, -1.0]})"));
-    // A plain Node breaks the chain: what is under it is placed in the world.
     CHECK(entity(files, level, "enemies").size() == 0);
     CHECK(*entity(files, level, "bat").find("Transform3D") ==
           parse(R"({"position": [1.0, 2.0, 3.0]})"));
 
-    // Primitive meshes and their materials; a surface override beats the mesh's own material.
     const json::Value wall = entity(files, level, "wall");
     CHECK(*wall.find("BoxGeometry") == parse(R"({"size": [4.0, 2.0, 0.5]})"));
     CHECK(*wall.find("Model3D") == parse(R"({"cast_shadow": "double_sided",
         "lighting_mode": "dynamic", "lightmap_texel_scale": 2.0, "lod_bias": 3.0,
         "skip_occlusion": true})"));
-    // Occluders keep their shapes (a quad, the default, is left out); a QuadOccluder3D's size is a
-    // Vector2.
     CHECK(*entity(files, level, "wall_occluder").find("Occluder3D") ==
           parse(R"({"size": [4.0, 2.0, 1.0], "bake_mask": 3})"));
     CHECK(*entity(files, level, "roof_occluder").find("Occluder3D") ==
@@ -2209,7 +2146,6 @@ TEST_CASE("importing a Godot 3D scene keeps its nodes, meshes, materials, lights
         "metallic": 1.0, "metallic_texture": "godot/art/bricks.jpg",
         "metallic_texture_channel": "blue", "roughness_texture": "godot/art/bricks.jpg",
         "roughness_texture_channel": "green"})"));
-    // A model Godot imports as a mesh, and one it imports as a scene.
     CHECK(*entity(files, level, "rock").find("Model3D") ==
           parse(R"({"mesh": "godot/models/rock.obj", "blend_shapes": {"smile": 0.5}})"));
     const json::Value cart = entity(files, level, "cart");
@@ -2219,7 +2155,6 @@ TEST_CASE("importing a Godot 3D scene keeps its nodes, meshes, materials, lights
     CHECK(*entity(files, level, "hitbox").find("Zone3D") == parse(R"({"detectable": false})"));
     CHECK(entity(files, level, "blob").find("ArrayMesh") == nullptr);
 
-    // Cameras, lights and the environment with its sky.
     CHECK(*entity(files, level, "camera").find("Camera3D") ==
           parse(R"({"fov": 60.0, "keep_aspect": "width", "current": true})"));
     CHECK(*entity(files, level, "sun").find("SunLight3D") == parse(R"({
@@ -2235,14 +2170,12 @@ TEST_CASE("importing a Godot 3D scene keeps its nodes, meshes, materials, lights
     CHECK(*probe.find("ReflectionProbe") == parse(R"({
         "update_mode": "always", "size": [10.0, 4.0, 10.0], "origin_offset": [0.0, -1.0, 0.0],
         "box_projection": true, "ambient_mode": "color", "ambient_color": [0.2, 0.3, 0.4, 1.0]})"));
-    // A LightmapGI bakes with its own camera attributes.
     const json::Value lightmap = entity(files, level, "lightmap");
     CHECK(*lightmap.find("BakedLighting3D") == parse(R"({
         "quality": "high", "bounces": 2, "interior": true, "environment_mode": "custom_color",
         "environment_custom_color": [0.1, 0.2, 0.3, 1.0], "camera_attributes": "lightmap",
         "generate_probes_subdiv": "16"})"));
     CHECK(lightmap.find("CameraLens") != nullptr);
-    // A LightmapProbe is a place to bake a probe.
     const json::Value doorway = entity(files, level, "doorway");
     CHECK(*doorway.find("LightProbe3D") == parse("{}"));
     CHECK(*doorway.find("Transform3D") == parse(R"({"position": [3.0, 1.0, 0.0]})"));
@@ -2262,7 +2195,6 @@ TEST_CASE("importing a Godot 3D scene keeps its nodes, meshes, materials, lights
         "dof_blur_far_enabled": true, "dof_blur_far_distance": 20.0, "dof_blur_amount": 0.2})"));
     CHECK(entity(files, level, "camera").find("CameraLens") == nullptr);
 
-    // Bodies and their shapes.
     CHECK(*entity(files, level, "crate").find("RigidBody3D") == parse(R"({
         "mass": 5.0, "friction": 0.3, "bounce": 0.5, "frozen_mode": "kinematic",
         "linear_damp_mode": "replace"})"));
@@ -2278,7 +2210,6 @@ TEST_CASE("importing a Godot 3D scene keeps its nodes, meshes, materials, lights
     CHECK(*entity(files, level, "hum").find("SoundPlayer3D") == parse(R"({
         "attenuation_model": "logarithmic", "reference_distance": 4.0, "autoplay": true,
         "doppler_tracking": "physics_step"})"));
-    // A 3D node that doesn't convert still places what is under it.
     CHECK(*entity(files, level, "sparks").find("Transform3D") ==
           parse(R"({"position": [0.0, 1.0, 0.0]})"));
 
@@ -2359,8 +2290,6 @@ TEST_CASE("a Godot 3D project outside the destination brings its models along") 
     fs::remove_all(destination);
 }
 
-// A Godot 3D level built from CSG, a path, grid maps, joints, a vehicle and navigation, and a 2D
-// map with a path and navigation.
 fs::path make_level_project(const fs::path& folder) {
     fs::remove_all(folder);
     write(folder / "project.godot", R"(config_version=5
@@ -2403,7 +2332,6 @@ item/2/mesh = ExtResource("2_rock")
 item/2/shapes = [SubResource("block_shape"), Transform3D(2, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0)]
 item/3/mesh = SubResource("block")
 )");
-    // The ExtResources the library names, declared as Godot declares them.
     {
         std::string text = read(folder / "blocks.tres");
         text.insert(text.find("\n\n") + 2,
@@ -2426,7 +2354,6 @@ polygons = [PackedInt32Array(3, 2, 1, 0)]
 cell_size = 0.1
 agent_radius = 0.25
 )");
-    // A mesh library saved in Godot's binary form.
     {
         const std::string text = R"([gd_resource type="MeshLibrary" load_steps=2 format=3]
 
@@ -2675,8 +2602,6 @@ TEST_CASE("importing a Godot level converts its CSG, paths, grid maps, joints an
     CHECK(*plan.report.find("converted")->find("mesh_libraries") == 2);
     CHECK(*plan.report.find("converted")->find("navigation_meshes") == 3);
 
-    // CSG shapes keep their fields and materials; a CSGMesh3D's primitive mesh is the entity's,
-    // colored by the mesh's own material.
     CHECK(*entity(files, level, "house").find("SolidGroup3D") ==
           parse(R"({"use_collision": true})"));
     const json::Value walls = entity(files, level, "walls");
@@ -2696,8 +2621,6 @@ TEST_CASE("importing a Godot level converts its CSG, paths, grid maps, joints an
     CHECK(*roof.find("Surface3D") == parse(R"({"metallic": 1.0})"));
     CHECK(entity(files, level, "rug").find("PlaneGeometry") == nullptr);
 
-    // Paths keep their points, the follower its settings, and the polygon pushed along one names
-    // its entity.
     CHECK(*entity(files, level, "track").find("Spline3D") == parse(R"({
         "bake_interval": 0.5,
         "points": [{"out": [0.0, 0.0, 2.0]},
@@ -2708,9 +2631,6 @@ TEST_CASE("importing a Godot level converts its CSG, paths, grid maps, joints an
         "polygon": [[0.0, 0.0], [0.0, 0.2], [0.2, 0.2], [0.2, 0.0]], "mode": "path",
         "path": "track", "path_interval_type": "subdivide", "path_rotation": "path"})"));
 
-    // Grid maps: Godot's cells, x and y in one number and z in the next, become floors of keys
-    // for the library's items, turned items keep their orientation, and the physics material
-    // gives friction and bounce.
     CHECK(*entity(files, level, "blocks").find("BlockMap3D") == parse(R"({
         "blocks": "godot/blocks.blocks.json", "cell_size": [2.0, 1.0, 2.0],
         "friction": 0.5, "bounce": 0.25,
@@ -2730,7 +2650,6 @@ TEST_CASE("importing a Godot level converts its CSG, paths, grid maps, joints an
         "Floor_2": {"mesh": "godot/rock.obj", "shapes": [{"shape": "box", "size": [2.0, 2.0, 2.0]}]},
         "item_3": {"primitive": {"BoxGeometry": {"size": [2.0, 2.0, 2.0]}},
                    "material": {"albedo_color": [0.5, 0.5, 0.45, 1.0]}}}})"));
-    // A library saved in Godot's binary form converts the same way.
     CHECK(*entity(files, level, "ruins").find("BlockMap3D") == parse(R"({
         "blocks": "godot/ruins.blocks.json", "legend": {"P": "Pillar"},
         "floors": [{"origin": [3, 3], "rows": ["P"]}]})"));
@@ -2738,7 +2657,6 @@ TEST_CASE("importing a Godot level converts its CSG, paths, grid maps, joints an
         "Pillar": {"primitive": {"CylinderGeometry": {
             "top_radius": 0.4, "bottom_radius": 0.4, "height": 4.0}}}}})"));
 
-    // Joints take Godot's parameters under SlashEngine's names; vehicles weigh Godot's 40 kg.
     CHECK(*entity(files, level, "hinge").find("HingeJoint3D") == parse(R"({
         "body_a": "post", "body_b": "gate", "angular_limit_enabled": true,
         "angular_limit_upper": 1.2, "motor_enabled": true, "motor_target_velocity": 2.0})"));
@@ -2756,8 +2674,6 @@ TEST_CASE("importing a Godot level converts its CSG, paths, grid maps, joints an
     CHECK(*entity(files, level, "wheel").find("Wheel3D") ==
           parse(R"({"use_as_steering": true, "wheel_radius": 0.4})"));
 
-    // Navigation: regions name the files their meshes become, and an agent is an entity at its
-    // parent's origin.
     CHECK(*entity(files, level, "yard").find("NavArea3D") == parse(R"({
         "navmesh": "godot/level_yard.navmesh.json", "travel_cost": 2.0})"));
     CHECK(parse(files.at("godot/level_yard.navmesh.json")) == parse(R"({
@@ -2767,7 +2683,6 @@ TEST_CASE("importing a Godot level converts its CSG, paths, grid maps, joints an
         "sample_partition_type": "layers", "agent_max_slope": 30.0, "border_size": 1.5,
         "filter_ledge_spans": true,
         "filter_baking_aabb": {"position": [-10.0, -1.0, -10.0], "size": [20.0, 5.0, 20.0]}})"));
-    // Godot's navigation meshes bake only meshes unless told otherwise.
     CHECK(*entity(files, level, "square").find("NavArea3D") ==
           parse(R"({"navmesh": "godot/nav/square.navmesh.json"})"));
     CHECK(parse(files.at("godot/nav/square.navmesh.json")) == parse(R"({
@@ -2784,7 +2699,6 @@ TEST_CASE("importing a Godot level converts its CSG, paths, grid maps, joints an
     CHECK(*entity(files, level, "ladder").find("NavLink3D") ==
           parse(R"({"end_position": [0.0, 3.0, 1.0], "bidirectional": false})"));
 
-    // The same in 2D.
     const std::string map = "godot/map.scene.json";
     CHECK(*entity(files, map, "road").find("Spline2D") == parse(R"({"points": [
         {}, {"position": [100.0, 50.0], "in": [-20.0, 0.0], "out": [20.0, 0.0]}]})"));
@@ -2833,9 +2747,6 @@ TEST_CASE("importing a Godot level converts its CSG, paths, grid maps, joints an
     fs::remove_all(project);
 }
 
-// A Godot project with two HTerrain nodes: one whose data the plugin saved as Godot 4 versions
-// from 1.7 do (height.res, an Image of 32-bit floats) with a texture set and a grass layer, and
-// one whose heights are the 8-bit red, green and blue height.png its first Godot 4 versions saved.
 fs::path make_terrain_project(const fs::path& folder) {
     fs::remove_all(folder);
     write(folder / "project.godot", R"(config_version=5
@@ -2846,7 +2757,6 @@ config/name="Hills"
 run/main_scene="res://level.tscn"
 )");
     constexpr int kSize = 65;
-    // Heights from -1.5 to 8.1 meters, 32-bit floats in an Image's bytes.
     {
         std::string bytes;
         for (int z = 0; z < kSize; ++z) {
@@ -2895,7 +2805,6 @@ script = ExtResource("1_set")
 mode = 0
 textures = [[ExtResource("2_grass"), ExtResource("4_rock")], [ExtResource("3_grass"), null]]
 )");
-    // Heights x / 4 meters, as (r + g * 256 + b * 65536) / 1024 - 8192.
     {
         slash::render::Image image{.width = kSize, .height = kSize, .pixels = {}};
         for (int z = 0; z < kSize; ++z) {
@@ -2972,9 +2881,6 @@ TEST_CASE("importing Godot's HTerrain nodes writes their heightmaps and keeps th
     const std::string level = "godot/level.scene.json";
     REQUIRE(files.contains(level));
 
-    // The heights become a .height.png file over the whole meters that hold them; the first
-    // splat map and the color map are used as they are, and the texture set and the shader's
-    // parameters give the four textures.
     const json::Value hills = entity(files, level, "hills");
     CHECK(*hills.find("Terrain3D") == parse(R"({
         "heightmap": "godot/terrain/terrain.height.png", "resolution": 65,
@@ -3007,7 +2913,6 @@ TEST_CASE("importing Godot's HTerrain nodes writes their heightmaps and keeps th
         CHECK(std::abs(heights.at(static_cast<std::size_t>((z * 65) + x)) - expected) < 0.001F);
     }
 
-    // The heights of the plugin's first Godot 4 versions decode from their 8-bit channels.
     const json::Value dunes = entity(files, level, "dunes");
     CHECK(*dunes.find("Terrain3D") == parse(R"({
         "heightmap": "godot/old/old.height.png", "resolution": 65,
@@ -3016,9 +2921,8 @@ TEST_CASE("importing Godot's HTerrain nodes writes their heightmaps and keeps th
     CHECK(std::abs(old.at(40) - 10.0F) < 0.001F);
     CHECK(std::abs(old.at((64 * 65) + 64) - 16.0F) < 0.001F);
 
-    // The grass layer is left out, and what the terrain can't keep is reported.
     CHECK(dunes.find("HTerrainDetailLayer") == nullptr);
-    CHECK(entity(files, level, "grass").size() == 1); // its Transform3D
+    CHECK(entity(files, level, "grass").size() == 1);
     const json::Value& report = plan.report;
     const auto why = [&](std::string_view what) {
         const json::Value item = unsupported(report, what);
@@ -3042,7 +2946,6 @@ TEST_CASE("importing Godot's HTerrain nodes writes their heightmaps and keeps th
           "resource Image", "resource Resource", "Node3D.layer_index", "Node3D._terrain_data"}) {
         CHECK_MESSAGE(unsupported(report, quiet).is_null(), quiet);
     }
-    // The plugin's scripts are its nodes, not gameplay code to port.
     for (const auto& [path, contents] : files) {
         CHECK_MESSAGE(path.find("hterrain") == std::string::npos, path);
     }
@@ -3051,7 +2954,6 @@ TEST_CASE("importing Godot's HTerrain nodes writes their heightmaps and keeps th
 
 namespace {
 
-// The cells a VoxelGI of size bakes from a floor and a box, at subdiv "64".
 slash::scene3d::VoxelGIData baked_cells(std::string_view size) {
     slash::world::ComponentRegistry components;
     slash::world::register_builtin_components(components);
@@ -3076,8 +2978,6 @@ slash::scene3d::VoxelGIData baked_cells(std::string_view size) {
     return std::move(bake).value().data;
 }
 
-// A VoxelGIData's _data as Godot writes it (VoxelGIData::_get_data): its bounds, octree size,
-// level counts and data cells, and an octree and a distance field the importer doesn't read.
 std::string voxel_gi_data_text(const slash::scene3d::VoxelGIData& data) {
     const auto number = [](auto value) {
         std::string text = std::to_string(value);
@@ -3117,7 +3017,7 @@ std::string voxel_gi_data_text(const slash::scene3d::VoxelGIData& data) {
     return out;
 }
 
-} // namespace
+}
 
 TEST_CASE("importing Godot's VoxelGIs writes their baked cells as .voxellight.json files") {
     const fs::path project = "import_godot_voxel_gi";
@@ -3138,7 +3038,6 @@ global_illumination/voxel_gi/quality=1
 global_illumination/sdfgi/probe_ray_count=3
 global_illumination/sdfgi/frames_to_update_lights=0
 )");
-    // The hall's data saved in Godot's binary form, as Godot's VoxelGI bake saves it.
     {
         auto sections =
             godot::parse_resource("[gd_resource type=\"VoxelGIData\" format=3]\n\n[resource]\n" +
@@ -3206,8 +3105,6 @@ data = SubResource("broken")
         return std::move(data).value();
     };
 
-    // The data's settings go on the VoxelGI and its cells into a file, their emission baked at
-    // the exposure of the VoxelGI's camera attributes, as Godot bakes it.
     const json::Value room_entity = entity(files, level, "room");
     CHECK(*room_entity.find("VoxelLighting3D") == parse(R"({
         "subdiv": "64", "size": [4.0, 2.0, 4.0], "camera_attributes": "room",
@@ -3217,13 +3114,11 @@ data = SubResource("broken")
     slash::scene3d::VoxelGIData expected = room;
     expected.baked_exposure = 0.5F;
     CHECK(cells_in("godot/level_room.voxellight.json") == expected);
-    // Binary data reads the same, with no camera attributes at 1.
     CHECK(*entity(files, level, "hall").find("VoxelLighting3D") == parse(R"({
         "subdiv": "64", "size": [4.0, 4.0, 4.0], "data": "godot/hall.voxellight.json",
         "energy": 1.5})"));
     CHECK(cells_in("godot/hall.voxellight.json") == hall);
 
-    // Data with no cells, or cells that don't make a VoxelGI's, is baked again.
     CHECK(*entity(files, level, "unbaked").find("VoxelLighting3D") == parse(R"({"energy": 2.0})"));
     CHECK(*entity(files, level, "broken").find("VoxelLighting3D") == parse("{}"));
     const json::Value unbaked = unsupported(plan.report, "VoxelGIData with no cells");
@@ -3235,7 +3130,6 @@ data = SubResource("broken")
     CHECK(broken.find("why")->as_string().ends_with("); bake it again with voxel_lighting.bake"));
     CHECK(unsupported(plan.report, "node type VoxelGI").is_null());
 
-    // Godot's cones.
     const json::Value project_file = parse(files.at("project.json"));
     const json::Value& rendering = *project_file.find("rendering");
     CHECK(*rendering.find("voxel_lighting") == parse(R"({"quality": "high"})"));
@@ -3301,7 +3195,6 @@ texture_albedo = ExtResource("1_paint")
         "upper_fade": 0.1, "lower_fade": 0.2, "distance_fade_enabled": true,
         "distance_fade_begin": 30.0, "distance_fade_length": 5.0, "layer_filter": 1048573,
         "sorting_offset": 1.5})"));
-    // Godot 4.0's extents were half the size.
     CHECK(*entity(files, street, "old").find("Decal") == parse(R"({
         "size": [2.0, 1.0, 4.0], "texture_albedo": "godot/art/paint.png"})"));
     CHECK(unsupported(plan.report, "node type Decal").is_null());
@@ -3358,11 +3251,9 @@ material = SubResource("ShaderMaterial_swirl")
     CHECK(*mist.find("FogVolumeLook") == parse(R"({"density": 0.5,
         "albedo": [0.8, 0.9, 1.0, 1.0], "emission": [0.2, 0.1, 0.0, 1.0],
         "height_falloff": 1.5, "edge_fade": 0.25})"));
-    // Godot 4.0's extents were half the size; with no material, the default one fills it.
     const json::Value& plain = entity(files, cellar, "plain");
     CHECK(*plain.find("FogVolume") == parse(R"({"size": [2.0, 1.0, 4.0]})"));
     CHECK(plain.find("FogVolumeLook") == nullptr);
-    // Fog shaders aren't read; the volume is kept with the default material.
     const json::Value& swirl = entity(files, cellar, "swirl");
     CHECK(*swirl.find("FogVolume") == parse(R"({"shape": "world"})"));
     CHECK(swirl.find("FogVolumeLook") == nullptr);
@@ -3455,7 +3346,6 @@ TEST_CASE("importing Godot's GPUParticles2D writes its process material") {
     write(project / "godot/project.godot",
           "config_version=5\n\n[application]\n\nconfig/name=\"Fire\"\n");
     write_png(project / "godot/spark.png", 32, 16);
-    // A ParticleProcessMaterial in a file of its own, made for 3D: Godot gives it 2D's gravity.
     write(project / "godot/smoke.tres", R"([gd_resource type="ParticleProcessMaterial" format=3]
 
 [resource]
@@ -3541,7 +3431,6 @@ trail_section_subdivisions = 2
     const auto files = files_of(plan);
     CHECK(plan.report.find("converted")->find("process_materials")->as_int() == 2);
 
-    // The scene's own material: its 2D vectors, curve and gradient.
     const std::string fire_material = "godot/level_particle_process_material_1.particles.json";
     REQUIRE(files.contains(fire_material));
     CHECK(slash::canvas::validate_process_material(parse(files.at(fire_material))).empty());
@@ -3578,7 +3467,6 @@ trail_section_subdivisions = 2
           parse(R"({"format": 1, "spread": 180.0, "initial_velocity_max": 10.0,
                     "gravity": [0.0, 98.0]})"));
 
-    // The emitters: the material's animation frames, and the seed only where it is fixed.
     const std::string level = "godot/level.scene.json";
     CHECK(*entity(files, level, "fire").find("GpuEmitter2D") == parse(R"({
         "amount": 32, "particle_rules": "godot/level_particle_process_material_1.particles.json",
@@ -3599,8 +3487,6 @@ TEST_CASE("importing Godot's music resources and sound import settings writes .a
     fs::remove_all(project);
     write(project / "godot/project.godot",
           "config_version=5\n\n[application]\n\nconfig/name=\"Score\"\n");
-    // An Ogg Vorbis file whose import settings give it beats and a loop (its bytes don't matter
-    // here), and one imported as it is.
     write(project / "godot/music/explore.ogg", "OggS");
     write(project / "godot/music/explore.ogg.import", R"([remap]
 
@@ -3617,8 +3503,6 @@ beat_count=8
 bar_beats=4
 )");
     write(project / "godot/music/combat.ogg", "OggS");
-    // A WAV file looping from its own "smpl" chunk, as Godot detects by default, and one whose
-    // import settings loop it from frame 10 to the last frame.
     const std::vector<slash::audio::Frame> frames(1000, slash::audio::Frame{0.25F, 0.25F});
     std::string hit = slash::audio::encode_wav(frames, 44100);
     std::string smpl = "smpl";
@@ -3629,10 +3513,10 @@ bar_beats=4
     };
     word(smpl, 60);
     for (const std::uint32_t value : {0U, 0U, 0U, 60U, 0U, 0U, 0U, 1U, 0U}) {
-        word(smpl, value); // the chunk's header, one loop
+        word(smpl, value);
     }
     for (const std::uint32_t value : {0U, 1U, 100U, 400U, 0U, 0U}) {
-        word(smpl, value); // cue point, ping-pong, start, end, fraction, play count
+        word(smpl, value);
     }
     hit += smpl;
     std::string riff_size;
@@ -3666,7 +3550,6 @@ stream_0/stream = ExtResource("1_step")
 stream_1/stream = ExtResource("2_hit")
 stream_1/weight = 2.0
 )");
-    // Interactive music whose combat clip is layers, and whose two last clips share a name.
     write(project / "godot/music/score.tres",
           R"([gd_resource type="AudioStreamInteractive" load_steps=5 format=3]
 
@@ -3763,7 +3646,6 @@ autoplay = true
         return doc;
     };
 
-    // Sounds whose import settings matter get a .audio.json file beside them.
     CHECK(valid("godot/music/explore.ogg.audio.json") ==
           parse(R"({"format": 1, "source": "godot/music/explore.ogg", "loop": true,
                     "bpm": 120.0, "beat_count": 8})"));
@@ -3777,7 +3659,6 @@ autoplay = true
     CHECK(unsupported(plan.report, "WAV import option edit/trim").find("why")->as_string() ==
           "sounds play as they are in the file");
 
-    // The randomizer, and the music with its layers and playlist, each as Godot has it.
     CHECK(valid("godot/sfx/steps.audio.json") ==
           parse(R"({"format": 1, "playback_mode": "sequential", "random_pitch": 1.2,
                     "streams": [{"stream": "godot/sfx/step.wav.audio.json"},
@@ -3808,8 +3689,6 @@ autoplay = true
              "filler_clip": "sting", "hold_previous": true}]})"));
     CHECK(unsupported(plan.report, "AudioStreamInteractive clip 3").find("why")->as_string() ==
           R"(another clip is named "sting"; it is named "clip_3")");
-    // A generator and a polyphonic stream, which a game's code plays frames and sounds on, and
-    // the microphone.
     CHECK(valid("godot/main_audio_stream_generator_1.audio.json") ==
           parse(R"({"format": 1, "generator": {"mix_rate_mode": "output",
                                                "buffer_length": 0.1}})"));
@@ -3820,7 +3699,6 @@ autoplay = true
     CHECK(plan.report.find("converted")->find("audio_streams")->as_int() == 10);
     CHECK(unsupported(plan.report, "resource AudioStreamInteractive").is_null());
 
-    // The players play them.
     const std::string main = "godot/main.scene.json";
     CHECK(*entity(files, main, "music").find("SoundPlayer") ==
           parse(R"({"stream": "godot/music/score.audio.json", "autoplay": true})"));
@@ -3838,7 +3716,6 @@ TEST_CASE("importing a Godot AnimationPlayer writes its libraries and targets th
           "animate") {
     const fs::path project = "import_godot_animation";
     fs::remove_all(project);
-    // No main scene: the first scene becomes it.
     write(project / "godot/project.godot",
           "config_version=5\n\n[application]\n\nconfig/name=\"Hero\"\n");
     write(project / "godot/hero.tscn", kHero);
@@ -3866,7 +3743,6 @@ autoplay = "extra/spin"
     CHECK(unsupported(plan.report, "main scene").find("why")->as_string() ==
           "it names none, so the first scene, hero.tscn, is the main scene");
 
-    // The player's two libraries go in one file, the named one's animations under its name.
     const std::string library = "godot/hero_animation_player.anim.json";
     REQUIRE(files.contains(library));
     const json::Value animations = *parse(files.at(library)).find("animations");
@@ -3875,8 +3751,6 @@ autoplay = "extra/spin"
         "tracks": [{"target": "Sprite2D", "path": "Transform2D/rotation",
                     "interpolation": "linear_angle", "loop_wrap": false,
                     "keys": [{"time": 0, "value": 0}, {"time": 1, "value": 3.14}]}]})"));
-    // Tracks name nodes from the root node, the player's parent. A method track becomes an
-    // event track per method; a bezier track keeps its handles; keys past the end go.
     CHECK(*animations.find("walk") == parse(R"({"length": 0.4, "loop": "linear", "tracks": [
         {"target": "Sprite2D", "path": "Sprite2D/frame", "update": "continuous",
          "keys": [{"time": 0, "value": 0}, {"time": 0.2, "value": 1}]},
@@ -3909,7 +3783,6 @@ autoplay = "extra/spin"
         "targets": {".": "hero", "Sprite2D": "sprite2d"}}})"));
     CHECK(slash::animation::check_players(parse(files.at(hero)), reader_of(files)).empty());
 
-    // Instances keep the scene's library; their targets follow their IDs.
     const std::string house = "godot/house.scene.json";
     CHECK(entry(files, house, "hero2/animation_player") ==
           parse(R"({"components": {"Animator": {"animation": "extra/spin"}}})"));
@@ -3918,9 +3791,6 @@ autoplay = "extra/spin"
           parse(R"({".": "hero2", "Sprite2D": "hero2/sprite2d"})"));
 }
 
-// A Godot scene with four AnimationTrees: one playing a model's own animations through a blend
-// tree saved as its own resource, one playing its own libraries through a state machine, and two
-// whose anim_player names nothing they can play.
 fs::path make_tree_project(const fs::path& folder) {
     fs::remove_all(folder);
     write(folder / "project.godot", R"(config_version=5
@@ -4318,7 +4188,6 @@ autoplay = "intro"
     write(project / "godot/creak.wav", "RIFF");
     const importer::ImportPlan plan = plan_inside(project);
     const auto files = files_of(plan);
-    // Each player's library is a file of its own, named after the library's sub-resource.
     const std::string library = "godot/intro_animation_library_intro.anim.json";
     REQUIRE(files.contains(library));
     CHECK(*parse(files.at(library)).find("animations")->find("intro") ==
@@ -4331,7 +4200,6 @@ autoplay = "intro"
           ]})"));
     CHECK(unsupported(plan.report, "animation animation track").find("why")->as_string() ==
           "node path Door names a Node3D, not an AnimationPlayer");
-    // The target is the entity of the AnimationPlayer node the track names.
     CHECK(entity(files, "godot/intro.scene.json", "director") == parse(R"({"Animator": {
         "animation": "intro", "library": "godot/intro_animation_library_intro.anim.json",
         "targets": {"Door/Creak": "creak", "Door/DoorPlayer": "door_player"}}})"));
@@ -4346,9 +4214,6 @@ TEST_CASE("importing Godot AnimationTrees writes their trees and plays them wher
     CHECK(plan.report.find("converted")->find("animation_trees")->as_int() == 2);
     const std::string hero = "godot/hero.scene.json";
 
-    // A tree that plays a model's own animations, through the AnimationPlayer Godot's importer
-    // gives the model, goes on the entity that draws the model, whose nodes it poses. Its
-    // parameters keep what callers set and leave what the tree keeps as it plays.
     CHECK(*entry(files, hero, "arm").find("components")->find("AnimationGraph") == parse(R"({
         "root": "godot/trees/moves.animtree.json",
         "libraries": {"": "godot/models/arm.glb"}, "active": false,
@@ -4360,9 +4225,6 @@ TEST_CASE("importing Godot AnimationTrees writes their trees and plays them wher
     CHECK(unsupported(plan.report, "AnimationTree.callback_mode_process") != nullptr);
     CHECK(entry(files, hero, "arm_tree").find("components") == nullptr);
 
-    // The tree saved as its own resource becomes a file beside it. Godot's importer names the
-    // model's "Idle-loop" "Idle"; the file names it as the model does. Bones in filters and the
-    // root motion track become the model's nodes.
     const std::string moves = "godot/trees/moves.animtree.json";
     REQUIRE(files.contains(moves));
     const json::Value moves_root = *parse(files.at(moves)).find("root");
@@ -4391,8 +4253,6 @@ TEST_CASE("importing Godot AnimationTrees writes their trees and plays them wher
              "reset": false}]})"));
     CHECK(*blend_nodes.find("seek") ==
           parse(R"({"type": "TimeSeek", "explicit_elapse": false, "inputs": {"in": "reach"}})"));
-    // An animation the model lacks plays nothing in Godot; its point goes, and the triangle
-    // through it.
     CHECK(*blend_nodes.find("aim") == parse(R"({"type": "BlendSpace2D", "min_space": [-1.0, -1.0],
         "snap": [0.1, 0.1], "x_label": "yaw", "y_label": "pitch", "auto_triangles": false,
         "triangles": [], "points": [
@@ -4406,7 +4266,6 @@ TEST_CASE("importing Godot AnimationTrees writes their trees and plays them wher
           "triangle 0 has a point that didn't convert");
     CHECK(unsupported(plan.report, "Add3.filters").find("why")->as_string() ==
           "no converted animation has a track for Armature/Skeleton3D:Elbow");
-    // A node type that doesn't convert takes the node with an input it fed with it.
     CHECK(unsupported(plan.report, "AnimationTree.tree_root/custom").find("why")->as_string() ==
           "AnimationNodeExtension doesn't convert");
     CHECK(unsupported(plan.report, "BlendTree node").find("why")->as_string() ==
@@ -4414,7 +4273,6 @@ TEST_CASE("importing Godot AnimationTrees writes their trees and plays them wher
     CHECK(unsupported(plan.report, "Transition.xfade_curve").find("why")->as_string() ==
           "its points are joined by straight lines rather than Godot's curve");
 
-    // A tree with libraries of its own plays them from its root node, with their targets.
     CHECK(*entry(files, hero, "glow_tree").find("components")->find("AnimationGraph") ==
           parse(R"({"root": "godot/hero_glow_tree.animtree.json",
                     "libraries": {"": "godot/hero_animation_library_lamp.anim.json"},
@@ -4423,7 +4281,6 @@ TEST_CASE("importing Godot AnimationTrees writes their trees and plays them wher
     CHECK(
         unsupported(plan.report, "AnimationTree parameter mix/nonsense").find("why")->as_string() ==
         "the tree has no such parameter");
-    // A tree that isn't deterministic leaves the library without a RESET animation.
     CHECK(parse(files.at("godot/hero_animation_library_lamp.anim.json"))
               .find("animations")
               ->find("RESET") == nullptr);
@@ -4431,7 +4288,6 @@ TEST_CASE("importing Godot AnimationTrees writes their trees and plays them wher
     const std::string glow = "godot/hero_glow_tree.animtree.json";
     REQUIRE(files.contains(glow));
     const json::Value glow_nodes = *parse(files.at(glow)).find("root")->find("nodes");
-    // Filters name converted tracks: a property's value track, a node's method tracks.
     CHECK(*glow_nodes.find("gate") == parse(R"({"type": "Blend2", "filter_enabled": true,
         "filters": ["Lamp:OmniLight3D/light_energy", "Lamp:@flicker"],
         "inputs": {"in": "machine", "blend": "spark"}})"));
@@ -4441,8 +4297,6 @@ TEST_CASE("importing Godot AnimationTrees writes their trees and plays them wher
         "inputs": {"-blend": "dim", "in": "gate", "+blend": "flash"}})"));
     CHECK(unsupported(plan.report, "Blend3.filter_enabled").find("why")->as_string() ==
           "Blend3 has no filters, as in Godot, where they do nothing");
-    // State machines nest and group; a state whose animation is missing goes with its
-    // transitions.
     const json::Value& machine = *glow_nodes.find("machine");
     CHECK(machine.find("allow_transition_to_self")->as_bool());
     CHECK(machine.find("states")->find("off") == nullptr);
@@ -4457,8 +4311,6 @@ TEST_CASE("importing Godot AnimationTrees writes their trees and plays them wher
         "xfade_time": 0.25, "xfade_curve": [[0.0, 0.0], [0.5, 0.2], [1.0, 1.0]],
         "switch_mode": "at_end", "advance_mode": "auto", "priority": 2,
         "advance_expression": "energy < 0.5 and not lit"})"));
-    // The names an expression reads from the tree's base node become the tree's variables; one
-    // that calls a method doesn't convert.
     CHECK(*parse(files.at(glow)).find("variables") == parse(R"({"energy": null, "lit": null})"));
     CHECK(unsupported(plan.report, "AnimationTree advance_expression_base_node")
               .find("why")
@@ -4468,20 +4320,17 @@ TEST_CASE("importing Godot AnimationTrees writes their trees and plays them wher
               .find("why")
               ->as_string() == "is_dark() doesn't convert (at character 1: there is no function "
                                "\"is_dark\"); set a variable from gameplay code and read it");
-    // A grouped state machine's Start needn't be written out, as Godot's always has one.
     const json::Value& group = *machine.find("states")->find("group")->find("node");
     CHECK(group == parse(R"({"type": "StateMachine", "state_machine_type": "grouped",
         "states": {"group_fade": {"node": {"type": "Animation", "animation": "fade"}}},
         "transitions": [{"from": "Start", "to": "group_fade", "advance_mode": "auto"}]})"));
 
-    // Trees whose anim_player names nothing they can play don't convert.
     const json::Value lost = unsupported(plan.report, "AnimationTree.anim_player");
     CHECK(lost.find("count")->as_int() == 2);
     CHECK(lost.find("why")->as_string() == "node path ../Nowhere names no node in the scene");
     CHECK(entry(files, hero, "lost_tree").find("components") == nullptr);
     CHECK(entry(files, hero, "lamp_tree").find("components") == nullptr);
 
-    // What converted checks out as a scene's trees do.
     const slash::world::FileReader reader =
         [&](std::string_view path) -> slash::Result<std::string> {
         if (const auto it = files.find(std::string(path)); it != files.end()) {
@@ -4671,9 +4520,6 @@ parameters/mix/blend_amount = 0.5
     const importer::ImportPlan plan = plan_inside(project);
     const auto files = files_of(plan);
 
-    // Tracks that move a model's bones become node tracks, so the player plays on the entity
-    // that draws the model, and its tree with it. A track that moves a 3D node of the scene
-    // becomes a Transform3D value track, which the player's targets reach.
     const std::string stage = "godot/stage.scene.json";
     const std::string wave = "godot/stage_animation_library_stage.anim.json";
     CHECK(entity(files, stage, "arm") == parse(R"({
@@ -4688,9 +4534,6 @@ parameters/mix/blend_amount = 0.5
           "it plays on arm, the entity that draws the model whose nodes its tracks move");
     REQUIRE(files.contains(wave));
     const json::Value animations = *parse(files.at(wave)).find("animations");
-    // Rotations are Euler angles. Godot slerps between keys, so a Transform3D track turning
-    // half round gets keys in between, the turn round the loop to the first key included;
-    // a node track slerps as Godot's does.
     CHECK(*animations.find("wave") == parse(R"({"length": 1.0, "loop": "linear", "tracks": [
         {"node": "Lower", "property": "rotation",
          "keys": [{"time": 0, "value": [0, 0, 0]}, {"time": 0.5, "value": [0, 0, 1.570796]}]},
@@ -4705,7 +4548,6 @@ parameters/mix/blend_amount = 0.5
         {"target": "Box", "path": "Transform3D/position",
          "keys": [{"time": 0, "value": [0, 0, 0], "transition": 0.5},
                   {"time": 1, "value": [0, 1, 0]}]}]})"));
-    // A deterministic tree starts a 3D node's scale at one, as Godot's does.
     CHECK(*animations.find("RESET")->find("tracks") == parse(R"([
         {"target": "Box", "path": "Transform3D/rotation", "keys": [{"time": 0, "value": [0, 0, 0]}]},
         {"target": "Box", "path": "Transform3D/scale", "keys": [{"time": 0, "value": [1, 1, 1]}]},
@@ -4719,8 +4561,6 @@ parameters/mix/blend_amount = 0.5
     CHECK(unsupported(plan.report, "animation blend_shape track").find("why")->as_string() ==
           "SlashEngine models have no blend shapes yet");
 
-    // A tree with libraries of its own goes on the model's entity too. Filters name a model's
-    // bones by their nodes, and a 3D node by the Transform3D tracks its tracks became.
     const std::string hand = "godot/hand.scene.json";
     CHECK(*entity(files, hand, "arm").find("AnimationGraph") ==
           parse(R"({"root": "godot/hand_hand_tree.animtree.json",
@@ -4733,8 +4573,6 @@ parameters/mix/blend_amount = 0.5
                ->find("mix")
                ->find("filters") == parse(R"(["Lower", "Lamp:Transform3D/position"])"));
 
-    // What converted checks out as a scene's players and trees do, the bones node tracks move
-    // included.
     const slash::world::FileReader reader =
         [&](std::string_view path) -> slash::Result<std::string> {
         if (const auto it = files.find(std::string(path)); it != files.end()) {
@@ -4757,10 +4595,6 @@ parameters/mix/blend_amount = 0.5
 
 namespace {
 
-// A figure whose skin's bones aren't in the file in Godot's order: under Root, the joints Tail and
-// Hips; under Hips, Spine then Leg.L in its children but Leg.L first in the file; Head.Top under
-// Spine. Godot's importer makes them one Skeleton3D under Root, its bones Tail, Hips, Leg.L,
-// Spine and Head.Top. Its one animation, "Wag", turns Tail.
 slash::test::Gltf figure() {
     slash::test::Gltf out;
     json::Value attributes;
@@ -4808,7 +4642,7 @@ slash::test::Gltf figure() {
     return out;
 }
 
-} // namespace
+}
 
 TEST_CASE("Godot's Skeleton3D poses, skeleton modifiers, ragdolls and bone attachments convert "
           "with the model they're under") {
@@ -4986,10 +4820,6 @@ bone_name = "Hand"
     const std::string scene = "godot/fighter.scene.json";
     REQUIRE(files.contains(scene));
 
-    // The Skeleton3D's bone poses pose the model's nodes, found by Godot's bone order: bone 1 is
-    // Hips and bone 2 Leg.L, whose '.' a model's node names make '_'. A pose the model already
-    // has is left out, and one of a bone the model's own animations move is reported, since a
-    // pose would hold it still.
     const json::Value body = entity(files, scene, "body");
     CHECK(*body.find("Skeleton3D") == parse(R"({"bone_positions": {"Leg_L": [0.25, -0.5, 0.0]},
                                                "bone_rotations": {"Hips": [0.0, 0.0, 0.785398]}})"));
@@ -5000,26 +4830,20 @@ bone_name = "Hand"
           "a model's bones are as its file has them; edit the model");
     CHECK(unsupported(plan.report, "Skeleton3D.motion_scale") != nullptr);
     CHECK(unsupported(plan.report, "node in an imported model").find("count")->as_int() == 2);
-    // A track names the bone by Godot's name, with its '.'.
     const std::string kick = "godot/fighter_animation_library_fighter.anim.json";
     REQUIRE(files.contains(kick));
     const json::Value tracks =
         *parse(files.at(kick)).find("animations")->find("kick")->find("tracks");
     CHECK(*tracks.as_array().at(0).find("node") == "Leg_L");
 
-    // What the scene adds under the Skeleton3D hangs from the model's entity, in Godot's order,
-    // so its modifiers run in that order.
     CHECK(*body.find("Transform3D") ==
           parse(R"({"children": ["body_ik", "spine_ik", "simulator", "hat", "stray"]})"));
-    // Bones are found by name, as Godot's modifiers find them, or by index where the name is
-    // empty.
     CHECK(*entity(files, scene, "body_ik").find("TwoBoneIK3D") == parse(R"({
         "influence": 0.75,
         "settings": [{"root_bone": "Hips", "middle_bone": "Spine", "end_bone": "Head_Top",
                       "target": "goal", "pole": "pole", "pole_direction": "plus_z",
                       "extend_end_bone": true, "end_bone_direction": "plus_y",
                       "end_bone_length": 0.1}]})"));
-    // A chain's joints are its bones from the root down, by name.
     CHECK(*entity(files, scene, "spine_ik").find("FabrikIK3D") == parse(R"({
         "max_iterations": 8, "deterministic": true,
         "settings": [{"root_bone": "Hips", "end_bone": "Head_Top", "target": "goal",
@@ -5033,8 +4857,6 @@ bone_name = "Hand"
     CHECK(unsupported(plan.report, "FABRIK3D.settings/1/end_bone_name").find("why")->as_string() ==
           "Spine isn't Leg_L or a bone under it");
 
-    // Physical bones keep their joints, Godot's degrees made radians; joint_offset gives the
-    // joint's rotation, its origin being the bone's whatever it says.
     CHECK(*entity(files, scene, "simulator").find("BoneSimulation3D") ==
           parse(R"({"influence": 0.5})"));
     CHECK(*entity(files, scene, "physical_bone_hips").find("SimulatedBone3D") == parse(R"({
@@ -5051,27 +4873,20 @@ bone_name = "Hand"
         "bone_name": "Spine", "joint_type": "6dof",
         "x": {"angular_limit_upper": 0.349066, "angular_limit_lower": -0.349066},
         "y": {"linear_limit_enabled": false}})"));
-    // Of what Godot's Jolt module ignores, only values other than Godot's defaults are reported.
     CHECK(unsupported(plan.report, "PhysicalBone3D.joint_constraints/softness") != nullptr);
     CHECK(unsupported(plan.report, "PhysicalBone3D.joint_constraints/bias") == nullptr);
     CHECK(unsupported(plan.report, "PhysicalBone3D.joint_constraints/z/erp") == nullptr);
     CHECK(unsupported(plan.report, "PhysicalBone3D.custom_integrator") != nullptr);
-    // Physical bones right under a Skeleton3D, as Godot 4.2 put them, get the simulator Godot
-    // 4.3 makes for them.
     const json::Value dummy = entity(files, scene, "dummy");
     CHECK(*dummy.find("BoneSimulation3D") == parse("{}"));
     CHECK(*dummy.find("Transform3D") == parse(R"({"children": ["dummy_physical_bone_hips"]})"));
 
-    // A bone attachment follows its bone with what hangs under it; one with an external
-    // skeleton follows that model's entity, by bone_idx first as Godot's does.
     CHECK(*entity(files, scene, "hat").find("BoneSocket3D") ==
           parse(R"({"bone_name": "Head_Top"})"));
     CHECK(*entity(files, scene, "hat").find("Transform3D") == parse(R"({"children": ["brim"]})"));
     CHECK(*entity(files, scene, "holder").find("BoneSocket3D") ==
           parse(R"({"bone_name": "Leg_L", "skeleton_entity": "body"})"));
 
-    // Modifiers anywhere but under a model's Skeleton3D, and modifiers SlashEngine hasn't, are
-    // reported.
     CHECK(unsupported(plan.report, "node type TwoBoneIK3D").find("why")->as_string() ==
           "it is under Root, which isn't a Skeleton3D Godot makes of models/figure.gltf, so "
           "Godot's does nothing there");
@@ -5084,8 +4899,6 @@ bone_name = "Hand"
           "a skeleton a scene builds itself doesn't convert yet; one an instance of a model file "
           "brings does");
 
-    // The engine finds every bone the scene names in the model, and the chain the importer
-    // reported.
     const slash::world::FileReader reader =
         [&](std::string_view path) -> slash::Result<std::string> {
         if (const auto it = files.find(std::string(path)); it != files.end()) {
@@ -5118,7 +4931,7 @@ TEST_CASE("importing a Godot project turns each script into a storyboard task") 
     const json::Value work = parse(files.at("storyboard/work.json"));
     CHECK(slash::storyboard::validate_file("work", work).empty());
     const json::Value& tasks = *work.find("entries");
-    CHECK(tasks.size() == 3); // enemy.gd, level.gd and the autoload; not the add-on's
+    CHECK(tasks.size() == 3);
     const json::Value& enemy = *tasks.find("task/port-enemy");
     CHECK(enemy.find("status")->as_string() == "open");
     CHECK(*enemy.find("links") == parse(R"(["godot/enemy.gd", "godot/scenes/enemy.scene.json",
@@ -5134,7 +4947,6 @@ TEST_CASE("importing a Godot project turns each script into a storyboard task") 
         tasks.find("task/port-music")->find("text")->as_string().find("An autoload named Music") !=
         std::string::npos);
 
-    // The values each node gave the script's variables, and the signals connected to it.
     const json::Value report = parse(files.at("import/godot.json"));
     const json::Value& uses = *report.find("scripts")->find("godot/enemy.gd")->find("used_by");
     REQUIRE(uses.size() == 3);
@@ -5146,8 +4958,6 @@ TEST_CASE("importing a Godot project turns each script into a storyboard task") 
                      "method": "_on_play_pressed", "scene": "godot/scenes/level.scene.json"}])"));
     CHECK(*report.find("autoloads") == parse(R"({"Music": "godot/autoload/music.gd"})"));
 
-    // Each GDScript file is a C++ skeleton in the gameplay sources, registered by scripts.cpp,
-    // which a game module calls; scenes give its entities the component, with their values.
     CHECK(*parse(files.at("project.json")).find("gameplay") == parse(R"({"sources": ["src"]})"));
     const std::string& skeleton = files.at("src/imported/enemy.cpp");
     CHECK(skeleton.find("SLASH_COMPONENT(Enemy, health, loot)") != std::string::npos);
@@ -5163,7 +4973,6 @@ TEST_CASE("importing a Godot project turns each script into a storyboard task") 
     CHECK(
         *entry(files, "godot/scenes/enemy.scene.json", "enemy").find("components")->find("Enemy") ==
         parse(R"({"health": 3, "loot": ["coin", "gem"]})"));
-    // An instance's component holds what its scene's file doesn't: what the level set.
     CHECK(
         *entry(files, "godot/scenes/level.scene.json", "enemy").find("components")->find("Enemy") ==
         parse(R"({"health": 5})"));
@@ -5175,7 +4984,6 @@ TEST_CASE("importing a Godot project turns each script into a storyboard task") 
           "src/imported/enemy.cpp");
     CHECK(report.find("scripts")->find("godot/level.gd")->find("system")->as_string() == "level");
 
-    // Importing again keeps each task's status, other tasks and the project's other settings.
     REQUIRE(importer::import_project(
                 {.source = (project / "godot").string(), .destination = project.string()})
                 .ok());
@@ -5189,8 +4997,6 @@ TEST_CASE("importing a Godot project turns each script into a storyboard task") 
     settings["version"] = "2.0.0";
     write(project / "project.json", json::write(settings));
 
-    // The agent's work on a skeleton stays, its component taking the fields it still has, and
-    // the game module it now has is left alone.
     write(project / "src/imported/enemy.cpp",
           "struct Enemy { int health = 3; };\nSLASH_COMPONENT(Enemy, health)\n"
           "void register_enemy(slash::world::GameModule& game) {}\n");
@@ -5206,7 +5012,7 @@ TEST_CASE("importing a Godot project turns each script into a storyboard task") 
     CHECK_FALSE(files.contains("src/imported/enemy.cpp"));
     CHECK_FALSE(files.contains("src/game.cpp"));
     CHECK_FALSE(files.contains("src/imported/level.cpp"));
-    CHECK(files.contains("src/imported/scripts.cpp")); // always rewritten
+    CHECK(files.contains("src/imported/scripts.cpp"));
     CHECK(
         *entry(files, "godot/scenes/enemy.scene.json", "enemy").find("components")->find("Enemy") ==
         parse(R"({"health": 3})"));
@@ -5259,7 +5065,6 @@ Speed = 300.0
          }) {
         CHECK_MESSAGE(skeleton.find(part) != std::string::npos, part);
     }
-    // The node's exported property is its entity's field.
     CHECK(*entry(files, "godot/main.scene.json", "player").find("components")->find("Player") ==
           parse(R"({"speed": 300.0})"));
     CHECK(files.at("src/imported/scripts.cpp").find("register_player(game);") != std::string::npos);
@@ -5346,7 +5151,7 @@ class Bullet:
     CHECK(field("lives").min == 0.0);
     CHECK(field("lives").max == 10.0);
     CHECK(field("tags").init == R"({"hero", "player"})");
-    CHECK(field("points").exported); // its @export is on the line before
+    CHECK(field("points").exported);
     CHECK(field("state").init == " = State::kIdle");
     CHECK_FALSE(field("state").exported);
     CHECK(field("coins").source_name == "_coins");
@@ -5361,7 +5166,7 @@ class Bullet:
     CHECK(script.functions[2].body == std::vector<std::string>{"return _coins * 10"});
     CHECK(script.functions[4].is_static);
     CHECK(script.functions[4].params.at(1).type == "float");
-    CHECK(script.notes.size() == 2); // @onready and the inner class
+    CHECK(script.notes.size() == 2);
 
     script.connections.push_back({.scene = "godot/main.scene.json",
                                   .signal = "body_entered",
@@ -5388,13 +5193,11 @@ class Bullet:
          }) {
         CHECK_MESSAGE(code.find(part) != std::string::npos, part);
     }
-    // A script with no variables still marks its entities, with a tag component.
     const importer::Script empty =
         importer::read_gdscript("main.gd", "extends Node\n\nfunc _process(_delta):\n\tpass\n");
     const std::string tag = importer::skeleton(empty);
     CHECK(tag.find("ecs.view<Main>().each([&](entt::entity entity) {") != std::string::npos);
     CHECK(tag.find("process(world, entity, tick_seconds);") != std::string::npos);
-    // One that extends no node is a reflected struct, with no system.
     const importer::Script data =
         importer::read_gdscript("stats.gd", "extends Resource\n\n@export var power := 2\n");
     CHECK_FALSE(data.node);
@@ -5457,7 +5260,7 @@ public partial class Player : CharacterBody2D
     CHECK_FALSE(field("coins").exported);
     CHECK(field("coins").source_name == "_coins");
     REQUIRE(script.signals.size() == 1);
-    CHECK(script.signals[0].name == "Hit"); // as Godot names it: SignalName.Hit
+    CHECK(script.signals[0].name == "Hit");
     CHECK(script.signals[0].params.at(0).type == "int");
     REQUIRE(script.functions.size() == 3);
 
@@ -5539,7 +5342,6 @@ TEST_CASE("project.import converts a Godot project in the session's project") {
     command::Registry commands;
     command::register_builtin_commands(commands);
     importer::register_import_commands(commands);
-    // The game's code, which the import writes: until it is built, its components are stand-ins.
     slash::gameplay::Host code(components, slash::gameplay::library_path(project.string()));
     command::SessionOptions options;
     options.project_root = project.string();
@@ -5560,7 +5362,6 @@ TEST_CASE("project.import converts a Godot project in the session's project") {
           static_cast<std::int64_t>(dry.value.find("files")->size()));
     CHECK(fs::exists(project / "project.json"));
     CHECK(session.call("scene.open", parse(R"({"path": "godot/scenes/level.scene.json"})")).ok);
-    // The enemy's script values, which its instance and its scene's file give it.
     const slash::world::World& opened = session.world();
     REQUIRE(components.find("Enemy") != nullptr);
     CHECK(components.find("Enemy")->get(opened, opened.find("enemy")) ==
@@ -5653,8 +5454,6 @@ material_overlay = SubResource("glow")
     const std::string camp = "godot/camp.scene.json";
     REQUIRE(files.contains(camp));
 
-    // Godot's enums by name, curves and gradients as points, the quad as the entity's QuadMesh
-    // and its material, a billboard of particles with frames, as the entity's own.
     const json::Value fire = entity(files, camp, "fire");
     CHECK(*fire.find("Emitter3D") == parse(R"({
         "amount": 24, "lifetime": 0.8, "draw_order": "view_depth", "emission_shape": "ring",
@@ -5675,7 +5474,6 @@ material_overlay = SubResource("glow")
     CHECK(glow.find("transparency")->as_string() == "alpha");
     CHECK(*fire.find("Transform3D") == parse(R"({"position": [2.0, 0.0, 0.0]})"));
 
-    // material_override wins over the mesh's material; an overlay is reported.
     const json::Value snow = entity(files, camp, "snow");
     CHECK(*snow.find("Emitter3D") == parse(R"({
         "cast_shadow": "off", "emission_shape": "box", "emission_box_extents": [4.0, 0.5, 4.0],
@@ -5730,8 +5528,6 @@ attachments/1/offset = Vector3(0, 0, 0)
     const std::string yard = "godot/yard.scene.json";
     REQUIRE(files.contains(yard));
 
-    // The mesh converts as a MeshInstance3D's, and the pins as points with their attachments
-    // (point 0 is the default, so the scene leaves it out).
     const json::Value flag = entity(files, yard, "flag");
     CHECK(flag.find("Model3D") != nullptr);
     CHECK(*flag.find("PlaneGeometry") ==
@@ -5874,7 +5670,6 @@ heightfield_mask = 3
     const std::string storm = "godot/storm.scene.json";
     REQUIRE(files.contains(storm));
 
-    // The emitter, its visibility box, its fixed seed and its first pass's quad and material.
     const json::Value rain = entity(files, storm, "rain");
     const json::Value& emitter = *rain.find("GpuEmitter3D");
     CHECK(emitter.find("amount")->as_int() == 256);
@@ -5887,11 +5682,9 @@ heightfield_mask = 3
     CHECK(*emitter.find("visibility_aabb_size") == parse("[10.0, 8.0, 8.0]"));
     CHECK(*rain.find("QuadGeometry") == parse(R"({"size": [0.02, 0.3]})"));
     CHECK(rain.find("Surface3D")->find("billboard")->as_string() == "particles");
-    // A primitive mesh on a later pass and a trail are reported.
     CHECK(unsupported(plan.report, "GPUParticles3D.draw_pass_2") != nullptr);
     CHECK(unsupported(plan.report, "GPUParticles3D.trail_enabled") != nullptr);
 
-    // The process material keeps its 3D vectors, its flags and its three scale curves.
     const std::string material = emitter.find("particle_rules")->as_string();
     REQUIRE(files.contains(material));
     const json::Value process = parse(files.at(material));
@@ -5910,7 +5703,6 @@ heightfield_mask = 3
     CHECK(slash::canvas::parse_process_material_both(process).ok());
     CHECK(unsupported(plan.report, "ParticleProcessMaterial.sub_emitter_mode") != nullptr);
 
-    // Attractors and colliders keep their fields; a vector field its texture's slices.
     CHECK(*entity(files, storm, "pull").find("ParticleAttractorSphere3D") ==
           parse(R"({"strength": -2.0, "attenuation": 0.5, "radius": 1.5})"));
     CHECK(*entity(files, storm, "push").find("ParticleAttractorBox3D") ==
@@ -5922,12 +5714,10 @@ heightfield_mask = 3
           parse(R"({"radius": 0.8})"));
     CHECK(*entity(files, storm, "ground").find("ParticleColliderBox3D") ==
           parse(R"({"size": [10.0, 1.0, 10.0]})"));
-    // The SDF is baked again; its Godot texture is reported.
     CHECK(*entity(files, storm, "statue").find("ParticleColliderSdf3D") ==
           parse(R"({"size": [2.0, 3.0, 2.0], "resolution": "32", "thickness": 2.0,
                     "bake_mask": 4})"));
     CHECK(unsupported(plan.report, "GPUParticlesCollisionSDF3D.texture") != nullptr);
-    // A height field of more than 1024 texels draws at 1024, the default.
     CHECK(*entity(files, storm, "field").find("ParticleColliderHeight3D") ==
           parse(R"({"size": [20.0, 10.0, 20.0], "update_mode": "always",
                     "follow_camera_enabled": true, "heightfield_mask": 3})"));
@@ -5975,7 +5765,6 @@ delimiter=1
     const importer::ImportPlan plan = plan_inside(project);
     const json::Value settings = parse(files_of(plan).at("project.json"));
     CHECK(slash::runtime::validate_project(settings).empty());
-    // The CSV file stands for both of its compiled translations, listed once.
     CHECK(*settings.find("localization") == parse(R"({
         "translations": ["godot/text/menu.csv", "godot/text/pl.po"], "fallback": "fr",
         "test": "pl", "pseudo": {"enabled": true, "expansion_ratio": 0.25, "prefix": "<"},
@@ -6066,7 +5855,6 @@ texture = SubResource("GradientTexture1D_bar")
             ->find("texture")
             ->as_string();
     };
-    // Each texture is a file beside what declared it, which the sprite draws.
     const std::string waves = texture_of("waves");
     CHECK(waves == "godot/scenes/water_noise_texture2d_water.texture.json");
     CHECK(texture_of("sky") == "godot/sky.texture.json");
@@ -6079,14 +5867,12 @@ texture = SubResource("GradientTexture1D_bar")
         "noise": {"noise_type": "cellular", "seed": 7, "frequency": 0.04, "offset": [3, 4],
                   "fractal_type": "ridged", "cellular_return_type": "distance2_add",
                   "domain_warp_enabled": true, "domain_warp_fractal_type": "independent"}})"));
-    // Points come sorted, with Godot's cubic Oklab blending.
     const json::Value sky = parse(files.at("godot/sky.texture.json"));
     CHECK(sky == parse(R"({"format": 1, "type": "gradient_2d", "width": 32, "height": 16,
         "fill": "radial", "fill_from": [0.5, 0.5], "fill_to": [1, 0.5], "repeat": "mirror",
         "gradient": {"interpolation_mode": "cubic", "interpolation_color_space": "oklab",
                      "points": [{"offset": 0, "color": [0.1, 0.1, 0.3, 1]},
                                 {"offset": 1, "color": [1, 0.8, 0.5, 1]}]}})"));
-    // A texture with no gradient keeps Godot's black to white.
     const json::Value bar = parse(files.at(texture_of("bar")));
     CHECK(bar == parse(R"({"format": 1, "type": "gradient_1d", "width": 8})"));
     const json::Value& report = plan.report;
@@ -6100,7 +5886,6 @@ texture = SubResource("GradientTexture1D_bar")
 
 TEST_CASE("Godot's default canvas texture filter enum maps to nearest or linear sampling") {
     const fs::path project = "import_godot_texture_filter";
-    // Nearest, linear, linear with mipmaps and nearest with mipmaps.
     const std::pair<int, std::string_view> cases[] = {
         {0, "nearest"}, {1, "linear"}, {2, "linear"}, {3, "nearest"}};
     for (const auto& [mode, expected] : cases) {
@@ -6114,7 +5899,6 @@ TEST_CASE("Godot's default canvas texture filter enum maps to nearest or linear 
               "[gd_scene format=3]\n\n[node name=\"Main\" type=\"Node2D\"]\n");
         const importer::ImportPlan plan = plan_inside(project);
         const json::Value settings = parse(files_of(plan).at("project.json"));
-        // project.json leaves out a filter equal to its default, linear.
         const json::Value* rendering = settings.find("rendering");
         const json::Value* filter =
             rendering != nullptr ? rendering->find("texture_filter") : nullptr;

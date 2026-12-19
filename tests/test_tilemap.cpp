@@ -46,9 +46,6 @@ json::Value parse(std::string_view text) {
     return std::move(parsed).value();
 }
 
-// Grass on water, as most 2D games start: water, and grass tiles for a block's middle, its four
-// edges, its four outer corners and the four inner corners where water cuts in diagonally. Each
-// tile's peering names the sides and corners that touch water; the rest touch grass.
 constexpr std::string_view kGround = R"({
   "format": 1,
   "tile_size": [8, 8],
@@ -96,7 +93,6 @@ std::string first_error(std::string_view text) {
     return errors.empty() ? "(valid)" : errors.front().path + ": " + errors.front().message;
 }
 
-// The tile names in a rectangle of cells, row by row, "." for an empty cell.
 std::vector<std::string> names(const canvas::Cells& cells, const canvas::TileSet& set, int x, int y,
                                int width, int height) {
     std::vector<std::string> rows;
@@ -137,7 +133,7 @@ std::string decode_error(const world::TileLayer2D& layer) {
     return cells.ok() ? "(valid)" : cells.error().message;
 }
 
-} // namespace
+}
 
 TEST_CASE("tile set files are checked, with every mistake located") {
     CHECK(first_error(kGround) == "(valid)");
@@ -185,7 +181,7 @@ TEST_CASE("tile set files are checked, with every mistake located") {
           "/sources/a/tiles/0,0/name: a tile name has no ':', which \"source:column,row\" uses");
     CHECK(first_error(R"({"format": 1, "sources": {"a": {"texture": "a.png",
           "tiles": {"0,0": {"terrain": "x", "peering": {"north": null}}}}}})")
-              .find("did you mean \"n") == std::string::npos); // checked by the schema first
+              .find("did you mean \"n") == std::string::npos);
 
     const canvas::TileSet set = ground();
     CHECK(set.tile_size == Vec2i{8, 8});
@@ -194,7 +190,7 @@ TEST_CASE("tile set files are checked, with every mistake located") {
     CHECK(set.terrain("water") == 1);
     CHECK(set.terrain("lava") == -1);
     const canvas::AtlasSource& source = set.sources.at("ground");
-    CHECK(source.region_size == Vec2i{8, 8}); // the tile size, when left out
+    CHECK(source.region_size == Vec2i{8, 8});
     const canvas::TileData& north = source.tiles.at({1, 0});
     CHECK(north.name == "grass_n");
     CHECK(north.peering ==
@@ -203,7 +199,6 @@ TEST_CASE("tile set files are checked, with every mistake located") {
     CHECK(source.tiles.at({2, 3}).peering == canvas::TileData{}.peering);
     CHECK(set.names.size() == 15);
 
-    // A side-only set leaves the corners out.
     auto sides = canvas::parse_tileset(parse(R"({"format": 1, "terrain_sets": {"t": {
         "mode": "match_sides", "terrains": ["a", "b"]}}, "sources": {"s": {"texture": "s.png",
         "region_size": [16, 24], "margins": [1, 2], "separation": [3, 4],
@@ -217,7 +212,6 @@ TEST_CASE("tile set files are checked, with every mistake located") {
     CHECK(canvas::tile_region(s, {2, 1}) == std::array<int, 4>{1 + (2 * 19), 2 + 28, 16, 24});
     CHECK(canvas::tile_text(sides.value(), {.source = "s", .atlas = {2, 1}}) == "s:2,1");
 
-    // A source's normal and specular maps.
     auto lit = canvas::parse_tileset(parse(R"({"format": 1, "sources": {"s": {
         "texture": "s.png", "normal_texture": "s_n.png", "specular_texture": "s_s.png",
         "specular_color": [1, 0.5, 0.25, 1], "specular_shininess": 0.5}}})"));
@@ -275,7 +269,6 @@ TEST_CASE("a layer's cells are rows of legend keys, and encode in canonical form
           "/origin: cells are from -32768 to 32767 in each direction");
     CHECK(decode_error(layer({{"g", "grass"}}, {"gg"}, {32767, 0})) ==
           "/rows/0: reaches past 32767, the last column or row cells can be in");
-    // validate_cells lists every error, not just the first.
     const auto errors =
         canvas::validate_cells(layer({{"g", "gras"}, {"w", "water"}}, {"wx", "wq", "w."}), set);
     REQUIRE(errors.size() == 3);
@@ -283,12 +276,10 @@ TEST_CASE("a layer's cells are rows of legend keys, and encode in canonical form
     CHECK(errors[1].path == "/rows/0");
     CHECK(errors[2].path == "/rows/1");
 
-    // Encoding: the origin is the top left of the cells, rows stop at their last tile, keys keep
-    // standing for their tiles, and new keys go to the most used tiles first.
     world::TileLayer2D out = layer({{"W", "water"}, {"z", "grass"}}, {});
     canvas::Cells edit;
     for (const Vec2i cell : rect(3, -1, 3, 2)) {
-        edit.emplace(cell, canvas::TileRef{.source = "ground", .atlas = {3, 0}}); // water
+        edit.emplace(cell, canvas::TileRef{.source = "ground", .atlas = {3, 0}});
     }
     edit.insert_or_assign(Vec2i{5, 0}, canvas::TileRef{.source = "ground", .atlas = {2, 3}});
     edit.emplace(Vec2i{4, 2}, canvas::TileRef{.source = "ground", .atlas = {1, 0}});
@@ -306,7 +297,6 @@ TEST_CASE("a layer's cells are rows of legend keys, and encode in canonical form
     CHECK(out.legend.empty());
     CHECK(out.origin == Vec2i{});
 
-    // A layer with more tiles than one-character keys can name uses two.
     std::string tiles;
     for (int i = 0; i < 100; ++i) {
         tiles += (i == 0 ? "" : ", ") + std::string("\"") + std::to_string(i) + ",0\": {}";
@@ -342,10 +332,8 @@ TEST_CASE("painting terrain picks the tiles whose edges connect") {
                                                "grass_w grass grass_e",
                                                "grass_sw grass_s grass_se",
                                            });
-    // The same paint again changes nothing.
     CHECK(canvas::paint_terrain(cells, set, rect(0, 0, 3, 3), grass).value() == 0);
 
-    // Water around the block: the grass edges now face water, the same tiles.
     changed = canvas::paint_terrain(cells, set, rect(-1, -1, 5, 1), water);
     REQUIRE(changed.ok());
     CHECK(changed.value() == 5);
@@ -353,7 +341,6 @@ TEST_CASE("painting terrain picks the tiles whose edges connect") {
         names(cells, set, -1, -1, 5, 2) ==
         std::vector<std::string>{"water water water water water", ". grass_nw grass_n grass_ne ."});
 
-    // Growing the block to 4x4 turns the old east edge into middle tiles.
     canvas::Cells big;
     REQUIRE(canvas::paint_terrain(big, set, rect(0, 0, 4, 4), grass).ok());
     CHECK(names(big, set, 0, 0, 4, 4) == std::vector<std::string>{
@@ -362,12 +349,10 @@ TEST_CASE("painting terrain picks the tiles whose edges connect") {
                                              "grass_w grass grass grass_e",
                                              "grass_sw grass_s grass_s grass_se",
                                          });
-    // Water in one corner cuts in diagonally: the cell across from it gets an inner corner.
     REQUIRE(canvas::paint_terrain(big, set, std::vector<Vec2i>{{0, 0}}, water).ok());
     CHECK(canvas::tile_text(set, big.at({0, 0})) == "water");
     CHECK(canvas::tile_text(set, big.at({1, 1})) == "grass_in_nw");
-    // Erasing a column makes its neighbors edges, and leaves plain tiles alone.
-    big.emplace(Vec2i{5, 5}, canvas::TileRef{.source = "ground", .atlas = {2, 3}}); // rock
+    big.emplace(Vec2i{5, 5}, canvas::TileRef{.source = "ground", .atlas = {2, 3}});
     changed = canvas::paint_terrain(big, set, rect(3, 0, 1, 4), -1);
     REQUIRE(changed.ok());
     CHECK_FALSE(big.contains({3, 1}));
@@ -394,7 +379,6 @@ TEST_CASE("equally good tiles are picked by probability, the same way every time
     for (const auto& [cell, tile] : cells) {
         ++counts[canvas::tile_text(set, tile)];
     }
-    // 100 middle cells: about two thirds plain grass, a third flowers, no stones.
     CHECK(counts["grass"] + counts["flowers"] == 100);
     CHECK(counts["grass"] > 50);
     CHECK(counts["flowers"] > 20);
@@ -406,7 +390,6 @@ TEST_CASE("equally good tiles are picked by probability, the same way every time
 
 namespace {
 
-// A tile set of a shape, layout and offset axis, with no sources.
 canvas::TileSet shaped(canvas::TileShape shape, canvas::TileLayout layout,
                        canvas::TileOffsetAxis axis, Vec2i size = {64, 32}) {
     canvas::TileSet set;
@@ -427,7 +410,7 @@ canvas::Neighbor opposite(canvas::Neighbor direction) {
     return static_cast<canvas::Neighbor>((static_cast<std::size_t>(direction) + 8) % 16);
 }
 
-} // namespace
+}
 
 TEST_CASE("cells of every tile shape and layout sit where the tile set puts them") {
     using canvas::TileLayout;
@@ -436,10 +419,7 @@ TEST_CASE("cells of every tile shape and layout sit where the tile set puts them
     const auto center = [](const canvas::TileSet& set, Vec2i cell) {
         return canvas::map_to_local(set, cell);
     };
-    // Squares, the default: rows of cells.
     CHECK(center(canvas::TileSet{}, {2, -1}) == Vec2{40, -8});
-    // Isometric diamonds overlap by half: each row is half a cell down, odd rows half a cell
-    // over; in a diamond layout, columns go down to the right and rows down to the left.
     const auto iso = shaped(TileShape::Isometric, TileLayout::Stacked, TileOffsetAxis::Horizontal);
     CHECK(center(iso, {0, 0}) == Vec2{32, 16});
     CHECK(center(iso, {0, 1}) == Vec2{64, 32});
@@ -449,7 +429,6 @@ TEST_CASE("cells of every tile shape and layout sit where the tile set puts them
     CHECK(center(diamond, {1, 0}) == Vec2{64, 32});
     CHECK(center(diamond, {0, 1}) == Vec2{0, 32});
     CHECK(center(diamond, {1, 1}) == Vec2{32, 48});
-    // Hexagons overlap by a quarter; offset columns go down, not across.
     const auto hex =
         shaped(TileShape::Hexagon, TileLayout::Stacked, TileOffsetAxis::Horizontal, {32, 32});
     CHECK(center(hex, {0, 1}) == Vec2{32, 40});
@@ -457,19 +436,14 @@ TEST_CASE("cells of every tile shape and layout sit where the tile set puts them
         shaped(TileShape::Hexagon, TileLayout::StackedOffset, TileOffsetAxis::Vertical, {32, 32});
     CHECK(center(columns, {0, 0}) == Vec2{16, 32});
     CHECK(center(columns, {1, 0}) == Vec2{40, 16});
-    // A half-offset square is a hexagon that doesn't overlap.
     const auto bricks = shaped(TileShape::HalfOffsetSquare, TileLayout::Stacked,
                                TileOffsetAxis::Horizontal, {32, 16});
     CHECK(center(bricks, {0, 1}) == Vec2{32, 24});
-    // The corner of a diamond's box is in the cell across its side.
     CHECK(canvas::local_to_map(diamond, {2, 2}) == Vec2i{-1, 0});
     CHECK(canvas::local_to_map(diamond, {62, 2}) == Vec2i{0, -1});
     CHECK(canvas::local_to_map(diamond, {32, 2}) == Vec2i{0, 0});
-    // Points far past every cell still give a cell.
     CHECK(canvas::local_to_map(iso, {1.0e30F, -1.0e30F}).x > 1000000);
 
-    // In every shape, layout and axis, a cell's center maps back to it, and a point just
-    // inside the edge it shares with a neighbor is in it, just past it in the neighbor.
     for (const TileShape shape : {TileShape::Square, TileShape::Isometric,
                                   TileShape::HalfOffsetSquare, TileShape::Hexagon}) {
         for (std::size_t layout = 0; layout < canvas::kTileLayoutNames.size(); ++layout) {
@@ -491,8 +465,6 @@ TEST_CASE("cells of every tile shape and layout sit where the tile set puts them
                             }
                             CAPTURE(canvas::kNeighborNames.at(d));
                             ++neighbors;
-                            // The cell across is the way the direction points, and this cell is
-                            // across from it the other way.
                             CHECK(canvas::neighbor_cell(set, *next, opposite(direction)) == cell);
                             const Vec2 there = center(set, *next);
                             const Vec2 middle = (at + there) * 0.5F;
@@ -503,8 +475,6 @@ TEST_CASE("cells of every tile shape and layout sit where the tile set puts them
                         }
                     }
                 }
-                // Squares and diamonds have a cell across each side and corner; hexagons and
-                // half-offset squares across their six sides.
                 CHECK(neighbors ==
                       49 * (shape == TileShape::Square || shape == TileShape::Isometric ? 8 : 6));
             }
@@ -542,7 +512,6 @@ TEST_CASE("each tile shape has its own sides and corners, as terrain peering bit
     CHECK(kinds(columns) == "n ne se s sw nw | nne e sse ssw w nnw");
     CHECK(kinds(bricks) == kinds(rows));
 
-    // The bits go clockwise from the right side; each shape uses the ones it has.
     const auto bit = [](const canvas::TileSet& set, int godot) {
         const auto direction = canvas::godot_neighbor(set.shape, set.offset_axis, godot);
         return direction
@@ -563,7 +532,6 @@ TEST_CASE("each tile shape has its own sides and corners, as terrain peering bit
     CHECK(bit(square, 16) == "-");
     CHECK(bit(square, -1) == "-");
 
-    // The cells across.
     CHECK(canvas::neighbor_cell(iso, {0, 1}, Neighbor::SE) == Vec2i{1, 2});
     CHECK(canvas::neighbor_cell(iso, {0, 1}, Neighbor::N) == Vec2i{0, -1});
     CHECK(canvas::neighbor_cell(iso, {0, 1}, Neighbor::E) == Vec2i{1, 1});
@@ -574,10 +542,9 @@ TEST_CASE("each tile shape has its own sides and corners, as terrain peering bit
     const auto stairs =
         shaped(TileShape::Hexagon, TileLayout::StairsDown, TileOffsetAxis::Horizontal);
     CHECK(canvas::neighbor_cell(stairs, {0, 0}, Neighbor::E) == Vec2i{2, -1});
-    CHECK(canvas::neighbor_cell(rows, {0, 0}, Neighbor::ENE) == std::nullopt); // a corner
+    CHECK(canvas::neighbor_cell(rows, {0, 0}, Neighbor::ENE) == std::nullopt);
     CHECK(canvas::neighbor_cell(square, {0, 0}, Neighbor::NNE) == std::nullopt);
 
-    // Tile set files name the shape, and peering only the sides and corners it has.
     CHECK(first_error(R"({"format": 1, "tile_shape": "isometric",
           "terrain_sets": {"t": {"mode": "match_sides", "terrains": ["grass", "water"]}},
           "sources": {"a": {"texture": "a.png",
@@ -608,12 +575,10 @@ TEST_CASE("each tile shape has its own sides and corners, as terrain peering bit
     CHECK(peering.at(static_cast<std::size_t>(Neighbor::N)) == 0);
     CHECK(peering.at(static_cast<std::size_t>(Neighbor::E)) == 0);
     CHECK(peering.at(static_cast<std::size_t>(Neighbor::NE)) == 0);
-    CHECK(peering.at(static_cast<std::size_t>(Neighbor::ENE)) == -1); // no such corner
+    CHECK(peering.at(static_cast<std::size_t>(Neighbor::ENE)) == -1);
 }
 
 TEST_CASE("painting terrain connects isometric and hexagonal tiles by their own sides") {
-    // An isometric map in a diamond layout is a square map turned 45 degrees: the ground tile
-    // set with each peering direction turned paints the same tiles.
     std::string text(kGround);
     text.replace(text.find("\"tile_size\""), 0,
                  R"("tile_shape": "isometric", "tile_layout": "diamond_down", )");
@@ -652,8 +617,6 @@ TEST_CASE("painting terrain connects isometric and hexagonal tiles by their own 
                                                "grass_sw grass_s grass_se",
                                            });
 
-    // Hexagons by their six sides, in every layout: water in a field of grass turns each cell
-    // around it to the tile with water on the side that faces it.
     for (const canvas::TileOffsetAxis axis :
          {canvas::TileOffsetAxis::Horizontal, canvas::TileOffsetAxis::Vertical}) {
         for (std::size_t layout = 0; layout < canvas::kTileLayoutNames.size(); ++layout) {
@@ -716,7 +679,6 @@ TEST_CASE("cells draw in order down the screen, so taller tiles overlap as they 
         return out;
     };
     CHECK(order(canvas::TileSet{}) == "0,0 1,0 2,0 0,1 1,1");
-    // In a diamond layout, centers go down as column plus row grows, and across by column.
     CHECK(order(shaped(canvas::TileShape::Isometric, canvas::TileLayout::DiamondDown,
                        canvas::TileOffsetAxis::Horizontal)) == "0,0 0,1 1,0 1,1 2,0");
 }
@@ -737,7 +699,6 @@ TEST_CASE("TileLayer2D saves its cells as text and checks them against its tile 
     CHECK(json::write(type->save(world, entity), json::Style::Compact) ==
           R"({"legend":{"g":"grass"},"origin":[-3,2],"rows":["gg"],)"
           R"("tile_set":"ground.tileset.json"})");
-    // Vec2i fields take whole numbers only.
     CHECK_FALSE(type->assign(world, entity, parse(R"({"origin": [1.5, 2]})"), path).ok());
 
     const auto reader = [](std::string_view file) -> slash::Result<std::string> {
@@ -770,7 +731,6 @@ namespace {
 
 using Rgba = std::array<std::uint8_t, 4>;
 
-// A texture of size x size squares, one color each, in rows of columns.
 std::string grid_png(const std::vector<std::vector<Rgba>>& rows, std::uint32_t size) {
     render::Image image;
     image.width = size * static_cast<std::uint32_t>(rows.front().size());
@@ -828,7 +788,6 @@ struct Scene {
     Scene() {
         world::register_builtin_components(components);
         canvas::install(world, assets);
-        // Two 8x8 tiles side by side: red, then blue; and a 4x4 green one in another texture.
         files.write("tiles.png", grid_png({{{255, 0, 0, 255}, {0, 0, 255, 255}}}, 8));
         files.write("small.png", grid_png({{{0, 255, 0, 255}}}, 4));
         files.write("map.tileset.json", R"({"format": 1, "tile_size": [8, 8], "sources": {
@@ -866,7 +825,7 @@ struct Warnings {
     Warnings& operator=(Warnings&&) = delete;
 };
 
-} // namespace
+}
 
 TEST_CASE("the canvas draws tile map layers, one draw per run of a texture") {
     Scene scene;
@@ -893,7 +852,6 @@ TEST_CASE("the canvas draws tile map layers, one draw per run of a texture") {
     options.target = target.value();
     REQUIRE(renderer.draw(scene.world, options).ok());
     CHECK(renderer.tiles_drawn() == 5);
-    // tiles.png, small.png, then tiles.png again: three runs, three draws.
     CHECK(device->stats().draws == 3);
     CHECK(device->stats().triangles == 10);
     const auto logged = [&](std::string_view text) {
@@ -905,7 +863,6 @@ TEST_CASE("the canvas draws tile map layers, one draw per run of a texture") {
     CHECK(logged(R"("id":"broken","error":"TileLayer2D/rows/0: column 0: \"q\" is not )"));
     CHECK(logged(R"("tile_set":"gone.tileset.json")"));
 
-    // Painting a cell is seen on the next frame.
     auto& map = scene.world.ecs().get<world::TileLayer2D>(scene.world.find("map"));
     map.rows = {"rrr"};
     REQUIRE(renderer.draw(scene.world, options).ok());
@@ -919,7 +876,7 @@ Rgba pixel(const render::Image& image, std::uint32_t x, std::uint32_t y) {
     return {image.pixels[at], image.pixels[at + 1], image.pixels[at + 2], image.pixels[at + 3]};
 }
 
-} // namespace
+}
 
 TEST_CASE("tiles draw centered on their cells, moved by the layer's transform, on a GPU") {
     for (const auto& device : hardware_devices()) {
@@ -929,7 +886,6 @@ TEST_CASE("tiles draw centered on their cells, moved by the layer's transform, o
             "TileLayer2D": {"tile_set": "map.tileset.json", "texture_filter": "nearest",
                              "origin": [-1, 1], "legend": {"r": "red", "b": "blue", "g": "green"},
                              "rows": ["rb", ".g"]}})");
-        // A sprite above the layer covers one tile.
         scene.files.write("white.png", grid_png({{{255, 255, 255, 255}}}, 8));
         scene.create("marker", R"({"Transform2D": {"position": [12, 12]},
             "Sprite2D": {"texture": "white.png", "texture_filter": "nearest", "z_index": 1}})");
@@ -944,11 +900,9 @@ TEST_CASE("tiles draw centered on their cells, moved by the layer's transform, o
         CHECK(renderer.tiles_drawn() == 3);
         auto image = device->read_texture(target.value());
         REQUIRE(image.ok());
-        // Cell (-1, 1) spans x 0..8 after the transform, y 8..16: red, under the sprite.
         CHECK(pixel(image.value(), 3, 9) == Rgba{255, 0, 0, 255});
-        CHECK(pixel(image.value(), 9, 9) == Rgba{255, 255, 255, 255}); // the sprite, over blue
-        CHECK(pixel(image.value(), 17, 9) == Rgba{0, 0, 0, 255});      // past the blue tile
-        // The 4x4 green tile sits centered in cell (0, 2): x 10..14, y 18..22.
+        CHECK(pixel(image.value(), 9, 9) == Rgba{255, 255, 255, 255});
+        CHECK(pixel(image.value(), 17, 9) == Rgba{0, 0, 0, 255});
         CHECK(pixel(image.value(), 12, 20) == Rgba{0, 255, 0, 255});
         CHECK(pixel(image.value(), 9, 20) == Rgba{0, 0, 0, 255});
         CHECK(pixel(image.value(), 12, 17) == Rgba{0, 0, 0, 255});
@@ -957,8 +911,6 @@ TEST_CASE("tiles draw centered on their cells, moved by the layer's transform, o
 
 namespace {
 
-// Two tiles that are solid in physics layer 0: a block, and a ledge 4 pixels thick that only
-// stops what lands on it. The block's alternative 1 is a slope with its own polygon.
 constexpr std::string_view kSolid = R"({
   "format": 1,
   "tile_size": [16, 16],
@@ -986,7 +938,7 @@ std::string points_text(const std::vector<Vec2>& points) {
     return out;
 }
 
-} // namespace
+}
 
 TEST_CASE("tile sets give tiles collision polygons and alternatives, all checked") {
     CHECK(first_error(kSolid) == "(valid)");
@@ -1064,7 +1016,6 @@ TEST_CASE("cells name a tile's alternative and turns after the tile") {
     CHECK(error("blok:h") == R"(the tile set has no tile named "blok"; did you mean "block"?)");
     CHECK(error("main:9,9:h") == R"(the source "main" has no tile at 9,9)");
 
-    // Turned tiles are their own legend entries, keyed by the tile's name where it is free.
     world::TileLayer2D layer;
     layer.tile_set = "solid.tileset.json";
     canvas::Cells cells;
@@ -1093,10 +1044,8 @@ TEST_CASE("a tile's collision turns with its cell") {
     CHECK(polygon("ledge") == "-8,-8 8,-8 8,-4 -8,-4");
     CHECK(polygon("ledge:v") == "-8,8 8,8 8,4 -8,4");
     CHECK(polygon("ledge:h") == "8,-8 -8,-8 -8,-4 8,-4");
-    // Transposed, then flipped: the ledge stands along the tile's left side, then its right.
     CHECK(polygon("ledge:t") == "-8,-8 -8,8 -4,8 -4,-8");
     CHECK(polygon("ledge:ht") == "8,-8 8,8 4,8 4,-8");
-    // The alternative has its own polygon, which its own flip_h doesn't flip.
     CHECK(polygon("block:1") == "-8,8 8,-8 8,8");
     CHECK(polygon("block:1:h") == "8,8 -8,-8 -8,8");
 
@@ -1116,8 +1065,6 @@ TEST_CASE("a tile's collision turns with its cell") {
 }
 
 TEST_CASE("turned and alternative tiles draw") {
-    // An 8x8 tile in four colors: red top left, green top right, blue bottom left, white
-    // bottom right. Each cell below is 8x8 too, so each quarter is a 4x4 square.
     const Rgba red{255, 0, 0, 255};
     const Rgba green{0, 255, 0, 255};
     const Rgba blue{0, 0, 255, 255};
@@ -1147,8 +1094,6 @@ TEST_CASE("turned and alternative tiles draw") {
         CHECK(renderer.tiles_drawn() == 7);
         auto image = device->read_texture(target.value());
         REQUIRE(image.ok());
-        // The four quarters of the cell at column, row: top left, top right, bottom left,
-        // bottom right.
         const auto quarters = [&](std::uint32_t column, std::uint32_t row) {
             const std::uint32_t x = column * 8;
             const std::uint32_t y = row * 8;
@@ -1158,11 +1103,10 @@ TEST_CASE("turned and alternative tiles draw") {
         };
         using Quarters = std::array<Rgba, 4>;
         CHECK(quarters(0, 0) == Quarters{red, green, blue, white});
-        CHECK(quarters(1, 0) == Quarters{green, red, white, blue}); // flipped horizontally
-        CHECK(quarters(2, 0) == Quarters{blue, white, red, green}); // flipped vertically
-        CHECK(quarters(3, 0) == Quarters{red, blue, green, white}); // transposed
-        CHECK(quarters(0, 1) == Quarters{blue, red, white, green}); // turned right
-        // The alternative flips and tints out red; the cell's flip undoes its flip.
+        CHECK(quarters(1, 0) == Quarters{green, red, white, blue});
+        CHECK(quarters(2, 0) == Quarters{blue, white, red, green});
+        CHECK(quarters(3, 0) == Quarters{red, blue, green, white});
+        CHECK(quarters(0, 1) == Quarters{blue, red, white, green});
         const Rgba cyan{0, 255, 255, 255};
         CHECK(quarters(1, 1) == Quarters{green, black, cyan, blue});
         CHECK(quarters(2, 1) == Quarters{black, green, blue, cyan});
@@ -1170,8 +1114,6 @@ TEST_CASE("turned and alternative tiles draw") {
 }
 
 TEST_CASE("a tile's texture origin moves its texture, and turns with the cell") {
-    // The tile turned by its alternative, moved by
-    // its texture origin, then turned by the cell around the cell's center.
     auto set = canvas::parse_tileset(parse(R"({"format": 1, "tile_size": [8, 4],
         "sources": {"a": {"texture": "a.png", "tiles": {"0,0": {"texture_origin": [2, -3],
             "alternatives": {"1": {"flip_h": true, "texture_origin": [0, 4]}}}}}}})"));
@@ -1193,8 +1135,6 @@ TEST_CASE("a tile's texture origin moves its texture, and turns with the cell") 
     CHECK(rect("a:0,0:v") == Rect{-6, -5, 8, 4});
     CHECK(rect("a:0,0:t") == Rect{1, -6, 4, 8});
     CHECK(rect("a:0,0:ht") == Rect{-5, -6, 4, 8});
-    // An alternative has its own origin; its flip is in the texture's axes, so a transposed
-    // cell turns it into a vertical flip.
     CHECK(rect("a:0,0:1") == Rect{-4, -6, 8, 4});
     CHECK(look("a:0,0:1").flip_h);
     CHECK(rect("a:0,0:1:t") == Rect{-6, -4, 4, 8});
@@ -1202,8 +1142,6 @@ TEST_CASE("a tile's texture origin moves its texture, and turns with the cell") 
     CHECK_FALSE(look("a:0,0:1:t").flip_h);
     CHECK(look("a:0,0:1:t").flip_v);
 
-    // Drawn: an 8x8 tile in quarters whose texture origin is (2, 3) draws 2 pixels left and 3
-    // up of its cell; flipped, it is mirrored about the cell's center, origin and all.
     const Rgba red{255, 0, 0, 255};
     const Rgba green{0, 255, 0, 255};
     const Rgba blue{0, 0, 255, 255};
@@ -1230,12 +1168,10 @@ TEST_CASE("a tile's texture origin moves its texture, and turns with the cell") 
         REQUIRE(renderer.draw(scene.world, options).ok());
         auto image = device->read_texture(target.value());
         REQUIRE(image.ok());
-        // Cell (1, 1) is centered at (12, 12): its tile covers x 6 to 14 and y 5 to 13.
         CHECK(pixel(image.value(), 7, 6) == red);
         CHECK(pixel(image.value(), 13, 12) == white);
         CHECK(pixel(image.value(), 5, 6) == black);
         CHECK(pixel(image.value(), 7, 4) == black);
-        // Cell (3, 1), centered at (28, 12), flipped: x 26 to 34, green on the left.
         CHECK(pixel(image.value(), 27, 6) == green);
         CHECK(pixel(image.value(), 31, 6) == red);
         CHECK(pixel(image.value(), 25, 6) == black);
@@ -1268,8 +1204,6 @@ TEST_CASE("animated tiles and tiles larger than one cell") {
           "/sources/a/tiles/0,0/size_in_atlas: a tile and its animation frames cover at most "
           "65536 of the texture's cells");
 
-    // Each frame's region: frames follow the tile, its size plus the separation apart, two to a
-    // row here; the region of a tile two cells wide takes the pixels between them too.
     auto set = canvas::parse_tileset(parse(R"({"format": 1, "tile_size": [8, 4],
         "sources": {"a": {"texture": "a.png", "margins": [1, 2], "separation": [2, 1],
         "tiles": {"1,0": {"size_in_atlas": [2, 1], "animation_frames": [0.5, 0.25, 0.25],
@@ -1294,8 +1228,6 @@ TEST_CASE("animated tiles and tiles larger than one cell") {
     CHECK(look.size == slash::Vec2{18.0F, 4.0F});
     CHECK(look.position == slash::Vec2{-9.0F, -2.0F});
 
-    // The frame for a time: each shows from its start up to its end, the animation repeats, and
-    // speed divides the durations; an offset starts that far into the animation.
     CHECK(canvas::tile_frame(tile, 0.0) == 0);
     CHECK(canvas::tile_frame(tile, 0.49) == 0);
     CHECK(canvas::tile_frame(tile, 0.5) == 1);
@@ -1307,7 +1239,6 @@ TEST_CASE("animated tiles and tiles larger than one cell") {
     fast.animation_speed = 2.0;
     CHECK(canvas::tile_frame(fast, 0.3) == 1);
     CHECK(canvas::tile_frame(source.tiles.at({0, 0}), 123.0) == 0);
-    // Random start times hash the layer and the cell: the same every run, different by cell.
     const double start = canvas::tile_animation_offset("map", {3, 1});
     CHECK(start >= 0.0);
     CHECK(start < 1.0);
@@ -1315,8 +1246,6 @@ TEST_CASE("animated tiles and tiles larger than one cell") {
     CHECK(start != canvas::tile_animation_offset("map", {1, 3}));
     CHECK(start != canvas::tile_animation_offset("other", {3, 1}));
 
-    // Drawn: a tile that flashes red then green, a blue and white tile two cells wide centered
-    // on its cell, and the flashing tile again starting where its cells' hashes say.
     const Rgba red{255, 0, 0, 255};
     const Rgba green{0, 255, 0, 255};
     const Rgba blue{0, 0, 255, 255};
@@ -1357,7 +1286,6 @@ TEST_CASE("animated tiles and tiles larger than one cell") {
         };
         const render::Image first = draw(0.0);
         CHECK(pixel(first, 1, 1) == red);
-        // The wide tile covers x 6 to 14 around its cell's center at 10.
         CHECK(pixel(first, 5, 1) == black);
         CHECK(pixel(first, 7, 1) == blue);
         CHECK(pixel(first, 12, 1) == white);
@@ -1377,14 +1305,11 @@ TEST_CASE("animated tiles and tiles larger than one cell") {
             CHECK(pixel(first, static_cast<std::uint32_t>((column * 4) + 1), 5) ==
                   (frame == 0 ? red : green));
         }
-        CHECK(shown.size() == 2); // these cells don't all start together
+        CHECK(shown.size() == 2);
     }
 }
 
 TEST_CASE("a tile set source's normal map turns light on its tiles, flipped with them") {
-    // Under a light along the screen from the top, a normal map facing up the screen is lit
-    // and one facing down is dark; flipping a tile vertically flips its normals too. A source
-    // with no normal map is lit as a flat tile, by light from any side.
     const Rgba white{255, 255, 255, 255};
     const Rgba black{0, 0, 0, 255};
     const std::vector<std::unique_ptr<render::RenderDevice>> devices = drawing_devices();
@@ -1416,10 +1341,10 @@ TEST_CASE("a tile set source's normal map turns light on its tiles, flipped with
         CHECK(renderer.tiles_drawn() == 4);
         auto image = device->read_texture(target.value());
         REQUIRE(image.ok());
-        CHECK(pixel(image.value(), 4, 4) == white);  // facing the light
-        CHECK(pixel(image.value(), 12, 4) == black); // flipped to face away
-        CHECK(pixel(image.value(), 20, 4) == black); // facing away
-        CHECK(pixel(image.value(), 28, 4) == white); // no normal map
+        CHECK(pixel(image.value(), 4, 4) == white);
+        CHECK(pixel(image.value(), 12, 4) == black);
+        CHECK(pixel(image.value(), 20, 4) == black);
+        CHECK(pixel(image.value(), 28, 4) == white);
     }
 }
 
@@ -1427,7 +1352,6 @@ TEST_CASE("tile map layers are solid where their tiles have collision polygons")
     Scene scene;
     slash::physics2d::install(scene.world);
     scene.files.write("solid.tileset.json", std::string(kSolid));
-    // Five blocks from x 0 to 80, y 32 to 48, and a ledge row above them on the right.
     const entt::entity ground = scene.create("ground", R"({"TileLayer2D": {
         "tile_set": "solid.tileset.json", "origin": [0, 2], "legend": {"b": "block"},
         "rows": ["bbbbb"]}})");
@@ -1446,13 +1370,10 @@ TEST_CASE("tile map layers are solid where their tiles have collision polygons")
     for (int tick = 0; tick < 120; ++tick) {
         scene.world.step(1.0 / 60.0);
     }
-    // The ball rests on the blocks, the lander on a ledge (16 to 20); the riser came up
-    // through the one-way ledge.
     CHECK(y_of("ball") == doctest::Approx(28.0).epsilon(0.02));
     CHECK(y_of("lander") == doctest::Approx(12.0).epsilon(0.05));
     CHECK(y_of("riser") < 0.0F);
 
-    // A ray finds the layer and the cell it hit.
     auto hit = slash::physics2d::raycast(scene.world, {8, 0}, {8, 100});
     REQUIRE(hit.has_value());
     CHECK(scene.world.id_of(hit->entity) == "ground");
@@ -1460,11 +1381,9 @@ TEST_CASE("tile map layers are solid where their tiles have collision polygons")
     REQUIRE(hit->cell.has_value());
     CHECK(*hit->cell == Vec2i{0, 2});
 
-    // Debug drawing fills each tile's polygon.
     CHECK(canvas::collision_shapes(scene.world).tiles == 7);
     CHECK(canvas::collision_shapes(scene.world).shapes == 3);
 
-    // Moving the layer moves its body; painting cells rebuilds it.
     auto& map = scene.world.ecs().get<world::TileLayer2D>(ground);
     scene.world.ecs().emplace<world::Transform2D>(ground).position = {0, 16};
     hit = slash::physics2d::raycast(scene.world, {8, 0}, {8, 100});
@@ -1475,7 +1394,6 @@ TEST_CASE("tile map layers are solid where their tiles have collision polygons")
     CHECK_FALSE(hit.has_value());
     CHECK(canvas::collision_shapes(scene.world).tiles == 4);
 
-    // A layer with collision off isn't solid, and the ball falls.
     map.rows = {"bbbbb"};
     map.collision_enabled = false;
     for (int tick = 0; tick < 30; ++tick) {
@@ -1484,7 +1402,6 @@ TEST_CASE("tile map layers are solid where their tiles have collision polygons")
     CHECK(y_of("ball") > 60.0F);
     CHECK(canvas::collision_shapes(scene.world).tiles == 2);
 
-    // Editing the tile set rebuilds the shapes: the ledge becomes solid from below too.
     std::string edited(kSolid);
     edited.replace(edited.find(R"("one_way": true)"), 15, R"("one_way": false)");
     scene.files.write("solid.tileset.json", edited);
@@ -1495,8 +1412,6 @@ TEST_CASE("tile map layers are solid where their tiles have collision polygons")
 }
 
 TEST_CASE("isometric cells draw and collide at their centers, down the screen") {
-    // Tiles twice a cell's width: cells side by side overlap, and the one lower down, or
-    // further right on the same line, draws on top.
     const Rgba red{255, 0, 0, 255};
     const Rgba blue{0, 0, 255, 255};
     const Rgba black{0, 0, 0, 255};
@@ -1510,7 +1425,6 @@ TEST_CASE("isometric cells draw and collide at their centers, down the screen") 
             "tile_layout": "diamond_down", "tile_size": [16, 8],
             "sources": {"w": {"texture": "wide.png", "region_size": [32, 8],
                               "tiles": {"0,0": {"name": "red"}, "0,1": {"name": "blue"}}}}})");
-        // Cells (2, 0) and (1, 1) are both centered 12 pixels down, at x 24 and 8.
         scene.create("map", R"({"TileLayer2D": {"tile_set": "diamonds.tileset.json",
             "texture_filter": "nearest", "legend": {"r": "red", "b": "blue"},
             "rows": ["..b", ".r"]}})");
@@ -1525,14 +1439,13 @@ TEST_CASE("isometric cells draw and collide at their centers, down the screen") 
         CHECK(renderer.tiles_drawn() == 2);
         auto image = device->read_texture(target.value());
         REQUIRE(image.ok());
-        CHECK(pixel(image.value(), 2, 12) == red);   // (1, 1) spans x -8 to 24
-        CHECK(pixel(image.value(), 16, 12) == blue); // (2, 0), x 8 to 40, on top
+        CHECK(pixel(image.value(), 2, 12) == red);
+        CHECK(pixel(image.value(), 16, 12) == blue);
         CHECK(pixel(image.value(), 36, 12) == blue);
-        CHECK(pixel(image.value(), 16, 4) == black); // both span y 8 to 16
+        CHECK(pixel(image.value(), 16, 4) == black);
         CHECK(pixel(image.value(), 16, 20) == black);
     }
 
-    // A tile's collision polygon is placed at its cell's center too.
     auto set = canvas::parse_tileset(parse(R"({"format": 1, "tile_shape": "isometric",
         "tile_size": [16, 8], "physics_layers": [{}], "sources": {"a": {"texture": "a.png",
         "tiles": {"0,0": {"collision": [{"points": [[0, -4], [8, 0], [0, 4], [-8, 0]]}]}}}}})"));
@@ -1545,7 +1458,6 @@ TEST_CASE("isometric cells draw and collide at their centers, down the screen") 
 
 namespace {
 
-// Walls whose occluders shadow lights on two occlusion layers, and lava with custom data.
 constexpr std::string_view kData = R"({
     "format": 1,
     "occlusion_layers": [{}, {"light_mask": 2}],
@@ -1562,7 +1474,7 @@ constexpr std::string_view kData = R"({
                                                 "deadly": true}}}}}
 })";
 
-} // namespace
+}
 
 TEST_CASE("tile sets give tiles occluders and custom data, all checked") {
     CHECK(first_error(kData) == "(valid)");
@@ -1584,7 +1496,6 @@ TEST_CASE("tile sets give tiles occluders and custom data, all checked") {
     CHECK_FALSE(walls->occlusion[1].closed);
     CHECK(walls->occlusion[1].cull == canvas::TileCull::Disabled);
 
-    // A tile's value in a layer, or the default of the layer's type.
     const canvas::TileRef lava{.source = "main", .atlas = {1, 0}};
     CHECK(set.custom_data_layer("kind") == 1);
     CHECK(set.custom_data_layer("speed") == -1);
@@ -1596,7 +1507,6 @@ TEST_CASE("tile sets give tiles occluders and custom data, all checked") {
     CHECK(set.custom_data(wall, "push") == parse("[0, 0]"));
     CHECK(set.custom_data(wall, "tint") == parse("[0, 0, 0, 1]"));
     CHECK(set.custom_data(wall, "deadly") == json::Value(false));
-    // An alternative has values of its own, and the defaults for the rest.
     const canvas::TileRef flipped{.source = "main", .atlas = {0, 0}, .alternative = 1};
     CHECK(set.custom_data(flipped, "damage") == json::Value(3));
     CHECK(set.custom_data(flipped, "kind") == json::Value(""));
@@ -1644,7 +1554,6 @@ TEST_CASE("tile sets give tiles occluders and custom data, all checked") {
           "/custom_data_layers/4/name: another custom data layer is named \"kind\"");
     CHECK(first_error(with(R"("type": "color")", R"("type": "colour")"))
               .starts_with("/custom_data_layers/3/type"));
-    // With no custom data layers, there is nothing to give a value to.
     std::string no_layers(kData);
     const std::size_t layers_at = no_layers.find("\"custom_data_layers\"");
     no_layers.erase(layers_at, no_layers.find("\"sources\"") - layers_at);
@@ -1675,15 +1584,11 @@ TEST_CASE("a tile's occluders turn with its cell, and a mirrored one culls the o
     tile = plain;
     tile.transpose = true;
     CHECK(turned(tile) == "0,0 0,4 2,4 counter_clockwise");
-    // An alternative has occluders of its own: this one has none.
     CHECK(canvas::tile_occluders(set, {.source = "a", .atlas = {0, 0}, .alternative = 1}).empty());
     CHECK(canvas::tile_occluders(set, {.source = "a", .atlas = {3, 0}}).empty());
 }
 
 TEST_CASE("tiles' occluders cast shadows in their cells") {
-    // A sun shining down the screen over a white floor. The wall at cell (1, 0) shadows the
-    // cells below it; the fence at (3, 0) is on an occlusion layer whose light mask the sun
-    // doesn't shadow, until the sun's shadow_item_cull_mask takes it in.
     const Rgba white{255, 255, 255, 255};
     const Rgba black{0, 0, 0, 255};
     const std::vector<std::unique_ptr<render::RenderDevice>> devices = drawing_devices();
@@ -1723,7 +1628,6 @@ TEST_CASE("tiles' occluders cast shadows in their cells") {
         };
         CHECK(draw() == std::array{white, black, black, white});
         CHECK(renderer.shadows_drawn() > 0);
-        // A layer whose occlusion is off casts no shadows.
         scene.world.ecs().get<world::TileLayer2D>(walls).occlusion_enabled = false;
         CHECK(draw() == std::array{white, white, white, white});
         scene.world.ecs().get<world::TileLayer2D>(walls).occlusion_enabled = true;
@@ -1758,8 +1662,6 @@ TEST_CASE("tile sets give tiles navigation outlines, checked and turned with the
     };
     const canvas::TileRef plain{.source = "a", .atlas = {0, 0}};
     CHECK(turned(plain) == "0: -8,-8 8,-8 8,0 | 1: -8,0 8,0 8,8 -8,8");
-    // A turn that mirrors the points reverses them, so outlines wind as written:
-    // their winding order is kept.
     canvas::TileRef tile = plain;
     tile.flip_h = true;
     CHECK(turned(tile) == "0: -8,0 -8,-8 8,-8 | 1: 8,8 -8,8 -8,0 8,0");
@@ -1768,7 +1670,6 @@ TEST_CASE("tile sets give tiles navigation outlines, checked and turned with the
     tile = plain;
     tile.transpose = true;
     CHECK(turned(tile) == "0: 0,8 -8,8 -8,-8 | 1: 8,-8 8,8 0,8 0,-8");
-    // An alternative has outlines of its own; the second has none.
     CHECK(turned({.source = "a", .atlas = {0, 0}, .alternative = 1}) == "0: 0,0 4,0 4,4");
     CHECK(turned({.source = "a", .atlas = {0, 0}, .alternative = 2}).empty());
 

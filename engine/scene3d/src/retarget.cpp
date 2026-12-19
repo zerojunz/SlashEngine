@@ -19,19 +19,12 @@
 #include <utility>
 #include <vector>
 
-// The track organizer, skeleton renamer and rest fixer, in the order they run, on a model: a
-// skeleton's bones are the nodes model_skeletons names, their rests the nodes' transforms and
-// its animations' bone tracks the model's node tracks. Some importers also divide position
-// tracks by the skeleton's motion scale, which a glTF file can't keep; blend_animation scales
-// them by the ratio of two models' motion scales instead.
 namespace slash::scene3d {
 namespace {
 
 using world::Affine3D;
 
-constexpr float kCmpEpsilon = 0.00001F; // the epsilon for approximate comparisons
-
-// ---- Vector3, Quaternion and Basis ----
+constexpr float kCmpEpsilon = 0.00001F;
 
 float dot(Vec3 a, Vec3 b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
@@ -59,12 +52,10 @@ Vec3 any_perpendicular(Vec3 v) {
     return normalized(cross(v, x_least ? Vec3{1.0F, 0.0F, 0.0F} : Vec3{0.0F, 1.0F, 0.0F}));
 }
 
-// Vector3::angle_to.
 float angle_to(Vec3 a, Vec3 b) {
     return slash::atan2(length(cross(a, b)), dot(a, b));
 }
 
-// Quaternion(v0, v1): the shortest arc from one direction to another.
 Quat arc(Vec3 v0, Vec3 v1) {
     constexpr float kAlmostOne = 0.99999975F;
     const Vec3 n0 = normalized(v0);
@@ -87,7 +78,6 @@ Quat operator*(const Quat& a, const Quat& b) {
     return multiply(a, b);
 }
 
-// A transform's basis alone, as Transform3D::basis.
 Affine3D basis_of(Affine3D transform) {
     transform.origin = {};
     return transform;
@@ -98,7 +88,6 @@ Affine3D with_origin(Affine3D basis, Vec3 origin) {
     return basis;
 }
 
-// Basis().scaled(scale).
 Affine3D diagonal(Vec3 scale) {
     Affine3D out;
     out.x = {scale.x, 0.0F, 0.0F};
@@ -111,17 +100,14 @@ float determinant(const Affine3D& m) {
     return dot(m.x, cross(m.y, m.z));
 }
 
-// Basis::get_rotation_quaternion.
 Quat rotation_of(const Affine3D& transform) {
     return decompose(basis_of(transform)).rotation;
 }
 
-// Basis::get_scale.
 Vec3 scale_of(const Affine3D& transform) {
     return decompose(basis_of(transform)).scale;
 }
 
-// Basis::get_scale_global: the lengths of the rows rather than the columns.
 Vec3 scale_global(const Affine3D& m) {
     const float sign = determinant(m) < 0.0F ? -1.0F : 1.0F;
     return Vec3{length({m.x.x, m.y.x, m.z.x}), length({m.x.y, m.y.y, m.z.y}),
@@ -129,17 +115,14 @@ Vec3 scale_global(const Affine3D& m) {
            sign;
 }
 
-// Basis::xform_inv, which multiplies by the transpose.
 Vec3 basis_xform_inv(const Affine3D& m, Vec3 v) {
     return {dot(m.x, v), dot(m.y, v), dot(m.z, v)};
 }
 
-// Basis(Quaternion).
 Affine3D basis_of(const Quat& q) {
     return world::rotation_basis(q);
 }
 
-// A profile bone's reference pose, its basis given row by row.
 Affine3D reference_pose(const ProfileBone& bone) {
     const std::array<float, 9>& b = bone.basis;
     Affine3D out;
@@ -150,12 +133,10 @@ Affine3D reference_pose(const ProfileBone& bone) {
     return out;
 }
 
-// ---- The skeleton ----
-
 struct Skeleton {
-    std::vector<std::size_t> nodes; // a bone's node, parents first
-    std::vector<int> parent;        // a bone's parent bone, or -1
-    std::vector<int> bone_of;       // a node's bone, or -1
+    std::vector<std::size_t> nodes;
+    std::vector<int> parent;
+    std::vector<int> bone_of;
 
     Skeleton(const Model& model, const std::vector<std::size_t>& bones)
         : nodes(bones), parent(bones.size(), -1), bone_of(model.nodes.size(), -1) {
@@ -177,7 +158,6 @@ struct Skeleton {
         return -1;
     }
 
-    // Skeleton3D::get_bone_global_rest of every bone, from the rests of the model's nodes.
     [[nodiscard]] std::vector<Affine3D> globals(const std::vector<Affine3D>& rest) const {
         std::vector<Affine3D> out(nodes.size());
         for (std::size_t b = 0; b < nodes.size(); ++b) {
@@ -197,7 +177,6 @@ struct Skeleton {
     }
 };
 
-// The profile's bones' global rests.
 std::vector<Affine3D> profile_globals() {
     const std::span<const ProfileBone> profile = humanoid_profile();
     std::vector<Affine3D> out(profile.size());
@@ -213,7 +192,6 @@ Error invalid(std::string message) {
     return Error{ErrorCode::InvalidArgument, std::move(message)};
 }
 
-// Visits each track of the model's animations that moves a bone.
 template <typename Visit>
 void for_bone_tracks(Model& model, const Skeleton& skeleton, const Visit& visit) {
     for (ModelAnimation& animation : model.animations) {
@@ -239,7 +217,7 @@ Quat quat_of(const std::array<float, 4>& v) {
 
 using detail::array_of;
 
-} // namespace
+}
 
 Result<RetargetReport> retarget_model(Model& model, const RetargetOptions& options) {
     const std::vector<ModelSkeleton> skeletons = model_skeletons(model);
@@ -255,7 +233,6 @@ Result<RetargetReport> retarget_model(Model& model, const RetargetOptions& optio
     const Skeleton skeleton(model, largest->bones);
     const std::span<const ProfileBone> profile = humanoid_profile();
 
-    // The map, as profile bone names by bone.
     std::vector<std::string> profile_of(skeleton.nodes.size());
     for (const auto& [profile_bone, bone_name] : options.bone_map) {
         if (find_profile_bone(profile_bone) < 0) {
@@ -290,8 +267,6 @@ Result<RetargetReport> retarget_model(Model& model, const RetargetOptions& optio
     }
     const std::vector<Affine3D> old_model_globals = node_globals(model, rest_pose(model));
 
-    // PostImportPluginSkeletonTrackOrganizer, unimportant_positions: a humanoid's proportions
-    // are in its rests, so only Root's and Hips' positions move it.
     if (options.remove_unimportant_positions) {
         for (ModelAnimation& animation : model.animations) {
             std::erase_if(animation.tracks, [&](const NodeTrack& track) {
@@ -306,9 +281,6 @@ Result<RetargetReport> retarget_model(Model& model, const RetargetOptions& optio
         }
     }
 
-    // PostImportPluginSkeletonRenamer: first a node that has the name a bone is to take moves
-    // aside ("Spine" becomes "Spine2"), then the mapped bones take the profile's names. Node
-    // names are unique in a model, so any node moves aside, not only bones.
     std::vector<std::string> original_names(model.nodes.size());
     for (std::size_t i = 0; i < model.nodes.size(); ++i) {
         original_names[i] = model.nodes[i].name;
@@ -363,7 +335,6 @@ Result<RetargetReport> retarget_model(Model& model, const RetargetOptions& optio
         }
     }
 
-    // PostImportPluginSkeletonRestFixer.
     std::vector<Affine3D> rest(model.nodes.size());
     for (std::size_t i = 0; i < model.nodes.size(); ++i) {
         const ModelNode& node = model.nodes[i];
@@ -371,8 +342,6 @@ Result<RetargetReport> retarget_model(Model& model, const RetargetOptions& optio
     }
     std::vector<bool> changed(model.nodes.size(), false);
 
-    // apply_node_transforms: the nodes above the skeleton fold into its roots, all but their
-    // move, and their scale into every bone's position.
     Affine3D global_transform;
     {
         bool first = true;
@@ -426,8 +395,6 @@ Result<RetargetReport> retarget_model(Model& model, const RetargetOptions& optio
         }
     });
 
-    // Complements rotation tracks, so an animation that leaves a mapped bone at rest keeps it at
-    // this model's rest when it plays on another.
     for (ModelAnimation& animation : model.animations) {
         const bool found_skeleton = std::ranges::any_of(animation.tracks, [&](const NodeTrack& t) {
             return t.node < skeleton.bone_of.size() && skeleton.bone_of[t.node] >= 0;
@@ -456,7 +423,6 @@ Result<RetargetReport> retarget_model(Model& model, const RetargetOptions& optio
         }
     }
 
-    // fix_silhouette: turns bones toward the profile's directions.
     const std::vector<Affine3D> pre_silhouette = skeleton.globals(rest);
     std::vector<Affine3D> silhouette_diff(skeleton.nodes.size());
     const std::vector<Affine3D> prof_globals = profile_globals();
@@ -531,7 +497,6 @@ Result<RetargetReport> retarget_model(Model& model, const RetargetOptions& optio
             }
         }
 
-        // base_height_adjustment moves the hips up, and their position tracks with them.
         if (std::abs(options.base_height_adjustment) >= kCmpEpsilon) {
             const int src = skeleton.find(model, kScaleBaseBone);
             if (src >= 0) {
@@ -561,9 +526,6 @@ Result<RetargetReport> retarget_model(Model& model, const RetargetOptions& optio
         }
     }
 
-    // Overwrite Axis: each mapped bone's rest turns to the profile's in the world, unmapped bones
-    // with no mapped bone under them keep their rest in the world (keep_global_rest_on_leftovers),
-    // and the rest lie as their parents' did.
     const std::vector<Affine3D> old_rest = rest;
     const std::vector<Affine3D> old_globals = skeleton.globals(rest);
     std::vector<bool> keep_rest(skeleton.nodes.size(), false);
@@ -639,8 +601,6 @@ Result<RetargetReport> retarget_model(Model& model, const RetargetOptions& optio
         }
     });
 
-    // Fix skin: each joint's inverse bind matrix and each node a bone carries turn with the
-    // bone, so the model draws as it did at rest.
     const Affine3D global_scale = diagonal(scl);
     std::vector<Affine3D> adjust(skeleton.nodes.size());
     for (std::size_t b = 0; b < skeleton.nodes.size(); ++b) {
@@ -676,7 +636,6 @@ Result<RetargetReport> retarget_model(Model& model, const RetargetOptions& optio
         }
     }
 
-    // Parts and collision shapes placed by a node move as it did.
     const std::vector<Affine3D> new_model_globals = node_globals(model, rest_pose(model));
     const auto moved = [&](int node) {
         const auto n = static_cast<std::size_t>(node);
@@ -723,4 +682,4 @@ float motion_scale(const Model& model) {
     return std::abs(global.origin.y);
 }
 
-} // namespace slash::scene3d
+}

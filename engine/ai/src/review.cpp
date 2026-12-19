@@ -1,6 +1,3 @@
-// storyboard.review: a model reads new text and images against the storyboard and reports what
-// likely contradicts it. Its findings are advisory, so each must quote the material and name a
-// real entry; findings that don't are dropped and counted, never passed on as facts.
 #include "commands_internal.hpp"
 
 #include "slash/ai/config.hpp"
@@ -30,7 +27,6 @@ using command::Capability;
 using command::Reply;
 using command::Session;
 
-// A file's text is reviewed in one request, so a longer one is split by the caller.
 constexpr std::size_t kMaxTextBytes = std::size_t{64} * 1024;
 
 constexpr std::string_view kInstructions =
@@ -42,18 +38,16 @@ constexpr std::string_view kInstructions =
     "Do not report what the storyboard does not mention, matters of taste, or spelling. If "
     "nothing contradicts the storyboard, return no findings.";
 
-// What is reviewed: a piece of text, or an image, with where it came from.
 struct Item {
-    std::string source;  // "text", a project path, or the storyboard file of an entry
-    std::string pointer; // JSON Pointer inside the source, or ""
+    std::string source;
+    std::string pointer;
     std::string text;
-    std::string media_type; // an image's, or "" for text
+    std::string media_type;
 };
 
 using command::string_array;
 using json::property;
 
-// Lowercase, with each run of spaces and line breaks one space, for finding a quote.
 std::string normalized(std::string_view text) {
     std::string out;
     out.reserve(text.size());
@@ -72,7 +66,6 @@ std::string normalized(std::string_view text) {
     return out;
 }
 
-// Whether a quote appears in the text, ignoring case, spacing and quotation marks around it.
 bool quotes(std::string_view text, std::string_view quote) {
     std::string wanted = normalized(quote);
     const auto is_mark = [](char c) { return c == '"' || c == '\'' || c == '`'; };
@@ -85,7 +78,6 @@ bool quotes(std::string_view text, std::string_view quote) {
     return !wanted.empty() && normalized(text).find(wanted) != std::string::npos;
 }
 
-// Whether a name appears in the text as a whole word, ignoring case.
 bool mentions(std::string_view lowered_text, std::string_view name) {
     const std::string wanted = normalized(name);
     if (wanted.size() < 3) {
@@ -103,8 +95,6 @@ bool mentions(std::string_view lowered_text, std::string_view name) {
     return false;
 }
 
-// Player-facing text in a scene or prefab: each control's text, placeholder and tooltip,
-// including those in lists such as a menu's items.
 void scene_text(const json::Value& value, const std::string& pointer, std::string_view source,
                 std::vector<Item>& items) {
     constexpr std::array<std::string_view, 3> kTextFields = {"text", "placeholder_text",
@@ -126,7 +116,6 @@ void scene_text(const json::Value& value, const std::string& pointer, std::strin
     }
 }
 
-// Sentences in any other JSON file: strings with a space in them.
 void json_text(const json::Value& value, const std::string& pointer, std::string_view source,
                std::vector<Item>& items) {
     if (value.is_string()) {
@@ -144,7 +133,6 @@ void json_text(const json::Value& value, const std::string& pointer, std::string
     }
 }
 
-// Reads a path into items, or fails. Scenes also give the entries their entities stand for.
 std::optional<Reply> read_path(Session& session, const std::string& path, const std::string& at,
                                std::vector<Item>& items, std::vector<std::string>& ids) {
     if (!is_project_path(path)) {
@@ -158,7 +146,7 @@ std::optional<Reply> read_path(Session& session, const std::string& path, const 
     json::Value document;
     std::string text;
     if (scene && path == session.scene_path()) {
-        document = session.save().scene; // with the edits not saved yet
+        document = session.save().scene;
     } else {
         auto read = session.read_project_file(path);
         if (!read) {
@@ -231,7 +219,6 @@ json::Value output_schema() {
     return schema;
 }
 
-// An entry as the model reads it: its ID and fields, without the version.
 json::Array facts_of(const json::Array& brief, const std::set<std::string, std::less<>>& skip) {
     json::Array out;
     for (const json::Value& entry : brief) {
@@ -269,8 +256,8 @@ Reply storyboard_review(Session& session, const json::Value& params) {
     const json::Object& entries = loaded.value().entries;
 
     std::vector<Item> items;
-    std::vector<std::string> ids;       // entries the material touches
-    std::vector<std::string> file_list; // paths it is in
+    std::vector<std::string> ids;
+    std::vector<std::string> file_list;
     std::set<std::string, std::less<>> reviewed;
     if (text != nullptr) {
         items.push_back({"text", "", text->as_string(), ""});
@@ -317,7 +304,6 @@ Reply storyboard_review(Session& session, const json::Value& params) {
                               "there is no text or image to review in what was given");
     }
 
-    // Entries the material names, by name or alias.
     std::string lowered;
     for (const Item& item : items) {
         if (item.media_type.empty()) {
@@ -394,7 +380,6 @@ Reply storyboard_review(Session& session, const json::Value& params) {
         return Reply::failure(response.error());
     }
 
-    // HTTP providers check the reply against the schema, but a game's own provider may not.
     const json::Value& output = response.value().output;
     if (const std::vector<json::ValidationError> errors =
             json::validate(output, request.output_schema);
@@ -446,7 +431,7 @@ Reply storyboard_review(Session& session, const json::Value& params) {
     return Reply::success(std::move(out));
 }
 
-} // namespace
+}
 
 void register_review(command::Registry& registry) {
     json::Value tokens = property("integer", "The most tokens the model may reply with.");
@@ -478,4 +463,4 @@ void register_review(command::Registry& registry) {
     });
 }
 
-} // namespace slash::ai::detail
+}

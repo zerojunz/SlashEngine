@@ -1,6 +1,3 @@
-// Compressing texels into BC7 with bc7enc_rdo and into ASTC 4x4 with astc-encoder. Both are
-// built without SIMD and with -ffp-contract=off, so the same texels give the same blocks on
-// every machine.
 
 #include "slash/render/texture_encoder.hpp"
 
@@ -21,19 +18,17 @@
 namespace slash::render {
 namespace {
 
-constexpr std::uint32_t kBlock = 4;      // texels on each side of a block
-constexpr std::size_t kBlockTexels = 16; // texels a block holds
-constexpr std::size_t kBlockBytes = 16;  // bytes a block takes in BC7 and ASTC 4x4
-constexpr std::size_t kTexelBytes = 4;   // bytes an RGBA8 texel takes
+constexpr std::uint32_t kBlock = 4;
+constexpr std::size_t kBlockTexels = 16;
+constexpr std::size_t kBlockBytes = 16;
+constexpr std::size_t kTexelBytes = 4;
 
 std::vector<std::uint8_t> encode_bc7(std::uint32_t width, std::uint32_t height,
                                      std::span<const std::uint8_t> rgba) {
-    // bc7enc builds its tables once, before the first block.
     static std::once_flag tables;
     std::call_once(tables, [] { bc7enc_compress_block_init(); });
     bc7enc_compress_block_params params{};
     bc7enc_compress_block_params_init(&params);
-    // Every channel counts the same: sprites' alpha edges matter as much as their colors.
     bc7enc_compress_block_params_init_linear_weights(&params);
     const std::uint32_t across = width / kBlock;
     const std::uint32_t down = height / kBlock;
@@ -60,7 +55,6 @@ struct AstcContextDeleter {
 
 Result<std::vector<std::uint8_t>> encode_astc(std::uint32_t width, std::uint32_t height,
                                               std::span<const std::uint8_t> rgba) {
-    // One context a thread, as astc-encoder asks: making one builds tables.
     thread_local std::unique_ptr<astcenc_context, AstcContextDeleter> context;
     if (context == nullptr) {
         astcenc_config config{};
@@ -78,7 +72,6 @@ Result<std::vector<std::uint8_t>> encode_astc(std::uint32_t width, std::uint32_t
         context.reset(made);
     }
     std::vector<std::uint8_t> blocks(std::size_t{width / kBlock} * (height / kBlock) * kBlockBytes);
-    // astc-encoder reads the texels but takes them as a mutable pointer.
     void* slice =
         const_cast<std::uint8_t*>(rgba.data()); // NOLINT(cppcoreguidelines-pro-type-const-cast)
     astcenc_image image{
@@ -95,7 +88,7 @@ Result<std::vector<std::uint8_t>> encode_astc(std::uint32_t width, std::uint32_t
     return blocks;
 }
 
-} // namespace
+}
 
 Result<std::vector<std::uint8_t>> encode_texels(TextureFormat format, std::uint32_t width,
                                                 std::uint32_t height,
@@ -134,4 +127,4 @@ Result<std::vector<std::uint8_t>> encode_texels(TextureFormat format, std::uint3
     return std::vector<std::uint8_t>(rgba.begin(), rgba.end());
 }
 
-} // namespace slash::render
+}

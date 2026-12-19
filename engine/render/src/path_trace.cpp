@@ -17,13 +17,8 @@ namespace slash::render::detail {
 namespace {
 
 constexpr float kPi = std::numbers::pi_v<float>;
-// Each leaf holds at most this many triangles.
 constexpr std::uint32_t kLeafSize = 4;
-// Bounces from this one on may end a path early, as Russian roulette ends them, by how much
-// light it still carries.
 constexpr std::uint32_t kRouletteBounce = 3;
-// The roughness bounces sample and are lit with at least, so that mirrors reflect (light_compute
-// leaves the specular light of a surface with none out).
 constexpr float kMinBounceRoughness = 0.03F;
 
 Float3 add(const Float3& a, const Float3& b) {
@@ -56,19 +51,16 @@ Float3 xyz(const Float4& v) {
     return {v[0], v[1], v[2]};
 }
 
-// A path's random numbers: a counter hashed with its seed.
 struct Random {
     std::uint32_t seed = 0;
     std::uint32_t counter = 0;
 
-    // From 0 up to but not including 1, in steps of 2^-24.
     float next() {
         const std::uint32_t bits = lowbias32(seed ^ lowbias32(counter++));
         return static_cast<float>(bits >> 8U) * (1.0F / 16777216.0F);
     }
 };
 
-// A unit vector square to n, and the third axis.
 void basis(const Float3& n, Float3& t, Float3& b) {
     const float sign = n[2] >= 0.0F ? 1.0F : -1.0F;
     const float a = -1.0F / (sign + n[2]);
@@ -81,7 +73,6 @@ Float3 from_basis(const Float3& local, const Float3& t, const Float3& b, const F
     return add(add(scale(t, local[0]), scale(b, local[1])), scale(n, local[2]));
 }
 
-// Cosine-weighted directions about n.
 Float3 sample_cosine(const Float3& n, float u1, float u2) {
     const float r = std::sqrt(u1);
     const Vec2f cs = slash::cos_sin(2.0F * kPi * u2);
@@ -92,8 +83,6 @@ Float3 sample_cosine(const Float3& n, float u1, float u2) {
     return normalize(from_basis(local, t, b, n));
 }
 
-// GGX's microfacet normals as v sees them (Heitz, "Sampling the GGX Distribution of Visible
-// Normals", 2018), about n.
 Float3 sample_visible_normal(const Float3& n, const Float3& v, float alpha, float u1, float u2) {
     Float3 t{};
     Float3 b{};
@@ -116,20 +105,17 @@ Float3 sample_visible_normal(const Float3& n, const Float3& v, float alpha, floa
     return normalize(from_basis(local, t, b, n));
 }
 
-// GGX's normal distribution, as shaders/mesh.hlsl's D_GGX.
 float ggx(float cos_theta, float alpha) {
     const float a = cos_theta * alpha;
     const float k = alpha / (1.0F - (cos_theta * cos_theta) + (a * a));
     return k * k / kPi;
 }
 
-// Smith's masking of GGX for one direction.
 float smith(float cos_theta, float alpha) {
     const float a2 = alpha * alpha;
     return 2.0F * cos_theta / (cos_theta + std::sqrt(a2 + ((1.0F - a2) * cos_theta * cos_theta)));
 }
 
-// The box around points.
 struct Box {
     Float3 low{std::numeric_limits<float>::max(), std::numeric_limits<float>::max(),
                std::numeric_limits<float>::max()};
@@ -148,9 +134,6 @@ Float3 corner_position(const PathScene& scene, const PathTriangle& triangle, std
     return scene.corners[triangle.corners.at(i)].world;
 }
 
-// Builds the hierarchy over triangles [first, first + count): each node split at the median of
-// its triangles' centers along its box's longest side, ties broken by the triangles' order, so
-// the tree is the same everywhere.
 void build_node(PathScene& scene, std::vector<Float3>& centers, std::vector<std::uint32_t>& order,
                 std::uint32_t node, std::uint32_t first, std::uint32_t count) {
     Box box;
@@ -194,7 +177,6 @@ void build_node(PathScene& scene, std::vector<Float3>& centers, std::vector<std:
     build_node(scene, centers, order, left + 1, first + half, count - half);
 }
 
-// Where a ray meets a box, as the near and far distances, or false.
 bool meets_box(const PathNode& node, const Float3& origin, const Float3& inverse, float limit,
                float& near) {
     float t0 = 0.0F;
@@ -205,7 +187,6 @@ bool meets_box(const PathNode& node, const Float3& origin, const Float3& inverse
         if (a > b) {
             std::swap(a, b);
         }
-        // A ray along the slab's plane gives NaN: it is inside it or never meets it.
         if (std::isnan(a) || std::isnan(b)) {
             if (origin.at(i) < node.low.at(i) || origin.at(i) > node.high.at(i)) {
                 return false;
@@ -222,9 +203,6 @@ bool meets_box(const PathNode& node, const Float3& origin, const Float3& inverse
     return true;
 }
 
-// Möller and Trumbore's ray and triangle test: the distance and the second and third corners'
-// shares, and whether the ray meets the triangle's front, which winds clockwise as seen by the ray,
-// as front faces wind on the screen.
 struct Crossing {
     float distance = 0.0F;
     float u = 0.0F;
@@ -255,14 +233,11 @@ std::optional<Crossing> cross_triangle(const Float3& origin, const Float3& direc
     if (!(t > 0.0F)) {
         return std::nullopt;
     }
-    // det is the direction against e1 x e2, the counterclockwise normal: positive when the
-    // corners turn clockwise as the ray sees them.
     return Crossing{.distance = t, .u = u, .v = v, .front = det < 0.0F};
 }
 
 enum class RayKind : std::uint8_t { Camera, Shadow };
 
-// The corners' values at a point of a triangle, as the rasterizer gives them to a pixel.
 MeshPixel pixel_at(const PathScene& scene, const PathTriangle& triangle, float u, float v,
                    bool front) {
     const MeshCorner& a = scene.corners[triangle.corners[0]];
@@ -293,7 +268,6 @@ std::array<float, 2> uv_at(const PathScene& scene, const PathTriangle& triangle,
             (a.uv[1] * w) + (b.uv[1] * u) + (c.uv[1] * v)};
 }
 
-// Fills a pixel's texels from the draw's textures at uv.
 void sample_texels(const PathScene& scene, const PathTextures& textures, std::size_t draw,
                    std::array<float, 2> uv, MeshPixel& pixel) {
     const MeshSurfaceUniforms& surface = scene.draws[draw].surface;
@@ -302,9 +276,6 @@ void sample_texels(const PathScene& scene, const PathTextures& textures, std::si
     }
 }
 
-// Whether a ray meets a point of an alpha-tested draw: its alpha scissor keeps it, or a blended
-// one's alpha is above a number hashed from the path and the triangle, so that the share of rays
-// its alpha says stop there whichever order the hierarchy is walked in.
 bool alpha_keeps(const PathScene& scene, const PathTextures& textures, std::uint32_t index,
                  const Crossing& crossing, std::uint32_t seed) {
     const std::optional<PathSurface> surface =
@@ -320,7 +291,6 @@ bool alpha_keeps(const PathScene& scene, const PathTextures& textures, std::uint
     return u < surface->alpha;
 }
 
-// Whether a ray of a kind can meet a triangle from a side.
 bool meets(const PathScene& scene, const PathTriangle& triangle, bool front, RayKind kind,
            std::uint32_t caster_mask) {
     const PathDraw& draw = scene.draws[triangle.draw];
@@ -345,9 +315,6 @@ struct Found {
     Crossing crossing;
 };
 
-// The nearest triangle a ray meets within limit, walking the hierarchy nearer child first; a
-// shadow ray stops at the first it meets. Ties go to the triangle that comes first, so the walk's
-// order never matters.
 std::optional<Found> trace(const PathScene& scene, const PathTextures* textures,
                            const Float3& origin, const Float3& direction, float limit, RayKind kind,
                            std::uint32_t caster_mask, std::uint32_t seed) {
@@ -371,7 +338,6 @@ std::optional<Found> trace(const PathScene& scene, const PathTextures* textures,
             float near_b = 0.0F;
             const bool a = meets_box(scene.nodes[node.first], origin, inverse, reach, near_a);
             const bool b = meets_box(scene.nodes[node.first + 1], origin, inverse, reach, near_b);
-            // The nearer goes on top.
             if (a && b) {
                 const bool a_first = near_a <= near_b;
                 stack.at(depth++) = node.first + (a_first ? 1 : 0);
@@ -411,15 +377,12 @@ std::optional<Found> trace(const PathScene& scene, const PathTextures* textures,
     return best;
 }
 
-// A point to start a ray from at a surface: moved off it along its face's normal, to the side
-// the ray leaves by, so the ray doesn't meet the surface it starts on.
 Float3 offset(const Float3& point, const Float3& face, const Float3& direction) {
     const float size = std::max({1.0F, std::abs(point[0]), std::abs(point[1]), std::abs(point[2])});
     const float amount = 1e-4F * size;
     return add(point, scale(face, dot(face, direction) >= 0.0F ? amount : -amount));
 }
 
-// The environment's light along a direction, for a bounce that meets nothing.
 Float3 environment(const PathScene& scene, const PathTextures& textures, const Float3& direction) {
     if (!scene.environment_sky) {
         return scene.ambient;
@@ -433,7 +396,6 @@ Float3 environment(const PathScene& scene, const PathTextures& textures, const F
     return add(scale(scene.ambient, 1.0F - scene.sky_share), scale(light, scene.sky_share));
 }
 
-// What a camera ray through a point of the target that meets nothing shows.
 Float3 background(const PathScene& scene, const PathTextures& textures, float x, float y) {
     if (!scene.sky) {
         return xyz(scene.clear);
@@ -442,7 +404,6 @@ Float3 background(const PathScene& scene, const PathTextures& textures, float x,
     return xyz(shade_sky(scene.sky_uniforms, ray, textures.sky(false, ray.coords), x, y));
 }
 
-// The light the lights send toward v from a surface point, through their shadows.
 Float3 direct_light(const PathScene& scene, const PathTextures& textures, const PathDraw& draw,
                     const PathSurface& surface, const Float3& point, const Float3& face,
                     const Float3& v, const Float3& f0, Random& random) {
@@ -479,11 +440,6 @@ Float3 direct_light(const PathScene& scene, const PathTextures& textures, const 
     return sum;
 }
 
-// What a ray along direction meets where trace found it, as a path's bounce sees it: its surface
-// (its normal turned toward the ray where it faced away), the point, its face's normal on the
-// ray's side, the way back along the ray, f0, and the light the lights send back along the ray,
-// through their shadows. An unshaded surface is only its base color; nullopt where alpha tests
-// would have let the ray through, which trace leaves out.
 struct Met {
     PathSurface surface;
     Float3 point{};
@@ -534,7 +490,6 @@ std::optional<Met> meet(const PathScene& scene, const PathTextures& textures, co
     return met;
 }
 
-// One path through the target at x, y.
 Float3 trace_path(const PathScene& scene, const PathTextures& textures, float x, float y,
                   Random& random) {
     const double ndc_x = (static_cast<double>(x) / scene.width * 2.0) - 1.0;
@@ -549,7 +504,6 @@ Float3 trace_path(const PathScene& scene, const PathTextures& textures, float x,
         return Float3{static_cast<float>(out[0] / out[3]), static_cast<float>(out[1] / out[3]),
                       static_cast<float>(out[2] / out[3])};
     };
-    // Depth is reversed: the near plane is at 1 and the far plane at 0.
     Float3 origin = unproject(1.0);
     const Float3 far = unproject(0.0);
     Float3 direction = sub(far, origin);
@@ -574,7 +528,7 @@ Float3 trace_path(const PathScene& scene, const PathTextures& textures, float x,
         }
         std::optional<Met> met = meet(scene, textures, *found, direction, random);
         if (!met) {
-            break; // alpha tests kept it, so this doesn't happen
+            break;
         }
         if (met->unshaded) {
             light = add(light, mul(throughput, met->surface.base));
@@ -591,8 +545,6 @@ Float3 trace_path(const PathScene& scene, const PathTextures& textures, float x,
             break;
         }
 
-        // The next bounce: from the diffuse or the specular lobe, picked by how much light each
-        // reflects, and weighed by both lobes' chances of the direction picked.
         const Float3& n = surface->normal;
         const float roughness = std::max(surface->roughness, kMinBounceRoughness);
         const float alpha = roughness * roughness;
@@ -669,7 +621,7 @@ void hash_bytes(std::uint64_t& hash, const T& value) {
     }
 }
 
-} // namespace
+}
 
 PathScene build_path_scene(const Scene3D& scene, std::span<const PathMesh> meshes,
                            std::uint32_t width, std::uint32_t height, const Float4& clear) {
@@ -741,7 +693,7 @@ PathScene build_path_scene(const Scene3D& scene, std::span<const PathMesh> meshe
     if (radiance_used(scene) && scene.radiance.ambient) {
         out.environment_sky = true;
         out.environment_uniforms = radiance_face_uniforms(scene, 0);
-        out.environment_uniforms.tonemap[3] = 2.0F; // linear, before the exposure
+        out.environment_uniforms.tonemap[3] = 2.0F;
         out.environment_scale = scene.post.exposure * uniforms.sky[2];
         out.sky_share = uniforms.sky[3];
         for (std::size_t i = 0; i < 3; ++i) {
@@ -767,7 +719,6 @@ std::uint64_t path_scene_key(const PathScene& scene) {
     for (const PathTriangle& triangle : scene.triangles) {
         hash_bytes(hash, triangle);
     }
-    // Field by field, since padding between them holds anything.
     for (const PathDraw& draw : scene.draws) {
         hash_bytes(hash, draw.surface);
         hash_bytes(hash, draw.cull);
@@ -849,8 +800,6 @@ std::optional<Float3> path_reflection(const PathScene& scene, const PathTextures
     if (met->unshaded) {
         return surface.base;
     }
-    // The environment's light where the paths' bounces would gather it: its diffuse share from
-    // along the normal, its specular share from along the mirror direction.
     const Float3& n = surface.normal;
     const Float3 mirror = normalize(sub(scale(n, 2.0F * dot(met->v, n)), met->v));
     const Float3 ambient =
@@ -892,4 +841,4 @@ std::optional<PathSurface> path_surface_at(const PathScene& scene, const PathTex
     return path_surface(scene.draws[met.draw].surface, pixel);
 }
 
-} // namespace slash::render::detail
+}

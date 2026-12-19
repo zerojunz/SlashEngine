@@ -43,7 +43,6 @@ struct Client {
         server = std::make_unique<mcp::Server>(*session, tools);
     }
 
-    // Sends a request and returns the whole response.
     json::Value request(std::string_view method, std::string_view params = "{}") {
         json::Value message;
         message["jsonrpc"] = "2.0";
@@ -73,7 +72,7 @@ bool valid_tool_name(std::string_view name) {
     });
 }
 
-} // namespace
+}
 
 TEST_CASE("tool names replace dots with underscores") {
     CHECK(mcp::tool_name("entity.create") == "entity_create");
@@ -89,7 +88,6 @@ TEST_CASE("initialize negotiates the protocol version and sends instructions") {
     CHECK(result.find("serverInfo")->find("name")->as_string() == "slashengine");
     CHECK(result.find("capabilities")->find("tools") != nullptr);
     CHECK(result.find("instructions")->as_string().find("batch") != std::string::npos);
-    // The client's name is who the storyboard journal says made a change.
     CHECK(client.session->client() == "test");
 
     const json::Value newest = client.result("initialize", R"({"protocolVersion": "1999-01-01"})");
@@ -147,15 +145,13 @@ bool contains(const std::vector<std::string>& names, std::string_view name) {
     return std::ranges::find(names, name) != names.end();
 }
 
-} // namespace
+}
 
 TEST_CASE("by default the core commands and tools_load are the tools") {
     Client client;
     const json::Value hello = client.result("initialize", "{}");
     CHECK(hello.find("capabilities")->find("tools")->find("listChanged")->as_bool());
     const std::vector<std::string> names = listed_names(client);
-    // The commands here are the builtin ones; the tools add the core ones other registries
-    // have (asset.search, build.check, api.search).
     std::size_t core = 0;
     for (const std::string_view name : mcp::core_commands()) {
         core += client.commands.find(name) != nullptr ? 1U : 0U;
@@ -166,7 +162,6 @@ TEST_CASE("by default the core commands and tools_load are the tools") {
     CHECK(contains(names, "entity_create"));
     CHECK(contains(names, "batch"));
     CHECK_FALSE(contains(names, "audio_play"));
-    // A command that isn't listed still runs by its tool name.
     const json::Value state = client.call_tool("audio_state");
     CHECK_FALSE(state.find("isError")->as_bool());
 }
@@ -199,7 +194,6 @@ TEST_CASE("tools_load lists the directory and adds groups and commands as tools"
     CHECK(contains(names, "light_sample"));
     CHECK_FALSE(contains(names, "ui_press"));
 
-    // Loading what is already a tool changes nothing, so no notification.
     CHECK_FALSE(client.call_tool(mcp::kLoadTool, R"({"commands": ["audio.play", "batch"]})")
                     .find("isError")
                     ->as_bool());
@@ -241,11 +235,9 @@ TEST_CASE("tools/call runs the command and returns text and structured content")
     CHECK(content.find("type")->as_string() == "text");
     CHECK(parse(content.find("text")->as_string()) == parse(R"({"id": "player"})"));
 
-    // Leaving out arguments counts as an empty object.
     const json::Value described = client.result("tools/call", R"({"name": "engine_describe"})");
     CHECK_FALSE(described.find("isError")->as_bool());
 
-    // A command's old tool name still runs it.
     const json::Value old = client.call_tool("csg_get", R"({"id": "player"})");
     CHECK(old.find("isError")->as_bool());
     CHECK(old.find("content")->as_array().front().find("text")->as_string().find(
@@ -303,7 +295,6 @@ TEST_CASE("tool failures are results the model can read") {
     CHECK(error.find("code")->as_int() == command::code::kNotFound);
     CHECK(error.find("data")->find("path")->as_string() == "/id");
 
-    // Unknown tools are protocol errors, with a hint.
     const json::Value unknown = client.request("tools/call", R"({"name": "entity_creat"})");
     CHECK(unknown.find("error")->find("code")->as_int() == command::code::kInvalidParams);
     CHECK(unknown.find("error")->find("message")->as_string().find("entity_create") !=

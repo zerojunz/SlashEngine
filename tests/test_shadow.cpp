@@ -30,7 +30,6 @@ using Float3 = std::array<float, 3>;
 
 namespace {
 
-// The error a call failed with, or "(succeeded)", so a failed check says why.
 template <typename T>
 std::string error_of(const slash::Result<T>& result) {
     return result.ok() ? "(succeeded)" : result.error().message;
@@ -43,7 +42,6 @@ Float3 sum(const Float3& a, const Float3& b) {
     return {a[0] + b[0], a[1] + b[1], a[2] + b[2]};
 }
 
-// A square of side size around center, facing normal, its corners clockwise from the front.
 std::vector<Vertex3D> quad(const Float3& center, const Float3& u, const Float3& up,
                            const Float3& normal, float size) {
     const auto corner = [&](float s, float t) {
@@ -60,7 +58,6 @@ std::vector<Vertex3D> quad(const Float3& center, const Float3& u, const Float3& 
     return {top_left, top_right, bottom_right, top_left, bottom_right, bottom_left};
 }
 
-// A cube of side 1 around the origin.
 std::vector<Vertex3D> cube() {
     struct Face {
         Float3 normal;
@@ -94,15 +91,11 @@ std::array<int, 4> pixel(const Image& image, std::uint32_t x, std::uint32_t y) {
             image.pixels.at(at + 3)};
 }
 
-// A light of each kind, shining from the -X side so a cube's shadow falls toward +X.
 Light3D shadowed(LightType type) {
     Light3D light{.type = type, .shadow = true};
     if (type == LightType::Directional) {
         light.direction = {0.70710677F, -0.70710677F, 0.0F};
         light.up = {0.70710677F, 0.70710677F, 0.0F};
-        // At the default normal bias of 2, a light at 45 degrees sits right on the edge of acne
-        // with the 5-tap filter in a 2048-texel atlas; a little more keeps the lit
-        // floor clean so the checks can be exact.
         light.shadow_normal_bias = 3.0F;
     } else {
         light.position = {-1.5F, 3.0F, 0.0F};
@@ -117,7 +110,6 @@ Light3D shadowed(LightType type) {
     return light;
 }
 
-// A camera straight above the origin looking down, -Z up the image.
 render::Scene3D above(const Light3D& light) {
     render::Scene3D scene;
     scene.camera = render::look_at({0.0F, 6.0F, 0.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 0.0F, -1.0F});
@@ -133,7 +125,6 @@ struct Caster {
     std::uint32_t layers = 1;
 };
 
-// A gray floor through the origin, and a cube standing above it, size pixels across.
 Image draw_shadow(RenderDevice& device, const render::Scene3D& scene, const Caster& caster,
                   std::uint32_t size = 32) {
     auto target = device.create_texture({.width = size, .height = size, .render_target = true});
@@ -161,8 +152,6 @@ Image draw_shadow(RenderDevice& device, const render::Scene3D& scene, const Cast
     return image.value();
 }
 
-// Where the 32-pixel image shows the floor in the cube's shadow, the floor well away from it, and
-// the cube's top.
 constexpr std::array<std::uint32_t, 2> kShaded{23, 16};
 constexpr std::array<std::uint32_t, 2> kLit{8, 16};
 constexpr std::array<std::uint32_t, 2> kTop{16, 16};
@@ -171,7 +160,7 @@ int at(const Image& image, const std::array<std::uint32_t, 2>& where) {
     return pixel(image, where[0], where[1])[1];
 }
 
-} // namespace
+}
 
 TEST_CASE("lights with shadows take slots, directional and positional apart") {
     render::Scene3D scene;
@@ -181,7 +170,6 @@ TEST_CASE("lights with shadows take slots, directional and positional apart") {
                     shadowed(LightType::Spot)};
     const std::vector<int> slots = render::detail::shadow_slots(scene);
     CHECK(slots == std::vector<int>{0, -1, 0, 1});
-    // Past the slots there are, a light casts no shadow.
     scene.lights.assign(render::kMaxDirectionalShadows + 1, shadowed(LightType::Directional));
     CHECK(render::detail::shadow_slots(scene)[render::kMaxDirectionalShadows] == -1);
 }
@@ -192,11 +180,8 @@ TEST_CASE("shadow plans split the atlases") {
     scene.lights.push_back(shadowed(LightType::Spot));
     scene.shadows = {};
     const render::detail::ShadowPlan plan = render::detail::plan_shadows(scene, 1024);
-    // The project's 4096 texels, cut to what the device can make.
     CHECK(plan.directional_size == 1024);
     CHECK(plan.positional_size == 1024);
-    // Four cascades in the quarters of the directional atlas, then the omni light's six faces and
-    // the spot light's one in tiles of a 4x4 grid of the positional atlas.
     REQUIRE(plan.passes.size() == 11);
     const std::array<std::array<std::uint32_t, 2>, 4> cascades{
         {{0, 0}, {512, 0}, {0, 512}, {512, 512}}};
@@ -218,7 +203,6 @@ TEST_CASE("shadow plans split the atlases") {
         CHECK(pass.rect.y == (i / 4) * 256);
         CHECK(pass.rect.width == 256);
     }
-    // Cascades reach the splits' share of max_distance or the far plane, whichever is nearer.
     const render::detail::MeshDirectionalShadowUniforms& directional =
         plan.uniforms->directional[0];
     CHECK(directional.splits[0] == doctest::Approx(0.1F + (0.1F * 19.9F)));
@@ -226,7 +210,6 @@ TEST_CASE("shadow plans split the atlases") {
     CHECK(directional.params[3] == 4.0F);
     CHECK(plan.uniforms->positional[0].params[3] == 6.0F);
     CHECK(plan.uniforms->positional[1].params[3] == 1.0F);
-    // Hard shadows take one sample, soft_low 5 and soft_ultra 13.
     CHECK(plan.uniforms->filters[0] == 5.0F);
     scene.shadows.directional_quality = render::ShadowQuality::Hard;
     scene.shadows.positional_quality = render::ShadowQuality::SoftUltra;
@@ -234,7 +217,6 @@ TEST_CASE("shadow plans split the atlases") {
     CHECK(sharper.uniforms->filters[0] == 1.0F);
     CHECK(sharper.uniforms->filters[1] == 13.0F);
 
-    // Two splits halve the light's share; orthogonal takes it whole.
     scene.lights = {shadowed(LightType::Directional), shadowed(LightType::Directional)};
     scene.lights[0].shadow_mode = render::DirectionalShadowMode::Parallel2Splits;
     scene.lights[1].shadow_mode = render::DirectionalShadowMode::Orthogonal;
@@ -247,7 +229,6 @@ TEST_CASE("shadow plans split the atlases") {
     CHECK(two.passes[2].rect.x == 512);
     CHECK(two.passes[2].rect.height == 1024);
 
-    // No light casts: nothing to draw.
     scene.lights[0].shadow = false;
     scene.lights[1].shadow = false;
     const render::detail::ShadowPlan none = render::detail::plan_shadows(scene, 1024);
@@ -256,7 +237,6 @@ TEST_CASE("shadow plans split the atlases") {
 }
 
 TEST_CASE("shadow passes skip meshes that don't cast for their light") {
-    // One shadow map over all the view.
     render::Scene3D scene = above(shadowed(LightType::Directional));
     scene.lights[0].shadow_mode = render::DirectionalShadowMode::Orthogonal;
     const render::detail::ShadowPlan plan = render::detail::plan_shadows(scene, 512);
@@ -278,13 +258,10 @@ TEST_CASE("shadow passes skip meshes that don't cast for their light") {
     scene.lights[0].shadow_caster_mask = 1;
     const render::detail::ShadowPlan masked = render::detail::plan_shadows(scene, 512);
     CHECK_FALSE(render::detail::shadow_pass_draws(masked.passes[0], draw, unit));
-    // Far off to the side of every cascade.
     draw.layers = 1;
     draw.transform = moved(500, 0, 0);
     CHECK_FALSE(render::detail::shadow_pass_draws(pass, draw, unit));
 
-    // Shadow maps cull as the material does, the other way round with reverse cull face, and
-    // not at all for double-sided casters.
     render::detail::MeshDraw culled;
     CHECK(render::detail::shadow_cull(pass, culled) == render::CullMode::Back);
     culled.shadows = ShadowCasting::DoubleSided;
@@ -306,21 +283,17 @@ TEST_CASE("every device darkens what a cube shades from each kind of light") {
             unshadowed.lights[0].shadow = false;
             const Image with = draw_shadow(*device, scene, {});
             const Image without = draw_shadow(*device, unshadowed, {});
-            // In the shadow, only the ambient light is left; away from it, nothing changes.
             CAPTURE(at(with, kShaded));
             CAPTURE(at(without, kShaded));
             CHECK(at(with, kShaded) + 30 < at(without, kShaded));
             CHECK(std::abs(at(with, kLit) - at(without, kLit)) <= 1);
             CHECK(std::abs(at(with, kTop) - at(without, kTop)) <= 1);
 
-            // A shadow of half opacity is halfway between.
             render::Scene3D half = scene;
             half.lights[0].shadow_opacity = 0.5F;
             const int between = at(draw_shadow(*device, half, {}), kShaded);
             CHECK(between > at(with, kShaded) + 5);
             CHECK(between + 5 < at(without, kShaded));
-            // Opacity 0, a mesh that doesn't cast, and one off the light's caster mask leave no
-            // shadow.
             half.lights[0].shadow_opacity = 0.0F;
             CHECK(std::abs(at(draw_shadow(*device, half, {}), kShaded) - at(without, kShaded)) <=
                   1);
@@ -331,7 +304,6 @@ TEST_CASE("every device darkens what a cube shades from each kind of light") {
             masked.lights[0].shadow_caster_mask = 2;
             CHECK(std::abs(at(draw_shadow(*device, masked, {.layers = 1}), kShaded) -
                            at(without, kShaded)) <= 1);
-            // A shadows-only mesh casts but isn't seen: the floor shows where its top was.
             const Image only = draw_shadow(*device, scene, {.shadows = ShadowCasting::ShadowsOnly});
             CHECK(at(only, kShaded) == at(with, kShaded));
             CHECK(pixel(only, kTop[0], kTop[1])[0] == pixel(only, kTop[0], kTop[1])[1]);
@@ -353,7 +325,6 @@ TEST_CASE("GPUs draw shadows as the software device does") {
     for (auto& device : slash::test::hardware_devices()) {
         CAPTURE(render::backend_name(device->backend()));
         const Image image = draw_shadow(*device, scene, {}, 64);
-        // Edges, of meshes and of shadows, may land a pixel apart.
         int differing = 0;
         int worst = 0;
         for (std::uint32_t y = 0; y < image.height; ++y) {
@@ -403,7 +374,6 @@ TEST_CASE("project settings name the shadow atlases' sizes and filters") {
     CHECK(settings.directional_quality == render::ShadowQuality::Hard);
     CHECK(settings.positional_size == 1024);
     CHECK(settings.positional_quality == render::ShadowQuality::SoftUltra);
-    // What isn't valid keeps its default.
     auto odd = slash::json::parse(R"({"shadows": {"directional_size": 1000,
         "directional_softness": "blurry"}})");
     REQUIRE(odd.ok());
@@ -415,8 +385,6 @@ TEST_CASE("project settings name the shadow atlases' sizes and filters") {
     CHECK_FALSE(render::valid_shadow_atlas_size(3000));
 }
 
-// The shadow uniforms are over 10 KiB; SDL's Vulkan device let shaders see only their first 4 KiB
-// until cmake/patches/sdl-vulkan-uniform-range.cmake, which left the slots past the fifth unlit.
 TEST_CASE("GPUs draw the last positional shadow slots as the software device does") {
     render::Scene3D scene = above(shadowed(LightType::Directional));
     for (int i = 0; i < 6; ++i) {
@@ -425,7 +393,6 @@ TEST_CASE("GPUs draw the last positional shadow slots as the software device doe
         far.energy = 0.01F;
         scene.lights.push_back(far);
     }
-    // Six dim lights far away take the first slots; the seventh casts the cube's shadow.
     scene.lights.push_back(shadowed(LightType::Omni));
     const Image expected = draw_shadow(*render::create_software_device(), scene, {}, 64);
     for (auto& device : slash::test::hardware_devices()) {
@@ -449,14 +416,12 @@ TEST_CASE("GPUs draw the last positional shadow slots as the software device doe
 
 namespace {
 
-// Whether a virtual shadow's page of a level was drawn.
 bool page_drawn(const render::detail::MeshShadowUniforms& uniforms, std::size_t level,
                 std::size_t x, std::size_t y) {
     const std::size_t entry = (level * 256) + (y * 16) + x;
     return ((uniforms.virtual_mask.at(entry / 128).at((entry / 32) % 4) >> (entry % 32)) & 1U) != 0;
 }
 
-// Where a world point lands in a virtual shadow's level, [0, 1] across.
 std::array<float, 2> level_uv(const render::detail::MeshDirectionalShadowUniforms& shadow,
                               std::size_t level, const Float3& p) {
     const Mat4& m = shadow.matrices.at(level);
@@ -465,7 +430,7 @@ std::array<float, 2> level_uv(const render::detail::MeshDirectionalShadowUniform
             ((m[1] * p[0]) + (m[5] * p[1]) + (m[9] * p[2]) + m[13]) / w};
 }
 
-} // namespace
+}
 
 TEST_CASE("virtual shadow maps draw only the pages the view reaches") {
     render::Scene3D scene = above(shadowed(LightType::Directional));
@@ -475,14 +440,12 @@ TEST_CASE("virtual shadow maps draw only the pages the view reaches") {
     const render::detail::MeshShadowUniforms& uniforms = *plan.uniforms;
     const render::detail::MeshDirectionalShadowUniforms& shadow = uniforms.directional[0];
     CHECK(uniforms.virtual_shadow[0] == 1.0F);
-    CHECK(uniforms.virtual_shadow[1] == doctest::Approx(64.0F / 1024.0F)); // 16 tiles across
-    CHECK(uniforms.virtual_shadow[2] == 16.0F);                            // its tiles' columns
-    CHECK(uniforms.virtual_shadow[3] == 0.0F); // from the atlas's top left
+    CHECK(uniforms.virtual_shadow[1] == doctest::Approx(64.0F / 1024.0F));
+    CHECK(uniforms.virtual_shadow[2] == 16.0F);
+    CHECK(uniforms.virtual_shadow[3] == 0.0F);
     CHECK(shadow.params[3] == 4.0F);
-    // Each level twice the last's size, the last 16 meters each way from the camera.
     CHECK(shadow.splits[0] == doctest::Approx(2.0F));
     CHECK(shadow.splits[3] == doctest::Approx(16.0F));
-    // Fewer pages than the levels have, each a 64-texel tile of its own.
     REQUIRE_FALSE(plan.passes.empty());
     CHECK(plan.passes.size() < 4 * 256);
     std::vector<std::array<std::uint32_t, 2>> tiles;
@@ -495,8 +458,6 @@ TEST_CASE("virtual shadow maps draw only the pages the view reaches") {
     std::ranges::sort(tiles);
     CHECK(std::ranges::adjacent_find(tiles) == tiles.end());
 
-    // Round the camera, level 0's middle page is drawn; its corners, past what the camera sees,
-    // are not, nor is level 1's middle, which level 0 covers.
     const std::array<float, 2> uv = level_uv(shadow, 0, {0.0F, 6.0F, 0.0F});
     CHECK(uv[0] == doctest::Approx(0.5F).epsilon(0.1));
     CHECK(uv[1] == doctest::Approx(0.5F).epsilon(0.1));
@@ -511,20 +472,16 @@ TEST_CASE("virtual shadow maps draw only the pages the view reaches") {
     }
     CHECK(drawn == plan.passes.size());
 
-    // A point near the camera is found in level 0; the floor below, 6 meters off, in a later
-    // level; one past the last level in none.
     const auto near = render::detail::virtual_shadow_at(uniforms, 0, {0, 5.5F, 0}, {0, 0, 0});
     REQUIRE(near.has_value());
     CHECK(near->level == 0);
     CHECK(near->u >= near->clamp[0]);
     CHECK(near->u <= near->clamp[2]);
-    // Every drawn page's lookup lands in the tile its pass draws.
     for (std::size_t level = 0; level < 4; ++level) {
         for (std::size_t i = 0; i < 256; ++i) {
             if (!page_drawn(uniforms, level, i % 16, i / 16)) {
                 continue;
             }
-            // The page's middle, back through the level's matrix to the world.
             const Mat4& m = shadow.matrices.at(level);
             const auto inverse = render::detail::inverse_matrix(m);
             const double u = (static_cast<double>(i % 16) + 0.5) / 16.0;
@@ -541,7 +498,7 @@ TEST_CASE("virtual shadow maps draw only the pages the view reaches") {
             const auto hit = render::detail::virtual_shadow_at(uniforms, 0, at, {0, 0, 0});
             REQUIRE(hit.has_value());
             if (hit->level != level) {
-                continue; // a nearer level holds it
+                continue;
             }
             const auto x = static_cast<std::uint32_t>(hit->u * 1024.0F) / 64 * 64;
             const auto y = static_cast<std::uint32_t>(hit->v * 1024.0F) / 64 * 64;
@@ -555,14 +512,11 @@ TEST_CASE("virtual shadow maps draw only the pages the view reaches") {
     CHECK(below->level >= 1);
     CHECK_FALSE(render::detail::virtual_shadow_at(uniforms, 0, {0, 0, 60}, {0, 0, 0}).has_value());
 
-    // Levels snap to whole pages: moving the camera a centimeter moves nothing.
     render::Scene3D nudged = scene;
     nudged.camera = render::look_at({0.0F, 6.0F, 0.01F}, {0.0F, 0.0F, 0.01F}, {0.0F, 0.0F, -1.0F});
     const render::detail::ShadowPlan still = render::detail::plan_shadows(nudged, 1024);
     CHECK(still.uniforms->directional[0].matrices == shadow.matrices);
 
-    // With a second shadowed light the virtual one has half the atlas, 128 tiles, and pages past
-    // them aren't drawn; a second virtual light takes four cascades.
     scene.lights.push_back(scene.lights[0]);
     scene.lights[0].shadow_max_distance = 200.0F;
     scene.projection = render::perspective(60.0F, 1.0F, 0.1F, 400.0F);
@@ -575,7 +529,6 @@ TEST_CASE("virtual shadow maps draw only the pages the view reaches") {
     CHECK(shared.passes.size() - first == 4);
     CHECK(shared.uniforms->virtual_shadow[0] == 1.0F);
 
-    // Without virtual maps (the OpenGL devices) both take four cascades.
     const render::detail::ShadowPlan cascaded = render::detail::plan_shadows(scene, 1024, false);
     CHECK(cascaded.passes.size() == 8);
     CHECK(cascaded.uniforms->virtual_shadow[0] == 0.0F);
@@ -601,7 +554,6 @@ TEST_CASE("every device shades with virtual shadow maps as with cascades") {
         CHECK(std::abs(at(with, kTop) - at(without, kTop)) <= 1);
         CHECK(std::abs(at(with, kShaded) - at(draw_shadow(*device, cascaded, {}), kShaded)) <= 2);
 
-        // GPUs as the software device, edges a pixel apart at most.
         const Image image = draw_shadow(*device, scene, {}, 64);
         int differing = 0;
         for (std::uint32_t y = 0; y < image.height; ++y) {
@@ -628,8 +580,6 @@ TEST_CASE("every device draws shadowed meshes into the post-processed world") {
         CAPTURE(render::backend_name(device->backend()));
         const Image without = draw_shadow(*device, plain, {});
         const Image with = draw_shadow(*device, adjusted, {});
-        // The floor, its shaded part and the cube's top keep their colors under neutral
-        // adjustments.
         for (const auto& where : {kLit, kShaded, kTop}) {
             CHECK(std::abs(at(with, where) - at(without, where)) <= 6);
         }

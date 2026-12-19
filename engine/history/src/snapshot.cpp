@@ -25,8 +25,6 @@ bool is_hex(std::string_view text) {
     });
 }
 
-// True when the manifest keeps its file list in an object: a count over what is kept inline and
-// "files" as {"$object": hash}. A project file named "$object" in a small snapshot is just a file.
 bool stored_file_list(const json::Value& manifest) {
     const json::Value* count = manifest.find("count");
     if (count == nullptr || !count->is_int() ||
@@ -70,7 +68,6 @@ SnapshotInfo info_of(const json::Value& manifest) {
     return info;
 }
 
-// Adds the worlds the logs say were dropped, once each (the newest).
 Result<void> add_dropped_worlds(const Store& store, std::vector<SnapshotInfo>& out) {
     auto writers = store.writers();
     if (!writers) {
@@ -101,7 +98,6 @@ Result<void> add_dropped_worlds(const Store& store, std::vector<SnapshotInfo>& o
             info.scene = json::string_at(*dropped, "scene");
             info.unsaved = true;
             info.label = "dropped: " + (info.scene->empty() ? "unsaved world" : *info.scene);
-            // The same world dropped twice is one entry, the newest.
             const auto earlier = std::ranges::find_if(
                 out, [&](const SnapshotInfo& other) { return other.dropped && other.id == hash; });
             if (earlier != out.end()) {
@@ -117,7 +113,7 @@ Result<void> add_dropped_worlds(const Store& store, std::vector<SnapshotInfo>& o
     return {};
 }
 
-} // namespace
+}
 
 Result<std::vector<SnapshotInfo>> list_snapshots(const Store& store, bool dropped_worlds) {
     auto manifests = store.snapshots();
@@ -146,7 +142,6 @@ Result<std::vector<SnapshotInfo>> list_snapshots(const Store& store, bool droppe
 
 SnapshotMatch find_snapshot(const std::vector<SnapshotInfo>& snapshots, std::string_view name) {
     SnapshotMatch match;
-    // IDs are lower-case hex, so hex typed in capitals finds them; labels are compared as given.
     std::string lowered(name);
     const bool hex = is_hex(name);
     if (hex) {
@@ -179,7 +174,6 @@ SnapshotMatch find_snapshot(const std::vector<SnapshotInfo>& snapshots, std::str
             return match;
         }
     }
-    // Newest first, so the first exact label is the newest.
     for (const SnapshotInfo& info : snapshots) {
         if (info.label == name) {
             match.found = &info;
@@ -271,7 +265,6 @@ std::string restore_path_problem(std::string_view path) {
             })) {
             return "the path is under .slash/, which holds the engine's own state";
         }
-        // Windows drops a trailing '.' or space from a name, so ".slash./x" would reach .slash/.
         if (segment.size() > 1 && (segment.back() == '.' || segment.back() == ' ')) {
             return R"(a name in the path ends in "." or a space, which Windows drops)";
         }
@@ -295,7 +288,6 @@ Result<RestorePlan> plan_restore(
         return make_error(ErrorCode::InvalidArgument,
                           "the snapshot's file list is not loaded (use load_snapshot)");
     }
-    // Every entry is checked before planning, so the result doesn't depend on `paths`.
     for (const auto& [path, hash] : files->as_object()) {
         if (!hash.is_string()) {
             return make_error(ErrorCode::InvalidArgument,
@@ -347,8 +339,6 @@ Result<RestorePlan> plan_restore(
         }
         FileEdit edit;
         edit.path = path;
-        // The file as it is now, even where the recorder tracks nothing (an ignored or
-        // unreadable path), so undoing the restore puts its bytes back.
         auto current = read_now(path);
         if (!current) {
             return current.error();
@@ -373,7 +363,6 @@ Result<RestorePlan> plan_restore(
 
 namespace {
 
-// The snapshot's world, frame and files as objects, counting the ones newly stored.
 Result<std::string> put_counted(Store& store, std::string_view bytes, std::size_t& stored) {
     const std::string hash = sha256_hex(bytes);
     if (!store.has(hash)) {
@@ -382,7 +371,7 @@ Result<std::string> put_counted(Store& store, std::string_view bytes, std::size_
     return store.put(bytes);
 }
 
-} // namespace
+}
 
 Result<std::map<std::string, std::string, std::less<>>>
 Recorder::hashes_from(const FileIndex& index, bool store, std::size_t* stored) {
@@ -396,7 +385,7 @@ Recorder::hashes_from(const FileIndex& index, bool store, std::size_t* stored) {
         const std::string full = project_path(path);
         const auto stamp = platform::file_stamp(full);
         if (!stamp) {
-            continue; // gone since it was listed
+            continue;
         }
         const auto indexed = index.files().find(path);
         if (indexed != index.files().end() && indexed->second.modified == stamp->modified &&
@@ -443,8 +432,6 @@ Result<SnapshotResult> Recorder::snapshot(const SnapshotInput& input) {
         return make_error(ErrorCode::InvalidArgument,
                           "snapshots wait until the game stops playing");
     }
-    // The keys snapshot() writes itself; "extra" adds others, such as "checkpoint". Checked
-    // before anything is written, so a refused snapshot leaves no entry, object or manifest.
     static constexpr std::array<std::string_view, 9> kReservedKeys = {
         "id", "label", "time", "writer", "client", "files", "count", "world", "frame"};
     if (!input.extra.is_null()) {
@@ -460,10 +447,6 @@ Result<SnapshotResult> Recorder::snapshot(const SnapshotInput& input) {
         }
     }
     SnapshotResult result;
-    // The index lock is held from the look for outside edits to the end, and a snapshot waits
-    // for it where a command's scan doesn't, so what the snapshot keeps is explained by entries:
-    // outside edits land as their own entry first (the objects it stored count as this
-    // snapshot's), and no other session records or scans in between.
     last_scan_ms_ = now();
     auto lock = platform::lock_file(join_path(state_dir(), "index.lock"));
     if (!lock) {
@@ -551,4 +534,4 @@ Result<SnapshotResult> Recorder::snapshot(const SnapshotInput& input) {
     return result;
 }
 
-} // namespace slash::history
+}

@@ -1,5 +1,3 @@
-// The web's WebSocket: the browser's (Node's, in tests/web/run.mjs) against the echo server that
-// run.mjs starts and names in SLASH_WS_ECHO.
 #include "slash/net/websocket.hpp"
 
 #include <doctest/doctest.h>
@@ -15,7 +13,6 @@ using namespace slash;
 
 namespace {
 
-// Polls until done says so, sleeping between polls so the browser's events arrive.
 bool poll_until(net::WebSocketPeer& peer, const std::function<bool()>& done) {
     for (int i = 0; i < 5000; ++i) {
         peer.poll();
@@ -31,7 +28,7 @@ std::span<const std::uint8_t> bytes_of(std::string_view text) {
     return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
 }
 
-} // namespace
+}
 
 TEST_CASE("websocket: the browser's connects, echoes and closes") {
     const char* echo = std::getenv("SLASH_WS_ECHO");

@@ -1,14 +1,3 @@
-// Writes the module-definition file that makes a Windows program export the engine to gameplay
-// libraries, as -rdynamic and --whole-archive do on Linux (engine/gameplay/CMakeLists.txt,
-// slash_gameplay_host). It reads the engine's static libraries (COFF archives of regular or
-// /bigobj objects) and lists every external symbol they define once: functions, and data marked
-// DATA. Inline functions and template instantiations, which every module that uses them compiles
-// for itself (COMDATs any copy of which will do), are left out, so the list stays well under the
-// 65535 exports a program may have.
-//
-//   slash-write-def <out.def> <library.lib>...
-//
-// A tool built and run with the engine. It stops at the first problem, printing it.
 
 #include <algorithm>
 #include <array>
@@ -44,16 +33,15 @@ std::uint32_t read_u32(const Bytes& data, std::size_t at) {
     return read_u16(data, at) | (read_u16(data, at + 2) << 16U);
 }
 
-constexpr std::uint32_t kComdat = 0x1000;     // IMAGE_SCN_LNK_COMDAT
-constexpr std::uint32_t kNoDuplicates = 1;    // IMAGE_COMDAT_SELECT_NODUPLICATES
-constexpr std::uint32_t kClassExternal = 2;   // IMAGE_SYM_CLASS_EXTERNAL
-constexpr std::uint32_t kClassStatic = 3;     // IMAGE_SYM_CLASS_STATIC
-constexpr std::uint32_t kFunction = 0x20;     // IMAGE_SYM_DTYPE_FUNCTION << 4
-constexpr std::uint32_t kMachineI386 = 0x14C; // whose C names start with '_'
+constexpr std::uint32_t kComdat = 0x1000;
+constexpr std::uint32_t kNoDuplicates = 1;
+constexpr std::uint32_t kClassExternal = 2;
+constexpr std::uint32_t kClassStatic = 3;
+constexpr std::uint32_t kFunction = 0x20;
+constexpr std::uint32_t kMachineI386 = 0x14C;
 constexpr std::array<unsigned char, 16> kBigObjClass{
     0xC7, 0xA1, 0xBA, 0xD1, 0xEE, 0xBA, 0xA9, 0x4B, 0xAF, 0x20, 0xFA, 0xF6, 0x6A, 0xA4, 0xDC, 0xB8};
 
-// The symbols one object defines for others: name, and whether it is data.
 void read_object(const Bytes& object, const std::string& where,
                  std::map<std::string, bool>& exports) {
     if (object.size() < 20) {
@@ -66,7 +54,6 @@ void read_object(const Bytes& object, const std::string& where,
     std::uint32_t symbol_count = 0;
     std::size_t symbol_size = 18;
     if (read_u16(object, 0) == 0 && read_u16(object, 2) == 0xFFFF) {
-        // An import object (version 0), a /bigobj object or one compiled with /GL.
         if (read_u16(object, 4) == 0) {
             return;
         }
@@ -100,7 +87,6 @@ void read_object(const Bytes& object, const std::string& where,
     for (std::uint32_t section = 1; section <= section_count; ++section) {
         flags[section] = read_u32(object, sections_at + (std::size_t{section - 1} * 40) + 36);
     }
-    // A COMDAT section's selection, from the auxiliary record of the first symbol naming it.
     std::vector<std::uint32_t> selection(section_count + 1, 0);
     const auto name_of = [&](std::size_t at) {
         if (read_u32(object, at) == 0) {
@@ -122,7 +108,7 @@ void read_object(const Bytes& object, const std::string& where,
     std::vector<Defined> defined;
     for (std::uint32_t index = 0; index < symbol_count;) {
         const std::size_t at = symbols_at + (static_cast<std::size_t>(index) * symbol_size);
-        const std::size_t tail = at + 8 + 4; // after the name and the value
+        const std::size_t tail = at + 8 + 4;
         std::int64_t section = 0;
         std::size_t type_at = 0;
         if (symbol_size == 20) {
@@ -159,7 +145,6 @@ void read_object(const Bytes& object, const std::string& where,
     }
 }
 
-// Every object in a COFF archive.
 void read_library(const std::string& path, std::map<std::string, bool>& exports) {
     std::ifstream file(path, std::ios::binary);
     if (!file) {
@@ -180,7 +165,6 @@ void read_library(const std::string& path, std::map<std::string, bool>& exports)
         if (start + size > data.size()) {
             fail(path + " ends inside a member");
         }
-        // The linker members ("/" twice), the long names ("//") and other "/<...>/" members.
         if (!name.starts_with("/ ") && !name.starts_with("// ") && !name.starts_with("/<")) {
             const Bytes object(data.begin() + static_cast<std::ptrdiff_t>(start),
                                data.begin() + static_cast<std::ptrdiff_t>(start + size));
@@ -190,7 +174,7 @@ void read_library(const std::string& path, std::map<std::string, bool>& exports)
     }
 }
 
-} // namespace
+}
 
 int main(int argc, char** argv) {
     if (argc < 3) {
