@@ -1014,7 +1014,7 @@ TEST_CASE("every device refuses the same 3D particle mistakes") {
 // A smoke test: Dawn reports no leaked buffers and nothing here runs LSan, so a destructor that
 // leaks a live system's buffers passes too. It checks that destroying devices with live systems,
 // and making new devices after them, works on every device.
-TEST_CASE("destroying a device with live 3D particle systems releases them") {
+TEST_CASE("devices destroyed with live 3D particle systems shut down, and new ones work after") {
     constexpr std::uint32_t kAmount = 64;
     const ParticleProcess3D process = flock_process(false);
     std::vector<ParticleStep3D> steps = run_steps(2, 0.02F, 4.0F, 1.0F);
