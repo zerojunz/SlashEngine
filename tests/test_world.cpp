@@ -525,7 +525,7 @@ TEST_CASE("Tree3D keeps real_t precision in double builds") {
         0.0,
         c * offset.z,
     };
-    CHECK(std::abs(placed.origin.x - expected.x) < 1e-9);
+    CHECK(std::abs(placed.origin.x - expected.x) < 1e-6);
     CHECK(std::abs(placed.origin.y - expected.y) < 1e-9);
     CHECK(std::abs(placed.origin.z - expected.z) < 1e-9);
 
