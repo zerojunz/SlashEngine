@@ -5,6 +5,7 @@
 #include "internal.hpp"
 
 #include "slash/asset/assets.hpp"
+#include "slash/core/log.hpp"
 #include "slash/scene3d/model.hpp"
 #include "slash/world/components.hpp"
 #include "slash/xr/face.hpp"
@@ -476,6 +477,10 @@ using detail::server;
 using detail::server_of;
 
 void install(world::World& world, const Settings& settings) {
+    if (settings.shaders) {
+        log::warn("xr.shaders.enabled is not supported yet; each eye and the desktop mirror still "
+                  "render separately");
+    }
     auto& ctx = world.ecs().ctx();
     if (auto* existing = ctx.find<std::shared_ptr<Server>>()) {
         (*existing)->data.settings = settings;
@@ -907,6 +912,10 @@ void trigger_haptic_pulse(world::World& world, entt::entity node, std::string_vi
 
 std::vector<Problem> check_nodes(const world::World& world) {
     std::vector<Problem> problems;
+    if (const Server* s = server_of(world); s != nullptr && s->data.settings.shaders) {
+        problems.push_back({entt::null, "/xr/shaders/enabled",
+                            "xr.shaders.enabled (multiview) is not supported yet"});
+    }
     const auto& ecs = world.ecs();
     const world::Tree3D tree(world);
     const auto parent_is_origin = [&](entt::entity entity) {
@@ -1121,7 +1130,7 @@ json::Value state_json(const world::World& world, const std::vector<std::string>
     json::Array problems;
     for (const Problem& problem : check_nodes(world)) {
         json::Value entry;
-        entry["id"] = key_of(world, problem.entity);
+        entry["id"] = problem.entity == entt::null ? std::string() : key_of(world, problem.entity);
         entry["path"] = problem.path;
         entry["message"] = problem.message;
         problems.push_back(std::move(entry));
