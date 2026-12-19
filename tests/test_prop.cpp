@@ -2188,3 +2188,30 @@ TEST_CASE("prop.generate: saved kinds from counted kinds have whole ranges and k
     CHECK_FALSE(width.as_array()[0].is_int());
     CHECK_FALSE(width.as_array()[1].is_int());
 }
+
+TEST_CASE("prop.generate: recipe mode keeps existing material files and remakes missing ones") {
+    Project project("prop_generate_recipe_keeps_materials");
+    project.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
+        "export": ["recipe", "glb"]})");
+    const std::string original_trim = *project.text("props/crate_trim.standard_material.json");
+    const std::string original_glb = *project.text("props/crate.glb");
+
+    json::Value body = project.file("props/crate_body.standard_material.json");
+    body["albedo_color"] = json::Array{0.1, 0.8, 0.2, 1.0};
+    body["roughness"] = 0.15;
+    const std::string edited_body = json::write(body);
+    REQUIRE(slash::platform::write_file(project.root + "/props/crate_body.standard_material.json",
+                                        edited_body)
+                .ok());
+
+    project.ok("prop.generate",
+               R"({"recipe": "props/crate.model.json", "export": ["recipe", "glb"]})");
+    CHECK(*project.text("props/crate_body.standard_material.json") == edited_body);
+    CHECK(*project.text("props/crate.glb") != original_glb);
+
+    REQUIRE(std::filesystem::remove(project.root + "/props/crate_trim.standard_material.json"));
+    project.ok("prop.generate",
+               R"({"recipe": "props/crate.model.json", "export": ["recipe", "glb"]})");
+    CHECK(*project.text("props/crate_body.standard_material.json") == edited_body);
+    CHECK(*project.text("props/crate_trim.standard_material.json") == original_trim);
+}

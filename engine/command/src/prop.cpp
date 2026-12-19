@@ -615,13 +615,7 @@ std::optional<Made> make_from_recipe(Session& session, const Plan& plan, const j
         if (given == nullptr || !given->is_string() || given->as_string() != path) {
             continue;
         }
-        const auto word = word_for(made.wish, kind_slots, slot);
-        if (word) {
-            make_slot(made.materials, prefix, slot, *word, plan.board.palette, plan.seed);
-            continue;
-        }
-        // A material the brief and the kind don't name keeps the file it has, or is plain
-        // painted when that is gone.
+        // A material file that exists is source and kept as it is; only missing ones are made.
         auto text = session.read_project_file(path);
         if (!text) {
             failed = param_error(text.error(), "/recipe");
@@ -630,9 +624,11 @@ std::optional<Made> make_from_recipe(Session& session, const Plan& plan, const j
         if (const std::optional<std::string>& contents = text.value(); contents) {
             made.materials.files[slot] = {path, *contents};
             made.materials.refs[slot] = path;
-        } else {
-            make_slot(made.materials, prefix, slot, "painted", plan.board.palette, plan.seed);
+            continue;
         }
+        const auto word = word_for(made.wish, kind_slots, slot);
+        make_slot(made.materials, prefix, slot, word.value_or("painted"), plan.board.palette,
+                  plan.seed);
     }
     return made;
 }
@@ -1700,9 +1696,10 @@ void register_prop_commands(Registry& registry) {
                                               "is written as a file, or made from the brief's "
                                               "material word.")},
              {"points", std::move(points)},
-             {"recipe", text_property("A prop recipe made before (a .model.json): its files are "
-                                      "made again from the brief and seed it recorded; the "
-                                      "recipe itself stays. name and out default to its own.")},
+             {"recipe", text_property("A prop recipe made before (a .model.json): keeps the "
+                                      "recipe and existing material or paint files, makes missing "
+                                      "ones from the brief and seed it recorded, and rebuilds the "
+                                      "rest. name and out default to its own.")},
              {"brief", property("string", "What the prop is like, in words.")},
              {"seed", std::move(seed)},
              {"out", text_property("The folder to write to. Default props.")},
