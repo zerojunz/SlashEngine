@@ -1463,10 +1463,14 @@ without it fails at `/export`), `glb` and `prefab`; the default is all three.
   merges (a table whose legs and top are both oak) have one surface, so the stack's layers that
   mask a material the model lacks are left out. Running `paint.bake` on the `.paint.json` file by
   itself bakes over the recipe's own texture coordinates, which overlap; `prop.generate` with
-  `recipe` is the way to bake it again.
+  `recipe` is the way to bake it again. The baked material is named after the file (`crate`,
+  `crate.iron`), not the folder it is in. A later run that reads no condition word leaves an
+  earlier `<name>.paint.json` in place, and a `recipe` run after it bakes that file as tuned.
 - **`prefab`** writes `<out>/<name>.prefab.json`: one entity with a `Transform3D` and a `Model3D`
   drawing `<out>/<name>.glb` when painted, else the recipe. The recipe's collision part gives it a
-  static body in physics3d. Extend it from a scene with `entity.create`'s `extends`.
+  static body in physics3d. Extend it from a scene with `entity.create`'s `extends`. A prop that
+  reads a condition word, with an `export` list that has no `glb`, is `painted: true` but writes no
+  stack or textures, and its prefab names the recipe.
 
 `variants` (up to 8 briefs, each a word or phrase such as `"broken"` or `"small"`, not with
 `recipe`) writes each as a form of the recipe, `variants.<slug>` (`props/crate.model.json::small`),
@@ -1476,14 +1480,21 @@ parameters drawn again with `seed + 1 + its index`, so plain names give seeded f
 of a variant that add a part or name a condition are `ignored` (variants share the base's paint);
 a prop made of `parts` has no kind to read a brief for, so every word of its variants is ignored
 and its forms are empty. Two variants with the same slug fail at `/variants/<index>`. A painted
-prop also writes a `.glb` for each variant, `<out>/<name>.<variant>.glb`, baked with the same
-stack, its textures `<out>/<name>.<variant>_<output>.png`. The recipe's variants are edited in the
-recipe: `recipe` makes the `.glb` of each form it has.
+prop also writes a `.glb` for each variant, `<out>/<name>.<variant>.glb`, its textures
+`<out>/<name>.<variant>_<output>.png`. Variants share the base's condition, not its colours: each
+is painted from its own materials (the form's, as the recipe resolves them) under the base's
+weathering, with a stack made on every run and left out of the layers that mask a material the
+variant's model lacks. Only the base's `<name>.paint.json` is a file, and a tuned one covers the
+base alone (when that file is the agent's and the recipe's brief reads no condition word, a
+variant has nothing to age it by, and its `.glb` is not painted). The recipe's variants are edited
+in the recipe: `recipe` makes the `.glb` of each form it has.
 
 With `recipe`, a `<name>.paint.json` that exists is baked as it is (an agent may have tuned it)
 and never rewritten; without one, the stack is made from the recipe's recorded brief when it
 reads a condition word, and the prop is not painted otherwise. A bake that fails is reported at
-`/brief` with the bake's message. A dry run builds every file, the bakes included, and stages none.
+`/brief` with the bake's message (at `/recipe` with `recipe`, naming the `.paint.json` when it is
+the agent's); a problem in a variant's form is at `/variants/<index>`, or `/recipe` with `recipe`,
+where the forms are the recipe's own to edit. A dry run builds every file, the bakes included, and stages none.
 A painted `glb` takes a few seconds in a debug build (a 512 bake each).
 
 Returns `recipe`, `kind` (when it has one), `understood` and `ignored` (the brief's words), `size`

@@ -6,6 +6,7 @@
 #include "slash/core/json.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/procedural/paint.hpp"
+#include "slash/render/image.hpp"
 #include "slash/scene3d/material.hpp"
 #include "slash/scene3d/mesh_maps.hpp"
 #include "slash/scene3d/model.hpp"
@@ -1557,6 +1558,90 @@ double uv_area(const scene3d::Model& model) {
     return area;
 }
 
+// How an albedo texture looks: its mean colour and the share of texels with nearly equal red,
+// green and blue (iron, where wood is brown).
+struct Tones {
+    std::array<double, 3> mean{};
+    double greyish = 0.0;
+};
+
+Tones tones_of(Project& project, const std::string& path) {
+    const std::optional<std::string> bytes = project.text(path);
+    REQUIRE_MESSAGE(bytes.has_value(), path);
+    auto image = slash::render::decode_image(*bytes);
+    REQUIRE_MESSAGE(image.ok(), path);
+    const slash::render::Image& pixels = image.value();
+    Tones tones;
+    std::size_t grey = 0;
+    const std::size_t count = static_cast<std::size_t>(pixels.width) * pixels.height;
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::uint8_t* texel = &pixels.pixels[i * 4];
+        for (std::size_t c = 0; c < 3; ++c) {
+            tones.mean[c] += texel[c];
+        }
+        const auto [low, high] = std::minmax({texel[0], texel[1], texel[2]});
+        if (high - low < 16) {
+            ++grey;
+        }
+    }
+    for (double& channel : tones.mean) {
+        channel /= static_cast<double>(count);
+    }
+    tones.greyish = static_cast<double>(grey) / static_cast<double>(count);
+    return tones;
+}
+
+// How many texels of a 512 by 512 atlas are covered by two triangles of the model: charts that
+// overlap. Texel centres on a shared edge count for neither.
+std::size_t overlapping_texels(const scene3d::Model& model) {
+    constexpr std::size_t kSize = 512;
+    std::vector<std::uint8_t> covered(kSize * kSize, 0);
+    std::size_t twice = 0;
+    for (const scene3d::ModelMesh& mesh : model.meshes) {
+        for (const scene3d::ModelSurface& surface : mesh.surfaces) {
+            for (std::size_t i = 0; i + 2 < surface.indices.size(); i += 3) {
+                std::array<std::array<double, 2>, 3> uv{};
+                for (std::size_t k = 0; k < 3; ++k) {
+                    const auto& v = surface.vertices[surface.indices[i + k]].uv;
+                    uv[k] = {static_cast<double>(v[0]) * kSize, static_cast<double>(v[1]) * kSize};
+                }
+                const double area = ((uv[1][0] - uv[0][0]) * (uv[2][1] - uv[0][1])) -
+                                    ((uv[2][0] - uv[0][0]) * (uv[1][1] - uv[0][1]));
+                if (std::abs(area) < 1e-9) {
+                    continue;
+                }
+                const double low_x = std::min({uv[0][0], uv[1][0], uv[2][0]});
+                const double high_x = std::max({uv[0][0], uv[1][0], uv[2][0]});
+                const double low_y = std::min({uv[0][1], uv[1][1], uv[2][1]});
+                const double high_y = std::max({uv[0][1], uv[1][1], uv[2][1]});
+                for (auto y = static_cast<std::size_t>(std::max(0.0, std::floor(low_y)));
+                     y <= static_cast<std::size_t>(std::min<double>(kSize - 1, high_y)); ++y) {
+                    for (auto x = static_cast<std::size_t>(std::max(0.0, std::floor(low_x)));
+                         x <= static_cast<std::size_t>(std::min<double>(kSize - 1, high_x)); ++x) {
+                        const double px = static_cast<double>(x) + 0.5;
+                        const double py = static_cast<double>(y) + 0.5;
+                        const double w1 = (((px - uv[0][0]) * (uv[2][1] - uv[0][1])) -
+                                           ((uv[2][0] - uv[0][0]) * (py - uv[0][1]))) /
+                                          area;
+                        const double w2 = (((uv[1][0] - uv[0][0]) * (py - uv[0][1])) -
+                                           ((px - uv[0][0]) * (uv[1][1] - uv[0][1]))) /
+                                          area;
+                        const double w0 = 1.0 - w1 - w2;
+                        if (w0 > 1e-9 && w1 > 1e-9 && w2 > 1e-9) {
+                            std::uint8_t& texel = covered[(y * kSize) + x];
+                            if (texel == 1) {
+                                ++twice;
+                            }
+                            texel = 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return twice;
+}
+
 double height_of(const scene3d::Model& model) {
     const scene3d::Bounds bounds = scene3d::summarize(model).bounds;
     return static_cast<double>(bounds.max.y - bounds.min.y);
@@ -1698,10 +1783,16 @@ TEST_CASE("prop.generate: a weathered crate is painted, with a baked .glb for ea
     CHECK(glb.materials.front().albedo_image >= 0);
     CHECK_FALSE(glb.images.empty());
     CHECK(uv_area(glb) <= doctest::Approx(1.0).epsilon(0.01));
+    CHECK(overlapping_texels(glb) == 0);
     CHECK(uv_area(load_in(project, "props/crate.model.json")) > 1.5);
+    CHECK(overlapping_texels(load_in(project, "props/crate.model.json")) > 0);
+    // The baked material is named after the file, not the folder it is in.
+    CHECK(glb.materials.front().name == "crate");
     // The variant's .glb is its own model, painted too.
     const scene3d::Model broken = load_in(project, "props/crate.broken.glb");
     CHECK_FALSE(broken.images.empty());
+    CHECK(broken.materials.front().name == "crate.broken");
+    CHECK(overlapping_texels(broken) == 0);
     // The stack names the recipe it was made for, and layers the slots' paint under the weather.
     json::Value stack = project.file("props/crate.paint.json");
     CHECK(stack["model"].as_string() == "props/crate.model.json");
@@ -1717,18 +1808,23 @@ TEST_CASE("prop.generate: a weathered crate is painted, with a baked .glb for ea
 TEST_CASE("prop.generate: recipe bakes again byte for byte and keeps an edited paint file") {
     Project project("prop_generate_repaint");
     json::Value made = project.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
-        "brief": "a rusty oak crate", "export": ["recipe", "glb"]})");
+        "brief": "a rusty oak crate", "variants": ["iron"], "export": ["recipe", "glb"]})");
     REQUIRE(made["painted"].as_bool());
     const std::string glb = *project.text("props/crate.glb");
+    const std::string iron = *project.text("props/crate.iron.glb");
     // The files are gone; the recipe stays and makes them again, the same bytes.
-    REQUIRE(std::filesystem::remove(project.root + "/props/crate.glb"));
-    REQUIRE(std::filesystem::remove(project.root + "/props/crate_albedo.png"));
+    for (const char* gone : {"props/crate.glb", "props/crate_albedo.png", "props/crate.iron.glb",
+                             "props/crate.iron_albedo.png"}) {
+        REQUIRE(std::filesystem::remove(project.root + "/" + gone));
+    }
     json::Value again = project.ok("prop.generate", R"({"recipe": "props/crate.model.json",
         "export": ["recipe", "glb"]})");
     CHECK(hashes_of(again) == hashes_of(made));
     CHECK(*project.text("props/crate.glb") == glb);
+    CHECK(*project.text("props/crate.iron.glb") == iron);
     CHECK(again["painted"].as_bool());
-    CHECK(again["variants"].as_array().empty());
+    REQUIRE(again["variants"].as_array().size() == 1);
+    CHECK(again["variants"].as_array().front()["name"].as_string() == "iron");
 
     // Variants are the recipe's own to edit.
     command::Reply refused = project.call("prop.generate", R"({"recipe": "props/crate.model.json",
@@ -1775,6 +1871,14 @@ TEST_CASE("prop.generate: slots that merge into one material still bake") {
     // was baked masks no material the model lacks.
     CHECK(names.size() == 1);
     json::Value stack = project.file("props/table.paint.json");
+    // One base layer for the one material that survives, then the weather.
+    std::size_t base_layers = 0;
+    for (const json::Value& layer : stack["layers"].as_array()) {
+        if (layer.find("weather") == nullptr) {
+            ++base_layers;
+        }
+    }
+    CHECK(base_layers == names.size());
     for (const json::Value& layer : stack["layers"].as_array()) {
         const json::Value* mask = layer.find("mask");
         if (mask != nullptr && mask->find("material") != nullptr) {
@@ -1846,4 +1950,110 @@ TEST_CASE("prop.generate: a variant's material word is a form that changes the b
     };
     CHECK(albedo(red, "body").x > albedo(red, "body").y * 2);
     CHECK(albedo(red, "body").x > albedo(base, "body").x);
+}
+
+TEST_CASE("prop.generate: recipe rebuilds a painted prop whose variant merges a slot") {
+    Project project("prop_generate_repaint_merged");
+    json::Value made = project.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
+        "brief": "a weathered oak crate with iron bands", "variants": ["iron"]})");
+    REQUIRE(made["painted"].as_bool());
+    // The iron form makes the body the trim's material, so the variant has one material.
+    CHECK(load_in(project, "props/crate.model.json").materials.size() == 2);
+    CHECK(load_in(project, "props/crate.model.json::iron").materials.size() == 1);
+    std::map<std::string, std::string> files;
+    for (const std::string& path : paths_of(made)) {
+        files[path] = *project.text(path);
+    }
+    json::Value again = project.ok("prop.generate", R"({"recipe": "props/crate.model.json"})");
+    CHECK(hashes_of(again) == hashes_of(made));
+    for (const auto& [path, bytes] : files) {
+        CHECK_MESSAGE(project.text(path) == bytes, path);
+    }
+}
+
+TEST_CASE("prop.generate: a painted variant is painted from its own materials") {
+    Project project("prop_generate_variant_paint");
+    project.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
+        "brief": "a weathered oak crate with iron bands", "variants": ["iron"]})");
+    // The base keeps its wood and its iron bands; the variant is iron all over, and its stack is
+    // not a file: only the base's is.
+    const Tones base = tones_of(project, "props/crate_albedo.png");
+    const Tones iron = tones_of(project, "props/crate.iron_albedo.png");
+    CHECK(base.greyish > 0.1);
+    CHECK(base.greyish < 0.6);
+    CHECK(iron.greyish > 0.6);
+    CHECK(iron.greyish > base.greyish + 0.2);
+    const double apart = std::hypot(iron.mean[0] - base.mean[0], iron.mean[1] - base.mean[1],
+                                    iron.mean[2] - base.mean[2]);
+    CAPTURE(apart);
+    CHECK(apart > 3.0);
+    CHECK(project.text("props/crate.iron.paint.json") == std::nullopt);
+    // The variant shares the base's condition: the stack's weather is the base's.
+    CHECK(project.file("props/crate.paint.json")["layers"].as_array().back()["name"].as_string() ==
+          "weather");
+}
+
+TEST_CASE("prop.generate: a variant that merges slots leaves the base's bands their colour") {
+    Project project("prop_generate_variant_bands");
+    project.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
+        "brief": "a weathered oak crate with iron bands", "variants": ["iron"],
+        "export": ["recipe", "glb"]})");
+    const Tones with_variant = tones_of(project, "props/crate_albedo.png");
+    Project alone("prop_generate_variant_bands_alone");
+    alone.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
+        "brief": "a weathered oak crate with iron bands", "export": ["recipe", "glb"]})");
+    const Tones without = tones_of(alone, "props/crate_albedo.png");
+    CHECK(with_variant.greyish == doctest::Approx(without.greyish));
+    CHECK(with_variant.mean[0] == doctest::Approx(without.mean[0]));
+    CHECK(project.text("props/crate.paint.json") == alone.text("props/crate.paint.json"));
+}
+
+TEST_CASE("prop.generate: recipe reports a bad tuned paint file at /recipe, naming it") {
+    Project project("prop_generate_bad_paint");
+    project.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
+        "brief": "a rusty oak crate", "export": ["recipe", "glb"]})");
+    json::Value stack = project.file("props/crate.paint.json");
+    json::Value layer;
+    layer["name"] = "ghost";
+    layer["fill"]["albedo"] = json::Array{1, 0, 0};
+    layer["mask"]["material"] = "ghost";
+    stack["layers"].as_array().insert(stack["layers"].as_array().begin() + 1, std::move(layer));
+    REQUIRE(
+        slash::platform::write_file(project.root + "/props/crate.paint.json", json::write(stack))
+            .ok());
+    command::Reply failed =
+        project.call("prop.generate", R"({"recipe": "props/crate.model.json"})");
+    REQUIRE_FALSE(failed.ok);
+    CHECK(failed.data["path"].as_string() == "/recipe");
+    CHECK(failed.message.find("props/crate.paint.json") != std::string::npos);
+    CHECK(failed.message.find("ghost") != std::string::npos);
+}
+
+TEST_CASE("prop.generate: a broken form in a recipe is reported at /recipe") {
+    Project project("prop_generate_bad_form");
+    project.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
+        "variants": ["small"], "export": ["recipe"]})");
+    json::Value recipe = project.file("props/crate.model.json");
+    recipe["variants"]["small"]["parameters"]["widht"] = 1;
+    REQUIRE(
+        slash::platform::write_file(project.root + "/props/crate.model.json", json::write(recipe))
+            .ok());
+    command::Reply failed = project.call(
+        "prop.generate", R"({"recipe": "props/crate.model.json", "export": ["recipe"]})");
+    REQUIRE_FALSE(failed.ok);
+    CHECK(failed.data["path"].as_string() == "/recipe");
+    CHECK(failed.message.find("did you mean \"width\"") != std::string::npos);
+}
+
+TEST_CASE("prop.generate: a painted prop's prefab makes a static body from the .glb's collision") {
+    Project project("prop_generate_painted_prefab");
+    project.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
+        "brief": "a dusty crate"})");
+    const scene3d::Model glb = load_in(project, "props/crate.glb");
+    CHECK_FALSE(glb.collision.empty());
+    project.ok("entity.create", R"({"id": "box", "extends": "props/crate.prefab.json"})");
+    project.ok("step", R"({"ticks": 2})");
+    json::Value hit = project.ok("physics.raycast", R"({"from": [0, 5, 0], "to": [0, -5, 0]})");
+    REQUIRE(hit.find("hit") != nullptr);
+    CHECK(hit["hit"]["id"].as_string() == "box");
 }

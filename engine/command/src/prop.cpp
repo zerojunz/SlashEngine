@@ -296,19 +296,19 @@ struct Pointer {
     [[nodiscard]] Reply operator()(std::string_view at, const std::string& message) const {
         const std::string prefixed =
             (at.empty() ? std::string() : std::string(at) + ": ") + message;
+        // A form the params made is at its index; with recipe there are no variants params, and
+        // the forms are the recipe's own to edit, so a problem in one is at /recipe.
         constexpr std::string_view kForms = "/variants/";
-        if (at.starts_with(kForms)) {
+        if (source != Source::Recipe && at.starts_with(kForms)) {
             const std::string_view rest = at.substr(kForms.size());
             const std::string_view name = rest.substr(0, rest.find('/'));
             const auto found = std::ranges::find(variants, name);
             if (found != variants.end()) {
                 return param_error(code::kInvalidParams,
                                    std::string(kForms) +
-                                       std::to_string(std::distance(variants.begin(), found)) +
-                                       std::string(rest.substr(name.size())),
-                                   message);
+                                       std::to_string(std::distance(variants.begin(), found)),
+                                   prefixed);
             }
-            return param_error(code::kInvalidParams, "/variants", prefixed);
         }
         if (source == Source::Kind) {
             return param_error(code::kInvalidParams, "/kind", prefixed);
@@ -963,6 +963,55 @@ std::map<std::string, json::Value> slot_documents(const Materials& materials) {
     return out;
 }
 
+// The slots' materials of a variant, as prop_paint takes them: the base's, with the materials the
+// variant's form changes laid over (a form material is fields over the base's, or extends a file).
+std::map<std::string, json::Value> variant_slot_documents(const Made& made, const std::string& form,
+                                                          const scene3d::ModelReader& read) {
+    std::map<std::string, json::Value> out = slot_documents(made.materials);
+    const json::Value* forms = made.doc.find("variants");
+    const json::Value* entry = forms != nullptr ? forms->find(form) : nullptr;
+    const json::Value* changed = entry != nullptr ? entry->find("materials") : nullptr;
+    if (changed == nullptr || !changed->is_object()) {
+        return out;
+    }
+    const auto file_document = [&read](const std::string& path) -> std::optional<json::Value> {
+        auto text = read(path);
+        if (!text) {
+            return std::nullopt;
+        }
+        auto doc = json::parse(text.value());
+        if (!doc) {
+            return std::nullopt;
+        }
+        return std::move(doc).value();
+    };
+    for (const auto& [slot, material] : changed->as_object()) {
+        json::Value merged = json::Object{};
+        if (const auto was = out.find(slot); was != out.end()) {
+            merged = was->second;
+        }
+        if (material.is_string()) {
+            if (auto doc = file_document(material.as_string())) {
+                merged = std::move(*doc);
+            }
+        } else if (material.is_object()) {
+            if (const json::Value* extends = material.find("extends");
+                extends != nullptr && extends->is_string()) {
+                if (auto doc = file_document(extends->as_string())) {
+                    merged = std::move(*doc);
+                }
+            }
+            for (const auto& [field, value] : material.as_object()) {
+                if (field != "extends") {
+                    merged[field] = value;
+                }
+            }
+        }
+        out.insert_or_assign(slot, std::move(merged));
+    }
+    return out;
+}
+
 // The stack without the layers that mask a material the model lacks: recipes merge the surfaces
 // whose materials are equal into one named after the first slot, and a mask naming another
 // material fails the bake. The slot that merged away has the same fields, so nothing is lost.
@@ -990,22 +1039,30 @@ struct Painted {
     std::optional<Error> error;
 };
 
+// Where a problem of painting a model is pointed, and what its message starts with.
+struct PaintSite {
+    std::string bake_at;  // the bake's own failures
+    std::string other_at; // loading, cleaning up and writing
+    std::string prefix;
+};
+
 // The model at `path`, cleaned up for painting (every surface unwrapped into one atlas, convex
 // collision), baked with `stack` over it into textures and a material named <stem>_..., its
 // surfaces given that material, and written as the .glb `out`. The textures are read back from
 // what the bake made, since none is staged yet.
 Painted paint_model(Session& session, Session& stage, const std::string& path,
                     const json::Value& stack, bool prune, const std::string& stem,
-                    const std::string& out) {
+                    const std::string& out, const PaintSite& site) {
     Painted painted;
-    const auto fail = [&painted](std::string at, const Error& error) {
-        painted.at = std::move(at);
+    const auto fail = [&painted, &site](const std::string& at, const Error& error) {
+        painted.at = at;
         painted.error = error;
+        painted.error->message = site.prefix + error.message;
         return std::move(painted);
     };
     auto loaded = stage.assets().load<scene3d::Model>(path);
     if (!loaded) {
-        return fail("/export", loaded.error());
+        return fail(site.other_at, loaded.error());
     }
     scene3d::Model model = *loaded.value();
     CleanupRequest request;
@@ -1013,11 +1070,11 @@ Painted paint_model(Session& session, Session& stage, const std::string& path,
     request.options.collision = "convex";
     scene3d::CleanupReport report;
     if (const Reply cleaned = clean_up(request, model, "", "", report); !cleaned.ok) {
-        return fail("/export", make_error(ErrorCode::InvalidArgument, cleaned.message));
+        return fail(site.other_at, make_error(ErrorCode::InvalidArgument, cleaned.message));
     }
     auto baked = bake_paint(session, model, prune ? pruned_stack(stack, model) : stack, stem);
     if (!baked) {
-        return fail("/brief", baked.error());
+        return fail(site.bake_at, baked.error());
     }
     std::optional<json::Value> material;
     for (PaintBakeFile& file : baked.value()) {
@@ -1029,17 +1086,19 @@ Painted paint_model(Session& session, Session& stage, const std::string& path,
         painted.files.emplace_back(std::move(file.path), std::move(file.bytes));
     }
     if (!material) {
-        return fail("/brief", make_error(ErrorCode::Unknown, "the bake made no material"));
+        return fail(site.bake_at, make_error(ErrorCode::Unknown, "the bake made no material"));
     }
     auto surface = scene3d::parse_standard_material(*material);
     if (!surface) {
-        return fail("/brief", surface.error());
+        return fail(site.bake_at, surface.error());
     }
     // Every surface draws the baked material, which holds the paint of every slot.
     model.materials.clear();
     model.images.clear();
     scene3d::ModelMaterial baked_material;
-    baked_material.name = stem;
+    // Named after the file, without the folder.
+    const std::size_t slash = stem.rfind('/');
+    baked_material.name = stem.substr(slash == std::string::npos ? 0 : slash + 1);
     baked_material.standard = std::move(surface).value();
     model.materials.push_back(std::move(baked_material));
     for (scene3d::ModelMesh& mesh : model.meshes) {
@@ -1058,7 +1117,7 @@ Painted paint_model(Session& session, Session& stage, const std::string& path,
     };
     auto glb = scene3d::write_glb(model, out, reader);
     if (!glb) {
-        return fail("/export", glb.error());
+        return fail(site.other_at, glb.error());
     }
     painted.files.emplace_back(out, std::move(glb).value());
     return painted;
@@ -1371,6 +1430,7 @@ Reply prop_generate(Session& session, const json::Value& params) {
         }
     }
     const bool tuned = stack.has_value();
+    const bool from_recipe = plan.source == Source::Recipe;
     // Painted: the brief read a condition word, or the stack is one an agent has. The stack and
     // the textures are files of the .glb, so they are made only when it is.
     const bool painted = tuned || made->wish.condition.has_value();
@@ -1379,12 +1439,13 @@ Reply prop_generate(Session& session, const json::Value& params) {
         if (stack) {
             auto base = stage.assets().load<scene3d::Model>(plan.recipe_path);
             if (!base) {
-                return param_error(base.error(), "/brief");
+                return param_error(base.error(), from_recipe ? "/recipe" : "/brief");
             }
             stack = pruned_stack(*stack, *base.value());
             paint_text = json::write(*stack);
         }
     }
+    // Only the base's stack is a file: one an agent tuned covers the base alone.
     if (stack && exports.glb) {
         output.emplace_back(paint_path, paint_text);
     }
@@ -1393,23 +1454,52 @@ Reply prop_generate(Session& session, const json::Value& params) {
     std::string mesh = plan.recipe_path;
     if (exports.glb) {
         if (stack) {
-            std::vector<std::pair<std::string, std::string>> models{{plan.recipe_path, stem_path}};
-            for (const std::string& form : scene3d::recipe_forms(made->doc, "variants")) {
+            // A problem of the base's bake is in what made its stack: the brief, or with recipe
+            // the file, which the message names when it is the agent's.
+            const PaintSite base_site{from_recipe ? "/recipe" : "/brief", "/export",
+                                      tuned ? paint_path + ": " : std::string()};
+            Painted done = paint_model(session, stage, plan.recipe_path, *stack, !tuned, stem_path,
+                                       glb_path, base_site);
+            if (done.error) {
+                return param_error(*done.error, done.at);
+            }
+            std::ranges::move(done.files, std::back_inserter(output));
+            // Each variant shares the base's condition and is painted from its own materials,
+            // with a stack made fresh and pruned against its own model.
+            const std::vector<std::string> forms = scene3d::recipe_forms(made->doc, "variants");
+            for (const std::string& form : forms) {
                 std::string path = plan.recipe_path;
                 path += "::";
                 path += form;
                 std::string stem = stem_path;
                 stem += ".";
                 stem += form;
-                models.emplace_back(std::move(path), std::move(stem));
-            }
-            for (const auto& [path, stem] : models) {
-                Painted done = paint_model(session, stage, path, *stack, !tuned, stem,
-                                           stem + std::string(kGlbSuffix));
-                if (done.error) {
-                    return param_error(*done.error, done.at);
+                const std::string out_path = stem + std::string(kGlbSuffix);
+                // A form the params made is at its index; the recipe's own forms are its to edit.
+                std::string at = "/recipe";
+                if (!from_recipe) {
+                    const auto index = std::ranges::find(pointer.variants, form);
+                    at = "/variants/" +
+                         std::to_string(std::distance(pointer.variants.begin(), index));
                 }
-                std::ranges::move(done.files, std::back_inserter(output));
+                const auto variant_stack = scene3d::prop_paint(
+                    made->wish, path, variant_slot_documents(*made, form, read));
+                if (!variant_stack) {
+                    // The base is painted by a file alone: no condition word says how to age this.
+                    auto glb = build_glb(stage, path, out_path);
+                    if (!glb) {
+                        return param_error(glb.error(), at);
+                    }
+                    output.emplace_back(out_path, std::move(glb.value().bytes));
+                    continue;
+                }
+                Painted variant_done =
+                    paint_model(session, stage, path, *variant_stack, true, stem, out_path,
+                                PaintSite{at, at, "variant " + quoted(form) + ": "});
+                if (variant_done.error) {
+                    return param_error(*variant_done.error, variant_done.at);
+                }
+                std::ranges::move(variant_done.files, std::back_inserter(output));
             }
             mesh = glb_path;
         } else {
