@@ -503,7 +503,6 @@ Result<BuiltScene> build_physics_1k(world::World& world, asset::Assets& assets, 
     scene.after_step = [&world, rays, half_x, half_z, layers](std::uint32_t frame_index) {
         const double top_y = 4.0 + (static_cast<double>(layers) * 2.0);
         const double wobble = static_cast<double>(frame_index % 16) * 0.05;
-        std::size_t hits = 0;
         for (int i = 0; i < rays; ++i) {
             const double t =
                 (rays > 1) ? static_cast<double>(i) / static_cast<double>(rays - 1) : 0.5;
@@ -515,11 +514,8 @@ Result<BuiltScene> build_physics_1k(world::World& world, asset::Assets& assets, 
                             static_cast<real_t>(z)};
             const Vec3 to{static_cast<real_t>(x), static_cast<real_t>(-2.0),
                           static_cast<real_t>(z)};
-            if (physics3d::raycast(world, from, to).has_value()) {
-                ++hits;
-            }
+            (void)physics3d::raycast(world, from, to);
         }
-        (void)hits;
     };
     return scene;
 }
@@ -714,6 +710,20 @@ Result<json::Value> run_scene(std::string_view name, render::RenderDevice& devic
     draw_opts.pixel_width = options.width;
     draw_opts.pixel_height = options.height;
 
+    canvas::FrameContents prime_contents;
+    draw_opts.contents = &prime_contents;
+    auto primed = renderer.draw(world, draw_opts);
+    draw_opts.contents = nullptr;
+    if (!primed) {
+        return primed.error();
+    }
+    if (!prime_contents.problems.empty()) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "scene " + std::string(name) + " frame problem at " +
+                              prime_contents.problems.front().path + ": " +
+                              prime_contents.problems.front().message);
+    }
+
     const double load_ms = elapsed_ms(load_start, Clock::now());
 
     std::uint32_t frame_index = 0;
@@ -727,21 +737,7 @@ Result<json::Value> run_scene(std::string_view name, render::RenderDevice& devic
             built.value().after_step(frame_index);
         }
         draw_opts.time = static_cast<double>(frame_index + 1) * options.tick_seconds;
-        if (i == 0) {
-            canvas::FrameContents contents;
-            draw_opts.contents = &contents;
-            auto drawn = renderer.draw(world, draw_opts);
-            draw_opts.contents = nullptr;
-            if (!drawn) {
-                return drawn.error();
-            }
-            if (!contents.problems.empty()) {
-                return make_error(ErrorCode::InvalidArgument,
-                                  "scene " + std::string(name) + " frame problem at " +
-                                      contents.problems.front().path + ": " +
-                                      contents.problems.front().message);
-            }
-        } else if (auto drawn = renderer.draw(world, draw_opts); !drawn) {
+        if (auto drawn = renderer.draw(world, draw_opts); !drawn) {
             return drawn.error();
         }
     }
@@ -903,6 +899,7 @@ Result<json::Value> run_runtime(const RuntimeOptions& options) {
 json::Array runtime_regressions(const json::Value& report, const json::Value& baseline,
                                 double tolerance) {
     json::Array out;
+    const double safe_tolerance = (!std::isfinite(tolerance) || tolerance < 0.0) ? 0.0 : tolerance;
     const json::Value* scenes = report.find("scenes");
     if (scenes == nullptr || !scenes->is_object()) {
         return out;
@@ -920,9 +917,9 @@ json::Array runtime_regressions(const json::Value& report, const json::Value& ba
         const json::Value* base_frame = base->find("frame_ms");
         check_metric(out, name, "frame_ms/median",
                      base_frame != nullptr ? base_frame->find("median") : nullptr,
-                     now_frame != nullptr ? now_frame->find("median") : nullptr, tolerance);
+                     now_frame != nullptr ? now_frame->find("median") : nullptr, safe_tolerance);
         for (const std::string_view metric : {"load_ms", "draws", "vram_bytes", "peak_rss_bytes"}) {
-            check_metric(out, name, metric, base->find(metric), now.find(metric), tolerance);
+            check_metric(out, name, metric, base->find(metric), now.find(metric), safe_tolerance);
         }
     }
     return out;

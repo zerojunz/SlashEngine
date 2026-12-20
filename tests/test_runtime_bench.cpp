@@ -170,13 +170,28 @@ TEST_CASE("runtime_regressions flags regressions and missing baseline scenes") {
 
     json::Value worse = baseline;
     worse["scenes"]["entities_10k"]["frame_ms"]["median"] = 12.0;
+    worse["scenes"]["entities_10k"]["load_ms"] = 25.0;
     worse["scenes"]["entities_10k"]["draws"] = std::int64_t{120};
     worse["scenes"]["entities_10k"]["vram_bytes"] = std::int64_t{1500};
+    worse["scenes"]["entities_10k"]["peak_rss_bytes"] = std::int64_t{6000};
     const json::Array found = bench::runtime_regressions(worse, baseline, 0.1);
-    REQUIRE(found.size() == 3);
+    REQUIRE(found.size() == 5);
     CHECK(found[0].find("what")->as_string() == "entities_10k/frame_ms/median");
-    CHECK(found[1].find("what")->as_string() == "entities_10k/draws");
-    CHECK(found[2].find("what")->as_string() == "entities_10k/vram_bytes");
+    CHECK(found[1].find("what")->as_string() == "entities_10k/load_ms");
+    CHECK(found[2].find("what")->as_string() == "entities_10k/draws");
+    CHECK(found[3].find("what")->as_string() == "entities_10k/vram_bytes");
+    CHECK(found[4].find("what")->as_string() == "entities_10k/peak_rss_bytes");
+
+    json::Value zero_base = baseline;
+    zero_base["scenes"]["entities_10k"]["vram_bytes"] = std::int64_t{0};
+    CHECK(bench::runtime_regressions(baseline, zero_base, 0.1).empty());
+
+    const json::Array nan_tol =
+        bench::runtime_regressions(within, baseline, std::numeric_limits<double>::quiet_NaN());
+    CHECK(nan_tol.size() == 2);
+
+    const json::Array neg_tol = bench::runtime_regressions(within, baseline, -0.5);
+    CHECK(neg_tol.size() == 2);
 
     json::Value added = baseline;
     added["scenes"]["ui_500"]["frame_ms"]["median"] = 5.0;
