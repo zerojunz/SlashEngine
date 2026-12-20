@@ -6,6 +6,7 @@
 #include "slash/core/sha256.hpp"
 #include "slash/history/index.hpp"
 #include "slash/history/merge.hpp"
+#include "slash/history/open_scenes.hpp"
 #include "slash/history/snapshot.hpp"
 #include "slash/platform/file.hpp"
 
@@ -2182,6 +2183,692 @@ Result<void> finish_resolution(const std::string& project_root, const Settings& 
         }
     }
     return save_shared_state(state_path, state);
+}
+
+namespace {
+
+bool is_lower_hex(std::string_view text, std::size_t expected_length) {
+    return text.size() == expected_length && std::ranges::all_of(text, [](char c) {
+               return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+           });
+}
+
+void add_if_hash(std::set<std::string>& keep, std::string_view candidate) {
+    if (is_lower_hex(candidate, 64)) {
+        keep.emplace(candidate);
+    }
+}
+
+void collect_object_refs(const json::Value& value, std::set<std::string>& keep) {
+    if (value.is_object()) {
+        if (const json::Value* obj = value.find("$object"); obj != nullptr && obj->is_string()) {
+            add_if_hash(keep, obj->as_string());
+        }
+        for (const auto& [key, child] : value.as_object()) {
+            (void)key;
+            collect_object_refs(child, keep);
+        }
+        return;
+    }
+    if (value.is_array()) {
+        for (const json::Value& child : value.as_array()) {
+            collect_object_refs(child, keep);
+        }
+    }
+}
+
+std::int64_t days_from_civil_utc(std::int64_t year, std::int64_t month, std::int64_t day) {
+    year -= month <= 2 ? 1 : 0;
+    const std::int64_t era = (year >= 0 ? year : year - 399) / 400;
+    const std::int64_t yoe = year - (era * 400);
+    const std::int64_t doy = (((153 * (month + (month > 2 ? -3 : 9))) + 2) / 5) + day - 1;
+    const std::int64_t doe = (yoe * 365) + (yoe / 4) - (yoe / 100) + doy;
+    return (era * 146097) + doe - 719468;
+}
+
+std::optional<std::int64_t> parse_iso_utc_ms(std::string_view text) {
+    if (text.size() < 10 || text[4] != '-' || text[7] != '-') {
+        return std::nullopt;
+    }
+    const auto digits = [&](std::size_t at, std::size_t len) -> std::optional<std::int64_t> {
+        std::int64_t value = 0;
+        for (std::size_t i = at; i < at + len; ++i) {
+            if (i >= text.size() || std::isdigit(static_cast<unsigned char>(text[i])) == 0) {
+                return std::nullopt;
+            }
+            value = (value * 10) + (text[i] - '0');
+        }
+        return value;
+    };
+    const auto year = digits(0, 4);
+    const auto month = digits(5, 2);
+    const auto day = digits(8, 2);
+    if (!year || !month || !day || *month < 1 || *month > 12 || *day < 1 || *day > 31) {
+        return std::nullopt;
+    }
+    std::int64_t hour = 0;
+    std::int64_t minute = 0;
+    std::int64_t second = 0;
+    std::int64_t millis = 0;
+    if (text.size() > 10) {
+        if (text.size() < 16 || (text[10] != 'T' && text[10] != ' ') || text[13] != ':') {
+            return std::nullopt;
+        }
+        const auto h = digits(11, 2);
+        const auto m = digits(14, 2);
+        if (!h || !m || *h > 23 || *m > 59) {
+            return std::nullopt;
+        }
+        hour = *h;
+        minute = *m;
+        std::size_t at = 16;
+        if (at < text.size() && text[at] == ':') {
+            const auto s = digits(at + 1, 2);
+            if (!s || *s > 60) {
+                return std::nullopt;
+            }
+            second = *s;
+            at += 3;
+        }
+        if (at < text.size() && text[at] == '.') {
+            const auto ms = digits(at + 1, 3);
+            if (!ms) {
+                return std::nullopt;
+            }
+            millis = *ms;
+            at += 4;
+        }
+        if (at < text.size() && text[at] == 'Z') {
+            ++at;
+        }
+        if (at != text.size()) {
+            return std::nullopt;
+        }
+    }
+    const std::int64_t days = days_from_civil_utc(*year, *month, *day);
+    return (((days * 86400) + (hour * 3600) + (minute * 60) + second) * 1000) + millis;
+}
+
+std::string format_open_scene_refusal(const OpenScene& open, std::string_view message_tail) {
+    std::string message = "session ";
+    message += open.session;
+    if (!open.client.empty()) {
+        message += " (";
+        message += open.client;
+        message += ")";
+    }
+    message += message_tail;
+    return message;
+}
+
+Result<std::optional<std::string>> fetch_required_object(const Store& store,
+                                                         const std::optional<std::string>& hash,
+                                                         std::string_view path) {
+    if (!hash.has_value()) {
+        return std::optional<std::string>{};
+    }
+    auto fetched = store.get(*hash);
+    if (!fetched) {
+        return make_error(ErrorCode::NotFound,
+                          "missing object " + *hash + " for \"" + std::string(path) + "\"");
+    }
+    return std::optional<std::string>(std::move(fetched).value());
+}
+
+void add_replay_conflict_unique(std::vector<SharedConflict>& conflicts, SharedConflict conflict) {
+    const bool exists = std::ranges::any_of(
+        conflicts, [&](const SharedConflict& item) { return item.id == conflict.id; });
+    if (!exists) {
+        conflicts.push_back(std::move(conflict));
+    }
+}
+
+bool manifest_has_stored_file_list(const json::Value& manifest) {
+    const json::Value* count = manifest.find("count");
+    if (count == nullptr || !count->is_int() ||
+        count->as_int() <= static_cast<std::int64_t>(kInlineSnapshotFiles)) {
+        return false;
+    }
+    const json::Value* files = manifest.find("files");
+    if (files == nullptr || !files->is_object() || files->as_object().size() != 1) {
+        return false;
+    }
+    const json::Value* obj = files->find("$object");
+    return obj != nullptr && obj->is_string();
+}
+
+}
+
+Result<FileRebuildResult> resolve_file_from_history(const std::string& project_root,
+                                                    const Store& store, const Settings& settings,
+                                                    std::string_view rel_path, bool dry_run) {
+    const std::string problem = restore_path_problem(rel_path);
+    if (!problem.empty()) {
+        return make_error(ErrorCode::InvalidArgument, problem);
+    }
+    if (path_ignored(rel_path, settings, ApplyOptions{})) {
+        return make_error(ErrorCode::InvalidArgument, "the history ignores that path");
+    }
+
+    const std::string root = project_root.empty() ? std::string(".") : project_root;
+    const std::string path_str(rel_path);
+    for (const OpenScene& open : open_scenes(root)) {
+        if (!open.scene.empty() && open.scene == path_str) {
+            return make_error(ErrorCode::Conflict,
+                              "\"" + open.scene + "\" is open in " +
+                                  format_open_scene_refusal(open,
+                                                            "; close it there before resolving "
+                                                            "it"));
+        }
+    }
+
+    bool seen_in_history = false;
+    std::optional<std::string> current_bytes;
+    std::optional<std::string> current_hash;
+    SharedState replay;
+
+    if (store.has_snapshot("start")) {
+        SnapshotInfo start_info;
+        start_info.id = "start";
+        auto loaded = load_snapshot(store, start_info);
+        if (!loaded) {
+            return loaded.error();
+        }
+        const json::Value* files = loaded.value().find("files");
+        if (files != nullptr && files->is_object()) {
+            if (const json::Value* entry = files->find(path_str);
+                entry != nullptr && entry->is_string()) {
+                seen_in_history = true;
+                const std::string hash = entry->as_string();
+                auto bytes = store.get(hash);
+                if (!bytes) {
+                    return make_error(ErrorCode::NotFound,
+                                      "missing object " + hash + " for \"" + path_str + "\"");
+                }
+                current_hash = hash;
+                current_bytes = std::move(bytes).value();
+                LastSet start_last;
+                start_last.object = hash;
+                replay.last_set[path_str] = std::move(start_last);
+            }
+        }
+    }
+
+    auto ordered = causal_entries(store);
+    if (!ordered) {
+        return ordered.error();
+    }
+
+    std::map<std::string, EntryMeta> entry_meta;
+    for (const CausalEntry& entry : ordered.value()) {
+        entry_meta[entry.id] = EntryMeta{.client = entry.client, .machine = entry.machine_name};
+    }
+
+    for (const CausalEntry& entry : ordered.value()) {
+        const std::string writer_key = entry.writer.key();
+        const std::vector<std::string> resolves = parse_resolves(entry.body);
+        const json::Value* files = entry.body.find("files");
+        const json::Value* pair =
+            (files != nullptr && files->is_object()) ? files->find(path_str) : nullptr;
+        if (pair == nullptr) {
+            if (!resolves.empty()) {
+                (void)remove_covered_conflicts(replay, path_str, entry.view, resolves);
+                replay.resolved[resolves.front()] = make_last_set(entry, std::nullopt);
+            }
+            continue;
+        }
+
+        std::optional<std::string> before_hash;
+        std::optional<std::string> after_hash;
+        if (!parse_file_pair(*pair, before_hash, after_hash)) {
+            continue;
+        }
+        seen_in_history = true;
+
+        const LastSet incoming_last = make_last_set(entry, after_hash);
+        const auto prev_it = replay.last_set.find(path_str);
+        const LastSet* prev_last = prev_it == replay.last_set.end() ? nullptr : &prev_it->second;
+
+        ResolutionDecision res_decision;
+        if (!resolves.empty()) {
+            ApplyReport dummy_report;
+            res_decision = check_resolution(replay, dummy_report, resolves.front(), entry,
+                                            writer_key, prev_last);
+            if (res_decision.skip_file) {
+                continue;
+            }
+        }
+
+        const bool already_matches =
+            (!after_hash.has_value() && !current_bytes.has_value()) ||
+            (after_hash.has_value() && current_bytes.has_value() && current_hash == after_hash);
+        if (already_matches) {
+            const std::vector<std::string> resolved_ptrs =
+                remove_covered_conflicts(replay, path_str, entry.view, resolves);
+            if (!resolves.empty()) {
+                replay.resolved[resolves.front()] = incoming_last;
+            }
+            if (prev_last == nullptr || covers_all(entry.view, *prev_last) ||
+                res_decision.override_loser) {
+                replay.last_set[path_str] = incoming_last;
+            } else {
+                merge_views(prev_it->second.view, entry.view);
+            }
+            if (is_json_file(path_str)) {
+                const std::optional<std::string> before_opt = try_get_object(store, before_hash);
+                update_pointers_from_diff(replay, path_str, before_opt, current_bytes,
+                                          incoming_last, true);
+                for (const std::string& ptr : resolved_ptrs) {
+                    replay.last_set[pointer_key(path_str, ptr)] = incoming_last;
+                }
+            }
+            continue;
+        }
+
+        if (prev_last == nullptr || covers_all(entry.view, *prev_last) ||
+            res_decision.override_loser) {
+            auto after_bytes = fetch_required_object(store, after_hash, path_str);
+            if (!after_bytes) {
+                return after_bytes.error();
+            }
+            current_bytes = std::move(after_bytes).value();
+            current_hash = after_hash;
+            const std::vector<std::string> resolved_ptrs =
+                remove_covered_conflicts(replay, path_str, entry.view, resolves);
+            if (!resolves.empty()) {
+                replay.resolved[resolves.front()] = incoming_last;
+            }
+            replay.last_set[path_str] = incoming_last;
+            if (is_json_file(path_str)) {
+                const std::optional<std::string> before_opt = try_get_object(store, before_hash);
+                update_pointers_from_diff(replay, path_str, before_opt, current_bytes,
+                                          incoming_last, false);
+                for (const std::string& ptr : resolved_ptrs) {
+                    replay.last_set[pointer_key(path_str, ptr)] = incoming_last;
+                }
+            }
+            continue;
+        }
+
+        if (covers(prev_it->second.view, writer_key, entry.n)) {
+            if (!resolves.empty()) {
+                (void)remove_covered_conflicts(replay, path_str, entry.view, resolves);
+            }
+            continue;
+        }
+
+        auto after_bytes = fetch_required_object(store, after_hash, path_str);
+        if (!after_bytes) {
+            return after_bytes.error();
+        }
+        auto before_bytes = fetch_required_object(store, before_hash, path_str);
+        if (!before_bytes) {
+            return before_bytes.error();
+        }
+
+        MergeResult merged =
+            merge_files(path_str, before_bytes.value(), current_bytes, after_bytes.value());
+        resolve_causal_json_conflicts(path_str, entry.view, replay, merged);
+        const bool disk_differs = merged.bytes != current_bytes;
+        std::optional<std::string> merged_hash;
+        if (merged.bytes.has_value()) {
+            merged_hash = sha256_hex(*merged.bytes);
+        }
+
+        const LastSet base_last = prev_it->second;
+        std::vector<SharedConflict> new_conflicts;
+        std::set<std::string> conflict_ptrs;
+        if (!merged.conflicts.empty()) {
+            new_conflicts.reserve(merged.conflicts.size());
+            for (const MergeConflict& mc : merged.conflicts) {
+                const bool is_json_conflict =
+                    is_json_file(path_str) && (mc.at.empty() || mc.at.front() == '/');
+                const LastSet* side_last =
+                    is_json_conflict ? last_set_for_pointer(replay, path_str, mc.at) : &base_last;
+                const LastSet& conflict_base = side_last != nullptr ? *side_last : base_last;
+                if (is_json_conflict) {
+                    conflict_ptrs.insert(mc.at);
+                }
+                new_conflicts.push_back(build_conflict(
+                    path_str, mc, before_bytes.value(), current_bytes, after_bytes.value(),
+                    before_hash, current_hash, after_hash, conflict_base, entry, entry_meta));
+            }
+        }
+
+        if (disk_differs) {
+            current_bytes = merged.bytes;
+            current_hash = merged_hash;
+        }
+        const std::vector<std::string> resolved_ptrs =
+            remove_covered_conflicts(replay, path_str, entry.view, resolves);
+        if (!resolves.empty()) {
+            replay.resolved[resolves.front()] = incoming_last;
+        }
+        merge_views(prev_it->second.view, entry.view);
+        if (disk_differs) {
+            prev_it->second.deleted = !merged.bytes.has_value();
+            prev_it->second.object = merged_hash.value_or(std::string{});
+        }
+        if (is_json_file(path_str)) {
+            if (!after_bytes.value().has_value()) {
+                if (merged.clean()) {
+                    erase_pointer_last_sets(replay, path_str);
+                }
+            } else {
+                const std::optional<json::Value> before_json = parse_json_opt(before_bytes.value());
+                const std::optional<json::Value> after_json = parse_json_opt(after_bytes.value());
+                if (after_json.has_value()) {
+                    std::vector<std::string> changed;
+                    collect_changed_pointers(std::string{}, before_json, after_json,
+                                             !before_json.has_value(), changed);
+                    for (const std::string& ptr : changed) {
+                        const std::string key = pointer_key(path_str, ptr);
+                        if (conflict_ptrs.contains(ptr)) {
+                            auto [slot, inserted] = replay.last_set.emplace(key, base_last);
+                            (void)inserted;
+                            merge_views(slot->second.view, entry.view);
+                        } else {
+                            replay.last_set[key] = incoming_last;
+                        }
+                    }
+                }
+            }
+            for (const std::string& ptr : resolved_ptrs) {
+                if (!conflict_ptrs.contains(ptr)) {
+                    replay.last_set[pointer_key(path_str, ptr)] = incoming_last;
+                }
+            }
+        }
+        for (SharedConflict& conflict : new_conflicts) {
+            add_replay_conflict_unique(replay.conflicts, std::move(conflict));
+        }
+    }
+
+    if (!seen_in_history) {
+        return make_error(ErrorCode::NotFound, "no history for \"" + path_str + "\"");
+    }
+
+    const std::string state_path = shared_state_path(root);
+    if (platform::exists(state_path)) {
+        auto disk_state = load_shared_state(state_path);
+        if (disk_state) {
+            const auto file_last_it = replay.last_set.find(path_str);
+            for (const SharedConflict& conflict : disk_state.value().conflicts) {
+                if (conflict.path != path_str) {
+                    continue;
+                }
+                if (replay.resolved.contains(conflict.id)) {
+                    continue;
+                }
+                if (file_last_it != replay.last_set.end() && !conflict.mine_writer.empty() &&
+                    !conflict.theirs_writer.empty() &&
+                    covers(file_last_it->second.view, conflict.mine_writer, conflict.mine_n) &&
+                    covers(file_last_it->second.view, conflict.theirs_writer, conflict.theirs_n)) {
+                    continue;
+                }
+                add_replay_conflict_unique(replay.conflicts, conflict);
+            }
+        }
+    }
+
+    FileRebuildResult result;
+    result.path = path_str;
+    result.deleted = !current_bytes.has_value();
+    result.dry_run = dry_run;
+    if (current_bytes.has_value()) {
+        result.bytes = current_bytes->size();
+        result.hash = current_hash.has_value() ? *current_hash : sha256_hex(*current_bytes);
+    }
+    if (!replay.conflicts.empty()) {
+        result.conflicts = std::move(replay.conflicts);
+        return result;
+    }
+
+    if (!dry_run) {
+        const std::string state_dir = detail::join_path(root, ".slash/history-state");
+        if (auto made = platform::create_directories(state_dir); !made) {
+            return made.error();
+        }
+        auto locked = platform::lock_file(detail::join_path(state_dir, "index.lock"));
+        if (!locked) {
+            return locked.error();
+        }
+        FileIndex index(state_dir);
+        if (platform::exists(detail::join_path(state_dir, "index.json"))) {
+            auto loaded_index = FileIndex::load(state_dir);
+            if (loaded_index) {
+                index = std::move(loaded_index).value();
+            }
+        }
+        const std::string full = detail::join_path(root, path_str);
+        if (result.deleted) {
+            if (platform::exists(full)) {
+                if (auto removed = platform::remove_file(full); !removed) {
+                    return removed.error();
+                }
+            }
+            (void)index.files().erase(path_str);
+        } else {
+            if (auto written = write_file_atomic(full, *current_bytes); !written) {
+                return written.error();
+            }
+            if (const auto stamp = platform::file_stamp(full)) {
+                index.set(path_str, *stamp, result.hash, index.clock());
+            }
+        }
+        if (auto saved = index.save(); !saved) {
+            return saved.error();
+        }
+    }
+    return result;
+}
+
+Result<CompactResult> compact_store(const std::string& project_root, const Store& store,
+                                    const Settings& settings, std::int64_t before_epoch_ms,
+                                    bool dry_run) {
+    if (settings.mode == Settings::Mode::Off) {
+        return make_error(ErrorCode::InvalidArgument, "project history is off");
+    }
+
+    const std::string root = project_root.empty() ? std::string(".") : project_root;
+    const std::vector<OpenScene> open = open_scenes(root);
+    if (!open.empty()) {
+        return make_error(ErrorCode::Conflict,
+                          format_open_scene_refusal(open.front(),
+                                                    " is running; compact once no agent is "
+                                                    "working in the project"));
+    }
+
+    const std::string state_dir = detail::join_path(root, ".slash/history-state");
+    if (auto made = platform::create_directories(state_dir); !made) {
+        return made.error();
+    }
+    auto locked = platform::lock_file(detail::join_path(state_dir, "index.lock"));
+    if (!locked) {
+        return locked.error();
+    }
+
+    std::set<std::string> keep;
+
+    auto manifests = store.snapshots();
+    if (!manifests) {
+        return manifests.error();
+    }
+    for (const json::Value& manifest : manifests.value()) {
+        if (!manifest.is_object()) {
+            continue;
+        }
+        if (manifest_has_stored_file_list(manifest)) {
+            const std::string list_hash = json::string_at(*manifest.find("files"), "$object");
+            add_if_hash(keep, list_hash);
+            if (store.has(list_hash)) {
+                auto list_bytes = store.get(list_hash);
+                if (!list_bytes) {
+                    return list_bytes.error();
+                }
+                auto list_json = json::parse(list_bytes.value());
+                if (list_json && list_json.value().is_object()) {
+                    for (const auto& [path, hash_val] : list_json.value().as_object()) {
+                        (void)path;
+                        if (hash_val.is_string()) {
+                            add_if_hash(keep, hash_val.as_string());
+                        }
+                    }
+                }
+            }
+        } else if (const json::Value* files = manifest.find("files");
+                   files != nullptr && files->is_object()) {
+            for (const auto& [path, hash_val] : files->as_object()) {
+                (void)path;
+                if (hash_val.is_string()) {
+                    add_if_hash(keep, hash_val.as_string());
+                }
+            }
+        }
+        if (const json::Value* world = manifest.find("world");
+            world != nullptr && world->is_object()) {
+            if (const json::Value* obj = world->find("object");
+                obj != nullptr && obj->is_string()) {
+                add_if_hash(keep, obj->as_string());
+            }
+        }
+        if (const json::Value* frame = manifest.find("frame");
+            frame != nullptr && frame->is_object()) {
+            if (const json::Value* obj = frame->find("object");
+                obj != nullptr && obj->is_string()) {
+                add_if_hash(keep, obj->as_string());
+            }
+        }
+    }
+
+    std::set<std::string> conflict_entries;
+    const std::string state_path = shared_state_path(root);
+    if (platform::exists(state_path)) {
+        auto state = load_shared_state(state_path);
+        if (!state) {
+            return state.error();
+        }
+        for (const SharedConflict& conflict : state.value().conflicts) {
+            add_if_hash(keep, conflict.base_object);
+            add_if_hash(keep, conflict.mine_object);
+            add_if_hash(keep, conflict.theirs_object);
+            collect_object_refs(conflict.base, keep);
+            collect_object_refs(conflict.mine, keep);
+            collect_object_refs(conflict.theirs, keep);
+            if (!conflict.mine_entry.empty()) {
+                conflict_entries.insert(conflict.mine_entry);
+            }
+            if (!conflict.theirs_entry.empty()) {
+                conflict_entries.insert(conflict.theirs_entry);
+            }
+        }
+    }
+
+    auto logs = store.whole_logs();
+    if (!logs) {
+        return logs.error();
+    }
+    for (const Store::LoggedWriter& logged : logs.value().writers) {
+        for (const json::Value& line : logged.lines) {
+            if (!line.is_object()) {
+                continue;
+            }
+            const std::optional<std::int64_t> when =
+                parse_iso_utc_ms(json::string_at(line, "time"));
+            const bool is_conflict_entry = conflict_entries.contains(json::string_at(line, "id"));
+            if (!is_conflict_entry && when.has_value() && *when < before_epoch_ms) {
+                continue;
+            }
+            if (const json::Value* files = line.find("files");
+                files != nullptr && files->is_object()) {
+                for (const auto& [path, pair] : files->as_object()) {
+                    (void)path;
+                    std::optional<std::string> before_hash;
+                    std::optional<std::string> after_hash;
+                    if (!parse_file_pair(pair, before_hash, after_hash)) {
+                        continue;
+                    }
+                    if (before_hash.has_value()) {
+                        add_if_hash(keep, *before_hash);
+                    }
+                    if (after_hash.has_value()) {
+                        add_if_hash(keep, *after_hash);
+                    }
+                }
+            }
+            if (const json::Value* dropped = line.find("dropped");
+                dropped != nullptr && dropped->is_object()) {
+                if (const json::Value* obj = dropped->find("object");
+                    obj != nullptr && obj->is_string()) {
+                    add_if_hash(keep, obj->as_string());
+                }
+            }
+            collect_object_refs(line, keep);
+        }
+    }
+
+    const std::vector<CausalEntry> ordered = causal_entries(logs.value());
+    std::map<std::string, std::optional<std::string>> latest_after;
+    for (const CausalEntry& entry : ordered) {
+        const json::Value* files = entry.body.find("files");
+        if (files == nullptr || !files->is_object()) {
+            continue;
+        }
+        for (const auto& [path, pair] : files->as_object()) {
+            std::optional<std::string> before_hash;
+            std::optional<std::string> after_hash;
+            if (!parse_file_pair(pair, before_hash, after_hash)) {
+                continue;
+            }
+            latest_after[path] = after_hash;
+        }
+    }
+    for (const auto& [path, after_hash] : latest_after) {
+        (void)path;
+        if (after_hash.has_value()) {
+            add_if_hash(keep, *after_hash);
+        }
+    }
+
+    CompactResult result;
+    result.dry_run = dry_run;
+    const std::string objects_dir = detail::join_path(store.dir(), "objects");
+    if (!platform::exists(objects_dir)) {
+        return result;
+    }
+    auto buckets = platform::list_folder(objects_dir);
+    if (!buckets) {
+        return buckets.error();
+    }
+    for (const std::string& bucket : buckets.value().folders) {
+        if (!is_lower_hex(bucket, 2)) {
+            continue;
+        }
+        const std::string bucket_path = detail::join_path(objects_dir, bucket);
+        auto entries = platform::list_folder(bucket_path);
+        if (!entries) {
+            return entries.error();
+        }
+        for (const platform::FolderListing::File& file : entries.value().files) {
+            if (!is_lower_hex(file.name, 62)) {
+                continue;
+            }
+            const std::string hash = bucket + file.name;
+            if (keep.contains(hash)) {
+                ++result.kept_objects;
+                continue;
+            }
+            ++result.removed_objects;
+            result.freed_bytes += static_cast<std::int64_t>(file.size);
+            if (!dry_run) {
+                if (auto removed = platform::remove_file(detail::join_path(bucket_path, file.name));
+                    !removed) {
+                    return removed.error();
+                }
+            }
+        }
+    }
+    return result;
 }
 
 }

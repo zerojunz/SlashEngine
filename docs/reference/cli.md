@@ -776,7 +776,25 @@ $ slash-cli history restore start
 {"error":{"code":-32005,"data":{"client":"claude-code","host":"slash-mcp","session":"20261216-212650-4f2a"},"message":"session 20261216-212650-4f2a (claude-code) is running; restore once no agent is working in the project"}}
 ```
 
-`resolve`, `compact` and `serve` are not there yet and exit 2, as does any other subcommand.
+- `history resolve <file>` rebuilds one file cleanly from the history store (starting from the
+  `start` snapshot and replaying entries in causal order), never feeding conflicted working-tree
+  bytes (such as git `<<<<<<<` markers) into the merge. It updates the file index so the next scan
+  doesn't record a duplicate outside edit.
+  - `--dry-run` checks what would be written and changes nothing.
+  - If history itself still has an unresolved conflict on `<file>`, it prints the error with
+    `data.conflicts`, writes nothing, and exits 1.
+  - If a live session has `<file>` open as its scene, it refuses with `-32005`, naming the session
+    and its client.
+  - Unsafe, ignored, or unknown paths fail with exit 1.
+- `history compact --before <date>` deletes old intermediate objects from before `<date>` (a UTC
+  date `YYYY-MM-DD`, UTC timestamp, or duration such as `7d`), while keeping all snapshot objects
+  (`start`, checkpoints, user snapshots, including world and frame objects), all objects referenced
+  by entries at or after `<date>` (including dropped worlds), all open conflict objects, and the
+  latest live version of every tracked file. Logs and snapshot manifests are never deleted.
+  - `--dry-run` reports `removed_objects`, `freed_bytes` and `kept_objects` without deleting.
+  - It refuses with `-32005` while any live session is running in the project.
+
+`serve` is not there yet and exits 2, as does any other subcommand.
 
 | Flag | Meaning |
 | --- | --- |
@@ -784,6 +802,8 @@ $ slash-cli history restore start
 | `--client`, `--path`, `--entity`, `--since`, `--limit`, `--before`, `--snapshots` | `log`: filters, page size, the next page, snapshots in place of changes |
 | `--paths` | `show`: file paths only, no values |
 | `--path <p>`, `--dry-run` | `restore`: only these paths (repeatable); change nothing |
+| `--dry-run` | `resolve`: check without writing; `compact`: report without deleting |
+| `--before <date>` | `compact`: delete intermediate objects strictly older than this date, UTC time, or duration |
 
 ### init
 

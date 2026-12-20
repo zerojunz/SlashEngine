@@ -2562,4 +2562,143 @@ Reply restore_project(Session& session, std::string_view snapshot,
     return restored;
 }
 
+namespace {
+
+json::Object shared_conflict_json(const history::SharedConflict& conflict) {
+    json::Object item;
+    item["id"] = conflict.id;
+    item["kind"] = conflict.kind;
+    item["path"] = conflict.path;
+    item["scene"] = conflict.scene;
+    item["entity"] = conflict.entity;
+    item["component"] = conflict.component;
+    item["pointer"] = conflict.pointer;
+    item["at"] = conflict.at;
+    item["base"] = cut_inline(conflict.base);
+    item["mine"] = cut_inline(conflict.mine);
+    item["theirs"] = cut_inline(conflict.theirs);
+    item["mine_entry"] = conflict.mine_entry;
+    item["theirs_entry"] = conflict.theirs_entry;
+    item["mine_client"] = conflict.mine_client;
+    item["theirs_client"] = conflict.theirs_client;
+    item["mine_machine"] = conflict.mine_machine;
+    item["theirs_machine"] = conflict.theirs_machine;
+    return item;
+}
+
+struct OpenedHistoryStore {
+    std::string root;
+    history::Settings settings;
+    std::unique_ptr<history::Store> store;
+};
+
+Reply open_project_history_store(const std::string& project_root, OpenedHistoryStore& out) {
+    out.root = project_root.empty() ? std::string(".") : project_root;
+    std::string project_file = out.root;
+    if (!project_file.empty() && project_file.back() != '/' && project_file.back() != '\\') {
+        project_file += '/';
+    }
+    project_file += "project.json";
+    if (!platform::exists(project_file)) {
+        return Reply::failure(code::kInvalidArgument, "project history is off");
+    }
+    auto settings = history::read_settings(out.root);
+    if (!settings) {
+        return Reply::failure(settings.error());
+    }
+    if (settings.value().mode == history::Settings::Mode::Off) {
+        return Reply::failure(code::kInvalidArgument, "project history is off");
+    }
+    out.settings = std::move(settings).value();
+    if (out.settings.dir.empty()) {
+        out.settings.dir =
+            out.settings.mode == history::Settings::Mode::Shared ? "history" : ".slash/history";
+    }
+    std::string store_dir = out.root;
+    if (!store_dir.empty() && store_dir.back() != '/' && store_dir.back() != '\\') {
+        store_dir += '/';
+    }
+    store_dir += out.settings.dir;
+    auto opened = history::Store::open(std::move(store_dir));
+    if (!opened) {
+        return Reply::failure(opened.error());
+    }
+    out.store = std::make_unique<history::Store>(std::move(opened).value());
+    return Reply::success(json::Object{});
+}
+
+}
+
+Reply resolve_project_file(const std::string& project_root, std::string_view rel_path,
+                           bool dry_run) {
+    OpenedHistoryStore opened;
+    if (Reply failed = open_project_history_store(project_root, opened); !failed.ok) {
+        return failed;
+    }
+    auto rebuilt = history::resolve_file_from_history(opened.root, *opened.store, opened.settings,
+                                                      rel_path, dry_run);
+    if (!rebuilt) {
+        return Reply::failure(rebuilt.error());
+    }
+    const history::FileRebuildResult& r = rebuilt.value();
+    if (!r.conflicts.empty()) {
+        json::Array conflicts;
+        conflicts.reserve(r.conflicts.size());
+        for (const history::SharedConflict& conflict : r.conflicts) {
+            conflicts.emplace_back(shared_conflict_json(conflict));
+        }
+        json::Object data;
+        data["conflicts"] = std::move(conflicts);
+        return Reply::failure(code::kConflict,
+                              "unresolved conflicts remain for \"" + r.path +
+                                  "\"; resolve them first",
+                              json::Value(std::move(data)));
+    }
+    json::Object out;
+    out["path"] = r.path;
+    out["deleted"] = r.deleted;
+    out["dry_run"] = r.dry_run;
+    out["bytes"] = static_cast<std::int64_t>(r.bytes);
+    out["hash"] = r.hash;
+    return Reply::success(json::Value(std::move(out)));
+}
+
+Reply compact_project_history(const std::string& project_root, std::int64_t before_epoch_ms,
+                              bool dry_run) {
+    OpenedHistoryStore opened;
+    if (Reply failed = open_project_history_store(project_root, opened); !failed.ok) {
+        return failed;
+    }
+    const std::vector<work::RunningSession> running = work::running_sessions(opened.root);
+    if (!running.empty()) {
+        const work::RunningSession& first = running.front();
+        const std::string& who = first.client.empty() ? first.host : first.client;
+        std::string message = "session ";
+        message += first.session;
+        if (!who.empty()) {
+            message += " (";
+            message += who;
+            message += ")";
+        }
+        message += " is running; compact once no agent is working in the project";
+        json::Object data;
+        data["session"] = first.session;
+        data["client"] = first.client;
+        data["host"] = first.host;
+        return Reply::failure(code::kConflict, std::move(message), json::Value(std::move(data)));
+    }
+    auto compacted = history::compact_store(opened.root, *opened.store, opened.settings,
+                                            before_epoch_ms, dry_run);
+    if (!compacted) {
+        return Reply::failure(compacted.error());
+    }
+    const history::CompactResult& r = compacted.value();
+    json::Object out;
+    out["removed_objects"] = r.removed_objects;
+    out["freed_bytes"] = r.freed_bytes;
+    out["kept_objects"] = r.kept_objects;
+    out["dry_run"] = r.dry_run;
+    return Reply::success(json::Value(std::move(out)));
+}
+
 }

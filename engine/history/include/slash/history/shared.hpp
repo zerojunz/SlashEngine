@@ -6,6 +6,7 @@
 #include "slash/history/settings.hpp"
 #include "slash/history/store.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -201,5 +202,32 @@ record_open_scene_conflicts(const std::string& project_root, const Settings& set
 [[nodiscard]] Result<ApplyReport> apply_shared(const std::string& project_root, const Store& store,
                                                const Settings& settings,
                                                const ApplyOptions& options = {});
+
+struct FileRebuildResult {
+    std::string path;
+    bool deleted = false;
+    bool dry_run = false;
+    std::size_t bytes = 0;
+    std::string hash;
+    std::vector<SharedConflict> conflicts;
+};
+
+[[nodiscard]] Result<FileRebuildResult> resolve_file_from_history(const std::string& project_root,
+                                                                  const Store& store,
+                                                                  const Settings& settings,
+                                                                  std::string_view rel_path,
+                                                                  bool dry_run = false);
+
+struct CompactResult {
+    std::int64_t removed_objects = 0;
+    std::int64_t freed_bytes = 0;
+    std::int64_t kept_objects = 0;
+    bool dry_run = false;
+};
+
+[[nodiscard]] Result<CompactResult> compact_store(const std::string& project_root,
+                                                  const Store& store, const Settings& settings,
+                                                  std::int64_t before_epoch_ms,
+                                                  bool dry_run = false);
 
 }

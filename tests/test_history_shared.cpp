@@ -9,6 +9,7 @@
 #include "slash/history/shared.hpp"
 #include "slash/history/store.hpp"
 #include "slash/platform/file.hpp"
+#include "slash/platform/process.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
 
@@ -2648,4 +2649,360 @@ TEST_CASE("incremental change log updates machine name when it arrives in a late
     REQUIRE(second.value()->changes.size() == 2);
     CHECK(second.value()->changes[0].machine == "artist-pc");
     CHECK(second.value()->changes[1].machine == "artist-pc");
+}
+
+namespace {
+
+void write_open_session(const std::string& root, const std::string& session_id,
+                        const std::string& client, const std::string& scene) {
+    json::Object obj;
+    obj["client"] = client;
+    obj["pid"] = platform::process_id();
+    obj["scene"] = scene;
+    obj["unsaved"] = false;
+    write_project_file(root, ".slash/history-state/open/" + session_id + ".json",
+                       json::write(json::Value(std::move(obj)), json::Style::Compact) + "\n");
+}
+
+void remove_open_session(const std::string& root, const std::string& session_id) {
+    (void)platform::remove_file(root + "/.slash/history-state/open/" + session_id + ".json");
+}
+
+}
+
+TEST_CASE("resolve_file_from_history rebuilds git-conflicted scene and updates index") {
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    SharedSessionRun a("history_shared_rebuild_scene_a", {"m1", "s1"}, "desk-a", now);
+    SharedSessionRun b("history_shared_rebuild_scene_b", {"m2", "s2"}, "desk-b", now);
+
+    REQUIRE(a.call("scene.new").ok);
+    REQUIRE(
+        a.call("entity.create", R"({"id":"crate","components":{"Transform2D":{"position":[0,0]}}})")
+            .ok);
+    REQUIRE(
+        a.call("entity.create", R"({"id":"lamp","components":{"Transform2D":{"position":[1,1]}}})")
+            .ok);
+    REQUIRE(a.call("scene.save", R"({"path":"levels/yard.scene.json"})").ok);
+    write_project_file(b.root, "levels/yard.scene.json",
+                       read_project_file(a.root, "levels/yard.scene.json"));
+    REQUIRE(b.recorder->scan_outside().ok());
+    sync_stores(a.root, b.root);
+    REQUIRE(b.recorder->apply_shared().ok());
+
+    *now += 1000;
+    REQUIRE(a.call("component.set",
+                   R"({"id":"crate","components":{"Transform2D":{"position":[10,0]}}})")
+                .ok);
+    REQUIRE(a.call("scene.save").ok);
+
+    *now += 1100;
+    REQUIRE(b.call("scene.open", R"({"path":"levels/yard.scene.json"})").ok);
+    REQUIRE(
+        b.call("component.set", R"({"id":"lamp","components":{"Transform2D":{"position":[0,20]}}})")
+            .ok);
+    REQUIRE(b.call("scene.save").ok);
+
+    sync_stores(b.root, a.root);
+    sync_stores(a.root, b.root);
+    REQUIRE(a.call("scene.new").ok);
+    REQUIRE(b.call("scene.new").ok);
+
+    const std::string conflicted =
+        "<<<<<<< HEAD\n{\"bad\":1}\n=======\n{\"bad\":2}\n>>>>>>> other\n";
+    write_project_file(a.root, "levels/yard.scene.json", conflicted);
+
+    const auto dry = history::resolve_file_from_history(a.root, a.recorder->store(),
+                                                        a.recorder->options().settings,
+                                                        "levels/yard.scene.json", true);
+    REQUIRE_MESSAGE(dry.ok(), (dry.ok() ? std::string() : dry.error().message));
+    CHECK(dry.value().dry_run);
+    CHECK_FALSE(dry.value().deleted);
+    CHECK(dry.value().conflicts.empty());
+    CHECK(dry.value().bytes > 0);
+    CHECK(is_64_hex(dry.value().hash));
+    CHECK(read_project_file(a.root, "levels/yard.scene.json") == conflicted);
+
+    const auto rebuilt = history::resolve_file_from_history(
+        a.root, a.recorder->store(), a.recorder->options().settings, "levels/yard.scene.json");
+    REQUIRE_MESSAGE(rebuilt.ok(), (rebuilt.ok() ? std::string() : rebuilt.error().message));
+    CHECK_FALSE(rebuilt.value().dry_run);
+    CHECK_FALSE(rebuilt.value().deleted);
+    CHECK(rebuilt.value().conflicts.empty());
+    CHECK(rebuilt.value().hash == dry.value().hash);
+
+    json::Value doc = parse_json(read_project_file(a.root, "levels/yard.scene.json"));
+    CHECK(doc["entities"]["crate"]["components"]["Transform2D"]["position"] == json::Array{10, 0});
+    CHECK(doc["entities"]["lamp"]["components"]["Transform2D"]["position"] == json::Array{0, 20});
+
+    const auto outside = a.recorder->scan_outside();
+    REQUIRE_MESSAGE(outside.ok(), (outside.ok() ? std::string() : outside.error().message));
+    CHECK(outside.value().empty());
+}
+
+TEST_CASE("resolve_file_from_history rebuilds git-conflicted text file") {
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    SharedSessionRun a("history_shared_rebuild_text_a", {"m1", "s1"}, "desk-a", now);
+    SharedSessionRun b("history_shared_rebuild_text_b", {"m2", "s2"}, "desk-b", now);
+
+    write_project_file(a.root, "notes.txt", "line1\nline2\nline3\nline4\n");
+    REQUIRE(a.recorder->scan_outside().ok());
+    write_project_file(b.root, "notes.txt", "line1\nline2\nline3\nline4\n");
+    REQUIRE(b.recorder->scan_outside().ok());
+    sync_stores(a.root, b.root);
+    REQUIRE(b.recorder->apply_shared().ok());
+
+    *now += 1000;
+    write_project_file(a.root, "notes.txt", "LINE1\nline2\nline3\nline4\n");
+    REQUIRE(a.recorder->scan_outside().ok());
+
+    *now += 1100;
+    write_project_file(b.root, "notes.txt", "line1\nline2\nline3\nLINE4\n");
+    REQUIRE(b.recorder->scan_outside().ok());
+
+    sync_stores(b.root, a.root);
+    write_project_file(a.root, "notes.txt", "<<<<<<< HEAD\nLINE1\n=======\nLINE4\n>>>>>>> b\n");
+
+    const auto rebuilt = history::resolve_file_from_history(
+        a.root, a.recorder->store(), a.recorder->options().settings, "notes.txt");
+    REQUIRE_MESSAGE(rebuilt.ok(), (rebuilt.ok() ? std::string() : rebuilt.error().message));
+    CHECK(rebuilt.value().conflicts.empty());
+    CHECK(read_project_file(a.root, "notes.txt") == "LINE1\nline2\nline3\nLINE4\n");
+    const auto outside = a.recorder->scan_outside();
+    REQUIRE(outside.ok());
+    CHECK(outside.value().empty());
+}
+
+TEST_CASE("resolve_file_from_history returns open conflicts and succeeds after history.resolve") {
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    SharedSessionRun a("history_shared_rebuild_conflict_a", {"m1", "s1"}, "desk-a", now);
+    SharedSessionRun b("history_shared_rebuild_conflict_b", {"m2", "s2"}, "desk-b", now);
+
+    write_project_file(a.root, "notes.txt", "base\n");
+    REQUIRE(a.recorder->scan_outside().ok());
+    sync_stores(a.root, b.root);
+    REQUIRE(b.recorder->apply_shared().ok());
+    CHECK(read_project_file(b.root, "notes.txt") == "base\n");
+
+    *now += 1000;
+    write_project_file(a.root, "notes.txt", "mine\n");
+    REQUIRE(a.recorder->scan_outside().ok());
+
+    *now += 1100;
+    write_project_file(b.root, "notes.txt", "theirs\n");
+    REQUIRE(b.recorder->scan_outside().ok());
+
+    sync_stores(b.root, a.root);
+    const auto applied = a.recorder->apply_shared();
+    REQUIRE(applied.ok());
+    REQUIRE(applied.value().new_conflicts.size() == 1);
+    const std::string cid = applied.value().new_conflicts[0].id;
+
+    const std::string marker = "<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> b\n";
+    write_project_file(a.root, "notes.txt", marker);
+
+    const auto blocked = history::resolve_file_from_history(
+        a.root, a.recorder->store(), a.recorder->options().settings, "notes.txt");
+    REQUIRE_MESSAGE(blocked.ok(), (blocked.ok() ? std::string() : blocked.error().message));
+    CHECK(blocked.value().conflicts.size() == 1);
+    CHECK(read_project_file(a.root, "notes.txt") == marker);
+
+    *now += 1200;
+    write_project_file(a.root, "notes.txt", "mine\n");
+    const auto resolved =
+        a.call("history.resolve", json::write(json::Object{{"conflict", cid}, {"take", "theirs"}},
+                                              json::Style::Compact));
+    REQUIRE_MESSAGE(resolved.ok, resolved.message);
+
+    write_project_file(a.root, "notes.txt", marker);
+    const auto rebuilt = history::resolve_file_from_history(
+        a.root, a.recorder->store(), a.recorder->options().settings, "notes.txt");
+    REQUIRE_MESSAGE(rebuilt.ok(), (rebuilt.ok() ? std::string() : rebuilt.error().message));
+    CHECK(rebuilt.value().conflicts.empty());
+    CHECK(read_project_file(a.root, "notes.txt") == "theirs\n");
+}
+
+TEST_CASE("resolve_file_from_history rejects unsafe, unknown, ignored, and open-scene paths") {
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    SharedSessionRun a("history_shared_rebuild_guards", {"m1", "s1"}, "desk-a", now);
+
+    const auto bad_rel = history::resolve_file_from_history(
+        a.root, a.recorder->store(), a.recorder->options().settings, "../outside.txt");
+    CHECK_FALSE(bad_rel.ok());
+    CHECK(bad_rel.error().code == slash::ErrorCode::InvalidArgument);
+
+    const auto bad_slash = history::resolve_file_from_history(
+        a.root, a.recorder->store(), a.recorder->options().settings, ".slash/secret.json");
+    CHECK_FALSE(bad_slash.ok());
+    CHECK(bad_slash.error().code == slash::ErrorCode::InvalidArgument);
+
+    const auto ignored = history::resolve_file_from_history(
+        a.root, a.recorder->store(), a.recorder->options().settings, "build/out.txt");
+    CHECK_FALSE(ignored.ok());
+    CHECK(ignored.error().code == slash::ErrorCode::InvalidArgument);
+
+    const auto missing = history::resolve_file_from_history(
+        a.root, a.recorder->store(), a.recorder->options().settings, "never_existed.txt");
+    CHECK_FALSE(missing.ok());
+    CHECK(missing.error().code == slash::ErrorCode::NotFound);
+
+    write_project_file(a.root, "levels/open.scene.json", "{}");
+    REQUIRE(a.recorder->scan_outside().ok());
+    write_open_session(a.root, "other-session", "claude-code", "levels/open.scene.json");
+    const auto open_err = history::resolve_file_from_history(
+        a.root, a.recorder->store(), a.recorder->options().settings, "levels/open.scene.json");
+    remove_open_session(a.root, "other-session");
+    CHECK_FALSE(open_err.ok());
+    CHECK(open_err.error().code == slash::ErrorCode::Conflict);
+    CHECK(open_err.error().message.find("other-session") != std::string::npos);
+    CHECK(open_err.error().message.find("claude-code") != std::string::npos);
+}
+
+TEST_CASE("compact_store respects dry-run, keep sets, open sessions, and off mode") {
+    const std::int64_t t_base = 1'700'000'000'000;
+    auto now = std::make_shared<std::int64_t>(t_base);
+    SharedSessionRun a("history_shared_compact_a", {"m1", "s1"}, "desk-a", now);
+    SharedSessionRun b("history_shared_compact_b", {"m2", "s2"}, "desk-b", now);
+
+    const std::string v_start = std::string(120, '0');
+    const std::string v_old_mid = std::string(120, '1');
+    const std::string v_untouched_latest = std::string(120, '2');
+    const std::string v_recent_before = std::string(120, '3');
+    const std::string v_recent_after = std::string(120, '4');
+    const std::string v_snap_world = std::string(120, '5');
+    const std::string v_snap_frame = std::string(120, '6');
+    const std::string v_dropped_world = std::string(120, '7');
+    const std::string v_conflict_base = std::string(120, '8');
+    const std::string v_conflict_mine = std::string(120, '9');
+    const std::string v_conflict_theirs = std::string(120, 'a');
+
+    write_project_file(a.root, "untouched.txt", v_start);
+    write_project_file(a.root, "recent.txt", v_start);
+    write_project_file(a.root, "conflict.txt", v_conflict_base);
+    REQUIRE(a.recorder->scan_outside().ok());
+    const std::string h_start = slash::sha256_hex(v_start);
+
+    *now = t_base + 1'000;
+    write_project_file(a.root, "untouched.txt", v_old_mid);
+    REQUIRE(a.recorder->scan_outside().ok());
+    const std::string h_old_mid = slash::sha256_hex(v_old_mid);
+    const auto old_mid_entries = a.recorder->store().read_log({"m1", "s1"});
+    REQUIRE(old_mid_entries.ok());
+    const std::string old_mid_id = json::string_at(old_mid_entries.value().back(), "id");
+
+    *now = t_base + 2'000;
+    write_project_file(a.root, "untouched.txt", v_untouched_latest);
+    REQUIRE(a.recorder->scan_outside().ok());
+    const std::string h_untouched_latest = slash::sha256_hex(v_untouched_latest);
+
+    const std::int64_t cutoff = t_base + 10'000;
+
+    *now = t_base + 11'000;
+    write_project_file(a.root, "recent.txt", v_recent_before);
+    REQUIRE(a.recorder->scan_outside().ok());
+    const std::string h_recent_before = slash::sha256_hex(v_recent_before);
+
+    *now = t_base + 12'000;
+    write_project_file(a.root, "recent.txt", v_recent_after);
+    REQUIRE(a.recorder->scan_outside().ok());
+    const std::string h_recent_after = slash::sha256_hex(v_recent_after);
+
+    const auto h_snap_world = a.recorder->store().put(v_snap_world);
+    REQUIRE(h_snap_world.ok());
+    const auto h_snap_frame = a.recorder->store().put(v_snap_frame);
+    REQUIRE(h_snap_frame.ok());
+    json::Object snap_manifest;
+    snap_manifest["id"] = "deadbeef";
+    snap_manifest["label"] = "keep-me";
+    snap_manifest["time"] = "2023-11-14T22:13:20.000Z";
+    snap_manifest["files"] = json::Object{{"untouched.txt", h_start}};
+    snap_manifest["world"] =
+        json::Object{{"scene", "a.scene.json"}, {"object", h_snap_world.value()}};
+    snap_manifest["frame"] = json::Object{{"object", h_snap_frame.value()}};
+    REQUIRE(
+        a.recorder->store().put_snapshot("deadbeef", json::Value(std::move(snap_manifest))).ok());
+
+    sync_stores(a.root, b.root);
+    REQUIRE(b.recorder->apply_shared().ok());
+    *now = t_base + 3'000;
+    write_project_file(a.root, "conflict.txt", v_conflict_mine);
+    REQUIRE(a.recorder->scan_outside().ok());
+    *now = t_base + 3'100;
+    write_project_file(b.root, "conflict.txt", v_conflict_theirs);
+    REQUIRE(b.recorder->scan_outside().ok());
+    sync_stores(b.root, a.root);
+    const auto conflict_applied = a.recorder->apply_shared();
+    REQUIRE(conflict_applied.ok());
+    REQUIRE(conflict_applied.value().new_conflicts.size() == 1);
+    const std::string h_conflict_base = slash::sha256_hex(v_conflict_base);
+    const std::string h_conflict_mine = slash::sha256_hex(v_conflict_mine);
+    const std::string h_conflict_theirs = slash::sha256_hex(v_conflict_theirs);
+
+    const auto h_dropped_world = a.recorder->store().put(v_dropped_world);
+    REQUIRE(h_dropped_world.ok());
+    json::Object dropped_line;
+    dropped_line["id"] = "dddd1111";
+    dropped_line["n"] = 99;
+    dropped_line["time"] = "2099-01-01T00:00:00.000Z";
+    dropped_line["dropped"] =
+        json::Object{{"scene", "lost.scene.json"},
+                     {"world", json::Object{{"$object", h_dropped_world.value()}}}};
+    REQUIRE(a.recorder->store().append({"m1", "s1"}, json::Value(std::move(dropped_line))).ok());
+
+    history::Settings off_settings = a.recorder->options().settings;
+    off_settings.mode = history::Settings::Mode::Off;
+    const auto off_err =
+        history::compact_store(a.root, a.recorder->store(), off_settings, cutoff, false);
+    CHECK_FALSE(off_err.ok());
+    CHECK(off_err.error().code == slash::ErrorCode::InvalidArgument);
+
+    write_open_session(a.root, "live-session", "claude-code", "levels/a.scene.json");
+    const auto busy_err = history::compact_store(a.root, a.recorder->store(),
+                                                 a.recorder->options().settings, cutoff, false);
+    remove_open_session(a.root, "live-session");
+    CHECK_FALSE(busy_err.ok());
+    CHECK(busy_err.error().code == slash::ErrorCode::Conflict);
+    CHECK(busy_err.error().message.find("live-session") != std::string::npos);
+
+    const history::Settings compact_settings = a.recorder->options().settings;
+    const history::Store compact_target = open_store(a.root + "/history");
+    a.session.reset();
+    a.recorder.reset();
+
+    const auto dry = history::compact_store(a.root, compact_target, compact_settings, cutoff, true);
+    REQUIRE_MESSAGE(dry.ok(), (dry.ok() ? std::string() : dry.error().message));
+    CHECK(dry.value().dry_run);
+    CHECK(dry.value().removed_objects >= 1);
+    CHECK(dry.value().freed_bytes > 0);
+    CHECK(compact_target.has(h_old_mid));
+
+    const auto compacted =
+        history::compact_store(a.root, compact_target, compact_settings, cutoff, false);
+    REQUIRE_MESSAGE(compacted.ok(), (compacted.ok() ? std::string() : compacted.error().message));
+    CHECK_FALSE(compacted.value().dry_run);
+    CHECK(compacted.value().removed_objects == dry.value().removed_objects);
+    CHECK(compacted.value().freed_bytes == dry.value().freed_bytes);
+    CHECK(compacted.value().kept_objects == dry.value().kept_objects);
+
+    CHECK_FALSE(compact_target.has(h_old_mid));
+    CHECK(compact_target.has(h_start));
+    CHECK(compact_target.has(h_untouched_latest));
+    CHECK(compact_target.has(h_recent_before));
+    CHECK(compact_target.has(h_recent_after));
+    CHECK(compact_target.has(h_snap_world.value()));
+    CHECK(compact_target.has(h_snap_frame.value()));
+    CHECK(compact_target.has(h_dropped_world.value()));
+    CHECK(compact_target.has(h_conflict_base));
+    CHECK(compact_target.has(h_conflict_mine));
+    CHECK(compact_target.has(h_conflict_theirs));
+
+    a.recorder = open_shared_recorder(a.root, [now] { return *now; }, {"m1", "s1"}, "desk-a");
+    command::SessionOptions show_opts;
+    show_opts.project_root = a.root;
+    show_opts.capture_logs = false;
+    show_opts.history = a.recorder.get();
+    a.session = std::make_unique<command::Session>(a.components, a.commands, show_opts);
+    auto shown =
+        a.call("history.show", json::write(json::Object{{"id", old_mid_id}}, json::Style::Compact));
+    REQUIRE_MESSAGE(shown.ok, shown.message);
+    CHECK(shown.value["entries"].as_array()[0]["files"]["untouched.txt"]["diff"] == "missing");
 }
