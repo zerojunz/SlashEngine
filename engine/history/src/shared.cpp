@@ -5,10 +5,12 @@
 
 #include "slash/core/sha256.hpp"
 #include "slash/history/index.hpp"
+#include "slash/history/log.hpp"
 #include "slash/history/merge.hpp"
 #include "slash/history/open_scenes.hpp"
 #include "slash/history/snapshot.hpp"
 #include "slash/platform/file.hpp"
+#include "slash/platform/process.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -827,12 +829,14 @@ bool is_json_file(std::string_view path) {
     return path.ends_with(".json");
 }
 
-std::vector<std::string> remove_covered_conflicts(SharedState& state, std::string_view path,
-                                                  const CausalView& view,
-                                                  const std::vector<std::string>& resolves) {
+std::vector<std::string> remove_resolved_conflicts(SharedState& state, std::string_view path,
+                                                   const std::vector<std::string>& resolves) {
     std::vector<std::string> resolved_pointers;
+    if (resolves.empty()) {
+        return resolved_pointers;
+    }
     std::erase_if(state.conflicts, [&](const SharedConflict& conflict) {
-        if (!resolves.empty() && std::ranges::find(resolves, conflict.id) != resolves.end()) {
+        if (std::ranges::find(resolves, conflict.id) != resolves.end()) {
             const std::string ptr = !conflict.at.empty() ? conflict.at : conflict.pointer;
             if (conflict.path == path && is_json_file(path) &&
                 (ptr.empty() || ptr.front() == '/')) {
@@ -840,14 +844,33 @@ std::vector<std::string> remove_covered_conflicts(SharedState& state, std::strin
             }
             return true;
         }
+        return false;
+    });
+    return resolved_pointers;
+}
+
+bool has_open_conflict_on_path(const SharedState& state, std::string_view path,
+                               const std::vector<std::string>& resolves) {
+    return std::ranges::any_of(state.conflicts, [&](const SharedConflict& conflict) {
         if (conflict.path != path) {
             return false;
         }
-        return !conflict.mine_writer.empty() && !conflict.theirs_writer.empty() &&
-               covers(view, conflict.mine_writer, conflict.mine_n) &&
-               covers(view, conflict.theirs_writer, conflict.theirs_n);
+        return resolves.empty() || std::ranges::find(resolves, conflict.id) == resolves.end();
     });
-    return resolved_pointers;
+}
+
+bool is_open_conflict_pointer(const SharedState& state, std::string_view path,
+                              std::string_view pointer, const std::vector<std::string>& resolves) {
+    return std::ranges::any_of(state.conflicts, [&](const SharedConflict& conflict) {
+        if (conflict.path != path) {
+            return false;
+        }
+        if (!resolves.empty() && std::ranges::find(resolves, conflict.id) != resolves.end()) {
+            return false;
+        }
+        const std::string ptr = !conflict.at.empty() ? conflict.at : conflict.pointer;
+        return ptr == pointer;
+    });
 }
 
 void add_conflict_unique(SharedState& state, ApplyReport& report, SharedConflict conflict) {
@@ -1171,7 +1194,8 @@ ResolutionDecision check_resolution(SharedState& state, ApplyReport& report, con
 }
 
 void resolve_causal_json_conflicts(std::string_view path, const CausalView& entry_view,
-                                   const SharedState& state, MergeResult& merged) {
+                                   const SharedState& state,
+                                   const std::vector<std::string>& resolves, MergeResult& merged) {
     if (!is_json_file(path) || merged.conflicts.empty()) {
         return;
     }
@@ -1183,7 +1207,8 @@ void resolve_causal_json_conflicts(std::string_view path, const CausalView& entr
     for (MergeConflict& mc : merged.conflicts) {
         const bool is_pointer = mc.at.empty() || mc.at.front() == '/';
         const LastSet* ptr_last = is_pointer ? last_set_for_pointer(state, path, mc.at) : nullptr;
-        if (!is_pointer || ptr_last == nullptr || !covers_all(entry_view, *ptr_last)) {
+        if (!is_pointer || ptr_last == nullptr || !covers_all(entry_view, *ptr_last) ||
+            is_open_conflict_pointer(state, path, mc.at, resolves)) {
             remaining.push_back(std::move(mc));
             continue;
         }
@@ -1325,10 +1350,24 @@ Result<ApplyReport> apply_shared(const std::string& project_root, const Store& s
         entry_meta[entry.id] = EntryMeta{.client = entry.client, .machine = entry.machine_name};
     }
 
+    const auto is_local_writer = [&](const std::string& key) {
+        if (!options.own_writer.empty() && key == options.own_writer) {
+            return true;
+        }
+        if (!options.local_machine.empty()) {
+            const std::size_t slash = key.find('/');
+            const std::string_view machine = slash == std::string::npos
+                                                 ? std::string_view(key)
+                                                 : std::string_view(key).substr(0, slash);
+            if (machine == options.local_machine) {
+                return true;
+            }
+        }
+        return false;
+    };
+
     const auto is_local_entry = [&](const CausalEntry& entry) {
-        const std::string key = entry.writer.key();
-        return (!options.own_writer.empty() && key == options.own_writer) ||
-               (!options.local_machine.empty() && entry.writer.machine == options.local_machine);
+        return is_local_writer(entry.writer.key());
     };
 
     const auto is_unapplied = [&](const CausalEntry& entry) {
@@ -1366,11 +1405,11 @@ Result<ApplyReport> apply_shared(const std::string& project_root, const Store& s
                 if (!resolves.empty()) {
                     state.resolved[resolves.front()] = last;
                 }
-                remove_covered_conflicts(state, path, entry.view, resolves);
+                remove_resolved_conflicts(state, path, resolves);
             }
         } else if (!resolves.empty()) {
             state.resolved[resolves.front()] = make_last_set(entry, std::nullopt);
-            remove_covered_conflicts(state, "", entry.view, resolves);
+            remove_resolved_conflicts(state, "", resolves);
         }
         state.applied[writer_key] = entry.n;
         state_dirty = true;
@@ -1390,7 +1429,60 @@ Result<ApplyReport> apply_shared(const std::string& project_root, const Store& s
         });
     };
 
-    for (const CausalEntry& entry : ordered.value()) {
+    std::optional<std::map<std::string, std::vector<std::size_t>>> touching_by_path;
+    const auto ensure_touching = [&]() -> const std::map<std::string, std::vector<std::size_t>>& {
+        if (!touching_by_path.has_value()) {
+            touching_by_path.emplace();
+            for (std::size_t i = 0; i < ordered.value().size(); ++i) {
+                const json::Value* entry_files = ordered.value()[i].body.find("files");
+                if (entry_files == nullptr || !entry_files->is_object()) {
+                    continue;
+                }
+                for (const auto& [touched_path, touched_pair] : entry_files->as_object()) {
+                    (void)touched_pair;
+                    (*touching_by_path)[touched_path].push_back(i);
+                }
+            }
+        }
+        return *touching_by_path;
+    };
+    const auto overridden_later = [&](std::size_t idx, const std::string& p,
+                                      const std::string& w_key, std::int64_t n) {
+        const auto& map = ensure_touching();
+        const auto it = map.find(p);
+        if (it == map.end()) {
+            return false;
+        }
+        for (const std::size_t later_idx : it->second) {
+            if (later_idx <= idx) {
+                continue;
+            }
+            const CausalEntry& later = ordered.value()[later_idx];
+            if (is_blocked(later) || !covers(later.view, w_key, n)) {
+                continue;
+            }
+            const json::Value* later_files = later.body.find("files");
+            if (later_files == nullptr || !later_files->is_object()) {
+                continue;
+            }
+            const json::Value* later_pair = later_files->find(p);
+            if (later_pair == nullptr) {
+                continue;
+            }
+            std::optional<std::string> later_before;
+            std::optional<std::string> later_after;
+            if (!parse_file_pair(*later_pair, later_before, later_after)) {
+                continue;
+            }
+            if (!later_after.has_value() || store.has(*later_after)) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    for (std::size_t idx = 0; idx < ordered.value().size(); ++idx) {
+        const CausalEntry& entry = ordered.value()[idx];
         if (is_local_entry(entry) || !is_unapplied(entry)) {
             continue;
         }
@@ -1399,11 +1491,43 @@ Result<ApplyReport> apply_shared(const std::string& project_root, const Store& s
             block_writer(blocked_watermarks, writer_key, entry.n);
             continue;
         }
+        bool missing_dep = false;
+        for (const auto& [dep_writer, dep_n] : entry.view) {
+            if (dep_writer == writer_key || dep_n <= 0 || is_local_writer(dep_writer)) {
+                continue;
+            }
+            const auto applied_it = state.applied.find(dep_writer);
+            const std::int64_t applied_n =
+                applied_it == state.applied.end() ? 0 : applied_it->second;
+            if (dep_n > applied_n) {
+                std::string key = "dep:";
+                key += writer_key;
+                key += ':';
+                key += dep_writer;
+                key += ':';
+                key += std::to_string(dep_n);
+                std::string message = "waiting for entry ";
+                message += std::to_string(dep_n);
+                message += " from ";
+                message += dep_writer;
+                message += " before applying ";
+                message += writer_key;
+                message += '#';
+                message += std::to_string(entry.n);
+                warn_once(report, warned_missing, std::move(key), std::move(message));
+                block_writer(blocked_watermarks, writer_key, entry.n);
+                missing_dep = true;
+                break;
+            }
+        }
+        if (missing_dep) {
+            continue;
+        }
         const std::vector<std::string> resolves = parse_resolves(entry.body);
         const json::Value* files = entry.body.find("files");
         if (files == nullptr || !files->is_object() || files->as_object().empty()) {
             if (!resolves.empty()) {
-                remove_covered_conflicts(state, "", entry.view, resolves);
+                remove_resolved_conflicts(state, "", resolves);
             }
             state.applied[writer_key] = entry.n;
             ++report.applied_entries;
@@ -1465,7 +1589,7 @@ Result<ApplyReport> apply_shared(const std::string& project_root, const Store& s
             if (already_matches) {
                 update_index_for_matching_disk(root, path, after_hash, index, index_dirty);
                 const std::vector<std::string> resolved_ptrs =
-                    remove_covered_conflicts(state, path, entry.view, resolves);
+                    remove_resolved_conflicts(state, path, resolves);
                 if (!resolves.empty()) {
                     state.resolved[resolves.front()] = incoming_last;
                 }
@@ -1488,8 +1612,21 @@ Result<ApplyReport> apply_shared(const std::string& project_root, const Store& s
                 continue;
             }
 
-            if (prev_last == nullptr || covers_all(entry.view, *prev_last) ||
-                res_decision.override_loser) {
+            const bool has_other_conflict =
+                prev_last != nullptr && has_open_conflict_on_path(state, path, resolves);
+            if ((prev_last == nullptr || covers_all(entry.view, *prev_last) ||
+                 res_decision.override_loser) &&
+                !has_other_conflict) {
+                if (after_hash.has_value() && !store.has(*after_hash) &&
+                    overridden_later(idx, path, writer_key, entry.n)) {
+                    if (!resolves.empty()) {
+                        (void)remove_resolved_conflicts(state, path, resolves);
+                        state.resolved[resolves.front()] = incoming_last;
+                    }
+                    state.last_set[path] = incoming_last;
+                    entry_mutated_state = true;
+                    continue;
+                }
                 std::optional<std::string> after_bytes;
                 if (!fetch_object_or_defer(store, after_hash, path, writer_key, after_bytes, report,
                                            warned_missing)) {
@@ -1502,7 +1639,7 @@ Result<ApplyReport> apply_shared(const std::string& project_root, const Store& s
                     return applied.error();
                 }
                 const std::vector<std::string> resolved_ptrs =
-                    remove_covered_conflicts(state, path, entry.view, resolves);
+                    remove_resolved_conflicts(state, path, resolves);
                 if (!resolves.empty()) {
                     state.resolved[resolves.front()] = incoming_last;
                 }
@@ -1522,7 +1659,7 @@ Result<ApplyReport> apply_shared(const std::string& project_root, const Store& s
 
             if (covers(prev_it->second.view, writer_key, entry.n)) {
                 if (!resolves.empty()) {
-                    remove_covered_conflicts(state, path, entry.view, resolves);
+                    remove_resolved_conflicts(state, path, resolves);
                     entry_mutated_state = true;
                 }
                 continue;
@@ -1542,7 +1679,7 @@ Result<ApplyReport> apply_shared(const std::string& project_root, const Store& s
             }
 
             MergeResult merged = merge_files(path, before_bytes, mine_bytes, after_bytes);
-            resolve_causal_json_conflicts(path, entry.view, state, merged);
+            resolve_causal_json_conflicts(path, entry.view, state, resolves, merged);
             const bool disk_differs = merged.bytes != mine_bytes;
             std::optional<std::string> merged_hash;
             if (merged.bytes.has_value()) {
@@ -1578,7 +1715,7 @@ Result<ApplyReport> apply_shared(const std::string& project_root, const Store& s
             }
 
             const std::vector<std::string> resolved_ptrs =
-                remove_covered_conflicts(state, path, entry.view, resolves);
+                remove_resolved_conflicts(state, path, resolves);
             if (!resolves.empty()) {
                 state.resolved[resolves.front()] = incoming_last;
             }
@@ -1936,8 +2073,52 @@ Result<ResolvePlan> plan_resolution(const std::string& project_root, const Store
     push_unique(plan.resolves_ids, conflict.mine_entry);
     push_unique(plan.resolves_ids, conflict.theirs_entry);
 
-    merge_views(plan.seen_override, conflict.mine_view);
-    merge_views(plan.seen_override, conflict.theirs_view);
+    std::map<std::string, std::int64_t> applied;
+    if (const std::string state_file = shared_state_path(root); platform::exists(state_file)) {
+        auto state = load_shared_state(state_file);
+        if (state) {
+            applied = std::move(state.value().applied);
+        }
+    }
+    const auto local_machine = [&]() -> std::string {
+        const std::string state_dir = detail::join_path(root, ".slash/history-state");
+        if (platform::exists(detail::join_path(state_dir, "machine.json"))) {
+            if (auto info = machine_info(state_dir); info && !info.value().id.empty()) {
+                return info.value().id;
+            }
+        }
+        const std::string home = platform::slash_home();
+        if (!home.empty() && platform::exists(detail::join_path(home, "machine.json"))) {
+            if (auto info = machine_info(home); info && !info.value().id.empty()) {
+                return info.value().id;
+            }
+        }
+        return {};
+    }();
+    const auto allow_seen = [&](const std::string& writer_key, std::int64_t n) {
+        if (n <= 0) {
+            return false;
+        }
+        if (!local_machine.empty()) {
+            const std::size_t slash = writer_key.find('/');
+            const std::string_view machine = slash == std::string::npos
+                                                 ? std::string_view(writer_key)
+                                                 : std::string_view(writer_key).substr(0, slash);
+            if (machine == local_machine) {
+                return true;
+            }
+        }
+        const auto found = applied.find(writer_key);
+        return found != applied.end() && n <= found->second;
+    };
+    for (const CausalView* view : {&conflict.mine_view, &conflict.theirs_view}) {
+        for (const auto& [writer_key, seq] : *view) {
+            if (allow_seen(writer_key, seq)) {
+                auto& slot = plan.seen_override[writer_key];
+                slot = std::max(slot, seq);
+            }
+        }
+    }
     if (!conflict.mine_writer.empty() && conflict.mine_n > 0) {
         auto& slot = plan.seen_override[conflict.mine_writer];
         slot = std::max(slot, conflict.mine_n);
@@ -2441,7 +2622,7 @@ Result<FileRebuildResult> resolve_file_from_history(const std::string& project_r
             (files != nullptr && files->is_object()) ? files->find(path_str) : nullptr;
         if (pair == nullptr) {
             if (!resolves.empty()) {
-                (void)remove_covered_conflicts(replay, path_str, entry.view, resolves);
+                (void)remove_resolved_conflicts(replay, path_str, resolves);
                 replay.resolved[resolves.front()] = make_last_set(entry, std::nullopt);
             }
             continue;
@@ -2473,7 +2654,7 @@ Result<FileRebuildResult> resolve_file_from_history(const std::string& project_r
             (after_hash.has_value() && current_bytes.has_value() && current_hash == after_hash);
         if (already_matches) {
             const std::vector<std::string> resolved_ptrs =
-                remove_covered_conflicts(replay, path_str, entry.view, resolves);
+                remove_resolved_conflicts(replay, path_str, resolves);
             if (!resolves.empty()) {
                 replay.resolved[resolves.front()] = incoming_last;
             }
@@ -2494,14 +2675,17 @@ Result<FileRebuildResult> resolve_file_from_history(const std::string& project_r
             continue;
         }
 
-        if (prev_last == nullptr || covers_all(entry.view, *prev_last) ||
-            res_decision.override_loser) {
+        const bool has_other_conflict =
+            prev_last != nullptr && has_open_conflict_on_path(replay, path_str, resolves);
+        if ((prev_last == nullptr || covers_all(entry.view, *prev_last) ||
+             res_decision.override_loser) &&
+            !has_other_conflict) {
             if (after_hash.has_value() && !store.has(*after_hash) &&
                 overridden_later(idx, writer_key, entry.n)) {
                 current_bytes.reset();
                 current_hash = after_hash;
-                (void)remove_covered_conflicts(replay, path_str, entry.view, resolves);
                 if (!resolves.empty()) {
+                    (void)remove_resolved_conflicts(replay, path_str, resolves);
                     replay.resolved[resolves.front()] = incoming_last;
                 }
                 replay.last_set[path_str] = incoming_last;
@@ -2514,7 +2698,7 @@ Result<FileRebuildResult> resolve_file_from_history(const std::string& project_r
             current_bytes = std::move(after_bytes).value();
             current_hash = after_hash;
             const std::vector<std::string> resolved_ptrs =
-                remove_covered_conflicts(replay, path_str, entry.view, resolves);
+                remove_resolved_conflicts(replay, path_str, resolves);
             if (!resolves.empty()) {
                 replay.resolved[resolves.front()] = incoming_last;
             }
@@ -2532,7 +2716,7 @@ Result<FileRebuildResult> resolve_file_from_history(const std::string& project_r
 
         if (covers(prev_it->second.view, writer_key, entry.n)) {
             if (!resolves.empty()) {
-                (void)remove_covered_conflicts(replay, path_str, entry.view, resolves);
+                (void)remove_resolved_conflicts(replay, path_str, resolves);
             }
             continue;
         }
@@ -2548,7 +2732,7 @@ Result<FileRebuildResult> resolve_file_from_history(const std::string& project_r
 
         MergeResult merged =
             merge_files(path_str, before_bytes.value(), current_bytes, after_bytes.value());
-        resolve_causal_json_conflicts(path_str, entry.view, replay, merged);
+        resolve_causal_json_conflicts(path_str, entry.view, replay, resolves, merged);
         const bool disk_differs = merged.bytes != current_bytes;
         std::optional<std::string> merged_hash;
         if (merged.bytes.has_value()) {
@@ -2580,7 +2764,7 @@ Result<FileRebuildResult> resolve_file_from_history(const std::string& project_r
             current_hash = merged_hash;
         }
         const std::vector<std::string> resolved_ptrs =
-            remove_covered_conflicts(replay, path_str, entry.view, resolves);
+            remove_resolved_conflicts(replay, path_str, resolves);
         if (!resolves.empty()) {
             replay.resolved[resolves.front()] = incoming_last;
         }
@@ -2632,18 +2816,11 @@ Result<FileRebuildResult> resolve_file_from_history(const std::string& project_r
     if (platform::exists(state_path)) {
         auto disk_state = load_shared_state(state_path);
         if (disk_state) {
-            const auto file_last_it = replay.last_set.find(path_str);
             for (const SharedConflict& conflict : disk_state.value().conflicts) {
                 if (conflict.path != path_str) {
                     continue;
                 }
                 if (replay.resolved.contains(conflict.id)) {
-                    continue;
-                }
-                if (file_last_it != replay.last_set.end() && !conflict.mine_writer.empty() &&
-                    !conflict.theirs_writer.empty() &&
-                    covers(file_last_it->second.view, conflict.mine_writer, conflict.mine_n) &&
-                    covers(file_last_it->second.view, conflict.theirs_writer, conflict.theirs_n)) {
                     continue;
                 }
                 add_replay_conflict_unique(replay.conflicts, conflict);

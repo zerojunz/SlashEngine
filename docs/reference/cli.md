@@ -792,6 +792,9 @@ $ slash-cli history restore start
   (`start`, checkpoints, user snapshots, including world and frame objects), all objects referenced
   by entries at or after `<date>` (including dropped worlds), all open conflict objects, and the
   latest live version of every tracked file. Logs and snapshot manifests are never deleted.
+  - On a shared store, have teammates sync before running `compact` so older intermediate objects
+    are only dropped once everyone has caught up (overridden missing objects are skipped when a
+    later live entry covers them).
   - `--dry-run` reports `removed_objects`, `freed_bytes` and `kept_objects` without deleting.
   - It refuses with `-32005` while any live session is running in the project.
 

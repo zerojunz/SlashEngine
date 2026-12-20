@@ -577,7 +577,9 @@ For shared projects, `slash-cli history resolve <file>` rebuilds a file cleanly 
 history store (ignoring git conflict markers in the working copy), and
 `slash-cli history compact --before <date>` trims old unreferenced intermediate objects while
 keeping snapshots, entries at or after `<date>`, open conflicts and each tracked file's latest
-version.
+version. On a shared store, have teammates sync before running `compact` so older intermediate
+objects are only removed once everyone has caught up (offline teammates still skip missing
+intermediate objects when a later live entry covers them).
 
 ## Example
 

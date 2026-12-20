@@ -315,8 +315,8 @@ std::int64_t Recorder::now() const {
 }
 
 Result<json::Value> Recorder::take_seen(bool applied_only) {
-    const bool shared_mode = options_.settings.mode == Settings::Mode::Shared;
-    if (applied_only && shared_mode) {
+    (void)applied_only;
+    if (options_.settings.mode == Settings::Mode::Shared) {
         refresh_shared_state_cache();
         auto writers = store_.writers();
         if (!writers) {

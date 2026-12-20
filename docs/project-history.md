@@ -412,8 +412,8 @@ As built in phase 4 ([editor reference](reference/editor.md#history)):
 - **Snapshots are a second list.** Toggles switch the tab between the changes and the
   snapshots, rather than showing a strip under the feed. Each list has the column's full
   height.
-- Teammates' machine names and shared mode's conflicts (Mine, Theirs, a typed value) wait for
-  phase 5.
+- Teammates' machine names and shared mode's conflicts (Mine, Theirs, a typed value) (done in
+  phase 5).
 
 As built in phase 5 ([history reference](reference/history.md#shared-history)):
 
