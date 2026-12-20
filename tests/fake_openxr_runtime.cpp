@@ -1208,10 +1208,18 @@ XrResult XRAPI_CALL acquire_swapchain_image(XrSwapchain made,
         return XR_ERROR_HANDLE_INVALID;
     }
     SwapchainObject& swapchain = found->second;
+    std::size_t count = swapchain.textures.size();
+    if (count == 0) {
+        count = swapchain.metal_textures.size();
+    }
+    if (count == 0) {
+        count = swapchain.images.size();
+    }
+    if (count == 0) {
+        return XR_ERROR_RUNTIME_FAILURE;
+    }
     *index = swapchain.next;
     swapchain.acquired.push_back(swapchain.next);
-    const std::size_t count =
-        swapchain.textures.empty() ? swapchain.images.size() : swapchain.textures.size();
     swapchain.next = (swapchain.next + 1) % static_cast<std::uint32_t>(count);
     return XR_SUCCESS;
 }

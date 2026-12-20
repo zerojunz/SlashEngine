@@ -38,7 +38,9 @@ std::string_view text(const char* chars) {
 std::int64_t put(std::string_view value, char* buffer, std::size_t capacity) {
     if (buffer != nullptr && capacity > 0) {
         const std::size_t count = std::min(value.size(), capacity - 1);
-        std::memcpy(buffer, value.data(), count);
+        if (count > 0) {
+            std::memcpy(buffer, value.data(), count);
+        }
         buffer[count] = '\0';
     }
     return static_cast<std::int64_t>(value.size());
@@ -170,7 +172,7 @@ SlashComponent register_component(SlashPlugin* plugin, const SlashComponentInfo*
     layout.name = info->name;
     layout.size = info->size;
     layout.defaults.assign(info->size, std::byte{0});
-    if (info->defaults != nullptr) {
+    if (info->defaults != nullptr && info->size > 0) {
         std::memcpy(layout.defaults.data(), info->defaults, info->size);
     }
     for (std::uint32_t i = 0; i < info->field_count; ++i) {

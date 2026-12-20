@@ -26,7 +26,7 @@ cmake --build --preset dev       # build the engine, slash-cli, slash-mcp and th
 ctest --preset dev               # run the tests
 ```
 
-The tools land in `build/dev/tools/`. The rest of this guide uses two shell variables for them:
+The tools land in `build/dev/tools/`. The `asan-ubsan` and `tsan` presets enable AddressSanitizer/UBSan or ThreadSanitizer (`cmake --preset asan-ubsan`, `cmake --preset tsan`). The rest of this guide uses two shell variables for them:
 
 ```bash
 cli=./build/dev/tools/slash-cli/slash-cli

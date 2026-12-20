@@ -1,4 +1,6 @@
 
+set(_slash_ubsan_ignorelist "${CMAKE_CURRENT_LIST_DIR}/ubsan_ignorelist.txt")
+
 function(slash_target_warnings target)
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8 /bigobj)
@@ -17,6 +19,14 @@ function(slash_target_warnings target)
         endif()
         if(SLASH_PRECISION STREQUAL "double")
             target_compile_options(${target} PRIVATE -Wno-float-conversion)
+        endif()
+        if(SLASH_SANITIZER STREQUAL "asan-ubsan")
+            target_compile_options(${target} PRIVATE
+                -fsanitize=undefined -fno-sanitize-recover=all -fno-sanitize=vptr)
+            if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+                target_compile_options(${target} PRIVATE
+                    "-fsanitize-ignorelist=${_slash_ubsan_ignorelist}")
+            endif()
         endif()
     endif()
 endfunction()

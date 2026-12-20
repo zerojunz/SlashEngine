@@ -111,13 +111,13 @@ std::string text() {
 
 void put_le(std::string& out, std::uint64_t value, int size) {
     for (int i = 0; i < size; ++i) {
-        out += static_cast<char>((value >> (8 * i)) & 0xFFU);
+        out += static_cast<char>(i < 8 ? ((value >> (8 * i)) & 0xFFU) : 0U);
     }
 }
 
 void put_be(std::string& out, std::uint64_t value, int size) {
     for (int i = size; i-- > 0;) {
-        out += static_cast<char>((value >> (8 * i)) & 0xFFU);
+        out += static_cast<char>(i < 8 ? ((value >> (8 * i)) & 0xFFU) : 0U);
     }
 }
 

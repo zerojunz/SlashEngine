@@ -11,6 +11,7 @@
 #include "slash/autopilot/agent.hpp"
 #include "slash/autopilot/bridge.hpp"
 #include "slash/bench/bench.hpp"
+#include "slash/bench/runtime.hpp"
 #include "slash/canvas/canvas.hpp"
 #include "slash/canvas/gpu_particles.hpp"
 #include "slash/canvas/material.hpp"
@@ -106,6 +107,7 @@
 #include <array>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
@@ -221,6 +223,7 @@ Usage:
   slash-cli bench                    Play the benchmark's standard agent tasks through MCP
                                      and print the calls and estimated tokens each costs;
                                      exits 1 if a task fails or costs more than the baseline
+                                     (`slash-cli bench runtime` runs the runtime scenes)
       --tasks <dir>                  Folder of tasks (default "bench/tasks")
       --task <name>                  Run only this task (repeatable)
       --work <dir>                   Where tasks' projects are copied (default "build/bench")
@@ -2197,7 +2200,135 @@ int run_bench_live(const slash::bench::Options& options, const std::string& prov
     return report.value().find("failed")->size() == 0 ? kExitOk : kExitFailure;
 }
 
+constexpr std::string_view kBenchRuntimeUsage =
+    R"(Usage: slash-cli bench runtime [options]
+
+Run the procedural runtime performance benchmark scenes and print JSON metrics.
+
+Options:
+  --list                   List available runtime benchmark scenes as JSON
+  --scene <name>           Run only this scene (repeatable)
+  --driver <name>          software (default), null, auto, vulkan, metal, d3d12,
+                           opengl or opengl_es
+  --width <px>             Render target width (default 1280)
+  --height <px>            Render target height (default 720)
+  --warmup <n>             Warmup frames before timing (default 2)
+  --frames <n>             Timed frames per scene (default 10)
+  --scale <float>          Scene size multiplier in (0, 1] (default 1.0)
+  --out <file>             Write the JSON report to this file
+  --baseline <file>        Compare against this baseline report; exit 1 on regression
+  --tolerance <fraction>   Regression fraction allowed above baseline (default 0.05)
+  --help, -h               Show this help text
+)";
+
+int cmd_bench_runtime(const std::vector<std::string>& args) {
+    bool list = false;
+    slash::bench::RuntimeOptions options;
+    std::string out_path;
+    std::string baseline_path;
+    double tolerance = 0.05;
+    constexpr std::uint64_t kMaxU32 = std::numeric_limits<std::uint32_t>::max();
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const std::string& arg = args[i];
+        const bool has_value = i + 1 < args.size();
+        if (arg == "--help" || arg == "-h") {
+            std::fwrite(kBenchRuntimeUsage.data(), 1, kBenchRuntimeUsage.size(), stdout);
+            return kExitOk;
+        }
+        if (arg == "--list") {
+            list = true;
+        } else if (arg == "--scene" && has_value) {
+            options.scenes.push_back(args[++i]);
+        } else if (arg == "--driver" && has_value) {
+            options.driver = args[++i];
+        } else if (arg == "--width" && has_value) {
+            std::uint64_t value = 0;
+            if (!parse_u64(args[++i], value) || value == 0 || value > kMaxU32) {
+                return usage_error("--width takes a positive integer");
+            }
+            options.width = static_cast<std::uint32_t>(value);
+        } else if (arg == "--height" && has_value) {
+            std::uint64_t value = 0;
+            if (!parse_u64(args[++i], value) || value == 0 || value > kMaxU32) {
+                return usage_error("--height takes a positive integer");
+            }
+            options.height = static_cast<std::uint32_t>(value);
+        } else if (arg == "--warmup" && has_value) {
+            std::uint64_t value = 0;
+            if (!parse_u64(args[++i], value) || value > kMaxU32) {
+                return usage_error("--warmup takes a non-negative integer");
+            }
+            options.warmup_frames = static_cast<std::uint32_t>(value);
+        } else if (arg == "--frames" && has_value) {
+            std::uint64_t value = 0;
+            if (!parse_u64(args[++i], value) || value == 0 || value > kMaxU32) {
+                return usage_error("--frames takes a positive integer");
+            }
+            options.frames = static_cast<std::uint32_t>(value);
+        } else if (arg == "--scale" && has_value) {
+            if (!parse_double(args[++i], options.scale) || !std::isfinite(options.scale) ||
+                options.scale <= 0.0 || options.scale > 1.0) {
+                return usage_error("--scale takes a number in (0, 1]");
+            }
+        } else if (arg == "--out" && has_value) {
+            out_path = args[++i];
+        } else if (arg == "--baseline" && has_value) {
+            baseline_path = args[++i];
+        } else if (arg == "--tolerance" && has_value) {
+            if (!parse_double(args[++i], tolerance) || !std::isfinite(tolerance) ||
+                tolerance < 0.0) {
+                return usage_error("--tolerance takes a non-negative fraction, such as 0.05");
+            }
+        } else {
+            return usage_error("unexpected argument for bench runtime: " + arg);
+        }
+    }
+    if (list) {
+        json::Array scenes;
+        for (const slash::bench::RuntimeSceneInfo& info : slash::bench::runtime_scenes()) {
+            json::Value item;
+            item["name"] = std::string(info.name);
+            item["description"] = std::string(info.description);
+            scenes.push_back(std::move(item));
+        }
+        json::Value out;
+        out["scenes"] = std::move(scenes);
+        print(out);
+        return kExitOk;
+    }
+    auto report = slash::bench::run_runtime(options);
+    if (!report) {
+        return failure("could not run the runtime benchmark", report.error());
+    }
+    json::Value result = std::move(report.value());
+    bool regressed = false;
+    if (!baseline_path.empty()) {
+        auto text = slash::platform::read_file(baseline_path);
+        if (!text) {
+            return failure("could not read the baseline", text.error());
+        }
+        auto baseline = json::parse(text.value());
+        if (!baseline) {
+            return failure("could not read the baseline", baseline.error());
+        }
+        json::Array found = slash::bench::runtime_regressions(result, baseline.value(), tolerance);
+        regressed = !found.empty();
+        result["regressions"] = std::move(found);
+    }
+    if (!out_path.empty()) {
+        if (auto written = slash::platform::write_file(out_path, json::write(result) + "\n");
+            !written) {
+            return failure("could not write the runtime benchmark report", written.error());
+        }
+    }
+    print(result);
+    return regressed ? kExitFailure : kExitOk;
+}
+
 int cmd_bench(const std::vector<std::string>& args) {
+    if (!args.empty() && args[0] == "runtime") {
+        return cmd_bench_runtime(std::vector<std::string>(args.begin() + 1, args.end()));
+    }
     std::string folder = "bench/tasks";
     std::string work = "build/bench";
     std::string baseline_path;
