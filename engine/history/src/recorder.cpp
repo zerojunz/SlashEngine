@@ -449,17 +449,19 @@ Result<void> Recorder::inline_world(json::Value& root) {
 
 Result<std::string> Recorder::record_entry(const EntryInput& input,
                                            std::map<std::string, std::string>* after_hashes,
-                                           bool applied_seen_only) {
+                                           bool applied_seen_only, bool* rolled_over) {
     const std::int64_t now_ms = now();
     const bool held = held_client_.has_value() && input.client == *held_client_;
     std::int64_t change_no = 0;
+    bool starts_new = false;
     if (held) {
         change_no = held_change_.has_value() ? *held_change_ : last_change_ + 1;
     } else {
-        const bool starts_new = !open_change_.has_value() || input.client != open_client_ ||
-                                (now_ms - last_entry_ms_ > kChangeIdleMs);
+        starts_new = !open_change_.has_value() || input.client != open_client_ ||
+                     (now_ms - last_entry_ms_ > kChangeIdleMs);
         change_no = starts_new ? last_change_ + 1 : *open_change_;
     }
+    const bool did_roll_over = !held && open_change_.has_value() && starts_new;
     const std::int64_t n = next_n_ + 1;
 
     json::Object body;
@@ -598,6 +600,9 @@ Result<std::string> Recorder::record_entry(const EntryInput& input,
     }
     recorded.view[self_key] = n;
     last_recorded_ = std::move(recorded);
+    if (rolled_over != nullptr) {
+        *rolled_over = did_roll_over;
+    }
     return digest;
 }
 
@@ -610,17 +615,28 @@ Result<std::string> Recorder::record(const EntryInput& input) {
     if (!any_file && !input.files.empty() && input.world.empty()) {
         return std::string{};
     }
+    bool rolled_over = false;
     if (!any_file) {
-        return record_entry(input, nullptr);
+        auto recorded = record_entry(input, nullptr, false, &rolled_over);
+        if (recorded && rolled_over) {
+            push_remote_background();
+        }
+        return recorded;
     }
-    auto lock = platform::lock_file(join_path(state_dir(), "index.lock"));
-    if (!lock) {
-        return lock.error();
+    Result<std::string> recorded = std::string{};
+    {
+        auto lock = platform::lock_file(join_path(state_dir(), "index.lock"));
+        if (!lock) {
+            return lock.error();
+        }
+        std::map<std::string, std::string> after_hashes;
+        recorded = record_entry(input, &after_hashes, false, &rolled_over);
+        if (recorded) {
+            update_index(input.files, after_hashes);
+        }
     }
-    std::map<std::string, std::string> after_hashes;
-    auto recorded = record_entry(input, &after_hashes);
-    if (recorded) {
-        update_index(input.files, after_hashes);
+    if (recorded && rolled_over) {
+        push_remote_background();
     }
     return recorded;
 }
@@ -689,22 +705,31 @@ Result<std::vector<std::string>> Recorder::scan_outside() {
     if (paused_) {
         return std::vector<std::string>{};
     }
-    auto tried = platform::try_lock_file(join_path(state_dir(), "index.lock"));
-    if (!tried) {
-        return tried.error();
+    bool rolled_over = false;
+    Result<std::vector<std::string>> result = std::vector<std::string>{};
+    {
+        auto tried = platform::try_lock_file(join_path(state_dir(), "index.lock"));
+        if (!tried) {
+            return tried.error();
+        }
+        if (!tried.value().has_value()) {
+            return std::vector<std::string>{};
+        }
+        auto loaded = load_index();
+        if (!loaded) {
+            return loaded.error();
+        }
+        FileIndex index = std::move(loaded).value();
+        result = scan_locked(index, nullptr, &rolled_over);
     }
-    if (!tried.value().has_value()) {
-        return std::vector<std::string>{};
+    if (result && rolled_over) {
+        push_remote_background();
     }
-    auto loaded = load_index();
-    if (!loaded) {
-        return loaded.error();
-    }
-    FileIndex index = std::move(loaded).value();
-    return scan_locked(index, nullptr);
+    return result;
 }
 
-Result<std::vector<std::string>> Recorder::scan_locked(FileIndex& index, std::size_t* new_objects) {
+Result<std::vector<std::string>> Recorder::scan_locked(FileIndex& index, std::size_t* new_objects,
+                                                       bool* rolled_over) {
     auto listed = tracked_files();
     if (!listed) {
         return listed.error();
@@ -780,7 +805,7 @@ Result<std::vector<std::string>> Recorder::scan_locked(FileIndex& index, std::si
             }
             *new_objects += fresh.size();
         }
-        auto recorded = record_entry(input, nullptr, true);
+        auto recorded = record_entry(input, nullptr, true, rolled_over);
         if (!recorded) {
             return recorded.error();
         }
@@ -806,9 +831,13 @@ Result<std::vector<std::string>> Recorder::maybe_scan() {
 }
 
 void Recorder::close_change() noexcept {
+    const bool had_open = open_change_.has_value();
     open_change_.reset();
     open_client_.clear();
     last_entry_ms_ = 0;
+    if (had_open && has_remote() && !paused_) {
+        push_remote_background();
+    }
 }
 
 namespace {
@@ -901,6 +930,9 @@ Result<ApplyReport> Recorder::maybe_apply_shared(bool blocking_lock, bool force)
         time - *last_shared_sync_ms_ < kScanIntervalMs) {
         return ApplyReport{};
     }
+    if (has_remote()) {
+        pull_remote_background();
+    }
     auto change_log = read_change_log(store_);
     if (!change_log) {
         return change_log.error();
@@ -911,6 +943,84 @@ Result<ApplyReport> Recorder::maybe_apply_shared(bool blocking_lock, bool force)
         return ApplyReport{};
     }
     return apply_shared(blocking_lock);
+}
+
+bool Recorder::has_remote() const noexcept {
+    return options_.settings.mode == Settings::Mode::Shared && !options_.settings.server.empty();
+}
+
+RemoteStatus Recorder::remote_status() const {
+    return RemoteStatus{
+        .remote = options_.settings.server,
+        .error = last_remote_error_,
+        .last_sync = last_sync_time_,
+    };
+}
+
+Result<SyncReport> Recorder::sync_remote(bool push, bool pull, bool allow_network,
+                                         int timeout_seconds) {
+    if (!has_remote()) {
+        return make_error(ErrorCode::InvalidArgument, "no remote history server is configured");
+    }
+    RemoteOptions opts = options_.remote_options;
+    opts.project_root = options_.project_root;
+    opts.local_store_dir = store_.dir();
+    opts.allow_network = allow_network;
+    opts.timeout_seconds = timeout_seconds > 0 ? timeout_seconds : 30;
+    auto remote = open_remote(options_.settings, opts);
+    if (!remote) {
+        last_remote_error_ = remote.error().message;
+        return remote.error();
+    }
+    if (remote.value() == nullptr) {
+        return make_error(ErrorCode::InvalidArgument, "no remote history server is configured");
+    }
+    const SyncOptions sync_opts{
+        .push = push,
+        .pull = pull,
+        .own_writer = options_.writer,
+    };
+    auto report = sync_with_remote(store_, *remote.value(), sync_opts);
+    if (!report) {
+        last_remote_error_ = report.error().message;
+        return report.error();
+    }
+    last_remote_error_.clear();
+    last_sync_time_ = slash::format_utc_time(now());
+    if (report.value().pulled_lines > 0) {
+        invalidate_seen_cache();
+    }
+    return report;
+}
+
+void Recorder::push_remote_background() noexcept {
+    if (!has_remote() || paused_ || !options_.remote_options.allow_network) {
+        return;
+    }
+    const int bg_timeout = options_.remote_options.timeout_seconds > 0
+                               ? std::min(options_.remote_options.timeout_seconds, 10)
+                               : 5;
+    const std::string previous_error = last_remote_error_;
+    auto res = sync_remote(true, false, true, bg_timeout);
+    if (!res && res.error().message != previous_error) {
+        log::warn("the project history could not push to the remote server",
+                  {{"remote", options_.settings.server}, {"detail", res.error().message}});
+    }
+}
+
+void Recorder::pull_remote_background() noexcept {
+    if (!has_remote() || paused_) {
+        return;
+    }
+    const int bg_timeout = options_.remote_options.timeout_seconds > 0
+                               ? std::min(options_.remote_options.timeout_seconds, 10)
+                               : 5;
+    const std::string previous_error = last_remote_error_;
+    auto res = sync_remote(false, true, options_.remote_options.allow_network, bg_timeout);
+    if (!res && res.error().message != previous_error) {
+        log::warn("the project history could not pull from the remote server",
+                  {{"remote", options_.settings.server}, {"detail", res.error().message}});
+    }
 }
 
 void Recorder::refresh_shared_state_cache() const {

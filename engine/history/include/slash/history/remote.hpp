@@ -22,8 +22,23 @@ inline constexpr std::size_t kMaxLinesPerRequest = 500;
 inline constexpr std::size_t kDefaultLinesPerRequest = 200;
 inline constexpr std::size_t kMaxObjectsPerRequest = 512;
 inline constexpr std::size_t kMaxObjectBytes = std::size_t{64} * 1024 * 1024;
+inline constexpr std::size_t kMaxRawObjectBatchBytes = std::size_t{48} * 1024 * 1024;
 inline constexpr std::size_t kMaxRequestBodyBytes = std::size_t{96} * 1024 * 1024;
 inline constexpr std::size_t kMaxWriterComponentBytes = 128;
+
+struct SyncOptions {
+    bool push = true;
+    bool pull = true;
+    std::optional<Writer> own_writer;
+};
+
+struct SyncReport {
+    std::int64_t pushed_lines = 0;
+    std::int64_t pushed_objects = 0;
+    std::int64_t pulled_lines = 0;
+    std::int64_t pulled_objects = 0;
+    std::string remote;
+};
 
 struct RemoteLines {
     std::string writer;
@@ -92,5 +107,10 @@ open_folder_remote(const std::string& dir, const std::string& local_store_dir = 
 
 [[nodiscard]] Result<std::unique_ptr<Remote>> open_remote(const Settings& settings,
                                                           const RemoteOptions& options = {});
+
+[[nodiscard]] std::vector<std::string> collect_referenced_hashes(const json::Value& line);
+
+[[nodiscard]] Result<SyncReport> sync_with_remote(Store& store, Remote& remote,
+                                                  const SyncOptions& options = {});
 
 }

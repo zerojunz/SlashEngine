@@ -1,9 +1,11 @@
 #include "slash/core/json.hpp"
 #include "slash/core/sha256.hpp"
 #include "slash/core/text.hpp"
+#include "slash/history/recorder.hpp"
 #include "slash/history/remote.hpp"
 #include "slash/history/server.hpp"
 #include "slash/history/settings.hpp"
+#include "slash/history/shared.hpp"
 #include "slash/history/store.hpp"
 #include "slash/platform/file.hpp"
 
@@ -810,4 +812,556 @@ TEST_CASE("HttpRemote retries idempotent reads on 503 but never retries put") {
         REQUIRE_FALSE(bad_heads.ok());
         CHECK(bad_heads.error().code == slash::ErrorCode::PlatformFailure);
     }
+}
+
+namespace {
+
+history::Settings make_shared_remote_settings(std::string server, std::string dir = "history") {
+    history::Settings s;
+    s.mode = history::Settings::Mode::Shared;
+    s.dir = std::move(dir);
+    s.server = std::move(server);
+    return s;
+}
+
+std::unique_ptr<history::Recorder> open_test_recorder(const std::string& project_root,
+                                                      history::Settings settings,
+                                                      history::Writer writer,
+                                                      history::Clock clock = {},
+                                                      history::RemoteOptions remote_opts = {}) {
+    history::RecorderOptions opts;
+    opts.project_root = project_root;
+    opts.settings = std::move(settings);
+    opts.writer = std::move(writer);
+    opts.clock = std::move(clock);
+    opts.remote_options = std::move(remote_opts);
+    auto opened = history::Recorder::open(std::move(opts));
+    REQUIRE_MESSAGE(opened.ok(), (opened.ok() ? std::string() : opened.error().message));
+    return std::move(opened).value();
+}
+
+void write_and_record(history::Recorder& recorder, const std::string& project_root,
+                      const std::string& rel_path, const std::string& content,
+                      const std::string& client = "agent",
+                      const std::string& command = "file.write") {
+    const std::string full = project_root + "/" + rel_path;
+    std::optional<std::string> before;
+    if (platform::exists(full)) {
+        auto old = platform::read_file(full);
+        REQUIRE(old.ok());
+        before = std::move(old).value();
+    }
+    REQUIRE(platform::write_file(full, content).ok());
+    history::EntryInput input;
+    input.client = client;
+    input.command = command;
+    input.files.push_back({rel_path, std::move(before), content});
+    auto rec = recorder.record(input);
+    REQUIRE_MESSAGE(rec.ok(), (rec.ok() ? std::string() : rec.error().message));
+}
+
+}
+
+TEST_CASE("collect_referenced_hashes extracts files, $object refs, and deduplicates") {
+    const std::string h1 = slash::sha256_hex("one");
+    const std::string h2 = slash::sha256_hex("two");
+    const std::string h3 = slash::sha256_hex("three");
+    const std::string h4 = slash::sha256_hex("four");
+
+    const json::Value line(json::Object{
+        {"files",
+         json::Object{
+             {"a.txt", json::Array{h1, h2}},
+             {"b.txt", json::Object{{"before", h2}, {"after", h3}}},
+             {"c.txt", json::Array{nullptr, "NOT-A-HASH"}},
+         }},
+        {"world",
+         json::Object{
+             {"changed",
+              json::Object{
+                  {"e1",
+                   json::Object{
+                       {"mesh",
+                        json::Object{
+                            {"/data",
+                             json::Object{
+                                 {"before", json::Object{{"$object", h3}}},
+                                 {"after", json::Object{{"$object", h4}}},
+                             }},
+                        }},
+                   }},
+              }},
+         }},
+        {"dropped",
+         json::Object{
+             {"scene", "main.slash"},
+             {"world", json::Object{{"$object", h1}}},
+         }},
+    });
+
+    const auto hashes = history::collect_referenced_hashes(line);
+    REQUIRE(hashes.size() == 4);
+    CHECK(std::ranges::find(hashes, h1) != hashes.end());
+    CHECK(std::ranges::find(hashes, h2) != hashes.end());
+    CHECK(std::ranges::find(hashes, h3) != hashes.end());
+    CHECK(std::ranges::find(hashes, h4) != hashes.end());
+    CHECK(history::collect_referenced_hashes(line) == hashes);
+}
+
+TEST_CASE("two projects sync bidirectionally through a FolderRemote") {
+    const TempDir root("history_sync_folder_bidir");
+    const std::string remote_dir =
+        std::filesystem::absolute(root.path + "/remote").generic_string();
+    const std::string proj_a = root.path + "/proj_a";
+    const std::string proj_b = root.path + "/proj_b";
+    REQUIRE(platform::create_directories(proj_a).ok());
+    REQUIRE(platform::create_directories(proj_b).ok());
+
+    std::int64_t now_a = 1'700'000'000'000;
+    std::int64_t now_b = 1'700'000'000'000;
+    auto rec_a = open_test_recorder(proj_a, make_shared_remote_settings(remote_dir),
+                                    {"machine-a", "sess-a"}, [&] { return now_a; });
+    auto rec_b = open_test_recorder(proj_b, make_shared_remote_settings(remote_dir),
+                                    {"machine-b", "sess-b"}, [&] { return now_b; });
+    CHECK(rec_a->has_remote());
+    CHECK(rec_b->has_remote());
+
+    write_and_record(*rec_a, proj_a, "a.txt", "hello from A\n");
+    rec_a->close_change();
+    CHECK(rec_a->remote_status().error.empty());
+    CHECK_FALSE(rec_a->remote_status().last_sync.empty());
+
+    now_b += history::kScanIntervalMs + 100;
+    auto apply_b = rec_b->maybe_apply_shared(true, true);
+    REQUIRE_MESSAGE(apply_b.ok(), (apply_b.ok() ? std::string() : apply_b.error().message));
+    CHECK(apply_b.value().applied_entries == 1);
+    auto b_sees_a = platform::read_file(proj_b + "/a.txt");
+    REQUIRE(b_sees_a.ok());
+    CHECK(b_sees_a.value() == "hello from A\n");
+
+    write_and_record(*rec_b, proj_b, "b.txt", "hello from B\n");
+    rec_b->close_change();
+    CHECK(rec_b->remote_status().error.empty());
+
+    now_a += history::kScanIntervalMs + 100;
+    auto apply_a = rec_a->maybe_apply_shared(true, true);
+    REQUIRE_MESSAGE(apply_a.ok(), (apply_a.ok() ? std::string() : apply_a.error().message));
+    CHECK(apply_a.value().applied_entries == 1);
+    auto a_sees_b = platform::read_file(proj_a + "/b.txt");
+    REQUIRE(a_sees_b.ok());
+    CHECK(a_sees_b.value() == "hello from B\n");
+    CHECK(platform::read_file(proj_a + "/a.txt").value() == "hello from A\n");
+    CHECK(platform::read_file(proj_b + "/b.txt").value() == "hello from B\n");
+}
+
+TEST_CASE("two projects sync over HistoryServer with JSON merge and conflict resolution") {
+    const TempDir root("history_sync_server_merge_conflict");
+    history::HistoryServerOptions server_opts;
+    server_opts.dir = root.path + "/server";
+    server_opts.token = "sync-secret";
+    auto server_res = history::HistoryServer::start(server_opts);
+    REQUIRE(server_res.ok());
+    auto server = std::move(server_res).value();
+
+    const std::string proj_a = root.path + "/proj_a";
+    const std::string proj_b = root.path + "/proj_b";
+    REQUIRE(platform::create_directories(proj_a).ok());
+    REQUIRE(platform::create_directories(proj_b).ok());
+
+    const std::string base_json = R"({"a":1,"b":2,"shared":"base"})";
+    REQUIRE(platform::write_file(proj_a + "/data.json", base_json).ok());
+    REQUIRE(platform::write_file(proj_b + "/data.json", base_json).ok());
+
+    history::RemoteOptions remote_opts;
+    remote_opts.token_override = server->token();
+    std::int64_t now_a = 1'700'000'010'000;
+    std::int64_t now_b = 1'700'000'010'000;
+    auto rec_a = open_test_recorder(
+        proj_a, make_shared_remote_settings(server->url()), {"machine-a", "sess-a"},
+        [&] { return now_a; }, remote_opts);
+    auto rec_b = open_test_recorder(
+        proj_b, make_shared_remote_settings(server->url()), {"machine-b", "sess-b"},
+        [&] { return now_b; }, remote_opts);
+
+    write_and_record(*rec_a, proj_a, "data.json", R"({"a":10,"b":2,"shared":"base"})");
+    rec_a->close_change();
+    write_and_record(*rec_b, proj_b, "data.json", R"({"a":1,"b":20,"shared":"base"})");
+    rec_b->close_change();
+
+    auto pull_a = rec_a->maybe_apply_shared(true, true);
+    REQUIRE_MESSAGE(pull_a.ok(), (pull_a.ok() ? std::string() : pull_a.error().message));
+    auto merged_a = json::parse(platform::read_file(proj_a + "/data.json").value());
+    REQUIRE(merged_a.ok());
+    CHECK(merged_a.value().find("a")->as_int() == 10);
+    CHECK(merged_a.value().find("b")->as_int() == 20);
+    CHECK(merged_a.value().find("shared")->as_string() == "base");
+
+    auto pull_b = rec_b->maybe_apply_shared(true, true);
+    REQUIRE_MESSAGE(pull_b.ok(), (pull_b.ok() ? std::string() : pull_b.error().message));
+    auto merged_b = json::parse(platform::read_file(proj_b + "/data.json").value());
+    REQUIRE(merged_b.ok());
+    CHECK(merged_b.value().find("a")->as_int() == 10);
+    CHECK(merged_b.value().find("b")->as_int() == 20);
+
+    write_and_record(*rec_a, proj_a, "data.json", R"({"a":10,"b":20,"shared":"from-a"})");
+    rec_a->close_change();
+    write_and_record(*rec_b, proj_b, "data.json", R"({"a":10,"b":20,"shared":"from-b"})");
+    rec_b->close_change();
+
+    auto conflict_report = rec_a->maybe_apply_shared(true, true);
+    REQUIRE_MESSAGE(conflict_report.ok(),
+                    (conflict_report.ok() ? std::string() : conflict_report.error().message));
+    auto state_a = history::load_shared_state(history::shared_state_path(proj_a));
+    REQUIRE(state_a.ok());
+    REQUIRE(state_a.value().conflicts.size() == 1);
+    const history::SharedConflict& conflict = state_a.value().conflicts[0];
+
+    history::ResolveChoice choice;
+    choice.mode = history::ResolveChoice::Mode::Theirs;
+    auto plan = history::plan_resolution(proj_a, rec_a->store(), conflict, choice);
+    REQUIRE_MESSAGE(plan.ok(), (plan.ok() ? std::string() : plan.error().message));
+    REQUIRE(
+        platform::write_file(proj_a + "/" + plan.value().path, plan.value().content_bytes).ok());
+
+    history::EntryInput resolve_input;
+    resolve_input.client = "agent";
+    resolve_input.command = "history.resolve";
+    resolve_input.resolves = plan.value().resolves_ids;
+    resolve_input.seen_override = plan.value().seen_override;
+    resolve_input.files.push_back(
+        {plan.value().path, plan.value().before_bytes, plan.value().content_bytes});
+    auto res_id = rec_a->record(resolve_input);
+    REQUIRE(res_id.ok());
+    history::LastSet res_last;
+    res_last.id = res_id.value();
+    res_last.writer = rec_a->writer().key();
+    res_last.n = rec_a->last_recorded()->n;
+    res_last.time = rec_a->last_recorded()->time;
+    res_last.view = rec_a->last_recorded()->view;
+    res_last.object = plan.value().after_hash.value_or("");
+    REQUIRE(history::finish_resolution(proj_a, rec_a->options().settings, conflict, res_last,
+                                       plan.value().before_bytes, plan.value().content_bytes)
+                .ok());
+    rec_a->close_change();
+
+    auto after_resolve_b = rec_b->maybe_apply_shared(true, true);
+    REQUIRE(after_resolve_b.ok());
+    auto final_b = json::parse(platform::read_file(proj_b + "/data.json").value());
+    REQUIRE(final_b.ok());
+    CHECK(final_b.value().find("shared")->as_string() == "from-b");
+    auto final_a = json::parse(platform::read_file(proj_a + "/data.json").value());
+    REQUIRE(final_a.ok());
+    CHECK(final_a.value().find("shared")->as_string() == "from-b");
+
+    server->stop();
+}
+
+TEST_CASE("sync_with_remote transfers objects before lines on both push and pull") {
+    const TempDir root("history_sync_ordering");
+    auto server_store = open_store(root.path + "/server");
+    auto local_a = open_store(root.path + "/local_a");
+    auto local_b = open_store(root.path + "/local_b");
+
+    const std::string payload = "ordering payload bytes";
+    auto h = local_a.put(payload);
+    REQUIRE(h.ok());
+    const json::Value entry(json::Object{
+        {"id", "e1"},
+        {"n", 1},
+        {"time", "2026-12-21T00:00:00.000Z"},
+        {"client", "agent"},
+        {"change", 1},
+        {"command", "file.write"},
+        {"params", json::Object{}},
+        {"files", json::Object{{"item.txt", json::Array{nullptr, h.value()}}}},
+    });
+    REQUIRE(local_a.append({"m-a", "s-a"}, entry).ok());
+
+    std::vector<std::string> ops;
+    bool local_b_had_object_before_line = false;
+    bool saw_put_with_object = false;
+
+    history::Settings settings;
+    settings.server = "http://mock.local";
+    history::RemoteOptions opts;
+    opts.token_override = "tok";
+    opts.transport = [&](const history::HttpCall& call) -> slash::Result<history::HttpReply> {
+        const std::string prefix = "http://mock.local/v1/history/";
+        const std::string op = call.url.substr(prefix.size());
+        ops.push_back(op);
+        auto req = json::parse(call.body);
+        REQUIRE(req.ok());
+        if (op == "put") {
+            const json::Value* objs = req.value().find("objects");
+            if (objs != nullptr && objs->is_object() && objs->find(h.value()) != nullptr) {
+                saw_put_with_object = true;
+            }
+        }
+        if (op == "object") {
+            local_b_had_object_before_line = local_b.read_log({"m-a", "s-a"}).value().empty();
+        }
+        auto reply = history::answer_history_request(server_store, op, req.value());
+        if (!reply) {
+            return history::HttpReply{
+                400, json::write(json::Value(json::Object{{"error", reply.error().message}}),
+                                 json::Style::Compact)};
+        }
+        return history::HttpReply{200, json::write(reply.value(), json::Style::Compact)};
+    };
+
+    auto remote = history::open_remote(settings, opts);
+    REQUIRE(remote.ok());
+
+    auto push_report = history::sync_with_remote(
+        local_a, *remote.value(), {.push = true, .pull = false, .own_writer = std::nullopt});
+    REQUIRE_MESSAGE(push_report.ok(),
+                    (push_report.ok() ? std::string() : push_report.error().message));
+    CHECK(push_report.value().pushed_lines == 1);
+    CHECK(push_report.value().pushed_objects == 1);
+    CHECK(saw_put_with_object);
+    CHECK(server_store.has(h.value()));
+
+    ops.clear();
+    auto pull_report = history::sync_with_remote(
+        local_b, *remote.value(), {.push = false, .pull = true, .own_writer = std::nullopt});
+    REQUIRE_MESSAGE(pull_report.ok(),
+                    (pull_report.ok() ? std::string() : pull_report.error().message));
+    CHECK(pull_report.value().pulled_lines == 1);
+    CHECK(pull_report.value().pulled_objects == 1);
+    CHECK(local_b_had_object_before_line);
+    CHECK(local_b.has(h.value()));
+    CHECK(local_b.read_log({"m-a", "s-a"}).value().size() == 1);
+    const auto lines_it = std::ranges::find(ops, "lines");
+    const auto object_it = std::ranges::find(ops, "object");
+    REQUIRE(lines_it != ops.end());
+    REQUIRE(object_it != ops.end());
+    CHECK(lines_it < object_it);
+}
+
+TEST_CASE("implicit change rollover in Recorder::record triggers background push") {
+    const TempDir root("history_sync_rollover");
+    const std::string remote_dir =
+        std::filesystem::absolute(root.path + "/remote").generic_string();
+    const std::string proj = root.path + "/proj";
+    REQUIRE(platform::create_directories(proj).ok());
+
+    std::int64_t now = 1'700'000'020'000;
+    auto rec = open_test_recorder(proj, make_shared_remote_settings(remote_dir),
+                                  {"machine-a", "sess-a"}, [&] { return now; });
+
+    write_and_record(*rec, proj, "one.txt", "first\n", "agent");
+    auto remote = open_folder(remote_dir);
+    CHECK(remote->heads().value().empty());
+
+    now += history::kChangeIdleMs + 50;
+    write_and_record(*rec, proj, "two.txt", "second\n", "agent");
+    CHECK(rec->remote_status().error.empty());
+    CHECK_FALSE(rec->remote_status().last_sync.empty());
+    auto heads = remote->heads();
+    REQUIRE(heads.ok());
+    CHECK(heads.value().at("machine-a/sess-a") == 2);
+
+    write_and_record(*rec, proj, "three.txt", "third\n", "human");
+    CHECK(remote->heads().value().at("machine-a/sess-a") == 3);
+}
+
+TEST_CASE("unreachable server is non-fatal during work and catches up on recovery") {
+    const TempDir root("history_sync_unreachable_recovery");
+    const std::string server_dir = root.path + "/server";
+    const std::string proj = root.path + "/proj";
+    REQUIRE(platform::create_directories(proj).ok());
+
+    std::atomic<bool> online{false};
+    auto server_store = open_store(server_dir);
+
+    history::RemoteOptions opts;
+    opts.token_override = "tok";
+    opts.timeout_seconds = 2;
+    opts.transport = [&](const history::HttpCall& call) -> slash::Result<history::HttpReply> {
+        if (!online.load()) {
+            return slash::make_error(slash::ErrorCode::PlatformFailure, "connection refused");
+        }
+        const std::string prefix = "http://mock.local/v1/history/";
+        const std::string op = call.url.substr(prefix.size());
+        auto req = json::parse(call.body);
+        REQUIRE(req.ok());
+        auto reply = history::answer_history_request(server_store, op, req.value());
+        if (!reply) {
+            return history::HttpReply{
+                400, json::write(json::Value(json::Object{{"error", reply.error().message}}),
+                                 json::Style::Compact)};
+        }
+        return history::HttpReply{200, json::write(reply.value(), json::Style::Compact)};
+    };
+
+    std::int64_t now = 1'700'000'030'000;
+    auto rec = open_test_recorder(
+        proj, make_shared_remote_settings("http://mock.local"), {"machine-a", "sess-a"},
+        [&] { return now; }, opts);
+
+    write_and_record(*rec, proj, "offline.txt", "saved offline\n");
+    rec->close_change();
+    CHECK_FALSE(rec->remote_status().error.empty());
+    CHECK(rec->remote_status().last_sync.empty());
+
+    now += history::kScanIntervalMs + 50;
+    auto poll_offline = rec->maybe_apply_shared(true, false);
+    REQUIRE(poll_offline.ok());
+    CHECK_FALSE(rec->remote_status().error.empty());
+
+    online.store(true);
+    auto synced = rec->sync_remote(true, true, true, 5);
+    REQUIRE_MESSAGE(synced.ok(), (synced.ok() ? std::string() : synced.error().message));
+    CHECK(synced.value().pushed_lines == 1);
+    CHECK(synced.value().pushed_objects == 1);
+    CHECK(rec->remote_status().error.empty());
+    CHECK_FALSE(rec->remote_status().last_sync.empty());
+    CHECK(server_store.read_log({"machine-a", "sess-a"}).value().size() == 1);
+}
+
+TEST_CASE("sync_with_remote recovers from Conflict on put without duplicating lines") {
+    const TempDir root("history_sync_conflict_retry");
+    auto server_store = open_store(root.path + "/server");
+    auto local_store = open_store(root.path + "/local");
+
+    const json::Value l1 = make_entry(1, "first");
+    const json::Value l2 = make_entry(2, "second");
+    REQUIRE(local_store.append({"m1", "s1"}, l1).ok());
+    REQUIRE(local_store.append({"m1", "s1"}, l2).ok());
+    REQUIRE(server_store.append({"m1", "s1"}, l1).ok());
+
+    int heads_calls = 0;
+    int put_calls = 0;
+    history::Settings settings;
+    settings.server = "http://mock.local";
+    history::RemoteOptions opts;
+    opts.token_override = "tok";
+    opts.transport = [&](const history::HttpCall& call) -> slash::Result<history::HttpReply> {
+        const std::string prefix = "http://mock.local/v1/history/";
+        const std::string op = call.url.substr(prefix.size());
+        auto req = json::parse(call.body);
+        REQUIRE(req.ok());
+        if (op == "heads") {
+            ++heads_calls;
+            if (heads_calls == 1) {
+                return history::HttpReply{200, R"({"heads":{"m1/s1":0}})"};
+            }
+        }
+        if (op == "put") {
+            ++put_calls;
+        }
+        auto reply = history::answer_history_request(server_store, op, req.value());
+        if (!reply) {
+            const int status = reply.error().code == slash::ErrorCode::Conflict ? 409 : 400;
+            return history::HttpReply{
+                status, json::write(json::Value(json::Object{{"error", reply.error().message}}),
+                                    json::Style::Compact)};
+        }
+        return history::HttpReply{200, json::write(reply.value(), json::Style::Compact)};
+    };
+
+    auto remote = history::open_remote(settings, opts);
+    REQUIRE(remote.ok());
+    auto report = history::sync_with_remote(
+        local_store, *remote.value(), {.push = true, .pull = false, .own_writer = std::nullopt});
+    REQUIRE_MESSAGE(report.ok(), (report.ok() ? std::string() : report.error().message));
+    CHECK(put_calls == 2);
+    CHECK(heads_calls == 2);
+    CHECK(report.value().pushed_lines == 1);
+    CHECK(server_store.read_log({"m1", "s1"}).value().size() == 2);
+}
+
+TEST_CASE("sync_with_remote tolerates compacted missing object during pull") {
+    const TempDir root("history_sync_compacted_pull");
+    auto server_store = open_store(root.path + "/server");
+    auto local_store = open_store(root.path + "/local");
+
+    const std::string missing_hash = slash::sha256_hex("compacted away");
+    const std::string live_bytes = "still here";
+    auto live_hash = server_store.put(live_bytes);
+    REQUIRE(live_hash.ok());
+
+    const json::Value e1(json::Object{
+        {"id", "e1"},
+        {"n", 1},
+        {"time", "2026-12-21T00:00:00.000Z"},
+        {"client", "agent"},
+        {"change", 1},
+        {"command", "file.write"},
+        {"params", json::Object{}},
+        {"files", json::Object{{"a.txt", json::Array{nullptr, missing_hash}}}},
+    });
+    const json::Value e2(json::Object{
+        {"id", "e2"},
+        {"n", 2},
+        {"time", "2026-12-21T00:00:01.000Z"},
+        {"client", "agent"},
+        {"change", 2},
+        {"command", "file.write"},
+        {"params", json::Object{}},
+        {"files", json::Object{{"a.txt", json::Array{missing_hash, live_hash.value()}}}},
+    });
+    REQUIRE(server_store.append({"m-remote", "s-1"}, e1).ok());
+    REQUIRE(server_store.append({"m-remote", "s-1"}, e2).ok());
+
+    auto remote = open_folder(root.path + "/server");
+    auto report = history::sync_with_remote(
+        local_store, *remote, {.push = false, .pull = true, .own_writer = std::nullopt});
+    REQUIRE_MESSAGE(report.ok(), (report.ok() ? std::string() : report.error().message));
+    CHECK(report.value().pulled_lines == 2);
+    CHECK(report.value().pulled_objects == 1);
+    CHECK_FALSE(local_store.has(missing_hash));
+    CHECK(local_store.has(live_hash.value()));
+    CHECK(local_store.read_log({"m-remote", "s-1"}).value().size() == 2);
+}
+
+TEST_CASE("sync_with_remote aborts pull before appending lines on corrupt or failing object") {
+    const TempDir root("history_sync_pull_abort");
+    auto server_store = open_store(root.path + "/server");
+    auto local_store = open_store(root.path + "/local");
+
+    const std::string bytes = "important payload";
+    auto hash = server_store.put(bytes);
+    REQUIRE(hash.ok());
+    const json::Value entry(json::Object{
+        {"id", "e1"},
+        {"n", 1},
+        {"time", "2026-12-21T00:00:00.000Z"},
+        {"client", "agent"},
+        {"change", 1},
+        {"command", "file.write"},
+        {"params", json::Object{}},
+        {"files", json::Object{{"a.txt", json::Array{nullptr, hash.value()}}}},
+    });
+    REQUIRE(server_store.append({"m-remote", "s-1"}, entry).ok());
+
+    history::Settings settings;
+    settings.server = "http://mock.local";
+    history::RemoteOptions opts;
+    opts.token_override = "tok";
+    opts.transport = [&](const history::HttpCall& call) -> slash::Result<history::HttpReply> {
+        const std::string prefix = "http://mock.local/v1/history/";
+        const std::string op = call.url.substr(prefix.size());
+        auto req = json::parse(call.body);
+        REQUIRE(req.ok());
+        if (op == "object") {
+            return history::HttpReply{
+                200, json::write(json::Value(json::Object{
+                                     {"hash", hash.value()},
+                                     {"data", slash::base64_encode("corrupted bytes")},
+                                 }),
+                                 json::Style::Compact)};
+        }
+        auto reply = history::answer_history_request(server_store, op, req.value());
+        return history::HttpReply{200, json::write(reply.value(), json::Style::Compact)};
+    };
+
+    auto remote = history::open_remote(settings, opts);
+    REQUIRE(remote.ok());
+    auto report = history::sync_with_remote(
+        local_store, *remote.value(), {.push = false, .pull = true, .own_writer = std::nullopt});
+    REQUIRE_FALSE(report.ok());
+    CHECK(report.error().code == slash::ErrorCode::PlatformFailure);
+    CHECK_FALSE(local_store.has(hash.value()));
+    CHECK(local_store.read_log({"m-remote", "s-1"}).value().empty());
 }

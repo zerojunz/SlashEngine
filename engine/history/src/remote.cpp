@@ -1017,4 +1017,355 @@ Result<std::unique_ptr<Remote>> open_remote(const Settings& settings,
     return open_folder_remote(path, options.local_store_dir);
 }
 
+namespace {
+
+void add_valid_hash(const json::Value& value, std::set<std::string>& seen,
+                    std::vector<std::string>& out) {
+    if (!value.is_string()) {
+        return;
+    }
+    const std::string& text = value.as_string();
+    if (is_valid_object_hash(text) && seen.insert(text).second) {
+        out.push_back(text);
+    }
+}
+
+void collect_object_refs(const json::Value& value, std::set<std::string>& seen,
+                         std::vector<std::string>& out) {
+    if (value.is_object()) {
+        if (const json::Value* ref = value.find("$object"); ref != nullptr) {
+            add_valid_hash(*ref, seen, out);
+        }
+        for (const auto& [key, child] : value.as_object()) {
+            (void)key;
+            collect_object_refs(child, seen, out);
+        }
+        return;
+    }
+    if (value.is_array()) {
+        for (const json::Value& item : value.as_array()) {
+            collect_object_refs(item, seen, out);
+        }
+    }
+}
+
+Result<void> push_writer(Store& store, Remote& remote, const Writer& writer,
+                         std::int64_t remote_head, SyncReport& report) {
+    auto local_lines_res = store.read_log(writer);
+    if (!local_lines_res) {
+        return local_lines_res.error();
+    }
+    const std::vector<json::Value>& local_lines = local_lines_res.value();
+    const std::string key = writer.key();
+    bool retried_conflict = false;
+
+    while (static_cast<std::int64_t>(local_lines.size()) > remote_head) {
+        const auto start = static_cast<std::size_t>(remote_head);
+        const std::size_t candidate_end = std::min(local_lines.size(), start + kMaxLinesPerRequest);
+
+        std::vector<std::string> candidate_hashes;
+        std::set<std::string> candidate_hash_set;
+        for (std::size_t i = start; i < candidate_end; ++i) {
+            for (const std::string& hash : collect_referenced_hashes(local_lines[i])) {
+                if (store.has(hash) && candidate_hash_set.insert(hash).second) {
+                    candidate_hashes.push_back(hash);
+                }
+            }
+        }
+
+        std::set<std::string> missing_set;
+        for (std::size_t offset = 0; offset < candidate_hashes.size();
+             offset += kMaxObjectsPerRequest) {
+            const std::size_t count =
+                std::min(kMaxObjectsPerRequest, candidate_hashes.size() - offset);
+            auto missing_res = remote.missing(
+                std::span<const std::string>(candidate_hashes.data() + offset, count));
+            if (!missing_res) {
+                return missing_res.error();
+            }
+            for (std::string& hash : missing_res.value()) {
+                missing_set.insert(std::move(hash));
+            }
+        }
+
+        std::size_t next_line = start;
+        while (next_line < candidate_end) {
+            std::vector<json::Value> chunk_lines;
+            std::map<std::string, std::string> chunk_objects;
+            std::set<std::string> chunk_obj_hashes;
+            std::size_t chunk_bytes = 0;
+
+            for (std::size_t i = next_line; i < candidate_end; ++i) {
+                std::vector<std::string> line_needed;
+                std::set<std::string> line_needed_seen;
+                for (const std::string& hash : collect_referenced_hashes(local_lines[i])) {
+                    if (missing_set.contains(hash) && !chunk_obj_hashes.contains(hash) &&
+                        line_needed_seen.insert(hash).second) {
+                        line_needed.push_back(hash);
+                    }
+                }
+
+                if (chunk_lines.empty()) {
+                    std::size_t loaded_for_line = 0;
+                    for (const std::string& hash : line_needed) {
+                        auto bytes_res = store.get(hash);
+                        if (!bytes_res) {
+                            return bytes_res.error();
+                        }
+                        const std::size_t obj_size = bytes_res.value().size();
+                        if (obj_size > kMaxObjectBytes) {
+                            return make_error(ErrorCode::InvalidArgument,
+                                              "history object " + hash +
+                                                  " exceeds maximum allowed size");
+                        }
+                        if (!chunk_objects.empty() &&
+                            (chunk_objects.size() >= kMaxObjectsPerRequest ||
+                             obj_size > kMaxRawObjectBatchBytes ||
+                             chunk_bytes > kMaxRawObjectBatchBytes - obj_size)) {
+                            break;
+                        }
+                        chunk_bytes += obj_size;
+                        chunk_obj_hashes.insert(hash);
+                        chunk_objects.insert_or_assign(hash, std::move(bytes_res).value());
+                        ++loaded_for_line;
+                    }
+                    if (loaded_for_line == line_needed.size()) {
+                        chunk_lines.push_back(local_lines[i]);
+                    } else {
+                        break;
+                    }
+                } else {
+                    if (chunk_objects.size() + line_needed.size() > kMaxObjectsPerRequest) {
+                        break;
+                    }
+                    std::map<std::string, std::string> line_objects;
+                    std::size_t added_bytes = 0;
+                    bool fits = true;
+                    for (const std::string& hash : line_needed) {
+                        auto bytes_res = store.get(hash);
+                        if (!bytes_res) {
+                            return bytes_res.error();
+                        }
+                        const std::size_t obj_size = bytes_res.value().size();
+                        if (obj_size > kMaxObjectBytes) {
+                            return make_error(ErrorCode::InvalidArgument,
+                                              "history object " + hash +
+                                                  " exceeds maximum allowed size");
+                        }
+                        if (added_bytes > kMaxRawObjectBatchBytes ||
+                            obj_size > kMaxRawObjectBatchBytes - added_bytes ||
+                            chunk_bytes > kMaxRawObjectBatchBytes - (added_bytes + obj_size)) {
+                            fits = false;
+                            break;
+                        }
+                        added_bytes += obj_size;
+                        line_objects.insert_or_assign(hash, std::move(bytes_res).value());
+                    }
+                    if (!fits) {
+                        break;
+                    }
+                    chunk_bytes += added_bytes;
+                    for (auto& [hash, bytes] : line_objects) {
+                        chunk_obj_hashes.insert(hash);
+                        chunk_objects.insert_or_assign(hash, std::move(bytes));
+                    }
+                    chunk_lines.push_back(local_lines[i]);
+                }
+            }
+
+            if (chunk_lines.empty() && chunk_objects.empty()) {
+                return make_error(ErrorCode::PlatformFailure,
+                                  "history push could not make progress for writer \"" + key +
+                                      "\"");
+            }
+
+            auto put_res = remote.put(key, chunk_lines, chunk_objects, remote_head);
+            if (!put_res) {
+                if (put_res.error().code == ErrorCode::Conflict && !retried_conflict) {
+                    retried_conflict = true;
+                    auto refreshed = remote.heads();
+                    if (!refreshed) {
+                        return refreshed.error();
+                    }
+                    const auto found = refreshed.value().find(key);
+                    remote_head = found == refreshed.value().end() ? 0 : found->second;
+                    break;
+                }
+                return put_res.error();
+            }
+
+            retried_conflict = false;
+            report.pushed_lines += put_res.value().appended;
+            report.pushed_objects += put_res.value().stored;
+            for (const std::string& hash : chunk_obj_hashes) {
+                missing_set.erase(hash);
+            }
+            if (!chunk_lines.empty()) {
+                if (put_res.value().total <= remote_head) {
+                    return make_error(ErrorCode::PlatformFailure,
+                                      "history server did not advance writer \"" + key +
+                                          "\" after put");
+                }
+                remote_head = put_res.value().total;
+                next_line = static_cast<std::size_t>(remote_head);
+            }
+        }
+    }
+    return {};
+}
+
+Result<void> pull_writer(Store& store, Remote& remote, const std::string& writer_key,
+                         const Writer& writer, std::int64_t remote_head, SyncReport& report) {
+    auto local_lines_res = store.read_log(writer);
+    if (!local_lines_res) {
+        return local_lines_res.error();
+    }
+    auto local_count = static_cast<std::int64_t>(local_lines_res.value().size());
+    if (remote_head <= local_count) {
+        return {};
+    }
+
+    while (local_count < remote_head) {
+        auto page_res = remote.lines(writer_key, local_count, kDefaultLinesPerRequest);
+        if (!page_res) {
+            return page_res.error();
+        }
+        const RemoteLines& page = page_res.value();
+        if (page.lines.empty()) {
+            break;
+        }
+        for (const json::Value& line : page.lines) {
+            if (!line.is_object()) {
+                return make_error(ErrorCode::PlatformFailure,
+                                  "history server returned a non-object log line");
+            }
+        }
+
+        std::vector<std::string> missing_hashes;
+        std::set<std::string> seen_hashes;
+        for (const json::Value& line : page.lines) {
+            for (const std::string& hash : collect_referenced_hashes(line)) {
+                if (!store.has(hash) && seen_hashes.insert(hash).second) {
+                    missing_hashes.push_back(hash);
+                }
+            }
+        }
+
+        for (const std::string& hash : missing_hashes) {
+            auto obj_res = remote.object(hash);
+            if (!obj_res) {
+                if (obj_res.error().code == ErrorCode::NotFound) {
+                    continue;
+                }
+                return obj_res.error();
+            }
+            if (sha256_hex(obj_res.value()) != hash) {
+                return make_error(ErrorCode::PlatformFailure,
+                                  "history object " + hash +
+                                      " failed SHA-256 integrity verification");
+            }
+            auto kept = store.put(obj_res.value());
+            if (!kept) {
+                return kept.error();
+            }
+            ++report.pulled_objects;
+        }
+
+        for (const json::Value& line : page.lines) {
+            auto appended = store.append(writer, line);
+            if (!appended) {
+                return appended.error();
+            }
+            ++report.pulled_lines;
+            ++local_count;
+        }
+
+        if (!page.more) {
+            break;
+        }
+    }
+    return {};
+}
+
+}
+
+std::vector<std::string> collect_referenced_hashes(const json::Value& line) {
+    std::vector<std::string> out;
+    std::set<std::string> seen;
+    if (line.is_object()) {
+        if (const json::Value* files = line.find("files"); files != nullptr && files->is_object()) {
+            for (const auto& [path, edit] : files->as_object()) {
+                (void)path;
+                if (edit.is_array()) {
+                    for (const json::Value& elem : edit.as_array()) {
+                        add_valid_hash(elem, seen, out);
+                    }
+                } else if (edit.is_object()) {
+                    if (const json::Value* before = edit.find("before"); before != nullptr) {
+                        add_valid_hash(*before, seen, out);
+                    }
+                    if (const json::Value* after = edit.find("after"); after != nullptr) {
+                        add_valid_hash(*after, seen, out);
+                    }
+                }
+            }
+        }
+    }
+    collect_object_refs(line, seen, out);
+    return out;
+}
+
+Result<SyncReport> sync_with_remote(Store& store, Remote& remote, const SyncOptions& options) {
+    SyncReport report;
+    report.remote = remote.where();
+
+    if (options.push) {
+        auto remote_heads_res = remote.heads();
+        if (!remote_heads_res) {
+            return remote_heads_res.error();
+        }
+        const auto& remote_heads = remote_heads_res.value();
+
+        auto local_writers_res = store.writers();
+        if (!local_writers_res) {
+            return local_writers_res.error();
+        }
+        for (const Writer& writer : local_writers_res.value()) {
+            if (!is_valid_writer_component(writer.machine) ||
+                !is_valid_writer_component(writer.session)) {
+                continue;
+            }
+            if (options.own_writer.has_value() && writer.machine != options.own_writer->machine) {
+                continue;
+            }
+            const auto found = remote_heads.find(writer.key());
+            const std::int64_t remote_head = found == remote_heads.end() ? 0 : found->second;
+            auto pushed = push_writer(store, remote, writer, remote_head, report);
+            if (!pushed) {
+                return pushed.error();
+            }
+        }
+    }
+
+    if (options.pull) {
+        auto remote_heads_res = remote.heads();
+        if (!remote_heads_res) {
+            return remote_heads_res.error();
+        }
+        for (const auto& [writer_key, remote_head] : remote_heads_res.value()) {
+            const std::optional<Writer> writer = parse_writer_key(writer_key);
+            if (!writer) {
+                return make_error(ErrorCode::PlatformFailure,
+                                  "invalid history writer key from remote: " + writer_key);
+            }
+            auto pulled = pull_writer(store, remote, writer_key, *writer, remote_head, report);
+            if (!pulled) {
+                return pulled.error();
+            }
+        }
+    }
+
+    return report;
+}
+
 }
