@@ -67,10 +67,6 @@ struct ParsedHttpUrl {
     std::string base_url;
 };
 
-std::string host_for_url(const std::string& host) {
-    return host.find(':') != std::string::npos ? "[" + host + "]" : host;
-}
-
 Result<ParsedHttpUrl> parse_http_url(std::string_view raw) {
     if (!std::ranges::all_of(raw, [](char c) {
             const auto code = static_cast<unsigned char>(c);
@@ -202,6 +198,10 @@ Error http_status_error(std::string_view server_url, const HttpReply& reply) {
 
 #if !defined(__EMSCRIPTEN__)
 
+std::string host_for_url(const std::string& host) {
+    return host.find(':') != std::string::npos ? "[" + host + "]" : host;
+}
+
 #if defined(__APPLE__) && defined(CPPHTTPLIB_MBEDTLS_SUPPORT)
 bool apple_trusts(const mbedtls_x509_crt* leaf, const std::string& host) {
     std::vector<std::span<const std::uint8_t>> chain;
@@ -328,6 +328,9 @@ public:
         }
         std::map<std::string, std::int64_t> out;
         for (const auto& [writer, count] : heads_val->as_object()) {
+            if (!parse_writer_key(writer)) {
+                return bad_reply("invalid writer key in heads: " + writer);
+            }
             if (!count.is_int() || count.as_int() < 0) {
                 return bad_reply("head count for \"" + writer + "\" must be a non-negative int");
             }

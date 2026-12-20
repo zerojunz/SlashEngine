@@ -795,4 +795,19 @@ TEST_CASE("HttpRemote retries idempotent reads on 503 but never retries put") {
         REQUIRE_FALSE(bad_obj.ok());
         CHECK(bad_obj.error().code == slash::ErrorCode::PlatformFailure);
     }
+
+    {
+        history::Settings settings;
+        settings.server = "http://fake.local";
+        history::RemoteOptions opts;
+        opts.token_override = "tok";
+        opts.transport = [&](const history::HttpCall&) -> slash::Result<history::HttpReply> {
+            return history::HttpReply{200, R"({"heads":{"../escape/s1":3}})"};
+        };
+        auto remote = history::open_remote(settings, opts);
+        REQUIRE(remote.ok());
+        auto bad_heads = remote.value()->heads();
+        REQUIRE_FALSE(bad_heads.ok());
+        CHECK(bad_heads.error().code == slash::ErrorCode::PlatformFailure);
+    }
 }
