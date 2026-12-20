@@ -519,6 +519,7 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
     const bool outermost_call = depth_ == 0;
     if (outermost_call) {
         history_extra_ = json::Object{};
+        history_resolution_.reset();
     }
     const Command* command = commands_->find(name);
     if (command == nullptr) {
@@ -702,7 +703,13 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
         world_.set_counters(counters_before);
         world_.set_event_queues(std::move(events_before));
         if (!reply.ok) {
+            if (outermost_call) {
+                history_resolution_.reset();
+            }
             return reply;
+        }
+        if (outermost_call) {
+            history_resolution_.reset();
         }
         json::Value result;
         result["dry_run"] = true;
@@ -824,7 +831,7 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
                                   : history::diff_worlds(before.saved.scene, after->scene, touched);
                 change.scene = scene_path_;
             }
-            if (!change.empty() || !file_edits.empty()) {
+            if (!change.empty() || !file_edits.empty() || history_resolution_.has_value()) {
                 history::EntryInput input;
                 input.client = history_client();
                 input.command = std::string(command->name);
@@ -833,12 +840,49 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
                 input.files = std::move(file_edits);
                 input.extra = history_extra_;
                 input.draft = next_unsaved;
+                std::optional<HistoryResolution> resolution = std::move(history_resolution_);
+                history_resolution_.reset();
+                if (resolution.has_value()) {
+                    for (HistoryResolution::FileRecord& forced : resolution->force_files) {
+                        const bool already =
+                            std::ranges::any_of(input.files, [&](const history::FileEdit& edit) {
+                                return edit.path == forced.path;
+                            });
+                        if (!already) {
+                            input.files.push_back({std::move(forced.path), std::move(forced.before),
+                                                   std::move(forced.after)});
+                        }
+                    }
+                    input.resolves = std::move(resolution->resolves);
+                    input.seen_override = std::move(resolution->seen_override);
+                    input.draft = false;
+                }
                 if (auto recorded = options_.history->record(input); !recorded) {
                     log::warn("the project history could not record a command",
                               {{"command", std::string(command->name)},
                                {"detail", recorded.error().message}});
                 } else {
                     history_id = std::move(recorded).value();
+                    if (resolution.has_value()) {
+                        options_.history->invalidate_seen_cache();
+                        if (reply.value.is_object() && reply.value.find("entry") != nullptr) {
+                            reply.value["entry"] = history_id;
+                        }
+                        if (resolution->on_recorded) {
+                            const auto& meta = options_.history->last_recorded();
+                            const std::int64_t n =
+                                meta.has_value() ? meta->n : options_.history->last_number();
+                            const std::string time = meta.has_value() ? meta->time : std::string{};
+                            const std::map<std::string, std::int64_t> view =
+                                meta.has_value() ? meta->view
+                                                 : std::map<std::string, std::int64_t>{};
+                            if (auto done = resolution->on_recorded(history_id, n, time, view);
+                                !done) {
+                                log::warn("the project history could not finish a resolution",
+                                          {{"detail", done.error().message}});
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1371,6 +1415,13 @@ void Session::set_history_extra(json::Value extra) {
             }
         }
     }
+}
+
+void Session::set_history_resolution(HistoryResolution resolution) {
+    if (options_.history == nullptr || replaying_) {
+        return;
+    }
+    history_resolution_ = std::move(resolution);
 }
 
 void Session::add_undo_call(std::string command, json::Value undo_params, json::Value redo_params) {

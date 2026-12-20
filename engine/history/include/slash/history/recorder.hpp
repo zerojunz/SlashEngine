@@ -88,6 +88,16 @@ public:
     [[nodiscard]] std::optional<std::int64_t> open_change() const noexcept;
     [[nodiscard]] std::int64_t last_number() const noexcept { return next_n_; }
 
+    struct RecordedEntry {
+        std::string id;
+        std::int64_t n = 0;
+        std::string time;
+        CausalView view;
+    };
+    [[nodiscard]] const std::optional<RecordedEntry>& last_recorded() const noexcept {
+        return last_recorded_;
+    }
+
 private:
     explicit Recorder(RecorderOptions options, Store store)
         : options_(std::move(options)), store_(std::move(store)) {}
@@ -139,6 +149,7 @@ private:
     std::optional<std::string> last_open_scene_;
     std::optional<std::string> last_open_client_;
     bool last_open_unsaved_ = false;
+    std::optional<RecordedEntry> last_recorded_;
 };
 
 }

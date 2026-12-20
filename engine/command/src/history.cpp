@@ -15,6 +15,7 @@
 #include "slash/history/recorder.hpp"
 #include "slash/history/revert.hpp"
 #include "slash/history/settings.hpp"
+#include "slash/history/shared.hpp"
 #include "slash/history/snapshot.hpp"
 #include "slash/history/store.hpp"
 #include "slash/history/text_diff.hpp"
@@ -1844,6 +1845,216 @@ Reply history_diff(Session& session, const json::Value& params) {
     return Reply::success(json::Value(std::move(result)));
 }
 
+Reply history_conflicts(Session& session, const json::Value& params) {
+    Reply failure;
+    history::Recorder* recorder = require_recorder(session, failure);
+    if (recorder == nullptr) {
+        return failure;
+    }
+    json::Object result;
+    json::Array conflicts_out;
+    json::Array superseded_out;
+    if (recorder->options().settings.mode == history::Settings::Mode::Shared) {
+        const std::string state_path = history::shared_state_path(recorder->options().project_root);
+        auto loaded = history::load_shared_state(state_path);
+        if (!loaded) {
+            return Reply::failure(loaded.error());
+        }
+        const json::Value* path_filter = params.find("path");
+        const std::string wanted_path = path_filter != nullptr && path_filter->is_string()
+                                            ? path_filter->as_string()
+                                            : std::string();
+        for (const history::SharedConflict& conflict : loaded.value().conflicts) {
+            if (!wanted_path.empty() && conflict.path != wanted_path) {
+                continue;
+            }
+            json::Object item;
+            item["id"] = conflict.id;
+            item["kind"] = conflict.kind;
+            item["path"] = conflict.path;
+            item["scene"] = conflict.scene;
+            item["entity"] = conflict.entity;
+            item["component"] = conflict.component;
+            item["pointer"] = conflict.pointer;
+            item["at"] = conflict.at;
+            item["base"] = cut_inline(conflict.base);
+            item["mine"] = cut_inline(conflict.mine);
+            item["theirs"] = cut_inline(conflict.theirs);
+            item["mine_entry"] = conflict.mine_entry;
+            item["theirs_entry"] = conflict.theirs_entry;
+            item["mine_client"] = conflict.mine_client;
+            item["theirs_client"] = conflict.theirs_client;
+            item["mine_machine"] = conflict.mine_machine;
+            item["theirs_machine"] = conflict.theirs_machine;
+            conflicts_out.emplace_back(std::move(item));
+        }
+        for (const history::SupersededResolution& sup : loaded.value().superseded) {
+            json::Object item;
+            item["conflict"] = sup.conflict;
+            item["winner_entry"] = sup.winner_entry;
+            item["winner_writer"] = sup.winner_writer;
+            item["winner_time"] = sup.winner_time;
+            item["loser_entry"] = sup.loser_entry;
+            item["loser_writer"] = sup.loser_writer;
+            item["loser_time"] = sup.loser_time;
+            superseded_out.emplace_back(std::move(item));
+        }
+    }
+    result["conflicts"] = std::move(conflicts_out);
+    result["superseded"] = std::move(superseded_out);
+    return Reply::success(json::Value(std::move(result)));
+}
+
+Reply history_resolve(Session& session, const json::Value& params) {
+    Reply failure;
+    history::Recorder* recorder = require_recorder(session, failure);
+    if (recorder == nullptr) {
+        return failure;
+    }
+    const json::Value* conflict_val = params.find("conflict");
+    const std::string query = conflict_val != nullptr && conflict_val->is_string()
+                                  ? conflict_val->as_string()
+                                  : std::string();
+    const json::Value* take_val = params.find("take");
+    const json::Value* value_val = params.find("value");
+    const bool has_take = take_val != nullptr;
+    const bool has_value = value_val != nullptr;
+    if (has_take == has_value) {
+        return param_error(code::kInvalidArgument, "/take",
+                           has_take ? "give take or value, not both"
+                                    : R"(give take ("mine", "theirs", or a value) or value)");
+    }
+
+    history::ResolveChoice choice;
+    std::string choice_label = "value";
+    if (has_value) {
+        choice.mode = history::ResolveChoice::Mode::Value;
+        choice.value = *value_val;
+        choice.error_path = "/value";
+    } else if (take_val->is_string() && take_val->as_string() == "mine") {
+        choice.mode = history::ResolveChoice::Mode::Mine;
+        choice.error_path = "/take";
+        choice_label = "mine";
+    } else if (take_val->is_string() && take_val->as_string() == "theirs") {
+        choice.mode = history::ResolveChoice::Mode::Theirs;
+        choice.error_path = "/take";
+        choice_label = "theirs";
+    } else {
+        choice.mode = history::ResolveChoice::Mode::Value;
+        choice.value = *take_val;
+        choice.error_path = "/take";
+    }
+
+    const std::string project_root = recorder->options().project_root;
+    const std::string state_path = history::shared_state_path(project_root);
+    auto loaded = history::load_shared_state(state_path);
+    if (!loaded) {
+        return Reply::failure(loaded.error());
+    }
+    const history::SharedState& state = loaded.value();
+    const history::ConflictMatch match = history::find_conflict(state, query);
+    if (match.found == nullptr) {
+        json::Object data;
+        data["path"] = "/conflict";
+        if (match.ambiguous) {
+            json::Array ids;
+            for (const history::SharedConflict* item : match.matches) {
+                ids.emplace_back(item->id);
+            }
+            data["matches"] = std::move(ids);
+        }
+        return Reply::failure(code::kInvalidArgument, match.message, json::Value(std::move(data)));
+    }
+    const history::SharedConflict conflict = *match.found;
+
+    auto planned = history::plan_resolution(project_root, recorder->store(), conflict, choice);
+    if (!planned) {
+        if (planned.error().code == ErrorCode::InvalidArgument) {
+            return param_error(code::kInvalidArgument, choice.error_path, planned.error().message);
+        }
+        return Reply::failure(planned.error());
+    }
+    history::ResolvePlan plan = std::move(planned).value();
+
+    const std::string open_scene = session.scene_path();
+    const bool touches_open_scene = !open_scene.empty() && conflict.path == open_scene;
+    std::optional<Session::SavedWorld> reloaded_world;
+    if (touches_open_scene && !plan.remove_file) {
+        auto parsed = json::parse(plan.content_bytes);
+        if (!parsed) {
+            return Reply::failure(code::kConflict, "the resolved scene is not valid JSON: " +
+                                                       parsed.error().message);
+        }
+        world::World scratch(session.components());
+        scratch.set_file_reader(project_reader(session));
+        auto loaded_scene = world::load_scene(scratch, parsed.value());
+        if (!loaded_scene) {
+            return Reply::failure(code::kConflict, "the resolved scene would not load: " +
+                                                       loaded_scene.error().message);
+        }
+        reloaded_world = Session::SavedWorld{world::save_scene(scratch), scratch.prefab_links()};
+    }
+
+    const std::optional<std::string> after_bytes =
+        plan.remove_file ? std::nullopt : std::optional<std::string>(plan.content_bytes);
+    const bool disk_changes = plan.before_bytes != after_bytes;
+    if (disk_changes) {
+        if (plan.remove_file) {
+            if (auto removed = session.stage_remove(plan.path); !removed) {
+                return Reply::failure(removed.error());
+            }
+        } else {
+            if (auto staged = session.stage_file(plan.path, plan.content_bytes); !staged) {
+                return Reply::failure(staged.error());
+            }
+        }
+        session.add_undo_file(plan.path, plan.before_bytes, after_bytes);
+    }
+    if (touches_open_scene) {
+        if (reloaded_world.has_value()) {
+            session.restore(*reloaded_world);
+            session.set_scene_path(open_scene);
+        } else if (plan.remove_file) {
+            session.set_saved_world(json::Value());
+        }
+    }
+
+    const std::string writer_key = recorder->writer().key();
+    const history::Settings settings = recorder->options().settings;
+    Session::HistoryResolution resolution;
+    resolution.resolves = plan.resolves_ids;
+    resolution.seen_override = plan.seen_override;
+    resolution.force_files.push_back({plan.path, plan.before_bytes, after_bytes});
+    resolution.on_recorded =
+        [project_root, settings, conflict, writer_key, deleted = plan.remove_file,
+         after_hash = plan.after_hash, before_bytes = plan.before_bytes,
+         after_bytes](const std::string& id, std::int64_t n, const std::string& time,
+                      const std::map<std::string, std::int64_t>& view) -> Result<void> {
+        history::LastSet last;
+        last.id = id;
+        last.writer = writer_key;
+        last.n = n;
+        last.time = time;
+        last.view = view;
+        last.deleted = deleted;
+        last.object = after_hash.value_or(std::string{});
+        return history::finish_resolution(project_root, settings, conflict, last, before_bytes,
+                                          after_bytes);
+    };
+    session.set_history_resolution(std::move(resolution));
+
+    const std::int64_t remaining =
+        state.conflicts.empty() ? 0 : static_cast<std::int64_t>(state.conflicts.size() - 1);
+    json::Object result;
+    result["conflict"] = conflict.id;
+    result["path"] = conflict.path;
+    result["kind"] = conflict.kind;
+    result["choice"] = std::move(choice_label);
+    result["entry"] = json::Value();
+    result["remaining_conflicts"] = remaining;
+    return Reply::success(json::Value(std::move(result)));
+}
+
 }
 
 void register_history_commands(Registry& registry) {
@@ -2086,6 +2297,52 @@ void register_history_commands(Registry& registry) {
                 return schema;
             }(),
         .handler = history_revert,
+    });
+
+    registry.add({
+        .name = "history.conflicts",
+        .description =
+            "Open shared-history conflicts and superseded resolutions for the project. Empty in "
+            "local mode or when no conflicts exist.",
+        .capabilities = {Capability::Read},
+        .effect = Effect::Read,
+        .params =
+            [&] {
+                json::Value schema = no_params_schema();
+                schema["properties"]["path"] =
+                    string_param("Only conflicts for this project file path.");
+                return schema;
+            }(),
+        .handler = history_conflicts,
+    });
+
+    registry.add({
+        .name = "history.resolve",
+        .description =
+            "Resolves an open shared-history conflict using mine, theirs, or an explicit value, "
+            "recording a resolution entry that covers both conflicting sides.",
+        .capabilities = {Capability::Edit, Capability::Filesystem},
+        .effect = Effect::Edit,
+        .params =
+            [&] {
+                json::Value schema = no_params_schema();
+                json::Value conflict_param = string_param(
+                    "The open conflict's ID, or any unique prefix of 4 or more hex digits.");
+                conflict_param["minLength"] = 4;
+                conflict_param["maxLength"] = 64;
+                json::Value take_param;
+                take_param["description"] =
+                    R"("mine", "theirs", or an explicit JSON/string replacement value.)";
+                json::Value value_param;
+                value_param["description"] =
+                    R"(An explicit literal value (mutually exclusive with take), so string values like "mine" or "theirs" are unambiguous.)";
+                schema["properties"]["conflict"] = std::move(conflict_param);
+                schema["properties"]["take"] = std::move(take_param);
+                schema["properties"]["value"] = std::move(value_param);
+                schema["required"] = json::Array{"conflict"};
+                return schema;
+            }(),
+        .handler = history_resolve,
     });
 }
 

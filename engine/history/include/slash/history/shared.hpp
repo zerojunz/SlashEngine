@@ -134,6 +134,42 @@ struct CausalEntry {
 [[nodiscard]] bool covers(const CausalView& view, const std::string& writer_key, std::int64_t n);
 [[nodiscard]] bool covers(const CausalView& view, const LastSet& last);
 
+struct ConflictMatch {
+    const SharedConflict* found = nullptr;
+    std::vector<const SharedConflict*> matches;
+    bool ambiguous = false;
+    std::string message;
+};
+
+struct ResolveChoice {
+    enum class Mode : std::uint8_t { Mine, Theirs, Value };
+    Mode mode = Mode::Mine;
+    json::Value value;
+    std::string error_path = "/take";
+};
+
+struct ResolvePlan {
+    std::string path;
+    bool remove_file = false;
+    std::string content_bytes;
+    std::optional<std::string> before_bytes;
+    std::optional<std::string> after_hash;
+    CausalView seen_override;
+    std::vector<std::string> resolves_ids;
+};
+
+[[nodiscard]] ConflictMatch find_conflict(const SharedState& state, std::string_view query);
+[[nodiscard]] Result<ResolvePlan> plan_resolution(const std::string& project_root,
+                                                  const Store& store,
+                                                  const SharedConflict& conflict,
+                                                  const ResolveChoice& choice);
+[[nodiscard]] Result<void> finish_resolution(const std::string& project_root,
+                                             const Settings& settings,
+                                             const SharedConflict& conflict,
+                                             const LastSet& resolution_last_set,
+                                             const std::optional<std::string>& before_bytes,
+                                             const std::optional<std::string>& after_bytes);
+
 [[nodiscard]] Result<ApplyReport> apply_shared(const std::string& project_root, const Store& store,
                                                const Settings& settings,
                                                const ApplyOptions& options = {});

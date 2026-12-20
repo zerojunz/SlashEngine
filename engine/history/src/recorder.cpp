@@ -430,8 +430,9 @@ Result<std::string> Recorder::record_entry(const EntryInput& input,
     const std::int64_t n = next_n_ + 1;
 
     json::Object body;
+    const std::string time_text = slash::format_utc_time(now_ms);
     body["n"] = n;
-    body["time"] = slash::format_utc_time(now_ms);
+    body["time"] = time_text;
     body["client"] = input.client;
     body["change"] = change_no;
     body["command"] = input.command;
@@ -555,6 +556,15 @@ Result<std::string> Recorder::record_entry(const EntryInput& input,
     open_client_ = input.client;
     client_latest_[input.client] = change_no;
     last_entry_ms_ = now_ms;
+    RecordedEntry recorded;
+    recorded.id = digest;
+    recorded.n = n;
+    recorded.time = time_text;
+    for (const auto& [key, seq] : seen_written_) {
+        recorded.view[key] = seq;
+    }
+    recorded.view[self_key] = n;
+    last_recorded_ = std::move(recorded);
     return digest;
 }
 

@@ -109,7 +109,7 @@ as `entity.get`, reject it as an unknown param.
 | Run | [`step`](#step), [`run.until`](#rununtil), [`play`](#play), [`pause`](#pause) |
 | Replays | [`replay.record`](#replayrecord), [`replay.stop`](#replaystop), [`replay.run`](#replayrun), [`replay.seek`](#replayseek) |
 | Tests | [`test.run`](#testrun), [`playtest.run`](#playtestrun) |
-| History | [`undo`](#undo), [`redo`](#redo), [`history.get`](#historyget), [`history.log`](#historylog), [`history.show`](#historyshow), [`history.diff`](#historydiff), [`history.status`](#historystatus), [`history.label`](#historylabel), [`history.snapshot`](#historysnapshot), [`history.restore`](#historyrestore), [`history.revert`](#historyrevert) |
+| History | [`undo`](#undo), [`redo`](#redo), [`history.get`](#historyget), [`history.log`](#historylog), [`history.show`](#historyshow), [`history.diff`](#historydiff), [`history.status`](#historystatus), [`history.label`](#historylabel), [`history.snapshot`](#historysnapshot), [`history.restore`](#historyrestore), [`history.revert`](#historyrevert), [`history.conflicts`](#historyconflicts), [`history.resolve`](#historyresolve) |
 | Work | [`work.feed`](#workfeed), [`work.digest`](#workdigest), [`work.checkpoint`](#workcheckpoint), [`work.checkpoints`](#workcheckpoints), [`work.compare`](#workcompare), [`work.view`](#workview), [`work.timeline`](#worktimeline), [`work.report`](#workreport), [`work.plan`](#workplan), [`work.pause`](#workpause), [`work.resume`](#workresume), [`work.note`](#worknote) |
 | Several at once | [`batch`](#batch) |
 | Observe | [`events.subscribe`](#eventssubscribe), [`events.read`](#eventsread), [`events.unsubscribe`](#eventsunsubscribe), [`log.tail`](#logtail), [`frame.capture`](#framecapture), [`frame.summary`](#framesummary), [`canvas.convert`](#canvasconvert) |
@@ -7891,6 +7891,46 @@ suggests `include_later` only when a conflict has later entries. Needs: `edit`, 
 `reverted` lists the reverted entries' short IDs newest first, `scenes` the scene paths changed
 (`""` for the session's unsaved world) and `files` the other project paths written or removed.
 Reverting a revert puts the change back.
+
+### history.conflicts
+
+Open shared-history conflicts and superseded resolutions for the project. Empty in local mode or
+when no conflicts exist. Large `base`, `mine` and `theirs` values are cut to 4,096 bytes. Needs:
+`read`.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `path` | string | | Only conflicts for this project file path |
+
+```json
+{"conflicts":[],"superseded":[]}
+```
+
+Each item in `conflicts` has `id`, `kind` (`field`, `json`, `text`, `binary` or `delete`), `path`,
+`scene`, `entity`, `component`, `pointer`, `at`, `base`, `mine`, `theirs`, `mine_entry`,
+`theirs_entry`, `mine_client`, `theirs_client`, `mine_machine` and `theirs_machine`. Each item in
+`superseded` has `conflict`, `winner_entry`, `winner_writer`, `winner_time`, `loser_entry`,
+`loser_writer` and `loser_time`.
+
+### history.resolve
+
+Resolves an open shared-history conflict using `mine`, `theirs`, or an explicit value, recording a
+resolution entry that covers both conflicting sides so teammates converge. Give `take` or `value`,
+not both: `take` treats `"mine"` and `"theirs"` as choices and any other JSON value as an explicit
+replacement, while `value` always treats its argument as a literal value (so a string field can be
+resolved to `"mine"` or `"theirs"`). Text conflicts accept `"mine"`, `"theirs"`, or a string;
+binary and delete conflicts accept only `"mine"` or `"theirs"`. Unknown or ambiguous conflict IDs
+fail with `-32002` (with `matches` on ambiguity). Supports `dry_run`. Needs: `edit`, `filesystem`.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `conflict` | string, required | | The open conflict's ID, or any unique prefix of 4 or more hex digits |
+| `take` | any | | `"mine"`, `"theirs"`, or an explicit JSON/string replacement value |
+| `value` | any | | An explicit literal value (mutually exclusive with `take`), so string values like `"mine"` or `"theirs"` are unambiguous |
+
+```json
+{"choice":"theirs","conflict":"0123…","entry":"abcd…","kind":"json","path":"config.json","remaining_conflicts":0}
+```
 
 ## Work
 

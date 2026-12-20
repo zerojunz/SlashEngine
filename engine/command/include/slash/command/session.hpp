@@ -115,6 +115,20 @@ public:
                           std::string after);
     void mark_unchanged() noexcept { unchanged_ = true; }
     void set_history_extra(json::Value extra);
+    struct HistoryResolution {
+        std::vector<std::string> resolves;
+        std::map<std::string, std::int64_t> seen_override;
+        struct FileRecord {
+            std::string path;
+            std::optional<std::string> before;
+            std::optional<std::string> after;
+        };
+        std::vector<FileRecord> force_files;
+        std::function<Result<void>(const std::string& id, std::int64_t n, const std::string& time,
+                                   const std::map<std::string, std::int64_t>& view)>
+            on_recorded;
+    };
+    void set_history_resolution(HistoryResolution resolution);
 
     [[nodiscard]] const std::string& client() const noexcept { return client_; }
     [[nodiscard]] std::string history_client() const {
@@ -315,6 +329,7 @@ private:
     std::string own_client_;
     // NOLINTNEXTLINE(readability-redundant-member-init): an object, not null
     json::Value history_extra_ = json::Object{};
+    std::optional<HistoryResolution> history_resolution_;
     mutable std::vector<std::string> journal_files_;
     CallListener call_listener_;
     Forward forward_;

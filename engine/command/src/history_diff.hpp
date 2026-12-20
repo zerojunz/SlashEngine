@@ -31,6 +31,8 @@ struct IdResolution {
                                       const history::ShortIds& ids, std::string_view raw,
                                       bool one_entry = false);
 
+[[nodiscard]] json::Value cut_inline(json::Value value);
+
 [[nodiscard]] Result<json::Value> resolve_object_refs(const history::Store& store,
                                                       const json::Value& value);
 

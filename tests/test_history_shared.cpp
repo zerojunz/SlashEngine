@@ -1,3 +1,6 @@
+#include "slash/command/builtin.hpp"
+#include "slash/command/command.hpp"
+#include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/sha256.hpp"
 #include "slash/history/recorder.hpp"
@@ -5,6 +8,8 @@
 #include "slash/history/shared.hpp"
 #include "slash/history/store.hpp"
 #include "slash/platform/file.hpp"
+#include "slash/world/component_registry.hpp"
+#include "slash/world/components.hpp"
 
 #include <doctest/doctest.h>
 
@@ -1480,4 +1485,563 @@ TEST_CASE("apply_shared skips while paused and handles A1 -> B1 -> A2 causal cha
         CHECK(res_a.value().new_conflicts.empty());
         CHECK(read_project_file(a_dir.path, "config.json") == R"({"x":3})");
     }
+}
+
+namespace {
+
+namespace command = slash::command;
+
+struct SharedSessionRun {
+    std::string root;
+    slash::world::ComponentRegistry components;
+    command::Registry commands;
+    std::shared_ptr<std::int64_t> now;
+    std::unique_ptr<history::Recorder> recorder;
+    std::unique_ptr<command::Session> session;
+
+    SharedSessionRun(std::string dir, history::Writer writer, std::string machine_name,
+                     std::shared_ptr<std::int64_t> clock,
+                     history::Settings::Mode mode = history::Settings::Mode::Shared,
+                     bool with_history = true)
+        : root(std::move(dir)), now(std::move(clock)) {
+        std::filesystem::remove_all(root);
+        REQUIRE(platform::create_directories(root).ok());
+        slash::world::register_builtin_components(components);
+        command::register_builtin_commands(commands);
+        if (with_history) {
+            history::RecorderOptions options;
+            options.project_root = root;
+            options.settings.mode = mode;
+            options.settings.dir =
+                mode == history::Settings::Mode::Shared ? "history" : ".slash/history";
+            options.writer = std::move(writer);
+            options.clock = [this] { return *now; };
+            options.machine_name = std::move(machine_name);
+            auto opened = history::Recorder::open(std::move(options));
+            REQUIRE_MESSAGE(opened.ok(), (opened.ok() ? std::string() : opened.error().message));
+            recorder = std::move(opened).value();
+        }
+        command::SessionOptions options;
+        options.project_root = root;
+        options.capture_logs = false;
+        if (recorder != nullptr) {
+            options.history = recorder.get();
+        }
+        session = std::make_unique<command::Session>(components, commands, options);
+    }
+
+    ~SharedSessionRun() { std::filesystem::remove_all(root); }
+    SharedSessionRun(const SharedSessionRun&) = delete;
+    SharedSessionRun& operator=(const SharedSessionRun&) = delete;
+    SharedSessionRun(SharedSessionRun&&) = delete;
+    SharedSessionRun& operator=(SharedSessionRun&&) = delete;
+
+    command::Reply call(std::string_view name, std::string_view params = "{}") {
+        return session->call(name, parse_json(params));
+    }
+
+    command::Reply call(std::string_view name, const json::Object& params) {
+        return session->call(name, json::Value(params));
+    }
+};
+
+std::pair<std::string, std::string>
+make_json_conflict(SharedSessionRun& a, SharedSessionRun& b, const std::string& rel,
+                   const std::string& base, const std::string& val_a, const std::string& val_b) {
+    write_project_file(a.root, rel, base);
+    write_project_file(b.root, rel, base);
+    *a.now += 1000;
+    write_project_file(a.root, rel, val_a);
+    REQUIRE(a.recorder->record(make_file_entry("editor", "file.write", rel, base, val_a)).ok());
+    write_project_file(b.root, rel, val_b);
+    REQUIRE(b.recorder->record(make_file_entry("agent", "file.write", rel, base, val_b)).ok());
+    exchange_stores(a.root, b.root);
+    auto ra = a.recorder->apply_shared();
+    auto rb = b.recorder->apply_shared();
+    REQUIRE(ra.ok());
+    REQUIRE(rb.ok());
+    REQUIRE(ra.value().new_conflicts.size() == 1);
+    REQUIRE(rb.value().new_conflicts.size() == 1);
+    return {ra.value().new_conflicts[0].id, rb.value().new_conflicts[0].id};
+}
+
+}
+
+TEST_CASE("history.conflicts reports empty, off, populated fields, path filter and truncation") {
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+
+    {
+        SharedSessionRun off("history_shared_cmd_off", {"m1", "s1"}, "desk-a", now,
+                             history::Settings::Mode::Shared, false);
+        auto reply = off.call("history.conflicts");
+        CHECK_FALSE(reply.ok);
+        CHECK(reply.code == command::code::kInvalidArgument);
+        CHECK(reply.message.find("history is off") != std::string::npos);
+    }
+
+    {
+        SharedSessionRun local("history_shared_cmd_local", {"m1", "s1"}, "desk-a", now,
+                               history::Settings::Mode::Local);
+        auto reply = local.call("history.conflicts");
+        REQUIRE_MESSAGE(reply.ok, reply.message);
+        CHECK(reply.value["conflicts"].as_array().empty());
+        CHECK(reply.value["superseded"].as_array().empty());
+    }
+
+    {
+        SharedSessionRun a("history_shared_cmd_list_a", {"m1", "s1"}, "desk-a", now);
+        SharedSessionRun b("history_shared_cmd_list_b", {"m2", "s2"}, "desk-b", now);
+        auto empty_reply = a.call("history.conflicts");
+        REQUIRE_MESSAGE(empty_reply.ok, empty_reply.message);
+        CHECK(empty_reply.value["conflicts"].as_array().empty());
+        CHECK(empty_reply.value["superseded"].as_array().empty());
+
+        const std::string huge(5000, 'x');
+        const std::string base = R"({"msg":"base"})";
+        const std::string val_a = json::write(json::Object{{"msg", huge}}, json::Style::Compact);
+        const std::string val_b = R"({"msg":"theirs"})";
+        const auto [cid_a, cid_b] = make_json_conflict(a, b, "huge.json", base, val_a, val_b);
+        CHECK(cid_a == cid_b);
+
+        auto listed = a.call("history.conflicts");
+        REQUIRE_MESSAGE(listed.ok, listed.message);
+        REQUIRE(listed.value["conflicts"].size() == 1);
+        const json::Value& item = listed.value["conflicts"].as_array()[0];
+        CHECK(json::string_at(item, "id") == cid_a);
+        CHECK(json::string_at(item, "kind") == "json");
+        CHECK(json::string_at(item, "path") == "huge.json");
+        CHECK(json::string_at(item, "pointer") == "/msg");
+        CHECK(json::string_at(item, "mine_client") == "editor");
+        CHECK(json::string_at(item, "theirs_client") == "agent");
+        CHECK(json::string_at(item, "mine_machine") == "desk-a");
+        CHECK(json::string_at(item, "theirs_machine") == "desk-b");
+        const json::Value* mine_val = item.find("mine");
+        REQUIRE(mine_val != nullptr);
+        REQUIRE(mine_val->is_string());
+        CHECK(mine_val->as_string().size() < 4200);
+        CHECK(mine_val->as_string().find("bytes)") != std::string::npos);
+
+        auto filtered_hit = a.call("history.conflicts", R"({"path":"huge.json"})");
+        REQUIRE(filtered_hit.ok);
+        CHECK(filtered_hit.value["conflicts"].size() == 1);
+
+        auto filtered_miss = a.call("history.conflicts", R"({"path":"other.json"})");
+        REQUIRE(filtered_miss.ok);
+        CHECK(filtered_miss.value["conflicts"].as_array().empty());
+    }
+}
+
+TEST_CASE("history.resolve mine records unchanged file and converges teammate") {
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    SharedSessionRun a("history_shared_resolve_mine_a", {"m1", "s1"}, "desk-a", now);
+    SharedSessionRun b("history_shared_resolve_mine_b", {"m2", "s2"}, "desk-b", now);
+
+    const auto [cid, _] =
+        make_json_conflict(a, b, "config.json", R"({"x":0})", R"({"x":1})", R"({"x":2})");
+
+    const std::string before_resolve = read_project_file(a.root, "config.json");
+    auto reply =
+        a.call("history.resolve", json::Object{{"conflict", cid.substr(0, 8)}, {"take", "mine"}});
+    REQUIRE_MESSAGE(reply.ok, reply.message);
+    CHECK(json::string_at(reply.value, "conflict") == cid);
+    CHECK(json::string_at(reply.value, "path") == "config.json");
+    CHECK(json::string_at(reply.value, "kind") == "json");
+    CHECK(json::string_at(reply.value, "choice") == "mine");
+    CHECK(is_64_hex(json::string_at(reply.value, "entry")));
+    CHECK(reply.value["remaining_conflicts"].as_int() == 0);
+    CHECK(read_project_file(a.root, "config.json") == before_resolve);
+
+    auto a_conflicts = a.call("history.conflicts");
+    REQUIRE(a_conflicts.ok);
+    CHECK(a_conflicts.value["conflicts"].as_array().empty());
+
+    auto log_a = a.recorder->store().read_log({"m1", "s1"});
+    REQUIRE(log_a.ok());
+    REQUIRE(log_a.value().size() == 2);
+    const json::Value& res_entry = log_a.value()[1];
+    CHECK(json::string_at(res_entry, "command") == "history.resolve");
+    const json::Value* resolves = res_entry.find("resolves");
+    REQUIRE(resolves != nullptr);
+    REQUIRE(resolves->is_array());
+    CHECK(resolves->as_array()[0].as_string() == cid);
+    const json::Value* seen = res_entry.find("seen");
+    REQUIRE(seen != nullptr);
+    REQUIRE(seen->is_object());
+    REQUIRE(seen->find("m2/s2") != nullptr);
+    CHECK(seen->find("m2/s2")->as_int() == 1);
+
+    sync_stores(a.root, b.root);
+    auto b_applied = b.recorder->apply_shared();
+    REQUIRE(b_applied.ok());
+    CHECK(parse_json(read_project_file(b.root, "config.json"))["x"].as_int() == 1);
+    auto b_conflicts = b.call("history.conflicts");
+    REQUIRE(b_conflicts.ok);
+    CHECK(b_conflicts.value["conflicts"].as_array().empty());
+}
+
+TEST_CASE("history.resolve theirs updates file, supports undo, and converges both machines") {
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    SharedSessionRun a("history_shared_resolve_theirs_a", {"m1", "s1"}, "desk-a", now);
+    SharedSessionRun b("history_shared_resolve_theirs_b", {"m2", "s2"}, "desk-b", now);
+
+    const auto [cid, _] =
+        make_json_conflict(a, b, "config.json", R"({"x":0})", R"({"x":1})", R"({"x":2})");
+
+    auto reply = a.call("history.resolve", json::Object{{"conflict", cid}, {"take", "theirs"}});
+    REQUIRE_MESSAGE(reply.ok, reply.message);
+    CHECK(json::string_at(reply.value, "choice") == "theirs");
+    CHECK(parse_json(read_project_file(a.root, "config.json"))["x"].as_int() == 2);
+
+    auto undone = a.call("undo");
+    REQUIRE_MESSAGE(undone.ok, undone.message);
+    CHECK(parse_json(read_project_file(a.root, "config.json"))["x"].as_int() == 1);
+
+    auto redone = a.call("redo");
+    REQUIRE_MESSAGE(redone.ok, redone.message);
+    CHECK(parse_json(read_project_file(a.root, "config.json"))["x"].as_int() == 2);
+
+    sync_stores(a.root, b.root);
+    auto b_applied = b.recorder->apply_shared();
+    REQUIRE(b_applied.ok());
+    CHECK(parse_json(read_project_file(b.root, "config.json"))["x"].as_int() == 2);
+    auto b_conflicts = b.call("history.conflicts");
+    REQUIRE(b_conflicts.ok);
+    CHECK(b_conflicts.value["conflicts"].as_array().empty());
+}
+
+TEST_CASE("history.resolve accepts explicit JSON value and literal mine via value param") {
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    SharedSessionRun a("history_shared_resolve_value_a", {"m1", "s1"}, "desk-a", now);
+    SharedSessionRun b("history_shared_resolve_value_b", {"m2", "s2"}, "desk-b", now);
+
+    const auto [cid1, _1] =
+        make_json_conflict(a, b, "num.json", R"({"v":0})", R"({"v":1})", R"({"v":2})");
+    auto r1 = a.call("history.resolve", json::Object{{"conflict", cid1}, {"take", 42}});
+    REQUIRE_MESSAGE(r1.ok, r1.message);
+    CHECK(json::string_at(r1.value, "choice") == "value");
+    CHECK(parse_json(read_project_file(a.root, "num.json"))["v"].as_int() == 42);
+
+    const auto [cid2, _2] = make_json_conflict(a, b, "obj.json", R"({"v":null})",
+                                               R"({"v":{"a":0}})", R"({"v":{"b":0}})");
+    auto r2 = a.call("history.resolve",
+                     json::Object{{"conflict", cid2}, {"take", json::Object{{"a", 1}}}});
+    REQUIRE_MESSAGE(r2.ok, r2.message);
+    CHECK(parse_json(read_project_file(a.root, "obj.json"))["v"]["a"].as_int() == 1);
+
+    const auto [cid3, _3] = make_json_conflict(a, b, "str.json", R"({"label":"base"})",
+                                               R"({"label":"alpha"})", R"({"label":"beta"})");
+    auto r3 = a.call("history.resolve", json::Object{{"conflict", cid3}, {"value", "mine"}});
+    REQUIRE_MESSAGE(r3.ok, r3.message);
+    CHECK(json::string_at(r3.value, "choice") == "value");
+    CHECK(json::string_at(parse_json(read_project_file(a.root, "str.json")), "label") == "mine");
+}
+
+TEST_CASE("history.resolve handles text line conflicts and validates string value") {
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    SharedSessionRun a("history_shared_resolve_text_a", {"m1", "s1"}, "desk-a", now);
+    SharedSessionRun b("history_shared_resolve_text_b", {"m2", "s2"}, "desk-b", now);
+
+    const auto make_text_conflict = [&](const std::string& rel) -> std::string {
+        const std::string base = "first\nsecond\nthird\n";
+        const std::string mine = "MINE\nsecond\nthird\n";
+        const std::string theirs = "THEIRS\nsecond\nthird\n";
+        write_project_file(a.root, rel, base);
+        write_project_file(b.root, rel, base);
+        *now += 1000;
+        write_project_file(a.root, rel, mine);
+        REQUIRE(a.recorder->record(make_file_entry("editor", "file.write", rel, base, mine)).ok());
+        write_project_file(b.root, rel, theirs);
+        REQUIRE(b.recorder->record(make_file_entry("agent", "file.write", rel, base, theirs)).ok());
+        exchange_stores(a.root, b.root);
+        auto ra = a.recorder->apply_shared();
+        auto rb = b.recorder->apply_shared();
+        REQUIRE(ra.ok());
+        REQUIRE(rb.ok());
+        REQUIRE(ra.value().new_conflicts.size() == 1);
+        return ra.value().new_conflicts[0].id;
+    };
+
+    const std::string c_mine = make_text_conflict("t_mine.txt");
+    auto r_mine = a.call("history.resolve", json::Object{{"conflict", c_mine}, {"take", "mine"}});
+    REQUIRE_MESSAGE(r_mine.ok, r_mine.message);
+    CHECK(read_project_file(a.root, "t_mine.txt") == "MINE\nsecond\nthird\n");
+
+    const std::string c_theirs = make_text_conflict("t_theirs.txt");
+    auto r_theirs =
+        a.call("history.resolve", json::Object{{"conflict", c_theirs}, {"take", "theirs"}});
+    REQUIRE_MESSAGE(r_theirs.ok, r_theirs.message);
+    CHECK(read_project_file(a.root, "t_theirs.txt") == "THEIRS\nsecond\nthird\n");
+
+    const std::string c_custom = make_text_conflict("t_custom.txt");
+    auto bad_num = a.call("history.resolve", json::Object{{"conflict", c_custom}, {"take", 123}});
+    CHECK_FALSE(bad_num.ok);
+    CHECK(bad_num.code == command::code::kInvalidArgument);
+    CHECK(json::string_at(bad_num.data, "path") == "/take");
+
+    auto bad_val = a.call("history.resolve", json::Object{{"conflict", c_custom}, {"value", true}});
+    CHECK_FALSE(bad_val.ok);
+    CHECK(bad_val.code == command::code::kInvalidArgument);
+    CHECK(json::string_at(bad_val.data, "path") == "/value");
+
+    auto r_custom =
+        a.call("history.resolve", json::Object{{"conflict", c_custom}, {"take", "custom line"}});
+    REQUIRE_MESSAGE(r_custom.ok, r_custom.message);
+    CHECK(read_project_file(a.root, "t_custom.txt") == "custom line\nsecond\nthird\n");
+}
+
+TEST_CASE("history.resolve handles binary and delete conflicts and rejects inline values") {
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    SharedSessionRun a("history_shared_resolve_bin_a", {"m1", "s1"}, "desk-a", now);
+    SharedSessionRun b("history_shared_resolve_bin_b", {"m2", "s2"}, "desk-b", now);
+
+    const std::string base_bin = std::string("\x00\x01\x02", 3);
+    const std::string bin_a = std::string("\x00\xaa\x02", 3);
+    const std::string bin_b = std::string("\x00\xbb\x02", 3);
+    write_project_file(a.root, "blob.bin", base_bin);
+    write_project_file(b.root, "blob.bin", base_bin);
+    *now += 1000;
+    write_project_file(a.root, "blob.bin", bin_a);
+    REQUIRE(a.recorder->record(make_file_entry("editor", "file.write", "blob.bin", base_bin, bin_a))
+                .ok());
+    write_project_file(b.root, "blob.bin", bin_b);
+    REQUIRE(b.recorder->record(make_file_entry("agent", "file.write", "blob.bin", base_bin, bin_b))
+                .ok());
+    exchange_stores(a.root, b.root);
+    auto bin_ra = a.recorder->apply_shared();
+    REQUIRE(bin_ra.ok());
+    REQUIRE(bin_ra.value().new_conflicts.size() == 1);
+    const std::string bin_cid = bin_ra.value().new_conflicts[0].id;
+
+    auto bin_bad = a.call("history.resolve", json::Object{{"conflict", bin_cid}, {"value", "x"}});
+    CHECK_FALSE(bin_bad.ok);
+    CHECK(bin_bad.code == command::code::kInvalidArgument);
+    CHECK(json::string_at(bin_bad.data, "path") == "/value");
+
+    auto bin_ok =
+        a.call("history.resolve", json::Object{{"conflict", bin_cid}, {"take", "theirs"}});
+    REQUIRE_MESSAGE(bin_ok.ok, bin_ok.message);
+    CHECK(read_project_file(a.root, "blob.bin") == bin_b);
+
+    const std::string base_del = "keep or delete\n";
+    write_project_file(a.root, "drop.txt", base_del);
+    write_project_file(b.root, "drop.txt", base_del);
+    *now += 1000;
+    write_project_file(a.root, "drop.txt", "edited\n");
+    REQUIRE(a.recorder
+                ->record(make_file_entry("editor", "file.write", "drop.txt", base_del, "edited\n"))
+                .ok());
+    REQUIRE(platform::remove_file(b.root + "/drop.txt").ok());
+    REQUIRE(
+        b.recorder
+            ->record(make_file_entry("agent", "file.remove", "drop.txt", base_del, std::nullopt))
+            .ok());
+    exchange_stores(a.root, b.root);
+    auto del_ra = a.recorder->apply_shared();
+    REQUIRE(del_ra.ok());
+    REQUIRE(del_ra.value().new_conflicts.size() == 1);
+    const std::string del_cid = del_ra.value().new_conflicts[0].id;
+
+    auto del_bad = a.call("history.resolve", json::Object{{"conflict", del_cid}, {"take", 7}});
+    CHECK_FALSE(del_bad.ok);
+    CHECK(del_bad.code == command::code::kInvalidArgument);
+    CHECK(json::string_at(del_bad.data, "path") == "/take");
+
+    auto del_ok =
+        a.call("history.resolve", json::Object{{"conflict", del_cid}, {"take", "theirs"}});
+    REQUIRE_MESSAGE(del_ok.ok, del_ok.message);
+    CHECK_FALSE(platform::exists(a.root + "/drop.txt"));
+}
+
+TEST_CASE("history.resolve reports validation, unknown, ambiguous, history-off, and dry_run") {
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+
+    {
+        SharedSessionRun off("history_shared_resolve_off", {"m1", "s1"}, "desk-a", now,
+                             history::Settings::Mode::Shared, false);
+        auto reply = off.call("history.resolve", R"({"conflict":"abcd","take":"mine"})");
+        CHECK_FALSE(reply.ok);
+        CHECK(reply.code == command::code::kInvalidArgument);
+        CHECK(reply.message.find("history is off") != std::string::npos);
+    }
+
+    SharedSessionRun a("history_shared_resolve_errs_a", {"m1", "s1"}, "desk-a", now);
+    SharedSessionRun b("history_shared_resolve_errs_b", {"m2", "s2"}, "desk-b", now);
+    const auto [cid, _] =
+        make_json_conflict(a, b, "config.json", R"({"x":0})", R"({"x":1})", R"({"x":2})");
+
+    auto both = a.call("history.resolve",
+                       json::Object{{"conflict", cid}, {"take", "mine"}, {"value", "x"}});
+    CHECK_FALSE(both.ok);
+    CHECK(both.code == command::code::kInvalidArgument);
+    CHECK(json::string_at(both.data, "path") == "/take");
+
+    auto neither = a.call("history.resolve", json::Object{{"conflict", cid}});
+    CHECK_FALSE(neither.ok);
+    CHECK(neither.code == command::code::kInvalidArgument);
+    CHECK(json::string_at(neither.data, "path") == "/take");
+
+    auto unknown = a.call("history.resolve", R"({"conflict":"deadbeefdeadbeef","take":"mine"})");
+    CHECK_FALSE(unknown.ok);
+    CHECK(unknown.code == command::code::kInvalidArgument);
+
+    const std::string state_path = history::shared_state_path(a.root);
+    auto state = history::load_shared_state(state_path);
+    REQUIRE(state.ok());
+    history::SharedConflict dup = state.value().conflicts[0];
+    dup.id = cid.substr(0, 6) + std::string(58, '0');
+    state.value().conflicts.push_back(dup);
+    REQUIRE(history::save_shared_state(state_path, state.value()).ok());
+
+    auto ambig =
+        a.call("history.resolve", json::Object{{"conflict", cid.substr(0, 4)}, {"take", "mine"}});
+    CHECK_FALSE(ambig.ok);
+    CHECK(ambig.code == command::code::kInvalidArgument);
+    REQUIRE(ambig.data.find("matches") != nullptr);
+    REQUIRE(ambig.data["matches"].is_array());
+    CHECK(ambig.data["matches"].size() == 2);
+
+    const std::string log_before = read_project_file(a.root, "history/logs/m1/s1.jsonl");
+    const std::string state_before = read_project_file(a.root, ".slash/history-state/shared.json");
+    auto dry = a.call("history.resolve",
+                      json::Object{{"conflict", cid}, {"take", "theirs"}, {"dry_run", true}});
+    REQUIRE_MESSAGE(dry.ok, dry.message);
+    CHECK(dry.value["dry_run"].as_bool());
+    CHECK(parse_json(read_project_file(a.root, "config.json"))["x"].as_int() == 1);
+    CHECK(read_project_file(a.root, "history/logs/m1/s1.jsonl") == log_before);
+    CHECK(read_project_file(a.root, ".slash/history-state/shared.json") == state_before);
+}
+
+TEST_CASE("history.resolve concurrent resolutions converge identically in both arrival orders") {
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    SharedSessionRun a("history_shared_resolve_conc_a", {"m1", "s1"}, "desk-a", now);
+    SharedSessionRun b("history_shared_resolve_conc_b", {"m2", "s2"}, "desk-b", now);
+    SharedSessionRun c1("history_shared_resolve_conc_c1", {"m3", "s3"}, "desk-c1", now);
+    SharedSessionRun c2("history_shared_resolve_conc_c2", {"m4", "s4"}, "desk-c2", now);
+
+    const std::string base = R"({"x":0})";
+    write_project_file(c1.root, "config.json", base);
+    write_project_file(c2.root, "config.json", base);
+    const auto [cid, _] = make_json_conflict(a, b, "config.json", base, R"({"x":1})", R"({"x":2})");
+
+    *now += 500;
+    auto ra = a.call("history.resolve", json::Object{{"conflict", cid}, {"take", 10}});
+    REQUIRE_MESSAGE(ra.ok, ra.message);
+    *now += 500;
+    auto rb = b.call("history.resolve", json::Object{{"conflict", cid}, {"take", 20}});
+    REQUIRE_MESSAGE(rb.ok, rb.message);
+
+    sync_stores(a.root, c1.root);
+    REQUIRE(c1.recorder->apply_shared().ok());
+    sync_stores(b.root, c1.root);
+    REQUIRE(c1.recorder->apply_shared().ok());
+
+    sync_stores(b.root, c2.root);
+    REQUIRE(c2.recorder->apply_shared().ok());
+    sync_stores(a.root, c2.root);
+    REQUIRE(c2.recorder->apply_shared().ok());
+
+    exchange_stores(a.root, b.root);
+    REQUIRE(a.recorder->apply_shared().ok());
+    REQUIRE(b.recorder->apply_shared().ok());
+
+    const std::string expected = read_project_file(c1.root, "config.json");
+    CHECK(parse_json(expected)["x"].as_int() == 20);
+    CHECK(read_project_file(c2.root, "config.json") == expected);
+    CHECK(read_project_file(a.root, "config.json") == expected);
+    CHECK(read_project_file(b.root, "config.json") == expected);
+
+    auto sc1 = c1.call("history.conflicts");
+    auto sc2 = c2.call("history.conflicts");
+    auto sa = a.call("history.conflicts");
+    auto sb = b.call("history.conflicts");
+    REQUIRE(sc1.ok);
+    REQUIRE(sc2.ok);
+    REQUIRE(sa.ok);
+    REQUIRE(sb.ok);
+    CHECK(sc1.value["conflicts"].as_array().empty());
+    CHECK(sc2.value["conflicts"].as_array().empty());
+    CHECK(sa.value["conflicts"].as_array().empty());
+    CHECK(sb.value["conflicts"].as_array().empty());
+    REQUIRE(sc1.value["superseded"].size() == 1);
+    CHECK(sc1.value["superseded"] == sc2.value["superseded"]);
+    CHECK(sc1.value["superseded"] == sa.value["superseded"]);
+    CHECK(sc1.value["superseded"] == sb.value["superseded"]);
+    const json::Value& sup = sc1.value["superseded"].as_array()[0];
+    CHECK(json::string_at(sup, "conflict") == cid);
+    CHECK(json::string_at(sup, "winner_entry") == json::string_at(rb.value, "entry"));
+    CHECK(json::string_at(sup, "loser_entry") == json::string_at(ra.value, "entry"));
+}
+
+TEST_CASE("history.resolve reloads open scene when resolving its conflict") {
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    SharedSessionRun a("history_shared_resolve_scene_a", {"m1", "s1"}, "desk-a", now);
+    SharedSessionRun b("history_shared_resolve_scene_b", {"m2", "s2"}, "desk-b", now);
+
+    REQUIRE(a.call("scene.new").ok);
+    REQUIRE(
+        a.call("entity.create", R"({"id":"crate","components":{"Transform2D":{"position":[0,0]}}})")
+            .ok);
+    REQUIRE(a.call("scene.save", R"({"path":"levels/yard.scene.json"})").ok);
+    const std::string base_scene = read_project_file(a.root, "levels/yard.scene.json");
+    write_project_file(b.root, "levels/yard.scene.json", base_scene);
+    sync_stores(a.root, b.root);
+    REQUIRE(b.recorder->apply_shared().ok());
+
+    *now += 1000;
+    REQUIRE(a.call("component.set",
+                   R"({"id":"crate","components":{"Transform2D":{"position":[10,0]}}})")
+                .ok);
+    REQUIRE(a.call("scene.save").ok);
+    const std::string scene_a = read_project_file(a.root, "levels/yard.scene.json");
+
+    REQUIRE(b.call("scene.open", R"({"path":"levels/yard.scene.json"})").ok);
+    REQUIRE(b.call("component.set",
+                   R"({"id":"crate","components":{"Transform2D":{"position":[20,0]}}})")
+                .ok);
+    REQUIRE(b.call("scene.save").ok);
+
+    exchange_stores(a.root, b.root);
+    auto ca = a.recorder->apply_shared();
+    REQUIRE(ca.ok());
+    REQUIRE(ca.value().new_conflicts.size() == 1);
+    const std::string cid = ca.value().new_conflicts[0].id;
+    CHECK(ca.value().new_conflicts[0].kind == "field");
+    CHECK(read_project_file(a.root, "levels/yard.scene.json") == scene_a);
+
+    auto resolved = a.call("history.resolve", json::Object{{"conflict", cid}, {"take", "theirs"}});
+    REQUIRE_MESSAGE(resolved.ok, resolved.message);
+    auto entity = a.call("entity.get", R"({"id":"crate"})");
+    REQUIRE_MESSAGE(entity.ok, entity.message);
+    CHECK(entity.value["components"]["Transform2D"]["position"] == json::Array{20, 0});
+}
+
+TEST_CASE("apply_shared persists state updates from earlier file when later file defers") {
+    const TempDir root("history_shared_n1_defer");
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    write_project_file(root.path, "a.txt", "a0\n");
+
+    auto rec = open_shared_recorder(root.path, [now] { return *now; }, {"m1", "s1"}, "desk-a");
+    auto a1_hash = rec->store().put("a1\n");
+    REQUIRE(a1_hash.ok());
+    const std::string missing_hash = slash::sha256_hex("missing-b1");
+
+    json::Object entry;
+    entry["id"] = slash::sha256_hex("multi-defer");
+    entry["n"] = 1;
+    entry["time"] = "2026-12-21T10:00:00.000Z";
+    entry["client"] = "agent";
+    entry["change"] = 1;
+    entry["command"] = "file.write";
+    entry["params"] = json::Object{};
+    entry["files"] = json::Object{{"a.txt", json::Array{nullptr, a1_hash.value()}},
+                                  {"b.txt", json::Array{nullptr, missing_hash}}};
+    REQUIRE(rec->store().append({"m2", "s2"}, json::Value(std::move(entry))).ok());
+
+    auto applied = rec->apply_shared();
+    REQUIRE(applied.ok());
+    CHECK(read_project_file(root.path, "a.txt") == "a1\n");
+    auto state = history::load_shared_state(history::shared_state_path(root.path));
+    REQUIRE(state.ok());
+    CHECK(state.value().applied["m2/s2"] == 0);
+    CHECK(state.value().last_set.contains("a.txt"));
 }
