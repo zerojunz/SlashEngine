@@ -40,23 +40,25 @@ std::string counted(std::int64_t count, std::string_view one, std::string_view m
     return out;
 }
 
-bool is_teammate(const HistoryRow& row, std::string_view local_machine) {
-    if (local_machine.empty()) {
-        return false;
-    }
-    if (!row.machine.empty()) {
-        return row.machine != local_machine;
-    }
+bool is_teammate(const HistoryRow& row, std::string_view local_machine_id,
+                 std::string_view local_machine) {
     const std::size_t slash = row.writer.find('/');
     const std::string_view writer_machine = slash == std::string_view::npos
                                                 ? std::string_view{row.writer}
                                                 : std::string_view{row.writer}.substr(0, slash);
-    return !writer_machine.empty() && writer_machine != local_machine;
+    if (!local_machine_id.empty() && !writer_machine.empty()) {
+        return writer_machine != local_machine_id;
+    }
+    if (!local_machine.empty() && !row.machine.empty()) {
+        return row.machine != local_machine;
+    }
+    return false;
 }
 
-std::string detail_of(const HistoryRow& row, std::string_view local_machine = {}) {
+std::string detail_of(const HistoryRow& row, std::string_view local_machine_id = {},
+                      std::string_view local_machine = {}) {
     std::string out = row.client;
-    if (is_teammate(row, local_machine)) {
+    if (is_teammate(row, local_machine_id, local_machine)) {
         const std::string_view where =
             !row.machine.empty() ? std::string_view{row.machine}
                                  : std::string_view{row.writer}.substr(0, row.writer.find('/'));
@@ -609,12 +611,14 @@ bool Editor::poll_history() {
         history_resolve_error_.clear();
         history_open_conflicts_ = 0;
         history_machine_.clear();
+        history_machine_id_.clear();
         history_mode_.clear();
         history_next_.clear();
         history_rows_dirty_ = true;
         return false;
     }
     history_machine_ = json::string_at(status.value, "machine");
+    history_machine_id_ = json::string_at(status.value, "machine_id");
     history_mode_ = json::string_at(status.value, "mode");
     const std::int64_t open_conflicts = count_of(status.value, "open_conflicts");
     const std::int64_t teammates_waiting = count_of(status.value, "teammates_waiting");
@@ -713,7 +717,7 @@ void Editor::show_history_rows() {
         json::Value button;
         std::string words = change.label;
         words += '\n';
-        words += detail_of(change, history_machine_);
+        words += detail_of(change, history_machine_id_, history_machine_);
         button["Button"]["text"] = std::move(words);
         button["Button"]["alignment"] = "left";
         button["Button"]["clip_text"] = true;
@@ -782,6 +786,9 @@ void Editor::sync_history() {
     for (const char* id : {"history_bar", "history_snapshot_row"}) {
         ecs.get<world::Widget>(world_.find(id)).visible = history_shown_;
     }
+    ecs.get<world::Widget>(world_.find("history_conflicts_mode")).visible =
+        history_shown_ &&
+        (history_mode_ == "shared" || history_open_conflicts_ > 0 || history_conflicts_view_);
     std::string conflicts_label = "Conflicts";
     if (history_open_conflicts_ > 0) {
         conflicts_label += " (";
@@ -1008,7 +1015,7 @@ void Editor::compose_history_details() {
         const json::Value* change = history_detail_.find("change");
         const HistoryRow row = change != nullptr ? row_of(*change) : HistoryRow{};
         lines.add(row.label);
-        lines.add(detail_of(row, history_machine_), HistoryDetail::Tone::Dim);
+        lines.add(detail_of(row, history_machine_id_, history_machine_), HistoryDetail::Tone::Dim);
         lines.add(button_line({}, "history_revert_change", "Revert change"));
         const json::Value* entries = history_detail_.find("entries");
         if (entries != nullptr && entries->is_array()) {
@@ -1316,8 +1323,11 @@ void Editor::show_history_snapshots(bool shown) {
     }
     history_snapshots_ = shown;
     history_conflicts_view_ = false;
+    history_conflict_id_.clear();
+    history_resolve_error_.clear();
     history_dirty_ = true;
     history_rows_dirty_ = true;
+    history_details_dirty_ = true;
     history_next_.clear();
     history_note_.clear();
     clear_history_list();

@@ -3,7 +3,7 @@ history.log {}
 history.show {"id":"2bffa3b4"}
 {"change":{"added":0,"changed":0,"client":"outside","entities":[],"entries":1,"files":["notes.txt"],"id":"2bffa3b4","label":"outside","machine":"m1","removed":0,"time":"2026-11-22T13:05:06.000Z","until":"2026-11-22T13:05:06.000Z","writer":"m1/s1"},"entries":[{"command":"outside","files":{"notes.txt":{"after_bytes":30,"before_bytes":23,"diff":"--- before\n+++ after\n@@ -1,2 +1,2 @@\n first line\n-second line\n+second line edited\n"}},"id":"2bffa3b4","n":4,"params":{},"time":"2026-11-22T13:05:06.000Z"}]}
 history.status {}
-{"bytes":2107,"changes":2,"dir":".slash/history","entries":4,"machine":"m1","mode":"local","open_change":{"entries":1,"id":"2bffa3b4","label":"outside"},"open_conflicts":0,"snapshots":1,"teammates_waiting":0,"writers":1}
+{"bytes":2107,"changes":2,"dir":".slash/history","entries":4,"machine":"m1","machine_id":"m1","mode":"local","open_change":{"entries":1,"id":"2bffa3b4","label":"outside"},"open_conflicts":0,"snapshots":1,"teammates_waiting":0,"writers":1}
 history.revert {"id":"306839a6"}
 1 edit can't be reverted; see conflicts, or pass include_later to revert the later entries first
 {"conflicts":[{"component":"Transform2D","entry":"306839a6","expected":[96.0,180.0],"id":"crate","kind":"field","later":[{"client":"claude-code","id":"619e93b2","label":"component.set"}],"now":[128.0,180.0],"pointer":"/position","scene":"main.scene.json"}]}

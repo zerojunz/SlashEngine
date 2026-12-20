@@ -495,6 +495,7 @@ private:
     std::string history_note_;
     std::string history_next_;
     std::string history_machine_;
+    std::string history_machine_id_;
     std::string history_mode_;
     std::int64_t history_open_conflicts_ = 0;
     std::array<std::int64_t, 6> history_counts_{-1, -1, -1, -1, -1, -1};

@@ -661,6 +661,7 @@ Reply history_status(Session& session, const json::Value& /*params*/) {
     out["machine"] = recorder->machine_name().empty()
                          ? history::short_machine_name(recorder->writer().machine)
                          : recorder->machine_name();
+    out["machine_id"] = recorder->writer().machine;
     out["writers"] = static_cast<std::int64_t>(change_log.value()->writers.size());
     out["changes"] = static_cast<std::int64_t>(all.size());
     out["entries"] = change_log.value()->entry_count;
