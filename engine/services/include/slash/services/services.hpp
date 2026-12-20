@@ -230,6 +230,7 @@ struct Report {
         Products,
         ProductsFailed,
         Purchase,
+        FinishFailed,
         RestoreFinished,
         SignedIn,
         SignInFailed,
@@ -267,6 +268,8 @@ public:
     void products(std::vector<Product> products);
     void products_failed(std::string_view error);
     void purchase(Purchase purchase);
+    void finish_failed(std::string_view product, std::string_view transaction,
+                       std::string_view error);
     void restore_finished(std::string_view error = {});
     void signed_in(Player player);
     void sign_in_failed(std::string_view error);

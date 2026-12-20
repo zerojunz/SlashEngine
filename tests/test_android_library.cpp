@@ -590,6 +590,73 @@ TEST_CASE("Maven dependencies resolve as Gradle resolves them and are pinned by 
     fs::remove_all(folder);
 }
 
+TEST_CASE("Maven resolver keeps every classifier requested for the same module") {
+    const fs::path folder = fs::absolute("maven_classifiers");
+    fs::remove_all(folder);
+    const Repository central{folder / "central"};
+
+    central.add("com.vendor", "lib", "1.0", "");
+    write(central.folder("com.vendor", "lib", "1.0") / "lib-1.0-natives-arm64.jar", "lib arm64");
+    write(central.folder("com.vendor", "lib", "1.0") / "lib-1.0-natives-x86_64.jar", "lib x86_64");
+
+    central.add("com.vendor", "core", "1.0", "");
+    write(central.folder("com.vendor", "core", "1.0") / "core-1.0-sources.jar", "core sources");
+    central.add("com.vendor", "root", "1.0",
+                "<dependencies>" +
+                    dependency("com.vendor", "core", "1.0", "<classifier>sources</classifier>") +
+                    dependency("com.vendor", "core", "1.0") + "</dependencies>");
+
+    exporter::MavenOptions options;
+    options.repositories = {central.url()};
+    options.cache = folder / "cache";
+
+    auto roots = exporter::resolve_maven(
+        {"com.vendor:lib:1.0:natives-x86_64", "com.vendor:lib:1.0:natives-arm64"}, options);
+    REQUIRE_MESSAGE(roots.ok(), (roots.ok() ? std::string() : roots.error().message));
+    REQUIRE(roots.value().artifacts.size() == 2);
+    CHECK(describe(roots.value().artifacts) ==
+          std::vector<std::string>{"com.vendor:lib:1.0:natives-arm64 jar",
+                                   "com.vendor:lib:1.0:natives-x86_64 jar"});
+    CHECK(roots.value().artifacts[0].url ==
+          central.url() + "/com/vendor/lib/1.0/lib-1.0-natives-arm64.jar");
+    CHECK(roots.value().artifacts[0].sha256 == exporter::sha256_hex("lib arm64"));
+    CHECK(exporter::maven_artifact_path(roots.value().artifacts[0], options.cache).filename() ==
+          "lib-1.0-natives-arm64.jar");
+    CHECK(roots.value().artifacts[1].url ==
+          central.url() + "/com/vendor/lib/1.0/lib-1.0-natives-x86_64.jar");
+    CHECK(roots.value().artifacts[1].sha256 == exporter::sha256_hex("lib x86_64"));
+    CHECK(exporter::maven_artifact_path(roots.value().artifacts[1], options.cache).filename() ==
+          "lib-1.0-natives-x86_64.jar");
+
+    auto transitive = exporter::resolve_maven({"com.vendor:root:1.0"}, options);
+    REQUIRE_MESSAGE(transitive.ok(),
+                    (transitive.ok() ? std::string() : transitive.error().message));
+    REQUIRE(transitive.value().artifacts.size() == 3);
+    CHECK(describe(transitive.value().artifacts) ==
+          std::vector<std::string>{"com.vendor:core:1.0 jar", "com.vendor:core:1.0:sources jar",
+                                   "com.vendor:root:1.0 jar"});
+    CHECK(transitive.value().artifacts[0].url ==
+          central.url() + "/com/vendor/core/1.0/core-1.0.jar");
+    CHECK(transitive.value().artifacts[0].sha256 == exporter::sha256_hex("core 1.0"));
+    CHECK(
+        exporter::maven_artifact_path(transitive.value().artifacts[0], options.cache).filename() ==
+        "core-1.0.jar");
+    CHECK(transitive.value().artifacts[1].url ==
+          central.url() + "/com/vendor/core/1.0/core-1.0-sources.jar");
+    CHECK(transitive.value().artifacts[1].sha256 == exporter::sha256_hex("core sources"));
+    CHECK(
+        exporter::maven_artifact_path(transitive.value().artifacts[1], options.cache).filename() ==
+        "core-1.0-sources.jar");
+    CHECK(transitive.value().artifacts[2].url ==
+          central.url() + "/com/vendor/root/1.0/root-1.0.jar");
+    CHECK(transitive.value().artifacts[2].sha256 == exporter::sha256_hex("root 1.0"));
+    CHECK(
+        exporter::maven_artifact_path(transitive.value().artifacts[2], options.cache).filename() ==
+        "root-1.0.jar");
+
+    fs::remove_all(folder);
+}
+
 TEST_CASE("sdk lock pins a package's Maven dependencies, and exports and checks need it") {
     const fs::path folder = fs::absolute("sdk_lock_project");
     fs::remove_all(folder);
