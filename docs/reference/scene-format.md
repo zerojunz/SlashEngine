@@ -214,9 +214,9 @@ A reference must name an entity that exists in the same scene.
 | | `limit_left`, `limit_top`, `limit_right`, `limit_bottom` | `int` | `-10000000`, `-10000000`, `10000000`, `10000000` | Edges of the world the view stays inside, in pixels |
 | | `limit_smoothed` | `bool` | `false` | With position smoothing, glide to the limits instead of stopping at them |
 | | `position_smoothing_enabled` | `bool` | `false` | Glide after the entity instead of moving with it |
-| | `position_smoothing_speed` | `float` | `5` | Each tick the view closes this times the tick's seconds of the gap |
+| | `position_smoothing_speed` | `float` | `5` | Each tick the view closes this times the tick's seconds of the gap, clamped to at most the whole gap |
 | | `rotation_smoothing_enabled` | `bool` | `false` | Turn smoothly with the entity, when not ignoring rotation |
-| | `rotation_smoothing_speed` | `float` | `5` | Each tick the view turns this times the tick's seconds of the way |
+| | `rotation_smoothing_speed` | `float` | `5` | Each tick the view turns this times the tick's seconds of the way, clamped to at most the whole way |
 | | `drag_horizontal_enabled`, `drag_vertical_enabled` | `bool` | `false` | Follow the entity across, or up and down, only when it leaves the drag margins |
 | | `drag_horizontal_offset`, `drag_vertical_offset` | `float` | `0` | Where the camera sits within its drag margins, from -1 to 1 |
 | | `drag_left_margin`, `drag_top_margin`, `drag_right_margin`, `drag_bottom_margin` | `float` | `0.2` | How far the entity moves from the center before the camera follows, as a share of half the screen |
@@ -1255,7 +1255,8 @@ fields it does. Beyond those:
 Each top-level part, and each copy its array makes, becomes a node of the model placing a mesh
 of one surface per material, made as a CSG root's mesh. Models get [LODs](#mesh-lods) as they load.
 A part the CSG can't make, such as a polygon with no area or a shape cut away to nothing, is
-reported at its pointer and left out. A recipe makes at most 4096 shapes in all.
+reported at its pointer and left out. A recipe makes at most 4096 shapes in all (including model
+parts and their array copies).
 [examples/parametric-models](../../examples/parametric-models/) is a table and a vase.
 
 Parts move by their node names, as any model's nodes do: a `Skeleton3D`'s `bone_rotations` turns
@@ -4960,8 +4961,9 @@ window.
   and follows once it leaves them. A drag offset puts the camera at that point of the margins
   at once.
 - Position smoothing glides the view after its entity, closing `position_smoothing_speed` times
-  each tick's seconds of the gap; it stops at the limits unless `limit_smoothed` glides it there
-  too. Rotation smoothing does the same for the angle.
+  each tick's seconds of the gap (at most the whole gap, so large steps snap without overshooting);
+  it stops at the limits unless `limit_smoothed` glides it there too. Rotation smoothing does the
+  same for the angle.
 - The `camera_2d` system (priority 1050, after physics) moves the drag margins and smoothing on
   each tick, for the current camera only. An edit to a camera or its entity shows in the next
   frame without waiting for a tick, and games draw between ticks with the view in between.

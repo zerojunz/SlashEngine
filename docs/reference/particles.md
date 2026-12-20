@@ -2,7 +2,7 @@
 
 CPU and GPU particles.
 
-Status: current · Updated: 2026-11-20
+Status: current · Updated: 2026-12-20
 
 Parts of this area are ported from [Godot Engine](https://godotengine.org) (MIT); see [THIRD_PARTY.md](../../THIRD_PARTY.md).
 
@@ -61,7 +61,10 @@ fountain, a fire and snow.
 
 `GpuEmitter3D` reads `.particles.json` files in 3D too (`canvas::ProcessMaterial` holds both forms;
 `parse_process_material_3d` takes the 3D fields and per-axis curves, a 2D file's two numbers keeping
-the 3D default's z) into a `render::ParticleProcess3D`. The `gpu_particles_3d` system
+the 3D default's z) into a `render::ParticleProcess3D`. 2D-only sub-emitters (`sub_emitter_mode`
+other than `"disabled"`) and particle graphs (`start` and `process`) are rejected in 3D by
+`parse_process_material_3d`, `scene3d::Renderer`, and `particles.eval` on a `GpuEmitter3D`, while
+2D assets continue to load cleanly. The `gpu_particles_3d` system
 (`engine/scene3d/src/gpu_particles.cpp`, priority 1110) steps each emitter as `gpu_particles_2d`
 does and keeps its `render::ParticleStep3D`s; `scene3d::Renderer::add_gpu_particles` runs the steps
 its device hasn't (`RenderDevice::process_particles_3d`) and has `fill_particle_mesh` write each

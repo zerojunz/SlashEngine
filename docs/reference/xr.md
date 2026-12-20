@@ -2,7 +2,7 @@
 
 The XR server, interfaces, trackers and OpenXR.
 
-Status: current · Updated: 2026-11-20
+Status: current · Updated: 2026-12-20
 
 Parts of this area are ported from [Godot Engine](https://godotengine.org) (MIT); see [THIRD_PARTY.md](../../THIRD_PARTY.md).
 
@@ -17,7 +17,9 @@ events; each node's binding and tracking are kept by entity ID. Sessions add `xr
 (`src/test_interface.cpp`), a headset whose trackers `xr.set` moves and presses
 (`engine/command/src/xr.cpp`), started by project.json's `xr.openxr.enabled`, and put the server
 back with the world when a command fails or is a dry run (`xr::save`, `restore`). `xr::check_nodes`
-holds the configuration warnings, which `xr.state` reports. `examples/xr-tracking` raises a sword
+holds the configuration warnings, which `xr.state` reports. Setting `xr.shaders.enabled` in
+`project.json` is not supported yet: `xr::install` logs a warning and `xr::check_nodes` / `xr.state`
+reports it as a problem. `examples/xr-tracking` raises a sword
 and centers the play space.
 
 Each eye is a view: `xr::views` gives the primary interface's views, each a place and a field of

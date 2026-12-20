@@ -6,7 +6,7 @@ are millimeters apart, and at ten thousand kilometers a whole meter. An engine c
 `SLASH_PRECISION=double` keeps them in doubles, for worlds that reach far from the origin (a
 planet, a long road, space).
 
-Status: current · Updated: 2026-11-20
+Status: current · Updated: 2026-12-20
 
 ```bash
 cmake --preset double                       # RelWithDebInfo in build/double, warnings as errors
@@ -21,6 +21,7 @@ cmake --preset dev -B build/dev-double -DSLASH_PRECISION=double
 | | Single (default) | Double |
 | --- | --- | --- |
 | `slash::real_t`, and `Vec2`, `Vec3` and `Quat`'s fields | `float` | `double` |
+| `Tree3D` world transforms and helpers (`Affine3D`) | `float` | `double` (`real_t` end to end; only float trig calls narrow) |
 | Positions in scene files | written as the shortest decimal a float reads back as | written as the shortest decimal a double reads back as |
 | 3D physics (Jolt) | floats | `JPH_DOUBLE_PRECISION`: body positions and queries in doubles |
 | 3D drawing | around the world's origin | around a render origin near the camera |
