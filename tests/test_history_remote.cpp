@@ -1780,3 +1780,40 @@ TEST_CASE("Session startup pulls from remote before applying shared edits") {
     REQUIRE(pulled.ok());
     CHECK(pulled.value() == "startup pull\n");
 }
+
+TEST_CASE("Session without Network capability skips background HTTP push and startup pull") {
+    const TempDir root("history_cmd_no_network_bg");
+    const std::string proj = root.path + "/proj";
+    write_shared_project(proj, "http://blocked.local");
+
+    int calls = 0;
+    history::RemoteOptions opts;
+    opts.token_override = "tok";
+    opts.timeout_seconds = 2;
+    opts.transport = [&](const history::HttpCall&) -> slash::Result<history::HttpReply> {
+        ++calls;
+        return history::HttpReply{200, R"({"heads":{}})"};
+    };
+
+    std::int64_t now = 1'700'000'600'000;
+    const std::vector<slash::command::Capability> no_net{
+        slash::command::Capability::Read,
+        slash::command::Capability::Edit,
+        slash::command::Capability::Filesystem,
+    };
+    {
+        SessionHarness h(
+            proj, make_shared_remote_settings("http://blocked.local"), {"m-n", "s-n"},
+            [&] { return now; }, opts, no_net);
+        CHECK(calls == 0);
+        REQUIRE(h.call("scene.new").ok);
+        REQUIRE(h.call("entity.create", R"({"id":"box"})").ok);
+        REQUIRE(h.call("scene.save", R"({"path":"levels/a.scene.json"})").ok);
+        h.recorder->close_change();
+        CHECK(calls == 0);
+        auto status = h.call("history.status");
+        REQUIRE(status.ok);
+        CHECK(status.value.find("remote_error")->is_null());
+    }
+    CHECK(calls == 0);
+}

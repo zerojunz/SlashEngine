@@ -89,6 +89,7 @@ public:
     maybe_apply_shared(bool blocking_lock = false, bool force = false, bool allow_network = true);
     [[nodiscard]] bool has_remote() const noexcept;
     [[nodiscard]] RemoteStatus remote_status() const;
+    void set_allow_network(bool allow) noexcept { options_.remote_options.allow_network = allow; }
     [[nodiscard]] Result<SyncReport> sync_remote(bool push = true, bool pull = true,
                                                  bool allow_network = true,
                                                  int timeout_seconds = 30);

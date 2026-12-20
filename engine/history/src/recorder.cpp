@@ -973,7 +973,7 @@ bool Recorder::has_remote() const noexcept {
 
 RemoteStatus Recorder::remote_status() const {
     return RemoteStatus{
-        .remote = options_.settings.server,
+        .remote = has_remote() ? options_.settings.server : std::string{},
         .error = last_remote_error_,
         .last_sync = last_sync_time_,
     };
