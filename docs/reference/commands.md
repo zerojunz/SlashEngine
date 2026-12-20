@@ -7775,7 +7775,8 @@ counts or `scene_count` giving the totals.
 ### history.status
 
 What the project's history store holds: `mode` (`local` or `shared`), the project-relative store
-folder `dir`, counts of `writers`, `changes`, `entries` and `snapshots`, `bytes` the store holds,
+folder `dir`, this machine's name `machine` (from `machine.json` or the short 8-hex ID), counts of
+`writers`, `changes`, `entries` and `snapshots`, `bytes` the store holds,
 `teammates_waiting` (teammates' unapplied entries in shared mode, always `0` in local mode),
 `open_conflicts` (unresolved shared conflicts, always `0` in local mode), and `open_change` (`id`,
 `label`, `entries`) or null when the session has no open change. No params. Needs: `read`. In
@@ -7783,7 +7784,7 @@ folder `dir`, counts of `writers`, `changes`, `entries` and `snapshots`, `bytes`
 last entry is under 3 seconds old.
 
 ```json
-{"bytes":2107,"changes":2,"dir":".slash/history","entries":4,"mode":"local","open_change":{"entries":1,"id":"2bffa3b4","label":"outside"},"snapshots":1,"writers":1}
+{"bytes":2107,"changes":2,"dir":".slash/history","entries":4,"machine":"m1","mode":"local","open_change":{"entries":1,"id":"2bffa3b4","label":"outside"},"open_conflicts":0,"snapshots":1,"teammates_waiting":0,"writers":1}
 ```
 
 ### history.label

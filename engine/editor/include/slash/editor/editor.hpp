@@ -98,10 +98,18 @@ struct CodeProblem {
 };
 
 struct HistoryRow {
-    std::string id, client, label, time;
+    std::string id, client, label, time, machine, writer;
     std::int64_t entries = 0, added = 0, removed = 0, changed = 0, files = 0;
 
     bool operator==(const HistoryRow&) const = default;
+};
+
+struct HistoryConflictRow {
+    std::string id, kind, path, scene, entity, component, pointer, at;
+    std::string mine_client, theirs_client, mine_machine, theirs_machine;
+    json::Value base, mine, theirs;
+
+    bool operator==(const HistoryConflictRow&) const = default;
 };
 
 struct SnapshotRow {
@@ -120,6 +128,8 @@ struct HistoryDetail {
     bool placeholder = false;
     std::string button;
     std::string button_text;
+    std::string field;
+    std::string field_placeholder;
     std::string picture;
 
     bool operator==(const HistoryDetail&) const = default;
@@ -278,6 +288,18 @@ public:
 
     void show_history_snapshots(bool shown);
     [[nodiscard]] bool history_snapshots_shown() const noexcept { return history_snapshots_; }
+    void show_history_conflicts(bool shown);
+    [[nodiscard]] bool history_conflicts_shown() const noexcept { return history_conflicts_view_; }
+    [[nodiscard]] const std::vector<HistoryConflictRow>& shared_conflicts() const noexcept {
+        return shared_conflicts_;
+    }
+    [[nodiscard]] const std::string& history_machine() const noexcept { return history_machine_; }
+    void select_conflict(const std::string& id);
+    [[nodiscard]] const std::string& history_selected_conflict() const noexcept {
+        return history_conflict_id_;
+    }
+    command::Reply resolve_conflict(const std::string& id, const std::string& take);
+    command::Reply resolve_conflict_value(const std::string& id, const std::string& text);
     [[nodiscard]] const std::vector<SnapshotRow>& snapshot_rows() const noexcept {
         return snapshot_rows_;
     }
@@ -344,6 +366,9 @@ private:
     void show_history_rows();
     void read_snapshots(bool more);
     void show_snapshot_rows();
+    void read_conflicts();
+    void show_conflict_rows();
+    void clear_history_list();
     void fetch_snapshot_picture();
     command::Reply fetch_snapshot(const std::string& id, SnapshotRow* item, bool open);
     void drop_snapshot_controls(std::size_t from);
@@ -462,13 +487,17 @@ private:
     bool history_message_error_ = false;
     bool history_inspector_hidden_ = false;
     bool history_snapshots_ = false;
+    bool history_conflicts_view_ = false;
     bool snapshot_picture_open_ = false;
     bool snapshot_compare_failed_ = false;
     std::vector<HistoryRow> history_rows_;
     std::vector<std::string> history_tips_;
     std::string history_note_;
     std::string history_next_;
-    std::array<std::int64_t, 4> history_counts_{-1, -1, -1, -1};
+    std::string history_machine_;
+    std::string history_mode_;
+    std::int64_t history_open_conflicts_ = 0;
+    std::array<std::int64_t, 6> history_counts_{-1, -1, -1, -1, -1, -1};
     std::uint64_t history_revision_ = ~std::uint64_t{0};
     std::uint64_t history_poll_ = 0;
     std::uint64_t history_since_edit_ = kHistoryPollTicks;
@@ -478,6 +507,10 @@ private:
     std::vector<HistoryDetail> history_details_;
     std::vector<std::string> history_entry_ids_;
     json::Array history_conflicts_;
+    std::vector<HistoryConflictRow> shared_conflicts_;
+    json::Array shared_superseded_;
+    std::string history_conflict_id_;
+    std::string history_resolve_error_;
     std::string history_revert_id_;
     std::string history_message_;
     std::size_t history_made_ = 0;

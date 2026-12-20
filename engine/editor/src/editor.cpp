@@ -364,14 +364,28 @@ constexpr std::string_view kLayout =
                                                 "tooltip_text": "Every change to the project"}}},
     "history_bar": {"components": {
       "StackBox": {},
-      "Widget": {"children": ["history_changes_mode", "history_snapshots_mode"],
+      "Widget": {"children": ["history_changes_mode", "history_snapshots_mode",
+                              "history_conflicts_mode"],
                   "visible": false, "theme_constants": {"separation": 2}}}},
-    "history_changes_mode": {"components": {"Button": {"text": "Changes", "pressed": true},
+    "history_changes_mode": {"components": {"Button": {"text": "Changes", "pressed": true,
+                                                         "clip_text": true,
+                                                         "text_overrun_behavior": "trim_ellipsis"},
                                              "Widget": {"focus_mode": "none",
-                                                         "sizing_horizontal": "expand_fill"}}},
-    "history_snapshots_mode": {"components": {"Button": {"text": "Snapshots", "flat": true},
+                                                         "sizing_horizontal": "expand_fill",
+                                                         "theme_font_sizes": {"font_size": 14}}}},
+    "history_snapshots_mode": {"components": {"Button": {"text": "Snapshots", "flat": true,
+                                                           "clip_text": true,
+                                                           "text_overrun_behavior": "trim_ellipsis"},
                                                "Widget": {"focus_mode": "none",
-                                                           "sizing_horizontal": "expand_fill"}}},
+                                                           "sizing_horizontal": "expand_fill",
+                                                           "theme_font_sizes": {"font_size": 14}}}},
+    "history_conflicts_mode": {"components": {"Button": {"text": "Conflicts", "flat": true,
+                                                           "clip_text": true,
+                                                           "text_overrun_behavior": "trim_ellipsis"},
+                                               "Widget": {"focus_mode": "none",
+                                                           "sizing_horizontal": "expand_fill",
+                                                           "theme_font_sizes": {"font_size": 14},
+                                                           "tooltip_text": "Shared history conflicts"}}},
     "history_snapshot_row": {"components": {
       "StackBox": {},
       "Widget": {"children": ["history_label", "history_snapshot"], "visible": false,
@@ -1339,6 +1353,10 @@ void Editor::apply_events() {
         } else if (event.id == "history_label") {
             if (!history_off_) {
                 (void)take_snapshot(event.text);
+            }
+        } else if (event.id == "history_resolve_value") {
+            if (!history_off_ && !history_conflict_id_.empty()) {
+                (void)resolve_conflict_value(history_conflict_id_, event.text);
             }
         } else if (event.id == "add_component") {
             if (!event.text.empty() && !inspected_.empty()) {

@@ -658,6 +658,9 @@ Reply history_status(Session& session, const json::Value& /*params*/) {
     json::Object out;
     out["mode"] = mode_name(recorder->options().settings.mode);
     out["dir"] = recorder->options().settings.dir;
+    out["machine"] = recorder->machine_name().empty()
+                         ? history::short_machine_name(recorder->writer().machine)
+                         : recorder->machine_name();
     out["writers"] = static_cast<std::int64_t>(change_log.value()->writers.size());
     out["changes"] = static_cast<std::int64_t>(all.size());
     out["entries"] = change_log.value()->entry_count;
@@ -2252,9 +2255,9 @@ void register_history_commands(Registry& registry) {
     registry.add({
         .name = "history.status",
         .description =
-            "What the project's history store holds: mode, folder, writers, changes, entries, "
-            "snapshots, bytes, teammates_waiting, open_conflicts and the open change (id, label "
-            "and entries) or null.",
+            "What the project's history store holds: mode, folder, machine, writers, changes, "
+            "entries, snapshots, bytes, teammates_waiting, open_conflicts and the open change (id, "
+            "label and entries) or null.",
         .capabilities = {Capability::Read},
         .effect = Effect::Read,
         .params = no_params_schema(),
