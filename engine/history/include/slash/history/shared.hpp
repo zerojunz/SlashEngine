@@ -2,6 +2,7 @@
 
 #include "slash/core/json.hpp"
 #include "slash/core/result.hpp"
+#include "slash/history/merge.hpp"
 #include "slash/history/settings.hpp"
 #include "slash/history/store.hpp"
 
@@ -94,6 +95,12 @@ struct AppliedSceneEdit {
     std::string after_bytes;
     bool existed_before = false;
     bool deleted = false;
+    std::string entry_id;
+    std::string entry_writer;
+    std::int64_t entry_n = 0;
+    std::string entry_client;
+    std::string entry_machine;
+    CausalView entry_view;
 };
 
 struct ApplyReport {
@@ -169,6 +176,23 @@ struct ResolvePlan {
                                              const LastSet& resolution_last_set,
                                              const std::optional<std::string>& before_bytes,
                                              const std::optional<std::string>& after_bytes);
+
+struct OpenSceneConflictInput {
+    std::string scene_path;
+    AppliedSceneEdit edit;
+    std::string local_bytes;
+    std::vector<MergeConflict> conflicts;
+    std::string mine_entry;
+    std::string mine_writer;
+    std::int64_t mine_n = 0;
+    std::string mine_client;
+    std::string mine_machine;
+    CausalView mine_view;
+};
+
+[[nodiscard]] Result<std::vector<SharedConflict>>
+record_open_scene_conflicts(const std::string& project_root, const Settings& settings,
+                            const OpenSceneConflictInput& input);
 
 [[nodiscard]] Result<ApplyReport> apply_shared(const std::string& project_root, const Store& store,
                                                const Settings& settings,

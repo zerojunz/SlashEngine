@@ -64,12 +64,15 @@ history::Recorder* require_recorder(Session& session, Reply& failure) {
         failure = Reply::failure(scanned.error());
         return nullptr;
     }
+    session.sync_shared_history(false);
     return recorder;
 }
 
 struct Summary {
     const history::Change* change = nullptr;
     std::string id;
+    std::string writer;
+    std::string machine;
     std::string time;
     std::string until;
     std::string client;
@@ -88,6 +91,8 @@ struct Summary {
     [[nodiscard]] json::Value to_json() const {
         json::Object out;
         out["id"] = id;
+        out["writer"] = writer;
+        out["machine"] = machine;
         out["time"] = time;
         out["until"] = until;
         out["client"] = client;
@@ -134,6 +139,8 @@ Summary summarize(const history::Change& change, const history::ShortIds& ids) {
     Summary summary;
     summary.change = &change;
     summary.id = change.id().empty() ? std::string() : ids.of(change.id());
+    summary.writer = change.writer.key();
+    summary.machine = change.machine;
     summary.label = change.label;
     summary.entries = static_cast<std::int64_t>(change.entries.size());
     for (std::size_t i = 0; i < change.entries.size(); ++i) {
@@ -657,6 +664,9 @@ Reply history_status(Session& session, const json::Value& /*params*/) {
     out["entries"] = change_log.value()->entry_count;
     out["snapshots"] = static_cast<std::int64_t>(snapshots.value());
     out["bytes"] = static_cast<std::int64_t>(store.bytes());
+    const history::SharedStatus shared = recorder->shared_status(*change_log.value());
+    out["teammates_waiting"] = shared.teammates_waiting;
+    out["open_conflicts"] = shared.open_conflicts;
     json::Value open;
     if (const std::optional<std::int64_t> number = recorder->open_change(); number.has_value()) {
         const std::int64_t wanted = *number;
@@ -2078,10 +2088,11 @@ void register_history_commands(Registry& registry) {
     registry.add({
         .name = "history.log",
         .description =
-            "Project history: changes newest first, each with its ID, time, until, client, label, "
-            "counts of entries and entities added, removed and changed, and up to 20 entities and "
-            "files touched. Filter by client, entity, path or since; page with limit and before. "
-            "snapshots: true lists snapshots instead (limit, since and before page them).",
+            "Project history: changes newest first, each with its ID, writer, machine, time, "
+            "until, client, label, counts of entries and entities added, removed and changed, and "
+            "up to 20 entities and files touched. Filter by client, entity, path or since; page "
+            "with limit and before. snapshots: true lists snapshots instead (limit, since and "
+            "before page them).",
         .capabilities = {Capability::Read},
         .effect = Effect::Read,
         .params =
@@ -2188,7 +2199,8 @@ void register_history_commands(Registry& registry) {
         .name = "history.status",
         .description =
             "What the project's history store holds: mode, folder, writers, changes, entries, "
-            "snapshots, bytes and the open change (id, label and entries) or null.",
+            "snapshots, bytes, teammates_waiting, open_conflicts and the open change (id, label "
+            "and entries) or null.",
         .capabilities = {Capability::Read},
         .effect = Effect::Read,
         .params = no_params_schema(),

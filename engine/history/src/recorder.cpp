@@ -5,6 +5,7 @@
 #include "slash/core/log.hpp"
 #include "slash/core/sha256.hpp"
 #include "slash/core/time.hpp"
+#include "slash/history/log.hpp"
 #include "slash/platform/process.hpp"
 
 #include <algorithm>
@@ -830,10 +831,12 @@ void Recorder::invalidate_seen_cache() noexcept {
     seen_checked_ = false;
     seen_checked_ms_ = 0;
     seen_cache_.clear();
+    shared_state_checked_ = false;
 }
 
 Result<ApplyReport> Recorder::apply_shared(bool blocking_lock) {
-    if (paused_) {
+    last_shared_sync_ms_ = now();
+    if (paused_ || options_.settings.mode != Settings::Mode::Shared) {
         return ApplyReport{};
     }
     ApplyOptions apply_options;
@@ -846,8 +849,84 @@ Result<ApplyReport> Recorder::apply_shared(bool blocking_lock) {
         history::apply_shared(options_.project_root, store_, options_.settings, apply_options);
     if (applied && applied.value().applied_entries > 0) {
         invalidate_seen_cache();
+        shared_state_checked_ = false;
     }
     return applied;
+}
+
+Result<ApplyReport> Recorder::maybe_apply_shared(bool blocking_lock) {
+    if (paused_ || options_.settings.mode != Settings::Mode::Shared) {
+        return ApplyReport{};
+    }
+    const std::int64_t time = now();
+    if (last_shared_sync_ms_.has_value() && time >= *last_shared_sync_ms_ &&
+        time - *last_shared_sync_ms_ < kScanIntervalMs) {
+        return ApplyReport{};
+    }
+    return apply_shared(blocking_lock);
+}
+
+SharedStatus Recorder::shared_status(const ChangeLog& change_log) const {
+    SharedStatus out;
+    if (options_.settings.mode != Settings::Mode::Shared) {
+        return out;
+    }
+    const std::string state_file = shared_state_path(options_.project_root);
+    const std::optional<platform::FileStamp> stamp = platform::file_stamp(state_file);
+    if (!shared_state_checked_ || !(stamp == shared_state_stamp_)) {
+        if (stamp.has_value()) {
+            auto loaded = load_shared_state(state_file);
+            if (loaded) {
+                shared_applied_cache_ = std::move(loaded.value().applied);
+                shared_open_conflicts_cache_ =
+                    static_cast<std::int64_t>(loaded.value().conflicts.size());
+            } else {
+                shared_applied_cache_.clear();
+                shared_open_conflicts_cache_ = 0;
+            }
+        } else {
+            shared_applied_cache_.clear();
+            shared_open_conflicts_cache_ = 0;
+        }
+        shared_state_stamp_ = stamp;
+        shared_state_checked_ = true;
+    }
+    out.open_conflicts = shared_open_conflicts_cache_;
+
+    const std::string self_key = options_.writer.key();
+    std::map<std::string, std::int64_t> waiting_writers;
+    for (const auto& [writer_key, max_n] : change_log.last_n) {
+        if (writer_key == self_key) {
+            continue;
+        }
+        const std::size_t slash = writer_key.find('/');
+        const std::string_view machine = slash == std::string::npos
+                                             ? std::string_view(writer_key)
+                                             : std::string_view(writer_key).substr(0, slash);
+        if (machine == options_.writer.machine) {
+            continue;
+        }
+        const auto found = shared_applied_cache_.find(writer_key);
+        const std::int64_t applied_n = found == shared_applied_cache_.end() ? 0 : found->second;
+        if (max_n > applied_n) {
+            waiting_writers.emplace(writer_key, applied_n);
+        }
+    }
+    if (!waiting_writers.empty()) {
+        for (const Change& change : change_log.changes) {
+            const auto found = waiting_writers.find(change.writer.key());
+            if (found == waiting_writers.end()) {
+                continue;
+            }
+            for (const Entry& entry : change.entries) {
+                const json::Value* n = entry.line.find("n");
+                if (n != nullptr && n->is_int() && n->as_int() > found->second) {
+                    ++out.teammates_waiting;
+                }
+            }
+        }
+    }
+    return out;
 }
 
 void Recorder::pause() noexcept {

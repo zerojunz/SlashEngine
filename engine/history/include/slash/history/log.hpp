@@ -5,6 +5,7 @@
 #include "slash/history/store.hpp"
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -20,6 +21,7 @@ struct Entry {
 
 struct Change {
     Writer writer;
+    std::string machine;
     std::int64_t number = 0;
     std::string label;
     std::vector<Entry> entries;
@@ -44,6 +46,7 @@ private:
 struct ChangeLog {
     std::vector<Change> changes;
     std::vector<Writer> writers;
+    std::map<std::string, std::int64_t> last_n;
     std::int64_t entry_count = 0;
     ShortIds ids;
     struct Progress;

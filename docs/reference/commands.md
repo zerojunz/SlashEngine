@@ -7651,11 +7651,12 @@ entry and the first `redo` entry are next. No params. Needs: `read`.
 
 ### history.log
 
-The project's [history](history.md) changes newest first: each change's short `id`, first entry's
-`time`, last entry's `until`, `client`, `label`, number of `entries`, entities `added`, `removed`
-and `changed` (distinct entity IDs over the change), and up to 20 `entities` and `files` touched,
-sorted, with `file_count` giving how many files when there are more than 20. The scanning
-session's waiting outside edits are recorded first. Needs: `read`.
+The project's [history](history.md) changes newest first: each change's short `id`, `writer`
+(`<machine>/<session>`), `machine` (human-readable machine name when recorded, else the 8-hex
+machine ID prefix), first entry's `time`, last entry's `until`, `client`, `label`, number of
+`entries`, entities `added`, `removed` and `changed` (distinct entity IDs over the change), and up
+to 20 `entities` and `files` touched, sorted, with `file_count` giving how many files when there
+are more than 20. The scanning session's waiting outside edits are recorded first. Needs: `read`.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -7775,9 +7776,11 @@ counts or `scene_count` giving the totals.
 
 What the project's history store holds: `mode` (`local` or `shared`), the project-relative store
 folder `dir`, counts of `writers`, `changes`, `entries` and `snapshots`, `bytes` the store holds,
-and `open_change` (`id`, `label`, `entries`) or null when the session has no open change. No
-params. Needs: `read`. In `slash-cli call`, whose calls share one writer, `open_change` is that
-writer's change while its last entry is under 3 seconds old.
+`teammates_waiting` (teammates' unapplied entries in shared mode, always `0` in local mode),
+`open_conflicts` (unresolved shared conflicts, always `0` in local mode), and `open_change` (`id`,
+`label`, `entries`) or null when the session has no open change. No params. Needs: `read`. In
+`slash-cli call`, whose calls share one writer, `open_change` is that writer's change while its
+last entry is under 3 seconds old.
 
 ```json
 {"bytes":2107,"changes":2,"dir":".slash/history","entries":4,"mode":"local","open_change":{"entries":1,"id":"2bffa3b4","label":"outside"},"snapshots":1,"writers":1}

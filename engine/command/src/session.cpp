@@ -15,7 +15,9 @@
 #include "slash/core/text.hpp"
 #include "slash/gameplay/host.hpp"
 #include "slash/history/diff.hpp"
+#include "slash/history/merge.hpp"
 #include "slash/history/recorder.hpp"
+#include "slash/history/shared.hpp"
 #include "slash/input/input.hpp"
 #include "slash/l10n/l10n.hpp"
 #include "slash/navigation/navigation.hpp"
@@ -392,6 +394,10 @@ Session::Session(const world::ComponentRegistry& component_registry,
         options_.plugins->attach(world_);
     }
     if (options_.history != nullptr) {
+        if (options_.history->options().settings.mode == history::Settings::Mode::Shared &&
+            !options_.history->paused()) {
+            sync_shared_history(true);
+        }
         unsaved_world_from_ = options_.history->last_number();
     }
     publish_open_scene();
@@ -929,13 +935,131 @@ void Session::record_loose_writes(std::string_view command, const json::Value& a
     }
 }
 
-void Session::scan_outside_edits() const {
+void Session::scan_outside_edits() {
     if (options_.history == nullptr || watching_ || depth_ > 0) {
         return;
     }
     if (auto scanned = options_.history->maybe_scan(); !scanned) {
         log::warn("the project history could not look for edits made outside the engine",
                   {{"detail", scanned.error().message}});
+    }
+    sync_shared_history(false);
+}
+
+void Session::sync_shared_history(bool blocking_lock) {
+    if (options_.history == nullptr || watching_ || options_.history->paused() ||
+        options_.history->options().settings.mode != history::Settings::Mode::Shared) {
+        return;
+    }
+    auto applied = blocking_lock ? options_.history->apply_shared(true)
+                                 : options_.history->maybe_apply_shared(false);
+    if (!applied) {
+        log::warn("the project history could not apply shared entries",
+                  {{"detail", applied.error().message}});
+        return;
+    }
+    if (scene_path_.empty() || applied.value().scenes_changed.empty()) {
+        return;
+    }
+    bool found = false;
+    history::AppliedSceneEdit folded;
+    for (const history::AppliedSceneEdit& edit : applied.value().scenes_changed) {
+        if (edit.path != scene_path_) {
+            continue;
+        }
+        if (!found) {
+            folded = edit;
+            found = true;
+        } else {
+            folded.after_bytes = edit.after_bytes;
+            folded.deleted = edit.deleted;
+            folded.entry_id = edit.entry_id;
+            folded.entry_writer = edit.entry_writer;
+            folded.entry_n = edit.entry_n;
+            folded.entry_client = edit.entry_client;
+            folded.entry_machine = edit.entry_machine;
+            folded.entry_view = edit.entry_view;
+        }
+    }
+    if (!found) {
+        return;
+    }
+    const auto load_scene_bytes = [this](std::string_view bytes) -> std::optional<SavedWorld> {
+        auto parsed = json::parse(bytes);
+        if (!parsed) {
+            log::warn("the shared scene edit is not valid JSON",
+                      {{"scene", scene_path_}, {"detail", parsed.error().message}});
+            return std::nullopt;
+        }
+        world::World scratch(components());
+        scratch.set_file_reader(
+            [this](std::string_view path) { return assets_.read(path, world::kPrefabType); });
+        auto loaded = world::load_scene(scratch, parsed.value());
+        if (!loaded) {
+            log::warn("the shared scene edit could not be loaded",
+                      {{"scene", scene_path_}, {"detail", loaded.error().message}});
+            return std::nullopt;
+        }
+        return SavedWorld{world::save_scene(scratch), scratch.prefab_links()};
+    };
+
+    if (!unsaved_) {
+        if (!folded.deleted) {
+            if (auto reloaded = load_scene_bytes(folded.after_bytes)) {
+                restore(*reloaded);
+                unsaved_ = false;
+                saved_in_call_ = reloaded->scene;
+            }
+        } else {
+            unsaved_ = true;
+            saved_in_call_.reset();
+            if (depth_ == 0) {
+                publish_open_scene();
+            }
+        }
+        return;
+    }
+
+    const std::string local_bytes =
+        json::write(world::save_scene(world_), json::Style::Pretty) + "\n";
+    const std::optional<std::string> base_opt =
+        folded.existed_before ? std::optional<std::string>(folded.before_bytes) : std::nullopt;
+    const std::optional<std::string> theirs_opt =
+        folded.deleted ? std::nullopt : std::optional<std::string>(folded.after_bytes);
+    history::MergeResult merged =
+        history::merge_files(scene_path_, base_opt, local_bytes, theirs_opt);
+    if (merged.bytes.has_value() && *merged.bytes != local_bytes) {
+        if (auto reloaded = load_scene_bytes(*merged.bytes)) {
+            restore(*reloaded);
+        }
+    }
+    unsaved_ = true;
+    if (folded.deleted) {
+        saved_in_call_.reset();
+    } else if (auto after_json = json::parse(folded.after_bytes)) {
+        saved_in_call_ = std::move(after_json).value();
+    }
+    if (!merged.conflicts.empty()) {
+        history::OpenSceneConflictInput input;
+        input.scene_path = scene_path_;
+        input.edit = std::move(folded);
+        input.local_bytes = local_bytes;
+        input.conflicts = std::move(merged.conflicts);
+        if (const auto& recorded = options_.history->last_recorded(); recorded.has_value()) {
+            input.mine_entry = recorded->id;
+            input.mine_writer = options_.history->writer().key();
+            input.mine_n = recorded->n;
+            input.mine_view = recorded->view;
+        }
+        input.mine_client = history_client();
+        input.mine_machine = options_.history->machine_name();
+        if (auto recorded_conflicts =
+                history::record_open_scene_conflicts(options_.history->options().project_root,
+                                                     options_.history->options().settings, input);
+            !recorded_conflicts) {
+            log::warn("the project history could not record an open scene conflict",
+                      {{"scene", scene_path_}, {"detail", recorded_conflicts.error().message}});
+        }
     }
 }
 

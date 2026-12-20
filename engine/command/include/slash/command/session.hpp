@@ -129,6 +129,7 @@ public:
             on_recorded;
     };
     void set_history_resolution(HistoryResolution resolution);
+    void sync_shared_history(bool blocking_lock = false);
 
     [[nodiscard]] const std::string& client() const noexcept { return client_; }
     [[nodiscard]] std::string history_client() const {
@@ -320,7 +321,7 @@ private:
     mutable std::vector<UndoFile> loose_writes_;
     bool committing_ = false;
     void record_loose_writes(std::string_view command, const json::Value& args, bool draft);
-    void scan_outside_edits() const;
+    void scan_outside_edits();
     bool replaying_ = false;
     bool watching_ = false;
     bool journaling_ = false;

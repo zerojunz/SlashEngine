@@ -2111,3 +2111,266 @@ TEST_CASE("history.resolve no-op take mine preserves saved state and open scene 
     REQUIRE_MESSAGE(entity.ok, entity.message);
     CHECK(entity.value["components"]["Transform2D"]["position"] == json::Array{99, 0});
 }
+
+TEST_CASE("session startup applies teammates shared files immediately") {
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    SharedSessionRun b("history_shared_startup_b", {"m2", "s2"}, "desk-b", now);
+    write_project_file(b.root, "notes.txt", "from teammate\n");
+    REQUIRE(b.recorder->scan_outside().ok());
+
+    const TempDir a_root("history_shared_startup_a");
+    auto a_rec = open_shared_recorder(a_root.path, [now] { return *now; }, {"m1", "s1"}, "desk-a");
+    sync_stores(b.root, a_root.path);
+
+    slash::world::ComponentRegistry components;
+    slash::world::register_builtin_components(components);
+    command::Registry commands;
+    command::register_builtin_commands(commands);
+    command::SessionOptions options;
+    options.project_root = a_root.path;
+    options.history = a_rec.get();
+    command::Session session(components, commands, std::move(options));
+
+    CHECK(platform::exists(a_root.path + "/notes.txt"));
+    CHECK(read_project_file(a_root.path, "notes.txt") == "from teammate\n");
+}
+
+TEST_CASE("poll applies teammate scene save to clean open scene") {
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    SharedSessionRun a("history_shared_poll_clean_a", {"m1", "s1"}, "desk-a", now);
+    SharedSessionRun b("history_shared_poll_clean_b", {"m2", "s2"}, "desk-b", now);
+
+    REQUIRE(a.call("scene.new").ok);
+    REQUIRE(
+        a.call("entity.create", R"({"id":"crate","components":{"Transform2D":{"position":[0,0]}}})")
+            .ok);
+    REQUIRE(a.call("scene.save", R"({"path":"levels/yard.scene.json"})").ok);
+    write_project_file(b.root, "levels/yard.scene.json",
+                       read_project_file(a.root, "levels/yard.scene.json"));
+    REQUIRE(b.recorder->scan_outside().ok());
+    sync_stores(a.root, b.root);
+    REQUIRE(b.recorder->apply_shared().ok());
+
+    *now += 1100;
+    REQUIRE(b.call("scene.open", R"({"path":"levels/yard.scene.json"})").ok);
+    REQUIRE(b.call("component.set",
+                   R"({"id":"crate","components":{"Transform2D":{"position":[20,0]}}})")
+                .ok);
+    REQUIRE(b.call("scene.save").ok);
+    sync_stores(b.root, a.root);
+
+    *now += 1100;
+    CHECK_FALSE(a.session->unsaved());
+    auto entity = a.call("entity.get", R"({"id":"crate"})");
+    REQUIRE_MESSAGE(entity.ok, entity.message);
+    CHECK(entity.value["components"]["Transform2D"]["position"] == json::Array{20, 0});
+    CHECK_FALSE(a.session->unsaved());
+}
+
+TEST_CASE("poll merges teammate scene save into unsaved open scene without losing local edits") {
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    SharedSessionRun a("history_shared_poll_unsaved_a", {"m1", "s1"}, "desk-a", now);
+    SharedSessionRun b("history_shared_poll_unsaved_b", {"m2", "s2"}, "desk-b", now);
+
+    REQUIRE(a.call("scene.new").ok);
+    REQUIRE(
+        a.call("entity.create", R"({"id":"crate","components":{"Transform2D":{"position":[0,0]}}})")
+            .ok);
+    REQUIRE(
+        a.call("entity.create", R"({"id":"lamp","components":{"Transform2D":{"position":[1,1]}}})")
+            .ok);
+    REQUIRE(a.call("scene.save", R"({"path":"levels/yard.scene.json"})").ok);
+    write_project_file(b.root, "levels/yard.scene.json",
+                       read_project_file(a.root, "levels/yard.scene.json"));
+    REQUIRE(b.recorder->scan_outside().ok());
+    sync_stores(a.root, b.root);
+    REQUIRE(b.recorder->apply_shared().ok());
+
+    *now += 1100;
+    REQUIRE(
+        a.call("component.set", R"({"id":"lamp","components":{"Transform2D":{"position":[5,6]}}})")
+            .ok);
+    CHECK(a.session->unsaved());
+
+    REQUIRE(b.call("scene.open", R"({"path":"levels/yard.scene.json"})").ok);
+    REQUIRE(b.call("component.set",
+                   R"({"id":"crate","components":{"Transform2D":{"position":[20,0]}}})")
+                .ok);
+    REQUIRE(b.call("scene.save").ok);
+    sync_stores(b.root, a.root);
+
+    *now += 1100;
+    auto crate = a.call("entity.get", R"({"id":"crate"})");
+    REQUIRE_MESSAGE(crate.ok, crate.message);
+    CHECK(crate.value["components"]["Transform2D"]["position"] == json::Array{20, 0});
+    auto lamp = a.call("entity.get", R"({"id":"lamp"})");
+    REQUIRE_MESSAGE(lamp.ok, lamp.message);
+    CHECK(lamp.value["components"]["Transform2D"]["position"] == json::Array{5, 6});
+    CHECK(a.session->unsaved());
+    auto conflicts = a.call("history.conflicts");
+    REQUIRE_MESSAGE(conflicts.ok, conflicts.message);
+    CHECK(conflicts.value["conflicts"].as_array().empty());
+}
+
+TEST_CASE("poll records conflict when teammate scene save collides with unsaved open scene edit") {
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    SharedSessionRun a("history_shared_poll_conflict_a", {"m1", "s1"}, "desk-a", now);
+    SharedSessionRun b("history_shared_poll_conflict_b", {"m2", "s2"}, "desk-b", now);
+
+    REQUIRE(a.call("scene.new").ok);
+    REQUIRE(
+        a.call("entity.create", R"({"id":"crate","components":{"Transform2D":{"position":[0,0]}}})")
+            .ok);
+    REQUIRE(a.call("scene.save", R"({"path":"levels/yard.scene.json"})").ok);
+    write_project_file(b.root, "levels/yard.scene.json",
+                       read_project_file(a.root, "levels/yard.scene.json"));
+    REQUIRE(b.recorder->scan_outside().ok());
+    sync_stores(a.root, b.root);
+    REQUIRE(b.recorder->apply_shared().ok());
+
+    *now += 1100;
+    REQUIRE(a.call("component.set",
+                   R"({"id":"crate","components":{"Transform2D":{"position":[99,0]}}})")
+                .ok);
+    CHECK(a.session->unsaved());
+
+    REQUIRE(b.call("scene.open", R"({"path":"levels/yard.scene.json"})").ok);
+    REQUIRE(b.call("component.set",
+                   R"({"id":"crate","components":{"Transform2D":{"position":[20,0]}}})")
+                .ok);
+    REQUIRE(b.call("scene.save").ok);
+    sync_stores(b.root, a.root);
+
+    *now += 1100;
+    auto crate = a.call("entity.get", R"({"id":"crate"})");
+    REQUIRE_MESSAGE(crate.ok, crate.message);
+    CHECK(crate.value["components"]["Transform2D"]["position"] == json::Array{99, 0});
+    CHECK(a.session->unsaved());
+
+    auto conflicts = a.call("history.conflicts");
+    REQUIRE_MESSAGE(conflicts.ok, conflicts.message);
+    REQUIRE(conflicts.value["conflicts"].as_array().size() == 1);
+    const json::Value& item = conflicts.value["conflicts"].as_array()[0];
+    CHECK(json::string_at(item, "kind") == "field");
+    CHECK(json::string_at(item, "path") == "levels/yard.scene.json");
+    CHECK(json::string_at(item, "entity") == "crate");
+    CHECK(json::string_at(item, "component") == "Transform2D");
+    CHECK(json::string_at(item, "pointer") == "/position");
+    const json::Value* mine = item.find("mine");
+    const json::Value* theirs = item.find("theirs");
+    REQUIRE(mine != nullptr);
+    REQUIRE(theirs != nullptr);
+    CHECK(*mine == json::Array{99, 0});
+    CHECK(*theirs == json::Array{20, 0});
+    CHECK(json::string_at(item, "theirs_machine") == "desk-b");
+    CHECK(json::string_at(item, "mine_machine") == "desk-a");
+
+    auto status = a.call("history.status");
+    REQUIRE_MESSAGE(status.ok, status.message);
+    const json::Value* open_conflicts = status.value.find("open_conflicts");
+    REQUIRE(open_conflicts != nullptr);
+    CHECK(open_conflicts->as_int() == 1);
+}
+
+TEST_CASE("history.status reports open_conflicts and teammates_waiting accurately") {
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    SharedSessionRun local("history_shared_status_local", {"m1", "s1"}, "desk-a", now,
+                           history::Settings::Mode::Local);
+    auto local_status = local.call("history.status");
+    REQUIRE_MESSAGE(local_status.ok, local_status.message);
+    REQUIRE(local_status.value.find("teammates_waiting") != nullptr);
+    REQUIRE(local_status.value.find("open_conflicts") != nullptr);
+    CHECK(local_status.value["teammates_waiting"].as_int() == 0);
+    CHECK(local_status.value["open_conflicts"].as_int() == 0);
+
+    SharedSessionRun a("history_shared_status_shared_a", {"m1", "s1"}, "desk-a", now);
+    auto initial = a.call("history.status");
+    REQUIRE_MESSAGE(initial.ok, initial.message);
+    REQUIRE(initial.value.find("teammates_waiting") != nullptr);
+    REQUIRE(initial.value.find("open_conflicts") != nullptr);
+    CHECK(initial.value["teammates_waiting"].as_int() == 0);
+    CHECK(initial.value["open_conflicts"].as_int() == 0);
+
+    const std::string late_bytes = "late payload\n";
+    const std::string late_hash = slash::sha256_hex(late_bytes);
+    json::Object entry;
+    entry["id"] = slash::sha256_hex("waiting-entry");
+    entry["n"] = 1;
+    entry["time"] = "2026-12-21T10:00:00.000Z";
+    entry["client"] = "agent";
+    entry["change"] = 1;
+    entry["command"] = "file.write";
+    entry["params"] = json::Object{};
+    entry["files"] = json::Object{{"late.txt", json::Array{nullptr, late_hash}}};
+    REQUIRE(a.recorder->store().append({"m2", "s2"}, json::Value(std::move(entry))).ok());
+
+    *now += 1100;
+    auto waiting = a.call("history.status");
+    REQUIRE_MESSAGE(waiting.ok, waiting.message);
+    REQUIRE(waiting.value.find("teammates_waiting") != nullptr);
+    REQUIRE(waiting.value.find("open_conflicts") != nullptr);
+    CHECK(waiting.value["teammates_waiting"].as_int() == 1);
+    CHECK(waiting.value["open_conflicts"].as_int() == 0);
+
+    auto put = a.recorder->store().put(late_bytes);
+    REQUIRE(put.ok());
+    CHECK(put.value() == late_hash);
+
+    *now += 1100;
+    auto cleared = a.call("history.status");
+    REQUIRE_MESSAGE(cleared.ok, cleared.message);
+    REQUIRE(cleared.value.find("teammates_waiting") != nullptr);
+    REQUIRE(cleared.value.find("open_conflicts") != nullptr);
+    CHECK(cleared.value["teammates_waiting"].as_int() == 0);
+    CHECK(cleared.value["open_conflicts"].as_int() == 0);
+}
+
+TEST_CASE("history.log and history.show include writer and resolved machine names") {
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    SharedSessionRun a("history_shared_log_machine_a", {"m1abcdef12345678", "s1"}, "desk-a", now);
+    SharedSessionRun b("history_shared_log_machine_b", {"m2abcdef12345678", "s2"}, "desk-b", now);
+    SharedSessionRun c("history_shared_log_machine_c", {"deadbeef12345678", "s3"}, "", now);
+
+    REQUIRE(a.call("scene.new").ok);
+    REQUIRE(a.call("entity.create", R"({"id":"a_item"})").ok);
+    *now += 1000;
+    write_project_file(b.root, "b.txt", "from b\n");
+    REQUIRE(b.recorder->scan_outside().ok());
+    *now += 1000;
+    write_project_file(c.root, "c.txt", "from c\n");
+    REQUIRE(c.recorder->scan_outside().ok());
+
+    sync_stores(b.root, a.root);
+    sync_stores(c.root, a.root);
+    *now += 1100;
+
+    auto log = a.call("history.log", R"({"limit": 10})");
+    REQUIRE_MESSAGE(log.ok, log.message);
+    const json::Array& changes = log.value["changes"].as_array();
+    REQUIRE(changes.size() == 3);
+
+    bool saw_a = false;
+    bool saw_b = false;
+    bool saw_c = false;
+    for (const json::Value& change : changes) {
+        const std::string writer = json::string_at(change, "writer");
+        const std::string machine = json::string_at(change, "machine");
+        if (writer == "m1abcdef12345678/s1") {
+            CHECK(machine == "desk-a");
+            saw_a = true;
+        } else if (writer == "m2abcdef12345678/s2") {
+            CHECK(machine == "desk-b");
+            saw_b = true;
+        } else if (writer == "deadbeef12345678/s3") {
+            CHECK(machine == "deadbeef");
+            saw_c = true;
+        }
+        auto shown = a.call("history.show", json::Object{{"id", json::string_at(change, "id")}});
+        REQUIRE_MESSAGE(shown.ok, shown.message);
+        CHECK(json::string_at(shown.value["change"], "writer") == writer);
+        CHECK(json::string_at(shown.value["change"], "machine") == machine);
+    }
+    CHECK(saw_a);
+    CHECK(saw_b);
+    CHECK(saw_c);
+}

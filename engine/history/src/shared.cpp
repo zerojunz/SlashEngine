@@ -891,7 +891,8 @@ Result<void> apply_file_bytes(const std::string& root, const std::string& rel_pa
                               const std::optional<std::string>& before_bytes,
                               const std::optional<std::string>& after_bytes,
                               const std::optional<std::string>& after_hash, FileIndex& index,
-                              bool& index_dirty, ApplyReport& report) {
+                              bool& index_dirty, ApplyReport& report,
+                              const CausalEntry* source_entry = nullptr) {
     const std::string full = detail::join_path(root, rel_path);
     if (after_bytes.has_value()) {
         if (auto written = write_file_atomic(full, *after_bytes); !written) {
@@ -920,6 +921,14 @@ Result<void> apply_file_bytes(const std::string& root, const std::string& rel_pa
         scene_edit.after_bytes = after_bytes.value_or(std::string{});
         scene_edit.existed_before = before_bytes.has_value();
         scene_edit.deleted = !after_bytes.has_value();
+        if (source_entry != nullptr) {
+            scene_edit.entry_id = source_entry->id;
+            scene_edit.entry_writer = source_entry->writer.key();
+            scene_edit.entry_n = source_entry->n;
+            scene_edit.entry_client = source_entry->client;
+            scene_edit.entry_machine = source_entry->machine_name;
+            scene_edit.entry_view = source_entry->view;
+        }
         report.scenes_changed.push_back(std::move(scene_edit));
     }
     return {};
@@ -1487,7 +1496,7 @@ Result<ApplyReport> apply_shared(const std::string& project_root, const Store& s
                     break;
                 }
                 if (auto applied = apply_file_bytes(root, path, mine_bytes, after_bytes, after_hash,
-                                                    index, index_dirty, report);
+                                                    index, index_dirty, report, &entry);
                     !applied) {
                     return applied.error();
                 }
@@ -1539,8 +1548,9 @@ Result<ApplyReport> apply_shared(const std::string& project_root, const Store& s
                 merged_hash = sha256_hex(*merged.bytes);
             }
             if (disk_differs) {
-                if (auto applied = apply_file_bytes(root, path, mine_bytes, merged.bytes,
-                                                    merged_hash, index, index_dirty, report);
+                if (auto applied =
+                        apply_file_bytes(root, path, mine_bytes, merged.bytes, merged_hash, index,
+                                         index_dirty, report, &entry);
                     !applied) {
                     return applied.error();
                 }
@@ -2009,6 +2019,101 @@ Result<ResolvePlan> plan_resolution(const std::string& project_root, const Store
         plan.after_hash = sha256_hex(plan.content_bytes);
     }
     return plan;
+}
+
+Result<std::vector<SharedConflict>>
+record_open_scene_conflicts(const std::string& project_root, const Settings& settings,
+                            const OpenSceneConflictInput& input) {
+    std::vector<SharedConflict> added;
+    if (settings.mode != Settings::Mode::Shared || input.conflicts.empty()) {
+        return added;
+    }
+    const std::string root = project_root.empty() ? std::string(".") : project_root;
+    const std::string state_dir = detail::join_path(root, ".slash/history-state");
+    if (auto made = platform::create_directories(state_dir); !made) {
+        return made.error();
+    }
+    auto locked = platform::lock_file(detail::join_path(state_dir, "index.lock"));
+    if (!locked) {
+        return locked.error();
+    }
+    const std::string state_path = shared_state_path(root);
+    auto loaded = load_shared_state(state_path);
+    if (!loaded) {
+        return loaded.error();
+    }
+    SharedState state = std::move(loaded).value();
+
+    LastSet mine_last;
+    if (!input.mine_entry.empty()) {
+        mine_last.id = input.mine_entry;
+        mine_last.writer = input.mine_writer;
+        mine_last.n = input.mine_n;
+        mine_last.view = input.mine_view;
+    } else if (const auto found = state.last_set.find(input.scene_path);
+               found != state.last_set.end()) {
+        mine_last = found->second;
+    }
+
+    CausalEntry incoming;
+    incoming.id = input.edit.entry_id;
+    incoming.n = input.edit.entry_n;
+    incoming.client = input.edit.entry_client;
+    incoming.machine_name = input.edit.entry_machine;
+    incoming.view = input.edit.entry_view;
+    const std::size_t slash = input.edit.entry_writer.find('/');
+    if (slash != std::string::npos) {
+        incoming.writer = Writer{input.edit.entry_writer.substr(0, slash),
+                                 input.edit.entry_writer.substr(slash + 1)};
+    } else {
+        incoming.writer = Writer{input.edit.entry_writer, std::string{}};
+    }
+
+    std::map<std::string, EntryMeta> entry_meta;
+    if (!mine_last.id.empty()) {
+        entry_meta[mine_last.id] =
+            EntryMeta{.client = input.mine_client, .machine = input.mine_machine};
+    }
+
+    const std::optional<std::string> base_bytes =
+        input.edit.existed_before ? std::optional<std::string>(input.edit.before_bytes)
+                                  : std::nullopt;
+    const std::optional<std::string> mine_bytes = input.local_bytes;
+    const std::optional<std::string> theirs_bytes =
+        input.edit.deleted ? std::nullopt : std::optional<std::string>(input.edit.after_bytes);
+    const std::optional<std::string> base_hash =
+        base_bytes.has_value() ? std::optional<std::string>(sha256_hex(*base_bytes)) : std::nullopt;
+    const std::optional<std::string> mine_hash = sha256_hex(input.local_bytes);
+    const std::optional<std::string> theirs_hash =
+        theirs_bytes.has_value() ? std::optional<std::string>(sha256_hex(*theirs_bytes))
+                                 : std::nullopt;
+
+    bool dirty = false;
+    for (const MergeConflict& mc : input.conflicts) {
+        SharedConflict conflict =
+            build_conflict(input.scene_path, mc, base_bytes, mine_bytes, theirs_bytes, base_hash,
+                           mine_hash, theirs_hash, mine_last, incoming, entry_meta);
+        if (conflict.mine_client.empty()) {
+            conflict.mine_client = input.mine_client;
+        }
+        if (conflict.mine_machine.empty()) {
+            conflict.mine_machine = input.mine_machine;
+        }
+        const bool exists = std::ranges::any_of(
+            state.conflicts, [&](const SharedConflict& item) { return item.id == conflict.id; });
+        if (exists) {
+            continue;
+        }
+        added.push_back(conflict);
+        state.conflicts.push_back(std::move(conflict));
+        dirty = true;
+    }
+    if (dirty) {
+        if (auto saved = save_shared_state(state_path, state); !saved) {
+            return saved.error();
+        }
+    }
+    return added;
 }
 
 Result<void> finish_resolution(const std::string& project_root, const Settings& settings,

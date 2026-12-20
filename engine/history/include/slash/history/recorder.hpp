@@ -26,6 +26,12 @@ inline constexpr std::int64_t kScanIntervalMs = 1000;
 
 struct SnapshotInput;
 struct SnapshotResult;
+struct ChangeLog;
+
+struct SharedStatus {
+    std::int64_t teammates_waiting = 0;
+    std::int64_t open_conflicts = 0;
+};
 
 struct FileEdit {
     std::string path;
@@ -70,6 +76,8 @@ public:
     void keep_lock(platform::FileLock lock);
     void invalidate_seen_cache() noexcept;
     [[nodiscard]] Result<ApplyReport> apply_shared(bool blocking_lock = true);
+    [[nodiscard]] Result<ApplyReport> maybe_apply_shared(bool blocking_lock = false);
+    [[nodiscard]] SharedStatus shared_status(const ChangeLog& change_log) const;
     void pause() noexcept;
     void resume() noexcept;
     [[nodiscard]] bool paused() const noexcept { return paused_; }
@@ -133,6 +141,11 @@ private:
     std::int64_t last_entry_ms_ = 0;
     bool paused_ = false;
     std::optional<std::int64_t> last_scan_ms_;
+    std::optional<std::int64_t> last_shared_sync_ms_;
+    mutable std::optional<platform::FileStamp> shared_state_stamp_;
+    mutable bool shared_state_checked_ = false;
+    mutable std::map<std::string, std::int64_t> shared_applied_cache_;
+    mutable std::int64_t shared_open_conflicts_cache_ = 0;
     struct SeenCache {
         std::optional<platform::FileStamp> stamp;
         std::optional<std::int64_t> n;
