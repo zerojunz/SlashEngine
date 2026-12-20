@@ -1,6 +1,8 @@
 package org.slashengine.billing;
 
 import android.app.Activity;
+import android.os.Handler;
+import android.os.Looper;
 import com.android.billingclient.api.AcknowledgePurchaseParams;
 import com.android.billingclient.api.BillingClient;
 import com.android.billingclient.api.BillingClientStateListener;
@@ -37,6 +39,15 @@ public final class PlayBillingPurchases implements PurchasesBackend, PurchasesUp
     private final Map<String, ProductDetails> details = new HashMap<>();
     private final Map<String, Purchase> purchases = new HashMap<>();
     private String buying;
+    private FinishRetries.Scheduler scheduler;
+
+    public PlayBillingPurchases() {
+        this(null);
+    }
+
+    PlayBillingPurchases(FinishRetries.Scheduler scheduler) {
+        this.scheduler = scheduler;
+    }
 
     @Override
     public String name() {
@@ -47,6 +58,9 @@ public final class PlayBillingPurchases implements PurchasesBackend, PurchasesUp
     public void start(Activity activity, Reports reports) {
         this.activity = activity;
         this.reports = reports;
+        if (scheduler == null) {
+            scheduler = new Handler(Looper.getMainLooper())::postDelayed;
+        }
         activity.runOnUiThread(
                 () ->
                         client =
@@ -371,24 +385,62 @@ public final class PlayBillingPurchases implements PurchasesBackend, PurchasesUp
                 });
     }
 
+    private void reportFinishResult(FinishRetries.Done done, BillingResult result) {
+        activity.runOnUiThread(
+                () -> {
+                    int code = result.getResponseCode();
+                    done.onResult(
+                            code,
+                            code == BillingClient.BillingResponseCode.OK ? "" : describe(result));
+                });
+    }
+
     @Override
     public void finish(String product, String type, String transaction, String receipt) {
         whenReady(
                 () -> {
                     Purchase purchase = purchases.remove(transaction);
-                    if ("consumable".equals(type)) {
-                        client.consumeAsync(
-                                ConsumeParams.newBuilder().setPurchaseToken(transaction).build(),
-                                (BillingResult result, String token) -> {});
-                    } else if (purchase == null || !purchase.isAcknowledged()) {
-                        client.acknowledgePurchase(
-                                AcknowledgePurchaseParams.newBuilder()
-                                        .setPurchaseToken(transaction)
-                                        .build(),
-                                (BillingResult result) -> {});
+                    if (!"consumable".equals(type)
+                            && purchase != null
+                            && purchase.isAcknowledged()) {
+                        return;
                     }
+                    FinishRetries.run(
+                            scheduler,
+                            done ->
+                                    whenReady(
+                                            () -> {
+                                                if ("consumable".equals(type)) {
+                                                    client.consumeAsync(
+                                                            ConsumeParams.newBuilder()
+                                                                    .setPurchaseToken(transaction)
+                                                                    .build(),
+                                                            (BillingResult result, String token) ->
+                                                                    reportFinishResult(
+                                                                            done, result));
+                                                } else {
+                                                    client.acknowledgePurchase(
+                                                            AcknowledgePurchaseParams.newBuilder()
+                                                                    .setPurchaseToken(transaction)
+                                                                    .build(),
+                                                            (BillingResult result) ->
+                                                                    reportFinishResult(
+                                                                            done, result));
+                                                }
+                                            },
+                                            () ->
+                                                    done.onResult(
+                                                            BillingClient.BillingResponseCode
+                                                                    .BILLING_UNAVAILABLE,
+                                                            lastError)),
+                            error -> {
+                                if (purchase != null) {
+                                    purchases.put(transaction, purchase);
+                                }
+                                reports.finishFailed(product, transaction, error);
+                            });
                 },
-                () -> {});
+                () -> reports.finishFailed(product, transaction, lastError));
     }
 
     @Override

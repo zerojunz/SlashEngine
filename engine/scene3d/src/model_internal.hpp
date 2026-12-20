@@ -60,6 +60,13 @@ void reindex(Triangles& triangles);
 
 Vec3 position_of(const render::Vertex3D& v);
 
+struct PlacedPoint {
+    Vec3 position;
+    Vec3 normal;
+};
+PlacedPoint place_point(const render::Vertex3D& vertex, const world::Affine3D& to_model,
+                        const world::Affine3D& inverse);
+
 void flat_normals(Triangles& triangles);
 
 void generate_tangents(Triangles& triangles);

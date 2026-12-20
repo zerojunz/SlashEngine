@@ -1,3 +1,5 @@
+#include "../tools/exporter/src/steps.hpp"
+
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
 #include "slash/command/session.hpp"
@@ -935,5 +937,162 @@ TEST_CASE("sdk.add leaves nothing behind when copying the package fails") {
     fs::permissions(elsewhere / "kit" / "secret.txt", fs::perms::owner_all);
     fs::remove_all(folder);
     fs::remove_all(elsewhere);
+}
+#endif
+
+TEST_CASE("xcframework_slice matches SupportedArchitectures for macOS and iOS") {
+    using exporter::detail::xcframework_matches_arch;
+
+    const json::Value mac_arm64 = parse(R"({
+        "SupportedPlatform": "macos",
+        "SupportedArchitectures": ["arm64"]
+    })");
+    CHECK_FALSE(xcframework_matches_arch(mac_arm64, "macos", "universal"));
+    CHECK(xcframework_matches_arch(mac_arm64, "macos", "arm64"));
+    CHECK_FALSE(xcframework_matches_arch(mac_arm64, "macos", "x86_64"));
+
+    const json::Value mac_universal = parse(R"({
+        "SupportedPlatform": "macos",
+        "SupportedArchitectures": ["arm64", "x86_64"]
+    })");
+    CHECK(xcframework_matches_arch(mac_universal, "macos", "universal"));
+    CHECK(xcframework_matches_arch(mac_universal, "macos", "arm64"));
+    CHECK(xcframework_matches_arch(mac_universal, "macos", "x86_64"));
+
+    const json::Value ios_sim_arm64 = parse(R"({
+        "SupportedPlatform": "ios",
+        "SupportedPlatformVariant": "simulator",
+        "SupportedArchitectures": ["arm64"]
+    })");
+    CHECK_FALSE(xcframework_matches_arch(ios_sim_arm64, "ios", exporter::kIosSimulator));
+
+    const json::Value ios_sim_universal = parse(R"({
+        "SupportedPlatform": "ios",
+        "SupportedPlatformVariant": "simulator",
+        "SupportedArchitectures": ["arm64", "x86_64"]
+    })");
+    CHECK(xcframework_matches_arch(ios_sim_universal, "ios", exporter::kIosSimulator));
+
+    const json::Value ios_device_arm64 = parse(R"({
+        "SupportedPlatform": "ios",
+        "SupportedArchitectures": ["arm64"]
+    })");
+    CHECK(xcframework_matches_arch(ios_device_arm64, "ios", exporter::kIosDevice));
+
+    const json::Value ios_device_x86 = parse(R"({
+        "SupportedPlatform": "ios",
+        "SupportedArchitectures": ["x86_64"]
+    })");
+    CHECK_FALSE(xcframework_matches_arch(ios_device_x86, "ios", exporter::kIosDevice));
+
+    const json::Value minimal = parse(R"({"SupportedPlatform": "macos"})");
+    CHECK(xcframework_matches_arch(minimal, "macos", "universal"));
+    CHECK(xcframework_matches_arch(minimal, "ios", exporter::kIosSimulator));
+    CHECK(xcframework_matches_arch(minimal, "ios", exporter::kIosDevice));
+
+#ifdef __APPLE__
+    const fs::path folder = fs::absolute("sdk_xcframework_arches_test");
+    fs::remove_all(folder);
+    const fs::path xcf = folder / "Kit.xcframework";
+    fs::create_directories(xcf / "macos-arm64" / "Kit.framework");
+    fs::create_directories(xcf / "macos-arm64_x86_64" / "Kit.framework");
+    fs::create_directories(xcf / "ios-arm64-simulator" / "Kit.framework");
+    fs::create_directories(xcf / "ios-arm64" / "Kit.framework");
+    write(xcf / "Info.plist", exporter::plist_document(parse(R"({
+        "AvailableLibraries": [
+            {
+                "LibraryIdentifier": "macos-arm64",
+                "LibraryPath": "Kit.framework",
+                "SupportedArchitectures": ["arm64"],
+                "SupportedPlatform": "macos"
+            },
+            {
+                "LibraryIdentifier": "macos-arm64_x86_64",
+                "LibraryPath": "Kit.framework",
+                "SupportedArchitectures": ["arm64", "x86_64"],
+                "SupportedPlatform": "macos"
+            },
+            {
+                "LibraryIdentifier": "ios-arm64-simulator",
+                "LibraryPath": "Kit.framework",
+                "SupportedArchitectures": ["arm64"],
+                "SupportedPlatform": "ios",
+                "SupportedPlatformVariant": "simulator"
+            },
+            {
+                "LibraryIdentifier": "ios-arm64",
+                "LibraryPath": "Kit.framework",
+                "SupportedArchitectures": ["arm64"],
+                "SupportedPlatform": "ios"
+            }
+        ]
+    })")));
+    write(folder / "sdk.json", R"({
+        "format": 1,
+        "name": "kit",
+        "version": "1.0.0",
+        "license": "MIT",
+        "platforms": {
+            "macos": {"frameworks": ["Kit.xcframework"]},
+            "ios": {"frameworks": ["Kit.xcframework"]}
+        }
+    })");
+
+    auto loaded = exporter::load_sdk(folder);
+    REQUIRE_MESSAGE(loaded.ok(), (loaded.ok() ? std::string() : loaded.error().message));
+
+    std::vector<exporter::SdkProblem> problems;
+    const exporter::ResolvedSdk mac =
+        exporter::resolve_sdk(loaded.value(), "macos", "universal", {}, true, problems);
+    CHECK_MESSAGE(problems.empty(), (problems.empty() ? std::string() : problems[0].message));
+    REQUIRE(mac.frameworks.size() == 1);
+    CHECK(contains(mac.frameworks[0], "macos-arm64_x86_64/Kit.framework"));
+
+    problems.clear();
+    const exporter::ResolvedSdk sim =
+        exporter::resolve_sdk(loaded.value(), "ios", exporter::kIosSimulator, {}, true, problems);
+    CHECK(sim.frameworks.empty());
+    REQUIRE(problems.size() == 1);
+    CHECK(contains(problems[0].message, "ios"));
+    CHECK(contains(problems[0].message, "simulator"));
+    CHECK(contains(problems[0].message, "x86_64"));
+
+    problems.clear();
+    const exporter::ResolvedSdk device =
+        exporter::resolve_sdk(loaded.value(), "ios", exporter::kIosDevice, {}, true, problems);
+    CHECK(problems.empty());
+    REQUIRE(device.frameworks.size() == 1);
+    CHECK(contains(device.frameworks[0], "ios-arm64/Kit.framework"));
+
+    fs::remove_all(folder);
+#endif
+}
+
+#ifdef __APPLE__
+TEST_CASE("read_plist returns every key from a plist whose JSON exceeds 300 bytes") {
+    const fs::path folder = fs::absolute("sdk_read_plist_test");
+    fs::remove_all(folder);
+    fs::create_directories(folder);
+    const fs::path plist = folder / "Info.plist";
+
+    json::Object entries;
+    for (int i = 0; i < 12; ++i) {
+        entries["Key" + std::to_string(i)] = json::Value("value-padding-for-long-json-line-" +
+                                                         std::to_string(i) + "-0123456789abcdef");
+    }
+    const json::Value expected(entries);
+    REQUIRE(json::write(expected, json::Style::Compact).size() > 300);
+    write(plist, exporter::plist_document(expected));
+
+    auto parsed = exporter::read_plist(plist);
+    fs::remove_all(folder);
+    REQUIRE_MESSAGE(parsed.ok(), (parsed.ok() ? std::string() : parsed.error().message));
+    REQUIRE(parsed.value().is_object());
+    CHECK(parsed.value().as_object().size() == entries.size());
+    for (const auto& [key, value] : entries) {
+        const json::Value* got = parsed.value().find(key);
+        REQUIRE_MESSAGE(got != nullptr, "missing key " << key);
+        CHECK(*got == value);
+    }
 }
 #endif

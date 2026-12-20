@@ -589,7 +589,7 @@ float4 density_pass(uint3 id) {
             }
         }
 
-        uint voxel_gi_count = min((uint)voxel_gi.x, 8u);
+        uint voxel_gi_count = min(items.y, 8u);
         for (uint i = 0u; i < voxel_gi_count; ++i) {
             total_light += fog_voxel_gi_light(i, world) * voxel_gi.x;
         }

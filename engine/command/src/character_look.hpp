@@ -11,6 +11,7 @@
 #include "slash/scene3d/character.hpp"
 #include "slash/scene3d/model.hpp"
 #include "slash/world/character.hpp"
+#include "slash/world/world.hpp"
 
 #include <array>
 #include <cstdint>
@@ -111,6 +112,9 @@ struct SpriteRequest {
 
 [[nodiscard]] Result<std::string> character_scene(Session& host, const std::string& recipe_path,
                                                   const std::string& id);
+
+[[nodiscard]] Result<std::string> prefab_text(const Session& session, const world::World& scratch,
+                                              entt::entity entity, const std::string& file);
 
 [[nodiscard]] Result<std::string> cutout_prefab(const Session& session,
                                                 const std::string& recipe_path,

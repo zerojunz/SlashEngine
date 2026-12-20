@@ -161,7 +161,7 @@ class FakeStore : public services::PurchasesBackend {
 public:
     explicit FakeStore(std::shared_ptr<Calls> calls) : calls_(std::move(calls)) {}
     [[nodiscard]] std::string_view name() const override { return "fake_store"; }
-    void start(const std::shared_ptr<services::Reports>& reports) override { reports_ = reports; }
+    void start(const std::shared_ptr<services::Reports>& started) override { reports = started; }
     void poll() override { ++polls; }
     void fetch_products(std::span<const services::Product> catalog) override {
         calls_->add("store.fetch " + std::to_string(catalog.size()));
@@ -175,20 +175,20 @@ public:
                 products.push_back(std::move(details));
             }
         }
-        reports_->products(std::move(products));
-        reports_->purchase({.product = "coins_100",
-                            .transaction = "GPA.1",
-                            .state = services::PurchaseState::Purchased,
-                            .receipt = "token-1",
-                            .error = {}});
+        reports->products(std::move(products));
+        reports->purchase({.product = "coins_100",
+                           .transaction = "GPA.1",
+                           .state = services::PurchaseState::Purchased,
+                           .receipt = "token-1",
+                           .error = {}});
     }
     void purchase(const services::Product& product) override {
         calls_->add("store.purchase " + product.id);
-        reports_->purchase({.product = product.id,
-                            .transaction = "GPA.2",
-                            .state = services::PurchaseState::Purchased,
-                            .receipt = "token-2",
-                            .error = {}});
+        reports->purchase({.product = product.id,
+                           .transaction = "GPA.2",
+                           .state = services::PurchaseState::Purchased,
+                           .receipt = "token-2",
+                           .error = {}});
     }
     void finish(const services::Purchase& purchase, const services::Product& product) override {
         calls_->add("store.finish " + purchase.transaction + " " +
@@ -196,14 +196,14 @@ public:
     }
     void restore() override {
         calls_->add("store.restore");
-        reports_->restore_finished("network down");
+        reports->restore_finished("network down");
     }
 
     int polls = 0;
+    std::shared_ptr<services::Reports> reports;
 
 private:
     std::shared_ptr<Calls> calls_;
-    std::shared_ptr<services::Reports> reports_;
 };
 
 class FakeGames : public services::GamesBackend {
@@ -1152,4 +1152,57 @@ TEST_CASE("banners show where their placements say, and move there while they sh
     CHECK_FALSE(services::set_banner_position(world, "header", services::BannerPosition::TopLeft));
     CHECK(services::parse_position("top_right") == services::BannerPosition::TopRight);
     CHECK_FALSE(services::parse_position("middle"));
+}
+
+TEST_CASE("finish_failed emits an event and puts the purchase back in unfinished") {
+    world::ComponentRegistry components;
+    world::World world(components);
+    services::install(world, test_settings());
+    auto calls = std::make_shared<Calls>();
+    services::Backends backends;
+    auto store = std::make_unique<FakeStore>(calls);
+    FakeStore* store_view = store.get();
+    backends.purchases = std::move(store);
+    services::set_backends(world, std::move(backends));
+    (void)step(world);
+    REQUIRE(services::finish(world, "GPA.1").ok());
+    CHECK(services::unfinished(world).empty());
+
+    std::vector<world::Event> seen;
+    world.set_event_listener([&](const world::Event& event) { seen.push_back(event); });
+
+    store_view->reports->finish_failed("gems_100", "tok-42", "Google Play Billing answered 5");
+    CHECK(step(world) == std::vector<std::string>{"finish_failed:gems_100"});
+    REQUIRE(services::events(world).size() == 1);
+    const services::ServiceEvent& event = services::events(world)[0];
+    CHECK(event.kind == "finish_failed");
+    CHECK(event.id == "gems_100");
+    CHECK(event.error == "Google Play Billing answered 5");
+    CHECK(event.purchase.product == "gems_100");
+    CHECK(event.purchase.transaction == "tok-42");
+    CHECK(event.purchase.state == services::PurchaseState::Purchased);
+    CHECK(event.purchase.error == "Google Play Billing answered 5");
+
+    REQUIRE(seen.size() == 1);
+    CHECK(seen[0].kind == "finish_failed");
+    CHECK(seen[0].id == "gems_100");
+    CHECK(
+        compact(seen[0].data) ==
+        R"({"error":"Google Play Billing answered 5","product":"gems_100","transaction":"tok-42"})");
+
+    REQUIRE(services::unfinished(world).size() == 1);
+    CHECK(services::unfinished(world)[0].product == "gems_100");
+    CHECK(services::unfinished(world)[0].transaction == "tok-42");
+    CHECK(services::unfinished(world)[0].state == services::PurchaseState::Purchased);
+    CHECK(services::unfinished(world)[0].error == "Google Play Billing answered 5");
+
+    store_view->reports->finish_failed("gems_100", "tok-42", "Google Play Billing answered 5");
+    CHECK(step(world) == std::vector<std::string>{"finish_failed:gems_100"});
+    CHECK(services::unfinished(world).size() == 1);
+
+    calls->list.clear();
+    REQUIRE(services::finish(world, "tok-42").ok());
+    CHECK(services::unfinished(world).empty());
+    REQUIRE(calls->list.size() == 1);
+    CHECK(calls->list[0].starts_with("store.finish tok-42 "));
 }

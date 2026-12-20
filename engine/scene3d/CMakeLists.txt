@@ -76,6 +76,8 @@ add_library(slash_scene3d
     src/ragdoll.cpp
     src/pipeline.cpp
     src/primitive.cpp
+    src/prop.cpp
+    src/prop_kinds.cpp
     src/recipe.cpp
     src/scene3d.cpp
     src/retarget.cpp

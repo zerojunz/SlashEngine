@@ -14,6 +14,10 @@
 #include <string_view>
 #include <vector>
 
+namespace slash::scene3d {
+struct Model;
+}
+
 namespace slash::command {
 
 void register_procedural_commands(Registry& registry);
@@ -23,7 +27,8 @@ void register_texture_tools(Registry& registry);
 void register_mesh_map_commands(Registry& registry);
 
 [[nodiscard]] Reply bake_model_maps(Session& session, const json::Value& params, bool write,
-                                    std::map<std::string, render::Image, std::less<>>* images);
+                                    std::map<std::string, render::Image, std::less<>>* images,
+                                    const scene3d::Model* model = nullptr);
 
 void register_paint_commands(Registry& registry);
 

@@ -1,3 +1,4 @@
+#include "../tools/exporter/src/steps.hpp"
 #include "gltf.hpp"
 #include "jpeg.hpp"
 
@@ -1482,3 +1483,164 @@ TEST_CASE("export.run checks its request before building") {
     CHECK(contains(reply.message, "ios games can't be built on"));
 #endif
 }
+
+TEST_CASE("otool -D install names parse universal dylibs and frameworks") {
+    using slash::exporter::detail::framework_binary;
+    using slash::exporter::detail::install_name_for;
+    using slash::exporter::detail::parse_install_names;
+    namespace fs = std::filesystem;
+
+    const std::string two_arches = "libfoo.dylib (architecture x86_64):\n"
+                                   "@loader_path/libfoo.dylib\n"
+                                   "libfoo.dylib (architecture arm64):\n"
+                                   "/opt/vendor/libfoo.dylib\n";
+    CHECK(parse_install_names(two_arches) ==
+          std::vector<std::string>{"@loader_path/libfoo.dylib", "/opt/vendor/libfoo.dylib"});
+
+    const std::string duplicates = "libfoo.dylib (architecture x86_64):\r\n"
+                                   "  /opt/vendor/libfoo.dylib  \r\n"
+                                   "libfoo.dylib (architecture arm64):\r\n"
+                                   "/opt/vendor/libfoo.dylib\r\n"
+                                   "libfoo.dylib (architecture arm64e):\r\n"
+                                   "@loader_path/libfoo.dylib\r\n";
+    CHECK(parse_install_names(duplicates) ==
+          std::vector<std::string>{"/opt/vendor/libfoo.dylib", "@loader_path/libfoo.dylib"});
+
+    CHECK(parse_install_names("libfoo.dylib:\n").empty());
+    CHECK(parse_install_names("   \n\r\n").empty());
+
+    const fs::path folder = fs::absolute("exporter_framework_binary_test");
+    fs::remove_all(folder);
+    const fs::path foo_bin = folder / "Foo.framework" / "Versions" / "Current" / "Foo";
+    const fs::path bar_bin = folder / "Bar.framework" / "Bar";
+    const fs::path dot_bin = folder / "..dot.framework" / "..dot";
+    const fs::path dylib = folder / "libx.dylib";
+    const fs::path empty_fw = folder / "Empty.framework";
+    const fs::path other = folder / "notes.txt";
+    fs::create_directories(foo_bin.parent_path());
+    fs::create_directories(bar_bin.parent_path());
+    fs::create_directories(dot_bin.parent_path());
+    fs::create_directories(empty_fw);
+    REQUIRE(slash::platform::write_file(foo_bin.string(), "foo").ok());
+    REQUIRE(slash::platform::write_file(bar_bin.string(), "bar").ok());
+    REQUIRE(slash::platform::write_file(dot_bin.string(), "dot").ok());
+    REQUIRE(slash::platform::write_file(dylib.string(), "lib").ok());
+    REQUIRE(slash::platform::write_file(other.string(), "txt").ok());
+
+    CHECK(framework_binary(folder / "Foo.framework") == foo_bin);
+    CHECK(framework_binary(folder / "Bar.framework") == bar_bin);
+    CHECK(framework_binary(dylib) == dylib);
+    CHECK_FALSE(framework_binary(empty_fw).has_value());
+    CHECK_FALSE(framework_binary(other).has_value());
+
+    const auto bar_target = install_name_for(bar_bin, folder);
+    CHECK(bar_target.file == fs::canonical(bar_bin));
+    CHECK(bar_target.install_name == "@rpath/Bar.framework/Bar");
+
+    const auto dot_target = install_name_for(dot_bin, folder);
+    CHECK(dot_target.file == fs::canonical(dot_bin));
+    CHECK(dot_target.install_name == "@rpath/..dot.framework/..dot");
+
+    const auto dylib_target = install_name_for(dylib, folder);
+    CHECK(dylib_target.file == dylib);
+    CHECK(dylib_target.install_name == "@rpath/libx.dylib");
+
+#ifndef _WIN32
+    const fs::path ver_a = folder / "Ver.framework" / "Versions" / "A" / "Ver";
+    fs::create_directories(ver_a.parent_path());
+    REQUIRE(slash::platform::write_file(ver_a.string(), "ver").ok());
+    fs::create_directory_symlink("A", folder / "Ver.framework" / "Versions" / "Current");
+    fs::create_symlink("Versions/Current/Ver", folder / "Ver.framework" / "Ver");
+    const std::optional<fs::path> ver_found = framework_binary(folder / "Ver.framework");
+    REQUIRE(ver_found == folder / "Ver.framework" / "Ver");
+    const auto ver_target = install_name_for(*ver_found, folder);
+    CHECK(ver_target.file == fs::canonical(ver_a));
+    CHECK(ver_target.install_name == "@rpath/Ver.framework/Versions/A/Ver");
+
+    const fs::path outside = folder.parent_path() / "exporter_framework_outside_test";
+    fs::remove_all(outside);
+    fs::create_directories(outside);
+    const fs::path outside_bin = outside / "Esc";
+    REQUIRE(slash::platform::write_file(outside_bin.string(), "esc").ok());
+    const fs::path esc_link = folder / "Esc.framework" / "Esc";
+    fs::create_directories(esc_link.parent_path());
+    fs::create_symlink(outside_bin, esc_link);
+    const auto esc_target = install_name_for(esc_link, folder);
+    CHECK(esc_target.file == esc_link);
+    CHECK(esc_target.install_name == "@rpath/Esc.framework/Esc");
+    fs::remove_all(outside);
+#endif
+
+    fs::remove_all(folder);
+}
+
+#ifdef __APPLE__
+TEST_CASE("fix_install_names rewrites framework target and preserves symlink") {
+    using slash::exporter::detail::Failure;
+    using slash::exporter::detail::fix_install_names;
+    using slash::exporter::detail::parse_install_names;
+    namespace fs = std::filesystem;
+
+    const fs::path root = fs::temp_directory_path() / "slash_exporter_fix_install_names_test";
+    fs::remove_all(root);
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() { fs::remove_all(path); }
+    } cleanup{root};
+
+    const fs::path frameworks = root / "Frameworks";
+    const fs::path foo_dir = frameworks / "Foo.framework";
+    const fs::path foo_ver_a = foo_dir / "Versions" / "A" / "Foo";
+    const fs::path libx = frameworks / "libx.dylib";
+    const fs::path foo_c = root / "foo.c";
+    const fs::path libx_c = root / "libx.c";
+    const fs::path main_c = root / "main.c";
+    const fs::path exe = root / "game";
+
+    fs::create_directories(foo_ver_a.parent_path());
+    REQUIRE(slash::platform::write_file(foo_c.string(), "int foo_fn(void) { return 1; }\n").ok());
+    REQUIRE(slash::platform::write_file(libx_c.string(), "int x_fn(void) { return 2; }\n").ok());
+    REQUIRE(slash::platform::write_file(
+                main_c.string(),
+                "int foo_fn(void); int x_fn(void); int main(void) { return foo_fn() + x_fn(); }\n")
+                .ok());
+
+    slash::platform::ProcessOptions opts;
+    opts.tail_lines = 1000;
+    opts.max_line_length = 0;
+
+    auto run = [&](const std::vector<std::string>& args) {
+        auto result = slash::platform::run_process(args, opts);
+        INFO("command failed: " << (result ? result.value().tail : result.error().message));
+        REQUIRE(result.ok());
+        REQUIRE(result.value().exit_code == 0);
+        return result.value();
+    };
+
+    run({"clang", "-dynamiclib", "-install_name", "/opt/vendor/Foo.framework/Versions/A/Foo", "-o",
+         foo_ver_a.string(), foo_c.string()});
+    fs::create_directory_symlink("A", foo_dir / "Versions" / "Current");
+    fs::create_symlink("Versions/Current/Foo", foo_dir / "Foo");
+
+    run({"clang", "-dynamiclib", "-install_name", "/opt/x/libx.dylib", "-o", libx.string(),
+         libx_c.string()});
+
+    run({"clang", "-headerpad_max_install_names", "-o", exe.string(), main_c.string(),
+         (foo_dir / "Foo").string(), libx.string()});
+
+    Failure failure;
+    REQUIRE_MESSAGE(fix_install_names(frameworks, exe, opts, failure), failure.message);
+
+    CHECK(parse_install_names(run({"otool", "-D", foo_ver_a.string()}).tail) ==
+          std::vector<std::string>{"@rpath/Foo.framework/Versions/A/Foo"});
+    CHECK(parse_install_names(run({"otool", "-D", libx.string()}).tail) ==
+          std::vector<std::string>{"@rpath/libx.dylib"});
+    CHECK(fs::is_symlink(foo_dir / "Foo"));
+
+    const std::string linked = run({"otool", "-L", exe.string()}).tail;
+    CHECK(contains(linked, "@rpath/Foo.framework/Versions/A/Foo"));
+    CHECK(contains(linked, "@rpath/libx.dylib"));
+    CHECK_FALSE(contains(linked, "/opt/vendor/"));
+    CHECK_FALSE(contains(linked, "/opt/x/"));
+}
+#endif

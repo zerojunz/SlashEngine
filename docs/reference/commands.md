@@ -1403,6 +1403,141 @@ stepped yet (it steps the tick after it is placed), is `-32602` at `/id`. Needs:
 {"id": "hero", "muscles": ["biceps", "core"]}
 ```
 
+## Props
+
+Making [prop recipes](scene-format.md#prop-kinds): a model and the material files it names.
+
+### prop.generate
+
+Makes a prop's `.model.json` recipe and a `.standard_material.json` file for each of its
+materials, `<out>/<slug(name)>.model.json` and `<out>/<slug(name)>_<material>.standard_material.json`
+(`out` defaults to `props`; the slug is the name in lowercase letters and digits, `Old Lantern`
+giving `old_lantern`; a name with none fails at `/name`). Give exactly one of:
+
+- `kind`: a built-in [kind](scene-format.md#prop-kinds) (`crate`, `barrel`, `chest`, `sack`,
+  `pot`, `table`, `chair`, `stool`, `shelf`, `bed`, `lamp_post`, `lantern`, `sign`,
+  `fence_segment`, `rock`, `stump`) or one in the project, `props/kinds/<kind>.model.json`,
+  which wins over a built-in one of its name and is found even when a command earlier in the
+  same batch saved it. A misspelt kind fails at `/kind` naming the closest.
+- `parts`: recipe parts, as the [model recipe](scene-format.md#model-recipes)'s, with
+  `parameters`, `materials` and `points` as its. A `collision-convcolonly` box fit to the built
+  parts' bounds is added unless a part's name already ends in `-col`, `-colonly`, `-convcol` or
+  `-convcolonly`.
+- `recipe`: a prop recipe made before. The recipe, its material files and its `.paint.json` are
+  source: recipe mode keeps the ones that exist and makes only what is missing from the `prop`
+  block it was written with (`kind`, `seed` and `brief`), so a `brief` or `seed` given with it
+  fails at `/brief` or `/seed`. To retint from the brief, delete the material file or call with
+  `kind` again. A missing or unparseable `prop.kind` fails at `/recipe`. `name` and `out` may be
+  left out, and stand for the file's name and folder; if given they must match, or fail at `/name`
+  or `/out`.
+
+A `brief` (`"a tall weathered oak crate with iron bands"`) moves the kind's parameters, parts and
+material words, as the [prop kinds](scene-format.md#prop-kinds) page says; with `parts` it reads
+the material, color and condition words (a size word is `ignored`), and a color or material word
+with no slot after it applies to the first material by name. A material the brief names is written
+as `prop_material` makes it; any other of `parts` is written as given (a material given as a path
+is kept as that path, and one that `extends` another stays inline in the recipe and gets no file). A brief with none of `kind`, `parts` and `recipe` fails: "a brief alone
+needs a kind, parts, or ai.recipe or ai.model". The palette of the storyboard's `palette/` entries
+whose links cover the recipe's path moves the colors, and the tightest triangle `budget` entry
+covering it, else the recipe's `checks.max_triangles`, is the most it may build. A palette whose
+`links` name the prop's folder also checks the baked albedo, normal and ORM maps written beside it,
+which rarely keep to a palette, so link the recipe file. `seed` (default 0,
+whole numbers from 0) draws what the brief leaves open; the same kind, brief and seed make the
+same bytes. The recipe's `prop` block holds `{kind, seed, brief}` (`brief` only when one was
+given); a recipe made of parts has `{seed, brief}` when it had a brief and none otherwise.
+
+`save_kind` (`^[a-z0-9_]+$`) also writes `props/kinds/<save_kind>.model.json`: the recipe with its
+materials inline (without its `variants`) and a `prop` block with `group: "project"`, the kind's
+(else the first material's) `primary`, each material's word as `slots` (`null` when the slot had no
+word, so using the kind later keeps its inline material unless a brief names one), `ranges` of
+every numeric parameter a quarter either way of its value (whole-number parameters keep whole ends,
+never below 1 for values of at least 1; intersected with the source kind's range when it has one),
+the source kind's `words` the brief used (including count words by their key, with their `extras`)
+and `checks.max_triangles` (the source kind's, else the storyboard's budget, else twice the
+triangles, at least 1000). A kind that doesn't parse fails at `/save_kind`.
+
+`export` lists what to write: `recipe` (the recipe and its material files, always included: a list
+without it fails at `/export`), `glb` and `prefab`; the default is all three.
+
+- **`glb`** writes `<out>/<name>.glb`, the recipe's model as `model.export` writes it. When the
+  brief reads a condition word (`weathered`, `old`, `rusty`, `mossy`, `dusty` and the rest of the
+  [prop kinds](scene-format.md#prop-kinds)' list) the prop is **painted** and the reply says
+  `painted: true`: it also writes `<out>/<name>.paint.json`, a [paint stack](scene-format.md#prop-kinds) with a
+  base layer for each material and a weathering layer, built over the recipe; the recipe is
+  cleaned up with `replace_uvs` (every surface unwrapped into one atlas, so the paint covers each
+  part once) and convex collision, baked with `paint.bake`'s code at 512 pixels into
+  `<out>/<name>_<output>.png` textures and `<out>/<name>.standard_material.json`, and written with
+  its surfaces drawing that material, so the `.glb` holds the textures. Materials that the recipe
+  merges (a table whose legs and top are both oak) have one surface, so the stack's layers that
+  mask a material the model lacks are left out. Running `paint.bake` on the `.paint.json` file by
+  itself bakes over the recipe's own texture coordinates, which overlap; `prop.generate` with
+  `recipe` is the way to bake it again. The baked material is named after the file (`crate`,
+  `crate.iron`), not the folder it is in. A later run that reads no condition word leaves an
+  earlier `<name>.paint.json` in place, and a `recipe` run after it bakes that file as tuned.
+- **`prefab`** writes `<out>/<name>.prefab.json`: one entity with a `Transform3D` and a `Model3D`
+  drawing `<out>/<name>.glb` when painted, else the recipe. The recipe's collision part gives it a
+  static body in physics3d. Extend it from a scene with `entity.create`'s `extends`. A prop that
+  reads a condition word, with an `export` list that has no `glb`, is `painted: true` but writes no
+  stack or textures, and its prefab names the recipe.
+
+`variants` (up to 8 briefs, each a word or phrase such as `"broken"` or `"small"`, not with
+`recipe`) writes each as a form of the recipe, `variants.<slug>` (`props/crate.model.json::small`),
+the difference its words make over the base: parameters, materials and parts it removes (a form
+can't add parts). A variant whose words lean no parameter and set no count is the base's unleaned
+parameters drawn again with `seed + 1 + its index`, so plain names give seeded forms. The words
+of a variant that add a part (including one with a collision extra, such as `chest`'s and `pot`'s
+`no lid`) or name a condition are `ignored` (variants share the base's condition; make an added or
+collision-swapped variation a prop of its own); every variant is held to the base's triangle budget,
+failing at `/variants/<index>` naming the variant's brief;
+a prop made of `parts` has no kind to read a brief for, so every word of its variants is ignored
+and its forms are empty. Two variants with the same slug fail at `/variants/<index>`. A painted
+prop also writes a `.glb` for each variant, `<out>/<name>.<variant>.glb`, its textures
+`<out>/<name>.<variant>_<output>.png`. Variants share the base's condition, not its colours: each
+is painted from its own materials (the form's, as the recipe resolves them) under the base's
+weathering, with a stack made on every run and the layers that mask a material the
+variant's model lacks left out. Only the base's `<name>.paint.json` is a file, and a tuned one covers the
+base alone (when that file is the agent's and the recipe's brief reads no condition word, a
+variant has nothing to age it by, and its `.glb` is not painted). The recipe's variants are edited
+in the recipe: for a painted prop, `recipe` makes the `.glb` of each form it has.
+
+With `recipe`, existing material files and a `<name>.paint.json` that exists are kept as they are
+(an agent may have tuned them) and never rewritten; missing material files are made from the
+recipe's `prop` block (`kind`, `seed` and `brief`), and without a paint file the stack is made from
+the recipe's recorded brief when it reads a condition word (otherwise the prop is not painted). A
+bake that fails is reported at
+`/brief` with the bake's message (at `/recipe` with `recipe`, naming the `.paint.json` when it is
+the agent's); a problem in a variant's form is at `/variants/<index>`, or `/recipe` with `recipe`,
+where the forms are the recipe's own to edit. A dry run builds every file, the bakes included, and stages none.
+A painted `glb` takes a few seconds in a debug build (a 512 bake each).
+
+Returns `recipe`, `kind` (when it has one), `understood` and `ignored` (the brief's words), `size`
+(the model's bounds, `[x, y, z]`), `triangles`, `painted`, `variants` (each `{name, understood,
+ignored}`, in the order given) and `files`, each `{path, bytes, hash}`. Errors
+point into the params: a `parts` error at the recipe's pointer (`/parts/0/sizee`, with the closest
+field named; `/parameters/...`, `/materials/...`, `/points/...`), more than 4096 shapes, a recipe
+that builds to nothing (parts that only collide say so) and one over its triangle budget at
+`/parts` (at the part that subtracts too much, when it can be named), the same for a `kind` at `/kind` and a `recipe` at `/recipe`, each
+message starting with the recipe's own pointer. A failure writes nothing; every file is staged
+with its undo, so one `undo` puts each back or removes it, and `dry_run` lists them. Needs:
+`read`, `edit`, `filesystem`.
+
+```json
+{"name": "Crate", "kind": "crate", "brief": "a tall weathered oak crate with iron bands", "seed": 1}
+```
+
+```json
+{"name": "Wheelbarrow", "save_kind": "wheelbarrow",
+ "parts": [{"name": "tray", "shape": "box", "size": [1.1, 0.25, 0.7], "position": [0, 0.5, 0]}]}
+```
+
+```json
+{"name": "Crate", "kind": "crate", "brief": "a weathered oak crate", "variants": ["broken", "small"]}
+```
+
+```json
+{"recipe": "props/crate.model.json"}
+```
+
 ## Faces
 
 Checking, drafting and drawing [faces](scene-format.md#characters): `.face.json` files and the
@@ -2015,7 +2150,12 @@ steps run in this order:
 4. `scale`, or `height`, sizes it.
 5. `pivot` moves it so its origin is at that point of its box.
 6. With `uvs`, each surface whose vertices all share one texture coordinate (none, in effect) is
-   unwrapped with xatlas, as lightmap UVs are.
+   unwrapped with xatlas, as lightmap UVs are, one surface at a time. With `replace_uvs`, every
+   surface of every mesh is given new coordinates, replacing any it has, from one unwrap of the
+   whole model: all of them lie in one atlas at one texel scale, read from the positions the
+   model's parts put them at, so textures painted or baked over the model (`paint.bake` merges
+   every surface into one set of textures) cover each part once. A mesh drawn by several parts
+   is unwrapped once, where its first part puts it, and its copies share its texels.
 7. `collision` makes what it collides as from the triangles it draws, as one of these shape types:
    `"trimesh"` the triangles, `"convex"` one convex hull of at most 32 corners, `"decompose"` convex
    hulls from V-HACD 4, the same hulls on every platform. It replaces the
@@ -2032,6 +2172,7 @@ steps run in this order:
 | `pivot` | array | | Where its origin goes in its box, 0 to 1 on each axis, as `model.inspect`'s brief `pivot`: `[0.5, 0, 0.5]` stands it on the ground, centered |
 | `triangles` | integer | the storyboard's | The most triangles it may have, 0 for no limit; left out, the tightest [budget](storyboard-format.md#checks) covering `out` that sets `triangles` |
 | `uvs` | boolean | `true` | Unwrap surfaces without texture coordinates |
+| `replace_uvs` | boolean | `false` | Give every surface new texture coordinates in one atlas shared by the whole model, replacing any it has, with its tangents made again, so painted textures cover each part once; implies `uvs` |
 | `collision` | string | | Collision to make: `"trimesh"`, `"convex"` or `"decompose"` |
 | `max_hulls` | integer | `16` | The most hulls `"decompose"` makes, 1 to 256; only with it |
 | `delight` | number | `0` | How much of the light baked into its albedo textures to take out, 0 to 1: 1 for scans and generated models lit in their textures |
@@ -2053,7 +2194,8 @@ can't read (`/delight`).
 `triangles` are the model's before and after, counting each mesh once for every part that draws
 it; `budget` is the storyboard entry the limit came from; `size` and `pivot` are the result's, as
 `model.inspect`'s brief form gives them; `unwrapped` counts the surfaces given texture
-coordinates, when there are any; `collision` counts the result's collision shapes by kind, as
+coordinates, when there are any, and `shared` the meshes drawn by several parts that `replace_uvs`
+unwrapped once; `collision` counts the result's collision shapes by kind, as
 `{"convex": 6}`, when it has any; `delit` counts the textures `delight` changed and `light` is
 the direction the light it took out came from, in the result's space, when it found one; and
 `unchanged` is `true` when `out` already held the same bytes.
@@ -9795,7 +9937,7 @@ another format is imported (see [importing models](#importing-models)). Needs: `
 | `beat_count` | integer | the whole beats in it | Music: its length in beats |
 | `stems` | object | | Music: its stems by name (lowercase letters, digits, `_` and `-`), each a sound file within a second of the mix's length, such as `{"drums": "music/stems/drums.wav"}`; up to 32 |
 | `checks` | object | the last version's | A model: what it and its versions must be, as a recipe's [`checks`](scene-format.md#model-checks) |
-| `cleanup` | object | the last version's | A model: import it cleaned up with [`model.cleanup`](#modelcleanup)'s options (`up`, `scale`, `height`, `pivot`, `triangles`, `uvs`, `delight`, `collision`, `max_hulls`) |
+| `cleanup` | object | the last version's | A model: import it cleaned up with [`model.cleanup`](#modelcleanup)'s options (`up`, `scale`, `height`, `pivot`, `triangles`, `uvs`, `replace_uvs`, `delight`, `collision`, `max_hulls`) |
 | `review` | boolean | false | A model: review it as [`asset.review`](#assetreview) does once kept, recording the verdict; the reply's `review` is its result |
 
 ```json

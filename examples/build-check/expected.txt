@@ -5,7 +5,7 @@ build.check {}
 build.check {}
 {"checked":["src/bank.cpp","src/game.cpp"],"ok":true}
 build.check {}
-{"checked":["src/game.cpp"],"errors":[{"column":53,"file":"src/game.cpp","fix":[{"column":53,"end_column":58,"line":18,"text":"income"}],"line":18}],"ok":false,"warnings":[{"column":15,"file":"src/game.cpp","line":24,"message":"unused variable 'limit' [-Wunused-variable]"}]}
+{"checked":["src/game.cpp"],"errors":[{"column":53,"file":"src/game.cpp","fix":[{"column":53,"end_column":58,"line":16,"text":"income"}],"line":16}],"ok":false,"warnings":[{"column":15,"file":"src/game.cpp","line":22,"message":"unused variable 'limit' [-Wunused-variable]"}]}
 build.check {}
 {"checked":["src/game.cpp"],"ok":true}
 gameplay.build {}

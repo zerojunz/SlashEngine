@@ -41,6 +41,26 @@ bool step(const std::string& name, const std::vector<std::string>& args,
 bool sign_nested(const std::filesystem::path& frameworks, const std::vector<std::string>& args,
                  const platform::ProcessOptions& process, Failure& failure);
 
+[[nodiscard]] std::vector<std::string> parse_install_names(std::string_view otool_output);
+
+[[nodiscard]] std::optional<std::filesystem::path>
+framework_binary(const std::filesystem::path& entry);
+
+struct InstallNameTarget {
+    std::filesystem::path file;
+    std::string install_name;
+};
+
+[[nodiscard]] InstallNameTarget install_name_for(const std::filesystem::path& binary,
+                                                 const std::filesystem::path& frameworks);
+
+bool fix_install_names(const std::filesystem::path& frameworks,
+                       const std::filesystem::path& executable,
+                       const platform::ProcessOptions& process, Failure& failure);
+
+[[nodiscard]] bool xcframework_matches_arch(const json::Value& library, std::string_view platform,
+                                            std::string_view arch);
+
 [[nodiscard]] std::optional<json::Value> find_summary(const std::string& output);
 
 void add_summary(json::Value& test, const json::Value& summary);

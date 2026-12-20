@@ -86,6 +86,7 @@ struct Foggy {
     std::vector<render::FogVolume3D> volumes{};
     bool voxel_gi = false;
     float gi_inject = 1.0F;
+    int voxel_gi_probes = 1;
 };
 
 Mat4 placed(float x, float y, float z) {
@@ -229,6 +230,11 @@ Image draw_fog(RenderDevice& device, const Foggy& foggy) {
         if (foggy.voxel_gi) {
             scene.volumetric_fog.voxel_gi_atlas = atlas.value();
             scene.volumetric_fog.voxel_gis = {gi.probe};
+            if (foggy.voxel_gi_probes > 1) {
+                render::VoxelGIProbe other = gi.probe;
+                other.to_cell[3] = -2.0F;
+                scene.volumetric_fog.voxel_gis.push_back(other);
+            }
         }
         const auto begun =
             device.begin_frame({.target = target.value(), .clear = {}, .scene = scene});
@@ -389,6 +395,8 @@ TEST_CASE("clustered-renderer volumetric fog lights the view, shaded by the ligh
               fogged.pixels.size() / 20);
         const Image glowing = draw_fog(*device, {.voxel_gi = true});
         CHECK(differing(glowing, fogged, 8) > fogged.pixels.size() / 20);
+        CHECK(differing(draw_fog(*device, {.voxel_gi = true, .voxel_gi_probes = 2}), glowing, 8) >
+              0);
         CHECK(differing(draw_fog(*device, {.voxel_gi = true, .gi_inject = 4.0F}), glowing, 8) > 0);
         CHECK(difference(draw_fog(*device, {.voxel_gi = true, .gi_inject = 0.0F}), fogged) == 0);
         const Image unshaded = draw_fog(*device, {.shadow = false});
@@ -417,6 +425,8 @@ TEST_CASE("GPUs draw volumetric fog as the software device does") {
         {.frames = 4, .turn = 0.2F, .volumes = some_volumes()},
         {.volumes = many_volumes()},
         {.voxel_gi = true},
+        {.voxel_gi = true, .gi_inject = 0.5F},
+        {.voxel_gi = true, .gi_inject = 1.0F, .voxel_gi_probes = 2},
         {.frames = 4, .turn = 0.2F, .voxel_gi = true, .gi_inject = 2.5F},
         {.volumes = many_volumes(), .voxel_gi = true},
     };

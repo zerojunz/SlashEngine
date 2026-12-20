@@ -13,7 +13,6 @@
 #include <utility>
 
 namespace slash::command::character {
-namespace {
 
 Result<std::string> prefab_text(const Session& session, const world::World& scratch,
                                 entt::entity entity, const std::string& file) {
@@ -25,8 +24,6 @@ Result<std::string> prefab_text(const Session& session, const world::World& scra
                                                   ": " + errors.front().message);
     }
     return json::write(prefab) + "\n";
-}
-
 }
 
 Result<BuiltGlb> character_glb(Session& host, const std::string& recipe_path,
