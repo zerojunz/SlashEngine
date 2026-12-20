@@ -1252,6 +1252,35 @@ order), and `ignored`, the words nothing read.
 {"name": "Old Brann", "seed": 2, "brief": "a tall, stern old soldier with a scar, in a red coat and boots"}
 ```
 
+### character.draft
+
+Has a model from `providers.json` draft a look-only JSON Merge Patch for a `.character.json`
+`recipe` from a `brief`, told the recipe JSON and any storyboard entries named in `story`. Only
+these look fields may appear in the patch: `body.skin`, `hair.color`, `face.eyes`, `face.lips`,
+`face.brows.color`, `face.marks`, and `clothing` (an array of the exact same length as the base
+recipe where only `color` and `material` may change; every other field such as `kind`, `length`,
+`loose` and `cloth` must match the base recipe). Any other field is rejected with its JSON Pointer
+(for example `/height` or `/clothing/0/length`). Each draft is merged onto the recipe, parsed with
+`world::parse_character`, and checked by `character.check` in a scratch session; problems and their
+JSON Pointers are sent back to the model up to `attempts` times. Only a passing draft is staged to
+`recipe` with undo. Returns `{recipe, patch, attempts, model, usage}` (plus `replayed: true` when
+replayed).
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `recipe` | string | | The `.character.json` recipe to edit |
+| `brief` | string | | What the character's look changes should be |
+| `role` | string | the `default` role, or the only provider | A role or provider from `providers.json` |
+| `attempts` | integer | `2` | Drafts the model may make (1 to 4) |
+| `story` | array | `[]` | Storyboard entry IDs about it (at most 16), sent whole |
+
+Needs: `read`, `edit`, `filesystem` and `network` (a session without `network` answers only from a
+replay file).
+
+```json
+{"recipe": "characters/mira_vale.character.json", "brief": "a red silk coat and a cheek scar", "attempts": 2}
+```
+
 ### character.sheet
 
 Draws a `.character.json` `recipe`'s model sheet into one PNG, `<out>/<slug(name)>.sheet.png`,
@@ -1345,6 +1374,13 @@ library and refined (prompt defaulting to the character's name plus the view lab
 render with a warning if all attempts fail, and snapped to the render's palette (up to 32 colors).
 Frames of one animation refine in order, each from the previous result while checking overlap and
 snapping to its own render's palette.
+
+`ai.look` (`true` or `{brief, role, attempts}`) calls [`character.draft`](#characterdraft) on
+`recipe` before reading or drawing the sheet, sprites, `.glb` or prefabs, so the outputs reflect
+the patched colors, materials and face marks. It uses `ai.look.brief` when given, otherwise the
+optional top-level `brief` parameter; if neither is provided (or both are empty), `character.sheet`
+fails at `/ai/look` before staging anything. If `character.draft` fails, `character.sheet` fails
+immediately and writes nothing.
 
 The
 `sprites` param is checked before anything is drawn, the sheet included: an animation the source

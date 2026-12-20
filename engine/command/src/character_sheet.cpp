@@ -667,6 +667,38 @@ Reply draw_sheet(Session& session, const json::Value& params, const std::vector<
     return Reply::success(std::move(result));
 }
 
+struct AiLookAsk {
+    std::string brief{}; // NOLINT(readability-redundant-member-init)
+    std::string role{};  // NOLINT(readability-redundant-member-init)
+    std::optional<std::int64_t> attempts;
+};
+
+std::optional<AiLookAsk> parse_ai_look(const json::Value& params) {
+    const json::Value* ai = params.find("ai");
+    if (ai == nullptr) {
+        return std::nullopt;
+    }
+    const json::Value* look = ai->find("look");
+    if (look == nullptr) {
+        return std::nullopt;
+    }
+    if (look->is_bool()) {
+        return look->as_bool() ? std::optional<AiLookAsk>{AiLookAsk{}} : std::nullopt;
+    }
+    AiLookAsk ask;
+    if (const json::Value* brief = look->find("brief"); brief != nullptr && brief->is_string()) {
+        ask.brief = brief->as_string();
+    }
+    if (const json::Value* role = look->find("role"); role != nullptr && role->is_string()) {
+        ask.role = role->as_string();
+    }
+    if (const json::Value* attempts = look->find("attempts");
+        attempts != nullptr && attempts->is_int()) {
+        ask.attempts = attempts->as_int();
+    }
+    return ask;
+}
+
 Reply character_sheet(Session& session, const json::Value& params) {
     const std::string& path = params.find("recipe")->as_string();
     if (!world::is_character_path(path)) {
@@ -676,6 +708,33 @@ Reply character_sheet(Session& session, const json::Value& params) {
     auto ai_images = parse_ai_images(params);
     if (!ai_images) {
         return param_error(ai_images.error(), "/ai");
+    }
+    const std::optional<AiLookAsk> ai_look = parse_ai_look(params);
+    if (ai_look) {
+        std::string brief = ai_look->brief;
+        if (brief.empty()) {
+            if (const json::Value* given = params.find("brief");
+                given != nullptr && given->is_string()) {
+                brief = given->as_string();
+            }
+        }
+        if (brief.empty()) {
+            return param_error(code::kInvalidParams, "/ai/look",
+                               "ai.look needs a brief (set ai.look.brief or brief)");
+        }
+        json::Value draft_params;
+        draft_params["recipe"] = path;
+        draft_params["brief"] = std::move(brief);
+        if (!ai_look->role.empty()) {
+            draft_params["role"] = ai_look->role;
+        }
+        if (ai_look->attempts) {
+            draft_params["attempts"] = *ai_look->attempts;
+        }
+        Reply drafted = session.call("character.draft", draft_params);
+        if (!drafted.ok) {
+            return drafted;
+        }
     }
     ImageRefineStats ai_stats;
     portrait::Files files;
@@ -950,6 +1009,8 @@ void register_character_sheet_command(Registry& registry) {
              {"size", std::move(size)},
              {"background", std::move(background)},
              {"export", std::move(outputs)},
+             {"brief", property("string", "Look brief used when ai.look is true and "
+                                          "ai.look.brief is omitted.")},
              {"sprites", sprites_property()},
              {"ai", ai_schema(AiSchema::CharacterSheet)}},
             {"recipe"}),

@@ -1013,3 +1013,215 @@ TEST_CASE("prop.sheet rejects ai.recipe and ai.paint") {
     CHECK_FALSE(paint_reply.ok);
     CHECK(paint_reply.message.find("/ai/paint") != std::string::npos);
 }
+
+TEST_CASE("character.draft retries when character.check rejects a palette color") {
+    constexpr std::string_view kPaletteCharacter = R"({
+        "format": 1,
+        "name": "Mira",
+        "role": "npc",
+        "body": {"height": 1.7, "build": 0.4, "skin": [0.784, 0.596, 0.439]},
+        "hair": {"style": "short", "color": [0.353, 0.227, 0.133]},
+        "clothing": [
+            {"kind": "coat", "color": [0.125, 0.251, 0.627], "material": "cloth", "length": 0.7},
+            {"kind": "boots", "color": [0.063, 0.063, 0.063], "material": "leather"}
+        ]
+    })";
+    const std::string bad_color_patch = R"({
+        "clothing": [
+            {"kind": "coat", "color": [0.1, 0.95, 0.1], "material": "cloth", "length": 0.7},
+            {"kind": "boots", "color": [0.063, 0.063, 0.063], "material": "leather"}
+        ]
+    })";
+    const std::string good_color_patch = R"({
+        "clothing": [
+            {"kind": "coat", "color": [0.627, 0.125, 0.125], "material": "silk", "length": 0.7},
+            {"kind": "boots", "color": [0.063, 0.063, 0.063], "material": "leather"}
+        ],
+        "face": {"marks": [{"kind": "scar", "at": "cheek_left"}]}
+    })";
+    ScriptedModelServer server(
+        {chat_reply(bad_color_patch, 14, 6), chat_reply(good_color_patch, 22, 9)});
+    AiHarness h("char_draft_palette_retry", server.url());
+    REQUIRE(slash::platform::create_directories(h.workspace.project.string() + "/characters").ok());
+    REQUIRE(slash::platform::create_directories(h.workspace.project.string() + "/storyboard").ok());
+    REQUIRE(
+        slash::platform::write_file(
+            (h.workspace.project / "characters/mira.character.json").string(), kPaletteCharacter)
+            .ok());
+    REQUIRE(slash::platform::write_file((h.workspace.project / "storyboard/design.json").string(),
+                                        R"({"format": 1, "entries": {
+                    "character_rules/cast": {"name": "Cast", "palette": "palette/cast"}}})")
+                .ok());
+    REQUIRE(slash::platform::write_file((h.workspace.project / "storyboard/style.json").string(),
+                                        R"({"format": 1, "entries": {
+                    "palette/cast": {"name": "Cast", "colors": {
+                        "tan": "#c89870", "brown": "#5a3a22", "red": "#a02020",
+                        "blue": "#2040a0", "black": "#101010"}}}})")
+                .ok());
+
+    const command::Reply reply = h.session.call("character.draft", parse_json(R"({
+        "recipe": "characters/mira.character.json",
+        "brief": "a red silk coat and a cheek scar",
+        "story": ["palette/cast"]
+    })"));
+    REQUIRE_MESSAGE(reply.ok, reply.message);
+    CHECK(reply.value.find("recipe")->as_string() == "characters/mira.character.json");
+    CHECK(reply.value.find("attempts")->as_int() == 2);
+    REQUIRE(reply.value.find("patch") != nullptr);
+    const json::Value* usage = reply.value.find("usage");
+    REQUIRE(usage != nullptr);
+    CHECK(usage->find("input_tokens")->as_int() == 36);
+    CHECK(usage->find("output_tokens")->as_int() == 15);
+
+    const std::vector<json::Value> bodies = server.bodies();
+    REQUIRE(bodies.size() == 2);
+    const std::string first_prompt =
+        bodies[0].find("messages")->as_array()[1].find("content")->as_string();
+    CHECK(first_prompt.find("a red silk coat and a cheek scar") != std::string::npos);
+    CHECK(first_prompt.find("#a02020") != std::string::npos);
+    const json::Array& second_messages = bodies[1].find("messages")->as_array();
+    REQUIRE(second_messages.size() >= 4);
+    const std::string feedback = second_messages[3].find("content")->as_string();
+    CHECK(feedback.find("/clothing/0/color") != std::string::npos);
+    CHECK(feedback.find("palette/cast") != std::string::npos);
+
+    const json::Value updated =
+        parse_json(slash::platform::read_file(
+                       (h.workspace.project / "characters/mira.character.json").string())
+                       .value());
+    const json::Value& coat = updated.find("clothing")->as_array()[0];
+    CHECK(coat.find("material")->as_string() == "silk");
+    CHECK(coat.find("color")->as_array()[0].as_double() == doctest::Approx(0.627));
+    REQUIRE(updated.find("face") != nullptr);
+    REQUIRE(updated.find("face")->find("marks") != nullptr);
+    CHECK(updated.find("face")->find("marks")->as_array().size() == 1);
+}
+
+TEST_CASE("character.draft forbids non-look fields and reports /height") {
+    const std::string bad_height = R"({"height": 2.1})";
+    ScriptedModelServer server({chat_reply(bad_height)});
+    AiHarness h("char_draft_forbids_height", server.url());
+    write_character_project(h.workspace);
+    const std::string original =
+        slash::platform::read_file(
+            (h.workspace.project / "characters/mira.character.json").string())
+            .value();
+
+    const command::Reply reply = h.session.call("character.draft", parse_json(R"({
+        "recipe": "characters/mira.character.json",
+        "brief": "make her taller",
+        "attempts": 1
+    })"));
+    CHECK_FALSE(reply.ok);
+    CHECK(reply.message.find("/height") != std::string::npos);
+    CHECK(slash::platform::read_file(
+              (h.workspace.project / "characters/mira.character.json").string())
+              .value() == original);
+
+    const std::string bad_nested = R"({
+        "body": {"build": 0.9},
+        "hair": {"style": "long"},
+        "face": {"eye_size": 1.3, "brows": {"shape": "arched"}},
+        "clothing": [
+            {"kind": "shirt", "color": [0.3, 0.45, 0.35], "length": 0.2},
+            {"kind": "pants", "color": [0.22, 0.24, 0.28]},
+            {"kind": "boots", "color": [0.32, 0.22, 0.14], "material": "leather"}
+        ]
+    })";
+    ScriptedModelServer nested_server({chat_reply(bad_nested)});
+    AiHarness nested("char_draft_forbids_nested", nested_server.url());
+    write_character_project(nested.workspace);
+    const command::Reply nested_reply = nested.session.call("character.draft", parse_json(R"({
+        "recipe": "characters/mira.character.json",
+        "brief": "change everything",
+        "attempts": 1
+    })"));
+    CHECK_FALSE(nested_reply.ok);
+    const std::string problems_text = json::write(nested_reply.data, json::Style::Compact);
+    CHECK(problems_text.find("/body/build") != std::string::npos);
+    CHECK(problems_text.find("/hair/style") != std::string::npos);
+    CHECK(problems_text.find("/face/eye_size") != std::string::npos);
+    CHECK(problems_text.find("/face/brows/shape") != std::string::npos);
+    CHECK(problems_text.find("/clothing/0/length") != std::string::npos);
+}
+
+TEST_CASE("character.sheet with ai.look drafts colors before drawing sheet and swatches") {
+    const std::string recolor_patch = R"({
+        "hair": {"color": [0.85, 0.12, 0.12]},
+        "clothing": [
+            {"kind": "shirt", "color": [0.1, 0.2, 0.9]},
+            {"kind": "pants", "color": [0.22, 0.24, 0.28]},
+            {"kind": "boots", "color": [0.32, 0.22, 0.14], "material": "leather"}
+        ]
+    })";
+    ScriptedModelServer server({chat_reply(recolor_patch)});
+    AiHarness h("char_sheet_ai_look", server.url());
+    write_character_project(h.workspace);
+
+    const command::Reply missing_brief = h.session.call("character.sheet", parse_json(R"({
+        "recipe": "characters/mira.character.json",
+        "size": [512, 384],
+        "export": ["sheet"],
+        "ai": {"look": true}
+    })"));
+    CHECK_FALSE(missing_brief.ok);
+    const json::Value* missing_path = missing_brief.data.find("path");
+    REQUIRE(missing_path != nullptr);
+    CHECK(missing_path->as_string() == "/ai/look");
+
+    const command::Reply base_sheet = h.session.call("character.sheet", parse_json(R"({
+        "recipe": "characters/mira.character.json",
+        "size": [512, 384],
+        "export": ["sheet"]
+    })"));
+    REQUIRE_MESSAGE(base_sheet.ok, base_sheet.message);
+    const std::string base_png =
+        slash::platform::read_file((h.workspace.project / "characters/mira.sheet.png").string())
+            .value();
+    const std::string base_palette =
+        json::write(*base_sheet.value.find("palette"), json::Style::Compact);
+
+    const command::Reply look_sheet = h.session.call("character.sheet", parse_json(R"({
+        "recipe": "characters/mira.character.json",
+        "size": [512, 384],
+        "export": ["sheet"],
+        "ai": {"look": {"brief": "red hair and a bright blue shirt"}}
+    })"));
+    REQUIRE_MESSAGE(look_sheet.ok, look_sheet.message);
+    const std::string patched_png =
+        slash::platform::read_file((h.workspace.project / "characters/mira.sheet.png").string())
+            .value();
+    const std::string patched_palette =
+        json::write(*look_sheet.value.find("palette"), json::Style::Compact);
+    CHECK(patched_png != base_png);
+    CHECK(patched_palette != base_palette);
+
+    const json::Value saved =
+        parse_json(slash::platform::read_file(
+                       (h.workspace.project / "characters/mira.character.json").string())
+                       .value());
+    CHECK(saved.find("hair")->find("color")->as_array()[0].as_double() == doctest::Approx(0.85));
+    CHECK(saved.find("clothing")->as_array()[0].find("color")->as_array()[2].as_double() ==
+          doctest::Approx(0.9));
+}
+
+TEST_CASE("prop.generate and prop.sheet rejects ai.look at /ai/look") {
+    HookHarness h("prop_rejects_ai_look");
+    make_crate_recipe(h.session);
+
+    const command::Reply gen_reply = h.session.call("prop.generate", parse_json(R"({
+        "name": "Crate",
+        "kind": "crate",
+        "export": ["recipe"],
+        "ai": {"look": true}
+    })"));
+    CHECK_FALSE(gen_reply.ok);
+    CHECK(gen_reply.message.find("/ai/look") != std::string::npos);
+
+    const command::Reply sheet_reply = h.session.call("prop.sheet", parse_json(R"({
+        "recipe": "props/crate.model.json",
+        "ai": {"look": true}
+    })"));
+    CHECK_FALSE(sheet_reply.ok);
+    CHECK(sheet_reply.message.find("/ai/look") != std::string::npos);
+}

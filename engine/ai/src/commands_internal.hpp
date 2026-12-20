@@ -55,4 +55,6 @@ void register_paint_draft(command::Registry& registry);
 
 void register_prop_draft(command::Registry& registry);
 
+void register_character_draft(command::Registry& registry);
+
 }

@@ -126,6 +126,23 @@ json::Value ai_schema(AiSchema kind) {
         {"oneOf", json::Array{json::Object{{"type", "boolean"}}, std::move(image_options)}}};
     json::Object fields;
     fields.emplace("images", std::move(images));
+    if (kind == AiSchema::CharacterSheet) {
+        json::Value look_options = json::Object{
+            {"type", "object"},
+            {"additionalProperties", false},
+            {"properties",
+             json::Object{
+                 {"brief", json::Object{{"type", "string"}}},
+                 {"role", json::Object{{"type", "string"}}},
+                 {"attempts", json::Object{{"type", "integer"}, {"minimum", 1}, {"maximum", 4}}}}}};
+        fields.emplace(
+            "look",
+            json::Object{
+                {"description",
+                 "Draft look-only color, material and face mark edits with character.draft."},
+                {"oneOf",
+                 json::Array{json::Object{{"type", "boolean"}}, std::move(look_options)}}});
+    }
     if (kind == AiSchema::PropGenerate) {
         json::Value recipe_options = json::Object{
             {"type", "object"},
