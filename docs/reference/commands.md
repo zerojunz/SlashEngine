@@ -71,6 +71,7 @@ as `entity.get`, reject it as an unknown param.
 | Damage | [`damage.apply`](#damageapply), [`damage.state`](#damagestate), [`damage.check`](#damagecheck) |
 | Animations | [`animation.eval`](#animationeval), [`animation.seek`](#animationseek), [`motion_matching.get`](#motion_matchingget) |
 | Models | [`model.inspect`](#modelinspect), [`model.cleanup`](#modelcleanup), [`model.bake_maps`](#modelbake_maps), [`model.retarget`](#modelretarget), [`model.export`](#modelexport), [`spline_mesh.get`](#spline_meshget), [`skeleton.get`](#skeletonget), [`skeleton.bind`](#skeletonbind), [`solid.get`](#csgget) |
+| Props | [`prop.generate`](#propgenerate), [`prop.sheet`](#propsheet) |
 | Paths | [`path.get`](#pathget) |
 | Grid maps | [`blockmap.set`](#gridmapset), [`blockmap.get`](#gridmapget) |
 | Terrains | [`terrain.generate`](#terraingenerate), [`terrain.import`](#terrainimport), [`terrain.brush`](#terrainbrush), [`terrain.get`](#terrainget) |
@@ -1457,7 +1458,8 @@ and `checks.max_triangles` (the source kind's, else the storyboard's budget, els
 triangles, at least 1000). A kind that doesn't parse fails at `/save_kind`.
 
 `export` lists what to write: `recipe` (the recipe and its material files, always included: a list
-without it fails at `/export`), `glb` and `prefab`; the default is all three.
+without it fails at `/export`), `glb`, `prefab`, `sprites` and `prefab_2d` (`prefab_2d` needs
+`sprites`, or fails at `/export`); the default is all five.
 
 - **`glb`** writes `<out>/<name>.glb`, the recipe's model as `model.export` writes it. When the
   brief reads a condition word (`weathered`, `old`, `rusty`, `mossy`, `dusty` and the rest of the
@@ -1479,6 +1481,20 @@ without it fails at `/export`), `glb` and `prefab`; the default is all three.
   static body in physics3d. Extend it from a scene with `entity.create`'s `extends`. A prop that
   reads a condition word, with an `export` list that has no `glb`, is `painted: true` but writes no
   stack or textures, and its prefab names the recipe.
+- **`sprites`** writes `<out>/<name>.<view>.png` for each orthographic view listed in `two_d.views`
+  (drawn on the software device over a transparent background, sized to the model's projected bounds
+  plus 4%). `two_d` accepts: `views` (1–4 unique entries from `side`, `top`, `three_quarter` pitched
+  35° down, and `isometric` pitched 30° down and turned 45°; default `["side"]`), `pixels_per_meter`
+  (4–512, default 64), `shading` (`lit` with key and fill lights plus ambient, default; or `flat`
+  with one directional light plus ambient, quantized to 16 colors), and `pixel_art` (`colors` 2–64,
+  default 16; `outline`, default true; quantizes each view and outlines it in the palette's darkest
+  color). Views draw the painted `.glb` when `glb` is exported and the prop is painted, else the
+  recipe.
+- **`prefab_2d`** writes `<out>/<name>_2d.prefab.json` from the first view in `two_d.views`: one
+  entity named after the prop's slug with `Transform2D`, `Sprite2D` (`texture` set to the first
+  view's PNG, `offset` putting the model's ground point at the origin, and `filter: "nearest"` when
+  `two_d.pixel_art` is set), `StaticBody2D`, and `PolygonCollider2D` traced from the sprite's largest
+  opaque outline and moved into the sprite's local space.
 
 `variants` (up to 8 briefs, each a word or phrase such as `"broken"` or `"small"`, not with
 `recipe`) writes each as a form of the recipe, `variants.<slug>` (`props/crate.model.json::small`),
@@ -1533,6 +1549,43 @@ with its undo, so one `undo` puts each back or removes it, and `dry_run` lists t
 ```json
 {"name": "Crate", "kind": "crate", "brief": "a weathered oak crate", "variants": ["broken", "small"]}
 ```
+
+```json
+{"recipe": "props/crate.model.json"}
+```
+
+### prop.sheet
+
+Draws a `.model.json` prop recipe's sheet into one PNG, `<out>/<slug(name)>.sheet.png`:
+
+- `recipe` (required): path to a `.model.json` prop recipe (staged recipes in the same batch are
+  read too). Missing or invalid recipes fail at `/recipe`.
+- `name`: display title drawn on the sheet (not slugged) and slugged for the output file name.
+  Defaults to the recipe file's stem (`props/crate.model.json` gives `crate`).
+- `out`: output folder. Defaults to the recipe's folder, or `props` when the recipe is at project
+  root.
+- `views`: array of 1–5 unique rows from `title`, `turnaround`, `variants`, `two_d`, `palette`
+  (default all five, in that order). Duplicates fail at `/views/<i>`. When the recipe has no
+  `variants` forms, `variants` is omitted from both the image and the reply's `rows`.
+- `size`: `[width, height]` in pixels, each 256–4096. Default `[2048, 1536]`.
+- `background`: `[r, g, b]` or `[r, g, b, a]`, each 0–1. Default `[0.95, 0.94, 0.91, 1]`. Ink
+  switches between dark and light from the background's luma.
+
+Rows:
+
+- `title`: `name`, plus `prop.kind` and `seed N` when recorded, bounding box dimensions in meters,
+  and triangle count.
+- `turnaround`: four labeled perspective tiles (`front`, `3/4`, `side`, `back`; FOV 30°, key and
+  fill lights with ambient).
+- `variants`: one labeled three-quarter perspective tile per form in `variants` (`<recipe>::<form>`).
+- `two_d`: four labeled orthographic tiles (`side`, `top`, `3/4`, `isometric`) drawn lit over a
+  transparent background.
+- `palette`: deduplicated material `albedo_color` swatches drawn with hex codes; swatches outside
+  any covering storyboard `palette/` entry's colors (respecting `tolerance`) are marked in red.
+
+Same recipe, same bytes. Returns `{sheet, width, height, rows, palette, files}` where each
+`palette` entry is `{hex, in_palette}` and `files` lists `[{path, bytes, hash}]`. Staged with undo;
+`dry_run` lists the sheet without writing it. Needs: `read`, `edit`, `filesystem`.
 
 ```json
 {"recipe": "props/crate.model.json"}

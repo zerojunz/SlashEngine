@@ -4,8 +4,8 @@ A character made from words and drawn as the model sheet an artist works from, a
 from words, built from parts or exported as `.glb` files, as the
 [design](../../docs/character-and-prop-generators.md) says: `character.generate` reads a `brief`,
 `character.sheet` draws the recipe it wrote into one PNG, `prop.generate` makes prop recipes,
-materials, paint stacks, `.glb` files and prefabs, and `model.export` writes a generated recipe as
-a `.glb`.
+materials, paint stacks, `.glb` files, 2D sprites and 3D/2D prefabs, `prop.sheet` draws a prop's
+model sheet, and `model.export` writes a generated recipe as a `.glb`.
 
 The storyboard is [character-design](../character-design/)'s: a `palette/cast` of eight colors
 and a `palette/props` of wood and iron covering `props/crate.model.json` (the recipe file, not the
@@ -62,24 +62,32 @@ heights between 1.5 and 1.9 meters, and the crate's materials snap to `palette/p
    (`crate.broken.glb`, `crate.small.glb`) from a fresh stack using the base's condition and each
    variant's own materials (only `crate.paint.json` is written). `"broken"` is not a crate word, so
    it is `ignored` and drawn from `seed + 1`; `"small"` is understood and leans the crate smaller.
-   `props/crate.prefab.json` draws `props/crate.glb`.
+   `props/crate.prefab.json` draws `props/crate.glb`. With `"two_d": {"views": ["side", "top"]}`,
+   the default `export` also draws `props/crate.side.png` and `props/crate.top.png` from the
+   painted `.glb` and writes `props/crate_2d.prefab.json` (`Sprite2D`, `StaticBody2D`, and a
+   `PolygonCollider2D` traced from the side sprite's alpha).
 6. `prop.generate` with `"name": "Old Lantern"`, `"kind": "lantern"`, `"brief": "a brass lantern"`,
-   `seed: 3` and `"export": ["recipe", "prefab"]` makes an unpainted prop (`painted: false`): four
-   files (`old_lantern.model.json`, two material files and `old_lantern.prefab.json`, which names
-   the recipe).
+   `seed: 3`, `"export": ["recipe", "prefab", "sprites", "prefab_2d"]` and
+   `"two_d": {"views": ["side", "top"]}` makes an unpainted prop (`painted: false`) with its recipe,
+   materials, 3D prefab, `old_lantern.side.png`, `old_lantern.top.png`, and
+   `old_lantern_2d.prefab.json`.
 7. `prop.generate` with `parts` (a tray box, two handle cylinders and a wheel torus), `materials`
    (`tray` and `wheel`) and `"save_kind": "wheelbarrow"` builds a prop from scratch, adds a
    fitted `collision-convcolonly` box and saves it as `props/kinds/wheelbarrow.model.json`
-   (`group: "project"`, `length` range `[0.825, 1.375]`), alongside `wheelbarrow.glb` and
-   `wheelbarrow.prefab.json`.
+   (`group: "project"`, `length` range `[0.825, 1.375]`), alongside `wheelbarrow.glb`,
+   `wheelbarrow.prefab.json`, `wheelbarrow.side.png`, and `wheelbarrow_2d.prefab.json`.
 8. `prop.generate` with `"name": "Barrow"`, `"kind": "wheelbarrow"` and `seed: 2` finds the saved
    kind and varies its `length` within the saved range. The reply's `size` matches the
    wheelbarrow's (`[1.5, 0.625, 0.7]`) because the handles and wheel span the x extent; the length
-   change shows in `props/barrow.model.json` and the `.glb` hash.
+   change shows in `props/barrow.model.json`, the `.glb` hash, and its 2D sprite.
 9. `model.export` turns the generated `props/old_lantern.model.json` into `props/old_lantern.glb`
    (29,364 bytes, 12 nodes, 244 triangles, no animations or skins, and an empty `left_out`, where a
    character's `.glb` names what it can't hold, such as its hair). The `.glb` holds its own
    buffers, so it loads anywhere with no files beside it.
+10. `prop.sheet` draws `props/crate.sheet.png` (2048 by 1536 pixels) with all five rows: `title`
+    (name, kind, seed, size and triangle count), `turnaround` (front, 3/4, side and back in
+    perspective), `variants` (`broken` and `small` in 3/4 view), `two_d` (orthographic side, top,
+    3/4 and isometric views) and `palette` (material swatches checked against `palette/props`).
 
 The sheets and props are files in the project, written with undo: one `undo` removes every file a
 call wrote, and a dry run lists the files and writes none. `ctest` runs this example in a copy of

@@ -1609,7 +1609,7 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
         - [x] Character sheet: `character.sheet` and `character.generate`'s `brief`
         - [x] Motion and export: idle and walk cycles, sprite sheets, `model.export`, prefabs
         - [x] Prop recipes: `prop.generate`, 16 kinds, `parts` and `save_kind`
-        - [ ] Props in 2D: sprites and prefabs drawn from the 3D form, `prop.sheet`
+        - [x] Props in 2D: sprites and prefabs drawn from the 3D form, `prop.sheet`
         - [ ] AI refinement: `ai.look`, `ai.paint`, `ai.images` and `ai.model`
 
 Console ports are not on this roadmap and never will be in this repository.
