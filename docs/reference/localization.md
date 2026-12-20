@@ -10,11 +10,12 @@ Parts of this area are ported from [Godot Engine](https://godotengine.org) (MIT)
 `.mo` translation files, the fallback locale, a `test` locale, pseudo-localization and the root
 layout direction (`l10n::Settings`). `src/translation.cpp` reads the CSV and `.po` files
 into `l10n::Translation`s (messages by context, plural forms), and
-`PluralRules` splits a gettext rule at its depth-0 `?` and `:` (tracking nested parentheses,
-including rules such as Cornish `kw`) into tests run as `slash::Expression`.
+`PluralRules` splits a gettext rule at its depth-0 `?` and `:` (tracking nested parentheses) into
+tests run as `slash::Expression`.
 `src/locale.cpp` standardizes and compares locales and holds the locale tables (renames,
-default scripts, plural rules, right-to-left scripts and languages; `l10n::is_locale_right_to_left`
-checks explicit and regional default script tags before falling back to the language list). `l10n::install` keeps a world's state in
+default scripts, plural rules, right-to-left scripts and languages); `l10n::is_locale_right_to_left`
+checks explicit and regional default script tags before falling back to the language list.
+`l10n::install` keeps a world's state in
 its context (behind a lock, since layouts and threaded systems look up), reading the files through
 assets so they reload: games start in the player's locale (`l10n::preferred_locale`, from SDL),
 sessions in `test` or the fallback, so replies repeat. `l10n::tr` and `tr_n` look up a message in a
