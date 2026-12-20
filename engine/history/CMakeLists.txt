@@ -12,6 +12,7 @@ add_library(slash_history
     src/recorder.cpp
     src/remote.cpp
     src/revert.cpp
+    src/server.cpp
     src/settings.cpp
     src/shared.cpp
     src/snapshot.cpp

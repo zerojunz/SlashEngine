@@ -5,10 +5,23 @@
 #include "slash/platform/process.hpp"
 
 #include <algorithm>
+#include <charconv>
+#include <chrono>
 #include <filesystem>
 #include <set>
 #include <system_error>
+#include <thread>
 #include <utility>
+
+#if !defined(__EMSCRIPTEN__)
+#include "slash/platform/certificates.hpp"
+#include "slash/platform/file.hpp"
+
+#include <httplib.h>
+#if defined(CPPHTTPLIB_MBEDTLS_SUPPORT)
+#include <mbedtls/x509_crt.h>
+#endif
+#endif
 
 namespace slash::history {
 namespace {
@@ -46,40 +59,530 @@ std::string resolve_path(std::string_view raw) {
     return strip_trailing_slashes(resolved.generic_string());
 }
 
-bool is_valid_http_url(std::string_view url) {
-    std::string_view rest;
-    if (url.starts_with("http://")) {
-        rest = url.substr(7);
-    } else if (url.starts_with("https://")) {
-        rest = url.substr(8);
-    } else {
-        return false;
-    }
-    const std::size_t stop = rest.find_first_of("/?#");
-    const std::string_view authority = rest.substr(0, stop);
-    if (authority.empty()) {
-        return false;
-    }
-    return std::ranges::all_of(url, [](char c) {
-        const auto code = static_cast<unsigned char>(c);
-        return code > 0x20U && code != 0x7FU;
-    });
+struct ParsedHttpUrl {
+    std::string scheme;
+    std::string host;
+    int port = 80;
+    std::string base_path;
+    std::string base_url;
+};
+
+std::string host_for_url(const std::string& host) {
+    return host.find(':') != std::string::npos ? "[" + host + "]" : host;
 }
+
+Result<ParsedHttpUrl> parse_http_url(std::string_view raw) {
+    if (!std::ranges::all_of(raw, [](char c) {
+            const auto code = static_cast<unsigned char>(c);
+            return code > 0x20U && code != 0x7FU;
+        })) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "history server URL \"" + std::string(raw) + "\" is not valid");
+    }
+    const std::size_t scheme_end = raw.find("://");
+    if (scheme_end == std::string_view::npos) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "history server URL \"" + std::string(raw) + "\" is not valid");
+    }
+    ParsedHttpUrl out;
+    out.scheme = std::string(raw.substr(0, scheme_end));
+    if (out.scheme != "http" && out.scheme != "https") {
+        return make_error(ErrorCode::InvalidArgument, "history server URL \"" + std::string(raw) +
+                                                          "\" must use http:// or https://");
+    }
+    const std::string_view rest = raw.substr(scheme_end + 3);
+    if (rest.find_first_of("?#") != std::string_view::npos) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "history server URL \"" + std::string(raw) +
+                              "\" must not contain a query or fragment");
+    }
+    const std::size_t path_start = rest.find('/');
+    const std::string_view authority = rest.substr(0, path_start);
+    if (authority.empty()) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "history server URL \"" + std::string(raw) + "\" has no host");
+    }
+    if (path_start != std::string_view::npos) {
+        out.base_path = std::string(rest.substr(path_start));
+        while (!out.base_path.empty() && out.base_path.ends_with('/')) {
+            out.base_path.pop_back();
+        }
+    }
+    std::string_view port_text;
+    if (authority.starts_with('[')) {
+        const std::size_t close = authority.find(']');
+        if (close == std::string_view::npos) {
+            return make_error(ErrorCode::InvalidArgument, "history server URL \"" +
+                                                              std::string(raw) +
+                                                              "\" has an unclosed '[' in its host");
+        }
+        out.host = std::string(authority.substr(1, close - 1));
+        if (close + 1 < authority.size()) {
+            if (authority[close + 1] != ':') {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "history server URL \"" + std::string(raw) + "\" is not valid");
+            }
+            port_text = authority.substr(close + 2);
+        }
+    } else {
+        const std::size_t colon = authority.rfind(':');
+        out.host = std::string(authority.substr(0, colon));
+        if (colon != std::string_view::npos) {
+            port_text = authority.substr(colon + 1);
+            if (port_text.empty()) {
+                return make_error(ErrorCode::InvalidArgument, "history server URL \"" +
+                                                                  std::string(raw) +
+                                                                  "\" has an empty port");
+            }
+        }
+    }
+    if (out.host.empty()) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "history server URL \"" + std::string(raw) + "\" has no host");
+    }
+    out.port = out.scheme == "https" ? 443 : 80;
+    if (!port_text.empty()) {
+        int parsed_port = 0;
+        const auto [end, ec] =
+            std::from_chars(port_text.data(), port_text.data() + port_text.size(), parsed_port);
+        if (ec != std::errc() || end != port_text.data() + port_text.size() || parsed_port <= 0 ||
+            parsed_port > 65535) {
+            return make_error(ErrorCode::InvalidArgument, "history server URL \"" +
+                                                              std::string(raw) +
+                                                              "\" has an invalid port");
+        }
+        out.port = parsed_port;
+    }
+    std::string trimmed(raw);
+    while (trimmed.size() > scheme_end + 3 && trimmed.ends_with('/')) {
+        trimmed.pop_back();
+    }
+    out.base_url = std::move(trimmed);
+    return out;
+}
+
+bool is_retryable_status(int status) noexcept {
+    return status == 502 || status == 503 || status == 504;
+}
+
+Error http_status_error(std::string_view server_url, const HttpReply& reply) {
+    std::string detail;
+    if (auto parsed = json::parse(reply.body); parsed && parsed.value().is_object()) {
+        if (const json::Value* err = parsed.value().find("error"); err != nullptr) {
+            if (err->is_string()) {
+                detail = err->as_string();
+            } else if (err->is_object()) {
+                if (const json::Value* msg = err->find("message");
+                    msg != nullptr && msg->is_string()) {
+                    detail = msg->as_string();
+                }
+            }
+        }
+    }
+    if (detail.empty() && reply.body.find('\0') == std::string::npos) {
+        detail = reply.body.substr(0, 300);
+    }
+    ErrorCode code = ErrorCode::PlatformFailure;
+    if (reply.status == 400 || reply.status == 413 || reply.status == 422) {
+        code = ErrorCode::InvalidArgument;
+    } else if (reply.status == 401 || reply.status == 403) {
+        code = ErrorCode::PermissionDenied;
+    } else if (reply.status == 404) {
+        code = ErrorCode::NotFound;
+    } else if (reply.status == 409) {
+        code = ErrorCode::Conflict;
+    }
+    std::string message = "history server " + std::string(server_url) + " answered HTTP " +
+                          std::to_string(reply.status);
+    if (!detail.empty()) {
+        message += ": " + detail;
+    }
+    return make_error(code, std::move(message));
+}
+
+#if !defined(__EMSCRIPTEN__)
+
+#if defined(__APPLE__) && defined(CPPHTTPLIB_MBEDTLS_SUPPORT)
+bool apple_trusts(const mbedtls_x509_crt* leaf, const std::string& host) {
+    std::vector<std::span<const std::uint8_t>> chain;
+    for (const mbedtls_x509_crt* item = leaf; item != nullptr; item = item->next) {
+        chain.emplace_back(item->raw.p, item->raw.len);
+    }
+    return platform::system_trusts(chain, host);
+}
+#endif
+
+std::string android_ca_dir() {
+#if defined(__ANDROID__)
+    for (const char* dir :
+         {"/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts"}) {
+        if (platform::exists(dir)) {
+            return dir;
+        }
+    }
+#endif
+    return {};
+}
+
+std::string reach_error(const std::string& url, httplib::Error error, bool untrusted) {
+    if (untrusted) {
+        error = httplib::Error::SSLServerVerification;
+    }
+    switch (error) {
+    case httplib::Error::SSLServerVerification:
+        return "can't reach " + url +
+               ": its certificate is not trusted; if a proxy or private server signs it, set "
+               "SSL_CERT_FILE to a PEM file of the certificates to trust";
+    case httplib::Error::SSLServerHostnameVerification:
+        return "can't reach " + url + ": its certificate is for another host";
+    case httplib::Error::SSLLoadingCerts:
+        return "can't reach " + url + ": the certificates to trust could not be loaded";
+    default:
+        return "can't reach " + url + ": " + httplib::to_string(error);
+    }
+}
+
+Result<HttpReply> default_http_transport(const HttpCall& call) {
+    auto parsed = parse_http_url(call.url);
+    if (!parsed) {
+        return parsed.error();
+    }
+    const ParsedHttpUrl& target = parsed.value();
+    const bool secure = target.scheme == "https";
+    httplib::Client client(target.scheme + "://" + host_for_url(target.host) + ":" +
+                           std::to_string(target.port));
+    const int timeout = std::max(1, call.timeout_seconds);
+    client.set_connection_timeout(std::chrono::seconds(std::min(timeout, 10)));
+    client.set_read_timeout(std::chrono::seconds(timeout));
+    client.set_write_timeout(std::chrono::seconds(timeout));
+
+    const auto untrusted = std::make_shared<bool>(false);
+    if (secure) {
+        const std::string ca_file = platform::environment_variable("SSL_CERT_FILE");
+        if (!ca_file.empty()) {
+            client.set_ca_cert_path(ca_file);
+        } else if (const std::string dir = android_ca_dir(); !dir.empty()) {
+            client.set_ca_cert_path("", dir);
+        } else {
+#if defined(__APPLE__) && defined(CPPHTTPLIB_MBEDTLS_SUPPORT)
+            client.set_server_certificate_verifier(
+                [host = target.host, untrusted](const httplib::tls::VerifyContext& context) {
+                    if (context.depth > 0) {
+                        return true;
+                    }
+                    *untrusted =
+                        !apple_trusts(static_cast<const mbedtls_x509_crt*>(context.cert), host);
+                    return !*untrusted;
+                });
+#endif
+        }
+    }
+
+    httplib::Headers headers;
+    if (!call.bearer_token.empty()) {
+        headers.emplace("Authorization", "Bearer " + call.bearer_token);
+    }
+    const std::string path = target.base_path.empty() ? "/" : target.base_path;
+    const httplib::Result result = client.Post(path, headers, call.body, "application/json");
+    if (!result) {
+        return make_error(ErrorCode::PlatformFailure,
+                          reach_error(call.url, result.error(), *untrusted));
+    }
+    return HttpReply{.status = result->status, .body = result->body};
+}
+
+#else
+
+Result<HttpReply> default_http_transport(const HttpCall& call) {
+    return make_error(ErrorCode::PlatformFailure,
+                      "can't reach " + call.url +
+                          ": HTTP history remote is not available on the "
+                          "web");
+}
+
+#endif
+
+class HttpRemote final : public Remote {
+public:
+    HttpRemote(std::string base_url, std::string token, int timeout_seconds,
+               HttpTransport transport)
+        : base_url_(std::move(base_url)), token_(std::move(token)),
+          timeout_seconds_(timeout_seconds), transport_(std::move(transport)) {}
+
+    HttpRemote(const HttpRemote&) = delete;
+    HttpRemote& operator=(const HttpRemote&) = delete;
+    HttpRemote(HttpRemote&&) = delete;
+    HttpRemote& operator=(HttpRemote&&) = delete;
+    ~HttpRemote() override = default;
+
+    [[nodiscard]] const std::string& where() const override { return base_url_; }
+
+    Result<std::map<std::string, std::int64_t>> heads() override {
+        auto reply = call("heads", json::Value(json::Object{}), true);
+        if (!reply) {
+            return reply.error();
+        }
+        const json::Value* heads_val = reply.value().find("heads");
+        if (heads_val == nullptr || !heads_val->is_object()) {
+            return bad_reply("missing \"heads\" object");
+        }
+        std::map<std::string, std::int64_t> out;
+        for (const auto& [writer, count] : heads_val->as_object()) {
+            if (!count.is_int() || count.as_int() < 0) {
+                return bad_reply("head count for \"" + writer + "\" must be a non-negative int");
+            }
+            out.insert_or_assign(writer, count.as_int());
+        }
+        return out;
+    }
+
+    Result<RemoteLines> lines(std::string_view writer, std::int64_t after,
+                              std::size_t limit) override {
+        const std::optional<Writer> parsed = parse_writer_key(writer);
+        if (!parsed) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "invalid history writer key \"" + std::string(writer) + "\"");
+        }
+        if (after < 0) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "history lines offset \"after\" must be non-negative");
+        }
+        const std::size_t clamped =
+            limit == 0 ? kDefaultLinesPerRequest : std::min(limit, kMaxLinesPerRequest);
+        const json::Value req(json::Object{
+            {"writer", parsed->key()},
+            {"after", after},
+            {"limit", static_cast<std::int64_t>(clamped)},
+        });
+        auto reply = call("lines", req, true);
+        if (!reply) {
+            return reply.error();
+        }
+        const json::Value* lines_val = reply.value().find("lines");
+        const json::Value* total_val = reply.value().find("total");
+        const json::Value* more_val = reply.value().find("more");
+        if (lines_val == nullptr || !lines_val->is_array() || total_val == nullptr ||
+            !total_val->is_int() || more_val == nullptr || !more_val->is_bool()) {
+            return bad_reply("invalid lines response shape");
+        }
+        RemoteLines result;
+        result.writer = parsed->key();
+        result.after = after;
+        result.total = total_val->as_int();
+        result.more = more_val->as_bool();
+        result.lines = lines_val->as_array();
+        return result;
+    }
+
+    Result<std::vector<std::string>> missing(std::span<const std::string> hashes) override {
+        if (hashes.size() > kMaxObjectsPerRequest) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "too many object hashes in history missing request");
+        }
+        json::Array list;
+        list.reserve(hashes.size());
+        for (const std::string& hash : hashes) {
+            if (!is_valid_object_hash(hash)) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "invalid history object hash \"" + hash + "\"");
+            }
+            list.emplace_back(hash);
+        }
+        auto reply = call("missing", json::Value(json::Object{{"objects", std::move(list)}}), true);
+        if (!reply) {
+            return reply.error();
+        }
+        const json::Value* missing_val = reply.value().find("missing");
+        if (missing_val == nullptr || !missing_val->is_array()) {
+            return bad_reply("missing \"missing\" array");
+        }
+        std::vector<std::string> out;
+        out.reserve(missing_val->as_array().size());
+        for (const json::Value& item : missing_val->as_array()) {
+            if (!item.is_string() || !is_valid_object_hash(item.as_string())) {
+                return bad_reply("invalid object hash in \"missing\" response");
+            }
+            out.push_back(item.as_string());
+        }
+        return out;
+    }
+
+    Result<RemotePutResult> put(std::string_view writer, const std::vector<json::Value>& lines,
+                                const std::map<std::string, std::string>& objects,
+                                std::optional<std::int64_t> expected_after) override {
+        const std::optional<Writer> parsed = parse_writer_key(writer);
+        if (!parsed) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "invalid history writer key \"" + std::string(writer) + "\"");
+        }
+        if (expected_after.has_value() && *expected_after < 0) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "history put \"after\" must be non-negative");
+        }
+        if (lines.size() > kMaxLinesPerRequest) {
+            return make_error(ErrorCode::InvalidArgument, "too many lines in history put request");
+        }
+        if (objects.size() > kMaxObjectsPerRequest) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "too many objects in history put request");
+        }
+        for (const json::Value& line : lines) {
+            if (!line.is_object()) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "every line in a history put request must be a JSON object");
+            }
+        }
+        std::size_t total_object_bytes = 0;
+        json::Object encoded_objects;
+        for (const auto& [hash, bytes] : objects) {
+            if (!is_valid_object_hash(hash)) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "invalid history object hash \"" + hash + "\"");
+            }
+            if (bytes.size() > kMaxObjectBytes) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "history object " + hash + " exceeds maximum allowed size");
+            }
+            if (total_object_bytes > kMaxRequestBodyBytes - bytes.size()) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "history put objects exceed maximum request size");
+            }
+            total_object_bytes += bytes.size();
+            encoded_objects[hash] = base64_encode(bytes);
+        }
+        json::Array line_array;
+        line_array.reserve(lines.size());
+        for (const json::Value& line : lines) {
+            line_array.push_back(line);
+        }
+        json::Object body{
+            {"writer", parsed->key()},
+            {"lines", std::move(line_array)},
+            {"objects", json::Value(std::move(encoded_objects))},
+        };
+        if (expected_after.has_value()) {
+            body["after"] = *expected_after;
+        }
+        auto reply = call("put", json::Value(std::move(body)), false);
+        if (!reply) {
+            return reply.error();
+        }
+        const json::Value* stored = reply.value().find("stored");
+        const json::Value* appended = reply.value().find("appended");
+        const json::Value* total = reply.value().find("total");
+        if (stored == nullptr || !stored->is_int() || appended == nullptr || !appended->is_int() ||
+            total == nullptr || !total->is_int()) {
+            return bad_reply("invalid put response shape");
+        }
+        return RemotePutResult{
+            .stored = stored->as_int(),
+            .appended = appended->as_int(),
+            .total = total->as_int(),
+        };
+    }
+
+    Result<std::string> object(std::string_view hash) override {
+        if (!is_valid_object_hash(hash)) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "invalid history object hash \"" + std::string(hash) + "\"");
+        }
+        auto reply = call("object", json::Value(json::Object{{"hash", std::string(hash)}}), true);
+        if (!reply) {
+            return reply.error();
+        }
+        const json::Value* data = reply.value().find("data");
+        if (data == nullptr || !data->is_string()) {
+            return bad_reply("missing base64 \"data\" string");
+        }
+        auto decoded = base64_decode(data->as_string());
+        if (!decoded) {
+            return bad_reply("object \"data\" is not valid base64");
+        }
+        if (decoded->size() > kMaxObjectBytes) {
+            return bad_reply("object " + std::string(hash) + " exceeds maximum allowed size");
+        }
+        if (sha256_hex(*decoded) != hash) {
+            return bad_reply("object " + std::string(hash) +
+                             " failed SHA-256 integrity verification");
+        }
+        return std::move(*decoded);
+    }
+
+private:
+    Result<json::Value> call(std::string_view op, const json::Value& body, bool idempotent) const {
+        const HttpCall request{
+            .method = "POST",
+            .url = base_url_ + "/v1/history/" + std::string(op),
+            .body = json::write(body, json::Style::Compact),
+            .bearer_token = token_,
+            .timeout_seconds = timeout_seconds_,
+        };
+        const int max_retries = idempotent ? 2 : 0;
+        for (int attempt = 0;; ++attempt) {
+            auto sent = transport_ ? transport_(request) : default_http_transport(request);
+            if (!sent) {
+                if (attempt >= max_retries) {
+                    return sent.error();
+                }
+            } else if (sent.value().status >= 200 && sent.value().status < 300) {
+                auto parsed = json::parse(sent.value().body);
+                if (!parsed || !parsed.value().is_object()) {
+                    return bad_reply("response body is not a JSON object");
+                }
+                return std::move(parsed).value();
+            } else if (!is_retryable_status(sent.value().status) || attempt >= max_retries) {
+                return http_status_error(base_url_, sent.value());
+            }
+            const auto delay = std::chrono::milliseconds(50 << attempt);
+            std::this_thread::sleep_for(delay);
+        }
+    }
+
+    [[nodiscard]] Error bad_reply(const std::string& detail) const {
+        return make_error(ErrorCode::PlatformFailure,
+                          "history server " + base_url_ + " sent an invalid reply: " + detail);
+    }
+
+    std::string base_url_;
+    std::string token_;
+    int timeout_seconds_ = 30;
+    HttpTransport transport_;
+};
 
 Result<std::unique_ptr<Remote>> open_http_remote(const Settings& settings,
                                                  const RemoteOptions& options) {
-    if (!is_valid_http_url(settings.server)) {
-        return make_error(ErrorCode::InvalidArgument,
-                          "history server URL \"" + settings.server + "\" is not valid");
+    auto parsed = parse_http_url(settings.server);
+    if (!parsed) {
+        return parsed.error();
     }
-    (void)options;
-    return make_error(ErrorCode::PlatformFailure, "HTTP history remote is not yet wired");
+    std::string token = options.token_override;
+    if (token.empty()) {
+        std::string env_name = settings.token_env;
+        if (env_name.empty()) {
+            env_name = "SLASH_HISTORY_TOKEN";
+        }
+        token = platform::environment_variable(env_name);
+        if (token.empty()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "history server " + parsed.value().base_url +
+                                  " needs its bearer token in " + env_name);
+        }
+    }
+    return std::unique_ptr<Remote>(std::make_unique<HttpRemote>(
+        std::move(parsed).value().base_url, std::move(token),
+        options.timeout_seconds > 0 ? options.timeout_seconds : 30, options.transport));
 }
 
 class FolderRemote final : public Remote {
 public:
     explicit FolderRemote(Store store) : owned_(std::move(store)), store_(&*owned_) {}
     explicit FolderRemote(Store* store) : store_(store) {}
+
+    FolderRemote(const FolderRemote&) = delete;
+    FolderRemote& operator=(const FolderRemote&) = delete;
+    FolderRemote(FolderRemote&&) = delete;
+    FolderRemote& operator=(FolderRemote&&) = delete;
+    ~FolderRemote() override = default;
 
     [[nodiscard]] const std::string& where() const override { return store_->dir(); }
 
@@ -160,11 +663,16 @@ public:
     }
 
     Result<RemotePutResult> put(std::string_view writer, const std::vector<json::Value>& lines,
-                                const std::map<std::string, std::string>& objects) override {
+                                const std::map<std::string, std::string>& objects,
+                                std::optional<std::int64_t> expected_after) override {
         const std::optional<Writer> parsed = parse_writer_key(writer);
         if (!parsed) {
             return make_error(ErrorCode::InvalidArgument,
                               "invalid history writer key \"" + std::string(writer) + "\"");
+        }
+        if (expected_after.has_value() && *expected_after < 0) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "history put \"after\" must be non-negative");
         }
         if (lines.size() > kMaxLinesPerRequest) {
             return make_error(ErrorCode::InvalidArgument, "too many lines in history put request");
@@ -197,6 +705,20 @@ public:
             if (sha256_hex(bytes) != hash) {
                 return make_error(ErrorCode::InvalidArgument,
                                   "history object " + hash + " does not match its SHA-256 hash");
+            }
+        }
+
+        if (expected_after.has_value()) {
+            auto current_log = store_->read_log(*parsed);
+            if (!current_log) {
+                return current_log.error();
+            }
+            const auto current_total = static_cast<std::int64_t>(current_log.value().size());
+            if (current_total != *expected_after) {
+                return make_error(ErrorCode::Conflict,
+                                  "history writer \"" + parsed->key() + "\" is at line " +
+                                      std::to_string(current_total) + ", expected " +
+                                      std::to_string(*expected_after));
             }
         }
 
@@ -422,7 +944,15 @@ Result<json::Value> answer_history_request(Store& store, std::string_view op,
                 objects.insert_or_assign(hash, std::move(*decoded));
             }
         }
-        auto result = remote.put(writer->as_string(), line_vec, objects);
+        std::optional<std::int64_t> expected_after;
+        if (const json::Value* after_val = body.find("after"); after_val != nullptr) {
+            if (!after_val->is_int() || after_val->as_int() < 0) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "\"after\" must be a non-negative integer");
+            }
+            expected_after = after_val->as_int();
+        }
+        auto result = remote.put(writer->as_string(), line_vec, objects, expected_after);
         if (!result) {
             return result.error();
         }

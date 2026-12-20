@@ -2,6 +2,7 @@
 #include "slash/core/sha256.hpp"
 #include "slash/core/text.hpp"
 #include "slash/history/remote.hpp"
+#include "slash/history/server.hpp"
 #include "slash/history/settings.hpp"
 #include "slash/history/store.hpp"
 #include "slash/platform/file.hpp"
@@ -9,12 +10,15 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <httplib.h>
 #include <map>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -397,7 +401,398 @@ TEST_CASE("open_remote dispatches empty, relative folder, self-pointing, and net
 
     history::RemoteOptions with_net;
     with_net.allow_network = true;
-    auto http_stub = history::open_remote(http_settings, with_net);
-    REQUIRE_FALSE(http_stub.ok());
-    CHECK(http_stub.error().code == slash::ErrorCode::PlatformFailure);
+    auto missing_token = history::open_remote(http_settings, with_net);
+    REQUIRE_FALSE(missing_token.ok());
+    CHECK(missing_token.error().code == slash::ErrorCode::InvalidArgument);
+    CHECK(missing_token.error().message.find("SLASH_HISTORY_TOKEN") != std::string::npos);
+
+    history::RemoteOptions with_token;
+    with_token.allow_network = true;
+    with_token.token_override = "secret-token";
+    with_token.transport = [](const history::HttpCall&) {
+        return slash::Result<history::HttpReply>(history::HttpReply{200, R"({"heads":{}})"});
+    };
+    auto http_ok = history::open_remote(http_settings, with_token);
+    REQUIRE_MESSAGE(http_ok.ok(), (http_ok.ok() ? std::string() : http_ok.error().message));
+    REQUIRE(http_ok.value() != nullptr);
+    CHECK(http_ok.value()->where() == "http://127.0.0.1:9999");
+
+    history::Settings bad_url_settings;
+    bad_url_settings.server = "http://";
+    CHECK_FALSE(history::open_remote(bad_url_settings, with_token).ok());
+
+    history::Settings bad_port_settings;
+    bad_port_settings.server = "http://127.0.0.1:70000";
+    CHECK_FALSE(history::open_remote(bad_port_settings, with_token).ok());
+}
+
+TEST_CASE("FolderRemote and answer_history_request enforce expected_after precondition") {
+    const TempDir root("history_remote_expected_after");
+    auto store = open_store(root.path + "/store");
+    auto remote = open_folder(root.path + "/store");
+
+    const std::string bytes = "precondition object";
+    const std::string hash = slash::sha256_hex(bytes);
+
+    auto neg = remote->put("m1/s1", {make_entry(1, "a")}, {}, -1);
+    REQUIRE_FALSE(neg.ok());
+    CHECK(neg.error().code == slash::ErrorCode::InvalidArgument);
+
+    auto wrong_initial = remote->put("m1/s1", {make_entry(1, "a")}, {{hash, bytes}}, 1);
+    REQUIRE_FALSE(wrong_initial.ok());
+    CHECK(wrong_initial.error().code == slash::ErrorCode::Conflict);
+    CHECK(remote->heads().value().empty());
+    CHECK_FALSE(store.has(hash));
+
+    auto ok0 = remote->put("m1/s1", {make_entry(1, "a")}, {{hash, bytes}}, 0);
+    REQUIRE_MESSAGE(ok0.ok(), (ok0.ok() ? std::string() : ok0.error().message));
+    CHECK(ok0.value().total == 1);
+
+    auto stale = remote->put("m1/s1", {make_entry(2, "b")}, {}, 0);
+    REQUIRE_FALSE(stale.ok());
+    CHECK(stale.error().code == slash::ErrorCode::Conflict);
+    CHECK(remote->heads().value().at("m1/s1") == 1);
+
+    auto wire_bad_type =
+        history::answer_history_request(store, "put",
+                                        json::Value(json::Object{
+                                            {"writer", "m1/s1"},
+                                            {"lines", json::Array{make_entry(2, "b")}},
+                                            {"after", "one"},
+                                        }));
+    REQUIRE_FALSE(wire_bad_type.ok());
+    CHECK(wire_bad_type.error().code == slash::ErrorCode::InvalidArgument);
+
+    auto wire_conflict =
+        history::answer_history_request(store, "put",
+                                        json::Value(json::Object{
+                                            {"writer", "m1/s1"},
+                                            {"lines", json::Array{make_entry(2, "b")}},
+                                            {"after", 0},
+                                        }));
+    REQUIRE_FALSE(wire_conflict.ok());
+    CHECK(wire_conflict.error().code == slash::ErrorCode::Conflict);
+
+    auto wire_ok = history::answer_history_request(store, "put",
+                                                   json::Value(json::Object{
+                                                       {"writer", "m1/s1"},
+                                                       {"lines", json::Array{make_entry(2, "b")}},
+                                                       {"after", 1},
+                                                   }));
+    REQUIRE_MESSAGE(wire_ok.ok(), (wire_ok.ok() ? std::string() : wire_ok.error().message));
+    CHECK(wire_ok.value().find("total")->as_int() == 2);
+}
+
+TEST_CASE("HistoryServer auto-generates 32-hex token and serves HttpRemote round-trip") {
+    const TempDir root("history_server_roundtrip");
+    history::HistoryServerOptions server_opts;
+    server_opts.dir = root.path + "/server";
+    server_opts.host = "localhost";
+    server_opts.port = 0;
+
+    auto server_result = history::HistoryServer::start(server_opts);
+    REQUIRE_MESSAGE(server_result.ok(),
+                    (server_result.ok() ? std::string() : server_result.error().message));
+    auto server = std::move(server_result).value();
+    CHECK(server->port() > 0);
+    CHECK(server->url() == "http://127.0.0.1:" + std::to_string(server->port()));
+    CHECK(server->token().size() == 32);
+    CHECK(std::ranges::all_of(
+        server->token(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }));
+
+    history::Settings settings;
+    settings.server = server->url() + "/";
+    history::RemoteOptions remote_opts;
+    remote_opts.token_override = server->token();
+    auto remote_result = history::open_remote(settings, remote_opts);
+    REQUIRE_MESSAGE(remote_result.ok(),
+                    (remote_result.ok() ? std::string() : remote_result.error().message));
+    auto remote = std::move(remote_result).value();
+
+    auto empty_heads = remote->heads();
+    REQUIRE_MESSAGE(empty_heads.ok(),
+                    (empty_heads.ok() ? std::string() : empty_heads.error().message));
+    CHECK(empty_heads.value().empty());
+
+    const std::string obj_a("first\0binary", 12);
+    const std::string hash_a = slash::sha256_hex(obj_a);
+    const std::string obj_b = "second object";
+    const std::string hash_b = slash::sha256_hex(obj_b);
+
+    auto missing = remote->missing(std::vector<std::string>{hash_a, hash_b});
+    REQUIRE(missing.ok());
+    REQUIRE(missing.value().size() == 2);
+
+    const std::vector<json::Value> batch = {
+        make_entry(1, "entity.create"),
+        make_label(1, "hero"),
+        make_dropped(hash_b),
+    };
+    auto put1 = remote->put("m1/s1", batch, {{hash_a, obj_a}, {hash_b, obj_b}}, 0);
+    REQUIRE_MESSAGE(put1.ok(), (put1.ok() ? std::string() : put1.error().message));
+    CHECK(put1.value().stored == 2);
+    CHECK(put1.value().appended == 3);
+    CHECK(put1.value().total == 3);
+
+    auto conflict = remote->put("m1/s1", {make_entry(2, "dup")}, {}, 0);
+    REQUIRE_FALSE(conflict.ok());
+    CHECK(conflict.error().code == slash::ErrorCode::Conflict);
+
+    auto put2 = remote->put("m1/s1", {make_entry(2, "component.set")}, {}, 3);
+    REQUIRE(put2.ok());
+    CHECK(put2.value().total == 4);
+
+    auto heads = remote->heads();
+    REQUIRE(heads.ok());
+    REQUIRE(heads.value().size() == 1);
+    CHECK(heads.value().at("m1/s1") == 4);
+
+    auto page1 = remote->lines("m1/s1", 0, 2);
+    REQUIRE(page1.ok());
+    CHECK(page1.value().total == 4);
+    CHECK(page1.value().more);
+    REQUIRE(page1.value().lines.size() == 2);
+    CHECK(page1.value().lines[1].find("label") != nullptr);
+
+    auto page2 = remote->lines("m1/s1", 2, 10);
+    REQUIRE(page2.ok());
+    CHECK_FALSE(page2.value().more);
+    REQUIRE(page2.value().lines.size() == 2);
+    CHECK(page2.value().lines[0].find("dropped") != nullptr);
+
+    auto got = remote->object(hash_a);
+    REQUIRE(got.ok());
+    CHECK(got.value() == obj_a);
+
+    auto missing_after = remote->missing(std::vector<std::string>{hash_a, hash_b});
+    REQUIRE(missing_after.ok());
+    CHECK(missing_after.value().empty());
+
+    auto not_found = remote->object(slash::sha256_hex("missing"));
+    REQUIRE_FALSE(not_found.ok());
+    CHECK(not_found.error().code == slash::ErrorCode::NotFound);
+
+    server->stop();
+}
+
+TEST_CASE("HistoryServer enforces auth, Origin rejection, and input security over HTTP") {
+    const TempDir root("history_server_security");
+    history::HistoryServerOptions server_opts;
+    server_opts.dir = root.path + "/server";
+    server_opts.token = "top-secret-token";
+    auto server_result = history::HistoryServer::start(server_opts);
+    REQUIRE(server_result.ok());
+    auto server = std::move(server_result).value();
+
+    httplib::Client client("127.0.0.1", server->port());
+    const httplib::Headers good_auth{{"Authorization", "Bearer top-secret-token"}};
+    const httplib::Headers bad_auth{{"Authorization", "Bearer wrong-token"}};
+
+    auto no_auth_res = client.Post("/v1/history/heads", "{}", "application/json");
+    REQUIRE(no_auth_res);
+    CHECK(no_auth_res->status == 401);
+    CHECK(no_auth_res->get_header_value("WWW-Authenticate") == "Bearer");
+
+    auto bad_auth_res = client.Post("/v1/history/heads", bad_auth, "{}", "application/json");
+    REQUIRE(bad_auth_res);
+    CHECK(bad_auth_res->status == 401);
+    CHECK(bad_auth_res->get_header_value("WWW-Authenticate") == "Bearer");
+
+    httplib::Headers origin_headers = good_auth;
+    origin_headers.emplace("Origin", "https://evil.example");
+    auto origin_res = client.Post("/v1/history/heads", origin_headers, "{}", "application/json");
+    REQUIRE(origin_res);
+    CHECK(origin_res->status == 403);
+
+    auto empty_body_heads = client.Post("/v1/history/heads", good_auth, "", "application/json");
+    REQUIRE(empty_body_heads);
+    CHECK(empty_body_heads->status == 200);
+
+    auto bad_json = client.Post("/v1/history/heads", good_auth, "{nope", "application/json");
+    REQUIRE(bad_json);
+    CHECK(bad_json->status == 400);
+
+    auto unknown_op = client.Post("/v1/history/unknown", good_auth, "{}", "application/json");
+    REQUIRE(unknown_op);
+    CHECK(unknown_op->status == 404);
+
+    auto traversal =
+        client.Post("/v1/history/lines", good_auth,
+                    R"({"writer":"../escape/s1","after":0,"limit":10})", "application/json");
+    REQUIRE(traversal);
+    CHECK(traversal->status == 400);
+
+    const std::string expected_hash = slash::sha256_hex("expected");
+    const std::string bad_put = json::write(
+        json::Value(json::Object{
+            {"writer", "m1/s1"},
+            {"lines", json::Array{make_entry(1, "a")}},
+            {"objects", json::Object{{expected_hash, slash::base64_encode("tampered")}}},
+        }),
+        json::Style::Compact);
+    auto mismatch = client.Post("/v1/history/put", good_auth, bad_put, "application/json");
+    REQUIRE(mismatch);
+    CHECK(mismatch->status == 400);
+
+    const std::string bad_b64_put =
+        json::write(json::Value(json::Object{
+                        {"writer", "m1/s1"},
+                        {"lines", json::Array{make_entry(1, "a")}},
+                        {"objects", json::Object{{expected_hash, "!!!bad!!!"}}},
+                    }),
+                    json::Style::Compact);
+    auto bad_b64 = client.Post("/v1/history/put", good_auth, bad_b64_put, "application/json");
+    REQUIRE(bad_b64);
+    CHECK(bad_b64->status == 400);
+
+    auto heads_after = client.Post("/v1/history/heads", good_auth, "{}", "application/json");
+    REQUIRE(heads_after);
+    CHECK(heads_after->status == 200);
+    auto parsed_heads = json::parse(heads_after->body);
+    REQUIRE(parsed_heads.ok());
+    CHECK(parsed_heads.value().find("heads")->as_object().empty());
+
+    server->stop();
+}
+
+TEST_CASE("HistoryServer serializes concurrent puts without losing lines") {
+    const TempDir root("history_server_concurrent");
+    history::HistoryServerOptions server_opts;
+    server_opts.dir = root.path + "/server";
+    server_opts.token = "concurrent-token";
+    auto server_result = history::HistoryServer::start(server_opts);
+    REQUIRE(server_result.ok());
+    auto server = std::move(server_result).value();
+
+    constexpr int kThreads = 4;
+    constexpr int kPerThread = 10;
+    std::atomic<int> failures{0};
+    std::vector<std::thread> workers;
+    workers.reserve(kThreads);
+    for (int t = 0; t < kThreads; ++t) {
+        workers.emplace_back([&, t] {
+            history::Settings settings;
+            settings.server = server->url();
+            history::RemoteOptions opts;
+            opts.token_override = server->token();
+            auto remote = history::open_remote(settings, opts);
+            if (!remote.ok()) {
+                failures.fetch_add(1);
+                return;
+            }
+            for (int i = 0; i < kPerThread; ++i) {
+                const std::string writer = "m1/s1";
+                const std::int64_t n = static_cast<std::int64_t>(t) * 100 + i;
+                auto res = remote.value()->put(writer, {make_entry(n, "op")}, {});
+                if (!res.ok()) {
+                    failures.fetch_add(1);
+                }
+            }
+        });
+    }
+    for (auto& worker : workers) {
+        worker.join();
+    }
+    CHECK(failures.load() == 0);
+
+    history::Settings settings;
+    settings.server = server->url();
+    history::RemoteOptions opts;
+    opts.token_override = server->token();
+    auto remote = history::open_remote(settings, opts);
+    REQUIRE(remote.ok());
+    auto heads = remote.value()->heads();
+    REQUIRE(heads.ok());
+    CHECK(heads.value().at("m1/s1") == kThreads * kPerThread);
+
+    server->stop();
+}
+
+TEST_CASE("HttpRemote retries idempotent reads on 503 but never retries put") {
+    int heads_calls = 0;
+    {
+        history::Settings settings;
+        settings.server = "http://fake.local";
+        history::RemoteOptions opts;
+        opts.token_override = "tok";
+        opts.transport = [&](const history::HttpCall& call) -> slash::Result<history::HttpReply> {
+            CHECK(call.url == "http://fake.local/v1/history/heads");
+            CHECK(call.bearer_token == "tok");
+            ++heads_calls;
+            if (heads_calls < 3) {
+                return history::HttpReply{503, R"({"error":{"message":"busy"}})"};
+            }
+            return history::HttpReply{200, R"({"heads":{"m1/s1":7}})"};
+        };
+        auto remote = history::open_remote(settings, opts);
+        REQUIRE(remote.ok());
+        auto heads = remote.value()->heads();
+        REQUIRE_MESSAGE(heads.ok(), (heads.ok() ? std::string() : heads.error().message));
+        CHECK(heads_calls == 3);
+        CHECK(heads.value().at("m1/s1") == 7);
+    }
+
+    const std::string obj_bytes = "retry object";
+    const std::string obj_hash = slash::sha256_hex(obj_bytes);
+    int object_calls = 0;
+    {
+        history::Settings settings;
+        settings.server = "http://fake.local";
+        history::RemoteOptions opts;
+        opts.token_override = "tok";
+        opts.transport = [&](const history::HttpCall&) -> slash::Result<history::HttpReply> {
+            ++object_calls;
+            if (object_calls == 1) {
+                return slash::make_error(slash::ErrorCode::PlatformFailure, "reset");
+            }
+            return history::HttpReply{
+                200,
+                json::write(json::Value(json::Object{{"hash", obj_hash},
+                                                     {"data", slash::base64_encode(obj_bytes)}}),
+                            json::Style::Compact)};
+        };
+        auto remote = history::open_remote(settings, opts);
+        REQUIRE(remote.ok());
+        auto got = remote.value()->object(obj_hash);
+        REQUIRE(got.ok());
+        CHECK(object_calls == 2);
+        CHECK(got.value() == obj_bytes);
+    }
+
+    int put_calls = 0;
+    {
+        history::Settings settings;
+        settings.server = "http://fake.local";
+        history::RemoteOptions opts;
+        opts.token_override = "tok";
+        opts.transport = [&](const history::HttpCall&) -> slash::Result<history::HttpReply> {
+            ++put_calls;
+            return history::HttpReply{503, R"({"error":{"message":"unavailable"}})"};
+        };
+        auto remote = history::open_remote(settings, opts);
+        REQUIRE(remote.ok());
+        auto res = remote.value()->put("m1/s1", {make_entry(1, "cmd")}, {}, 0);
+        REQUIRE_FALSE(res.ok());
+        CHECK(put_calls == 1);
+    }
+
+    {
+        history::Settings settings;
+        settings.server = "http://fake.local";
+        history::RemoteOptions opts;
+        opts.token_override = "tok";
+        opts.transport = [&](const history::HttpCall&) -> slash::Result<history::HttpReply> {
+            return history::HttpReply{
+                200, json::write(json::Value(json::Object{
+                                     {"hash", obj_hash},
+                                     {"data", slash::base64_encode("corrupted bytes")},
+                                 }),
+                                 json::Style::Compact)};
+        };
+        auto remote = history::open_remote(settings, opts);
+        REQUIRE(remote.ok());
+        auto bad_obj = remote.value()->object(obj_hash);
+        REQUIRE_FALSE(bad_obj.ok());
+        CHECK(bad_obj.error().code == slash::ErrorCode::PlatformFailure);
+    }
 }

@@ -75,7 +75,8 @@ public:
     missing(std::span<const std::string> hashes) = 0;
     [[nodiscard]] virtual Result<RemotePutResult>
     put(std::string_view writer, const std::vector<json::Value>& lines,
-        const std::map<std::string, std::string>& objects) = 0;
+        const std::map<std::string, std::string>& objects,
+        std::optional<std::int64_t> expected_after = std::nullopt) = 0;
     [[nodiscard]] virtual Result<std::string> object(std::string_view hash) = 0;
 };
 
