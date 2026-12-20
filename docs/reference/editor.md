@@ -228,9 +228,10 @@ The Entities tab shows the open scene's entities again.
 The scene panel's History tab shows the project's [history](history.md): every change any
 session, editor or terminal made, and the snapshots kept. It is made only from the `history.*`
 commands, so it shows what an agent sees. While it is shown, its details take the entity
-inspector's place; another tab gives the inspector back. Three toggles pick its list: Changes, the
-one it first opens on, Snapshots, and Conflicts (showing `Conflicts (N)` when shared conflicts are
-open). The tab keeps the list last shown.
+inspector's place; another tab gives the inspector back. Two toggles pick Changes (the one it first
+opens on) or Snapshots, and a dedicated Conflicts toggle sits on its own row below them (visible
+in shared mode or when conflicts exist, showing `Conflicts (N)` when shared conflicts are open).
+The tab keeps the list last shown.
 
 **Changes** holds the changes newest first, each beside a strip of its client's color. A session
 records its changes under its client's name, or `agent` when it has none.
@@ -243,8 +244,9 @@ records its changes under its client's name, or `agent` when it has none.
 | Any other | One of eight, by a hash of its name (`editor::client_color`), so an agent keeps its color from run to run |
 
 A row's first line is the change's label. Its second is `<client> · <HH:MM:SS> · <n> entries`
-(or `<client> @ <machine> · <HH:MM:SS> · <n> entries` for a teammate's change, whose `machine`
-differs from this machine's reported by `history.status`), then `· +<added> −<removed> ~<changed>`
+(or `<client> @ <machine> · <HH:MM:SS> · <n> entries` for a teammate's change, detected by
+comparing the entry's writer machine ID prefix against `machine_id` from `history.status`, falling
+back to `machine` names when either ID is absent), then `· +<added> −<removed> ~<changed>`
 entities when any is not 0 and `· <n> files` when it touched files. Its tooltip gives the label in
 full, then up to 20 of its entities and up to 20 of its files. More shows the next page.
 

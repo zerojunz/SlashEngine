@@ -4,7 +4,7 @@ The design for the engine's own version control: every change to a project recor
 field and file by file, any change reverted in one call or click, snapshots restored in one step,
 and the history kept on one machine or shared with a team. For people and agents building it.
 
-Status: draft · Updated: 2026-12-17
+Status: draft · Updated: 2026-12-21
 
 ## Why
 
@@ -414,6 +414,25 @@ As built in phase 4 ([editor reference](reference/editor.md#history)):
   height.
 - Teammates' machine names and shared mode's conflicts (Mine, Theirs, a typed value) wait for
   phase 5.
+
+As built in phase 5 ([history reference](reference/history.md#shared-history)):
+
+- **Machine names and teammate identity.** `machine.json` gained an optional `"name"` field
+  (defaulting to the OS hostname when short and clean, else the 8-hex machine ID prefix), written
+  as `machine_name` on a writer's first log entry. `history.status` returns both `machine` and
+  `machine_id`, and `history.log`/`history.show` include `writer` and `machine`.
+- **`take` vs `value` on `history.resolve`.** `take` accepts `"mine"`, `"theirs"` or a replacement
+  value; `value` always treats its argument as a literal value, so string fields can resolve to
+  `"mine"` or `"theirs"` unambiguously.
+- **Open-scene edits preserved.** Shared sync and `history.resolve` merge clean teammate edits
+  into an open unsaved scene and record conflicts for overlapping unsaved fields rather than
+  clobbering local work.
+- **Compaction rules.** `slash-cli history compact --before <date>` keeps objects referenced by any
+  snapshot, any entry at or after `--before`, any open conflict, and the latest live version of
+  each tracked file; it refuses while any session runs.
+- **Dedicated `Conflicts` toggle row.** The editor's History tab places `Conflicts` on its own row
+  below `Changes` / `Snapshots`, visible in shared mode or when conflicts exist, and detects
+  teammates by writer machine ID.
 
 ## Phases
 

@@ -778,8 +778,9 @@ $ slash-cli history restore start
 
 - `history resolve <file>` rebuilds one file cleanly from the history store (starting from the
   `start` snapshot and replaying entries in causal order), never feeding conflicted working-tree
-  bytes (such as git `<<<<<<<` markers) into the merge. It updates the file index so the next scan
-  doesn't record a duplicate outside edit.
+  bytes (such as git `<<<<<<<` markers) into the merge. Any unrecorded local edits in the working
+  file are discarded when rebuilding from the merged history store. It updates the file index so
+  the next scan doesn't record a duplicate outside edit.
   - `--dry-run` checks what would be written and changes nothing.
   - If history itself still has an unresolved conflict on `<file>`, it prints the error with
     `data.conflicts`, writes nothing, and exits 1.

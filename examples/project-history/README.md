@@ -23,6 +23,15 @@ refuse, naming the session, while another session ran, and refuses a dropped wor
 running session can keep open. Like the CLI, the session names itself `slash-cli` first, so the
 entries it writes carry that client.
 
+**Shared history.** Last, two project copies in `mode: "shared"` (`desk-a` and `desk-b`) share a
+`history/` store starting from the same scene. Non-overlapping edits to `crate` and `door` merge
+cleanly with 0 conflicts on both machines. Overlapping edits to `crate`'s position produce one
+conflict in `history.status` (`open_conflicts: 1`) and `history.conflicts`, resolved via
+`history.resolve` (`take: "theirs"`); syncing the store back converges both machines to
+`[80.0, 20.0]` with `open_conflicts: 0`. The example then corrupts `main.scene.json` with git
+`<<<<<<<` markers and calls `resolve_file_from_history` to rebuild it cleanly, and ends with
+`compact_store` trimming 4 older intermediate objects while keeping the 3 still needed.
+
 ```text
 history.log {}
 {"changes":[{"client":"outside","entities":[],"entries":1,"files":["notes.txt"],...},...]}
@@ -56,6 +65,20 @@ restore_project "from a terminal"
 notes.txt oops
 history.log {"snapshots": true, "limit": 2}
 ["before restoring from a terminal","from a terminal"]
+shared merge non-overlapping
+{"desk_a":{"conflicts":0,"crate":[10.0,20.0],"door":[200.0,40.0]},"desk_b":{"conflicts":0,"crate":[10.0,20.0],"door":[200.0,40.0]}}
+shared desk-a history.status {}
+{"bytes":...,"changes":4,"dir":"history","entries":8,"machine":"desk-a","machine_id":"m1","mode":"shared","open_change":null,"open_conflicts":1,"snapshots":1,"teammates_waiting":0,"writers":2}
+shared desk-a history.conflicts {}
+{"conflicts":[{"at":"/entities/crate/components/Transform2D/position","base":[10.0,20.0],"component":"Transform2D","entity":"crate","id":"...","kind":"field","mine":[50.0,20.0],"mine_client":"agent","mine_entry":"...","mine_machine":"desk-a","path":"main.scene.json","pointer":"/position","scene":"main.scene.json","theirs":[80.0,20.0],"theirs_client":"agent","theirs_entry":"...","theirs_machine":"desk-b"}],"superseded":[]}
+shared desk-a history.resolve {"conflict":"...","take":"theirs"}
+{"choice":"theirs","conflict":"...","entry":"...","kind":"field","path":"main.scene.json","remaining_conflicts":0}
+shared converged
+{"desk_a":{"crate":[80.0,20.0],"open_conflicts":0},"desk_b":{"crate":[80.0,20.0],"open_conflicts":0}}
+resolve_file_from_history "main.scene.json"
+{"conflicts":0,"crate":[80.0,20.0],"deleted":false,"door":[200.0,40.0]}
+compact_store
+{"dry_run":false,"kept_objects":3,"removed_objects":4}
 ```
 
 - A session records every command that changed the world or a project file: its client, the

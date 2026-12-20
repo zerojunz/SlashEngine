@@ -7900,8 +7900,8 @@ Reverting a revert puts the change back.
 ### history.conflicts
 
 Open shared-history conflicts and superseded resolutions for the project. Empty in local mode or
-when no conflicts exist. Large `base`, `mine` and `theirs` values are cut to 4,096 bytes. Needs:
-`read`.
+when no conflicts exist; fails with `"history is off for this session"` when history is off. Large
+`base`, `mine` and `theirs` values are cut to 4,096 bytes. Needs: `read`.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -7936,6 +7936,9 @@ fail with `-32002` (with `matches` on ambiguity). Supports `dry_run`. Needs: `ed
 ```json
 {"choice":"theirs","conflict":"0123…","entry":"abcd…","kind":"json","path":"config.json","remaining_conflicts":0}
 ```
+
+`choice` is `"mine"`, `"theirs"` or `"value"`; `entry` is the recorded resolution entry's ID (or
+`null` when nothing was recorded, such as on a dry run).
 
 ## Work
 

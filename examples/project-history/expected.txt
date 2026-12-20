@@ -31,3 +31,17 @@ restore_project "from a terminal"
 notes.txt oops
 history.log {"snapshots": true, "limit": 2}
 ["before restoring from a terminal","from a terminal"]
+shared merge non-overlapping
+{"desk_a":{"conflicts":0,"crate":[10.0,20.0],"door":[200.0,40.0]},"desk_b":{"conflicts":0,"crate":[10.0,20.0],"door":[200.0,40.0]}}
+shared desk-a history.status {}
+{"bytes":4203,"changes":4,"dir":"history","entries":8,"machine":"desk-a","machine_id":"m1","mode":"shared","open_change":null,"open_conflicts":1,"snapshots":1,"teammates_waiting":0,"writers":2}
+shared desk-a history.conflicts {}
+{"conflicts":[{"at":"/entities/crate/components/Transform2D/position","base":[10.0,20.0],"component":"Transform2D","entity":"crate","id":"dcafac33a13e29c7b4e6399a0cc1df4f2e9691ad6142b15a2569967ea4c6526f","kind":"field","mine":[50.0,20.0],"mine_client":"agent","mine_entry":"1f1e73704988aadee1e8f1b8e0ac08bd2ad60dcb4bb33167ff608b408962bc9f","mine_machine":"desk-a","path":"main.scene.json","pointer":"/position","scene":"main.scene.json","theirs":[80.0,20.0],"theirs_client":"agent","theirs_entry":"876eb6ab5e8695c1791a4aed7a5b4ba856fc3de153aa7571c726913344ab4cd3","theirs_machine":"desk-b"}],"superseded":[]}
+shared desk-a history.resolve {"conflict":"dcafac33a13e29c7b4e6399a0cc1df4f2e9691ad6142b15a2569967ea4c6526f","take":"theirs"}
+{"choice":"theirs","conflict":"dcafac33a13e29c7b4e6399a0cc1df4f2e9691ad6142b15a2569967ea4c6526f","entry":"4a2bec8096dba47acb6d1a3ec784f7aae494067bed87a050ab83138ce5096248","kind":"field","path":"main.scene.json","remaining_conflicts":0}
+shared converged
+{"desk_a":{"crate":[80.0,20.0],"open_conflicts":0},"desk_b":{"crate":[80.0,20.0],"open_conflicts":0}}
+resolve_file_from_history "main.scene.json"
+{"conflicts":0,"crate":[80.0,20.0],"deleted":false,"door":[200.0,40.0]}
+compact_store
+{"dry_run":false,"kept_objects":3,"removed_objects":4}
