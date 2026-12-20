@@ -113,13 +113,23 @@ Result<TextureForm> texture_form(std::string_view texture, const render::Image& 
         if (image.block_format == format && !image.blocks.empty()) {
             form.blocks = image.blocks;
         } else {
-            auto blocks = render::encode_texels(format, image.width, image.height, image.pixels);
+            auto source = render::decode_image_pixels(image);
+            if (!source) {
+                return source.error();
+            }
+            auto blocks = render::encode_texels(format, image.width, image.height, source.value());
             if (!blocks) {
                 return blocks.error();
             }
             form.blocks = std::move(blocks).value();
         }
         form.block_format = format;
+    } else if (form.pixels.empty() && !image.blocks.empty()) {
+        auto source = render::decode_image_pixels(image);
+        if (!source) {
+            return source.error();
+        }
+        form.pixels = std::move(source).value();
     }
     auto ktx2 = render::encode_ktx2(form);
     if (!ktx2) {
@@ -138,13 +148,22 @@ Result<std::optional<int>> form_psnr(const render::Image& image, const TextureFo
     if (!decoded) {
         return decoded.error();
     }
-    const std::vector<std::uint8_t>& pixels = decoded.value().pixels;
-    if (pixels.size() != image.pixels.size()) {
+    auto decoded_pixels = render::decode_image_pixels(decoded.value());
+    if (!decoded_pixels) {
+        return decoded_pixels.error();
+    }
+    auto source_pixels = render::decode_image_pixels(image);
+    if (!source_pixels) {
+        return source_pixels.error();
+    }
+    const std::vector<std::uint8_t>& pixels = decoded_pixels.value();
+    const std::vector<std::uint8_t>& source = source_pixels.value();
+    if (pixels.size() != source.size()) {
         return make_error(ErrorCode::InvalidArgument, "the form is not the texture's size");
     }
     std::uint64_t squared = 0;
     for (std::size_t i = 0; i < pixels.size(); ++i) {
-        const int difference = int{pixels[i]} - int{image.pixels[i]};
+        const int difference = int{pixels[i]} - int{source[i]};
         squared += static_cast<std::uint64_t>(difference * difference);
     }
     if (squared == 0) {

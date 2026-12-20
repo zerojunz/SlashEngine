@@ -137,6 +137,7 @@ TEST_CASE("texture forms are made once and then read from the library's cache") 
         CHECK(decoded.value().width == 16);
         CHECK(decoded.value().height == 8);
         CHECK(decoded.value().block_format == format);
+        CHECK(decoded.value().pixels.empty() == render::is_compressed(format));
 
         auto again = exporter::texture_form(png, image, format, library.string());
         REQUIRE(again.ok());

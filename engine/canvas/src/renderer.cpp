@@ -10,6 +10,7 @@
 #include "slash/procedural/texture.hpp"
 #include "slash/procedural/texture_graph.hpp"
 #include "slash/render/frame_generator.hpp"
+#include "slash/render/image.hpp"
 #include "slash/scene3d/fluid.hpp"
 #include "slash/scene3d/material.hpp"
 #include "slash/ui/ui.hpp"
@@ -1121,7 +1122,16 @@ Result<const CanvasRenderer::Texture*> CanvasRenderer::texture(const std::string
     const render::Image& image = entry.pixels();
     const bool blocks = !image.blocks.empty() && device_->supports(image.block_format);
     const render::TextureFormat format = blocks ? image.block_format : render::TextureFormat::Rgba8;
-    const std::span<const std::uint8_t> texels = blocks ? image.blocks : image.pixels;
+    std::vector<std::uint8_t> decoded;
+    std::span<const std::uint8_t> texels = blocks ? image.blocks : image.pixels;
+    if (!blocks && image.pixels.empty() && !image.blocks.empty()) {
+        auto pixels = render::decode_image_pixels(image);
+        if (!pixels) {
+            return pixels.error();
+        }
+        decoded = std::move(pixels).value();
+        texels = decoded;
+    }
     if (entry.id != render::TextureId::None &&
         (entry.width != image.width || entry.height != image.height || entry.format != format)) {
         device_->destroy_texture(entry.id);

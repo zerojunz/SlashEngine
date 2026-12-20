@@ -535,7 +535,17 @@ void add_systems(world::World& world, asset::Assets& assets) {
             }
             const std::shared_ptr<const render::Image> image = held(found.value());
             world::HairImage out;
-            out.pixels = std::shared_ptr<const std::vector<std::uint8_t>>(image, &image->pixels);
+            if (image->pixels.empty() && !image->blocks.empty()) {
+                auto decoded = render::decode_image_pixels(*image);
+                if (!decoded) {
+                    return decoded.error();
+                }
+                out.pixels =
+                    std::make_shared<const std::vector<std::uint8_t>>(std::move(decoded).value());
+            } else {
+                out.pixels =
+                    std::shared_ptr<const std::vector<std::uint8_t>>(image, &image->pixels);
+            }
             out.width = image->width;
             out.height = image->height;
             out.version = found.value().version();

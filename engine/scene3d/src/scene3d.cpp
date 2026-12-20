@@ -308,6 +308,28 @@ std::vector<std::uint32_t> repeated_indices(std::size_t corners,
     return all;
 }
 
+Result<render::TextureId> upload_image(render::RenderDevice& device, const render::Image& image,
+                                       render::Filter filter) {
+    const bool blocks = !image.blocks.empty() && device.supports(image.block_format);
+    const render::TextureFormat format = blocks ? image.block_format : render::TextureFormat::Rgba8;
+    std::vector<std::uint8_t> decoded;
+    std::span<const std::uint8_t> texels = blocks ? image.blocks : image.pixels;
+    if (!blocks && image.pixels.empty() && !image.blocks.empty()) {
+        auto pixels = render::decode_image_pixels(image);
+        if (!pixels) {
+            return pixels.error();
+        }
+        decoded = std::move(pixels).value();
+        texels = decoded;
+    }
+    return device.create_texture({.width = image.width,
+                                  .height = image.height,
+                                  .filter = filter,
+                                  .render_target = false,
+                                  .format = format},
+                                 texels);
+}
+
 struct Shone {
     std::size_t place = 0;
     entt::entity entity = entt::null;
@@ -2249,12 +2271,7 @@ render::MaterialTexture Renderer::model_texture(const std::string& path, const S
                             std::to_string(image) + (nearest ? "n" : "l");
     Embedded& embedded = embedded_[key];
     if (embedded.id == render::TextureId::None) {
-        auto made = device_->create_texture({.width = found.image.width,
-                                             .height = found.image.height,
-                                             .filter = filter,
-                                             .render_target = false,
-                                             .format = render::TextureFormat::Rgba8},
-                                            found.image.pixels);
+        auto made = upload_image(*device_, found.image, filter);
         if (!made) {
             embedded_.erase(key);
             problems_.push_back({entity, field,
@@ -3876,12 +3893,7 @@ std::optional<Vec3> terrain_hit(const TerrainData& data, const world::Affine3D& 
 render::MaterialTexture Renderer::kept_texture(const std::string& key, const render::Image& image) {
     Embedded& embedded = embedded_[key];
     if (embedded.id == render::TextureId::None) {
-        auto made = device_->create_texture({.width = image.width,
-                                             .height = image.height,
-                                             .filter = render::Filter::Linear,
-                                             .render_target = false,
-                                             .format = render::TextureFormat::Rgba8},
-                                            image.pixels);
+        auto made = upload_image(*device_, image, render::Filter::Linear);
         if (!made) {
             embedded_.erase(key);
             return {};

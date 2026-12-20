@@ -1419,7 +1419,7 @@ std::size_t model_bytes(const Model& model) {
         }
     }
     for (const ModelImage& image : model.images) {
-        bytes += image.image.pixels.capacity();
+        bytes += image.image.pixels.capacity() + image.image.blocks.capacity();
     }
     for (const ModelCollision& collision : model.collision) {
         bytes += sizeof(ModelCollision) + (collision.points.capacity() * sizeof(Vec3)) +

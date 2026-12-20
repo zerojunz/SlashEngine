@@ -997,12 +997,24 @@ Reply material_eval(Session& session, const json::Value& params) {
         uvs.push_back(floats<2>(uv));
     }
     std::vector<asset::Handle<render::Image>> images;
+    std::vector<render::Image> decoded_images;
     auto colors = canvas::evaluate(
         instance.value(), texture, filter, inputs, uvs,
         [&](const std::string& image_path) -> Result<const render::Image*> {
             auto image = session.assets().load<render::Image>(image_path);
             if (!image) {
                 return make_error(image.error().code, image_path + ": " + image.error().message);
+            }
+            if (image.value()->pixels.empty() && !image.value()->blocks.empty()) {
+                auto pixels = render::decode_image_pixels(*image.value());
+                if (!pixels) {
+                    return make_error(pixels.error().code,
+                                      image_path + ": " + pixels.error().message);
+                }
+                decoded_images.push_back(render::Image{.width = image.value()->width,
+                                                       .height = image.value()->height,
+                                                       .pixels = std::move(pixels).value()});
+                return &decoded_images.back();
             }
             images.push_back(std::move(image).value());
             return images.back().get();
@@ -6201,6 +6213,13 @@ Reply storyboard_check(Session& session, const json::Value& /*params*/) {
             auto image = render::decode_image(*bytes.value());
             if (!image) {
                 return std::nullopt;
+            }
+            if (image.value().pixels.empty() && !image.value().blocks.empty()) {
+                auto pixels = render::decode_image_pixels(image.value());
+                if (!pixels) {
+                    return std::nullopt;
+                }
+                image.value().pixels = std::move(pixels).value();
             }
             return storyboard::Texture{.width = image.value().width,
                                        .height = image.value().height,

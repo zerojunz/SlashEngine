@@ -599,6 +599,11 @@ TEST_CASE("sprites draw from KTX2 files, compressed where the device samples the
             canvas::CanvasOptions options;
             options.target = target.value();
             REQUIRE(renderer.draw(scene.world, options).ok());
+            auto loaded = scene.assets.load<render::Image>("tile.ktx2");
+            REQUIRE(loaded.ok());
+            CHECK(loaded.value()->pixels.empty());
+            CHECK(loaded.value()->block_format == format);
+            CHECK(loaded.value()->blocks == tile.blocks);
             CHECK(renderer.sprites_drawn() == 1);
             CHECK(device->stats().texture_bytes - before == (device->supports(format) ? 64 : 256));
             if (device->backend() != render::Backend::Null) {

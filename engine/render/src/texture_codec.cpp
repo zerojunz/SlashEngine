@@ -305,16 +305,27 @@ Result<Image> decode_ktx2(std::string_view bytes) {
     }
     const auto* first = reinterpret_cast<const std::uint8_t*>(bytes.data() + offset);
     const std::span<const std::uint8_t> texels(first, static_cast<std::size_t>(length));
+    if (is_compressed(*format)) {
+        Image image{.width = width, .height = height, .pixels = {}};
+        image.block_format = *format;
+        image.blocks.assign(texels.begin(), texels.end());
+        return image;
+    }
     auto pixels = decode_texels(*format, width, height, texels);
     if (!pixels) {
         return pixels.error();
     }
-    Image image{.width = width, .height = height, .pixels = std::move(pixels).value()};
-    if (is_compressed(*format)) {
-        image.block_format = *format;
-        image.blocks.assign(texels.begin(), texels.end());
+    return Image{.width = width, .height = height, .pixels = std::move(pixels).value()};
+}
+
+Result<std::vector<std::uint8_t>> decode_image_pixels(const Image& image) {
+    if (!image.pixels.empty()) {
+        return image.pixels;
     }
-    return image;
+    if (!image.blocks.empty() && is_compressed(image.block_format)) {
+        return decode_texels(image.block_format, image.width, image.height, image.blocks);
+    }
+    return make_error(ErrorCode::InvalidArgument, "the image has no pixels or compressed blocks");
 }
 
 Result<std::string> encode_ktx2(const Image& image) {
