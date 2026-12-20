@@ -1224,8 +1224,10 @@ private:
             shader.game = find_shader(material.shader);
             const std::size_t constants =
                 std::min(material.program.constants.size(), cpu_shader::kConstants);
-            std::memcpy(shader.uniforms.data(), material.program.constants.data(),
-                        constants * sizeof(std::array<float, 4>));
+            if (constants > 0) {
+                std::memcpy(shader.uniforms.data(), material.program.constants.data(),
+                            constants * sizeof(std::array<float, 4>));
+            }
             const std::array<float, 4> texel{shader.texel[0], shader.texel[1], 0.0F, 0.0F};
             std::memcpy(shader.uniforms.data() + (cpu_shader::kConstants * sizeof(texel)),
                         texel.data(), sizeof(texel));
