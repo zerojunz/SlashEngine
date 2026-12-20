@@ -1544,7 +1544,7 @@ Reply prop_generate(Session& session, const json::Value& params) {
         }
         if (exports.prefab_2d && first_view) {
             const std::string prefab_2d_path = stem_path + std::string(kPrefab2DSuffix);
-            auto prefab_2d = prop::prop_prefab_2d(session, plan.stem, first_png_path, *first_view,
+            auto prefab_2d = prop::prop_prefab_2d(session, first_png_path, *first_view,
                                                   two_d.value().pixel_art.has_value(),
                                                   prefab_2d_path, extra_files);
             if (!prefab_2d) {

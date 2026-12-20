@@ -462,10 +462,9 @@ void apply_prop_pixel_art(render::Image& image, const PropPixelArt& pixel_art) {
     }
 }
 
-Result<std::string> prop_prefab_2d(const Session& session, const std::string& slug_name,
-                                   const std::string& texture_path, const PropViewImage& view_image,
-                                   bool pixel_art, const std::string& file,
-                                   const portrait::Files& extra_files) {
+Result<std::string> prop_prefab_2d(const Session& session, const std::string& texture_path,
+                                   const PropViewImage& view_image, bool pixel_art,
+                                   const std::string& file, const portrait::Files& extra_files) {
     const std::vector<std::vector<Vec2>> polygons = canvas::opaque_to_polygons(view_image.image);
     if (polygons.empty() || polygons.front().size() < 3) {
         return make_error(ErrorCode::InvalidArgument,
@@ -473,7 +472,7 @@ Result<std::string> prop_prefab_2d(const Session& session, const std::string& sl
     }
 
     world::World scratch(session.components());
-    auto made = scratch.create(slug_name);
+    auto made = scratch.create("prop");
     if (!made) {
         return made.error();
     }

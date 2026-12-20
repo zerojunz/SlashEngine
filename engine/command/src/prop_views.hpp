@@ -53,10 +53,11 @@ draw_prop_view_placed(Session& host, const std::string& model_path, PropView vie
 
 void apply_prop_pixel_art(render::Image& image, const PropPixelArt& pixel_art);
 
-[[nodiscard]] Result<std::string>
-prop_prefab_2d(const Session& session, const std::string& slug_name,
-               const std::string& texture_path, const PropViewImage& view_image, bool pixel_art,
-               const std::string& file, const portrait::Files& extra_files = {});
+[[nodiscard]] Result<std::string> prop_prefab_2d(const Session& session,
+                                                 const std::string& texture_path,
+                                                 const PropViewImage& view_image, bool pixel_art,
+                                                 const std::string& file,
+                                                 const portrait::Files& extra_files = {});
 
 [[nodiscard]] json::Value prop_sheet_params_schema();
 [[nodiscard]] Reply prop_sheet(Session& session, const json::Value& params);

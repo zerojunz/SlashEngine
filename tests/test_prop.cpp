@@ -2643,3 +2643,24 @@ TEST_CASE("prop.sheet: flags material colors outside covering storyboard palette
         CHECK(in_palette->as_bool());
     }
 }
+
+TEST_CASE("prop.generate: 2D prefab handles long and dotted prop stems") {
+    Project project("prop_generate_long_dotted_2d");
+    const std::string long_name(70, 'a');
+    json::Value long_params;
+    long_params["name"] = long_name;
+    long_params["kind"] = "crate";
+    long_params["seed"] = 1;
+    long_params["export"] = json::Array{"recipe", "sprites", "prefab_2d"};
+    project.ok("prop.generate", json::write(long_params));
+    CHECK(project.text("props/" + long_name + "_2d.prefab.json").has_value());
+
+    const std::string dotted_recipe = R"({"format": 1,
+        "materials": {"wood": {"albedo_color": [0.5, 0.35, 0.2, 1.0]}},
+        "parts": [{"name": "box", "shape": "box", "size": [0.8, 0.8, 0.8],
+                   "position": [0, 0.4, 0], "material": "wood"}]})";
+    Project dotted("prop_generate_dotted_2d", {{"props/crate.v2.model.json", dotted_recipe}});
+    dotted.ok("prop.generate", R"({"recipe": "props/crate.v2.model.json",
+            "export": ["recipe", "sprites", "prefab_2d"]})");
+    CHECK(dotted.text("props/crate.v2_2d.prefab.json").has_value());
+}

@@ -346,15 +346,16 @@ std::vector<std::vector<Vec2>> opaque_to_polygons(const render::Image& image, fl
         }
     }
 
-    std::sort(entries.begin(), entries.end(), [](const PolygonEntry& a, const PolygonEntry& b) {
-        if (a.abs_area != b.abs_area) {
-            return a.abs_area > b.abs_area;
-        }
-        if (a.min_y != b.min_y) {
-            return a.min_y < b.min_y;
-        }
-        return a.min_x < b.min_x;
-    });
+    std::stable_sort(entries.begin(), entries.end(),
+                     [](const PolygonEntry& a, const PolygonEntry& b) {
+                         if (a.abs_area != b.abs_area) {
+                             return a.abs_area > b.abs_area;
+                         }
+                         if (a.min_y != b.min_y) {
+                             return a.min_y < b.min_y;
+                         }
+                         return a.min_x < b.min_x;
+                     });
 
     std::vector<std::vector<Vec2>> result;
     result.reserve(entries.size());
