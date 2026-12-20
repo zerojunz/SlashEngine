@@ -85,8 +85,8 @@ public:
     void invalidate_seen_cache() noexcept;
     void invalidate_shared_state_cache() noexcept;
     [[nodiscard]] Result<ApplyReport> apply_shared(bool blocking_lock = true);
-    [[nodiscard]] Result<ApplyReport> maybe_apply_shared(bool blocking_lock = false,
-                                                         bool force = false);
+    [[nodiscard]] Result<ApplyReport>
+    maybe_apply_shared(bool blocking_lock = false, bool force = false, bool allow_network = true);
     [[nodiscard]] bool has_remote() const noexcept;
     [[nodiscard]] RemoteStatus remote_status() const;
     [[nodiscard]] Result<SyncReport> sync_remote(bool push = true, bool pull = true,
@@ -148,25 +148,26 @@ private:
     [[nodiscard]] Result<void> inline_world(json::Value& root);
     void refresh_shared_state_cache() const;
     [[nodiscard]] bool has_remote_waiting(const ChangeLog& change_log) const;
+    [[nodiscard]] bool remote_in_cooldown() const noexcept;
+    void note_remote_failure() noexcept;
     void push_remote_background() noexcept;
-    void pull_remote_background() noexcept;
+    void pull_remote_background(bool allow_network = true) noexcept;
 
     RecorderOptions options_;
     Store store_;
     std::string machine_name_;
     std::string last_remote_error_;
     std::string last_sync_time_;
+    std::int64_t last_remote_failure_ms_ = 0;
     std::int64_t next_n_ = 0;
     std::int64_t last_change_ = 0;
     std::optional<std::int64_t> open_change_;
     std::string open_client_;
     std::map<std::string, std::int64_t, std::less<>> client_latest_;
     std::int64_t last_entry_ms_ = 0;
-    bool paused_ = false;
     std::optional<std::int64_t> last_scan_ms_;
     std::optional<std::int64_t> last_shared_sync_ms_;
     mutable std::optional<platform::FileStamp> shared_state_stamp_;
-    mutable bool shared_state_checked_ = false;
     mutable std::map<std::string, std::int64_t> shared_applied_cache_;
     mutable std::int64_t shared_open_conflicts_cache_ = 0;
     struct SeenCache {
@@ -176,7 +177,6 @@ private:
     std::map<std::string, SeenCache, std::less<>> seen_cache_;
     static constexpr std::int64_t kSeenRefreshMs = 1000;
     json::Value seen_;
-    bool seen_checked_ = false;
     std::int64_t seen_checked_ms_ = 0;
     std::map<std::string, std::int64_t, std::less<>> seen_written_;
     std::vector<platform::FileLock> kept_locks_;
@@ -184,8 +184,12 @@ private:
     std::optional<std::int64_t> held_change_;
     std::optional<std::string> last_open_scene_;
     std::optional<std::string> last_open_client_;
-    bool last_open_unsaved_ = false;
     std::optional<RecordedEntry> last_recorded_;
+    int remote_failure_streak_ = 0;
+    bool paused_ = false;
+    mutable bool shared_state_checked_ = false;
+    bool seen_checked_ = false;
+    bool last_open_unsaved_ = false;
 };
 
 }

@@ -1,3 +1,6 @@
+#include "slash/command/builtin.hpp"
+#include "slash/command/command.hpp"
+#include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/sha256.hpp"
 #include "slash/core/text.hpp"
@@ -8,6 +11,8 @@
 #include "slash/history/shared.hpp"
 #include "slash/history/store.hpp"
 #include "slash/platform/file.hpp"
+#include "slash/world/component_registry.hpp"
+#include "slash/world/components.hpp"
 
 #include <doctest/doctest.h>
 
@@ -1364,4 +1369,414 @@ TEST_CASE("sync_with_remote aborts pull before appending lines on corrupt or fai
     CHECK(report.error().code == slash::ErrorCode::PlatformFailure);
     CHECK_FALSE(local_store.has(hash.value()));
     CHECK(local_store.read_log({"m-remote", "s-1"}).value().empty());
+}
+
+namespace {
+
+struct SessionHarness {
+    slash::world::ComponentRegistry components;
+    slash::command::Registry commands;
+    std::unique_ptr<history::Recorder> recorder;
+    std::unique_ptr<slash::command::Session> session;
+
+    SessionHarness(const std::string& project_root, history::Settings settings,
+                   history::Writer writer, history::Clock clock,
+                   history::RemoteOptions remote_opts = {},
+                   std::vector<slash::command::Capability> capabilities = {
+                       slash::command::Capability::Read, slash::command::Capability::Edit,
+                       slash::command::Capability::Run, slash::command::Capability::Filesystem,
+                       slash::command::Capability::Build, slash::command::Capability::Network}) {
+        slash::world::register_builtin_components(components);
+        slash::command::register_builtin_commands(commands);
+        history::RecorderOptions rec_opts;
+        rec_opts.project_root = project_root;
+        rec_opts.settings = std::move(settings);
+        rec_opts.writer = std::move(writer);
+        rec_opts.clock = std::move(clock);
+        rec_opts.remote_options = std::move(remote_opts);
+        auto opened = history::Recorder::open(std::move(rec_opts));
+        REQUIRE_MESSAGE(opened.ok(), (opened.ok() ? std::string() : opened.error().message));
+        recorder = std::move(opened).value();
+        make_session(project_root, std::move(capabilities));
+    }
+
+    void make_session(const std::string& project_root,
+                      std::vector<slash::command::Capability> capabilities = {
+                          slash::command::Capability::Read, slash::command::Capability::Edit,
+                          slash::command::Capability::Run, slash::command::Capability::Filesystem,
+                          slash::command::Capability::Build, slash::command::Capability::Network}) {
+        slash::command::SessionOptions opts;
+        opts.project_root = project_root;
+        opts.capture_logs = false;
+        opts.history = recorder.get();
+        opts.capabilities = std::move(capabilities);
+        session = std::make_unique<slash::command::Session>(components, commands, std::move(opts));
+        session->set_client("agent");
+    }
+
+    slash::command::Reply call(std::string_view name, std::string_view params = "{}") {
+        auto parsed = json::parse(params);
+        REQUIRE(parsed.ok());
+        return session->call(name, parsed.value());
+    }
+};
+
+void write_shared_project(const std::string& dir, const std::string& server = {}) {
+    REQUIRE(platform::create_directories(dir + "/levels").ok());
+    json::Object history_obj{{"mode", "shared"}, {"dir", "history"}};
+    if (!server.empty()) {
+        history_obj["server"] = server;
+    }
+    const json::Value project(json::Object{
+        {"format", 1},
+        {"name", "Remote sync test"},
+        {"main_scene", "levels/yard.scene.json"},
+        {"tick_hz", 50},
+        {"version", "0.1.0"},
+        {"history", json::Value(std::move(history_obj))},
+    });
+    REQUIRE(platform::write_file(dir + "/project.json",
+                                 json::write(project, json::Style::Compact) + "\n")
+                .ok());
+    REQUIRE(
+        platform::write_file(
+            dir + "/levels/yard.scene.json",
+            R"({"entities":{"floor":{"components":{"Transform2D":{"position":[0,0]}}}},"format":1})"
+            "\n")
+            .ok());
+}
+
+}
+
+TEST_CASE("background push applies failure cooldown and explicit sync_remote bypasses it") {
+    const TempDir root("history_sync_cooldown");
+    const std::string proj = root.path + "/proj";
+    REQUIRE(platform::create_directories(proj).ok());
+
+    auto server_store = open_store(root.path + "/server");
+    std::atomic<bool> online{false};
+    std::atomic<int> calls{0};
+
+    history::RemoteOptions opts;
+    opts.token_override = "tok";
+    opts.timeout_seconds = 10;
+    opts.transport = [&](const history::HttpCall& call) -> slash::Result<history::HttpReply> {
+        ++calls;
+        if (!online.load()) {
+            return slash::make_error(slash::ErrorCode::PlatformFailure, "connection refused");
+        }
+        const std::string prefix = "http://mock.local/v1/history/";
+        const std::string op = call.url.substr(prefix.size());
+        auto req = json::parse(call.body);
+        REQUIRE(req.ok());
+        auto reply = history::answer_history_request(server_store, op, req.value());
+        if (!reply) {
+            return history::HttpReply{
+                400, json::write(json::Value(json::Object{{"error", reply.error().message}}),
+                                 json::Style::Compact)};
+        }
+        return history::HttpReply{200, json::write(reply.value(), json::Style::Compact)};
+    };
+
+    std::int64_t now = 1'700'000'100'000;
+    auto rec = open_test_recorder(
+        proj, make_shared_remote_settings("http://mock.local"), {"machine-a", "sess-a"},
+        [&] { return now; }, opts);
+
+    write_and_record(*rec, proj, "one.txt", "1\n");
+    rec->close_change();
+    const int after_first = calls.load();
+    CHECK(after_first > 0);
+    CHECK_FALSE(rec->remote_status().error.empty());
+
+    now += 5'000;
+    write_and_record(*rec, proj, "two.txt", "2\n");
+    rec->close_change();
+    CHECK(calls.load() == after_first);
+
+    now += 11'000;
+    write_and_record(*rec, proj, "three.txt", "3\n");
+    rec->close_change();
+    const int after_second = calls.load();
+    CHECK(after_second > after_first);
+
+    now += 20'000;
+    write_and_record(*rec, proj, "four.txt", "4\n");
+    rec->close_change();
+    CHECK(calls.load() == after_second);
+
+    online.store(true);
+    auto explicit_sync = rec->sync_remote(true, true, true, 5);
+    REQUIRE_MESSAGE(explicit_sync.ok(),
+                    (explicit_sync.ok() ? std::string() : explicit_sync.error().message));
+    CHECK(calls.load() > after_second);
+    CHECK(rec->remote_status().error.empty());
+    CHECK_FALSE(rec->remote_status().last_sync.empty());
+    CHECK(server_store.read_log({"machine-a", "sess-a"}).value().size() == 4);
+
+    online.store(false);
+    const int before_reset_fail = calls.load();
+    write_and_record(*rec, proj, "five.txt", "5\n");
+    rec->close_change();
+    const int after_reset_fail = calls.load();
+    CHECK(after_reset_fail > before_reset_fail);
+
+    now += 16'000;
+    write_and_record(*rec, proj, "six.txt", "6\n");
+    rec->close_change();
+    CHECK(calls.load() > after_reset_fail);
+}
+
+TEST_CASE("background sync respects allow_network for HTTP without blocking folder remotes") {
+    const TempDir root("history_sync_allow_network");
+    const std::string http_proj = root.path + "/http_proj";
+    const std::string folder_proj = root.path + "/folder_proj";
+    const std::string remote_dir =
+        std::filesystem::absolute(root.path + "/folder_remote").generic_string();
+    REQUIRE(platform::create_directories(http_proj).ok());
+    REQUIRE(platform::create_directories(folder_proj).ok());
+
+    std::int64_t now = 1'700'000'200'000;
+    history::RemoteOptions no_net;
+    no_net.allow_network = false;
+    no_net.token_override = "tok";
+    auto http_rec = open_test_recorder(
+        http_proj, make_shared_remote_settings("http://mock.local"), {"m-a", "s-a"},
+        [&] { return now; }, no_net);
+    write_and_record(*http_rec, http_proj, "a.txt", "hi\n");
+    http_rec->close_change();
+    CHECK(http_rec->remote_status().error.empty());
+    auto polled = http_rec->maybe_apply_shared(true, true);
+    REQUIRE(polled.ok());
+    CHECK(http_rec->remote_status().error.empty());
+
+    auto folder_rec = open_test_recorder(
+        folder_proj, make_shared_remote_settings(remote_dir), {"m-b", "s-b"}, [&] { return now; },
+        no_net);
+    write_and_record(*folder_rec, folder_proj, "b.txt", "folder\n");
+    folder_rec->close_change();
+    CHECK(folder_rec->remote_status().error.empty());
+    CHECK_FALSE(folder_rec->remote_status().last_sync.empty());
+    auto remote = open_folder(remote_dir);
+    CHECK(remote->heads().value().at("m-b/s-b") == 1);
+}
+
+TEST_CASE("two sessions sync open scene through HistoryServer via history.sync") {
+    const TempDir root("history_cmd_sync_open_scene");
+    history::HistoryServerOptions server_opts;
+    server_opts.dir = root.path + "/server";
+    server_opts.token = "secret-sync-token";
+    auto server_res = history::HistoryServer::start(server_opts);
+    REQUIRE(server_res.ok());
+    auto server = std::move(server_res).value();
+
+    const std::string proj_a = root.path + "/proj_a";
+    const std::string proj_b = root.path + "/proj_b";
+    write_shared_project(proj_a, server->url());
+    write_shared_project(proj_b, server->url());
+
+    history::RemoteOptions remote_opts;
+    remote_opts.token_override = server->token();
+    std::int64_t now_a = 1'700'000'300'000;
+    std::int64_t now_b = 1'700'000'300'000;
+    SessionHarness a(
+        proj_a, make_shared_remote_settings(server->url()), {"m-a", "s-a"}, [&] { return now_a; },
+        remote_opts);
+    SessionHarness b(
+        proj_b, make_shared_remote_settings(server->url()), {"m-b", "s-b"}, [&] { return now_b; },
+        remote_opts);
+
+    auto status_before = a.call("history.status");
+    REQUIRE_MESSAGE(status_before.ok, status_before.message);
+    REQUIRE(status_before.value.find("remote") != nullptr);
+    REQUIRE(status_before.value.find("remote_error") != nullptr);
+    REQUIRE(status_before.value.find("last_sync") != nullptr);
+    CHECK(status_before.value.find("remote")->as_string() == server->url());
+    CHECK(status_before.value.find("remote_error")->is_null());
+    CHECK(status_before.value.find("last_sync")->is_string());
+
+    REQUIRE(a.call("scene.open", R"({"path":"levels/yard.scene.json"})").ok);
+    REQUIRE(b.call("scene.open", R"({"path":"levels/yard.scene.json"})").ok);
+
+    now_a += 1000;
+    REQUIRE(a.call("entity.create",
+                   R"({"id":"crate","components":{"Transform2D":{"position":[42,17]}}})")
+                .ok);
+    REQUIRE(a.call("scene.save").ok);
+
+    const std::size_t undo_before_sync = b.session->undo_labels().size();
+    const auto entries_before_sync =
+        b.recorder->store().read_log(b.recorder->writer()).value().size();
+    const auto synced_b = b.call("history.sync");
+    REQUIRE_MESSAGE(synced_b.ok, synced_b.message);
+    CHECK(synced_b.value.find("pushed_lines")->as_int() == 0);
+    CHECK(synced_b.value.find("pushed_objects")->as_int() == 0);
+    CHECK(synced_b.value.find("pulled_lines")->as_int() >= 1);
+    CHECK(synced_b.value.find("pulled_objects")->as_int() >= 1);
+    CHECK(synced_b.value.find("applied_entries")->as_int() >= 1);
+    CHECK(synced_b.value.find("open_conflicts")->as_int() == 0);
+    CHECK(synced_b.value.find("remote")->as_string() == server->url());
+
+    CHECK(b.session->undo_labels().size() == undo_before_sync);
+    CHECK(b.recorder->store().read_log(b.recorder->writer()).value().size() == entries_before_sync);
+
+    const auto got = b.call("entity.get", R"({"id":"crate"})");
+    REQUIRE_MESSAGE(got.ok, got.message);
+    const json::Value* comps = got.value.find("components");
+    REQUIRE(comps != nullptr);
+    const json::Value* tf = comps->find("Transform2D");
+    REQUIRE(tf != nullptr);
+    const json::Value* pos = tf->find("position");
+    REQUIRE(pos != nullptr);
+    CHECK(*pos == json::Array{42, 17});
+
+    auto status_after = b.call("history.status");
+    REQUIRE_MESSAGE(status_after.ok, status_after.message);
+    CHECK(status_after.value.find("remote")->as_string() == server->url());
+    CHECK(status_after.value.find("remote_error")->is_null());
+    CHECK(status_after.value.find("last_sync")->is_string());
+    CHECK_FALSE(status_after.value.find("last_sync")->as_string().empty());
+
+    server->stop();
+}
+
+TEST_CASE("history.sync error handling, status remote_error clearing, and network capability") {
+    const TempDir root("history_cmd_sync_errors");
+
+    {
+        const std::string off_proj = root.path + "/off";
+        REQUIRE(platform::create_directories(off_proj).ok());
+        slash::world::ComponentRegistry components;
+        slash::world::register_builtin_components(components);
+        slash::command::Registry commands;
+        slash::command::register_builtin_commands(commands);
+        slash::command::SessionOptions opts;
+        opts.project_root = off_proj;
+        opts.capture_logs = false;
+        slash::command::Session session(components, commands, opts);
+        auto reply = session.call("history.sync", json::Object{});
+        CHECK_FALSE(reply.ok);
+        CHECK(reply.code == slash::command::code::kInvalidArgument);
+    }
+
+    {
+        const std::string local_proj = root.path + "/local";
+        REQUIRE(platform::create_directories(local_proj).ok());
+        history::Settings local_settings;
+        local_settings.mode = history::Settings::Mode::Local;
+        std::int64_t now = 1'700'000'400'000;
+        SessionHarness local(local_proj, local_settings, {"m-l", "s-l"}, [&] { return now; });
+        auto status = local.call("history.status");
+        REQUIRE(status.ok);
+        CHECK(status.value.find("remote")->is_null());
+        CHECK(status.value.find("remote_error")->is_null());
+        CHECK(status.value.find("last_sync")->is_null());
+
+        auto reply = local.call("history.sync");
+        CHECK_FALSE(reply.ok);
+        CHECK(reply.code == slash::command::code::kInvalidArgument);
+    }
+
+    {
+        const std::string unset_proj = root.path + "/unset";
+        write_shared_project(unset_proj);
+        std::int64_t now = 1'700'000'400'000;
+        SessionHarness unset(unset_proj, make_shared_remote_settings(""), {"m-u", "s-u"},
+                             [&] { return now; });
+        auto reply = unset.call("history.sync");
+        CHECK_FALSE(reply.ok);
+        CHECK(reply.code == slash::command::code::kInvalidArgument);
+    }
+
+    {
+        const std::string no_net_proj = root.path + "/no_net";
+        write_shared_project(no_net_proj, "http://127.0.0.1:1");
+        std::int64_t now = 1'700'000'400'000;
+        history::RemoteOptions opts;
+        opts.token_override = "tok";
+        SessionHarness restricted(
+            no_net_proj, make_shared_remote_settings("http://127.0.0.1:1"), {"m-n", "s-n"},
+            [&] { return now; }, opts,
+            {slash::command::Capability::Read, slash::command::Capability::Filesystem});
+        auto reply = restricted.call("history.sync");
+        CHECK_FALSE(reply.ok);
+        CHECK(reply.code == slash::command::code::kPermissionDenied);
+    }
+
+    {
+        const std::string rec_proj = root.path + "/recovery";
+        write_shared_project(rec_proj, "http://mock.local");
+        auto server_store = open_store(root.path + "/recovery_server");
+        std::atomic<bool> online{false};
+        history::RemoteOptions opts;
+        opts.token_override = "tok";
+        opts.timeout_seconds = 2;
+        opts.transport = [&](const history::HttpCall& call) -> slash::Result<history::HttpReply> {
+            if (!online.load()) {
+                return slash::make_error(slash::ErrorCode::PlatformFailure, "server down");
+            }
+            const std::string prefix = "http://mock.local/v1/history/";
+            const std::string op = call.url.substr(prefix.size());
+            auto req = json::parse(call.body);
+            REQUIRE(req.ok());
+            auto reply = history::answer_history_request(server_store, op, req.value());
+            if (!reply) {
+                return history::HttpReply{
+                    400, json::write(json::Value(json::Object{{"error", reply.error().message}}),
+                                     json::Style::Compact)};
+            }
+            return history::HttpReply{200, json::write(reply.value(), json::Style::Compact)};
+        };
+
+        std::int64_t now = 1'700'000'400'000;
+        SessionHarness h(
+            rec_proj, make_shared_remote_settings("http://mock.local"), {"m-r", "s-r"},
+            [&] { return now; }, opts);
+        write_and_record(*h.recorder, rec_proj, "offline.txt", "offline\n");
+        h.recorder->close_change();
+
+        auto failed_status = h.call("history.status");
+        REQUIRE(failed_status.ok);
+        CHECK(failed_status.value.find("remote")->as_string() == "http://mock.local");
+        CHECK(failed_status.value.find("remote_error")->is_string());
+        CHECK(failed_status.value.find("last_sync")->is_null());
+
+        auto failed_sync = h.call("history.sync");
+        CHECK_FALSE(failed_sync.ok);
+
+        online.store(true);
+        auto recovered = h.call("history.sync");
+        REQUIRE_MESSAGE(recovered.ok, recovered.message);
+        CHECK(recovered.value.find("pushed_lines")->as_int() == 1);
+        CHECK(recovered.value.find("pushed_objects")->as_int() == 1);
+
+        auto clean_status = h.call("history.status");
+        REQUIRE(clean_status.ok);
+        CHECK(clean_status.value.find("remote_error")->is_null());
+        CHECK(clean_status.value.find("last_sync")->is_string());
+    }
+}
+
+TEST_CASE("Session startup pulls from remote before applying shared edits") {
+    const TempDir root("history_cmd_startup_pull");
+    const std::string remote_dir =
+        std::filesystem::absolute(root.path + "/remote").generic_string();
+    const std::string proj_a = root.path + "/proj_a";
+    const std::string proj_b = root.path + "/proj_b";
+    write_shared_project(proj_a, remote_dir);
+    write_shared_project(proj_b, remote_dir);
+
+    std::int64_t now = 1'700'000'500'000;
+    {
+        SessionHarness a(proj_a, make_shared_remote_settings(remote_dir), {"m-a", "s-a"},
+                         [&] { return now; });
+        write_and_record(*a.recorder, proj_a, "from_a.txt", "startup pull\n");
+        a.recorder->close_change();
+    }
+
+    SessionHarness b(proj_b, make_shared_remote_settings(remote_dir), {"m-b", "s-b"},
+                     [&] { return now; });
+    auto pulled = platform::read_file(proj_b + "/from_a.txt");
+    REQUIRE(pulled.ok());
+    CHECK(pulled.value() == "startup pull\n");
 }

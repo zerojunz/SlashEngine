@@ -921,7 +921,8 @@ Result<ApplyReport> Recorder::apply_shared(bool blocking_lock) {
     return applied;
 }
 
-Result<ApplyReport> Recorder::maybe_apply_shared(bool blocking_lock, bool force) {
+Result<ApplyReport> Recorder::maybe_apply_shared(bool blocking_lock, bool force,
+                                                 bool allow_network) {
     if (paused_ || options_.settings.mode != Settings::Mode::Shared) {
         return ApplyReport{};
     }
@@ -931,7 +932,7 @@ Result<ApplyReport> Recorder::maybe_apply_shared(bool blocking_lock, bool force)
         return ApplyReport{};
     }
     if (has_remote()) {
-        pull_remote_background();
+        pull_remote_background(allow_network);
     }
     auto change_log = read_change_log(store_);
     if (!change_log) {
@@ -943,6 +944,27 @@ Result<ApplyReport> Recorder::maybe_apply_shared(bool blocking_lock, bool force)
         return ApplyReport{};
     }
     return apply_shared(blocking_lock);
+}
+
+namespace {
+
+bool is_http_remote(std::string_view server) noexcept {
+    return server.starts_with("http://") || server.starts_with("https://");
+}
+
+std::int64_t remote_failure_cooldown_ms(int streak) noexcept {
+    if (streak <= 0) {
+        return 0;
+    }
+    if (streak == 1) {
+        return 15'000;
+    }
+    if (streak == 2) {
+        return 30'000;
+    }
+    return 60'000;
+}
+
 }
 
 bool Recorder::has_remote() const noexcept {
@@ -957,6 +979,22 @@ RemoteStatus Recorder::remote_status() const {
     };
 }
 
+bool Recorder::remote_in_cooldown() const noexcept {
+    if (remote_failure_streak_ <= 0) {
+        return false;
+    }
+    const std::int64_t time = now();
+    const std::int64_t cooldown_ms = remote_failure_cooldown_ms(remote_failure_streak_);
+    return time >= last_remote_failure_ms_ && time - last_remote_failure_ms_ < cooldown_ms;
+}
+
+void Recorder::note_remote_failure() noexcept {
+    if (remote_failure_streak_ < 3) {
+        ++remote_failure_streak_;
+    }
+    last_remote_failure_ms_ = now();
+}
+
 Result<SyncReport> Recorder::sync_remote(bool push, bool pull, bool allow_network,
                                          int timeout_seconds) {
     if (!has_remote()) {
@@ -969,7 +1007,10 @@ Result<SyncReport> Recorder::sync_remote(bool push, bool pull, bool allow_networ
     opts.timeout_seconds = timeout_seconds > 0 ? timeout_seconds : 30;
     auto remote = open_remote(options_.settings, opts);
     if (!remote) {
-        last_remote_error_ = remote.error().message;
+        if (allow_network || !is_http_remote(options_.settings.server)) {
+            last_remote_error_ = remote.error().message;
+            note_remote_failure();
+        }
         return remote.error();
     }
     if (remote.value() == nullptr) {
@@ -983,8 +1024,11 @@ Result<SyncReport> Recorder::sync_remote(bool push, bool pull, bool allow_networ
     auto report = sync_with_remote(store_, *remote.value(), sync_opts);
     if (!report) {
         last_remote_error_ = report.error().message;
+        note_remote_failure();
         return report.error();
     }
+    remote_failure_streak_ = 0;
+    last_remote_failure_ms_ = 0;
     last_remote_error_.clear();
     last_sync_time_ = slash::format_utc_time(now());
     if (report.value().pulled_lines > 0) {
@@ -994,29 +1038,42 @@ Result<SyncReport> Recorder::sync_remote(bool push, bool pull, bool allow_networ
 }
 
 void Recorder::push_remote_background() noexcept {
-    if (!has_remote() || paused_ || !options_.remote_options.allow_network) {
+    if (!has_remote() || paused_) {
+        return;
+    }
+    if (is_http_remote(options_.settings.server) && !options_.remote_options.allow_network) {
+        return;
+    }
+    if (remote_in_cooldown()) {
         return;
     }
     const int bg_timeout = options_.remote_options.timeout_seconds > 0
-                               ? std::min(options_.remote_options.timeout_seconds, 10)
-                               : 5;
+                               ? std::min(options_.remote_options.timeout_seconds, 3)
+                               : 3;
     const std::string previous_error = last_remote_error_;
-    auto res = sync_remote(true, false, true, bg_timeout);
+    auto res = sync_remote(true, false, options_.remote_options.allow_network, bg_timeout);
     if (!res && res.error().message != previous_error) {
         log::warn("the project history could not push to the remote server",
                   {{"remote", options_.settings.server}, {"detail", res.error().message}});
     }
 }
 
-void Recorder::pull_remote_background() noexcept {
+void Recorder::pull_remote_background(bool allow_network) noexcept {
     if (!has_remote() || paused_) {
         return;
     }
+    const bool net_allowed = allow_network && options_.remote_options.allow_network;
+    if (is_http_remote(options_.settings.server) && !net_allowed) {
+        return;
+    }
+    if (remote_in_cooldown()) {
+        return;
+    }
     const int bg_timeout = options_.remote_options.timeout_seconds > 0
-                               ? std::min(options_.remote_options.timeout_seconds, 10)
-                               : 5;
+                               ? std::min(options_.remote_options.timeout_seconds, 3)
+                               : 3;
     const std::string previous_error = last_remote_error_;
-    auto res = sync_remote(false, true, options_.remote_options.allow_network, bg_timeout);
+    auto res = sync_remote(false, true, net_allowed, bg_timeout);
     if (!res && res.error().message != previous_error) {
         log::warn("the project history could not pull from the remote server",
                   {{"remote", options_.settings.server}, {"detail", res.error().message}});

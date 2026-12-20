@@ -670,6 +670,13 @@ Reply history_status(Session& session, const json::Value& /*params*/) {
     const history::SharedStatus shared = recorder->shared_status(*change_log.value());
     out["teammates_waiting"] = shared.teammates_waiting;
     out["open_conflicts"] = shared.open_conflicts;
+    const history::RemoteStatus remote_status = recorder->remote_status();
+    out["remote"] =
+        remote_status.remote.empty() ? json::Value(nullptr) : json::Value(remote_status.remote);
+    out["remote_error"] =
+        remote_status.error.empty() ? json::Value(nullptr) : json::Value(remote_status.error);
+    out["last_sync"] = remote_status.last_sync.empty() ? json::Value(nullptr)
+                                                       : json::Value(remote_status.last_sync);
     json::Value open;
     if (const std::optional<std::int64_t> number = recorder->open_change(); number.has_value()) {
         const std::int64_t wanted = *number;
@@ -2124,6 +2131,48 @@ Reply history_resolve(Session& session, const json::Value& params) {
     return Reply::success(json::Value(std::move(result)));
 }
 
+Reply history_sync(Session& session, const json::Value& /*params*/) {
+    Reply failure;
+    history::Recorder* recorder = require_recorder(session, failure);
+    if (recorder == nullptr) {
+        return failure;
+    }
+    const history::Settings& settings = recorder->options().settings;
+    if (settings.mode != history::Settings::Mode::Shared) {
+        return Reply::failure(
+            code::kInvalidArgument,
+            R"(history.mode must be "shared" to sync with a remote history server)");
+    }
+    if (settings.server.empty()) {
+        return Reply::failure(code::kInvalidArgument, "history.server is not set in project.json");
+    }
+    const int timeout = recorder->options().remote_options.timeout_seconds > 0
+                            ? recorder->options().remote_options.timeout_seconds
+                            : 30;
+    auto synced = recorder->sync_remote(true, true, true, timeout);
+    if (!synced) {
+        return Reply::failure(synced.error());
+    }
+    auto applied = session.apply_shared_history(true);
+    if (!applied) {
+        return Reply::failure(applied.error());
+    }
+    auto state =
+        history::load_shared_state(history::shared_state_path(recorder->options().project_root));
+    if (!state) {
+        return Reply::failure(state.error());
+    }
+    json::Object out;
+    out["pushed_lines"] = synced.value().pushed_lines;
+    out["pushed_objects"] = synced.value().pushed_objects;
+    out["pulled_lines"] = synced.value().pulled_lines;
+    out["pulled_objects"] = synced.value().pulled_objects;
+    out["applied_entries"] = applied.value();
+    out["open_conflicts"] = static_cast<std::int64_t>(state.value().conflicts.size());
+    out["remote"] = synced.value().remote;
+    return Reply::success(json::Value(std::move(out)));
+}
+
 }
 
 void register_history_commands(Registry& registry) {
@@ -2414,6 +2463,17 @@ void register_history_commands(Registry& registry) {
                 return schema;
             }(),
         .handler = history_resolve,
+    });
+
+    registry.add({
+        .name = "history.sync",
+        .description = "Pushes local shared-history entries and pulls teammates' entries from the "
+                       "configured history.server, then applies pulled entries to disk and the "
+                       "open scene.",
+        .capabilities = {Capability::Read, Capability::Filesystem, Capability::Network},
+        .effect = Effect::Read,
+        .params = no_params_schema(),
+        .handler = history_sync,
     });
 }
 
