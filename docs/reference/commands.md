@@ -5814,8 +5814,8 @@ Needs: `read`. In Polish:
 ```
 
 A message takes the translation of the locale that matches best and has it (`fr` answers
-`fr_CA`), then the fallback's, else comes back as written: Polish has no "Options". `tr` is
-pseudolocalized when the project's settings say so; plural lookups never are.
+`fr_CA`), then the fallback's, else comes back as written: Polish has no "Options". Both `tr` and
+plural (`tr_n`) lookups are pseudolocalized when the project's settings say so.
 
 ### l10n.set_locale
 
