@@ -53,4 +53,6 @@ void register_npc_draft(command::Registry& registry);
 
 void register_paint_draft(command::Registry& registry);
 
+void register_prop_draft(command::Registry& registry);
+
 }

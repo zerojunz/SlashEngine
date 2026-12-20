@@ -1,3 +1,4 @@
+#include "slash/ai/commands.hpp"
 #include "slash/canvas/sprite_sheet.hpp"
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -7,6 +8,7 @@
 #include "slash/library/commands.hpp"
 #include "slash/library/library.hpp"
 #include "slash/platform/file.hpp"
+#include "slash/procedural/paint.hpp"
 #include "slash/render/image.hpp"
 #include "slash/scene3d/model.hpp"
 #include "slash/world/component_registry.hpp"
@@ -17,9 +19,12 @@
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
+#include <httplib.h>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -759,4 +764,233 @@ TEST_CASE("ai.images dry run skips asset library writes and rejects unknown ai f
     auto all = lib.all();
     REQUIRE(all.ok());
     CHECK(all.value().empty());
+}
+
+namespace {
+
+json::Value chat_reply(std::string text, std::int64_t input_tokens = 12,
+                       std::int64_t output_tokens = 8) {
+    json::Value message;
+    message["role"] = "assistant";
+    message["content"] = std::move(text);
+    json::Value choice;
+    choice["index"] = 0;
+    choice["message"] = std::move(message);
+    choice["finish_reason"] = "stop";
+    json::Value usage;
+    usage["prompt_tokens"] = input_tokens;
+    usage["completion_tokens"] = output_tokens;
+    json::Value reply;
+    reply["model"] = "scripted-model";
+    reply["choices"] = json::Array{std::move(choice)};
+    reply["usage"] = std::move(usage);
+    return reply;
+}
+
+class ScriptedModelServer {
+public:
+    explicit ScriptedModelServer(std::vector<json::Value> replies) : replies_(std::move(replies)) {
+        server_.Post("/v1/chat/completions", [this](const httplib::Request& request,
+                                                    httplib::Response& response) {
+            json::Value reply;
+            {
+                const std::scoped_lock lock(mutex_);
+                auto parsed = json::parse(request.body);
+                if (parsed) {
+                    bodies_.push_back(std::move(parsed).value());
+                }
+                const std::size_t index =
+                    bodies_.empty() ? 0 : std::min(bodies_.size(), replies_.size()) - 1;
+                reply = replies_[index];
+            }
+            response.set_content(json::write(reply, json::Style::Compact), "application/json");
+        });
+        port_ = server_.bind_to_any_port("127.0.0.1");
+        thread_ = std::thread([this] { server_.listen_after_bind(); });
+        server_.wait_until_ready();
+    }
+
+    ~ScriptedModelServer() {
+        server_.stop();
+        thread_.join();
+    }
+
+    ScriptedModelServer(const ScriptedModelServer&) = delete;
+    ScriptedModelServer& operator=(const ScriptedModelServer&) = delete;
+    ScriptedModelServer(ScriptedModelServer&&) = delete;
+    ScriptedModelServer& operator=(ScriptedModelServer&&) = delete;
+
+    [[nodiscard]] std::string url() const {
+        return "http://127.0.0.1:" + std::to_string(port_) + "/v1";
+    }
+
+    [[nodiscard]] std::vector<json::Value> bodies() {
+        const std::scoped_lock lock(mutex_);
+        return bodies_;
+    }
+
+private:
+    httplib::Server server_;
+    std::vector<json::Value> replies_;
+    std::mutex mutex_;
+    std::vector<json::Value> bodies_;
+    int port_ = 0;
+    std::thread thread_;
+};
+
+struct AiHarness {
+    GeneratorsGuard guard;
+    TempWorkspace workspace;
+    slash::world::ComponentRegistry components;
+    command::Registry registry;
+    command::Session session;
+
+    AiHarness(std::string_view name, const std::string& server_url)
+        : workspace(name), components([] {
+              slash::world::ComponentRegistry reg;
+              slash::world::register_builtin_components(reg);
+              return reg;
+          }()),
+          registry([&] {
+              command::clear_generators();
+              command::Registry reg;
+              command::register_builtin_commands(reg);
+              slash::ai::register_commands(reg);
+              library::register_commands(reg);
+              return reg;
+          }()),
+          session(components, registry,
+                  command::SessionOptions{
+                      .project_root = workspace.project.string(),
+                      .write_files = true,
+                      .library_dir = workspace.lib_dir.string(),
+                  }) {
+        REQUIRE(slash::platform::write_file((workspace.project / "providers.json").string(),
+                                            R"({"providers": {"local": {"type": "openai",
+            "model": "scripted-model", "url": ")" +
+                                                server_url + R"("}}})")
+                    .ok());
+    }
+};
+
+constexpr const char* kBadDraft = R"({
+    "parts": [{"name": "body", "shape": "box", "sizee": [0.8, 0.6, 0.8], "position": [0, 0.3, 0]}]
+})";
+
+constexpr const char* kGoodDraft = R"({
+    "parts": [{"name": "body", "shape": "box", "size": [0.8, 0.6, 0.8], "position": [0, 0.3, 0]}],
+    "parameters": {},
+    "materials": {},
+    "points": []
+})";
+
+}
+
+TEST_CASE("prop.draft sends validation pointers back and retries until valid") {
+    ScriptedModelServer server({chat_reply(kBadDraft, 10, 5), chat_reply(kGoodDraft, 20, 7)});
+    AiHarness h("prop_draft_retry", server.url());
+    REQUIRE(slash::platform::create_directories(h.workspace.project.string() + "/storyboard").ok());
+    REQUIRE(
+        slash::platform::write_file(
+            (h.workspace.project / "storyboard/world.json").string(),
+            R"({"format": 1, "entries": {"place/yard": {"name": "Yard", "summary": "Timber and iron."}}})")
+            .ok());
+
+    const command::Reply reply = h.session.call("prop.draft", parse_json(R"({
+        "brief": "a sturdy wooden stool",
+        "story": ["place/yard"]
+    })"));
+    REQUIRE_MESSAGE(reply.ok, reply.message);
+    CHECK(reply.value.find("attempts")->as_int() == 2);
+    REQUIRE(reply.value.find("parts") != nullptr);
+    CHECK(reply.value.find("parts")->is_array());
+    CHECK(reply.value.find("parts")->as_array().size() == 1);
+    REQUIRE(reply.value.find("parameters") != nullptr);
+    REQUIRE(reply.value.find("materials") != nullptr);
+    REQUIRE(reply.value.find("points") != nullptr);
+    const json::Value* usage = reply.value.find("usage");
+    REQUIRE(usage != nullptr);
+    CHECK(usage->find("input_tokens")->as_int() == 30);
+    CHECK(usage->find("output_tokens")->as_int() == 12);
+
+    const std::vector<json::Value> bodies = server.bodies();
+    REQUIRE(bodies.size() == 2);
+    const std::string first_prompt =
+        bodies[0].find("messages")->as_array()[1].find("content")->as_string();
+    CHECK(first_prompt.find("a sturdy wooden stool") != std::string::npos);
+    CHECK(first_prompt.find("Timber and iron.") != std::string::npos);
+    const json::Array& second_messages = bodies[1].find("messages")->as_array();
+    REQUIRE(second_messages.size() >= 4);
+    const std::string feedback = second_messages[3].find("content")->as_string();
+    CHECK(feedback.find("/parts/0/sizee") != std::string::npos);
+}
+
+TEST_CASE("prop.generate with ai.recipe writes drafted recipe, glb, prefab, and 2d outputs") {
+    ScriptedModelServer server({chat_reply(kGoodDraft)});
+    AiHarness h("prop_ai_recipe", server.url());
+
+    const command::Reply reply = h.session.call("prop.generate", parse_json(R"({
+        "name": "Block",
+        "brief": "a solid timber block",
+        "ai": {"recipe": true}
+    })"));
+    REQUIRE_MESSAGE(reply.ok, reply.message);
+    CHECK(fs::exists(h.workspace.project / "props/block.model.json"));
+    CHECK(fs::exists(h.workspace.project / "props/block.glb"));
+    CHECK(fs::exists(h.workspace.project / "props/block.prefab.json"));
+    CHECK(fs::exists(h.workspace.project / "props/block_2d.prefab.json"));
+    const json::Value* recipe_path = reply.value.find("recipe");
+    REQUIRE(recipe_path != nullptr);
+    CHECK(recipe_path->as_string() == "props/block.model.json");
+}
+
+TEST_CASE("prop.generate with four failing drafts fails and writes nothing") {
+    ScriptedModelServer server({chat_reply(kBadDraft), chat_reply(kBadDraft), chat_reply(kBadDraft),
+                                chat_reply(kBadDraft)});
+    AiHarness h("prop_ai_recipe_fail", server.url());
+
+    const command::Reply reply = h.session.call("prop.generate", parse_json(R"({
+        "name": "Broken",
+        "brief": "a broken crate",
+        "ai": {"recipe": {"attempts": 4}}
+    })"));
+    CHECK_FALSE(reply.ok);
+    CHECK(server.bodies().size() == 4);
+    CHECK_FALSE(fs::exists(h.workspace.project / "props/broken.model.json"));
+    CHECK_FALSE(fs::exists(h.workspace.project / "props/broken.glb"));
+    CHECK_FALSE(fs::exists(h.workspace.project / "props/broken.prefab.json"));
+}
+
+TEST_CASE("prop.generate with ai.paint writes a valid paint stack and painted glb") {
+    const std::string valid_paint = R"({
+        "size": 32,
+        "maps": {"rays": 2},
+        "layers": [
+            {"name": "wood", "fill": {"albedo": [0.45, 0.28, 0.12], "roughness": 0.8}}
+        ]
+    })";
+    ScriptedModelServer server({chat_reply(valid_paint)});
+    AiHarness h("prop_ai_paint", server.url());
+
+    const command::Reply reply = h.session.call("prop.generate", parse_json(R"({
+        "name": "PaintedCrate",
+        "kind": "crate",
+        "brief": "a weathered oak crate",
+        "ai": {"paint": true}
+    })"));
+    REQUIRE_MESSAGE(reply.ok, reply.message);
+    CHECK(reply.value.find("painted")->as_bool());
+
+    const fs::path paint_file = h.workspace.project / "props/paintedcrate.paint.json";
+    REQUIRE(fs::exists(paint_file));
+    const json::Value stack = parse_json(slash::platform::read_file(paint_file.string()).value());
+    CHECK(slash::procedural::validate_paint(stack).empty());
+
+    const fs::path glb_file = h.workspace.project / "props/paintedcrate.glb";
+    REQUIRE(fs::exists(glb_file));
+    const std::string glb_bytes = slash::platform::read_file(glb_file.string()).value();
+    CHECK(!glb_bytes.empty());
+    auto loaded = scene3d::load_model(glb_bytes, "props/paintedcrate.glb", {});
+    REQUIRE_MESSAGE(loaded.ok(), (loaded.ok() ? "" : loaded.error().message));
+    CHECK(!loaded.value().images.empty());
 }

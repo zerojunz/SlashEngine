@@ -1110,16 +1110,78 @@ Result<std::string> prop_prefab(const Session& session, const std::string& mesh,
     return prefab_text(session, scratch, made.value(), file);
 }
 
+struct AiRecipeAsk {
+    std::string role{}; // NOLINT(readability-redundant-member-init)
+    std::optional<std::int64_t> attempts;
+};
+
+struct AiPaintAsk {
+    std::string role{}; // NOLINT(readability-redundant-member-init)
+};
+
+std::optional<AiRecipeAsk> parse_ai_recipe(const json::Value& params) {
+    const json::Value* ai = params.find("ai");
+    if (ai == nullptr) {
+        return std::nullopt;
+    }
+    const json::Value* recipe = ai->find("recipe");
+    if (recipe == nullptr) {
+        return std::nullopt;
+    }
+    if (recipe->is_bool()) {
+        return recipe->as_bool() ? std::optional<AiRecipeAsk>{AiRecipeAsk{}} : std::nullopt;
+    }
+    AiRecipeAsk ask;
+    if (const json::Value* role = recipe->find("role"); role != nullptr && role->is_string()) {
+        ask.role = role->as_string();
+    }
+    if (const json::Value* attempts = recipe->find("attempts");
+        attempts != nullptr && attempts->is_int()) {
+        ask.attempts = attempts->as_int();
+    }
+    return ask;
+}
+
+std::optional<AiPaintAsk> parse_ai_paint(const json::Value& params) {
+    const json::Value* ai = params.find("ai");
+    if (ai == nullptr) {
+        return std::nullopt;
+    }
+    const json::Value* paint = ai->find("paint");
+    if (paint == nullptr) {
+        return std::nullopt;
+    }
+    if (paint->is_bool()) {
+        return paint->as_bool() ? std::optional<AiPaintAsk>{AiPaintAsk{}} : std::nullopt;
+    }
+    AiPaintAsk ask;
+    if (const json::Value* role = paint->find("role"); role != nullptr && role->is_string()) {
+        ask.role = role->as_string();
+    }
+    return ask;
+}
+
 Reply prop_generate(Session& session, const json::Value& params) {
     const json::Value* kind_param = params.find("kind");
     const json::Value* parts_param = params.find("parts");
     const json::Value* recipe_param = params.find("recipe");
+    const std::optional<AiRecipeAsk> ai_recipe = parse_ai_recipe(params);
+    const std::optional<AiPaintAsk> ai_paint = parse_ai_paint(params);
     const std::string brief =
         params.find("brief") != nullptr ? params.find("brief")->as_string() : std::string();
 
     const int given = (kind_param != nullptr ? 1 : 0) + (parts_param != nullptr ? 1 : 0) +
                       (recipe_param != nullptr ? 1 : 0);
-    if (given == 0) {
+    if (ai_recipe) {
+        if (given > 0) {
+            return param_error(code::kInvalidParams, "/ai/recipe",
+                               "ai.recipe drafts parts from a brief; don't give kind, parts or "
+                               "recipe with it");
+        }
+        if (brief.empty()) {
+            return param_error(code::kInvalidParams, "/ai/recipe", "ai.recipe needs a brief");
+        }
+    } else if (given == 0) {
         if (params.find("brief") != nullptr) {
             return param_error(code::kInvalidParams, "/brief",
                                "a brief alone needs a kind, parts, or ai.recipe or ai.model");
@@ -1143,13 +1205,14 @@ Reply prop_generate(Session& session, const json::Value& params) {
     plan.source = Source::Recipe;
     if (kind_param != nullptr) {
         plan.source = Source::Kind;
-    } else if (parts_param != nullptr) {
+    } else if (parts_param != nullptr || ai_recipe) {
         plan.source = Source::Parts;
     }
     for (const std::string_view field : {"parameters", "materials", "points"}) {
-        if (plan.source != Source::Parts && params.find(field) != nullptr) {
+        if ((plan.source != Source::Parts || ai_recipe) && params.find(field) != nullptr) {
             return param_error(code::kInvalidParams, "/" + std::string(field),
-                               std::string(field) + " go with parts");
+                               ai_recipe ? std::string(field) + " go with parts, not ai.recipe"
+                                         : std::string(field) + " go with parts");
         }
     }
     if (plan.source == Source::Recipe) {
@@ -1202,6 +1265,10 @@ Reply prop_generate(Session& session, const json::Value& params) {
     std::optional<json::Value> saved;
     std::string saved_text;
     if (plan.source == Source::Recipe) {
+        if (recipe_param == nullptr) {
+            return param_error(code::kInvalidParams, "/recipe",
+                               "give one of kind, parts or recipe");
+        }
         const std::string& path = recipe_param->as_string();
         if (!path.ends_with(kRecipeSuffix) || path.size() == kRecipeSuffix.size()) {
             return param_error(code::kInvalidParams, "/recipe",
@@ -1276,6 +1343,26 @@ Reply prop_generate(Session& session, const json::Value& params) {
     std::optional<Made> made;
     if (plan.source == Source::Kind) {
         made = make_from_kind(session, plan, params, failed);
+    } else if (ai_recipe) {
+        json::Value draft_params;
+        draft_params["brief"] = brief;
+        if (!ai_recipe->role.empty()) {
+            draft_params["role"] = ai_recipe->role;
+        }
+        if (ai_recipe->attempts) {
+            draft_params["attempts"] = *ai_recipe->attempts;
+        }
+        Reply drafted = session.call("prop.draft", draft_params);
+        if (!drafted.ok) {
+            return drafted;
+        }
+        json::Value drafted_parts;
+        for (const std::string_view field : {"parts", "parameters", "materials", "points"}) {
+            if (const json::Value* value = drafted.value.find(field); value != nullptr) {
+                drafted_parts[std::string(field)] = *value;
+            }
+        }
+        made = make_from_parts(plan, drafted_parts, failed);
     } else if (plan.source == Source::Parts) {
         made = make_from_parts(plan, params, failed);
     } else {
@@ -1420,9 +1507,49 @@ Reply prop_generate(Session& session, const json::Value& params) {
     const std::string paint_path = stem_path + std::string(kPaintSuffix);
     const std::string glb_path = stem_path + std::string(kGlbSuffix);
 
+    std::size_t pre_staged = 0;
+    bool ai_paint_staged = false;
     std::optional<json::Value> stack;
     std::string paint_text;
-    if (plan.source == Source::Recipe) {
+    if (ai_paint) {
+        for (const auto& [path, bytes] : output) {
+            if (plan.source == Source::Recipe && path == plan.recipe_path) {
+                continue;
+            }
+            if (auto staged = stage_with_undo(session, path, bytes); !staged) {
+                return Reply::failure(staged.error());
+            }
+        }
+        pre_staged = output.size();
+        json::Value paint_params;
+        paint_params["brief"] = !plan.brief.empty() ? plan.brief : plan.stem;
+        paint_params["path"] = paint_path;
+        paint_params["model"] = plan.recipe_path;
+        if (!ai_paint->role.empty()) {
+            paint_params["role"] = ai_paint->role;
+        }
+        Reply drafted_paint = session.call("paint.draft", paint_params);
+        if (!drafted_paint.ok) {
+            return drafted_paint;
+        }
+        auto text = session.read_project_file(paint_path);
+        if (!text) {
+            return param_error(text.error(), "/ai/paint");
+        }
+        if (!text.value()) {
+            return param_error(code::kInvalidParams, "/ai/paint",
+                               "paint.draft wrote no file " + quoted(paint_path));
+        }
+        paint_text = *text.value();
+        auto doc = json::parse(paint_text);
+        if (!doc) {
+            return param_error(
+                make_error(ErrorCode::InvalidArgument, paint_path + ": " + doc.error().message),
+                "/ai/paint");
+        }
+        stack = std::move(doc).value();
+        ai_paint_staged = true;
+    } else if (plan.source == Source::Recipe) {
         auto text = session.read_project_file(paint_path);
         if (!text) {
             return param_error(text.error(), "/recipe");
@@ -1452,7 +1579,7 @@ Reply prop_generate(Session& session, const json::Value& params) {
             paint_text = json::write(*stack);
         }
     }
-    if (stack && exports.glb) {
+    if (stack && (exports.glb || ai_paint_staged)) {
         output.emplace_back(paint_path, paint_text);
     }
 
@@ -1575,8 +1702,12 @@ Reply prop_generate(Session& session, const json::Value& params) {
     for (const auto& [path, bytes] : output) {
         written.push_back(file_entry(path, bytes));
     }
-    for (auto& [path, bytes] : output) {
+    for (std::size_t i = pre_staged; i < output.size(); ++i) {
+        auto& [path, bytes] = output[i];
         if (plan.source == Source::Recipe && path == plan.recipe_path) {
+            continue;
+        }
+        if (ai_paint_staged && path == paint_path) {
             continue;
         }
         if (auto staged = stage_with_undo(session, path, std::move(bytes)); !staged) {

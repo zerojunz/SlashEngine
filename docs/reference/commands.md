@@ -71,7 +71,7 @@ as `entity.get`, reject it as an unknown param.
 | Damage | [`damage.apply`](#damageapply), [`damage.state`](#damagestate), [`damage.check`](#damagecheck) |
 | Animations | [`animation.eval`](#animationeval), [`animation.seek`](#animationseek), [`motion_matching.get`](#motion_matchingget) |
 | Models | [`model.inspect`](#modelinspect), [`model.cleanup`](#modelcleanup), [`model.bake_maps`](#modelbake_maps), [`model.retarget`](#modelretarget), [`model.export`](#modelexport), [`spline_mesh.get`](#spline_meshget), [`skeleton.get`](#skeletonget), [`skeleton.bind`](#skeletonbind), [`solid.get`](#csgget) |
-| Props | [`prop.generate`](#propgenerate), [`prop.sheet`](#propsheet) |
+| Props | [`prop.draft`](#propdraft), [`prop.generate`](#propgenerate), [`prop.sheet`](#propsheet) |
 | Paths | [`path.get`](#pathget) |
 | Grid maps | [`blockmap.set`](#gridmapset), [`blockmap.get`](#gridmapget) |
 | Terrains | [`terrain.generate`](#terraingenerate), [`terrain.import`](#terrainimport), [`terrain.brush`](#terrainbrush), [`terrain.get`](#terrainget) |
@@ -1423,6 +1423,29 @@ stepped yet (it steps the tick after it is placed), is `-32602` at `/id`. Needs:
 
 Making [prop recipes](scene-format.md#prop-kinds): a model and the material files it names.
 
+### prop.draft
+
+Has a model from `providers.json` draft `.model.json` prop recipe fields (`parts`, `parameters`,
+`materials`, `points`) from a `brief`. The model is told the brief, the recipe schema, two built-in
+prop kinds as examples, an optional starting `kind` (from `props/kinds/` or built-ins), and any
+storyboard entries named in `story`. Each draft is checked with `prop.generate` in a scratch dry
+run; validation errors and their JSON Pointers are sent back to the model up to `attempts` times.
+Returns `{parts, parameters, materials, points, attempts, model, usage}`.
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `brief` | string | | What the prop is like, in words |
+| `role` | string | the `default` role, or the only provider | A role or provider from `providers.json` |
+| `attempts` | integer | `2` | Drafts the model may make (1 to 4) |
+| `kind` | string | | Optional built-in or project prop kind to start from |
+| `story` | array | `[]` | Storyboard entry IDs about it (at most 16), sent whole |
+
+Needs: `read` and `network` (a session without `network` answers only from a replay file).
+
+```json
+{"brief": "a sturdy wooden stool with iron corner brackets", "attempts": 2}
+```
+
 ### prop.generate
 
 Makes a prop's `.model.json` recipe and a `.standard_material.json` file for each of its
@@ -1547,12 +1570,24 @@ ignored}`, in the order given), `files`, each `{path, bytes, hash}`, and when `a
 enabled, `ai` (`{refined, retried, kept_render}`) plus `warnings` if any view fell back to its
 render.
 
-`ai` refines rendered 2D prop views (before pixel-art quantization, PNG encoding, and `prefab_2d`
-collider tracing) through the asset library's image generators: set `ai.images` to `true` or
-`{generator, prompt, min_overlap, review}` (`min_overlap` 0–1, default `0.8`; `review` 0–8 retries,
-default `2`). Without the asset library's commands registered, `ai` fails at `/ai` with
-`"AI refinement needs the asset library's commands"` before anything is staged; a `dry_run` skips
-all asset library calls.
+`ai` supports three optional fields:
+
+- `ai.recipe`: `true` or `{role, attempts}` (`attempts` 1 to 4). With a `brief` and no `kind`,
+  `parts` or `recipe`, calls [`prop.draft`](#propdraft) and feeds the drafted `parts`,
+  `parameters`, `materials` and `points` into the parts pipeline.
+- `ai.paint`: `true` or `{role}`. Stages the generated recipe and materials, calls
+  [`paint.draft`](#paintdraft) with `{brief, path: "<out>/<name>.paint.json", model: <recipe>}`,
+  and treats the prop as painted (baking the painted `.glb` and painting 2D views from it).
+- `ai.images`: `true` or `{generator, prompt, min_overlap, review}` (`min_overlap` 0–1, default
+  `0.8`; `review` 0–8 retries, default `2`). Refines rendered 2D prop views (before pixel-art
+  quantization, PNG encoding, and `prefab_2d` collider tracing) through the asset library's image
+  generators. Without the asset library's commands registered, `ai.images` fails at `/ai` with
+  `"AI refinement needs the asset library's commands"` before anything is staged; a `dry_run` skips
+  all asset library calls.
+
+Calling `ai.recipe` or `ai.paint` also requires the session to grant `network` (checked by the
+inner `prop.draft` / `paint.draft` call). If either inner call fails, `prop.generate` fails and
+writes nothing.
 
 Errors
 point into the params: a `parts` error at the recipe's pointer (`/parts/0/sizee`, with the closest

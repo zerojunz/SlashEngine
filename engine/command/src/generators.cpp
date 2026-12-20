@@ -123,12 +123,38 @@ json::Value ai_schema(bool props) {
          props ? "Refine rendered 2D prop and sheet views with an image generator."
                : "Refine rendered sheet views and sprite frames with an image generator."},
         {"oneOf", json::Array{json::Object{{"type", "boolean"}}, std::move(image_options)}}};
+    json::Object fields;
+    fields.emplace("images", std::move(images));
+    if (props) {
+        json::Value recipe_options = json::Object{
+            {"type", "object"},
+            {"additionalProperties", false},
+            {"properties",
+             json::Object{
+                 {"role", json::Object{{"type", "string"}}},
+                 {"attempts", json::Object{{"type", "integer"}, {"minimum", 1}, {"maximum", 4}}}}}};
+        fields.emplace(
+            "recipe",
+            json::Object{{"description", "Draft prop parts from the brief with prop.draft."},
+                         {"oneOf", json::Array{json::Object{{"type", "boolean"}},
+                                               std::move(recipe_options)}}});
+        json::Value paint_options =
+            json::Object{{"type", "object"},
+                         {"additionalProperties", false},
+                         {"properties", json::Object{{"role", json::Object{{"type", "string"}}}}}};
+        fields.emplace(
+            "paint",
+            json::Object{
+                {"description", "Draft a .paint.json layer stack from the brief with paint.draft."},
+                {"oneOf",
+                 json::Array{json::Object{{"type", "boolean"}}, std::move(paint_options)}}});
+    }
     return json::Object{
         {"type", "object"},
         {"description", props ? "Optional AI refinement for generated prop outputs."
                               : "Optional AI refinement for generated character outputs."},
         {"additionalProperties", false},
-        {"properties", json::Object{{"images", std::move(images)}}}};
+        {"properties", std::move(fields)}};
 }
 
 Result<std::optional<ImageRefineConfig>> parse_ai_images(const json::Value& params) {
