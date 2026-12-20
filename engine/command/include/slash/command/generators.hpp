@@ -71,7 +71,9 @@ struct ImageRefineStats {
     [[nodiscard]] json::Value to_json() const;
 };
 
-[[nodiscard]] json::Value ai_schema(bool props);
+enum class AiSchema : std::uint8_t { ImagesOnly, PropGenerate, CharacterSheet };
+
+[[nodiscard]] json::Value ai_schema(AiSchema kind);
 
 [[nodiscard]] Result<std::optional<ImageRefineConfig>> parse_ai_images(const json::Value& params);
 

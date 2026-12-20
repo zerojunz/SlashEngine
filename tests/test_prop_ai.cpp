@@ -994,3 +994,22 @@ TEST_CASE("prop.generate with ai.paint writes a valid paint stack and painted gl
     REQUIRE_MESSAGE(loaded.ok(), (loaded.ok() ? "" : loaded.error().message));
     CHECK(!loaded.value().images.empty());
 }
+
+TEST_CASE("prop.sheet rejects ai.recipe and ai.paint") {
+    HookHarness h("prop_sheet_rejects_recipe_paint");
+    make_crate_recipe(h.session);
+
+    const command::Reply recipe_reply = h.session.call("prop.sheet", parse_json(R"({
+        "recipe": "props/crate.model.json",
+        "ai": {"recipe": true}
+    })"));
+    CHECK_FALSE(recipe_reply.ok);
+    CHECK(recipe_reply.message.find("/ai/recipe") != std::string::npos);
+
+    const command::Reply paint_reply = h.session.call("prop.sheet", parse_json(R"({
+        "recipe": "props/crate.model.json",
+        "ai": {"paint": true}
+    })"));
+    CHECK_FALSE(paint_reply.ok);
+    CHECK(paint_reply.message.find("/ai/paint") != std::string::npos);
+}

@@ -239,6 +239,7 @@ Reply prop_draft(Session& session, const json::Value& params) {
 
                 json::Value check_params = candidate;
                 check_params["name"] = "draft";
+                check_params["export"] = json::Array{"recipe", "glb"};
                 check_params["dry_run"] = true;
 
                 command::SessionOptions scratch_options = session.options();

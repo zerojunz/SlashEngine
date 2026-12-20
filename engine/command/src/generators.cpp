@@ -108,7 +108,8 @@ json::Value ImageRefineStats::to_json() const {
     return json::Object{{"refined", refined}, {"retried", retried}, {"kept_render", kept_render}};
 }
 
-json::Value ai_schema(bool props) {
+json::Value ai_schema(AiSchema kind) {
+    const bool props = kind != AiSchema::CharacterSheet;
     json::Value image_options = json::Object{
         {"type", "object"},
         {"additionalProperties", false},
@@ -125,7 +126,7 @@ json::Value ai_schema(bool props) {
         {"oneOf", json::Array{json::Object{{"type", "boolean"}}, std::move(image_options)}}};
     json::Object fields;
     fields.emplace("images", std::move(images));
-    if (props) {
+    if (kind == AiSchema::PropGenerate) {
         json::Value recipe_options = json::Object{
             {"type", "object"},
             {"additionalProperties", false},

@@ -1820,7 +1820,7 @@ void register_prop_commands(Registry& registry) {
              {"variants", std::move(variants)},
              {"two_d", prop::two_d_schema()},
              {"export", std::move(exported)},
-             {"ai", ai_schema(true)}},
+             {"ai", ai_schema(AiSchema::PropGenerate)}},
             {}),
         .handler = prop_generate,
     });

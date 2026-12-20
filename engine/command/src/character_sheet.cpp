@@ -951,7 +951,7 @@ void register_character_sheet_command(Registry& registry) {
              {"background", std::move(background)},
              {"export", std::move(outputs)},
              {"sprites", sprites_property()},
-             {"ai", ai_schema(false)}},
+             {"ai", ai_schema(AiSchema::CharacterSheet)}},
             {"recipe"}),
         .handler = character_sheet,
     });

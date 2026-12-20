@@ -1008,7 +1008,7 @@ json::Value prop_sheet_params_schema() {
          {"views", std::move(views)},
          {"size", std::move(size)},
          {"background", std::move(background)},
-         {"ai", ai_schema(true)}},
+         {"ai", ai_schema(AiSchema::ImagesOnly)}},
         {"recipe"});
 }
 
