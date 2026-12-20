@@ -8099,9 +8099,10 @@ Pushes local shared-history entries and pulls teammates' entries from the config
 `history.server` (an HTTP/HTTPS history server or a shared folder outside the project), then
 applies pulled entries to disk and merges/reloads the open scene without losing unsaved edits.
 Bypasses the background failure cooldown and clears `history.status`'s `remote_error` on success.
-Fails with `-32002` when history is off, `history.mode` is not `"shared"`, or `history.server` is
-unset, and fails with an error when the remote cannot be reached. No params. Needs: `read`,
-`filesystem`, `network`.
+Returns `pushed_lines`, `pushed_objects`, `pulled_lines`, `pulled_objects`, `applied_entries`,
+`open_conflicts`, and `remote` (the configured URL or folder path). Fails with `-32002` when
+history is off, `history.mode` is not `"shared"`, or `history.server` is unset, and fails with an
+error when the remote cannot be reached. No params. Needs: `read`, `filesystem`, `network`.
 
 ```json
 {"applied_entries":1,"open_conflicts":0,"pulled_lines":1,"pulled_objects":1,"pushed_lines":0,"pushed_objects":0,"remote":"http://127.0.0.1:49152"}

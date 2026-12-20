@@ -737,9 +737,9 @@ Build the boss room, 2 of 3 steps done; next: Run the tests
 ### history
 
 The project's [history](history.md) from a terminal, in a session of its own that writes through
-the machine's call writer, as [`call`](#call) does. Each prints JSON on stdout. With history off
-(`project.json`'s `history.mode`, or no `project.json`) each prints
-`{"error": {"code": -32002, "message": "project history is off"}}` and exits 1.
+the machine's call writer, as [`call`](#call) does. Each prints JSON on stdout. Except `serve`
+(which needs no project), with history off (`project.json`'s `history.mode`, or no `project.json`)
+each prints `{"error": {"code": -32002, "message": "project history is off"}}` and exits 1.
 
 - `history log` prints [`history.log`](commands.md#historylog)'s reply, newest change first.
   `--client`, `--path`, `--entity` and `--since` filter it, `--limit` sets how many (1 to 200,
@@ -830,8 +830,8 @@ $ slash-cli history restore start
 | `--dir <folder>` | `serve`: the team's history store folder, made if missing (required) |
 | `--host <address>` | `serve`: where to listen (default `127.0.0.1`; `0.0.0.0` or `::` for every network interface) |
 | `--port <n>` | `serve`: port from `0` to `65535` (default `0`, any free port) |
-| `--token-env <var>` | `serve`: environment variable holding the bearer token (default `SLASH_HISTORY_TOKEN`) |
-| `--token <token>` | `serve`: bearer token teammates send (default: `--token-env`, else random) |
+| `--token-env <var>` | `serve`: environment variable holding the bearer token (default `SLASH_HISTORY_TOKEN`); keeps the token out of process listings |
+| `--token <token>` | `serve`: bearer token teammates send (default: `--token-env`, else random; prefer `--token-env` so the token stays out of process listings) |
 
 ### init
 

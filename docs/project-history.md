@@ -75,7 +75,7 @@ Decisions (owner, 16 Dec 2026):
 | `dir` | `.slash/history` local, `history` shared | Where the store is, inside the project |
 | `ignore` | `[".slash/", "build/", ".git/", "node_modules/"]` | Paths never tracked, plus the store itself |
 | `max_mb` | `1024` | Local only: past this, old entries lose their values (summaries and snapshots stay) |
-| `server` | none | A history server's URL (phase 6) |
+| `server` | none | A history server's URL or a shared store folder outside the project |
 | `token_env` | `"SLASH_HISTORY_TOKEN"` | The variable holding the server's token |
 
 Games made by `slash-cli init` start with local history on.
@@ -328,6 +328,23 @@ library, with a bearer token, answering `POST /v1/history/<op>`:
 server, as `library::Team` is. With `server` set, sessions send their lines and objects as each
 change closes and fetch others' on each poll, then apply them as in step 2. `history.sync` runs
 both at once. A server that can't be reached is reported and work goes on locally.
+
+As built in phase 6 ([history reference](reference/history.md#history-server-and-remote-sync)):
+
+- **Two remotes, one protocol.** `open_folder_remote` serves a store folder outside the project
+  (rejecting self-pointing stores), and `HttpRemote` calls `POST /v1/history/<op>` on
+  `HistoryServer`. Both enforce strict writer/hash validation, SHA-256 verification on upload and
+  download, and payload caps (`96 MiB` request limit), storing objects before appending lines.
+- **Security.** `HistoryServer` rejects requests with an `Origin` header (`403`), checks bearer
+  tokens in constant time (`401` with `WWW-Authenticate: Bearer`), generates a random 32-hex token
+  when omitted, and serializes `put` with a mutex.
+- **Non-fatal background sync with cooldown.** In shared mode with `history.server` set, change
+  close (explicit or rollover) pushes and polling pulls before applying shared entries. Failures
+  are non-fatal, surfaced in `history.status`'s `remote_error`, and back off (15 s, 30 s, 60 s).
+  Background HTTP sync respects the session's `Network` capability; explicit `history.sync`
+  bypasses the cooldown and fails cleanly when history is off, not shared, unset or unreachable.
+- **CLI.** `slash-cli history serve --dir <folder> [--host <addr>] [--port <n>] [--token-env <var>]`
+  mirrors `slash-cli library serve` and needs no project.
 
 ## Commands
 
