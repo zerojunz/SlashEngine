@@ -358,8 +358,31 @@ std::string plural_rules_for(std::string_view locale) {
     return {};
 }
 
+namespace {
+
+bool is_rtl_script(std::string_view script) {
+    return script == "Arab" || script == "Hebr" || script == "Syrc" || script == "Thaa" ||
+           script == "Nkoo" || script == "Adlm" || script == "Rohg" || script == "Mand" ||
+           script == "Samr" || script == "Yezi";
+}
+
+}
+
+/* Departs from Godot's TextServerAdvanced::_is_locale_right_to_left
+   (https://github.com/godotengine/godot/blob/master/modules/text_server_adv/text_server_adv.cpp#L517),
+   which checks only a 7-language list and ignores explicit or regional script tags. */
 bool is_locale_right_to_left(std::string_view locale) {
-    const std::string_view language = locale.substr(0, locale.find('_'));
+    const Locale parsed = Locale::parse(locale, false);
+    if (!parsed.script.empty()) {
+        return is_rtl_script(parsed.script);
+    }
+    if (!parsed.country.empty()) {
+        const Locale with_defaults = Locale::parse(locale, true);
+        if (!with_defaults.script.empty()) {
+            return is_rtl_script(with_defaults.script);
+        }
+    }
+    const std::string_view language = parsed.language;
     return language == "ar" || language == "dv" || language == "he" || language == "fa" ||
            language == "ff" || language == "ku" || language == "ur";
 }

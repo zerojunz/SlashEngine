@@ -80,14 +80,17 @@ std::vector<std::string> lines_of(std::string_view text) {
     return lines;
 }
 
+/* Departs from Godot's PluralRules::_find_unquoted
+   (https://github.com/godotengine/godot/blob/master/core/string/plural_rules.cpp#L55),
+   which tracks a boolean instead of parenthesis depth. */
 std::size_t find_unquoted(std::string_view text, char c) {
-    bool in_quote = false;
+    int depth = 0;
     for (std::size_t i = 0; i < text.size(); ++i) {
-        if (in_quote) {
-            in_quote = text[i] != ')';
-        } else if (text[i] == '(') {
-            in_quote = true;
-        } else if (text[i] == c) {
+        if (text[i] == '(') {
+            ++depth;
+        } else if (text[i] == ')' && depth > 0) {
+            --depth;
+        } else if (depth == 0 && text[i] == c) {
             return i;
         }
     }

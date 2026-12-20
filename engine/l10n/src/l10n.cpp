@@ -535,12 +535,22 @@ std::string tr_n(const world::World& world, std::string_view message, std::strin
     if (state == nullptr) {
         return std::string(source);
     }
-    const std::scoped_lock lock(state->mutex);
-    refresh(*state);
-    const std::string* found = lookup(*state, [&](const Translation& translation) {
-        return translation.plural_message(message, n, context);
-    });
-    return found != nullptr ? *found : std::string(source);
+    std::string out;
+    {
+        const std::scoped_lock lock(state->mutex);
+        refresh(*state);
+        const std::string* found = lookup(*state, [&](const Translation& translation) {
+            return translation.plural_message(message, n, context);
+        });
+        out = found != nullptr ? *found : std::string(source);
+    }
+    /* Departs from Godot's TranslationDomain::translate_plural
+       (https://github.com/godotengine/godot/blob/master/core/string/translation_domain.cpp#L371),
+       which skips pseudolocalization on plural lookups. */
+    if (state->settings.pseudolocalization.use_pseudolocalization) {
+        out = pseudolocalize(state->settings.pseudolocalization, out);
+    }
+    return out;
 }
 
 std::vector<std::string> loaded_locales(const world::World& world) {
