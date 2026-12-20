@@ -25,9 +25,11 @@ frame.capture {"points":[[77,28],[88,28],[62,45],[98,45]],"path":"shots/smooth.p
 - `component.set` turns the card to 0.6 radians. The next capture's frame writes motion vectors
   for how far each of the card's pixels moved, and the blend reads the frames before from where
   they were, so the edges stay smooth in the first frame after the turn. Two of the points are
-  inside the card now, and the second is still on its edge.
+  inside the card now, and the second is still on its edge. The fourth, half a pixel inside the
+  card's right edge, reads darker in this frame: while an edge moves more than 0.02 of the frame,
+  TAA clips the history of the pixels beside it to their neighborhood's colors.
 - 15 more frames settle the turned card's edges: the second point, now covered less, reads
-  darker.
+  darker, and the fourth climbs back toward the card's cream.
 
 Captures keep TAA's history between them, as a running game's frames do, so the first capture
 after a change shows what one frame of a game would. TAA blends only the 3D world, in the

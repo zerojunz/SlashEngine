@@ -620,8 +620,11 @@ Halton bases 2 and 3 over 16 frames, `jittered`), the mesh passes' camera with t
 draw whose transform changed since the frame before its old one (`draw_mesh`'s `previous`), and
 devices keep a skinned mesh's vertices from before its last `update_mesh`. The prepass then draws
 with `mesh_motion.hlsl`, writing motion vectors to a second target. After the meshes, `taa.hlsl`
-blends the frame with each target's history, kept by the device. A frame without meshes starts it
-again. `examples/taa-3d` smooths a turning card's edges.
+blends the frame with each target's history, kept by the device. It clips the history to a box
+around the 3x3 neighborhood's colors that shrinks to nothing as the motion of the nearest neighbor
+nears 0.02 of the texture a frame. Under reversed depth the nearest is the greatest depth; this
+departs from Godot's `get_closest_pixel_velocity_3x3`, which takes the least, the farthest. A frame
+without meshes starts it again. `examples/taa-3d` smooths a turning card's edges.
 
 FSR 2 is the scaling mode `fsr2` (`render::uses_fsr2`, `Scene3D::fsr2`), in the
 clustered renderer at a scale below 1 on every device but OpenGL; elsewhere the world scales
@@ -748,8 +751,9 @@ The density pass also takes the light of the first `kMaxFogVoxelGIs` `VoxelLight
 (`VolumetricFog3D::voxel_gis` and `voxel_gi_atlas`, which `trace_voxel_gis` fills) by `gi_inject`,
 reading every level of each front to back (`fog_voxel_gi_light` in the shader and in
 `src/voxel_gi.cpp`). Both reach the pass in a storage buffer (`fog_items`), not its uniforms: SDL's
-Vulkan device shows a shader only the first 4 KiB of a uniform push. `examples/fog-voxel-gi-3d`
-lights a misty hall with its bounce.
+Vulkan device shows a shader only the first 4 KiB of a uniform push. The uniforms hold only their
+counts, `items.x` for the volumes and `items.y` for the VoxelLighting3Ds; `gi_inject` scales the
+light. `examples/fog-voxel-gi-3d` lights a misty hall with its bounce.
 
 The compatibility renderer's post-processing: without glow or adjustments, `mesh.hlsl` tonemaps
 as it draws. With either, each device draws the meshes into an RGBA8 texture at `end_frame` and runs

@@ -271,6 +271,69 @@ TEST_CASE("TAA's resolve blends the frame with its history") {
     CHECK(out[0] < 0.001F);
 }
 
+TEST_CASE("TAA picks the nearest neighbor's velocity under reversed depth") {
+    constexpr std::uint32_t kSize = 8;
+    constexpr std::size_t kPixels = std::size_t{kSize} * kSize;
+    const auto index = [](std::uint32_t x, std::uint32_t y) {
+        return (std::size_t{y} * kSize) + x;
+    };
+    const auto set_color = [&](std::vector<float>& buffer, std::uint32_t x, std::uint32_t y,
+                               float value) {
+        const std::size_t base = index(x, y) * 4;
+        buffer.at(base) = value;
+        buffer.at(base + 1) = value;
+        buffer.at(base + 2) = value;
+        buffer.at(base + 3) = 1.0F;
+    };
+    const auto set_velocity = [&](std::vector<float>& buffer, std::uint32_t x, std::uint32_t y,
+                                  float vx, float vy) {
+        const std::size_t base = index(x, y) * 2;
+        buffer.at(base) = vx;
+        buffer.at(base + 1) = vy;
+    };
+
+    const detail::TaaUniforms uniforms = detail::taa_uniforms(kSize, kSize);
+    REQUIRE(uniforms.params[1] == 1.0F);
+
+    std::vector<float> color(kPixels * 4, 0.2F);
+    for (std::size_t i = 3; i < color.size(); i += 4) {
+        color[i] = 1.0F;
+    }
+    set_color(color, 3, 4, 0.8F);
+    const std::vector<float> history(kPixels * 4, 1.0F);
+
+    std::vector<float> depth(kPixels, 0.1F);
+    std::vector<float> velocity(kPixels * 2, 0.0F);
+    depth.at(index(5, 4)) = 0.9F;
+    set_velocity(velocity, 5, 4, 0.05F, 0.0F);
+
+    std::vector<float> out(kPixels * 4, 0.0F);
+    detail::run_taa(uniforms,
+                    {.color = color,
+                     .depth = depth,
+                     .velocity = velocity,
+                     .last_velocity = velocity,
+                     .history = history},
+                    out);
+    CHECK(out.at(index(4, 4) * 4) == doctest::Approx(0.2627F).epsilon(0.002));
+
+    std::vector<float> tie_depth(kPixels, 0.1F);
+    std::vector<float> tie_velocity(kPixels * 2, 0.0F);
+    tie_depth.at(index(3, 3)) = 0.9F;
+    set_velocity(tie_velocity, 3, 3, 0.05F, 0.0F);
+    tie_depth.at(index(5, 5)) = 0.9F;
+    set_velocity(tie_velocity, 5, 5, 0.0F, 0.0F);
+
+    detail::run_taa(uniforms,
+                    {.color = color,
+                     .depth = tie_depth,
+                     .velocity = tie_velocity,
+                     .last_velocity = tie_velocity,
+                     .history = history},
+                    out);
+    CHECK(out.at(index(4, 4) * 4) == doctest::Approx(0.2627F).epsilon(0.002));
+}
+
 TEST_CASE("TAA settings come from project.json's rendering.anti_aliasing.taa") {
     CHECK(render::use_taa(parse(R"({"anti_aliasing": {"taa": true}})")));
     CHECK_FALSE(render::use_taa(parse(R"({"anti_aliasing": {"taa": false}})")));
@@ -303,8 +366,8 @@ TEST_CASE("the clustered renderer's TAA follows moving meshes and a moving camer
     for (auto& device : forward_devices()) {
         CAPTURE(render::backend_name(device->backend()));
         const Image still = draw_square(*device, {.frames = 24});
-        const Image moved = draw_square(*device, {.frames = 24, .step = 0.07F});
-        const Image updated = draw_square(*device, {.frames = 24, .step = 0.07F, .update = true});
+        const Image moved = draw_square(*device, {.frames = 24, .step = 0.02F});
+        const Image updated = draw_square(*device, {.frames = 24, .step = 0.02F, .update = true});
         for (const Image* drawn : {&moved, &updated}) {
             CHECK(blended(*drawn) > 20);
             CHECK(red(*drawn, 16, 16) > 250);
@@ -313,7 +376,7 @@ TEST_CASE("the clustered renderer's TAA follows moving meshes and a moving camer
         CHECK(differing(updated, still, 60) < 50);
         const Image panned = draw_square(*device, {.frames = 24, .turn = 0.05F});
         CHECK(blended(panned) > 20);
-        const Image lost = draw_square(*device, {.frames = 24, .step = 0.07F, .previous = false});
+        const Image lost = draw_square(*device, {.frames = 24, .step = 0.02F, .previous = false});
         CHECK(differing(lost, still, 30) > differing(moved, still, 30) + 25);
     }
 }
