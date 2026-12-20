@@ -509,16 +509,18 @@ TEST_CASE("plural lookups and pseudolocalization in a session") {
                     {{"pl.po", po}},
                     R"({"title": {"components": {"Widget": {}, "Label": {"text": "Start"}}}})");
     world::World& world = project.world();
-    CHECK(l10n::tr_n(world, "%d coin", "%d coins", 1) == "%d moneta");
-    CHECK(l10n::tr_n(world, "%d coin", "%d coins", 14) == "%d monet");
-    CHECK(l10n::tr_n(world, "%d cat", "%d cats", 1) == "%d cat");
-    CHECK(l10n::tr_n(world, "%d cat", "%d cats", 2) == "%d cats");
+    const l10n::Pseudolocalization pseudo{};
+    CHECK(l10n::tr_n(world, "%d coin", "%d coins", 1) == l10n::pseudolocalize(pseudo, "%d moneta"));
+    CHECK(l10n::tr_n(world, "%d coin", "%d coins", 14) == l10n::pseudolocalize(pseudo, "%d monet"));
+    CHECK(l10n::tr_n(world, "%d cat", "%d cats", 1) == l10n::pseudolocalize(pseudo, "%d cat"));
+    CHECK(l10n::tr_n(world, "%d cat", "%d cats", 2) == l10n::pseudolocalize(pseudo, "%d cats"));
     CHECK(l10n::tr(world, "Start") == "[Ŝŧáŕŧ]");
     CHECK(project.shown(R"(["title"])") == "title: [Ŝŧáŕŧ]");
     command::Reply reply = project.call(
         "l10n.state", R"({"tr": [{"message": "%d coin", "plural": "%d coins", "n": 3}, "Start"]})");
     REQUIRE_MESSAGE(reply.ok, reply.message);
-    CHECK(compact(*reply.value.find("tr")) == R"(["%d monety","[Ŝŧáŕŧ]"])");
+    CHECK(compact(*reply.value.find("tr")) ==
+          compact(json::Value(json::Array{l10n::pseudolocalize(pseudo, "%d monety"), "[Ŝŧáŕŧ]"})));
     CHECK(reply.value.find("pseudolocalization")->as_bool());
 }
 
@@ -825,4 +827,64 @@ TEST_CASE(".mo files whose offsets point past the end are refused") {
     put32(at, static_cast<std::uint32_t>(table.size() - 4));
     table.insert(12, at);
     CHECK_FALSE(l10n::read_mo(table).ok());
+}
+
+TEST_CASE("tr_n applies pseudolocalization when enabled") {
+    world::ComponentRegistry components;
+    world::World world{components};
+    slash::asset::Assets assets{{.read = [](std::string_view) -> slash::Result<std::string> {
+                                     return slash::make_error(slash::ErrorCode::NotFound, "none");
+                                 },
+                                 .stamp = {}}};
+    l10n::Settings settings;
+    settings.pseudolocalization.use_pseudolocalization = true;
+    settings.pseudolocalization.prefix = "[";
+    settings.pseudolocalization.suffix = "]";
+    l10n::install(world, assets, settings, "en");
+    const std::string one = l10n::tr_n(world, "%d coin", "%d coins", 1);
+    const std::string many = l10n::tr_n(world, "%d coin", "%d coins", 2);
+    CHECK(one.starts_with('['));
+    CHECK(one.ends_with(']'));
+    CHECK(many.starts_with('['));
+    CHECK(many.ends_with(']'));
+}
+
+TEST_CASE("Cornish plural rules parse and select all six forms") {
+    auto kw = l10n::PluralRules::parse(l10n::plural_rules_for("kw"));
+    REQUIRE_MESSAGE(kw.ok(), kw.error().message);
+    CHECK(kw.value().nplurals() == 6);
+    const std::vector<std::pair<int, int>> forms{{0, 0}, {1, 1},  {2, 2}, {1000, 2},
+                                                 {3, 3}, {21, 4}, {4, 5}};
+    for (const auto& [n, form] : forms) {
+        CHECK_MESSAGE(kw.value().evaluate(n) == form, n);
+    }
+}
+
+TEST_CASE("plural rules handle nested parentheses") {
+    auto nested = l10n::PluralRules::parse("nplurals=3; plural=(n>0 ? ((n%10==1) ? 1 : 2) : 0);");
+    REQUIRE_MESSAGE(nested.ok(), nested.error().message);
+    CHECK(nested.value().nplurals() == 3);
+    const std::vector<std::pair<int, int>> forms{{0, 0}, {1, 1}, {2, 2}, {11, 1}, {12, 2}};
+    for (const auto& [n, form] : forms) {
+        CHECK_MESSAGE(nested.value().evaluate(n) == form, n);
+    }
+}
+
+TEST_CASE("is_locale_right_to_left recognizes RTL and LTR script tags") {
+    CHECK(l10n::is_locale_right_to_left("pa_Arab"));
+    CHECK(l10n::is_locale_right_to_left("pa-Arab-PK"));
+    CHECK(l10n::is_locale_right_to_left("az_Arab"));
+    CHECK(l10n::is_locale_right_to_left("yi_Hebr"));
+    CHECK(l10n::is_locale_right_to_left("syr_Syrc"));
+    CHECK(l10n::is_locale_right_to_left("dv_Thaa"));
+    CHECK(l10n::is_locale_right_to_left("ff_Adlm"));
+    CHECK(l10n::is_locale_right_to_left("pa_PK"));
+    CHECK(l10n::is_locale_right_to_left("ff"));
+    CHECK(l10n::is_locale_right_to_left("ar-EG"));
+    CHECK(l10n::is_locale_right_to_left("iw"));
+    CHECK_FALSE(l10n::is_locale_right_to_left("pa_Guru"));
+    CHECK_FALSE(l10n::is_locale_right_to_left("ar_Latn"));
+    CHECK_FALSE(l10n::is_locale_right_to_left("ff_Latn"));
+    CHECK_FALSE(l10n::is_locale_right_to_left("ff_SN"));
+    CHECK_FALSE(l10n::is_locale_right_to_left("en_Latn"));
 }

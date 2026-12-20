@@ -154,3 +154,20 @@ TEST_CASE("check finds a SyntaxColors with no TextArea and color regions that ar
               "entity, and this one has none",
           });
 }
+
+TEST_CASE("trailing backslash in a string adds no key past the line end") {
+    const auto check_in_bounds = [](std::u32string_view line) {
+        int region = -1;
+        const ui::ColorMap map = colors(line, region);
+        for (const auto& [key, color] : map) {
+            (void)color;
+            CHECK(key >= 0);
+            CHECK(key < static_cast<int>(line.size()));
+        }
+        return map;
+    };
+
+    CHECK(check_in_bounds(U"\"a\\") == ui::ColorMap{{0, kString}, {2, kSymbol}});
+    CHECK(check_in_bounds(U"\"a\\\"") == ui::ColorMap{{0, kString}, {2, kSymbol}});
+    CHECK(check_in_bounds(U"x = \\") == ui::ColorMap{{0, kFont}, {1, kSymbol}});
+}

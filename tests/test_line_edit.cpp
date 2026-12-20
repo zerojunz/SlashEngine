@@ -1,3 +1,5 @@
+#include "../engine/ui/src/line_edit.hpp"
+
 #include "slash/asset/assets.hpp"
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -661,4 +663,20 @@ TEST_CASE("a TextField shows the text after a next line character on its one lin
     CHECK(plain.visible_end > 0);
     CHECK(next_line.visible_start == plain.visible_start);
     CHECK(next_line.visible_end == plain.visible_end);
+}
+
+TEST_CASE("clear button LTR hit test uses the icon width, not its height") {
+    ui::StyleBox style;
+    style.content_margin = {4.0F, 0.0F, 4.0F, 0.0F};
+    const Vec2 field_size{200.0F, 30.0F};
+    const Vec2 icon{32.0F, 12.0F};
+
+    CHECK(ui::clear_button_contains(field_size, icon, style, false, {176.0F, 15.0F}));
+    CHECK_FALSE(ui::clear_button_contains(field_size, icon, style, false, {163.0F, 15.0F}));
+    CHECK_FALSE(ui::clear_button_contains(field_size, icon, style, false, {-1.0F, 15.0F}));
+    CHECK_FALSE(ui::clear_button_contains(field_size, icon, style, false, {200.0F, 15.0F}));
+    CHECK_FALSE(ui::clear_button_contains(field_size, icon, style, false, {176.0F, 30.0F}));
+
+    CHECK(ui::clear_button_contains(field_size, icon, style, true, {24.0F, 15.0F}));
+    CHECK_FALSE(ui::clear_button_contains(field_size, icon, style, true, {37.0F, 15.0F}));
 }

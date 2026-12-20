@@ -254,15 +254,20 @@ int Field::column_at(const world::TextField& edit, const EditState& state, float
     return static_cast<int>(column);
 }
 
-bool Field::over_clear_button(const world::TextField& edit, Vec2 point) const {
-    if (!edit.clear_button_enabled || point.x < 0.0F || point.y < 0.0F || point.x >= size_.x ||
-        point.y >= size_.y) {
+bool clear_button_contains(Vec2 field_size, Vec2 icon, const StyleBox& style, bool rtl,
+                           Vec2 point) {
+    if (point.x < 0.0F || point.y < 0.0F || point.x >= field_size.x || point.y >= field_size.y) {
         return false;
     }
-    const Vec2 icon = icon_size(edit, true);
-    const StyleBox& style = view_->normal;
-    return view_->rtl ? point.x < style.margin(0) + icon.x
-                      : point.x > size_.x - icon.y - style.margin(2);
+    return rtl ? point.x < style.margin(0) + icon.x
+               : point.x > field_size.x - icon.x - style.margin(2);
+}
+
+bool Field::over_clear_button(const world::TextField& edit, Vec2 point) const {
+    if (!edit.clear_button_enabled) {
+        return false;
+    }
+    return clear_button_contains(size_, icon_size(edit, true), view_->normal, view_->rtl, point);
 }
 
 Vec2 Field::minimum_size(const world::TextField& edit) const {

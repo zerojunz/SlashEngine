@@ -100,5 +100,7 @@ private:
 };
 
 [[nodiscard]] std::u32string characters(const world::TextField& edit);
+[[nodiscard]] bool clear_button_contains(Vec2 field_size, Vec2 icon, const StyleBox& style,
+                                         bool rtl, Vec2 point);
 
 }

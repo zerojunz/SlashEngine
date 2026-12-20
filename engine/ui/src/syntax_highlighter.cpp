@@ -147,7 +147,7 @@ ColorMap CodeHighlight::line(std::u32string_view str, int& region) const {
                     break;
                 }
             }
-            if (from != line_length) {
+            if (from < line_length) {
                 if (in_region == -1) {
                     for (std::size_t c = 0; c < regions_.size(); ++c) {
                         const Region& r = regions_[c];
@@ -202,7 +202,9 @@ ColorMap CodeHighlight::line(std::u32string_view str, int& region) const {
                             ++from;
                             if (is_string) {
                                 prev_color = r.color;
-                                color_map[from + 1] = r.color;
+                                if (from + 1 < line_length) {
+                                    color_map[from + 1] = r.color;
+                                }
                             }
                             continue;
                         }
