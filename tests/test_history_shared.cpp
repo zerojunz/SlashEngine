@@ -1,6 +1,7 @@
 #include "slash/core/json.hpp"
 #include "slash/core/sha256.hpp"
 #include "slash/history/recorder.hpp"
+#include "slash/history/settings.hpp"
 #include "slash/history/shared.hpp"
 #include "slash/history/store.hpp"
 #include "slash/platform/file.hpp"
@@ -98,6 +99,87 @@ bool is_64_hex(std::string_view value) {
         }
     }
     return true;
+}
+
+history::Settings shared_settings(std::string dir = "history") {
+    history::Settings settings;
+    settings.mode = history::Settings::Mode::Shared;
+    settings.dir = std::move(dir);
+    return settings;
+}
+
+std::unique_ptr<history::Recorder> open_shared_recorder(const std::string& root,
+                                                        history::Clock clock,
+                                                        history::Writer writer,
+                                                        std::string machine_name = {}) {
+    history::RecorderOptions options;
+    options.project_root = root;
+    options.settings = shared_settings();
+    options.writer = std::move(writer);
+    options.clock = std::move(clock);
+    options.machine_name = std::move(machine_name);
+    auto opened = history::Recorder::open(std::move(options));
+    REQUIRE_MESSAGE(opened.ok(), (opened.ok() ? std::string() : opened.error().message));
+    return std::move(opened).value();
+}
+
+void write_project_file(const std::string& root, const std::string& rel,
+                        const std::string& contents) {
+    const std::string full = root + "/" + rel;
+    const std::size_t slash = full.find_last_of('/');
+    if (slash != std::string::npos) {
+        REQUIRE(platform::create_directories(full.substr(0, slash)).ok());
+    }
+    REQUIRE(platform::write_file(full, contents).ok());
+}
+
+std::string read_project_file(const std::string& root, const std::string& rel) {
+    auto bytes = platform::read_file(root + "/" + rel);
+    REQUIRE_MESSAGE(bytes.ok(), (bytes.ok() ? std::string() : bytes.error().message));
+    return std::move(bytes).value();
+}
+
+void sync_stores(const std::string& from_root, const std::string& to_root,
+                 const std::string& store_rel = "history") {
+    const std::filesystem::path src = std::filesystem::path(from_root) / store_rel;
+    const std::filesystem::path dst = std::filesystem::path(to_root) / store_rel;
+    if (!std::filesystem::exists(src)) {
+        return;
+    }
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(src)) {
+        const auto rel = std::filesystem::relative(entry.path(), src);
+        const auto target = dst / rel;
+        if (entry.is_directory()) {
+            std::filesystem::create_directories(target);
+        } else if (entry.is_regular_file()) {
+            std::filesystem::create_directories(target.parent_path());
+            if (!std::filesystem::exists(target) ||
+                entry.file_size() > std::filesystem::file_size(target)) {
+                std::filesystem::copy_file(entry.path(), target,
+                                           std::filesystem::copy_options::overwrite_existing);
+            }
+        }
+    }
+}
+
+void exchange_stores(const std::string& a_root, const std::string& b_root,
+                     const std::string& store_rel = "history") {
+    sync_stores(a_root, b_root, store_rel);
+    sync_stores(b_root, a_root, store_rel);
+}
+
+history::EntryInput make_file_entry(std::string client, std::string command, std::string path,
+                                    std::optional<std::string> before,
+                                    std::optional<std::string> after) {
+    history::EntryInput input = make_entry(std::move(client), std::move(command));
+    input.files.push_back(history::FileEdit{std::move(path), std::move(before), std::move(after)});
+    return input;
+}
+
+void seed_two_machines(const std::string& root_a, const std::string& root_b, const std::string& rel,
+                       const std::string& content) {
+    write_project_file(root_a, rel, content);
+    write_project_file(root_b, rel, content);
 }
 
 }
@@ -444,4 +526,534 @@ TEST_CASE("machine_info populates name on creation, falls back to 8-hex, and log
     REQUIRE(override_log.ok());
     REQUIRE(override_log.value().size() == 1);
     CHECK(json::string_at(override_log.value()[0], "machine_name") == "ci-runner");
+
+    const std::string short_project = root.path + "/short_project";
+    auto rec_short = open_recorder(
+        short_project, [now] { return *now; }, {"0123456789abcdef", "s1"}, "01234567");
+    CHECK(rec_short->machine_name() == "01234567");
+    REQUIRE(rec_short->record(make_entry("agent", "component.set")).ok());
+    auto short_log = rec_short->store().read_log({"0123456789abcdef", "s1"});
+    REQUIRE(short_log.ok());
+    REQUIRE(short_log.value().size() == 1);
+    CHECK(short_log.value()[0].find("machine_name") == nullptr);
+}
+
+TEST_CASE("recorder does not re-emit lower delta seen after seen_override within cache window") {
+    const TempDir root("history_shared_seen_no_regress");
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    auto a = open_recorder(root.path, [now] { return *now; }, {"m1", "s1"});
+    auto b = open_recorder(root.path, [now] { return *now; }, {"m2", "s2"});
+
+    REQUIRE(b->record(make_entry("agent", "component.set")).ok());
+    REQUIRE(a->record(make_entry("editor", "component.set")).ok());
+
+    *now += 100;
+    REQUIRE(b->record(make_entry("agent", "component.set")).ok());
+    history::EntryInput override_input = make_entry("editor", "history.resolve");
+    override_input.seen_override["m2/s2"] = 2;
+    REQUIRE(a->record(override_input).ok());
+
+    *now += 100;
+    REQUIRE(a->record(make_entry("editor", "component.set")).ok());
+
+    auto log = a->store().read_log({"m1", "s1"});
+    REQUIRE(log.ok());
+    REQUIRE(log.value().size() == 3);
+    CHECK(log.value()[2].find("seen") == nullptr);
+}
+
+TEST_CASE("apply_shared is a no-op in local mode and reports lock_busy when locked") {
+    const TempDir root("history_shared_apply_noop_lock");
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    auto local_rec = open_recorder(root.path, [now] { return *now; }, {"m1", "s1"});
+    auto local_apply = local_rec->apply_shared();
+    REQUIRE(local_apply.ok());
+    CHECK(local_apply.value().applied_entries == 0);
+    CHECK_FALSE(local_apply.value().lock_busy);
+    CHECK_FALSE(platform::exists(history::shared_state_path(root.path)));
+
+    const TempDir shared_root("history_shared_apply_busy");
+    auto shared_rec = open_shared_recorder(shared_root.path, [now] { return *now; }, {"m1", "s1"});
+    const std::string lock_path = shared_root.path + "/.slash/history-state/index.lock";
+    auto held = platform::lock_file(lock_path);
+    REQUIRE(held.ok());
+    auto busy = shared_rec->apply_shared(false);
+    REQUIRE(busy.ok());
+    CHECK(busy.value().lock_busy);
+    CHECK(busy.value().applied_entries == 0);
+}
+
+TEST_CASE("apply_shared applies teammate file edit and updates index without outside duplicate") {
+    const TempDir a_dir("history_shared_apply_basic_a");
+    const TempDir b_dir("history_shared_apply_basic_b");
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    seed_two_machines(a_dir.path, b_dir.path, "data.txt", "v1\n");
+
+    auto a = open_shared_recorder(a_dir.path, [now] { return *now; }, {"m1", "s1"}, "desk-a");
+    auto b = open_shared_recorder(b_dir.path, [now] { return *now; }, {"m2", "s2"}, "desk-b");
+
+    *now += 1000;
+    write_project_file(b_dir.path, "data.txt", "v2\n");
+    REQUIRE(b->record(make_file_entry("agent", "file.write", "data.txt", "v1\n", "v2\n")).ok());
+
+    sync_stores(b_dir.path, a_dir.path);
+    auto applied = a->apply_shared();
+    REQUIRE_MESSAGE(applied.ok(), (applied.ok() ? std::string() : applied.error().message));
+    CHECK(applied.value().applied_entries == 1);
+    REQUIRE(applied.value().files_changed == std::vector<std::string>{"data.txt"});
+    CHECK(applied.value().new_conflicts.empty());
+    CHECK(read_project_file(a_dir.path, "data.txt") == "v2\n");
+
+    auto outside = a->scan_outside();
+    REQUIRE(outside.ok());
+    CHECK(outside.value().empty());
+}
+
+TEST_CASE("apply_shared step 3 marks matching disk file applied without rewriting or conflict") {
+    const TempDir a_dir("history_shared_step3_a");
+    const TempDir b_dir("history_shared_step3_b");
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    seed_two_machines(a_dir.path, b_dir.path, "data.txt", "v1\n");
+
+    auto a = open_shared_recorder(a_dir.path, [now] { return *now; }, {"m1", "s1"}, "desk-a");
+    auto b = open_shared_recorder(b_dir.path, [now] { return *now; }, {"m2", "s2"}, "desk-b");
+
+    *now += 1000;
+    write_project_file(a_dir.path, "data.txt", "pulled\n");
+    write_project_file(b_dir.path, "data.txt", "pulled\n");
+    REQUIRE(a->record(make_file_entry("outside", "outside", "data.txt", "v1\n", "pulled\n")).ok());
+    REQUIRE(b->record(make_file_entry("outside", "outside", "data.txt", "v1\n", "pulled\n")).ok());
+
+    exchange_stores(a_dir.path, b_dir.path);
+    auto res_a = a->apply_shared();
+    REQUIRE(res_a.ok());
+    CHECK(res_a.value().applied_entries == 1);
+    CHECK(res_a.value().files_changed.empty());
+    CHECK(res_a.value().new_conflicts.empty());
+    CHECK(read_project_file(a_dir.path, "data.txt") == "pulled\n");
+}
+
+TEST_CASE("apply_shared step 4 causal override applies regardless of value") {
+    const TempDir a_dir("history_shared_causal_a");
+    const TempDir b_dir("history_shared_causal_b");
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    seed_two_machines(a_dir.path, b_dir.path, "config.json", R"({"x":0})");
+
+    auto a = open_shared_recorder(a_dir.path, [now] { return *now; }, {"m1", "s1"}, "desk-a");
+    auto b = open_shared_recorder(b_dir.path, [now] { return *now; }, {"m2", "s2"}, "desk-b");
+
+    *now += 1000;
+    write_project_file(a_dir.path, "config.json", R"({"x":1})");
+    REQUIRE(a->record(
+                 make_file_entry("editor", "file.write", "config.json", R"({"x":0})", R"({"x":1})"))
+                .ok());
+
+    sync_stores(a_dir.path, b_dir.path);
+    auto b_apply = b->apply_shared();
+    REQUIRE(b_apply.ok());
+    CHECK(read_project_file(b_dir.path, "config.json") == R"({"x":1})");
+
+    *now += 2000;
+    write_project_file(b_dir.path, "config.json", R"({"x":0})");
+    REQUIRE(
+        b->record(make_file_entry("agent", "file.write", "config.json", R"({"x":1})", R"({"x":0})"))
+            .ok());
+
+    sync_stores(b_dir.path, a_dir.path);
+    auto a_apply = a->apply_shared();
+    REQUIRE(a_apply.ok());
+    CHECK(a_apply.value().new_conflicts.empty());
+    CHECK(read_project_file(a_dir.path, "config.json") == R"({"x":0})");
+}
+
+TEST_CASE("apply_shared merges concurrent non-overlapping scene and text edits identically") {
+    const TempDir a_dir("history_shared_merge_clean_a");
+    const TempDir b_dir("history_shared_merge_clean_b");
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+
+    const std::string base_scene = R"({
+  "entities": {
+    "crate": {"components": {"Transform2D": {"position": [0, 0]}, "Sprite2D": {"flip": false}}},
+    "lamp": {"components": {"Transform2D": {"position": [10, 10]}}}
+  }
+})";
+    const std::string scene_a = R"({
+  "entities": {
+    "crate": {"components": {"Transform2D": {"position": [5, 0]}, "Sprite2D": {"flip": false}}},
+    "lamp": {"components": {"Transform2D": {"position": [10, 10]}}}
+  }
+})";
+    const std::string scene_b = R"({
+  "entities": {
+    "crate": {"components": {"Transform2D": {"position": [0, 0]}, "Sprite2D": {"flip": true}}},
+    "lamp": {"components": {"Transform2D": {"position": [20, 30]}}}
+  }
+})";
+    const std::string base_text = "line1\nline2\nline3\n";
+    const std::string text_a = "LINE1\nline2\nline3\n";
+    const std::string text_b = "line1\nline2\nLINE3\n";
+
+    seed_two_machines(a_dir.path, b_dir.path, "levels/yard.scene.json", base_scene);
+    seed_two_machines(a_dir.path, b_dir.path, "notes.txt", base_text);
+
+    auto a = open_shared_recorder(a_dir.path, [now] { return *now; }, {"m1", "s1"}, "desk-a");
+    auto b = open_shared_recorder(b_dir.path, [now] { return *now; }, {"m2", "s2"}, "desk-b");
+
+    *now += 1000;
+    write_project_file(a_dir.path, "levels/yard.scene.json", scene_a);
+    REQUIRE(a->record(make_file_entry("editor", "scene.save", "levels/yard.scene.json", base_scene,
+                                      scene_a))
+                .ok());
+    write_project_file(a_dir.path, "notes.txt", text_a);
+    REQUIRE(
+        a->record(make_file_entry("editor", "file.write", "notes.txt", base_text, text_a)).ok());
+
+    *now += 500;
+    write_project_file(b_dir.path, "levels/yard.scene.json", scene_b);
+    REQUIRE(b->record(make_file_entry("agent", "scene.save", "levels/yard.scene.json", base_scene,
+                                      scene_b))
+                .ok());
+    write_project_file(b_dir.path, "notes.txt", text_b);
+    REQUIRE(b->record(make_file_entry("agent", "file.write", "notes.txt", base_text, text_b)).ok());
+
+    exchange_stores(a_dir.path, b_dir.path);
+    auto res_a = a->apply_shared();
+    auto res_b = b->apply_shared();
+    REQUIRE(res_a.ok());
+    REQUIRE(res_b.ok());
+    CHECK(res_a.value().new_conflicts.empty());
+    CHECK(res_b.value().new_conflicts.empty());
+    CHECK(res_a.value().scenes_changed.size() == 1);
+    CHECK(res_b.value().scenes_changed.size() == 1);
+    CHECK(res_a.value().scenes_changed[0].path == "levels/yard.scene.json");
+    CHECK(res_a.value().scenes_changed[0].existed_before);
+    CHECK_FALSE(res_a.value().scenes_changed[0].deleted);
+
+    const std::string final_scene_a = read_project_file(a_dir.path, "levels/yard.scene.json");
+    const std::string final_scene_b = read_project_file(b_dir.path, "levels/yard.scene.json");
+    CHECK(final_scene_a == final_scene_b);
+    json::Value parsed = parse_json(final_scene_a);
+    CHECK(parsed["entities"]["crate"]["components"]["Transform2D"]["position"] ==
+          json::Array{5, 0});
+    CHECK(parsed["entities"]["crate"]["components"]["Sprite2D"]["flip"].as_bool());
+    CHECK(parsed["entities"]["lamp"]["components"]["Transform2D"]["position"] ==
+          json::Array{20, 30});
+
+    CHECK(read_project_file(a_dir.path, "notes.txt") == "LINE1\nline2\nLINE3\n");
+    CHECK(read_project_file(b_dir.path, "notes.txt") == "LINE1\nline2\nLINE3\n");
+}
+
+TEST_CASE(
+    "apply_shared conflicts keep local value with symmetric ids across field text binary delete") {
+    const TempDir a_dir("history_shared_conflicts_a");
+    const TempDir b_dir("history_shared_conflicts_b");
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+
+    const std::string base_scene =
+        R"({"entities":{"crate":{"components":{"Transform2D":{"position":[0,0],"rotation":0}}}}})";
+    const std::string scene_a =
+        R"({"entities":{"crate":{"components":{"Transform2D":{"position":[1,0],"rotation":15}}}}})";
+    const std::string scene_b =
+        R"({"entities":{"crate":{"components":{"Transform2D":{"position":[2,0],"rotation":0}}}}})";
+    const std::string base_txt = "a\nb\n";
+    const std::string txt_a = "A\nb\n";
+    const std::string txt_b = "Z\nb\n";
+    const std::string base_bin = std::string("\x00\x01\x02", 3);
+    const std::string bin_a = std::string("\x00\xaa\x02", 3);
+    const std::string bin_b = std::string("\x00\xbb\x02", 3);
+    const std::string base_del = "keep or drop\n";
+
+    seed_two_machines(a_dir.path, b_dir.path, "levels/yard.scene.json", base_scene);
+    seed_two_machines(a_dir.path, b_dir.path, "notes.txt", base_txt);
+    seed_two_machines(a_dir.path, b_dir.path, "blob.bin", base_bin);
+    seed_two_machines(a_dir.path, b_dir.path, "drop.txt", base_del);
+
+    auto a = open_shared_recorder(a_dir.path, [now] { return *now; }, {"m1", "s1"}, "desk-a");
+    auto b = open_shared_recorder(b_dir.path, [now] { return *now; }, {"m2", "s2"}, "desk-b");
+
+    *now += 1000;
+    write_project_file(b_dir.path, "levels/yard.scene.json", scene_b);
+    REQUIRE(b->record(make_file_entry("agent", "scene.save", "levels/yard.scene.json", base_scene,
+                                      scene_b))
+                .ok());
+    write_project_file(b_dir.path, "notes.txt", txt_b);
+    REQUIRE(b->record(make_file_entry("agent", "file.write", "notes.txt", base_txt, txt_b)).ok());
+    write_project_file(b_dir.path, "blob.bin", bin_b);
+    REQUIRE(b->record(make_file_entry("agent", "file.write", "blob.bin", base_bin, bin_b)).ok());
+    REQUIRE(platform::remove_file(b_dir.path + "/drop.txt").ok());
+    REQUIRE(b->record(make_file_entry("agent", "file.remove", "drop.txt", base_del, std::nullopt))
+                .ok());
+
+    *now += 1000;
+    write_project_file(a_dir.path, "levels/yard.scene.json", scene_a);
+    REQUIRE(a->record(make_file_entry("editor", "scene.save", "levels/yard.scene.json", base_scene,
+                                      scene_a))
+                .ok());
+    write_project_file(a_dir.path, "notes.txt", txt_a);
+    REQUIRE(a->record(make_file_entry("editor", "file.write", "notes.txt", base_txt, txt_a)).ok());
+    write_project_file(a_dir.path, "blob.bin", bin_a);
+    REQUIRE(a->record(make_file_entry("editor", "file.write", "blob.bin", base_bin, bin_a)).ok());
+    write_project_file(a_dir.path, "drop.txt", "edited\n");
+    REQUIRE(
+        a->record(make_file_entry("editor", "file.write", "drop.txt", base_del, "edited\n")).ok());
+
+    exchange_stores(a_dir.path, b_dir.path);
+    auto res_a = a->apply_shared();
+    auto res_b = b->apply_shared();
+    REQUIRE(res_a.ok());
+    REQUIRE(res_b.ok());
+    REQUIRE(res_a.value().new_conflicts.size() == 4);
+    REQUIRE(res_b.value().new_conflicts.size() == 4);
+
+    json::Value final_a_json = parse_json(read_project_file(a_dir.path, "levels/yard.scene.json"));
+    json::Value final_b_json = parse_json(read_project_file(b_dir.path, "levels/yard.scene.json"));
+    CHECK(final_a_json["entities"]["crate"]["components"]["Transform2D"]["position"] ==
+          json::Array{1, 0});
+    CHECK(final_b_json["entities"]["crate"]["components"]["Transform2D"]["position"] ==
+          json::Array{2, 0});
+    CHECK(final_b_json["entities"]["crate"]["components"]["Transform2D"]["rotation"].as_int() ==
+          15);
+    CHECK(read_project_file(a_dir.path, "notes.txt") == txt_a);
+    CHECK(read_project_file(b_dir.path, "notes.txt") == txt_b);
+    CHECK(read_project_file(a_dir.path, "blob.bin") == bin_a);
+    CHECK(read_project_file(b_dir.path, "blob.bin") == bin_b);
+    CHECK(read_project_file(a_dir.path, "drop.txt") == "edited\n");
+    CHECK_FALSE(platform::exists(b_dir.path + "/drop.txt"));
+
+    const auto find_conflict = [](const std::vector<history::SharedConflict>& list,
+                                  std::string_view path) -> const history::SharedConflict& {
+        for (const auto& c : list) {
+            if (c.path == path) {
+                return c;
+            }
+        }
+        FAIL("missing conflict for " << path);
+        return list.front();
+    };
+    const auto& field_a = find_conflict(res_a.value().new_conflicts, "levels/yard.scene.json");
+    const auto& field_b = find_conflict(res_b.value().new_conflicts, "levels/yard.scene.json");
+    CHECK(field_a.id == field_b.id);
+    CHECK(field_a.kind == "field");
+    CHECK(field_a.entity == "crate");
+    CHECK(field_a.component == "Transform2D");
+    CHECK(field_a.pointer == "/position");
+    CHECK(field_a.at == "/entities/crate/components/Transform2D/position");
+    CHECK(field_a.mine == json::Array{1, 0});
+    CHECK(field_a.theirs == json::Array{2, 0});
+    CHECK(field_b.mine == json::Array{2, 0});
+    CHECK(field_b.theirs == json::Array{1, 0});
+
+    CHECK(find_conflict(res_a.value().new_conflicts, "notes.txt").id ==
+          find_conflict(res_b.value().new_conflicts, "notes.txt").id);
+    CHECK(find_conflict(res_a.value().new_conflicts, "notes.txt").kind == "text");
+    CHECK(find_conflict(res_a.value().new_conflicts, "blob.bin").id ==
+          find_conflict(res_b.value().new_conflicts, "blob.bin").id);
+    CHECK(find_conflict(res_a.value().new_conflicts, "blob.bin").kind == "binary");
+    CHECK(find_conflict(res_a.value().new_conflicts, "drop.txt").id ==
+          find_conflict(res_b.value().new_conflicts, "drop.txt").id);
+    CHECK(find_conflict(res_a.value().new_conflicts, "drop.txt").kind == "delete");
+}
+
+TEST_CASE("apply_shared resolves conflicts and tie-breaks concurrent resolutions identically") {
+    const TempDir a_dir("history_shared_res_a");
+    const TempDir b_dir("history_shared_res_b");
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    seed_two_machines(a_dir.path, b_dir.path, "config.json", R"({"x":0})");
+
+    auto a = open_shared_recorder(a_dir.path, [now] { return *now; }, {"m1", "s1"}, "desk-a");
+    auto b = open_shared_recorder(b_dir.path, [now] { return *now; }, {"m2", "s2"}, "desk-b");
+
+    *now += 1000;
+    write_project_file(a_dir.path, "config.json", R"({"x":1})");
+    auto a1 = a->record(
+        make_file_entry("editor", "file.write", "config.json", R"({"x":0})", R"({"x":1})"));
+    REQUIRE(a1.ok());
+
+    write_project_file(b_dir.path, "config.json", R"({"x":2})");
+    auto b1 = b->record(
+        make_file_entry("agent", "file.write", "config.json", R"({"x":0})", R"({"x":2})"));
+    REQUIRE(b1.ok());
+
+    exchange_stores(a_dir.path, b_dir.path);
+    auto ca = a->apply_shared();
+    auto cb = b->apply_shared();
+    REQUIRE(ca.ok());
+    REQUIRE(cb.ok());
+    REQUIRE(ca.value().new_conflicts.size() == 1);
+    REQUIRE(cb.value().new_conflicts.size() == 1);
+    const std::string cid = ca.value().new_conflicts[0].id;
+    CHECK(cid == cb.value().new_conflicts[0].id);
+
+    *now += 500;
+    write_project_file(a_dir.path, "config.json", R"({"x":3})");
+    history::EntryInput res_in_a =
+        make_file_entry("editor", "history.resolve", "config.json", R"({"x":1})", R"({"x":3})");
+    res_in_a.resolves = {cid, a1.value(), b1.value()};
+    res_in_a.seen_override["m2/s2"] = 1;
+    auto ra = a->record(res_in_a);
+    REQUIRE(ra.ok());
+
+    *now += 500;
+    write_project_file(b_dir.path, "config.json", R"({"x":4})");
+    history::EntryInput res_in_b =
+        make_file_entry("agent", "history.resolve", "config.json", R"({"x":2})", R"({"x":4})");
+    res_in_b.resolves = {cid, a1.value(), b1.value()};
+    res_in_b.seen_override["m1/s1"] = 1;
+    auto rb = b->record(res_in_b);
+    REQUIRE(rb.ok());
+
+    exchange_stores(a_dir.path, b_dir.path);
+    auto final_a = a->apply_shared();
+    auto final_b = b->apply_shared();
+    REQUIRE(final_a.ok());
+    REQUIRE(final_b.ok());
+    CHECK(read_project_file(a_dir.path, "config.json") == R"({"x":4})");
+    CHECK(read_project_file(b_dir.path, "config.json") == R"({"x":4})");
+    REQUIRE(final_a.value().superseded.size() == 1);
+    REQUIRE(final_b.value().superseded.size() == 1);
+    CHECK(final_a.value().superseded[0] == final_b.value().superseded[0]);
+    CHECK(final_a.value().superseded[0].conflict == cid);
+    CHECK(final_a.value().superseded[0].winner_entry == rb.value());
+    CHECK(final_a.value().superseded[0].loser_entry == ra.value());
+
+    auto state_a = history::load_shared_state(history::shared_state_path(a_dir.path));
+    auto state_b = history::load_shared_state(history::shared_state_path(b_dir.path));
+    REQUIRE(state_a.ok());
+    REQUIRE(state_b.ok());
+    CHECK(state_a.value().conflicts.empty());
+    CHECK(state_b.value().conflicts.empty());
+    CHECK(state_a.value().superseded == state_b.value().superseded);
+}
+
+TEST_CASE("apply_shared single resolution causally overrides both machines and clears conflict") {
+    const TempDir a_dir("history_shared_single_res_a");
+    const TempDir b_dir("history_shared_single_res_b");
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    seed_two_machines(a_dir.path, b_dir.path, "config.json", R"({"x":0})");
+
+    auto a = open_shared_recorder(a_dir.path, [now] { return *now; }, {"m1", "s1"}, "desk-a");
+    auto b = open_shared_recorder(b_dir.path, [now] { return *now; }, {"m2", "s2"}, "desk-b");
+
+    *now += 1000;
+    write_project_file(a_dir.path, "config.json", R"({"x":1})");
+    auto a1 = a->record(
+        make_file_entry("editor", "file.write", "config.json", R"({"x":0})", R"({"x":1})"));
+    write_project_file(b_dir.path, "config.json", R"({"x":2})");
+    auto b1 = b->record(
+        make_file_entry("agent", "file.write", "config.json", R"({"x":0})", R"({"x":2})"));
+    REQUIRE(a1.ok());
+    REQUIRE(b1.ok());
+
+    exchange_stores(a_dir.path, b_dir.path);
+    auto ca = a->apply_shared();
+    auto cb = b->apply_shared();
+    REQUIRE(ca.ok());
+    REQUIRE(cb.ok());
+    const std::string cid = ca.value().new_conflicts[0].id;
+
+    *now += 1000;
+    write_project_file(a_dir.path, "config.json", R"({"x":9})");
+    history::EntryInput res_in =
+        make_file_entry("editor", "history.resolve", "config.json", R"({"x":1})", R"({"x":9})");
+    res_in.resolves = {cid, a1.value(), b1.value()};
+    res_in.seen_override["m2/s2"] = 1;
+    REQUIRE(a->record(res_in).ok());
+
+    sync_stores(a_dir.path, b_dir.path);
+    auto b_done = b->apply_shared();
+    REQUIRE(b_done.ok());
+    CHECK(read_project_file(b_dir.path, "config.json") == R"({"x":9})");
+    auto b_state = history::load_shared_state(history::shared_state_path(b_dir.path));
+    REQUIRE(b_state.ok());
+    CHECK(b_state.value().conflicts.empty());
+}
+
+TEST_CASE("apply_shared rejects unsafe or ignored paths and skips draft world-only entries") {
+    const TempDir root("history_shared_safety");
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    const std::string project = root.path + "/proj";
+    REQUIRE(platform::create_directories(project).ok());
+
+    auto rec = open_shared_recorder(project, [now] { return *now; }, {"m1", "s1"}, "desk-a");
+    auto payload_hash = rec->store().put("evil");
+    REQUIRE(payload_hash.ok());
+
+    const std::vector<std::string> bad_paths = {"../escape.txt", "/abs.txt", ".slash/secret",
+                                                "history/tamper", "bad./file.txt"};
+    json::Object files;
+    for (const std::string& bad : bad_paths) {
+        files[bad] = json::Array{nullptr, payload_hash.value()};
+    }
+    json::Object bad_entry;
+    bad_entry["id"] = slash::sha256_hex("bad-paths");
+    bad_entry["n"] = 1;
+    bad_entry["time"] = "2026-12-21T10:00:00.000Z";
+    bad_entry["client"] = "agent";
+    bad_entry["change"] = 1;
+    bad_entry["command"] = "file.write";
+    bad_entry["params"] = json::Object{};
+    bad_entry["files"] = json::Value(std::move(files));
+    REQUIRE(rec->store().append({"m2", "s2"}, json::Value(std::move(bad_entry))).ok());
+
+    json::Object draft_entry;
+    draft_entry["id"] = slash::sha256_hex("draft-world");
+    draft_entry["n"] = 2;
+    draft_entry["time"] = "2026-12-21T10:00:01.000Z";
+    draft_entry["client"] = "editor";
+    draft_entry["change"] = 2;
+    draft_entry["command"] = "component.set";
+    draft_entry["params"] = json::Object{};
+    draft_entry["draft"] = true;
+    draft_entry["world"] = json::Object{{"scene", "levels/yard.scene.json"}};
+    REQUIRE(rec->store().append({"m2", "s2"}, json::Value(std::move(draft_entry))).ok());
+
+    auto missing_hash = slash::sha256_hex("compacted-away");
+    json::Object missing_entry;
+    missing_entry["id"] = slash::sha256_hex("missing-obj");
+    missing_entry["n"] = 3;
+    missing_entry["time"] = "2026-12-21T10:00:02.000Z";
+    missing_entry["client"] = "agent";
+    missing_entry["change"] = 3;
+    missing_entry["command"] = "file.write";
+    missing_entry["params"] = json::Object{};
+    missing_entry["files"] = json::Object{{"missing.txt", json::Array{nullptr, missing_hash}}};
+    REQUIRE(rec->store().append({"m2", "s2"}, json::Value(std::move(missing_entry))).ok());
+
+    auto applied = rec->apply_shared();
+    REQUIRE(applied.ok());
+    CHECK(applied.value().files_changed.empty());
+    CHECK(applied.value().warnings.size() == bad_paths.size() + 1);
+    CHECK_FALSE(platform::exists(root.path + "/escape.txt"));
+    CHECK_FALSE(platform::exists(project + "/.slash/secret"));
+    CHECK_FALSE(platform::exists(project + "/history/tamper"));
+    CHECK_FALSE(platform::exists(project + "/bad./file.txt"));
+    CHECK_FALSE(platform::exists(project + "/missing.txt"));
+}
+
+TEST_CASE("apply_shared protects local concurrent edit even when teammate timestamp is earlier") {
+    const TempDir a_dir("history_shared_skew_a");
+    const TempDir b_dir("history_shared_skew_b");
+    auto now_a = std::make_shared<std::int64_t>(1'700'000'010'000);
+    auto now_b = std::make_shared<std::int64_t>(1'700'000'001'000);
+    seed_two_machines(a_dir.path, b_dir.path, "config.json", R"({"x":0})");
+
+    auto a = open_shared_recorder(a_dir.path, [now_a] { return *now_a; }, {"m1", "s1"}, "desk-a");
+    auto b = open_shared_recorder(b_dir.path, [now_b] { return *now_b; }, {"m2", "s2"}, "desk-b");
+
+    write_project_file(a_dir.path, "config.json", R"({"x":1})");
+    REQUIRE(a->record(
+                 make_file_entry("editor", "file.write", "config.json", R"({"x":0})", R"({"x":1})"))
+                .ok());
+    write_project_file(b_dir.path, "config.json", R"({"x":2})");
+    REQUIRE(
+        b->record(make_file_entry("agent", "file.write", "config.json", R"({"x":0})", R"({"x":2})"))
+            .ok());
+
+    sync_stores(b_dir.path, a_dir.path);
+    auto res_a = a->apply_shared();
+    REQUIRE(res_a.ok());
+    REQUIRE(res_a.value().new_conflicts.size() == 1);
+    CHECK(read_project_file(a_dir.path, "config.json") == R"({"x":1})");
+    CHECK(res_a.value().new_conflicts[0].mine == json::Value(1));
+    CHECK(res_a.value().new_conflicts[0].theirs == json::Value(2));
 }

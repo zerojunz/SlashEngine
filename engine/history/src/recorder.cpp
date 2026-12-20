@@ -443,7 +443,7 @@ Result<std::string> Recorder::record_entry(const EntryInput& input,
     json::Object moved;
     for (const auto& [key, last] : seen.value().as_object()) {
         const auto written = seen_written_.find(key);
-        if (written == seen_written_.end() || written->second != last.as_int()) {
+        if (written == seen_written_.end() || last.as_int() > written->second) {
             moved[key] = last;
         }
     }
@@ -466,7 +466,7 @@ Result<std::string> Recorder::record_entry(const EntryInput& input,
         body["seen"] = json::Value(moved);
     }
     if (n == 1 && !machine_name_.empty() &&
-        (machine_name_ != options_.writer.machine || !options_.machine_name.empty())) {
+        machine_name_ != short_machine_name(options_.writer.machine)) {
         body["machine_name"] = machine_name_;
     }
     if (!input.resolves.empty()) {
@@ -820,6 +820,24 @@ void Recorder::invalidate_seen_cache() noexcept {
     seen_checked_ = false;
     seen_checked_ms_ = 0;
     seen_cache_.clear();
+}
+
+Result<ApplyReport> Recorder::apply_shared(bool blocking_lock) {
+    if (paused_) {
+        return ApplyReport{};
+    }
+    ApplyOptions apply_options;
+    apply_options.blocking_lock = blocking_lock;
+    apply_options.own_writer = options_.writer.key();
+    apply_options.local_machine = options_.writer.machine;
+    apply_options.ignore_prefixes = options_.settings.ignore;
+    apply_options.store_dir_rel = options_.settings.dir;
+    auto applied =
+        history::apply_shared(options_.project_root, store_, options_.settings, apply_options);
+    if (applied && applied.value().applied_entries > 0) {
+        invalidate_seen_cache();
+    }
+    return applied;
 }
 
 void Recorder::pause() noexcept {

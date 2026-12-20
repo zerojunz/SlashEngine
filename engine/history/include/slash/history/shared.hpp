@@ -2,6 +2,7 @@
 
 #include "slash/core/json.hpp"
 #include "slash/core/result.hpp"
+#include "slash/history/settings.hpp"
 #include "slash/history/store.hpp"
 
 #include <cstdint>
@@ -72,10 +73,37 @@ struct SupersededResolution {
 struct SharedState {
     std::map<std::string, std::int64_t> applied;
     std::map<std::string, LastSet> last_set;
+    std::map<std::string, LastSet> resolved;
     std::vector<SharedConflict> conflicts;
     std::vector<SupersededResolution> superseded;
 
     bool operator==(const SharedState&) const = default;
+};
+
+struct ApplyOptions {
+    bool blocking_lock = true;
+    std::string own_writer;
+    std::string local_machine;
+    std::vector<std::string> ignore_prefixes;
+    std::string store_dir_rel;
+};
+
+struct AppliedSceneEdit {
+    std::string path;
+    std::string before_bytes;
+    std::string after_bytes;
+    bool existed_before = false;
+    bool deleted = false;
+};
+
+struct ApplyReport {
+    int applied_entries = 0;
+    bool lock_busy = false;
+    std::vector<std::string> files_changed;
+    std::vector<AppliedSceneEdit> scenes_changed;
+    std::vector<SharedConflict> new_conflicts;
+    std::vector<SupersededResolution> superseded;
+    std::vector<std::string> warnings;
 };
 
 struct CausalEntry {
@@ -105,5 +133,9 @@ struct CausalEntry {
 
 [[nodiscard]] bool covers(const CausalView& view, const std::string& writer_key, std::int64_t n);
 [[nodiscard]] bool covers(const CausalView& view, const LastSet& last);
+
+[[nodiscard]] Result<ApplyReport> apply_shared(const std::string& project_root, const Store& store,
+                                               const Settings& settings,
+                                               const ApplyOptions& options = {});
 
 }

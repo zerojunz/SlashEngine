@@ -5,6 +5,7 @@
 #include "slash/history/diff.hpp"
 #include "slash/history/index.hpp"
 #include "slash/history/settings.hpp"
+#include "slash/history/shared.hpp"
 #include "slash/history/store.hpp"
 #include "slash/platform/file.hpp"
 
@@ -68,6 +69,7 @@ public:
     void release() noexcept;
     void keep_lock(platform::FileLock lock);
     void invalidate_seen_cache() noexcept;
+    [[nodiscard]] Result<ApplyReport> apply_shared(bool blocking_lock = true);
     void pause() noexcept;
     void resume() noexcept;
     [[nodiscard]] bool paused() const noexcept { return paused_; }
