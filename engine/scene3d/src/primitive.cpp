@@ -572,8 +572,33 @@ Result<std::optional<Primitive>> primitive_of(const world::World& world, entt::e
 }
 
 Result<void> check_primitive(const Primitive& primitive) {
-    if (const auto* torus = std::get_if<world::TorusGeometry>(&primitive);
-        torus != nullptr && torus->inner_radius == torus->outer_radius) {
+    if (const auto* sphere = std::get_if<world::SphereGeometry>(&primitive); sphere != nullptr) {
+        if (!(sphere->radius > 0.0F)) {
+            return Error{ErrorCode::InvalidArgument,
+                         "a SphereGeometry's radius must be more than 0"};
+        }
+        if (!(sphere->height > 0.0F)) {
+            return Error{ErrorCode::InvalidArgument,
+                         "a SphereGeometry's height must be more than 0"};
+        }
+    } else if (const auto* cylinder = std::get_if<world::CylinderGeometry>(&primitive);
+               cylinder != nullptr) {
+        if (!(cylinder->height > 0.0F)) {
+            return Error{ErrorCode::InvalidArgument,
+                         "a CylinderGeometry's height must be more than 0"};
+        }
+    } else if (const auto* capsule = std::get_if<world::CapsuleGeometry>(&primitive);
+               capsule != nullptr) {
+        if (!(capsule->radius > 0.0F)) {
+            return Error{ErrorCode::InvalidArgument,
+                         "a CapsuleGeometry's radius must be more than 0"};
+        }
+        if (!(capsule->height > 0.0F)) {
+            return Error{ErrorCode::InvalidArgument,
+                         "a CapsuleGeometry's height must be more than 0"};
+        }
+    } else if (const auto* torus = std::get_if<world::TorusGeometry>(&primitive);
+               torus != nullptr && torus->inner_radius == torus->outer_radius) {
         return Error{ErrorCode::InvalidArgument,
                      "a TorusGeometry's inner_radius and outer_radius can't be the same"};
     }

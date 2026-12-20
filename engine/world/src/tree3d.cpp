@@ -13,7 +13,7 @@ namespace slash::world {
 
 namespace {
 
-Vec3 scaled(Vec3 v, float s) {
+Vec3 scaled(Vec3 v, real_t s) {
     return {v.x * s, v.y * s, v.z * s};
 }
 
@@ -21,7 +21,7 @@ Vec3 cross(Vec3 a, Vec3 b) {
     return {(a.y * b.z) - (a.z * b.y), (a.z * b.x) - (a.x * b.z), (a.x * b.y) - (a.y * b.x)};
 }
 
-float dot(Vec3 a, Vec3 b) {
+real_t dot(Vec3 a, Vec3 b) {
     return (a.x * b.x) + (a.y * b.y) + (a.z * b.z);
 }
 
@@ -51,11 +51,11 @@ Affine3D Affine3D::inverse() const {
     const Vec3 r0 = cross(y, z);
     const Vec3 r1 = cross(z, x);
     const Vec3 r2 = cross(x, y);
-    const float det = dot(x, r0);
-    if (det == 0.0F || !std::isfinite(det)) {
+    const real_t det = dot(x, r0);
+    if (det == real_t{0} || !std::isfinite(det)) {
         return *this;
     }
-    const float inv = 1.0F / det;
+    const real_t inv = real_t{1} / det;
     Affine3D out{.x = {r0.x * inv, r1.x * inv, r2.x * inv},
                  .y = {r0.y * inv, r1.y * inv, r2.y * inv},
                  .z = {r0.z * inv, r1.z * inv, r2.z * inv},
@@ -77,15 +77,15 @@ std::array<float, 16> Affine3D::matrix() const {
 }
 
 Affine3D affine(const Transform3D& transform) {
-    const Vec2 cx = cos_sin(transform.rotation.x);
-    const Vec2 cy = cos_sin(transform.rotation.y);
-    const Vec2 cz = cos_sin(transform.rotation.z);
-    const float c1 = cy.x;
-    const float s1 = cy.y;
-    const float c2 = cx.x;
-    const float s2 = cx.y;
-    const float c3 = cz.x;
-    const float s3 = cz.y;
+    const Vec2 cx = cos_sin(to_float(transform.rotation.x));
+    const Vec2 cy = cos_sin(to_float(transform.rotation.y));
+    const Vec2 cz = cos_sin(to_float(transform.rotation.z));
+    const real_t c1 = cy.x;
+    const real_t s1 = cy.y;
+    const real_t c2 = cx.x;
+    const real_t s2 = cx.y;
+    const real_t c3 = cz.x;
+    const real_t s3 = cz.y;
     const Vec3 col_x{(c1 * c3) + (s1 * s2 * s3), c2 * s3, (c1 * s2 * s3) - (s1 * c3)};
     const Vec3 col_y{(s1 * s2 * c3) - (c1 * s3), c2 * c3, (s1 * s3) + (c1 * s2 * c3)};
     const Vec3 col_z{s1 * c2, -s2, c1 * c2};
@@ -96,71 +96,73 @@ Affine3D affine(const Transform3D& transform) {
 }
 
 Quat quaternion(Vec3 rotation) {
-    const Vec2 hx = cos_sin(rotation.x * 0.5F);
-    const Vec2 hy = cos_sin(rotation.y * 0.5F);
-    const Vec2 hz = cos_sin(rotation.z * 0.5F);
-    const Quat qx{.x = hx.y, .y = 0.0F, .z = 0.0F, .w = hx.x};
-    const Quat qy{.x = 0.0F, .y = hy.y, .z = 0.0F, .w = hy.x};
-    const Quat qz{.x = 0.0F, .y = 0.0F, .z = hz.y, .w = hz.x};
+    const Vec2 hx = cos_sin(to_float(rotation.x * real_t{0.5}));
+    const Vec2 hy = cos_sin(to_float(rotation.y * real_t{0.5}));
+    const Vec2 hz = cos_sin(to_float(rotation.z * real_t{0.5}));
+    const Quat qx{.x = hx.y, .y = real_t{0}, .z = real_t{0}, .w = hx.x};
+    const Quat qy{.x = real_t{0}, .y = hy.y, .z = real_t{0}, .w = hy.x};
+    const Quat qz{.x = real_t{0}, .y = real_t{0}, .z = hz.y, .w = hz.x};
     return multiply(multiply(qy, qx), qz);
 }
 
 Affine3D rotation_basis(const Quat& q) {
-    const float d = (q.x * q.x) + (q.y * q.y) + (q.z * q.z) + (q.w * q.w);
-    if (d == 0.0F) {
+    const real_t d = (q.x * q.x) + (q.y * q.y) + (q.z * q.z) + (q.w * q.w);
+    if (d == real_t{0}) {
         return {};
     }
-    const float s = 2.0F / d;
-    const float xs = q.x * s;
-    const float ys = q.y * s;
-    const float zs = q.z * s;
-    const float wx = q.w * xs;
-    const float wy = q.w * ys;
-    const float wz = q.w * zs;
-    const float xx = q.x * xs;
-    const float xy = q.x * ys;
-    const float xz = q.x * zs;
-    const float yy = q.y * ys;
-    const float yz = q.y * zs;
-    const float zz = q.z * zs;
-    return {.x = {1.0F - (yy + zz), xy + wz, xz - wy},
-            .y = {xy - wz, 1.0F - (xx + zz), yz + wx},
-            .z = {xz + wy, yz - wx, 1.0F - (xx + yy)},
+    const real_t s = real_t{2} / d;
+    const real_t xs = q.x * s;
+    const real_t ys = q.y * s;
+    const real_t zs = q.z * s;
+    const real_t wx = q.w * xs;
+    const real_t wy = q.w * ys;
+    const real_t wz = q.w * zs;
+    const real_t xx = q.x * xs;
+    const real_t xy = q.x * ys;
+    const real_t xz = q.x * zs;
+    const real_t yy = q.y * ys;
+    const real_t yz = q.y * zs;
+    const real_t zz = q.z * zs;
+    return {.x = {real_t{1} - (yy + zz), xy + wz, xz - wy},
+            .y = {xy - wz, real_t{1} - (xx + zz), yz + wx},
+            .z = {xz + wy, yz - wx, real_t{1} - (xx + yy)},
             .origin = {}};
 }
 
 Vec3 euler(const Affine3D& rotation) {
-    constexpr float kEpsilon = 0.00001F;
-    constexpr float kHalfPi = 1.57079632679489661923F;
-    const auto asin = [](float v) {
-        return slash::atan2(v, std::sqrt(std::max(0.0F, 1.0F - (v * v))));
+    constexpr auto kEpsilon = static_cast<real_t>(0.00001);
+    constexpr auto kHalfPi = static_cast<real_t>(1.57079632679489661923);
+    const auto asin = [](real_t v) -> real_t {
+        return slash::atan2(to_float(v),
+                            to_float(std::sqrt(std::max(real_t{0}, real_t{1} - (v * v)))));
     };
-    const float m12 = rotation.z.y;
-    if (m12 >= 1.0F - kEpsilon) {
-        return {-kHalfPi, -slash::atan2(rotation.y.x, rotation.x.x), 0.0F};
+    const real_t m12 = rotation.z.y;
+    if (m12 >= real_t{1} - kEpsilon) {
+        return {-kHalfPi, -slash::atan2(to_float(rotation.y.x), to_float(rotation.x.x)), real_t{0}};
     }
-    if (m12 <= -(1.0F - kEpsilon)) {
-        return {kHalfPi, slash::atan2(rotation.y.x, rotation.x.x), 0.0F};
+    if (m12 <= -(real_t{1} - kEpsilon)) {
+        return {kHalfPi, slash::atan2(to_float(rotation.y.x), to_float(rotation.x.x)), real_t{0}};
     }
-    if (rotation.x.y == 0.0F && rotation.y.x == 0.0F && rotation.z.x == 0.0F &&
-        rotation.x.z == 0.0F && rotation.x.x == 1.0F) {
-        return {slash::atan2(-m12, rotation.y.y), 0.0F, 0.0F};
+    if (rotation.x.y == real_t{0} && rotation.y.x == real_t{0} && rotation.z.x == real_t{0} &&
+        rotation.x.z == real_t{0} && rotation.x.x == real_t{1}) {
+        return {slash::atan2(to_float(-m12), to_float(rotation.y.y)), real_t{0}, real_t{0}};
     }
-    return {asin(-m12), slash::atan2(rotation.z.x, rotation.z.z),
-            slash::atan2(rotation.x.y, rotation.y.y)};
+    return {asin(-m12), slash::atan2(to_float(rotation.z.x), to_float(rotation.z.z)),
+            slash::atan2(to_float(rotation.x.y), to_float(rotation.y.y))};
 }
 
 Quat nlerp(const Quat& a, const Quat& b, float weight) {
-    const float d = (a.x * b.x) + (a.y * b.y) + (a.z * b.z) + (a.w * b.w);
-    const float sign = d < 0.0F ? -1.0F : 1.0F;
-    const float keep = 1.0F - weight;
-    const float take = weight * sign;
+    const real_t d = (a.x * b.x) + (a.y * b.y) + (a.z * b.z) + (a.w * b.w);
+    const real_t sign = d < real_t{0} ? real_t{-1} : real_t{1};
+    const real_t w = weight;
+    const real_t keep = real_t{1} - w;
+    const real_t take = w * sign;
     const Quat q{.x = (a.x * keep) + (b.x * take),
                  .y = (a.y * keep) + (b.y * take),
                  .z = (a.z * keep) + (b.z * take),
                  .w = (a.w * keep) + (b.w * take)};
-    const float length = std::sqrt((q.x * q.x) + (q.y * q.y) + (q.z * q.z) + (q.w * q.w));
-    if (length == 0.0F) {
+    const real_t length = std::sqrt((q.x * q.x) + (q.y * q.y) + (q.z * q.z) + (q.w * q.w));
+    if (length == real_t{0}) {
         return b;
     }
     return {.x = q.x / length, .y = q.y / length, .z = q.z / length, .w = q.w / length};
@@ -240,8 +242,8 @@ bool Tree3D::visible(entt::entity entity) const {
 
 Affine3D orthonormalized(Affine3D transform) {
     const auto normalized = [](Vec3 v) {
-        const float length = std::sqrt(dot(v, v));
-        return length == 0.0F ? v : scaled(v, 1.0F / length);
+        const real_t length = std::sqrt(dot(v, v));
+        return length == real_t{0} ? v : scaled(v, real_t{1} / length);
     };
     transform.x = normalized(transform.x);
     transform.y = normalized(transform.y - scaled(transform.x, dot(transform.x, transform.y)));
@@ -252,18 +254,19 @@ Affine3D orthonormalized(Affine3D transform) {
 
 Affine3D looking_at(Vec3 target, Vec3 up) {
     const auto normalized = [](Vec3 v) {
-        const float l = dot(v, v);
-        return l == 0.0F ? Vec3{} : scaled(v, 1.0F / std::sqrt(l));
+        const real_t l = dot(v, v);
+        return l == real_t{0} ? Vec3{} : scaled(v, real_t{1} / std::sqrt(l));
     };
     const auto is_zero_approx = [](Vec3 v) {
-        constexpr float kEpsilon = 0.00001F;
+        constexpr auto kEpsilon = static_cast<real_t>(0.00001);
         return std::abs(v.x) < kEpsilon && std::abs(v.y) < kEpsilon && std::abs(v.z) < kEpsilon;
     };
-    const Vec3 z = scaled(normalized(target), -1.0F);
+    const Vec3 z = scaled(normalized(target), real_t{-1});
     Vec3 x = cross(up, z);
     if (is_zero_approx(x)) {
         const bool right = std::abs(up.x) <= std::abs(up.y) && std::abs(up.x) <= std::abs(up.z);
-        x = normalized(cross(up, right ? Vec3{1.0F, 0.0F, 0.0F} : Vec3{0.0F, 1.0F, 0.0F}));
+        x = normalized(cross(up, right ? Vec3{real_t{1}, real_t{0}, real_t{0}}
+                                       : Vec3{real_t{0}, real_t{1}, real_t{0}}));
     }
     x = normalized(x);
     return {.x = x, .y = cross(z, x), .z = z, .origin = {}};

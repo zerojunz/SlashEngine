@@ -454,6 +454,26 @@ TEST_CASE("GpuEmitter3D draws its draw passes at its particles, culled by its vi
     const render::Image culled = draw();
     CHECK(renderer.meshes_drawn() == 0);
     CHECK(pixel(culled, 16, 16) != middle);
+
+    scene.files["sub.particles.json"] =
+        R"({"format": 1, "sub_emitter_mode": "at_end", "color": [1, 0, 0, 1]})";
+    settings.visibility_aabb_position = {-4.0F, -4.0F, -4.0F};
+    settings.particle_rules = "sub.particles.json";
+    canvas::FrameContents contents;
+    auto target = device->create_texture({.width = 32, .height = 32, .render_target = true});
+    REQUIRE(target.ok());
+    canvas::CanvasOptions options;
+    options.target = target.value();
+    options.width = 32.0F;
+    options.height = 32.0F;
+    options.contents = &contents;
+    REQUIRE(renderer.draw(scene.world, options).ok());
+    device->destroy_texture(target.value());
+    CHECK(renderer.meshes_drawn() == 0);
+    REQUIRE(contents.problems.size() == 1);
+    CHECK(contents.problems[0].path == "/components/GpuEmitter3D/particle_rules");
+    CHECK(contents.problems[0].message.find("sub.particles.json") != std::string::npos);
+    CHECK(contents.problems[0].message.find("/sub_emitter_mode") != std::string::npos);
 }
 
 TEST_CASE("GpuEmitter3D draw passes without a mesh are reported") {
@@ -814,4 +834,57 @@ TEST_CASE("a vector field attractor cuts its texture into slices") {
     CHECK(problems[0].path == "/components/ParticleFlowField3D/texture");
     CHECK(problems[0].message.find("could not be read") != std::string::npos);
     CHECK(problems[1].message.find("can't be cut into 3x8 slices") != std::string::npos);
+}
+
+TEST_CASE("3D process materials refuse sub-emitters and particle graphs instead of ignoring them") {
+    const json::Value sub_emitter = parse(R"({"format": 1, "sub_emitter_mode": "at_end"})");
+    const json::Value start_graph = parse(R"({"format": 1, "start": {"velocity": [0, -20]}})");
+    const json::Value process_graph = parse(R"({"format": 1, "process": {"color": [1, 0, 0, 1]}})");
+    const json::Value disabled_with_collision =
+        parse(R"({"format": 1, "sub_emitter_mode": "disabled", "collision_mode": "rigid"})");
+    const json::Value disabled_with_frequency =
+        parse(R"({"format": 1, "sub_emitter_mode": "disabled", "sub_emitter_frequency": 8})");
+
+    const auto sub_3d = canvas::parse_process_material_3d(sub_emitter);
+    CHECK_FALSE(sub_3d.ok());
+    if (!sub_3d.ok()) {
+        CHECK(sub_3d.error().code == slash::ErrorCode::InvalidArgument);
+        CHECK(sub_3d.error().message.find("/sub_emitter_mode") != std::string::npos);
+    }
+
+    const auto start_3d = canvas::parse_process_material_3d(start_graph);
+    CHECK_FALSE(start_3d.ok());
+    if (!start_3d.ok()) {
+        CHECK(start_3d.error().code == slash::ErrorCode::InvalidArgument);
+        CHECK(start_3d.error().message.find("/start") != std::string::npos);
+    }
+
+    const auto process_3d_res = canvas::parse_process_material_3d(process_graph);
+    CHECK_FALSE(process_3d_res.ok());
+    if (!process_3d_res.ok()) {
+        CHECK(process_3d_res.error().code == slash::ErrorCode::InvalidArgument);
+        CHECK(process_3d_res.error().message.find("/process") != std::string::npos);
+    }
+
+    const auto both_sub = canvas::parse_process_material_both(sub_emitter);
+    REQUIRE(both_sub.ok());
+    CHECK(both_sub.value().unsupported_3d.find("/sub_emitter_mode") != std::string::npos);
+
+    const auto both_start = canvas::parse_process_material_both(start_graph);
+    REQUIRE(both_start.ok());
+    CHECK(both_start.value().unsupported_3d.find("/start") != std::string::npos);
+
+    const auto ok_3d = canvas::parse_process_material_3d(disabled_with_collision);
+    CHECK(ok_3d.ok());
+
+    CHECK(canvas::unsupported_3d_features(parse(R"({})")).empty());
+    CHECK(canvas::unsupported_3d_features(disabled_with_frequency).empty());
+
+    const auto all_three =
+        canvas::unsupported_3d_features(parse(R"({"format": 1, "sub_emitter_mode": "at_end",
+                  "start": {"velocity": [0, -20]}, "process": {"color": [1, 0, 0, 1]}})"));
+    REQUIRE(all_three.size() == 3);
+    CHECK(all_three[0].path == "/sub_emitter_mode");
+    CHECK(all_three[1].path == "/start");
+    CHECK(all_three[2].path == "/process");
 }

@@ -487,6 +487,90 @@ json::Value schema(bool list_ops) {
     return schema;
 }
 
+render::ParticleProcess3D read_process_material_3d(const json::Value& doc) {
+    render::ParticleProcess3D out;
+    const auto triple = [&](std::string_view key, Vec3f& field) {
+        if (const json::Value* value = doc.find(key); value != nullptr) {
+            const float z = field.z;
+            field = vec3(*value);
+            if (value->as_array().size() < 3) {
+                field.z = z;
+            }
+        }
+    };
+    const auto curve3 = [&](std::string_view key, render::ParticleCurve3& field) {
+        if (const json::Value* value = doc.find(key); value != nullptr) {
+            field = read_curve3(*value);
+        }
+    };
+    read_choice(doc, "emission_shape", kShapes, out.emission_shape);
+    triple("emission_shape_offset", out.emission_shape_offset);
+    triple("emission_shape_scale", out.emission_shape_scale);
+    read_real(doc, "emission_sphere_radius", out.emission_sphere_radius);
+    triple("emission_box_extents", out.emission_box_extents);
+    for (const auto& [key, field] : {std::pair{"emission_points", &out.emission_points},
+                                     std::pair{"emission_normals", &out.emission_normals}}) {
+        if (const json::Value* list = doc.find(key); list != nullptr) {
+            for (const json::Value& point : list->as_array()) {
+                field->push_back(vec3(point));
+            }
+        }
+    }
+    read_colors(doc, out.emission_colors);
+    triple("emission_ring_axis", out.emission_ring_axis);
+    read_real(doc, "emission_ring_height", out.emission_ring_height);
+    read_real(doc, "emission_ring_radius", out.emission_ring_radius);
+    read_real(doc, "emission_ring_inner_radius", out.emission_ring_inner_radius);
+    read_real(doc, "emission_ring_cone_angle", out.emission_ring_cone_angle);
+    triple("direction", out.direction);
+    read_real(doc, "spread", out.spread);
+    read_real(doc, "flatness", out.flatness);
+    read_real(doc, "inherit_velocity_ratio", out.inherit_velocity_ratio);
+    triple("velocity_pivot", out.velocity_pivot);
+    triple("gravity", out.gravity);
+    for (std::size_t i = 0; i < kParams.size(); ++i) {
+        read_real(doc, param_name(i, "_min"), out.param_min.at(i));
+        read_real(doc, param_name(i, "_max"), out.param_max.at(i));
+        if (kParams.at(i).curve && !xyz_curve(i)) {
+            read_curve(doc, curve_name(i), out.param_curve.at(i));
+        }
+    }
+    curve3(curve_name(static_cast<std::size_t>(ParticleParam::Scale)), out.scale_curve);
+    curve3(curve_name(static_cast<std::size_t>(ParticleParam::OrbitVelocity)),
+           out.orbit_velocity_curve);
+    read_real(doc, "directional_velocity_min", out.directional_velocity_min);
+    read_real(doc, "directional_velocity_max", out.directional_velocity_max);
+    curve3("directional_velocity_curve", out.directional_velocity_curve);
+    read_flag(doc, "directional_velocity_global", out.directional_velocity_global);
+    read_real(doc, "scale_over_velocity_min", out.scale_over_velocity_min);
+    read_real(doc, "scale_over_velocity_max", out.scale_over_velocity_max);
+    curve3("scale_over_velocity_curve", out.scale_over_velocity_curve);
+    read_curve(doc, "velocity_limit_curve", out.velocity_limit_curve);
+    read_curve(doc, "alpha_curve", out.alpha_curve);
+    read_curve(doc, "emission_curve", out.emission_curve);
+    if (const json::Value* color = doc.find("color"); color != nullptr) {
+        out.color = vec4(*color);
+    }
+    read_gradient(doc, "color_ramp", out.color_ramp);
+    read_gradient(doc, "color_initial_ramp", out.color_initial_ramp);
+    read_real(doc, "lifetime_randomness", out.lifetime_randomness);
+    read_flag(doc, "particle_flag_align_y", out.align_y);
+    read_flag(doc, "particle_flag_rotate_y", out.rotate_y);
+    read_flag(doc, "particle_flag_disable_z", out.disable_z);
+    read_flag(doc, "particle_flag_damping_as_friction", out.damping_as_friction);
+    read_flag(doc, "turbulence_enabled", out.turbulence_enabled);
+    read_real(doc, "turbulence_noise_strength", out.turbulence_noise_strength);
+    read_real(doc, "turbulence_noise_scale", out.turbulence_noise_scale);
+    triple("turbulence_noise_speed", out.turbulence_noise_speed);
+    read_real(doc, "turbulence_noise_speed_random", out.turbulence_noise_speed_random);
+    read_flag(doc, "attractor_interaction_enabled", out.attractor_interaction);
+    read_choice(doc, "collision_mode", kCollisionModes, out.collision_mode);
+    read_real(doc, "collision_friction", out.collision_friction);
+    read_real(doc, "collision_bounce", out.collision_bounce);
+    read_flag(doc, "collision_use_scale", out.collision_use_scale);
+    return out;
+}
+
 }
 
 std::vector<json::ValidationError> validate_process_material(const json::Value& doc) {
@@ -638,6 +722,21 @@ Result<render::ParticleProcess> parse_process_material(const json::Value& doc) {
     return out;
 }
 
+std::vector<json::ValidationError> unsupported_3d_features(const json::Value& doc) {
+    std::vector<json::ValidationError> errors;
+    if (const json::Value* mode = doc.find("sub_emitter_mode");
+        mode != nullptr && mode->is_string() && mode->as_string() != "disabled") {
+        errors.push_back({"/sub_emitter_mode", "sub-emitters are not supported in 3D yet"});
+    }
+    if (doc.find("start") != nullptr) {
+        errors.push_back({"/start", "particle graphs are not supported in 3D yet"});
+    }
+    if (doc.find("process") != nullptr) {
+        errors.push_back({"/process", "particle graphs are not supported in 3D yet"});
+    }
+    return errors;
+}
+
 Result<render::ParticleProcess3D> parse_process_material_3d(const json::Value& doc) {
     if (const auto errors = validate_process_material(doc); !errors.empty()) {
         const json::ValidationError& first = errors.front();
@@ -645,87 +744,11 @@ Result<render::ParticleProcess3D> parse_process_material_3d(const json::Value& d
                           (first.path.empty() ? std::string("root") : first.path) + ": " +
                               first.message);
     }
-    render::ParticleProcess3D out;
-    const auto triple = [&](std::string_view key, Vec3f& field) {
-        if (const json::Value* value = doc.find(key); value != nullptr) {
-            const float z = field.z;
-            field = vec3(*value);
-            if (value->as_array().size() < 3) {
-                field.z = z;
-            }
-        }
-    };
-    const auto curve3 = [&](std::string_view key, render::ParticleCurve3& field) {
-        if (const json::Value* value = doc.find(key); value != nullptr) {
-            field = read_curve3(*value);
-        }
-    };
-    read_choice(doc, "emission_shape", kShapes, out.emission_shape);
-    triple("emission_shape_offset", out.emission_shape_offset);
-    triple("emission_shape_scale", out.emission_shape_scale);
-    read_real(doc, "emission_sphere_radius", out.emission_sphere_radius);
-    triple("emission_box_extents", out.emission_box_extents);
-    for (const auto& [key, field] : {std::pair{"emission_points", &out.emission_points},
-                                     std::pair{"emission_normals", &out.emission_normals}}) {
-        if (const json::Value* list = doc.find(key); list != nullptr) {
-            for (const json::Value& point : list->as_array()) {
-                field->push_back(vec3(point));
-            }
-        }
+    if (const auto unsupported = unsupported_3d_features(doc); !unsupported.empty()) {
+        const json::ValidationError& first = unsupported.front();
+        return make_error(ErrorCode::InvalidArgument, first.path + ": " + first.message);
     }
-    read_colors(doc, out.emission_colors);
-    triple("emission_ring_axis", out.emission_ring_axis);
-    read_real(doc, "emission_ring_height", out.emission_ring_height);
-    read_real(doc, "emission_ring_radius", out.emission_ring_radius);
-    read_real(doc, "emission_ring_inner_radius", out.emission_ring_inner_radius);
-    read_real(doc, "emission_ring_cone_angle", out.emission_ring_cone_angle);
-    triple("direction", out.direction);
-    read_real(doc, "spread", out.spread);
-    read_real(doc, "flatness", out.flatness);
-    read_real(doc, "inherit_velocity_ratio", out.inherit_velocity_ratio);
-    triple("velocity_pivot", out.velocity_pivot);
-    triple("gravity", out.gravity);
-    for (std::size_t i = 0; i < kParams.size(); ++i) {
-        read_real(doc, param_name(i, "_min"), out.param_min.at(i));
-        read_real(doc, param_name(i, "_max"), out.param_max.at(i));
-        if (kParams.at(i).curve && !xyz_curve(i)) {
-            read_curve(doc, curve_name(i), out.param_curve.at(i));
-        }
-    }
-    curve3(curve_name(static_cast<std::size_t>(ParticleParam::Scale)), out.scale_curve);
-    curve3(curve_name(static_cast<std::size_t>(ParticleParam::OrbitVelocity)),
-           out.orbit_velocity_curve);
-    read_real(doc, "directional_velocity_min", out.directional_velocity_min);
-    read_real(doc, "directional_velocity_max", out.directional_velocity_max);
-    curve3("directional_velocity_curve", out.directional_velocity_curve);
-    read_flag(doc, "directional_velocity_global", out.directional_velocity_global);
-    read_real(doc, "scale_over_velocity_min", out.scale_over_velocity_min);
-    read_real(doc, "scale_over_velocity_max", out.scale_over_velocity_max);
-    curve3("scale_over_velocity_curve", out.scale_over_velocity_curve);
-    read_curve(doc, "velocity_limit_curve", out.velocity_limit_curve);
-    read_curve(doc, "alpha_curve", out.alpha_curve);
-    read_curve(doc, "emission_curve", out.emission_curve);
-    if (const json::Value* color = doc.find("color"); color != nullptr) {
-        out.color = vec4(*color);
-    }
-    read_gradient(doc, "color_ramp", out.color_ramp);
-    read_gradient(doc, "color_initial_ramp", out.color_initial_ramp);
-    read_real(doc, "lifetime_randomness", out.lifetime_randomness);
-    read_flag(doc, "particle_flag_align_y", out.align_y);
-    read_flag(doc, "particle_flag_rotate_y", out.rotate_y);
-    read_flag(doc, "particle_flag_disable_z", out.disable_z);
-    read_flag(doc, "particle_flag_damping_as_friction", out.damping_as_friction);
-    read_flag(doc, "turbulence_enabled", out.turbulence_enabled);
-    read_real(doc, "turbulence_noise_strength", out.turbulence_noise_strength);
-    read_real(doc, "turbulence_noise_scale", out.turbulence_noise_scale);
-    triple("turbulence_noise_speed", out.turbulence_noise_speed);
-    read_real(doc, "turbulence_noise_speed_random", out.turbulence_noise_speed_random);
-    read_flag(doc, "attractor_interaction_enabled", out.attractor_interaction);
-    read_choice(doc, "collision_mode", kCollisionModes, out.collision_mode);
-    read_real(doc, "collision_friction", out.collision_friction);
-    read_real(doc, "collision_bounce", out.collision_bounce);
-    read_flag(doc, "collision_use_scale", out.collision_use_scale);
-    return out;
+    return read_process_material_3d(doc);
 }
 
 Result<ProcessMaterial> parse_process_material_both(const json::Value& doc) {
@@ -733,11 +756,12 @@ Result<ProcessMaterial> parse_process_material_both(const json::Value& doc) {
     if (!flat) {
         return flat.error();
     }
-    auto space = parse_process_material_3d(doc);
-    if (!space) {
-        return space.error();
-    }
-    return ProcessMaterial{.flat = std::move(flat).value(), .space = std::move(space).value()};
+    const auto unsupported = unsupported_3d_features(doc);
+    return ProcessMaterial{.flat = std::move(flat).value(),
+                           .space = read_process_material_3d(doc),
+                           .unsupported_3d = unsupported.empty() ? std::string{}
+                                                                 : unsupported.front().path + ": " +
+                                                                       unsupported.front().message};
 }
 
 }

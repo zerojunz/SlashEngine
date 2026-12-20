@@ -4,7 +4,7 @@ A game is a folder with a `project.json` at its root, plus its scenes. The file 
 the game and says which scene starts it. `slash-cli init` writes one, `slash-cli schema project`
 prints its JSON Schema, and `slash-cli project validate` checks it.
 
-Status: current · Updated: 2026-12-16
+Status: current · Updated: 2026-12-20
 
 ```json
 {
@@ -962,7 +962,7 @@ Plural forms follow the file's rule, else the locale's own, else English's. Plac
 | `openxr.view_configuration` | `"stereo"` | Or `"mono"`: one view instead of one for each eye |
 | `openxr.reference_space` | `"stage"` | Where the play space's origin is: where the head started (`local`, the `sitting` play area), the room's center on the floor (`stage`) or the floor under where the head started (`local_floor`, `roomscale`). `center_on_hmd` does nothing on a stage, which is the room's own |
 | `openxr.environment_blend_mode` | `"opaque"` | How the picture blends with the room: not at all (virtual reality), `"additive"` or by its `"alpha"` (augmented reality) |
-| `shaders.enabled` | `false` | Draw for headsets, each eye's view in one pass |
+| `shaders.enabled` | `false` | Accepted for future single-pass multiview headset rendering, but not supported yet; setting it logs a warning and reports a problem in `xr.state` |
 
 ## Services
 

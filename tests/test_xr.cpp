@@ -8,6 +8,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -310,6 +311,43 @@ TEST_CASE("xr: settings come from project.json's xr") {
     CHECK(mono.test().environment_blend_mode() == xr::BlendMode::AlphaBlend);
     mono.world->step(kTick);
     check_near(mono.world->ecs().get<world::Transform3D>(mono.camera).position, {});
+}
+
+TEST_CASE("xr: xr.shaders.enabled reports not supported yet") {
+    Rig enabled({.enabled = true, .shaders = true});
+    const std::vector<xr::Problem> problems = xr::check_nodes(*enabled.world);
+    const auto found = std::find_if(problems.begin(), problems.end(), [](const xr::Problem& p) {
+        return p.path == "/xr/shaders/enabled";
+    });
+    REQUIRE(found != problems.end());
+    CHECK((found->entity == entt::null));
+    CHECK(found->message.find("not supported yet") != std::string::npos);
+
+    const json::Value state = xr::state_json(*enabled.world, {});
+    const json::Value* json_problems = state.find("problems");
+    REQUIRE(json_problems != nullptr);
+    const json::Array& entries = json_problems->as_array();
+    const auto found_json =
+        std::find_if(entries.begin(), entries.end(), [](const json::Value& entry) {
+            const json::Value* path = entry.find("path");
+            return path != nullptr && path->as_string() == "/xr/shaders/enabled";
+        });
+    REQUIRE(found_json != entries.end());
+    const json::Value* id = found_json->find("id");
+    REQUIRE(id != nullptr);
+    CHECK(id->as_string() == "");
+    const json::Value* message = found_json->find("message");
+    REQUIRE(message != nullptr);
+    CHECK(message->as_string().find("not supported yet") != std::string::npos);
+
+    Rig disabled({.enabled = true, .shaders = false});
+    const std::vector<xr::Problem> disabled_problems = xr::check_nodes(*disabled.world);
+    const auto found_disabled =
+        std::find_if(disabled_problems.begin(), disabled_problems.end(),
+                     [](const xr::Problem& p) { return p.path == "/xr/shaders/enabled"; });
+    CHECK(found_disabled == disabled_problems.end());
+    const json::Value disabled_state = xr::state_json(*disabled.world, {});
+    CHECK(disabled_state.find("problems") == nullptr);
 }
 
 TEST_CASE("xr commands: xr.state reports and xr.set moves the test headset") {

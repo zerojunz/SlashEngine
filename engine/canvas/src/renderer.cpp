@@ -458,6 +458,10 @@ CanvasRenderer::CanvasRenderer(render::RenderDevice& device, asset::Assets& asse
                 it = processes_.emplace(path, std::move(loaded).value()).first;
             }
             std::shared_ptr<const ProcessMaterial> material = it->second.share();
+            if (!material->unsupported_3d.empty()) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "\"" + path + "\": " + material->unsupported_3d);
+            }
             const render::ParticleProcess3D* space = &material->space;
             return std::shared_ptr<const render::ParticleProcess3D>(std::move(material), space);
         });

@@ -28,11 +28,14 @@ inline constexpr std::string_view kProcessMaterialSuffix = ".particles.json";
 
 [[nodiscard]] Result<render::ParticleProcess> parse_process_material(const json::Value& doc);
 
+[[nodiscard]] std::vector<json::ValidationError> unsupported_3d_features(const json::Value& doc);
+
 [[nodiscard]] Result<render::ParticleProcess3D> parse_process_material_3d(const json::Value& doc);
 
 struct ProcessMaterial {
     render::ParticleProcess flat;
     render::ParticleProcess3D space;
+    std::string unsupported_3d;
 };
 
 [[nodiscard]] Result<ProcessMaterial> parse_process_material_both(const json::Value& doc);

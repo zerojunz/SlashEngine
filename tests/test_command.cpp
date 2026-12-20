@@ -3335,6 +3335,28 @@ TEST_CASE("particles.eval runs a GpuEmitter2D's steps on the CPU") {
     std::filesystem::remove_all(root);
 }
 
+TEST_CASE("particles.eval refuses 2D-only particle rules on a GpuEmitter3D") {
+    const std::string root = "command_gpu_particles_3d_project";
+    std::filesystem::remove_all(root);
+    REQUIRE(slash::platform::create_directories(root).ok());
+    REQUIRE(slash::platform::write_file(root + "/sub.particles.json",
+                                        R"({"format": 1, "sub_emitter_mode": "at_end"})")
+                .ok());
+    command::SessionOptions options;
+    options.project_root = root;
+    Engine engine(options);
+    engine.ok("entity.create", R"({"id": "sparks", "components": {
+        "Transform3D": {},
+        "GpuEmitter3D": {"amount": 4, "particle_rules": "sub.particles.json"}}})");
+    const std::string message =
+        engine.fails("particles.eval", R"({"id": "sparks"})", command::code::kInvalidArgument)
+            .message;
+    CHECK(message ==
+          "/id: \"sparks\"'s particle_rules: /sub_emitter_mode: sub-emitters are not supported in "
+          "3D yet");
+    std::filesystem::remove_all(root);
+}
+
 TEST_CASE("ui.layout returns where controls are and the lines labels show") {
     const std::string root = "ui_test_project";
     std::filesystem::remove_all(root);
