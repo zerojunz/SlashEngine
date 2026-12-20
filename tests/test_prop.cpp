@@ -1654,7 +1654,8 @@ TEST_CASE("prop.generate: variants are forms of the recipe, and the unpainted fi
     Project project("prop_generate_variants");
     json::Value made = project.ok("prop.generate",
                                   R"({"name": "Crate", "kind": "crate", "seed": 1,
-        "brief": "a crate", "variants": ["broken", "small"]})");
+        "brief": "a crate", "variants": ["broken", "small"],
+        "export": ["recipe", "glb", "prefab"]})");
     CHECK_FALSE(made["painted"].as_bool());
     const std::vector<std::string> paths = paths_of(made);
     CHECK(lists(paths, "props/crate.model.json"));
@@ -1690,7 +1691,8 @@ TEST_CASE("prop.generate: variants are forms of the recipe, and the unpainted fi
 TEST_CASE("prop.generate: the prefab opens and its collision makes a static body") {
     Project project("prop_generate_prefab");
     json::Value made =
-        project.ok("prop.generate", R"({"name": "Lantern", "kind": "lantern", "seed": 2})");
+        project.ok("prop.generate", R"({"name": "Lantern", "kind": "lantern", "seed": 2,
+        "export": ["recipe", "glb", "prefab"]})");
     CHECK_FALSE(made["painted"].as_bool());
     const json::Value prefab = project.file("props/lantern.prefab.json");
     CHECK(prefab.find("components")->find("Model3D")->find("mesh")->as_string() ==
@@ -1743,7 +1745,8 @@ TEST_CASE("prop.generate: a variant's add word is ignored, and two that slug ali
 TEST_CASE("prop.generate: a weathered crate is painted, with a baked .glb for each variant") {
     Project project("prop_generate_painted");
     json::Value made = project.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
-        "brief": "a weathered oak crate with iron bands", "variants": ["broken"]})");
+        "brief": "a weathered oak crate with iron bands", "variants": ["broken"],
+        "export": ["recipe", "glb", "prefab"]})");
     CHECK(made["painted"].as_bool());
     const std::vector<std::string> paths = paths_of(made);
     for (const char* path :
@@ -1818,7 +1821,7 @@ TEST_CASE("prop.generate: recipe bakes again byte for byte and keeps an edited p
 TEST_CASE("prop.generate: a dry run of a painted prop builds every file and writes none") {
     Project project("prop_generate_painted_dry");
     json::Value dry = project.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
-        "brief": "a dusty crate", "dry_run": true})");
+        "brief": "a dusty crate", "export": ["recipe", "glb", "prefab"], "dry_run": true})");
     json::Value listed = dry["result"];
     const std::vector<std::string> paths = paths_of(listed);
     CHECK(lists(paths, "props/crate_albedo.png"));
@@ -1921,7 +1924,8 @@ TEST_CASE("prop.generate: a variant's material word is a form that changes the b
 TEST_CASE("prop.generate: recipe rebuilds a painted prop whose variant merges a slot") {
     Project project("prop_generate_repaint_merged");
     json::Value made = project.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
-        "brief": "a weathered oak crate with iron bands", "variants": ["iron"]})");
+        "brief": "a weathered oak crate with iron bands", "variants": ["iron"],
+        "export": ["recipe", "glb", "prefab"]})");
     REQUIRE(made["painted"].as_bool());
     CHECK(load_in(project, "props/crate.model.json").materials.size() == 2);
     CHECK(load_in(project, "props/crate.model.json::iron").materials.size() == 1);
@@ -1929,7 +1933,8 @@ TEST_CASE("prop.generate: recipe rebuilds a painted prop whose variant merges a 
     for (const std::string& path : paths_of(made)) {
         files[path] = *project.text(path);
     }
-    json::Value again = project.ok("prop.generate", R"({"recipe": "props/crate.model.json"})");
+    json::Value again = project.ok("prop.generate", R"({"recipe": "props/crate.model.json",
+        "export": ["recipe", "glb", "prefab"]})");
     CHECK(hashes_of(again) == hashes_of(made));
     for (const auto& [path, bytes] : files) {
         CHECK_MESSAGE(project.text(path) == bytes, path);
@@ -1939,7 +1944,8 @@ TEST_CASE("prop.generate: recipe rebuilds a painted prop whose variant merges a 
 TEST_CASE("prop.generate: a painted variant is painted from its own materials") {
     Project project("prop_generate_variant_paint");
     project.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
-        "brief": "a weathered oak crate with iron bands", "variants": ["iron"]})");
+        "brief": "a weathered oak crate with iron bands", "variants": ["iron"],
+        "export": ["recipe", "glb", "prefab"]})");
     const Tones base = tones_of(project, "props/crate_albedo.png");
     const Tones iron = tones_of(project, "props/crate.iron_albedo.png");
     CHECK(base.greyish > 0.1);
@@ -2010,7 +2016,7 @@ TEST_CASE("prop.generate: a broken form in a recipe is reported at /recipe") {
 TEST_CASE("prop.generate: a painted prop's prefab makes a static body from the .glb's collision") {
     Project project("prop_generate_painted_prefab");
     project.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
-        "brief": "a dusty crate"})");
+        "brief": "a dusty crate", "export": ["recipe", "glb", "prefab"]})");
     const scene3d::Model glb = load_in(project, "props/crate.glb");
     CHECK_FALSE(glb.collision.empty());
     project.ok("entity.create", R"({"id": "box", "extends": "props/crate.prefab.json"})");
@@ -2176,4 +2182,253 @@ TEST_CASE("prop.generate: recipe mode fails at /recipe for a missing or broken p
     REQUIRE_FALSE(bad_kind.ok);
     CHECK(bad_kind.data["path"].as_string() == "/recipe");
     CHECK(bad_kind.message.find("props/kinds/crate.model.json: ") != std::string::npos);
+}
+
+namespace {
+
+slash::render::Image decoded_png(Project& project, std::string_view path) {
+    const std::optional<std::string> bytes = project.text(path);
+    REQUIRE_MESSAGE(bytes.has_value(), path);
+    auto decoded = slash::render::decode_image(*bytes);
+    REQUIRE_MESSAGE(decoded.ok(), path << ": " << decoded.error().message);
+    return std::move(decoded).value();
+}
+
+std::uint8_t alpha_at(const slash::render::Image& image, std::uint32_t x, std::uint32_t y) {
+    const std::size_t idx = ((static_cast<std::size_t>(y) * image.width) + x) * 4;
+    return image.pixels[idx + 3];
+}
+
+bool corners_clear(const slash::render::Image& image) {
+    if (image.width == 0 || image.height == 0) {
+        return false;
+    }
+    return alpha_at(image, 0, 0) == 0 && alpha_at(image, image.width - 1, 0) == 0 &&
+           alpha_at(image, 0, image.height - 1) == 0 &&
+           alpha_at(image, image.width - 1, image.height - 1) == 0;
+}
+
+std::size_t opaque_pixel_count(const slash::render::Image& image, std::uint8_t threshold = 128) {
+    std::size_t count = 0;
+    for (std::size_t i = 3; i < image.pixels.size(); i += 4) {
+        if (image.pixels[i] >= threshold) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+std::size_t opaque_color_count(const slash::render::Image& image) {
+    std::set<std::array<std::uint8_t, 3>> colors;
+    for (std::size_t i = 0; i + 3 < image.pixels.size(); i += 4) {
+        if (image.pixels[i + 3] > 0) {
+            colors.insert({image.pixels[i], image.pixels[i + 1], image.pixels[i + 2]});
+        }
+    }
+    return colors.size();
+}
+
+double polygon_area_of(const json::Array& polygon) {
+    double sum = 0.0;
+    const std::size_t n = polygon.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        const json::Array& a = polygon[i].as_array();
+        const json::Array& b = polygon[(i + 1) % n].as_array();
+        sum += (a[0].as_double() * b[1].as_double()) - (b[0].as_double() * a[1].as_double());
+    }
+    return 0.5 * std::abs(sum);
+}
+
+}
+
+TEST_CASE("prop.generate: four 2D views of a crate differ and have clear corners") {
+    Project project("prop_generate_four_views");
+    json::Value made = project.ok("prop.generate",
+                                  R"({"name": "Crate", "kind": "crate", "seed": 1,
+        "export": ["recipe", "sprites"],
+        "two_d": {"views": ["side", "top", "three_quarter", "isometric"],
+                  "pixels_per_meter": 48}})");
+    const std::vector<std::string> paths = paths_of(made);
+    const std::array<const char*, 4> view_paths{"props/crate.side.png", "props/crate.top.png",
+                                                "props/crate.three_quarter.png",
+                                                "props/crate.isometric.png"};
+    std::vector<std::string> raw;
+    for (const char* path : view_paths) {
+        CHECK_MESSAGE(lists(paths, path), path);
+        const std::optional<std::string> bytes = project.text(path);
+        REQUIRE_MESSAGE(bytes.has_value(), path);
+        raw.push_back(*bytes);
+        const slash::render::Image image = decoded_png(project, path);
+        CHECK_MESSAGE(corners_clear(image), path);
+        CHECK_MESSAGE(opaque_pixel_count(image) > 100, path);
+    }
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        for (std::size_t j = i + 1; j < raw.size(); ++j) {
+            CHECK_MESSAGE(raw[i] != raw[j], view_paths[i] << " vs " << view_paths[j]);
+        }
+    }
+}
+
+TEST_CASE("prop.generate: pixel_art limits opaque colors and sets nearest filter") {
+    Project project("prop_generate_pixel_art");
+    project.ok("prop.generate",
+               R"({"name": "Crate", "kind": "crate", "seed": 1,
+        "export": ["recipe", "sprites", "prefab_2d"],
+        "two_d": {"views": ["side"], "pixels_per_meter": 64,
+                  "pixel_art": {"colors": 8, "outline": true}}})");
+    const slash::render::Image image = decoded_png(project, "props/crate.side.png");
+    CHECK(corners_clear(image));
+    const std::size_t colors = opaque_color_count(image);
+    CAPTURE(colors);
+    CHECK(colors > 0);
+    CHECK(colors <= 8);
+    json::Value prefab = project.file("props/crate_2d.prefab.json");
+    CHECK(prefab["components"]["Sprite2D"]["filter"].as_string() == "nearest");
+
+    Project no_outline("prop_generate_pixel_art_no_outline");
+    no_outline.ok("prop.generate",
+                  R"({"name": "Crate", "kind": "crate", "seed": 1,
+        "export": ["recipe", "sprites"],
+        "two_d": {"views": ["side"], "pixels_per_meter": 64,
+                  "pixel_art": {"colors": 8, "outline": false}}})");
+    const slash::render::Image plain = decoded_png(no_outline, "props/crate.side.png");
+    CHECK(opaque_color_count(plain) <= 8);
+    CHECK(*no_outline.text("props/crate.side.png") != *project.text("props/crate.side.png"));
+}
+
+TEST_CASE("prop.generate: flat shading produces valid output distinct from lit") {
+    Project lit("prop_generate_shading_lit");
+    lit.ok("prop.generate",
+           R"({"name": "Crate", "kind": "crate", "seed": 1,
+        "export": ["recipe", "sprites"],
+        "two_d": {"views": ["three_quarter"], "pixels_per_meter": 64, "shading": "lit"}})");
+    Project flat("prop_generate_shading_flat");
+    flat.ok("prop.generate",
+            R"({"name": "Crate", "kind": "crate", "seed": 1,
+        "export": ["recipe", "sprites"],
+        "two_d": {"views": ["three_quarter"], "pixels_per_meter": 64, "shading": "flat"}})");
+    const slash::render::Image flat_image = decoded_png(flat, "props/crate.three_quarter.png");
+    CHECK(corners_clear(flat_image));
+    CHECK(opaque_color_count(flat_image) <= 16);
+    CHECK(*flat.text("props/crate.three_quarter.png") !=
+          *lit.text("props/crate.three_quarter.png"));
+}
+
+TEST_CASE("prop.generate: 2D prefab opens, raycast hits it, and collider matches sprite") {
+    Project project("prop_generate_prefab_2d");
+    project.ok("prop.generate",
+               R"({"name": "Crate", "kind": "crate", "seed": 1,
+        "export": ["recipe", "sprites", "prefab_2d"],
+        "two_d": {"views": ["side"], "pixels_per_meter": 64}})");
+    json::Value prefab = project.file("props/crate_2d.prefab.json");
+    json::Value& components = prefab["components"];
+    REQUIRE(components.find("Transform2D") != nullptr);
+    REQUIRE(components.find("Sprite2D") != nullptr);
+    REQUIRE(components.find("StaticBody2D") != nullptr);
+    REQUIRE(components.find("PolygonCollider2D") != nullptr);
+    CHECK(components["Sprite2D"]["texture"].as_string() == "props/crate.side.png");
+
+    const slash::render::Image image = decoded_png(project, "props/crate.side.png");
+    const double width = static_cast<double>(image.width);
+    const double height = static_cast<double>(image.height);
+    const json::Array& offset = components["Sprite2D"]["offset"].as_array();
+    const double x0 = offset[0].as_double() - (width * 0.5);
+    const double x1 = offset[0].as_double() + (width * 0.5);
+    const double y0 = offset[1].as_double() - (height * 0.5);
+    const double y1 = offset[1].as_double() + (height * 0.5);
+
+    const json::Array& polygon = components["PolygonCollider2D"]["polygon"].as_array();
+    REQUIRE(polygon.size() >= 3);
+    for (const json::Value& pt : polygon) {
+        const double px = pt.as_array()[0].as_double();
+        const double py = pt.as_array()[1].as_double();
+        CHECK(px >= x0 - 1e-3);
+        CHECK(px <= x1 + 1e-3);
+        CHECK(py >= y0 - 1e-3);
+        CHECK(py <= y1 + 1e-3);
+    }
+    const double area = polygon_area_of(polygon);
+    const double opaque = static_cast<double>(opaque_pixel_count(image, 128));
+    CAPTURE(area);
+    CAPTURE(opaque);
+    REQUIRE(opaque > 0.0);
+    CHECK(std::abs(area - opaque) / opaque <= 0.05);
+
+    project.ok("entity.create", R"({"id": "crate_2d", "extends": "props/crate_2d.prefab.json"})");
+    project.ok("step", R"({"ticks": 2})");
+    const double center_x = 0.5 * (x0 + x1);
+    json::Value ray;
+    ray["from"] = json::Array{center_x, y0 - 20.0};
+    ray["to"] = json::Array{center_x, y1 + 20.0};
+    command::Reply hit = project.session->call("physics.raycast", ray);
+    REQUIRE_MESSAGE(hit.ok, hit.message);
+    REQUIRE(hit.value.find("hit") != nullptr);
+    REQUIRE_FALSE(hit.value["hit"].is_null());
+    CHECK(hit.value["hit"]["id"].as_string() == "crate_2d");
+}
+
+TEST_CASE("prop.generate: side and top views of a lantern have different aspect ratios") {
+    Project project("prop_generate_lantern_aspects");
+    project.ok("prop.generate",
+               R"({"name": "Lantern", "kind": "lantern", "seed": 2,
+        "export": ["recipe", "sprites"],
+        "two_d": {"views": ["side", "top"], "pixels_per_meter": 64}})");
+    const slash::render::Image side = decoded_png(project, "props/lantern.side.png");
+    const slash::render::Image top = decoded_png(project, "props/lantern.top.png");
+    CHECK(corners_clear(side));
+    CHECK(corners_clear(top));
+    const double side_aspect = static_cast<double>(side.width) / static_cast<double>(side.height);
+    const double top_aspect = static_cast<double>(top.width) / static_cast<double>(top.height);
+    CAPTURE(side_aspect);
+    CAPTURE(top_aspect);
+    CHECK(std::abs(side_aspect - top_aspect) > 0.15);
+}
+
+TEST_CASE("prop.generate: 2D export validation, all-five default, determinism, and undo") {
+    Project project("prop_generate_2d_default");
+    command::Reply missing_sprites =
+        project.call("prop.generate",
+                     R"({"name": "Crate", "kind": "crate", "export": ["recipe", "prefab_2d"]})");
+    REQUIRE_FALSE(missing_sprites.ok);
+    CHECK(missing_sprites.data["path"].as_string() == "/export");
+    CHECK(project.text("props/crate.model.json") == std::nullopt);
+
+    command::Reply dup_views = project.call(
+        "prop.generate", R"({"name": "Crate", "kind": "crate", "export": ["recipe", "sprites"],
+            "two_d": {"views": ["side", "side"]}})");
+    REQUIRE_FALSE(dup_views.ok);
+    CHECK(dup_views.data["path"].as_string() == "/two_d/views/1");
+    CHECK(project.text("props/crate.model.json") == std::nullopt);
+
+    json::Value made =
+        project.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1})");
+    const std::vector<std::string> paths = paths_of(made);
+    for (const char* path : {"props/crate.model.json", "props/crate.glb", "props/crate.prefab.json",
+                             "props/crate.side.png", "props/crate_2d.prefab.json"}) {
+        CHECK_MESSAGE(lists(paths, path), path);
+        CHECK_MESSAGE(project.text(path).has_value(), path);
+    }
+
+    Project second("prop_generate_2d_default_second");
+    second.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1})");
+    CHECK(*second.text("props/crate.side.png") == *project.text("props/crate.side.png"));
+    CHECK(*second.text("props/crate_2d.prefab.json") ==
+          *project.text("props/crate_2d.prefab.json"));
+
+    project.ok("undo");
+    for (const std::string& path : paths) {
+        CHECK_MESSAGE(project.text(path) == std::nullopt, path);
+    }
+}
+
+TEST_CASE("prop.generate: painted prop draws its 2D view from the painted glb") {
+    Project project("prop_generate_painted_2d");
+    json::Value made = project.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
+            "brief": "a rusty crate", "export": ["recipe", "glb", "sprites", "prefab_2d"],
+            "two_d": {"views": ["side"], "pixels_per_meter": 48}})");
+    CHECK(made["painted"].as_bool());
+    const slash::render::Image image = decoded_png(project, "props/crate.side.png");
+    CHECK(corners_clear(image));
+    CHECK(opaque_pixel_count(image) > 100);
+    CHECK(project.text("props/crate_2d.prefab.json").has_value());
 }

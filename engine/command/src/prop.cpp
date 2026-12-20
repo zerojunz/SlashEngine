@@ -4,6 +4,7 @@
 #include "model_export.hpp"
 #include "paint_bake.hpp"
 #include "params.hpp"
+#include "prop_views.hpp"
 #include "stage.hpp"
 #include "staging.hpp"
 #include "values.hpp"
@@ -14,6 +15,7 @@
 #include "slash/core/sha256.hpp"
 #include "slash/core/text.hpp"
 #include "slash/platform/file.hpp"
+#include "slash/render/image.hpp"
 #include "slash/scene3d/material.hpp"
 #include "slash/scene3d/model.hpp"
 #include "slash/scene3d/prop.hpp"
@@ -51,6 +53,8 @@ constexpr std::string_view kCollisionPart = "collision-convcolonly";
 constexpr std::string_view kGlbSuffix = ".glb";
 constexpr std::string_view kPaintSuffix = ".paint.json";
 constexpr std::string_view kPrefabSuffix = ".prefab.json";
+constexpr std::string_view kPrefab2DSuffix = "_2d.prefab.json";
+constexpr std::string_view kPngSuffix = ".png";
 constexpr double kRangeShare = 0.25;
 
 enum class Source : std::uint8_t { Kind, Parts, Recipe };
@@ -927,6 +931,8 @@ json::Value variants_value(const std::vector<Variant>& variants) {
 struct Exports {
     bool glb = true;
     bool prefab = true;
+    bool sprites = true;
+    bool prefab_2d = true;
 };
 
 using FileEntry = std::pair<std::string, std::string>;
@@ -1170,6 +1176,17 @@ Reply prop_generate(Session& session, const json::Value& params) {
         }
         exports.glb = names("glb");
         exports.prefab = names("prefab");
+        exports.sprites = names("sprites");
+        exports.prefab_2d = names("prefab_2d");
+        if (exports.prefab_2d && !exports.sprites) {
+            return param_error(code::kInvalidParams, "/export",
+                               "prefab_2d needs sprites: its Sprite2D uses the first view's PNG");
+        }
+    }
+    std::string two_d_at;
+    auto two_d = prop::read_two_d_request(params.find("two_d"), two_d_at);
+    if (!two_d) {
+        return param_error(two_d.error(), two_d_at);
     }
     plan.brief = brief;
     plan.seed = params.find("seed") != nullptr
@@ -1494,6 +1511,48 @@ Reply prop_generate(Session& session, const json::Value& params) {
         }
         output.emplace_back(prefab_path, std::move(prefab).value());
     }
+    if (exports.sprites) {
+        portrait::Files extra_files;
+        for (const auto& [path, bytes] : output) {
+            extra_files.insert_or_assign(path, bytes);
+        }
+        std::string first_png_path;
+        std::optional<prop::PropViewImage> first_view;
+        for (std::size_t i = 0; i < two_d.value().views.size(); ++i) {
+            const prop::PropView view = two_d.value().views[i];
+            auto drawn = prop::draw_prop_view_placed(
+                session, mesh, view, two_d.value().pixels_per_meter, two_d.value().flat,
+                {0.0F, 0.0F, 0.0F, 0.0F}, extra_files);
+            if (!drawn) {
+                return param_error(drawn.error(), "/two_d/views/" + std::to_string(i));
+            }
+            if (two_d.value().pixel_art) {
+                prop::apply_prop_pixel_art(drawn.value().image, *two_d.value().pixel_art);
+            }
+            auto png = render::encode_png(drawn.value().image);
+            if (!png) {
+                return param_error(png.error(), "/two_d");
+            }
+            const std::string view_path =
+                stem_path + "." + std::string(prop::prop_view_name(view)) + std::string(kPngSuffix);
+            if (i == 0 && exports.prefab_2d) {
+                first_png_path = view_path;
+                first_view = std::move(drawn).value();
+                extra_files.insert_or_assign(view_path, png.value());
+            }
+            output.emplace_back(view_path, std::move(png).value());
+        }
+        if (exports.prefab_2d && first_view) {
+            const std::string prefab_2d_path = stem_path + std::string(kPrefab2DSuffix);
+            auto prefab_2d = prop::prop_prefab_2d(session, plan.stem, first_png_path, *first_view,
+                                                  two_d.value().pixel_art.has_value(),
+                                                  prefab_2d_path, extra_files);
+            if (!prefab_2d) {
+                return param_error(prefab_2d.error(), "/export");
+            }
+            output.emplace_back(prefab_2d_path, std::move(prefab_2d).value());
+        }
+    }
 
     json::Array written;
     for (const auto& [path, bytes] : output) {
@@ -1554,10 +1613,13 @@ void register_prop_commands(Registry& registry) {
     json::Value exported =
         property("array", "What to write: recipe (the .model.json and its material files, always "
                           "included), glb (the model as a .glb; painted when the brief reads a "
-                          "condition word, with baked textures and a .glb for each variant) and "
-                          "prefab (a 3D prefab of it). Default all three.");
+                          "condition word, with baked textures and a .glb for each variant), "
+                          "prefab (a 3D prefab of it), sprites (orthographic 2D PNGs per view in "
+                          "two_d.views) and prefab_2d (a 2D prefab traced from the first view, "
+                          "needing sprites). Default all five.");
     exported["items"] =
-        json::Object{{"type", "string"}, {"enum", json::Array{"recipe", "glb", "prefab"}}};
+        json::Object{{"type", "string"},
+                     {"enum", json::Array{"recipe", "glb", "prefab", "sprites", "prefab_2d"}}};
     exported["minItems"] = 1;
     json::Value variants = property("array", "Up to 8 briefs, each a word or phrase such as "
                                              "\"broken\" or \"small\": each is a variant of "
@@ -1573,8 +1635,8 @@ void register_prop_commands(Registry& registry) {
         .name = "prop.generate",
         .description =
             "Makes a prop recipe (.model.json) and its materials from a kind, parts, or an "
-            "existing recipe, with optional variants, painted .glb and 3D prefab. See "
-            "docs/reference/commands.md#propgenerate.",
+            "existing recipe, with optional variants, painted .glb, 3D prefab, 2D view PNGs and "
+            "2D prefab. See docs/reference/commands.md#propgenerate.",
         .capabilities = {Read, Edit, Filesystem},
         .effect = Effect::Edit,
         .params = params_schema(
@@ -1598,6 +1660,7 @@ void register_prop_commands(Registry& registry) {
              {"out", text_property("The folder to write to. Default props.")},
              {"save_kind", std::move(save_kind)},
              {"variants", std::move(variants)},
+             {"two_d", prop::two_d_schema()},
              {"export", std::move(exported)}},
             {}),
         .handler = prop_generate,

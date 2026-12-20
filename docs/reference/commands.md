@@ -1457,7 +1457,8 @@ and `checks.max_triangles` (the source kind's, else the storyboard's budget, els
 triangles, at least 1000). A kind that doesn't parse fails at `/save_kind`.
 
 `export` lists what to write: `recipe` (the recipe and its material files, always included: a list
-without it fails at `/export`), `glb` and `prefab`; the default is all three.
+without it fails at `/export`), `glb`, `prefab`, `sprites` and `prefab_2d` (`prefab_2d` needs
+`sprites`, or fails at `/export`); the default is all five.
 
 - **`glb`** writes `<out>/<name>.glb`, the recipe's model as `model.export` writes it. When the
   brief reads a condition word (`weathered`, `old`, `rusty`, `mossy`, `dusty` and the rest of the
@@ -1479,6 +1480,20 @@ without it fails at `/export`), `glb` and `prefab`; the default is all three.
   static body in physics3d. Extend it from a scene with `entity.create`'s `extends`. A prop that
   reads a condition word, with an `export` list that has no `glb`, is `painted: true` but writes no
   stack or textures, and its prefab names the recipe.
+- **`sprites`** writes `<out>/<name>.<view>.png` for each orthographic view listed in `two_d.views`
+  (drawn on the software device over a transparent background, sized to the model's projected bounds
+  plus 4%). `two_d` accepts: `views` (1–4 unique entries from `side`, `top`, `three_quarter` pitched
+  35° down, and `isometric` pitched 30° down and turned 45°; default `["side"]`), `pixels_per_meter`
+  (4–512, default 64), `shading` (`lit` with key and fill lights plus ambient, default; or `flat`
+  with one directional light plus ambient, quantized to 16 colors), and `pixel_art` (`colors` 2–64,
+  default 16; `outline`, default true; quantizes each view and outlines it in the palette's darkest
+  color). Views draw the painted `.glb` when `glb` is exported and the prop is painted, else the
+  recipe.
+- **`prefab_2d`** writes `<out>/<name>_2d.prefab.json` from the first view in `two_d.views`: one
+  entity named after the prop's slug with `Transform2D`, `Sprite2D` (`texture` set to the first
+  view's PNG, `offset` putting the model's ground point at the origin, and `filter: "nearest"` when
+  `two_d.pixel_art` is set), `StaticBody2D`, and `PolygonCollider2D` traced from the sprite's largest
+  opaque outline and moved into the sprite's local space.
 
 `variants` (up to 8 briefs, each a word or phrase such as `"broken"` or `"small"`, not with
 `recipe`) writes each as a form of the recipe, `variants.<slug>` (`props/crate.model.json::small`),
