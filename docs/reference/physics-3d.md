@@ -2,7 +2,7 @@
 
 3D physics on Jolt.
 
-Status: current · Updated: 2026-11-20
+Status: current · Updated: 2026-12-21
 
 Parts of this area are ported from [Godot Engine](https://godotengine.org) (MIT); see [THIRD_PARTY.md](../../THIRD_PARTY.md).
 
@@ -191,11 +191,23 @@ looks, grips and twists.
 go through `face.generate`'s reader) and says what it `understood` and `ignored`. `character.sheet`
 (`engine/command/src/character_sheet.cpp`) draws a recipe's model sheet into one PNG: a title row,
 a 3D turnaround with a ruler, the 2D cut-out both ways, five expressions in 3D and 2D, palette
-swatches flagged against the storyboard's palettes, and callouts. It draws on the software device,
-so the same recipe makes the same bytes. `portrait.cpp` is the private stage sessions it shares with
-`face.portrait`, `sheet.cpp` the canvas (blits, text, swatches) and `staging.cpp` the staging with
-undo. `examples/character-and-prop-sheets` makes Old Brann from a brief and draws his sheet; the
-design is [character-and-prop-generators.md](../character-and-prop-generators.md).
+swatches flagged against the storyboard's palettes, and callouts, plus sprite sheets, a `.glb`, a
+3D scene and 2D prefabs. `prop.generate` (`engine/command/src/prop.cpp`) builds prop recipes from
+16 built-in kinds, custom `parts` (optionally saved with `save_kind`), or an existing `recipe`,
+with variants, weathering paint bakes, `.glb` export, 3D/2D prefabs and orthographic 2D views.
+`prop.sheet` (`engine/command/src/prop_views.cpp`) draws a prop's turnaround, variants, 2D views
+and palette swatches, and `model.export` exports generated recipes to self-contained `.glb` files.
+All generator commands draw on the software device, so the same recipe makes the same bytes.
+Optional `ai` switches invoke language-model drafts (`prop.draft`, `character.draft` and
+`paint.draft` via `ai.recipe`, `ai.look` and `ai.paint`) and the asset library's generators
+(`ai.images` to refine 2D views and frames, `ai.model` for image-to-model props), while
+`library: true` stores supported generated files (`.png`, `.glb`, `.model.json`,
+`.standard_material.json`) through the `command::Generators` hook. `portrait.cpp` is the private
+stage sessions shared with `face.portrait`, `sheet.cpp` the canvas (blits, text, swatches) and
+`staging.cpp` the staging with undo. `examples/character-and-prop-sheets` makes Old Brann and a
+set of props (with the crate's paint drafted via a committed replay and its sprites refined with
+the `test` generator, plus `library: true` on its sheet); the design is
+[character-and-prop-generators.md](../character-and-prop-generators.md).
 
 Faces are MetaHuman Creator's too: a `.face.json` file or a recipe's inline `face`
 (`slash/world/face.hpp`, `engine/world/src/face.cpp`, built with `-ffp-contract=off`;

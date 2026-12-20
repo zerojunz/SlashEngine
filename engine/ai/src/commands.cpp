@@ -416,6 +416,8 @@ void register_commands(command::Registry& registry) {
     detail::register_translate(registry);
     detail::register_npc_draft(registry);
     detail::register_paint_draft(registry);
+    detail::register_prop_draft(registry);
+    detail::register_character_draft(registry);
 }
 
 }

@@ -5,6 +5,7 @@
 #include "staging.hpp"
 #include "values.hpp"
 
+#include "slash/command/generators.hpp"
 #include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/sha256.hpp"
@@ -94,7 +95,21 @@ struct Sheet {
     world::HeadShape head;
     float body_aspect = 0.0F;
     Vec4 ink;
+    const ImageRefineConfig* ai_images = nullptr;
+    ImageRefineStats* ai_stats = nullptr;
+    std::string ai_prompt;
+    std::uint64_t* ai_seed = nullptr;
 };
+
+Result<render::Image> maybe_refine(Sheet& s, render::Image image, std::string_view label) {
+    if (s.ai_images == nullptr || s.ai_stats == nullptr || s.ai_seed == nullptr) {
+        return image;
+    }
+    const std::uint64_t seed = *s.ai_seed;
+    *s.ai_seed += 16;
+    return refine_rendered_image(s.session, image, *s.ai_images, s.ai_prompt, label, seed,
+                                 *s.ai_stats);
+}
 
 int to_int(float value) {
     return static_cast<int>(std::lround(value));
@@ -286,7 +301,11 @@ Result<void> draw_turnaround(Sheet& s, sheet::Rect row) {
         if (!image) {
             return image.error();
         }
-        const sheet::Rect covered = s.canvas.blit(image.value(), cell);
+        auto refined = maybe_refine(s, std::move(image).value(), turns[i].name);
+        if (!refined) {
+            return refined.error();
+        }
+        const sheet::Rect covered = s.canvas.blit(refined.value(), cell);
         if (!first) {
             first = covered;
         }
@@ -315,7 +334,12 @@ Result<void> draw_cutout(Sheet& s, sheet::Rect row) {
         if (!image) {
             return image.error();
         }
-        s.canvas.blit(image.value(), cell);
+        auto refined =
+            maybe_refine(s, std::move(image).value(), i == 0 ? "cutout right" : "cutout left");
+        if (!refined) {
+            return refined.error();
+        }
+        s.canvas.blit(refined.value(), cell);
     }
     return {};
 }
@@ -342,12 +366,21 @@ Result<void> draw_expressions(Sheet& s, sheet::Rect row) {
         if (!three_d) {
             return three_d.error();
         }
-        s.canvas.blit(three_d.value(), upper);
+        auto refined_3d =
+            maybe_refine(s, std::move(three_d).value(), std::string(face.name) + " 3d");
+        if (!refined_3d) {
+            return refined_3d.error();
+        }
+        s.canvas.blit(refined_3d.value(), upper);
         auto two_d = head_2d(s, face.shapes, side);
         if (!two_d) {
             return two_d.error();
         }
-        s.canvas.blit(two_d.value(), lower);
+        auto refined_2d = maybe_refine(s, std::move(two_d).value(), std::string(face.name) + " 2d");
+        if (!refined_2d) {
+            return refined_2d.error();
+        }
+        s.canvas.blit(refined_2d.value(), lower);
     }
     return {};
 }
@@ -477,7 +510,9 @@ json::Value file_entry(const std::string& path, const std::string& bytes) {
 Reply draw_sheet(Session& session, const json::Value& params, const std::vector<std::string>& views,
                  const std::string& path, const world::CharacterRecipe& recipe,
                  const portrait::Files& files, const scene3d::ModelReader& read,
-                 const std::string& name, const std::string& file) {
+                 const std::string& name, const std::string& file,
+                 const ImageRefineConfig* ai_images, ImageRefineStats* ai_stats,
+                 std::uint64_t* ai_seed, std::string* out_bytes) {
     int width = 2048;
     int height = 1536;
     if (const json::Value* given = params.find("size"); given != nullptr) {
@@ -517,7 +552,11 @@ Reply draw_sheet(Session& session, const json::Value& params, const std::vector<
             .measures = world::character_measures(recipe),
             .head = {},
             .body_aspect = portrait::body_aspect(session, path, files),
-            .ink = luma > 0.5F ? kDarkInk : kLightInk};
+            .ink = luma > 0.5F ? kDarkInk : kLightInk,
+            .ai_images = ai_images,
+            .ai_stats = ai_stats,
+            .ai_prompt = name,
+            .ai_seed = ai_seed};
     s.head = world::character_head(s.measures);
 
     struct Band {
@@ -600,6 +639,9 @@ Reply draw_sheet(Session& session, const json::Value& params, const std::vector<
         return Reply::failure(png.error());
     }
     json::Value written = file_entry(file, png.value());
+    if (out_bytes != nullptr) {
+        *out_bytes = png.value();
+    }
     if (auto staged = stage_with_undo(session, file, std::move(png).value()); !staged) {
         return Reply::failure(staged.error());
     }
@@ -628,12 +670,103 @@ Reply draw_sheet(Session& session, const json::Value& params, const std::vector<
     return Reply::success(std::move(result));
 }
 
+struct AiLookAsk {
+    std::string brief{}; // NOLINT(readability-redundant-member-init)
+    std::string role{};  // NOLINT(readability-redundant-member-init)
+    std::optional<std::int64_t> attempts;
+};
+
+std::optional<AiLookAsk> parse_ai_look(const json::Value& params) {
+    const json::Value* ai = params.find("ai");
+    if (ai == nullptr) {
+        return std::nullopt;
+    }
+    const json::Value* look = ai->find("look");
+    if (look == nullptr) {
+        return std::nullopt;
+    }
+    if (look->is_bool()) {
+        return look->as_bool() ? std::optional<AiLookAsk>{AiLookAsk{}} : std::nullopt;
+    }
+    AiLookAsk ask;
+    if (const json::Value* brief = look->find("brief"); brief != nullptr && brief->is_string()) {
+        ask.brief = brief->as_string();
+    }
+    if (const json::Value* role = look->find("role"); role != nullptr && role->is_string()) {
+        ask.role = role->as_string();
+    }
+    if (const json::Value* attempts = look->find("attempts");
+        attempts != nullptr && attempts->is_int()) {
+        ask.attempts = attempts->as_int();
+    }
+    return ask;
+}
+
+std::string_view character_file_role(std::string_view path) {
+    if (path.ends_with(kSheetSuffix)) {
+        return "sheet";
+    }
+    if (path.ends_with(kSpritesSuffix) || path.ends_with(kFramesSuffix)) {
+        return "sprites";
+    }
+    if (path.ends_with(kGlbSuffix)) {
+        return "model";
+    }
+    if (path.ends_with(kSceneSuffix) || path.ends_with(kCutoutPrefabSuffix) ||
+        path.ends_with(kSpritePrefabSuffix)) {
+        return "prefab";
+    }
+    return "file";
+}
+
 Reply character_sheet(Session& session, const json::Value& params) {
     const std::string& path = params.find("recipe")->as_string();
     if (!world::is_character_path(path)) {
         return param_error(code::kInvalidParams, "/recipe",
                            quoted(path) + " isn't a .character.json file");
     }
+    const json::Value* library_param = params.find("library");
+    const bool keep_in_library = library_param != nullptr && library_param->as_bool();
+    if (keep_in_library) {
+        const Generators* hook = generators();
+        if (hook == nullptr || !hook->keep_file) {
+            return param_error(code::kInvalidParams, "/library",
+                               "keeping generated files needs the asset library's commands");
+        }
+    }
+    const bool track_library = keep_in_library && !session.dry_running();
+    auto ai_images = parse_ai_images(params);
+    if (!ai_images) {
+        return param_error(ai_images.error(), "/ai");
+    }
+    const std::optional<AiLookAsk> ai_look = parse_ai_look(params);
+    if (ai_look) {
+        std::string brief = ai_look->brief;
+        if (brief.empty()) {
+            if (const json::Value* given = params.find("brief");
+                given != nullptr && given->is_string()) {
+                brief = given->as_string();
+            }
+        }
+        if (brief.empty()) {
+            return param_error(code::kInvalidParams, "/ai/look",
+                               "ai.look needs a brief (set ai.look.brief or brief)");
+        }
+        json::Value draft_params;
+        draft_params["recipe"] = path;
+        draft_params["brief"] = std::move(brief);
+        if (!ai_look->role.empty()) {
+            draft_params["role"] = ai_look->role;
+        }
+        if (ai_look->attempts) {
+            draft_params["attempts"] = *ai_look->attempts;
+        }
+        Reply drafted = session.call("character.draft", draft_params);
+        if (!drafted.ok) {
+            return drafted;
+        }
+    }
+    ImageRefineStats ai_stats;
     portrait::Files files;
     const scene3d::ModelReader project = project_reader(session);
     const scene3d::ModelReader read = [&](std::string_view file) -> Result<std::string> {
@@ -739,8 +872,13 @@ Reply character_sheet(Session& session, const json::Value& params) {
 
     json::Value result = json::Object{};
     json::Array written;
+    std::vector<std::pair<std::string, std::string>> kept_inputs;
+    std::uint64_t ai_seed = recipe.seed ? static_cast<std::uint64_t>(*recipe.seed) : 0U;
     const auto stage_and_list = [&](const std::string& target, std::string bytes) -> Result<void> {
         json::Value entry = file_entry(target, bytes);
+        if (track_library) {
+            kept_inputs.emplace_back(target, bytes);
+        }
         if (auto staged = stage_with_undo(session, target, std::move(bytes)); !staged) {
             return staged.error();
         }
@@ -748,9 +886,15 @@ Reply character_sheet(Session& session, const json::Value& params) {
         return {};
     };
     if (make_sheet) {
-        Reply drawn = draw_sheet(session, params, views, path, recipe, files, read, name, file);
+        std::string sheet_bytes;
+        Reply drawn = draw_sheet(session, params, views, path, recipe, files, read, name, file,
+                                 ai_images.value() ? &*ai_images.value() : nullptr, &ai_stats,
+                                 &ai_seed, track_library ? &sheet_bytes : nullptr);
         if (!drawn.ok) {
             return drawn;
+        }
+        if (track_library) {
+            kept_inputs.emplace_back(file, std::move(sheet_bytes));
         }
         for (const json::Value& entry : drawn.value["files"].as_array()) {
             written.push_back(entry);
@@ -760,6 +904,12 @@ Reply character_sheet(Session& session, const json::Value& params) {
     std::string first_animation;
     if (make_sprites) {
         job.files = files;
+        if (ai_images.value()) {
+            request.ai_images = &*ai_images.value();
+            request.ai_stats = &ai_stats;
+            request.ai_prompt = name;
+            request.ai_seed = ai_seed;
+        }
         std::string at;
         auto drawn = draw_sprites(session, job, request, at);
         if (!drawn) {
@@ -835,7 +985,36 @@ Reply character_sheet(Session& session, const json::Value& params) {
             }
         }
     }
+    if (track_library) {
+        std::string description = name;
+        if (const json::Value* brief = params.find("brief");
+            brief != nullptr && brief->is_string() && !brief->as_string().empty()) {
+            description = brief->as_string();
+        }
+        for (std::size_t i = 0; i < kept_inputs.size(); ++i) {
+            const std::array<std::string, 2> tags{
+                "character", std::string(character_file_role(kept_inputs[i].first))};
+            auto kept = generators()->keep_file(session, kept_inputs[i].first,
+                                                kept_inputs[i].second, description, tags);
+            if (!kept) {
+                return Reply::failure(kept.error());
+            }
+            if (!kept.value().empty()) {
+                written[i]["asset"] = std::move(kept).value();
+            }
+        }
+    }
     result["files"] = std::move(written);
+    if (ai_images.value()) {
+        result["ai"] = ai_stats.to_json();
+        if (!ai_stats.warnings.empty()) {
+            json::Array warnings;
+            for (const std::string& warning : ai_stats.warnings) {
+                warnings.emplace_back(warning);
+            }
+            result["warnings"] = std::move(warnings);
+        }
+    }
     return Reply::success(std::move(result));
 }
 
@@ -887,7 +1066,15 @@ void register_character_sheet_command(Registry& registry) {
              {"size", std::move(size)},
              {"background", std::move(background)},
              {"export", std::move(outputs)},
-             {"sprites", sprites_property()}},
+             {"brief", property("string", "Look brief used when ai.look is true and "
+                                          "ai.look.brief is omitted.")},
+             {"sprites", sprites_property()},
+             {"ai", ai_schema(AiSchema::CharacterSheet)},
+             {"library",
+              json::Object{{"type", "boolean"},
+                           {"description",
+                            "Also keep supported generated files (.png, .glb, .model.json, "
+                            ".standard_material.json) in the asset library."}}}},
             {"recipe"}),
         .handler = character_sheet,
     });
