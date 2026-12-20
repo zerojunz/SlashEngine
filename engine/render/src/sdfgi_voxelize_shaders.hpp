@@ -2416,7 +2416,7 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
         }
     }
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

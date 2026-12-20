@@ -1322,9 +1322,7 @@ TEST_CASE("a call runs on its own thread and stops when destroyed") {
     CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(5));
 
     const auto stubborn_start = std::chrono::steady_clock::now();
-    {
-        const ai::Call stubborn(std::make_shared<Slow>(false, true), ask("Hello"), true);
-    }
+    { const ai::Call stubborn(std::make_shared<Slow>(false, true), ask("Hello"), true); }
     CHECK(std::chrono::steady_clock::now() - stubborn_start < std::chrono::seconds(1));
 }
 

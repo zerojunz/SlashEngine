@@ -7291,7 +7291,7 @@ Gathered fs_main(float4 position : SV_Position) {
     out_light.reflection = reflected;
     return out_light;
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

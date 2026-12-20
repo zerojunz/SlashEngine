@@ -1046,7 +1046,7 @@ float4 fs_main(float4 position : SV_Position) : SV_Target0 {
     }
     return float4(fSum / 1024.0, 0.0, 0.0, 0.0);
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

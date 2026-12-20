@@ -13652,7 +13652,7 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
         scroll_move(i);
     }
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

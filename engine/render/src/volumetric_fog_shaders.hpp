@@ -6062,7 +6062,7 @@ void integrate_pass(uint2 id) {
         target[froxel(id)] = filter_pass(id);
     }
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on

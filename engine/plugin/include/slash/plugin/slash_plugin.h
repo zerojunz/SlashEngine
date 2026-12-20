@@ -96,7 +96,6 @@ typedef struct SlashSystemInfo {
 #define SLASH_LOG_WARN 2
 #define SLASH_LOG_ERROR 3
 
-
 typedef const char* (*SlashEngineVersion)(void);
 typedef void (*SlashLog)(int level, const char* message, const char* fields_json);
 

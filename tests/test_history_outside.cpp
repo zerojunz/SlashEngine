@@ -413,9 +413,7 @@ TEST_CASE("the first open keeps every file as the start snapshot") {
 TEST_CASE("a machine with no index builds one from the files as they are") {
     TempDir dir("history_outside_noindex");
     put(dir.path, "a.txt", "alpha");
-    {
-        auto recorder = open_recorder(dir.path);
-    }
+    { auto recorder = open_recorder(dir.path); }
     REQUIRE(platform::remove_file(dir.path + "/.slash/history-state/index.json").ok());
     put(dir.path, "a.txt", "alpha, changed while no history was open");
     auto recorder = open_recorder(dir.path, {"m2", "s1"});
@@ -654,9 +652,7 @@ TEST_CASE("the first open of a large project says it is storing files") {
     const slash::log::Sink previous = slash::log::sink();
     slash::log::set_sink(
         [&lines](slash::log::Level /*level*/, std::string_view line) { lines.emplace_back(line); });
-    {
-        auto recorder = open_recorder(dir.path);
-    }
+    { auto recorder = open_recorder(dir.path); }
     slash::log::set_sink(previous);
     bool said = false;
     for (const std::string& line : lines) {
@@ -671,9 +667,7 @@ TEST_CASE("the first open of a large project says it is storing files") {
     lines.clear();
     slash::log::set_sink(
         [&lines](slash::log::Level /*level*/, std::string_view line) { lines.emplace_back(line); });
-    {
-        auto recorder = open_recorder(dir.path);
-    }
+    { auto recorder = open_recorder(dir.path); }
     slash::log::set_sink(previous);
     CHECK(std::filesystem::exists(std::filesystem::path(dir.path) /
                                   ".slash/history-state/index.json"));

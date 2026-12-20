@@ -35404,7 +35404,7 @@ R"hlsl([numthreads(8, 8, 1)] void cs_main(uint3 id : SV_DispatchThreadID, uint i
     }
     slot_out[id.y * head.y + id.x] = run_pixel((int)id.x, (int)id.y);
 }
-)hlsl";
+)hlsl"};
 
 }
 // clang-format on

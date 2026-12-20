@@ -18,7 +18,7 @@ struct Field {
     using member_type = Member;
 
     std::string_view name;
-    Member Class::* pointer;
+    Member Class::*pointer;
 
     [[nodiscard]] constexpr Member& get(Class& object) const { return object.*pointer; }
     [[nodiscard]] constexpr const Member& get(const Class& object) const { return object.*pointer; }
@@ -32,7 +32,7 @@ struct TypeInfo {
 };
 
 template <typename Class, typename Owner, typename Member>
-constexpr Field<Class, Member> make_field(std::string_view name, Member Owner::* pointer) {
+constexpr Field<Class, Member> make_field(std::string_view name, Member Owner::*pointer) {
     return {name, pointer};
 }
 

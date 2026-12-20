@@ -913,7 +913,7 @@ bool in_view(uint draw) {
     outputs[out_at + 3u] = 0u;
     outputs[out_at + 4u] = 0u;
 }
-)hlsl"
+)hlsl";
 
 }
 // clang-format on
