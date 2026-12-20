@@ -1,12 +1,15 @@
 
 #include "slash/scene3d/cleanup.hpp"
 
+#include "model_internal.hpp"
+
 #include "slash/scene3d/collision.hpp"
 #include "slash/scene3d/lightmap.hpp"
 #include "slash/scene3d/skeleton.hpp"
 #include "slash/world/tree3d.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <meshoptimizer.h>
@@ -22,6 +25,10 @@ namespace {
 
 constexpr float kHalfTurn = 0.70710678F;
 constexpr int kSimplifyTries = 4;
+constexpr float kPaintTexels = 512.0F;
+constexpr float kPackingShare = 0.6F;
+constexpr float kLargestTexel = 0.2F;
+constexpr float kSmallestTexel = 0.0005F;
 
 Result<Quat> up_turn(std::string_view up) {
     if (up.empty() || up == "y") {
@@ -176,6 +183,140 @@ bool has_uvs(const ModelSurface& surface) {
     });
 }
 
+void unwrap_shared(Model& model, CleanupReport& report) {
+    struct Placed {
+        std::size_t mesh = 0;
+        std::size_t surface = 0;
+        std::uint32_t first = 0;
+    };
+    std::vector<Placed> placed;
+    std::vector<render::Vertex3D> vertices;
+    std::vector<std::uint32_t> indices;
+    std::vector<std::uint32_t> owner;
+    for (std::size_t m = 0; m < model.meshes.size(); ++m) {
+        const ModelPart* first_part = nullptr;
+        std::size_t parts = 0;
+        for (const ModelPart& part : model.parts) {
+            if (part.mesh != m) {
+                continue;
+            }
+            if (parts == 0) {
+                first_part = &part;
+            }
+            ++parts;
+        }
+        if (parts > 1) {
+            ++report.shared;
+        }
+        const world::Affine3D inverse =
+            first_part != nullptr ? first_part->transform.inverse() : world::Affine3D{};
+        for (std::size_t s = 0; s < model.meshes[m].surfaces.size(); ++s) {
+            const ModelSurface& surface = model.meshes[m].surfaces[s];
+            if (surface.indices.size() < 3) {
+                continue;
+            }
+            const auto first = static_cast<std::uint32_t>(vertices.size());
+            for (render::Vertex3D vertex : surface.vertices) {
+                if (first_part != nullptr) {
+                    const auto [position, normal] =
+                        place_point(vertex, first_part->transform, inverse);
+                    vertex.position = {static_cast<float>(position.x),
+                                       static_cast<float>(position.y),
+                                       static_cast<float>(position.z)};
+                    vertex.normal = {static_cast<float>(normal.x), static_cast<float>(normal.y),
+                                     static_cast<float>(normal.z)};
+                }
+                vertices.push_back(vertex);
+                owner.push_back(static_cast<std::uint32_t>(placed.size()));
+            }
+            for (const std::uint32_t index : surface.indices) {
+                indices.push_back(first + index);
+            }
+            placed.push_back({.mesh = m, .surface = s, .first = first});
+        }
+    }
+    if (placed.empty()) {
+        return;
+    }
+    double area = 0.0;
+    for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
+        const auto& a = vertices[indices[i]].position;
+        const auto& b = vertices[indices[i + 1]].position;
+        const auto& c = vertices[indices[i + 2]].position;
+        const double e1[3] = {static_cast<double>(b[0]) - a[0], static_cast<double>(b[1]) - a[1],
+                              static_cast<double>(b[2]) - a[2]};
+        const double e2[3] = {static_cast<double>(c[0]) - a[0], static_cast<double>(c[1]) - a[1],
+                              static_cast<double>(c[2]) - a[2]};
+        const double x = (e1[1] * e2[2]) - (e1[2] * e2[1]);
+        const double y = (e1[2] * e2[0]) - (e1[0] * e2[2]);
+        const double z = (e1[0] * e2[1]) - (e1[1] * e2[0]);
+        area += 0.5 * std::sqrt((x * x) + (y * y) + (z * z));
+    }
+    const auto texel = static_cast<float>(
+        std::sqrt(area / (static_cast<double>(kPaintTexels) * kPaintTexels * kPackingShare)));
+    auto unwrap =
+        unwrap_lightmap(vertices, indices, std::clamp(texel, kSmallestTexel, kLargestTexel));
+    if (!unwrap) {
+        return;
+    }
+    const LightmapUnwrap& out = unwrap.value();
+    struct Rebuilt {
+        std::vector<render::Vertex3D> vertices;
+        std::vector<std::uint32_t> sources;
+        std::vector<std::uint32_t> indices;
+    };
+    std::vector<Rebuilt> rebuilt(placed.size());
+    std::vector<std::uint32_t> remap(out.xref.size(), UINT32_MAX);
+    for (std::size_t i = 0; i + 2 < out.indices.size(); i += 3) {
+        const std::uint32_t who = owner[out.xref[out.indices[i]]];
+        Rebuilt& into = rebuilt[who];
+        const ModelSurface& surface = model.meshes[placed[who].mesh].surfaces[placed[who].surface];
+        for (std::size_t k = 0; k < 3; ++k) {
+            const std::uint32_t corner = out.indices[i + k];
+            if (remap[corner] == UINT32_MAX) {
+                const std::uint32_t source = out.xref[corner] - placed[who].first;
+                render::Vertex3D vertex = surface.vertices[source];
+                vertex.uv = out.uv2[corner];
+                vertex.uv2 = out.uv2[corner];
+                remap[corner] = static_cast<std::uint32_t>(into.vertices.size());
+                into.vertices.push_back(vertex);
+                into.sources.push_back(source);
+            }
+            into.indices.push_back(remap[corner]);
+        }
+    }
+    for (std::size_t i = 0; i < placed.size(); ++i) {
+        if (rebuilt[i].indices.empty()) {
+            continue;
+        }
+        ModelSurface& surface = model.meshes[placed[i].mesh].surfaces[placed[i].surface];
+        Triangles triangles;
+        triangles.vertices = std::move(rebuilt[i].vertices);
+        triangles.indices = std::move(rebuilt[i].indices);
+        triangles.origins.resize(triangles.vertices.size());
+        for (std::size_t v = 0; v < triangles.origins.size(); ++v) {
+            triangles.origins[v] = static_cast<std::uint32_t>(v);
+        }
+        for (std::size_t k = 0; k + 2 < triangles.indices.size(); k += 3) {
+            std::swap(triangles.indices[k + 1], triangles.indices[k + 2]);
+        }
+        generate_tangents(triangles);
+        for (std::size_t k = 0; k + 2 < triangles.indices.size(); k += 3) {
+            std::swap(triangles.indices[k + 1], triangles.indices[k + 2]);
+        }
+        std::vector<std::uint32_t> sources;
+        sources.reserve(triangles.origins.size());
+        for (const std::uint32_t origin : triangles.origins) {
+            sources.push_back(rebuilt[i].sources[origin]);
+        }
+        surface.vertices = std::move(triangles.vertices);
+        follow_vertices(surface, sources);
+        surface.indices = std::move(triangles.indices);
+        generate_lods(surface);
+        ++report.unwrapped;
+    }
+}
+
 }
 
 Result<CleanupReport> cleanup_model(Model& model, const CleanupOptions& options) {
@@ -228,7 +369,9 @@ Result<CleanupReport> cleanup_model(Model& model, const CleanupOptions& options)
                              now.min.z + (size.z * options.pivot->z)};
         transform_root(model, {}, 1.0F, Vec3{} - origin);
     }
-    if (options.uvs) {
+    if (options.replace_uvs) {
+        unwrap_shared(model, report);
+    } else if (options.uvs) {
         for (ModelMesh& mesh : model.meshes) {
             for (ModelSurface& surface : mesh.surfaces) {
                 if (surface.indices.size() < 3 || has_uvs(surface)) {

@@ -105,18 +105,24 @@ json::Array id_list(const std::vector<std::string>& names) {
 }
 
 Reply bake_model_maps(Session& session, const json::Value& params, bool write,
-                      std::map<std::string, render::Image, std::less<>>* images) {
+                      std::map<std::string, render::Image, std::less<>>* images,
+                      const scene3d::Model* model) {
     const std::string& path = params.find("path")->as_string();
     if (!scene3d::is_model_path(path)) {
         return param_error(code::kInvalidParams, "/path",
                            quoted(path) + " isn't a model file: give a .gltf, .glb, .obj, .fbx, "
                                           ".blend, USD, Alembic or .model.json file");
     }
-    auto low_model = session.assets().load<scene3d::Model>(path);
-    if (!low_model) {
-        return param_error(code::kInvalidParams, "/path", low_model.error().message);
+    asset::Handle<scene3d::Model> low_model;
+    if (model == nullptr) {
+        auto loaded = session.assets().load<scene3d::Model>(path);
+        if (!loaded) {
+            return param_error(code::kInvalidParams, "/path", loaded.error().message);
+        }
+        low_model = std::move(loaded).value();
+        model = &*low_model;
     }
-    const scene3d::MeshMapMesh low = scene3d::mesh_map_mesh(*low_model.value());
+    const scene3d::MeshMapMesh low = scene3d::mesh_map_mesh(*model);
     std::optional<scene3d::MeshMapMesh> high;
     std::string high_path;
     if (const json::Value* given = params.find("high")) {

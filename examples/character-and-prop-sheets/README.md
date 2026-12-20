@@ -1,15 +1,19 @@
 # Character and prop sheets
 
-A character made from words and drawn as the model sheet an artist works from, as the
+A character made from words and drawn as the model sheet an artist works from, and props made
+from words, built from parts or exported as `.glb` files, as the
 [design](../../docs/character-and-prop-generators.md) says: `character.generate` reads a `brief`,
-and `character.sheet` draws the recipe it wrote into one PNG. Props come in later PRs: here
-`model.export` writes a prop as a `.glb`, from a recipe written by hand until `prop.generate`
-writes such recipes from a brief.
+`character.sheet` draws the recipe it wrote into one PNG, `prop.generate` makes prop recipes,
+materials, paint stacks, `.glb` files and prefabs, and `model.export` writes a generated recipe as
+a `.glb`.
 
 The storyboard is [character-design](../character-design/)'s: a `palette/cast` of eight colors
-([style.json](storyboard/style.json)) and a `character_rules/cast` entry covering the `characters`
-folder ([design.json](storyboard/design.json)), so a generated character stays in those colors and
-heights between 1.5 and 1.9 meters.
+and a `palette/props` of wood and iron covering `props/crate.model.json` (the recipe file, not the
+folder, so `storyboard.check` does not check the baked textures beside it)
+([style.json](storyboard/style.json)),
+and a `character_rules/cast` entry covering the `characters` folder
+([design.json](storyboard/design.json)), so a generated character stays in those colors and
+heights between 1.5 and 1.9 meters, and the crate's materials snap to `palette/props`.
 
 [calls.jsonl](calls.jsonl) works the way an agent does over MCP or JSON-RPC, and
 [results.jsonl](results.jsonl) holds the replies:
@@ -45,21 +49,48 @@ heights between 1.5 and 1.9 meters.
  "message": "/views/1: expected one of \"title\", \"turnaround\", \"cutout\", \"expressions\", \"palette\", \"callouts\", got \"cutouts\"; did you mean \"cutout\"?"}}
 ```
 
-5. `model.export` turns `props/stool.model.json`, a recipe written by hand (a round oak seat on
-   four iron legs, with no variants), into `props/stool.glb`. The reply gives the file as `out`
-   and in `files` (20,108 bytes), its 2 nodes and 192 triangles, no animations or skins, and an
-   empty `left_out`, where a character's `.glb` names what it can't hold, such as its hair. The
-   `.glb` holds its own buffers, so it loads anywhere with no files beside it. `undo` removes it.
+## Props
 
-The sheets are files in the project, written with undo: one `undo` removes every file a call
-wrote, and a dry run lists the files and writes none. `ctest` runs this example in a copy of the
-folder under `build/dev/examples/character-and-prop-sheets/`, where the PNGs can be opened:
+5. `prop.generate` with `"kind": "crate"`, `"brief": "a tall weathered oak crate with iron bands"`,
+   `seed: 1` and `"variants": ["broken", "small"]` shows a kind plus brief plus variants, palette
+   and paint. It understands `tall`, `weathered`, `oak` and `iron bands`, and `palette/props` snaps
+   its `oak` and `iron` materials to `#603c20` and `#505056`. Because `weathered` is a condition
+   word, the reply has `painted: true`: it writes `props/crate.paint.json` (see that file for the
+   512-pixel size and `age: 0.6`), bakes `_albedo`, `_orm` and `_normal` textures and
+   `crate.standard_material.json`, embeds
+   them in `props/crate.glb`, and writes a painted `.glb` and textures for each variant
+   (`crate.broken.glb`, `crate.small.glb`) from a fresh stack using the base's condition and each
+   variant's own materials (only `crate.paint.json` is written). `"broken"` is not a crate word, so
+   it is `ignored` and drawn from `seed + 1`; `"small"` is understood and leans the crate smaller.
+   `props/crate.prefab.json` draws `props/crate.glb`.
+6. `prop.generate` with `"name": "Old Lantern"`, `"kind": "lantern"`, `"brief": "a brass lantern"`,
+   `seed: 3` and `"export": ["recipe", "prefab"]` makes an unpainted prop (`painted: false`): four
+   files (`old_lantern.model.json`, two material files and `old_lantern.prefab.json`, which names
+   the recipe).
+7. `prop.generate` with `parts` (a tray box, two handle cylinders and a wheel torus), `materials`
+   (`tray` and `wheel`) and `"save_kind": "wheelbarrow"` builds a prop from scratch, adds a
+   fitted `collision-convcolonly` box and saves it as `props/kinds/wheelbarrow.model.json`
+   (`group: "project"`, `length` range `[0.825, 1.375]`), alongside `wheelbarrow.glb` and
+   `wheelbarrow.prefab.json`.
+8. `prop.generate` with `"name": "Barrow"`, `"kind": "wheelbarrow"` and `seed: 2` finds the saved
+   kind and varies its `length` within the saved range. The reply's `size` matches the
+   wheelbarrow's (`[1.5, 0.625, 0.7]`) because the handles and wheel span the x extent; the length
+   change shows in `props/barrow.model.json` and the `.glb` hash.
+9. `model.export` turns the generated `props/old_lantern.model.json` into `props/old_lantern.glb`
+   (29,364 bytes, 12 nodes, 244 triangles, no animations or skins, and an empty `left_out`, where a
+   character's `.glb` names what it can't hold, such as its hair). The `.glb` holds its own
+   buffers, so it loads anywhere with no files beside it.
+
+The sheets and props are files in the project, written with undo: one `undo` removes every file a
+call wrote, and a dry run lists the files and writes none. `ctest` runs this example in a copy of
+the folder under `build/dev/examples/character-and-prop-sheets/`, where the PNGs can be opened:
 
 ```bash
 cli=./build/dev/tools/slash-cli/slash-cli
 $cli rpc --project examples/character-and-prop-sheets < examples/character-and-prop-sheets/calls.jsonl
 ```
 
-Running it there writes the recipe, the sheets and the other files (the sprites, the `.glb`
-files, the stool's included, the scene and the prefabs) into the example's own folder; they are
-not committed, and the replies in `results.jsonl` are what `ctest` compares.
+Running it there writes the recipes, the sheets and the other files (the sprites, the props'
+materials, paint stacks and baked textures, the `.glb` files, the scene and the prefabs) into the
+example's own folder; they are not committed, and the replies in `results.jsonl` are what `ctest`
+compares.

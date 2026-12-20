@@ -2,6 +2,7 @@
 #include "slash/scene3d/mesh_maps.hpp"
 
 #include "bake_rays.hpp"
+#include "model_internal.hpp"
 
 #include "slash/core/log.hpp"
 #include "slash/core/math.hpp"
@@ -489,10 +490,7 @@ MeshMapMesh mesh_map_mesh(const Model& model) {
         for (const ModelSurface& surface : model.meshes[part.mesh].surfaces) {
             const auto first = static_cast<std::uint32_t>(out.vertices.size());
             for (render::Vertex3D v : surface.vertices) {
-                const Vec3 position = to_model.apply(vec(v.position));
-                const Vec3 n = vec(v.normal);
-                const Vec3 normal =
-                    normalize(Vec3{dot(inverse.x, n), dot(inverse.y, n), dot(inverse.z, n)});
+                const auto [position, normal] = place_point(v, to_model, inverse);
                 const Vec3 tangent =
                     normalize(to_model.basis({v.tangent[0], v.tangent[1], v.tangent[2]}));
                 v.position = {static_cast<float>(position.x), static_cast<float>(position.y),
