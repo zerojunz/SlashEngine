@@ -178,6 +178,7 @@ add_executable(slash_tests
     test_online.cpp
     test_openxr.cpp
     test_prop.cpp
+    test_prop_ai.cpp
     test_recipe.cpp
     test_standard_material.cpp
     test_particle_graphs.cpp
