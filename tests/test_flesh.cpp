@@ -148,9 +148,9 @@ struct Body {
     }
 
     void bend_left_elbow(real_t angle) {
-        const world::PartFrame* lower =
-            world::body_frames_3d(world::character_measures(recipe_of(kAthlete)))
-                .find(world::BodyPart::LowerArm, 0);
+        const world::BodyFrames frames =
+            world::body_frames_3d(world::character_measures(recipe_of(kAthlete)));
+        const world::PartFrame* lower = frames.find(world::BodyPart::LowerArm, 0);
         REQUIRE(lower != nullptr);
         const Vec3 axis = normalized(lower->tail - lower->head);
         const world::Affine3D turn =

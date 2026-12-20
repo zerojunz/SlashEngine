@@ -2,7 +2,7 @@
 
 The asset library: generators, commands and storage.
 
-Status: current · Updated: 2026-11-20
+Status: current · Updated: 2026-12-21
 
 `engine/library` keeps generated and added images, sounds, music and model recipes once per machine
 (`~/.slash/library`, or `SLASH_LIBRARY_DIR`; `SessionOptions::library_dir` in tests), stored by
@@ -91,6 +91,14 @@ the commands open it through `Libraries` in `src/commands.cpp` when they first n
 and answer exact repeats from it, bring assets the machine lacks from it, put what they make
 and the feedback they record there, and report a team that can't be used as `team_error`
 while working on the machine's library alone. `asset.sync` shares what was made before.
+
+`engine/command` does not link `slash_library`, so generator commands reach the library through the
+`command::Generators` hook (`slash/command/generators.hpp`), populated by
+`slash::library::register_commands` (`engine/library/src/generators_hook.cpp`). The hook exposes
+`add_image`, `refine_image`, `draw_image`, `make_model` and `keep_file`; `keep_file` stores
+supported generated files (`.png`, `.glb`, `.model.json` and `.standard_material.json`) and
+skips sidecar JSON files (such as `.frames.json`, `.scene.json`, `.prefab.json` and `.paint.json`),
+returning an empty asset ID for skipped files.
 
 Music is type `music`, a sound kept with its `bpm`, `beat_count`, `bar_beats` and `key`
 (`slash/library/music.hpp`): `describe_music` measures it with `audio::analyze`, keeping a

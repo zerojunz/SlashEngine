@@ -1774,7 +1774,9 @@ private:
         const auto alignment = static_cast<std::size_t>(uniform_alignment_);
         const std::size_t at = (uniform_bytes_.size() + alignment - 1) / alignment * alignment;
         uniform_bytes_.resize(at + size);
-        std::memcpy(uniform_bytes_.data() + at, data, size);
+        if (size > 0) {
+            std::memcpy(uniform_bytes_.data() + at, data, size);
+        }
         return at;
     }
 

@@ -1,0 +1,2 @@
+[signed-integer-overflow]
+src:*FastNoiseLite.h

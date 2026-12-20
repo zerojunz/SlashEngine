@@ -1603,14 +1603,14 @@ characters and animals, vehicles on wheel joints, fracture of 2D polygons, and 2
         - [x] The editor's History tab
         - [x] Shared history through files: applying teammates' entries, conflicts and `resolve`
         - [ ] The history server, `history::Remote` and `history.sync`
-31. [ ] Character sheet and prop generators: a brief becomes a character or a prop saved as files
+31. [x] Character sheet and prop generators: a brief becomes a character or a prop saved as files
         that work in 3D and 2D ([design](character-and-prop-generators.md),
         [reference](reference/commands.md#charactersheet)):
         - [x] Character sheet: `character.sheet` and `character.generate`'s `brief`
         - [x] Motion and export: idle and walk cycles, sprite sheets, `model.export`, prefabs
         - [x] Prop recipes: `prop.generate`, 16 kinds, `parts` and `save_kind`
         - [x] Props in 2D: sprites and prefabs drawn from the 3D form, `prop.sheet`
-        - [ ] AI refinement: `ai.look`, `ai.paint`, `ai.images` and `ai.model`
+        - [x] AI refinement: `ai.look`, `ai.paint`, `ai.images` and `ai.model`
 
 Console ports are not on this roadmap and never will be in this repository.
 PlayStation, Xbox and Switch support comes from licensed porting partners as private backends.
@@ -1670,7 +1670,7 @@ are in [design.md](design.md#feature-coverage).
 | Texture authoring | Texture graphs baked or live, mesh map bakes and layer stacks agents write, after Substance Designer and Painter | Launch | Done: graphs, live graphs, mesh maps, layer stacks, weathering, text stamps, variants, wear from damage, drafts and Blender node import |
 | Watching agents work | A journal of every session, a live window and page, checkpoints, pausing and notes, and remote viewing through agents | Launch | Done: the journal, `slash-cli watch`, the watch page, checkpoints, steering and remote viewing through agents (`work.view`, `work.timeline`, `work.report`, `slash-mcp --watch`) |
 | Project history | Git for files, built-in undo only | The engine's own field-level log of every edit to scenes and project files, grouping a client's edits into changes, with outside edits, revert, snapshots and local or shared history | Launch | In progress: phases 1 to 5 done (store and recording, revert and merge, snapshots and `slash-cli history`, the editor's History tab, and shared history through files with conflicts and `resolve`); phase 6 (history server and `history.sync`) remains |
-| Character and prop generators | A brief becomes a character or a prop saved as files: `character.generate`'s `brief`, then a model sheet with `character.sheet`, and `prop.generate` | Launch | In progress: the brief, the character sheet, motion and export (idle and walk cycles, sprite sheets, `model.export`, prefabs), and prop recipes (`prop.generate`, 16 kinds, `parts` and `save_kind`) are done; props in 2D and AI refinement follow |
+| Character and prop generators | A brief becomes a character or a prop saved as files: `character.generate`'s `brief`, then a model sheet with `character.sheet`, and `prop.generate` | Launch | Done: the brief, the character sheet, motion and export (idle and walk cycles, sprite sheets, `model.export`, prefabs), prop recipes (`prop.generate`, 16 kinds, `parts` and `save_kind`), props in 2D (`prop.sheet`, sprites and 2D prefabs), AI refinement (`prop.draft`, `character.draft`, `ai.look`, `ai.recipe`, `ai.paint`, `ai.images`, `ai.model`) and `library: true` |
 | Store publishing | Exports uploaded to Steam, the Epic Games Store, GOG and itch.io, with Steamworks, Epic Online Services and GOG Galaxy behind the services API | Launch | Done: `slash-cli publish` to itch.io, Steam, the Epic Games Store and GOG, and the `steamworks`, `eos` and `galaxy` packages |
 | Vendor frame generation | Hooks for DLSS, XeSS and FSR frame generation, Reflex, Anti-Lag 2 and XeLL latency markers and DLSS Ray Reconstruction, filled by a game's SDK packages | Launch | Done: `rendering.frame_generator`, `rendering.latency_reduction` and `rendering.ray_tracing.denoiser`, each filled by `add_frame_generator`, `add_latency_reducer` or `add_denoiser` |
 | Large worlds | Double-precision transforms, world streaming | After launch | Done: the double-precision build, camera-relative 3D drawing and world streaming |

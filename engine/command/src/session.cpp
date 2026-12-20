@@ -294,12 +294,40 @@ Session::Session(const world::ComponentRegistry& component_registry,
                   if (auto file = resolve_path(path); !file) {
                       return file.error();
                   }
+                  if (staging_) {
+                      if (const auto it = staged_.find(path); it != staged_.end()) {
+                          if (it->second.remove) {
+                              return make_error(ErrorCode::NotFound,
+                                                "the project has no file " + slash::quoted(path));
+                          }
+                          if (it->second.text || !it->second.append.empty()) {
+                              const std::optional<std::string>& base =
+                                  it->second.text ? it->second.text : it->second.seen;
+                              return base.value_or(std::string()) + it->second.append;
+                          }
+                      }
+                  }
                   if (auto given = options_.files.find(path); given != options_.files.end()) {
                       return given->second;
                   }
                   return platform::read_file_in(options_.project_root, path);
               },
               .stamp = [this](std::string_view path) -> std::optional<platform::FileStamp> {
+                  if (staging_) {
+                      if (const auto it = staged_.find(path); it != staged_.end()) {
+                          if (it->second.remove) {
+                              return std::nullopt;
+                          }
+                          if (it->second.text || !it->second.append.empty()) {
+                              const std::optional<std::string>& base =
+                                  it->second.text ? it->second.text : it->second.seen;
+                              return platform::FileStamp{.modified = 0,
+                                                         .size =
+                                                             (base.value_or(std::string()).size() +
+                                                              it->second.append.size())};
+                          }
+                      }
+                  }
                   if (auto given = options_.files.find(path); given != options_.files.end()) {
                       return platform::FileStamp{.modified = 0, .size = given->second.size()};
                   }
@@ -1499,6 +1527,7 @@ Result<void> Session::stage_file(std::string_view path, std::string text) {
     }
     file.value()->text = std::move(text);
     file.value()->remove = false;
+    assets_.mark_changed(path);
     return {};
 }
 
@@ -1510,6 +1539,7 @@ Result<void> Session::stage_remove(std::string_view path) {
     file.value()->text.reset();
     file.value()->append.clear();
     file.value()->remove = true;
+    assets_.mark_changed(path);
     return {};
 }
 
@@ -1533,6 +1563,7 @@ Result<void> Session::stage_append(std::string_view path, std::string_view text)
         return file.error();
     }
     file.value()->append += text;
+    assets_.mark_changed(path);
     return {};
 }
 
@@ -1608,6 +1639,11 @@ void Session::begin_files() {
 }
 
 void Session::discard_files() {
+    for (const auto& [path, file] : staged_) {
+        if (file.text || !file.append.empty() || file.remove) {
+            assets_.mark_changed(path);
+        }
+    }
     staged_.clear();
     staging_ = false;
 }

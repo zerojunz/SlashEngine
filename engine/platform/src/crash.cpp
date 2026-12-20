@@ -62,7 +62,9 @@ struct Text {
 
     void set(std::string_view text) {
         size = std::min(text.size(), chars.size());
-        std::memcpy(chars.data(), text.data(), size);
+        if (size > 0) {
+            std::memcpy(chars.data(), text.data(), size);
+        }
     }
     [[nodiscard]] std::string_view view() const { return {chars.data(), size}; }
 };
@@ -94,7 +96,9 @@ void remember(std::string_view line) {
     const std::uint64_t index = s.next_line.fetch_add(1);
     LogLine& slot = s.lines[index % kMaxLines];
     slot.size = std::min(line.size(), slot.chars.size());
-    std::memcpy(slot.chars.data(), line.data(), slot.size);
+    if (slot.size > 0) {
+        std::memcpy(slot.chars.data(), line.data(), slot.size);
+    }
 }
 
 class Report {
@@ -102,7 +106,9 @@ public:
     void clear() { size_ = 0; }
     void put(std::string_view text) {
         const std::size_t n = std::min(text.size(), buffer_.size() - size_);
-        std::memcpy(buffer_.data() + size_, text.data(), n);
+        if (n > 0) {
+            std::memcpy(buffer_.data() + size_, text.data(), n);
+        }
         size_ += n;
     }
     void put(char c) {

@@ -17,7 +17,8 @@ target_link_libraries(slash_library
 slash_engine_target(slash_library)
 target_compile_options(slash_library PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>)
 
-add_library(slash_library_commands src/commands.cpp src/review.cpp src/sprites.cpp)
+add_library(slash_library_commands src/commands.cpp src/generators_hook.cpp src/review.cpp
+                                   src/sprites.cpp)
 add_library(slash::library_commands ALIAS slash_library_commands)
 
 target_include_directories(slash_library_commands PUBLIC include)

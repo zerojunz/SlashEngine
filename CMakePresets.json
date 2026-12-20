@@ -50,6 +50,30 @@
         "SLASH_BUILD_EXAMPLES": "OFF",
         "SLASH_DEBUG_INFO": "OFF"
       }
+    },
+    {
+      "name": "asan-ubsan",
+      "inherits": "base",
+      "displayName": "AddressSanitizer and UndefinedBehaviorSanitizer build",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "SLASH_SANITIZER": "asan-ubsan",
+        "SLASH_WARNINGS_AS_ERRORS": "ON",
+        "SLASH_BUILD_EXAMPLES": "OFF",
+        "SLASH_DEBUG_INFO": "OFF"
+      }
+    },
+    {
+      "name": "tsan",
+      "inherits": "base",
+      "displayName": "ThreadSanitizer build",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "SLASH_SANITIZER": "tsan",
+        "SLASH_WARNINGS_AS_ERRORS": "ON",
+        "SLASH_BUILD_EXAMPLES": "OFF",
+        "SLASH_DEBUG_INFO": "OFF"
+      }
     }
   ],
   "buildPresets": [
@@ -57,7 +81,9 @@
     { "name": "release", "configurePreset": "release" },
     { "name": "tracy", "configurePreset": "tracy" },
     { "name": "ci", "configurePreset": "ci" },
-    { "name": "double", "configurePreset": "double" }
+    { "name": "double", "configurePreset": "double" },
+    { "name": "asan-ubsan", "configurePreset": "asan-ubsan" },
+    { "name": "tsan", "configurePreset": "tsan" }
   ],
   "testPresets": [
     {
@@ -83,6 +109,25 @@
       "configurePreset": "double",
       "output": { "outputOnFailure": true },
       "execution": { "timeout": 600 }
+    },
+    {
+      "name": "asan-ubsan",
+      "configurePreset": "asan-ubsan",
+      "output": { "outputOnFailure": true },
+      "execution": { "timeout": 1200 },
+      "environment": {
+        "ASAN_OPTIONS": "abort_on_error=1:detect_stack_use_after_return=1:detect_leaks=0",
+        "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"
+      }
+    },
+    {
+      "name": "tsan",
+      "configurePreset": "tsan",
+      "output": { "outputOnFailure": true },
+      "execution": { "timeout": 1200 },
+      "environment": {
+        "TSAN_OPTIONS": "halt_on_error=1:second_deadlock_stack=1"
+      }
     }
   ]
 }

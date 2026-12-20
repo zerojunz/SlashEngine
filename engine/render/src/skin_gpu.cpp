@@ -50,7 +50,9 @@ Result<SkinWords> skin_words(const SkinDesc& desc) {
     out.shape_count = static_cast<std::uint32_t>(desc.shapes.size());
     static_assert(sizeof(Vertex3D) == 15 * sizeof(std::uint32_t));
     out.rest.resize(count * 15);
-    std::memcpy(out.rest.data(), desc.vertices.data(), desc.vertices.size_bytes());
+    if (!desc.vertices.empty()) {
+        std::memcpy(out.rest.data(), desc.vertices.data(), desc.vertices.size_bytes());
+    }
     out.weights.reserve(desc.weights.size() * kSkinWeightWords);
     for (const SkinWeights& w : desc.weights) {
         for (std::size_t k = 0; k < 8; k += 2) {

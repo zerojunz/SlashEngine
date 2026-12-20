@@ -1,11 +1,13 @@
 #include "slash/library/commands.hpp"
 
+#include "commands_internal.hpp"
 #include "review.hpp"
 #include "sprites.hpp"
 
 #include "slash/ai/config.hpp"
 #include "slash/asset/assets.hpp"
 #include "slash/canvas/canvas.hpp"
+#include "slash/command/generators.hpp"
 #include "slash/command/model_cleanup.hpp"
 #include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
@@ -102,6 +104,10 @@ std::string short_id(std::string_view id) {
     return std::string(id.substr(0, kShortId));
 }
 
+}
+
+namespace detail {
+
 std::string trimmed(std::string description) {
     if (description.size() > kMaxDescription) {
         std::size_t cut = kMaxDescription;
@@ -113,6 +119,10 @@ std::string trimmed(std::string description) {
     }
     return description;
 }
+
+}
+
+namespace {
 
 Result<Library> open_library(const Session& session) {
     std::string dir = session.options().library_dir;
@@ -126,6 +136,10 @@ Result<Library> open_library(const Session& session) {
     return Library(std::move(dir));
 }
 
+}
+
+namespace detail {
+
 Result<void> check_writes(const Session& session) {
     if (!session.options().write_files) {
         return make_error(ErrorCode::PermissionDenied,
@@ -134,58 +148,69 @@ Result<void> check_writes(const Session& session) {
     return {};
 }
 
-class Libraries {
-public:
-    Libraries(Session& session, Library local) : session_(&session), local_(std::move(local)) {}
+}
 
-    [[nodiscard]] const Library& local() const noexcept { return local_; }
+namespace {
 
-    Team* team() {
-        if (!error_.empty()) {
+using detail::Asked;
+using detail::check_writes;
+using detail::find_asset;
+using detail::generate_model;
+using detail::Libraries;
+using detail::library_form;
+using detail::NewPart;
+using detail::open_libraries;
+using detail::parts_reader;
+using detail::PartWork;
+using detail::read_asset;
+using detail::run_generator;
+using detail::share;
+using detail::stem_of;
+using detail::trimmed;
+
+}
+
+namespace detail {
+
+Libraries::Libraries(command::Session& session, Library local)
+    : session_(&session), local_(std::move(local)) {}
+
+Team* Libraries::team() {
+    if (!error_.empty()) {
+        return nullptr;
+    }
+    if (!opened_) {
+        opened_ = true;
+        auto config = ai::load_config(session_->options().project_root);
+        if (!config) {
+            fail(config.error());
             return nullptr;
         }
-        if (!opened_) {
-            opened_ = true;
-            auto config = ai::load_config(session_->options().project_root);
-            if (!config) {
-                fail(config.error());
-                return nullptr;
-            }
-            TeamOptions options;
-            options.project_root = session_->options().project_root;
-            options.network = session_->allowed(Capability::Network);
-            auto team = open_team(config.value(), options);
-            if (!team) {
-                fail(team.error());
-            } else {
-                team_ = std::move(team).value();
-            }
-        }
-        return team_.get();
-    }
-
-    void fail(const Error& error) {
-        if (error_.empty()) {
-            error_ = error.message;
+        TeamOptions options;
+        options.project_root = session_->options().project_root;
+        options.network = session_->allowed(Capability::Network);
+        auto team = open_team(config.value(), options);
+        if (!team) {
+            fail(team.error());
+        } else {
+            team_ = std::move(team).value();
         }
     }
+    return team_.get();
+}
 
-    [[nodiscard]] const std::string& error() const noexcept { return error_; }
-
-    [[nodiscard]] Reply noted(Reply reply) const {
-        if (reply.ok && !error_.empty()) {
-            reply.value["team_error"] = error_;
-        }
-        return reply;
+void Libraries::fail(const Error& error) {
+    if (error_.empty()) {
+        error_ = error.message;
     }
+}
 
-private:
-    Session* session_;
-    Library local_;
-    std::unique_ptr<Team> team_;
-    bool opened_ = false;
-    std::string error_;
-};
+command::Reply Libraries::noted(command::Reply reply) const {
+    if (reply.ok && !error_.empty()) {
+        reply.value["team_error"] = error_;
+    }
+    return reply;
+}
 
 Result<Libraries> open_libraries(Session& session) {
     auto library = open_library(session);
@@ -194,6 +219,10 @@ Result<Libraries> open_libraries(Session& session) {
     }
     return Libraries(session, std::move(library).value());
 }
+
+}
+
+namespace {
 
 Result<Record> pull(const Libraries& libs, Team& team, const Record& shared,
                     std::string_view request) {
@@ -218,6 +247,10 @@ Result<Record> pull(const Libraries& libs, Team& team, const Record& shared,
     }
     return stored;
 }
+
+}
+
+namespace detail {
 
 Result<Record> find_asset(const Session& session, Libraries& libs, std::string_view id) {
     auto record = libs.local().get(id);
@@ -250,6 +283,10 @@ Result<Record> find_asset(const Session& session, Libraries& libs, std::string_v
     }
     return pull(libs, *team, *found, {});
 }
+
+}
+
+namespace {
 
 std::vector<Record> with_team(Libraries& libs, std::vector<Record> records, const Query& query) {
     Team* team = libs.team();
@@ -318,6 +355,10 @@ Result<std::vector<std::string>> share_missing(const Libraries& libs, Team& team
     return put;
 }
 
+}
+
+namespace detail {
+
 void share(Libraries& libs, const Record& record, std::string_view data, std::string_view request) {
     Team* team = libs.team();
     if (team == nullptr) {
@@ -343,6 +384,10 @@ void share(Libraries& libs, const Record& record, std::string_view data, std::st
         }
     }
 }
+
+}
+
+namespace {
 
 json::Value summary(const Record& record) {
     json::Value out;
@@ -472,6 +517,10 @@ Result<void> record_use(Session& session, const Record& record, const std::strin
     return session.write_file(list_path.value(), json::write(list));
 }
 
+}
+
+namespace detail {
+
 Result<std::string> read_asset(Libraries& libs, const Record& record) {
     auto data = libs.local().read(record);
     if (data || data.error().code != ErrorCode::NotFound) {
@@ -483,11 +532,13 @@ Result<std::string> read_asset(Libraries& libs, const Record& record) {
     return data;
 }
 
+}
+
+namespace {
+
 Result<std::string> copy_into_project(Session& session, Libraries& libs, const Record& record,
                                       const std::string& path, json::Array* parts = nullptr,
                                       int depth = 0);
-
-std::string stem_of(std::string_view path);
 
 Result<std::string> project_form(Session& session, Libraries& libs, const Record& record,
                                  std::string data, const std::string& path, json::Array& parts,
@@ -566,12 +617,9 @@ Result<std::string> copy_into_project(Session& session, Libraries& libs, const R
     return written;
 }
 
-struct NewPart {
-    Record record;
-    std::string data;
-    std::string path;
-    bool stored = false;
-};
+}
+
+namespace detail {
 
 scene3d::ModelReader parts_reader(Session& session, Libraries& libs,
                                   const std::vector<NewPart>& added) {
@@ -589,9 +637,17 @@ scene3d::ModelReader parts_reader(Session& session, Libraries& libs,
     });
 }
 
+}
+
+namespace {
+
 bool is_model_file(std::string_view path) {
     return path.ends_with(".glb") || path.ends_with(scene3d::kModelRecipeSuffix);
 }
+
+}
+
+namespace detail {
 
 std::string stem_of(std::string_view path) {
     const std::size_t slash = path.rfind('/');
@@ -606,6 +662,10 @@ std::string stem_of(std::string_view path) {
     }
     return std::string(name);
 }
+
+}
+
+namespace {
 
 json::Array used_by(const Library& library, std::string_view id) {
     json::Array out;
@@ -881,14 +941,6 @@ Reply asset_search(Session& session, const json::Value& params) {
     return libs.value().noted(Reply::success(std::move(out)));
 }
 
-struct Asked {
-    GenerateRequest request;
-    json::Value keyed;
-    std::string description;
-    std::vector<std::string> tags;
-    std::string path;
-};
-
 Reply finish(Session& session, Libraries& libs, const Record& record, const Asked& asked,
              bool reused) {
     json::Value out = summary(record);
@@ -1133,6 +1185,10 @@ Result<Retargeted> retarget_rig(std::string_view data) {
     return out;
 }
 
+}
+
+namespace detail {
+
 Reply run_generator(Session& session, const json::Value& params, Asked asked,
                     const Record* parent) {
     auto opened_libs = open_libraries(session);
@@ -1340,6 +1396,10 @@ Reply run_generator(Session& session, const json::Value& params, Asked asked,
     }
     return reply;
 }
+
+}
+
+namespace {
 
 Reply read_shared(const json::Value& params, Asked& asked) {
     GenerateRequest& request = asked.request;
@@ -1649,6 +1709,10 @@ Reply refine_scripted(Session& session, const Record& parent, const json::Value&
                              std::move(parameters));
 }
 
+}
+
+namespace detail {
+
 Reply generate_model(Session& session, const json::Value& params, Asked asked) {
     if (const json::Value* script = params.find("script"); script != nullptr) {
         auto read = script_text(session, script->as_string());
@@ -1768,6 +1832,10 @@ Reply generate_model(Session& session, const json::Value& params, Asked asked) {
     }
     return Reply::success(std::move(out));
 }
+
+}
+
+namespace {
 
 constexpr std::string_view kTileWords =
     ", as a seamless tileable texture seen flat from straight above, evenly lit with no shadows";
@@ -2373,16 +2441,6 @@ Reply asset_use(Session& session, const json::Value& params) {
     return libs.value().noted(Reply::success(std::move(out)));
 }
 
-struct PartWork {
-    const Record* recipe = nullptr;
-    std::vector<NewPart> added;
-    std::map<std::string, std::string> refs;
-    std::vector<std::string> loading;
-};
-
-Result<std::string> library_form(Session& session, Libraries& libs, std::string data,
-                                 const std::string& path, PartWork& work);
-
 Result<std::string> add_part(Session& session, Libraries& libs, const std::string& path,
                              std::string_view role, PartWork& work) {
     if (auto known = work.refs.find(path); known != work.refs.end()) {
@@ -2409,11 +2467,21 @@ Result<std::string> add_part(Session& session, Libraries& libs, const std::strin
         return make_error(ErrorCode::InvalidArgument,
                           what + " \"" + path + "\": the library keeps " + kept);
     }
-    auto bytes = platform::read_file_in(session.options().project_root, path);
-    if (!bytes) {
-        return failed(bytes.error());
+    std::string data;
+    auto read = session.read_project_file(path);
+    if (!read) {
+        return failed(read.error());
     }
-    auto form = library_form(session, libs, std::move(bytes).value(), path, work);
+    if (std::optional<std::string>& seen = read.value(); seen.has_value()) {
+        data = std::move(*seen);
+    } else {
+        auto bytes = platform::read_file_in(session.options().project_root, path);
+        if (!bytes) {
+            return failed(bytes.error());
+        }
+        data = std::move(bytes).value();
+    }
+    auto form = library_form(session, libs, std::move(data), path, work);
     if (!form) {
         return form.error();
     }
@@ -2457,6 +2525,10 @@ Result<std::string> add_part(Session& session, Libraries& libs, const std::strin
     return ref;
 }
 
+}
+
+namespace detail {
+
 Result<std::string> library_form(Session& session, Libraries& libs, std::string data,
                                  const std::string& path, PartWork& work) {
     auto doc = json::parse(data);
@@ -2495,6 +2567,10 @@ Result<std::string> library_form(Session& session, Libraries& libs, std::string 
     work.loading.pop_back();
     return json::write(doc.value()) + "\n";
 }
+
+}
+
+namespace {
 
 bool imports(std::string_view path, bool cleanup) {
     return scene3d::is_model_path(path) &&
@@ -3888,6 +3964,7 @@ void register_commands(command::Registry& registry) {
         .handler = asset_add,
     });
     register_sprite_commands(registry);
+    command::set_generators(detail::make_generators());
 }
 
 }

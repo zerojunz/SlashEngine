@@ -71,7 +71,7 @@ as `entity.get`, reject it as an unknown param.
 | Damage | [`damage.apply`](#damageapply), [`damage.state`](#damagestate), [`damage.check`](#damagecheck) |
 | Animations | [`animation.eval`](#animationeval), [`animation.seek`](#animationseek), [`motion_matching.get`](#motion_matchingget) |
 | Models | [`model.inspect`](#modelinspect), [`model.cleanup`](#modelcleanup), [`model.bake_maps`](#modelbake_maps), [`model.retarget`](#modelretarget), [`model.export`](#modelexport), [`spline_mesh.get`](#spline_meshget), [`skeleton.get`](#skeletonget), [`skeleton.bind`](#skeletonbind), [`solid.get`](#csgget) |
-| Props | [`prop.generate`](#propgenerate), [`prop.sheet`](#propsheet) |
+| Props | [`prop.draft`](#propdraft), [`prop.generate`](#propgenerate), [`prop.sheet`](#propsheet) |
 | Paths | [`path.get`](#pathget) |
 | Grid maps | [`blockmap.set`](#gridmapset), [`blockmap.get`](#gridmapget) |
 | Terrains | [`terrain.generate`](#terraingenerate), [`terrain.import`](#terrainimport), [`terrain.brush`](#terrainbrush), [`terrain.get`](#terrainget) |
@@ -1252,6 +1252,35 @@ order), and `ignored`, the words nothing read.
 {"name": "Old Brann", "seed": 2, "brief": "a tall, stern old soldier with a scar, in a red coat and boots"}
 ```
 
+### character.draft
+
+Has a model from `providers.json` draft a look-only JSON Merge Patch for a `.character.json`
+`recipe` from a `brief`, told the recipe JSON and any storyboard entries named in `story`. Only
+these look fields may appear in the patch: `body.skin`, `hair.color`, `face.eyes`, `face.lips`,
+`face.brows.color`, `face.marks`, and `clothing` (an array of the exact same length as the base
+recipe where only `color` and `material` may change; every other field such as `kind`, `length`,
+`loose` and `cloth` must match the base recipe). Any other field is rejected with its JSON Pointer
+(for example `/height` or `/clothing/0/length`). Each draft is merged onto the recipe, parsed with
+`world::parse_character`, and checked by `character.check` in a scratch session; problems and their
+JSON Pointers are sent back to the model up to `attempts` times. Only a passing draft is staged to
+`recipe` with undo. Returns `{recipe, patch, attempts, model, usage}` (plus `replayed: true` when
+replayed).
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `recipe` | string | | The `.character.json` recipe to edit |
+| `brief` | string | | What the character's look changes should be |
+| `role` | string | the `default` role, or the only provider | A role or provider from `providers.json` |
+| `attempts` | integer | `2` | Drafts the model may make (1 to 4) |
+| `story` | array | `[]` | Storyboard entry IDs about it (at most 16), sent whole |
+
+Needs: `read`, `edit`, `filesystem` and `network` (a session without `network` answers only from a
+replay file).
+
+```json
+{"recipe": "characters/mira_vale.character.json", "brief": "a red silk coat and a cheek scar", "attempts": 2}
+```
+
 ### character.sheet
 
 Draws a `.character.json` `recipe`'s model sheet into one PNG, `<out>/<slug(name)>.sheet.png`,
@@ -1329,20 +1358,49 @@ from the viewer's side.
 
 The reply adds `sprites` (`animations`, the names in the `.frames.json`; `frames`, `cell`,
 `columns` and `rows`, and `clipped`, the animations with a frame cut at its cell's edge, left out
-when none is) and `glb` (`triangles`, the `animations` the file holds, and `left_out`, `["hair"]`
-for a recipe whose groom a `Hair3D` grows, left out when nothing is), and `files` lists the files
-in the order of the table above. The
-`sprites` param is checked before anything is drawn, the sheet included: an animation the source
-lacks fails at its place in `/sprites/animations` with the closest name (a model's clips are
+when none is), `glb` (`triangles`, the `animations` the file holds, and `left_out`, `["hair"]`
+for a recipe whose groom a `Hair3D` grows, left out when nothing is), and when `ai.images` is
+enabled, `ai` (`{refined, retried, kept_render}`) plus `warnings` when any view or frame fell back
+to its render; `files` lists the files in the order of the table above.
+
+`ai` refines rendered 2D sheet views and sprite animation frames through the asset library's image
+generators: set `ai.images` to `true` or `{generator, prompt, min_overlap, review}`
+(`min_overlap` 0–1, default `0.8`; `review` 0–8 retries, default `2`). Without the asset library's
+commands registered, `ai` fails at `/ai` with `"AI refinement needs the asset library's commands"`
+before anything is staged; a `dry_run` skips all asset library calls. Each view is added to the
+library and refined (prompt defaulting to the character's name plus the view label), retried with
+`seed + 1` whenever its `silhouette_overlap` with its render falls below `min_overlap`, kept as the
+render with a warning if all attempts fail, and snapped to the render's palette (up to 32 colors;
+`quantize` also hardens soft alpha edges). Frames of one animation refine in order, each from the
+previous result while checking overlap and snapping to its own render's palette.
+
+`ai.look` (`true` or `{brief, role, attempts}`) calls [`character.draft`](#characterdraft) on
+`recipe` before reading or drawing the sheet, sprites, `.glb` or prefabs, so the outputs reflect
+the patched colors, materials and face marks. It uses `ai.look.brief` when given, otherwise the
+optional top-level `brief` parameter; if neither is provided (or both are empty), `character.sheet`
+fails at `/ai/look` before staging anything. If `character.draft` fails, `character.sheet` fails
+immediately and writes nothing.
+
+The `sprites` param is checked before anything is drawn, the sheet included: an animation the
+source lacks fails at its place in `/sprites/animations` with the closest name (a model's clips are
 checked once its stage has built it); `view` or `directions` with the cut-out fails at its place,
 as they are the model's; and a library that can't be read, or whose animation comes `from` a
 model that doesn't load, fails at `/sprites/animation_library`.
 
 Returns `sheet` (the file), `width`, `height`, `rows` (the views drawn), `palette` (`hex`, `share`
 and `in_palette`, false when any covering rule's palette lacks the color) and `files` (`path`,
-`bytes` and `hash`, the first 12 hex digits of the file's SHA-256); without the sheet, only
-`sprites` and `glb` (each when written) and `files`. A misspelt view fails at its place in `views` with the closest
-name. Needs: `read`, `edit`, `filesystem`.
+`bytes` and `hash`, the first 12 hex digits of the file's SHA-256, plus `asset` when `library` is
+true and the file type is stored); without the sheet, only `sprites` and `glb` (each when written)
+and `files`.
+
+With `library: true` (default `false`), each supported generated file (`.png`, `.glb`,
+`.model.json`, `.standard_material.json`) is also kept in the asset library after staging,
+described by `brief` (else `name`) and tagged with `"character"` plus its role (`"sheet"`,
+`"sprites"` or `"model"`). Sidecar JSON files (`.frames.json`, `.scene.json`, `_2d.prefab.json`,
+`_sprites.prefab.json`) are skipped and carry no `asset` field. A `dry_run` skips all library
+writes. Without the asset library's commands registered, `library: true` fails at `/library` before
+anything is staged. A misspelt view fails at its place in `views` with the closest name. Needs:
+`read`, `edit`, `filesystem`.
 
 ```json
 {"recipe": "characters/mira_vale.character.json"}
@@ -1408,6 +1466,30 @@ stepped yet (it steps the tick after it is placed), is `-32602` at `/id`. Needs:
 
 Making [prop recipes](scene-format.md#prop-kinds): a model and the material files it names.
 
+### prop.draft
+
+Has a model from `providers.json` draft `.model.json` prop recipe fields (`parts`, `parameters`,
+`materials`, `points`) from a `brief`. The model is told the brief, the recipe schema, two built-in
+prop kinds as examples, an optional starting `kind` (from `props/kinds/` or built-ins), and any
+storyboard entries named in `story`. Each draft is checked with `prop.generate` in a scratch dry
+run; validation errors and their JSON Pointers are sent back to the model up to `attempts` times.
+Returns `{parts, parameters, materials, points, attempts, model, usage}` (plus `replayed: true`
+when replayed).
+
+| Param | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `brief` | string | | What the prop is like, in words |
+| `role` | string | the `default` role, or the only provider | A role or provider from `providers.json` |
+| `attempts` | integer | `2` | Drafts the model may make (1 to 4) |
+| `kind` | string | | Optional built-in or project prop kind to start from |
+| `story` | array | `[]` | Storyboard entry IDs about it (at most 16), sent whole |
+
+Needs: `read` and `network` (a session without `network` answers only from a replay file).
+
+```json
+{"brief": "a sturdy wooden stool with iron corner brackets", "attempts": 2}
+```
+
 ### prop.generate
 
 Makes a prop's `.model.json` recipe and a `.standard_material.json` file for each of its
@@ -1431,6 +1513,10 @@ giving `old_lantern`; a name with none fails at `/name`). Give exactly one of:
   `kind` again. A missing or unparseable `prop.kind` fails at `/recipe`. `name` and `out` may be
   left out, and stand for the file's name and folder; if given they must match, or fail at `/name`
   or `/out`.
+- `ai.recipe`: with a `brief` and none of `kind`, `parts` or `recipe`, calls
+  [`prop.draft`](#propdraft) to draft `parts`, `parameters`, `materials` and `points` from the
+  brief and feeds them into the `parts` pipeline. Combining `ai.recipe` with `kind`, `parts` or
+  `recipe`, or omitting `brief`, fails at `/ai/recipe`.
 
 A `brief` (`"a tall weathered oak crate with iron bands"`) moves the kind's parameters, parts and
 material words, as the [prop kinds](scene-format.md#prop-kinds) page says; with `parts` it reads
@@ -1528,14 +1614,64 @@ A painted `glb` takes a few seconds in a debug build (a 512 bake each).
 
 Returns `recipe`, `kind` (when it has one), `understood` and `ignored` (the brief's words), `size`
 (the model's bounds, `[x, y, z]`), `triangles`, `painted`, `variants` (each `{name, understood,
-ignored}`, in the order given) and `files`, each `{path, bytes, hash}`. Errors
-point into the params: a `parts` error at the recipe's pointer (`/parts/0/sizee`, with the closest
-field named; `/parameters/...`, `/materials/...`, `/points/...`), more than 4096 shapes, a recipe
-that builds to nothing (parts that only collide say so) and one over its triangle budget at
-`/parts` (at the part that subtracts too much, when it can be named), the same for a `kind` at `/kind` and a `recipe` at `/recipe`, each
-message starting with the recipe's own pointer. A failure writes nothing; every file is staged
-with its undo, so one `undo` puts each back or removes it, and `dry_run` lists them. Needs:
-`read`, `edit`, `filesystem`.
+ignored}`, in the order given), `files`, each `{path, bytes, hash}` (plus `asset` when `library`
+is true and the file type is stored), and when `ai.images` or
+`ai.model` is enabled, `ai` (`{refined, retried, kept_render}` for `ai.images`, `model_asset` and
+optional `reviews` for `ai.model`) plus `warnings` if any view fell back to its render.
+
+With `library: true` (default `false`), each supported generated file (`.png`, `.glb`,
+`.model.json`, `.standard_material.json`) is also kept in the asset library after staging,
+described by `brief` (else `name` or the slug) and tagged with the prop's `kind` (else `"prop"`)
+plus its role (`"recipe"`, `"material"`, `"model"` or `"sprites"`). Sidecar JSON files
+(`.prefab.json`, `_2d.prefab.json`, `.paint.json`) are skipped and carry no `asset` field. A
+`dry_run` skips all library writes. Without the asset library's commands registered,
+`library: true` fails at `/library` before anything is staged.
+
+`ai` supports four optional fields:
+
+- `ai.recipe`: `true` or `{role, attempts}` (`attempts` 1 to 4). With a `brief` and no `kind`,
+  `parts` or `recipe`, calls [`prop.draft`](#propdraft) and feeds the drafted `parts`,
+  `parameters`, `materials` and `points` into the parts pipeline. Combining `ai.recipe` with
+  `kind`, `parts` or `recipe`, or calling it without `brief`, fails at `/ai/recipe`.
+- `ai.paint`: `true` or `{role}`. Stages the generated recipe and materials, calls
+  [`paint.draft`](#paintdraft) with `{brief, path: "<out>/<name>.paint.json", model: <recipe>}`,
+  and treats the prop as painted (baking the painted `.glb` and painting 2D views from it). Only
+  the base model uses the drafted paint stack; any `variants` continue to use procedural wear from
+  the brief's condition word (or remain unpainted when the brief has no condition word).
+- `ai.model`: `true` or `{generator, review}` (`review` 0 to 5, default `1`). Generates the prop's
+  `<out>/<name>.glb` with an image-to-model generator, then cleans it up with `model.cleanup` to
+  the storyboard's triangle budget for `<out>/<name>.glb`, a ground pivot (`[0.5, 0, 0.5]`), and
+  `convex` collision. With `kind`, `parts`, `recipe` or `ai.recipe`, the concept image is the
+  recipe's three-quarter view (bounded to ~256 px, refined by `ai.images` when enabled) added to
+  the library with `add_image`; the original recipe is kept while `<out>/<name>.glb`, the 3D
+  prefab, and 2D views use the cleaned generated model. With a `brief` alone, `draw_image` draws
+  the concept from the brief and the `.model.json` written is a minimal wrapper (`format: 1`,
+  `parts: [{"name": "mesh", "model": "<out>/<name>.glb"}]`, `ground` and `top` points, and
+  `checks.size` at ±1% of the cleaned bounds). Without a geometry source or a `brief`, `ai.model`
+  fails at `/ai/model`; it requires `glb` in `export`. It rejects `ai.paint` (at `/ai/paint`),
+  `variants` (at `/variants`), and `save_kind` when brief-only (at `/save_kind`). Without the
+  asset library's commands registered, `ai.model` fails at `/ai` with
+  `"AI refinement needs the asset library's commands"` before anything is staged; a `dry_run` skips
+  all asset library calls.
+- `ai.images`: `true` or `{generator, prompt, min_overlap, review}` (`min_overlap` 0–1, default
+  `0.8`; `review` 0–8 retries, default `2`). Refines rendered 2D prop views (before pixel-art
+  quantization, PNG encoding, and `prefab_2d` collider tracing) through the asset library's image
+  generators; snapping each accepted tile to its render's palette via `quantize` also hardens soft
+  alpha edges. Without the asset library's commands registered, `ai.images` fails at `/ai` with
+  `"AI refinement needs the asset library's commands"` before anything is staged; a `dry_run` skips
+  all asset library calls.
+
+Calling `ai.recipe` or `ai.paint` also requires the session to grant `network` (checked by the
+inner `prop.draft` / `paint.draft` call). If either inner call fails, `prop.generate` fails and
+writes nothing.
+
+Errors point into the params: a `parts` error at the recipe's pointer (`/parts/0/sizee`, with the
+closest field named; `/parameters/...`, `/materials/...`, `/points/...`), more than 4096 shapes, a
+recipe that builds to nothing (parts that only collide say so) and one over its triangle budget at
+`/parts` (at the part that subtracts too much, when it can be named), the same for a `kind` at
+`/kind` and a `recipe` at `/recipe`, each message starting with the recipe's own pointer. A failure
+writes nothing; every file is staged with its undo, so one `undo` puts each back or removes it, and
+`dry_run` lists them. Needs: `read`, `edit`, `filesystem`.
 
 ```json
 {"name": "Crate", "kind": "crate", "brief": "a tall weathered oak crate with iron bands", "seed": 1}
@@ -1570,6 +1706,18 @@ Draws a `.model.json` prop recipe's sheet into one PNG, `<out>/<slug(name)>.shee
 - `size`: `[width, height]` in pixels, each 256–4096. Default `[2048, 1536]`.
 - `background`: `[r, g, b]` or `[r, g, b, a]`, each 0–1. Default `[0.95, 0.94, 0.91, 1]`. Ink
   switches between dark and light from the background's luma.
+- `ai`: optional `{images}` to refine each rendered turnaround, variant, and 2D tile through the
+  asset library's image generators: set `images` to `true` or
+  `{generator, prompt, min_overlap, review}` (`min_overlap` 0–1, default `0.8`; `review` 0–8 retries,
+  default `2`). Snapping each accepted tile to its render's palette via `quantize` also hardens soft
+  alpha edges. Without the asset library's commands registered, `ai` fails at `/ai` before anything
+  is staged; a `dry_run` skips all asset library calls.
+- `library`: optional boolean (default `false`). When true, also keeps the generated `.sheet.png`
+  in the asset library after staging, described by the recipe's `prop.brief` (else `name`) and
+  tagged with `prop.kind` (else `"prop"`) plus `"sheet"`. Supported library types are `.png`,
+  `.glb`, `.model.json` and `.standard_material.json` (sidecar JSONs are skipped). A `dry_run`
+  skips library writes. Without the asset library's commands registered, `library: true` fails at
+  `/library` before anything is staged.
 
 Rows:
 
@@ -1584,7 +1732,10 @@ Rows:
   any covering storyboard `palette/` entry's colors (respecting `tolerance`) are marked in red.
 
 Same recipe, same bytes. Returns `{sheet, width, height, rows, palette, files}` where each
-`palette` entry is `{hex, in_palette}` and `files` lists `[{path, bytes, hash}]`. Staged with undo;
+`palette` entry is `{hex, in_palette}` and `files` lists `[{path, bytes, hash}]` (plus `asset`
+when `library` is true and the file type is stored); when `ai.images`
+is enabled, also returns `ai` (`{refined, retried, kept_render}`) and `warnings` if any tile fell
+back to its render. Staged with undo;
 `dry_run` lists the sheet without writing it. Needs: `read`, `edit`, `filesystem`.
 
 ```json

@@ -336,7 +336,8 @@ TEST_CASE("a device refuses effects whose shader or textures it doesn't have") {
     auto begun = software->begin_frame({.target = target.value(), .clear = {}, .scene = scene});
     REQUIRE_FALSE(begun.ok());
     CHECK(begun.error().message == "compositor effect 2 names no texture 9999");
-    scene.effects.assign(render::kMaxCompositorEffects + 1, scene.effects[0]);
+    const render::CompositorEffect3D first = scene.effects[0];
+    scene.effects.assign(render::kMaxCompositorEffects + 1, first);
     begun = software->begin_frame({.target = target.value(), .clear = {}, .scene = scene});
     REQUIRE_FALSE(begun.ok());
     CHECK(begun.error().message.starts_with("a scene takes up to 16 compositor effects"));

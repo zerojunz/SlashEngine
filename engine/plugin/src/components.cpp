@@ -333,7 +333,7 @@ world::ComponentType::Ops blob_ops() {
             B blob{};
             if (storage.contains(entity)) {
                 blob = storage.get(entity);
-            } else {
+            } else if (layout.size > 0) {
                 std::memcpy(blob.bytes.data(), layout.defaults.data(), layout.size);
             }
             for (const auto& [name, value] : values.as_object()) {
@@ -474,7 +474,9 @@ void* add(world::World& world, const Layout& layout, entt::entity entity) {
         auto& storage = world.ecs().storage<B>(layout.hash);
         if (!storage.contains(entity)) {
             B blob{};
-            std::memcpy(blob.bytes.data(), layout.defaults.data(), layout.size);
+            if (layout.size > 0) {
+                std::memcpy(blob.bytes.data(), layout.defaults.data(), layout.size);
+            }
             storage.emplace(entity, blob);
         }
         return storage.get(entity).bytes.data();

@@ -23,11 +23,12 @@ if(APPLE)
 endif()
 slash_engine_target(slash_ai)
 
-add_library(slash_ai_commands src/commands.cpp src/npc_draft.cpp src/paint_draft.cpp src/review.cpp
-    src/translate.cpp)
+add_library(slash_ai_commands src/character_draft.cpp src/commands.cpp src/npc_draft.cpp
+    src/paint_draft.cpp src/prop_draft.cpp src/review.cpp src/translate.cpp)
 add_library(slash::ai_commands ALIAS slash_ai_commands)
 
 target_link_libraries(slash_ai_commands
     PUBLIC slash::ai slash::command
-    PRIVATE slash::l10n slash::npc slash::platform slash::procedural slash::storyboard)
+    PRIVATE slash::l10n slash::npc slash::platform slash::procedural slash::scene3d
+            slash::storyboard slash::world)
 slash_engine_target(slash_ai_commands)
