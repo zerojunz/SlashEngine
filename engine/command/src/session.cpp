@@ -422,9 +422,7 @@ Session::Session(const world::ComponentRegistry& component_registry,
         options_.plugins->attach(world_);
     }
     if (options_.history != nullptr) {
-        if (!allowed(Capability::Network)) {
-            options_.history->set_allow_network(false);
-        }
+        options_.history->set_allow_network(allowed(Capability::Network));
         if (options_.history->options().settings.mode == history::Settings::Mode::Shared &&
             !options_.history->paused()) {
             if (auto scanned = options_.history->scan_outside(); !scanned) {

@@ -92,7 +92,7 @@ public:
     void set_allow_network(bool allow) noexcept { options_.remote_options.allow_network = allow; }
     [[nodiscard]] Result<SyncReport> sync_remote(bool push = true, bool pull = true,
                                                  bool allow_network = true,
-                                                 int timeout_seconds = 30);
+                                                 int timeout_seconds = 30, int max_retries = -1);
     [[nodiscard]] SharedStatus shared_status(const ChangeLog& change_log) const;
     void pause() noexcept;
     void resume() noexcept;

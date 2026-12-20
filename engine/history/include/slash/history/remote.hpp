@@ -30,6 +30,7 @@ struct SyncOptions {
     bool push = true;
     bool pull = true;
     std::optional<Writer> own_writer;
+    std::string pull_lock_path;
 };
 
 struct SyncReport {
@@ -75,6 +76,7 @@ struct RemoteOptions {
     bool allow_network = true;
     std::string token_override;
     int timeout_seconds = 30;
+    int max_retries = 2;
     HttpTransport transport;
 };
 

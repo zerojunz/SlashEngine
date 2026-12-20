@@ -2,12 +2,14 @@
 
 #include "slash/core/sha256.hpp"
 #include "slash/core/text.hpp"
+#include "slash/platform/file.hpp"
 #include "slash/platform/process.hpp"
 
 #include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <filesystem>
+#include <mutex>
 #include <set>
 #include <system_error>
 #include <thread>
@@ -15,7 +17,6 @@
 
 #if !defined(__EMSCRIPTEN__)
 #include "slash/platform/certificates.hpp"
-#include "slash/platform/file.hpp"
 
 #include <httplib.h>
 #if defined(CPPHTTPLIB_MBEDTLS_SUPPORT)
@@ -304,10 +305,11 @@ Result<HttpReply> default_http_transport(const HttpCall& call) {
 
 class HttpRemote final : public Remote {
 public:
-    HttpRemote(std::string base_url, std::string token, int timeout_seconds,
+    HttpRemote(std::string base_url, std::string token, int timeout_seconds, int max_retries,
                HttpTransport transport)
         : base_url_(std::move(base_url)), token_(std::move(token)),
-          timeout_seconds_(timeout_seconds), transport_(std::move(transport)) {}
+          timeout_seconds_(timeout_seconds), max_retries_(std::max(0, max_retries)),
+          transport_(std::move(transport)) {}
 
     HttpRemote(const HttpRemote&) = delete;
     HttpRemote& operator=(const HttpRemote&) = delete;
@@ -361,12 +363,21 @@ public:
         if (!reply) {
             return reply.error();
         }
+        const json::Value* writer_val = reply.value().find("writer");
         const json::Value* lines_val = reply.value().find("lines");
         const json::Value* total_val = reply.value().find("total");
         const json::Value* more_val = reply.value().find("more");
         if (lines_val == nullptr || !lines_val->is_array() || total_val == nullptr ||
             !total_val->is_int() || more_val == nullptr || !more_val->is_bool()) {
             return bad_reply("invalid lines response shape");
+        }
+        if (writer_val != nullptr &&
+            (!writer_val->is_string() || writer_val->as_string() != parsed->key())) {
+            return bad_reply("lines response writer does not match request");
+        }
+        const auto page_size = static_cast<std::int64_t>(lines_val->as_array().size());
+        if (lines_val->as_array().size() > clamped || total_val->as_int() < after + page_size) {
+            return bad_reply("lines response count exceeds request bounds");
         }
         RemoteLines result;
         result.writer = parsed->key();
@@ -520,7 +531,7 @@ private:
             .bearer_token = token_,
             .timeout_seconds = timeout_seconds_,
         };
-        const int max_retries = idempotent ? 2 : 0;
+        const int max_retries = idempotent ? max_retries_ : 0;
         for (int attempt = 0;; ++attempt) {
             auto sent = transport_ ? transport_(request) : default_http_transport(request);
             if (!sent) {
@@ -549,6 +560,7 @@ private:
     std::string base_url_;
     std::string token_;
     int timeout_seconds_ = 30;
+    int max_retries_ = 2;
     HttpTransport transport_;
 };
 
@@ -571,9 +583,10 @@ Result<std::unique_ptr<Remote>> open_http_remote(const Settings& settings,
                                   " needs its bearer token in " + env_name);
         }
     }
-    return std::unique_ptr<Remote>(std::make_unique<HttpRemote>(
-        std::move(parsed).value().base_url, std::move(token),
-        options.timeout_seconds > 0 ? options.timeout_seconds : 30, options.transport));
+    return std::unique_ptr<Remote>(
+        std::make_unique<HttpRemote>(std::move(parsed).value().base_url, std::move(token),
+                                     options.timeout_seconds > 0 ? options.timeout_seconds : 30,
+                                     options.max_retries, options.transport));
 }
 
 class FolderRemote final : public Remote {
@@ -1214,8 +1227,14 @@ Result<void> push_writer(Store& store, Remote& remote, const Writer& writer,
     return {};
 }
 
+std::mutex& pull_append_mutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
 Result<void> pull_writer(Store& store, Remote& remote, const std::string& writer_key,
-                         const Writer& writer, std::int64_t remote_head, SyncReport& report) {
+                         const Writer& writer, std::int64_t remote_head,
+                         const std::string& pull_lock_path, SyncReport& report) {
     auto local_lines_res = store.read_log(writer);
     if (!local_lines_res) {
         return local_lines_res.error();
@@ -1225,8 +1244,12 @@ Result<void> pull_writer(Store& store, Remote& remote, const std::string& writer
         return {};
     }
 
+    const std::string lock_path =
+        pull_lock_path.empty() ? store.dir() + "/remote.lock" : pull_lock_path;
+
     while (local_count < remote_head) {
-        auto page_res = remote.lines(writer_key, local_count, kDefaultLinesPerRequest);
+        const std::int64_t page_start = local_count;
+        auto page_res = remote.lines(writer_key, page_start, kDefaultLinesPerRequest);
         if (!page_res) {
             return page_res.error();
         }
@@ -1271,13 +1294,32 @@ Result<void> pull_writer(Store& store, Remote& remote, const std::string& writer
             ++report.pulled_objects;
         }
 
-        for (const json::Value& line : page.lines) {
-            auto appended = store.append(writer, line);
-            if (!appended) {
-                return appended.error();
+        {
+            std::error_code ec;
+            const auto parent = std::filesystem::path(lock_path).parent_path();
+            if (!parent.empty()) {
+                std::filesystem::create_directories(parent, ec);
             }
-            ++report.pulled_lines;
-            ++local_count;
+            const std::scoped_lock guard(pull_append_mutex());
+            auto file_lock = platform::lock_file(lock_path);
+            if (!file_lock) {
+                return file_lock.error();
+            }
+            auto current_res = store.read_log(writer);
+            if (!current_res) {
+                return current_res.error();
+            }
+            const auto already = static_cast<std::int64_t>(current_res.value().size());
+            const auto page_size = static_cast<std::int64_t>(page.lines.size());
+            const std::int64_t skip = std::max<std::int64_t>(0, already - page_start);
+            for (std::int64_t idx = skip; idx < page_size; ++idx) {
+                auto appended = store.append(writer, page.lines[static_cast<std::size_t>(idx)]);
+                if (!appended) {
+                    return appended.error();
+                }
+                ++report.pulled_lines;
+            }
+            local_count = std::max(already, page_start + page_size);
         }
 
         if (!page.more) {
@@ -1358,7 +1400,8 @@ Result<SyncReport> sync_with_remote(Store& store, Remote& remote, const SyncOpti
                 return make_error(ErrorCode::PlatformFailure,
                                   "invalid history writer key from remote: " + writer_key);
             }
-            auto pulled = pull_writer(store, remote, writer_key, *writer, remote_head, report);
+            auto pulled = pull_writer(store, remote, writer_key, *writer, remote_head,
+                                      options.pull_lock_path, report);
             if (!pulled) {
                 return pulled.error();
             }

@@ -18,11 +18,14 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <httplib.h>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -1118,7 +1121,8 @@ TEST_CASE("sync_with_remote transfers objects before lines on both push and pull
     REQUIRE(remote.ok());
 
     auto push_report = history::sync_with_remote(
-        local_a, *remote.value(), {.push = true, .pull = false, .own_writer = std::nullopt});
+        local_a, *remote.value(),
+        {.push = true, .pull = false, .own_writer = std::nullopt, .pull_lock_path = {}});
     REQUIRE_MESSAGE(push_report.ok(),
                     (push_report.ok() ? std::string() : push_report.error().message));
     CHECK(push_report.value().pushed_lines == 1);
@@ -1128,7 +1132,8 @@ TEST_CASE("sync_with_remote transfers objects before lines on both push and pull
 
     ops.clear();
     auto pull_report = history::sync_with_remote(
-        local_b, *remote.value(), {.push = false, .pull = true, .own_writer = std::nullopt});
+        local_b, *remote.value(),
+        {.push = false, .pull = true, .own_writer = std::nullopt, .pull_lock_path = {}});
     REQUIRE_MESSAGE(pull_report.ok(),
                     (pull_report.ok() ? std::string() : pull_report.error().message));
     CHECK(pull_report.value().pulled_lines == 1);
@@ -1268,7 +1273,8 @@ TEST_CASE("sync_with_remote recovers from Conflict on put without duplicating li
     auto remote = history::open_remote(settings, opts);
     REQUIRE(remote.ok());
     auto report = history::sync_with_remote(
-        local_store, *remote.value(), {.push = true, .pull = false, .own_writer = std::nullopt});
+        local_store, *remote.value(),
+        {.push = true, .pull = false, .own_writer = std::nullopt, .pull_lock_path = {}});
     REQUIRE_MESSAGE(report.ok(), (report.ok() ? std::string() : report.error().message));
     CHECK(put_calls == 2);
     CHECK(heads_calls == 2);
@@ -1311,7 +1317,8 @@ TEST_CASE("sync_with_remote tolerates compacted missing object during pull") {
 
     auto remote = open_folder(root.path + "/server");
     auto report = history::sync_with_remote(
-        local_store, *remote, {.push = false, .pull = true, .own_writer = std::nullopt});
+        local_store, *remote,
+        {.push = false, .pull = true, .own_writer = std::nullopt, .pull_lock_path = {}});
     REQUIRE_MESSAGE(report.ok(), (report.ok() ? std::string() : report.error().message));
     CHECK(report.value().pulled_lines == 2);
     CHECK(report.value().pulled_objects == 1);
@@ -1364,7 +1371,8 @@ TEST_CASE("sync_with_remote aborts pull before appending lines on corrupt or fai
     auto remote = history::open_remote(settings, opts);
     REQUIRE(remote.ok());
     auto report = history::sync_with_remote(
-        local_store, *remote.value(), {.push = false, .pull = true, .own_writer = std::nullopt});
+        local_store, *remote.value(),
+        {.push = false, .pull = true, .own_writer = std::nullopt, .pull_lock_path = {}});
     REQUIRE_FALSE(report.ok());
     CHECK(report.error().code == slash::ErrorCode::PlatformFailure);
     CHECK_FALSE(local_store.has(hash.value()));
@@ -1816,4 +1824,155 @@ TEST_CASE("Session without Network capability skips background HTTP push and sta
         CHECK(status.value.find("remote_error")->is_null());
     }
     CHECK(calls == 0);
+}
+
+TEST_CASE("concurrent pulls into one project store do not duplicate lines or skip later entries") {
+    const TempDir root("history_remote_concurrent_pull");
+    const std::string server_dir = root.path + "/server";
+    const std::string proj_dir = root.path + "/proj";
+    write_shared_project(proj_dir, "http://sync.local");
+
+    auto server_store_res = history::Store::open(server_dir);
+    REQUIRE(server_store_res.ok());
+    history::Store server_store = std::move(server_store_res).value();
+    auto local_store_res = history::Store::open(proj_dir + "/history");
+    REQUIRE(local_store_res.ok());
+    history::Store local_store_a = std::move(local_store_res).value();
+    auto local_store_b_res = history::Store::open(proj_dir + "/history");
+    REQUIRE(local_store_b_res.ok());
+    history::Store local_store_b = std::move(local_store_b_res).value();
+
+    const history::Writer teammate{"m-team", "s-team"};
+    auto h1 = server_store.put("line-1\n");
+    auto h2 = server_store.put("line-2\n");
+    REQUIRE(h1.ok());
+    REQUIRE(h2.ok());
+    REQUIRE(server_store.append(teammate, make_entry(1, "edit.1")).ok());
+    REQUIRE(server_store.append(teammate, make_entry(2, "edit.2")).ok());
+
+    std::mutex barrier_mu;
+    std::condition_variable barrier_cv;
+    int arrived = 0;
+    std::mutex server_mu;
+
+    auto make_sync_transport = [&]() -> history::HttpTransport {
+        return [&](const history::HttpCall& call) -> slash::Result<history::HttpReply> {
+            const std::string prefix = "http://sync.local/v1/history/";
+            const std::string op = call.url.substr(prefix.size());
+            auto req = json::parse(call.body);
+            REQUIRE(req.ok());
+            json::Value reply_val;
+            {
+                const std::scoped_lock lock(server_mu);
+                auto reply = history::answer_history_request(server_store, op, req.value());
+                REQUIRE(reply.ok());
+                reply_val = std::move(reply).value();
+            }
+            if (op == "lines") {
+                std::unique_lock lock(barrier_mu);
+                ++arrived;
+                barrier_cv.notify_all();
+                barrier_cv.wait_for(lock, std::chrono::seconds(5), [&] { return arrived >= 2; });
+            }
+            return history::HttpReply{200, json::write(reply_val, json::Style::Compact)};
+        };
+    };
+
+    const std::string lock_path = proj_dir + "/.slash/history-state/remote.lock";
+    history::Settings settings = make_shared_remote_settings("http://sync.local");
+    history::RemoteOptions opts_a;
+    opts_a.token_override = "tok";
+    opts_a.transport = make_sync_transport();
+    history::RemoteOptions opts_b;
+    opts_b.token_override = "tok";
+    opts_b.transport = make_sync_transport();
+
+    auto remote_a = history::open_remote(settings, opts_a);
+    auto remote_b = history::open_remote(settings, opts_b);
+    REQUIRE(remote_a.ok());
+    REQUIRE(remote_b.ok());
+
+    slash::Result<history::SyncReport> res_a =
+        slash::make_error(slash::ErrorCode::Unknown, "not run");
+    slash::Result<history::SyncReport> res_b =
+        slash::make_error(slash::ErrorCode::Unknown, "not run");
+    const history::SyncOptions sync_opts{
+        .push = false,
+        .pull = true,
+        .own_writer = history::Writer{"m-local", "s-local"},
+        .pull_lock_path = lock_path,
+    };
+
+    std::thread t_a(
+        [&] { res_a = history::sync_with_remote(local_store_a, *remote_a.value(), sync_opts); });
+    std::thread t_b(
+        [&] { res_b = history::sync_with_remote(local_store_b, *remote_b.value(), sync_opts); });
+    t_a.join();
+    t_b.join();
+
+    REQUIRE_MESSAGE(res_a.ok(), (res_a.ok() ? std::string() : res_a.error().message));
+    REQUIRE_MESSAGE(res_b.ok(), (res_b.ok() ? std::string() : res_b.error().message));
+    CHECK(res_a.value().pulled_lines + res_b.value().pulled_lines == 2);
+
+    auto after_concurrent = local_store_a.read_log(teammate);
+    REQUIRE(after_concurrent.ok());
+    CHECK(after_concurrent.value().size() == 2);
+
+    REQUIRE(server_store.append(teammate, make_entry(3, "edit.3")).ok());
+    history::RemoteOptions opts_next;
+    opts_next.token_override = "tok";
+    opts_next.transport = [&](const history::HttpCall& call) -> slash::Result<history::HttpReply> {
+        const std::string prefix = "http://sync.local/v1/history/";
+        const std::string op = call.url.substr(prefix.size());
+        auto req = json::parse(call.body);
+        REQUIRE(req.ok());
+        auto reply = history::answer_history_request(server_store, op, req.value());
+        REQUIRE(reply.ok());
+        return history::HttpReply{200, json::write(reply.value(), json::Style::Compact)};
+    };
+    auto remote_next = history::open_remote(settings, opts_next);
+    REQUIRE(remote_next.ok());
+    auto res_next = history::sync_with_remote(local_store_a, *remote_next.value(), sync_opts);
+    REQUIRE_MESSAGE(res_next.ok(), (res_next.ok() ? std::string() : res_next.error().message));
+    CHECK(res_next.value().pulled_lines == 1);
+
+    auto final_log = local_store_a.read_log(teammate);
+    REQUIRE(final_log.ok());
+    REQUIRE(final_log.value().size() == 3);
+    CHECK(final_log.value()[2].find("n")->as_int() == 3);
+}
+
+TEST_CASE("background sync makes a single attempt without retries while explicit sync retries") {
+    const TempDir root("history_remote_bg_no_retry");
+    const std::string proj = root.path + "/proj";
+    write_shared_project(proj, "http://retry.local");
+
+    int calls = 0;
+    history::RemoteOptions opts;
+    opts.token_override = "tok";
+    opts.timeout_seconds = 10;
+    opts.transport = [&](const history::HttpCall& call) -> slash::Result<history::HttpReply> {
+        ++calls;
+        if (call.timeout_seconds <= 3) {
+            CHECK(call.timeout_seconds == 3);
+        }
+        return history::HttpReply{503, R"({"error":{"message":"unavailable"}})"};
+    };
+
+    std::int64_t now = 1'700'000'700'000;
+    auto rec = open_test_recorder(
+        proj, make_shared_remote_settings("http://retry.local"), {"m-r", "s-r"},
+        [&] { return now; }, opts);
+    write_and_record(*rec, proj, "note.txt", "hi\n");
+    rec->close_change();
+    CHECK(calls == 1);
+
+    now += 20'000;
+    auto poll = rec->maybe_apply_shared(false, true, true);
+    REQUIRE(poll.ok());
+    CHECK(calls == 2);
+
+    auto explicit_res = rec->sync_remote(true, true, true, 10);
+    REQUIRE_FALSE(explicit_res.ok());
+    CHECK(calls == 5);
 }

@@ -996,7 +996,7 @@ void Recorder::note_remote_failure() noexcept {
 }
 
 Result<SyncReport> Recorder::sync_remote(bool push, bool pull, bool allow_network,
-                                         int timeout_seconds) {
+                                         int timeout_seconds, int max_retries) {
     if (!has_remote()) {
         return make_error(ErrorCode::InvalidArgument, "no remote history server is configured");
     }
@@ -1005,6 +1005,9 @@ Result<SyncReport> Recorder::sync_remote(bool push, bool pull, bool allow_networ
     opts.local_store_dir = store_.dir();
     opts.allow_network = allow_network;
     opts.timeout_seconds = timeout_seconds > 0 ? timeout_seconds : 30;
+    if (max_retries >= 0) {
+        opts.max_retries = max_retries;
+    }
     auto remote = open_remote(options_.settings, opts);
     if (!remote) {
         if (allow_network || !is_http_remote(options_.settings.server)) {
@@ -1020,6 +1023,7 @@ Result<SyncReport> Recorder::sync_remote(bool push, bool pull, bool allow_networ
         .push = push,
         .pull = pull,
         .own_writer = options_.writer,
+        .pull_lock_path = join_path(state_dir(), "remote.lock"),
     };
     auto report = sync_with_remote(store_, *remote.value(), sync_opts);
     if (!report) {
@@ -1051,7 +1055,7 @@ void Recorder::push_remote_background() noexcept {
                                ? std::min(options_.remote_options.timeout_seconds, 3)
                                : 3;
     const std::string previous_error = last_remote_error_;
-    auto res = sync_remote(true, false, options_.remote_options.allow_network, bg_timeout);
+    auto res = sync_remote(true, false, options_.remote_options.allow_network, bg_timeout, 0);
     if (!res && res.error().message != previous_error) {
         log::warn("the project history could not push to the remote server",
                   {{"remote", options_.settings.server}, {"detail", res.error().message}});
@@ -1073,7 +1077,7 @@ void Recorder::pull_remote_background(bool allow_network) noexcept {
                                ? std::min(options_.remote_options.timeout_seconds, 3)
                                : 3;
     const std::string previous_error = last_remote_error_;
-    auto res = sync_remote(false, true, net_allowed, bg_timeout);
+    auto res = sync_remote(false, true, net_allowed, bg_timeout, 0);
     if (!res && res.error().message != previous_error) {
         log::warn("the project history could not pull from the remote server",
                   {{"remote", options_.settings.server}, {"detail", res.error().message}});
