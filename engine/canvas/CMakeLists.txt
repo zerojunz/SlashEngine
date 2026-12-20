@@ -1,5 +1,6 @@
 add_library(slash_canvas
     src/aseprite.cpp
+    src/bitmap.cpp
     src/canvas.cpp
     src/capture.cpp
     src/debug_draw.cpp

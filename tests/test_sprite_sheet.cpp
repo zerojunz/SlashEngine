@@ -1,4 +1,5 @@
 #include "slash/ai/commands.hpp"
+#include "slash/canvas/bitmap.hpp"
 #include "slash/canvas/sprite_sheet.hpp"
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
@@ -12,10 +13,12 @@
 
 #include <doctest/doctest.h>
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <numbers>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -298,4 +301,129 @@ TEST_CASE("sprite.sheet refuses a sheet that gives only half of each pair of cel
                                      "sheet": {"path": "art/walk_sheet.png", "cell_width": 12}})");
     engine.fail("sprite.sheet", R"({"path": "sprites/x.png", "animation": "a",
                                      "sheet": {"path": "art/walk_sheet.png", "columns": 3}})");
+}
+
+namespace {
+
+double signed_area(const std::vector<slash::Vec2>& polygon) {
+    double sum = 0.0;
+    const std::size_t n = polygon.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        const slash::Vec2& a = polygon[i];
+        const slash::Vec2& b = polygon[(i + 1) % n];
+        sum += static_cast<double>(a.x) * static_cast<double>(b.y) -
+               static_cast<double>(b.x) * static_cast<double>(a.y);
+    }
+    return 0.5 * sum;
+}
+
+bool same_cyclic(const std::vector<slash::Vec2>& actual, const std::vector<slash::Vec2>& expected) {
+    if (actual.size() != expected.size()) {
+        return false;
+    }
+    const std::size_t n = actual.size();
+    for (std::size_t shift = 0; shift < n; ++shift) {
+        bool match = true;
+        for (std::size_t i = 0; i < n; ++i) {
+            const slash::Vec2& a = actual[(i + shift) % n];
+            const slash::Vec2& e = expected[i];
+            if (std::abs(static_cast<double>(a.x) - static_cast<double>(e.x)) > 1e-4 ||
+                std::abs(static_cast<double>(a.y) - static_cast<double>(e.y)) > 1e-4) {
+                match = false;
+                break;
+            }
+        }
+        if (match) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}
+
+TEST_CASE("opaque_to_polygons traces square, L shape, blobs, empty, disc and edge cases") {
+    {
+        render::Image image = blank(20, 20);
+        fill(image, 5, 5, 10, 10, kRed);
+        const auto polygons = canvas::opaque_to_polygons(image);
+        REQUIRE(polygons.size() == 1);
+        CHECK(polygons[0].size() == 4);
+        CHECK(same_cyclic(polygons[0], {{5, 5}, {5, 15}, {15, 15}, {15, 5}}));
+        CHECK(signed_area(polygons[0]) == doctest::Approx(-100.0));
+    }
+
+    {
+        render::Image image = blank(20, 20);
+        fill(image, 4, 4, 12, 12, kRed);
+        fill(image, 10, 4, 6, 6, canvas::Rgba{0, 0, 0, 0});
+        const auto polygons = canvas::opaque_to_polygons(image);
+        REQUIRE(polygons.size() == 1);
+        CHECK(polygons[0].size() == 6);
+        CHECK(signed_area(polygons[0]) == doctest::Approx(-108.0));
+    }
+
+    {
+        render::Image image = blank(30, 20);
+        fill(image, 2, 2, 4, 4, kRed);
+        fill(image, 12, 4, 10, 10, kRed);
+        const auto polygons = canvas::opaque_to_polygons(image);
+        REQUIRE(polygons.size() == 2);
+        CHECK(signed_area(polygons[0]) == doctest::Approx(-100.0));
+        CHECK(signed_area(polygons[1]) == doctest::Approx(-16.0));
+    }
+
+    {
+        CHECK(canvas::opaque_to_polygons(blank(16, 16)).empty());
+        const render::Image zero;
+        CHECK(canvas::opaque_to_polygons(zero).empty());
+    }
+
+    {
+        constexpr int kSize = 80;
+        constexpr double kRadius = 30.0;
+        constexpr double kCenter = 40.0;
+        render::Image image = blank(kSize, kSize);
+        for (int y = 0; y < kSize; ++y) {
+            for (int x = 0; x < kSize; ++x) {
+                const double dx = static_cast<double>(x) + 0.5 - kCenter;
+                const double dy = static_cast<double>(y) + 0.5 - kCenter;
+                if (dx * dx + dy * dy <= kRadius * kRadius) {
+                    fill(image, x, y, 1, 1, kRed);
+                }
+            }
+        }
+        const auto polygons = canvas::opaque_to_polygons(image, 2.0F);
+        REQUIRE(polygons.size() == 1);
+        const double area = signed_area(polygons[0]);
+        CHECK(area < 0.0);
+        const double expected = std::numbers::pi * kRadius * kRadius;
+        CHECK(std::abs(-area - expected) <= 0.05 * expected);
+        for (const slash::Vec2& p : polygons[0]) {
+            CHECK(p.x >= 0.0F);
+            CHECK(p.x <= static_cast<slash::real_t>(kSize));
+            CHECK(p.y >= 0.0F);
+            CHECK(p.y <= static_cast<slash::real_t>(kSize));
+        }
+    }
+
+    {
+        render::Image single = blank(10, 10);
+        fill(single, 3, 4, 1, 1, kRed);
+        const auto polygons = canvas::opaque_to_polygons(single);
+        REQUIRE(polygons.size() == 1);
+        CHECK(polygons[0].size() == 4);
+        CHECK(same_cyclic(polygons[0], {{3, 4}, {3, 5}, {4, 5}, {4, 4}}));
+        CHECK(signed_area(polygons[0]) == doctest::Approx(-1.0));
+    }
+
+    {
+        render::Image border = blank(20, 20);
+        fill(border, 0, 0, 10, 10, kRed);
+        const auto polygons = canvas::opaque_to_polygons(border);
+        REQUIRE(polygons.size() == 1);
+        CHECK(polygons[0].size() == 4);
+        CHECK(same_cyclic(polygons[0], {{0, 0}, {0, 10}, {10, 10}, {10, 0}}));
+        CHECK(signed_area(polygons[0]) == doctest::Approx(-100.0));
+    }
 }
