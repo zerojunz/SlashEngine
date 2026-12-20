@@ -128,6 +128,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
+#include <deque>
 #include <limits>
 #include <map>
 #include <optional>
@@ -997,7 +998,7 @@ Reply material_eval(Session& session, const json::Value& params) {
         uvs.push_back(floats<2>(uv));
     }
     std::vector<asset::Handle<render::Image>> images;
-    std::vector<render::Image> decoded_images;
+    std::deque<render::Image> decoded_images;
     auto colors = canvas::evaluate(
         instance.value(), texture, filter, inputs, uvs,
         [&](const std::string& image_path) -> Result<const render::Image*> {

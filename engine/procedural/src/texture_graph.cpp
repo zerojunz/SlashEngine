@@ -6,6 +6,7 @@
 #include "slash/core/text.hpp"
 #include "slash/procedural/gradient.hpp"
 #include "slash/procedural/noise.hpp"
+#include "slash/render/image.hpp"
 #include "slash/world/ragdoll.hpp"
 
 #include <algorithm>
@@ -1318,6 +1319,11 @@ Result<CompiledGraph> compile_texture_graph(const json::Value& doc, const GraphR
                         return make_error(image.error().code,
                                           "/nodes/" + json::pointer_escape(name) + "/path: " +
                                               quoted(path) + ": " + image.error().message);
+                    }
+                    if (auto ensured = render::ensure_pixels(image.value()); !ensured) {
+                        return make_error(ensured.error().code,
+                                          "/nodes/" + json::pointer_escape(name) + "/path: " +
+                                              quoted(path) + ": " + ensured.error().message);
                     }
                     made = graph_image_of(image.value());
                 }

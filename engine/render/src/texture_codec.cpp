@@ -183,6 +183,18 @@ std::vector<std::uint8_t> decode_half(std::span<const std::uint8_t> texels) {
     return rgba;
 }
 
+Result<void> check_rgba_pixels(const Image& image) {
+    const TextureDesc desc{.width = image.width,
+                           .height = image.height,
+                           .filter = Filter::Linear,
+                           .render_target = false,
+                           .format = TextureFormat::Rgba8};
+    if (auto checked = detail::check_texture_desc(desc); !checked) {
+        return checked.error();
+    }
+    return detail::check_pixels(desc, image.pixels, false);
+}
+
 }
 
 std::string_view texture_format_name(TextureFormat format) {
@@ -320,10 +332,28 @@ Result<Image> decode_ktx2(std::string_view bytes) {
 
 Result<std::vector<std::uint8_t>> decode_image_pixels(const Image& image) {
     if (!image.pixels.empty()) {
+        if (auto checked = check_rgba_pixels(image); !checked) {
+            return checked.error();
+        }
         return image.pixels;
     }
     if (!image.blocks.empty() && is_compressed(image.block_format)) {
         return decode_texels(image.block_format, image.width, image.height, image.blocks);
+    }
+    return make_error(ErrorCode::InvalidArgument, "the image has no pixels or compressed blocks");
+}
+
+Result<void> ensure_pixels(Image& image) {
+    if (!image.pixels.empty()) {
+        return check_rgba_pixels(image);
+    }
+    if (!image.blocks.empty() && is_compressed(image.block_format)) {
+        auto pixels = decode_texels(image.block_format, image.width, image.height, image.blocks);
+        if (!pixels) {
+            return pixels.error();
+        }
+        image.pixels = std::move(pixels).value();
+        return {};
     }
     return make_error(ErrorCode::InvalidArgument, "the image has no pixels or compressed blocks");
 }

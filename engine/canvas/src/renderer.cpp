@@ -3275,7 +3275,7 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
                     return std::nullopt;
                 }
                 const render::Image& image = made.value()->pixels();
-                piece.pixels = image.pixels.data();
+                piece.pixels = image.pixels.empty() ? nullptr : image.pixels.data();
                 piece.width = image.width;
                 piece.height = image.height;
                 if (made.value()->builtin == nullptr) {
@@ -3292,14 +3292,16 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
                 FrameItem& out = add(item.kind, item.entity, c);
                 out.count += item.drawn;
                 const auto from = vertices.begin() + static_cast<std::ptrdiff_t>(item.first);
-                FramePiece& piece = out.pieces.emplace_back(FramePiece{
-                    .pixels = item.image != nullptr ? item.image->pixels.data() : nullptr,
-                    .width = item.image != nullptr ? item.image->width : 0,
-                    .height = item.image != nullptr ? item.image->height : 0,
-                    .field = {},
-                    .vertices = {from, from + static_cast<std::ptrdiff_t>(item.count)},
-                    .order = order++,
-                    .texture = item.path});
+                FramePiece& piece = out.pieces.emplace_back(
+                    FramePiece{.pixels = (item.image != nullptr && !item.image->pixels.empty())
+                                             ? item.image->pixels.data()
+                                             : nullptr,
+                               .width = item.image != nullptr ? item.image->width : 0,
+                               .height = item.image != nullptr ? item.image->height : 0,
+                               .field = {},
+                               .vertices = {from, from + static_cast<std::ptrdiff_t>(item.count)},
+                               .order = order++,
+                               .texture = item.path});
                 if (matrices[c]) {
                     for (render::Vertex2D& vertex : piece.vertices) {
                         const Vec2 placed = canvas_list[c].transform.apply({vertex.x, vertex.y});

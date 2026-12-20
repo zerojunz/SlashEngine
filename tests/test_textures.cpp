@@ -237,6 +237,10 @@ TEST_CASE("KTX2 files hold RGBA8, BC7 and ASTC textures, and other KTX2 files ar
         auto unpacked = render::decode_image_pixels(read.value());
         REQUIRE(unpacked.ok());
         CHECK(unpacked.value() == quadrant_pixels(kQuadrants));
+        Image decoded_in_place = read.value();
+        REQUIRE(render::ensure_pixels(decoded_in_place).ok());
+        CHECK(decoded_in_place.pixels == quadrant_pixels(kQuadrants));
+        CHECK(render::ensure_pixels(decoded_in_place).ok());
         CHECK(ktx2_of(read.value()) == file);
     }
 
@@ -249,6 +253,11 @@ TEST_CASE("KTX2 files hold RGBA8, BC7 and ASTC textures, and other KTX2 files ar
     CHECK(read.value().pixels == plain.pixels);
     CHECK(render::decode_image_pixels(read.value()).value() == plain.pixels);
     CHECK_FALSE(render::decode_image_pixels(Image{}).ok());
+    Image malformed{.width = 4, .height = 4, .pixels = {1, 2, 3, 4}};
+    CHECK_FALSE(render::decode_image_pixels(malformed).ok());
+    CHECK_FALSE(render::ensure_pixels(malformed).ok());
+    Image empty;
+    CHECK_FALSE(render::ensure_pixels(empty).ok());
 
     Image bc7{.width = 8, .height = 8, .pixels = {}};
     bc7.block_format = TextureFormat::Bc7;

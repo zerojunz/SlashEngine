@@ -10,6 +10,11 @@ namespace slash::library {
 
 namespace {
 
+bool has_rgba_pixels(const render::Image& image) {
+    return image.width > 0 && image.height > 0 &&
+           image.pixels.size() == static_cast<std::size_t>(image.width) * image.height * 4;
+}
+
 int brightness(const render::Image& image, std::uint32_t x, std::uint32_t y) {
     const std::size_t at = (static_cast<std::size_t>(y) * image.width + x) * 4;
     return (54 * image.pixels[at] + 183 * image.pixels[at + 1] + 19 * image.pixels[at + 2]) >> 8;
@@ -60,7 +65,7 @@ std::int64_t edge_weight(std::uint32_t x, std::uint32_t size) {
 double seam_ratio(const render::Image& image) {
     const std::uint32_t w = image.width;
     const std::uint32_t h = image.height;
-    if (w < 2 || h < 2) {
+    if (w < 2 || h < 2 || !has_rgba_pixels(image)) {
         return 0.0;
     }
     std::int64_t inside = 0;
@@ -96,6 +101,9 @@ double seam_ratio(const render::Image& image) {
 }
 
 render::Image make_seamless(const render::Image& image) {
+    if (!has_rgba_pixels(image)) {
+        return {};
+    }
     render::Image out = blank(image);
     const std::uint32_t w = image.width;
     const std::uint32_t h = image.height;
@@ -129,6 +137,9 @@ render::Image make_seamless(const render::Image& image) {
 }
 
 render::Image normal_map(const render::Image& image) {
+    if (!has_rgba_pixels(image)) {
+        return {};
+    }
     render::Image out = blank(image);
     const std::uint32_t w = image.width;
     const std::uint32_t h = image.height;
@@ -164,6 +175,9 @@ render::Image normal_map(const render::Image& image) {
 }
 
 render::Image roughness_map(const render::Image& image) {
+    if (!has_rgba_pixels(image)) {
+        return {};
+    }
     render::Image out = blank(image);
     for (std::uint32_t y = 0; y < image.height; ++y) {
         for (std::uint32_t x = 0; x < image.width; ++x) {
