@@ -1243,6 +1243,12 @@ void resolve_causal_json_conflicts(std::string_view path, const CausalView& entr
     merged.conflicts = std::move(remaining);
 }
 
+void apply_resolved_changes_to_merge(std::string_view path, const CausalView& entry_view,
+                                     const SharedState& state,
+                                     const std::vector<std::string>& resolves,
+                                     const std::optional<std::string>& after_bytes,
+                                     MergeResult& merged);
+
 void block_writer(std::map<std::string, std::int64_t>& blocked, const std::string& writer_key,
                   std::int64_t n) {
     auto [slot, inserted] = blocked.emplace(writer_key, n);
@@ -1680,6 +1686,7 @@ Result<ApplyReport> apply_shared(const std::string& project_root, const Store& s
 
             MergeResult merged = merge_files(path, before_bytes, mine_bytes, after_bytes);
             resolve_causal_json_conflicts(path, entry.view, state, resolves, merged);
+            apply_resolved_changes_to_merge(path, entry.view, state, resolves, after_bytes, merged);
             const bool disk_differs = merged.bytes != mine_bytes;
             std::optional<std::string> merged_hash;
             if (merged.bytes.has_value()) {
@@ -1945,6 +1952,170 @@ std::string replace_text_conflict(std::string_view current, const SharedConflict
     }
 
     return replacement;
+}
+
+std::string extract_text_resolution_slice(std::string_view after_text,
+                                          const SharedConflict& conflict) {
+    const auto range = parse_line_range(conflict.at);
+    const std::vector<std::size_t> offsets = line_byte_offsets(after_text);
+    const std::size_t line_count = !offsets.empty() ? offsets.size() - 1 : 0;
+    const std::string_view theirs_text = conflict.theirs.is_string()
+                                             ? std::string_view(conflict.theirs.as_string())
+                                             : std::string_view{};
+    const std::string_view mine_text = conflict.mine.is_string()
+                                           ? std::string_view(conflict.mine.as_string())
+                                           : std::string_view{};
+    if (range.has_value()) {
+        const std::size_t start_idx = std::min(range->first - 1, line_count);
+        const std::size_t start_byte = offsets[start_idx];
+        if (!theirs_text.empty() && after_text.substr(start_byte).starts_with(theirs_text)) {
+            return std::string(theirs_text);
+        }
+        if (!mine_text.empty() && after_text.substr(start_byte).starts_with(mine_text)) {
+            return std::string(mine_text);
+        }
+    }
+    if (!theirs_text.empty()) {
+        const std::size_t pos = after_text.find(theirs_text);
+        if (pos != std::string_view::npos &&
+            after_text.find(theirs_text, pos + 1) == std::string_view::npos) {
+            return std::string(theirs_text);
+        }
+    }
+    if (!mine_text.empty()) {
+        const std::size_t pos = after_text.find(mine_text);
+        if (pos != std::string_view::npos &&
+            after_text.find(mine_text, pos + 1) == std::string_view::npos) {
+            return std::string(mine_text);
+        }
+    }
+    if (range.has_value()) {
+        const std::size_t start_idx = std::min(range->first - 1, line_count);
+        const std::size_t end_idx =
+            range->second < range->first ? start_idx : std::min(range->second, line_count);
+        const std::size_t start_byte = offsets[start_idx];
+        const std::size_t end_byte = offsets[end_idx];
+        return std::string(after_text.substr(start_byte, end_byte - start_byte));
+    }
+    return std::string(!theirs_text.empty() ? theirs_text : mine_text);
+}
+
+void apply_resolved_json_to_merge(std::string_view path, const CausalView& entry_view,
+                                  const SharedState& state, const LastSet* path_last,
+                                  const std::vector<const SharedConflict*>& matched,
+                                  const std::optional<std::string>& after_bytes,
+                                  MergeResult& merged) {
+    std::optional<json::Value> merged_json = parse_json_opt(merged.bytes);
+    const std::optional<json::Value> after_json = parse_json_opt(after_bytes);
+    const json::Value* after_doc = after_json.has_value() ? &(*after_json) : nullptr;
+    json::Value* merged_doc = merged_json.has_value() ? &(*merged_json) : nullptr;
+    bool changed = false;
+    bool root_deleted = false;
+    for (const SharedConflict* conflict : matched) {
+        const std::string ptr = full_conflict_pointer(*conflict);
+        const LastSet* side_last = last_set_for_pointer(state, path, ptr);
+        const LastSet* effective_last = side_last != nullptr ? side_last : path_last;
+        if (effective_last != nullptr &&
+            !covers(entry_view, effective_last->writer, effective_last->n)) {
+            continue;
+        }
+        if (!after_bytes.has_value()) {
+            if (ptr.empty()) {
+                root_deleted = true;
+                changed = true;
+                std::erase_if(merged.conflicts,
+                              [&](const MergeConflict& mc) { return mc.at == ptr; });
+            }
+            continue;
+        }
+        if (after_doc == nullptr) {
+            continue;
+        }
+        if (ptr.empty()) {
+            merged_json = *after_doc;
+            merged_doc = merged_json.has_value() ? &(*merged_json) : nullptr;
+            changed = true;
+        } else if (merged_doc != nullptr) {
+            if (const json::Value* after_val = detail::value_at(*after_doc, ptr);
+                after_val != nullptr) {
+                if (detail::set_at(*merged_doc, ptr, *after_val)) {
+                    changed = true;
+                }
+            } else {
+                detail::remove_at(*merged_doc, ptr);
+                changed = true;
+            }
+        }
+        std::erase_if(merged.conflicts, [&](const MergeConflict& mc) { return mc.at == ptr; });
+    }
+    if (changed) {
+        if (root_deleted) {
+            merged.bytes.reset();
+        } else if (merged_doc != nullptr) {
+            merged.bytes = json::write(*merged_doc, json::Style::Pretty) + "\n";
+        }
+    }
+}
+
+void apply_resolved_text_to_merge(const std::vector<const SharedConflict*>& matched,
+                                  std::string_view after_text, MergeResult& merged,
+                                  std::string& current_text) {
+    for (const SharedConflict* conflict : matched) {
+        if (conflict->kind != "text") {
+            continue;
+        }
+        std::string replacement;
+        bool from_conflict = false;
+        for (const MergeConflict& mc : merged.conflicts) {
+            if (mc.at == conflict->at && mc.theirs.has_value()) {
+                replacement = mc.theirs.value_or(std::string{});
+                from_conflict = true;
+                break;
+            }
+        }
+        if (!from_conflict) {
+            replacement = extract_text_resolution_slice(after_text, *conflict);
+        }
+        current_text = replace_text_conflict(current_text, *conflict, replacement);
+        std::erase_if(merged.conflicts,
+                      [&](const MergeConflict& mc) { return mc.at == conflict->at; });
+    }
+}
+
+void apply_resolved_changes_to_merge(std::string_view path, const CausalView& entry_view,
+                                     const SharedState& state,
+                                     const std::vector<std::string>& resolves,
+                                     const std::optional<std::string>& after_bytes,
+                                     MergeResult& merged) {
+    if (resolves.empty()) {
+        return;
+    }
+    std::vector<const SharedConflict*> matched;
+    for (const SharedConflict& conflict : state.conflicts) {
+        if (conflict.path == path && std::ranges::find(resolves, conflict.id) != resolves.end()) {
+            matched.push_back(&conflict);
+        }
+    }
+    if (matched.empty()) {
+        return;
+    }
+    const auto path_last_it = state.last_set.find(std::string(path));
+    const LastSet* path_last =
+        path_last_it != state.last_set.end() ? &path_last_it->second : nullptr;
+    if (is_json_file(path)) {
+        apply_resolved_json_to_merge(path, entry_view, state, path_last, matched, after_bytes,
+                                     merged);
+        return;
+    }
+    if (path_last != nullptr && !covers(entry_view, path_last->writer, path_last->n)) {
+        return;
+    }
+    if (!after_bytes.has_value() || !merged.bytes.has_value()) {
+        return;
+    }
+    std::string current_text = *merged.bytes;
+    apply_resolved_text_to_merge(matched, *after_bytes, merged, current_text);
+    merged.bytes = std::move(current_text);
 }
 
 void push_unique(std::vector<std::string>& out, const std::string& value) {
@@ -2733,6 +2904,8 @@ Result<FileRebuildResult> resolve_file_from_history(const std::string& project_r
         MergeResult merged =
             merge_files(path_str, before_bytes.value(), current_bytes, after_bytes.value());
         resolve_causal_json_conflicts(path_str, entry.view, replay, resolves, merged);
+        apply_resolved_changes_to_merge(path_str, entry.view, replay, resolves, after_bytes.value(),
+                                        merged);
         const bool disk_differs = merged.bytes != current_bytes;
         std::optional<std::string> merged_hash;
         if (merged.bytes.has_value()) {

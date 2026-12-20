@@ -3264,3 +3264,168 @@ TEST_CASE("apply_shared skips compacted intermediate objects overridden by a lat
     REQUIRE_MESSAGE(status.ok, status.message);
     CHECK(status.value["teammates_waiting"].as_int() == 0);
 }
+
+TEST_CASE("resolving one of two open conflicts with take mine converges on both machines") {
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    SharedSessionRun a("history_shared_n1_json_a", {"m1", "s1"}, "desk-a", now);
+    SharedSessionRun b("history_shared_n1_json_b", {"m2", "s2"}, "desk-b", now);
+
+    const std::string base = R"({"x":0,"y":0})";
+    write_project_file(a.root, "doc.json", base);
+    write_project_file(b.root, "doc.json", base);
+    REQUIRE(a.recorder->scan_outside().ok());
+    exchange_stores(a.root, b.root);
+    REQUIRE(b.recorder->apply_shared().ok());
+
+    *now += 1000;
+    write_project_file(a.root, "doc.json", R"({"x":1,"y":1})");
+    REQUIRE(
+        a.recorder
+            ->record(make_file_entry("editor", "file.write", "doc.json", base, R"({"x":1,"y":1})"))
+            .ok());
+    *now += 1000;
+    write_project_file(b.root, "doc.json", R"({"x":2,"y":2})");
+    REQUIRE(
+        b.recorder
+            ->record(make_file_entry("agent", "file.write", "doc.json", base, R"({"x":2,"y":2})"))
+            .ok());
+
+    exchange_stores(a.root, b.root);
+    REQUIRE(a.recorder->apply_shared().ok());
+    REQUIRE(b.recorder->apply_shared().ok());
+
+    auto conflicts_b = b.call("history.conflicts");
+    REQUIRE_MESSAGE(conflicts_b.ok, conflicts_b.message);
+    REQUIRE(conflicts_b.value["conflicts"].as_array().size() == 2);
+    std::string cid_x;
+    std::string cid_y;
+    for (const json::Value& item : conflicts_b.value["conflicts"].as_array()) {
+        if (json::string_at(item, "at") == "/x") {
+            cid_x = json::string_at(item, "id");
+        } else if (json::string_at(item, "at") == "/y") {
+            cid_y = json::string_at(item, "id");
+        }
+    }
+    REQUIRE_FALSE(cid_x.empty());
+    REQUIRE_FALSE(cid_y.empty());
+
+    *now += 1000;
+    auto res_x =
+        b.call("history.resolve", json::write(json::Object{{"conflict", cid_x}, {"take", "mine"}},
+                                              json::Style::Compact));
+    REQUIRE_MESSAGE(res_x.ok, res_x.message);
+    CHECK(res_x.value["remaining_conflicts"].as_int() == 1);
+
+    exchange_stores(a.root, b.root);
+    REQUIRE(a.recorder->apply_shared().ok());
+    REQUIRE(b.recorder->apply_shared().ok());
+
+    json::Value mid_a = parse_json(read_project_file(a.root, "doc.json"));
+    json::Value mid_b = parse_json(read_project_file(b.root, "doc.json"));
+    CHECK(mid_a["x"].as_int() == 2);
+    CHECK(mid_b["x"].as_int() == 2);
+    CHECK(mid_a["y"].as_int() == 1);
+    CHECK(mid_b["y"].as_int() == 2);
+
+    auto open_a = a.call("history.conflicts");
+    auto open_b = b.call("history.conflicts");
+    REQUIRE_MESSAGE(open_a.ok, open_a.message);
+    REQUIRE_MESSAGE(open_b.ok, open_b.message);
+    REQUIRE(open_a.value["conflicts"].as_array().size() == 1);
+    REQUIRE(open_b.value["conflicts"].as_array().size() == 1);
+    CHECK(json::string_at(open_a.value["conflicts"].as_array()[0], "id") == cid_y);
+    CHECK(json::string_at(open_b.value["conflicts"].as_array()[0], "id") == cid_y);
+
+    *now += 1000;
+    auto res_y =
+        b.call("history.resolve", json::write(json::Object{{"conflict", cid_y}, {"take", "theirs"}},
+                                              json::Style::Compact));
+    REQUIRE_MESSAGE(res_y.ok, res_y.message);
+    CHECK(res_y.value["remaining_conflicts"].as_int() == 0);
+
+    exchange_stores(a.root, b.root);
+    REQUIRE(a.recorder->apply_shared().ok());
+    REQUIRE(b.recorder->apply_shared().ok());
+
+    json::Value final_a = parse_json(read_project_file(a.root, "doc.json"));
+    json::Value final_b = parse_json(read_project_file(b.root, "doc.json"));
+    CHECK(final_a["x"].as_int() == 2);
+    CHECK(final_a["y"].as_int() == 1);
+    CHECK(final_b["x"].as_int() == 2);
+    CHECK(final_b["y"].as_int() == 1);
+
+    write_project_file(a.root, "doc.json", "<<<<<<< HEAD\n{}\n=======\n{}\n>>>>>>> b\n");
+    const auto rebuilt = history::resolve_file_from_history(
+        a.root, a.recorder->store(), a.recorder->options().settings, "doc.json");
+    REQUIRE_MESSAGE(rebuilt.ok(), (rebuilt.ok() ? std::string() : rebuilt.error().message));
+    CHECK(rebuilt.value().conflicts.empty());
+    json::Value rebuilt_doc = parse_json(read_project_file(a.root, "doc.json"));
+    CHECK(rebuilt_doc["x"].as_int() == 2);
+    CHECK(rebuilt_doc["y"].as_int() == 1);
+}
+
+TEST_CASE("resolving one of two open text hunks with take mine converges on both machines") {
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    SharedSessionRun a("history_shared_n1_text_a", {"m1", "s1"}, "desk-a", now);
+    SharedSessionRun b("history_shared_n1_text_b", {"m2", "s2"}, "desk-b", now);
+
+    const std::string base = "l1\nl2\nl3\nl4\nl5\nl6\n";
+    const std::string a_ver = "l1\nA2\nl3\nl4\nA5\nl6\n";
+    const std::string b_ver = "l1\nB2\nl3\nl4\nB5\nl6\n";
+    write_project_file(a.root, "notes.txt", base);
+    write_project_file(b.root, "notes.txt", base);
+    REQUIRE(a.recorder->scan_outside().ok());
+    exchange_stores(a.root, b.root);
+    REQUIRE(b.recorder->apply_shared().ok());
+
+    *now += 1000;
+    write_project_file(a.root, "notes.txt", a_ver);
+    REQUIRE(
+        a.recorder->record(make_file_entry("editor", "file.write", "notes.txt", base, a_ver)).ok());
+    *now += 1000;
+    write_project_file(b.root, "notes.txt", b_ver);
+    REQUIRE(
+        b.recorder->record(make_file_entry("agent", "file.write", "notes.txt", base, b_ver)).ok());
+
+    exchange_stores(a.root, b.root);
+    REQUIRE(a.recorder->apply_shared().ok());
+    REQUIRE(b.recorder->apply_shared().ok());
+
+    auto conflicts_b = b.call("history.conflicts");
+    REQUIRE_MESSAGE(conflicts_b.ok, conflicts_b.message);
+    REQUIRE(conflicts_b.value["conflicts"].as_array().size() == 2);
+    std::string cid_first;
+    std::string cid_second;
+    for (const json::Value& item : conflicts_b.value["conflicts"].as_array()) {
+        if (json::string_at(item, "at") == "lines 2-2") {
+            cid_first = json::string_at(item, "id");
+        } else if (json::string_at(item, "at") == "lines 5-5") {
+            cid_second = json::string_at(item, "id");
+        }
+    }
+    REQUIRE_FALSE(cid_first.empty());
+    REQUIRE_FALSE(cid_second.empty());
+
+    *now += 1000;
+    auto res_first = b.call(
+        "history.resolve",
+        json::write(json::Object{{"conflict", cid_first}, {"take", "mine"}}, json::Style::Compact));
+    REQUIRE_MESSAGE(res_first.ok, res_first.message);
+    CHECK(res_first.value["remaining_conflicts"].as_int() == 1);
+
+    exchange_stores(a.root, b.root);
+    REQUIRE(a.recorder->apply_shared().ok());
+    REQUIRE(b.recorder->apply_shared().ok());
+
+    CHECK(read_project_file(a.root, "notes.txt") == "l1\nB2\nl3\nl4\nA5\nl6\n");
+    CHECK(read_project_file(b.root, "notes.txt") == "l1\nB2\nl3\nl4\nB5\nl6\n");
+
+    auto open_a = a.call("history.conflicts");
+    auto open_b = b.call("history.conflicts");
+    REQUIRE_MESSAGE(open_a.ok, open_a.message);
+    REQUIRE_MESSAGE(open_b.ok, open_b.message);
+    REQUIRE(open_a.value["conflicts"].as_array().size() == 1);
+    REQUIRE(open_b.value["conflicts"].as_array().size() == 1);
+    CHECK(json::string_at(open_a.value["conflicts"].as_array()[0], "id") == cid_second);
+    CHECK(json::string_at(open_b.value["conflicts"].as_array()[0], "id") == cid_second);
+}
