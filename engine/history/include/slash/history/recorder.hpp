@@ -42,6 +42,8 @@ struct EntryInput {
     // NOLINTNEXTLINE(readability-redundant-member-init): an object, not null
     json::Value extra = json::Object{};
     bool draft = false;
+    std::vector<std::string> resolves;
+    std::map<std::string, std::int64_t> seen_override;
 };
 
 struct RecorderOptions {
@@ -49,6 +51,7 @@ struct RecorderOptions {
     Settings settings;
     Writer writer;
     Clock clock;
+    std::string machine_name;
 };
 
 class Recorder {
@@ -64,6 +67,7 @@ public:
     void hold(std::string client);
     void release() noexcept;
     void keep_lock(platform::FileLock lock);
+    void invalidate_seen_cache() noexcept;
     void pause() noexcept;
     void resume() noexcept;
     [[nodiscard]] bool paused() const noexcept { return paused_; }
@@ -77,6 +81,7 @@ public:
     [[nodiscard]] bool ignored(std::string_view path) const;
     [[nodiscard]] Store& store() noexcept;
     [[nodiscard]] const Writer& writer() const noexcept;
+    [[nodiscard]] const std::string& machine_name() const noexcept { return machine_name_; }
     [[nodiscard]] const RecorderOptions& options() const noexcept;
     [[nodiscard]] std::optional<std::int64_t> open_change() const noexcept;
     [[nodiscard]] std::int64_t last_number() const noexcept { return next_n_; }
@@ -107,6 +112,7 @@ private:
 
     RecorderOptions options_;
     Store store_;
+    std::string machine_name_;
     std::int64_t next_n_ = 0;
     std::int64_t last_change_ = 0;
     std::optional<std::int64_t> open_change_;

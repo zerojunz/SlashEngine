@@ -134,6 +134,7 @@ add_executable(slash_tests
     test_history_recorder.cpp
     test_history_revert.cpp
     test_history_session.cpp
+    test_history_shared.cpp
     test_history_snapshot.cpp
     test_history_snapshots.cpp
     test_history_store.cpp

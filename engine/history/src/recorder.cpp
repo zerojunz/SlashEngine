@@ -67,6 +67,29 @@ std::optional<std::int64_t> parse_utc_time(std::string_view text) {
     return (seconds * 1000) + *millis;
 }
 
+std::string resolve_machine_name(const RecorderOptions& options, const std::string& state_dir) {
+    if (!options.machine_name.empty()) {
+        const std::string clean = sanitize_machine_name(options.machine_name);
+        if (!clean.empty()) {
+            return clean;
+        }
+    }
+    if (platform::exists(join_path(state_dir, "machine.json"))) {
+        auto info = machine_info(state_dir);
+        if (info && info.value().id == options.writer.machine) {
+            return info.value().name;
+        }
+    }
+    const std::string home = platform::slash_home();
+    if (!home.empty() && platform::exists(join_path(home, "machine.json"))) {
+        auto info = machine_info(home);
+        if (info && info.value().id == options.writer.machine) {
+            return info.value().name;
+        }
+    }
+    return short_machine_name(options.writer.machine);
+}
+
 }
 
 Result<std::unique_ptr<Recorder>> Recorder::open(RecorderOptions options) {
@@ -83,6 +106,7 @@ Result<std::unique_ptr<Recorder>> Recorder::open(RecorderOptions options) {
         return opened.error();
     }
     std::unique_ptr<Recorder> recorder(new Recorder(std::move(options), std::move(opened).value()));
+    recorder->machine_name_ = resolve_machine_name(recorder->options_, recorder->state_dir());
     auto lines = recorder->store_.read_log(recorder->options_.writer);
     if (!lines) {
         return lines.error();
@@ -423,8 +447,35 @@ Result<std::string> Recorder::record_entry(const EntryInput& input,
             moved[key] = last;
         }
     }
+    const std::string self_key = options_.writer.key();
+    for (const auto& [key, seq] : input.seen_override) {
+        if (key == self_key || seq <= 0) {
+            continue;
+        }
+        std::int64_t merged = seq;
+        if (const json::Value* existing = seen.value().find(key);
+            existing != nullptr && existing->is_int()) {
+            merged = std::max(merged, existing->as_int());
+        }
+        if (const auto written = seen_written_.find(key); written != seen_written_.end()) {
+            merged = std::max(merged, written->second);
+        }
+        moved[key] = merged;
+    }
     if (!moved.empty()) {
         body["seen"] = json::Value(moved);
+    }
+    if (n == 1 && !machine_name_.empty() &&
+        (machine_name_ != options_.writer.machine || !options_.machine_name.empty())) {
+        body["machine_name"] = machine_name_;
+    }
+    if (!input.resolves.empty()) {
+        json::Array resolves;
+        resolves.reserve(input.resolves.size());
+        for (const std::string& id : input.resolves) {
+            resolves.emplace_back(id);
+        }
+        body["resolves"] = json::Value(std::move(resolves));
     }
     if (!input.world.empty()) {
         json::Value world = input.world.to_json();
@@ -490,7 +541,10 @@ Result<std::string> Recorder::record_entry(const EntryInput& input,
         return appended.error();
     }
     for (const auto& [key, last] : moved) {
-        seen_written_[key] = last.as_int();
+        const auto written = seen_written_.find(key);
+        if (written == seen_written_.end() || last.as_int() > written->second) {
+            seen_written_[key] = last.as_int();
+        }
     }
     next_n_ = n;
     last_change_ = std::max(last_change_, change_no);
@@ -760,6 +814,12 @@ void Recorder::release() noexcept {
 
 void Recorder::keep_lock(platform::FileLock lock) {
     kept_locks_.push_back(std::move(lock));
+}
+
+void Recorder::invalidate_seen_cache() noexcept {
+    seen_checked_ = false;
+    seen_checked_ms_ = 0;
+    seen_cache_.clear();
 }
 
 void Recorder::pause() noexcept {

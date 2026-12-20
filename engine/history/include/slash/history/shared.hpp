@@ -1,0 +1,109 @@
+#pragma once
+
+#include "slash/core/json.hpp"
+#include "slash/core/result.hpp"
+#include "slash/history/store.hpp"
+
+#include <cstdint>
+#include <map>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace slash::history {
+
+using CausalView = std::map<std::string, std::int64_t>;
+
+struct LastSet {
+    std::string id;
+    std::string writer;
+    std::int64_t n = 0;
+    std::string time;
+    CausalView view;
+    bool deleted = false;
+    std::string object;
+
+    bool operator==(const LastSet&) const = default;
+};
+
+struct SharedConflict {
+    std::string id;
+    std::string kind;
+    std::string path;
+    std::string scene;
+    std::string entity;
+    std::string component;
+    std::string pointer;
+    std::string at;
+    json::Value base;
+    json::Value mine;
+    json::Value theirs;
+    std::string base_object;
+    std::string mine_object;
+    std::string theirs_object;
+    std::string mine_entry;
+    std::string theirs_entry;
+    std::string mine_writer;
+    std::string theirs_writer;
+    std::int64_t mine_n = 0;
+    std::int64_t theirs_n = 0;
+    std::string mine_client;
+    std::string theirs_client;
+    std::string mine_machine;
+    std::string theirs_machine;
+    CausalView mine_view;
+    CausalView theirs_view;
+
+    bool operator==(const SharedConflict&) const = default;
+};
+
+struct SupersededResolution {
+    std::string conflict;
+    std::string winner_entry;
+    std::string winner_writer;
+    std::string winner_time;
+    std::string loser_entry;
+    std::string loser_writer;
+    std::string loser_time;
+
+    bool operator==(const SupersededResolution&) const = default;
+};
+
+struct SharedState {
+    std::map<std::string, std::int64_t> applied;
+    std::map<std::string, LastSet> last_set;
+    std::vector<SharedConflict> conflicts;
+    std::vector<SupersededResolution> superseded;
+
+    bool operator==(const SharedState&) const = default;
+};
+
+struct CausalEntry {
+    Writer writer;
+    std::int64_t n = 0;
+    std::string id;
+    std::string time;
+    std::string client;
+    std::string machine_name;
+    CausalView view;
+    json::Value body;
+};
+
+[[nodiscard]] std::string shared_state_path(const std::string& project_root);
+[[nodiscard]] Result<SharedState> load_shared_state(const std::string& path,
+                                                    bool* recovered = nullptr);
+[[nodiscard]] Result<void> save_shared_state(const std::string& path, const SharedState& state);
+
+[[nodiscard]] std::string conflict_id(std::string_view kind, std::string_view path,
+                                      std::string_view scene, std::string_view entity,
+                                      std::string_view component, std::string_view pointer,
+                                      std::string_view at, std::string_view side_a_entry,
+                                      std::string_view side_b_entry);
+
+[[nodiscard]] Result<std::vector<CausalEntry>> causal_entries(const Store& store);
+[[nodiscard]] std::vector<CausalEntry> causal_entries(const Store::Logs& logs);
+
+[[nodiscard]] bool covers(const CausalView& view, const std::string& writer_key, std::int64_t n);
+[[nodiscard]] bool covers(const CausalView& view, const LastSet& last);
+
+}

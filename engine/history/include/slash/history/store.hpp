@@ -86,6 +86,14 @@ private:
     mutable std::unique_ptr<Cache> cache_;
 };
 
+struct MachineInfo {
+    std::string id;
+    std::string name;
+};
+
+[[nodiscard]] std::string short_machine_name(std::string_view id);
+[[nodiscard]] std::string sanitize_machine_name(std::string_view raw);
+[[nodiscard]] Result<MachineInfo> machine_info(std::string_view folder);
 [[nodiscard]] Result<std::string> machine_id(std::string_view folder);
 
 }
