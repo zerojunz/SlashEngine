@@ -832,9 +832,10 @@ std::vector<std::string> remove_covered_conflicts(SharedState& state, std::strin
     std::vector<std::string> resolved_pointers;
     std::erase_if(state.conflicts, [&](const SharedConflict& conflict) {
         if (!resolves.empty() && std::ranges::find(resolves, conflict.id) != resolves.end()) {
+            const std::string ptr = !conflict.at.empty() ? conflict.at : conflict.pointer;
             if (conflict.path == path && is_json_file(path) &&
-                (conflict.at.empty() || conflict.at.front() == '/')) {
-                resolved_pointers.push_back(conflict.at);
+                (ptr.empty() || ptr.front() == '/')) {
+                resolved_pointers.push_back(ptr);
             }
             return true;
         }

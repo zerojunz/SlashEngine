@@ -1976,8 +1976,12 @@ Reply history_resolve(Session& session, const json::Value& params) {
     }
     history::ResolvePlan plan = std::move(planned).value();
 
+    const std::optional<std::string> after_bytes =
+        plan.remove_file ? std::nullopt : std::optional<std::string>(plan.content_bytes);
+    const bool disk_changes = plan.before_bytes != after_bytes;
     const std::string open_scene = session.scene_path();
-    const bool touches_open_scene = !open_scene.empty() && conflict.path == open_scene;
+    const bool touches_open_scene =
+        !open_scene.empty() && conflict.path == open_scene && disk_changes;
     std::optional<Session::SavedWorld> reloaded_world;
     if (touches_open_scene && !plan.remove_file) {
         auto parsed = json::parse(plan.content_bytes);
@@ -1995,9 +1999,6 @@ Reply history_resolve(Session& session, const json::Value& params) {
         reloaded_world = Session::SavedWorld{world::save_scene(scratch), scratch.prefab_links()};
     }
 
-    const std::optional<std::string> after_bytes =
-        plan.remove_file ? std::nullopt : std::optional<std::string>(plan.content_bytes);
-    const bool disk_changes = plan.before_bytes != after_bytes;
     if (disk_changes) {
         if (plan.remove_file) {
             if (auto removed = session.stage_remove(plan.path); !removed) {

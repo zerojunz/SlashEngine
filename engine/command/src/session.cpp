@@ -725,7 +725,7 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
     pending_events_.clear();
     bool world_changed = true;
     std::optional<SavedWorld> after;
-    if (!calls.empty() || !files.empty()) {
+    if (!calls.empty() || !files.empty() || history_resolution_.has_value()) {
         after = save();
         world_changed = !same_world(before.saved, *after);
     }
@@ -868,7 +868,7 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
                         if (reply.value.is_object() && reply.value.find("entry") != nullptr) {
                             reply.value["entry"] = history_id;
                         }
-                        if (resolution->on_recorded) {
+                        if (!history_id.empty() && resolution->on_recorded) {
                             const auto& meta = options_.history->last_recorded();
                             const std::int64_t n =
                                 meta.has_value() ? meta->n : options_.history->last_number();

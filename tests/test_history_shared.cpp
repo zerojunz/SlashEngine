@@ -2045,3 +2045,69 @@ TEST_CASE("apply_shared persists state updates from earlier file when later file
     CHECK(state.value().applied["m2/s2"] == 0);
     CHECK(state.value().last_set.contains("a.txt"));
 }
+
+TEST_CASE("history.resolve no-op take mine preserves saved state and open scene edits") {
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    SharedSessionRun a("history_shared_resolve_noop_a", {"m1", "s1"}, "desk-a", now);
+    SharedSessionRun b("history_shared_resolve_noop_b", {"m2", "s2"}, "desk-b", now);
+
+    REQUIRE(a.call("scene.new").ok);
+    REQUIRE(
+        a.call("entity.create", R"({"id":"crate","components":{"Transform2D":{"position":[0,0]}}})")
+            .ok);
+    REQUIRE(a.call("scene.save", R"({"path":"levels/yard.scene.json"})").ok);
+    const std::string base_scene = read_project_file(a.root, "levels/yard.scene.json");
+    write_project_file(b.root, "levels/yard.scene.json", base_scene);
+    write_project_file(a.root, "config.json", R"({"x":0})");
+    write_project_file(b.root, "config.json", R"({"x":0})");
+    REQUIRE(a.recorder->scan_outside().ok());
+    sync_stores(a.root, b.root);
+    REQUIRE(b.recorder->apply_shared().ok());
+
+    *now += 1000;
+    write_project_file(a.root, "config.json", R"({"x":1})");
+    REQUIRE(a.recorder->scan_outside().ok());
+    write_project_file(b.root, "config.json", R"({"x":2})");
+    REQUIRE(b.recorder->scan_outside().ok());
+    exchange_stores(a.root, b.root);
+    auto ca_cfg = a.recorder->apply_shared();
+    REQUIRE(ca_cfg.ok());
+    REQUIRE(ca_cfg.value().new_conflicts.size() == 1);
+    const std::string cfg_cid = ca_cfg.value().new_conflicts[0].id;
+
+    CHECK_FALSE(a.session->unsaved());
+    auto res_cfg = a.call("history.resolve", json::Object{{"conflict", cfg_cid}, {"take", "mine"}});
+    REQUIRE_MESSAGE(res_cfg.ok, res_cfg.message);
+    CHECK_FALSE(a.session->unsaved());
+
+    *now += 1000;
+    REQUIRE(a.call("component.set",
+                   R"({"id":"crate","components":{"Transform2D":{"position":[10,0]}}})")
+                .ok);
+    REQUIRE(a.call("scene.save").ok);
+    REQUIRE(b.call("scene.open", R"({"path":"levels/yard.scene.json"})").ok);
+    REQUIRE(b.call("component.set",
+                   R"({"id":"crate","components":{"Transform2D":{"position":[20,0]}}})")
+                .ok);
+    REQUIRE(b.call("scene.save").ok);
+
+    exchange_stores(a.root, b.root);
+    auto ca_scene = a.recorder->apply_shared();
+    REQUIRE(ca_scene.ok());
+    REQUIRE(ca_scene.value().new_conflicts.size() == 1);
+    const std::string scene_cid = ca_scene.value().new_conflicts[0].id;
+
+    *now += 1000;
+    REQUIRE(a.call("component.set",
+                   R"({"id":"crate","components":{"Transform2D":{"position":[99,0]}}})")
+                .ok);
+    CHECK(a.session->unsaved());
+
+    auto res_scene =
+        a.call("history.resolve", json::Object{{"conflict", scene_cid}, {"take", "mine"}});
+    REQUIRE_MESSAGE(res_scene.ok, res_scene.message);
+    CHECK(a.session->unsaved());
+    auto entity = a.call("entity.get", R"({"id":"crate"})");
+    REQUIRE_MESSAGE(entity.ok, entity.message);
+    CHECK(entity.value["components"]["Transform2D"]["position"] == json::Array{99, 0});
+}
