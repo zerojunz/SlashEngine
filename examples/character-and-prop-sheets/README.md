@@ -52,20 +52,26 @@ heights between 1.5 and 1.9 meters, and the crate's materials snap to `palette/p
 ## Props
 
 5. `prop.generate` with `"kind": "crate"`, `"brief": "a tall weathered oak crate with iron bands"`,
-   `seed: 1` and `"variants": ["broken", "small"]` shows a kind plus brief plus variants, palette
-   and paint. It understands `tall`, `weathered`, `oak` and `iron bands`, and `palette/props` snaps
-   its `oak` and `iron` materials to `#603c20` and `#505056`. Because `weathered` is a condition
-   word, the reply has `painted: true`: it writes `props/crate.paint.json` (see that file for the
-   512-pixel size and `age: 0.6`), bakes `_albedo`, `_orm` and `_normal` textures and
-   `crate.standard_material.json`, embeds
-   them in `props/crate.glb`, and writes a painted `.glb` and textures for each variant
-   (`crate.broken.glb`, `crate.small.glb`) from a fresh stack using the base's condition and each
-   variant's own materials (only `crate.paint.json` is written). `"broken"` is not a crate word, so
-   it is `ignored` and drawn from `seed + 1`; `"small"` is understood and leans the crate smaller.
-   `props/crate.prefab.json` draws `props/crate.glb`. With `"two_d": {"views": ["side", "top"]}`,
-   the default `export` also draws `props/crate.side.png` and `props/crate.top.png` from the
-   painted `.glb` and writes `props/crate_2d.prefab.json` (`Sprite2D`, `StaticBody2D`, and a
-   `PolygonCollider2D` traced from the side sprite's alpha).
+   `seed: 1`, `"variants": ["broken", "small"]`, `"two_d": {"views": ["side", "top"]}` and
+   `"ai": {"paint": true, "images": {"generator": "test"}}` shows a kind plus brief plus variants,
+   palette, AI-drafted paint and refined 2D sprites. It understands `tall`, `weathered`, `oak` and
+   `iron bands`, and `palette/props` snaps its `oak` and `iron` materials to `#603c20` and
+   `#505056`. Because `ai.paint` is set, the call invokes `paint.draft` through
+   [providers.json](providers.json), which replays the committed response in
+   [props/ai.replay.jsonl](props/ai.replay.jsonl) (no network or live model needed), and writes
+   `props/crate.paint.json` (`oak_body`, `iron_bands` and `weather` with `age: 0.65`, 512 pixels).
+   The reply has `painted: true`: it bakes `_albedo`, `_orm` and `_normal` textures and
+   `crate.standard_material.json`, embeds them in `props/crate.glb`, and writes a painted `.glb` and
+   textures for each variant (`crate.broken.glb`, `crate.small.glb`) using procedural wear from the
+   base's condition and each variant's own materials (only the base model uses the drafted
+   `crate.paint.json`). `"broken"` is not a crate word, so it is `ignored` and drawn from
+   `seed + 1`; `"small"` is understood and leans the crate smaller. `props/crate.prefab.json`
+   draws `props/crate.glb`. With `"two_d": {"views": ["side", "top"]}` and
+   `"ai": {"images": {"generator": "test"}}`, the call draws `props/crate.side.png` and
+   `props/crate.top.png` from the painted `.glb`, refines both with the built-in `test` image
+   generator (reporting `ai: {refined: 2, retried: 0, kept_render: 0}` and no warnings), and writes
+   `props/crate_2d.prefab.json` (`Sprite2D`, `StaticBody2D`, and a `PolygonCollider2D` traced from
+   the side sprite's alpha).
 6. `prop.generate` with `"name": "Old Lantern"`, `"kind": "lantern"`, `"brief": "a brass lantern"`,
    `seed: 3`, `"export": ["recipe", "prefab", "sprites", "prefab_2d"]` and
    `"two_d": {"views": ["side", "top"]}` makes an unpainted prop (`painted: false`) with its recipe,
@@ -84,10 +90,12 @@ heights between 1.5 and 1.9 meters, and the crate's materials snap to `palette/p
    (29,364 bytes, 12 nodes, 244 triangles, no animations or skins, and an empty `left_out`, where a
    character's `.glb` names what it can't hold, such as its hair). The `.glb` holds its own
    buffers, so it loads anywhere with no files beside it.
-10. `prop.sheet` draws `props/crate.sheet.png` (2048 by 1536 pixels) with all five rows: `title`
-    (name, kind, seed, size and triangle count), `turnaround` (front, 3/4, side and back in
-    perspective), `variants` (`broken` and `small` in 3/4 view), `two_d` (orthographic side, top,
-    3/4 and isometric views) and `palette` (material swatches checked against `palette/props`).
+10. `prop.sheet` with `"library": true` draws `props/crate.sheet.png` (2048 by 1536 pixels) with
+    all five rows: `title` (name, kind, seed, size and triangle count), `turnaround` (front, 3/4,
+    side and back in perspective), `variants` (`broken` and `small` in 3/4 view), `two_d`
+    (orthographic side, top, 3/4 and isometric views) and `palette` (material swatches checked
+    against `palette/props`), and keeps the PNG in the isolated asset library (returning its `asset`
+    ID).
 
 The sheets and props are files in the project, written with undo: one `undo` removes every file a
 call wrote, and a dry run lists the files and writes none. `ctest` runs this example in a copy of

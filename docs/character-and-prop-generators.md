@@ -2,7 +2,7 @@
 
 The design for two generators: `character.sheet` draws a character's model sheet and sprites, and `prop.generate` makes any prop, each saved as files a game can use in 3D and in 2D. For people and agents building it.
 
-Status: draft · Updated: 2026-12-18
+Status: implemented · Updated: 2026-12-21
 
 ## Goal
 
@@ -230,4 +230,6 @@ Calls made in this design, open to change:
 
 The work is five PRs under one roadmap item: item 31 under “Agent-built worlds and smart NPCs”, after project history.
 
-PR 1 adds the example with the character sheet, and each later PR extends it; PR 5 adds refinement on the `test` generator. Each PR brings its own tests and docs.
+PR 1 added the example with the character sheet, and PRs 2–5 extended it with motion and export,
+prop recipes, props in 2D and `prop.sheet`, and AI refinement (`ai.look`, `ai.recipe`, `ai.paint`,
+`ai.images`, `ai.model` and `library: true`). Each PR brought its own tests and docs.
