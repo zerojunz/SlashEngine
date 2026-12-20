@@ -166,6 +166,23 @@ json::Value ai_schema(AiSchema kind) {
                 {"description", "Draft a .paint.json layer stack from the brief with paint.draft."},
                 {"oneOf",
                  json::Array{json::Object{{"type", "boolean"}}, std::move(paint_options)}}});
+        json::Value model_options = json::Object{
+            {"type", "object"},
+            {"additionalProperties", false},
+            {"properties",
+             json::Object{{"generator", json::Object{{"type", "string"}, {"minLength", 1}}},
+                          {"review", json::Object{{"type", "integer"},
+                                                  {"minimum", 0},
+                                                  {"maximum", 5},
+                                                  {"default", 1}}}}}};
+        fields.emplace(
+            "model",
+            json::Object{
+                {"description",
+                 "Generate the prop's .glb with an image-to-model generator, then clean it up to "
+                 "the storyboard triangle budget with a ground pivot and convex collision."},
+                {"oneOf",
+                 json::Array{json::Object{{"type", "boolean"}}, std::move(model_options)}}});
     }
     return json::Object{
         {"type", "object"},
@@ -212,6 +229,39 @@ Result<std::optional<ImageRefineConfig>> parse_ai_images(const json::Value& para
         config.review = static_cast<int>(review->as_int());
     }
     return std::optional<ImageRefineConfig>{std::move(config)};
+}
+
+Result<std::optional<ModelGenerateConfig>> parse_ai_model(const json::Value& params) {
+    const json::Value* ai = params.find("ai");
+    if (ai == nullptr) {
+        return std::optional<ModelGenerateConfig>{};
+    }
+    const json::Value* model = ai->find("model");
+    if (model == nullptr) {
+        return std::optional<ModelGenerateConfig>{};
+    }
+    if (model->is_bool()) {
+        if (!model->as_bool()) {
+            return std::optional<ModelGenerateConfig>{};
+        }
+        if (generators() == nullptr) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "AI refinement needs the asset library's commands");
+        }
+        return std::optional<ModelGenerateConfig>{ModelGenerateConfig{}};
+    }
+    if (generators() == nullptr) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "AI refinement needs the asset library's commands");
+    }
+    ModelGenerateConfig config;
+    if (const json::Value* generator = model->find("generator"); generator != nullptr) {
+        config.generator = generator->as_string();
+    }
+    if (const json::Value* review = model->find("review"); review != nullptr) {
+        config.review = static_cast<int>(review->as_int());
+    }
+    return std::optional<ModelGenerateConfig>{std::move(config)};
 }
 
 Result<render::Image> refine_rendered_image(Session& session, const render::Image& render,

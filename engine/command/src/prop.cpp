@@ -101,6 +101,96 @@ json::Value number_value(double value) {
     return out;
 }
 
+double floor_4(double value) {
+    return std::floor(value * 10000.0) / 10000.0;
+}
+
+double ceil_4(double value) {
+    return std::ceil(value * 10000.0) / 10000.0;
+}
+
+json::Value brief_only_recipe(const std::string& brief, std::uint64_t seed,
+                              const scene3d::Bounds& box, const std::string& glb_path) {
+    constexpr double kMinExtent = 0.001;
+    const double w = std::max(static_cast<double>(box.max.x - box.min.x), kMinExtent);
+    const double h = std::max(static_cast<double>(box.max.y - box.min.y), kMinExtent);
+    const double d = std::max(static_cast<double>(box.max.z - box.min.z), kMinExtent);
+    json::Value doc;
+    doc["format"] = 1;
+    doc["parts"] = json::Array{json::Object{{"name", "mesh"}, {"model", glb_path}}};
+    doc["points"] = json::Array{
+        json::Object{{"name", "ground"}, {"position", json::Array{0, 0, 0}}},
+        json::Object{{"name", "top"}, {"position", json::Array{0, number_value(h), 0}}},
+    };
+    doc["checks"] = json::Object{
+        {"size",
+         json::Object{{"min", json::Array{floor_4(w * 0.99), floor_4(h * 0.99), floor_4(d * 0.99)}},
+                      {"max", json::Array{ceil_4(w * 1.01), ceil_4(h * 1.01), ceil_4(d * 1.01)}}}}};
+    if (!brief.empty()) {
+        doc["prop"]["brief"] = brief;
+        doc["prop"]["seed"] = static_cast<std::int64_t>(seed);
+    }
+    return doc;
+}
+
+struct CleanedGeneratedModel {
+    std::string glb;
+    scene3d::ModelSummary summary;
+    std::string asset_id;
+    json::Value reviews;
+};
+
+Result<CleanedGeneratedModel> generate_cleaned_model(Session& session,
+                                                     const std::string& concept_id,
+                                                     const std::string& prompt,
+                                                     const ModelGenerateConfig& config,
+                                                     const std::string& glb_path, Reply& failed) {
+    const Generators* hook = generators();
+    if (hook == nullptr) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "AI refinement needs the asset library's commands");
+    }
+    ModelAsk ask;
+    ask.prompt = prompt;
+    ask.generator = config.generator;
+    ask.review = config.review;
+    auto generated = hook->make_model(session, concept_id, ask);
+    if (!generated) {
+        return generated.error();
+    }
+    auto loaded = scene3d::load_model(generated.value().glb, glb_path, {});
+    if (!loaded) {
+        return loaded.error();
+    }
+    scene3d::Model model = std::move(loaded).value();
+    CleanupRequest cleanup_req;
+    const json::Value cleanup_params = json::Object{
+        {"pivot", json::Array{0.5, 0.0, 0.5}},
+        {"collision", "convex"},
+    };
+    if (const Reply parsed_cleanup =
+            read_cleanup(session, cleanup_params, glb_path, "/ai/model", cleanup_req);
+        !parsed_cleanup.ok) {
+        failed = parsed_cleanup;
+        return make_error(ErrorCode::InvalidArgument, parsed_cleanup.message);
+    }
+    scene3d::CleanupReport report;
+    if (const Reply cleaned = clean_up(cleanup_req, model, "/ai/model", "/ai/model", report);
+        !cleaned.ok) {
+        failed = cleaned;
+        return make_error(ErrorCode::InvalidArgument, cleaned.message);
+    }
+    const scene3d::ModelReader project = project_reader(session);
+    auto encoded = scene3d::write_glb(model, glb_path, project);
+    if (!encoded) {
+        return encoded.error();
+    }
+    return CleanedGeneratedModel{.glb = std::move(encoded).value(),
+                                 .summary = scene3d::summarize(model),
+                                 .asset_id = std::move(generated.value().asset_id),
+                                 .reviews = std::move(generated.value().reviews)};
+}
+
 json::Value vector_of(Vec3 v) {
     return json::Array{number_value(v.x), number_value(v.y), number_value(v.z)};
 }
@@ -1172,6 +1262,15 @@ Reply prop_generate(Session& session, const json::Value& params) {
 
     const int given = (kind_param != nullptr ? 1 : 0) + (parts_param != nullptr ? 1 : 0) +
                       (recipe_param != nullptr ? 1 : 0);
+    auto ai_images = parse_ai_images(params);
+    if (!ai_images) {
+        return param_error(ai_images.error(), "/ai");
+    }
+    auto ai_model = parse_ai_model(params);
+    if (!ai_model) {
+        return param_error(ai_model.error(), "/ai");
+    }
+    const bool brief_only_model = ai_model.value().has_value() && given == 0 && !ai_recipe;
     if (ai_recipe) {
         if (given > 0) {
             return param_error(code::kInvalidParams, "/ai/recipe",
@@ -1180,6 +1279,11 @@ Reply prop_generate(Session& session, const json::Value& params) {
         }
         if (brief.empty()) {
             return param_error(code::kInvalidParams, "/ai/recipe", "ai.recipe needs a brief");
+        }
+    } else if (brief_only_model) {
+        if (brief.empty()) {
+            return param_error(code::kInvalidParams, "/ai/model",
+                               "ai.model without kind, parts, recipe or ai.recipe needs a brief");
         }
     } else if (given == 0) {
         if (params.find("brief") != nullptr) {
@@ -1205,14 +1309,19 @@ Reply prop_generate(Session& session, const json::Value& params) {
     plan.source = Source::Recipe;
     if (kind_param != nullptr) {
         plan.source = Source::Kind;
-    } else if (parts_param != nullptr || ai_recipe) {
+    } else if (parts_param != nullptr || ai_recipe || brief_only_model) {
         plan.source = Source::Parts;
     }
     for (const std::string_view field : {"parameters", "materials", "points"}) {
-        if ((plan.source != Source::Parts || ai_recipe) && params.find(field) != nullptr) {
-            return param_error(code::kInvalidParams, "/" + std::string(field),
-                               ai_recipe ? std::string(field) + " go with parts, not ai.recipe"
-                                         : std::string(field) + " go with parts");
+        if ((plan.source != Source::Parts || ai_recipe || brief_only_model) &&
+            params.find(field) != nullptr) {
+            std::string message = std::string(field) + " go with parts";
+            if (ai_recipe) {
+                message += ", not ai.recipe";
+            } else if (brief_only_model) {
+                message += ", not brief-only ai.model";
+            }
+            return param_error(code::kInvalidParams, "/" + std::string(field), message);
         }
     }
     if (plan.source == Source::Recipe) {
@@ -1247,14 +1356,13 @@ Reply prop_generate(Session& session, const json::Value& params) {
                                "prefab_2d needs sprites: its Sprite2D uses the first view's PNG");
         }
     }
+    if (ai_model.value() && !exports.glb) {
+        return param_error(code::kInvalidParams, "/export", "ai.model needs glb in export");
+    }
     std::string two_d_at;
     auto two_d = prop::read_two_d_request(params.find("two_d"), two_d_at);
     if (!two_d) {
         return param_error(two_d.error(), two_d_at);
-    }
-    auto ai_images = parse_ai_images(params);
-    if (!ai_images) {
-        return param_error(ai_images.error(), "/ai");
     }
     ImageRefineStats ai_stats;
     plan.brief = brief;
@@ -1341,299 +1449,407 @@ Reply prop_generate(Session& session, const json::Value& params) {
 
     Reply failed;
     std::optional<Made> made;
-    if (plan.source == Source::Kind) {
-        made = make_from_kind(session, plan, params, failed);
-    } else if (ai_recipe) {
-        json::Value draft_params;
-        draft_params["brief"] = brief;
-        if (!ai_recipe->role.empty()) {
-            draft_params["role"] = ai_recipe->role;
-        }
-        if (ai_recipe->attempts) {
-            draft_params["attempts"] = *ai_recipe->attempts;
-        }
-        Reply drafted = session.call("prop.draft", draft_params);
-        if (!drafted.ok) {
-            return drafted;
-        }
-        json::Value drafted_parts;
-        for (const std::string_view field : {"parts", "parameters", "materials", "points"}) {
-            if (const json::Value* value = drafted.value.find(field); value != nullptr) {
-                drafted_parts[std::string(field)] = *value;
-            }
-        }
-        made = make_from_parts(plan, drafted_parts, failed);
-    } else if (plan.source == Source::Parts) {
-        made = make_from_parts(plan, params, failed);
-    } else {
-        made = make_from_recipe(session, plan, *saved, failed);
-    }
-    if (!made) {
-        return failed;
-    }
     std::vector<Variant> variants;
-    if (params.find("variants") != nullptr) {
-        auto made_variants = make_variants(plan, params, *made, failed);
-        if (!made_variants) {
-            return failed;
-        }
-        variants = std::move(*made_variants);
-    }
-
-    std::map<std::string, std::string> pending;
-    for (const auto& [slot, file] : made->materials.files) {
-        pending[file.path] = file.bytes;
-    }
-    const scene3d::ModelReader project = project_reader(session);
-    const scene3d::ModelReader read = [&](std::string_view path) -> Result<std::string> {
-        if (const auto found = pending.find(std::string(path)); found != pending.end()) {
-            return found->second;
-        }
-        return project(path);
-    };
-
-    const std::size_t given_parts =
-        made->doc.find("parts") != nullptr ? made->doc.find("parts")->as_array().size() : 0;
-    std::vector<std::string> variant_names;
-    variant_names.reserve(variants.size());
-    for (const Variant& variant : variants) {
-        variant_names.push_back(variant.name);
-    }
-    const Pointer pointer{plan.source, given_parts, std::move(variant_names)};
-    auto built = build_recipe(made->doc, plan.recipe_path, read, pointer, failed);
-    if (!built) {
-        return failed;
-    }
-    const scene3d::ModelSummary summary = built->summary;
-    if (summary.triangles == 0) {
-        if (plan.source == Source::Parts) {
-            if (only_collides(made->doc)) {
-                return param_error(code::kInvalidParams, "/parts",
-                                   "draws nothing: every part only collides");
-            }
-            if (const auto part = emptied_part(made->doc, plan.recipe_path, read)) {
-                return param_error(code::kInvalidParams, "/parts/" + std::to_string(*part),
-                                   "builds to nothing: what it subtracts leaves no surface");
-            }
-        }
-        return pointer("", "the recipe builds to nothing");
-    }
-    if (plan.source == Source::Parts && !has_collision(made->doc)) {
-        made->doc["parts"].as_array().push_back(collision_part(summary.bounds));
-        const Pointer collision{Source::Parts, given_parts};
-        auto model = scene3d::load_model(json::write(made->doc), plan.recipe_path, read);
-        if (!model) {
-            return collision("/parts/" + std::to_string(given_parts), model.error().message);
-        }
-    }
-    std::optional<std::int64_t> most;
-    std::string budget_by = "its checks.max_triangles";
-    if (plan.board.budget) {
-        most = plan.board.budget->most;
-        budget_by = plan.board.budget->id;
-    } else if (const json::Value* checks = made->doc.find("checks"); checks != nullptr) {
-        if (const json::Value* limit = checks->find("max_triangles");
-            limit != nullptr && limit->is_int()) {
-            most = limit->as_int();
-        }
-    }
-    if (most) {
-        if (static_cast<std::int64_t>(summary.triangles) > *most) {
-            return pointer("", "builds " + std::to_string(summary.triangles) +
-                                   " triangles, over the " + std::to_string(*most) + " that " +
-                                   budget_by + " allows");
-        }
-        const std::vector<std::string> forms = scene3d::recipe_forms(made->doc, "variants");
-        if (!forms.empty()) {
-            const std::string doc_text = json::write(made->doc);
-            const json::Array* variant_briefs =
-                plan.source != Source::Recipe && params.find("variants") != nullptr
-                    ? &params.find("variants")->as_array()
-                    : nullptr;
-            for (const std::string& form : forms) {
-                auto variant_model =
-                    scene3d::load_model(doc_text, plan.recipe_path + "::" + form, read);
-                if (!variant_model) {
-                    return pointer("/variants/" + form, variant_model.error().message);
-                }
-                const std::size_t variant_triangles =
-                    scene3d::summarize(variant_model.value()).triangles;
-                if (static_cast<std::int64_t>(variant_triangles) > *most) {
-                    std::string label = form;
-                    if (variant_briefs != nullptr) {
-                        const auto found = std::ranges::find(pointer.variants, form);
-                        if (found != pointer.variants.end()) {
-                            const auto index = static_cast<std::size_t>(
-                                std::distance(pointer.variants.begin(), found));
-                            if (index < variant_briefs->size()) {
-                                label = (*variant_briefs)[index].as_string();
-                            }
-                        }
-                    }
-                    return pointer("/variants/" + form,
-                                   "variant " + quoted(label) + " builds " +
-                                       std::to_string(variant_triangles) + " triangles, over the " +
-                                       std::to_string(*most) + " that " + budget_by + " allows");
-                }
-            }
-        }
-    }
-
     std::vector<FileEntry> output;
-    output.emplace_back(plan.recipe_path,
-                        plan.source == Source::Recipe ? saved_text : json::write(made->doc));
-    for (const auto& [slot, file] : made->materials.files) {
-        output.emplace_back(file.path, file.bytes);
-    }
-    if (const json::Value* save = params.find("save_kind"); save != nullptr) {
-        json::Value kind_doc = made->doc;
-        kind_doc.as_object().erase("variants");
-        auto kind =
-            saved_kind(save->as_string(), *made, kind_doc, summary.triangles, plan.board, read);
-        if (!kind) {
-            return param_error(kind.error(), "/save_kind");
-        }
-        output.emplace_back(std::string(kKindFolder) + save->as_string() +
-                                std::string(kRecipeSuffix),
-                            json::write(kind.value()));
-    }
-
-    SessionOptions stage_files = stage_options_seeing(session);
-    for (const auto& [path, bytes] : output) {
-        stage_files.files.insert_or_assign(path, bytes);
-    }
-    Session stage(session.components(), session.commands(), std::move(stage_files));
+    scene3d::ModelSummary summary;
+    std::size_t pre_staged = 0;
+    bool ai_paint_staged = false;
+    bool painted = false;
     const std::string stem_path = plan.prefix + plan.stem;
     const std::string paint_path = stem_path + std::string(kPaintSuffix);
     const std::string glb_path = stem_path + std::string(kGlbSuffix);
-
-    std::size_t pre_staged = 0;
-    bool ai_paint_staged = false;
-    std::optional<json::Value> stack;
-    std::string paint_text;
-    if (ai_paint) {
-        for (const auto& [path, bytes] : output) {
-            if (plan.source == Source::Recipe && path == plan.recipe_path) {
-                continue;
-            }
-            if (auto staged = stage_with_undo(session, path, bytes); !staged) {
-                return Reply::failure(staged.error());
-            }
-        }
-        pre_staged = output.size();
-        json::Value paint_params;
-        paint_params["brief"] = !plan.brief.empty() ? plan.brief : plan.stem;
-        paint_params["path"] = paint_path;
-        paint_params["model"] = plan.recipe_path;
-        if (!ai_paint->role.empty()) {
-            paint_params["role"] = ai_paint->role;
-        }
-        Reply drafted_paint = session.call("paint.draft", paint_params);
-        if (!drafted_paint.ok) {
-            return drafted_paint;
-        }
-        auto text = session.read_project_file(paint_path);
-        if (!text) {
-            return param_error(text.error(), "/ai/paint");
-        }
-        if (!text.value()) {
-            return param_error(code::kInvalidParams, "/ai/paint",
-                               "paint.draft wrote no file " + quoted(paint_path));
-        }
-        paint_text = *text.value();
-        auto doc = json::parse(paint_text);
-        if (!doc) {
-            return param_error(
-                make_error(ErrorCode::InvalidArgument, paint_path + ": " + doc.error().message),
-                "/ai/paint");
-        }
-        stack = std::move(doc).value();
-        ai_paint_staged = true;
-    } else if (plan.source == Source::Recipe) {
-        auto text = session.read_project_file(paint_path);
-        if (!text) {
-            return param_error(text.error(), "/recipe");
-        }
-        if (const std::optional<std::string>& contents = text.value(); contents) {
-            auto doc = json::parse(*contents);
-            if (!doc) {
-                return param_error(
-                    make_error(ErrorCode::InvalidArgument, paint_path + ": " + doc.error().message),
-                    "/recipe");
-            }
-            stack = std::move(doc).value();
-            paint_text = *contents;
-        }
-    }
-    const bool tuned = stack.has_value();
-    const bool from_recipe = plan.source == Source::Recipe;
-    const bool painted = tuned || made->wish.condition.has_value();
-    if (!stack && painted && exports.glb) {
-        stack = scene3d::prop_paint(made->wish, plan.recipe_path, slot_documents(made->materials));
-        if (stack) {
-            auto base = stage.assets().load<scene3d::Model>(plan.recipe_path);
-            if (!base) {
-                return param_error(base.error(), from_recipe ? "/recipe" : "/brief");
-            }
-            stack = pruned_stack(*stack, *base.value());
-            paint_text = json::write(*stack);
-        }
-    }
-    if (stack && (exports.glb || ai_paint_staged)) {
-        output.emplace_back(paint_path, paint_text);
-    }
-
     std::string mesh = plan.recipe_path;
-    if (exports.glb) {
-        if (stack) {
-            const PaintSite base_site{from_recipe ? "/recipe" : "/brief", "/export",
-                                      tuned ? paint_path + ": " : std::string()};
-            Painted done = paint_model(session, stage, plan.recipe_path, *stack, !tuned, stem_path,
-                                       glb_path, base_site);
-            if (done.error) {
-                return param_error(*done.error, done.at);
+    std::string model_asset_id;
+    json::Value model_reviews;
+    bool has_model_result = false;
+
+    if (brief_only_model) {
+        if (session.dry_running()) {
+            json::Value result;
+            result["recipe"] = plan.recipe_path;
+            result["understood"] = json::Array{};
+            result["ignored"] = json::Array{};
+            result["size"] = json::Array{0, 0, 0};
+            result["triangles"] = 0;
+            result["painted"] = false;
+            result["variants"] = json::Array{};
+            result["files"] = json::Array{};
+            json::Value ai_reply = ai_images.value() ? ai_stats.to_json() : json::Object{};
+            result["ai"] = std::move(ai_reply);
+            return Reply::success(std::move(result));
+        }
+        const Generators* hook = generators();
+        if (hook == nullptr) {
+            return param_error(code::kInvalidParams, "/ai",
+                               "AI refinement needs the asset library's commands");
+        }
+        ImageAsk concept_ask;
+        concept_ask.prompt = plan.brief;
+        concept_ask.generator = ai_model.value()->generator;
+        concept_ask.seed = plan.seed;
+        auto concept_image = hook->draw_image(session, concept_ask);
+        if (!concept_image) {
+            return Reply::failure(concept_image.error());
+        }
+        Reply model_failed;
+        auto cleaned = generate_cleaned_model(session, concept_image.value().asset_id, plan.brief,
+                                              *ai_model.value(), glb_path, model_failed);
+        if (!cleaned) {
+            return model_failed.ok ? Reply::failure(cleaned.error()) : model_failed;
+        }
+        summary = cleaned.value().summary;
+        model_asset_id = std::move(cleaned.value().asset_id);
+        model_reviews = std::move(cleaned.value().reviews);
+        has_model_result = true;
+        Made brief_made;
+        brief_made.doc = brief_only_recipe(plan.brief, plan.seed, summary.bounds, glb_path);
+        made = std::move(brief_made);
+        output.emplace_back(plan.recipe_path, json::write(made->doc));
+        output.emplace_back(glb_path, std::move(cleaned.value().glb));
+        mesh = glb_path;
+    } else {
+        if (plan.source == Source::Kind) {
+            made = make_from_kind(session, plan, params, failed);
+        } else if (ai_recipe) {
+            json::Value draft_params;
+            draft_params["brief"] = brief;
+            if (!ai_recipe->role.empty()) {
+                draft_params["role"] = ai_recipe->role;
             }
-            std::ranges::move(done.files, std::back_inserter(output));
-            const std::vector<std::string> forms = scene3d::recipe_forms(made->doc, "variants");
-            for (const std::string& form : forms) {
-                std::string path = plan.recipe_path;
-                path += "::";
-                path += form;
-                std::string stem = stem_path;
-                stem += ".";
-                stem += form;
-                const std::string out_path = stem + std::string(kGlbSuffix);
-                std::string at = "/recipe";
-                if (!from_recipe) {
-                    const auto index = std::ranges::find(pointer.variants, form);
-                    at = "/variants/" +
-                         std::to_string(std::distance(pointer.variants.begin(), index));
-                }
-                const auto variant_stack = scene3d::prop_paint(
-                    made->wish, path, variant_slot_documents(*made, form, read));
-                if (!variant_stack) {
-                    auto glb = build_glb(stage, path, out_path);
-                    if (!glb) {
-                        return param_error(glb.error(), at);
-                    }
-                    output.emplace_back(out_path, std::move(glb.value().bytes));
-                    continue;
-                }
-                Painted variant_done =
-                    paint_model(session, stage, path, *variant_stack, true, stem, out_path,
-                                PaintSite{at, at, "variant " + quoted(form) + ": "});
-                if (variant_done.error) {
-                    return param_error(*variant_done.error, variant_done.at);
-                }
-                std::ranges::move(variant_done.files, std::back_inserter(output));
+            if (ai_recipe->attempts) {
+                draft_params["attempts"] = *ai_recipe->attempts;
             }
-            mesh = glb_path;
+            Reply drafted = session.call("prop.draft", draft_params);
+            if (!drafted.ok) {
+                return drafted;
+            }
+            json::Value drafted_parts;
+            for (const std::string_view field : {"parts", "parameters", "materials", "points"}) {
+                if (const json::Value* value = drafted.value.find(field); value != nullptr) {
+                    drafted_parts[std::string(field)] = *value;
+                }
+            }
+            made = make_from_parts(plan, drafted_parts, failed);
+        } else if (plan.source == Source::Parts) {
+            made = make_from_parts(plan, params, failed);
         } else {
-            auto glb = build_glb(stage, plan.recipe_path, glb_path);
-            if (!glb) {
-                return param_error(glb.error(), "/export");
+            made = make_from_recipe(session, plan, *saved, failed);
+        }
+        if (!made) {
+            return failed;
+        }
+        if (params.find("variants") != nullptr) {
+            auto made_variants = make_variants(plan, params, *made, failed);
+            if (!made_variants) {
+                return failed;
             }
-            output.emplace_back(glb_path, std::move(glb.value().bytes));
+            variants = std::move(*made_variants);
+        }
+
+        std::map<std::string, std::string> pending;
+        for (const auto& [slot, file] : made->materials.files) {
+            pending[file.path] = file.bytes;
+        }
+        const scene3d::ModelReader project = project_reader(session);
+        const scene3d::ModelReader read = [&](std::string_view path) -> Result<std::string> {
+            if (const auto found = pending.find(std::string(path)); found != pending.end()) {
+                return found->second;
+            }
+            return project(path);
+        };
+
+        const std::size_t given_parts =
+            made->doc.find("parts") != nullptr ? made->doc.find("parts")->as_array().size() : 0;
+        std::vector<std::string> variant_names;
+        variant_names.reserve(variants.size());
+        for (const Variant& variant : variants) {
+            variant_names.push_back(variant.name);
+        }
+        const Pointer pointer{plan.source, given_parts, std::move(variant_names)};
+        auto built = build_recipe(made->doc, plan.recipe_path, read, pointer, failed);
+        if (!built) {
+            return failed;
+        }
+        summary = built->summary;
+        if (summary.triangles == 0) {
+            if (plan.source == Source::Parts) {
+                if (only_collides(made->doc)) {
+                    return param_error(code::kInvalidParams, "/parts",
+                                       "draws nothing: every part only collides");
+                }
+                if (const auto part = emptied_part(made->doc, plan.recipe_path, read)) {
+                    return param_error(code::kInvalidParams, "/parts/" + std::to_string(*part),
+                                       "builds to nothing: what it subtracts leaves no surface");
+                }
+            }
+            return pointer("", "the recipe builds to nothing");
+        }
+        if (plan.source == Source::Parts && !has_collision(made->doc)) {
+            made->doc["parts"].as_array().push_back(collision_part(summary.bounds));
+            const Pointer collision{Source::Parts, given_parts};
+            auto model = scene3d::load_model(json::write(made->doc), plan.recipe_path, read);
+            if (!model) {
+                return collision("/parts/" + std::to_string(given_parts), model.error().message);
+            }
+        }
+        if (!ai_model.value()) {
+            std::optional<std::int64_t> most;
+            std::string budget_by = "its checks.max_triangles";
+            if (plan.board.budget) {
+                most = plan.board.budget->most;
+                budget_by = plan.board.budget->id;
+            } else if (const json::Value* checks = made->doc.find("checks"); checks != nullptr) {
+                if (const json::Value* limit = checks->find("max_triangles");
+                    limit != nullptr && limit->is_int()) {
+                    most = limit->as_int();
+                }
+            }
+            if (most) {
+                if (static_cast<std::int64_t>(summary.triangles) > *most) {
+                    return pointer("", "builds " + std::to_string(summary.triangles) +
+                                           " triangles, over the " + std::to_string(*most) +
+                                           " that " + budget_by + " allows");
+                }
+                const std::vector<std::string> forms = scene3d::recipe_forms(made->doc, "variants");
+                if (!forms.empty()) {
+                    const std::string doc_text = json::write(made->doc);
+                    const json::Array* variant_briefs =
+                        plan.source != Source::Recipe && params.find("variants") != nullptr
+                            ? &params.find("variants")->as_array()
+                            : nullptr;
+                    for (const std::string& form : forms) {
+                        auto variant_model =
+                            scene3d::load_model(doc_text, plan.recipe_path + "::" + form, read);
+                        if (!variant_model) {
+                            return pointer("/variants/" + form, variant_model.error().message);
+                        }
+                        const std::size_t variant_triangles =
+                            scene3d::summarize(variant_model.value()).triangles;
+                        if (static_cast<std::int64_t>(variant_triangles) > *most) {
+                            std::string label = form;
+                            if (variant_briefs != nullptr) {
+                                const auto found = std::ranges::find(pointer.variants, form);
+                                if (found != pointer.variants.end()) {
+                                    const auto index = static_cast<std::size_t>(
+                                        std::distance(pointer.variants.begin(), found));
+                                    if (index < variant_briefs->size()) {
+                                        label = (*variant_briefs)[index].as_string();
+                                    }
+                                }
+                            }
+                            return pointer("/variants/" + form,
+                                           "variant " + quoted(label) + " builds " +
+                                               std::to_string(variant_triangles) +
+                                               " triangles, over the " + std::to_string(*most) +
+                                               " that " + budget_by + " allows");
+                        }
+                    }
+                }
+            }
+        }
+
+        output.emplace_back(plan.recipe_path,
+                            plan.source == Source::Recipe ? saved_text : json::write(made->doc));
+        for (const auto& [slot, file] : made->materials.files) {
+            output.emplace_back(file.path, file.bytes);
+        }
+        if (const json::Value* save = params.find("save_kind"); save != nullptr) {
+            json::Value kind_doc = made->doc;
+            kind_doc.as_object().erase("variants");
+            auto kind =
+                saved_kind(save->as_string(), *made, kind_doc, summary.triangles, plan.board, read);
+            if (!kind) {
+                return param_error(kind.error(), "/save_kind");
+            }
+            output.emplace_back(std::string(kKindFolder) + save->as_string() +
+                                    std::string(kRecipeSuffix),
+                                json::write(kind.value()));
+        }
+
+        if (ai_model.value()) {
+            if (!session.dry_running()) {
+                portrait::Files concept_files;
+                for (const auto& [path, bytes] : output) {
+                    concept_files.insert_or_assign(path, bytes);
+                }
+                const Vec3f raw_size = to_float(Vec3{summary.bounds.max.x - summary.bounds.min.x,
+                                                     summary.bounds.max.y - summary.bounds.min.y,
+                                                     summary.bounds.max.z - summary.bounds.min.z});
+                const float max_dim = std::max({raw_size.x, raw_size.y, raw_size.z, 0.01F});
+                const float concept_ppm = std::clamp(256.0F / max_dim, 1.0F, 256.0F);
+                auto concept_view = prop::draw_prop_view(
+                    session, plan.recipe_path, prop::PropView::ThreeQuarter, concept_ppm, false,
+                    {0.0F, 0.0F, 0.0F, 0.0F}, concept_files);
+                if (!concept_view) {
+                    return param_error(concept_view.error(), "/ai/model");
+                }
+                const std::string fallback = plan.brief.empty() ? plan.stem : plan.brief;
+                render::Image concept_image = std::move(concept_view).value();
+                if (ai_images.value()) {
+                    auto refined = refine_rendered_image(session, concept_image, *ai_images.value(),
+                                                         fallback, "concept", plan.seed, ai_stats);
+                    if (!refined) {
+                        return Reply::failure(refined.error());
+                    }
+                    concept_image = std::move(refined).value();
+                }
+                const Generators* hook = generators();
+                if (hook == nullptr) {
+                    return param_error(code::kInvalidParams, "/ai",
+                                       "AI refinement needs the asset library's commands");
+                }
+                auto added = hook->add_image(session, concept_image, fallback);
+                if (!added) {
+                    return Reply::failure(added.error());
+                }
+                Reply model_failed;
+                auto cleaned = generate_cleaned_model(session, added.value(), fallback,
+                                                      *ai_model.value(), glb_path, model_failed);
+                if (!cleaned) {
+                    return model_failed.ok ? Reply::failure(cleaned.error()) : model_failed;
+                }
+                summary = cleaned.value().summary;
+                model_asset_id = std::move(cleaned.value().asset_id);
+                model_reviews = std::move(cleaned.value().reviews);
+                has_model_result = true;
+                output.emplace_back(glb_path, std::move(cleaned.value().glb));
+                mesh = glb_path;
+            }
+        } else {
+            SessionOptions stage_files = stage_options_seeing(session);
+            for (const auto& [path, bytes] : output) {
+                stage_files.files.insert_or_assign(path, bytes);
+            }
+            Session stage(session.components(), session.commands(), std::move(stage_files));
+
+            std::optional<json::Value> stack;
+            std::string paint_text;
+            if (ai_paint) {
+                for (const auto& [path, bytes] : output) {
+                    if (plan.source == Source::Recipe && path == plan.recipe_path) {
+                        continue;
+                    }
+                    if (auto staged = stage_with_undo(session, path, bytes); !staged) {
+                        return Reply::failure(staged.error());
+                    }
+                }
+                pre_staged = output.size();
+                json::Value paint_params;
+                paint_params["brief"] = !plan.brief.empty() ? plan.brief : plan.stem;
+                paint_params["path"] = paint_path;
+                paint_params["model"] = plan.recipe_path;
+                if (!ai_paint->role.empty()) {
+                    paint_params["role"] = ai_paint->role;
+                }
+                Reply drafted_paint = session.call("paint.draft", paint_params);
+                if (!drafted_paint.ok) {
+                    return drafted_paint;
+                }
+                auto text = session.read_project_file(paint_path);
+                if (!text) {
+                    return param_error(text.error(), "/ai/paint");
+                }
+                if (!text.value()) {
+                    return param_error(code::kInvalidParams, "/ai/paint",
+                                       "paint.draft wrote no file " + quoted(paint_path));
+                }
+                paint_text = *text.value();
+                auto doc = json::parse(paint_text);
+                if (!doc) {
+                    return param_error(make_error(ErrorCode::InvalidArgument,
+                                                  paint_path + ": " + doc.error().message),
+                                       "/ai/paint");
+                }
+                stack = std::move(doc).value();
+                ai_paint_staged = true;
+            } else if (plan.source == Source::Recipe) {
+                auto text = session.read_project_file(paint_path);
+                if (!text) {
+                    return param_error(text.error(), "/recipe");
+                }
+                if (const std::optional<std::string>& contents = text.value(); contents) {
+                    auto doc = json::parse(*contents);
+                    if (!doc) {
+                        return param_error(make_error(ErrorCode::InvalidArgument,
+                                                      paint_path + ": " + doc.error().message),
+                                           "/recipe");
+                    }
+                    stack = std::move(doc).value();
+                    paint_text = *contents;
+                }
+            }
+            const bool tuned = stack.has_value();
+            const bool from_recipe = plan.source == Source::Recipe;
+            painted = tuned || made->wish.condition.has_value();
+            if (!stack && painted && exports.glb) {
+                stack = scene3d::prop_paint(made->wish, plan.recipe_path,
+                                            slot_documents(made->materials));
+                if (stack) {
+                    auto base = stage.assets().load<scene3d::Model>(plan.recipe_path);
+                    if (!base) {
+                        return param_error(base.error(), from_recipe ? "/recipe" : "/brief");
+                    }
+                    stack = pruned_stack(*stack, *base.value());
+                    paint_text = json::write(*stack);
+                }
+            }
+            if (stack && (exports.glb || ai_paint_staged)) {
+                output.emplace_back(paint_path, paint_text);
+            }
+
+            if (exports.glb) {
+                if (stack) {
+                    const PaintSite base_site{from_recipe ? "/recipe" : "/brief", "/export",
+                                              tuned ? paint_path + ": " : std::string()};
+                    Painted done = paint_model(session, stage, plan.recipe_path, *stack, !tuned,
+                                               stem_path, glb_path, base_site);
+                    if (done.error) {
+                        return param_error(*done.error, done.at);
+                    }
+                    std::ranges::move(done.files, std::back_inserter(output));
+                    const std::vector<std::string> forms =
+                        scene3d::recipe_forms(made->doc, "variants");
+                    for (const std::string& form : forms) {
+                        std::string path = plan.recipe_path;
+                        path += "::";
+                        path += form;
+                        std::string stem = stem_path;
+                        stem += ".";
+                        stem += form;
+                        const std::string out_path = stem + std::string(kGlbSuffix);
+                        std::string at = "/recipe";
+                        if (!from_recipe) {
+                            const auto index = std::ranges::find(pointer.variants, form);
+                            at = "/variants/" +
+                                 std::to_string(std::distance(pointer.variants.begin(), index));
+                        }
+                        const auto variant_stack = scene3d::prop_paint(
+                            made->wish, path, variant_slot_documents(*made, form, read));
+                        if (!variant_stack) {
+                            auto glb = build_glb(stage, path, out_path);
+                            if (!glb) {
+                                return param_error(glb.error(), at);
+                            }
+                            output.emplace_back(out_path, std::move(glb.value().bytes));
+                            continue;
+                        }
+                        Painted variant_done =
+                            paint_model(session, stage, path, *variant_stack, true, stem, out_path,
+                                        PaintSite{at, at, "variant " + quoted(form) + ": "});
+                        if (variant_done.error) {
+                            return param_error(*variant_done.error, variant_done.at);
+                        }
+                        std::ranges::move(variant_done.files, std::back_inserter(output));
+                    }
+                    mesh = glb_path;
+                } else {
+                    auto glb = build_glb(stage, plan.recipe_path, glb_path);
+                    if (!glb) {
+                        return param_error(glb.error(), "/export");
+                    }
+                    output.emplace_back(glb_path, std::move(glb.value().bytes));
+                }
+            }
         }
     }
     if (exports.prefab) {
@@ -1734,8 +1950,15 @@ Reply prop_generate(Session& session, const json::Value& params) {
     }
     result["variants"] = variants_value(variants);
     result["files"] = std::move(written);
-    if (ai_images.value()) {
-        result["ai"] = ai_stats.to_json();
+    if (ai_images.value() || has_model_result) {
+        json::Value ai_reply = ai_images.value() ? ai_stats.to_json() : json::Object{};
+        if (has_model_result) {
+            ai_reply["model_asset"] = model_asset_id;
+            if (!model_reviews.is_null()) {
+                ai_reply["reviews"] = model_reviews;
+            }
+        }
+        result["ai"] = std::move(ai_reply);
         if (!ai_stats.warnings.empty()) {
             json::Array warnings;
             for (const std::string& warning : ai_stats.warnings) {

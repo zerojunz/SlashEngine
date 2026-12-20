@@ -11,6 +11,7 @@
 #include "slash/procedural/paint.hpp"
 #include "slash/render/image.hpp"
 #include "slash/scene3d/model.hpp"
+#include "slash/scene3d/recipe.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
 
@@ -1224,4 +1225,219 @@ TEST_CASE("prop.generate and prop.sheet rejects ai.look at /ai/look") {
     })"));
     CHECK_FALSE(sheet_reply.ok);
     CHECK(sheet_reply.message.find("/ai/look") != std::string::npos);
+}
+
+TEST_CASE("prop.generate with brief-only ai.model writes glb, recipe, prefab, and 2d views") {
+    HookHarness h("prop_ai_model_brief");
+    REQUIRE(slash::platform::create_directories(h.workspace.project.string() + "/storyboard").ok());
+    REQUIRE(
+        slash::platform::write_file(
+            (h.workspace.project / "storyboard/style.json").string(),
+            R"({"format": 1, "entries": {"budget/props": {"name": "Props", "links": ["props"], "triangles": 1300}}})")
+            .ok());
+
+    const command::Reply reply = h.session.call("prop.generate", parse_json(R"({
+        "name": "Relic",
+        "brief": "a stone obelisk",
+        "ai": {"model": {"generator": "test", "review": 0}}
+    })"));
+    REQUIRE_MESSAGE(reply.ok, reply.message);
+
+    const fs::path glb_file = h.workspace.project / "props/relic.glb";
+    const fs::path recipe_file = h.workspace.project / "props/relic.model.json";
+    const fs::path prefab_file = h.workspace.project / "props/relic.prefab.json";
+    const fs::path side_file = h.workspace.project / "props/relic.side.png";
+    const fs::path prefab_2d_file = h.workspace.project / "props/relic_2d.prefab.json";
+    REQUIRE(fs::exists(glb_file));
+    REQUIRE(fs::exists(recipe_file));
+    REQUIRE(fs::exists(prefab_file));
+    REQUIRE(fs::exists(side_file));
+    REQUIRE(fs::exists(prefab_2d_file));
+
+    const std::string glb_bytes = slash::platform::read_file(glb_file.string()).value();
+    auto loaded_glb = scene3d::load_model(glb_bytes, "props/relic.glb", {});
+    REQUIRE_MESSAGE(loaded_glb.ok(), (loaded_glb.ok() ? "" : loaded_glb.error().message));
+    const std::size_t glb_triangles = scene3d::summarize(loaded_glb.value()).triangles;
+    CHECK(glb_triangles > 0);
+    CHECK(glb_triangles <= 1300);
+    const scene3d::ModelSummary summary = scene3d::summarize(loaded_glb.value());
+    CHECK(summary.pivot.y == doctest::Approx(0.0F).epsilon(0.02));
+    CHECK(!summary.collision.empty());
+
+    const std::string recipe_text = slash::platform::read_file(recipe_file.string()).value();
+    const json::Value recipe_doc = parse_json(recipe_text);
+    CHECK(recipe_doc.find("format")->as_int() == 1);
+    REQUIRE(recipe_doc.find("parts") != nullptr);
+    REQUIRE(recipe_doc.find("parts")->as_array().size() == 1);
+    CHECK(recipe_doc.find("parts")->as_array()[0].find("name")->as_string() == "mesh");
+    CHECK(recipe_doc.find("parts")->as_array()[0].find("model")->as_string() == "props/relic.glb");
+    REQUIRE(recipe_doc.find("points") != nullptr);
+    CHECK(recipe_doc.find("points")->as_array().size() == 2);
+    REQUIRE(recipe_doc.find("checks") != nullptr);
+    REQUIRE(recipe_doc.find("checks")->find("size") != nullptr);
+
+    const auto reader = [&](std::string_view path) -> slash::Result<std::string> {
+        return slash::platform::read_file((h.workspace.project / path).string());
+    };
+    const auto part_loader = [&](std::string_view path) -> slash::Result<scene3d::Model> {
+        auto bytes = reader(path);
+        if (!bytes) {
+            return bytes.error();
+        }
+        return scene3d::load_model(bytes.value(), path, reader);
+    };
+    auto built = scene3d::build_model_recipe(recipe_doc, part_loader, reader);
+    REQUIRE_MESSAGE(built.ok(), (built.ok() ? "" : built.error().message));
+    CHECK(scene3d::summarize(built.value()).triangles == glb_triangles);
+
+    const std::string prefab_text = slash::platform::read_file(prefab_file.string()).value();
+    CHECK(prefab_text.find("props/relic.glb") != std::string::npos);
+
+    const render::Image side = read_png_file(side_file);
+    CHECK(side.width > 0);
+    CHECK(side.height > 0);
+    CHECK(reply.value.find("recipe")->as_string() == "props/relic.model.json");
+    const json::Value* ai = reply.value.find("ai");
+    REQUIRE(ai != nullptr);
+    const json::Value* model_asset = ai->find("model_asset");
+    REQUIRE(model_asset != nullptr);
+    CHECK(!model_asset->as_string().empty());
+}
+
+TEST_CASE("prop.generate crate with ai.model keeps crate recipe and uses cleaned glb") {
+    HookHarness h("prop_ai_model_crate");
+    REQUIRE(slash::platform::create_directories(h.workspace.project.string() + "/storyboard").ok());
+    REQUIRE(
+        slash::platform::write_file(
+            (h.workspace.project / "storyboard/style.json").string(),
+            R"({"format": 1, "entries": {"budget/props": {"name": "Props", "links": ["props/aicrate.glb"], "triangles": 500}}})")
+            .ok());
+
+    const command::Reply reply = h.session.call("prop.generate", parse_json(R"({
+        "name": "AiCrate",
+        "kind": "crate",
+        "brief": "a heavy crate",
+        "ai": {"model": {"generator": "test", "review": 0}}
+    })"));
+    REQUIRE_MESSAGE(reply.ok, reply.message);
+
+    const fs::path glb_file = h.workspace.project / "props/aicrate.glb";
+    const fs::path recipe_file = h.workspace.project / "props/aicrate.model.json";
+    const fs::path prefab_file = h.workspace.project / "props/aicrate.prefab.json";
+    const fs::path side_file = h.workspace.project / "props/aicrate.side.png";
+    REQUIRE(fs::exists(glb_file));
+    REQUIRE(fs::exists(recipe_file));
+    REQUIRE(fs::exists(prefab_file));
+    REQUIRE(fs::exists(side_file));
+
+    const json::Value recipe_doc =
+        parse_json(slash::platform::read_file(recipe_file.string()).value());
+    REQUIRE(recipe_doc.find("prop") != nullptr);
+    CHECK(recipe_doc.find("prop")->find("kind")->as_string() == "crate");
+    REQUIRE(recipe_doc.find("parts") != nullptr);
+    CHECK(recipe_doc.find("parts")->as_array().size() > 1);
+    CHECK(recipe_doc.find("parts")->as_array()[0].find("model") == nullptr);
+
+    const std::string glb_bytes = slash::platform::read_file(glb_file.string()).value();
+    auto loaded_glb = scene3d::load_model(glb_bytes, "props/aicrate.glb", {});
+    REQUIRE_MESSAGE(loaded_glb.ok(), (loaded_glb.ok() ? "" : loaded_glb.error().message));
+    const scene3d::ModelSummary summary = scene3d::summarize(loaded_glb.value());
+    CHECK(summary.triangles > 0);
+    CHECK(summary.triangles <= 500);
+    CHECK(summary.pivot.y == doctest::Approx(0.0F).epsilon(0.02));
+    CHECK(!summary.collision.empty());
+
+    const std::string prefab_text = slash::platform::read_file(prefab_file.string()).value();
+    CHECK(prefab_text.find("props/aicrate.glb") != std::string::npos);
+
+    const render::Image side = read_png_file(side_file);
+    CHECK(side.width > 0);
+    CHECK(side.height > 0);
+}
+
+TEST_CASE("ai.model rejects missing library, missing brief, dry run writes, and sheet commands") {
+    GeneratorsGuard guard;
+    command::clear_generators();
+    TempWorkspace ws("ai_model_no_library");
+    slash::world::ComponentRegistry components;
+    slash::world::register_builtin_components(components);
+    command::Registry registry;
+    command::register_builtin_commands(registry);
+    command::Session no_lib(components, registry,
+                            command::SessionOptions{
+                                .project_root = ws.project.string(),
+                                .write_files = true,
+                            });
+
+    const command::Reply missing_lib = no_lib.call("prop.generate", parse_json(R"({
+        "name": "Relic",
+        "brief": "a stone obelisk",
+        "ai": {"model": true}
+    })"));
+    CHECK_FALSE(missing_lib.ok);
+    CHECK(missing_lib.message.find("AI refinement needs the asset library's commands") !=
+          std::string::npos);
+    const json::Value* missing_lib_path = missing_lib.data.find("path");
+    REQUIRE(missing_lib_path != nullptr);
+    CHECK(missing_lib_path->as_string() == "/ai");
+    CHECK_FALSE(fs::exists(ws.project / "props/relic.model.json"));
+    CHECK_FALSE(fs::exists(ws.project / "props/relic.glb"));
+
+    HookHarness h("ai_model_rejects");
+    make_crate_recipe(h.session);
+
+    const command::Reply missing_brief = h.session.call("prop.generate", parse_json(R"({
+        "name": "Empty",
+        "ai": {"model": true}
+    })"));
+    CHECK_FALSE(missing_brief.ok);
+    const json::Value* missing_brief_path = missing_brief.data.find("path");
+    REQUIRE(missing_brief_path != nullptr);
+    CHECK(missing_brief_path->as_string() == "/ai/model");
+
+    const command::Reply prop_sheet_reply = h.session.call("prop.sheet", parse_json(R"({
+        "recipe": "props/crate.model.json",
+        "ai": {"model": true}
+    })"));
+    CHECK_FALSE(prop_sheet_reply.ok);
+    CHECK(prop_sheet_reply.message.find("/ai/model") != std::string::npos);
+
+    write_character_project(h.workspace);
+    const command::Reply char_sheet_reply = h.session.call("character.sheet", parse_json(R"({
+        "recipe": "characters/mira.character.json",
+        "ai": {"model": true}
+    })"));
+    CHECK_FALSE(char_sheet_reply.ok);
+    CHECK(char_sheet_reply.message.find("/ai/model") != std::string::npos);
+
+    const command::Reply dry = h.session.call("prop.generate", parse_json(R"({
+        "name": "DryRelic",
+        "brief": "a stone obelisk",
+        "dry_run": true,
+        "ai": {"model": {"generator": "test", "review": 0}}
+    })"));
+    REQUIRE_MESSAGE(dry.ok, dry.message);
+    CHECK_FALSE(fs::exists(h.workspace.project / "props/dryrelic.glb"));
+    CHECK_FALSE(fs::exists(h.workspace.project / "props/dryrelic.model.json"));
+    const library::Library lib(h.workspace.lib_dir.string());
+    auto all = lib.all();
+    REQUIRE(all.ok());
+    CHECK(all.value().empty());
+
+    REQUIRE(slash::platform::create_directories(h.workspace.project.string() + "/storyboard").ok());
+    REQUIRE(
+        slash::platform::write_file(
+            (h.workspace.project / "storyboard/style.json").string(),
+            R"({"format": 1, "entries": {"budget/tight": {"name": "Tight", "links": ["props/tight.glb"], "triangles": 200}}})")
+            .ok());
+    const command::Reply over_budget = h.session.call("prop.generate", parse_json(R"({
+        "name": "Tight",
+        "brief": "a stone obelisk",
+        "ai": {"model": {"generator": "test", "review": 0}}
+    })"));
+    CHECK_FALSE(over_budget.ok);
+    CHECK(over_budget.message.find("budget/tight") != std::string::npos);
+    const json::Value* budget_path = over_budget.data.find("path");
+    REQUIRE(budget_path != nullptr);
+    CHECK(budget_path->as_string() == "/ai/model/triangles");
 }

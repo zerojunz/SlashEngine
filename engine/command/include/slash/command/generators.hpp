@@ -62,6 +62,11 @@ struct ImageRefineConfig {
     int review = 2;
 };
 
+struct ModelGenerateConfig {
+    std::string generator{}; // NOLINT(readability-redundant-member-init)
+    int review = 1;
+};
+
 struct ImageRefineStats {
     int refined = 0;
     int retried = 0;
@@ -76,6 +81,7 @@ enum class AiSchema : std::uint8_t { ImagesOnly, PropGenerate, CharacterSheet };
 [[nodiscard]] json::Value ai_schema(AiSchema kind);
 
 [[nodiscard]] Result<std::optional<ImageRefineConfig>> parse_ai_images(const json::Value& params);
+[[nodiscard]] Result<std::optional<ModelGenerateConfig>> parse_ai_model(const json::Value& params);
 
 [[nodiscard]] Result<render::Image>
 refine_rendered_image(Session& session, const render::Image& render,

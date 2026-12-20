@@ -1602,11 +1602,11 @@ A painted `glb` takes a few seconds in a debug build (a 512 bake each).
 
 Returns `recipe`, `kind` (when it has one), `understood` and `ignored` (the brief's words), `size`
 (the model's bounds, `[x, y, z]`), `triangles`, `painted`, `variants` (each `{name, understood,
-ignored}`, in the order given), `files`, each `{path, bytes, hash}`, and when `ai.images` is
-enabled, `ai` (`{refined, retried, kept_render}`) plus `warnings` if any view fell back to its
-render.
+ignored}`, in the order given), `files`, each `{path, bytes, hash}`, and when `ai.images` or
+`ai.model` is enabled, `ai` (`{refined, retried, kept_render}` for `ai.images`, `model_asset` and
+optional `reviews` for `ai.model`) plus `warnings` if any view fell back to its render.
 
-`ai` supports three optional fields:
+`ai` supports four optional fields:
 
 - `ai.recipe`: `true` or `{role, attempts}` (`attempts` 1 to 4). With a `brief` and no `kind`,
   `parts` or `recipe`, calls [`prop.draft`](#propdraft) and feeds the drafted `parts`,
@@ -1614,6 +1614,19 @@ render.
 - `ai.paint`: `true` or `{role}`. Stages the generated recipe and materials, calls
   [`paint.draft`](#paintdraft) with `{brief, path: "<out>/<name>.paint.json", model: <recipe>}`,
   and treats the prop as painted (baking the painted `.glb` and painting 2D views from it).
+- `ai.model`: `true` or `{generator, review}` (`review` 0 to 5, default `1`). Generates the prop's
+  `<out>/<name>.glb` with an image-to-model generator, then cleans it up with `model.cleanup` to
+  the storyboard's triangle budget for `<out>/<name>.glb`, a ground pivot (`[0.5, 0, 0.5]`), and
+  `convex` collision. With `kind`, `parts`, `recipe` or `ai.recipe`, the concept image is the
+  recipe's three-quarter view (bounded to ~256 px, refined by `ai.images` when enabled) added to
+  the library with `add_image`; the original recipe is kept while `<out>/<name>.glb`, the 3D
+  prefab, and 2D views use the cleaned generated model. With a `brief` alone, `draw_image` draws
+  the concept from the brief and the `.model.json` written is a minimal wrapper (`format: 1`,
+  `parts: [{"name": "mesh", "model": "<out>/<name>.glb"}]`, `ground` and `top` points, and
+  `checks.size` at ±1% of the cleaned bounds). Without a geometry source or a `brief`, `ai.model`
+  fails at `/ai/model`; it requires `glb` in `export`. Without the asset library's commands
+  registered, `ai.model` fails at `/ai` with `"AI refinement needs the asset library's commands"`
+  before anything is staged; a `dry_run` skips all asset library calls.
 - `ai.images`: `true` or `{generator, prompt, min_overlap, review}` (`min_overlap` 0–1, default
   `0.8`; `review` 0–8 retries, default `2`). Refines rendered 2D prop views (before pixel-art
   quantization, PNG encoding, and `prefab_2d` collider tracing) through the asset library's image
