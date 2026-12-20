@@ -93,7 +93,7 @@ jobs:
       - name: Cache compiled objects
         uses: hendrikmuhs/ccache-action@v1.2
         with:
-          key: release-Linux
+          key: release-ubuntu-24.04
           max-size: ${{ env.CCACHE_MAX_SIZE }}
           save: false
 

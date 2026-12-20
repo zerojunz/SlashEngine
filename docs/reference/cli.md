@@ -536,7 +536,13 @@ the baseline.
 slash-cli bench [--tasks <dir>] [--task <name>]... [--work <dir>] [--baseline <file>]
                 [--tolerance <fraction>] [--update]
 slash-cli bench --live <providers.json> [--role <name>] [--max-turns <n>] [--task <name>]...
+slash-cli bench runtime [--scene <name>]... [--driver <name>] [--width <px>] [--height <px>]
+                        [--warmup <n>] [--frames <n>] [--scale <float>] [--out <file>]
+                        [--baseline <file>] [--tolerance <fraction>] [--list]
 ```
+
+`slash-cli bench runtime` runs five procedural medium/large engine scenes to measure load time,
+frame timings, draw counts, and memory (see [Runtime benchmark](benchmark.md#runtime-benchmark)).
 
 | Flag | Meaning |
 | --- | --- |

@@ -192,4 +192,6 @@ The JSON report (`format: 1`) records `driver`, `width`, `height`, `warmup_frame
 
 With `--baseline`, `runtime_regressions` checks `frame_ms/median`, `load_ms`, `draws`,
 `vram_bytes`, and `peak_rss_bytes` for every scene (and flags scenes missing from the baseline as
-`"new"`).
+`"new"`). Baselines should be captured with the same driver, scale, viewport size, and frame
+count; zero or missing baseline metrics are skipped. In `physics_1k`, physics bodies are created
+lazily on the first warmup step rather than during `load_ms`.
