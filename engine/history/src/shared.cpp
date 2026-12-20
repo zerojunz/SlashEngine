@@ -2362,6 +2362,19 @@ Result<FileRebuildResult> resolve_file_from_history(const std::string& project_r
         }
     }
 
+    const std::string state_dir = detail::join_path(root, ".slash/history-state");
+    std::optional<platform::FileLock> lock;
+    if (!dry_run) {
+        if (auto made = platform::create_directories(state_dir); !made) {
+            return made.error();
+        }
+        auto locked = platform::lock_file(detail::join_path(state_dir, "index.lock"));
+        if (!locked) {
+            return locked.error();
+        }
+        lock.emplace(std::move(locked).value());
+    }
+
     bool seen_in_history = false;
     std::optional<std::string> current_bytes;
     std::optional<std::string> current_hash;
@@ -2400,11 +2413,27 @@ Result<FileRebuildResult> resolve_file_from_history(const std::string& project_r
     }
 
     std::map<std::string, EntryMeta> entry_meta;
-    for (const CausalEntry& entry : ordered.value()) {
+    std::vector<std::size_t> touching_indices;
+    for (std::size_t idx = 0; idx < ordered.value().size(); ++idx) {
+        const CausalEntry& entry = ordered.value()[idx];
         entry_meta[entry.id] = EntryMeta{.client = entry.client, .machine = entry.machine_name};
+        const json::Value* files = entry.body.find("files");
+        if (files != nullptr && files->is_object() && files->find(path_str) != nullptr) {
+            touching_indices.push_back(idx);
+        }
     }
+    const auto overridden_later = [&](std::size_t idx, const std::string& writer_key,
+                                      std::int64_t n) {
+        for (const std::size_t later_idx : touching_indices) {
+            if (later_idx > idx && covers(ordered.value()[later_idx].view, writer_key, n)) {
+                return true;
+            }
+        }
+        return false;
+    };
 
-    for (const CausalEntry& entry : ordered.value()) {
+    for (std::size_t idx = 0; idx < ordered.value().size(); ++idx) {
+        const CausalEntry& entry = ordered.value()[idx];
         const std::string writer_key = entry.writer.key();
         const std::vector<std::string> resolves = parse_resolves(entry.body);
         const json::Value* files = entry.body.find("files");
@@ -2467,6 +2496,17 @@ Result<FileRebuildResult> resolve_file_from_history(const std::string& project_r
 
         if (prev_last == nullptr || covers_all(entry.view, *prev_last) ||
             res_decision.override_loser) {
+            if (after_hash.has_value() && !store.has(*after_hash) &&
+                overridden_later(idx, writer_key, entry.n)) {
+                current_bytes.reset();
+                current_hash = after_hash;
+                (void)remove_covered_conflicts(replay, path_str, entry.view, resolves);
+                if (!resolves.empty()) {
+                    replay.resolved[resolves.front()] = incoming_last;
+                }
+                replay.last_set[path_str] = incoming_last;
+                continue;
+            }
             auto after_bytes = fetch_required_object(store, after_hash, path_str);
             if (!after_bytes) {
                 return after_bytes.error();
@@ -2625,14 +2665,6 @@ Result<FileRebuildResult> resolve_file_from_history(const std::string& project_r
     }
 
     if (!dry_run) {
-        const std::string state_dir = detail::join_path(root, ".slash/history-state");
-        if (auto made = platform::create_directories(state_dir); !made) {
-            return made.error();
-        }
-        auto locked = platform::lock_file(detail::join_path(state_dir, "index.lock"));
-        if (!locked) {
-            return locked.error();
-        }
         FileIndex index(state_dir);
         if (platform::exists(detail::join_path(state_dir, "index.json"))) {
             auto loaded_index = FileIndex::load(state_dir);
@@ -2796,37 +2828,47 @@ Result<CompactResult> compact_store(const std::string& project_root, const Store
                     }
                 }
             }
-            if (const json::Value* dropped = line.find("dropped");
-                dropped != nullptr && dropped->is_object()) {
-                if (const json::Value* obj = dropped->find("object");
-                    obj != nullptr && obj->is_string()) {
-                    add_if_hash(keep, obj->as_string());
-                }
-            }
             collect_object_refs(line, keep);
         }
     }
 
     const std::vector<CausalEntry> ordered = causal_entries(logs.value());
-    std::map<std::string, std::optional<std::string>> latest_after;
+    struct FileHead {
+        std::string writer;
+        std::int64_t n = 0;
+        std::optional<std::string> before_hash;
+        std::optional<std::string> after_hash;
+    };
+    std::map<std::string, std::vector<FileHead>> file_heads;
     for (const CausalEntry& entry : ordered) {
         const json::Value* files = entry.body.find("files");
         if (files == nullptr || !files->is_object()) {
             continue;
         }
+        const std::string writer_key = entry.writer.key();
         for (const auto& [path, pair] : files->as_object()) {
             std::optional<std::string> before_hash;
             std::optional<std::string> after_hash;
             if (!parse_file_pair(pair, before_hash, after_hash)) {
                 continue;
             }
-            latest_after[path] = after_hash;
+            std::vector<FileHead>& heads = file_heads[path];
+            std::erase_if(heads, [&](const FileHead& head) {
+                return covers(entry.view, head.writer, head.n);
+            });
+            heads.push_back({writer_key, entry.n, std::move(before_hash), std::move(after_hash)});
         }
     }
-    for (const auto& [path, after_hash] : latest_after) {
+    for (const auto& [path, heads] : file_heads) {
         (void)path;
-        if (after_hash.has_value()) {
-            add_if_hash(keep, *after_hash);
+        const bool concurrent = heads.size() > 1;
+        for (const FileHead& head : heads) {
+            if (head.after_hash.has_value()) {
+                add_if_hash(keep, *head.after_hash);
+            }
+            if (concurrent && head.before_hash.has_value()) {
+                add_if_hash(keep, *head.before_hash);
+            }
         }
     }
 

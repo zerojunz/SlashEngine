@@ -163,6 +163,13 @@ if(EXISTS "${RESOLVE_DIR}/.slash/history/objects/${mid_bucket}/${mid_rest}")
     message(FATAL_ERROR "history compact did not delete intermediate object ${mid_hash}")
 endif()
 
+file(WRITE ${RESOLVE_DIR}/notes.txt "<<<<<<< HEAD\nstale\n=======\nother\n>>>>>>> branch\n")
+run_cli(0 history resolve notes.txt --project ${RESOLVE_DIR})
+file(READ ${RESOLVE_DIR}/notes.txt post_compact_notes)
+if(NOT post_compact_notes STREQUAL "latest-v3\n")
+    message(FATAL_ERROR "history resolve after compact left notes.txt as \"${post_compact_notes}\"")
+endif()
+
 set(CONFLICT_DIR ${WORKDIR}/conflict_project)
 file(MAKE_DIRECTORY ${CONFLICT_DIR}/history/logs/m1)
 file(MAKE_DIRECTORY ${CONFLICT_DIR}/history/logs/m2)
