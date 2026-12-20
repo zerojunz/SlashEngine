@@ -314,7 +314,38 @@ std::int64_t Recorder::now() const {
     return options_.clock ? options_.clock() : system_now();
 }
 
-Result<json::Value> Recorder::take_seen() {
+Result<json::Value> Recorder::take_seen(bool applied_only) {
+    const bool shared_mode = options_.settings.mode == Settings::Mode::Shared;
+    if (applied_only && shared_mode) {
+        refresh_shared_state_cache();
+        auto writers = store_.writers();
+        if (!writers) {
+            return writers.error();
+        }
+        json::Object seen;
+        const std::string self_key = options_.writer.key();
+        for (const Writer& writer : writers.value()) {
+            const std::string key = writer.key();
+            if (key == self_key) {
+                continue;
+            }
+            if (writer.machine != options_.writer.machine) {
+                const auto applied = shared_applied_cache_.find(key);
+                if (applied != shared_applied_cache_.end() && applied->second > 0) {
+                    seen[key] = applied->second;
+                }
+                continue;
+            }
+            auto last = store_.last_n(writer);
+            if (!last) {
+                return last.error();
+            }
+            if (const auto& last_n = last.value(); last_n.has_value()) {
+                seen[key] = *last_n;
+            }
+        }
+        return json::Value(std::move(seen));
+    }
     const std::int64_t time = now();
     if (seen_checked_ && time >= seen_checked_ms_ && time - seen_checked_ms_ < kSeenRefreshMs) {
         return seen_;
@@ -417,7 +448,8 @@ Result<void> Recorder::inline_world(json::Value& root) {
 }
 
 Result<std::string> Recorder::record_entry(const EntryInput& input,
-                                           std::map<std::string, std::string>* after_hashes) {
+                                           std::map<std::string, std::string>* after_hashes,
+                                           bool applied_seen_only) {
     const std::int64_t now_ms = now();
     const bool held = held_client_.has_value() && input.client == *held_client_;
     std::int64_t change_no = 0;
@@ -438,7 +470,7 @@ Result<std::string> Recorder::record_entry(const EntryInput& input,
     body["change"] = change_no;
     body["command"] = input.command;
     body["params"] = input.params;
-    auto seen = take_seen();
+    auto seen = take_seen(applied_seen_only);
     if (!seen) {
         return seen.error();
     }
@@ -748,7 +780,7 @@ Result<std::vector<std::string>> Recorder::scan_locked(FileIndex& index, std::si
             }
             *new_objects += fresh.size();
         }
-        auto recorded = record_entry(input, nullptr);
+        auto recorded = record_entry(input, nullptr, true);
         if (!recorded) {
             return recorded.error();
         }
@@ -834,6 +866,10 @@ void Recorder::invalidate_seen_cache() noexcept {
     shared_state_checked_ = false;
 }
 
+void Recorder::invalidate_shared_state_cache() noexcept {
+    shared_state_checked_ = false;
+}
+
 Result<ApplyReport> Recorder::apply_shared(bool blocking_lock) {
     last_shared_sync_ms_ = now();
     if (paused_ || options_.settings.mode != Settings::Mode::Shared) {
@@ -847,30 +883,37 @@ Result<ApplyReport> Recorder::apply_shared(bool blocking_lock) {
     apply_options.store_dir_rel = options_.settings.dir;
     auto applied =
         history::apply_shared(options_.project_root, store_, options_.settings, apply_options);
-    if (applied && applied.value().applied_entries > 0) {
-        invalidate_seen_cache();
+    if (applied && !applied.value().lock_busy) {
         shared_state_checked_ = false;
+        if (applied.value().applied_entries > 0) {
+            invalidate_seen_cache();
+        }
     }
     return applied;
 }
 
-Result<ApplyReport> Recorder::maybe_apply_shared(bool blocking_lock) {
+Result<ApplyReport> Recorder::maybe_apply_shared(bool blocking_lock, bool force) {
     if (paused_ || options_.settings.mode != Settings::Mode::Shared) {
         return ApplyReport{};
     }
     const std::int64_t time = now();
-    if (last_shared_sync_ms_.has_value() && time >= *last_shared_sync_ms_ &&
+    if (!force && last_shared_sync_ms_.has_value() && time >= *last_shared_sync_ms_ &&
         time - *last_shared_sync_ms_ < kScanIntervalMs) {
+        return ApplyReport{};
+    }
+    auto change_log = read_change_log(store_);
+    if (!change_log) {
+        return change_log.error();
+    }
+    refresh_shared_state_cache();
+    if (!has_remote_waiting(*change_log.value())) {
+        last_shared_sync_ms_ = time;
         return ApplyReport{};
     }
     return apply_shared(blocking_lock);
 }
 
-SharedStatus Recorder::shared_status(const ChangeLog& change_log) const {
-    SharedStatus out;
-    if (options_.settings.mode != Settings::Mode::Shared) {
-        return out;
-    }
+void Recorder::refresh_shared_state_cache() const {
     const std::string state_file = shared_state_path(options_.project_root);
     const std::optional<platform::FileStamp> stamp = platform::file_stamp(state_file);
     if (!shared_state_checked_ || !(stamp == shared_state_stamp_)) {
@@ -891,6 +934,34 @@ SharedStatus Recorder::shared_status(const ChangeLog& change_log) const {
         shared_state_stamp_ = stamp;
         shared_state_checked_ = true;
     }
+}
+
+bool Recorder::has_remote_waiting(const ChangeLog& change_log) const {
+    const std::string self_key = options_.writer.key();
+    return std::ranges::any_of(change_log.last_n, [&](const auto& item) {
+        const auto& [writer_key, max_n] = item;
+        if (writer_key == self_key) {
+            return false;
+        }
+        const std::size_t slash = writer_key.find('/');
+        const std::string_view machine = slash == std::string::npos
+                                             ? std::string_view(writer_key)
+                                             : std::string_view(writer_key).substr(0, slash);
+        if (machine == options_.writer.machine) {
+            return false;
+        }
+        const auto found = shared_applied_cache_.find(writer_key);
+        const std::int64_t applied_n = found == shared_applied_cache_.end() ? 0 : found->second;
+        return max_n > applied_n;
+    });
+}
+
+SharedStatus Recorder::shared_status(const ChangeLog& change_log) const {
+    SharedStatus out;
+    if (options_.settings.mode != Settings::Mode::Shared) {
+        return out;
+    }
+    refresh_shared_state_cache();
     out.open_conflicts = shared_open_conflicts_cache_;
 
     const std::string self_key = options_.writer.key();

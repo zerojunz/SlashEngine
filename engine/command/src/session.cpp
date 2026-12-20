@@ -396,6 +396,10 @@ Session::Session(const world::ComponentRegistry& component_registry,
     if (options_.history != nullptr) {
         if (options_.history->options().settings.mode == history::Settings::Mode::Shared &&
             !options_.history->paused()) {
+            if (auto scanned = options_.history->scan_outside(); !scanned) {
+                log::warn("the project history could not look for edits made outside the engine",
+                          {{"detail", scanned.error().message}});
+            }
             sync_shared_history(true);
         }
         unsaved_world_from_ = options_.history->last_number();
@@ -606,7 +610,7 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
 
     if (depth_ == 0) {
         loose_writes_.clear();
-        scan_outside_edits();
+        scan_outside_edits(name.starts_with("history."));
         poll_assets();
         world_.forget_prefabs();
         if (command->effect != Effect::Read) {
@@ -887,6 +891,7 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
                                 log::warn("the project history could not finish a resolution",
                                           {{"detail", done.error().message}});
                             }
+                            options_.history->invalidate_shared_state_cache();
                         }
                     }
                 }
@@ -935,7 +940,7 @@ void Session::record_loose_writes(std::string_view command, const json::Value& a
     }
 }
 
-void Session::scan_outside_edits() {
+void Session::scan_outside_edits(bool force_shared_sync) {
     if (options_.history == nullptr || watching_ || depth_ > 0) {
         return;
     }
@@ -943,16 +948,16 @@ void Session::scan_outside_edits() {
         log::warn("the project history could not look for edits made outside the engine",
                   {{"detail", scanned.error().message}});
     }
-    sync_shared_history(false);
+    sync_shared_history(false, force_shared_sync);
 }
 
-void Session::sync_shared_history(bool blocking_lock) {
-    if (options_.history == nullptr || watching_ || options_.history->paused() ||
+void Session::sync_shared_history(bool blocking_lock, bool force) {
+    if (depth_ > 0 || options_.history == nullptr || watching_ || options_.history->paused() ||
         options_.history->options().settings.mode != history::Settings::Mode::Shared) {
         return;
     }
     auto applied = blocking_lock ? options_.history->apply_shared(true)
-                                 : options_.history->maybe_apply_shared(false);
+                                 : options_.history->maybe_apply_shared(false, force);
     if (!applied) {
         log::warn("the project history could not apply shared entries",
                   {{"detail", applied.error().message}});
@@ -1008,14 +1013,13 @@ void Session::sync_shared_history(bool blocking_lock) {
             if (auto reloaded = load_scene_bytes(folded.after_bytes)) {
                 restore(*reloaded);
                 unsaved_ = false;
-                saved_in_call_ = reloaded->scene;
+            } else {
+                unsaved_ = true;
+                publish_open_scene();
             }
         } else {
             unsaved_ = true;
-            saved_in_call_.reset();
-            if (depth_ == 0) {
-                publish_open_scene();
-            }
+            publish_open_scene();
         }
         return;
     }
@@ -1033,11 +1037,22 @@ void Session::sync_shared_history(bool blocking_lock) {
             restore(*reloaded);
         }
     }
-    unsaved_ = true;
     if (folded.deleted) {
-        saved_in_call_.reset();
-    } else if (auto after_json = json::parse(folded.after_bytes)) {
-        saved_in_call_ = std::move(after_json).value();
+        unsaved_ = true;
+    } else {
+        const json::Value current_doc = world::save_scene(world_);
+        std::optional<json::Value> disk_doc;
+        if (auto after_json = json::parse(folded.after_bytes)) {
+            world::World disk_scratch(components());
+            disk_scratch.set_file_reader(
+                [this](std::string_view path) { return assets_.read(path, world::kPrefabType); });
+            if (world::load_scene(disk_scratch, after_json.value()).ok()) {
+                disk_doc = world::save_scene(disk_scratch);
+            } else {
+                disk_doc = std::move(after_json).value();
+            }
+        }
+        unsaved_ = !disk_doc.has_value() || current_doc != *disk_doc;
     }
     if (!merged.conflicts.empty()) {
         history::OpenSceneConflictInput input;
@@ -1059,6 +1074,8 @@ void Session::sync_shared_history(bool blocking_lock) {
             !recorded_conflicts) {
             log::warn("the project history could not record an open scene conflict",
                       {{"scene", scene_path_}, {"detail", recorded_conflicts.error().message}});
+        } else if (!recorded_conflicts.value().empty()) {
+            options_.history->invalidate_shared_state_cache();
         }
     }
 }

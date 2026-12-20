@@ -1856,6 +1856,61 @@ ConflictMatch find_conflict(const SharedState& state, std::string_view query) {
     return result;
 }
 
+Result<json::Value> apply_resolution_to_json(const json::Value& scene_doc,
+                                             const SharedConflict& conflict,
+                                             const ResolveChoice& choice, const Store& store) {
+    const std::string ptr = full_conflict_pointer(conflict);
+    json::Value doc = scene_doc;
+    if (choice.mode == ResolveChoice::Mode::Mine) {
+        const json::Value* current_val = detail::value_at(doc, ptr);
+        const bool exists_now = current_val != nullptr;
+        const bool matches_mine = (exists_now && *current_val == conflict.mine) ||
+                                  (!exists_now && conflict.mine.is_null());
+        if (matches_mine) {
+            return doc;
+        }
+        if (conflict.mine.is_null()) {
+            const std::optional<bool> had_key = entry_pointer_exists(
+                store, conflict.mine_writer, conflict.mine_entry, conflict.path, ptr);
+            if (had_key.has_value() && *had_key) {
+                if (!detail::set_at(doc, ptr, json::Value())) {
+                    return make_error(ErrorCode::InvalidArgument,
+                                      "cannot set value at \"" + ptr + "\"");
+                }
+            } else {
+                detail::remove_at(doc, ptr);
+            }
+            return doc;
+        }
+        if (!detail::set_at(doc, ptr, conflict.mine)) {
+            return make_error(ErrorCode::InvalidArgument, "cannot set value at \"" + ptr + "\"");
+        }
+        return doc;
+    }
+    const json::Value& chosen =
+        choice.mode == ResolveChoice::Mode::Theirs ? conflict.theirs : choice.value;
+    if (ptr.empty()) {
+        return chosen;
+    }
+    if (choice.mode == ResolveChoice::Mode::Theirs && chosen.is_null()) {
+        const std::optional<bool> had_key = entry_pointer_exists(
+            store, conflict.theirs_writer, conflict.theirs_entry, conflict.path, ptr);
+        if (had_key.has_value() && *had_key) {
+            if (!detail::set_at(doc, ptr, json::Value())) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "cannot set value at \"" + ptr + "\"");
+            }
+        } else {
+            detail::remove_at(doc, ptr);
+        }
+        return doc;
+    }
+    if (!detail::set_at(doc, ptr, chosen)) {
+        return make_error(ErrorCode::InvalidArgument, "cannot set value at \"" + ptr + "\"");
+    }
+    return doc;
+}
+
 Result<ResolvePlan> plan_resolution(const std::string& project_root, const Store& store,
                                     const SharedConflict& conflict, const ResolveChoice& choice) {
     const std::string problem = restore_path_problem(conflict.path);
@@ -1893,73 +1948,43 @@ Result<ResolvePlan> plan_resolution(const std::string& project_root, const Store
 
     if (conflict.kind == "field" || conflict.kind == "json") {
         const std::string ptr = full_conflict_pointer(conflict);
-        if (choice.mode == ResolveChoice::Mode::Mine) {
+        if (choice.mode == ResolveChoice::Mode::Mine && !plan.before_bytes.has_value()) {
+            plan.content_bytes = json::write(conflict.mine, json::Style::Pretty) + "\n";
+        } else if (choice.mode != ResolveChoice::Mode::Mine && ptr.empty()) {
+            const json::Value& chosen =
+                choice.mode == ResolveChoice::Mode::Theirs ? conflict.theirs : choice.value;
+            plan.content_bytes = json::write(chosen, json::Style::Pretty) + "\n";
+        } else {
+            json::Value doc = json::Object{};
             if (plan.before_bytes.has_value()) {
                 auto parsed = json::parse(*plan.before_bytes);
                 if (!parsed) {
                     return make_error(ErrorCode::InvalidArgument,
                                       "current file is not valid JSON: " + parsed.error().message);
                 }
-                const json::Value* current_val = detail::value_at(parsed.value(), ptr);
+                doc = std::move(parsed).value();
+            }
+            if (choice.mode == ResolveChoice::Mode::Mine && plan.before_bytes.has_value()) {
+                const json::Value* current_val = detail::value_at(doc, ptr);
                 const bool exists_now = current_val != nullptr;
                 const bool matches_mine = (exists_now && *current_val == conflict.mine) ||
                                           (!exists_now && conflict.mine.is_null());
                 if (matches_mine) {
                     plan.content_bytes = *plan.before_bytes;
-                } else if (conflict.mine.is_null()) {
-                    const std::optional<bool> had_key = entry_pointer_exists(
-                        store, conflict.mine_writer, conflict.mine_entry, conflict.path, ptr);
-                    if (had_key.has_value() && *had_key) {
-                        if (!detail::set_at(parsed.value(), ptr, json::Value())) {
-                            return make_error(ErrorCode::InvalidArgument,
-                                              "cannot set value at \"" + ptr + "\"");
-                        }
-                    } else {
-                        detail::remove_at(parsed.value(), ptr);
-                    }
-                    plan.content_bytes = json::write(parsed.value(), json::Style::Pretty) + "\n";
                 } else {
-                    if (!detail::set_at(parsed.value(), ptr, conflict.mine)) {
-                        return make_error(ErrorCode::InvalidArgument,
-                                          "cannot set value at \"" + ptr + "\"");
+                    auto resolved_doc = apply_resolution_to_json(doc, conflict, choice, store);
+                    if (!resolved_doc) {
+                        return resolved_doc.error();
                     }
-                    plan.content_bytes = json::write(parsed.value(), json::Style::Pretty) + "\n";
+                    plan.content_bytes =
+                        json::write(resolved_doc.value(), json::Style::Pretty) + "\n";
                 }
             } else {
-                plan.content_bytes = json::write(conflict.mine, json::Style::Pretty) + "\n";
-            }
-        } else {
-            const json::Value& chosen =
-                choice.mode == ResolveChoice::Mode::Theirs ? conflict.theirs : choice.value;
-            if (ptr.empty()) {
-                plan.content_bytes = json::write(chosen, json::Style::Pretty) + "\n";
-            } else {
-                json::Value doc = json::Object{};
-                if (plan.before_bytes.has_value()) {
-                    auto parsed = json::parse(*plan.before_bytes);
-                    if (!parsed) {
-                        return make_error(ErrorCode::InvalidArgument,
-                                          "current file is not valid JSON: " +
-                                              parsed.error().message);
-                    }
-                    doc = std::move(parsed).value();
+                auto resolved_doc = apply_resolution_to_json(doc, conflict, choice, store);
+                if (!resolved_doc) {
+                    return resolved_doc.error();
                 }
-                if (choice.mode == ResolveChoice::Mode::Theirs && chosen.is_null()) {
-                    const std::optional<bool> had_key = entry_pointer_exists(
-                        store, conflict.theirs_writer, conflict.theirs_entry, conflict.path, ptr);
-                    if (had_key.has_value() && *had_key) {
-                        if (!detail::set_at(doc, ptr, json::Value())) {
-                            return make_error(ErrorCode::InvalidArgument,
-                                              "cannot set value at \"" + ptr + "\"");
-                        }
-                    } else {
-                        detail::remove_at(doc, ptr);
-                    }
-                } else if (!detail::set_at(doc, ptr, chosen)) {
-                    return make_error(ErrorCode::InvalidArgument,
-                                      "cannot set value at \"" + ptr + "\"");
-                }
-                plan.content_bytes = json::write(doc, json::Style::Pretty) + "\n";
+                plan.content_bytes = json::write(resolved_doc.value(), json::Style::Pretty) + "\n";
             }
         }
     } else if (conflict.kind == "text") {

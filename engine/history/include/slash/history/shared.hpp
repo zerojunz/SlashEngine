@@ -166,6 +166,10 @@ struct ResolvePlan {
 };
 
 [[nodiscard]] ConflictMatch find_conflict(const SharedState& state, std::string_view query);
+[[nodiscard]] Result<json::Value> apply_resolution_to_json(const json::Value& scene_doc,
+                                                           const SharedConflict& conflict,
+                                                           const ResolveChoice& choice,
+                                                           const Store& store);
 [[nodiscard]] Result<ResolvePlan> plan_resolution(const std::string& project_root,
                                                   const Store& store,
                                                   const SharedConflict& conflict,

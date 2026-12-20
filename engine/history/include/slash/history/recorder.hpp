@@ -75,8 +75,10 @@ public:
     void release() noexcept;
     void keep_lock(platform::FileLock lock);
     void invalidate_seen_cache() noexcept;
+    void invalidate_shared_state_cache() noexcept;
     [[nodiscard]] Result<ApplyReport> apply_shared(bool blocking_lock = true);
-    [[nodiscard]] Result<ApplyReport> maybe_apply_shared(bool blocking_lock = false);
+    [[nodiscard]] Result<ApplyReport> maybe_apply_shared(bool blocking_lock = false,
+                                                         bool force = false);
     [[nodiscard]] SharedStatus shared_status(const ChangeLog& change_log) const;
     void pause() noexcept;
     void resume() noexcept;
@@ -111,8 +113,9 @@ private:
         : options_(std::move(options)), store_(std::move(store)) {}
 
     [[nodiscard]] std::int64_t now() const;
-    [[nodiscard]] Result<std::string>
-    record_entry(const EntryInput& input, std::map<std::string, std::string>* after_hashes);
+    [[nodiscard]] Result<std::string> record_entry(const EntryInput& input,
+                                                   std::map<std::string, std::string>* after_hashes,
+                                                   bool applied_seen_only = false);
     [[nodiscard]] std::string state_dir() const;
     [[nodiscard]] std::string open_scene_path() const;
     [[nodiscard]] std::string project_path(std::string_view path) const;
@@ -127,8 +130,10 @@ private:
                                                                std::size_t* new_objects);
     [[nodiscard]] Result<std::map<std::string, std::string, std::less<>>>
     hashes_from(const FileIndex& index, bool store, std::size_t* stored);
-    [[nodiscard]] Result<json::Value> take_seen();
+    [[nodiscard]] Result<json::Value> take_seen(bool applied_only = false);
     [[nodiscard]] Result<void> inline_world(json::Value& root);
+    void refresh_shared_state_cache() const;
+    [[nodiscard]] bool has_remote_waiting(const ChangeLog& change_log) const;
 
     RecorderOptions options_;
     Store store_;

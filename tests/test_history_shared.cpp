@@ -3,6 +3,7 @@
 #include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/sha256.hpp"
+#include "slash/history/log.hpp"
 #include "slash/history/recorder.hpp"
 #include "slash/history/settings.hpp"
 #include "slash/history/shared.hpp"
@@ -13,11 +14,13 @@
 
 #include <doctest/doctest.h>
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -2373,4 +2376,276 @@ TEST_CASE("history.log and history.show include writer and resolved machine name
     CHECK(saw_a);
     CHECK(saw_b);
     CHECK(saw_c);
+}
+
+TEST_CASE("history.resolve on unsaved open scene conflict preserves unrelated edits") {
+    const auto run_choice = [](const std::string& suffix, const json::Value& take_value,
+                               const json::Array& expected_crate) {
+        auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+        SharedSessionRun a("history_shared_c1_a_" + suffix, {"m1", "s1"}, "desk-a", now);
+        SharedSessionRun b("history_shared_c1_b_" + suffix, {"m2", "s2"}, "desk-b", now);
+
+        REQUIRE(a.call("scene.new").ok);
+        REQUIRE(a.call("entity.create",
+                       R"({"id":"crate","components":{"Transform2D":{"position":[0,0]}}})")
+                    .ok);
+        REQUIRE(a.call("entity.create",
+                       R"({"id":"lamp","components":{"Transform2D":{"position":[1,1]}}})")
+                    .ok);
+        REQUIRE(a.call("scene.save", R"({"path":"levels/yard.scene.json"})").ok);
+        write_project_file(b.root, "levels/yard.scene.json",
+                           read_project_file(a.root, "levels/yard.scene.json"));
+        REQUIRE(b.recorder->scan_outside().ok());
+        sync_stores(a.root, b.root);
+        REQUIRE(b.recorder->apply_shared().ok());
+
+        *now += 1100;
+        REQUIRE(a.call("component.set",
+                       R"({"id":"crate","components":{"Transform2D":{"position":[99,0]}}})")
+                    .ok);
+        REQUIRE(a.call("component.set",
+                       R"({"id":"lamp","components":{"Transform2D":{"position":[7,8]}}})")
+                    .ok);
+        CHECK(a.session->unsaved());
+
+        REQUIRE(b.call("scene.open", R"({"path":"levels/yard.scene.json"})").ok);
+        REQUIRE(b.call("component.set",
+                       R"({"id":"crate","components":{"Transform2D":{"position":[20,0]}}})")
+                    .ok);
+        REQUIRE(b.call("scene.save").ok);
+        sync_stores(b.root, a.root);
+
+        *now += 1100;
+        auto conflicts = a.call("history.conflicts");
+        REQUIRE_MESSAGE(conflicts.ok, conflicts.message);
+        REQUIRE(conflicts.value["conflicts"].as_array().size() == 1);
+        const std::string cid = json::string_at(conflicts.value["conflicts"].as_array()[0], "id");
+
+        auto resolved =
+            a.call("history.resolve", json::Object{{"conflict", cid}, {"take", take_value}});
+        REQUIRE_MESSAGE(resolved.ok, resolved.message);
+        CHECK(resolved.value["remaining_conflicts"].as_int() == 0);
+        CHECK(a.session->unsaved());
+
+        auto crate = a.call("entity.get", R"({"id":"crate"})");
+        REQUIRE_MESSAGE(crate.ok, crate.message);
+        CHECK(crate.value["components"]["Transform2D"]["position"] == expected_crate);
+
+        auto lamp = a.call("entity.get", R"({"id":"lamp"})");
+        REQUIRE_MESSAGE(lamp.ok, lamp.message);
+        CHECK(lamp.value["components"]["Transform2D"]["position"] == json::Array{7, 8});
+
+        json::Value disk_doc = parse_json(read_project_file(a.root, "levels/yard.scene.json"));
+        CHECK(disk_doc["entities"]["crate"]["components"]["Transform2D"]["position"] ==
+              expected_crate);
+
+        auto status = a.call("history.status");
+        REQUIRE_MESSAGE(status.ok, status.message);
+        CHECK(status.value["open_conflicts"].as_int() == 0);
+    };
+
+    run_choice("mine", json::Value("mine"), json::Array{99, 0});
+    run_choice("theirs", json::Value("theirs"), json::Array{20, 0});
+    run_choice("value", json::Value(json::Array{55, 0}), json::Array{55, 0});
+}
+
+TEST_CASE("session startup scans outside edits before applying shared entries") {
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    const TempDir a_root("history_shared_i1_a");
+    SharedSessionRun b("history_shared_i1_b", {"m2", "s2"}, "desk-b", now);
+
+    {
+        auto rec_a =
+            open_shared_recorder(a_root.path, [now] { return *now; }, {"m1", "s1"}, "desk-a");
+        write_project_file(a_root.path, "cfg.json", R"({"a":0,"b":0})");
+        write_project_file(b.root, "cfg.json", R"({"a":0,"b":0})");
+        REQUIRE(rec_a->scan_outside().ok());
+        sync_stores(a_root.path, b.root);
+        REQUIRE(b.recorder->apply_shared().ok());
+    }
+
+    *now += 1000;
+    write_project_file(a_root.path, "cfg.json", R"({"a":1,"b":0})");
+
+    write_project_file(b.root, "cfg.json", R"({"a":0,"b":2})");
+    REQUIRE(b.recorder->scan_outside().ok());
+    sync_stores(b.root, a_root.path);
+
+    *now += 1000;
+    auto rec_a2 = open_shared_recorder(a_root.path, [now] { return *now; }, {"m1", "s2"}, "desk-a");
+    slash::world::ComponentRegistry components;
+    slash::world::register_builtin_components(components);
+    command::Registry commands;
+    command::register_builtin_commands(commands);
+    command::SessionOptions options;
+    options.project_root = a_root.path;
+    options.history = rec_a2.get();
+    command::Session session(components, commands, std::move(options));
+
+    json::Value merged = parse_json(read_project_file(a_root.path, "cfg.json"));
+    CHECK(merged["a"].as_int() == 1);
+    CHECK(merged["b"].as_int() == 2);
+
+    auto lines = rec_a2->store().read_log({"m1", "s2"});
+    REQUIRE(lines.ok());
+    bool saw_outside = false;
+    for (const json::Value& line : lines.value()) {
+        if (json::string_at(line, "command") == "outside") {
+            const json::Value* files = line.find("files");
+            if (files != nullptr && files->is_object() && files->find("cfg.json") != nullptr) {
+                saw_outside = true;
+            }
+        }
+    }
+    CHECK(saw_outside);
+}
+
+TEST_CASE("shared history.status with nothing new lists no folders") {
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    SharedSessionRun a("history_shared_i2_a", {"m1", "s1"}, "desk-a", now);
+    SharedSessionRun b("history_shared_i2_b", {"m2", "s2"}, "desk-b", now);
+
+    a.recorder->store().set_cache_margin(0);
+    write_project_file(b.root, "note.txt", "hello\n");
+    REQUIRE(b.recorder->scan_outside().ok());
+    sync_stores(b.root, a.root);
+
+    *now += 1100;
+    auto warm = a.call("history.status");
+    REQUIRE_MESSAGE(warm.ok, warm.message);
+    CHECK(warm.value["teammates_waiting"].as_int() == 0);
+    CHECK(warm.value["open_conflicts"].as_int() == 0);
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const history::Store::Stats before = a.recorder->store().stats();
+    *now += 1100;
+    auto cold = a.call("history.status");
+    REQUIRE_MESSAGE(cold.ok, cold.message);
+    const history::Store::Stats after = a.recorder->store().stats();
+    CHECK(after.folders_listed == before.folders_listed);
+    CHECK(after.lines_parsed == before.lines_parsed);
+    CHECK(after.bytes_read == before.bytes_read);
+}
+
+TEST_CASE("failing or dry_run history.resolve keeps teammate open scene reload without echoing") {
+    auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+    SharedSessionRun a("history_shared_i3_a", {"m1", "s1"}, "desk-a", now);
+    SharedSessionRun b("history_shared_i3_b", {"m2", "s2"}, "desk-b", now);
+
+    REQUIRE(a.call("scene.new").ok);
+    REQUIRE(
+        a.call("entity.create", R"({"id":"crate","components":{"Transform2D":{"position":[0,0]}}})")
+            .ok);
+    REQUIRE(a.call("scene.save", R"({"path":"levels/yard.scene.json"})").ok);
+    write_project_file(b.root, "levels/yard.scene.json",
+                       read_project_file(a.root, "levels/yard.scene.json"));
+    REQUIRE(b.recorder->scan_outside().ok());
+    sync_stores(a.root, b.root);
+    REQUIRE(b.recorder->apply_shared().ok());
+
+    const auto a_lines_before = a.recorder->store().read_log({"m1", "s1"});
+    REQUIRE(a_lines_before.ok());
+    const std::size_t a_count_before = a_lines_before.value().size();
+
+    REQUIRE(b.call("scene.open", R"({"path":"levels/yard.scene.json"})").ok);
+    REQUIRE(b.call("component.set",
+                   R"({"id":"crate","components":{"Transform2D":{"position":[20,0]}}})")
+                .ok);
+    REQUIRE(b.call("scene.save").ok);
+    sync_stores(b.root, a.root);
+
+    auto fail_res = a.call("history.resolve", R"({"conflict":"deadbeefdeadbeef","take":"theirs"})");
+    CHECK_FALSE(fail_res.ok);
+
+    auto crate = a.call("entity.get", R"({"id":"crate"})");
+    REQUIRE_MESSAGE(crate.ok, crate.message);
+    CHECK(crate.value["components"]["Transform2D"]["position"] == json::Array{20, 0});
+    CHECK_FALSE(a.session->unsaved());
+
+    const auto a_lines_after = a.recorder->store().read_log({"m1", "s1"});
+    REQUIRE(a_lines_after.ok());
+    CHECK(a_lines_after.value().size() == a_count_before);
+
+    *now += 1100;
+    REQUIRE(b.call("component.set",
+                   R"({"id":"crate","components":{"Transform2D":{"position":[30,0]}}})")
+                .ok);
+    REQUIRE(b.call("scene.save").ok);
+    sync_stores(b.root, a.root);
+
+    auto dry_res = a.call("history.resolve",
+                          R"({"conflict":"deadbeefdeadbeef","take":"theirs","dry_run":true})");
+    CHECK_FALSE(dry_res.ok);
+    auto crate2 = a.call("entity.get", R"({"id":"crate"})");
+    REQUIRE_MESSAGE(crate2.ok, crate2.message);
+    CHECK(crate2.value["components"]["Transform2D"]["position"] == json::Array{30, 0});
+    CHECK_FALSE(a.session->unsaved());
+
+    const auto a_lines_after_dry = a.recorder->store().read_log({"m1", "s1"});
+    REQUIRE(a_lines_after_dry.ok());
+    CHECK(a_lines_after_dry.value().size() == a_count_before);
+}
+
+TEST_CASE("teammate deleting open scene keeps world and marks unsaved") {
+    for (const bool dirty : {false, true}) {
+        auto now = std::make_shared<std::int64_t>(1'700'000'000'000);
+        const std::string tag = dirty ? "dirty" : "clean";
+        SharedSessionRun a("history_shared_del_open_a_" + tag, {"m1", "s1"}, "desk-a", now);
+        SharedSessionRun b("history_shared_del_open_b_" + tag, {"m2", "s2"}, "desk-b", now);
+
+        REQUIRE(a.call("scene.new").ok);
+        REQUIRE(a.call("entity.create",
+                       R"({"id":"crate","components":{"Transform2D":{"position":[0,0]}}})")
+                    .ok);
+        REQUIRE(a.call("scene.save", R"({"path":"levels/yard.scene.json"})").ok);
+        write_project_file(b.root, "levels/yard.scene.json",
+                           read_project_file(a.root, "levels/yard.scene.json"));
+        REQUIRE(b.recorder->scan_outside().ok());
+        sync_stores(a.root, b.root);
+        REQUIRE(b.recorder->apply_shared().ok());
+
+        if (dirty) {
+            *now += 1000;
+            REQUIRE(a.call("component.set",
+                           R"({"id":"crate","components":{"Transform2D":{"position":[9,9]}}})")
+                        .ok);
+            CHECK(a.session->unsaved());
+        } else {
+            CHECK_FALSE(a.session->unsaved());
+        }
+
+        *now += 1100;
+        REQUIRE(platform::remove_file(b.root + "/levels/yard.scene.json").ok());
+        REQUIRE(b.recorder->scan_outside().ok());
+        sync_stores(b.root, a.root);
+
+        *now += 1100;
+        auto crate = a.call("entity.get", R"({"id":"crate"})");
+        REQUIRE_MESSAGE(crate.ok, crate.message);
+        CHECK(crate.value["components"]["Transform2D"]["position"] ==
+              (dirty ? json::Array{9, 9} : json::Array{0, 0}));
+        CHECK(a.session->unsaved());
+    }
+}
+
+TEST_CASE("incremental change log updates machine name when it arrives in a later entry") {
+    const TempDir root("history_shared_late_machine_name");
+    history::Store store = open_store(root.path + "/history");
+    const history::Writer writer{"deadbeef12345678", "s1"};
+
+    REQUIRE(store.append(writer, raw_entry("1111", 1, "2026-12-21T10:00:00.000Z", "agent")).ok());
+    auto first = history::read_change_log(store);
+    REQUIRE(first.ok());
+    REQUIRE(first.value()->changes.size() == 1);
+    CHECK(first.value()->changes[0].machine == "deadbeef");
+
+    REQUIRE(store
+                .append(writer,
+                        raw_entry("2222", 2, "2026-12-21T10:00:01.000Z", "agent", {}, "artist-pc"))
+                .ok());
+    auto second = history::read_change_log(store);
+    REQUIRE(second.ok());
+    REQUIRE(second.value()->changes.size() == 2);
+    CHECK(second.value()->changes[0].machine == "artist-pc");
+    CHECK(second.value()->changes[1].machine == "artist-pc");
 }

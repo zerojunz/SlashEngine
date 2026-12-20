@@ -64,7 +64,6 @@ history::Recorder* require_recorder(Session& session, Reply& failure) {
         failure = Reply::failure(scanned.error());
         return nullptr;
     }
-    session.sync_shared_history(false);
     return recorder;
 }
 
@@ -1990,10 +1989,51 @@ Reply history_resolve(Session& session, const json::Value& params) {
         plan.remove_file ? std::nullopt : std::optional<std::string>(plan.content_bytes);
     const bool disk_changes = plan.before_bytes != after_bytes;
     const std::string open_scene = session.scene_path();
-    const bool touches_open_scene =
-        !open_scene.empty() && conflict.path == open_scene && disk_changes;
+    const bool open_scene_conflict = !open_scene.empty() && conflict.path == open_scene;
+    const bool unsaved_open_scene = open_scene_conflict && session.unsaved();
+    const bool touches_clean_open_scene =
+        open_scene_conflict && !unsaved_open_scene && disk_changes;
+
     std::optional<Session::SavedWorld> reloaded_world;
-    if (touches_open_scene && !plan.remove_file) {
+    std::optional<json::Value> current_scene_doc;
+    std::optional<json::Value> disk_after_doc;
+    const bool patch_unsaved_world = unsaved_open_scene &&
+                                     (conflict.kind == "field" || conflict.kind == "json") &&
+                                     choice.mode != history::ResolveChoice::Mode::Mine;
+    if (unsaved_open_scene && (conflict.kind == "field" || conflict.kind == "json")) {
+        current_scene_doc = world::save_scene(session.world());
+        if (patch_unsaved_world) {
+            auto patched = history::apply_resolution_to_json(*current_scene_doc, conflict, choice,
+                                                             recorder->store());
+            if (!patched) {
+                if (patched.error().code == ErrorCode::InvalidArgument) {
+                    return param_error(code::kInvalidArgument, choice.error_path,
+                                       patched.error().message);
+                }
+                return Reply::failure(patched.error());
+            }
+            world::World scratch(session.components());
+            scratch.set_file_reader(project_reader(session));
+            auto loaded_scene = world::load_scene(scratch, patched.value());
+            if (!loaded_scene) {
+                return Reply::failure(code::kConflict, "the resolved scene would not load: " +
+                                                           loaded_scene.error().message);
+            }
+            reloaded_world =
+                Session::SavedWorld{world::save_scene(scratch), scratch.prefab_links()};
+        }
+        if (!plan.remove_file) {
+            if (auto parsed_disk = json::parse(plan.content_bytes)) {
+                world::World disk_scratch(session.components());
+                disk_scratch.set_file_reader(project_reader(session));
+                if (world::load_scene(disk_scratch, parsed_disk.value()).ok()) {
+                    disk_after_doc = world::save_scene(disk_scratch);
+                } else {
+                    disk_after_doc = std::move(parsed_disk).value();
+                }
+            }
+        }
+    } else if (touches_clean_open_scene && !plan.remove_file) {
         auto parsed = json::parse(plan.content_bytes);
         if (!parsed) {
             return Reply::failure(code::kConflict, "the resolved scene is not valid JSON: " +
@@ -2021,7 +2061,21 @@ Reply history_resolve(Session& session, const json::Value& params) {
         }
         session.add_undo_file(plan.path, plan.before_bytes, after_bytes);
     }
-    if (touches_open_scene) {
+    if (unsaved_open_scene) {
+        const json::Value* resulting_doc = nullptr;
+        if (reloaded_world.has_value()) {
+            if (!current_scene_doc.has_value() || reloaded_world->scene != *current_scene_doc) {
+                session.restore(*reloaded_world);
+            }
+            resulting_doc = &reloaded_world->scene;
+        } else if (current_scene_doc.has_value()) {
+            resulting_doc = &*current_scene_doc;
+        }
+        if (resulting_doc != nullptr && disk_after_doc.has_value() &&
+            *resulting_doc == *disk_after_doc) {
+            session.set_saved_world(*resulting_doc);
+        }
+    } else if (touches_clean_open_scene) {
         if (reloaded_world.has_value()) {
             session.restore(*reloaded_world);
             session.set_scene_path(open_scene);
