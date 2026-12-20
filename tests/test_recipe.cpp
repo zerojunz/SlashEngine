@@ -673,3 +673,70 @@ TEST_CASE("replace_uvs scales the atlas to fill about a paint texture") {
     INFO("uv area " << area);
     CHECK(area >= 0.6F);
 }
+
+TEST_CASE("model parts count toward kMaxShapes") {
+    const scene3d::ModelPartLoader empty_loader =
+        [](std::string_view /*path*/) -> slash::Result<scene3d::Model> { return scene3d::Model{}; };
+    const auto has_limit_error = [&](std::string_view text) {
+        const auto errors = scene3d::validate_model_recipe(parse(text), empty_loader);
+        return std::ranges::any_of(errors, [](const json::ValidationError& err) {
+            return err.message.find("4096") != std::string::npos;
+        });
+    };
+    const std::string exact_models = R"({"format": 1, "parts": [
+        {"name": "m1", "model": "stub.glb", "array": {"count": 1024}},
+        {"name": "m2", "model": "stub.glb", "array": {"count": 1024}},
+        {"name": "m3", "model": "stub.glb", "array": {"count": 1024}},
+        {"name": "m4", "model": "stub.glb", "array": {"count": 1024}}]})";
+    CHECK(scene3d::validate_model_recipe(parse(exact_models), empty_loader).empty());
+
+    const std::string over_models = R"({"format": 1, "parts": [
+        {"name": "m1", "model": "stub.glb", "array": {"count": 1024}},
+        {"name": "m2", "model": "stub.glb", "array": {"count": 1024}},
+        {"name": "m3", "model": "stub.glb", "array": {"count": 1024}},
+        {"name": "m4", "model": "stub.glb", "array": {"count": 1024}},
+        {"name": "m5", "model": "stub.glb"}]})";
+    CHECK(has_limit_error(over_models));
+
+    const std::string mixed_over = R"({"format": 1, "parts": [
+        {"name": "b1", "shape": "box", "array": {"count": 1024}},
+        {"name": "b2", "shape": "box", "array": {"count": 1024}},
+        {"name": "b3", "shape": "box", "array": {"count": 1024}},
+        {"name": "b4", "shape": "box", "array": {"count": 1024}},
+        {"name": "m5", "model": "stub.glb"}]})";
+    CHECK(has_limit_error(mixed_over));
+}
+
+TEST_CASE("variant model part self-reference hits the cycle check") {
+    const std::string bytes = R"({"format": 1,
+        "parts": [{"name": "body", "model": "self.model.json::v1"}],
+        "variants": {"v1": {}}})";
+    const scene3d::ModelReader read = [&](std::string_view path) -> slash::Result<std::string> {
+        if (path == "self.model.json") {
+            return bytes;
+        }
+        return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+    };
+    const auto res = scene3d::load_model(bytes, "self.model.json::v1", read);
+    REQUIRE_FALSE(res.ok());
+    INFO("error: " << res.error().message);
+    CHECK(res.error().message.find("takes in itself") != std::string::npos);
+}
+
+TEST_CASE("one variant may reference another variant of the same recipe") {
+    const std::string bytes = R"({"format": 1,
+        "parts": [
+          {"name": "box", "shape": "box"},
+          {"name": "ref", "model": "self.model.json::inner"}],
+        "variants": {
+          "inner": {"parts": {"ref": null}},
+          "outer": {"parts": {"box": null}}}})";
+    const scene3d::ModelReader read = [&](std::string_view path) -> slash::Result<std::string> {
+        if (path == "self.model.json") {
+            return bytes;
+        }
+        return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+    };
+    const auto res = scene3d::load_model(bytes, "self.model.json::outer", read);
+    CHECK_MESSAGE(res.ok(), (res.ok() ? "" : res.error().message));
+}

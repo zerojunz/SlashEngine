@@ -1089,7 +1089,7 @@ Result<Model> load_recipe(std::string_view bytes, std::string_view path, const M
     if (!form) {
         return form.error();
     }
-    loading_models.emplace_back(asset::file_of(path));
+    loading_models.emplace_back(path);
     Result<Model> model = build_model_recipe(form.value(), part_loader(read), read);
     loading_models.pop_back();
     return model;

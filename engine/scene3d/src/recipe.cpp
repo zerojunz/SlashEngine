@@ -957,6 +957,55 @@ public:
         return out;
     }
 
+    void read_model_part(const json::Value& part, const std::string& at, const std::string& path,
+                         NameSet& taken, std::vector<Root>& roots) {
+        bool fits = true;
+        for (const auto& [key, value] : part.as_object()) {
+            if (key != "name" && key != "model" && key != "position" && key != "rotation" &&
+                key != "scale" && key != "array") {
+                errors_.push_back({at + "/" + json::pointer_escape(key),
+                                   "a model part takes only name, position, rotation, scale and "
+                                   "array; its model has its own shapes and materials"});
+                fits = false;
+            }
+        }
+        if (!fits) {
+            return;
+        }
+        std::string name;
+        if (const json::Value* given = part.find("name"); given != nullptr) {
+            name = given->as_string();
+        } else {
+            name = path.substr(path.find_last_of('/') + 1);
+            name = name.substr(0, name.find('.'));
+        }
+        std::int64_t count = 1;
+        world::Affine3D step;
+        if (const json::Value* array = part.find("array"); array != nullptr) {
+            count = static_cast<std::int64_t>(array->find("count")->as_double());
+            step = transform_of(*array);
+        }
+        world::Affine3D place = transform_of(part);
+        for (std::int64_t i = 0; i < count; ++i) {
+            if (shapes_ >= kMaxShapes) {
+                if (!too_many_) {
+                    errors_.push_back({at, "makes more than " + std::to_string(kMaxShapes) +
+                                               " shapes in all, the most a recipe may"});
+                    too_many_ = true;
+                }
+                break;
+            }
+            ++shapes_;
+            Root root;
+            root.name = unique_name(taken, name);
+            root.place = place;
+            root.model = path;
+            root.at = at;
+            roots.push_back(std::move(root));
+            place = step * place;
+        }
+    }
+
     [[nodiscard]] const std::map<std::string, world::Surface3D, std::less<>>& materials() const {
         return materials_;
     }
@@ -1150,47 +1199,6 @@ struct Read {
     json::Value checks;
 };
 
-void read_model_part(const json::Value& part, const std::string& at, const std::string& path,
-                     NameSet& taken, std::vector<json::ValidationError>& errors,
-                     std::vector<Root>& roots) {
-    bool fits = true;
-    for (const auto& [key, value] : part.as_object()) {
-        if (key != "name" && key != "model" && key != "position" && key != "rotation" &&
-            key != "scale" && key != "array") {
-            errors.push_back({at + "/" + json::pointer_escape(key),
-                              "a model part takes only name, position, rotation, scale and "
-                              "array; its model has its own shapes and materials"});
-            fits = false;
-        }
-    }
-    if (!fits) {
-        return;
-    }
-    std::string name;
-    if (const json::Value* given = part.find("name"); given != nullptr) {
-        name = given->as_string();
-    } else {
-        name = path.substr(path.find_last_of('/') + 1);
-        name = name.substr(0, name.find('.'));
-    }
-    std::int64_t count = 1;
-    world::Affine3D step;
-    if (const json::Value* array = part.find("array"); array != nullptr) {
-        count = static_cast<std::int64_t>(array->find("count")->as_double());
-        step = transform_of(*array);
-    }
-    world::Affine3D place = transform_of(part);
-    for (std::int64_t i = 0; i < count; ++i) {
-        Root root;
-        root.name = unique_name(taken, name);
-        root.place = place;
-        root.model = path;
-        root.at = at;
-        roots.push_back(std::move(root));
-        place = step * place;
-    }
-}
-
 std::string material_file(const json::Value& material) {
     if (material.is_string()) {
         return material.as_string();
@@ -1327,7 +1335,7 @@ Read read_recipe(const json::Value& written, std::vector<json::ValidationError>&
             name = shape->as_string();
         }
         if (const json::Value* model = part.find("model"); model != nullptr) {
-            read_model_part(part, at, model->as_string(), taken, errors, out.roots);
+            reader.read_model_part(part, at, model->as_string(), taken, out.roots);
             continue;
         }
         for (CsgTree& tree : reader.read_part(part, at, std::nullopt)) {
