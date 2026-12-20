@@ -8439,6 +8439,7 @@ private:
             info.usage |= WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc;
         }
         info.size = {.width = desc.width, .height = desc.height, .depthOrArrayLayers = 1};
+        info.mipLevelCount = effective_mip_levels(desc);
         info.format = gpu_format(stored);
         WGPUTexture texture = wgpuDeviceCreateTexture(device_, &info);
         return {.texture = texture,
@@ -8461,28 +8462,50 @@ private:
             write_texels(texture, desc, texels);
             return {};
         }
-        auto pixels = decode_texels(desc.format, desc.width, desc.height, texels);
-        if (!pixels) {
-            return pixels.error();
+        TextureDesc decoded_desc = desc;
+        decoded_desc.format = stored;
+        const std::uint32_t levels = effective_mip_levels(desc);
+        std::vector<std::uint8_t> decoded;
+        decoded.reserve(static_cast<std::size_t>(texture_bytes(decoded_desc)));
+        std::size_t offset = 0;
+        for (std::uint32_t level = 0; level < levels; ++level) {
+            const auto [w, h] = mip_size(desc.width, desc.height, level);
+            const std::size_t level_bytes = texture_mip_bytes(desc.format, w, h);
+            auto pixels = decode_mip_texels(desc.format, w, h, texels.subspan(offset, level_bytes));
+            if (!pixels) {
+                return pixels.error();
+            }
+            decoded.insert(decoded.end(), pixels.value().begin(), pixels.value().end());
+            offset += level_bytes;
         }
-        TextureDesc decoded = desc;
-        decoded.format = stored;
-        write_texels(texture, decoded, pixels.value());
+        write_texels(texture, decoded_desc, decoded);
         return {};
     }
 
     void write_texels(WGPUTexture texture, const TextureDesc& desc,
                       std::span<const std::uint8_t> texels) {
-        WGPUTexelCopyTextureInfo destination = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-        destination.texture = texture;
-        WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
-        layout.bytesPerRow = is_compressed(desc.format)
-                                 ? desc.width / 4 * 16
-                                 : static_cast<std::uint32_t>(texture_bytes(desc) / desc.height);
-        layout.rowsPerImage = is_compressed(desc.format) ? desc.height / 4 : desc.height;
-        const WGPUExtent3D extent{
-            .width = desc.width, .height = desc.height, .depthOrArrayLayers = 1};
-        wgpuQueueWriteTexture(queue_, &destination, texels.data(), texels.size(), &layout, &extent);
+        const std::uint32_t levels = effective_mip_levels(desc);
+        const bool compressed = is_compressed(desc.format);
+        std::size_t offset = 0;
+        for (std::uint32_t level = 0; level < levels; ++level) {
+            const auto [w, h] = mip_size(desc.width, desc.height, level);
+            const std::size_t level_bytes = texture_mip_bytes(desc.format, w, h);
+            const std::uint32_t blocks_x = (w + 3U) / 4U;
+            const std::uint32_t blocks_y = (h + 3U) / 4U;
+            WGPUTexelCopyTextureInfo destination = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+            destination.texture = texture;
+            destination.mipLevel = level;
+            WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+            layout.bytesPerRow =
+                compressed ? blocks_x * 16U : static_cast<std::uint32_t>(level_bytes / h);
+            layout.rowsPerImage = compressed ? blocks_y : h;
+            const WGPUExtent3D extent{.width = compressed ? blocks_x * 4U : w,
+                                      .height = compressed ? blocks_y * 4U : h,
+                                      .depthOrArrayLayers = 1};
+            wgpuQueueWriteTexture(queue_, &destination, texels.data() + offset, level_bytes,
+                                  &layout, &extent);
+            offset += level_bytes;
+        }
     }
 
     WGPUBindGroup texture_group(const Batch& batch) {

@@ -9393,7 +9393,7 @@ private:
         info.width = desc.width;
         info.height = desc.height;
         info.layer_count_or_depth = 1;
-        info.num_levels = 1;
+        info.num_levels = effective_mip_levels(desc);
         SDL_GPUTexture* texture = SDL_CreateGPUTexture(device_, &info);
         if (texture == nullptr) {
             return sdl_error("creating a " + std::to_string(desc.width) + "x" +
@@ -9407,17 +9407,38 @@ private:
         if (stored.format == desc.format) {
             return upload(texture, stored, texels);
         }
-        auto pixels = decode_texels(desc.format, desc.width, desc.height, texels);
-        if (!pixels) {
-            return pixels.error();
+        const std::uint32_t levels = effective_mip_levels(desc);
+        std::vector<std::uint8_t> decoded;
+        decoded.reserve(static_cast<std::size_t>(texture_bytes(stored)));
+        std::size_t offset = 0;
+        for (std::uint32_t level = 0; level < levels; ++level) {
+            const auto [w, h] = mip_size(desc.width, desc.height, level);
+            const std::size_t level_bytes = texture_mip_bytes(desc.format, w, h);
+            auto pixels = decode_mip_texels(desc.format, w, h, texels.subspan(offset, level_bytes));
+            if (!pixels) {
+                return pixels.error();
+            }
+            decoded.insert(decoded.end(), pixels.value().begin(), pixels.value().end());
+            offset += level_bytes;
         }
-        return upload(texture, stored, pixels.value());
+        return upload(texture, stored, decoded);
     }
 
     Result<void> upload(SDL_GPUTexture* texture, const TextureDesc& desc,
                         std::span<const std::uint8_t> texels) {
+        constexpr std::size_t kOffsetAlign = 16;
+        const std::uint32_t levels = effective_mip_levels(desc);
+        std::vector<std::size_t> staging_offsets;
+        staging_offsets.reserve(levels);
+        std::size_t total_staging = 0;
+        for (std::uint32_t level = 0; level < levels; ++level) {
+            const auto [w, h] = mip_size(desc.width, desc.height, level);
+            const std::size_t aligned = (total_staging + kOffsetAlign - 1U) & ~(kOffsetAlign - 1U);
+            staging_offsets.push_back(aligned);
+            total_staging = aligned + texture_mip_bytes(desc.format, w, h);
+        }
         const TransferBuffer transfer(device_, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
-                                      static_cast<std::uint32_t>(texels.size()));
+                                      static_cast<std::uint32_t>(total_staging));
         if (transfer.get() == nullptr) {
             return sdl_error("making room to upload the texture failed");
         }
@@ -9425,17 +9446,36 @@ private:
         if (mapped == nullptr) {
             return sdl_error("uploading the texture failed");
         }
-        std::memcpy(mapped, texels.data(), texels.size());
+        std::size_t src_offset = 0;
+        for (std::uint32_t level = 0; level < levels; ++level) {
+            const auto [w, h] = mip_size(desc.width, desc.height, level);
+            const std::size_t level_bytes = texture_mip_bytes(desc.format, w, h);
+            std::memcpy(static_cast<std::uint8_t*>(mapped) + staging_offsets[level],
+                        texels.data() + src_offset, level_bytes);
+            src_offset += level_bytes;
+        }
         SDL_UnmapGPUTransferBuffer(device_, transfer.get());
         SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device_);
         if (commands == nullptr) {
             return sdl_error("uploading the texture failed");
         }
         SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
-        SDL_GPUTextureTransferInfo source{};
-        source.transfer_buffer = transfer.get();
-        const SDL_GPUTextureRegion region = whole(texture, desc);
-        SDL_UploadToGPUTexture(copy, &source, &region, true);
+        const bool compressed = is_compressed(desc.format);
+        for (std::uint32_t level = 0; level < levels; ++level) {
+            const auto [w, h] = mip_size(desc.width, desc.height, level);
+            SDL_GPUTextureTransferInfo source{};
+            source.transfer_buffer = transfer.get();
+            source.offset = static_cast<std::uint32_t>(staging_offsets[level]);
+            source.pixels_per_row = compressed ? ((w + 3U) / 4U) * 4U : w;
+            source.rows_per_layer = compressed ? ((h + 3U) / 4U) * 4U : h;
+            SDL_GPUTextureRegion region{};
+            region.texture = texture;
+            region.mip_level = level;
+            region.w = w;
+            region.h = h;
+            region.d = 1;
+            SDL_UploadToGPUTexture(copy, &source, &region, level == 0);
+        }
         SDL_EndGPUCopyPass(copy);
         if (!SDL_SubmitGPUCommandBuffer(commands)) {
             return sdl_error("uploading the texture failed");

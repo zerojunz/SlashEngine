@@ -146,6 +146,19 @@ void check_refusals(RenderDevice& device) {
     astc.format = slash::render::TextureFormat::Astc4x4;
     CHECK(error_of(device.create_texture(astc, std::vector<std::uint8_t>(16))) ==
           "only RGBA8 textures are render targets, not astc_4x4 ones");
+    TextureDesc too_many_mips{.width = 8, .height = 8, .mip_levels = 5};
+    CHECK(error_of(device.create_texture(too_many_mips)) ==
+          "a 8x8 texture has at most 4 mip levels, not 5");
+    TextureDesc mip_target = target_desc(4);
+    mip_target.mip_levels = 2;
+    CHECK(error_of(device.create_texture(mip_target)) ==
+          "only single-level textures are render targets, not 2 mip levels");
+    TextureDesc mipped{.width = 8, .height = 8, .mip_levels = 4};
+    CHECK(error_of(device.create_texture(mipped, std::vector<std::uint8_t>(256))) ==
+          "a 8x8 texture takes 340 bytes of RGBA, not 256");
+    TextureDesc mip_cube{.width = 32, .height = 32, .cubes = 1, .mip_levels = 2};
+    CHECK(error_of(device.create_texture(mip_cube)) ==
+          "a reflection atlas sets its own mip levels");
 
     auto plain = device.create_texture(
         {.width = 2, .height = 2, .filter = Filter::Nearest, .render_target = false});

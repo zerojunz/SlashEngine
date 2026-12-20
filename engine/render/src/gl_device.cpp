@@ -629,14 +629,16 @@ public:
         }
         TextureDesc stored = desc;
         std::vector<std::uint8_t> decoded;
-        if (!supports(desc.format)) {
+        if (!supports(desc.format) && !texels.empty()) {
             stored.format = TextureFormat::Rgba8;
-            auto pixels = decode_texels(desc.format, desc.width, desc.height, texels);
+            auto pixels = decode_chain(desc, stored.format, texels);
             if (!pixels) {
                 return pixels.error();
             }
             decoded = std::move(pixels.value());
             texels = decoded;
+        } else if (!supports(desc.format)) {
+            stored.format = TextureFormat::Rgba8;
         }
         make_current();
         auto gl_texture = create_gl_texture(stored, texels);
@@ -660,7 +662,7 @@ public:
         }
         std::vector<std::uint8_t> decoded;
         if (it->second.stored != desc.format) {
-            auto pixels = decode_texels(desc.format, desc.width, desc.height, texels);
+            auto pixels = decode_chain(desc, it->second.stored, texels);
             if (!pixels) {
                 return pixels.error();
             }
@@ -672,15 +674,24 @@ public:
         }
         make_current();
         gl_.bind_texture(gl::kTexture2D, it->second.gl);
-        const auto width = static_cast<GLsizei>(desc.width);
-        const auto height = static_cast<GLsizei>(desc.height);
-        if (is_compressed(it->second.stored)) {
-            gl_.compressed_tex_sub_image_2d(gl::kTexture2D, 0, 0, 0, width, height,
-                                            gl_format(it->second.stored),
-                                            static_cast<GLsizei>(texels.size()), texels.data());
-        } else {
-            gl_.tex_sub_image_2d(gl::kTexture2D, 0, 0, 0, width, height, gl::kRgba,
-                                 texel_type(it->second.stored), texels.data());
+        const std::uint32_t levels = effective_mip_levels(desc);
+        std::size_t offset = 0;
+        for (std::uint32_t level = 0; level < levels; ++level) {
+            const auto [w, h] = mip_size(desc.width, desc.height, level);
+            const std::size_t level_bytes = texture_mip_bytes(it->second.stored, w, h);
+            const auto width = static_cast<GLsizei>(w);
+            const auto height = static_cast<GLsizei>(h);
+            if (is_compressed(it->second.stored)) {
+                gl_.compressed_tex_sub_image_2d(gl::kTexture2D, static_cast<GLint>(level), 0, 0,
+                                                width, height, gl_format(it->second.stored),
+                                                static_cast<GLsizei>(level_bytes),
+                                                texels.data() + offset);
+            } else {
+                gl_.tex_sub_image_2d(gl::kTexture2D, static_cast<GLint>(level), 0, 0, width, height,
+                                     gl::kRgba, texel_type(it->second.stored),
+                                     texels.data() + offset);
+            }
+            offset += level_bytes;
         }
         return check_errors("updating a texture");
     }
@@ -1552,6 +1563,28 @@ private:
                 .sampler = samplers_.at(sampler_index(found.desc.filter, repeat))};
     }
 
+    static Result<std::vector<std::uint8_t>> decode_chain(const TextureDesc& desc,
+                                                          TextureFormat target,
+                                                          std::span<const std::uint8_t> texels) {
+        TextureDesc decoded_desc = desc;
+        decoded_desc.format = target;
+        const std::uint32_t levels = effective_mip_levels(desc);
+        std::vector<std::uint8_t> decoded;
+        decoded.reserve(static_cast<std::size_t>(texture_bytes(decoded_desc)));
+        std::size_t offset = 0;
+        for (std::uint32_t level = 0; level < levels; ++level) {
+            const auto [w, h] = mip_size(desc.width, desc.height, level);
+            const std::size_t level_bytes = texture_mip_bytes(desc.format, w, h);
+            auto pixels = decode_mip_texels(desc.format, w, h, texels.subspan(offset, level_bytes));
+            if (!pixels) {
+                return pixels.error();
+            }
+            decoded.insert(decoded.end(), pixels.value().begin(), pixels.value().end());
+            offset += level_bytes;
+        }
+        return decoded;
+    }
+
     Result<GLuint> create_gl_texture(const TextureDesc& desc,
                                      std::span<const std::uint8_t> texels) {
         const auto limit = static_cast<std::uint32_t>(std::max(max_texture_size_, 1));
@@ -1566,6 +1599,7 @@ private:
             zeros.resize(static_cast<std::size_t>(texture_bytes(desc)));
             texels = zeros;
         }
+        const std::uint32_t levels = effective_mip_levels(desc);
         GLuint texture = 0;
         gl_.gen_textures(1, &texture);
         gl_.bind_texture(gl::kTexture2D, texture);
@@ -1575,16 +1609,28 @@ private:
         gl_.tex_parameteri(gl::kTexture2D, gl::kTextureMagFilter, filter);
         gl_.tex_parameteri(gl::kTexture2D, gl::kTextureWrapS, static_cast<GLint>(gl::kClampToEdge));
         gl_.tex_parameteri(gl::kTexture2D, gl::kTextureWrapT, static_cast<GLint>(gl::kClampToEdge));
-        const auto width = static_cast<GLsizei>(desc.width);
-        const auto height = static_cast<GLsizei>(desc.height);
-        if (is_compressed(desc.format)) {
-            gl_.compressed_tex_image_2d(gl::kTexture2D, 0, gl_format(desc.format), width, height, 0,
-                                        static_cast<GLsizei>(texels.size()), texels.data());
-        } else {
-            const GLenum internal =
-                desc.format == TextureFormat::Rgba16F ? gl::kRgba16F : gl::kRgba8;
-            gl_.tex_image_2d(gl::kTexture2D, 0, static_cast<GLint>(internal), width, height, 0,
-                             gl::kRgba, texel_type(desc.format), texels.data());
+        if (levels > 1) {
+            gl_.tex_parameteri(gl::kTexture2D, gl::kTextureBaseLevel, 0);
+            gl_.tex_parameteri(gl::kTexture2D, gl::kTextureMaxLevel,
+                               static_cast<GLint>(levels - 1));
+        }
+        const GLenum internal = desc.format == TextureFormat::Rgba16F ? gl::kRgba16F : gl::kRgba8;
+        std::size_t offset = 0;
+        for (std::uint32_t level = 0; level < levels; ++level) {
+            const auto [w, h] = mip_size(desc.width, desc.height, level);
+            const std::size_t level_bytes = texture_mip_bytes(desc.format, w, h);
+            const auto width = static_cast<GLsizei>(w);
+            const auto height = static_cast<GLsizei>(h);
+            if (is_compressed(desc.format)) {
+                gl_.compressed_tex_image_2d(
+                    gl::kTexture2D, static_cast<GLint>(level), gl_format(desc.format), width,
+                    height, 0, static_cast<GLsizei>(level_bytes), texels.data() + offset);
+            } else {
+                gl_.tex_image_2d(gl::kTexture2D, static_cast<GLint>(level),
+                                 static_cast<GLint>(internal), width, height, 0, gl::kRgba,
+                                 texel_type(desc.format), texels.data() + offset);
+            }
+            offset += level_bytes;
         }
         if (auto checked = check_errors("creating a " + std::to_string(desc.width) + "x" +
                                         std::to_string(desc.height) + " texture");

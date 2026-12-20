@@ -61,10 +61,13 @@ using Float4 = std::array<float, 4>;
 
 struct Texture {
     TextureDesc desc;
-    Image image;
+    std::vector<Image> mips;
     std::vector<detail::CubeImage> cubes;
     detail::FloatImage floats;
     std::uint64_t written = 0;
+
+    [[nodiscard]] Image& image() { return mips.front(); }
+    [[nodiscard]] const Image& image() const { return mips.front(); }
 };
 
 struct Batch {
@@ -308,19 +311,17 @@ public:
             return checked.error();
         }
         Texture texture{.desc = desc,
-                        .image = {.width = desc.width, .height = desc.height, .pixels = {}},
+                        .mips = {Image{.width = desc.width, .height = desc.height, .pixels = {}}},
                         .cubes = {},
                         .floats = {}};
         if (desc.cubes > 0) {
             texture.cubes.assign(desc.cubes, empty_cube(desc.width));
-        } else if (texels.empty()) {
-            texture.image.pixels.assign(std::size_t{desc.width} * desc.height * 4, 0);
         } else {
-            auto pixels = decode_texels(desc.format, desc.width, desc.height, texels);
-            if (!pixels) {
-                return pixels.error();
+            auto decoded = decode_mips(desc, texels);
+            if (!decoded) {
+                return decoded.error();
             }
-            texture.image.pixels = std::move(pixels.value());
+            texture.mips = std::move(decoded.value());
         }
         keep_floats(texture, texels);
         const auto id = static_cast<TextureId>(next_texture_++);
@@ -337,17 +338,45 @@ public:
         if (auto checked = check_pixels(desc, texels, false); !checked) {
             return checked;
         }
-        auto pixels = decode_texels(desc.format, desc.width, desc.height, texels);
-        if (!pixels) {
-            return pixels.error();
+        auto decoded = decode_mips(desc, texels);
+        if (!decoded) {
+            return decoded.error();
         }
-        it->second.image.pixels = std::move(pixels.value());
+        it->second.mips = std::move(decoded.value());
         keep_floats(it->second, texels);
         it->second.written = ++writes_;
         if (radiance_key_ && radiance_key_->texture == texture) {
             radiance_key_.reset();
         }
         return {};
+    }
+
+    static Result<std::vector<Image>> decode_mips(const TextureDesc& desc,
+                                                  std::span<const std::uint8_t> texels) {
+        const std::uint32_t levels = effective_mip_levels(desc);
+        std::vector<Image> mips;
+        mips.reserve(levels);
+        if (texels.empty()) {
+            for (std::uint32_t level = 0; level < levels; ++level) {
+                const auto [w, h] = mip_size(desc.width, desc.height, level);
+                mips.push_back(Image{.width = w,
+                                     .height = h,
+                                     .pixels = std::vector<std::uint8_t>(std::size_t{w} * h * 4)});
+            }
+            return mips;
+        }
+        std::size_t offset = 0;
+        for (std::uint32_t level = 0; level < levels; ++level) {
+            const auto [w, h] = mip_size(desc.width, desc.height, level);
+            const std::size_t level_bytes = texture_mip_bytes(desc.format, w, h);
+            auto pixels = decode_mip_texels(desc.format, w, h, texels.subspan(offset, level_bytes));
+            if (!pixels) {
+                return pixels.error();
+            }
+            mips.push_back(Image{.width = w, .height = h, .pixels = std::move(pixels.value())});
+            offset += level_bytes;
+        }
+        return mips;
     }
 
     static void keep_floats(Texture& texture, std::span<const std::uint8_t> texels) {
@@ -358,7 +387,7 @@ public:
         floats.width = texture.desc.width;
         floats.height = texture.desc.height;
         floats.rgba.assign(std::size_t{floats.width} * floats.height * 4, 0.0F);
-        if (texels.size() != floats.rgba.size() * 2) {
+        if (texels.size() < floats.rgba.size() * 2) {
             return;
         }
         for (std::size_t i = 0; i < floats.rgba.size(); ++i) {
@@ -754,7 +783,7 @@ public:
         ++stats_.frames;
         Texture& drawn = *find(frame_.target);
         drawn.written = ++writes_;
-        Image& target = drawn.image;
+        Image& target = drawn.image();
         const std::array<std::uint8_t, 4> clear = detail::to_rgba8(frame_.clear);
         for (std::size_t i = 0; i < target.pixels.size(); i += 4) {
             std::copy(clear.begin(), clear.end(),
@@ -887,9 +916,9 @@ public:
             return make_error(ErrorCode::InvalidArgument,
                               "generate_frame writes into another render target than target");
         }
-        const Image& shown = textures_.at(target).image;
+        const Image& shown = textures_.at(target).image();
         Texture& made = textures_.at(into);
-        if (made.image.width != shown.width || made.image.height != shown.height) {
+        if (made.image().width != shown.width || made.image().height != shown.height) {
             return make_error(ErrorCode::InvalidArgument,
                               "generate_frame writes into a render target of target's size");
         }
@@ -899,7 +928,7 @@ public:
         }
         const bool reset = state.frames == 0 || state.generated_from + 1 != state.frames;
         detail::run_frame_generation(shown.pixels, shown.width, shown.height, state.prepared, reset,
-                                     state.history, made.image.pixels);
+                                     state.history, made.image().pixels);
         state.generated_from = state.frames;
         made.written = ++writes_;
         return {};
@@ -919,7 +948,7 @@ public:
         if (!textures_.at(target).desc.render_target) {
             return detail::not_a_render_target(target);
         }
-        const Image& shown = textures_.at(target).image;
+        const Image& shown = textures_.at(target).image();
         if (into.empty()) {
             return make_error(ErrorCode::InvalidArgument,
                               "generate_frames writes into at least one render target");
@@ -936,7 +965,8 @@ public:
                 return make_error(ErrorCode::InvalidArgument,
                                   "generate_frames writes into other render targets than target");
             }
-            if (it->second.image.width != shown.width || it->second.image.height != shown.height) {
+            if (it->second.image().width != shown.width ||
+                it->second.image().height != shown.height) {
                 return make_error(ErrorCode::InvalidArgument,
                                   "generate_frames writes into render targets of target's size");
             }
@@ -1002,8 +1032,8 @@ public:
         }
         for (std::size_t i = 0; i < into.size(); ++i) {
             Texture& made = textures_.at(into[i]);
-            for (std::size_t p = 0; p < made.image.pixels.size(); ++p) {
-                made.image.pixels[p] = to_byte(outputs[i][p]);
+            for (std::size_t p = 0; p < made.image().pixels.size(); ++p) {
+                made.image().pixels[p] = to_byte(outputs[i][p]);
             }
             made.written = ++writes_;
         }
@@ -1022,7 +1052,7 @@ public:
         if (!it->second.desc.render_target) {
             return detail::not_a_render_target(texture);
         }
-        return it->second.image;
+        return it->second.image();
     }
 
     VsyncMode set_vsync(VsyncMode mode) override {
@@ -1035,7 +1065,9 @@ public:
         Stats stats = stats_;
         stats.textures = static_cast<std::uint32_t>(textures_.size());
         for (const auto& [id, texture] : textures_) {
-            stats.texture_bytes += texture.image.pixels.size();
+            for (const Image& mip : texture.mips) {
+                stats.texture_bytes += mip.pixels.size();
+            }
         }
         return stats;
     }
@@ -1146,7 +1178,7 @@ private:
         if (found == nullptr) {
             return {};
         }
-        return {.image = &found->image, .filter = found->desc.filter, .repeat = repeat};
+        return {.image = &found->image(), .filter = found->desc.filter, .repeat = repeat};
     }
 
     static ShadedVertex shaded(const Vertex2D& vertex) {
@@ -1657,7 +1689,7 @@ private:
         const Image none;
         const Image* lut = &none;
         if (post.adjustments && post.color_correction != TextureId::None) {
-            lut = &find(post.color_correction)->image;
+            lut = &find(post.color_correction)->image();
         }
         std::array<Image, detail::kGlowLevels> levels;
         if (post.glow) {
@@ -1731,7 +1763,7 @@ private:
         const Image none;
         const Image* lut = &none;
         if (post.adjustments && post.color_correction != TextureId::None) {
-            lut = &find(post.color_correction)->image;
+            lut = &find(post.color_correction)->image();
         }
         std::vector<detail::HdrImage> levels;
         if (post.glow) {
@@ -1804,8 +1836,8 @@ private:
                 const detail::SkyRay ray = detail::sky_ray(uniforms, px, py);
                 const Float4 texel = texture == nullptr
                                          ? Float4{1.0F, 1.0F, 1.0F, 1.0F}
-                                         : sample_image(texture->image, texture->desc.filter, true,
-                                                        ray.coords[0], ray.coords[1]);
+                                         : sample_image(texture->image(), texture->desc.filter,
+                                                        true, ray.coords[0], ray.coords[1]);
                 target.store((std::size_t{y} * target.width()) + x,
                              detail::shade_sky(uniforms, ray, texel, px, py));
             }
@@ -1860,8 +1892,8 @@ private:
             const Texture* texture = key.texture != TextureId::None ? find(key.texture) : nullptr;
             radiance_ = detail::make_radiance(scene, [&](const std::array<float, 2>& coords) {
                 return texture == nullptr ? Float4{1.0F, 1.0F, 1.0F, 1.0F}
-                                          : sample_image(texture->image, texture->desc.filter, true,
-                                                         coords[0], coords[1]);
+                                          : sample_image(texture->image(), texture->desc.filter,
+                                                         true, coords[0], coords[1]);
             });
             radiance_key_ = key;
         }
@@ -2412,7 +2444,7 @@ private:
             blur_motion_ = velocity;
         }
         if (generation != nullptr) {
-            const Image& shown = find(frame_.target)->image;
+            const Image& shown = find(frame_.target)->image();
             generation->prepared = detail::prepare_frame_generation(
                 {.width = target.width(),
                  .height = target.height(),

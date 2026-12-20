@@ -50,6 +50,10 @@ Result<void> check_texture_desc(const TextureDesc& desc) {
             return make_error(ErrorCode::InvalidArgument,
                               "a reflection atlas is neither a render target nor compressed");
         }
+        if (desc.mip_levels > 1) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "a reflection atlas sets its own mip levels");
+        }
         return {};
     }
     if (desc.width == 0 || desc.height == 0 || desc.width > kMaxTextureSize ||
@@ -58,6 +62,19 @@ Result<void> check_texture_desc(const TextureDesc& desc) {
                           "a texture is 1 to " + std::to_string(kMaxTextureSize) +
                               " pixels wide and high, not " + std::to_string(desc.width) + "x" +
                               std::to_string(desc.height));
+    }
+    const std::uint32_t levels = effective_mip_levels(desc);
+    const std::uint32_t max_levels = full_mip_count(desc.width, desc.height);
+    if (levels > max_levels) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a " + std::to_string(desc.width) + "x" + std::to_string(desc.height) +
+                              " texture has at most " + std::to_string(max_levels) +
+                              " mip levels, not " + std::to_string(levels));
+    }
+    if (desc.render_target && levels > 1) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "only single-level textures are render targets, not " +
+                              std::to_string(levels) + " mip levels");
     }
     if (is_compressed(desc.format)) {
         const std::string name(texture_format_name(desc.format));

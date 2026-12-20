@@ -14,6 +14,7 @@
 #include "slash/render/texture_graph.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -96,7 +97,47 @@ struct TextureDesc {
     TextureFormat format = TextureFormat::Rgba8;
     std::uint32_t cubes = 0;
     bool scaled_into = false;
+    std::uint32_t mip_levels = 1;
 };
+
+[[nodiscard]] constexpr std::uint32_t full_mip_count(std::uint32_t width,
+                                                     std::uint32_t height) noexcept {
+    std::uint32_t longest = width > height ? width : height;
+    std::uint32_t levels = 1;
+    while (longest > 1) {
+        longest >>= 1U;
+        ++levels;
+    }
+    return levels;
+}
+
+[[nodiscard]] constexpr std::pair<std::uint32_t, std::uint32_t>
+mip_size(std::uint32_t width, std::uint32_t height, std::uint32_t level) noexcept {
+    if (level >= 32U) {
+        return {1U, 1U};
+    }
+    const std::uint32_t w = width >> level;
+    const std::uint32_t h = height >> level;
+    return {w > 0 ? w : 1U, h > 0 ? h : 1U};
+}
+
+[[nodiscard]] constexpr std::uint32_t effective_mip_levels(const TextureDesc& desc) noexcept {
+    return desc.mip_levels == 0 ? full_mip_count(desc.width, desc.height) : desc.mip_levels;
+}
+
+[[nodiscard]] constexpr std::size_t texture_mip_bytes(TextureFormat format, std::uint32_t width,
+                                                      std::uint32_t height) noexcept {
+    if (is_compressed(format)) {
+        const std::size_t blocks_x = (std::size_t{width} + 3U) / 4U;
+        const std::size_t blocks_y = (std::size_t{height} + 3U) / 4U;
+        return blocks_x * blocks_y * 16U;
+    }
+    const std::size_t texels = std::size_t{width} * height;
+    if (format == TextureFormat::Rgba16F) {
+        return texels * 8U;
+    }
+    return texels * 4U;
+}
 
 [[nodiscard]] constexpr std::uint64_t texture_bytes(const TextureDesc& desc) noexcept {
     if (desc.cubes > 0) {
@@ -106,11 +147,15 @@ struct TextureDesc {
         }
         return texels * 6 * 8 * desc.cubes;
     }
-    const std::uint64_t texels = std::uint64_t{desc.width} * desc.height;
-    if (desc.format == TextureFormat::Rgba16F) {
-        return texels * 8;
+    const std::uint32_t effective = effective_mip_levels(desc);
+    const std::uint32_t max_levels = full_mip_count(desc.width, desc.height);
+    const std::uint32_t levels = effective < max_levels ? effective : max_levels;
+    std::uint64_t total = 0;
+    for (std::uint32_t level = 0; level < levels; ++level) {
+        const auto [w, h] = mip_size(desc.width, desc.height, level);
+        total += std::uint64_t{texture_mip_bytes(desc.format, w, h)};
     }
-    return is_compressed(desc.format) ? texels : texels * 4;
+    return total;
 }
 
 [[nodiscard]] std::uint16_t float_to_half(float value) noexcept;

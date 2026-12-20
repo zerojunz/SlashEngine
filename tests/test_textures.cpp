@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -354,4 +355,170 @@ TEST_CASE("every device draws BC7 and ASTC textures as their decoded texels") {
     auto null = render::create_null_device();
     CHECK(null->supports(TextureFormat::Bc7));
     CHECK(null->supports(TextureFormat::Astc4x4));
+}
+
+TEST_CASE("mip helpers size power-of-two, NPOT and compressed mip chains") {
+    CHECK(render::full_mip_count(0, 0) == 1);
+    CHECK(render::full_mip_count(1, 1) == 1);
+    CHECK(render::full_mip_count(8, 8) == 4);
+    CHECK(render::full_mip_count(12, 6) == 4);
+
+    CHECK(render::mip_size(8, 8, 0) == std::pair{8U, 8U});
+    CHECK(render::mip_size(8, 8, 1) == std::pair{4U, 4U});
+    CHECK(render::mip_size(8, 8, 2) == std::pair{2U, 2U});
+    CHECK(render::mip_size(8, 8, 3) == std::pair{1U, 1U});
+    CHECK(render::mip_size(8, 8, 32) == std::pair{1U, 1U});
+    CHECK(render::mip_size(12, 6, 0) == std::pair{12U, 6U});
+    CHECK(render::mip_size(12, 6, 1) == std::pair{6U, 3U});
+    CHECK(render::mip_size(12, 6, 2) == std::pair{3U, 1U});
+    CHECK(render::mip_size(12, 6, 3) == std::pair{1U, 1U});
+
+    const render::TextureDesc rgba_one{.width = 8, .height = 8, .mip_levels = 1};
+    const render::TextureDesc rgba_auto{.width = 8, .height = 8, .mip_levels = 0};
+    const render::TextureDesc rgba_full{.width = 8, .height = 8, .mip_levels = 4};
+    CHECK(render::effective_mip_levels(rgba_one) == 1);
+    CHECK(render::effective_mip_levels(rgba_auto) == 4);
+    CHECK(render::effective_mip_levels(rgba_full) == 4);
+    CHECK(render::texture_bytes(rgba_one) == 256);
+    CHECK(render::texture_bytes(rgba_auto) == 340);
+    CHECK(render::texture_bytes(rgba_full) == 340);
+
+    const render::TextureDesc npot_rgba{.width = 12, .height = 6, .mip_levels = 0};
+    CHECK(render::texture_bytes(npot_rgba) == (12U * 6U + 6U * 3U + 3U * 1U + 1U * 1U) * 4U);
+
+    CHECK(render::texture_mip_bytes(TextureFormat::Rgba8, 8, 8) == 256);
+    CHECK(render::texture_mip_bytes(TextureFormat::Rgba8, 1, 1) == 4);
+    CHECK(render::texture_mip_bytes(TextureFormat::Rgba16F, 8, 8) == 512);
+    CHECK(render::texture_mip_bytes(TextureFormat::Rgba16F, 1, 1) == 8);
+
+    for (const TextureFormat format : {TextureFormat::Bc7, TextureFormat::Astc4x4}) {
+        CAPTURE(render::texture_format_name(format));
+        CHECK(render::texture_mip_bytes(format, 8, 8) == 64);
+        CHECK(render::texture_mip_bytes(format, 4, 4) == 16);
+        CHECK(render::texture_mip_bytes(format, 2, 2) == 16);
+        CHECK(render::texture_mip_bytes(format, 1, 1) == 16);
+        CHECK(render::texture_mip_bytes(format, 6, 3) == 32);
+        CHECK(render::texture_mip_bytes(format, 3, 1) == 16);
+        CHECK(render::texture_bytes({.width = 8, .height = 8, .format = format, .mip_levels = 1}) ==
+              64);
+        CHECK(render::texture_bytes({.width = 8, .height = 8, .format = format, .mip_levels = 0}) ==
+              112);
+        CHECK(render::texture_bytes({.width = 8, .height = 8, .format = format, .mip_levels = 4}) ==
+              112);
+    }
+}
+
+TEST_CASE("decode_mip_texels decodes sub-4x4 BC7 and ASTC mip levels") {
+    constexpr Rgba kTeal{32, 200, 180, 255};
+    for (const TextureFormat format : {TextureFormat::Bc7, TextureFormat::Astc4x4}) {
+        CAPTURE(render::texture_format_name(format));
+        const std::array<std::uint8_t, 16> block =
+            format == TextureFormat::Bc7 ? bc7_block(kTeal) : astc_block(kTeal);
+        for (const auto& [w, h] : {std::pair{2U, 2U}, std::pair{1U, 1U}}) {
+            CAPTURE(w);
+            CAPTURE(h);
+            auto decoded = render::decode_mip_texels(format, w, h, block);
+            REQUIRE_MESSAGE(decoded.ok(), error_of(decoded));
+            REQUIRE(decoded.value().size() == std::size_t{w} * h * 4);
+            for (std::size_t i = 0; i < std::size_t{w} * h; ++i) {
+                for (std::size_t c = 0; c < 4; ++c) {
+                    CHECK(std::abs(int{decoded.value()[(i * 4) + c]} - int{kTeal[c]}) <= 1);
+                }
+            }
+        }
+        CHECK_FALSE(render::decode_mip_texels(format, 2, 2, std::vector<std::uint8_t>(15)).ok());
+    }
+    const std::vector<std::uint8_t> row{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    auto plain = render::decode_mip_texels(TextureFormat::Rgba8, 3, 1, row);
+    REQUIRE(plain.ok());
+    CHECK(plain.value() == row);
+}
+
+namespace {
+
+std::vector<std::uint8_t> packed_rgba_mips(std::uint32_t size, std::span<const Rgba> colors) {
+    std::vector<std::uint8_t> out;
+    for (std::uint32_t level = 0; level < colors.size(); ++level) {
+        const auto [w, h] = render::mip_size(size, size, level);
+        for (std::uint32_t i = 0; i < w * h; ++i) {
+            out.insert(out.end(), colors[level].begin(), colors[level].end());
+        }
+    }
+    return out;
+}
+
+std::vector<std::uint8_t> packed_block_mips(TextureFormat format, std::uint32_t size,
+                                            std::span<const Rgba> colors) {
+    std::vector<std::uint8_t> out;
+    for (std::uint32_t level = 0; level < colors.size(); ++level) {
+        const auto [w, h] = render::mip_size(size, size, level);
+        const std::uint32_t blocks = ((w + 3U) / 4U) * ((h + 3U) / 4U);
+        const std::array<std::uint8_t, 16> block =
+            format == TextureFormat::Bc7 ? bc7_block(colors[level]) : astc_block(colors[level]);
+        for (std::uint32_t i = 0; i < blocks; ++i) {
+            out.insert(out.end(), block.begin(), block.end());
+        }
+    }
+    return out;
+}
+
+}
+
+TEST_CASE("every device uploads and draws multi-level RGBA8, BC7 and ASTC textures") {
+    constexpr std::array<Rgba, 4> kFirst{
+        {{255, 10, 10, 255}, {10, 255, 10, 255}, {10, 10, 255, 255}, {250, 220, 20, 255}}};
+    constexpr std::array<Rgba, 4> kSecond{
+        {{20, 20, 250, 255}, {250, 20, 250, 255}, {20, 250, 250, 255}, {200, 200, 200, 255}}};
+
+    std::vector<std::unique_ptr<render::RenderDevice>> devices = slash::test::drawing_devices();
+    for (const auto& device : devices) {
+        CAPTURE(render::backend_name(device->backend()));
+        const render::TextureDesc rgba_desc{
+            .width = 8, .height = 8, .filter = Filter::Nearest, .mip_levels = 4};
+        const std::uint64_t before_rgba = device->stats().texture_bytes;
+        auto rgba_tex = device->create_texture(rgba_desc, packed_rgba_mips(8, kFirst));
+        REQUIRE_MESSAGE(rgba_tex.ok(), error_of(rgba_tex));
+        CHECK(device->stats().texture_bytes - before_rgba == 340U);
+        const std::vector<std::uint8_t> base_first =
+            packed_rgba_mips(8, std::span<const Rgba>(kFirst.data(), 1));
+        CHECK(drawn(*device, rgba_tex.value(), 8) == drawn_rgba(*device, base_first, 8));
+
+        REQUIRE(device->update_texture(rgba_tex.value(), packed_rgba_mips(8, kSecond)).ok());
+        const std::vector<std::uint8_t> base_second =
+            packed_rgba_mips(8, std::span<const Rgba>(kSecond.data(), 1));
+        CHECK(drawn(*device, rgba_tex.value(), 8) == drawn_rgba(*device, base_second, 8));
+        device->destroy_texture(rgba_tex.value());
+
+        for (const TextureFormat format : {TextureFormat::Bc7, TextureFormat::Astc4x4}) {
+            CAPTURE(render::texture_format_name(format));
+            CAPTURE(device->supports(format));
+            const render::TextureDesc desc{.width = 8,
+                                           .height = 8,
+                                           .filter = Filter::Nearest,
+                                           .format = format,
+                                           .mip_levels = 4};
+            const std::uint64_t before = device->stats().texture_bytes;
+            auto tex = device->create_texture(desc, packed_block_mips(format, 8, kFirst));
+            REQUIRE_MESSAGE(tex.ok(), error_of(tex));
+            CHECK(device->stats().texture_bytes - before ==
+                  (device->supports(format) ? 112U : 340U));
+            CHECK(largest_difference(drawn(*device, tex.value(), 8),
+                                     drawn_rgba(*device, base_first, 8)) <= 1);
+
+            REQUIRE(
+                device->update_texture(tex.value(), packed_block_mips(format, 8, kSecond)).ok());
+            CHECK(largest_difference(drawn(*device, tex.value(), 8),
+                                     drawn_rgba(*device, base_second, 8)) <= 1);
+            device->destroy_texture(tex.value());
+        }
+    }
+
+    auto null = render::create_null_device();
+    const std::uint64_t null_before = null->stats().texture_bytes;
+    auto null_tex = null->create_texture(
+        {.width = 8, .height = 8, .format = TextureFormat::Bc7, .mip_levels = 4},
+        packed_block_mips(TextureFormat::Bc7, 8, kFirst));
+    REQUIRE_MESSAGE(null_tex.ok(), error_of(null_tex));
+    CHECK(null->stats().texture_bytes - null_before == 112U);
+    null->destroy_texture(null_tex.value());
 }

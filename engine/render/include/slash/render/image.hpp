@@ -30,6 +30,9 @@ inline constexpr std::array<std::string_view, 5> kImageSuffixes{".png", ".bmp", 
                                                               std::uint32_t width,
                                                               std::uint32_t height,
                                                               std::span<const std::uint8_t> texels);
+[[nodiscard]] Result<std::vector<std::uint8_t>>
+decode_mip_texels(TextureFormat format, std::uint32_t width, std::uint32_t height,
+                  std::span<const std::uint8_t> texels);
 [[nodiscard]] Result<std::vector<std::uint8_t>> decode_image_pixels(const Image& image);
 [[nodiscard]] Result<void> ensure_pixels(Image& image);
 

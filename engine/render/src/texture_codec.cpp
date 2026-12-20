@@ -97,18 +97,21 @@ Result<astcenc_context*> astc_decoder() {
 Result<std::vector<std::uint8_t>> decode_bc7(std::uint32_t width, std::uint32_t height,
                                              std::span<const std::uint8_t> blocks) {
     std::vector<std::uint8_t> rgba(std::size_t{width} * height * kTexelBytes);
-    const std::uint32_t across = width / kBlock;
+    const std::uint32_t blocks_x = (width + kBlock - 1U) / kBlock;
+    const std::uint32_t blocks_y = (height + kBlock - 1U) / kBlock;
     std::array<bc7decomp::color_rgba, kBlockTexels> texels{};
-    for (std::uint32_t by = 0; by < height / kBlock; ++by) {
-        for (std::uint32_t bx = 0; bx < across; ++bx) {
-            const std::size_t block = (std::size_t{by} * across) + bx;
+    for (std::uint32_t by = 0; by < blocks_y; ++by) {
+        for (std::uint32_t bx = 0; bx < blocks_x; ++bx) {
+            const std::size_t block = (std::size_t{by} * blocks_x) + bx;
             if (!bc7decomp::unpack_bc7(blocks.data() + (block * kBlockBytes), texels.data())) {
                 texels.fill(bc7decomp::color_rgba(0, 0, 0, 0));
             }
-            for (std::uint32_t y = 0; y < kBlock; ++y) {
+            const std::uint32_t copy_w = std::min(kBlock, width - (bx * kBlock));
+            const std::uint32_t copy_h = std::min(kBlock, height - (by * kBlock));
+            for (std::uint32_t y = 0; y < copy_h; ++y) {
                 const std::size_t row = ((std::size_t{by} * kBlock) + y) * width;
                 std::memcpy(rgba.data() + ((row + (std::size_t{bx} * kBlock)) * kTexelBytes),
-                            &texels.at(std::size_t{y} * kBlock), kBlock * kTexelBytes);
+                            &texels.at(std::size_t{y} * kBlock), copy_w * kTexelBytes);
             }
         }
     }
@@ -234,6 +237,31 @@ Result<std::vector<std::uint8_t>> decode_texels(TextureFormat format, std::uint3
     }
     if (auto checked = detail::check_pixels(desc, texels, false); !checked) {
         return checked.error();
+    }
+    return decode_mip_texels(format, width, height, texels);
+}
+
+Result<std::vector<std::uint8_t>> decode_mip_texels(TextureFormat format, std::uint32_t width,
+                                                    std::uint32_t height,
+                                                    std::span<const std::uint8_t> texels) {
+    if (width == 0 || height == 0 || width > kMaxTextureSize || height > kMaxTextureSize) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a texture is 1 to " + std::to_string(kMaxTextureSize) +
+                              " pixels wide and high, not " + std::to_string(width) + "x" +
+                              std::to_string(height));
+    }
+    const std::size_t expected = texture_mip_bytes(format, width, height);
+    if (texels.size() != expected) {
+        std::string what = "RGBA";
+        if (is_compressed(format)) {
+            what = std::string(texture_format_name(format)) + " blocks";
+        } else if (format == TextureFormat::Rgba16F) {
+            what = "half-float RGBA";
+        }
+        return make_error(ErrorCode::InvalidArgument,
+                          "a " + std::to_string(width) + "x" + std::to_string(height) +
+                              " mip takes " + std::to_string(expected) + " bytes of " + what +
+                              ", not " + std::to_string(texels.size()));
     }
     switch (format) {
     case TextureFormat::Rgba8:
