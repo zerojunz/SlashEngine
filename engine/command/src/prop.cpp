@@ -1665,6 +1665,19 @@ void register_prop_commands(Registry& registry) {
             {}),
         .handler = prop_generate,
     });
+    registry.add({
+        .name = "prop.sheet",
+        .description =
+            "Draws a .model.json prop recipe's sheet into one PNG: title, perspective turnaround, "
+            "variants (omitted when the recipe has none), four orthographic 2D views and palette "
+            "swatches (marked when a storyboard palette lacks the color). Same recipe, same "
+            "bytes. Returns the sheet path, size, rows, palette and files. See "
+            "docs/reference/commands.md#propsheet.",
+        .capabilities = {Read, Edit, Filesystem},
+        .effect = Effect::Edit,
+        .params = prop::prop_sheet_params_schema(),
+        .handler = prop::prop_sheet,
+    });
 }
 
 }

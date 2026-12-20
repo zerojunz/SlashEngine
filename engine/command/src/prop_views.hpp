@@ -58,4 +58,7 @@ prop_prefab_2d(const Session& session, const std::string& slug_name,
                const std::string& texture_path, const PropViewImage& view_image, bool pixel_art,
                const std::string& file, const portrait::Files& extra_files = {});
 
+[[nodiscard]] json::Value prop_sheet_params_schema();
+[[nodiscard]] Reply prop_sheet(Session& session, const json::Value& params);
+
 }

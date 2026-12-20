@@ -71,6 +71,7 @@ as `entity.get`, reject it as an unknown param.
 | Damage | [`damage.apply`](#damageapply), [`damage.state`](#damagestate), [`damage.check`](#damagecheck) |
 | Animations | [`animation.eval`](#animationeval), [`animation.seek`](#animationseek), [`motion_matching.get`](#motion_matchingget) |
 | Models | [`model.inspect`](#modelinspect), [`model.cleanup`](#modelcleanup), [`model.bake_maps`](#modelbake_maps), [`model.retarget`](#modelretarget), [`model.export`](#modelexport), [`spline_mesh.get`](#spline_meshget), [`skeleton.get`](#skeletonget), [`skeleton.bind`](#skeletonbind), [`solid.get`](#csgget) |
+| Props | [`prop.generate`](#propgenerate), [`prop.sheet`](#propsheet) |
 | Paths | [`path.get`](#pathget) |
 | Grid maps | [`blockmap.set`](#gridmapset), [`blockmap.get`](#gridmapget) |
 | Terrains | [`terrain.generate`](#terraingenerate), [`terrain.import`](#terrainimport), [`terrain.brush`](#terrainbrush), [`terrain.get`](#terrainget) |
@@ -1548,6 +1549,43 @@ with its undo, so one `undo` puts each back or removes it, and `dry_run` lists t
 ```json
 {"name": "Crate", "kind": "crate", "brief": "a weathered oak crate", "variants": ["broken", "small"]}
 ```
+
+```json
+{"recipe": "props/crate.model.json"}
+```
+
+### prop.sheet
+
+Draws a `.model.json` prop recipe's sheet into one PNG, `<out>/<slug(name)>.sheet.png`:
+
+- `recipe` (required): path to a `.model.json` prop recipe (staged recipes in the same batch are
+  read too). Missing or invalid recipes fail at `/recipe`.
+- `name`: display title drawn on the sheet (not slugged) and slugged for the output file name.
+  Defaults to the recipe file's stem (`props/crate.model.json` gives `crate`).
+- `out`: output folder. Defaults to the recipe's folder, or `props` when the recipe is at project
+  root.
+- `views`: array of 1–5 unique rows from `title`, `turnaround`, `variants`, `two_d`, `palette`
+  (default all five, in that order). Duplicates fail at `/views/<i>`. When the recipe has no
+  `variants` forms, `variants` is omitted from both the image and the reply's `rows`.
+- `size`: `[width, height]` in pixels, each 256–4096. Default `[2048, 1536]`.
+- `background`: `[r, g, b]` or `[r, g, b, a]`, each 0–1. Default `[0.95, 0.94, 0.91, 1]`. Ink
+  switches between dark and light from the background's luma.
+
+Rows:
+
+- `title`: `name`, plus `prop.kind` and `seed N` when recorded, bounding box dimensions in meters,
+  and triangle count.
+- `turnaround`: four labeled perspective tiles (`front`, `3/4`, `side`, `back`; FOV 30°, key and
+  fill lights with ambient).
+- `variants`: one labeled three-quarter perspective tile per form in `variants` (`<recipe>::<form>`).
+- `two_d`: four labeled orthographic tiles (`side`, `top`, `3/4`, `isometric`) drawn lit over a
+  transparent background.
+- `palette`: deduplicated material `albedo_color` swatches drawn with hex codes; swatches outside
+  any covering storyboard `palette/` entry's colors (respecting `tolerance`) are marked in red.
+
+Same recipe, same bytes. Returns `{sheet, width, height, rows, palette, files}` where each
+`palette` entry is `{hex, in_palette}` and `files` lists `[{path, bytes, hash}]`. Staged with undo;
+`dry_run` lists the sheet without writing it. Needs: `read`, `edit`, `filesystem`.
 
 ```json
 {"recipe": "props/crate.model.json"}

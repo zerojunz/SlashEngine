@@ -2460,3 +2460,153 @@ TEST_CASE("prop.generate: painted prop draws its 2D view from the painted glb") 
             "two_d": {"views": ["side"], "pixels_per_meter": 48}})");
     CHECK(*project.text("props/crate.side.png") != *unpainted.text("props/crate.side.png"));
 }
+
+TEST_CASE("prop.sheet: crate with variants writes default deterministic sheet") {
+    Project first("prop_sheet_variants_first");
+    first.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
+            "brief": "an oak crate with iron bands",
+            "variants": ["broken", "small"],
+            "export": ["recipe"]})");
+    json::Value reply = first.ok("prop.sheet", R"({"recipe": "props/crate.model.json"})");
+    CHECK(reply["sheet"].as_string() == "props/crate.sheet.png");
+    CHECK(reply["width"].as_int() == 2048);
+    CHECK(reply["height"].as_int() == 1536);
+
+    const json::Array& rows = reply["rows"].as_array();
+    REQUIRE(rows.size() == 5);
+    CHECK(rows[0].as_string() == "title");
+    CHECK(rows[1].as_string() == "turnaround");
+    CHECK(rows[2].as_string() == "variants");
+    CHECK(rows[3].as_string() == "two_d");
+    CHECK(rows[4].as_string() == "palette");
+
+    REQUIRE(reply["palette"].is_array());
+    CHECK_FALSE(reply["palette"].as_array().empty());
+    for (const json::Value& entry : reply["palette"].as_array()) {
+        const json::Value* hex = entry.find("hex");
+        const json::Value* in_palette = entry.find("in_palette");
+        REQUIRE(hex != nullptr);
+        CHECK(hex->is_string());
+        CHECK(hex->as_string().starts_with('#'));
+        CHECK(hex->as_string().size() == 7);
+        REQUIRE(in_palette != nullptr);
+        CHECK(in_palette->is_bool());
+        CHECK(in_palette->as_bool());
+    }
+
+    const std::vector<std::string> files = paths_of(reply);
+    REQUIRE(files.size() == 1);
+    CHECK(files[0] == "props/crate.sheet.png");
+    REQUIRE(first.text("props/crate.sheet.png").has_value());
+
+    const slash::render::Image sheet = decoded_png(first, "props/crate.sheet.png");
+    CHECK(sheet.width == 2048);
+    CHECK(sheet.height == 1536);
+
+    Project second("prop_sheet_variants_second");
+    second.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
+            "brief": "an oak crate with iron bands",
+            "variants": ["broken", "small"],
+            "export": ["recipe"]})");
+    second.ok("prop.sheet", R"({"recipe": "props/crate.model.json"})");
+    CHECK(*second.text("props/crate.sheet.png") == *first.text("props/crate.sheet.png"));
+}
+
+TEST_CASE("prop.sheet: recipe without variants leaves variants row out") {
+    Project project("prop_sheet_no_variants");
+    project.ok("prop.generate", R"({"name": "Lantern", "kind": "lantern", "seed": 2,
+            "export": ["recipe"]})");
+    json::Value reply =
+        project.ok("prop.sheet", R"({"recipe": "props/lantern.model.json", "size": [640, 480]})");
+    CHECK(reply["sheet"].as_string() == "props/lantern.sheet.png");
+    CHECK(reply["width"].as_int() == 640);
+    CHECK(reply["height"].as_int() == 480);
+
+    const json::Array& rows = reply["rows"].as_array();
+    REQUIRE(rows.size() == 4);
+    CHECK(rows[0].as_string() == "title");
+    CHECK(rows[1].as_string() == "turnaround");
+    CHECK(rows[2].as_string() == "two_d");
+    CHECK(rows[3].as_string() == "palette");
+    for (const json::Value& row : rows) {
+        CHECK(row.as_string() != "variants");
+    }
+
+    const slash::render::Image sheet = decoded_png(project, "props/lantern.sheet.png");
+    CHECK(sheet.width == 640);
+    CHECK(sheet.height == 480);
+}
+
+TEST_CASE("prop.sheet: custom size, views subset, dry run, undo, and custom name/out") {
+    Project project("prop_sheet_options");
+    project.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
+            "export": ["recipe"]})");
+
+    json::Value dry = project.ok("prop.sheet", R"({"recipe": "props/crate.model.json",
+            "name": "Heavy Crate", "out": "sheets",
+            "views": ["title", "two_d"], "size": [1024, 768], "dry_run": true})");
+    CHECK(dry["dry_run"].as_bool());
+    const std::vector<std::string> dry_files = paths_of(dry["result"]);
+    REQUIRE(dry_files.size() == 1);
+    CHECK(dry_files[0] == "sheets/heavy_crate.sheet.png");
+    CHECK(project.text("sheets/heavy_crate.sheet.png") == std::nullopt);
+
+    json::Value made = project.ok("prop.sheet", R"({"recipe": "props/crate.model.json",
+            "name": "Heavy Crate", "out": "sheets",
+            "views": ["title", "two_d"], "size": [1024, 768]})");
+    CHECK(made["sheet"].as_string() == "sheets/heavy_crate.sheet.png");
+    CHECK(made["width"].as_int() == 1024);
+    CHECK(made["height"].as_int() == 768);
+    const json::Array& rows = made["rows"].as_array();
+    REQUIRE(rows.size() == 2);
+    CHECK(rows[0].as_string() == "title");
+    CHECK(rows[1].as_string() == "two_d");
+    REQUIRE(project.text("sheets/heavy_crate.sheet.png").has_value());
+    const slash::render::Image sheet = decoded_png(project, "sheets/heavy_crate.sheet.png");
+    CHECK(sheet.width == 1024);
+    CHECK(sheet.height == 768);
+
+    project.ok("undo");
+    CHECK(project.text("sheets/heavy_crate.sheet.png") == std::nullopt);
+}
+
+TEST_CASE("prop.sheet: rejects invalid recipe and duplicate views") {
+    Project project("prop_sheet_errors");
+    command::Reply missing =
+        project.call("prop.sheet", R"({"recipe": "props/missing.model.json"})");
+    REQUIRE_FALSE(missing.ok);
+    CHECK(missing.data["path"].as_string() == "/recipe");
+
+    command::Reply wrong_ext = project.call("prop.sheet", R"({"recipe": "props/crate.glb"})");
+    REQUIRE_FALSE(wrong_ext.ok);
+    CHECK(wrong_ext.data["path"].as_string() == "/recipe");
+
+    project.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
+            "export": ["recipe"]})");
+    command::Reply dup = project.call("prop.sheet", R"({"recipe": "props/crate.model.json",
+            "views": ["title", "title"], "size": [640, 480]})");
+    REQUIRE_FALSE(dup.ok);
+    CHECK(dup.data["path"].as_string() == "/views/1");
+    CHECK(project.text("props/crate.sheet.png") == std::nullopt);
+}
+
+TEST_CASE("prop.sheet: flags material colors outside covering storyboard palette") {
+    const std::string covering = R"({"format": 1, "entries": {"palette/props": {"name": "Props",
+        "colors": {"blue": "#0000ff"}, "links": ["props"]}}})";
+    Project project("prop_sheet_palette_check", {{"storyboard/style.json", covering}});
+    project.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
+            "export": ["recipe"]})");
+    json::Value reply = project.ok("prop.sheet", R"({"recipe": "props/crate.model.json",
+            "views": ["palette"], "size": [512, 256]})");
+    REQUIRE(reply["palette"].is_array());
+    REQUIRE_FALSE(reply["palette"].as_array().empty());
+    bool found_outside = false;
+    for (const json::Value& entry : reply["palette"].as_array()) {
+        const json::Value* in_palette = entry.find("in_palette");
+        REQUIRE(in_palette != nullptr);
+        if (!in_palette->as_bool()) {
+            found_outside = true;
+        }
+    }
+    CHECK(found_outside);
+}
