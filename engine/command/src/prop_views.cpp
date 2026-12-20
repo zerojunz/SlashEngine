@@ -611,8 +611,11 @@ std::vector<PaletteRule> load_covering_palettes(Session& session, std::string_vi
 }
 
 bool color_allowed(const std::vector<PaletteRule>& rules, Vec4 color) {
+    if (rules.empty()) {
+        return true;
+    }
     const std::array<int, 3> rgb = color_bytes(color);
-    return std::ranges::all_of(rules, [&](const PaletteRule& rule) {
+    return std::ranges::any_of(rules, [&](const PaletteRule& rule) {
         return std::ranges::any_of(rule.colors, [&](const std::array<int, 3>& allowed) {
             return std::abs(allowed[0] - rgb[0]) <= rule.tolerance &&
                    std::abs(allowed[1] - rgb[1]) <= rule.tolerance &&
@@ -1017,11 +1020,14 @@ Reply prop_sheet(Session& session, const json::Value& params) {
     if (const json::Value* given = params.find("name"); given != nullptr) {
         name = given->as_string();
     }
-    const std::string file_slug = character::slug(name);
-    if (file_slug.empty()) {
+    const bool has_alnum = std::ranges::any_of(name, [](char ch) {
+        return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9');
+    });
+    if (!has_alnum) {
         return param_error(code::kInvalidParams, "/name",
                            "a prop's name needs at least one letter or digit");
     }
+    const std::string file_slug = character::slug(name);
 
     std::string folder = sheet_recipe_folder(recipe_path);
     if (const json::Value* given = params.find("out"); given != nullptr) {

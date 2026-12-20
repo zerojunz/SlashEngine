@@ -2535,6 +2535,16 @@ TEST_CASE("prop.sheet: recipe without variants leaves variants row out") {
     const slash::render::Image sheet = decoded_png(project, "props/lantern.sheet.png");
     CHECK(sheet.width == 640);
     CHECK(sheet.height == 480);
+    std::size_t non_bg = 0;
+    const std::uint8_t bg_r = sheet.pixels[0];
+    const std::uint8_t bg_g = sheet.pixels[1];
+    const std::uint8_t bg_b = sheet.pixels[2];
+    for (std::size_t i = 0; i + 3 < sheet.pixels.size(); i += 4) {
+        if (sheet.pixels[i] != bg_r || sheet.pixels[i + 1] != bg_g || sheet.pixels[i + 2] != bg_b) {
+            ++non_bg;
+        }
+    }
+    CHECK(non_bg > 500);
 }
 
 TEST_CASE("prop.sheet: custom size, views subset, dry run, undo, and custom name/out") {
@@ -2588,6 +2598,12 @@ TEST_CASE("prop.sheet: rejects invalid recipe and duplicate views") {
     REQUIRE_FALSE(dup.ok);
     CHECK(dup.data["path"].as_string() == "/views/1");
     CHECK(project.text("props/crate.sheet.png") == std::nullopt);
+
+    command::Reply bad_name = project.call("prop.sheet", R"({"recipe": "props/crate.model.json",
+            "name": "!!!", "views": ["title"], "size": [640, 480]})");
+    REQUIRE_FALSE(bad_name.ok);
+    CHECK(bad_name.data["path"].as_string() == "/name");
+    CHECK(project.text("props/character.sheet.png") == std::nullopt);
 }
 
 TEST_CASE("prop.sheet: flags material colors outside covering storyboard palette") {
@@ -2609,4 +2625,21 @@ TEST_CASE("prop.sheet: flags material colors outside covering storyboard palette
         }
     }
     CHECK(found_outside);
+
+    const std::string two_palettes = R"({"format": 1, "entries": {
+        "palette/wood": {"name": "Wood", "colors": {"oak": "#603c20"}, "links": ["props"]},
+        "palette/metal": {"name": "Metal", "colors": {"iron": "#505056"}, "links": ["props"]}
+    }})";
+    Project both("prop_sheet_two_palettes", {{"storyboard/style.json", two_palettes}});
+    both.ok("prop.generate", R"({"name": "Crate", "kind": "crate",
+            "brief": "an oak crate with iron bands", "seed": 1, "export": ["recipe"]})");
+    json::Value combined = both.ok("prop.sheet", R"({"recipe": "props/crate.model.json",
+            "views": ["palette"], "size": [512, 256]})");
+    REQUIRE(combined["palette"].is_array());
+    REQUIRE(combined["palette"].as_array().size() >= 2);
+    for (const json::Value& entry : combined["palette"].as_array()) {
+        const json::Value* in_palette = entry.find("in_palette");
+        REQUIRE(in_palette != nullptr);
+        CHECK(in_palette->as_bool());
+    }
 }
