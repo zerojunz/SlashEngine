@@ -10,6 +10,7 @@
 #include "slash/canvas/bitmap.hpp"
 #include "slash/canvas/canvas.hpp"
 #include "slash/canvas/sprite_sheet.hpp"
+#include "slash/command/generators.hpp"
 #include "slash/command/schema.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/math.hpp"
@@ -535,6 +536,24 @@ constexpr int kPaletteBandShare = 13;
 constexpr float kTurnaroundFovDeg = 30.0F;
 constexpr float kDistanceMargin = 1.15F;
 
+struct SheetRefine {
+    const ImageRefineConfig* config = nullptr;
+    ImageRefineStats* stats = nullptr;
+    std::string fallback_prompt;
+    std::uint64_t seed = 0;
+};
+
+Result<render::Image> maybe_refine_tile(Session& session, render::Image image,
+                                        std::string_view label, SheetRefine* refine) {
+    if (refine == nullptr || refine->config == nullptr || refine->stats == nullptr) {
+        return image;
+    }
+    const std::uint64_t seed = refine->seed;
+    refine->seed += 16;
+    return refine_rendered_image(session, image, *refine->config, refine->fallback_prompt, label,
+                                 seed, *refine->stats);
+}
+
 struct PaletteRule {
     std::vector<std::array<int, 3>> colors;
     int tolerance = 0;
@@ -813,7 +832,8 @@ Result<void> draw_prop_title_row(sheet::Canvas& canvas, Session& session, std::s
 }
 
 Result<void> draw_prop_turnaround_row(sheet::Canvas& canvas, Session& session,
-                                      const std::string& recipe_path, sheet::Rect row, Vec4 ink) {
+                                      const std::string& recipe_path, sheet::Rect row, Vec4 ink,
+                                      SheetRefine* refine) {
     struct Angle {
         std::string_view label;
         float yaw;
@@ -836,7 +856,13 @@ Result<void> draw_prop_turnaround_row(sheet::Canvas& canvas, Session& session,
         if (!image) {
             return image.error();
         }
-        canvas.blit(image.value(), {tile.x, tile.y, tile_w, std::max(row.height - label_h - 2, 1)});
+        auto refined =
+            maybe_refine_tile(session, std::move(image).value(), kAngles[i].label, refine);
+        if (!refined) {
+            return refined.error();
+        }
+        canvas.blit(refined.value(),
+                    {tile.x, tile.y, tile_w, std::max(row.height - label_h - 2, 1)});
         if (auto labeled =
                 draw_tile_label(canvas, session, kAngles[i].label, tile, label_size, ink);
             !labeled) {
@@ -849,7 +875,7 @@ Result<void> draw_prop_turnaround_row(sheet::Canvas& canvas, Session& session,
 Result<void> draw_prop_variants_row(sheet::Canvas& canvas, Session& session,
                                     const std::string& recipe_path,
                                     const std::vector<std::string>& forms, sheet::Rect row,
-                                    Vec4 ink) {
+                                    Vec4 ink, SheetRefine* refine) {
     const int count = static_cast<int>(forms.size());
     if (count == 0) {
         return {};
@@ -869,7 +895,12 @@ Result<void> draw_prop_variants_row(sheet::Canvas& canvas, Session& session,
         if (!image) {
             return image.error();
         }
-        canvas.blit(image.value(), {tile.x, tile.y, tile_w, std::max(row.height - label_h - 2, 1)});
+        auto refined = maybe_refine_tile(session, std::move(image).value(), form, refine);
+        if (!refined) {
+            return refined.error();
+        }
+        canvas.blit(refined.value(),
+                    {tile.x, tile.y, tile_w, std::max(row.height - label_h - 2, 1)});
         if (auto labeled = draw_tile_label(canvas, session, form, tile, label_size, ink);
             !labeled) {
             return labeled;
@@ -880,7 +911,7 @@ Result<void> draw_prop_variants_row(sheet::Canvas& canvas, Session& session,
 
 Result<void> draw_prop_two_d_row(sheet::Canvas& canvas, Session& session,
                                  const std::string& recipe_path, const scene3d::Bounds& bounds,
-                                 sheet::Rect row, Vec4 ink) {
+                                 sheet::Rect row, Vec4 ink, SheetRefine* refine) {
     struct Entry {
         PropView view;
         std::string_view label;
@@ -908,7 +939,13 @@ Result<void> draw_prop_two_d_row(sheet::Canvas& canvas, Session& session,
         if (!image) {
             return image.error();
         }
-        canvas.blit(image.value(), {tile.x, tile.y, tile_w, std::max(row.height - label_h - 2, 1)});
+        auto refined =
+            maybe_refine_tile(session, std::move(image).value(), kViews[i].label, refine);
+        if (!refined) {
+            return refined.error();
+        }
+        canvas.blit(refined.value(),
+                    {tile.x, tile.y, tile_w, std::max(row.height - label_h - 2, 1)});
         if (auto labeled = draw_tile_label(canvas, session, kViews[i].label, tile, label_size, ink);
             !labeled) {
             return labeled;
@@ -970,7 +1007,8 @@ json::Value prop_sheet_params_schema() {
                                "when at project root.")},
          {"views", std::move(views)},
          {"size", std::move(size)},
-         {"background", std::move(background)}},
+         {"background", std::move(background)},
+         {"ai", ai_schema(true)}},
         {"recipe"});
 }
 
@@ -980,6 +1018,11 @@ Reply prop_sheet(Session& session, const json::Value& params) {
         return param_error(code::kInvalidParams, "/recipe",
                            quoted(recipe_path) + " isn't a .model.json file");
     }
+    auto ai_images = parse_ai_images(params);
+    if (!ai_images) {
+        return param_error(ai_images.error(), "/ai");
+    }
+    ImageRefineStats ai_stats;
 
     auto recipe_text = session.read_project_file(recipe_path);
     if (!recipe_text) {
@@ -1096,6 +1139,24 @@ Reply prop_sheet(Session& session, const json::Value& params) {
     const Vec4 ink = luma > 0.5F ? kDarkInk : kLightInk;
     sheet::Canvas canvas(width, height, background);
 
+    SheetRefine refine;
+    if (ai_images.value()) {
+        refine.config = &*ai_images.value();
+        refine.stats = &ai_stats;
+        refine.fallback_prompt = name;
+        if (const json::Value* prop = doc.value().find("prop");
+            prop != nullptr && prop->is_object()) {
+            if (const json::Value* brief = prop->find("brief");
+                brief != nullptr && brief->is_string() && !brief->as_string().empty()) {
+                refine.fallback_prompt = brief->as_string();
+            }
+            if (const json::Value* seed = prop->find("seed"); seed != nullptr && seed->is_int()) {
+                refine.seed = static_cast<std::uint64_t>(seed->as_int());
+            }
+        }
+    }
+    SheetRefine* active_refine = ai_images.value() ? &refine : nullptr;
+
     int total = 0;
     for (const Band& band : bands) {
         total += band.share;
@@ -1116,11 +1177,13 @@ Reply prop_sheet(Session& session, const json::Value& params) {
         if (bands[i].name == "title") {
             drawn = draw_prop_title_row(canvas, session, name, doc.value(), summary, row, ink);
         } else if (bands[i].name == "turnaround") {
-            drawn = draw_prop_turnaround_row(canvas, session, recipe_path, row, ink);
+            drawn = draw_prop_turnaround_row(canvas, session, recipe_path, row, ink, active_refine);
         } else if (bands[i].name == "variants") {
-            drawn = draw_prop_variants_row(canvas, session, recipe_path, forms, row, ink);
+            drawn = draw_prop_variants_row(canvas, session, recipe_path, forms, row, ink,
+                                           active_refine);
         } else if (bands[i].name == "two_d") {
-            drawn = draw_prop_two_d_row(canvas, session, recipe_path, summary.bounds, row, ink);
+            drawn = draw_prop_two_d_row(canvas, session, recipe_path, summary.bounds, row, ink,
+                                        active_refine);
         } else if (bands[i].name == "palette") {
             drawn = draw_prop_palette_row(canvas, session, palette, row, ink);
         }
@@ -1160,6 +1223,16 @@ Reply prop_sheet(Session& session, const json::Value& params) {
     result["rows"] = std::move(rows);
     result["palette"] = std::move(colors);
     result["files"] = json::Array{std::move(written)};
+    if (ai_images.value()) {
+        result["ai"] = ai_stats.to_json();
+        if (!ai_stats.warnings.empty()) {
+            json::Array warnings;
+            for (const std::string& warning : ai_stats.warnings) {
+                warnings.emplace_back(warning);
+            }
+            result["warnings"] = std::move(warnings);
+        }
+    }
     return Reply::success(std::move(result));
 }
 

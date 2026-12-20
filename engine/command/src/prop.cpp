@@ -9,6 +9,7 @@
 #include "staging.hpp"
 #include "values.hpp"
 
+#include "slash/command/generators.hpp"
 #include "slash/command/model_cleanup.hpp"
 #include "slash/command/schema.hpp"
 #include "slash/command/session.hpp"
@@ -1188,6 +1189,11 @@ Reply prop_generate(Session& session, const json::Value& params) {
     if (!two_d) {
         return param_error(two_d.error(), two_d_at);
     }
+    auto ai_images = parse_ai_images(params);
+    if (!ai_images) {
+        return param_error(ai_images.error(), "/ai");
+    }
+    ImageRefineStats ai_stats;
     plan.brief = brief;
     plan.seed = params.find("seed") != nullptr
                     ? static_cast<std::uint64_t>(params.find("seed")->as_int())
@@ -1526,6 +1532,17 @@ Reply prop_generate(Session& session, const json::Value& params) {
             if (!drawn) {
                 return param_error(drawn.error(), "/two_d/views/" + std::to_string(i));
             }
+            if (ai_images.value()) {
+                const std::string fallback = plan.brief.empty() ? plan.stem : plan.brief;
+                const std::uint64_t view_seed = plan.seed + (static_cast<std::uint64_t>(i) * 16);
+                auto refined = refine_rendered_image(
+                    session, drawn.value().image, *ai_images.value(), fallback,
+                    prop::prop_view_name(view), view_seed, ai_stats);
+                if (!refined) {
+                    return Reply::failure(refined.error());
+                }
+                drawn.value().image = std::move(refined).value();
+            }
             if (two_d.value().pixel_art) {
                 prop::apply_prop_pixel_art(drawn.value().image, *two_d.value().pixel_art);
             }
@@ -1586,6 +1603,16 @@ Reply prop_generate(Session& session, const json::Value& params) {
     }
     result["variants"] = variants_value(variants);
     result["files"] = std::move(written);
+    if (ai_images.value()) {
+        result["ai"] = ai_stats.to_json();
+        if (!ai_stats.warnings.empty()) {
+            json::Array warnings;
+            for (const std::string& warning : ai_stats.warnings) {
+                warnings.emplace_back(warning);
+            }
+            result["warnings"] = std::move(warnings);
+        }
+    }
     return Reply::success(std::move(result));
 }
 
@@ -1661,7 +1688,8 @@ void register_prop_commands(Registry& registry) {
              {"save_kind", std::move(save_kind)},
              {"variants", std::move(variants)},
              {"two_d", prop::two_d_schema()},
-             {"export", std::move(exported)}},
+             {"export", std::move(exported)},
+             {"ai", ai_schema(true)}},
             {}),
         .handler = prop_generate,
     });

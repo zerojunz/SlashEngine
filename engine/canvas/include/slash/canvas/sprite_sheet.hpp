@@ -53,6 +53,8 @@ struct SheetCheck {
     std::vector<FrameIssue> issues;
 };
 
+[[nodiscard]] float silhouette_overlap(const render::Image& a, const render::Image& b);
+
 [[nodiscard]] SheetCheck check_frames(const std::vector<render::Image>& frames, bool loop,
                                       const std::vector<Rgba>& palette = {});
 [[nodiscard]] json::Value to_json(const SheetCheck& check);

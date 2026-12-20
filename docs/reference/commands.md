@@ -1329,9 +1329,24 @@ from the viewer's side.
 
 The reply adds `sprites` (`animations`, the names in the `.frames.json`; `frames`, `cell`,
 `columns` and `rows`, and `clipped`, the animations with a frame cut at its cell's edge, left out
-when none is) and `glb` (`triangles`, the `animations` the file holds, and `left_out`, `["hair"]`
-for a recipe whose groom a `Hair3D` grows, left out when nothing is), and `files` lists the files
-in the order of the table above. The
+when none is), `glb` (`triangles`, the `animations` the file holds, and `left_out`, `["hair"]`
+for a recipe whose groom a `Hair3D` grows, left out when nothing is), and when `ai.images` is
+enabled, `ai` (`{refined, retried, kept_render}`) plus `warnings` when any view or frame fell back
+to its render; and `files` lists the files
+in the order of the table above.
+
+`ai` refines rendered 2D sheet views and sprite animation frames through the asset library's image
+generators: set `ai.images` to `true` or `{generator, prompt, min_overlap, review}`
+(`min_overlap` 0–1, default `0.8`; `review` 0–8 retries, default `2`). Without the asset library's
+commands registered, `ai` fails at `/ai` with `"AI refinement needs the asset library's commands"`
+before anything is staged; a `dry_run` skips all asset library calls. Each view is added to the
+library and refined (prompt defaulting to the character's name plus the view label), retried with
+`seed + 1` whenever its `silhouette_overlap` with its render falls below `min_overlap`, kept as the
+render with a warning if all attempts fail, and snapped to the render's palette (up to 32 colors).
+Frames of one animation refine in order, each from the previous result while checking overlap and
+snapping to its own render's palette.
+
+The
 `sprites` param is checked before anything is drawn, the sheet included: an animation the source
 lacks fails at its place in `/sprites/animations` with the closest name (a model's clips are
 checked once its stage has built it); `view` or `directions` with the cut-out fails at its place,
@@ -1528,7 +1543,18 @@ A painted `glb` takes a few seconds in a debug build (a 512 bake each).
 
 Returns `recipe`, `kind` (when it has one), `understood` and `ignored` (the brief's words), `size`
 (the model's bounds, `[x, y, z]`), `triangles`, `painted`, `variants` (each `{name, understood,
-ignored}`, in the order given) and `files`, each `{path, bytes, hash}`. Errors
+ignored}`, in the order given), `files`, each `{path, bytes, hash}`, and when `ai.images` is
+enabled, `ai` (`{refined, retried, kept_render}`) plus `warnings` if any view fell back to its
+render.
+
+`ai` refines rendered 2D prop views (before pixel-art quantization, PNG encoding, and `prefab_2d`
+collider tracing) through the asset library's image generators: set `ai.images` to `true` or
+`{generator, prompt, min_overlap, review}` (`min_overlap` 0–1, default `0.8`; `review` 0–8 retries,
+default `2`). Without the asset library's commands registered, `ai` fails at `/ai` with
+`"AI refinement needs the asset library's commands"` before anything is staged; a `dry_run` skips
+all asset library calls.
+
+Errors
 point into the params: a `parts` error at the recipe's pointer (`/parts/0/sizee`, with the closest
 field named; `/parameters/...`, `/materials/...`, `/points/...`), more than 4096 shapes, a recipe
 that builds to nothing (parts that only collide say so) and one over its triangle budget at
@@ -1570,6 +1596,11 @@ Draws a `.model.json` prop recipe's sheet into one PNG, `<out>/<slug(name)>.shee
 - `size`: `[width, height]` in pixels, each 256–4096. Default `[2048, 1536]`.
 - `background`: `[r, g, b]` or `[r, g, b, a]`, each 0–1. Default `[0.95, 0.94, 0.91, 1]`. Ink
   switches between dark and light from the background's luma.
+- `ai`: optional `{images}` to refine each rendered turnaround, variant, and 2D tile through the
+  asset library's image generators: set `images` to `true` or
+  `{generator, prompt, min_overlap, review}` (`min_overlap` 0–1, default `0.8`; `review` 0–8 retries,
+  default `2`). Without the asset library's commands registered, `ai` fails at `/ai` before
+  anything is staged; a `dry_run` skips all asset library calls.
 
 Rows:
 
@@ -1584,7 +1615,9 @@ Rows:
   any covering storyboard `palette/` entry's colors (respecting `tolerance`) are marked in red.
 
 Same recipe, same bytes. Returns `{sheet, width, height, rows, palette, files}` where each
-`palette` entry is `{hex, in_palette}` and `files` lists `[{path, bytes, hash}]`. Staged with undo;
+`palette` entry is `{hex, in_palette}` and `files` lists `[{path, bytes, hash}]`; when `ai.images`
+is enabled, also returns `ai` (`{refined, retried, kept_render}`) and `warnings` if any tile fell
+back to its render. Staged with undo;
 `dry_run` lists the sheet without writing it. Needs: `read`, `edit`, `filesystem`.
 
 ```json

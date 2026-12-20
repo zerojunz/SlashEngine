@@ -6,6 +6,7 @@
 #include "slash/animation/animation.hpp"
 #include "slash/canvas/sprite_frames.hpp"
 #include "slash/canvas/sprite_sheet.hpp"
+#include "slash/command/generators.hpp"
 #include "slash/command/schema.hpp"
 #include "slash/core/text.hpp"
 #include "slash/render/image.hpp"
@@ -507,6 +508,7 @@ Result<SpriteSheet> draw_sprites(Session& session, const SpriteJob& job,
     std::size_t current = 0;
     std::vector<render::Image> cells;
     json::Array clipped;
+    std::uint64_t ai_seed = request.ai_seed;
 
     const auto setup = [&](Session& stage) -> Result<void> {
         if (request.model) {
@@ -624,6 +626,17 @@ Result<SpriteSheet> draw_sprites(Session& session, const SpriteJob& job,
         Cut cut = cut_cells(frames, request.cell, margin, request.view != SpriteView::Top);
         if (cut.clipped) {
             clipped.emplace_back(groups[static_cast<std::size_t>(g)].name);
+        }
+        if (request.ai_images != nullptr && request.ai_stats != nullptr) {
+            const std::uint64_t group_seed = ai_seed;
+            ai_seed += static_cast<std::uint64_t>(cut.cells.size()) * 16;
+            auto refined = refine_animation_frames(
+                session, cut.cells, *request.ai_images, request.ai_prompt,
+                groups[static_cast<std::size_t>(g)].name, group_seed, *request.ai_stats);
+            if (!refined) {
+                return refined.error();
+            }
+            cut.cells = std::move(refined).value();
         }
         std::ranges::move(cut.cells, std::back_inserter(cells));
         return {};

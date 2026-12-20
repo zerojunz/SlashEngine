@@ -4,6 +4,7 @@
 #include "portrait.hpp"
 
 #include "slash/command/command.hpp"
+#include "slash/command/generators.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/math.hpp"
@@ -93,6 +94,10 @@ struct SpriteRequest {
     bool pixel_art = false;
     int colors = 32;
     bool outline = true;
+    const ImageRefineConfig* ai_images = nullptr;
+    ImageRefineStats* ai_stats = nullptr;
+    std::string ai_prompt{}; // NOLINT(readability-redundant-member-init)
+    std::uint64_t ai_seed = 0;
 };
 
 [[nodiscard]] float default_pixels_per_meter(const world::CharacterRecipe& recipe, int cell);

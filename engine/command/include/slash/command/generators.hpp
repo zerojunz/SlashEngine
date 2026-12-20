@@ -7,9 +7,11 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace slash::command {
 
@@ -52,6 +54,37 @@ struct Generators {
                                       std::span<const std::string> tags)>
         keep_file;
 };
+
+struct ImageRefineConfig {
+    std::string generator;
+    std::string prompt;
+    float min_overlap = 0.8F;
+    int review = 2;
+};
+
+struct ImageRefineStats {
+    int refined = 0;
+    int retried = 0;
+    int kept_render = 0;
+    std::vector<std::string> warnings;
+
+    [[nodiscard]] json::Value to_json() const;
+};
+
+[[nodiscard]] json::Value ai_schema(bool props);
+
+[[nodiscard]] Result<std::optional<ImageRefineConfig>> parse_ai_images(const json::Value& params);
+
+[[nodiscard]] Result<render::Image>
+refine_rendered_image(Session& session, const render::Image& render,
+                      const ImageRefineConfig& config, std::string_view fallback_prompt,
+                      std::string_view label, std::uint64_t seed, ImageRefineStats& stats);
+
+[[nodiscard]] Result<std::vector<render::Image>>
+refine_animation_frames(Session& session, const std::vector<render::Image>& renders,
+                        const ImageRefineConfig& config, std::string_view fallback_prompt,
+                        std::string_view animation_label, std::uint64_t base_seed,
+                        ImageRefineStats& stats);
 
 void set_generators(Generators generators);
 void clear_generators();
