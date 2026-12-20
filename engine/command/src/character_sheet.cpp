@@ -512,7 +512,7 @@ Reply draw_sheet(Session& session, const json::Value& params, const std::vector<
                  const portrait::Files& files, const scene3d::ModelReader& read,
                  const std::string& name, const std::string& file,
                  const ImageRefineConfig* ai_images, ImageRefineStats* ai_stats,
-                 std::uint64_t* ai_seed) {
+                 std::uint64_t* ai_seed, std::string* out_bytes) {
     int width = 2048;
     int height = 1536;
     if (const json::Value* given = params.find("size"); given != nullptr) {
@@ -639,6 +639,9 @@ Reply draw_sheet(Session& session, const json::Value& params, const std::vector<
         return Reply::failure(png.error());
     }
     json::Value written = file_entry(file, png.value());
+    if (out_bytes != nullptr) {
+        *out_bytes = png.value();
+    }
     if (auto staged = stage_with_undo(session, file, std::move(png).value()); !staged) {
         return Reply::failure(staged.error());
     }
@@ -699,12 +702,39 @@ std::optional<AiLookAsk> parse_ai_look(const json::Value& params) {
     return ask;
 }
 
+std::string_view character_file_role(std::string_view path) {
+    if (path.ends_with(kSheetSuffix)) {
+        return "sheet";
+    }
+    if (path.ends_with(kSpritesSuffix) || path.ends_with(kFramesSuffix)) {
+        return "sprites";
+    }
+    if (path.ends_with(kGlbSuffix)) {
+        return "model";
+    }
+    if (path.ends_with(kSceneSuffix) || path.ends_with(kCutoutPrefabSuffix) ||
+        path.ends_with(kSpritePrefabSuffix)) {
+        return "prefab";
+    }
+    return "file";
+}
+
 Reply character_sheet(Session& session, const json::Value& params) {
     const std::string& path = params.find("recipe")->as_string();
     if (!world::is_character_path(path)) {
         return param_error(code::kInvalidParams, "/recipe",
                            quoted(path) + " isn't a .character.json file");
     }
+    const json::Value* library_param = params.find("library");
+    const bool keep_in_library = library_param != nullptr && library_param->as_bool();
+    if (keep_in_library) {
+        const Generators* hook = generators();
+        if (hook == nullptr || !hook->keep_file) {
+            return param_error(code::kInvalidParams, "/library",
+                               "keeping generated files needs the asset library's commands");
+        }
+    }
+    const bool track_library = keep_in_library && !session.dry_running();
     auto ai_images = parse_ai_images(params);
     if (!ai_images) {
         return param_error(ai_images.error(), "/ai");
@@ -842,9 +872,13 @@ Reply character_sheet(Session& session, const json::Value& params) {
 
     json::Value result = json::Object{};
     json::Array written;
+    std::vector<std::pair<std::string, std::string>> kept_inputs;
     std::uint64_t ai_seed = recipe.seed ? static_cast<std::uint64_t>(*recipe.seed) : 0U;
     const auto stage_and_list = [&](const std::string& target, std::string bytes) -> Result<void> {
         json::Value entry = file_entry(target, bytes);
+        if (track_library) {
+            kept_inputs.emplace_back(target, bytes);
+        }
         if (auto staged = stage_with_undo(session, target, std::move(bytes)); !staged) {
             return staged.error();
         }
@@ -852,11 +886,15 @@ Reply character_sheet(Session& session, const json::Value& params) {
         return {};
     };
     if (make_sheet) {
-        Reply drawn =
-            draw_sheet(session, params, views, path, recipe, files, read, name, file,
-                       ai_images.value() ? &*ai_images.value() : nullptr, &ai_stats, &ai_seed);
+        std::string sheet_bytes;
+        Reply drawn = draw_sheet(session, params, views, path, recipe, files, read, name, file,
+                                 ai_images.value() ? &*ai_images.value() : nullptr, &ai_stats,
+                                 &ai_seed, track_library ? &sheet_bytes : nullptr);
         if (!drawn.ok) {
             return drawn;
+        }
+        if (track_library) {
+            kept_inputs.emplace_back(file, std::move(sheet_bytes));
         }
         for (const json::Value& entry : drawn.value["files"].as_array()) {
             written.push_back(entry);
@@ -947,6 +985,25 @@ Reply character_sheet(Session& session, const json::Value& params) {
             }
         }
     }
+    if (track_library) {
+        std::string description = name;
+        if (const json::Value* brief = params.find("brief");
+            brief != nullptr && brief->is_string() && !brief->as_string().empty()) {
+            description = brief->as_string();
+        }
+        for (std::size_t i = 0; i < kept_inputs.size(); ++i) {
+            const std::array<std::string, 2> tags{
+                "character", std::string(character_file_role(kept_inputs[i].first))};
+            auto kept = generators()->keep_file(session, kept_inputs[i].first,
+                                                kept_inputs[i].second, description, tags);
+            if (!kept) {
+                return Reply::failure(kept.error());
+            }
+            if (!kept.value().empty()) {
+                written[i]["asset"] = std::move(kept).value();
+            }
+        }
+    }
     result["files"] = std::move(written);
     if (ai_images.value()) {
         result["ai"] = ai_stats.to_json();
@@ -1012,7 +1069,12 @@ void register_character_sheet_command(Registry& registry) {
              {"brief", property("string", "Look brief used when ai.look is true and "
                                           "ai.look.brief is omitted.")},
              {"sprites", sprites_property()},
-             {"ai", ai_schema(AiSchema::CharacterSheet)}},
+             {"ai", ai_schema(AiSchema::CharacterSheet)},
+             {"library",
+              json::Object{{"type", "boolean"},
+                           {"description",
+                            "Also keep supported generated files (.png, .glb, .model.json, "
+                            ".standard_material.json) in the asset library."}}}},
             {"recipe"}),
         .handler = character_sheet,
     });

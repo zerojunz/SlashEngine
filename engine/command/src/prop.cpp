@@ -1251,7 +1251,43 @@ std::optional<AiPaintAsk> parse_ai_paint(const json::Value& params) {
     return ask;
 }
 
+std::string_view prop_file_role(std::string_view path) {
+    if (path.ends_with(".sheet.png")) {
+        return "sheet";
+    }
+    if (path.ends_with(kGlbSuffix)) {
+        return "model";
+    }
+    if (path.ends_with(kRecipeSuffix) || path.ends_with(kPaintSuffix)) {
+        return "recipe";
+    }
+    if (path.ends_with(kMaterialSuffix)) {
+        return "material";
+    }
+    if (path.ends_with(kPrefabSuffix) || path.ends_with(kPrefab2DSuffix)) {
+        return "prefab";
+    }
+    if (path.ends_with(kPngSuffix)) {
+        if (path.ends_with(".side.png") || path.ends_with(".top.png") ||
+            path.ends_with(".three_quarter.png") || path.ends_with(".isometric.png")) {
+            return "sprites";
+        }
+        return "material";
+    }
+    return "file";
+}
+
 Reply prop_generate(Session& session, const json::Value& params) {
+    const json::Value* library_param = params.find("library");
+    const bool keep_in_library = library_param != nullptr && library_param->as_bool();
+    if (keep_in_library) {
+        const Generators* hook = generators();
+        if (hook == nullptr || !hook->keep_file) {
+            return param_error(code::kInvalidParams, "/library",
+                               "keeping generated files needs the asset library's commands");
+        }
+    }
+    const bool track_library = keep_in_library && !session.dry_running();
     const json::Value* kind_param = params.find("kind");
     const json::Value* parts_param = params.find("parts");
     const json::Value* recipe_param = params.find("recipe");
@@ -1940,8 +1976,34 @@ Reply prop_generate(Session& session, const json::Value& params) {
         if (ai_paint_staged && path == paint_path) {
             continue;
         }
-        if (auto staged = stage_with_undo(session, path, std::move(bytes)); !staged) {
+        if (auto staged = stage_with_undo(session, path,
+                                          track_library ? std::string(bytes) : std::move(bytes));
+            !staged) {
             return Reply::failure(staged.error());
+        }
+    }
+    if (track_library) {
+        std::string description = plan.brief;
+        if (description.empty()) {
+            if (const json::Value* name = params.find("name");
+                name != nullptr && name->is_string() && !name->as_string().empty()) {
+                description = name->as_string();
+            } else {
+                description = plan.stem;
+            }
+        }
+        const std::string primary = made->kind ? made->kind->name : std::string("prop");
+        for (std::size_t i = 0; i < output.size(); ++i) {
+            const std::array<std::string, 2> tags{primary,
+                                                  std::string(prop_file_role(output[i].first))};
+            auto kept = generators()->keep_file(session, output[i].first, output[i].second,
+                                                description, tags);
+            if (!kept) {
+                return Reply::failure(kept.error());
+            }
+            if (!kept.value().empty()) {
+                written[i]["asset"] = std::move(kept).value();
+            }
         }
     }
 
@@ -2057,7 +2119,12 @@ void register_prop_commands(Registry& registry) {
              {"variants", std::move(variants)},
              {"two_d", prop::two_d_schema()},
              {"export", std::move(exported)},
-             {"ai", ai_schema(AiSchema::PropGenerate)}},
+             {"ai", ai_schema(AiSchema::PropGenerate)},
+             {"library",
+              json::Object{{"type", "boolean"},
+                           {"description",
+                            "Also keep supported generated files (.png, .glb, .model.json, "
+                            ".standard_material.json) in the asset library."}}}},
             {}),
         .handler = prop_generate,
     });

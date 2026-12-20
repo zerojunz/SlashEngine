@@ -2467,11 +2467,21 @@ Result<std::string> add_part(Session& session, Libraries& libs, const std::strin
         return make_error(ErrorCode::InvalidArgument,
                           what + " \"" + path + "\": the library keeps " + kept);
     }
-    auto bytes = platform::read_file_in(session.options().project_root, path);
-    if (!bytes) {
-        return failed(bytes.error());
+    std::string data;
+    auto read = session.read_project_file(path);
+    if (!read) {
+        return failed(read.error());
     }
-    auto form = library_form(session, libs, std::move(bytes).value(), path, work);
+    if (std::optional<std::string>& seen = read.value(); seen.has_value()) {
+        data = std::move(*seen);
+    } else {
+        auto bytes = platform::read_file_in(session.options().project_root, path);
+        if (!bytes) {
+            return failed(bytes.error());
+        }
+        data = std::move(bytes).value();
+    }
+    auto form = library_form(session, libs, std::move(data), path, work);
     if (!form) {
         return form.error();
     }

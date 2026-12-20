@@ -1008,7 +1008,11 @@ json::Value prop_sheet_params_schema() {
          {"views", std::move(views)},
          {"size", std::move(size)},
          {"background", std::move(background)},
-         {"ai", ai_schema(AiSchema::ImagesOnly)}},
+         {"ai", ai_schema(AiSchema::ImagesOnly)},
+         {"library", json::Object{{"type", "boolean"},
+                                  {"description",
+                                   "Also keep supported generated files (.png, .glb, .model.json, "
+                                   ".standard_material.json) in the asset library."}}}},
         {"recipe"});
 }
 
@@ -1018,6 +1022,16 @@ Reply prop_sheet(Session& session, const json::Value& params) {
         return param_error(code::kInvalidParams, "/recipe",
                            quoted(recipe_path) + " isn't a .model.json file");
     }
+    const json::Value* library_param = params.find("library");
+    const bool keep_in_library = library_param != nullptr && library_param->as_bool();
+    if (keep_in_library) {
+        const Generators* hook = generators();
+        if (hook == nullptr || !hook->keep_file) {
+            return param_error(code::kInvalidParams, "/library",
+                               "keeping generated files needs the asset library's commands");
+        }
+    }
+    const bool track_library = keep_in_library && !session.dry_running();
     auto ai_images = parse_ai_images(params);
     if (!ai_images) {
         return param_error(ai_images.error(), "/ai");
@@ -1199,9 +1213,36 @@ Reply prop_sheet(Session& session, const json::Value& params) {
     if (!png) {
         return Reply::failure(png.error());
     }
+    std::string png_bytes;
+    if (track_library) {
+        png_bytes = png.value();
+    }
     json::Value written = sheet_file_entry(file, png.value());
     if (auto staged = stage_with_undo(session, file, std::move(png).value()); !staged) {
         return Reply::failure(staged.error());
+    }
+    if (track_library) {
+        std::string description = name;
+        std::string primary = "prop";
+        if (const json::Value* prop = doc.value().find("prop");
+            prop != nullptr && prop->is_object()) {
+            if (const json::Value* brief = prop->find("brief");
+                brief != nullptr && brief->is_string() && !brief->as_string().empty()) {
+                description = brief->as_string();
+            }
+            if (const json::Value* kind = prop->find("kind");
+                kind != nullptr && kind->is_string() && !kind->as_string().empty()) {
+                primary = kind->as_string();
+            }
+        }
+        const std::array<std::string, 2> tags{primary, "sheet"};
+        auto kept = generators()->keep_file(session, file, png_bytes, description, tags);
+        if (!kept) {
+            return Reply::failure(kept.error());
+        }
+        if (!kept.value().empty()) {
+            written["asset"] = std::move(kept).value();
+        }
     }
 
     json::Array rows;

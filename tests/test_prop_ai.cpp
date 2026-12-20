@@ -1469,3 +1469,218 @@ TEST_CASE("ai.model rejects missing library, missing brief, dry run writes, and 
     CHECK_FALSE(save_kind_conflict.ok);
     CHECK(save_kind_conflict.data.find("path")->as_string() == "/save_kind");
 }
+
+TEST_CASE("prop.generate with library: true keeps supported files and skips sidecars") {
+    HookHarness h("prop_library_true");
+
+    const command::Reply plain = h.session.call("prop.generate", parse_json(R"({
+        "name": "PlainCrate",
+        "kind": "crate",
+        "seed": 1,
+        "export": ["recipe", "glb"]
+    })"));
+    REQUIRE_MESSAGE(plain.ok, plain.message);
+    for (const json::Value& entry : plain.value.find("files")->as_array()) {
+        CHECK(entry.find("asset") == nullptr);
+    }
+    const library::Library lib(h.workspace.lib_dir.string());
+    auto before = lib.all();
+    REQUIRE(before.ok());
+    CHECK(before.value().empty());
+
+    const command::Reply reply = h.session.call("prop.generate", parse_json(R"({
+        "name": "Crate",
+        "kind": "crate",
+        "seed": 1,
+        "export": ["recipe", "glb", "prefab", "sprites", "prefab_2d"],
+        "two_d": {"views": ["side"], "pixels_per_meter": 32},
+        "library": true
+    })"));
+    REQUIRE_MESSAGE(reply.ok, reply.message);
+
+    const json::Value* files = reply.value.find("files");
+    REQUIRE(files != nullptr);
+    REQUIRE(files->is_array());
+    std::string glb_asset_id;
+    int kept_supported = 0;
+    int skipped_sidecars = 0;
+    for (const json::Value& entry : files->as_array()) {
+        const std::string path = entry.find("path")->as_string();
+        const json::Value* asset = entry.find("asset");
+        const bool supported = path.ends_with(".model.json") || path.ends_with(".glb") ||
+                               path.ends_with(".png") || path.ends_with(".standard_material.json");
+        if (supported) {
+            REQUIRE_MESSAGE(asset != nullptr, path);
+            REQUIRE(asset->is_string());
+            CHECK(!asset->as_string().empty());
+            ++kept_supported;
+            if (path.ends_with(".glb")) {
+                glb_asset_id = asset->as_string();
+            }
+        } else {
+            CHECK_MESSAGE(asset == nullptr, path);
+            ++skipped_sidecars;
+        }
+    }
+    CHECK(kept_supported >= 4);
+    CHECK(skipped_sidecars == 2);
+    REQUIRE(!glb_asset_id.empty());
+
+    command::Reply search = h.session.call("asset.search", parse_json(R"({"text": "crate"})"));
+    REQUIRE_MESSAGE(search.ok, search.message);
+    CHECK(has_id_prefix(search.value, glb_asset_id));
+}
+
+TEST_CASE("prop.generate dry_run with library: true keeps nothing") {
+    HookHarness h("prop_library_dry_run");
+
+    const library::Library lib(h.workspace.lib_dir.string());
+    auto before = lib.all();
+    REQUIRE(before.ok());
+    const std::size_t count_before = before.value().size();
+
+    const command::Reply dry = h.session.call("prop.generate", parse_json(R"({
+        "name": "DryCrate",
+        "kind": "crate",
+        "seed": 1,
+        "export": ["recipe", "glb", "prefab"],
+        "dry_run": true,
+        "library": true
+    })"));
+    REQUIRE_MESSAGE(dry.ok, dry.message);
+    const json::Value* inner = dry.value.find("result");
+    REQUIRE(inner != nullptr);
+    const json::Value* files = inner->find("files");
+    REQUIRE(files != nullptr);
+    REQUIRE(files->is_array());
+    CHECK(!files->as_array().empty());
+    for (const json::Value& entry : files->as_array()) {
+        CHECK(entry.find("asset") == nullptr);
+    }
+
+    auto after = lib.all();
+    REQUIRE(after.ok());
+    CHECK(after.value().size() == count_before);
+    CHECK_FALSE(fs::exists(h.workspace.project / "props/drycrate.model.json"));
+}
+
+TEST_CASE("prop.sheet and character.sheet with library: true keep generated pngs") {
+    HookHarness h("sheets_library_true");
+    make_crate_recipe(h.session);
+
+    const command::Reply prop_sheet = h.session.call("prop.sheet", parse_json(R"({
+        "recipe": "props/crate.model.json",
+        "size": [256, 256],
+        "views": ["palette"],
+        "library": true
+    })"));
+    REQUIRE_MESSAGE(prop_sheet.ok, prop_sheet.message);
+    const json::Value* prop_files = prop_sheet.value.find("files");
+    REQUIRE(prop_files != nullptr);
+    REQUIRE(prop_files->as_array().size() == 1);
+    const json::Value* prop_asset = prop_files->as_array()[0].find("asset");
+    REQUIRE(prop_asset != nullptr);
+    REQUIRE(prop_asset->is_string());
+    CHECK(!prop_asset->as_string().empty());
+
+    command::Reply find_crate = h.session.call("asset.search", parse_json(R"({"text": "crate"})"));
+    REQUIRE_MESSAGE(find_crate.ok, find_crate.message);
+    CHECK(has_id_prefix(find_crate.value, prop_asset->as_string()));
+
+    write_character_project(h.workspace);
+    const command::Reply char_sheet = h.session.call("character.sheet", parse_json(R"({
+        "recipe": "characters/mira.character.json",
+        "size": [256, 256],
+        "views": ["palette"],
+        "export": ["sheet", "sprites"],
+        "sprites": {"animations": ["idle"], "frames": 2, "cell": 32},
+        "library": true
+    })"));
+    REQUIRE_MESSAGE(char_sheet.ok, char_sheet.message);
+    const json::Value* char_files = char_sheet.value.find("files");
+    REQUIRE(char_files != nullptr);
+    REQUIRE(char_files->as_array().size() == 3);
+    std::string sheet_asset_id;
+    std::string sprites_asset_id;
+    for (const json::Value& entry : char_files->as_array()) {
+        const std::string path = entry.find("path")->as_string();
+        const json::Value* asset = entry.find("asset");
+        if (path.ends_with(".sheet.png")) {
+            REQUIRE(asset != nullptr);
+            sheet_asset_id = asset->as_string();
+            CHECK(!sheet_asset_id.empty());
+        } else if (path.ends_with(".png")) {
+            REQUIRE(asset != nullptr);
+            sprites_asset_id = asset->as_string();
+            CHECK(!sprites_asset_id.empty());
+        } else {
+            CHECK(path.ends_with(".frames.json"));
+            CHECK(asset == nullptr);
+        }
+    }
+    REQUIRE(!sheet_asset_id.empty());
+    REQUIRE(!sprites_asset_id.empty());
+
+    command::Reply find_mira = h.session.call("asset.search", parse_json(R"({"text": "mira"})"));
+    REQUIRE_MESSAGE(find_mira.ok, find_mira.message);
+    CHECK(has_id_prefix(find_mira.value, sheet_asset_id));
+    CHECK(has_id_prefix(find_mira.value, sprites_asset_id));
+}
+
+TEST_CASE("library: true fails at /library without library commands and stages nothing") {
+    GeneratorsGuard guard;
+    command::clear_generators();
+    TempWorkspace ws("library_unregistered");
+    std::error_code error;
+    fs::create_directories(ws.project / "characters", error);
+    REQUIRE_FALSE(error);
+    REQUIRE(slash::platform::write_file((ws.project / "characters/mira.character.json").string(),
+                                        kTestCharacter)
+                .ok());
+
+    slash::world::ComponentRegistry components;
+    slash::world::register_builtin_components(components);
+    command::Registry registry;
+    command::register_builtin_commands(registry);
+    command::Session session(components, registry,
+                             command::SessionOptions{
+                                 .project_root = ws.project.string(),
+                                 .write_files = true,
+                             });
+
+    make_crate_recipe(session);
+    const auto expect_library_error = [&](std::string_view name, std::string_view params) {
+        const command::Reply reply = session.call(name, parse_json(params));
+        CHECK_FALSE(reply.ok);
+        CHECK(reply.message.find("keeping generated files needs the asset library's commands") !=
+              std::string::npos);
+        const json::Value* path = reply.data.find("path");
+        REQUIRE(path != nullptr);
+        CHECK(path->as_string() == "/library");
+    };
+
+    expect_library_error("prop.generate", R"({
+        "name": "Box",
+        "kind": "crate",
+        "export": ["recipe"],
+        "library": true
+    })");
+    CHECK_FALSE(fs::exists(ws.project / "props/box.model.json"));
+
+    expect_library_error("prop.sheet", R"({
+        "recipe": "props/crate.model.json",
+        "size": [256, 256],
+        "views": ["palette"],
+        "library": true
+    })");
+    CHECK_FALSE(fs::exists(ws.project / "props/crate.sheet.png"));
+
+    expect_library_error("character.sheet", R"({
+        "recipe": "characters/mira.character.json",
+        "size": [256, 256],
+        "views": ["palette"],
+        "export": ["sheet"],
+        "library": true
+    })");
+    CHECK_FALSE(fs::exists(ws.project / "characters/mira.sheet.png"));
+}

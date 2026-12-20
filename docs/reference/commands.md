@@ -1391,8 +1391,15 @@ model that doesn't load, fails at `/sprites/animation_library`.
 
 Returns `sheet` (the file), `width`, `height`, `rows` (the views drawn), `palette` (`hex`, `share`
 and `in_palette`, false when any covering rule's palette lacks the color) and `files` (`path`,
-`bytes` and `hash`, the first 12 hex digits of the file's SHA-256); without the sheet, only
-`sprites` and `glb` (each when written) and `files`. A misspelt view fails at its place in `views` with the closest
+`bytes` and `hash`, the first 12 hex digits of the file's SHA-256, plus `asset` when `library` is
+true and the file type is stored); without the sheet, only
+`sprites` and `glb` (each when written) and `files`. With `library: true` (default `false`), each
+supported generated file (`.png`, `.glb`, `.model.json`, `.standard_material.json`) is also kept
+in the asset library after staging, described by `brief` (else `name`) and tagged with
+`"character"` plus its role (`"sheet"`, `"sprites"`, `"model"`, `"prefab"`). Sidecar JSON files
+(`.frames.json`, `.scene.json`, `_2d.prefab.json`, `_sprites.prefab.json`) are skipped and carry no
+`asset` field. A `dry_run` skips all library writes. Without the asset library's commands
+registered, `library: true` fails at `/library` before anything is staged. A misspelt view fails at its place in `views` with the closest
 name. Needs: `read`, `edit`, `filesystem`.
 
 ```json
@@ -1602,9 +1609,18 @@ A painted `glb` takes a few seconds in a debug build (a 512 bake each).
 
 Returns `recipe`, `kind` (when it has one), `understood` and `ignored` (the brief's words), `size`
 (the model's bounds, `[x, y, z]`), `triangles`, `painted`, `variants` (each `{name, understood,
-ignored}`, in the order given), `files`, each `{path, bytes, hash}`, and when `ai.images` or
+ignored}`, in the order given), `files`, each `{path, bytes, hash}` (plus `asset` when `library`
+is true and the file type is stored), and when `ai.images` or
 `ai.model` is enabled, `ai` (`{refined, retried, kept_render}` for `ai.images`, `model_asset` and
 optional `reviews` for `ai.model`) plus `warnings` if any view fell back to its render.
+
+With `library: true` (default `false`), each supported generated file (`.png`, `.glb`,
+`.model.json`, `.standard_material.json`) is also kept in the asset library after staging,
+described by `brief` (else `name` or the slug) and tagged with the prop's `kind` (else `"prop"`)
+plus its role (`"recipe"`, `"material"`, `"model"`, `"sprites"`, `"prefab"`). Sidecar JSON files
+(`.prefab.json`, `_2d.prefab.json`, `.paint.json`) are skipped and carry no `asset` field. A
+`dry_run` skips all library writes. Without the asset library's commands registered,
+`library: true` fails at `/library` before anything is staged.
 
 `ai` supports four optional fields:
 
@@ -1685,6 +1701,12 @@ Draws a `.model.json` prop recipe's sheet into one PNG, `<out>/<slug(name)>.shee
   `{generator, prompt, min_overlap, review}` (`min_overlap` 0–1, default `0.8`; `review` 0–8 retries,
   default `2`). Without the asset library's commands registered, `ai` fails at `/ai` before
   anything is staged; a `dry_run` skips all asset library calls.
+- `library`: optional boolean (default `false`). When true, also keeps the generated `.sheet.png`
+  in the asset library after staging, described by the recipe's `prop.brief` (else `name`) and
+  tagged with `prop.kind` (else `"prop"`) plus `"sheet"`. Supported library types are `.png`,
+  `.glb`, `.model.json` and `.standard_material.json` (sidecar JSONs are skipped). A `dry_run`
+  skips library writes. Without the asset library's commands registered, `library: true` fails at
+  `/library` before anything is staged.
 
 Rows:
 
@@ -1699,7 +1721,8 @@ Rows:
   any covering storyboard `palette/` entry's colors (respecting `tolerance`) are marked in red.
 
 Same recipe, same bytes. Returns `{sheet, width, height, rows, palette, files}` where each
-`palette` entry is `{hex, in_palette}` and `files` lists `[{path, bytes, hash}]`; when `ai.images`
+`palette` entry is `{hex, in_palette}` and `files` lists `[{path, bytes, hash}]` (plus `asset`
+when `library` is true and the file type is stored); when `ai.images`
 is enabled, also returns `ai` (`{refined, retried, kept_render}`) and `warnings` if any tile fell
 back to its render. Staged with undo;
 `dry_run` lists the sheet without writing it. Needs: `read`, `edit`, `filesystem`.
