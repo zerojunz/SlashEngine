@@ -2339,6 +2339,10 @@ TEST_CASE("prop.generate: 2D prefab opens, raycast hits it, and collider matches
 
     const json::Array& polygon = components["PolygonCollider2D"]["polygon"].as_array();
     REQUIRE(polygon.size() >= 3);
+    double min_x = polygon[0].as_array()[0].as_double();
+    double max_x = min_x;
+    double min_y = polygon[0].as_array()[1].as_double();
+    double max_y = min_y;
     for (const json::Value& pt : polygon) {
         const double px = pt.as_array()[0].as_double();
         const double py = pt.as_array()[1].as_double();
@@ -2346,7 +2350,15 @@ TEST_CASE("prop.generate: 2D prefab opens, raycast hits it, and collider matches
         CHECK(px <= x1 + 1e-3);
         CHECK(py >= y0 - 1e-3);
         CHECK(py <= y1 + 1e-3);
+        min_x = std::min(min_x, px);
+        max_x = std::max(max_x, px);
+        min_y = std::min(min_y, py);
+        max_y = std::max(max_y, py);
     }
+    CHECK(std::abs(max_y) <= 2.0);
+    CHECK(min_y < -20.0);
+    CHECK(std::abs(min_x + max_x) <= 2.0);
+    CHECK(offset[1].as_double() < 0.0);
     const double area = polygon_area_of(polygon);
     const double opaque = static_cast<double>(opaque_pixel_count(image, 128));
     CAPTURE(area);
@@ -2400,6 +2412,16 @@ TEST_CASE("prop.generate: 2D export validation, all-five default, determinism, a
     CHECK(dup_views.data["path"].as_string() == "/two_d/views/1");
     CHECK(project.text("props/crate.model.json") == std::nullopt);
 
+    Project dry("prop_generate_2d_dry_run");
+    json::Value dry_result = dry.ok(
+        "prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1, "dry_run": true})");
+    CHECK(dry_result["dry_run"].as_bool());
+    const std::vector<std::string> dry_paths = paths_of(dry_result["result"]);
+    CHECK(lists(dry_paths, "props/crate.side.png"));
+    CHECK(lists(dry_paths, "props/crate_2d.prefab.json"));
+    CHECK(dry.text("props/crate.side.png") == std::nullopt);
+    CHECK(dry.text("props/crate_2d.prefab.json") == std::nullopt);
+
     json::Value made =
         project.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1})");
     const std::vector<std::string> paths = paths_of(made);
@@ -2431,4 +2453,10 @@ TEST_CASE("prop.generate: painted prop draws its 2D view from the painted glb") 
     CHECK(corners_clear(image));
     CHECK(opaque_pixel_count(image) > 100);
     CHECK(project.text("props/crate_2d.prefab.json").has_value());
+
+    Project unpainted("prop_generate_unpainted_2d");
+    unpainted.ok("prop.generate", R"({"name": "Crate", "kind": "crate", "seed": 1,
+            "brief": "a rusty crate", "export": ["recipe", "sprites"],
+            "two_d": {"views": ["side"], "pixels_per_meter": 48}})");
+    CHECK(*project.text("props/crate.side.png") != *unpainted.text("props/crate.side.png"));
 }
