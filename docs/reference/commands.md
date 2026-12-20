@@ -6678,7 +6678,7 @@ version, the API version, the system, the session's state, whether it is `runnin
 `headless`, the reference space, the frames it has waited for and, when it draws into the headset, the `graphics` driver it draws with), the world scale, origin and reference frame when they aren't the defaults, the
 trackers with their poses (position, and rotation when it turns; `tracking` only when lost) and
 inputs, the XR nodes with their tracker and whether they are tracked, the test headset's last
-haptic pulses and the XR nodes' problems.
+haptic pulses and the XR configuration and node problems.
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |

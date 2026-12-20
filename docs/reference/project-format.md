@@ -4,7 +4,7 @@ A game is a folder with a `project.json` at its root, plus its scenes. The file 
 the game and says which scene starts it. `slash-cli init` writes one, `slash-cli schema project`
 prints its JSON Schema, and `slash-cli project validate` checks it.
 
-Status: current · Updated: 2026-12-16
+Status: current · Updated: 2026-12-20
 
 ```json
 {
