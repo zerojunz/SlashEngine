@@ -6,7 +6,7 @@ this is how a change that makes them dearer gets caught. `slash-cli bench` plays
 calls through the MCP server, as slash-mcp serves them, and `ctest` holds every pull request to
 the numbers in `bench/baseline.json`.
 
-Status: current · Updated: 2026-11-20
+Status: current · Updated: 2026-12-20
 
 ```bash
 slash-cli bench                                         # run every task in bench/tasks
@@ -144,3 +144,52 @@ an artifact. Started by hand, it can run all the models or only one (`models`).
 3. Add checks that fail if the solution no longer does what the prompt asks.
 4. For a task that asks a question, give the `answer` a live run's reply must contain.
 5. Run `slash-cli bench --task <name>` until nothing fails, then `--update` the baseline.
+
+## Runtime benchmark
+
+`slash-cli bench runtime` runs five procedural medium/large scenes to track CPU tick time,
+submission/draw time, memory, and draw counts over time.
+
+```bash
+slash-cli bench runtime --list
+slash-cli bench runtime --driver null --frames 10 --warmup 2 --out build/runtime-bench.json
+slash-cli bench runtime --driver software --scale 0.05 --width 128 --height 72 --frames 2 --warmup 1
+slash-cli bench runtime --driver null --baseline build/runtime-bench.json --tolerance 0.05
+```
+
+| Scene | What it builds |
+| --- | --- |
+| `entities_10k` | 10,000 entities in a multi-level 3D transform hierarchy |
+| `foliage_50k` | 50,000 foliage instances in a `Foliage3D` grid |
+| `physics_1k` | 1,000 dynamic `RigidBody3D` boxes over a static floor with raycasts |
+| `ui_500` | 500-control nested UI widget tree |
+| `tilemap_128` | 128×128 `TileLayer2D` with a procedural atlas and panning camera |
+
+| Option | Meaning |
+| --- | --- |
+| `--list` | Print available scenes as JSON and exit |
+| `--scene <name>` | Run only this scene (repeatable; default: all five) |
+| `--driver <name>` | `software` (default), `null`, `auto`, `vulkan`, `metal`, `d3d12`, `opengl` or `opengl_es` |
+| `--width <px>` / `--height <px>` | Render target size (default `1280` × `720`) |
+| `--warmup <n>` | Warmup frames run before timing (default `2`) |
+| `--frames <n>` | Timed frames per scene (default `10`) |
+| `--scale <float>` | Scene size multiplier in `(0, 1]` (default `1.0`) |
+| `--out <file>` | Write the JSON report to `<file>` in addition to stdout |
+| `--baseline <file>` | Compare against a baseline report, attach `regressions`, and exit 1 if non-empty |
+| `--tolerance <fraction>` | Fraction allowed above baseline before flagging a regression (default `0.05`) |
+
+The JSON report (`format: 1`) records `driver`, `width`, `height`, `warmup_frames`, `frames`,
+`scale`, and per-scene entries under `scenes.<name>`:
+
+| Field | Meaning |
+| --- | --- |
+| `entities` | Total entities in the scene |
+| `load_ms` | Scene construction plus initial asset load and upload |
+| `tick_ms` / `draw_ms` / `frame_ms` | Summary objects with `mean`, `median`, `p95`, `min`, and `max` in milliseconds (`draw_ms` is CPU submission time on GPU drivers) |
+| `draws` / `triangles` / `meshes_culled` | Render counts from the last timed frame |
+| `vram_bytes` / `transient_bytes` | Device texture and transient allocation counters |
+| `rss_bytes` / `peak_rss_bytes` | Current resident set size and process high-water mark in bytes |
+
+With `--baseline`, `runtime_regressions` checks `frame_ms/median`, `load_ms`, `draws`,
+`vram_bytes`, and `peak_rss_bytes` for every scene (and flags scenes missing from the baseline as
+`"new"`).
