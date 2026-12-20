@@ -804,7 +804,20 @@ $ slash-cli history restore start
   - `--dry-run` reports `removed_objects`, `freed_bytes` and `kept_objects` without deleting.
   - It refuses with `-32005` while any live session is running in the project.
 
-`serve` is not there yet and exits 2, as does any other subcommand.
+- `history serve --dir <folder> [--host <address>] [--port <n>] [--token-env <var>] [--token <token>]`
+  serves a history store folder over HTTP until stopped (Ctrl+C or `SIGTERM`), so teammates can
+  push and pull with [`history.sync`](commands.md#historysync) and automatic sync in shared mode.
+  It makes the store folder if missing, reads the bearer token from `--token`, then from the
+  variable `--token-env` names (`SLASH_HISTORY_TOKEN` by default), and otherwise generates a random
+  token. It prints one JSON line to stdout with where it listens, the token, the store folder and
+  the variable name:
+
+```json
+{"dir":"/srv/slash-history","token":"9f2c...","token_env":"SLASH_HISTORY_TOKEN","url":"http://127.0.0.1:7701"}
+```
+
+  Requests from web pages (with an `Origin` header) and without the bearer token get 403 and 401.
+  The server speaks plain HTTP; over the internet, put it behind HTTPS (a reverse proxy).
 
 | Flag | Meaning |
 | --- | --- |
@@ -814,6 +827,11 @@ $ slash-cli history restore start
 | `--path <p>`, `--dry-run` | `restore`: only these paths (repeatable); change nothing |
 | `--dry-run` | `resolve`: check without writing; `compact`: report without deleting |
 | `--before <date>` | `compact`: delete intermediate objects strictly older than this date, UTC time, or duration |
+| `--dir <folder>` | `serve`: the team's history store folder, made if missing (required) |
+| `--host <address>` | `serve`: where to listen (default `127.0.0.1`; `0.0.0.0` or `::` for every network interface) |
+| `--port <n>` | `serve`: port from `0` to `65535` (default `0`, any free port) |
+| `--token-env <var>` | `serve`: environment variable holding the bearer token (default `SLASH_HISTORY_TOKEN`) |
+| `--token <token>` | `serve`: bearer token teammates send (default: `--token-env`, else random) |
 
 ### init
 
@@ -1447,6 +1465,7 @@ drawn, but the sprites are still checked and counted, so a test can see that the
 | `SLASH_LIBRARY_DIR` | The [asset library](commands.md#asset-library) every project on the machine shares (default `~/.slash/library`) |
 | `SLASH_LIBRARY_TEAM` | The [team's library](providers.md#team-library), a folder or a library server's URL, in place of `providers.json`'s |
 | `SLASH_LIBRARY_TOKEN` | The token a library server wants, for teammates and for [`library serve`](#library-serve) |
+| `SLASH_HISTORY_TOKEN` | The default token variable for a history server, for teammates and for [`history serve`](#history) |
 | `SLASH_SDKS_DIR` | Where exports keep [SDK packages'](sdk-format.md#downloads) downloads (default `~/.slash/sdks`) |
 | `SLASH_APPLE_API_KEY_PATH`, `SLASH_APPLE_API_KEY_ID`, `SLASH_APPLE_API_ISSUER` | An App Store Connect API key (the `.p8` file, its ID and issuer) for notarizing macOS exports |
 | `SLASH_WINDOWS_CERTIFICATE_PATH`, `SLASH_WINDOWS_CERTIFICATE_PASSWORD` | A `.pfx` code-signing certificate and its password for signing Windows exports |
