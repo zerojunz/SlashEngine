@@ -1356,8 +1356,22 @@ Reply prop_generate(Session& session, const json::Value& params) {
                                "prefab_2d needs sprites: its Sprite2D uses the first view's PNG");
         }
     }
-    if (ai_model.value() && !exports.glb) {
-        return param_error(code::kInvalidParams, "/export", "ai.model needs glb in export");
+    if (ai_model.value()) {
+        if (!exports.glb) {
+            return param_error(code::kInvalidParams, "/export", "ai.model needs glb in export");
+        }
+        if (ai_paint) {
+            return param_error(code::kInvalidParams, "/ai/paint",
+                               "ai.paint can't be combined with ai.model");
+        }
+        if (params.find("variants") != nullptr) {
+            return param_error(code::kInvalidParams, "/variants",
+                               "variants can't be combined with ai.model");
+        }
+        if (brief_only_model && params.find("save_kind") != nullptr) {
+            return param_error(code::kInvalidParams, "/save_kind",
+                               "save_kind can't be combined with brief-only ai.model");
+        }
     }
     std::string two_d_at;
     auto two_d = prop::read_two_d_request(params.find("two_d"), two_d_at);

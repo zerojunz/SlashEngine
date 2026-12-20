@@ -1440,4 +1440,32 @@ TEST_CASE("ai.model rejects missing library, missing brief, dry run writes, and 
     const json::Value* budget_path = over_budget.data.find("path");
     REQUIRE(budget_path != nullptr);
     CHECK(budget_path->as_string() == "/ai/model/triangles");
+
+    const command::Reply paint_conflict = h.session.call("prop.generate", parse_json(R"({
+        "name": "PaintModel",
+        "kind": "crate",
+        "brief": "a crate",
+        "ai": {"model": true, "paint": true}
+    })"));
+    CHECK_FALSE(paint_conflict.ok);
+    CHECK(paint_conflict.data.find("path")->as_string() == "/ai/paint");
+
+    const command::Reply variant_conflict = h.session.call("prop.generate", parse_json(R"({
+        "name": "VariantModel",
+        "kind": "crate",
+        "brief": "a crate",
+        "variants": ["broken"],
+        "ai": {"model": true}
+    })"));
+    CHECK_FALSE(variant_conflict.ok);
+    CHECK(variant_conflict.data.find("path")->as_string() == "/variants");
+
+    const command::Reply save_kind_conflict = h.session.call("prop.generate", parse_json(R"({
+        "name": "SavedRelic",
+        "brief": "a stone obelisk",
+        "save_kind": "relic",
+        "ai": {"model": true}
+    })"));
+    CHECK_FALSE(save_kind_conflict.ok);
+    CHECK(save_kind_conflict.data.find("path")->as_string() == "/save_kind");
 }
