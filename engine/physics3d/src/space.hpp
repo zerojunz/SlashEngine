@@ -474,11 +474,18 @@ struct DebugContactRecord {
     float speed = 0.0F;
 };
 
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4324)
+#endif
 struct alignas(64) ContactScratch {
     std::vector<ContactRecord> contacts;
     std::vector<ImpactRecord> impacts;
     std::vector<DebugContactRecord> debug_contacts;
 };
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 class Space;
 
