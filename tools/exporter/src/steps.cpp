@@ -1013,28 +1013,52 @@ std::vector<std::string> windows_signtool_args(std::string_view signtool,
 
 std::string windows_pfx_import_powershell_script(bool has_password) {
     std::string script = "$ErrorActionPreference = 'Stop'; "
-                         "$before = @(Get-ChildItem Cert:\\CurrentUser\\My | ForEach-Object { "
-                         "$_.Thumbprint.ToUpperInvariant() }); ";
+                         "$p = $env:" +
+                         std::string(kWindowsCertificatePath) + "; ";
     if (has_password) {
-        script += "$sec = ConvertTo-SecureString -String $env:" +
-                  std::string(kWindowsCertificatePassword) +
-                  " -AsPlainText -Force; "
-                  "$certs = @(Import-PfxCertificate -FilePath $env:" +
-                  std::string(kWindowsCertificatePath) +
-                  " -CertStoreLocation Cert:\\CurrentUser\\My -Password $sec); ";
+        script += "$pw = $env:" + std::string(kWindowsCertificatePassword) + "; ";
     } else {
-        script += "$certs = @(Import-PfxCertificate -FilePath $env:" +
-                  std::string(kWindowsCertificatePath) +
-                  " -CertStoreLocation Cert:\\CurrentUser\\My); ";
+        script += "$pw = [string]$null; ";
     }
-    script += "if ($certs.Count -eq 0) { throw 'Import-PfxCertificate returned no certificates' }; "
-              "$leaf = $certs | Where-Object { $_.HasPrivateKey } | Select-Object -First 1; "
-              "if ($null -eq $leaf) { $leaf = $certs | Select-Object -First 1 }; "
-              "Write-Output ('SIGN ' + $leaf.Thumbprint.ToUpperInvariant()); "
-              "foreach ($c in $certs) { $t = $c.Thumbprint.ToUpperInvariant(); "
-              "if ($before -notcontains $t) { "
-              "if ($c.HasPrivateKey) { Write-Output ('IMPORTED_KEY ' + $t) } "
-              "else { Write-Output ('IMPORTED_CERT ' + $t) } } }";
+    script +=
+        "$probe = New-Object "
+        "System.Security.Cryptography.X509Certificates.X509Certificate2Collection; "
+        "$probe.Import($p, $pw, "
+        "[System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::UserKeySet); "
+        "if ($probe.Count -eq 0) { throw 'PFX file contains no certificates' }; "
+        "$leaf = $probe | Where-Object { $_.HasPrivateKey } | Select-Object -First 1; "
+        "if ($null -eq $leaf) { $leaf = $probe[0] }; "
+        "$leafThumb = $leaf.Thumbprint.ToUpperInvariant(); "
+        "foreach ($c in $probe) { $c.Dispose() }; "
+        "$store = New-Object System.Security.Cryptography.X509Certificates.X509Store("
+        "[System.Security.Cryptography.X509Certificates.StoreName]::My, "
+        "[System.Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser); "
+        "$store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite); "
+        "try { "
+        "$existing = @($store.Certificates | ForEach-Object { $_.Thumbprint.ToUpperInvariant() }); "
+        "$existingLeaf = $store.Certificates | Where-Object { "
+        "$_.Thumbprint.ToUpperInvariant() -eq $leafThumb -and $_.HasPrivateKey } | "
+        "Select-Object -First 1; "
+        "if ($null -eq $existingLeaf) { "
+        "$persist = New-Object "
+        "System.Security.Cryptography.X509Certificates.X509Certificate2Collection; "
+        "$persist.Import($p, $pw, "
+        "[System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::UserKeySet -bor "
+        "[System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::PersistKeySet); "
+        "foreach ($c in $persist) { "
+        "$t = $c.Thumbprint.ToUpperInvariant(); "
+        "if ($existing -notcontains $t) { "
+        "$store.Add($c); "
+        "if ($c.HasPrivateKey) { Write-Output ('IMPORTED_KEY ' + $t) } "
+        "else { Write-Output ('IMPORTED_CERT ' + $t) } "
+        "} elseif ($t -eq $leafThumb) { "
+        "$store.Add($c); "
+        "Write-Output ('IMPORTED_KEY ' + $t) "
+        "} "
+        "} "
+        "}; "
+        "Write-Output ('SIGN ' + $leafThumb) "
+        "} finally { $store.Close() }";
     return script;
 }
 

@@ -1537,6 +1537,7 @@ bool sign_windows_files(const Preset& preset, const Signing& signing,
         ImportedCertGuard imported_guard;
         if (thumbprint.empty()) {
             platform::ProcessOptions import_opts;
+            import_opts.log_path = process.log_path;
             import_opts.tail_lines = 100;
             import_opts.environment.emplace_back(std::string(kWindowsCertificatePath),
                                                  signing.certificate);
@@ -1547,8 +1548,14 @@ bool sign_windows_files(const Preset& preset, const Signing& signing,
             const auto import_cmd = detail::windows_pfx_import_command(!signing.password.empty());
             auto imported = platform::run_process(import_cmd, import_opts);
             if (!imported || imported.value().exit_code != 0) {
-                failure = {
-                    "sign", "could not import Windows PFX certificate into CurrentUser\\My", {}};
+                const std::string detail_msg =
+                    imported ? imported.value().tail : imported.error().message;
+                failure = {"sign",
+                           detail_msg.empty()
+                               ? "could not import Windows PFX certificate into CurrentUser\\My"
+                               : "could not import Windows PFX certificate into CurrentUser\\My: " +
+                                     detail_msg,
+                           {}};
                 return false;
             }
             auto parsed = detail::parse_windows_pfx_import_output(imported.value().tail);

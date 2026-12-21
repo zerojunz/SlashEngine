@@ -1514,10 +1514,9 @@ TEST_CASE("windows signing targets and commands avoid passwords on argv") {
     const std::string import_pw = exporter::detail::windows_pfx_import_powershell_script(true);
     CHECK(contains(import_pw, "$env:SLASH_WINDOWS_CERTIFICATE_PATH"));
     CHECK(contains(import_pw, "$env:SLASH_WINDOWS_CERTIFICATE_PASSWORD"));
-    CHECK(contains(import_pw, "$before"));
-    CHECK(contains(import_pw, "Get-ChildItem"));
-    CHECK(contains(import_pw, "Import-PfxCertificate"));
-    CHECK(contains(import_pw, "ConvertTo-SecureString"));
+    CHECK(contains(import_pw, "X509Certificate2Collection"));
+    CHECK(contains(import_pw, "X509Store"));
+    CHECK(contains(import_pw, "PersistKeySet"));
     CHECK(contains(import_pw, "HasPrivateKey"));
     CHECK(contains(import_pw, "SIGN "));
     CHECK(contains(import_pw, "IMPORTED_KEY "));
@@ -1527,6 +1526,7 @@ TEST_CASE("windows signing targets and commands avoid passwords on argv") {
     const std::string import_nopw = exporter::detail::windows_pfx_import_powershell_script(false);
     CHECK(contains(import_nopw, "$env:SLASH_WINDOWS_CERTIFICATE_PATH"));
     CHECK_FALSE(contains(import_nopw, "SLASH_WINDOWS_CERTIFICATE_PASSWORD"));
+    CHECK(contains(import_nopw, "[string]$null"));
     CHECK(import_nopw.find('"') == std::string::npos);
 
     const auto import_cmd = exporter::detail::windows_pfx_import_command(true);
