@@ -87,10 +87,14 @@ repeating one's children again at each repeat. `canvas::to_world` and `to_screen
 hills behind a level under a HUD.
 
 Textures are RGBA8, or BC7 and ASTC 4x4 blocks from `.ktx2` files (`render::TextureFormat`,
-`src/texture_codec.cpp`). A device samples the formats `supports()` names and decodes the rest
-with `decode_texels` (bc7enc_rdo's and astc-encoder's decoders, exact on every machine), so the
-software device and GPUs draw the same pixels. `render::Image` keeps the decoded `pixels` for the
-CPU and the file's `blocks`, which `CanvasRenderer` uploads where the device samples them.
+`src/texture_codec.cpp`), with optional multi-level mip chains (`TextureDesc::mip_levels`, `0`
+meaning a full chain) and hardware sRGB sampling (`TextureDesc::srgb` on `Rgba8`, `Bc7` and
+`Astc4x4` 2D textures). `decode_ktx2` keeps block-compressed levels in `Image::blocks` without
+eagerly decoding RGBA8 pixels; GPUs upload native blocks directly when `supports()` returns true,
+and CPU consumers or fallback devices decode on demand via `decode_image_pixels` /
+`decode_mip_texels`. Backends cache samplers keyed by `(filter, mipmaps, repeat, max_anisotropy)`
+with trilinear and anisotropic filtering, and the software device selects mip levels from exact
+screen-space UV derivatives (including perspective-correct gradients on 3D meshes and terrain).
 `encode_texels` (`slash::texture_encoder`, tools and tests only) compresses texels.
 
 Materials are `.material.json` node graphs (`$cli schema material`) that `Sprite2D`'s `material`

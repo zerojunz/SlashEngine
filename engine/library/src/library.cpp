@@ -202,6 +202,10 @@ Result<void> describe_material(std::string_view data, Record& record,
             record.height = static_cast<int>(image.value().height);
         }
         if (ref.role == "albedo_texture") {
+            if (auto ensured = render::ensure_pixels(image.value()); !ensured) {
+                return make_error(ensured.error().code,
+                                  "/" + ref.role + ": " + ensured.error().message);
+            }
             record.seam = seam_ratio(image.value());
         }
         if (std::ranges::find(record.uses, id) == record.uses.end()) {

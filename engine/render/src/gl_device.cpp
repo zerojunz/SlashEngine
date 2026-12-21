@@ -39,6 +39,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -112,12 +113,16 @@ constexpr GLenum kTextureWrapT = 0x2803;
 constexpr GLenum kRepeat = 0x2901;
 constexpr GLbitfield kColorBufferBit = 0x4000;
 constexpr GLenum kRgba8 = 0x8058;
+constexpr GLenum kSrgb8Alpha8 = 0x8C43;
 constexpr GLenum kRgba16F = 0x881A;
 constexpr GLenum kRgb10A2 = 0x8059;
 constexpr GLenum kTextureWrapR = 0x8072;
 constexpr GLenum kTextureBaseLevel = 0x813C;
 constexpr GLenum kTextureMaxLevel = 0x813D;
+constexpr GLenum kNearestMipmapNearest = 0x2700;
 constexpr GLenum kLinearMipmapLinear = 0x2703;
+constexpr GLenum kTextureMaxAnisotropyExt = 0x84FE;
+constexpr GLenum kMaxTextureMaxAnisotropyExt = 0x84FF;
 constexpr GLenum kUnsignedInt2101010Rev = 0x8368;
 constexpr GLenum kTextureCubeMap = 0x8513;
 constexpr GLenum kTextureCubeMapPositiveX = 0x8515;
@@ -148,7 +153,9 @@ constexpr GLenum kDepthAttachment = 0x8D00;
 constexpr GLenum kFramebuffer = 0x8D40;
 constexpr GLenum kRenderbuffer = 0x8D41;
 constexpr GLenum kCompressedRgbaBptcUnorm = 0x8E8C;
+constexpr GLenum kCompressedSrgbAlphaBptcUnorm = 0x8E8D;
 constexpr GLenum kCompressedRgbaAstc4x4 = 0x93B0;
+constexpr GLenum kCompressedSrgb8Alpha8Astc4x4 = 0x93D0;
 constexpr GLuint kInvalidIndex = 0xFFFFFFFF;
 }
 
@@ -209,6 +216,7 @@ constexpr GLuint kInvalidIndex = 0xFFFFFFFF;
     X(GenTextures, gen_textures, void, (GLsizei, GLuint*))                                         \
     X(GenVertexArrays, gen_vertex_arrays, void, (GLsizei, GLuint*))                                \
     X(GetError, get_error, GLenum, ())                                                             \
+    X(GetFloatv, get_floatv, void, (GLenum, GLfloat*))                                             \
     X(GetIntegerv, get_integerv, void, (GLenum, GLint*))                                           \
     X(GetProgramInfoLog, get_program_info_log, void, (GLuint, GLsizei, GLsizei*, GLchar*))         \
     X(GetProgramiv, get_programiv, void, (GLuint, GLenum, GLint*))                                 \
@@ -223,6 +231,7 @@ constexpr GLuint kInvalidIndex = 0xFFFFFFFF;
     X(ReadBuffer, read_buffer, void, (GLenum))                                                     \
     X(ReadPixels, read_pixels, void, (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*))      \
     X(RenderbufferStorage, renderbuffer_storage, void, (GLenum, GLenum, GLsizei, GLsizei))         \
+    X(SamplerParameterf, sampler_parameterf, void, (GLuint, GLenum, GLfloat))                      \
     X(SamplerParameteri, sampler_parameteri, void, (GLuint, GLenum, GLint))                        \
     X(Scissor, scissor, void, (GLint, GLint, GLsizei, GLsizei))                                    \
     X(ShaderSource, shader_source, void, (GLuint, GLsizei, const GLchar* const*, const GLint*))    \
@@ -459,7 +468,11 @@ public:
                 release_pending();
                 delete_texture(present_);
                 gl_.delete_textures(1, &white_);
-                gl_.delete_samplers(static_cast<GLsizei>(samplers_.size()), samplers_.data());
+                for (const auto& [key, sampler] : samplers_) {
+                    if (sampler != 0) {
+                        gl_.delete_samplers(1, &sampler);
+                    }
+                }
                 for (const GLuint program : programs_) {
                     gl_.delete_program(program);
                 }
@@ -559,17 +572,13 @@ public:
         gl_.pixel_storei(gl::kUnpackAlignment, 4);
         gl_.pixel_storei(gl::kPackAlignment, 4);
 
-        gl_.gen_samplers(static_cast<GLsizei>(samplers_.size()), samplers_.data());
         for (const Filter filter : {Filter::Linear, Filter::Nearest}) {
             for (const bool repeat : {false, true}) {
-                const GLuint sampler = samplers_.at(sampler_index(filter, repeat));
-                const auto mode =
-                    static_cast<GLint>(filter == Filter::Linear ? gl::kLinear : gl::kNearest);
-                const auto wrap = static_cast<GLint>(repeat ? gl::kRepeat : gl::kClampToEdge);
-                gl_.sampler_parameteri(sampler, gl::kTextureMinFilter, mode);
-                gl_.sampler_parameteri(sampler, gl::kTextureMagFilter, mode);
-                gl_.sampler_parameteri(sampler, gl::kTextureWrapS, wrap);
-                gl_.sampler_parameteri(sampler, gl::kTextureWrapT, wrap);
+                const SamplerKey key{.filter = filter, .repeat = repeat};
+                GLuint sampler = 0;
+                gl_.gen_samplers(1, &sampler);
+                configure_sampler(sampler, key);
+                samplers_.emplace(key, sampler);
             }
         }
 
@@ -629,14 +638,16 @@ public:
         }
         TextureDesc stored = desc;
         std::vector<std::uint8_t> decoded;
-        if (!supports(desc.format)) {
+        if (!supports(desc.format) && !texels.empty()) {
             stored.format = TextureFormat::Rgba8;
-            auto pixels = decode_texels(desc.format, desc.width, desc.height, texels);
+            auto pixels = decode_chain(desc, stored.format, texels);
             if (!pixels) {
                 return pixels.error();
             }
             decoded = std::move(pixels.value());
             texels = decoded;
+        } else if (!supports(desc.format)) {
+            stored.format = TextureFormat::Rgba8;
         }
         make_current();
         auto gl_texture = create_gl_texture(stored, texels);
@@ -660,7 +671,7 @@ public:
         }
         std::vector<std::uint8_t> decoded;
         if (it->second.stored != desc.format) {
-            auto pixels = decode_texels(desc.format, desc.width, desc.height, texels);
+            auto pixels = decode_chain(desc, it->second.stored, texels);
             if (!pixels) {
                 return pixels.error();
             }
@@ -672,15 +683,24 @@ public:
         }
         make_current();
         gl_.bind_texture(gl::kTexture2D, it->second.gl);
-        const auto width = static_cast<GLsizei>(desc.width);
-        const auto height = static_cast<GLsizei>(desc.height);
-        if (is_compressed(it->second.stored)) {
-            gl_.compressed_tex_sub_image_2d(gl::kTexture2D, 0, 0, 0, width, height,
-                                            gl_format(it->second.stored),
-                                            static_cast<GLsizei>(texels.size()), texels.data());
-        } else {
-            gl_.tex_sub_image_2d(gl::kTexture2D, 0, 0, 0, width, height, gl::kRgba,
-                                 texel_type(it->second.stored), texels.data());
+        const std::uint32_t levels = effective_mip_levels(desc);
+        std::size_t offset = 0;
+        for (std::uint32_t level = 0; level < levels; ++level) {
+            const auto [w, h] = mip_size(desc.width, desc.height, level);
+            const std::size_t level_bytes = texture_mip_bytes(it->second.stored, w, h);
+            const auto width = static_cast<GLsizei>(w);
+            const auto height = static_cast<GLsizei>(h);
+            if (is_compressed(it->second.stored)) {
+                gl_.compressed_tex_sub_image_2d(
+                    gl::kTexture2D, static_cast<GLint>(level), 0, 0, width, height,
+                    gl_format(it->second.stored, desc.srgb), static_cast<GLsizei>(level_bytes),
+                    texels.data() + offset);
+            } else {
+                gl_.tex_sub_image_2d(gl::kTexture2D, static_cast<GLint>(level), 0, 0, width, height,
+                                     gl::kRgba, texel_type(it->second.stored),
+                                     texels.data() + offset);
+            }
+            offset += level_bytes;
         }
         return check_errors("updating a texture");
     }
@@ -1373,9 +1393,19 @@ private:
         return format == TextureFormat::Rgba16F ? gl::kHalfFloat : gl::kUnsignedByte;
     }
 
-    static GLenum gl_format(TextureFormat format) {
-        return format == TextureFormat::Bc7 ? gl::kCompressedRgbaBptcUnorm
-                                            : gl::kCompressedRgbaAstc4x4;
+    static GLenum gl_format(TextureFormat format, bool srgb = false) {
+        if (format == TextureFormat::Bc7) {
+            return srgb ? gl::kCompressedSrgbAlphaBptcUnorm : gl::kCompressedRgbaBptcUnorm;
+        }
+        return srgb ? gl::kCompressedSrgb8Alpha8Astc4x4 : gl::kCompressedRgbaAstc4x4;
+    }
+
+    [[nodiscard]] bool texture_is_srgb(TextureId id) const {
+        if (id == TextureId::None) {
+            return false;
+        }
+        const auto it = textures_.find(id);
+        return it != textures_.end() && it->second.desc.srgb;
     }
 
     void find_compressed_formats() {
@@ -1398,6 +1428,12 @@ private:
             if (extension == "KHR_texture_compression_astc_ldr" ||
                 extension == "WEBGL_compressed_texture_astc") {
                 sampled_.at(static_cast<std::size_t>(TextureFormat::Astc4x4)) = true;
+            }
+            if (extension == "EXT_texture_filter_anisotropic" ||
+                extension == "ARB_texture_filter_anisotropic") {
+                GLfloat limit = 1.0F;
+                gl_.get_floatv(gl::kMaxTextureMaxAnisotropyExt, &limit);
+                max_anisotropy_ = limit >= 1.0F ? std::min(limit, 16.0F) : 1.0F;
             }
         }
         (void)gl_.get_error();
@@ -1446,10 +1482,6 @@ private:
     void draw_triangles(const MeshBatch& batch) const {
         gl_.draw_elements(gl::kTriangles, static_cast<GLsizei>(batch.range.count), gl::kUnsignedInt,
                           offset(std::size_t{batch.range.first} * sizeof(std::uint32_t)));
-    }
-
-    static std::size_t sampler_index(Filter filter, bool repeat) {
-        return (static_cast<std::size_t>(filter) * 2) + (repeat ? 1 : 0);
     }
 
     static const void* offset(std::size_t bytes) {
@@ -1542,14 +1574,75 @@ private:
                           std::string(what) + " failed with OpenGL error " + codes);
     }
 
+    void configure_sampler(GLuint sampler, const SamplerKey& key) const {
+        GLenum min_filter = key.filter == Filter::Linear ? gl::kLinear : gl::kNearest;
+        if (key.mipmaps) {
+            min_filter =
+                key.filter == Filter::Linear ? gl::kLinearMipmapLinear : gl::kNearestMipmapNearest;
+        }
+        const auto mag_filter =
+            static_cast<GLint>(key.filter == Filter::Linear ? gl::kLinear : gl::kNearest);
+        const auto wrap = static_cast<GLint>(key.repeat ? gl::kRepeat : gl::kClampToEdge);
+        gl_.sampler_parameteri(sampler, gl::kTextureMinFilter, static_cast<GLint>(min_filter));
+        gl_.sampler_parameteri(sampler, gl::kTextureMagFilter, mag_filter);
+        gl_.sampler_parameteri(sampler, gl::kTextureWrapS, wrap);
+        gl_.sampler_parameteri(sampler, gl::kTextureWrapT, wrap);
+        if (key.max_anisotropy > 1 && max_anisotropy_ > 1.0F && gl_.sampler_parameterf != nullptr) {
+            gl_.sampler_parameterf(
+                sampler, gl::kTextureMaxAnisotropyExt,
+                std::min(static_cast<float>(key.max_anisotropy), max_anisotropy_));
+        }
+    }
+
+    GLuint sampler_for(SamplerKey key) const {
+        const SamplerKey normalized = normalize_sampler_key(key);
+        if (const auto it = samplers_.find(normalized); it != samplers_.end()) {
+            return it->second;
+        }
+        GLuint sampler = 0;
+        gl_.gen_samplers(1, &sampler);
+        if (sampler == 0) {
+            return samplers_.at({.filter = normalized.filter, .repeat = normalized.repeat});
+        }
+        configure_sampler(sampler, normalized);
+        samplers_.emplace(normalized, sampler);
+        return sampler;
+    }
+
     Unit binding(TextureId texture, bool repeat) const {
         if (texture == TextureId::None) {
             return {.texture = white_,
-                    .sampler = samplers_.at(sampler_index(Filter::Linear, repeat))};
+                    .sampler = sampler_for({.filter = Filter::Linear, .repeat = repeat})};
         }
         const Texture& found = textures_.at(texture);
         return {.texture = found.gl,
-                .sampler = samplers_.at(sampler_index(found.desc.filter, repeat))};
+                .sampler = sampler_for({.filter = found.desc.filter,
+                                        .mipmaps = effective_mip_levels(found.desc) > 1,
+                                        .repeat = repeat,
+                                        .max_anisotropy = found.desc.max_anisotropy})};
+    }
+
+    static Result<std::vector<std::uint8_t>> decode_chain(const TextureDesc& desc,
+                                                          TextureFormat target,
+                                                          std::span<const std::uint8_t> texels) {
+        TextureDesc decoded_desc = desc;
+        decoded_desc.format = target;
+        const std::uint32_t levels = effective_mip_levels(desc);
+        std::vector<std::uint8_t> decoded;
+        decoded.reserve(static_cast<std::size_t>(texture_bytes(decoded_desc)));
+        std::size_t offset = 0;
+        for (std::uint32_t level = 0; level < levels; ++level) {
+            const auto [w, h] = mip_size(desc.width, desc.height, level);
+            const std::size_t level_bytes = texture_mip_bytes(desc.format, w, h);
+            auto pixels = decode_mip_texels(desc.format, w, h, texels.subspan(offset, level_bytes),
+                                            desc.srgb);
+            if (!pixels) {
+                return pixels.error();
+            }
+            decoded.insert(decoded.end(), pixels.value().begin(), pixels.value().end());
+            offset += level_bytes;
+        }
+        return decoded;
     }
 
     Result<GLuint> create_gl_texture(const TextureDesc& desc,
@@ -1566,6 +1659,7 @@ private:
             zeros.resize(static_cast<std::size_t>(texture_bytes(desc)));
             texels = zeros;
         }
+        const std::uint32_t levels = effective_mip_levels(desc);
         GLuint texture = 0;
         gl_.gen_textures(1, &texture);
         gl_.bind_texture(gl::kTexture2D, texture);
@@ -1575,16 +1669,31 @@ private:
         gl_.tex_parameteri(gl::kTexture2D, gl::kTextureMagFilter, filter);
         gl_.tex_parameteri(gl::kTexture2D, gl::kTextureWrapS, static_cast<GLint>(gl::kClampToEdge));
         gl_.tex_parameteri(gl::kTexture2D, gl::kTextureWrapT, static_cast<GLint>(gl::kClampToEdge));
-        const auto width = static_cast<GLsizei>(desc.width);
-        const auto height = static_cast<GLsizei>(desc.height);
-        if (is_compressed(desc.format)) {
-            gl_.compressed_tex_image_2d(gl::kTexture2D, 0, gl_format(desc.format), width, height, 0,
-                                        static_cast<GLsizei>(texels.size()), texels.data());
-        } else {
-            const GLenum internal =
-                desc.format == TextureFormat::Rgba16F ? gl::kRgba16F : gl::kRgba8;
-            gl_.tex_image_2d(gl::kTexture2D, 0, static_cast<GLint>(internal), width, height, 0,
-                             gl::kRgba, texel_type(desc.format), texels.data());
+        if (levels > 1) {
+            gl_.tex_parameteri(gl::kTexture2D, gl::kTextureBaseLevel, 0);
+            gl_.tex_parameteri(gl::kTexture2D, gl::kTextureMaxLevel,
+                               static_cast<GLint>(levels - 1));
+        }
+        GLenum internal = desc.srgb ? gl::kSrgb8Alpha8 : gl::kRgba8;
+        if (desc.format == TextureFormat::Rgba16F) {
+            internal = gl::kRgba16F;
+        }
+        std::size_t offset = 0;
+        for (std::uint32_t level = 0; level < levels; ++level) {
+            const auto [w, h] = mip_size(desc.width, desc.height, level);
+            const std::size_t level_bytes = texture_mip_bytes(desc.format, w, h);
+            const auto width = static_cast<GLsizei>(w);
+            const auto height = static_cast<GLsizei>(h);
+            if (is_compressed(desc.format)) {
+                gl_.compressed_tex_image_2d(
+                    gl::kTexture2D, static_cast<GLint>(level), gl_format(desc.format, desc.srgb),
+                    width, height, 0, static_cast<GLsizei>(level_bytes), texels.data() + offset);
+            } else {
+                gl_.tex_image_2d(gl::kTexture2D, static_cast<GLint>(level),
+                                 static_cast<GLint>(internal), width, height, 0, gl::kRgba,
+                                 texel_type(desc.format), texels.data() + offset);
+            }
+            offset += level_bytes;
         }
         if (auto checked = check_errors("creating a " + std::to_string(desc.width) + "x" +
                                         std::to_string(desc.height) + " texture");
@@ -2146,8 +2255,10 @@ private:
         for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
             const MeshInstanceUniforms instance =
                 mesh_instance_uniforms(mesh_draws_[i].transform, mesh_draws_[i].material);
-            const MeshSurfaceUniforms surface =
+            MeshSurfaceUniforms surface =
                 mesh_surface_uniforms(mesh_draws_[i].material, mesh_draws_[i].layers);
+            apply_mesh_srgb_flags(surface, mesh_draws_[i].material,
+                                  [this](TextureId id) { return texture_is_srgb(id); });
             placed[i] = {place_uniforms(&instance, sizeof(instance)),
                          place_uniforms(&surface, sizeof(surface))};
             if (mesh_draws_[i].material.shader != ShaderId::None) {
@@ -2561,7 +2672,7 @@ private:
         gl_.disable(gl::kBlend);
         gl_.use_program(post_program_);
         gl_.bind_vertex_array(post_vertex_array_);
-        const GLuint sampler = samplers_.at(sampler_index(Filter::Linear, false));
+        const GLuint sampler = sampler_for({.filter = Filter::Linear, .repeat = false});
         for (const PostDraw& draw : draws) {
             gl_.bind_framebuffer(gl::kFramebuffer, draw.framebuffer);
             gl_.viewport(0, 0, static_cast<GLsizei>(draw.size.width),
@@ -2626,10 +2737,11 @@ private:
     std::string renderer_;
     std::string version_;
     GLint max_texture_size_ = 0;
+    float max_anisotropy_ = 1.0F;
     std::array<bool, 4> sampled_{true, false, false, true};
     GLint uniform_alignment_ = 256;
     std::array<GLuint, 2> programs_{};
-    std::array<GLuint, 4> samplers_{};
+    mutable std::map<SamplerKey, GLuint> samplers_;
     GLuint white_ = 0;
     GLuint vertex_buffer_ = 0;
     GLuint uniform_buffer_ = 0;

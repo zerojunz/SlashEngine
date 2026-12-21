@@ -10,6 +10,7 @@
 #include "slash/procedural/texture.hpp"
 #include "slash/procedural/texture_graph.hpp"
 #include "slash/render/frame_generator.hpp"
+#include "slash/render/image.hpp"
 #include "slash/scene3d/fluid.hpp"
 #include "slash/scene3d/material.hpp"
 #include "slash/ui/ui.hpp"
@@ -385,8 +386,10 @@ CanvasRenderer::CanvasRenderer(render::RenderDevice& device, asset::Assets& asse
     : device_(&device), assets_(&assets),
       scene3d_(
           device,
-          [this](const std::string& path, render::Filter filter) -> Result<scene3d::SourceTexture> {
-              auto made = texture(path, filter);
+          [this](const std::string& path, render::Filter filter, bool mipmaps,
+                 std::uint8_t max_anisotropy, bool srgb,
+                 render::MipMode mip_mode) -> Result<scene3d::SourceTexture> {
+              auto made = texture(path, filter, mipmaps, max_anisotropy, srgb, mip_mode);
               if (!made) {
                   return made.error();
               }
@@ -1070,8 +1073,9 @@ void CanvasRenderer::set_target(std::string_view name, render::TextureId texture
     entry.format = render::TextureFormat::Rgba8;
 }
 
-Result<const CanvasRenderer::Texture*> CanvasRenderer::texture(const std::string& path,
-                                                               render::Filter filter) {
+Result<const CanvasRenderer::Texture*>
+CanvasRenderer::texture(const std::string& path, render::Filter filter, bool mipmaps,
+                        std::uint8_t max_anisotropy, bool srgb, render::MipMode mip_mode) {
     if (path.starts_with(ui::kTargetPrefix)) {
         const auto found = targets_.find(std::string_view(path).substr(ui::kTargetPrefix.size()));
         if (found == targets_.end()) {
@@ -1079,7 +1083,15 @@ Result<const CanvasRenderer::Texture*> CanvasRenderer::texture(const std::string
         }
         return &found->second;
     }
-    const auto key = std::make_pair(path, filter);
+    const std::uint8_t aniso = render::effective_anisotropy(
+        {.filter = filter, .mipmaps = mipmaps, .max_anisotropy = max_anisotropy});
+    const render::MipMode key_mode = mipmaps ? mip_mode : render::MipMode::Linear;
+    const TextureKey key{.path = path,
+                         .filter = filter,
+                         .mipmaps = mipmaps,
+                         .max_anisotropy = aniso,
+                         .srgb = srgb,
+                         .mip_mode = key_mode};
     auto it = textures_.find(key);
     if (path.starts_with(video::kTexturePrefix)) {
         const video::Shown shown =
@@ -1119,21 +1131,22 @@ Result<const CanvasRenderer::Texture*> CanvasRenderer::texture(const std::string
         return &entry;
     }
     const render::Image& image = entry.pixels();
-    const bool blocks = !image.blocks.empty() && device_->supports(image.block_format);
-    const render::TextureFormat format = blocks ? image.block_format : render::TextureFormat::Rgba8;
-    const std::span<const std::uint8_t> texels = blocks ? image.blocks : image.pixels;
+    auto prepared = render::prepare_image_texture(image, *device_, filter, mipmaps, max_anisotropy,
+                                                  srgb, mip_mode);
+    if (!prepared) {
+        return prepared.error();
+    }
+    const render::TextureDesc& desc = prepared.value().desc;
+    const std::span<const std::uint8_t> texels = prepared.value().texels();
     if (entry.id != render::TextureId::None &&
-        (entry.width != image.width || entry.height != image.height || entry.format != format)) {
+        (entry.width != image.width || entry.height != image.height ||
+         entry.format != desc.format || entry.mip_levels != desc.mip_levels ||
+         entry.srgb != desc.srgb)) {
         device_->destroy_texture(entry.id);
         entry.id = render::TextureId::None;
     }
     if (entry.id == render::TextureId::None) {
-        auto made = device_->create_texture({.width = image.width,
-                                             .height = image.height,
-                                             .filter = filter,
-                                             .render_target = false,
-                                             .format = format},
-                                            texels);
+        auto made = device_->create_texture(desc, texels);
         if (!made) {
             return made.error();
         }
@@ -1144,7 +1157,9 @@ Result<const CanvasRenderer::Texture*> CanvasRenderer::texture(const std::string
     entry.version = entry.image_version();
     entry.width = image.width;
     entry.height = image.height;
-    entry.format = format;
+    entry.format = desc.format;
+    entry.mip_levels = desc.mip_levels;
+    entry.srgb = desc.srgb;
     return &entry;
 }
 
@@ -1342,6 +1357,7 @@ ready_scene3d(scene3d::Renderer& scene3d, const render::RenderDevice& device,
     scene3d.set_cluster_culling(options.cull_clusters && !traced);
     scene3d.set_cluster_streaming(settings.cluster_streaming);
     scene3d.set_ggx_samples(settings.ggx_samples);
+    scene3d.set_max_anisotropy(settings.max_anisotropy);
     scene3d.set_probe_update_speed(settings.probe_update_speed);
     return generate ? std::optional(choice) : std::nullopt;
 }
@@ -3265,7 +3281,7 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
                     return std::nullopt;
                 }
                 const render::Image& image = made.value()->pixels();
-                piece.pixels = image.pixels.data();
+                piece.pixels = image.pixels.empty() ? nullptr : image.pixels.data();
                 piece.width = image.width;
                 piece.height = image.height;
                 if (made.value()->builtin == nullptr) {
@@ -3282,14 +3298,16 @@ Result<void> CanvasRenderer::draw(const world::World& world, const CanvasOptions
                 FrameItem& out = add(item.kind, item.entity, c);
                 out.count += item.drawn;
                 const auto from = vertices.begin() + static_cast<std::ptrdiff_t>(item.first);
-                FramePiece& piece = out.pieces.emplace_back(FramePiece{
-                    .pixels = item.image != nullptr ? item.image->pixels.data() : nullptr,
-                    .width = item.image != nullptr ? item.image->width : 0,
-                    .height = item.image != nullptr ? item.image->height : 0,
-                    .field = {},
-                    .vertices = {from, from + static_cast<std::ptrdiff_t>(item.count)},
-                    .order = order++,
-                    .texture = item.path});
+                FramePiece& piece = out.pieces.emplace_back(
+                    FramePiece{.pixels = (item.image != nullptr && !item.image->pixels.empty())
+                                             ? item.image->pixels.data()
+                                             : nullptr,
+                               .width = item.image != nullptr ? item.image->width : 0,
+                               .height = item.image != nullptr ? item.image->height : 0,
+                               .field = {},
+                               .vertices = {from, from + static_cast<std::ptrdiff_t>(item.count)},
+                               .order = order++,
+                               .texture = item.path});
                 if (matrices[c]) {
                     for (render::Vertex2D& vertex : piece.vertices) {
                         const Vec2 placed = canvas_list[c].transform.apply({vertex.x, vertex.y});

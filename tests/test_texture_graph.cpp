@@ -1,3 +1,4 @@
+#include "blocks.hpp"
 #include "devices.hpp"
 
 #include "slash/asset/assets.hpp"
@@ -382,4 +383,47 @@ TEST_CASE("an image node's text is drawn as written, even when it starts with $ 
         CHECK(drawn.front() == words);
         CHECK(size == 12.0);
     }
+}
+
+TEST_CASE("texture graph image nodes decode compressed BC7 KTX2 inputs") {
+    constexpr std::array<std::array<std::uint8_t, 4>, 4> kColors{
+        {{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}, {200, 100, 50, 255}}};
+    render::Image source{.width = 8, .height = 8, .pixels = {}};
+    source.block_format = render::TextureFormat::Bc7;
+    source.blocks = slash::test::quadrant_blocks(render::TextureFormat::Bc7, kColors);
+    auto ktx2 = render::encode_ktx2(source);
+    REQUIRE(ktx2.ok());
+    MemoryFiles files;
+    files.files["albedo.ktx2"] = ktx2.value();
+    const json::Value doc = parse(R"({"format": 1, "type": "graph", "width": 8, "height": 8,
+        "nodes": {"src": {"op": "image", "path": "albedo.ktx2"}},
+        "outputs": [{"name": "albedo", "node": "src"}]})");
+    auto compiled = procedural::compile_texture_graph(doc, reader_of(files));
+    REQUIRE_MESSAGE(compiled.ok(), compiled.error().message);
+    REQUIRE(compiled.value().program.images.size() == 1);
+    const render::GraphImage& baked = compiled.value().program.images[0];
+    CHECK(baked.width == 8);
+    CHECK(baked.height == 8);
+    REQUIRE(baked.texels.size() == 8 * 8 * 4);
+    CHECK(baked.texels[0] == doctest::Approx(1.0F).epsilon(0.02F));
+    CHECK(baked.texels[1] == doctest::Approx(0.0F).epsilon(0.02F));
+    CHECK(baked.texels[2] == doctest::Approx(0.0F).epsilon(0.02F));
+    CHECK(baked.texels[3] == doctest::Approx(1.0F).epsilon(0.02F));
+    const std::size_t top_right = (4 * 4);
+    CHECK(baked.texels[top_right + 1] == doctest::Approx(1.0F).epsilon(0.02F));
+    const std::size_t bottom_left = (4 * 8 * 4);
+    CHECK(baked.texels[bottom_left + 2] == doctest::Approx(1.0F).epsilon(0.02F));
+
+    const std::string graph_text = json::write(doc);
+    files.files["g.texture.json"] = graph_text;
+    auto decoded = procedural::decode_texture("g.texture.json::albedo", graph_text,
+                                              reader_of(files).text, nullptr);
+    REQUIRE_MESSAGE(decoded.ok(), decoded.error().message);
+    CHECK(decoded.value().width == 8);
+    CHECK(decoded.value().height == 8);
+    REQUIRE(decoded.value().pixels.size() == 8 * 8 * 4);
+    CHECK(std::abs(int{decoded.value().pixels[0]} - 255) <= 2);
+    CHECK(std::abs(int{decoded.value().pixels[1]} - 0) <= 2);
+    CHECK(std::abs(int{decoded.value().pixels[2]} - 0) <= 2);
+    CHECK(std::abs(int{decoded.value().pixels[3]} - 255) <= 2);
 }

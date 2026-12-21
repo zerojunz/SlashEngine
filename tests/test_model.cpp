@@ -1,3 +1,4 @@
+#include "blocks.hpp"
 #include "devices.hpp"
 #include "fbx.hpp"
 #include "gltf.hpp"
@@ -549,6 +550,70 @@ TEST_CASE("Model3D draws a glTF model as it draws a primitive mesh") {
     const auto green = canvas::capture(scene.world, scene.assets);
     REQUIRE(green.ok());
     CHECK(pixel(green.value().image, 13, 32) == Rgba{0, 255, 0, 255});
+}
+
+TEST_CASE("Model3D uploads embedded compressed KTX2 textures without eager CPU decode") {
+    constexpr std::array<Rgba, 4> kColors{
+        {{255, 1, 1, 255}, {1, 255, 1, 255}, {1, 1, 255, 255}, {201, 101, 51, 255}}};
+    std::vector<std::unique_ptr<render::RenderDevice>> devices = drawing_devices();
+    devices.push_back(render::create_null_device());
+    for (const render::TextureFormat format :
+         {render::TextureFormat::Bc7, render::TextureFormat::Astc4x4}) {
+        CAPTURE(render::texture_format_name(format));
+        Scene scene;
+        render::Image tile{.width = 8, .height = 8, .pixels = {}};
+        tile.block_format = format;
+        tile.blocks = slash::test::quadrant_blocks(format, kColors);
+        auto ktx2 = render::encode_ktx2(tile);
+        REQUIRE(ktx2.ok());
+        Gltf textured = quad(0);
+        textured.image(ktx2.value(), "image/ktx2");
+        textured.document["samplers"] = parse(R"([{"magFilter": 9728, "minFilter": 9728}])");
+        textured.document["textures"] = parse(R"([{"source": 0, "sampler": 0}])");
+        textured.document["materials"] = parse(R"([{"pbrMetallicRoughness":
+            {"baseColorTexture": {"index": 0}}, "extensions": {"KHR_materials_unlit": {}}}])");
+        scene.files.files["models/tile.glb"] = textured.glb();
+        auto loaded = scene.assets.load<scene3d::Model>("models/tile.glb");
+        REQUIRE(loaded.ok());
+        REQUIRE(loaded.value()->images.size() == 1);
+        CHECK(loaded.value()->images[0].image.pixels.empty());
+        CHECK(loaded.value()->images[0].image.block_format == format);
+        CHECK(loaded.value()->images[0].image.blocks == tile.blocks);
+
+        scene.create("tile", R"({"Transform3D": {}, "Model3D": {"mesh": "models/tile.glb"}})");
+        for (const auto& device : devices) {
+            CAPTURE(render::backend_name(device->backend()));
+            auto target = device->create_texture({.width = 64,
+                                                  .height = 64,
+                                                  .filter = render::Filter::Nearest,
+                                                  .render_target = true});
+            REQUIRE(target.ok());
+            const std::uint64_t before = device->stats().texture_bytes;
+            canvas::CanvasRenderer renderer(*device, scene.assets);
+            canvas::CanvasOptions options;
+            options.target = target.value();
+            options.width = 64.0F;
+            options.height = 64.0F;
+            REQUIRE(renderer.draw(scene.world, options).ok());
+            CHECK(renderer.meshes_drawn() == 1);
+            CHECK(device->stats().texture_bytes - before == (device->supports(format) ? 64 : 256));
+            if (device->backend() != render::Backend::Null) {
+                auto drawn = device->read_texture(target.value());
+                REQUIRE(drawn.ok());
+                for (const auto& [x, y, want] :
+                     {std::tuple{24U, 24U, kColors[0]}, std::tuple{40U, 24U, kColors[1]},
+                      std::tuple{24U, 40U, kColors[2]}, std::tuple{40U, 40U, kColors[3]}}) {
+                    CAPTURE(x);
+                    CAPTURE(y);
+                    const Rgba got = pixel(drawn.value(), x, y);
+                    for (std::size_t c = 0; c < 4; ++c) {
+                        CHECK(std::abs(int{got[c]} - int{want[c]}) <= 1);
+                    }
+                }
+            }
+            device->destroy_texture(target.value());
+        }
+    }
 }
 
 TEST_CASE("models that can't draw are reported, in the world and in scene files") {

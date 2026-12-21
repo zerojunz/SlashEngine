@@ -47,7 +47,7 @@ struct Loops {
 
 Result<std::pair<std::uint32_t, std::uint32_t>> size_of(const ModelImage& image,
                                                         const ModelReader& read) {
-    if (!image.image.pixels.empty() || image.path.empty() || !read) {
+    if (!image.image.pixels.empty() || !image.image.blocks.empty() || image.path.empty() || !read) {
         return std::pair{image.image.width, image.image.height};
     }
     auto bytes = read(image.path);

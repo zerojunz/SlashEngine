@@ -626,6 +626,7 @@ struct FormCounts {
 Result<bool> stage_texture_forms(std::string_view file, std::string_view bytes,
                                  const runtime::TextureImport& import, std::string_view platform,
                                  const fs::path& data, const std::string& library_dir,
+                                 const std::optional<TextureFormOptions>& form_options,
                                  FormCounts& counts) {
     const std::vector<render::TextureFormat> formats =
         shipped_formats(import.mode_for(file), platform);
@@ -644,7 +645,7 @@ Result<bool> stage_texture_forms(std::string_view file, std::string_view bytes,
         }
     }
     for (const render::TextureFormat format : formats) {
-        auto form = texture_form(bytes, image.value(), format, library_dir);
+        auto form = texture_form(bytes, image.value(), format, library_dir, form_options);
         if (!form) {
             return form.error();
         }
@@ -711,6 +712,102 @@ std::set<std::string, std::less<>> exact_textures(const fs::path& project_dir) {
         }
     }
     return maps;
+}
+
+std::map<std::string, TextureFormOptions, std::less<>> texture_roles(const fs::path& project_dir) {
+    enum class Role : std::uint8_t { Srgb, Normal, Linear, Conflict };
+    std::map<std::string, Role, std::less<>> seen;
+    const auto mark = [&](const std::string& path, Role role) {
+        if (path.empty()) {
+            return;
+        }
+        if (const auto it = seen.find(path); it != seen.end()) {
+            if (it->second != role) {
+                it->second = Role::Conflict;
+            }
+            return;
+        }
+        seen.emplace(path, role);
+    };
+    const auto mark_field = [&](const json::Value& object, std::string_view field, Role role) {
+        if (const json::Value* path = object.find(field);
+            path != nullptr && path->is_string() && !path->as_string().empty()) {
+            mark(path->as_string(), role);
+        }
+    };
+    std::function<void(const json::Value&)> walk = [&](const json::Value& value) {
+        if (value.is_array()) {
+            for (const json::Value& item : value.as_array()) {
+                walk(item);
+            }
+            return;
+        }
+        if (!value.is_object()) {
+            return;
+        }
+        for (const auto& [key, item] : value.as_object()) {
+            if (key == "Surface3D" && item.is_object()) {
+                mark_field(item, "albedo_texture", Role::Srgb);
+                mark_field(item, "emission_texture", Role::Srgb);
+                mark_field(item, "normal_texture", Role::Normal);
+                mark_field(item, "metallic_texture", Role::Linear);
+                mark_field(item, "roughness_texture", Role::Linear);
+            } else if (key == "Terrain3D" && item.is_object()) {
+                if (const json::Value* textures = item.find("textures");
+                    textures != nullptr && textures->is_array()) {
+                    for (const json::Value& layer : textures->as_array()) {
+                        if (!layer.is_object()) {
+                            continue;
+                        }
+                        mark_field(layer, "albedo_bump", Role::Srgb);
+                        mark_field(layer, "normal_roughness", Role::Normal);
+                    }
+                }
+            } else if ((key == "Sprite2D" || key == "TextureRect" || key == "NinePatchRect" ||
+                        key == "Button" || key == "TouchScreenButton") &&
+                       item.is_object()) {
+                mark_field(item, "texture", Role::Linear);
+            }
+            walk(item);
+        }
+    };
+    std::error_code error;
+    auto it = fs::recursive_directory_iterator(project_dir, error);
+    for (; !error && it != fs::recursive_directory_iterator(); it.increment(error)) {
+        const fs::directory_entry& entry = *it;
+        if (entry.is_directory(error)) {
+            if (skipped_folder(entry.path().filename())) {
+                it.disable_recursion_pending();
+            }
+            continue;
+        }
+        const DataFile kind = data_file(entry.path().filename().string());
+        if (kind != DataFile::Scene && kind != DataFile::Prefab) {
+            continue;
+        }
+        auto text = platform::read_file(entry.path().string());
+        if (auto document = text ? json::parse(text.value()) : Result<json::Value>(text.error())) {
+            walk(document.value());
+        }
+    }
+    std::map<std::string, TextureFormOptions, std::less<>> out;
+    for (const auto& [path, role] : seen) {
+        switch (role) {
+        case Role::Srgb:
+            out.emplace(path, TextureFormOptions{.srgb = true, .mip_mode = render::MipMode::Srgb});
+            break;
+        case Role::Normal:
+            out.emplace(path,
+                        TextureFormOptions{.srgb = false, .mip_mode = render::MipMode::Normal});
+            break;
+        case Role::Linear:
+        case Role::Conflict:
+            out.emplace(path,
+                        TextureFormOptions{.srgb = false, .mip_mode = render::MipMode::Linear});
+            break;
+        }
+    }
+    return out;
 }
 
 std::vector<std::string> parse_install_names(std::string_view otool_output) {
@@ -936,6 +1033,8 @@ bool stage_data(const fs::path& project_dir, const runtime::Project& project, co
     bool found_main = false;
     FormCounts forms;
     const std::set<std::string, std::less<>> raw_textures = detail::exact_textures(project_dir);
+    const std::map<std::string, TextureFormOptions, std::less<>> roles =
+        detail::texture_roles(project_dir);
     std::set<std::string, std::less<>> quality_tiers;
     bool quality_used = false;
     auto it = fs::recursive_directory_iterator(project_dir, error);
@@ -999,8 +1098,12 @@ bool stage_data(const fs::path& project_dir, const runtime::Project& project, co
             continue;
         }
         if (kind == DataFile::Texture && errors.empty() && !raw_textures.contains(file)) {
+            const auto role_it = roles.find(file);
+            const std::optional<TextureFormOptions> form_options =
+                role_it != roles.end() ? std::optional<TextureFormOptions>(role_it->second)
+                                       : std::nullopt;
             auto staged = stage_texture_forms(file, text.value(), project.texture_import, target,
-                                              data, library_dir, forms);
+                                              data, library_dir, form_options, forms);
             if (!staged) {
                 failure = {
                     "stage", "could not make " + file + "'s forms: " + staged.error().message, {}};

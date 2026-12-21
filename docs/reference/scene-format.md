@@ -2023,7 +2023,7 @@ Each texture is Terrain3D's Classic4 ground layer:
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `albedo_bump` | `""` | An sRGB image, its alpha the bump depth blending compares; `""` is white |
+| `albedo_bump` | `""` | An sRGB image sampled as hardware sRGB, its alpha the bump depth blending compares; `""` is white |
 | `normal_roughness` | `""` | An OpenGL-style normal map with roughness in alpha; `""` is flat and rough |
 | `uv_scale` | `20` | Cells one repeat of the textures covers |
 | `colormap_opacity` | `1` | How much the color map tints it |
@@ -2150,7 +2150,7 @@ surface's alpha as the share of rays it stops, as they take a blended one's.
 | `subsurface_transmittance_enabled`, `subsurface_transmittance_color`, `subsurface_transmittance_depth`, `subsurface_transmittance_boost` | `false`, `[1, 1, 1, 1]`, `0.1`, `0` | With subsurface scattering, light coming through thin parts (ears, leaves, fingers) from lights behind them that cast shadows: the color it takes (skin's own with skin mode), how deep it reaches in meters, and how far round the lit side it shows |
 | `billboard`, `billboard_keep_scale` | `"disabled"`, `false` | Face the camera: `"enabled"`, `"fixed_y"` (turned about y only) or `"particles"` (turned by each [3D particle](#3d-particles)'s angle); `billboard_keep_scale` keeps the mesh's scale, which billboards otherwise drop |
 | `particles_anim_h_frames`, `particles_anim_v_frames`, `particles_anim_loop` | `1`, `1`, `false` | With `"particles"`, the albedo texture's columns and rows of frames each particle steps through, and whether they start again after the last |
-| `filter` | `"linear_with_mipmaps"` | `"nearest"` and `"nearest_with_mipmaps"` keep texels sharp |
+| `filter` | `"linear_with_mipmaps"` | `"nearest"` and `"nearest_with_mipmaps"` keep texels sharp; `*_with_mipmaps` builds or uploads full mip chains and enables trilinear and anisotropic filtering up to `rendering.max_anisotropy`. Albedo and emission textures sample as hardware sRGB; normal, metallic and roughness maps stay linear |
 | `repeat` | `true` | Textures tile past their edges; `false` stretches the edge texels, as a glTF sampler that clamps |
 
 Rim, clearcoat and anisotropy work on every renderer and device. Their

@@ -599,6 +599,11 @@ TEST_CASE("sprites draw from KTX2 files, compressed where the device samples the
             canvas::CanvasOptions options;
             options.target = target.value();
             REQUIRE(renderer.draw(scene.world, options).ok());
+            auto loaded = scene.assets.load<render::Image>("tile.ktx2");
+            REQUIRE(loaded.ok());
+            CHECK(loaded.value()->pixels.empty());
+            CHECK(loaded.value()->block_format == format);
+            CHECK(loaded.value()->blocks == tile.blocks);
             CHECK(renderer.sprites_drawn() == 1);
             CHECK(device->stats().texture_bytes - before == (device->supports(format) ? 64 : 256));
             if (device->backend() != render::Backend::Null) {
@@ -625,6 +630,84 @@ TEST_CASE("sprites draw from KTX2 files, compressed where the device samples the
             }
         }
     }
+}
+
+TEST_CASE("reloading a texture with a different mip count or sRGB flag recreates it") {
+    auto device = render::create_software_device();
+    Scene scene;
+    render::Image single{.width = 8, .height = 8, .pixels = {}};
+    single.pixels.reserve(8U * 8U * 4U);
+    for (std::size_t i = 0; i < 64; ++i) {
+        single.pixels.insert(single.pixels.end(), {128, 128, 128, 255});
+    }
+    scene.files.write("reload.ktx2", render::encode_ktx2(single).value());
+    scene.create("sprite", R"({"Transform2D": {"position": [8, 8]},
+                              "Sprite2D": {"texture": "reload.ktx2",
+                                           "texture_filter": "nearest"}})");
+    auto target = device->create_texture(
+        {.width = 16, .height = 16, .filter = render::Filter::Nearest, .render_target = true});
+    REQUIRE(target.ok());
+    canvas::CanvasRenderer renderer(*device, scene.assets);
+    canvas::CanvasOptions options;
+    options.target = target.value();
+    REQUIRE(renderer.draw(scene.world, options).ok());
+    auto first = device->read_texture(target.value());
+    REQUIRE(first.ok());
+    CHECK(pixel(first.value(), 8, 8) == Rgba{128, 128, 128, 255});
+
+    auto mipped = render::with_mipmaps(single, {.mode = render::MipMode::Srgb});
+    REQUIRE(mipped.ok());
+    render::Image solid_mipped = std::move(mipped).value();
+    for (std::size_t i = 0; i < 64; ++i) {
+        solid_mipped.pixels[i * 4] = 200;
+        solid_mipped.pixels[(i * 4) + 1] = 100;
+        solid_mipped.pixels[(i * 4) + 2] = 50;
+    }
+    scene.files.write("reload.ktx2", render::encode_ktx2(solid_mipped).value());
+    REQUIRE(scene.assets.poll().size() == 1);
+    REQUIRE(renderer.draw(scene.world, options).ok());
+    auto second = device->read_texture(target.value());
+    REQUIRE(second.ok());
+    CHECK(pixel(second.value(), 8, 8) == Rgba{200, 100, 50, 255});
+}
+
+TEST_CASE("CanvasRenderer cache keeps sRGB and non-sRGB textures separate for the same path") {
+    auto device = render::create_software_device();
+    Scene scene;
+    render::Image img{.width = 8, .height = 8, .pixels = {}};
+    img.pixels.reserve(std::size_t{8} * 8U * 4U);
+    for (std::uint32_t y = 0; y < 8; ++y) {
+        for (std::uint32_t x = 0; x < 8; ++x) {
+            const std::uint8_t v = ((x + y) % 2U) == 0U ? 255 : 0;
+            img.pixels.insert(img.pixels.end(), {v, v, v, 255});
+        }
+    }
+    scene.files.write("shared.png", render::encode_png(img).value());
+    scene.create("sprite", R"({"Transform2D": {"position": [8, 8]},
+                              "Sprite2D": {"texture": "shared.png",
+                                           "texture_filter": "linear"}})");
+    scene.create("mesh", R"({"Transform3D": {"position": [0, 0, -3]},
+                            "Model3D": {},
+                            "BoxGeometry": {"size": [1, 1, 1]},
+                            "Surface3D": {"albedo_texture": "shared.png",
+                                          "filter": "linear",
+                                          "shading_mode": "unshaded"}})");
+    scene.create("camera", R"({"Transform3D": {"position": [0, 0, 0]},
+                              "Camera3D": {"current": true}})");
+    auto target = device->create_texture(
+        {.width = 16, .height = 16, .filter = render::Filter::Nearest, .render_target = true});
+    REQUIRE(target.ok());
+    canvas::CanvasRenderer renderer(*device, scene.assets);
+    canvas::CanvasOptions options;
+    options.target = target.value();
+    canvas::FrameContents contents;
+    options.contents = &contents;
+    REQUIRE(renderer.draw(scene.world, options).ok());
+    for (const auto& problem : contents.problems) {
+        INFO(problem.path << ": " << problem.message);
+    }
+    CHECK(contents.problems.empty());
+    CHECK(device->stats().textures >= 3U);
 }
 
 TEST_CASE("capture draws the viewport on the software device, at any scale") {

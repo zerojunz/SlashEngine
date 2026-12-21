@@ -39,6 +39,7 @@ Status: current · Updated: 2026-12-20
 | `rendering.fallback_to_opengl` | No | `true` | Draw with `opengl` where the driver's GPU backend (`auto`'s, or the one `vulkan`, `metal` or `d3d12` names) doesn't work: an old GPU or driver, a virtual machine, a remote desktop. The game asks before it makes the window, logs a warning when it falls back, and reports `opengl` (or `opengl_es`) as its `renderer` |
 | `rendering.renderer` | No | `clustered` | How 3D meshes are lit and their colors finished (`forward_plus` and `gl_compatibility`, the old names, still load): see [Rendering methods](#rendering-methods) |
 | `rendering.texture_filter` | No | `linear` | How sprites whose `texture_filter` is `inherit` are sampled when scaled: `linear` is smooth, `nearest` keeps pixel art sharp |
+| `rendering.max_anisotropy` | No | `8` | Maximum anisotropic filtering level (1 to 16) for mipmapped linear 3D textures; `1` disables anisotropic filtering |
 | `rendering.scaling` | No | no scaling | Draw the world at another size and scale it to the window, under controls drawn at full size: see [Render scale](#render-scale) |
 | `rendering.shadows` | No | 4096-texel atlases, `soft_low` | The 3D shadow atlases' sizes and edge filters: see [Shadows](#shadows) |
 | `rendering.physical_light_units` | No | `false` | Lights shine by their lux or lumens and temperature, skies and emission by their nits, and cameras' exposure is normalized by their sensitivity: see [physical light units](scene-format.md#physical-light-units) |
@@ -602,10 +603,11 @@ passes (post, sky, fog, the upscalers) are few and are made on their first frame
 
 `rendering.textures` says how exports ship textures.
 An export makes each texture's forms for its platform once, keeps them in the
-[asset library's](commands.md#asset-library) cache (`forms/` in `SLASH_LIBRARY_DIR` or
-`~/.slash/library`, keyed by the file's SHA-256 and the format) and ships them in place of the
-file, beside where it was: `sprites/hero.png` in BC7 is `sprites/hero.png.bc7.ktx2`. Scenes keep
-naming `sprites/hero.png`; the game reads the form its GPU samples.
+[asset library's](commands.md#asset-library) cache (`forms/3/` in `SLASH_LIBRARY_DIR` or
+`~/.slash/library`, keyed by the file's SHA-256, the format and the role tag `srgb`, `normal` or
+`linear`) and ships them in place of the file, beside where it was: `sprites/hero.png` in BC7 is
+`sprites/hero.png.bc7.ktx2`. Scenes keep naming `sprites/hero.png`; the game reads the form its GPU
+samples.
 
 ```json
 "rendering": {"textures": {"compress_mode": "vram_compressed", "paths": {"ui/": "lossless"}}}
@@ -622,7 +624,11 @@ is, and the export logs a warning. Compressing keeps the colors close rather tha
 art and UI often stay `lossless`; [`texture.forms`](commands.md#textureforms) makes the forms
 ahead of an export and reports each one's size and PSNR, so an agent can choose. A device that
 doesn't sample a form's format decodes it when the texture loads, so every form draws everywhere.
-Mipmaps aren't made yet.
+Exported forms include full mip chains classified from project scenes: `Surface3D` albedo and
+emission and `Terrain3D` `albedo_bump` layers build linear-light sRGB mipmaps and store hardware
+sRGB `VkFormat`s; `Surface3D` `normal_texture` and `Terrain3D` `normal_roughness` layers build
+renormalized normal mipmaps; metallic, roughness, 2D sprites, UI, unreferenced files and
+conflictingly shared paths stay linear UNORM.
 
 ## Icons
 

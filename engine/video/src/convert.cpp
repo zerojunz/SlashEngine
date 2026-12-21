@@ -55,6 +55,8 @@ void to_rgba(const YuvPicture& picture, render::Image& out) {
     out.pixels.resize(static_cast<std::size_t>(picture.width) * picture.height * 4);
     out.blocks.clear();
     out.block_format = render::TextureFormat::Rgba8;
+    out.mip_levels = 1;
+    out.mip_pixels.clear();
     const bool wide = picture.bits > 8;
     const int extra = picture.bits - 8;
     const auto max = static_cast<double>((1 << picture.bits) - 1);

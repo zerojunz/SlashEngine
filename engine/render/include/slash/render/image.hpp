@@ -26,10 +26,45 @@ inline constexpr std::array<std::string_view, 5> kImageSuffixes{".png", ".bmp", 
 
 [[nodiscard]] std::string texture_form_path(std::string_view texture, TextureFormat format);
 
-[[nodiscard]] Result<std::vector<std::uint8_t>> decode_texels(TextureFormat format,
-                                                              std::uint32_t width,
-                                                              std::uint32_t height,
-                                                              std::span<const std::uint8_t> texels);
+[[nodiscard]] Result<std::vector<std::uint8_t>>
+decode_texels(TextureFormat format, std::uint32_t width, std::uint32_t height,
+              std::span<const std::uint8_t> texels, bool srgb = false);
+[[nodiscard]] Result<std::vector<std::uint8_t>>
+decode_mip_texels(TextureFormat format, std::uint32_t width, std::uint32_t height,
+                  std::span<const std::uint8_t> texels, bool srgb = false);
+[[nodiscard]] Result<std::vector<std::uint8_t>> decode_image_pixels(const Image& image);
+[[nodiscard]] Result<void> ensure_pixels(Image& image);
+
+enum class MipMode : std::uint8_t {
+    Linear,
+    Srgb,
+    Normal,
+};
+
+struct MipOptions {
+    MipMode mode = MipMode::Srgb;
+    bool premultiply_alpha = true;
+    std::uint32_t max_levels = 0;
+};
+
+[[nodiscard]] Result<std::vector<std::uint8_t>> generate_mip_chain(const Image& image,
+                                                                   MipOptions options = {});
+[[nodiscard]] Result<Image> with_mipmaps(const Image& image, MipOptions options = {});
+
+struct PreparedTexture {
+    TextureDesc desc;
+    std::vector<std::uint8_t> owned;
+    std::span<const std::uint8_t> borrowed;
+
+    [[nodiscard]] std::span<const std::uint8_t> texels() const noexcept {
+        return owned.empty() ? borrowed : std::span<const std::uint8_t>(owned);
+    }
+};
+
+[[nodiscard]] Result<PreparedTexture>
+prepare_image_texture(const Image& image, const RenderDevice& device, Filter filter, bool mipmaps,
+                      std::uint8_t max_anisotropy, bool srgb = false,
+                      MipMode mip_mode = MipMode::Srgb);
 
 [[nodiscard]] Image resize_image(const Image& image, std::uint32_t width, std::uint32_t height);
 
@@ -63,6 +98,6 @@ ambient_panorama(const Scene3D& scene, std::uint32_t width, std::uint32_t height
                  const std::function<std::array<float, 4>(const std::array<float, 2>&)>& sky_texel);
 
 [[nodiscard]] std::array<float, 4> sample_image(const Image& image, Filter filter, bool repeat,
-                                                float u, float v);
+                                                float u, float v, bool srgb = false);
 
 }

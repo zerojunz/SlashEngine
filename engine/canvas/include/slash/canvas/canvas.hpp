@@ -9,6 +9,7 @@
 #include "slash/canvas/tilemap.hpp"
 #include "slash/core/result.hpp"
 #include "slash/render/device.hpp"
+#include "slash/render/image.hpp"
 #include "slash/render/upscaler.hpp"
 #include "slash/scene3d/lightmap.hpp"
 #include "slash/scene3d/scene3d.hpp"
@@ -31,6 +32,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -198,6 +200,8 @@ private:
         std::uint32_t width = 0;
         std::uint32_t height = 0;
         render::TextureFormat format = render::TextureFormat::Rgba8;
+        std::uint32_t mip_levels = 1;
+        bool srgb = false;
 
         [[nodiscard]] const render::Image& pixels() const {
             return builtin != nullptr ? *builtin : *image;
@@ -222,7 +226,10 @@ private:
         std::string error;
     };
 
-    Result<const Texture*> texture(const std::string& path, render::Filter filter);
+    Result<const Texture*> texture(const std::string& path, render::Filter filter,
+                                   bool mipmaps = false, std::uint8_t max_anisotropy = 1,
+                                   bool srgb = false,
+                                   render::MipMode mip_mode = render::MipMode::Srgb);
     Result<const MaterialEntry*> material_entry(const std::string& path);
     Result<render::Material> material(const world::Sprite2D& sprite, render::Filter filter,
                                       double time, render::LightMode* light_mode, Vec2 wind = {});
@@ -299,7 +306,22 @@ private:
     render::RenderDevice* previous_graph_device_ = nullptr;
     bool bakes_graphs_ = false;
     const world::World* world_ = nullptr;
-    std::map<std::pair<std::string, render::Filter>, Texture> textures_;
+    struct TextureKey {
+        std::string path;
+        render::Filter filter = render::Filter::Linear;
+        bool mipmaps = false;
+        std::uint8_t max_anisotropy = 1;
+        bool srgb = false;
+        render::MipMode mip_mode = render::MipMode::Linear;
+
+        friend bool operator==(const TextureKey&, const TextureKey&) = default;
+        friend bool operator<(const TextureKey& lhs, const TextureKey& rhs) {
+            return std::tie(lhs.path, lhs.filter, lhs.mipmaps, lhs.max_anisotropy, lhs.srgb,
+                            lhs.mip_mode) < std::tie(rhs.path, rhs.filter, rhs.mipmaps,
+                                                     rhs.max_anisotropy, rhs.srgb, rhs.mip_mode);
+        }
+    };
+    std::map<TextureKey, Texture> textures_;
     std::map<std::string, Texture, std::less<>> targets_;
     std::map<std::string, MaterialEntry, std::less<>> materials_;
     std::map<std::string, asset::Handle<TileSet>, std::less<>> tile_sets_;
@@ -373,6 +395,7 @@ private:
 struct Settings {
     render::Color clear_color = render::kDefaultClearColor;
     render::Filter texture_filter = render::Filter::Linear;
+    int max_anisotropy = 8;
     double tick_seconds = 1.0 / 60.0;
     render::Scaling scaling;
     render::RenderMethod rendering_method = render::RenderMethod::ForwardPlus;

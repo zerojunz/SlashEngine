@@ -89,11 +89,21 @@ const ufbx_texture* file_texture(const ufbx_texture* texture) {
 enum class AlphaMode : std::uint8_t { None, Bit, Blend };
 
 AlphaMode detect_alpha(const render::Image& image) {
+    std::vector<std::uint8_t> decoded;
+    const std::vector<std::uint8_t>* pixels = &image.pixels;
+    if (pixels->empty() && !image.blocks.empty()) {
+        auto unpacked = render::decode_image_pixels(image);
+        if (!unpacked) {
+            return AlphaMode::None;
+        }
+        decoded = std::move(unpacked).value();
+        pixels = &decoded;
+    }
     bool bit = false;
-    for (std::size_t i = 3; i < image.pixels.size(); i += 4) {
-        if (image.pixels[i] < 2) {
+    for (std::size_t i = 3; i < pixels->size(); i += 4) {
+        if ((*pixels)[i] < 2) {
             bit = true;
-        } else if (image.pixels[i] < 254) {
+        } else if ((*pixels)[i] < 254) {
             return AlphaMode::Blend;
         }
     }

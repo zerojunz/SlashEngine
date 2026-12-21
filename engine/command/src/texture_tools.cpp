@@ -45,6 +45,9 @@ json::Value short_number(double value) {
 bool tiles(const render::Image& image, bool across) {
     const auto width = static_cast<std::size_t>(image.width);
     const auto height = static_cast<std::size_t>(image.height);
+    if (image.pixels.size() != width * height * 4) {
+        return false;
+    }
     const std::size_t lines = across ? width : height;
     const std::size_t along = across ? height : width;
     if (lines < 2 || along == 0) {
@@ -69,7 +72,9 @@ bool tiles(const render::Image& image, bool across) {
 }
 
 json::Value measure(const render::Image& image) {
-    const std::size_t count = image.pixels.size() / 4;
+    const bool valid =
+        image.pixels.size() == static_cast<std::size_t>(image.width) * image.height * 4;
+    const std::size_t count = valid ? image.pixels.size() / 4 : 0;
     std::array<double, 4> sums{};
     double luminance_sum = 0.0;
     double luminance_squares = 0.0;

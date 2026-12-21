@@ -61,10 +61,13 @@ using Float4 = std::array<float, 4>;
 
 struct Texture {
     TextureDesc desc;
-    Image image;
+    std::vector<Image> mips;
     std::vector<detail::CubeImage> cubes;
     detail::FloatImage floats;
     std::uint64_t written = 0;
+
+    [[nodiscard]] Image& image() { return mips.front(); }
+    [[nodiscard]] const Image& image() const { return mips.front(); }
 };
 
 struct Batch {
@@ -308,19 +311,17 @@ public:
             return checked.error();
         }
         Texture texture{.desc = desc,
-                        .image = {.width = desc.width, .height = desc.height, .pixels = {}},
+                        .mips = {Image{.width = desc.width, .height = desc.height, .pixels = {}}},
                         .cubes = {},
                         .floats = {}};
         if (desc.cubes > 0) {
             texture.cubes.assign(desc.cubes, empty_cube(desc.width));
-        } else if (texels.empty()) {
-            texture.image.pixels.assign(std::size_t{desc.width} * desc.height * 4, 0);
         } else {
-            auto pixels = decode_texels(desc.format, desc.width, desc.height, texels);
-            if (!pixels) {
-                return pixels.error();
+            auto decoded = decode_mips(desc, texels);
+            if (!decoded) {
+                return decoded.error();
             }
-            texture.image.pixels = std::move(pixels.value());
+            texture.mips = std::move(decoded.value());
         }
         keep_floats(texture, texels);
         const auto id = static_cast<TextureId>(next_texture_++);
@@ -337,17 +338,48 @@ public:
         if (auto checked = check_pixels(desc, texels, false); !checked) {
             return checked;
         }
-        auto pixels = decode_texels(desc.format, desc.width, desc.height, texels);
-        if (!pixels) {
-            return pixels.error();
+        auto decoded = decode_mips(desc, texels);
+        if (!decoded) {
+            return decoded.error();
         }
-        it->second.image.pixels = std::move(pixels.value());
+        it->second.mips = std::move(decoded.value());
         keep_floats(it->second, texels);
         it->second.written = ++writes_;
         if (radiance_key_ && radiance_key_->texture == texture) {
             radiance_key_.reset();
         }
         return {};
+    }
+
+    static Result<std::vector<Image>> decode_mips(const TextureDesc& desc,
+                                                  std::span<const std::uint8_t> texels) {
+        const std::uint32_t levels = effective_mip_levels(desc);
+        std::vector<Image> mips;
+        mips.reserve(levels);
+        if (texels.empty()) {
+            for (std::uint32_t level = 0; level < levels; ++level) {
+                const auto [w, h] = mip_size(desc.width, desc.height, level);
+                mips.push_back(Image{.width = w,
+                                     .height = h,
+                                     .pixels = std::vector<std::uint8_t>(std::size_t{w} * h * 4),
+                                     .srgb = desc.srgb});
+            }
+            return mips;
+        }
+        std::size_t offset = 0;
+        for (std::uint32_t level = 0; level < levels; ++level) {
+            const auto [w, h] = mip_size(desc.width, desc.height, level);
+            const std::size_t level_bytes = texture_mip_bytes(desc.format, w, h);
+            auto pixels = decode_mip_texels(desc.format, w, h, texels.subspan(offset, level_bytes),
+                                            desc.srgb);
+            if (!pixels) {
+                return pixels.error();
+            }
+            mips.push_back(Image{
+                .width = w, .height = h, .pixels = std::move(pixels.value()), .srgb = desc.srgb});
+            offset += level_bytes;
+        }
+        return mips;
     }
 
     static void keep_floats(Texture& texture, std::span<const std::uint8_t> texels) {
@@ -358,7 +390,7 @@ public:
         floats.width = texture.desc.width;
         floats.height = texture.desc.height;
         floats.rgba.assign(std::size_t{floats.width} * floats.height * 4, 0.0F);
-        if (texels.size() != floats.rgba.size() * 2) {
+        if (texels.size() < floats.rgba.size() * 2) {
             return;
         }
         for (std::size_t i = 0; i < floats.rgba.size(); ++i) {
@@ -754,7 +786,7 @@ public:
         ++stats_.frames;
         Texture& drawn = *find(frame_.target);
         drawn.written = ++writes_;
-        Image& target = drawn.image;
+        Image& target = drawn.image();
         const std::array<std::uint8_t, 4> clear = detail::to_rgba8(frame_.clear);
         for (std::size_t i = 0; i < target.pixels.size(); i += 4) {
             std::copy(clear.begin(), clear.end(),
@@ -887,9 +919,9 @@ public:
             return make_error(ErrorCode::InvalidArgument,
                               "generate_frame writes into another render target than target");
         }
-        const Image& shown = textures_.at(target).image;
+        const Image& shown = textures_.at(target).image();
         Texture& made = textures_.at(into);
-        if (made.image.width != shown.width || made.image.height != shown.height) {
+        if (made.image().width != shown.width || made.image().height != shown.height) {
             return make_error(ErrorCode::InvalidArgument,
                               "generate_frame writes into a render target of target's size");
         }
@@ -899,7 +931,7 @@ public:
         }
         const bool reset = state.frames == 0 || state.generated_from + 1 != state.frames;
         detail::run_frame_generation(shown.pixels, shown.width, shown.height, state.prepared, reset,
-                                     state.history, made.image.pixels);
+                                     state.history, made.image().pixels);
         state.generated_from = state.frames;
         made.written = ++writes_;
         return {};
@@ -919,7 +951,7 @@ public:
         if (!textures_.at(target).desc.render_target) {
             return detail::not_a_render_target(target);
         }
-        const Image& shown = textures_.at(target).image;
+        const Image& shown = textures_.at(target).image();
         if (into.empty()) {
             return make_error(ErrorCode::InvalidArgument,
                               "generate_frames writes into at least one render target");
@@ -936,7 +968,8 @@ public:
                 return make_error(ErrorCode::InvalidArgument,
                                   "generate_frames writes into other render targets than target");
             }
-            if (it->second.image.width != shown.width || it->second.image.height != shown.height) {
+            if (it->second.image().width != shown.width ||
+                it->second.image().height != shown.height) {
                 return make_error(ErrorCode::InvalidArgument,
                                   "generate_frames writes into render targets of target's size");
             }
@@ -1002,8 +1035,8 @@ public:
         }
         for (std::size_t i = 0; i < into.size(); ++i) {
             Texture& made = textures_.at(into[i]);
-            for (std::size_t p = 0; p < made.image.pixels.size(); ++p) {
-                made.image.pixels[p] = to_byte(outputs[i][p]);
+            for (std::size_t p = 0; p < made.image().pixels.size(); ++p) {
+                made.image().pixels[p] = to_byte(outputs[i][p]);
             }
             made.written = ++writes_;
         }
@@ -1022,7 +1055,7 @@ public:
         if (!it->second.desc.render_target) {
             return detail::not_a_render_target(texture);
         }
-        return it->second.image;
+        return it->second.image();
     }
 
     VsyncMode set_vsync(VsyncMode mode) override {
@@ -1035,22 +1068,95 @@ public:
         Stats stats = stats_;
         stats.textures = static_cast<std::uint32_t>(textures_.size());
         for (const auto& [id, texture] : textures_) {
-            stats.texture_bytes += texture.image.pixels.size();
+            for (const Image& mip : texture.mips) {
+                stats.texture_bytes += mip.pixels.size();
+            }
         }
         return stats;
     }
 
 private:
     struct Bound {
-        const Image* image = nullptr;
+        const std::vector<Image>* mips = nullptr;
         Filter filter = Filter::Linear;
         bool repeat = false;
+        bool srgb = false;
+        std::uint8_t max_anisotropy = 1;
 
-        [[nodiscard]] Float4 sample(float u, float v) const {
-            if (image == nullptr) {
+        [[nodiscard]] const Image* level0() const {
+            return (mips != nullptr && !mips->empty()) ? &mips->front() : nullptr;
+        }
+
+        [[nodiscard]] Float4 sample_trilinear(float u, float v, float lod) const {
+            const std::size_t last = mips->size() - 1U;
+            const auto l0 = std::min(static_cast<std::size_t>(std::floor(lod)), last);
+            const std::size_t l1 = std::min(l0 + 1U, last);
+            const float frac = lod - static_cast<float>(l0);
+            const Float4 c0 = sample_image((*mips)[l0], Filter::Linear, repeat, u, v, srgb);
+            if (l0 == l1 || frac <= 0.0F) {
+                return c0;
+            }
+            const Float4 c1 = sample_image((*mips)[l1], Filter::Linear, repeat, u, v, srgb);
+            Float4 out{};
+            for (std::size_t i = 0; i < 4; ++i) {
+                out.at(i) = c0.at(i) + ((c1.at(i) - c0.at(i)) * frac);
+            }
+            return out;
+        }
+
+        [[nodiscard]] Float4 sample(float u, float v, float dudx = 0.0F, float dvdx = 0.0F,
+                                    float dudy = 0.0F, float dvdy = 0.0F) const {
+            if (mips == nullptr || mips->empty()) {
                 return {1.0F, 1.0F, 1.0F, 1.0F};
             }
-            return sample_image(*image, filter, repeat, u, v);
+            if (mips->size() == 1U || !std::isfinite(dudx) || !std::isfinite(dvdx) ||
+                !std::isfinite(dudy) || !std::isfinite(dvdy) ||
+                (dudx == 0.0F && dvdx == 0.0F && dudy == 0.0F && dvdy == 0.0F)) {
+                return sample_image((*mips)[0], filter, repeat, u, v, srgb);
+            }
+            const auto w = static_cast<float>((*mips)[0].width);
+            const auto h = static_cast<float>((*mips)[0].height);
+            const float len_x = std::hypot(dudx * w, dvdx * h);
+            const float len_y = std::hypot(dudy * w, dvdy * h);
+            const auto max_lod = static_cast<float>(mips->size() - 1U);
+            if (filter == Filter::Nearest) {
+                const float lod =
+                    std::clamp(std::log2(std::max(std::max(len_x, len_y), 1.0e-8F)), 0.0F, max_lod);
+                const auto level = static_cast<std::size_t>(
+                    std::clamp(std::lround(lod), 0L, static_cast<long>(mips->size() - 1U)));
+                return sample_image((*mips)[level], Filter::Nearest, repeat, u, v, srgb);
+            }
+            if (max_anisotropy > 1U) {
+                const float major = std::max(len_x, len_y);
+                const float minor = std::min(len_x, len_y);
+                const float ratio =
+                    std::min(major / std::max(minor, 1.0e-8F), static_cast<float>(max_anisotropy));
+                const float lod =
+                    std::clamp(std::log2(std::max(major / ratio, 1.0e-8F)), 0.0F, max_lod);
+                const int taps = std::clamp(static_cast<int>(std::ceil(ratio)), 1,
+                                            static_cast<int>(max_anisotropy));
+                if (taps <= 1) {
+                    return sample_trilinear(u, v, lod);
+                }
+                const float maj_u = len_x >= len_y ? dudx : dudy;
+                const float maj_v = len_x >= len_y ? dvdx : dvdy;
+                Float4 sum{};
+                const float inv_taps = 1.0F / static_cast<float>(taps);
+                for (int i = 0; i < taps; ++i) {
+                    const float t = ((static_cast<float>(i) + 0.5F) * inv_taps) - 0.5F;
+                    const Float4 tap = sample_trilinear(u + (maj_u * t), v + (maj_v * t), lod);
+                    for (std::size_t c = 0; c < 4; ++c) {
+                        sum.at(c) += tap.at(c);
+                    }
+                }
+                for (std::size_t c = 0; c < 4; ++c) {
+                    sum.at(c) *= inv_taps;
+                }
+                return sum;
+            }
+            const float lod =
+                std::clamp(std::log2(std::max(std::max(len_x, len_y), 1.0e-8F)), 0.0F, max_lod);
+            return sample_trilinear(u, v, lod);
         }
     };
 
@@ -1078,7 +1184,7 @@ private:
             .sample = [slot](std::uint32_t binding, float u,
                              float v) { return slot(binding).sample(u, v); },
             .fetch = [slot](std::uint32_t binding, std::int32_t x, std::int32_t y) -> Float4 {
-                const Image* image = slot(binding).image;
+                const Image* image = slot(binding).level0();
                 if (image == nullptr) {
                     return {1.0F, 1.0F, 1.0F, 1.0F};
                 }
@@ -1095,7 +1201,7 @@ private:
                 return {channel(0), channel(1), channel(2), channel(3)};
             },
             .size = [slot](std::uint32_t binding) -> std::array<std::uint32_t, 2> {
-                const Image* image = slot(binding).image;
+                const Image* image = slot(binding).level0();
                 if (image == nullptr) {
                     return {1, 1};
                 }
@@ -1146,7 +1252,35 @@ private:
         if (found == nullptr) {
             return {};
         }
-        return {.image = &found->image, .filter = found->desc.filter, .repeat = repeat};
+        return {.mips = &found->mips,
+                .filter = found->desc.filter,
+                .repeat = repeat,
+                .srgb = found->desc.srgb,
+                .max_anisotropy = found->desc.max_anisotropy};
+    }
+
+    [[nodiscard]] bool texture_is_srgb(TextureId id) const {
+        if (id == TextureId::None) {
+            return false;
+        }
+        const auto it = textures_.find(id);
+        return it != textures_.end() && it->second.desc.srgb;
+    }
+
+    [[nodiscard]] detail::MeshSurfaceUniforms surface_uniforms(const Material3D& material,
+                                                               std::uint32_t layers) const {
+        detail::MeshSurfaceUniforms surface = detail::mesh_surface_uniforms(material, layers);
+        detail::apply_mesh_srgb_flags(surface, material,
+                                      [this](TextureId id) { return texture_is_srgb(id); });
+        return surface;
+    }
+
+    void apply_path_srgb(detail::PathScene& paths, std::span<const detail::PathMesh> meshes) const {
+        const std::size_t count = std::min(paths.draws.size(), meshes.size());
+        for (std::size_t i = 0; i < count; ++i) {
+            detail::apply_mesh_srgb_flags(paths.draws[i].surface, meshes[i].draw->material,
+                                          [this](TextureId id) { return texture_is_srgb(id); });
+        }
     }
 
     static ShadedVertex shaded(const Vertex2D& vertex) {
@@ -1211,9 +1345,9 @@ private:
                       .texel = {1.0F, 1.0F},
                       .game = nullptr,
                       .uniforms = {}};
-        if (slots[0].image != nullptr) {
-            shader.texel = {1.0F / static_cast<float>(slots[0].image->width),
-                            1.0F / static_cast<float>(slots[0].image->height)};
+        if (const Image* image = slots[0].level0(); image != nullptr) {
+            shader.texel = {1.0F / static_cast<float>(image->width),
+                            1.0F / static_cast<float>(image->height)};
         }
         std::vector<ShadedVertex> corners;
         corners.reserve(batch.count);
@@ -1427,9 +1561,13 @@ private:
                     const float v = varying[1];
                     Float4 normal{0.5F, 0.5F, 1.0F, 1.0F};
                     if (material.shading.normal_map != TextureId::None) {
-                        normal = shader.normal.sample(u, v);
+                        normal =
+                            shader.normal.sample(u, v, triangle.slopes.dx[0], triangle.slopes.dx[1],
+                                                 triangle.slopes.dy[0], triangle.slopes.dy[1]);
                     }
-                    Float4 shine = shader.specular.sample(u, v);
+                    Float4 shine =
+                        shader.specular.sample(u, v, triangle.slopes.dx[0], triangle.slopes.dx[1],
+                                               triangle.slopes.dy[0], triangle.slopes.dy[1]);
                     for (std::size_t i = 0; i < 4; ++i) {
                         shine.at(i) *= material.shading.specular.at(i);
                     }
@@ -1438,7 +1576,9 @@ private:
                     in.at(cpu_shader::kColor) = {varying[2], varying[3], varying[4], varying[5]};
                     in.at(cpu_shader::kFragCoord) = {static_cast<float>(px) + 0.5F,
                                                      static_cast<float>(py) + 0.5F, 0.0F, 1.0F};
-                    in.at(cpu_shader::kTextureColor) = shader.slots[0].sample(u, v);
+                    in.at(cpu_shader::kTextureColor) =
+                        shader.slots[0].sample(u, v, triangle.slopes.dx[0], triangle.slopes.dx[1],
+                                               triangle.slopes.dy[0], triangle.slopes.dy[1]);
                     in.at(cpu_shader::kNormalTexel) = normal;
                     in.at(cpu_shader::kSpecular) = shine;
                 }
@@ -1503,7 +1643,8 @@ private:
                     return shader.slots.at(std::min<std::size_t>(slot, 3)).sample(su, sv);
                 });
         } else {
-            const Float4 sampled = shader.slots[0].sample(u, v);
+            const Float4 sampled = shader.slots[0].sample(u, v, slopes.dx[0], slopes.dx[1],
+                                                          slopes.dy[0], slopes.dy[1]);
             if (material.field.pixel_range > 0.0F) {
                 const float across =
                     1.0F / std::max(std::abs(slopes.dx[0]) + std::abs(slopes.dy[0]), 1.0e-8F);
@@ -1524,11 +1665,13 @@ private:
         }
         std::optional<Float4> normal;
         if (shading.normal_map != TextureId::None) {
-            normal = shader.normal.sample(u, v);
+            normal =
+                shader.normal.sample(u, v, slopes.dx[0], slopes.dx[1], slopes.dy[0], slopes.dy[1]);
         }
         std::optional<Float4> shine;
         if (shading.specular_map != TextureId::None) {
-            shine = shader.specular.sample(u, v);
+            shine = shader.specular.sample(u, v, slopes.dx[0], slopes.dx[1], slopes.dy[0],
+                                           slopes.dy[1]);
             for (std::size_t i = 0; i < 4; ++i) {
                 shine->at(i) *= shading.specular.at(i);
             }
@@ -1582,7 +1725,7 @@ private:
             }
             pixel.normal = map_normal(*normal_texel, u_axis, v_axis);
         }
-        const Image* shadow_image = shader.shadows.image;
+        const Image* shadow_image = shader.shadows.level0();
         return shade(
             frame_.lighting.lights, shading.ambient,
             {.mode = shading.mode,
@@ -1637,6 +1780,7 @@ private:
         bool front = true;
         std::optional<detail::GameSurface> game{}; // NOLINT(readability-redundant-member-init)
         float alpha_hash = 0.0F;
+        std::array<float, 4> uv_deriv{};
 
         [[nodiscard]] float varying(std::size_t k) const {
             return static_cast<float>(((shares[0] * corners[0]->varying.at(k)) +
@@ -1657,7 +1801,7 @@ private:
         const Image none;
         const Image* lut = &none;
         if (post.adjustments && post.color_correction != TextureId::None) {
-            lut = &find(post.color_correction)->image;
+            lut = &find(post.color_correction)->image();
         }
         std::array<Image, detail::kGlowLevels> levels;
         if (post.glow) {
@@ -1731,7 +1875,7 @@ private:
         const Image none;
         const Image* lut = &none;
         if (post.adjustments && post.color_correction != TextureId::None) {
-            lut = &find(post.color_correction)->image;
+            lut = &find(post.color_correction)->image();
         }
         std::vector<detail::HdrImage> levels;
         if (post.glow) {
@@ -1804,8 +1948,8 @@ private:
                 const detail::SkyRay ray = detail::sky_ray(uniforms, px, py);
                 const Float4 texel = texture == nullptr
                                          ? Float4{1.0F, 1.0F, 1.0F, 1.0F}
-                                         : sample_image(texture->image, texture->desc.filter, true,
-                                                        ray.coords[0], ray.coords[1]);
+                                         : sample_image(texture->image(), texture->desc.filter,
+                                                        true, ray.coords[0], ray.coords[1]);
                 target.store((std::size_t{y} * target.width()) + x,
                              detail::shade_sky(uniforms, ray, texel, px, py));
             }
@@ -1860,8 +2004,8 @@ private:
             const Texture* texture = key.texture != TextureId::None ? find(key.texture) : nullptr;
             radiance_ = detail::make_radiance(scene, [&](const std::array<float, 2>& coords) {
                 return texture == nullptr ? Float4{1.0F, 1.0F, 1.0F, 1.0F}
-                                          : sample_image(texture->image, texture->desc.filter, true,
-                                                         coords[0], coords[1]);
+                                          : sample_image(texture->image(), texture->desc.filter,
+                                                         true, coords[0], coords[1]);
             });
             radiance_key_ = key;
         }
@@ -2013,7 +2157,7 @@ private:
                  .positional = maps.positional,
                  .radiance = maps.radiance,
                  .clusters = &clusters,
-                 .voxel_gi = bound(scene.volumetric_fog.voxel_gi_atlas, false).image,
+                 .voxel_gi = bound(scene.volumetric_fog.voxel_gi_atlas, false).level0(),
                  .items = items},
                 state.density, scene.volumetric_fog.settings.use_filter);
             state.density = fog.density;
@@ -2295,9 +2439,10 @@ private:
                 ssr ? detail::ray_reflection(scene) : std::nullopt;
             if (!traced.empty() || occlusion || reflection || gi || sdfgi || many) {
                 const std::vector<detail::PathMesh> meshes = path_meshes();
-                const detail::PathScene paths =
+                detail::PathScene paths =
                     detail::build_path_scene(scene, meshes, target.width(), target.height(),
                                              detail::forward_clear(frame_.clear));
+                apply_path_srgb(paths, meshes);
                 PathBindings bindings;
                 bind_path_textures(scene, bindings);
                 const detail::RayShadowFrame rays = detail::ray_shadow_frame(
@@ -2412,7 +2557,7 @@ private:
             blur_motion_ = velocity;
         }
         if (generation != nullptr) {
-            const Image& shown = find(frame_.target)->image;
+            const Image& shown = find(frame_.target)->image();
             generation->prepared = detail::prepare_frame_generation(
                 {.width = target.width(),
                  .height = target.height(),
@@ -2773,8 +2918,9 @@ private:
     detail::HdrImage path_trace(const Scene3D& scene, TextureId target, std::uint32_t width,
                                 std::uint32_t height) {
         const std::vector<detail::PathMesh> meshes = path_meshes();
-        const detail::PathScene paths = detail::build_path_scene(
-            scene, meshes, width, height, detail::forward_clear(frame_.clear));
+        detail::PathScene paths = detail::build_path_scene(scene, meshes, width, height,
+                                                           detail::forward_clear(frame_.clear));
+        apply_path_srgb(paths, meshes);
         PathBindings bindings;
         std::uint64_t key = detail::path_scene_key(paths);
         bind_path_textures(scene, bindings, &key);
@@ -2867,7 +3013,7 @@ private:
         const Material3D& material = draw.material;
         const SoftwareMesh& mesh = find_mesh(draw.mesh);
         MeshShader shader{.material = &material,
-                          .surface = detail::mesh_surface_uniforms(material, draw.layers),
+                          .surface = surface_uniforms(material, draw.layers),
                           .scene = &lights,
                           .maps = &maps};
         const std::array<MaterialTexture, detail::kMeshTextures> slots =
@@ -2881,7 +3027,7 @@ private:
             }
         }
         if (shader.surface.voxel_gi[0] > 0.0F) {
-            shader.voxel_gi = shader.slots[5].image;
+            shader.voxel_gi = shader.slots[5].level0();
         }
         if (material.shader != ShaderId::None) {
             shader.game = find_shader(material.shader);
@@ -2949,8 +3095,7 @@ private:
             const Material3D& material = draw.material;
             const detail::MeshInstanceUniforms instance =
                 detail::mesh_instance_uniforms(draw.transform, material);
-            const detail::MeshSurfaceUniforms surface =
-                detail::mesh_surface_uniforms(material, draw.layers);
+            const detail::MeshSurfaceUniforms surface = surface_uniforms(material, draw.layers);
             const bool scissor = (surface.options[0] & detail::kMeshAlphaScissor) != 0;
             const MaterialTexture first = detail::mesh_texture_slots(material)[0];
             const Bound albedo = bound(first.texture, first.repeat);
@@ -3008,10 +3153,13 @@ private:
                 }
                 const float u = fragment.varying(12);
                 const float v = fragment.varying(13);
-                return detail::shadow_keeps(surface, albedo.sample(u, v),
-                                            {fragment.varying(14), fragment.varying(15),
-                                             fragment.varying(16), fragment.varying(17)},
-                                            fragment.alpha_hash);
+                return detail::shadow_keeps(
+                    surface,
+                    albedo.sample(u, v, fragment.uv_deriv[0], fragment.uv_deriv[1],
+                                  fragment.uv_deriv[2], fragment.uv_deriv[3]),
+                    {fragment.varying(14), fragment.varying(15), fragment.varying(16),
+                     fragment.varying(17)},
+                    fragment.alpha_hash);
             };
             const std::span<const std::uint32_t> triangles = mesh.triangles(draw.lod);
             for (std::size_t i = 0; i + 2 < triangles.size(); i += 3) {
@@ -3131,6 +3279,44 @@ private:
         const bool top_left_a = top_left(b.at, c.at);
         const bool top_left_b = top_left(c.at, a.at);
         const bool top_left_c = top_left(a.at, b.at);
+        const double area_px = static_cast<double>(area) / static_cast<double>(kSubpixel);
+        const std::array<double, 3> dba_dx{static_cast<double>(b.at.y - c.at.y) / area_px,
+                                           static_cast<double>(c.at.y - a.at.y) / area_px,
+                                           static_cast<double>(a.at.y - b.at.y) / area_px};
+        const std::array<double, 3> dba_dy{static_cast<double>(c.at.x - b.at.x) / area_px,
+                                           static_cast<double>(a.at.x - c.at.x) / area_px,
+                                           static_cast<double>(b.at.x - a.at.x) / area_px};
+        const std::array<double, 3> iw{a.inv_w, b.inv_w, c.inv_w};
+        const std::array<double, 3> uw{a.source->varying[12] * a.inv_w,
+                                       b.source->varying[12] * b.inv_w,
+                                       c.source->varying[12] * c.inv_w};
+        const std::array<double, 3> vw{a.source->varying[13] * a.inv_w,
+                                       b.source->varying[13] * b.inv_w,
+                                       c.source->varying[13] * c.inv_w};
+        const double duw_dx = (dba_dx[0] * uw[0]) + (dba_dx[1] * uw[1]) + (dba_dx[2] * uw[2]);
+        const double dvw_dx = (dba_dx[0] * vw[0]) + (dba_dx[1] * vw[1]) + (dba_dx[2] * vw[2]);
+        const double diw_dx = (dba_dx[0] * iw[0]) + (dba_dx[1] * iw[1]) + (dba_dx[2] * iw[2]);
+        const double duw_dy = (dba_dy[0] * uw[0]) + (dba_dy[1] * uw[1]) + (dba_dy[2] * uw[2]);
+        const double dvw_dy = (dba_dy[0] * vw[0]) + (dba_dy[1] * vw[1]) + (dba_dy[2] * vw[2]);
+        const double diw_dy = (dba_dy[0] * iw[0]) + (dba_dy[1] * iw[1]) + (dba_dy[2] * iw[2]);
+        const auto compute_uv_deriv = [&](const MeshFragment& frag) -> std::array<float, 4> {
+            if (frag.total == 0.0) {
+                return {};
+            }
+            const double inv_total = 1.0 / frag.total;
+            const double u = ((frag.shares[0] * a.source->varying[12]) +
+                              (frag.shares[1] * b.source->varying[12]) +
+                              (frag.shares[2] * c.source->varying[12])) *
+                             inv_total;
+            const double v = ((frag.shares[0] * a.source->varying[13]) +
+                              (frag.shares[1] * b.source->varying[13]) +
+                              (frag.shares[2] * c.source->varying[13])) *
+                             inv_total;
+            return {static_cast<float>((duw_dx - (u * diw_dx)) * inv_total),
+                    static_cast<float>((dvw_dx - (v * diw_dx)) * inv_total),
+                    static_cast<float>((duw_dy - (u * diw_dy)) * inv_total),
+                    static_cast<float>((dvw_dy - (v * diw_dy)) * inv_total)};
+        };
         MeshFragment fragment{.corners = {a.source, b.source, c.source}, .front = front};
         if (raster.game != nullptr) {
             for (std::int64_t qy = y0 & ~std::int64_t{1}; qy <= y1; qy += 2) {
@@ -3152,6 +3338,7 @@ private:
                         quad.at(lane).shares = {ba * a.inv_w, bb * b.inv_w, bc * c.inv_w};
                         quad.at(lane).total = quad.at(lane).shares[0] + quad.at(lane).shares[1] +
                                               quad.at(lane).shares[2];
+                        quad.at(lane).uv_deriv = compute_uv_deriv(quad.at(lane));
                         const bool inside = px >= x0 && px <= x1 && py >= y0 && py <= y1 &&
                                             wa >= 0 && wb >= 0 && wc >= 0 &&
                                             (wa != 0 || top_left_a) && (wb != 0 || top_left_b) &&
@@ -3207,6 +3394,7 @@ private:
                 }
                 fragment.shares = {ba * a.inv_w, bb * b.inv_w, bc * c.inv_w};
                 fragment.total = fragment.shares[0] + fragment.shares[1] + fragment.shares[2];
+                fragment.uv_deriv = compute_uv_deriv(fragment);
                 if (raster.hash_scale > 0.0F) {
                     fragment.alpha_hash =
                         hash_threshold(a, b, c, area, px, py, fragment, raster.hash_scale);
@@ -3407,7 +3595,21 @@ private:
         for (std::size_t slot = 0; slot < detail::kMeshTextures; ++slot) {
             const std::array<float, 2> uv =
                 detail::mesh_texture_uv(shader.surface, slot, {varying[12], varying[13]});
-            pixel.texels.at(slot) = shader.slots.at(slot).sample(uv[0], uv[1]);
+            std::array<float, 2> uv_scale{1.0F, 1.0F};
+            if (slot >= 3 && (shader.surface.options[3] & detail::kMeshTerrain) != 0) {
+                if ((shader.surface.options[3] & detail::kMeshTerrainVirtual) != 0) {
+                    if (slot == 3 || slot == 7) {
+                        uv_scale = {shader.surface.terrain_uv[0], shader.surface.terrain_uv[1]};
+                    }
+                } else {
+                    const float tiles = shader.surface.terrain_uv.at((slot - 3) % 4);
+                    uv_scale = {tiles, tiles};
+                }
+            }
+            pixel.texels.at(slot) = shader.slots.at(slot).sample(
+                uv[0], uv[1], fragment.uv_deriv[0] * uv_scale[0],
+                fragment.uv_deriv[1] * uv_scale[1], fragment.uv_deriv[2] * uv_scale[0],
+                fragment.uv_deriv[3] * uv_scale[1]);
         }
         if (shader.lightmap != nullptr) {
             pixel.lightmap = detail::lightmap_light(shader.surface, *shader.lightmap,

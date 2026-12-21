@@ -32,6 +32,15 @@ namespace slash::render {
 namespace detail {
 
 Result<void> check_texture_desc(const TextureDesc& desc) {
+    if (desc.max_anisotropy < 1 || desc.max_anisotropy > 16) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "max_anisotropy is 1 to 16, not " + std::to_string(desc.max_anisotropy));
+    }
+    if (desc.srgb && (!is_srgb_compatible(desc.format) || desc.render_target || desc.cubes > 0)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "sRGB sampling is only supported on sampled RGBA8, BC7 and ASTC 4x4 2D "
+                          "textures");
+    }
     if (desc.cubes > 0) {
         if (desc.cubes > kMaxReflectionCubes) {
             return make_error(ErrorCode::InvalidArgument, "a reflection atlas holds 1 to " +
@@ -50,6 +59,10 @@ Result<void> check_texture_desc(const TextureDesc& desc) {
             return make_error(ErrorCode::InvalidArgument,
                               "a reflection atlas is neither a render target nor compressed");
         }
+        if (desc.mip_levels > 1) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "a reflection atlas sets its own mip levels");
+        }
         return {};
     }
     if (desc.width == 0 || desc.height == 0 || desc.width > kMaxTextureSize ||
@@ -58,6 +71,19 @@ Result<void> check_texture_desc(const TextureDesc& desc) {
                           "a texture is 1 to " + std::to_string(kMaxTextureSize) +
                               " pixels wide and high, not " + std::to_string(desc.width) + "x" +
                               std::to_string(desc.height));
+    }
+    const std::uint32_t levels = effective_mip_levels(desc);
+    const std::uint32_t max_levels = full_mip_count(desc.width, desc.height);
+    if (levels > max_levels) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "a " + std::to_string(desc.width) + "x" + std::to_string(desc.height) +
+                              " texture has at most " + std::to_string(max_levels) +
+                              " mip levels, not " + std::to_string(levels));
+    }
+    if (desc.render_target && levels > 1) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "only single-level textures are render targets, not " +
+                              std::to_string(levels) + " mip levels");
     }
     if (is_compressed(desc.format)) {
         const std::string name(texture_format_name(desc.format));

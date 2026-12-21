@@ -31,7 +31,7 @@ if(EMSCRIPTEN)
         test_volumetric_fog.cpp
         test_websocket_web.cpp)
     target_link_libraries(slash_web_tests PRIVATE slash::core slash::platform slash::render
-        slash::net doctest::doctest SDL3::SDL3-static)
+        slash::texture_encoder slash::net doctest::doctest SDL3::SDL3-static)
     target_compile_definitions(slash_web_tests PRIVATE DOCTEST_CONFIG_USE_STD_HEADERS
         SLASH_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
     slash_target_warnings(slash_web_tests)

@@ -114,8 +114,9 @@ struct SourceTexture {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
 };
-using TextureSource =
-    std::function<Result<SourceTexture>(const std::string& path, render::Filter filter)>;
+using TextureSource = std::function<Result<SourceTexture>(
+    const std::string& path, render::Filter filter, bool mipmaps, std::uint8_t max_anisotropy,
+    bool srgb, render::MipMode mip_mode)>;
 
 struct LightmapData;
 struct SoftBodyPose;
@@ -178,7 +179,8 @@ using ShaderMaterialSource = std::function<Result<OverrideMaterial>(
 [[nodiscard]] render::Material3D material(const world::Surface3D& standard,
                                           const TextureSource& textures,
                                           std::vector<Problem>& problems,
-                                          entt::entity entity = entt::null);
+                                          entt::entity entity = entt::null,
+                                          std::uint8_t max_anisotropy = 8);
 
 struct Frame3D {
     entt::entity camera = entt::null;
@@ -209,6 +211,15 @@ public:
     }
     void set_probe_update_speed(double speed) { probe_update_speed_ = speed; }
     void set_ggx_samples(std::uint32_t samples) { ggx_samples_ = samples; }
+    void set_max_anisotropy(int value) {
+        if (value < 1) {
+            max_anisotropy_ = 1;
+        } else if (value > 16) {
+            max_anisotropy_ = 16;
+        } else {
+            max_anisotropy_ = value;
+        }
+    }
 
     [[nodiscard]] Vec3 render_origin() const noexcept { return render_origin_; }
 
@@ -266,6 +277,7 @@ private:
     ClusterStreamingSettings cluster_streaming_;
     double probe_update_speed_ = 15.0;
     std::uint32_t ggx_samples_ = 32;
+    int max_anisotropy_ = 8;
     struct Local {
         Vec3 position;
         Quat rotation;
@@ -396,7 +408,9 @@ private:
                                      const std::vector<SurfaceLod>& lods = {});
     render::MaterialTexture model_texture(const std::string& path, const SourceModel& source,
                                           int image, const world::Surface3D& standard,
-                                          entt::entity entity, const std::string& field);
+                                          entt::entity entity, const std::string& field,
+                                          bool srgb = false,
+                                          render::MipMode mip_mode = render::MipMode::Linear);
     void add_model(const world::World& world, entt::entity entity, const world::Model3D& instance,
                    const world::Affine3D& place,
                    const std::function<world::Affine3D(entt::entity)>& global,

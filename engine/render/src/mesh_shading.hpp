@@ -47,11 +47,14 @@ inline constexpr std::uint32_t kMeshDisableFog = 128;
 inline constexpr std::uint32_t kMeshLightmap = 256;
 inline constexpr std::uint32_t kMeshLightmapCapture = 512;
 inline constexpr std::uint32_t kMeshAlphaHash = 1024;
+inline constexpr std::uint32_t kMeshAlbedoTextureSrgb = 2048;
+inline constexpr std::uint32_t kMeshEmissionTextureSrgb = 4096;
 
 inline constexpr std::uint32_t kMeshTerrain = 1;
 inline constexpr std::uint32_t kMeshTerrainDepthBlending = 2;
 inline constexpr std::uint32_t kMeshTerrainVirtual = 4;
 inline constexpr std::uint32_t kMeshTerrainNormals = 16;
+inline constexpr std::uint32_t kMeshTerrainAlbedoSrgb = 256;
 
 struct MeshCameraUniforms {
     Mat4 view_projection{};
@@ -207,6 +210,33 @@ mesh_instance_uniforms(const Mat4& transform, const Material3D& material, const 
                                                std::uint32_t height, const Mat4& previous);
 [[nodiscard]] MeshSurfaceUniforms mesh_surface_uniforms(const Material3D& material,
                                                         std::uint32_t layers);
+
+template <class IsSrgb>
+void apply_mesh_srgb_flags(MeshSurfaceUniforms& out, const Material3D& material, IsSrgb&& is_srgb) {
+    if (material.terrain.enabled) {
+        if (material.terrain.virtual_ground.texture != TextureId::None) {
+            if (is_srgb(material.terrain.virtual_ground.texture)) {
+                out.options[3] |= kMeshTerrainAlbedoSrgb;
+            }
+            return;
+        }
+        for (std::size_t i = 0; i < 4; ++i) {
+            const TextureId id = material.terrain.layers.at(i).albedo_bump.texture;
+            if (id != TextureId::None && is_srgb(id)) {
+                out.options[3] |= kMeshTerrainAlbedoSrgb << i;
+            }
+        }
+        return;
+    }
+    if (material.albedo_texture.texture != TextureId::None &&
+        is_srgb(material.albedo_texture.texture)) {
+        out.options[0] |= kMeshAlbedoTextureSrgb;
+    }
+    if (material.emission_texture.texture != TextureId::None &&
+        is_srgb(material.emission_texture.texture)) {
+        out.options[0] |= kMeshEmissionTextureSrgb;
+    }
+}
 [[nodiscard]] inline MeshSurfaceUniforms traced_surface(MeshSurfaceUniforms surface) {
     if ((surface.options[0] & kMeshAlphaHash) != 0) {
         surface.options[0] &= ~(kMeshAlphaScissor | kMeshAlphaHash);

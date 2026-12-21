@@ -1,3 +1,5 @@
+#include "blocks.hpp"
+
 #include "slash/ai/commands.hpp"
 #include "slash/canvas/bitmap.hpp"
 #include "slash/canvas/sprite_sheet.hpp"
@@ -263,6 +265,28 @@ TEST_CASE("sprite.sheet slices and lists frames into an atlas and a .frames.json
     engine.fail("sprite.sheet", R"({"path": "sprites/x.png", "animation": "a",
                                      "sheet": {"path": "art/walk_sheet.png", "columns": 5,
                                                "rows": 1}})");
+}
+
+TEST_CASE("sprite.sheet slices a compressed BC7 KTX2 sheet") {
+    const fs::path root = fresh("sprite_sheet_ktx2");
+    render::Image sheet{.width = 8, .height = 8, .pixels = {}};
+    sheet.block_format = render::TextureFormat::Bc7;
+    sheet.blocks = slash::test::quadrant_blocks(
+        render::TextureFormat::Bc7,
+        {{{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}, {255, 255, 0, 255}}});
+    auto ktx2 = render::encode_ktx2(sheet);
+    REQUIRE(ktx2.ok());
+    const fs::path file = root / "project" / "art" / "sheet.ktx2";
+    REQUIRE(slash::platform::create_directories(file.parent_path().string()).ok());
+    REQUIRE(slash::platform::write_file(file.string(), ktx2.value()).ok());
+    const Engine engine(root);
+    json::Value made =
+        engine.call("sprite.sheet", R"({"path": "sprites/ktx2.png", "animation": "quad",
+                            "sheet": {"path": "art/sheet.ktx2", "columns": 2, "rows": 2}})");
+    CHECK(made["frames"] == 4);
+    CHECK(made["cell"] == parse("[4, 4]"));
+    json::Value checked = engine.call("sprite.check", R"({"path": "sprites/ktx2.frames.json"})");
+    CHECK(checked["animations"]["quad"]["frames"] == 4);
 }
 
 TEST_CASE("sprite.sheet generates frames from a reference with the asset library") {

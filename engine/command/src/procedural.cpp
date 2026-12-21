@@ -175,7 +175,18 @@ Reply texture_generate(Session& session, const json::Value& params) {
                                "/path", handle.error().message);
         }
         loaded = std::move(handle).value();
-        image = loaded.get();
+        if (loaded->pixels.empty() && !loaded->blocks.empty()) {
+            auto pixels = render::decode_image_pixels(*loaded);
+            if (!pixels) {
+                return Reply::failure(pixels.error());
+            }
+            made = render::Image{.width = loaded->width,
+                                 .height = loaded->height,
+                                 .pixels = std::move(pixels).value()};
+            image = &made;
+        } else {
+            image = loaded.get();
+        }
     } else {
         std::vector<json::ValidationError> errors = procedural::validate_texture(*inline_texture);
         if (!errors.empty()) {
@@ -222,6 +233,8 @@ Reply texture_generate(Session& session, const json::Value& params) {
         if (!session.dry_running()) {
             render::Image plain = *image;
             plain.blocks.clear();
+            plain.mip_levels = 1;
+            plain.mip_pixels.clear();
             auto png = render::encode_png(plain);
             if (!png) {
                 return Reply::failure(png.error());
