@@ -29,6 +29,9 @@ entity order, so results are the same on every platform when built deterministic
 queries skip full syncs while still seeing structural changes, `blockmap.set`, re-parenting, raw
 `Transform3D`, `Collider3D`, `layer`/`mask` and `Model3D::mesh` edits immediately; query-neutral
 body fields (such as mass, friction or `frozen`) and asset hot-reloads apply on the next `step()`.
+Raw in-place edits of `Zone3D` non-layer fields (other than live `gravity()` reads) or
+generated-body components (such as CSG, `Foliage3D`, or `BlockMap3D` without `patch`) take effect
+on `patch` or the next `step()`.
 `examples/physics-3d` has every kind of body.
 
 Joints are `PinJoint3D`, `HingeJoint3D`, `SlideJoint3D`, `ConeJoint3D` and

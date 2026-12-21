@@ -1,6 +1,7 @@
 #include "space.hpp"
 
 #include "slash/core/assert.hpp"
+#include "slash/core/json.hpp"
 #include "slash/core/log.hpp"
 #include "slash/core/math.hpp"
 #include "slash/core/profile.hpp"
@@ -1110,7 +1111,7 @@ void Space::reset() {
     areas_.clear();
     area_touched_bodies_.clear();
     overlap_ids_scratch_.clear();
-    has_override_areas_ = false;
+    damage_tick_cache_.clear();
     initialized_ = false;
     structure_dirty_ = true;
     generated_dirty_ = true;
@@ -2099,7 +2100,6 @@ void Space::sync(world::World& world, const world::Tree3D& tree) {
             tracked_terrains_.clear();
             areas_.clear();
             area_touched_bodies_.clear();
-            has_override_areas_ = false;
             hierarchy_stamp_ = hierarchy_stamp(registry);
             initialized_ = true;
             structure_dirty_ = false;
@@ -2204,14 +2204,9 @@ void Space::sync(world::World& world, const world::Tree3D& tree) {
     sync_cloths(world, tree);
     sync_joints(world, tree);
     areas_.clear();
-    has_override_areas_ = false;
     for (auto& [entity, body] : bodies_) {
         if (body->kind == Kind::Area) {
             areas_.push_back(entity);
-            if (const auto* zone = registry.try_get<Zone3D>(entity);
-                zone != nullptr && overrides_space(*zone)) {
-                has_override_areas_ = true;
-            }
         }
         refresh_body_tracking(world, tree, *body);
     }
@@ -2230,7 +2225,7 @@ void Space::sync(world::World& world, const world::Tree3D& tree) {
 }
 
 std::vector<const Body*> Space::override_areas(const world::World& world, const Body& body) const {
-    if (!has_override_areas_ || body.overlapping_areas.empty()) {
+    if (body.overlapping_areas.empty()) {
         return {};
     }
     const entt::registry& registry = world.ecs();
@@ -2257,7 +2252,7 @@ AreaForces Space::forces(const world::World& world, const Body& body, Vec3 posit
     bool gravity_done = false;
     bool linear_done = false;
     bool angular_done = false;
-    if (has_override_areas_ && !body.overlapping_areas.empty()) {
+    if (!body.overlapping_areas.empty()) {
         const std::vector<const Body*> areas = override_areas(world, body);
         for (const Body* area : areas) {
             const auto& component = world.ecs().get<Zone3D>(area->entity);
@@ -2503,21 +2498,13 @@ void Space::find_overlaps(const world::World& world) {
     }
     area_touched_bodies_.clear();
     if (areas_.empty()) {
-        has_override_areas_ = false;
         return;
     }
     const entt::registry& registry = world.ecs();
-    has_override_areas_ = false;
     std::size_t detectable_areas = 0;
     for (const entt::entity entity : areas_) {
         const auto* component = registry.try_get<Zone3D>(entity);
-        if (component == nullptr) {
-            continue;
-        }
-        if (overrides_space(*component)) {
-            has_override_areas_ = true;
-        }
-        if (component->detectable) {
+        if (component != nullptr && component->detectable) {
             ++detectable_areas;
         }
     }
@@ -2576,13 +2563,39 @@ void Space::step(world::World& world, float seconds) {
     sync(world, tree);
     impacts_.clear();
     breakable_.clear();
+    damage_tick_cache_.clear();
     for (const auto [entity, destructible] : world.ecs().view<const Destructible3D>().each()) {
         if (!destructible.profile.empty()) {
-            auto profile = world::load_damage(world, destructible.profile, destructible.overrides);
-            if (!profile) {
+            const bool patched =
+                destructible.overrides.is_object() && !destructible.overrides.as_object().empty();
+            std::shared_ptr<const world::DamageProfile> loaded;
+            if (!patched) {
+                if (const auto found = damage_tick_cache_.find(destructible.profile);
+                    found != damage_tick_cache_.end()) {
+                    loaded = found->second;
+                } else {
+                    auto profile =
+                        world::load_damage(world, destructible.profile, destructible.overrides);
+                    loaded = profile ? std::move(profile).value() : nullptr;
+                    damage_tick_cache_.emplace(destructible.profile, loaded);
+                }
+            } else {
+                const std::string key = destructible.profile + '\0' +
+                                        json::write(destructible.overrides, json::Style::Compact);
+                if (const auto found = damage_tick_cache_.find(key);
+                    found != damage_tick_cache_.end()) {
+                    loaded = found->second;
+                } else {
+                    auto profile =
+                        world::load_damage(world, destructible.profile, destructible.overrides);
+                    loaded = profile ? std::move(profile).value() : nullptr;
+                    damage_tick_cache_.emplace(key, loaded);
+                }
+            }
+            if (!loaded) {
                 continue;
             }
-            const world::DamageProfile& p = *profile.value();
+            const world::DamageProfile& p = *loaded;
             const float per = world::damage_taken(p, p.impact_damage, "impact");
             if (per > 0.0F) {
                 breakable_.emplace(
@@ -2767,7 +2780,11 @@ Contacts Space::contacts(const world::World& world, entt::entity entity) const {
                 out.bodies.push_back(other);
             }
         }
-        out.areas = target->overlapping_areas;
+        for (const entt::entity other : target->overlapping_areas) {
+            if (const Body* area = body(other); area != nullptr && area->kind == Kind::Area) {
+                out.areas.push_back(other);
+            }
+        }
     }
     const auto tidy = [&](std::vector<entt::entity>& list) {
         std::erase_if(list, [&](entt::entity other) { return body(other) == nullptr; });

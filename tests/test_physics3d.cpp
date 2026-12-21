@@ -2035,8 +2035,156 @@ TEST_CASE("overlapping areas apply priority override modes and clear reverse ind
     CHECK(g->gravity == Vec3{3.0F, 0.0F, 0.0F});
     CHECK(g->linear_damp == doctest::Approx(5.35F));
     CHECK(g->angular_damp == doctest::Approx(9.0F));
-    (void)z_low;
+
+    physics.world.ecs().emplace<world::RigidBody3D>(z_low);
+    CHECK(physics.ids(physics3d::contacts(physics.world, body).areas) == Ids{"z_high"});
     (void)z_high;
+}
+
+TEST_CASE("in-place Zone3D override edit is immediately visible to gravity without step") {
+    Physics physics;
+    const entt::entity zone = physics.add("zone", {0.0F, 0.0F, 0.0F});
+    physics.world.ecs().emplace<world::Zone3D>(zone);
+    physics.world.ecs().emplace<world::Collider3D>(zone, box_shape({4.0F, 4.0F, 4.0F}));
+    const entt::entity body = physics.crate("body", {0.0F, 0.0F, 0.0F});
+
+    physics.step();
+    auto g = physics3d::gravity(physics.world, body);
+    REQUIRE(g.has_value());
+    CHECK(g->areas.empty());
+    CHECK(g->gravity == Vec3{0.0F, -9.8F, 0.0F});
+
+    auto& zone_comp = physics.world.ecs().get<world::Zone3D>(zone);
+    zone_comp.gravity_mode = "replace";
+    zone_comp.gravity_direction = {0.0F, 1.0F, 0.0F};
+    zone_comp.gravity = 5.0F;
+    g = physics3d::gravity(physics.world, body);
+    REQUIRE(g.has_value());
+    CHECK(physics.ids(g->areas) == Ids{"zone"});
+    CHECK(g->gravity == Vec3{0.0F, 5.0F, 0.0F});
+}
+
+TEST_CASE("queries immediately see raw Model3D mesh edits and Spline3D or Surface3D patches") {
+    const std::map<std::string, std::string, std::less<>> files{{"short.obj", R"(o Short-convcolonly
+v -0.5 0 -0.5
+v 0.5 0 -0.5
+v 0.5 1 -0.5
+v -0.5 1 -0.5
+v -0.5 0 0.5
+v 0.5 0 0.5
+v 0.5 1 0.5
+v -0.5 1 0.5
+f 1 3 2
+f 1 4 3
+f 5 6 7
+f 5 7 8
+f 1 2 6
+f 1 6 5
+f 4 8 7
+f 4 7 3
+f 1 5 8
+f 1 8 4
+f 2 3 7
+f 2 7 6
+)"},
+                                                                {"tall.obj", R"(o Tall-convcolonly
+v -0.5 0 -0.5
+v 0.5 0 -0.5
+v 0.5 4 -0.5
+v -0.5 4 -0.5
+v -0.5 0 0.5
+v 0.5 0 0.5
+v 0.5 4 0.5
+v -0.5 4 0.5
+f 1 3 2
+f 1 4 3
+f 5 6 7
+f 5 7 8
+f 1 2 6
+f 1 6 5
+f 4 8 7
+f 4 7 3
+f 1 5 8
+f 1 8 4
+f 2 3 7
+f 2 7 6
+)"}};
+    Physics physics;
+    physics.world.set_file_reader([&files](std::string_view path) -> slash::Result<std::string> {
+        const auto found = files.find(path);
+        if (found == files.end()) {
+            return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+        }
+        return found->second;
+    });
+
+    const entt::entity host = physics.add("host", {0.0F, 0.0F, 0.0F});
+    physics.world.ecs().emplace<world::StaticBody3D>(host);
+    const entt::entity child = physics.add("child", {0.0F, 0.0F, 0.0F});
+    physics.world.ecs().emplace<world::Model3D>(child).mesh = "short.obj";
+    physics.world.ecs().get<world::Transform3D>(host).children.push_back(child);
+
+    const entt::entity solo = physics.add("solo", {10.0F, 0.0F, 0.0F});
+    physics.world.ecs().emplace<world::Model3D>(solo).mesh = "short.obj";
+
+    auto hit = physics3d::raycast(physics.world, {0.0F, 6.0F, 0.0F}, {0.0F, -1.0F, 0.0F});
+    REQUIRE(hit.has_value());
+    CHECK(hit->entity == host);
+    CHECK(hit->point.y == doctest::Approx(1.0F).epsilon(0.02));
+    hit = physics3d::raycast(physics.world, {10.0F, 6.0F, 0.0F}, {10.0F, -1.0F, 0.0F});
+    REQUIRE(hit.has_value());
+    CHECK(hit->entity == solo);
+    CHECK(hit->point.y == doctest::Approx(1.0F).epsilon(0.02));
+
+    physics.world.ecs().get<world::Model3D>(child).mesh = "tall.obj";
+    hit = physics3d::raycast(physics.world, {0.0F, 6.0F, 0.0F}, {0.0F, -1.0F, 0.0F});
+    REQUIRE(hit.has_value());
+    CHECK(hit->entity == host);
+    CHECK(hit->point.y == doctest::Approx(4.0F).epsilon(0.02));
+
+    physics.world.ecs().get<world::Model3D>(solo).mesh = "tall.obj";
+    hit = physics3d::raycast(physics.world, {10.0F, 6.0F, 0.0F}, {10.0F, -1.0F, 0.0F});
+    REQUIRE(hit.has_value());
+    CHECK(hit->entity == solo);
+    CHECK(hit->point.y == doctest::Approx(4.0F).epsilon(0.02));
+
+    const entt::entity spline_entity = physics.add("spline", {20.0F, 0.0F, 0.0F});
+    auto& spline = physics.world.ecs().emplace<world::Spline3D>(spline_entity);
+    spline.points = {
+        world::CurvePoint3D{.position = {0.0F, 0.0F, 0.0F}, .in = {}, .out = {}, .tilt = 0.0F},
+        world::CurvePoint3D{.position = {0.0F, 0.0F, 4.0F}, .in = {}, .out = {}, .tilt = 0.0F}};
+    const entt::entity rail = physics.add("rail", {20.0F, 0.0F, 0.0F});
+    auto& extrusion = physics.world.ecs().emplace<world::SolidExtrusion3D>(rail);
+    extrusion.mode = "path";
+    extrusion.path = spline_entity;
+    extrusion.path_local = true;
+    extrusion.polygon = {{-0.5F, -0.5F}, {0.5F, -0.5F}, {0.5F, 0.5F}, {-0.5F, 0.5F}};
+    extrusion.use_collision = true;
+    physics.world.ecs().emplace<world::Surface3D>(rail);
+
+    hit = physics3d::raycast(physics.world, {20.0F, 4.0F, 2.0F}, {20.0F, -4.0F, 2.0F});
+    REQUIRE(hit.has_value());
+    CHECK(hit->entity == rail);
+    CHECK_FALSE(
+        physics3d::raycast(physics.world, {26.0F, 4.0F, 2.0F}, {26.0F, -4.0F, 2.0F}).has_value());
+
+    physics.world.ecs().patch<world::Spline3D>(spline_entity, [](world::Spline3D& s) {
+        s.points = {
+            world::CurvePoint3D{.position = {6.0F, 0.0F, 0.0F}, .in = {}, .out = {}, .tilt = 0.0F},
+            world::CurvePoint3D{.position = {6.0F, 0.0F, 4.0F}, .in = {}, .out = {}, .tilt = 0.0F}};
+    });
+    CHECK_FALSE(
+        physics3d::raycast(physics.world, {20.0F, 4.0F, 2.0F}, {20.0F, -4.0F, 2.0F}).has_value());
+    hit = physics3d::raycast(physics.world, {26.0F, 4.0F, 2.0F}, {26.0F, -4.0F, 2.0F});
+    REQUIRE(hit.has_value());
+    CHECK(hit->entity == rail);
+
+    const std::uint64_t syncs_before_surface =
+        physics3d::detail::sync_stats(physics.world).full_syncs;
+    physics.world.ecs().patch<world::Surface3D>(
+        rail, [](world::Surface3D& mat) { mat.roughness = 0.25F; });
+    CHECK(physics3d::raycast(physics.world, {26.0F, 4.0F, 2.0F}, {26.0F, -4.0F, 2.0F}).has_value());
+    CHECK(physics3d::detail::sync_stats(physics.world).full_syncs == syncs_before_surface + 1);
 }
 
 TEST_CASE("zone detectable and areas_detect_static_bodies toggle at runtime") {
@@ -2072,6 +2220,35 @@ TEST_CASE("zone detectable and areas_detect_static_bodies toggle at runtime") {
     physics.step();
     CHECK(physics.event_list() == Ids{R"(body_exited zone_a {"body":"pillar"})",
                                       R"(body_exited zone_b {"body":"pillar"})"});
+
+    physics.events.clear();
+    physics.world.ecs().get<world::Zone3D>(zone_b).detectable = true;
+    physics.step();
+    CHECK(physics.event_list() == Ids{R"(area_entered zone_a {"area":"zone_b"})"});
+
+    physics.events.clear();
+    physics.world.ecs().get<world::Zone3D>(zone_a).detectable = false;
+    physics.world.ecs().get<world::Zone3D>(zone_b).detectable = false;
+    physics.step();
+    CHECK(physics.event_list() == Ids{R"(area_exited zone_a {"area":"zone_b"})",
+                                      R"(area_exited zone_b {"area":"zone_a"})"});
+
+    physics.events.clear();
+    physics.world.ecs().get<world::Zone3D>(zone_a).detectable = true;
+    physics.world.ecs().get<world::Zone3D>(zone_b).detectable = true;
+    settings.areas_detect_static_bodies = true;
+    physics3d::set_settings(physics.world, settings);
+    physics.step();
+    REQUIRE(physics.event_list() == Ids{R"(body_entered zone_a {"body":"pillar"})",
+                                        R"(area_entered zone_a {"area":"zone_b"})",
+                                        R"(body_entered zone_b {"body":"pillar"})",
+                                        R"(area_entered zone_b {"area":"zone_a"})"});
+
+    physics.events.clear();
+    physics.world.ecs().get<world::Zone3D>(zone_a).collision_mask = 0;
+    physics.step();
+    CHECK(physics.event_list() == Ids{R"(body_exited zone_a {"body":"pillar"})",
+                                      R"(area_exited zone_a {"area":"zone_b"})"});
 }
 
 TEST_CASE("1000 dynamic bodies with 16 zones match across single and multi-threaded pools") {
@@ -2109,16 +2286,31 @@ TEST_CASE("1000 dynamic bodies with 16 zones match across single and multi-threa
         std::vector<std::uint64_t> bits;
         bits.reserve(1000 * 3);
         int in_zones = 0;
+        int overridden = 0;
         for (const entt::entity crate : crates) {
             const Vec3 pos = physics.world.ecs().get<world::Transform3D>(crate).position;
             bits.push_back(std::bit_cast<std::uint64_t>(static_cast<double>(pos.x)));
             bits.push_back(std::bit_cast<std::uint64_t>(static_cast<double>(pos.y)));
             bits.push_back(std::bit_cast<std::uint64_t>(static_cast<double>(pos.z)));
-            if (!physics3d::contacts(physics.world, crate).areas.empty()) {
+            const auto areas = physics.ids(physics3d::contacts(physics.world, crate).areas);
+            bits.push_back(static_cast<std::uint64_t>(areas.size()));
+            for (const std::string& id : areas) {
+                for (const char ch : id) {
+                    bits.push_back(static_cast<std::uint64_t>(static_cast<unsigned char>(ch)));
+                }
+            }
+            if (!areas.empty()) {
                 ++in_zones;
+            }
+            if (const auto g = physics3d::gravity(physics.world, crate); g.has_value()) {
+                bits.push_back(std::bit_cast<std::uint64_t>(static_cast<double>(g->gravity.y)));
+                if (g->gravity.y > -9.7F) {
+                    ++overridden;
+                }
             }
         }
         CHECK(in_zones > 0);
+        CHECK(overridden > 0);
         return bits;
     };
     slash::jobs::Pool st(0);

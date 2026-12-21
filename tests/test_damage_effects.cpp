@@ -429,3 +429,43 @@ TEST_CASE("damage effects: an NPC's brain feels its health, and a vehicle is wre
     const json::Value state = project.ok("damage.state", R"({"ids": ["van"]})");
     CHECK(first(state, "bodies", "wrecked") == true);
 }
+
+TEST_CASE("damage effects: 20 crates sharing one stamped profile read it once across ticks") {
+    std::map<std::string, std::string, std::less<>> files{
+        {"crate.damage.json", std::string(kCrateProfile)}};
+    int read_count = 0;
+    asset::Assets assets{asset::FileSource{
+        .read = [&](std::string_view path) -> slash::Result<std::string> {
+            ++read_count;
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+            }
+            return it->second;
+        },
+        .stamp = [&](std::string_view path) -> std::optional<asset::FileStamp> {
+            const auto it = files.find(path);
+            if (it == files.end()) {
+                return std::nullopt;
+            }
+            return asset::FileStamp{.modified = 42, .size = it->second.size()};
+        }}};
+    world::ComponentRegistry components;
+    world::register_builtin_components(components);
+    world::World w{components};
+    canvas::install(w, assets);
+    physics3d::install(w);
+
+    for (int i = 0; i < 20; ++i) {
+        const entt::entity entity = w.create("crate" + std::to_string(i)).value();
+        w.ecs().emplace<world::Transform3D>(entity).position = {static_cast<float>(i) * 2.0F, 0.5F,
+                                                                0.0F};
+        w.ecs().emplace<world::StaticBody3D>(entity);
+        w.ecs().emplace<world::Collider3D>(entity).size = {1.0F, 1.0F, 1.0F};
+        w.ecs().emplace<world::Destructible3D>(entity).profile = "crate.damage.json";
+    }
+    for (int tick = 0; tick < 10; ++tick) {
+        w.step(1.0 / 60.0);
+    }
+    CHECK(read_count == 1);
+}

@@ -54,6 +54,10 @@
 #include <variant>
 #include <vector>
 
+namespace slash::world {
+struct DamageProfile;
+}
+
 namespace slash::physics3d::detail {
 
 inline constexpr float kEpsilon = 0.00001F;
@@ -743,9 +747,10 @@ private:
     std::vector<std::pair<entt::entity, std::shared_ptr<const scene3d::TerrainData>>>
         tracked_terrains_;
     std::vector<entt::entity> areas_;
-    bool has_override_areas_ = false;
     std::vector<entt::entity> area_touched_bodies_;
     std::vector<JPH::BodyID> overlap_ids_scratch_;
+    std::map<std::string, std::shared_ptr<const world::DamageProfile>, std::less<>>
+        damage_tick_cache_;
     std::vector<Body*> root_dirty_scratch_;
     std::vector<Body*> tree_dirty_scratch_;
     SyncStats sync_stats_;
