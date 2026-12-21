@@ -475,18 +475,118 @@ bool step(const std::string& name, const std::vector<std::string>& args,
     return true;
 }
 
+namespace {
+
+struct SignTarget {
+    int depth = 0;
+    std::string sort_key;
+    fs::path path;
+};
+
+bool is_signable_bundle(const fs::path& path, std::error_code& error) {
+    const std::string ext = path.extension().string();
+    return (ext == ".framework" || ext == ".appex" || ext == ".xpc") &&
+           fs::is_directory(path, error);
+}
+
+void collect_sign_targets_in_dir(const fs::path& container, int depth,
+                                 std::vector<SignTarget>& out) {
+    std::error_code error;
+    if (!fs::is_directory(container, error)) {
+        return;
+    }
+    std::vector<fs::path> entries;
+    for (auto it = fs::directory_iterator(container, error);
+         !error && it != fs::directory_iterator(); it.increment(error)) {
+        const fs::file_status status = it->symlink_status(error);
+        if (error || fs::is_symlink(status)) {
+            error.clear();
+            continue;
+        }
+        entries.push_back(it->path());
+    }
+    std::ranges::sort(entries);
+    for (const fs::path& entry : entries) {
+        std::error_code entry_error;
+        const fs::file_status status = fs::symlink_status(entry, entry_error);
+        if (entry_error || fs::is_symlink(status)) {
+            continue;
+        }
+        if (entry.extension() == ".dylib" && fs::is_regular_file(status)) {
+            out.push_back({depth, entry.generic_string(), entry});
+            continue;
+        }
+        if (is_signable_bundle(entry, entry_error)) {
+            for (const std::string_view sub :
+                 {"PlugIns", "Extensions", "XPCServices", "Frameworks"}) {
+                collect_sign_targets_in_dir(entry / sub, depth + 1, out);
+            }
+            const fs::path versions = entry / "Versions";
+            if (entry.extension() == ".framework" && fs::is_directory(versions, entry_error)) {
+                std::vector<fs::path> version_dirs;
+                for (auto vit = fs::directory_iterator(versions, entry_error);
+                     !entry_error && vit != fs::directory_iterator(); vit.increment(entry_error)) {
+                    const fs::file_status vstatus = vit->symlink_status(entry_error);
+                    if (!entry_error && !fs::is_symlink(vstatus) && fs::is_directory(vstatus)) {
+                        version_dirs.push_back(vit->path());
+                    }
+                    entry_error.clear();
+                }
+                std::ranges::sort(version_dirs);
+                for (const fs::path& version_dir : version_dirs) {
+                    for (const std::string_view sub :
+                         {"PlugIns", "Extensions", "XPCServices", "Frameworks"}) {
+                        collect_sign_targets_in_dir(version_dir / sub, depth + 1, out);
+                    }
+                }
+            }
+            out.push_back({depth, entry.generic_string(), entry});
+        }
+    }
+}
+
+std::vector<fs::path> sort_sign_targets(std::vector<SignTarget> collected) {
+    std::ranges::sort(collected, [](const SignTarget& a, const SignTarget& b) {
+        if (a.depth != b.depth) {
+            return a.depth > b.depth;
+        }
+        return a.sort_key < b.sort_key;
+    });
+    std::vector<fs::path> result;
+    result.reserve(collected.size());
+    for (SignTarget& target : collected) {
+        result.push_back(std::move(target.path));
+    }
+    return result;
+}
+
+}
+
+std::vector<fs::path> nested_code_sign_targets(const fs::path& bundle_root) {
+    std::vector<SignTarget> collected;
+    for (const std::string_view sub : {"PlugIns", "Extensions", "XPCServices", "Frameworks"}) {
+        collect_sign_targets_in_dir(bundle_root / sub, 1, collected);
+    }
+    return sort_sign_targets(std::move(collected));
+}
+
 bool sign_nested(const fs::path& frameworks, const std::vector<std::string>& args,
                  const platform::ProcessOptions& process, Failure& failure) {
     std::error_code error;
     if (!fs::is_directory(frameworks, error)) {
         return true;
     }
-    std::vector<fs::path> items;
+    std::vector<SignTarget> collected;
+    collect_sign_targets_in_dir(frameworks, 1, collected);
     for (const fs::directory_entry& entry : fs::directory_iterator(frameworks, error)) {
-        items.push_back(entry.path());
+        const fs::path& item = entry.path();
+        const bool present = std::ranges::any_of(
+            collected, [&](const SignTarget& target) { return target.path == item; });
+        if (!present) {
+            collected.push_back({1, item.generic_string(), item});
+        }
     }
-    std::ranges::sort(items);
-    for (const fs::path& item : items) {
+    for (const fs::path& item : sort_sign_targets(std::move(collected))) {
         std::vector<std::string> sign = args;
         sign.push_back(item.string());
         if (!step("sign", sign, process, failure)) {

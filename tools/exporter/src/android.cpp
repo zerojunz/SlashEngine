@@ -388,11 +388,9 @@ bool compile_android_java_and_dex(const AndroidTools& tools, const detail::ApkIn
     std::vector<std::string> proguard_files;
     std::string mapping_path;
     if (info.minify) {
-        const fs::path d8_jar = fs::path(tools.build_tools) / "lib" / "d8.jar";
-        if (!is_file(d8_jar)) {
-            failure = {"package",
-                       "R8 minification needs " + detail::display(d8_jar) + ", which is missing",
-                       {}};
+        auto d8_jar = detail::android_r8_jar(tools);
+        if (!d8_jar) {
+            failure = {"package", d8_jar.error().message, {}};
             return false;
         }
         const fs::path keep_file = stage_work / "engine-keep.pro";
@@ -760,6 +758,15 @@ std::vector<std::string> android_aapt2_link_args(const AndroidTools& tools, cons
     return link;
 }
 
+Result<std::string> android_r8_jar(const AndroidTools& tools) {
+    const fs::path d8_jar = fs::path(tools.build_tools) / "lib" / "d8.jar";
+    if (!is_file(d8_jar)) {
+        return make_error(ErrorCode::NotFound, "R8 minification needs " + detail::display(d8_jar) +
+                                                   ", which is missing");
+    }
+    return d8_jar.string();
+}
+
 std::vector<std::string> android_dex_args(const AndroidTools& tools, const ApkInfo& info,
                                           const std::string& android_jar, const fs::path& dex_dir,
                                           const std::string& classes_jar,
@@ -949,9 +956,9 @@ std::vector<std::string>
 android_jarsigner_args(const std::string& jarsigner_exe, const std::string& keystore_path,
                        const std::string& key_alias, const std::string& storepass_env,
                        const std::string& keypass_env, const std::string& aab_path) {
-    return {jarsigner_exe,  "-keystore", keystore_path, "-storepass:env", storepass_env,
-            "-keypass:env", keypass_env, "-sigalg",     "SHA256withRSA",  "-digestalg",
-            "SHA-256",      aab_path,    key_alias};
+    return {jarsigner_exe, "-keystore",    keystore_path, "-storepass:env",
+            storepass_env, "-keypass:env", keypass_env,   "-digestalg",
+            "SHA-256",     aab_path,       key_alias};
 }
 
 bool package_apk(const AndroidTools& tools, const AndroidKey& key, const ApkInfo& info,

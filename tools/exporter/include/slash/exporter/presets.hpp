@@ -81,6 +81,9 @@ struct IosOptions {
     std::string destination = std::string(kIosSimulator);
     std::string bundle_id;
     std::string codesign_identity;
+    std::string entitlements;
+    std::string privacy_manifest;
+    bool uses_non_exempt_encryption = false;
     std::int64_t build_number = 0;
     std::string icon_background = "#ffffff";
 };

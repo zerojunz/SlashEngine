@@ -1,4 +1,5 @@
 #include "../tools/exporter/src/android.hpp"
+#include "../tools/exporter/src/ios.hpp"
 #include "../tools/exporter/src/steps.hpp"
 #include "gltf.hpp"
 #include "jpeg.hpp"
@@ -59,6 +60,35 @@ std::string error_at(std::string_view presets, std::string_view path) {
 bool contains(std::string_view text, std::string_view part) {
     return text.find(part) != std::string_view::npos;
 }
+
+class ScopedVariable {
+public:
+    ScopedVariable(std::string name, const std::string& value) : name_(std::move(name)) {
+        if (const char* old = SDL_getenv_unsafe(name_.c_str())) {
+            old_ = old;
+        }
+        if (value.empty()) {
+            SDL_unsetenv_unsafe(name_.c_str());
+        } else {
+            SDL_setenv_unsafe(name_.c_str(), value.c_str(), 1);
+        }
+    }
+    ~ScopedVariable() {
+        if (old_) {
+            SDL_setenv_unsafe(name_.c_str(), old_->c_str(), 1);
+        } else {
+            SDL_unsetenv_unsafe(name_.c_str());
+        }
+    }
+    ScopedVariable(const ScopedVariable&) = delete;
+    ScopedVariable& operator=(const ScopedVariable&) = delete;
+    ScopedVariable(ScopedVariable&&) = delete;
+    ScopedVariable& operator=(ScopedVariable&&) = delete;
+
+private:
+    std::string name_;
+    std::optional<std::string> old_;
+};
 
 struct Engine {
     slash::world::ComponentRegistry components;
@@ -383,11 +413,12 @@ TEST_CASE("android aab command plans use proto format, bundletool, and env-based
     const auto sign_args = exporter::detail::android_jarsigner_args(
         "/jdk/bin/jarsigner", "/keys/upload.jks", "upload", "SLASH_ANDROID_KEYSTORE_PASSWORD",
         "SLASH_ANDROID_KEY_PASSWORD", "/work/signed.aab");
-    CHECK(sign_args == std::vector<std::string>{
-                           "/jdk/bin/jarsigner", "-keystore", "/keys/upload.jks", "-storepass:env",
-                           "SLASH_ANDROID_KEYSTORE_PASSWORD", "-keypass:env",
-                           "SLASH_ANDROID_KEY_PASSWORD", "-sigalg", "SHA256withRSA", "-digestalg",
-                           "SHA-256", "/work/signed.aab", "upload"});
+    CHECK(sign_args == std::vector<std::string>{"/jdk/bin/jarsigner", "-keystore",
+                                                "/keys/upload.jks", "-storepass:env",
+                                                "SLASH_ANDROID_KEYSTORE_PASSWORD", "-keypass:env",
+                                                "SLASH_ANDROID_KEY_PASSWORD", "-digestalg",
+                                                "SHA-256", "/work/signed.aab", "upload"});
+    CHECK(std::ranges::find(sign_args, "-sigalg") == sign_args.end());
     CHECK(std::ranges::find(sign_args, "-storepass") == sign_args.end());
     CHECK(std::ranges::find(sign_args, "-keypass") == sign_args.end());
     CHECK(std::ranges::find(sign_args, "android") == sign_args.end());
@@ -494,11 +525,39 @@ TEST_CASE("android finds jarsigner and bundletool from toolchains folder") {
     fs::create_directories(bt_dir);
     const fs::path bt_jar = bt_dir / "bundletool-all-1.18.3.jar";
     REQUIRE(slash::platform::write_file(bt_jar.string(), "jar").ok());
-    if (slash::platform::environment_variable(std::string(exporter::kBundletoolPath)).empty()) {
+    {
+        const ScopedVariable unset_bt(std::string(exporter::kBundletoolPath), "");
         const auto found_bt = exporter::detail::find_bundletool(tc_dir);
         REQUIRE_MESSAGE(found_bt.ok(), (found_bt.ok() ? std::string() : found_bt.error().message));
         CHECK(fs::path(found_bt.value()) == bt_jar);
     }
+    const fs::path custom_bt = root / "custom-bundletool.jar";
+    REQUIRE(slash::platform::write_file(custom_bt.string(), "jar").ok());
+    {
+        const ScopedVariable override_bt(std::string(exporter::kBundletoolPath),
+                                         custom_bt.string());
+        const auto found_bt = exporter::detail::find_bundletool(tc_dir);
+        REQUIRE_MESSAGE(found_bt.ok(), (found_bt.ok() ? std::string() : found_bt.error().message));
+        CHECK(fs::path(found_bt.value()) == custom_bt);
+    }
+    {
+        const ScopedVariable missing_bt(std::string(exporter::kBundletoolPath),
+                                        (root / "missing-bundletool.jar").string());
+        const auto found_bt = exporter::detail::find_bundletool(tc_dir);
+        REQUIRE_FALSE(found_bt.ok());
+        CHECK(contains(found_bt.error().message, std::string(exporter::kBundletoolPath)));
+    }
+
+    tools.build_tools = (root / "build-tools" / "36.0.0").string();
+    const auto missing_d8 = exporter::detail::android_r8_jar(tools);
+    REQUIRE_FALSE(missing_d8.ok());
+    CHECK(contains(missing_d8.error().message, "which is missing"));
+    const fs::path d8_jar = fs::path(tools.build_tools) / "lib" / "d8.jar";
+    fs::create_directories(d8_jar.parent_path());
+    REQUIRE(slash::platform::write_file(d8_jar.string(), "r8").ok());
+    const auto found_d8 = exporter::detail::android_r8_jar(tools);
+    REQUIRE_MESSAGE(found_d8.ok(), (found_d8.ok() ? std::string() : found_d8.error().message));
+    CHECK(fs::path(found_d8.value()) == d8_jar);
 }
 
 TEST_CASE("android package names follow Java's rules") {
@@ -646,6 +705,264 @@ TEST_CASE("ios presets build for the Simulator unless they name a team") {
                                 "ios": {"certificate_password": "x"}}}})",
                             "/presets/a/ios/certificate_password"),
                    "environment variables"));
+
+    auto hardened = exporter::parse_presets(parse(R"({
+        "format": 1,
+        "presets": {
+            "app": {"platform": "ios", "ios": {
+                "entitlements": "ios/game.entitlements",
+                "privacy_manifest": "ios/PrivacyInfo.xcprivacy",
+                "uses_non_exempt_encryption": true
+            }}
+        }
+    })"));
+    REQUIRE(hardened.ok());
+    CHECK(defaults.ios.entitlements.empty());
+    CHECK(defaults.ios.privacy_manifest.empty());
+    CHECK_FALSE(defaults.ios.uses_non_exempt_encryption);
+    const exporter::Preset& app = hardened.value().at("app");
+    CHECK(app.ios.entitlements == "ios/game.entitlements");
+    CHECK(app.ios.privacy_manifest == "ios/PrivacyInfo.xcprivacy");
+    CHECK(app.ios.uses_non_exempt_encryption);
+
+    CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "ios",
+                                "ios": {"entitlements": "../secret.entitlements"}}}})",
+                            "/presets/a/ios/entitlements"),
+                   "inside the project"));
+    CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "ios",
+                                "ios": {"privacy_manifest": "/abs/PrivacyInfo.xcprivacy"}}}})",
+                            "/presets/a/ios/privacy_manifest"),
+                   "inside the project"));
+    CHECK_FALSE(error_at(R"({"format": 1, "presets": {"a": {"platform": "ios",
+                             "ios": {"uses_non_exempt_encryption": "yes"}}}})",
+                         "/presets/a/ios/uses_non_exempt_encryption")
+                    .empty());
+}
+
+TEST_CASE("ios codesign args gate --timestamp on signing identity") {
+    const auto ad_hoc = exporter::detail::ios_codesign_args("-", "/work/MyGame.app");
+    CHECK(ad_hoc == std::vector<std::string>{"codesign", "--force", "--sign", "-",
+                                             "--timestamp=none", "/work/MyGame.app"});
+    CHECK(std::ranges::find(ad_hoc, "--timestamp") == ad_hoc.end());
+
+    const auto dist =
+        exporter::detail::ios_codesign_args("Apple Distribution: Example (ABCDE12345)",
+                                            "/work/MyGame.app", "/work/entitlements.plist", true);
+    CHECK(dist == std::vector<std::string>{
+                      "codesign", "--force", "--sign", "Apple Distribution: Example (ABCDE12345)",
+                      "--timestamp", "--entitlements", "/work/entitlements.plist",
+                      "--generate-entitlement-der", "/work/MyGame.app"});
+    CHECK(std::ranges::find(dist, "--timestamp=none") == dist.end());
+
+    const auto no_der =
+        exporter::detail::ios_codesign_args("Apple Development: Example (ABCDE12345)",
+                                            "/work/Share.appex", "/work/share.entitlements", false);
+    CHECK(no_der == std::vector<std::string>{"codesign", "--force", "--sign",
+                                             "Apple Development: Example (ABCDE12345)",
+                                             "--timestamp", "--entitlements",
+                                             "/work/share.entitlements", "/work/Share.appex"});
+}
+
+TEST_CASE("nested_code_sign_targets orders PlugIns and Frameworks inside-out") {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::absolute("exporter_ios_nested_sign_test");
+    fs::remove_all(root);
+    const struct Cleanup {
+        fs::path path;
+        ~Cleanup() { fs::remove_all(path); }
+    } cleanup{root};
+
+    const fs::path app = root / "MyGame.app";
+    const fs::path ext_dylib = app / "PlugIns" / "Share.appex" / "Frameworks" / "libext.dylib";
+    const fs::path share_appex = app / "PlugIns" / "Share.appex";
+    const fs::path nested_bar = app / "Frameworks" / "Foo.framework" / "Frameworks" / "Bar.dylib";
+    const fs::path foo_fw = app / "Frameworks" / "Foo.framework";
+    const fs::path root_dylib = app / "Frameworks" / "libroot.dylib";
+    const fs::path notes = app / "Frameworks" / "notes.txt";
+
+    touch(ext_dylib, "dylib");
+    touch(nested_bar, "dylib");
+    touch(root_dylib, "dylib");
+    touch(notes, "ignore");
+#ifndef _WIN32
+    fs::create_symlink(root_dylib, app / "Frameworks" / "link.dylib");
+#endif
+
+    const std::vector<fs::path> targets = exporter::detail::nested_code_sign_targets(app);
+    const auto index_of = [&](const fs::path& path) -> std::size_t {
+        const auto found = std::ranges::find(targets, path);
+        REQUIRE_MESSAGE(found != targets.end(), "missing target: " << path.string());
+        return static_cast<std::size_t>(found - targets.begin());
+    };
+
+    CHECK(targets.size() == 5);
+    CHECK(index_of(ext_dylib) < index_of(share_appex));
+    CHECK(index_of(nested_bar) < index_of(foo_fw));
+    CHECK(index_of(nested_bar) < index_of(ext_dylib));
+    CHECK(index_of(foo_fw) < index_of(root_dylib));
+    CHECK(index_of(root_dylib) < index_of(share_appex));
+    CHECK(std::ranges::find(targets, app) == targets.end());
+}
+
+TEST_CASE("ios privacy manifest generates default and merges custom entries") {
+    const auto default_xml = exporter::detail::ios_privacy_manifest_plist();
+    REQUIRE_MESSAGE(default_xml.ok(),
+                    (default_xml.ok() ? std::string() : default_xml.error().message));
+    CHECK(contains(default_xml.value(), "<key>NSPrivacyTracking</key>\n    <false/>"));
+    CHECK(contains(default_xml.value(), "<key>NSPrivacyTrackingDomains</key>\n    <array/>"));
+    CHECK(contains(default_xml.value(), "<key>NSPrivacyCollectedDataTypes</key>\n    <array/>"));
+    CHECK(contains(default_xml.value(), "NSPrivacyAccessedAPICategoryFileTimestamp"));
+    CHECK(contains(default_xml.value(), "<string>C617.1</string>"));
+    CHECK(exporter::parse_xml(default_xml.value()).ok());
+
+    constexpr std::string_view kCustom = R"(<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>NSPrivacyTracking</key>
+    <true/>
+    <key>NSPrivacyTrackingDomains</key>
+    <array>
+        <string>analytics.example.com</string>
+    </array>
+    <key>NSPrivacyAccessedAPITypes</key>
+    <array>
+        <dict>
+            <key>NSPrivacyAccessedAPIType</key>
+            <string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+            <key>NSPrivacyAccessedAPITypeReasons</key>
+            <array>
+                <string>CA92.1</string>
+            </array>
+        </dict>
+    </array>
+</dict>
+</plist>)";
+    const auto merged = exporter::detail::ios_privacy_manifest_plist(kCustom);
+    REQUIRE_MESSAGE(merged.ok(), (merged.ok() ? std::string() : merged.error().message));
+    CHECK(contains(merged.value(), "<key>NSPrivacyTracking</key>\n    <true/>"));
+    CHECK(contains(merged.value(), "analytics.example.com"));
+    CHECK(contains(merged.value(), "NSPrivacyAccessedAPICategoryUserDefaults"));
+    CHECK(contains(merged.value(), "CA92.1"));
+    CHECK(contains(merged.value(), "NSPrivacyAccessedAPICategoryFileTimestamp"));
+    CHECK(contains(merged.value(), "C617.1"));
+    CHECK(exporter::parse_xml(merged.value()).ok());
+
+    constexpr std::string_view kExistingTimestamp = R"(<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+    <key>NSPrivacyAccessedAPITypes</key>
+    <array>
+        <dict>
+            <key>NSPrivacyAccessedAPIType</key>
+            <string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+            <key>NSPrivacyAccessedAPITypeReasons</key>
+            <array>
+                <string>DDA9.1</string>
+            </array>
+        </dict>
+    </array>
+</dict>
+</plist>)";
+    const auto appended = exporter::detail::ios_privacy_manifest_plist(kExistingTimestamp);
+    REQUIRE(appended.ok());
+    CHECK(contains(appended.value(), "DDA9.1"));
+    CHECK(contains(appended.value(), "C617.1"));
+    const std::size_t first = appended.value().find("NSPrivacyAccessedAPICategoryFileTimestamp");
+    CHECK(first != std::string::npos);
+    CHECK(appended.value().find("NSPrivacyAccessedAPICategoryFileTimestamp", first + 1) ==
+          std::string::npos);
+
+    const auto deduped = exporter::detail::ios_privacy_manifest_plist(appended.value());
+    REQUIRE(deduped.ok());
+    const std::size_t first_reason = deduped.value().find("C617.1");
+    CHECK(first_reason != std::string::npos);
+    CHECK(deduped.value().find("C617.1", first_reason + 1) == std::string::npos);
+
+    CHECK_FALSE(exporter::detail::ios_privacy_manifest_plist("<plist><broken").ok());
+    CHECK_FALSE(exporter::detail::ios_privacy_manifest_plist("<plist><array/></plist>").ok());
+    CHECK_FALSE(
+        exporter::detail::ios_privacy_manifest_plist(
+            R"(<plist><dict><key>NSPrivacyAccessedAPITypes</key><string>bad</string></dict></plist>)")
+            .ok());
+}
+
+TEST_CASE("merge_ios_entitlements merges capabilities and protects profile identity keys") {
+    constexpr std::string_view kBase = R"(<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+    <key>application-identifier</key>
+    <string>ABCDE12345.com.example.game</string>
+    <key>com.apple.developer.team-identifier</key>
+    <string>ABCDE12345</string>
+    <key>get-task-allow</key>
+    <false/>
+</dict>
+</plist>)";
+    constexpr std::string_view kCustom = R"(<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+    <key>application-identifier</key>
+    <string>ABCDE12345.com.example.game</string>
+    <key>aps-environment</key>
+    <string>production</string>
+    <key>com.apple.developer.associated-domains</key>
+    <array>
+        <string>applinks:example.com</string>
+    </array>
+</dict>
+</plist>)";
+    const auto merged = exporter::detail::merge_ios_entitlements(kBase, kCustom);
+    REQUIRE_MESSAGE(merged.ok(), (merged.ok() ? std::string() : merged.error().message));
+    CHECK(contains(merged.value(), "ABCDE12345.com.example.game"));
+    CHECK(contains(merged.value(), "com.apple.developer.team-identifier"));
+    CHECK(contains(merged.value(), "aps-environment"));
+    CHECK(contains(merged.value(), "production"));
+    CHECK(contains(merged.value(), "applinks:example.com"));
+    const std::size_t first_app_id = merged.value().find("application-identifier");
+    CHECK(first_app_id != std::string::npos);
+    CHECK(merged.value().find("application-identifier", first_app_id + 1) == std::string::npos);
+
+    constexpr std::string_view kConflictApp = R"(<plist><dict>
+        <key>application-identifier</key><string>OTHER99999.com.example.other</string>
+    </dict></plist>)";
+    const auto conflict_app = exporter::detail::merge_ios_entitlements(kBase, kConflictApp);
+    REQUIRE_FALSE(conflict_app.ok());
+    CHECK(contains(conflict_app.error().message, "application-identifier"));
+
+    constexpr std::string_view kConflictTeam = R"(<plist><dict>
+        <key>com.apple.developer.team-identifier</key><string>OTHER99999</string>
+    </dict></plist>)";
+    const auto conflict_team = exporter::detail::merge_ios_entitlements(kBase, kConflictTeam);
+    REQUIRE_FALSE(conflict_team.ok());
+    CHECK(contains(conflict_team.error().message, "team-identifier"));
+
+    CHECK_FALSE(exporter::detail::merge_ios_entitlements(kBase, "<plist><dict><key>a</key>").ok());
+    const auto custom_only = exporter::detail::merge_ios_entitlements("", kCustom);
+    REQUIRE(custom_only.ok());
+    CHECK(contains(custom_only.value(), "aps-environment"));
+}
+
+TEST_CASE("ios configures and declares ITSAppUsesNonExemptEncryption") {
+    exporter::IosOptions ios;
+    const auto off_args = exporter::detail::ios_configure_args(ios, false, "com.example.game");
+    CHECK(std::ranges::find(off_args, "-DSLASH_IOS_USES_NON_EXEMPT_ENCRYPTION=OFF") !=
+          off_args.end());
+    ios.uses_non_exempt_encryption = true;
+    const auto on_args = exporter::detail::ios_configure_args(ios, false, "com.example.game");
+    CHECK(std::ranges::find(on_args, "-DSLASH_IOS_USES_NON_EXEMPT_ENCRYPTION=ON") != on_args.end());
+
+    const std::filesystem::path root = SLASH_TEST_ENGINE_SOURCE_DIR;
+    const auto plist_in =
+        slash::platform::read_file((root / "export" / "ios" / "Info.plist.in").string());
+    REQUIRE(plist_in.ok());
+    CHECK(contains(plist_in.value(), "<key>ITSAppUsesNonExemptEncryption</key>"));
+    CHECK(contains(plist_in.value(), "${SLASH_ENCRYPTION_PLIST}"));
+    const auto export_cmake =
+        slash::platform::read_file((root / "export" / "CMakeLists.txt").string());
+    REQUIRE(export_cmake.ok());
+    CHECK(contains(export_cmake.value(), "SLASH_ENCRYPTION_PLIST"));
+    CHECK(contains(export_cmake.value(), "SLASH_IOS_USES_NON_EXEMPT_ENCRYPTION"));
 }
 
 TEST_CASE("ios bundle IDs use letters, digits and '-'") {
@@ -959,35 +1276,6 @@ TEST_CASE("toolchains install from a checked archive") {
 
 #ifndef _WIN32
 namespace {
-
-class ScopedVariable {
-public:
-    ScopedVariable(std::string name, const std::string& value) : name_(std::move(name)) {
-        if (const char* old = SDL_getenv_unsafe(name_.c_str())) {
-            old_ = old;
-        }
-        if (value.empty()) {
-            SDL_unsetenv_unsafe(name_.c_str());
-        } else {
-            SDL_setenv_unsafe(name_.c_str(), value.c_str(), 1);
-        }
-    }
-    ~ScopedVariable() {
-        if (old_) {
-            SDL_setenv_unsafe(name_.c_str(), old_->c_str(), 1);
-        } else {
-            SDL_unsetenv_unsafe(name_.c_str());
-        }
-    }
-    ScopedVariable(const ScopedVariable&) = delete;
-    ScopedVariable& operator=(const ScopedVariable&) = delete;
-    ScopedVariable(ScopedVariable&&) = delete;
-    ScopedVariable& operator=(ScopedVariable&&) = delete;
-
-private:
-    std::string name_;
-    std::optional<std::string> old_;
-};
 
 exporter::Toolchain pack_toolchain(const std::filesystem::path& folder, const std::string& name,
                                    const std::string& archive_name) {

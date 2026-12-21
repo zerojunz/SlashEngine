@@ -1038,7 +1038,7 @@ export needs signtool, so only a Windows machine does it.
 | `linux` | An executable plus a `data` folder, for x86_64 or arm64 (`linux.arch`). Built against glibc 2.31 and GCC 10's libstdc++, so it runs on Ubuntu 20.04, Debian 11 and newer. It runs on X11 or Wayland: it tries X11 first (XWayland on a Wayland desktop) and then Wayland, unless the project's [`window.linux_display_driver`](project-format.md) asks for Wayland first; `SDL_VIDEO_DRIVER` overrides both. On Wayland the compositor draws the window's title bar, which GNOME doesn't do. Building one needs `pkg-config` (`brew install pkgconf` on a Mac): without it the game has X11 only, with no Wayland, PulseAudio or PipeWire |
 | `web` | `index.html` plus the script, WebAssembly and data files |
 | `android` | `<binary>.apk` (or `<binary>.aab`, or both, per `android.format`) for arm64-v8a and x86_64, signed with the release keystore from the environment or else the debug keystore |
-| `ios` | For the Simulator, `<binary>.app` (Apple silicon and Intel), signed ad hoc. For devices, `<binary>.ipa` (arm64), signed with the team's identity and provisioning profile |
+| `ios` | For the Simulator, `<binary>.app` (Apple silicon and Intel), signed ad hoc. For devices, `<binary>.ipa` (arm64), signed with the team's identity and provisioning profile, including `PrivacyInfo.xcprivacy`, `ITSAppUsesNonExemptEncryption`, and inside-out signing of `PlugIns/*.appex` and `Frameworks/*` |
 
 ```bash
 slash-cli export linux --project my-game --test

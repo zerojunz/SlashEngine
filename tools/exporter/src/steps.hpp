@@ -39,6 +39,9 @@ struct Failure {
 bool step(const std::string& name, const std::vector<std::string>& args,
           const platform::ProcessOptions& process, Failure& failure);
 
+[[nodiscard]] std::vector<std::filesystem::path>
+nested_code_sign_targets(const std::filesystem::path& bundle_root);
+
 bool sign_nested(const std::filesystem::path& frameworks, const std::vector<std::string>& args,
                  const platform::ProcessOptions& process, Failure& failure);
 

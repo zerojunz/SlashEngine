@@ -56,6 +56,8 @@ android_aapt2_link_args(const AndroidTools& tools, const ApkInfo& info,
                         const std::string& android_jar, bool proto_format,
                         const std::string& aapt_proguard_path = {});
 
+[[nodiscard]] Result<std::string> android_r8_jar(const AndroidTools& tools);
+
 [[nodiscard]] std::vector<std::string>
 android_dex_args(const AndroidTools& tools, const ApkInfo& info, const std::string& android_jar,
                  const std::filesystem::path& dex_dir, const std::string& classes_jar,

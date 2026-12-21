@@ -1085,6 +1085,9 @@ that platform's defaults, so `slash-cli export windows` above signs.
 | `ios.destination` | `device` with a `team_id`, else `simulator` | `device` builds an `.ipa` for iPhones and iPads; `simulator` builds an `.app` for the iOS Simulator |
 | `ios.bundle_id` | the project's `id` | Bundle ID; parts use letters, digits and `-` |
 | `ios.codesign_identity` | the team's `Apple Development` identity (debug) or `Apple Distribution` (release) | Keychain identity for device builds, by name or SHA-1; `"-"` signs ad hoc with no profile, so it needs no team but the `.ipa` installs nowhere until re-signed |
+| `ios.entitlements` | none | Entitlements `.plist` inside the project, merged with the provisioning profile's entitlements before signing |
+| `ios.privacy_manifest` | engine default | Custom `PrivacyInfo.xcprivacy` XML plist inside the project, merged with the engine's default privacy manifest (preserving `NSPrivacyAccessedAPICategoryFileTimestamp` reason `C617.1`) |
+| `ios.uses_non_exempt_encryption` | `false` | Whether the app uses non-exempt encryption (`ITSAppUsesNonExemptEncryption` in `Info.plist`) |
 | `ios.build_number` | from `version` | CFBundleVersion, which must grow with each upload of the same version to App Store Connect |
 | `ios.icon_background` | `"#ffffff"` | The color behind the icon's transparent pixels, as `"#rrggbb"`, since iOS icons are opaque |
 | `sdks` | every package with a section for the platform | The [SDK packages](sdk-format.md#in-projectjson-and-presets) to link, by name, such as an ad network only in store builds; `[]` links none |

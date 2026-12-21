@@ -1660,7 +1660,8 @@ ExportResult export_game(const ExportOptions& options) {
                          {}},
                         {});
         }
-        if (!detail::prepare_ios(preset.ios, ios_bundle_id, debug, work, ios_signing, failure)) {
+        if (!detail::prepare_ios(preset.ios, ios_bundle_id, debug, work, ios_signing, failure,
+                                 project_dir)) {
             return fail(failure, {});
         }
     }
@@ -1926,6 +1927,9 @@ ExportResult export_game(const ExportOptions& options) {
             if (!project.value().services.tracking_usage.empty()) {
                 reserved.emplace("NSUserTrackingUsageDescription");
             }
+            if (platform == "ios") {
+                reserved.emplace("ITSAppUsesNonExemptEncryption");
+            }
             for (const ResolvedSdk& sdk : resolved) {
                 if (!sdk.plist.is_object()) {
                     continue;
@@ -2123,6 +2127,14 @@ ExportResult export_game(const ExportOptions& options) {
         if (!detail::compile_ios_icons(icons / "Assets.xcassets", app, preset.ios.destination, work,
                                        process, failure)) {
             return fail(failure, log_path);
+        }
+        if (auto written = platform::write_file((app / "PrivacyInfo.xcprivacy").string(),
+                                                ios_signing.privacy_manifest);
+            !written) {
+            return fail({"package",
+                         "could not write PrivacyInfo.xcprivacy: " + written.error().message,
+                         {}},
+                        log_path);
         }
         if (!sdk_entitlements.as_object().empty() && !ios_signing.profile.empty() &&
             !merge_entitlements(ios_signing.entitlements, sdk_entitlements, true, {}, failure)) {

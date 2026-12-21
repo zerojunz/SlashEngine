@@ -3,6 +3,7 @@
 #include "slash/core/json.hpp"
 #include "slash/core/log.hpp"
 #include "slash/exporter/ios.hpp"
+#include "slash/exporter/xml.hpp"
 #include "slash/platform/file.hpp"
 
 #include <algorithm>
@@ -14,6 +15,7 @@
 #include <filesystem>
 #include <iterator>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -128,6 +130,231 @@ std::optional<Profile> read_profile(const fs::path& file, const fs::path& plist)
     return profile;
 }
 
+constexpr std::string_view kPrivacyFileTimestamp = "NSPrivacyAccessedAPICategoryFileTimestamp";
+constexpr std::string_view kPrivacyFileTimestampReason = "C617.1";
+constexpr std::array<std::string_view, 2> kProtectedProfileEntitlements{
+    "application-identifier", "com.apple.developer.team-identifier"};
+
+using PlistDict = std::vector<std::pair<std::string, XmlElement>>;
+
+Result<PlistDict> validate_plist_dict_element(const XmlElement& dict, std::string_view context);
+
+Result<void> validate_plist_value(const XmlElement& element, std::string_view context) {
+    const std::string& name = element.name;
+    if (name == "true" || name == "false") {
+        if (!element.children.empty() || !element.text.empty()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              std::string(context) + ": <" + name + "/> must be empty");
+        }
+        return {};
+    }
+    if (name == "string" || name == "integer" || name == "real" || name == "date" ||
+        name == "data") {
+        if (!element.children.empty()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              std::string(context) + ": <" + name + "> cannot contain elements");
+        }
+        return {};
+    }
+    if (name == "array") {
+        for (const XmlElement& item : element.children) {
+            if (auto valid = validate_plist_value(item, context); !valid) {
+                return valid.error();
+            }
+        }
+        return {};
+    }
+    if (name == "dict") {
+        auto parsed = validate_plist_dict_element(element, context);
+        if (!parsed) {
+            return parsed.error();
+        }
+        return {};
+    }
+    return make_error(ErrorCode::InvalidArgument,
+                      std::string(context) + ": unsupported plist element <" + name + ">");
+}
+
+Result<PlistDict> validate_plist_dict_element(const XmlElement& dict, std::string_view context) {
+    if (dict.name != "dict") {
+        return make_error(ErrorCode::InvalidArgument,
+                          std::string(context) + ": expected <dict> element");
+    }
+    if (dict.children.size() % 2 != 0) {
+        return make_error(ErrorCode::InvalidArgument,
+                          std::string(context) + ": <dict> has a key without a value");
+    }
+    PlistDict entries;
+    entries.reserve(dict.children.size() / 2);
+    std::set<std::string, std::less<>> seen;
+    for (std::size_t i = 0; i < dict.children.size(); i += 2) {
+        const XmlElement& key_el = dict.children[i];
+        const XmlElement& val_el = dict.children[i + 1];
+        if (key_el.name != "key" || !key_el.children.empty() || key_el.text.empty()) {
+            return make_error(ErrorCode::InvalidArgument,
+                              std::string(context) + ": expected non-empty <key> in <dict>");
+        }
+        if (!seen.insert(key_el.text).second) {
+            return make_error(ErrorCode::InvalidArgument, std::string(context) +
+                                                              ": duplicate plist key \"" +
+                                                              key_el.text + "\"");
+        }
+        if (auto valid = validate_plist_value(val_el, context); !valid) {
+            return valid.error();
+        }
+        entries.emplace_back(key_el.text, val_el);
+    }
+    return entries;
+}
+
+Result<PlistDict> parse_plist_dict(std::string_view xml_text, std::string_view context) {
+    auto parsed = parse_xml(xml_text);
+    if (!parsed) {
+        return make_error(ErrorCode::InvalidArgument,
+                          std::string(context) + ": " + parsed.error().message);
+    }
+    const XmlElement& root = parsed.value();
+    if (root.name != "plist" || root.children.size() != 1 || root.children.front().name != "dict") {
+        return make_error(ErrorCode::InvalidArgument,
+                          std::string(context) + ": expected a <plist> containing a root <dict>");
+    }
+    return validate_plist_dict_element(root.children.front(), context);
+}
+
+XmlElement make_plist_leaf(std::string name, std::string text = {}) {
+    XmlElement el;
+    el.name = std::move(name);
+    el.text = std::move(text);
+    return el;
+}
+
+XmlElement make_plist_dict(const PlistDict& entries) {
+    XmlElement dict;
+    dict.name = "dict";
+    dict.children.reserve(entries.size() * 2);
+    for (const auto& [key, value] : entries) {
+        dict.children.push_back(make_plist_leaf("key", key));
+        dict.children.push_back(value);
+    }
+    return dict;
+}
+
+bool plist_elements_equal(const XmlElement& a, const XmlElement& b) {
+    if (a.name != b.name) {
+        return false;
+    }
+    if (a.name == "true" || a.name == "false") {
+        return true;
+    }
+    if (a.name == "array") {
+        if (a.children.size() != b.children.size()) {
+            return false;
+        }
+        for (std::size_t i = 0; i < a.children.size(); ++i) {
+            if (!plist_elements_equal(a.children[i], b.children[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (a.name == "dict") {
+        auto da = validate_plist_dict_element(a, "dict");
+        auto db = validate_plist_dict_element(b, "dict");
+        if (!da || !db) {
+            return false;
+        }
+        const PlistDict& dict_a = da.value();
+        const PlistDict& dict_b = db.value();
+        if (dict_a.size() != dict_b.size()) {
+            return false;
+        }
+        for (const auto& entry_a : dict_a) {
+            bool matched = false;
+            for (const auto& entry_b : dict_b) {
+                if (entry_b.first == entry_a.first) {
+                    if (!plist_elements_equal(entry_a.second, entry_b.second)) {
+                        return false;
+                    }
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return a.text == b.text;
+}
+
+void write_plist_value(const XmlElement& element, int indent, std::string& out) {
+    const std::string pad(static_cast<std::size_t>(indent) * 4, ' ');
+    if (element.name == "true" || element.name == "false") {
+        out += pad + "<" + element.name + "/>\n";
+        return;
+    }
+    if (element.name == "array") {
+        if (element.children.empty()) {
+            out += pad + "<array/>\n";
+            return;
+        }
+        out += pad + "<array>\n";
+        for (const XmlElement& child : element.children) {
+            write_plist_value(child, indent + 1, out);
+        }
+        out += pad + "</array>\n";
+        return;
+    }
+    if (element.name == "dict") {
+        if (element.children.empty()) {
+            out += pad + "<dict/>\n";
+            return;
+        }
+        out += pad + "<dict>\n";
+        for (std::size_t i = 0; i + 1 < element.children.size(); i += 2) {
+            out += pad + "    <key>" + xml_escaped(element.children[i].text) + "</key>\n";
+            write_plist_value(element.children[i + 1], indent + 1, out);
+        }
+        out += pad + "</dict>\n";
+        return;
+    }
+    out += pad + "<" + element.name + ">" + xml_escaped(element.text) + "</" + element.name + ">\n";
+}
+
+std::string serialize_plist_dict(const PlistDict& entries) {
+    std::string out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                      "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+                      "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+                      "<plist version=\"1.0\">\n";
+    write_plist_value(make_plist_dict(entries), 0, out);
+    out += "</plist>\n";
+    return out;
+}
+
+XmlElement* find_dict_value(PlistDict& entries, std::string_view key) {
+    const auto found =
+        std::ranges::find_if(entries, [&](const auto& pair) { return pair.first == key; });
+    return found == entries.end() ? nullptr : &found->second;
+}
+
+void set_dict_default(PlistDict& entries, std::string_view key, XmlElement value) {
+    if (find_dict_value(entries, key) == nullptr) {
+        entries.emplace_back(std::string(key), std::move(value));
+    }
+}
+
+XmlElement make_file_timestamp_entry() {
+    XmlElement reasons;
+    reasons.name = "array";
+    reasons.children.push_back(make_plist_leaf("string", std::string(kPrivacyFileTimestampReason)));
+    PlistDict entry;
+    entry.emplace_back("NSPrivacyAccessedAPIType",
+                       make_plist_leaf("string", std::string(kPrivacyFileTimestamp)));
+    entry.emplace_back("NSPrivacyAccessedAPITypeReasons", std::move(reasons));
+    return make_plist_dict(entry);
+}
+
 }
 
 std::optional<Simulator> pick_simulator(const json::Value& list) {
@@ -237,9 +464,177 @@ bool profile_covers(std::string_view app_id, std::string_view team, std::string_
 
 namespace detail {
 
+std::vector<std::string> ios_codesign_args(std::string_view identity, const fs::path& target_path,
+                                           const fs::path& entitlements_path,
+                                           bool generate_entitlement_der) {
+    std::vector<std::string> args{"codesign", "--force", "--sign", std::string(identity)};
+    if (identity == kAdHocIdentity) {
+        args.emplace_back("--timestamp=none");
+    } else {
+        args.emplace_back("--timestamp");
+    }
+    if (!entitlements_path.empty()) {
+        args.insert(args.end(), {"--entitlements", entitlements_path.string()});
+        if (generate_entitlement_der) {
+            args.emplace_back("--generate-entitlement-der");
+        }
+    }
+    args.push_back(target_path.string());
+    return args;
+}
+
+Result<std::string> ios_privacy_manifest_plist(std::string_view custom_xml) {
+    PlistDict entries;
+    if (!custom_xml.empty()) {
+        auto parsed = parse_plist_dict(custom_xml, "PrivacyInfo.xcprivacy");
+        if (!parsed) {
+            return parsed.error();
+        }
+        entries = std::move(parsed).value();
+    }
+    set_dict_default(entries, "NSPrivacyTracking", make_plist_leaf("false"));
+    set_dict_default(entries, "NSPrivacyTrackingDomains", make_plist_leaf("array"));
+    set_dict_default(entries, "NSPrivacyCollectedDataTypes", make_plist_leaf("array"));
+
+    XmlElement* api_types = find_dict_value(entries, "NSPrivacyAccessedAPITypes");
+    if (api_types == nullptr) {
+        XmlElement array;
+        array.name = "array";
+        array.children.push_back(make_file_timestamp_entry());
+        entries.emplace_back("NSPrivacyAccessedAPITypes", std::move(array));
+    } else {
+        if (api_types->name != "array") {
+            return make_error(ErrorCode::InvalidArgument,
+                              "PrivacyInfo.xcprivacy: NSPrivacyAccessedAPITypes must be an "
+                              "<array>");
+        }
+        bool found_timestamp = false;
+        for (XmlElement& item : api_types->children) {
+            if (item.name != "dict") {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "PrivacyInfo.xcprivacy: NSPrivacyAccessedAPITypes entries must "
+                                  "be <dict>");
+            }
+            auto parsed_item = validate_plist_dict_element(item, "PrivacyInfo.xcprivacy");
+            if (!parsed_item) {
+                return parsed_item.error();
+            }
+            PlistDict dict = std::move(parsed_item).value();
+            const XmlElement* type = find_dict_value(dict, "NSPrivacyAccessedAPIType");
+            if (type == nullptr || type->name != "string" || type->text != kPrivacyFileTimestamp) {
+                continue;
+            }
+            found_timestamp = true;
+            XmlElement* reasons = find_dict_value(dict, "NSPrivacyAccessedAPITypeReasons");
+            if (reasons == nullptr) {
+                XmlElement arr;
+                arr.name = "array";
+                arr.children.push_back(
+                    make_plist_leaf("string", std::string(kPrivacyFileTimestampReason)));
+                dict.emplace_back("NSPrivacyAccessedAPITypeReasons", std::move(arr));
+                item = make_plist_dict(dict);
+            } else if (reasons->name != "array") {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "PrivacyInfo.xcprivacy: NSPrivacyAccessedAPITypeReasons must be "
+                                  "an <array>");
+            } else {
+                const bool has_reason =
+                    std::ranges::any_of(reasons->children, [](const XmlElement& reason) {
+                        return reason.name == "string" &&
+                               reason.text == kPrivacyFileTimestampReason;
+                    });
+                if (!has_reason) {
+                    reasons->children.push_back(
+                        make_plist_leaf("string", std::string(kPrivacyFileTimestampReason)));
+                    item = make_plist_dict(dict);
+                }
+            }
+            break;
+        }
+        if (!found_timestamp) {
+            api_types->children.push_back(make_file_timestamp_entry());
+        }
+    }
+    return serialize_plist_dict(entries);
+}
+
+Result<std::string> merge_ios_entitlements(std::string_view base_plist,
+                                           std::string_view custom_plist) {
+    PlistDict merged;
+    if (!base_plist.empty()) {
+        auto parsed = parse_plist_dict(base_plist, "provisioning profile entitlements");
+        if (!parsed) {
+            return parsed.error();
+        }
+        merged = std::move(parsed).value();
+    }
+    if (!custom_plist.empty()) {
+        auto parsed = parse_plist_dict(custom_plist, "ios.entitlements");
+        if (!parsed) {
+            return parsed.error();
+        }
+        for (const auto& [key, value] : parsed.value()) {
+            XmlElement* existing = find_dict_value(merged, key);
+            const bool is_protected = std::ranges::find(kProtectedProfileEntitlements, key) !=
+                                      kProtectedProfileEntitlements.end();
+            if (existing != nullptr) {
+                if (is_protected && !plist_elements_equal(*existing, value)) {
+                    return make_error(ErrorCode::InvalidArgument,
+                                      "ios.entitlements conflicts with provisioning profile for " +
+                                          key);
+                }
+                *existing = value;
+            } else {
+                merged.emplace_back(key, value);
+            }
+        }
+    }
+    return serialize_plist_dict(merged);
+}
+
 bool prepare_ios(const IosOptions& ios, const std::string& bundle_id, bool debug,
-                 const fs::path& work, IosSigning& signing, Failure& failure) {
+                 const fs::path& work, IosSigning& signing, Failure& failure,
+                 const fs::path& project_dir) {
     signing = IosSigning{};
+    std::string custom_privacy_xml;
+    if (!ios.privacy_manifest.empty()) {
+        const fs::path privacy_path = project_dir / ios.privacy_manifest;
+        auto read = platform::read_file(privacy_path.string());
+        if (!read) {
+            failure = {"options",
+                       "the privacy manifest " + ios.privacy_manifest +
+                           " named by the preset could not be read: " + read.error().message,
+                       {}};
+            return false;
+        }
+        custom_privacy_xml = std::move(read).value();
+    }
+    auto privacy = ios_privacy_manifest_plist(custom_privacy_xml);
+    if (!privacy) {
+        failure = {"options", privacy.error().message, {}};
+        return false;
+    }
+    signing.privacy_manifest = std::move(privacy).value();
+
+    std::string custom_entitlements_xml;
+    if (!ios.entitlements.empty()) {
+        const fs::path entitlements_path = project_dir / ios.entitlements;
+        auto read = platform::read_file(entitlements_path.string());
+        if (!read) {
+            failure = {"options",
+                       "the entitlements file " + ios.entitlements +
+                           " named by the preset could not be read: " + read.error().message,
+                       {}};
+            return false;
+        }
+        custom_entitlements_xml = std::move(read).value();
+        auto valid = merge_ios_entitlements("", custom_entitlements_xml);
+        if (!valid) {
+            failure = {"options", valid.error().message, {}};
+            return false;
+        }
+    }
+
     const std::string sdk = ios.destination == kIosDevice ? "iphoneos" : "iphonesimulator";
     if (!run_tool({"xcrun", "--sdk", sdk, "--show-sdk-path"})) {
         failure = {"options",
@@ -253,6 +648,17 @@ bool prepare_ios(const IosOptions& ios, const std::string& bundle_id, bool debug
     }
     signing.device = true;
     if (ios.codesign_identity == kAdHocIdentity) {
+        if (!custom_entitlements_xml.empty()) {
+            std::error_code error;
+            const fs::path profiles = fs::absolute(work / "profiles", error);
+            fs::create_directories(profiles, error);
+            signing.entitlements = profiles / "entitlements.plist";
+            auto merged = merge_ios_entitlements("", custom_entitlements_xml);
+            if (!merged || !platform::write_file(signing.entitlements.string(), merged.value())) {
+                failure = {"options", "could not write " + display(signing.entitlements), {}};
+                return false;
+            }
+        }
         return true;
     }
     std::string wanted = ios.codesign_identity;
@@ -342,6 +748,22 @@ bool prepare_ios(const IosOptions& ios, const std::string& bundle_id, bool debug
         failure = {"options", "could not read the entitlements in " + display(chosen->file), {}};
         return false;
     }
+    if (!custom_entitlements_xml.empty()) {
+        auto base = platform::read_file(signing.entitlements.string());
+        if (!base) {
+            failure = {"options", "could not read " + display(signing.entitlements), {}};
+            return false;
+        }
+        auto merged = merge_ios_entitlements(base.value(), custom_entitlements_xml);
+        if (!merged) {
+            failure = {"options", merged.error().message, {}};
+            return false;
+        }
+        if (!platform::write_file(signing.entitlements.string(), merged.value())) {
+            failure = {"options", "could not write " + display(signing.entitlements), {}};
+            return false;
+        }
+    }
     return true;
 }
 
@@ -359,6 +781,8 @@ std::vector<std::string> ios_configure_args(const IosOptions& ios, bool debug,
         "-DCMAKE_OSX_ARCHITECTURES=" + architectures,
         "-DSLASH_GAME_ID=" + bundle_id,
         "-DSLASH_IOS_BUILD=" + (ios.build_number > 0 ? std::to_string(ios.build_number) : ""),
+        std::string("-DSLASH_IOS_USES_NON_EXEMPT_ENCRYPTION=") +
+            (ios.uses_non_exempt_encryption ? "ON" : "OFF"),
     };
 }
 
@@ -399,9 +823,8 @@ bool compile_ios_icons(const fs::path& catalog, const fs::path& app, std::string
 bool sign_ios_app(const IosSigning& signing, const fs::path& app,
                   const platform::ProcessOptions& process, Failure& failure) {
     std::error_code error;
-    const std::string bundle = fs::absolute(app, error).string();
-    std::vector<std::string> args{"codesign", "--force", "--sign", signing.identity,
-                                  "--timestamp=none"};
+    const fs::path bundle_path = fs::absolute(app, error);
+    const std::string bundle = bundle_path.string();
     if (!signing.profile.empty()) {
         fs::copy_file(signing.profile, app / "embedded.mobileprovision",
                       fs::copy_options::overwrite_existing, error);
@@ -409,15 +832,14 @@ bool sign_ios_app(const IosSigning& signing, const fs::path& app,
             failure = {"sign", "could not embed the provisioning profile: " + error.message(), {}};
             return false;
         }
-        args.insert(args.end(), {"--entitlements", signing.entitlements.string(),
-                                 "--generate-entitlement-der"});
     }
-    args.push_back(bundle);
-    if (!sign_nested(app / "Frameworks",
-                     {"codesign", "--force", "--sign", signing.identity, "--timestamp=none"},
-                     process, failure)) {
-        return false;
+    for (const fs::path& target : nested_code_sign_targets(bundle_path)) {
+        if (!step("sign", ios_codesign_args(signing.identity, target), process, failure)) {
+            return false;
+        }
     }
+    const std::vector<std::string> args = ios_codesign_args(
+        signing.identity, bundle_path, signing.entitlements, !signing.profile.empty());
     return step("sign", args, process, failure) &&
            step("sign", {"codesign", "--verify", "--strict", bundle}, process, failure);
 }

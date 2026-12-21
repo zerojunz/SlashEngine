@@ -278,6 +278,9 @@ void check_preset(const std::string& name, const json::Value& preset,
                 errors.push_back({path + "/ios/bundle_id", std::move(problem)});
             }
         }
+        check_project_path(*ios, "entitlements", path + "/ios/entitlements", "file", errors);
+        check_project_path(*ios, "privacy_manifest", path + "/ios/privacy_manifest", "file",
+                           errors);
         if (const json::Value* background = ios->find("icon_background");
             background != nullptr && !valid_color(background->as_string())) {
             errors.push_back({path + "/ios/icon_background",
@@ -410,6 +413,10 @@ json::Value presets_schema() {
                             "version to App Store Connect. Default: the project's version.");
     build_number["minimum"] = 1;
     build_number["maximum"] = kMaxBuildNumber;
+    json::Value uses_non_exempt_encryption =
+        property("boolean", "Whether the app uses non-exempt encryption "
+                            "(ITSAppUsesNonExemptEncryption in Info.plist). Default: false.");
+    uses_non_exempt_encryption["default"] = false;
     json::Value ios = object_schema(
         {
             {"team_id", std::move(team)},
@@ -417,6 +424,13 @@ json::Value presets_schema() {
             {"bundle_id", property("string", "Bundle ID, e.g. \"com.example.pong\". Default: the "
                                              "project's id.")},
             {"codesign_identity", std::move(ios_identity)},
+            {"entitlements",
+             property("string", "Entitlements .plist to merge with the provisioning profile and "
+                                "sign with, relative to the project.")},
+            {"privacy_manifest",
+             property("string", "Custom PrivacyInfo.xcprivacy XML plist relative to the project, "
+                                "merged with the engine's default privacy manifest.")},
+            {"uses_non_exempt_encryption", std::move(uses_non_exempt_encryption)},
             {"build_number", std::move(build_number)},
             {"icon_background",
              property("string", "The color behind the icon's transparent pixels, as \"#rrggbb\", "
@@ -627,6 +641,17 @@ Result<Presets> parse_presets(const json::Value& presets) {
             }
             if (const json::Value* identity = ios->find("codesign_identity"); identity != nullptr) {
                 preset.ios.codesign_identity = identity->as_string();
+            }
+            if (const json::Value* entitlements = ios->find("entitlements");
+                entitlements != nullptr) {
+                preset.ios.entitlements = entitlements->as_string();
+            }
+            if (const json::Value* privacy = ios->find("privacy_manifest"); privacy != nullptr) {
+                preset.ios.privacy_manifest = privacy->as_string();
+            }
+            if (const json::Value* encryption = ios->find("uses_non_exempt_encryption");
+                encryption != nullptr) {
+                preset.ios.uses_non_exempt_encryption = encryption->as_bool();
             }
             if (const json::Value* build = ios->find("build_number"); build != nullptr) {
                 preset.ios.build_number = build->as_int();

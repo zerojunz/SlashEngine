@@ -3,6 +3,7 @@
 #include "steps.hpp"
 
 #include "slash/core/json.hpp"
+#include "slash/core/result.hpp"
 #include "slash/exporter/presets.hpp"
 #include "slash/platform/process.hpp"
 
@@ -20,10 +21,22 @@ struct IosSigning {
     std::filesystem::path profile;
     std::string profile_name;
     std::filesystem::path entitlements;
+    std::string privacy_manifest;
 };
 
+[[nodiscard]] std::vector<std::string>
+ios_codesign_args(std::string_view identity, const std::filesystem::path& target_path,
+                  const std::filesystem::path& entitlements_path = {},
+                  bool generate_entitlement_der = false);
+
+[[nodiscard]] Result<std::string> ios_privacy_manifest_plist(std::string_view custom_xml = {});
+
+[[nodiscard]] Result<std::string> merge_ios_entitlements(std::string_view base_plist,
+                                                         std::string_view custom_plist);
+
 bool prepare_ios(const IosOptions& ios, const std::string& bundle_id, bool debug,
-                 const std::filesystem::path& work, IosSigning& signing, Failure& failure);
+                 const std::filesystem::path& work, IosSigning& signing, Failure& failure,
+                 const std::filesystem::path& project_dir = {});
 
 [[nodiscard]] std::vector<std::string> ios_configure_args(const IosOptions& ios, bool debug,
                                                           const std::string& bundle_id);
