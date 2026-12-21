@@ -1142,8 +1142,31 @@ TEST_CASE("ios dsym targets, dsymutil and strip args preserve symbols before sig
     CHECK(targets[2] == dylib);
 
     CHECK(exporter::detail::ios_dsym_bundle_name(main_bin, app, "MyGame") == "MyGame.app.dSYM");
-    CHECK(exporter::detail::ios_dsym_bundle_name(fw_bin, app, "MyGame") == "Foo.dSYM");
+    CHECK(exporter::detail::ios_dsym_bundle_name(fw_bin, app, "MyGame") == "Foo.framework.dSYM");
     CHECK(exporter::detail::ios_dsym_bundle_name(dylib, app, "MyGame") == "libbar.dylib.dSYM");
+
+    CHECK(exporter::detail::ios_build_config(true, exporter::kIosPackageIpa) == "Debug");
+    CHECK(exporter::detail::ios_build_config(true, exporter::kIosPackageXcarchive) == "Debug");
+    CHECK(exporter::detail::ios_build_config(true, exporter::kIosPackageAppStore) == "Debug");
+    CHECK(exporter::detail::ios_build_config(false, exporter::kIosPackageIpa) == "Release");
+    CHECK(exporter::detail::ios_build_config(false, exporter::kIosPackageXcarchive) ==
+          "RelWithDebInfo");
+    CHECK(exporter::detail::ios_build_config(false, exporter::kIosPackageAppStore) ==
+          "RelWithDebInfo");
+    CHECK(exporter::detail::ios_should_install_strip(false, exporter::kIosPackageIpa));
+    CHECK_FALSE(exporter::detail::ios_should_install_strip(true, exporter::kIosPackageIpa));
+    CHECK_FALSE(exporter::detail::ios_should_install_strip(false, exporter::kIosPackageXcarchive));
+    CHECK_FALSE(exporter::detail::ios_should_install_strip(false, exporter::kIosPackageAppStore));
+
+    exporter::IosOptions archive_ios;
+    archive_ios.destination = std::string(exporter::kIosDevice);
+    archive_ios.package = std::string(exporter::kIosPackageXcarchive);
+    const auto archive_cfg =
+        exporter::detail::ios_configure_args(archive_ios, false, "com.example.game");
+    CHECK(std::ranges::find(archive_cfg, "-DSLASH_DEBUG_INFO=ON") != archive_cfg.end());
+    const auto archive_dbg_cfg =
+        exporter::detail::ios_configure_args(archive_ios, true, "com.example.game");
+    CHECK(std::ranges::find(archive_dbg_cfg, "-DSLASH_DEBUG_INFO=ON") == archive_dbg_cfg.end());
 
     CHECK(exporter::detail::ios_dsymutil_args(main_bin, root / "dSYMs" / "MyGame.app.dSYM") ==
           std::vector<std::string>{"xcrun", "dsymutil", main_bin.string(), "-o",
@@ -1222,14 +1245,37 @@ TEST_CASE("ios xcarchive Info.plist and layout stage Products, dSYMs, and metada
     const auto written_plist = slash::platform::read_file((archive / "Info.plist").string());
     REQUIRE(written_plist.ok());
     CHECK(written_plist.value() == plist.value());
+
+    touch(archive / "stale.txt", "old");
+    const fs::path empty_dsyms = root / "empty-dSYMs";
+    fs::create_directories(empty_dsyms);
+    const auto replaced = exporter::detail::stage_ios_xcarchive(app, empty_dsyms, archive, info,
+                                                                (root / "log.txt").string());
+    REQUIRE_MESSAGE(replaced.ok(), (replaced.ok() ? std::string() : replaced.error().message));
+    CHECK_FALSE(fs::exists(archive / "stale.txt"));
+    CHECK(fs::is_directory(archive / "dSYMs"));
+    CHECK(fs::is_empty(archive / "dSYMs"));
 }
 
-TEST_CASE("ios export options plist and xcodebuild -exportArchive args") {
+TEST_CASE("ios export options plist prefers profile UUID, installs profile, and locates IPA") {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::absolute("exporter_ios_export_helpers_test");
+    fs::remove_all(root);
+    const struct Cleanup {
+        fs::path path;
+        ~Cleanup() { fs::remove_all(path); }
+    } cleanup{root};
+
     exporter::detail::IosExportOptions options;
     options.team_id = "ABCDE12345";
     options.signing_certificate = "Apple Distribution: Example & Co (ABCDE12345)";
     options.bundle_id = "com.example.mygame";
     options.profile_name = "MyGame App Store";
+    options.profile_uuid = "11111111-2222-3333-4444-555555555555";
+
+    CHECK(exporter::detail::ios_export_profile_ref(options.profile_uuid, options.profile_name) ==
+          "11111111-2222-3333-4444-555555555555");
+    CHECK(exporter::detail::ios_export_profile_ref("", options.profile_name) == "MyGame App Store");
 
     const auto plist = exporter::detail::ios_export_options_plist(options);
     REQUIRE_MESSAGE(plist.ok(), (plist.ok() ? std::string() : plist.error().message));
@@ -1241,12 +1287,19 @@ TEST_CASE("ios export options plist and xcodebuild -exportArchive args") {
     CHECK(contains(
         plist.value(),
         "<key>provisioningProfiles</key>\n    <dict>\n        <key>com.example.mygame</key>\n      "
-        "  <string>MyGame App Store</string>\n    </dict>"));
+        "  <string>11111111-2222-3333-4444-555555555555</string>\n    </dict>"));
     CHECK(contains(plist.value(), "<key>uploadSymbols</key>\n    <true/>"));
     CHECK(contains(plist.value(), "<key>stripSwiftSymbols</key>\n    <true/>"));
     CHECK(exporter::parse_xml(plist.value()).ok());
 
+    auto fallback = options;
+    fallback.profile_uuid.clear();
+    const auto fallback_plist = exporter::detail::ios_export_options_plist(fallback);
+    REQUIRE(fallback_plist.ok());
+    CHECK(contains(fallback_plist.value(), "<string>MyGame App Store</string>"));
+
     auto missing_profile = options;
+    missing_profile.profile_uuid.clear();
     missing_profile.profile_name.clear();
     CHECK_FALSE(exporter::detail::ios_export_options_plist(missing_profile).ok());
 
@@ -1255,6 +1308,289 @@ TEST_CASE("ios export options plist and xcodebuild -exportArchive args") {
           std::vector<std::string>{"xcrun", "xcodebuild", "-exportArchive", "-archivePath",
                                    "/work/MyGame.xcarchive", "-exportPath", "/work/export",
                                    "-exportOptionsPlist", "/work/ExportOptions.plist"});
+
+    const fs::path home = root / "home";
+    const fs::path src_profile = root / "external.mobileprovision";
+    touch(src_profile, "profile-bytes");
+    const auto installed = exporter::detail::ensure_ios_profile_installed(
+        src_profile, "11111111-2222-3333-4444-555555555555", home);
+    REQUIRE_MESSAGE(installed.ok(), (installed.ok() ? std::string() : installed.error().message));
+    const fs::path expected_mobile = home / "Library" / "MobileDevice" / "Provisioning Profiles" /
+                                     "11111111-2222-3333-4444-555555555555.mobileprovision";
+    CHECK(installed.value() == expected_mobile);
+    CHECK(fs::is_regular_file(expected_mobile));
+
+    const fs::path home2 = root / "home2";
+    const fs::path xcode_profile = home2 / "Library" / "Developer" / "Xcode" / "UserData" /
+                                   "Provisioning Profiles" /
+                                   "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.mobileprovision";
+    touch(xcode_profile, "xcode-profile");
+    const auto existing = exporter::detail::ensure_ios_profile_installed(
+        src_profile, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", home2);
+    REQUIRE(existing.ok());
+    CHECK(existing.value() == xcode_profile);
+    CHECK_FALSE(fs::exists(home2 / "Library" / "MobileDevice" / "Provisioning Profiles" /
+                           "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.mobileprovision"));
+
+    CHECK_FALSE(exporter::detail::ensure_ios_profile_installed(src_profile, "../bad", home).ok());
+
+    const fs::path empty_export = root / "export-empty";
+    fs::create_directories(empty_export);
+    CHECK_FALSE(exporter::detail::locate_exported_ipa(empty_export, "MyGame").ok());
+
+    const fs::path exact_export = root / "export-exact";
+    touch(exact_export / "MyGame.ipa", "ipa1");
+    touch(exact_export / "Other.ipa", "ipa2");
+    const auto exact = exporter::detail::locate_exported_ipa(exact_export, "MyGame");
+    REQUIRE(exact.ok());
+    CHECK(exact.value() == exact_export / "MyGame.ipa");
+
+    const fs::path single_export = root / "export-single";
+    touch(single_export / "SchemeName.ipa", "ipa");
+    const auto single = exporter::detail::locate_exported_ipa(single_export, "MyGame");
+    REQUIRE(single.ok());
+    CHECK(single.value() == single_export / "SchemeName.ipa");
+
+    const fs::path multi_export = root / "export-multi";
+    touch(multi_export / "One.ipa", "ipa1");
+    touch(multi_export / "Two.ipa", "ipa2");
+    CHECK_FALSE(exporter::detail::locate_exported_ipa(multi_export, "MyGame").ok());
+
+    exporter::detail::IosSigning signing;
+    exporter::detail::Failure failure;
+    exporter::IosOptions debug_store;
+    debug_store.team_id = "ABCDE12345";
+    debug_store.destination = std::string(exporter::kIosDevice);
+    debug_store.package = std::string(exporter::kIosPackageAppStore);
+    CHECK_FALSE(exporter::detail::prepare_ios(debug_store, "com.example.mygame", true,
+                                              root / "work", signing, failure, root));
+    CHECK(contains(failure.message, "release"));
+}
+
+TEST_CASE("desktop packaging presets validate macOS, Windows, and Linux package formats") {
+    const auto defaults = exporter::parse_presets(parse(R"({
+        "format": 1,
+        "presets": {
+            "m": {"platform": "macos"},
+            "w": {"platform": "windows"},
+            "l": {"platform": "linux"}
+        }
+    })"));
+    REQUIRE(defaults.ok());
+    CHECK(defaults.value().at("m").macos.package == exporter::kMacosPackageApp);
+    CHECK(defaults.value().at("m").macos.installer_identity.empty());
+    CHECK(defaults.value().at("w").windows.sign_dlls);
+    CHECK(defaults.value().at("w").windows.package == exporter::kWindowsPackageFolder);
+    CHECK(defaults.value().at("w").windows.publisher.empty());
+    CHECK(defaults.value().at("l").linux_options.package == exporter::kLinuxPackageFolder);
+
+    const auto custom = exporter::parse_presets(parse(R"json({
+        "format": 1,
+        "presets": {
+            "mac-dmg": {"platform": "macos", "macos": {"package": "dmg"}},
+            "mac-pkg": {"platform": "macos", "macos": {
+                "package": "pkg",
+                "installer_identity": "Developer ID Installer: Example (ABCDE12345)"
+            }},
+            "win-msix": {"platform": "windows", "windows": {
+                "sign": true,
+                "sign_dlls": false,
+                "package": "msix",
+                "publisher": "CN=Example Inc"
+            }},
+            "linux-appimage": {"platform": "linux", "linux": {"package": "appimage"}}
+        }
+    })json"));
+    REQUIRE_MESSAGE(custom.ok(), (custom.ok() ? std::string() : custom.error().message));
+    CHECK(custom.value().at("mac-dmg").macos.package == exporter::kMacosPackageDmg);
+    CHECK(custom.value().at("mac-pkg").macos.package == exporter::kMacosPackagePkg);
+    CHECK(custom.value().at("mac-pkg").macos.installer_identity ==
+          "Developer ID Installer: Example (ABCDE12345)");
+    CHECK_FALSE(custom.value().at("win-msix").windows.sign_dlls);
+    CHECK(custom.value().at("win-msix").windows.package == exporter::kWindowsPackageMsix);
+    CHECK(custom.value().at("win-msix").windows.publisher == "CN=Example Inc");
+    CHECK(custom.value().at("linux-appimage").linux_options.package ==
+          exporter::kLinuxPackageAppImage);
+
+    CHECK_FALSE(error_at(R"({"format": 1, "presets": {"m": {"platform": "macos",
+                             "macos": {"package": "exe"}}}})",
+                         "/presets/m/macos/package")
+                    .empty());
+    CHECK_FALSE(error_at(R"({"format": 1, "presets": {"w": {"platform": "windows",
+                             "windows": {"package": "msix"}}}})",
+                         "/presets/w/windows/publisher")
+                    .empty());
+    CHECK_FALSE(error_at(R"({"format": 1, "presets": {"w": {"platform": "windows",
+                             "windows": {"package": "msix", "publisher": "Example Inc"}}}})",
+                         "/presets/w/windows/publisher")
+                    .empty());
+    CHECK_FALSE(error_at(R"({"format": 1, "presets": {"l": {"platform": "linux",
+                             "linux": {"package": "deb"}}}})",
+                         "/presets/l/linux/package")
+                    .empty());
+}
+
+TEST_CASE("windows signing targets and commands avoid passwords on argv") {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::absolute("exporter_windows_sign_test");
+    fs::remove_all(root);
+    const struct Cleanup {
+        fs::path path;
+        ~Cleanup() { fs::remove_all(path); }
+    } cleanup{root};
+
+    touch(root / "MyGame.exe", "exe");
+    touch(root / "hello.dll", "dll1");
+    touch(root / "sub" / "plugin.DLL", "dll2");
+    touch(root / "data" / "ignored.dll", "data-dll");
+    touch(root / "readme.txt", "txt");
+#ifndef _WIN32
+    fs::create_symlink(root / "hello.dll", root / "linked.dll");
+#endif
+
+    const auto with_dlls = exporter::detail::windows_sign_targets(root, "MyGame", true);
+    REQUIRE(with_dlls.size() == 3);
+    CHECK(with_dlls[0] == root / "MyGame.exe");
+    CHECK(with_dlls[1] == root / "hello.dll");
+    CHECK(with_dlls[2] == root / "sub" / "plugin.DLL");
+
+    const auto exe_only = exporter::detail::windows_sign_targets(root, "MyGame", false);
+    REQUIRE(exe_only.size() == 1);
+    CHECK(exe_only[0] == root / "MyGame.exe");
+
+    const auto signtool = exporter::detail::windows_signtool_args(
+        "signtool.exe", "0123456789ABCDEF0123456789ABCDEF01234567", "http://timestamp.digicert.com",
+        with_dlls);
+    CHECK(std::ranges::find(signtool, "/p") == signtool.end());
+    CHECK(std::ranges::find(signtool, "/sha1") != signtool.end());
+    CHECK(std::ranges::find(signtool, "/tr") != signtool.end());
+    CHECK(std::ranges::find(signtool, "/td") != signtool.end());
+    CHECK(signtool.back() == (root / "sub" / "plugin.DLL").string());
+
+    const auto no_ts = exporter::detail::windows_signtool_args(
+        "signtool.exe", "0123456789ABCDEF0123456789ABCDEF01234567", "", exe_only);
+    CHECK(std::ranges::find(no_ts, "/tr") == no_ts.end());
+    CHECK(std::ranges::find(no_ts, "/p") == no_ts.end());
+
+    const std::string import_pw = exporter::detail::windows_pfx_import_powershell_script(true);
+    CHECK(contains(import_pw, "$env:SLASH_WINDOWS_CERTIFICATE_PATH"));
+    CHECK(contains(import_pw, "$env:SLASH_WINDOWS_CERTIFICATE_PASSWORD"));
+    CHECK(contains(import_pw, "Import-PfxCertificate"));
+    CHECK(contains(import_pw, "ConvertTo-SecureString"));
+    CHECK(contains(import_pw, "Thumbprint"));
+
+    const std::string import_nopw = exporter::detail::windows_pfx_import_powershell_script(false);
+    CHECK(contains(import_nopw, "$env:SLASH_WINDOWS_CERTIFICATE_PATH"));
+    CHECK_FALSE(contains(import_nopw, "SLASH_WINDOWS_CERTIFICATE_PASSWORD"));
+
+    const auto import_cmd = exporter::detail::windows_pfx_import_command(true);
+    CHECK(import_cmd.front() == "powershell");
+    CHECK(import_cmd.back() == import_pw);
+
+    const auto cleanup_cmd =
+        exporter::detail::windows_pfx_cleanup_command("0123456789ABCDEF0123456789ABCDEF01234567");
+    CHECK(cleanup_cmd.front() == "powershell");
+    CHECK(contains(cleanup_cmd.back(), "Remove-Item"));
+    CHECK(contains(cleanup_cmd.back(), "0123456789ABCDEF0123456789ABCDEF01234567"));
+
+    const auto bad_cleanup = exporter::detail::windows_pfx_cleanup_command("bad; Remove-Item C:\\");
+    CHECK(bad_cleanup.empty());
+
+    const auto verify =
+        exporter::detail::windows_authenticode_check_args("signtool.exe", root / "hello.dll");
+    CHECK(verify == std::vector<std::string>{"signtool.exe", "verify", "/pa", "/q",
+                                             (root / "hello.dll").string()});
+
+    const auto ossl = exporter::detail::osslsigncode_args(
+        "osslsigncode", "/tmp/cert.pfx", "/tmp/pass.tmp", "https://timestamp.digicert.com",
+        "/tmp/in.exe", "/tmp/out.exe");
+    CHECK(std::ranges::find(ossl, "-pass") == ossl.end());
+    CHECK(std::ranges::find(ossl, "-readpass") != ossl.end());
+    CHECK(ossl == std::vector<std::string>{"osslsigncode", "sign", "-pkcs12", "/tmp/cert.pfx",
+                                           "-readpass", "/tmp/pass.tmp", "-h", "sha256", "-ts",
+                                           "https://timestamp.digicert.com", "-in", "/tmp/in.exe",
+                                           "-out", "/tmp/out.exe"});
+
+    const auto ossl_nopw = exporter::detail::osslsigncode_args("osslsigncode", "/tmp/cert.pfx", {},
+                                                               "", "/tmp/in.exe", "/tmp/out.exe");
+    CHECK(std::ranges::find(ossl_nopw, "-readpass") == ossl_nopw.end());
+    CHECK(std::ranges::find(ossl_nopw, "-pass") == ossl_nopw.end());
+    CHECK(std::ranges::find(ossl_nopw, "-ts") == ossl_nopw.end());
+}
+
+TEST_CASE("desktop packaging helpers generate valid commands, XML, and AppDir") {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::absolute("exporter_desktop_packaging_test");
+    fs::remove_all(root);
+    const struct Cleanup {
+        fs::path path;
+        ~Cleanup() { fs::remove_all(path); }
+    } cleanup{root};
+
+    CHECK(exporter::detail::macos_dmg_args("My Game", "/work/dmg", "/out/MyGame.dmg") ==
+          std::vector<std::string>{"hdiutil", "create", "-volname", "My Game", "-srcfolder",
+                                   "/work/dmg", "-ov", "-format", "UDZO", "/out/MyGame.dmg"});
+    CHECK(exporter::detail::macos_pkg_args("/work/MyGame.app", "/out/MyGame.pkg") ==
+          std::vector<std::string>{"productbuild", "--component", "/work/MyGame.app",
+                                   "/Applications", "/out/MyGame.pkg"});
+    CHECK(exporter::detail::macos_pkg_args("/work/MyGame.app", "/out/MyGame.pkg",
+                                           "Developer ID Installer: Example (ABCDE12345)") ==
+          std::vector<std::string>{
+              "productbuild", "--component", "/work/MyGame.app", "/Applications", "--sign",
+              "Developer ID Installer: Example (ABCDE12345)", "/out/MyGame.pkg"});
+
+    exporter::detail::WindowsAppxManifestInfo appx;
+    appx.identity_name = "com.example.mygame";
+    appx.publisher = "CN=Example & Co";
+    appx.version = "1.2.3";
+    appx.display_name = "My & Game";
+    appx.publisher_display_name = "Example & Co";
+    appx.executable = "MyGame.exe";
+    appx.application_id = "MyGame";
+    const auto manifest = exporter::detail::windows_appx_manifest_xml(appx);
+    REQUIRE_MESSAGE(manifest.ok(), (manifest.ok() ? std::string() : manifest.error().message));
+    CHECK(contains(manifest.value(), R"(Name="com.example.mygame")"));
+    CHECK(contains(manifest.value(), R"(Publisher="CN=Example &amp; Co")"));
+    CHECK(contains(manifest.value(), R"(Version="1.2.3.0")"));
+    CHECK(contains(manifest.value(), R"(<DisplayName>My &amp; Game</DisplayName>)"));
+    CHECK(contains(manifest.value(), R"(Executable="MyGame.exe")"));
+    CHECK(exporter::parse_xml(manifest.value()).ok());
+
+    auto bad_pub = appx;
+    bad_pub.publisher = "Example Inc";
+    CHECK_FALSE(exporter::detail::windows_appx_manifest_xml(bad_pub).ok());
+
+    CHECK(exporter::detail::windows_makeappx_args("/work/msix", "/out/MyGame.msix") ==
+          std::vector<std::string>{"makeappx.exe", "pack", "/d", "/work/msix", "/p",
+                                   "/out/MyGame.msix", "/o"});
+
+    const std::string desktop = exporter::detail::linux_appdir_desktop_file("My Game", "mygame");
+    CHECK(contains(desktop, "[Desktop Entry]"));
+    CHECK(contains(desktop, "Name=My Game"));
+    CHECK(contains(desktop, "Exec=mygame"));
+    CHECK(contains(desktop, "Icon=mygame"));
+    const std::string apprun = exporter::detail::linux_appdir_apprun_script("mygame");
+    CHECK(contains(apprun, "#!/bin/sh"));
+    CHECK(contains(apprun, "usr/bin/mygame"));
+
+    const fs::path folder = root / "linux-folder";
+    const fs::path appdir = root / "MyGame.AppDir";
+    touch(folder / "mygame", "elf");
+    touch(folder / "data" / "project.json", "{}");
+    const auto staged = exporter::detail::stage_linux_appdir(folder, "mygame", "My Game", appdir);
+    REQUIRE_MESSAGE(staged.ok(), (staged.ok() ? std::string() : staged.error().message));
+    CHECK(fs::is_regular_file(appdir / "usr" / "bin" / "mygame"));
+    CHECK(fs::is_regular_file(appdir / "usr" / "bin" / "data" / "project.json"));
+    CHECK(fs::is_regular_file(appdir / "mygame.desktop"));
+    CHECK(fs::is_regular_file(appdir / "AppRun"));
+#ifndef _WIN32
+    const auto perms = fs::status(appdir / "AppRun").permissions();
+    CHECK((perms & fs::perms::owner_exec) != fs::perms::none);
+#endif
+    CHECK(exporter::detail::linux_appimagetool_args("/usr/bin/appimagetool", appdir,
+                                                    root / "mygame-x86_64.AppImage") ==
+          std::vector<std::string>{"/usr/bin/appimagetool", appdir.string(),
+                                   (root / "mygame-x86_64.AppImage").string()});
 }
 
 TEST_CASE("ios bundle IDs use letters, digits and '-'") {

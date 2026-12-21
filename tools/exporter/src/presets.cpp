@@ -197,6 +197,16 @@ void check_preset(const std::string& name, const json::Value& preset,
             errors.push_back({path + "/windows/timestamp_url",
                               "expected an http:// or https:// URL, or \"\" for no timestamp"});
         }
+        const json::Value* package = windows->find("package");
+        if (package != nullptr && package->as_string() == kWindowsPackageMsix) {
+            const json::Value* publisher = windows->find("publisher");
+            if (publisher == nullptr || !publisher->as_string().starts_with("CN=") ||
+                publisher->as_string().size() <= 3) {
+                errors.push_back({path + "/windows/publisher",
+                                  "windows.package \"msix\" requires windows.publisher starting "
+                                  "with \"CN=\""});
+            }
+        }
     }
     if (const json::Value* android = preset.find("android"); android != nullptr) {
         if (const json::Value* abis = android->find("abis"); abis != nullptr) {
@@ -323,25 +333,58 @@ json::Value presets_schema() {
                        std::string(kAppleApiKeyPath) + " (the .p8 file), " +
                        std::string(kAppleApiKeyId) + " and " + std::string(kAppleApiIssuer) + ".");
     notarize["default"] = false;
+    json::Value macos_package =
+        property("string", R"(macOS package format: "app" (default), "dmg", or "pkg".)");
+    macos_package["enum"] =
+        json::Array{std::string(kMacosPackageApp), std::string(kMacosPackageDmg),
+                    std::string(kMacosPackagePkg)};
+    macos_package["default"] = std::string(kMacosPackageApp);
+    json::Value installer_identity =
+        property("string", "Optional Developer ID Installer identity used to sign .pkg outputs.");
+    installer_identity["minLength"] = 1;
     json::Value macos = object_schema(
         {
             {"codesign_identity", std::move(identity)},
             {"entitlements",
              property("string", "Entitlements .plist to sign with, relative to the project.")},
             {"notarize", std::move(notarize)},
+            {"package", std::move(macos_package)},
+            {"installer_identity", std::move(installer_identity)},
         },
-        "How to sign the app bundle. Only in macos presets.");
+        "How to sign and package the app bundle. Only in macos presets.");
 
     json::Value sign =
-        property("boolean", "Sign the executable with signtool, using the .pfx certificate in " +
-                                std::string(kWindowsCertificatePath) + " and its password in " +
-                                std::string(kWindowsCertificatePassword) + ".");
+        property("boolean", "Sign the executable (and shipped DLLs when sign_dlls is true) using "
+                            "signtool with " +
+                                std::string(kWindowsCertificateThumbprint) +
+                                ", or an ephemeral cert-store "
+                                "import of the .pfx in " +
+                                std::string(kWindowsCertificatePath) + " (password in " +
+                                std::string(kWindowsCertificatePassword) +
+                                "), or osslsigncode on non-Windows hosts.");
     sign["default"] = false;
+    json::Value sign_dlls = property(
+        "boolean", "Also sign unsigned shipped *.dll files alongside the executable (skipping "
+                   "data/ and already-valid Authenticode-signed vendor DLLs). Default: true.");
+    sign_dlls["default"] = true;
     json::Value timestamp = property("string", "RFC 3161 timestamp server, or \"\" for none.");
     timestamp["default"] = std::string(kDefaultTimestampUrl);
-    json::Value windows =
-        object_schema({{"sign", std::move(sign)}, {"timestamp_url", std::move(timestamp)}},
-                      "How to sign the executable. Only in windows presets.");
+    json::Value windows_package =
+        property("string", R"(Windows package format: "folder" (default) or "msix".)");
+    windows_package["enum"] =
+        json::Array{std::string(kWindowsPackageFolder), std::string(kWindowsPackageMsix)};
+    windows_package["default"] = std::string(kWindowsPackageFolder);
+    json::Value windows_publisher =
+        property("string", "Publisher distinguished name (e.g. \"CN=Example Inc\"), required when "
+                           "windows.package is \"msix\".");
+    windows_publisher["minLength"] = 1;
+    json::Value windows = object_schema({{"sign", std::move(sign)},
+                                         {"sign_dlls", std::move(sign_dlls)},
+                                         {"timestamp_url", std::move(timestamp)},
+                                         {"package", std::move(windows_package)},
+                                         {"publisher", std::move(windows_publisher)}},
+                                        "How to sign and package the game. Only in windows "
+                                        "presets.");
 
     json::Value abi;
     abi["type"] = "string";
@@ -470,8 +513,14 @@ json::Value presets_schema() {
     json::Value arch = property("string", "CPU architecture: x86_64 for PCs, or arm64. Default: "
                                           "x86_64.");
     arch["enum"] = json::Array{std::string(kLinuxX86_64), std::string(kLinuxArm64)};
+    json::Value linux_package =
+        property("string", R"(Linux package format: "folder" (default) or "appimage".)");
+    linux_package["enum"] =
+        json::Array{std::string(kLinuxPackageFolder), std::string(kLinuxPackageAppImage)};
+    linux_package["default"] = std::string(kLinuxPackageFolder);
     json::Value linux_section =
-        object_schema({{"arch", std::move(arch)}}, "How to build the game. Only in linux presets.");
+        object_schema({{"arch", std::move(arch)}, {"package", std::move(linux_package)}},
+                      "How to build and package the game. Only in linux presets.");
 
     json::Value platform = property("string", "The platform this preset builds for.");
     json::Array platforms;
@@ -604,13 +653,29 @@ Result<Presets> parse_presets(const json::Value& presets) {
             if (const json::Value* notarize = macos->find("notarize"); notarize != nullptr) {
                 preset.macos.notarize = notarize->as_bool();
             }
+            if (const json::Value* package = macos->find("package"); package != nullptr) {
+                preset.macos.package = package->as_string();
+            }
+            if (const json::Value* installer = macos->find("installer_identity");
+                installer != nullptr) {
+                preset.macos.installer_identity = installer->as_string();
+            }
         }
         if (const json::Value* windows = value.find("windows"); windows != nullptr) {
             if (const json::Value* sign = windows->find("sign"); sign != nullptr) {
                 preset.windows.sign = sign->as_bool();
             }
+            if (const json::Value* sign_dlls = windows->find("sign_dlls"); sign_dlls != nullptr) {
+                preset.windows.sign_dlls = sign_dlls->as_bool();
+            }
             if (const json::Value* url = windows->find("timestamp_url"); url != nullptr) {
                 preset.windows.timestamp_url = url->as_string();
+            }
+            if (const json::Value* package = windows->find("package"); package != nullptr) {
+                preset.windows.package = package->as_string();
+            }
+            if (const json::Value* publisher = windows->find("publisher"); publisher != nullptr) {
+                preset.windows.publisher = publisher->as_string();
             }
         }
         if (const json::Value* android = value.find("android"); android != nullptr) {
@@ -653,6 +718,9 @@ Result<Presets> parse_presets(const json::Value& presets) {
         if (const json::Value* linux_section = value.find("linux"); linux_section != nullptr) {
             if (const json::Value* arch = linux_section->find("arch"); arch != nullptr) {
                 preset.linux_options.arch = arch->as_string();
+            }
+            if (const json::Value* package = linux_section->find("package"); package != nullptr) {
+                preset.linux_options.package = package->as_string();
             }
         }
         if (const json::Value* ios = value.find("ios"); ios != nullptr) {

@@ -564,6 +564,100 @@ std::string ios_now_utc() {
     return now_utc();
 }
 
+std::string ios_build_config(bool debug, std::string_view package) {
+    if (debug) {
+        return "Debug";
+    }
+    if (package == kIosPackageXcarchive || package == kIosPackageAppStore) {
+        return "RelWithDebInfo";
+    }
+    return "Release";
+}
+
+bool ios_should_install_strip(bool debug, std::string_view package) {
+    return !debug && package != kIosPackageXcarchive && package != kIosPackageAppStore;
+}
+
+std::string ios_export_profile_ref(std::string_view profile_uuid, std::string_view profile_name) {
+    return !profile_uuid.empty() ? std::string(profile_uuid) : std::string(profile_name);
+}
+
+std::vector<fs::path> ios_profile_search_dirs(const fs::path& home) {
+    return {home / "Library" / "MobileDevice" / "Provisioning Profiles",
+            home / "Library" / "Developer" / "Xcode" / "UserData" / "Provisioning Profiles"};
+}
+
+Result<fs::path> ensure_ios_profile_installed(const fs::path& source_profile,
+                                              std::string_view profile_uuid, const fs::path& home) {
+    if (!safe_bundle_filename(profile_uuid)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "provisioning profile UUID must be a single safe filename");
+    }
+    std::error_code error;
+    const std::string filename = std::string(profile_uuid) + ".mobileprovision";
+    const std::vector<fs::path> dirs = ios_profile_search_dirs(home);
+    for (const fs::path& dir : dirs) {
+        const fs::path candidate = dir / filename;
+        if (fs::is_regular_file(candidate, error)) {
+            return candidate;
+        }
+        error.clear();
+    }
+    if (!fs::is_regular_file(source_profile, error)) {
+        return make_error(ErrorCode::NotFound,
+                          "provisioning profile does not exist: " + display(source_profile));
+    }
+    const fs::path& target_dir = dirs.front();
+    fs::create_directories(target_dir, error);
+    if (error) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not create " + display(target_dir) + ": " + error.message());
+    }
+    const fs::path target = target_dir / filename;
+    fs::copy_file(source_profile, target, fs::copy_options::overwrite_existing, error);
+    if (error) {
+        return make_error(ErrorCode::PlatformFailure, "could not install provisioning profile at " +
+                                                          display(target) + ": " + error.message());
+    }
+    return target;
+}
+
+Result<fs::path> locate_exported_ipa(const fs::path& export_dir, std::string_view binary_name) {
+    std::error_code error;
+    if (!binary_name.empty()) {
+        const fs::path expected = export_dir / (std::string(binary_name) + ".ipa");
+        if (fs::is_regular_file(expected, error)) {
+            return expected;
+        }
+        error.clear();
+    }
+    std::vector<fs::path> ipas;
+    for (auto it = fs::directory_iterator(export_dir, error);
+         !error && it != fs::directory_iterator(); it.increment(error)) {
+        std::error_code status_error;
+        const fs::file_status status = it->symlink_status(status_error);
+        if (!status_error && !fs::is_symlink(status) && fs::is_regular_file(status) &&
+            it->path().extension() == ".ipa") {
+            ipas.push_back(it->path());
+        }
+    }
+    if (error) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not scan " + display(export_dir) + ": " + error.message());
+    }
+    if (ipas.empty()) {
+        return make_error(ErrorCode::NotFound,
+                          "xcodebuild -exportArchive did not produce an .ipa in " +
+                              display(export_dir));
+    }
+    if (ipas.size() > 1) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "xcodebuild -exportArchive produced multiple .ipa files in " +
+                              display(export_dir) + "; expected one");
+    }
+    return ipas.front();
+}
+
 std::vector<std::string> ios_codesign_args(std::string_view identity, const fs::path& target_path,
                                            const fs::path& entitlements_path,
                                            bool generate_entitlement_der) {
@@ -627,6 +721,9 @@ std::string ios_dsym_bundle_name(const fs::path& binary_path, const fs::path& ap
                                  std::string_view main_binary_name) {
     if (!main_binary_name.empty() && binary_path == app_dir / main_binary_name) {
         return std::string(main_binary_name) + ".app.dSYM";
+    }
+    if (binary_path.parent_path().extension() == ".framework") {
+        return binary_path.parent_path().filename().string() + ".dSYM";
     }
     return binary_path.filename().string() + ".dSYM";
 }
@@ -703,6 +800,11 @@ Result<void> stage_ios_xcarchive(const fs::path& app_dir, const fs::path& dsyms_
                           "xcarchive app bundle does not exist: " + display(app_dir));
     }
     fs::remove_all(archive_dir, error);
+    if (error) {
+        return make_error(ErrorCode::PlatformFailure, "could not remove existing " +
+                                                          display(archive_dir) + ": " +
+                                                          error.message());
+    }
     const fs::path products_apps = archive_dir / "Products" / "Applications";
     const fs::path out_dsyms = archive_dir / "dSYMs";
     fs::create_directories(products_apps, error);
@@ -721,17 +823,24 @@ Result<void> stage_ios_xcarchive(const fs::path& app_dir, const fs::path& dsyms_
         return copied.error();
     }
     if (!dsyms_dir.empty()) {
-        const fs::file_status dsyms_status = fs::symlink_status(dsyms_dir, error);
-        if (!error && !fs::is_symlink(dsyms_status) && fs::is_directory(dsyms_status)) {
+        std::error_code dsyms_error;
+        const fs::file_status dsyms_status = fs::symlink_status(dsyms_dir, dsyms_error);
+        if (!dsyms_error && !fs::is_symlink(dsyms_status) && fs::is_directory(dsyms_status)) {
             std::vector<fs::path> bundles;
-            for (auto it = fs::directory_iterator(dsyms_dir, error);
-                 !error && it != fs::directory_iterator(); it.increment(error)) {
-                const fs::file_status status = it->symlink_status(error);
-                if (!error && !fs::is_symlink(status) && fs::is_directory(status) &&
+            std::error_code iter_error;
+            for (auto it = fs::directory_iterator(dsyms_dir, iter_error);
+                 !iter_error && it != fs::directory_iterator(); it.increment(iter_error)) {
+                std::error_code status_error;
+                const fs::file_status status = it->symlink_status(status_error);
+                if (!status_error && !fs::is_symlink(status) && fs::is_directory(status) &&
                     it->path().extension() == ".dSYM") {
                     bundles.push_back(it->path());
                 }
-                error.clear();
+            }
+            if (iter_error) {
+                return make_error(ErrorCode::PlatformFailure, "could not scan dSYMs directory " +
+                                                                  display(dsyms_dir) + ": " +
+                                                                  iter_error.message());
             }
             std::ranges::sort(bundles);
             for (const fs::path& bundle : bundles) {
@@ -757,10 +866,12 @@ Result<std::string> ios_export_options_plist(const IosExportOptions& options) {
         return make_error(ErrorCode::InvalidArgument,
                           "ExportOptions.plist is missing required fields");
     }
-    if (options.signing_style == "manual" && options.profile_name.empty()) {
+    const std::string profile_ref =
+        ios_export_profile_ref(options.profile_uuid, options.profile_name);
+    if (options.signing_style == "manual" && profile_ref.empty()) {
         return make_error(ErrorCode::InvalidArgument,
                           "ExportOptions.plist with manual signing requires a provisioning profile "
-                          "name");
+                          "UUID or name");
     }
     PlistDict root;
     root.emplace_back("method", make_plist_leaf("string", options.method));
@@ -770,9 +881,9 @@ Result<std::string> ios_export_options_plist(const IosExportOptions& options) {
         root.emplace_back("signingCertificate",
                           make_plist_leaf("string", options.signing_certificate));
     }
-    if (!options.profile_name.empty()) {
+    if (!profile_ref.empty()) {
         PlistDict profiles;
-        profiles.emplace_back(options.bundle_id, make_plist_leaf("string", options.profile_name));
+        profiles.emplace_back(options.bundle_id, make_plist_leaf("string", profile_ref));
         root.emplace_back("provisioningProfiles", make_plist_dict(profiles));
     }
     root.emplace_back("uploadSymbols", make_plist_leaf(options.upload_symbols ? "true" : "false"));
@@ -953,6 +1064,13 @@ bool prepare_ios(const IosOptions& ios, const std::string& bundle_id, bool debug
             "options", "ios.package \"" + ios.package + R"(" requires destination "device")", {}};
         return false;
     }
+    if (ios.package == kIosPackageAppStore && debug) {
+        failure = {"options",
+                   "ios.package \"app-store\" requires a release build (App Store Connect does "
+                   "not accept debug builds)",
+                   {}};
+        return false;
+    }
     if (ios.package == kIosPackageAppStore &&
         (ios.codesign_identity == kAdHocIdentity || ios.team_id.empty())) {
         failure = {"options",
@@ -1030,9 +1148,7 @@ bool prepare_ios(const IosOptions& ios, const std::string& bundle_id, bool debug
     } else {
         const fs::path home = environment("HOME");
         int index = 0;
-        for (const fs::path& folder :
-             {home / "Library" / "MobileDevice" / "Provisioning Profiles",
-              home / "Library" / "Developer" / "Xcode" / "UserData" / "Provisioning Profiles"}) {
+        for (const fs::path& folder : ios_profile_search_dirs(home)) {
             for (auto it = fs::directory_iterator(folder, error);
                  !error && it != fs::directory_iterator(); it.increment(error)) {
                 if (it->path().extension() != ".mobileprovision") {
@@ -1102,7 +1218,7 @@ std::vector<std::string> ios_configure_args(const IosOptions& ios, bool debug,
     if (simulator) {
         architectures = debug ? std::string(kHostArchitecture) : "arm64;x86_64";
     }
-    return {
+    std::vector<std::string> args{
         "-DCMAKE_SYSTEM_NAME=iOS",
         "-DCMAKE_OSX_DEPLOYMENT_TARGET=" + std::string(kIosDeploymentTarget),
         std::string("-DCMAKE_OSX_SYSROOT=") + (simulator ? "iphonesimulator" : "iphoneos"),
@@ -1112,6 +1228,10 @@ std::vector<std::string> ios_configure_args(const IosOptions& ios, bool debug,
         std::string("-DSLASH_IOS_USES_NON_EXEMPT_ENCRYPTION=") +
             (ios.uses_non_exempt_encryption ? "ON" : "OFF"),
     };
+    if (!debug && (ios.package == kIosPackageXcarchive || ios.package == kIosPackageAppStore)) {
+        args.emplace_back("-DSLASH_DEBUG_INFO=ON");
+    }
+    return args;
 }
 
 bool compile_ios_icons(const fs::path& catalog, const fs::path& app, std::string_view destination,
@@ -1221,30 +1341,12 @@ bool export_ios_archive(const fs::path& archive, const IosExportOptions& options
     if (!step("package", args, process, failure)) {
         return false;
     }
-    const fs::path expected = export_dir / (binary_name + ".ipa");
-    fs::path produced;
-    if (fs::is_regular_file(expected, error)) {
-        produced = expected;
-    } else {
-        std::vector<fs::path> ipas;
-        for (auto it = fs::directory_iterator(export_dir, error);
-             !error && it != fs::directory_iterator(); it.increment(error)) {
-            if (it->path().extension() == ".ipa" && it->is_regular_file(error)) {
-                ipas.push_back(it->path());
-            }
-            error.clear();
-        }
-        if (ipas.size() == 1) {
-            produced = ipas.front();
-        }
-    }
-    if (produced.empty()) {
-        failure = {"package",
-                   "xcodebuild -exportArchive did not produce an .ipa in " + display(export_dir),
-                   {}};
+    auto produced = locate_exported_ipa(export_dir, binary_name);
+    if (!produced) {
+        failure = {"package", produced.error().message, {}};
         return false;
     }
-    fs::copy_file(produced, ipa_out, fs::copy_options::overwrite_existing, error);
+    fs::copy_file(produced.value(), ipa_out, fs::copy_options::overwrite_existing, error);
     if (error) {
         failure = {"package",
                    "could not copy exported .ipa to " + display(ipa_out) + ": " + error.message(),

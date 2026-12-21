@@ -1,6 +1,8 @@
 #include "steps.hpp"
 
 #include "slash/core/log.hpp"
+#include "slash/exporter/presets.hpp"
+#include "slash/exporter/xml.hpp"
 #include "slash/platform/file.hpp"
 
 #include <algorithm>
@@ -813,6 +815,369 @@ Result<void> safe_unpack_archive(const fs::path& archive, const fs::path& destin
         return audited.error();
     }
     return {};
+}
+
+namespace {
+
+bool is_hex_digit(char ch) {
+    return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+}
+
+std::string sanitize_msix_version(std::string_view version) {
+    std::string_view rest = version;
+    std::vector<std::string> parts;
+    while (!rest.empty() && parts.size() < 4) {
+        const std::size_t dot = rest.find('.');
+        const std::string_view part = dot == std::string_view::npos ? rest : rest.substr(0, dot);
+        if (part.empty() ||
+            !std::ranges::all_of(part, [](char c) { return c >= '0' && c <= '9'; })) {
+            return {};
+        }
+        parts.emplace_back(part);
+        if (dot == std::string_view::npos) {
+            break;
+        }
+        rest.remove_prefix(dot + 1);
+    }
+    if (parts.size() < 3) {
+        return {};
+    }
+    while (parts.size() < 4) {
+        parts.emplace_back("0");
+    }
+    return parts[0] + "." + parts[1] + "." + parts[2] + "." + parts[3];
+}
+
+std::string strip_cn_prefix(std::string_view publisher) {
+    std::string_view value = publisher.starts_with("CN=") ? publisher.substr(3) : publisher;
+    const std::size_t comma = value.find(',');
+    if (comma != std::string_view::npos) {
+        value = value.substr(0, comma);
+    }
+    return std::string(value);
+}
+
+bool safe_single_filename(std::string_view name) {
+    return !name.empty() && name != "." && name != ".." &&
+           name.find_first_of("/\\") == std::string_view::npos && !is_control_or_nul(name);
+}
+
+}
+
+std::string extract_hex_thumbprint(std::string_view text) {
+    std::string out;
+    std::string current;
+    for (std::size_t i = 0; i <= text.size(); ++i) {
+        const char ch = i < text.size() ? text[i] : '\n';
+        if (is_hex_digit(ch)) {
+            current.push_back(ch);
+            continue;
+        }
+        if (ch == ' ' || ch == '\t' || ch == ':') {
+            continue;
+        }
+        if (current.size() == 40) {
+            out = current;
+            break;
+        }
+        current.clear();
+    }
+    return out;
+}
+
+std::vector<fs::path> windows_sign_targets(const fs::path& package_dir,
+                                           std::string_view binary_name, bool sign_dlls) {
+    std::vector<fs::path> targets;
+    std::error_code error;
+    if (!binary_name.empty()) {
+        const fs::path exe = package_dir / (std::string(binary_name) + ".exe");
+        const fs::file_status exe_status = fs::symlink_status(exe, error);
+        if (!error && !fs::is_symlink(exe_status) && fs::is_regular_file(exe_status)) {
+            targets.push_back(exe);
+        }
+        error.clear();
+    }
+    if (!sign_dlls) {
+        return targets;
+    }
+    const fs::path data_dir = package_dir / "data";
+    std::vector<fs::path> dlls;
+    for (auto it = fs::recursive_directory_iterator(package_dir, error);
+         !error && it != fs::recursive_directory_iterator(); it.increment(error)) {
+        if (it->path() == data_dir) {
+            it.disable_recursion_pending();
+            continue;
+        }
+        std::error_code status_error;
+        const fs::file_status status = it->symlink_status(status_error);
+        if (status_error || fs::is_symlink(status) || !fs::is_regular_file(status)) {
+            continue;
+        }
+        if (ascii_lowercase(it->path().extension().string()) == ".dll") {
+            dlls.push_back(it->path());
+        }
+    }
+    std::ranges::sort(dlls, [](const fs::path& a, const fs::path& b) {
+        return a.generic_string() < b.generic_string();
+    });
+    targets.insert(targets.end(), dlls.begin(), dlls.end());
+    return targets;
+}
+
+std::vector<std::string> windows_signtool_args(std::string_view signtool,
+                                               std::string_view thumbprint,
+                                               std::string_view timestamp_url,
+                                               const std::vector<fs::path>& files) {
+    std::vector<std::string> args{std::string(signtool),  "sign", "/fd", "SHA256", "/sha1",
+                                  std::string(thumbprint)};
+    if (!timestamp_url.empty()) {
+        args.insert(args.end(), {"/tr", std::string(timestamp_url), "/td", "SHA256"});
+    }
+    for (const fs::path& file : files) {
+        args.push_back(file.string());
+    }
+    return args;
+}
+
+std::string windows_pfx_import_powershell_script(bool has_password) {
+    std::string script = "$ErrorActionPreference = 'Stop'; ";
+    if (has_password) {
+        script += "$sec = ConvertTo-SecureString -String $env:" +
+                  std::string(kWindowsCertificatePassword) +
+                  " -AsPlainText -Force; "
+                  "$cert = Import-PfxCertificate -FilePath $env:" +
+                  std::string(kWindowsCertificatePath) +
+                  " -CertStoreLocation Cert:\\CurrentUser\\My -Password $sec; ";
+    } else {
+        script +=
+            "$cert = Import-PfxCertificate -FilePath $env:" + std::string(kWindowsCertificatePath) +
+            " -CertStoreLocation Cert:\\CurrentUser\\My; ";
+    }
+    script += "Write-Output $cert.Thumbprint";
+    return script;
+}
+
+std::vector<std::string> windows_pfx_import_command(bool has_password) {
+    return {"powershell", "-NoProfile", "-NonInteractive", "-Command",
+            windows_pfx_import_powershell_script(has_password)};
+}
+
+std::vector<std::string> windows_pfx_cleanup_command(std::string_view thumbprint) {
+    if (thumbprint.empty() || !std::ranges::all_of(thumbprint, is_hex_digit)) {
+        return {};
+    }
+    return {"powershell", "-NoProfile", "-NonInteractive", "-Command",
+            R"(Remove-Item -Path 'Cert:\CurrentUser\My\)" + std::string(thumbprint) +
+                "' -Force -ErrorAction SilentlyContinue"};
+}
+
+std::vector<std::string> windows_authenticode_check_args(std::string_view signtool,
+                                                         const fs::path& file) {
+    return {std::string(signtool), "verify", "/pa", "/q", file.string()};
+}
+
+std::vector<std::string> osslsigncode_args(std::string_view tool, const fs::path& cert_path,
+                                           const fs::path& passfile_path,
+                                           std::string_view timestamp_url, const fs::path& in_file,
+                                           const fs::path& out_file) {
+    std::vector<std::string> args{std::string(tool), "sign", "-pkcs12", cert_path.string()};
+    if (!passfile_path.empty()) {
+        args.insert(args.end(), {"-readpass", passfile_path.string()});
+    }
+    args.insert(args.end(), {"-h", "sha256"});
+    if (!timestamp_url.empty()) {
+        args.insert(args.end(), {"-ts", std::string(timestamp_url)});
+    }
+    args.insert(args.end(), {"-in", in_file.string(), "-out", out_file.string()});
+    return args;
+}
+
+std::string find_osslsigncode() {
+    if (const std::string configured = environment(kOsslsigncodePath); !configured.empty()) {
+        std::error_code error;
+        return fs::is_regular_file(configured, error) ? configured : std::string();
+    }
+    return find_on_path("osslsigncode");
+}
+
+std::vector<std::string> macos_dmg_args(std::string_view volname, const fs::path& staging_dir,
+                                        const fs::path& output_dmg) {
+    return {
+        "hdiutil", "create",  "-volname", std::string(volname), "-srcfolder", staging_dir.string(),
+        "-ov",     "-format", "UDZO",     output_dmg.string()};
+}
+
+std::vector<std::string> macos_pkg_args(const fs::path& app_path, const fs::path& output_pkg,
+                                        std::string_view installer_identity) {
+    std::vector<std::string> args{"productbuild", "--component", app_path.string(),
+                                  "/Applications"};
+    if (!installer_identity.empty()) {
+        args.insert(args.end(), {"--sign", std::string(installer_identity)});
+    }
+    args.push_back(output_pkg.string());
+    return args;
+}
+
+Result<std::string> windows_appx_manifest_xml(const WindowsAppxManifestInfo& info) {
+    if (info.identity_name.empty() || info.display_name.empty() || info.executable.empty() ||
+        info.application_id.empty()) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "AppxManifest.xml is missing required identity or application fields");
+    }
+    if (!info.publisher.starts_with("CN=") || info.publisher.size() <= 3) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "AppxManifest.xml Publisher must start with \"CN=\"");
+    }
+    const std::string version = sanitize_msix_version(info.version);
+    if (version.empty()) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "AppxManifest.xml Version must be major.minor.patch[.build]");
+    }
+    const std::string pub_display = info.publisher_display_name.empty()
+                                        ? strip_cn_prefix(info.publisher)
+                                        : info.publisher_display_name;
+    const std::string arch =
+        info.processor_architecture.empty() ? std::string("x64") : info.processor_architecture;
+    std::string xml =
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+        "<Package xmlns=\"http://schemas.microsoft.com/appx/manifest/foundation/windows10\"\n"
+        "         xmlns:uap=\"http://schemas.microsoft.com/appx/manifest/uap/windows10\"\n"
+        "         xmlns:rescap=\"http://schemas.microsoft.com/appx/manifest/foundation/windows10/"
+        "restrictedcapabilities\"\n"
+        "         IgnorableNamespaces=\"uap rescap\">\n"
+        "  <Identity Name=\"" +
+        xml_escaped(info.identity_name) + "\" Publisher=\"" + xml_escaped(info.publisher) +
+        "\" Version=\"" + xml_escaped(version) + "\" ProcessorArchitecture=\"" + xml_escaped(arch) +
+        "\" />\n"
+        "  <Properties>\n"
+        "    <DisplayName>" +
+        xml_escaped(info.display_name) +
+        "</DisplayName>\n"
+        "    <PublisherDisplayName>" +
+        xml_escaped(pub_display) +
+        "</PublisherDisplayName>\n"
+        "    <Logo>Assets\\StoreLogo.png</Logo>\n"
+        "  </Properties>\n"
+        "  <Resources>\n"
+        "    <Resource Language=\"en-us\" />\n"
+        "  </Resources>\n"
+        "  <Dependencies>\n"
+        "    <TargetDeviceFamily Name=\"Windows.Desktop\" MinVersion=\"10.0.19041.0\" "
+        "MaxVersionTested=\"10.0.22621.0\" />\n"
+        "  </Dependencies>\n"
+        "  <Capabilities>\n"
+        "    <rescap:Capability Name=\"runFullTrust\" />\n"
+        "  </Capabilities>\n"
+        "  <Applications>\n"
+        "    <Application Id=\"" +
+        xml_escaped(info.application_id) + "\" Executable=\"" + xml_escaped(info.executable) +
+        "\" EntryPoint=\"Windows.FullTrustApplication\">\n"
+        "      <uap:VisualElements DisplayName=\"" +
+        xml_escaped(info.display_name) + "\" Description=\"" + xml_escaped(info.display_name) +
+        "\" BackgroundColor=\"transparent\" Square150x150Logo=\"Assets\\Square150x150Logo.png\" "
+        "Square44x44Logo=\"Assets\\Square44x44Logo.png\" />\n"
+        "    </Application>\n"
+        "  </Applications>\n"
+        "</Package>\n";
+    return xml;
+}
+
+std::vector<std::string> windows_makeappx_args(const fs::path& staging_dir,
+                                               const fs::path& output_msix, std::string_view tool) {
+    return {std::string(tool),    "pack", "/d", staging_dir.string(), "/p",
+            output_msix.string(), "/o"};
+}
+
+std::string linux_appdir_desktop_file(std::string_view name, std::string_view binary,
+                                      std::string_view icon_name) {
+    const std::string_view icon = icon_name.empty() ? binary : icon_name;
+    return "[Desktop Entry]\n"
+           "Type=Application\n"
+           "Name=" +
+           std::string(name) +
+           "\n"
+           "Exec=" +
+           std::string(binary) +
+           "\n"
+           "Icon=" +
+           std::string(icon) +
+           "\n"
+           "Categories=Game;\n";
+}
+
+std::string linux_appdir_apprun_script(std::string_view binary) {
+    return "#!/bin/sh\n"
+           "HERE=\"$(dirname \"$(readlink -f \"$0\")\")\"\n"
+           "exec \"$HERE/usr/bin/" +
+           std::string(binary) + "\" \"$@\"\n";
+}
+
+Result<void> stage_linux_appdir(const fs::path& folder, std::string_view binary,
+                                std::string_view name, const fs::path& appdir) {
+    if (!safe_single_filename(binary)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "AppDir binary name must be a single safe filename");
+    }
+    std::error_code error;
+    if (!fs::is_directory(folder, error)) {
+        return make_error(ErrorCode::NotFound,
+                          "AppDir source folder does not exist: " + display(folder));
+    }
+    fs::remove_all(appdir, error);
+    if (error) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not remove existing " + display(appdir) + ": " + error.message());
+    }
+    const fs::path bin_dir = appdir / "usr" / "bin";
+    fs::create_directories(bin_dir, error);
+    if (error) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not create " + display(bin_dir) + ": " + error.message());
+    }
+    fs::copy(folder, bin_dir,
+             fs::copy_options::recursive | fs::copy_options::copy_symlinks |
+                 fs::copy_options::overwrite_existing,
+             error);
+    if (error) {
+        return make_error(ErrorCode::PlatformFailure, "could not copy " + display(folder) +
+                                                          " into " + display(bin_dir) + ": " +
+                                                          error.message());
+    }
+    const fs::path desktop_path = appdir / (std::string(binary) + ".desktop");
+    if (auto written =
+            platform::write_file(desktop_path.string(), linux_appdir_desktop_file(name, binary));
+        !written) {
+        return written.error();
+    }
+    const fs::path apprun_path = appdir / "AppRun";
+    if (auto written =
+            platform::write_file(apprun_path.string(), linux_appdir_apprun_script(binary));
+        !written) {
+        return written.error();
+    }
+    fs::permissions(apprun_path,
+                    fs::perms::owner_read | fs::perms::owner_write | fs::perms::owner_exec |
+                        fs::perms::group_read | fs::perms::group_exec | fs::perms::others_read |
+                        fs::perms::others_exec,
+                    fs::perm_options::replace, error);
+    if (error) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not make AppRun executable: " + error.message());
+    }
+    return {};
+}
+
+std::vector<std::string> linux_appimagetool_args(std::string_view tool, const fs::path& appdir,
+                                                 const fs::path& output_appimage) {
+    return {std::string(tool), appdir.string(), output_appimage.string()};
+}
+
+std::string find_appimagetool() {
+    if (const std::string configured = environment(kAppimagetoolPath); !configured.empty()) {
+        std::error_code error;
+        return fs::is_regular_file(configured, error) ? configured : std::string();
+    }
+    return find_on_path("appimagetool");
 }
 
 }

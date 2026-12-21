@@ -45,11 +45,29 @@ struct IosExportOptions {
     std::string signing_certificate;
     std::string bundle_id;
     std::string profile_name;
+    std::string profile_uuid;
     bool upload_symbols = true;
     bool strip_swift_symbols = true;
 };
 
 [[nodiscard]] std::string ios_now_utc();
+
+[[nodiscard]] std::string ios_build_config(bool debug, std::string_view package);
+
+[[nodiscard]] bool ios_should_install_strip(bool debug, std::string_view package);
+
+[[nodiscard]] std::string ios_export_profile_ref(std::string_view profile_uuid,
+                                                 std::string_view profile_name);
+
+[[nodiscard]] std::vector<std::filesystem::path>
+ios_profile_search_dirs(const std::filesystem::path& home);
+
+[[nodiscard]] Result<std::filesystem::path>
+ensure_ios_profile_installed(const std::filesystem::path& source_profile,
+                             std::string_view profile_uuid, const std::filesystem::path& home);
+
+[[nodiscard]] Result<std::filesystem::path>
+locate_exported_ipa(const std::filesystem::path& export_dir, std::string_view binary_name);
 
 [[nodiscard]] std::vector<std::string>
 ios_codesign_args(std::string_view identity, const std::filesystem::path& target_path,

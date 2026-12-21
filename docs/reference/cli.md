@@ -1029,16 +1029,20 @@ or newer as `python3` on `PATH`). Android exports need the Android SDK
 any host: those in `ANDROID_HOME` and `JAVA_HOME`, then the ones
 [`toolchain install android`](#toolchain) installed, then Android Studio's. An output folder that a previous export did not make is never replaced. Missing signing
 tools, identities, profiles or secrets are reported before anything is built; signing a Windows
-export needs signtool, so only a Windows machine does it.
+export uses `signtool` on Windows (via `SLASH_WINDOWS_CERTIFICATE_THUMBPRINT` or an ephemeral
+cert-store import of `SLASH_WINDOWS_CERTIFICATE_PATH` reading `$env:SLASH_WINDOWS_CERTIFICATE_PASSWORD`)
+or `osslsigncode` (`SLASH_OSSLSIGNCODE_PATH` or `PATH`) on non-Windows hosts using a temporary
+`0600` `-readpass` file deleted immediately after exit. Passwords are never placed on process
+arguments.
 
 | Platform | Output |
 | --- | --- |
-| `macos` | A universal app bundle (Apple silicon and Intel), always signed: ad hoc unless the preset names a `codesign_identity` |
-| `windows` | An executable plus a `data` folder, with the C++ runtime linked in |
-| `linux` | An executable plus a `data` folder, for x86_64 or arm64 (`linux.arch`). Built against glibc 2.31 and GCC 10's libstdc++, so it runs on Ubuntu 20.04, Debian 11 and newer. It runs on X11 or Wayland: it tries X11 first (XWayland on a Wayland desktop) and then Wayland, unless the project's [`window.linux_display_driver`](project-format.md) asks for Wayland first; `SDL_VIDEO_DRIVER` overrides both. On Wayland the compositor draws the window's title bar, which GNOME doesn't do. Building one needs `pkg-config` (`brew install pkgconf` on a Mac): without it the game has X11 only, with no Wayland, PulseAudio or PipeWire |
+| `macos` | A universal app bundle (Apple silicon and Intel) by default, or `<binary>.dmg` / `<binary>.pkg` per `macos.package`, always signed: ad hoc unless the preset names a `codesign_identity` (`.pkg` signing uses `macos.installer_identity`) |
+| `windows` | An executable plus a `data` folder (with the C++ runtime linked in) by default, or `<binary>.msix` per `windows.package` (requires `makeappx.exe` on Windows and `windows.publisher`). When `windows.sign` is `true`, signs the executable and unsigned shipped `*.dll` files (when `windows.sign_dlls` is `true`, skipping `data/` and already-valid Authenticode-signed vendor DLLs) |
+| `linux` | An executable plus a `data` folder by default, or `<binary>-<arch>.AppImage` per `linux.package` (via `SLASH_APPIMAGETOOL_PATH` or `appimagetool` on `PATH`), for x86_64 or arm64 (`linux.arch`). Built against glibc 2.31 and GCC 10's libstdc++, so it runs on Ubuntu 20.04, Debian 11 and newer. It runs on X11 or Wayland: it tries X11 first (XWayland on a Wayland desktop) and then Wayland, unless the project's [`window.linux_display_driver`](project-format.md) asks for Wayland first; `SDL_VIDEO_DRIVER` overrides both. On Wayland the compositor draws the window's title bar, which GNOME doesn't do. Building one needs `pkg-config` (`brew install pkgconf` on a Mac): without it the game has X11 only, with no Wayland, PulseAudio or PipeWire |
 | `web` | `index.html` plus the script, WebAssembly and data files |
 | `android` | `<binary>.apk` (or `<binary>.aab`, or both, per `android.format`) for arm64-v8a and x86_64, signed with the release keystore from the environment or else the debug keystore |
-| `ios` | For the Simulator, `<binary>.app` (Apple silicon and Intel), signed ad hoc. For devices, `<binary>.ipa` (arm64) by default, `<binary>.xcarchive` (with pre-strip dSYMs), or both `.xcarchive` and exported `.ipa` via `xcodebuild -exportArchive` per `ios.package`. Device builds include `PrivacyInfo.xcprivacy`, `ITSAppUsesNonExemptEncryption`, `--timestamp` for all non-ad-hoc identities (requiring network access to Apple's timestamp server), and inside-out signing of `Frameworks/*` and nested `PlugIns/*.appex` (signature only, without per-extension profiles or entitlements) |
+| `ios` | For the Simulator, `<binary>.app` (Apple silicon and Intel), signed ad hoc. For devices, `<binary>.ipa` (arm64) by default, `<binary>.xcarchive` (built as `RelWithDebInfo` with pre-strip dSYMs), or both `.xcarchive` and exported `.ipa` via `xcodebuild -exportArchive` (`method: "app-store-connect"`, requiring Xcode 15.3+ and a release build) per `ios.package`. Device builds include `PrivacyInfo.xcprivacy`, `ITSAppUsesNonExemptEncryption`, `--timestamp` for all non-ad-hoc identities (requiring network access to Apple's timestamp server), and inside-out signing of `Frameworks/*` and nested `PlugIns/*.appex` (signature only, without per-extension profiles or entitlements) |
 
 ```bash
 slash-cli export linux --project my-game --test

@@ -88,6 +88,74 @@ void add_summary(json::Value& test, const json::Value& summary);
                                                const std::string& log_path = {},
                                                bool use_system_tar = false);
 
+[[nodiscard]] std::vector<std::filesystem::path>
+windows_sign_targets(const std::filesystem::path& package_dir, std::string_view binary_name,
+                     bool sign_dlls);
+
+[[nodiscard]] std::vector<std::string>
+windows_signtool_args(std::string_view signtool, std::string_view thumbprint,
+                      std::string_view timestamp_url,
+                      const std::vector<std::filesystem::path>& files);
+
+[[nodiscard]] std::string windows_pfx_import_powershell_script(bool has_password);
+
+[[nodiscard]] std::vector<std::string> windows_pfx_import_command(bool has_password);
+
+[[nodiscard]] std::vector<std::string> windows_pfx_cleanup_command(std::string_view thumbprint);
+
+[[nodiscard]] std::vector<std::string>
+windows_authenticode_check_args(std::string_view signtool, const std::filesystem::path& file);
+
+[[nodiscard]] std::vector<std::string>
+osslsigncode_args(std::string_view tool, const std::filesystem::path& cert_path,
+                  const std::filesystem::path& passfile_path, std::string_view timestamp_url,
+                  const std::filesystem::path& in_file, const std::filesystem::path& out_file);
+
+[[nodiscard]] std::string find_osslsigncode();
+
+[[nodiscard]] std::vector<std::string> macos_dmg_args(std::string_view volname,
+                                                      const std::filesystem::path& staging_dir,
+                                                      const std::filesystem::path& output_dmg);
+
+[[nodiscard]] std::vector<std::string> macos_pkg_args(const std::filesystem::path& app_path,
+                                                      const std::filesystem::path& output_pkg,
+                                                      std::string_view installer_identity = {});
+
+struct WindowsAppxManifestInfo {
+    std::string identity_name;
+    std::string publisher;
+    std::string version;
+    std::string display_name;
+    std::string publisher_display_name;
+    std::string executable;
+    std::string application_id;
+    std::string processor_architecture = "x64";
+};
+
+[[nodiscard]] Result<std::string> windows_appx_manifest_xml(const WindowsAppxManifestInfo& info);
+
+[[nodiscard]] std::vector<std::string>
+windows_makeappx_args(const std::filesystem::path& staging_dir,
+                      const std::filesystem::path& output_msix,
+                      std::string_view tool = "makeappx.exe");
+
+[[nodiscard]] std::string linux_appdir_desktop_file(std::string_view name, std::string_view binary,
+                                                    std::string_view icon_name = {});
+
+[[nodiscard]] std::string linux_appdir_apprun_script(std::string_view binary);
+
+[[nodiscard]] Result<void> stage_linux_appdir(const std::filesystem::path& folder,
+                                              std::string_view binary, std::string_view name,
+                                              const std::filesystem::path& appdir);
+
+[[nodiscard]] std::vector<std::string>
+linux_appimagetool_args(std::string_view tool, const std::filesystem::path& appdir,
+                        const std::filesystem::path& output_appimage);
+
+[[nodiscard]] std::string find_appimagetool();
+
+[[nodiscard]] std::string extract_hex_thumbprint(std::string_view text);
+
 [[nodiscard]] inline std::string tail_of(const Result<platform::ProcessResult>& result) {
     if (!result) {
         return result.error().message;

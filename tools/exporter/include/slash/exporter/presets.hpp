@@ -29,6 +29,10 @@ inline constexpr std::string_view kAppleApiIssuer = "SLASH_APPLE_API_ISSUER";
 inline constexpr std::string_view kWindowsCertificatePath = "SLASH_WINDOWS_CERTIFICATE_PATH";
 inline constexpr std::string_view kWindowsCertificatePassword =
     "SLASH_WINDOWS_CERTIFICATE_PASSWORD";
+inline constexpr std::string_view kWindowsCertificateThumbprint =
+    "SLASH_WINDOWS_CERTIFICATE_THUMBPRINT";
+inline constexpr std::string_view kOsslsigncodePath = "SLASH_OSSLSIGNCODE_PATH";
+inline constexpr std::string_view kAppimagetoolPath = "SLASH_APPIMAGETOOL_PATH";
 inline constexpr std::string_view kAndroidKeystorePath = "SLASH_ANDROID_KEYSTORE_PATH";
 inline constexpr std::string_view kAndroidKeystorePassword = "SLASH_ANDROID_KEYSTORE_PASSWORD";
 inline constexpr std::string_view kAndroidKeyAlias = "SLASH_ANDROID_KEY_ALIAS";
@@ -49,15 +53,30 @@ inline constexpr std::string_view kIosPackageAppStore = "app-store";
 inline constexpr std::string_view kAdHocIdentity = "-";
 inline constexpr std::string_view kDefaultTimestampUrl = "http://timestamp.digicert.com";
 
+inline constexpr std::string_view kMacosPackageApp = "app";
+inline constexpr std::string_view kMacosPackageDmg = "dmg";
+inline constexpr std::string_view kMacosPackagePkg = "pkg";
+
+inline constexpr std::string_view kWindowsPackageFolder = "folder";
+inline constexpr std::string_view kWindowsPackageMsix = "msix";
+
+inline constexpr std::string_view kLinuxPackageFolder = "folder";
+inline constexpr std::string_view kLinuxPackageAppImage = "appimage";
+
 struct MacosOptions {
     std::string codesign_identity = std::string(kAdHocIdentity);
     std::string entitlements;
     bool notarize = false;
+    std::string package = std::string(kMacosPackageApp);
+    std::string installer_identity;
 };
 
 struct WindowsOptions {
     bool sign = false;
+    bool sign_dlls = true;
     std::string timestamp_url = std::string(kDefaultTimestampUrl);
+    std::string package = std::string(kWindowsPackageFolder);
+    std::string publisher;
 };
 
 inline constexpr std::string_view kLinuxX86_64 = "x86_64";
@@ -65,6 +84,7 @@ inline constexpr std::string_view kLinuxArm64 = "arm64";
 
 struct LinuxOptions {
     std::string arch = std::string(kLinuxX86_64);
+    std::string package = std::string(kLinuxPackageFolder);
 };
 
 struct AndroidOptions {
