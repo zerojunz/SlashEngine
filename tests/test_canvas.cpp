@@ -632,6 +632,45 @@ TEST_CASE("sprites draw from KTX2 files, compressed where the device samples the
     }
 }
 
+TEST_CASE("reloading a texture with a different mip count or sRGB flag recreates it") {
+    auto device = render::create_software_device();
+    Scene scene;
+    render::Image single{.width = 8, .height = 8, .pixels = {}};
+    single.pixels.reserve(8U * 8U * 4U);
+    for (std::size_t i = 0; i < 64; ++i) {
+        single.pixels.insert(single.pixels.end(), {128, 128, 128, 255});
+    }
+    scene.files.write("reload.ktx2", render::encode_ktx2(single).value());
+    scene.create("sprite", R"({"Transform2D": {"position": [8, 8]},
+                              "Sprite2D": {"texture": "reload.ktx2",
+                                           "texture_filter": "nearest"}})");
+    auto target = device->create_texture(
+        {.width = 16, .height = 16, .filter = render::Filter::Nearest, .render_target = true});
+    REQUIRE(target.ok());
+    canvas::CanvasRenderer renderer(*device, scene.assets);
+    canvas::CanvasOptions options;
+    options.target = target.value();
+    REQUIRE(renderer.draw(scene.world, options).ok());
+    auto first = device->read_texture(target.value());
+    REQUIRE(first.ok());
+    CHECK(pixel(first.value(), 8, 8) == Rgba{128, 128, 128, 255});
+
+    auto mipped = render::with_mipmaps(single, {.mode = render::MipMode::Srgb});
+    REQUIRE(mipped.ok());
+    render::Image solid_mipped = std::move(mipped).value();
+    for (std::size_t i = 0; i < 64; ++i) {
+        solid_mipped.pixels[i * 4] = 200;
+        solid_mipped.pixels[(i * 4) + 1] = 100;
+        solid_mipped.pixels[(i * 4) + 2] = 50;
+    }
+    scene.files.write("reload.ktx2", render::encode_ktx2(solid_mipped).value());
+    REQUIRE(scene.assets.poll().size() == 1);
+    REQUIRE(renderer.draw(scene.world, options).ok());
+    auto second = device->read_texture(target.value());
+    REQUIRE(second.ok());
+    CHECK(pixel(second.value(), 8, 8) == Rgba{200, 100, 50, 255});
+}
+
 TEST_CASE("capture draws the viewport on the software device, at any scale") {
     Scene scene;
     slash::ui::Settings ui;

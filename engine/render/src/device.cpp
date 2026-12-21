@@ -36,6 +36,11 @@ Result<void> check_texture_desc(const TextureDesc& desc) {
         return make_error(ErrorCode::InvalidArgument,
                           "max_anisotropy is 1 to 16, not " + std::to_string(desc.max_anisotropy));
     }
+    if (desc.srgb && (!is_srgb_compatible(desc.format) || desc.render_target || desc.cubes > 0)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "sRGB sampling is only supported on sampled RGBA8, BC7 and ASTC 4x4 2D "
+                          "textures");
+    }
     if (desc.cubes > 0) {
         if (desc.cubes > kMaxReflectionCubes) {
             return make_error(ErrorCode::InvalidArgument, "a reflection atlas holds 1 to " +

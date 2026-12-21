@@ -90,6 +90,11 @@ enum class TextureFormat : std::uint8_t {
     return format == TextureFormat::Bc7 || format == TextureFormat::Astc4x4;
 }
 
+[[nodiscard]] constexpr bool is_srgb_compatible(TextureFormat format) noexcept {
+    return format == TextureFormat::Rgba8 || format == TextureFormat::Bc7 ||
+           format == TextureFormat::Astc4x4;
+}
+
 struct TextureDesc {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
@@ -100,6 +105,7 @@ struct TextureDesc {
     bool scaled_into = false;
     std::uint32_t mip_levels = 1;
     std::uint8_t max_anisotropy = 1;
+    bool srgb = false;
 };
 
 struct SamplerKey {

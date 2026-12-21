@@ -262,16 +262,18 @@ struct SdfgiFrames {
     std::array<SDL_GPUBuffer*, 5> buffers{};
 };
 
-constexpr SDL_GPUTextureFormat gpu_format(TextureFormat format) {
+constexpr SDL_GPUTextureFormat gpu_format(TextureFormat format, bool srgb = false) {
     switch (format) {
     case TextureFormat::Bc7:
-        return SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM;
+        return srgb ? SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM_SRGB
+                    : SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM;
     case TextureFormat::Astc4x4:
-        return SDL_GPU_TEXTUREFORMAT_ASTC_4x4_UNORM;
+        return srgb ? SDL_GPU_TEXTUREFORMAT_ASTC_4x4_UNORM_SRGB
+                    : SDL_GPU_TEXTUREFORMAT_ASTC_4x4_UNORM;
     case TextureFormat::Rgba16F:
         return SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
     case TextureFormat::Rgba8:
-        break;
+        return srgb ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB : kTextureFormat;
     }
     return kTextureFormat;
 }
@@ -945,8 +947,12 @@ public:
             return made;
         }
         for (const TextureFormat format : {TextureFormat::Bc7, TextureFormat::Astc4x4}) {
-            sampled_.at(static_cast<std::size_t>(format)) = SDL_GPUTextureSupportsFormat(
-                device_, gpu_format(format), SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER);
+            sampled_.at(static_cast<std::size_t>(format)) =
+                SDL_GPUTextureSupportsFormat(device_, gpu_format(format, false),
+                                             SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER);
+            sampled_srgb_.at(static_cast<std::size_t>(format)) =
+                SDL_GPUTextureSupportsFormat(device_, gpu_format(format, true),
+                                             SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER);
         }
         for (const Filter filter : {Filter::Linear, Filter::Nearest}) {
             for (const bool repeat : {false, true}) {
@@ -993,7 +999,7 @@ public:
             return id;
         }
         TextureDesc stored = desc;
-        if (!supports(desc.format)) {
+        if (!supports_format(desc.format, desc.srgb)) {
             stored.format = TextureFormat::Rgba8;
         }
         auto gpu = create_gpu_texture(stored);
@@ -4732,8 +4738,7 @@ private:
                         mesh_instance_uniforms(draw.transform, draw.material);
                     SDL_PushGPUVertexUniformData(commands, 1, &instance,
                                                  static_cast<std::uint32_t>(sizeof(instance)));
-                    const MeshSurfaceUniforms surface =
-                        mesh_surface_uniforms(draw.material, draw.layers);
+                    const MeshSurfaceUniforms surface = surface_uniforms(draw);
                     SDL_PushGPUFragmentUniformData(commands, 0, &surface,
                                                    static_cast<std::uint32_t>(sizeof(surface)));
                     const SDL_GPUBufferBinding vertices{.buffer = batch.vertices, .offset = 0};
@@ -4963,7 +4968,7 @@ private:
         if (plan != nullptr && !order.empty()) {
             surfaces.reserve(mesh_draws_.size());
             for (const MeshDraw& draw : mesh_draws_) {
-                surfaces.push_back(mesh_surface_uniforms(draw.material, draw.layers));
+                surfaces.push_back(surface_uniforms(draw));
             }
             runs = cull_runs(
                 order, [&](std::size_t a, std::size_t b) { return same_run(a, b, surfaces); });
@@ -5930,7 +5935,7 @@ private:
             if (!shaded) {
                 continue;
             }
-            ray.surface = traced_surface(mesh_surface_uniforms(draw.material, draw.layers));
+            ray.surface = traced_surface(surface_uniforms(draw));
             const MeshInstanceUniforms instance =
                 mesh_instance_uniforms(draw.transform, draw.material);
             ray.normal_model = instance.normal_model;
@@ -9407,7 +9412,7 @@ private:
     Result<SDL_GPUTexture*> create_gpu_texture(const TextureDesc& desc) {
         SDL_GPUTextureCreateInfo info{};
         info.type = SDL_GPU_TEXTURETYPE_2D;
-        info.format = gpu_format(desc.format);
+        info.format = gpu_format(desc.format, desc.srgb);
         info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
         if (desc.render_target) {
             info.usage |= SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
@@ -9439,7 +9444,8 @@ private:
         for (std::uint32_t level = 0; level < levels; ++level) {
             const auto [w, h] = mip_size(desc.width, desc.height, level);
             const std::size_t level_bytes = texture_mip_bytes(desc.format, w, h);
-            auto pixels = decode_mip_texels(desc.format, w, h, texels.subspan(offset, level_bytes));
+            auto pixels = decode_mip_texels(desc.format, w, h, texels.subspan(offset, level_bytes),
+                                            desc.srgb);
             if (!pixels) {
                 return pixels.error();
             }
@@ -9747,7 +9753,28 @@ private:
     std::vector<Pipeline> pipelines_;
     mutable std::map<SamplerKey, SDL_GPUSampler*> samplers_;
     SDL_GPUTexture* white_ = nullptr;
+    [[nodiscard]] bool supports_format(TextureFormat format, bool srgb) const {
+        const auto index = static_cast<std::size_t>(format);
+        return srgb ? sampled_srgb_.at(index) : sampled_.at(index);
+    }
+
+    [[nodiscard]] bool texture_is_srgb(TextureId id) const {
+        if (id == TextureId::None) {
+            return false;
+        }
+        const auto it = textures_.find(id);
+        return it != textures_.end() && it->second.desc.srgb;
+    }
+
+    [[nodiscard]] MeshSurfaceUniforms surface_uniforms(const MeshDraw& draw) const {
+        MeshSurfaceUniforms surface = mesh_surface_uniforms(draw.material, draw.layers);
+        apply_mesh_srgb_flags(surface, draw.material,
+                              [this](TextureId id) { return texture_is_srgb(id); });
+        return surface;
+    }
+
     std::array<bool, 4> sampled_{true, false, false, true};
+    std::array<bool, 4> sampled_srgb_{true, false, false, false};
     SDL_GPUBuffer* vertex_buffer_ = nullptr;
     SDL_GPUTransferBuffer* vertex_transfer_ = nullptr;
     std::uint32_t vertex_capacity_ = 0;

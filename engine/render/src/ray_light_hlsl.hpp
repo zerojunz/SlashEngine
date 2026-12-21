@@ -63,10 +63,10 @@ struct Light
 #define SPIRV_CROSS_CONSTANT_ID_0 0u
 #endif
 static const uint kPass = SPIRV_CROSS_CONSTANT_ID_0;
-static const bool _3165 = (kPass == 0u);
-static const bool _3176 = (kPass == 1u);
-static const bool _3190 = (kPass == 2u);
-static const bool _3205 = (kPass == 3u);
+static const bool _3233 = (kPass == 0u);
+static const bool _3244 = (kPass == 1u);
+static const bool _3258 = (kPass == 2u);
+static const bool _3273 = (kPass == 3u);
 static const uint3 gl_WorkGroupSize = uint3(8u, 8u, 1u);
 
 ByteAddressBuffer meshes[] : register(t71, space0);
@@ -83,7 +83,7 @@ cbuffer Frame : register(b0, space0)
 };
 
 ByteAddressBuffer _1256 : register(t4, space0);
-RWByteAddressBuffer _3030 : register(u3, space0);
+RWByteAddressBuffer _3098 : register(u3, space0);
 Texture2D<float4> textures[64] : register(t6, space0);
 SamplerState _textures_sampler[64] : register(s3, space0);
 uniform RaytracingAccelerationStructure scene : register(t0, space0);
@@ -712,22 +712,38 @@ Met meet(float3 origin, float3 direction, float limit, uint seed, inout uint cou
     Pixel pixel = pixel_at(param_2, param_3, param_4, param_5);
     uint flags = draw.options.x;
     bool front = dot(direction, pixel.face) > 0.0f;
-    Draw param_6 = draw;
-    Pixel param_7 = pixel;
-    float4 color = albedo_at(param_6, param_7);
-    float3 param_8 = color.xyz;
-    met.base = srgb_to_linear(param_8);
+    if ((flags & 2048u) != 0u)
+    {
+        float3 param_6 = draw.albedo.xyz;
+        uint param_7 = draw.textures.x;
+        float2 param_8 = pixel.uv;
+        float3 albedo_rgb = srgb_to_linear(param_6) * texel(param_7, param_8).xyz;
+        if ((flags & 2u) != 0u)
+        {
+            float3 param_9 = pixel.color.xyz;
+            albedo_rgb *= srgb_to_linear(param_9);
+        }
+        met.base = albedo_rgb;
+    }
+    else
+    {
+        Draw param_10 = draw;
+        Pixel param_11 = pixel;
+        float4 color = albedo_at(param_10, param_11);
+        float3 param_12 = color.xyz;
+        met.base = srgb_to_linear(param_12);
+    }
     if ((flags & 1u) != 0u)
     {
         met.unshaded = true;
         return met;
     }
-    uint param_9 = draw.textures.y;
-    float2 param_10 = pixel.uv;
-    met.metallic = draw.surface.x * dot(texel(param_9, param_10), draw.metallic_channel);
-    uint param_11 = draw.textures.z;
-    float2 param_12 = pixel.uv;
-    met.roughness = draw.surface.y * dot(texel(param_11, param_12), draw.roughness_channel);
+    uint param_13 = draw.textures.y;
+    float2 param_14 = pixel.uv;
+    met.metallic = draw.surface.x * dot(texel(param_13, param_14), draw.metallic_channel);
+    uint param_15 = draw.textures.z;
+    float2 param_16 = pixel.uv;
+    met.roughness = draw.surface.y * dot(texel(param_15, param_16), draw.roughness_channel);
     float3 normal = pixel.normal;
     if (((flags & 32u) != 0u) && (!front))
     {
@@ -735,31 +751,47 @@ Met meet(float3 origin, float3 direction, float limit, uint seed, inout uint cou
     }
     if ((flags & 16u) != 0u)
     {
-        uint param_13 = draw.more.x;
-        float2 param_14 = pixel.uv;
-        float3 mapped = texel(param_13, param_14).xyz;
-        float3 _1594 = mapped;
-        float2 _1598 = (_1594.xy * 2.0f) - 1.0f.xx;
-        mapped.x = _1598.x;
-        mapped.y = _1598.y;
+        uint param_17 = draw.more.x;
+        float2 param_18 = pixel.uv;
+        float3 mapped = texel(param_17, param_18).xyz;
+        float3 _1630 = mapped;
+        float2 _1634 = (_1630.xy * 2.0f) - 1.0f.xx;
+        mapped.x = _1634.x;
+        mapped.y = _1634.y;
         mapped.z = sqrt(max(0.0f, 1.0f - dot(mapped.xy, mapped.xy)));
-        float3 bent = ((pixel.tangent * mapped.x) + (pixel.binormal * mapped.y)) + (normal * mapped.z);
+  )hlsl"
+    R"hlsl(      float3 bent = ((pixel.tangent * mapped.x) + (pixel.binormal * mapped.y)) + (normal * mapped.z);
         normal = normalize(lerp(normal, bent, draw.surface.w.xxx));
     }
     else
     {
         normal = normalize(normal);
     }
-    float3 emitted = draw.emission.xyz;
-    if ((flags & 8u) != 0u)
+    float3 emitted;
+    if ((flags & 4096u) != 0u)
     {
-        uint param_15 = draw.textures.w;
-        float2 param_16 = pixel.uv;
-        emitted += texel(param_15, param_16).xyz;
+        float3 param_19 = draw.emission.xyz;
+        emitted = srgb_to_linear(param_19);
+        if ((flags & 8u) != 0u)
+        {
+            uint param_20 = draw.textures.w;
+            float2 param_21 = pixel.uv;
+            emitted += texel(param_20, param_21).xyz;
+        }
+        met.emitted = emitted * draw.emission.w;
     }
-    float3 param_17 = emitted;
- )hlsl"
-    R"hlsl(   met.emitted = srgb_to_linear(param_17) * draw.emission.w;
+    else
+    {
+        emitted = draw.emission.xyz;
+        if ((flags & 8u) != 0u)
+        {
+            uint param_22 = draw.textures.w;
+            float2 param_23 = pixel.uv;
+            emitted += texel(param_22, param_23).xyz;
+        }
+        float3 param_24 = emitted;
+        met.emitted = srgb_to_linear(param_24) * draw.emission.w;
+    }
     met.v = -direction;
     met.face = normalize(pixel.face);
     if (dot(met.face, met.v) < 0.0f)
@@ -775,19 +807,19 @@ Met meet(float3 origin, float3 direction, float limit, uint seed, inout uint cou
     float specular = draw.surface.z;
     float dielectric = (0.1599999964237213134765625f * specular) * specular;
     met.f0 = dielectric.xxx + ((met.base - dielectric.xxx) * met.metallic);
-    uint param_18 = draw.options.z;
-    float3 param_19 = met._point;
-    float3 param_20 = met.face;
-    float3 param_21 = normal;
-    float3 param_22 = met.v;
-    float3 param_23 = met.f0;
-    float param_24 = met.roughness;
-    float param_25 = met.metallic;
-    float3 param_26 = met.base;
-    uint param_27 = counter;
-    float3 _1747 = direct_light(param_18, param_19, param_20, param_21, param_22, param_23, param_24, param_25, param_26, param_27);
-    counter = param_27;
-    met.direct = _1747;
+    uint param_25 = draw.options.z;
+    float3 param_26 = met._point;
+    float3 param_27 = met.face;
+    float3 param_28 = normal;
+    float3 param_29 = met.v;
+    float3 param_30 = met.f0;
+    float param_31 = met.roughness;
+    float param_32 = met.metallic;
+    float3 param_33 = met.base;
+    uint param_34 = counter;
+    float3 _1815 = direct_light(param_25, param_26, param_27, param_28, param_29, param_30, param_31, param_32, param_33, param_34);
+    counter = param_34;
+    met.direct = _1815;
     return met;
 }
 
@@ -811,9 +843,9 @@ float4 reflection(float3 origin, float3 direction, uint seed)
     float param_2 = 3.4028234663852885981170418348452e+38f;
     uint param_3 = seed;
     uint param_4 = counter;
-    Met _1764 = meet(param, param_1, param_2, param_3, param_4);
+    Met _1832 = meet(param, param_1, param_2, param_3, param_4);
     counter = param_4;
-    Met met = _1764;
+    Met met = _1832;
     if (!met.hit)
     {
         return 0.0f.xxxx;
@@ -832,38 +864,38 @@ float4 reflection(float3 origin, float3 direction, uint seed)
 float4 reflections(uint2 pixel)
 {
     float roughness = normal_texture.Load(int3(int2(pixel), 0)).w * 2.007874011993408203125f;
-    bool _2001 = !(roughness < 0.699999988079071044921875f);
+    bool _2069 = !(roughness < 0.699999988079071044921875f);
     float3 origin;
     float3 normal;
     float3 near;
-    bool _2018;
-    if (!_2001)
+    bool _2086;
+    if (!_2069)
     {
         uint2 param = pixel;
         float3 param_1;
         float3 param_2;
         float3 param_3;
-        bool _2013 = surface_at(param, param_1, param_2, param_3);
+        bool _2081 = surface_at(param, param_1, param_2, param_3);
         origin = param_1;
         normal = param_2;
         near = param_3;
-        _2018 = !_2013;
+        _2086 = !_2081;
     }
     else
     {
-        _2018 = _2001;
+        _2086 = _2069;
     }
-    if (_2018)
+    if (_2086)
     {
         return 0.0f.xxxx;
     }
     float3 view = normalize(near - origin);
     uint at = (pixel.y * _1023_size.x) + pixel.x;
     uint param_4 = 176u;
-    uint _2040 = mix_bits(param_4);
-    uint param_5 = at ^ _2040;
-    uint _2043 = mix_bits(param_5);
-    uint seed = _2043;
+    uint _2108 = mix_bits(param_4);
+    uint param_5 = at ^ _2108;
+    uint _2111 = mix_bits(param_5);
+    uint seed = _2111;
     float rough = max(roughness, 0.02999999932944774627685546875f);
     float3 sum = 0.0f.xxx;
     uint met = 0u;
@@ -872,8 +904,8 @@ float4 reflections(uint2 pixel)
         uint param_6 = seed;
         float u = frac(unit_of(param_6) + (float(s) * 0.75487768650054931640625f));
         uint param_7 = seed;
-        uint _2073 = mix_bits(param_7);
-        uint param_8 = _2073;
+        uint _2141 = mix_bits(param_7);
+        uint param_8 = _2141;
         float v = frac(unit_of(param_8) + (float(s) * 0.56984031200408935546875f));
         float3 param_9 = normal;
         float3 param_10 = view;
@@ -887,14 +919,14 @@ float4 reflections(uint2 pixel)
             continue;
         }
         uint param_14 = 11534336u ^ s;
-        uint _2119 = mix_bits(param_14);
-        uint param_15 = at ^ _2119;
-        uint _2122 = mix_bits(param_15);
+        uint _2187 = mix_bits(param_14);
+        uint param_15 = at ^ _2187;
+        uint _2190 = mix_bits(param_15);
         float3 param_16 = origin;
         float3 param_17 = way;
-        uint param_18 = _2122;
-        float4 _2128 = reflection(param_16, param_17, param_18);
-        float4 light = _2128;
+        uint param_18 = _2190;
+        float4 _2196 = reflection(param_16, param_17, param_18);
+        float4 light = _2196;
         if (light.w > 0.0f)
         {
             sum += light.xyz;
@@ -911,20 +943,20 @@ float3 traced_light(uint2 pixel)
     float3 param_1;
     float3 param_2;
     float3 param_3;
-    bool _2168 = surface_at(param, param_1, param_2, param_3);
+    bool _2236 = surface_at(param, param_1, param_2, param_3);
     float3 origin = param_1;
     float3 normal = param_2;
     float3 near = param_3;
-    if (!_2168)
+    if (!_2236)
     {
         return 0.0f.xxx;
     }
     uint at = (pixel.y * _1023_size.x) + pixel.x;
     uint param_4 = 192u;
-    uint _2189 = mix_bits(param_4);
-    uint param_5 = at ^ _2189;
-    uint _2192 = mix_bits(param_5);
-    uint seed = _2192;
+    uint _2257 = mix_bits(param_4);
+    uint param_5 = at ^ _2257;
+    uint _2260 = mix_bits(param_5);
+    uint seed = _2260;
     float3 param_6 = normal;
     float3 param_7;
     float3 param_8;
@@ -932,37 +964,37 @@ float3 traced_light(uint2 pixel)
     float3 t = param_7;
     float3 b = param_8;
     float3 sum = 0.0f.xxx;
-    float3 _2280;
+    float3 _2348;
     for (uint s = 0u; s < _1023_gi.x; s++)
     {
         uint param_9 = seed;
         float u = frac(unit_of(param_9) + (float(s) * 0.75487768650054931640625f));
         uint param_10 = seed;
-        uint _2225 = mix_bits(param_10);
-        uint param_11 = _2225;
+        uint _2293 = mix_bits(param_10);
+        uint param_11 = _2293;
         float v = frac(unit_of(param_11) + (float(s) * 0.56984031200408935546875f));
         float reach = sqrt(u);
         float turn = 6.283185482025146484375f * v;
         float3 way = normalize(((t * (reach * cos(turn))) + (b * (reach * sin(turn)))) + (normal * sqrt(max(0.0f, 1.0f - u))));
         uint param_12 = 12582912u ^ s;
-        uint _2267 = mix_bits(param_12);
-        uint param_13 = at ^ _2267;
-        uint _2270 = mix_bits(param_13);
+        uint _2335 = mix_bits(param_12);
+        uint param_13 = at ^ _2335;
+        uint _2338 = mix_bits(param_13);
         float3 param_14 = origin;
         float3 param_15 = way;
-        uint param_16 = _2270;
-        float4 _2276 = reflection(param_14, param_15, param_16);
-        float4 light = _2276;
+        uint param_16 = _2338;
+        float4 _2344 = reflection(param_14, param_15, param_16);
+        float4 light = _2344;
         if (light.w > 0.0f)
         {
-            _2280 = light.xyz;
+            _2348 = light.xyz;
         }
         else
         {
             float3 param_17 = way;
-            _2280 = environment(param_17);
+            _2348 = environment(param_17);
         }
-        sum += _2280;
+        sum += _2348;
     }
     return sum / float(_1023_gi.x).xxx;
 }
@@ -973,11 +1005,11 @@ float3 smoothed_light(uint2 pixel)
     float3 param_1;
     float3 param_2;
     float3 param_3;
-    bool _2310 = surface_at(param, param_1, param_2, param_3);
+    bool _2378 = surface_at(param, param_1, param_2, param_3);
     float3 origin = param_1;
     float3 normal = param_2;
     float3 near = param_3;
-    if (!_2310)
+    if (!_2378)
     {
         return 0.0f.xxx;
     }
@@ -986,51 +1018,51 @@ float3 smoothed_light(uint2 pixel)
     float total = 0.0f;
     float3 param_5;
     float3 param_6;
-    float3 param_7;
+  )hlsl"
+    R"hlsl(  float3 param_7;
     for (int dy = -2; dy <= 2; dy++)
     {
         for (int dx = -2; dx <= 2; dx++)
         {
             int2 other = int2(pixel) + int2(dx, dy);
-            bool _2357 = other.x < 0;
-            bool _2364;
-            if (!_2357)
+            bool _2425 = other.x < 0;
+            bool _2432;
+            if (!_2425)
             {
-                _2364 = other.y < 0;
+                _2432 = other.y < 0;
             }
             else
             {
-                _2364 = _2357;
+                _2432 = _2425;
             }
-            bool _2374;
-            if (!_2364)
+            bool _2442;
+            if (!_2432)
             {
-                _2374 = other.x >= int(_1023_size.x);
+                _2442 = other.x >= int(_1023_size.x);
             }
             else
             {
-                _2374 = _2364;
+                _2442 = _2432;
             }
-            bool _2384;
-            if (!_2374)
+            bool _2452;
+            if (!_2442)
             {
-                _2384 = other.y >= int(_1023_size.y);
+                _2452 = other.y >= int(_1023_size.y);
             }
             else
             {
-                _2384 = _2374;
+                _2452 = _2442;
             }
-            if (_2384)
+            if (_2452)
             {
                 continue;
             }
-            uint2 param_4 = uint2)hlsl"
-    R"hlsl((other);
-            bool _2397 = surface_at(param_4, param_5, param_6, param_7);
+            uint2 param_4 = uint2(other);
+            bool _2465 = surface_at(param_4, param_5, param_6, param_7);
             float3 other_origin = param_5;
             float3 other_normal = param_6;
             float3 other_near = param_7;
-            if (!_2397)
+            if (!_2465)
             {
                 continue;
             }
@@ -1051,10 +1083,10 @@ float3 smoothed_light(uint2 pixel)
 float next_random(uint seed, inout uint counter)
 {
     uint param = counter;
-    uint _2466 = mix_bits(param);
-    uint param_1 = seed ^ _2466;
-    uint _2469 = mix_bits(param_1);
-    uint bits = _2469;
+    uint _2534 = mix_bits(param);
+    uint param_1 = seed ^ _2534;
+    uint _2537 = mix_bits(param_1);
+    uint bits = _2537;
     counter++;
     uint param_2 = bits;
     return unit_of(param_2);
@@ -1075,17 +1107,17 @@ float smith(float cos_theta, float alpha)
 
 bool finite(float3 v)
 {
-    bool _2523 = !any(isnan(v));
-    bool _2530;
-    if (_2523)
+    bool _2591 = !any(isnan(v));
+    bool _2598;
+    if (_2591)
     {
-        _2530 = !any(isinf(v));
+        _2598 = !any(isinf(v));
     }
     else
     {
-        _2530 = _2523;
+        _2598 = _2591;
     }
-    return _2530;
+    return _2598;
 }
 
 float4 trace_path(float x, float y, uint seed, inout uint counter)
@@ -1096,26 +1128,26 @@ float4 trace_path(float x, float y, uint seed, inout uint counter)
     float3 origin = near_clip.xyz / near_clip.w.xxx;
     float3 direction = (far_clip.xyz / far_clip.w.xxx) - origin;
     float limit = length(direction);
-    bool _2586 = !(limit > 0.0f);
-    bool _2592;
-    if (!_2586)
+    bool _2654 = !(limit > 0.0f);
+    bool _2660;
+    if (!_2654)
     {
-        _2592 = isinf(limit);
+        _2660 = isinf(limit);
     }
     else
     {
-        _2592 = _2586;
+        _2660 = _2654;
     }
-    bool _2598;
-    if (!_2592)
+    bool _2666;
+    if (!_2660)
     {
-        _2598 = isnan(limit);
+        _2666 = isnan(limit);
     }
     else
     {
-        _2598 = _2592;
+        _2666 = _2660;
     }
-    if (_2598)
+    if (_2666)
     {
         float4 half_clip = mul(float4(ndc, 0.5f, 1.0f), _1023_to_world);
         direction = (half_clip.xyz / half_clip.w.xxx) - origin;
@@ -1131,19 +1163,19 @@ float4 trace_path(float x, float y, uint seed, inout uint counter)
     for (;;)
     {
         uint param = counter;
-        uint _2631 = mix_bits(param);
-        uint param_1 = seed ^ _2631;
-        uint _2634 = mix_bits(param_1);
-        uint trace_seed = _2634;
+        uint _2699 = mix_bits(param);
+        uint param_1 = seed ^ _2699;
+        uint _2702 = mix_bits(param_1);
+        uint trace_seed = _2702;
         counter++;
         float3 param_2 = origin;
         float3 param_3 = direction;
         float param_4 = limit;
         uint param_5 = trace_seed;
         uint param_6 = counter;
-        Met _2648 = meet(param_2, param_3, param_4, param_5, param_6);
+        Met _2716 = meet(param_2, param_3, param_4, param_5, param_6);
         counter = param_6;
-        Met met = _2648;
+        Met met = _2716;
         if (!met.hit)
         {
             if (bounce == 0u)
@@ -1184,19 +1216,19 @@ float4 trace_path(float x, float y, uint seed, inout uint counter)
         }
         uint param_9 = seed;
         uint param_10 = counter;
-        float _2789 = next_random(param_9, param_10);
+        float _2857 = next_random(param_9, param_10);
         counter = param_10;
-        float pick = _2789;
+        float pick = _2857;
         uint param_11 = seed;
         uint param_12 = counter;
-        float _2796 = next_random(param_11, param_12);
+        float _2864 = next_random(param_11, param_12);
         counter = param_12;
-        float u1 = _2796;
+        float u1 = _2864;
         uint param_13 = seed;
         uint param_14 = counter;
-        float _2803 = next_random(param_13, param_14);
+        float _2871 = next_random(param_13, param_14);
         counter = param_14;
-        float u2 = _2803;
+        float u2 = _2871;
         if (pick < specular_share)
         {
             float3 param_15 = n;
@@ -1218,17 +1250,17 @@ float4 trace_path(float x, float y, uint seed, inout uint counter)
             bounced = normalize(((t * (r * cos(turn))) + (b * (r * sin(turn)))) + (n * sqrt(max(0.0f, 1.0f - u1))));
         }
         float n_dot_l = dot(n, bounced);
-        bool _2876 = n_dot_l <= 0.0f;
-        bool _2885;
-        if (!_2876)
+        bool _2944 = n_dot_l <= 0.0f;
+        bool _2953;
+        if (!_2944)
         {
-            _2885 = dot(met.face, bounced) <= 0.0f;
+            _2953 = dot(met.face, bounced) <= 0.0f;
         }
         else
         {
-            _2885 = _2876;
+            _2953 = _2944;
         }
-        if (_2885)
+        if (_2953)
         {
             break;
         }
@@ -1250,7 +1282,8 @@ float4 trace_path(float x, float y, uint seed, inout uint counter)
         float param_31 = 1.0f;
         float3 param_32 = met.f0;
         float param_33 = roughness;
-        float param_34 = met.metallic;
+        float param_34 = met.metalli)hlsl"
+    R"hlsl(c;
         float param_35 = 1.0f;
         float3 param_36 = met.base;
         float3 reflected = light_compute(param_27, param_28, param_29, param_30, param_31, param_32, param_33, param_34, param_35, param_36);
@@ -1260,9 +1293,9 @@ float4 trace_path(float x, float y, uint seed, inout uint counter)
             float keep = min(max(throughput.x, max(throughput.y, throughput.z)), 0.949999988079071044921875f);
             uint param_37 = seed;
             uint param_38 = counter;
-            float _2979 = next_random(param_37, param_38);
+            float _3047 = next_random(param_37, param_38);
             counter = param_38;
-            if (!(_2979 < keep))
+            if (!(_3047 < keep))
             {
                 break;
             }
@@ -1275,8 +1308,7 @@ float4 trace_path(float x, float y, uint seed, inout uint counter)
         }
         float3 param_40 = met._point;
         float3 param_41 = met.face;
-        float3 param_42 = bou)hlsl"
-    R"hlsl(nced;
+        float3 param_42 = bounced;
         origin = offset(param_40, param_41, param_42);
         direction = bounced;
         limit = 3.4028234663852885981170418348452e+38f;
@@ -1289,97 +1321,97 @@ float4 trace_path(float x, float y, uint seed, inout uint counter)
 void trace_paths(uint2 pixel)
 {
     uint at = (pixel.y * _1023_size.x) + pixel.x;
-    float4 sum = _3030.Load<float4>(at * 16 + 0);
+    float4 sum = _3098.Load<float4>(at * 16 + 0);
     for (uint s = _1023_paths.x; s < (_1023_paths.x + _1023_paths.y); s++)
     {
         uint param = pixel.x;
-        uint _3054 = mix_bits(param);
-        uint param_1 = _3054 ^ pixel.y;
-        uint _3059 = mix_bits(param_1);
-        uint param_2 = _3059 ^ s;
-        uint _3063 = mix_bits(param_2);
-        uint seed = _3063;
+        uint _3122 = mix_bits(param);
+        uint param_1 = _3122 ^ pixel.y;
+        uint _3127 = mix_bits(param_1);
+        uint param_2 = _3127 ^ s;
+        uint _3131 = mix_bits(param_2);
+        uint seed = _3131;
         uint counter = 0u;
         uint param_3 = seed;
         uint param_4 = counter;
-        float _3070 = next_random(param_3, param_4);
+        float _3138 = next_random(param_3, param_4);
         counter = param_4;
-        float jx = _3070;
+        float jx = _3138;
         uint param_5 = seed;
         uint param_6 = counter;
-        float _3077 = next_random(param_5, param_6);
+        float _3145 = next_random(param_5, param_6);
         counter = param_6;
-        float jy = _3077;
+        float jy = _3145;
         float param_7 = float(pixel.x) + jx;
         float param_8 = float(pixel.y) + jy;
         uint param_9 = seed;
         uint param_10 = counter;
-        float4 _3096 = trace_path(param_7, param_8, param_9, param_10);
+        float4 _3164 = trace_path(param_7, param_8, param_9, param_10);
         counter = param_10;
-        float4 light = _3096;
+        float4 light = _3164;
         for (uint c = 0u; c < 3u; c++)
         {
-            bool _3110 = !isnan(light[c]);
-            bool _3118;
-            if (_3110)
+            bool _3178 = !isnan(light[c]);
+            bool _3186;
+            if (_3178)
             {
-                _3118 = !isinf(light[c]);
+                _3186 = !isinf(light[c]);
             }
             else
             {
-                _3118 = _3110;
+                _3186 = _3178;
             }
-            if (_3118)
+            if (_3186)
             {
                 sum[c] += light[c];
             }
         }
         sum.w += light.w;
     }
-    _3030.Store<float4>(at * 16 + 0, sum);
+    _3098.Store<float4>(at * 16 + 0, sum);
 }
 
 void comp_main()
 {
     uint2 pixel = gl_GlobalInvocationID.xy;
-    bool _3151 = pixel.x >= _1023_size.x;
-    bool _3160;
-    if (!_3151)
+    bool _3219 = pixel.x >= _1023_size.x;
+    bool _3228;
+    if (!_3219)
     {
-        _3160 = pixel.y >= _1023_size.y;
+        _3228 = pixel.y >= _1023_size.y;
     }
     else
     {
-        _3160 = _3151;
+        _3228 = _3219;
     }
-    if (_3160)
+    if (_3228)
     {
         return;
     }
-    if (_3165)
+    if (_3233)
     {
         uint2 param = pixel;
-        float4 _3174 = reflections(param);
-        reflection_image[int2(pixel)] = _3174;
+        float4 _3242 = reflections(param);
+        reflection_image[int2(pixel)] = _3242;
     }
     else
     {
-        if (_3176)
+        if (_3244)
         {
             uint2 param_1 = pixel;
-            float3 _3184 = traced_light(param_1);
-            gi_traced[int2(pixel)] = float4(_3184, 1.0f);
+            float3 _3252 = traced_light(param_1);
+            gi_traced[int2(pixel)] = float4(_3252, 1.0f);
         }
         else
         {
-            if (_3190)
+            if (_3258)
             {
                 uint2 param_2 = pixel;
                 gi_image[int2(pixel)] = float4(smoothed_light(param_2), 1.0f);
             }
             else
             {
-                if (_3205)
+                if (_3273)
                 {
                     uint2 param_3 = pixel;
                     trace_paths(param_3);
@@ -1387,7 +1419,7 @@ void comp_main()
                 else
                 {
                     uint at = (pixel.y * _1023_size.x) + pixel.x;
-                    float4 sum = _3030.Load<float4>(at * 16 + 0);
+                    float4 sum = _3098.Load<float4>(at * 16 + 0);
                     float3 seen = background.Load(int3(int2(pixel), 0)).xyz;
                     float share = 1.0f / float(_1023_paths.x + _1023_paths.y);
                     reflection_image[int2(pixel)] = float4((sum.xyz + (seen * sum.w)) * share, 1.0f);
@@ -1410,6 +1442,6 @@ inline constexpr int kRayLightHlslSlots[][2] = {{1, -1}, {2, 0}, {3, 1}, {72, -1
 
 inline constexpr std::uint32_t kRayLightHlslSamplers = 68;
 
-inline constexpr std::uint64_t kRayLightHlslFrom = 0x20a80018eee3e8ecULL;
+inline constexpr std::uint64_t kRayLightHlslFrom = 0xd917f350d9ee0572ULL;
 
 }

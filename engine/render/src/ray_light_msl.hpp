@@ -194,10 +194,10 @@ struct Sums
 
 constant uint kPass_tmp [[function_constant(0)]];
 constant uint kPass = is_function_constant_defined(kPass_tmp) ? kPass_tmp : 0u;
-constant bool _3163 = (kPass == 0u);
-constant bool _3174 = (kPass == 1u);
-constant bool _3188 = (kPass == 2u);
-constant bool _3203 = (kPass == 3u);
+constant bool _3231 = (kPass == 0u);
+constant bool _3242 = (kPass == 1u);
+constant bool _3256 = (kPass == 2u);
+constant bool _3271 = (kPass == 3u);
 constant uint3 gl_WorkGroupSize [[maybe_unused]] = uint3(8u, 8u, 1u);
 
 struct spvDescriptorSetBuffer0
@@ -217,7 +217,7 @@ struct spvDescriptorSetBuffer0
     array<sampler, 64> texturesSmplr [[id(75)]];
     texture2d<float, access::read_write> gi_traced [[id(139)]];
     texture2d<float, access::write> gi_image [[id(140)]];
-    device Sums* m_3028 [[id(141)]];
+    device Sums* m_3096 [[id(141)]];
     texture2d<float> background [[id(142)]];
     sampler backgroundSmplr [[id(143)]];
 };
@@ -793,22 +793,38 @@ Met meet(thread const float3& origin, thread const float3& direction, thread con
     Pixel pixel = pixel_at(param_2, param_3, param_4, param_5);
     uint flags = draw.options.x;
     bool front = dot(direction, pixel.face) > 0.0;
-    Draw param_6 = draw;
-    Pixel param_7 = pixel;
-    float4 color = albedo_at(param_6, param_7, textures, texturesSmplr);
-    float3 param_8 = color.xyz;
-    met.base = srgb_to_linear(param_8);
+    if ((flags & 2048u) != 0u)
+    {
+        float3 param_6 = draw.albedo.xyz;
+        uint param_7 = draw.textures.x;
+        float2 param_8 = pixel.uv;
+        float3 albedo_rgb = srgb_to_linear(param_6) * texel(param_7, param_8, textures, texturesSmplr).xyz;
+        if ((flags & 2u) != 0u)
+        {
+            float3 param_9 = pixel.color.xyz;
+            albedo_rgb *= srgb_to_linear(param_9);
+        }
+        met.base = albedo_rgb;
+    }
+    else
+    {
+        Draw param_10 = draw;
+        Pixel param_11 = pixel;
+        float4 color = albedo_at(param_10, param_11, textures, texturesSmplr);
+        float3 param_12 = color.xyz;
+        met.base = srgb_to_linear(param_12);
+    }
     if ((flags & 1u) != 0u)
     {
         met.unshaded = short(true);
         return met;
     }
-    uint param_9 = draw.textures.y;
-    float2 param_10 = pixel.uv;
-    met.metallic = draw.surface.x * dot(texel(param_9, param_10, textures, texturesSmplr), draw.metallic_channel);
-    uint param_11 = draw.textures.z;
-    float2 param_12 = pixel.uv;
-    met.roughness = draw.surface.y * dot(texel(param_11, param_12, textures, texturesSmplr), draw.roughness_channel);
+    uint param_13 = draw.textures.y;
+    float2 param_14 = pixel.uv;
+    met.metallic = draw.surface.x * dot(texel(param_13, param_14, textures, texturesSmplr), draw.metallic_channel);
+    uint param_15 = draw.textures.z;
+    float2 param_16 = pixel.uv;
+    met.roughness = draw.surface.y * dot(texel(param_15, param_16, textures, texturesSmplr), draw.roughness_channel);
     float3 normal = pixel.normal;
     if (((flags & 32u) != 0u) && (!front))
     {
@@ -816,13 +832,13 @@ Met meet(thread const float3& origin, thread const float3& direction, thread con
     }
     if ((flags & 16u) != 0u)
     {
-        uint param_13 = draw.more.x;
-        float2 param_14 = pixel.uv;
-        float3 mapped = texel(param_13, param_14, textures, texturesSmplr).xyz;
-        float3 _1592 = mapped;
-        float2 _1596 = (_1592.xy * 2.0) - float2(1.0);
-        mapped.x = _1596.x;
-        mapped.y = _1596.y;
+        uint param_17 = draw.more.x;
+        float2 param_18 = pixel.uv;
+        float3 mapped = texel(param_17, param_18, textures, texturesSmplr).xyz;
+        float3 _1628 = mapped;
+        float2 _1632 = (_1628.xy * 2.0) - float2(1.0);
+        mapped.x = _1632.x;
+        mapped.y = _1632.y;
         mapped.z = sqrt(fast::max(0.0, 1.0 - dot(mapped.xy, mapped.xy)));
         float3 bent = ((pixel.tangent * mapped.x) + (pixel.binormal * mapped.y)) + (normal * mapped.z);
         normal = fast::normalize(mix(normal, bent, float3(draw.surface.w)));
@@ -831,15 +847,31 @@ Met meet(thread const float3& origin, thread const float3& direction, thread con
     {
         normal = fast::normalize(normal);
     }
-    float3 emitted = draw.emission.xyz;
-    if ((flags & 8u) != 0u)
+    float3 emitted;
+    if ((flags & 4096u) != 0u)
     {
-        uint param_15 = draw.textures.w;
-        float2 param_16 = pixel.uv;
-        emitted += texel(param_15, param_16, textures, texturesSmplr).xyz;
+        float3 param_19 = draw.emission.xyz;
+        emitted = srgb_to_linear(param_19);
+        if ((flags & 8u) != 0u)
+        {
+            uint param_20 = draw.textures.w;
+            float2 param_21 = pixel.uv;
+            emitted += texel(param_20, param_21, textures, texturesSmplr).xyz;
+        }
+        met.emitted = emitted * draw.emission.w;
     }
-    float3 param_17 = emitted;
-    met.emitted = srgb_to_linear(param_17) * draw.emission.w;
+    else
+    {
+        emitted = draw.emission.xyz;
+        if ((flags & 8u) != 0u)
+        {
+            uint param_22 = draw.textures.w;
+            float2 param_23 = pixel.uv;
+            emitted += texel(param_22, param_23, textures, texturesSmplr).xyz;
+        }
+        float3 param_24 = emitted;
+        met.emitted = srgb_to_linear(param_24) * draw.emission.w;
+    }
     met.v = -direction;
     met.face = fast::normalize(pixel.face);
     if (dot(met.face, met.v) < 0.0)
@@ -855,19 +887,19 @@ Met meet(thread const float3& origin, thread const float3& direction, thread con
     float specular = draw.surface.z;
     float dielectric = (0.1599999964237213134765625 * specular) * specular;
     met.f0 = float3(dielectric) + ((met.base - float3(dielectric)) * met.metallic);
-    uint param_18 = draw.options.z;
-    float3 param_19 = met.point;
-    float3 param_20 = met.face;
-    float3 param_21 = normal;
-    float3 param_22 = met.v;
-    float3 param_23 = met.f0;
-    float param_24 = met.roughness;
-    float param_25 = met.metallic;
-    float3 param_26 = met.base;
-    uint param_27 = counter;
-    float3 _1745 = direct_light(param_18, param_19, param_20, param_21, param_22, param_23, param_24, param_25, param_26, param_27, _844, query, scene, _1021, _1254);
-    counter = param_27;
-    met.direct = _1745;
+    uint param_25 = draw.options.z;
+    float3 param_26 = met.point;
+    float3 param_27 = met.face;
+    float3 param_28 = normal;
+    float3 param_29 = met.v;
+    float3 param_30 = met.f0;
+    float param_31 = met.roughness;
+    float param_32 = met.metallic;
+    float3 param_33 = met.base;
+    uint param_34 = counter;
+    float3 _1813 = direct_light(param_25, param_26, param_27, param_28, param_29, param_30, param_31, param_32, param_33, param_34, _844, query, scene, _1021, _1254);
+    counter = param_34;
+    met.direct = _1813;
     return met;
 }
 
@@ -893,9 +925,9 @@ float4 reflection(thread const float3& origin, thread const float3& direction, t
     float param_2 = 3.4028234663852885981170418348452e+38;
     uint param_3 = seed;
     uint param_4 = counter;
-    Met _1762 = meet(param, param_1, param_2, param_3, param_4, textures, texturesSmplr, _844, query, scene, _1021, _1254, query_1);
+    Met _1830 = meet(param, param_1, param_2, param_3, param_4, textures, texturesSmplr, _844, query, scene, _1021, _1254, query_1);
     counter = param_4;
-    Met met = _1762;
+    Met met = _1830;
     if (!bool(met.hit))
     {
         return float4(0.0);
@@ -907,47 +939,47 @@ float4 reflection(thread const float3& origin, thread const float3& direction, t
     float3 mirror = fast::normalize((met.normal * (2.0 * dot(met.v, met.normal))) - met.v);
     float3 param_5 = met.normal;
     float3 param_6 = mirror;
-    float3 light = ((met.emitted + met.direct) + ((environment(param_5, _1021, environment_map, environment_mapSmplr) * met.base) * (1.0 - met.metallic))) + (environment(param_6, _1021, environment_map, environment_mapSmplr) * met.f0);
+    float3 light = ((met.emitted + met.direct) + ((environment(param_5, _1021, environment_map, e)msl"
+    R"msl(nvironment_mapSmplr) * met.base) * (1.0 - met.metallic))) + (environment(param_6, _1021, environment_map, environment_mapSmplr) * met.f0);
     return float4(light, 1.0);
 }
 
 static inline __attribute__((always_inline))
 float4 reflections(thread const uint2& pixel, constant array<texture2d<float>, 64>& textures, constant array<sampler, 64>& texturesSmplr, device Draws& _844, thread raytracing::intersection_query<raytracing::instancing, raytracing::triangle_data>& query, const raytracing::acceleration_structure<raytracing::instancing> scene, constant Frame& _1021, texturecube<float> environment_map, sampler environment_mapSmplr, device Lights& _1254, thread raytracing::intersection_query<raytracing::instancing, raytracing::triangle_data>& query_1, depth2d<float> depth_texture, sampler depth_textureSmplr, texture2d<float> normal_texture, sampler normal_textureSmplr)
 {
-    float roughness = normal_texture.read(uint2(int2(pixel)), 0).w * 2.0078740119934082)msl"
-    R"msl(03125;
-    bool _1999 = !(roughness < 0.699999988079071044921875);
+    float roughness = normal_texture.read(uint2(int2(pixel)), 0).w * 2.007874011993408203125;
+    bool _2067 = !(roughness < 0.699999988079071044921875);
     float3 origin;
     float3 normal;
     float3 near;
-    bool _2016;
-    if (!_1999)
+    bool _2084;
+    if (!_2067)
     {
         uint2 param = pixel;
         float3 param_1;
         float3 param_2;
         float3 param_3;
-        bool _2011 = surface_at(param, param_1, param_2, param_3, _1021, depth_texture, depth_textureSmplr, normal_texture, normal_textureSmplr);
+        bool _2079 = surface_at(param, param_1, param_2, param_3, _1021, depth_texture, depth_textureSmplr, normal_texture, normal_textureSmplr);
         origin = param_1;
         normal = param_2;
         near = param_3;
-        _2016 = !_2011;
+        _2084 = !_2079;
     }
     else
     {
-        _2016 = _1999;
+        _2084 = _2067;
     }
-    if (_2016)
+    if (_2084)
     {
         return float4(0.0);
     }
     float3 view = fast::normalize(near - origin);
     uint at = (pixel.y * _1021.size.x) + pixel.x;
     uint param_4 = 176u;
-    uint _2038 = mix_bits(param_4);
-    uint param_5 = at ^ _2038;
-    uint _2041 = mix_bits(param_5);
-    uint seed = _2041;
+    uint _2106 = mix_bits(param_4);
+    uint param_5 = at ^ _2106;
+    uint _2109 = mix_bits(param_5);
+    uint seed = _2109;
     float rough = fast::max(roughness, 0.02999999932944774627685546875);
     float3 sum = float3(0.0);
     uint met = 0u;
@@ -956,8 +988,8 @@ float4 reflections(thread const uint2& pixel, constant array<texture2d<float>, 6
         uint param_6 = seed;
         float u = fract(unit_of(param_6) + (float(s) * 0.75487768650054931640625));
         uint param_7 = seed;
-        uint _2071 = mix_bits(param_7);
-        uint param_8 = _2071;
+        uint _2139 = mix_bits(param_7);
+        uint param_8 = _2139;
         float v = fract(unit_of(param_8) + (float(s) * 0.56984031200408935546875));
         float3 param_9 = normal;
         float3 param_10 = view;
@@ -971,14 +1003,14 @@ float4 reflections(thread const uint2& pixel, constant array<texture2d<float>, 6
             continue;
         }
         uint param_14 = 11534336u ^ s;
-        uint _2117 = mix_bits(param_14);
-        uint param_15 = at ^ _2117;
-        uint _2120 = mix_bits(param_15);
+        uint _2185 = mix_bits(param_14);
+        uint param_15 = at ^ _2185;
+        uint _2188 = mix_bits(param_15);
         float3 param_16 = origin;
         float3 param_17 = way;
-        uint param_18 = _2120;
-        float4 _2126 = reflection(param_16, param_17, param_18, textures, texturesSmplr, _844, query, scene, _1021, environment_map, environment_mapSmplr, _1254, query_1);
-        float4 light = _2126;
+        uint param_18 = _2188;
+        float4 _2194 = reflection(param_16, param_17, param_18, textures, texturesSmplr, _844, query, scene, _1021, environment_map, environment_mapSmplr, _1254, query_1);
+        float4 light = _2194;
         if (light.w > 0.0)
         {
             sum += light.xyz;
@@ -996,20 +1028,20 @@ float3 traced_light(thread const uint2& pixel, constant array<texture2d<float>, 
     float3 param_1;
     float3 param_2;
     float3 param_3;
-    bool _2166 = surface_at(param, param_1, param_2, param_3, _1021, depth_texture, depth_textureSmplr, normal_texture, normal_textureSmplr);
+    bool _2234 = surface_at(param, param_1, param_2, param_3, _1021, depth_texture, depth_textureSmplr, normal_texture, normal_textureSmplr);
     float3 origin = param_1;
     float3 normal = param_2;
     float3 near = param_3;
-    if (!_2166)
+    if (!_2234)
     {
         return float3(0.0);
     }
     uint at = (pixel.y * _1021.size.x) + pixel.x;
     uint param_4 = 192u;
-    uint _2187 = mix_bits(param_4);
-    uint param_5 = at ^ _2187;
-    uint _2190 = mix_bits(param_5);
-    uint seed = _2190;
+    uint _2255 = mix_bits(param_4);
+    uint param_5 = at ^ _2255;
+    uint _2258 = mix_bits(param_5);
+    uint seed = _2258;
     float3 param_6 = normal;
     float3 param_7;
     float3 param_8;
@@ -1017,37 +1049,37 @@ float3 traced_light(thread const uint2& pixel, constant array<texture2d<float>, 
     float3 t = param_7;
     float3 b = param_8;
     float3 sum = float3(0.0);
-    float3 _2278;
+    float3 _2346;
     for (uint s = 0u; s < _1021.gi.x; s++)
     {
         uint param_9 = seed;
         float u = fract(unit_of(param_9) + (float(s) * 0.75487768650054931640625));
         uint param_10 = seed;
-        uint _2223 = mix_bits(param_10);
-        uint param_11 = _2223;
+        uint _2291 = mix_bits(param_10);
+        uint param_11 = _2291;
         float v = fract(unit_of(param_11) + (float(s) * 0.56984031200408935546875));
         float reach = sqrt(u);
         float turn = 6.283185482025146484375 * v;
         float3 way = fast::normalize(((t * (reach * cos(turn))) + (b * (reach * sin(turn)))) + (normal * sqrt(fast::max(0.0, 1.0 - u))));
         uint param_12 = 12582912u ^ s;
-        uint _2265 = mix_bits(param_12);
-        uint param_13 = at ^ _2265;
-        uint _2268 = mix_bits(param_13);
+        uint _2333 = mix_bits(param_12);
+        uint param_13 = at ^ _2333;
+        uint _2336 = mix_bits(param_13);
         float3 param_14 = origin;
         float3 param_15 = way;
-        uint param_16 = _2268;
-        float4 _2274 = reflection(param_14, param_15, param_16, textures, texturesSmplr, _844, query, scene, _1021, environment_map, environment_mapSmplr, _1254, query_1);
-        float4 light = _2274;
+        uint param_16 = _2336;
+        float4 _2342 = reflection(param_14, param_15, param_16, textures, texturesSmplr, _844, query, scene, _1021, environment_map, environment_mapSmplr, _1254, query_1);
+        float4 light = _2342;
         if (light.w > 0.0)
         {
-            _2278 = light.xyz;
+            _2346 = light.xyz;
         }
         else
         {
             float3 param_17 = way;
-            _2278 = environment(param_17, _1021, environment_map, environment_mapSmplr);
+            _2346 = environment(param_17, _1021, environment_map, environment_mapSmplr);
         }
-        sum += _2278;
+        sum += _2346;
     }
     return sum / float3(float(_1021.gi.x));
 }
@@ -1059,11 +1091,11 @@ float3 smoothed_light(thread const uint2& pixel, constant Frame& _1021, depth2d<
     float3 param_1;
     float3 param_2;
     float3 param_3;
-    bool _2308 = surface_at(param, param_1, param_2, param_3, _1021, depth_texture, depth_textureSmplr, normal_texture, normal_textureSmplr);
+    bool _2376 = surface_at(param, param_1, param_2, param_3, _1021, depth_texture, depth_textureSmplr, normal_texture, normal_textureSmplr);
     float3 origin = param_1;
     float3 normal = param_2;
     float3 near = param_3;
-    if (!_2308)
+    if (!_2376)
     {
         return float3(0.0);
     }
@@ -1078,44 +1110,45 @@ float3 smoothed_light(thread const uint2& pixel, constant Frame& _1021, depth2d<
         for (int dx = -2; dx <= 2; dx++)
         {
             int2 other = int2(pixel) + int2(dx, dy);
-            bool _2355 = other.x < 0;
-            bool _2362;
-            if (!_2355)
+            bool _2423 = other.x < 0;
+            bool _2430;
+            if (!_2423)
             {
-                _2362 = other.y < 0;
+                _2430 = other.y < 0;
             }
             else
             {
-                _2362 = _2355;
+                _2430 = _2423;
             }
-            bool _2372;
-            if (!_2362)
+            bool _2440;
+            if (!_2430)
             {
-                _2372 = other.x >= int(_1021.size.x);
+                _2440 = other.x >= int(_1021.size.x);
             }
             else
             {
-                _2372 = _2362;
+                _2440 = _2430;
             }
-            bool _2382;
-            if (!_2372)
+            bool _2450;
+            if (!_2440)
             {
-                _2382 = other.y >= int(_1021.size.y);
+                _2450 = other.y >= int(_1021.size.y);
             }
             else
             {
-                _2382 = _2372;
+                _2450 = _2440;
             }
-            if (_2382)
+            if (_2450)
             {
                 continue;
             }
             uint2 param_4 = uint2(other);
-            bool _2395 = surface_at(param_4, param_5, param_6, param_7, _1021, depth_texture, depth_textureSmplr, normal_texture, normal_textureSmplr);
+            bool _2463 = surface_at(param_4, param)msl"
+    R"msl(_5, param_6, param_7, _1021, depth_texture, depth_textureSmplr, normal_texture, normal_textureSmplr);
             float3 other_origin = param_5;
             float3 other_normal = param_6;
             float3 other_near = param_7;
-            if (!_2395)
+            if (!_2463)
             {
                 continue;
             }
@@ -1138,11 +1171,10 @@ static inline __attribute__((always_inline))
 float next_random(thread const uint& seed, thread uint& counter)
 {
     uint param = counter;
-    uint _2464 = mix_bits(p)msl"
-    R"msl(aram);
-    uint param_1 = seed ^ _2464;
-    uint _2467 = mix_bits(param_1);
-    uint bits = _2467;
+    uint _2532 = mix_bits(param);
+    uint param_1 = seed ^ _2532;
+    uint _2535 = mix_bits(param_1);
+    uint bits = _2535;
     counter++;
     uint param_2 = bits;
     return unit_of(param_2);
@@ -1166,17 +1198,17 @@ float smith(thread const float& cos_theta, thread const float& alpha)
 static inline __attribute__((always_inline))
 bool finite(thread const float3& v)
 {
-    bool _2521 = !any(isnan(v));
-    bool _2528;
-    if (_2521)
+    bool _2589 = !any(isnan(v));
+    bool _2596;
+    if (_2589)
     {
-        _2528 = !any(isinf(v));
+        _2596 = !any(isinf(v));
     }
     else
     {
-        _2528 = _2521;
+        _2596 = _2589;
     }
-    return _2528;
+    return _2596;
 }
 
 static inline __attribute__((always_inline))
@@ -1188,26 +1220,26 @@ float4 trace_path(thread const float& x, thread const float& y, thread const uin
     float3 origin = near_clip.xyz / float3(near_clip.w);
     float3 direction = (far_clip.xyz / float3(far_clip.w)) - origin;
     float limit = length(direction);
-    bool _2584 = !(limit > 0.0);
-    bool _2590;
-    if (!_2584)
+    bool _2652 = !(limit > 0.0);
+    bool _2658;
+    if (!_2652)
     {
-        _2590 = isinf(limit);
+        _2658 = isinf(limit);
     }
     else
     {
-        _2590 = _2584;
+        _2658 = _2652;
     }
-    bool _2596;
-    if (!_2590)
+    bool _2664;
+    if (!_2658)
     {
-        _2596 = isnan(limit);
+        _2664 = isnan(limit);
     }
     else
     {
-        _2596 = _2590;
+        _2664 = _2658;
     }
-    if (_2596)
+    if (_2664)
     {
         float4 half_clip = _1021.to_world * float4(ndc, 0.5, 1.0);
         direction = (half_clip.xyz / float3(half_clip.w)) - origin;
@@ -1223,19 +1255,19 @@ float4 trace_path(thread const float& x, thread const float& y, thread const uin
     for (;;)
     {
         uint param = counter;
-        uint _2629 = mix_bits(param);
-        uint param_1 = seed ^ _2629;
-        uint _2632 = mix_bits(param_1);
-        uint trace_seed = _2632;
+        uint _2697 = mix_bits(param);
+        uint param_1 = seed ^ _2697;
+        uint _2700 = mix_bits(param_1);
+        uint trace_seed = _2700;
         counter++;
         float3 param_2 = origin;
         float3 param_3 = direction;
         float param_4 = limit;
         uint param_5 = trace_seed;
         uint param_6 = counter;
-        Met _2646 = meet(param_2, param_3, param_4, param_5, param_6, textures, texturesSmplr, _844, query, scene, _1021, _1254, query_1);
+        Met _2714 = meet(param_2, param_3, param_4, param_5, param_6, textures, texturesSmplr, _844, query, scene, _1021, _1254, query_1);
         counter = param_6;
-        Met met = _2646;
+        Met met = _2714;
         if (!bool(met.hit))
         {
             if (bounce == 0u)
@@ -1276,19 +1308,19 @@ float4 trace_path(thread const float& x, thread const float& y, thread const uin
         }
         uint param_9 = seed;
         uint param_10 = counter;
-        float _2787 = next_random(param_9, param_10);
+        float _2855 = next_random(param_9, param_10);
         counter = param_10;
-        float pick = _2787;
+        float pick = _2855;
         uint param_11 = seed;
         uint param_12 = counter;
-        float _2794 = next_random(param_11, param_12);
+        float _2862 = next_random(param_11, param_12);
         counter = param_12;
-        float u1 = _2794;
+        float u1 = _2862;
         uint param_13 = seed;
         uint param_14 = counter;
-        float _2801 = next_random(param_13, param_14);
+        float _2869 = next_random(param_13, param_14);
         counter = param_14;
-        float u2 = _2801;
+        float u2 = _2869;
         if (pick < specular_share)
         {
             float3 param_15 = n;
@@ -1310,17 +1342,17 @@ float4 trace_path(thread const float& x, thread const float& y, thread const uin
             bounced = fast::normalize(((t * (r * cos(turn))) + (b * (r * sin(turn)))) + (n * sqrt(fast::max(0.0, 1.0 - u1))));
         }
         float n_dot_l = dot(n, bounced);
-        bool _2874 = n_dot_l <= 0.0;
-        bool _2883;
-        if (!_2874)
+        bool _2942 = n_dot_l <= 0.0;
+        bool _2951;
+        if (!_2942)
         {
-            _2883 = dot(met.face, bounced) <= 0.0;
+            _2951 = dot(met.face, bounced) <= 0.0;
         }
         else
         {
-            _2883 = _2874;
+            _2951 = _2942;
         }
-        if (_2883)
+        if (_2951)
         {
             break;
         }
@@ -1338,7 +1370,8 @@ float4 trace_path(thread const float& x, thread const float& y, thread const uin
         float3 param_27 = n;
         float3 param_28 = bounced;
         float3 param_29 = met.v;
-        float3 param_30 = float3(1.0);
+        float3 param_)msl"
+    R"msl(30 = float3(1.0);
         float param_31 = 1.0;
         float3 param_32 = met.f0;
         float param_33 = roughness;
@@ -1352,9 +1385,9 @@ float4 trace_path(thread const float& x, thread const float& y, thread const uin
             float keep = fast::min(fast::max(throughput.x, fast::max(throughput.y, throughput.z)), 0.949999988079071044921875);
             uint param_37 = seed;
             uint param_38 = counter;
-            float _2977 = next_random(param_37, param_38);
+            float _3045 = next_random(param_37, param_38);
             counter = param_38;
-            if (!(_2977 < keep))
+            if (!(_3045 < keep))
             {
                 break;
             }
@@ -1363,8 +1396,7 @@ float4 trace_path(thread const float& x, thread const float& y, thread const uin
         float3 param_39 = throughput;
         if (!finite(param_39))
         {
-    )msl"
-    R"msl(        break;
+            break;
         }
         float3 param_40 = met.point;
         float3 param_41 = met.face;
@@ -1379,110 +1411,110 @@ float4 trace_path(thread const float& x, thread const float& y, thread const uin
 }
 
 static inline __attribute__((always_inline))
-void trace_paths(thread const uint2& pixel, constant array<texture2d<float>, 64>& textures, constant array<sampler, 64>& texturesSmplr, device Draws& _844, thread raytracing::intersection_query<raytracing::instancing, raytracing::triangle_data>& query, const raytracing::acceleration_structure<raytracing::instancing> scene, constant Frame& _1021, texturecube<float> environment_map, sampler environment_mapSmplr, device Lights& _1254, thread raytracing::intersection_query<raytracing::instancing, raytracing::triangle_data>& query_1, device Sums& _3028)
+void trace_paths(thread const uint2& pixel, constant array<texture2d<float>, 64>& textures, constant array<sampler, 64>& texturesSmplr, device Draws& _844, thread raytracing::intersection_query<raytracing::instancing, raytracing::triangle_data>& query, const raytracing::acceleration_structure<raytracing::instancing> scene, constant Frame& _1021, texturecube<float> environment_map, sampler environment_mapSmplr, device Lights& _1254, thread raytracing::intersection_query<raytracing::instancing, raytracing::triangle_data>& query_1, device Sums& _3096)
 {
     uint at = (pixel.y * _1021.size.x) + pixel.x;
-    float4 sum = _3028.sums[at];
+    float4 sum = _3096.sums[at];
     for (uint s = _1021.paths.x; s < (_1021.paths.x + _1021.paths.y); s++)
     {
         uint param = pixel.x;
-        uint _3052 = mix_bits(param);
-        uint param_1 = _3052 ^ pixel.y;
-        uint _3057 = mix_bits(param_1);
-        uint param_2 = _3057 ^ s;
-        uint _3061 = mix_bits(param_2);
-        uint seed = _3061;
+        uint _3120 = mix_bits(param);
+        uint param_1 = _3120 ^ pixel.y;
+        uint _3125 = mix_bits(param_1);
+        uint param_2 = _3125 ^ s;
+        uint _3129 = mix_bits(param_2);
+        uint seed = _3129;
         uint counter = 0u;
         uint param_3 = seed;
         uint param_4 = counter;
-        float _3068 = next_random(param_3, param_4);
+        float _3136 = next_random(param_3, param_4);
         counter = param_4;
-        float jx = _3068;
+        float jx = _3136;
         uint param_5 = seed;
         uint param_6 = counter;
-        float _3075 = next_random(param_5, param_6);
+        float _3143 = next_random(param_5, param_6);
         counter = param_6;
-        float jy = _3075;
+        float jy = _3143;
         float param_7 = float(pixel.x) + jx;
         float param_8 = float(pixel.y) + jy;
         uint param_9 = seed;
         uint param_10 = counter;
-        float4 _3094 = trace_path(param_7, param_8, param_9, param_10, textures, texturesSmplr, _844, query, scene, _1021, environment_map, environment_mapSmplr, _1254, query_1);
+        float4 _3162 = trace_path(param_7, param_8, param_9, param_10, textures, texturesSmplr, _844, query, scene, _1021, environment_map, environment_mapSmplr, _1254, query_1);
         counter = param_10;
-        float4 light = _3094;
+        float4 light = _3162;
         for (uint c = 0u; c < 3u; c++)
         {
-            bool _3108 = !isnan(light[c]);
-            bool _3116;
-            if (_3108)
+            bool _3176 = !isnan(light[c]);
+            bool _3184;
+            if (_3176)
             {
-                _3116 = !isinf(light[c]);
+                _3184 = !isinf(light[c]);
             }
             else
             {
-                _3116 = _3108;
+                _3184 = _3176;
             }
-            if (_3116)
+            if (_3184)
             {
                 sum[c] += light[c];
             }
         }
         sum.w += light.w;
     }
-    _3028.sums[at] = sum;
+    _3096.sums[at] = sum;
 }
 
 kernel void main0(constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0)]], uint3 gl_GlobalInvocationID [[thread_position_in_grid]])
 {
     uint2 pixel = gl_GlobalInvocationID.xy;
-    bool _3149 = pixel.x >= (*spvDescriptorSet0.m_1021).size.x;
+    bool _3217 = pixel.x >= (*spvDescriptorSet0.m_1021).size.x;
     raytracing::intersection_query<raytracing::instancing, raytracing::triangle_data> query;
     raytracing::intersection_query<raytracing::instancing, raytracing::triangle_data> query_1;
-    bool _3158;
-    if (!_3149)
+    bool _3226;
+    if (!_3217)
     {
-        _3158 = pixel.y >= (*spvDescriptorSet0.m_1021).size.y;
+        _3226 = pixel.y >= (*spvDescriptorSet0.m_1021).size.y;
     }
     else
     {
-        _3158 = _3149;
+        _3226 = _3217;
     }
-    if (_3158)
+    if (_3226)
     {
         return;
     }
-    if (_3163)
+    if (_3231)
     {
         uint2 param = pixel;
-        float4 _3172 = reflections(param, spvDescriptorSet0.textures, spvDescriptorSet0.texturesSmplr, (*spvDescriptorSet0.m_844), query, spvDescriptorSet0.scene, (*spvDescriptorSet0.m_1021), spvDescriptorSet0.environment_map, spvDescriptorSet0.environment_mapSmplr, (*spvDescriptorSet0.m_1254), query_1, spvDescriptorSet0.depth_texture, spvDescriptorSet0.depth_textureSmplr, spvDescriptorSet0.normal_texture, spvDescriptorSet0.normal_textureSmplr);
-        spvDescriptorSet0.reflection_image.write(_3172, uint2(int2(pixel)));
+        float4 _3240 = reflections(param, spvDescriptorSet0.textures, spvDescriptorSet0.texturesSmplr, (*spvDescriptorSet0.m_844), query, spvDescriptorSet0.scene, (*spvDescriptorSet0.m_1021), spvDescriptorSet0.environment_map, spvDescriptorSet0.environment_mapSmplr, (*spvDescriptorSet0.m_1254), query_1, spvDescriptorSet0.depth_texture, spvDescriptorSet0.depth_textureSmplr, spvDescriptorSet0.normal_texture, spvDescriptorSet0.normal_textureSmplr);
+        spvDescriptorSet0.reflection_image.write(_3240, uint2(int2(pixel)));
     }
     else
     {
-        if (_3174)
+        if (_3242)
         {
             uint2 param_1 = pixel;
-            float3 _3182 = traced_light(param_1, spvDescriptorSet0.textures, spvDescriptorSet0.texturesSmplr, (*spvDescriptorSet0.m_844), query, spvDescriptorSet0.scene, (*spvDescriptorSet0.m_1021), spvDescriptorSet0.environment_map, spvDescriptorSet0.environment_mapSmplr, (*spvDescriptorSet0.m_1254), query_1, spvDescriptorSet0.depth_texture, spvDescriptorSet0.depth_textureSmplr, spvDescriptorSet0.normal_texture, spvDescriptorSet0.normal_textureSmplr);
-            spvDescriptorSet0.gi_traced.write(float4(_3182, 1.0), uint2(int2(pixel)));
+            float3 _3250 = traced_light(param_1, spvDescriptorSet0.textures, spvDescriptorSet0.texturesSmplr, (*spvDescriptorSet0.m_844), query, spvDescriptorSet0.scene, (*spvDescriptorSet0.m_1021), spvDescriptorSet0.environment_map, spvDescriptorSet0.environment_mapSmplr, (*spvDescriptorSet0.m_1254), query_1, spvDescriptorSet0.depth_texture, spvDescriptorSet0.depth_textureSmplr, spvDescriptorSet0.normal_texture, spvDescriptorSet0.normal_textureSmplr);
+            spvDescriptorSet0.gi_traced.write(float4(_3250, 1.0), uint2(int2(pixel)));
         }
         else
         {
-            if (_3188)
+            if (_3256)
             {
                 uint2 param_2 = pixel;
                 spvDescriptorSet0.gi_image.write(float4(smoothed_light(param_2, (*spvDescriptorSet0.m_1021), spvDescriptorSet0.depth_texture, spvDescriptorSet0.depth_textureSmplr, spvDescriptorSet0.normal_texture, spvDescriptorSet0.normal_textureSmplr, spvDescriptorSet0.gi_traced), 1.0), uint2(int2(pixel)));
             }
             else
             {
-                if (_3203)
+                if (_3271)
                 {
                     uint2 param_3 = pixel;
-                    trace_paths(param_3, spvDescriptorSet0.textures, spvDescriptorSet0.texturesSmplr, (*spvDescriptorSet0.m_844), query, spvDescriptorSet0.scene, (*spvDescriptorSet0.m_1021), spvDescriptorSet0.environment_map, spvDescriptorSet0.environment_mapSmplr, (*spvDescriptorSet0.m_1254), query_1, (*spvDescriptorSet0.m_3028));
+                    trace_paths(param_3, spvDescriptorSet0.textures, spvDescriptorSet0.texturesSmplr, (*spvDescriptorSet0.m_844), query, spvDescriptorSet0.scene, (*spvDescriptorSet0.m_1021), spvDescriptorSet0.environment_map, spvDescriptorSet0.environment_mapSmplr, (*spvDescriptorSet0.m_1254), query_1, (*spvDescriptorSet0.m_3096));
                 }
                 else
                 {
                     uint at = (pixel.y * (*spvDescriptorSet0.m_1021).size.x) + pixel.x;
-                    float4 sum = (*spvDescriptorSet0.m_3028).sums[at];
+                    float4 sum = (*spvDescriptorSet0.m_3096).sums[at];
                     float3 seen = spvDescriptorSet0.background.read(uint2(int2(pixel)), 0).xyz;
                     float share = 1.0 / float((*spvDescriptorSet0.m_1021).paths.x + (*spvDescriptorSet0.m_1021).paths.y);
                     spvDescriptorSet0.reflection_image.write(float4((sum.xyz + (seen * sum.w)) * share, 1.0), uint2(int2(pixel)));
@@ -1496,6 +1528,6 @@ kernel void main0(constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0
 
 inline constexpr int kRayLightMslIds[][2] = {{0, -1}, {1, 2}, {3, 4}, {5, -1}, {6, -1}, {7, -1}, {8, -1}, {9, 10}, {11, 75}, {139, -1}, {140, -1}, {141, -1}, {142, 143}};
 
-inline constexpr std::uint64_t kRayLightMslFrom = 0x20a80018eee3e8ecULL;
+inline constexpr std::uint64_t kRayLightMslFrom = 0xd917f350d9ee0572ULL;
 
 }

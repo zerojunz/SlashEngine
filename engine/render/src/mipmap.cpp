@@ -233,4 +233,116 @@ Result<Image> with_mipmaps(const Image& image, MipOptions options) {
     return out;
 }
 
+Result<PreparedTexture> prepare_image_texture(const Image& image, const RenderDevice& device,
+                                              Filter filter, bool mipmaps,
+                                              std::uint8_t max_anisotropy, bool srgb,
+                                              MipMode mip_mode) {
+    const std::uint8_t aniso = effective_anisotropy(
+        {.filter = filter, .mipmaps = mipmaps, .max_anisotropy = max_anisotropy});
+    const bool blocks = !image.blocks.empty() && device.supports(image.block_format);
+    const TextureFormat format = blocks ? image.block_format : TextureFormat::Rgba8;
+    PreparedTexture out;
+    std::span<const std::uint8_t> texels = image.pixels;
+    std::uint32_t mip_levels = 1;
+    std::uint8_t desc_aniso = 1;
+    if (blocks) {
+        const std::span<const std::uint8_t> all_blocks(image.blocks);
+        if (mipmaps && image.mip_levels > 1) {
+            const TextureDesc full_desc{.width = image.width,
+                                        .height = image.height,
+                                        .filter = filter,
+                                        .format = image.block_format,
+                                        .mip_levels = image.mip_levels};
+            if (all_blocks.size() == texture_bytes(full_desc)) {
+                texels = all_blocks;
+                mip_levels = image.mip_levels;
+                desc_aniso = aniso;
+            }
+        }
+        if (mip_levels == 1) {
+            const std::size_t level0 =
+                texture_mip_bytes(image.block_format, image.width, image.height);
+            texels = image.mip_levels > 1 && all_blocks.size() >= level0 ? all_blocks.first(level0)
+                                                                         : all_blocks;
+        }
+    } else if (mipmaps) {
+        if (image.mip_levels > 1 && !image.pixels.empty() && !image.mip_pixels.empty()) {
+            const TextureDesc full_desc{.width = image.width,
+                                        .height = image.height,
+                                        .filter = filter,
+                                        .format = TextureFormat::Rgba8,
+                                        .mip_levels = image.mip_levels};
+            if (image.pixels.size() + image.mip_pixels.size() == texture_bytes(full_desc)) {
+                out.owned.reserve(image.pixels.size() + image.mip_pixels.size());
+                out.owned.insert(out.owned.end(), image.pixels.begin(), image.pixels.end());
+                out.owned.insert(out.owned.end(), image.mip_pixels.begin(), image.mip_pixels.end());
+                mip_levels = image.mip_levels;
+                desc_aniso = aniso;
+            }
+        }
+        if (mip_levels == 1 && image.mip_levels > 1 && !image.blocks.empty() &&
+            is_compressed(image.block_format)) {
+            const TextureDesc block_desc{.width = image.width,
+                                         .height = image.height,
+                                         .format = image.block_format,
+                                         .mip_levels = image.mip_levels};
+            if (image.blocks.size() == texture_bytes(block_desc)) {
+                const TextureDesc rgba_desc{.width = image.width,
+                                            .height = image.height,
+                                            .format = TextureFormat::Rgba8,
+                                            .mip_levels = image.mip_levels};
+                out.owned.reserve(static_cast<std::size_t>(texture_bytes(rgba_desc)));
+                const std::span<const std::uint8_t> all_blocks(image.blocks);
+                std::size_t offset = 0;
+                bool ok = true;
+                for (std::uint32_t level = 0; level < image.mip_levels; ++level) {
+                    const auto [w, h] = mip_size(image.width, image.height, level);
+                    const std::size_t level_bytes = texture_mip_bytes(image.block_format, w, h);
+                    auto decoded_mip =
+                        decode_mip_texels(image.block_format, w, h,
+                                          all_blocks.subspan(offset, level_bytes), image.srgb);
+                    if (!decoded_mip) {
+                        ok = false;
+                        break;
+                    }
+                    out.owned.insert(out.owned.end(), decoded_mip.value().begin(),
+                                     decoded_mip.value().end());
+                    offset += level_bytes;
+                }
+                if (ok) {
+                    mip_levels = image.mip_levels;
+                    desc_aniso = aniso;
+                } else {
+                    out.owned.clear();
+                }
+            }
+        }
+        if (mip_levels == 1) {
+            auto chain = generate_mip_chain(image, {.mode = mip_mode});
+            if (!chain) {
+                return chain.error();
+            }
+            out.owned = std::move(chain).value();
+            mip_levels = full_mip_count(image.width, image.height);
+            desc_aniso = aniso;
+        }
+    } else if (image.pixels.empty() && !image.blocks.empty()) {
+        auto pixels = decode_image_pixels(image);
+        if (!pixels) {
+            return pixels.error();
+        }
+        out.owned = std::move(pixels).value();
+    }
+    out.desc = {.width = image.width,
+                .height = image.height,
+                .filter = filter,
+                .render_target = false,
+                .format = format,
+                .mip_levels = mip_levels,
+                .max_anisotropy = desc_aniso,
+                .srgb = srgb};
+    out.texels = out.owned.empty() ? texels : std::span<const std::uint8_t>(out.owned);
+    return out;
+}
+
 }

@@ -361,7 +361,8 @@ public:
                 const auto [w, h] = mip_size(desc.width, desc.height, level);
                 mips.push_back(Image{.width = w,
                                      .height = h,
-                                     .pixels = std::vector<std::uint8_t>(std::size_t{w} * h * 4)});
+                                     .pixels = std::vector<std::uint8_t>(std::size_t{w} * h * 4),
+                                     .srgb = desc.srgb});
             }
             return mips;
         }
@@ -369,11 +370,13 @@ public:
         for (std::uint32_t level = 0; level < levels; ++level) {
             const auto [w, h] = mip_size(desc.width, desc.height, level);
             const std::size_t level_bytes = texture_mip_bytes(desc.format, w, h);
-            auto pixels = decode_mip_texels(desc.format, w, h, texels.subspan(offset, level_bytes));
+            auto pixels = decode_mip_texels(desc.format, w, h, texels.subspan(offset, level_bytes),
+                                            desc.srgb);
             if (!pixels) {
                 return pixels.error();
             }
-            mips.push_back(Image{.width = w, .height = h, .pixels = std::move(pixels.value())});
+            mips.push_back(Image{
+                .width = w, .height = h, .pixels = std::move(pixels.value()), .srgb = desc.srgb});
             offset += level_bytes;
         }
         return mips;
@@ -1077,12 +1080,13 @@ private:
         const Image* image = nullptr;
         Filter filter = Filter::Linear;
         bool repeat = false;
+        bool srgb = false;
 
         [[nodiscard]] Float4 sample(float u, float v) const {
             if (image == nullptr) {
                 return {1.0F, 1.0F, 1.0F, 1.0F};
             }
-            return sample_image(*image, filter, repeat, u, v);
+            return sample_image(*image, filter, repeat, u, v, srgb);
         }
     };
 
@@ -1178,7 +1182,34 @@ private:
         if (found == nullptr) {
             return {};
         }
-        return {.image = &found->image(), .filter = found->desc.filter, .repeat = repeat};
+        return {.image = &found->image(),
+                .filter = found->desc.filter,
+                .repeat = repeat,
+                .srgb = found->desc.srgb};
+    }
+
+    [[nodiscard]] bool texture_is_srgb(TextureId id) const {
+        if (id == TextureId::None) {
+            return false;
+        }
+        const auto it = textures_.find(id);
+        return it != textures_.end() && it->second.desc.srgb;
+    }
+
+    [[nodiscard]] detail::MeshSurfaceUniforms surface_uniforms(const Material3D& material,
+                                                               std::uint32_t layers) const {
+        detail::MeshSurfaceUniforms surface = detail::mesh_surface_uniforms(material, layers);
+        detail::apply_mesh_srgb_flags(surface, material,
+                                      [this](TextureId id) { return texture_is_srgb(id); });
+        return surface;
+    }
+
+    void apply_path_srgb(detail::PathScene& paths, std::span<const detail::PathMesh> meshes) const {
+        const std::size_t count = std::min(paths.draws.size(), meshes.size());
+        for (std::size_t i = 0; i < count; ++i) {
+            detail::apply_mesh_srgb_flags(paths.draws[i].surface, meshes[i].draw->material,
+                                          [this](TextureId id) { return texture_is_srgb(id); });
+        }
     }
 
     static ShadedVertex shaded(const Vertex2D& vertex) {
@@ -2327,9 +2358,10 @@ private:
                 ssr ? detail::ray_reflection(scene) : std::nullopt;
             if (!traced.empty() || occlusion || reflection || gi || sdfgi || many) {
                 const std::vector<detail::PathMesh> meshes = path_meshes();
-                const detail::PathScene paths =
+                detail::PathScene paths =
                     detail::build_path_scene(scene, meshes, target.width(), target.height(),
                                              detail::forward_clear(frame_.clear));
+                apply_path_srgb(paths, meshes);
                 PathBindings bindings;
                 bind_path_textures(scene, bindings);
                 const detail::RayShadowFrame rays = detail::ray_shadow_frame(
@@ -2805,8 +2837,9 @@ private:
     detail::HdrImage path_trace(const Scene3D& scene, TextureId target, std::uint32_t width,
                                 std::uint32_t height) {
         const std::vector<detail::PathMesh> meshes = path_meshes();
-        const detail::PathScene paths = detail::build_path_scene(
-            scene, meshes, width, height, detail::forward_clear(frame_.clear));
+        detail::PathScene paths = detail::build_path_scene(scene, meshes, width, height,
+                                                           detail::forward_clear(frame_.clear));
+        apply_path_srgb(paths, meshes);
         PathBindings bindings;
         std::uint64_t key = detail::path_scene_key(paths);
         bind_path_textures(scene, bindings, &key);
@@ -2899,7 +2932,7 @@ private:
         const Material3D& material = draw.material;
         const SoftwareMesh& mesh = find_mesh(draw.mesh);
         MeshShader shader{.material = &material,
-                          .surface = detail::mesh_surface_uniforms(material, draw.layers),
+                          .surface = surface_uniforms(material, draw.layers),
                           .scene = &lights,
                           .maps = &maps};
         const std::array<MaterialTexture, detail::kMeshTextures> slots =
@@ -2981,8 +3014,7 @@ private:
             const Material3D& material = draw.material;
             const detail::MeshInstanceUniforms instance =
                 detail::mesh_instance_uniforms(draw.transform, material);
-            const detail::MeshSurfaceUniforms surface =
-                detail::mesh_surface_uniforms(material, draw.layers);
+            const detail::MeshSurfaceUniforms surface = surface_uniforms(material, draw.layers);
             const bool scissor = (surface.options[0] & detail::kMeshAlphaScissor) != 0;
             const MaterialTexture first = detail::mesh_texture_slots(material)[0];
             const Bound albedo = bound(first.texture, first.repeat);

@@ -102,6 +102,8 @@ const uint kEmissionTexture = 8u;
 const uint kNormalMap = 16u;
 const uint kSideCheck = 32u;
 const uint kHasAlpha = 64u;
+const uint kAlbedoTextureSrgb = 2048u;
+const uint kEmissionTextureSrgb = 4096u;
 
 uint mix_bits(uint x) {
     x ^= x >> 16u;
@@ -427,8 +429,16 @@ Met meet(vec3 origin, vec3 direction, float limit, uint seed, inout uint counter
     uint flags = draw.options.x;
     bool front = dot(direction, pixel.face) > 0.0;
 
-    vec4 color = albedo_at(draw, pixel);
-    met.base = srgb_to_linear(color.rgb);
+    if ((flags & kAlbedoTextureSrgb) != 0u) {
+        vec3 albedo_rgb = srgb_to_linear(draw.albedo.rgb) * texel(draw.textures.x, pixel.uv).rgb;
+        if ((flags & kVertexColorAlbedo) != 0u) {
+            albedo_rgb *= srgb_to_linear(pixel.color.rgb);
+        }
+        met.base = albedo_rgb;
+    } else {
+        vec4 color = albedo_at(draw, pixel);
+        met.base = srgb_to_linear(color.rgb);
+    }
     if ((flags & kUnshaded) != 0u) {
         met.unshaded = true;
         return met;
@@ -450,11 +460,20 @@ Met meet(vec3 origin, vec3 direction, float limit, uint seed, inout uint counter
     } else {
         normal = normalize(normal);
     }
-    vec3 emitted = draw.emission.rgb;
-    if ((flags & kEmissionTexture) != 0u) {
-        emitted += texel(draw.textures.w, pixel.uv).rgb;
+    vec3 emitted;
+    if ((flags & kEmissionTextureSrgb) != 0u) {
+        emitted = srgb_to_linear(draw.emission.rgb);
+        if ((flags & kEmissionTexture) != 0u) {
+            emitted += texel(draw.textures.w, pixel.uv).rgb;
+        }
+        met.emitted = emitted * draw.emission.w;
+    } else {
+        emitted = draw.emission.rgb;
+        if ((flags & kEmissionTexture) != 0u) {
+            emitted += texel(draw.textures.w, pixel.uv).rgb;
+        }
+        met.emitted = srgb_to_linear(emitted) * draw.emission.w;
     }
-    met.emitted = srgb_to_linear(emitted) * draw.emission.w;
 
     met.v = -direction;
     met.face = normalize(pixel.face);

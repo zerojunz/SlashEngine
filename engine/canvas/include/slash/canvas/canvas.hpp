@@ -9,6 +9,7 @@
 #include "slash/canvas/tilemap.hpp"
 #include "slash/core/result.hpp"
 #include "slash/render/device.hpp"
+#include "slash/render/image.hpp"
 #include "slash/render/upscaler.hpp"
 #include "slash/scene3d/lightmap.hpp"
 #include "slash/scene3d/scene3d.hpp"
@@ -117,7 +118,6 @@ struct CanvasOptions {
     std::uint32_t pixel_height = 0;
     double interpolation = 1.0;
     render::Filter texture_filter = render::Filter::Linear;
-    int max_anisotropy = 8;
     double time = 0.0;
     bool collisions = false;
     std::optional<render::PathTrace3D> path_trace{}; // NOLINT(readability-redundant-member-init)
@@ -200,6 +200,8 @@ private:
         std::uint32_t width = 0;
         std::uint32_t height = 0;
         render::TextureFormat format = render::TextureFormat::Rgba8;
+        std::uint32_t mip_levels = 1;
+        bool srgb = false;
 
         [[nodiscard]] const render::Image& pixels() const {
             return builtin != nullptr ? *builtin : *image;
@@ -225,7 +227,9 @@ private:
     };
 
     Result<const Texture*> texture(const std::string& path, render::Filter filter,
-                                   bool mipmaps = false, std::uint8_t max_anisotropy = 1);
+                                   bool mipmaps = false, std::uint8_t max_anisotropy = 1,
+                                   bool srgb = false,
+                                   render::MipMode mip_mode = render::MipMode::Srgb);
     Result<const MaterialEntry*> material_entry(const std::string& path);
     Result<render::Material> material(const world::Sprite2D& sprite, render::Filter filter,
                                       double time, render::LightMode* light_mode, Vec2 wind = {});
@@ -307,11 +311,14 @@ private:
         render::Filter filter = render::Filter::Linear;
         bool mipmaps = false;
         std::uint8_t max_anisotropy = 1;
+        bool srgb = false;
+        render::MipMode mip_mode = render::MipMode::Linear;
 
         friend bool operator==(const TextureKey&, const TextureKey&) = default;
         friend bool operator<(const TextureKey& lhs, const TextureKey& rhs) {
-            return std::tie(lhs.path, lhs.filter, lhs.mipmaps, lhs.max_anisotropy) <
-                   std::tie(rhs.path, rhs.filter, rhs.mipmaps, rhs.max_anisotropy);
+            return std::tie(lhs.path, lhs.filter, lhs.mipmaps, lhs.max_anisotropy, lhs.srgb,
+                            lhs.mip_mode) < std::tie(rhs.path, rhs.filter, rhs.mipmaps,
+                                                     rhs.max_anisotropy, rhs.srgb, rhs.mip_mode);
         }
     };
     std::map<TextureKey, Texture> textures_;

@@ -113,6 +113,7 @@ constexpr GLenum kTextureWrapT = 0x2803;
 constexpr GLenum kRepeat = 0x2901;
 constexpr GLbitfield kColorBufferBit = 0x4000;
 constexpr GLenum kRgba8 = 0x8058;
+constexpr GLenum kSrgb8Alpha8 = 0x8C43;
 constexpr GLenum kRgba16F = 0x881A;
 constexpr GLenum kRgb10A2 = 0x8059;
 constexpr GLenum kTextureWrapR = 0x8072;
@@ -152,7 +153,9 @@ constexpr GLenum kDepthAttachment = 0x8D00;
 constexpr GLenum kFramebuffer = 0x8D40;
 constexpr GLenum kRenderbuffer = 0x8D41;
 constexpr GLenum kCompressedRgbaBptcUnorm = 0x8E8C;
+constexpr GLenum kCompressedSrgbAlphaBptcUnorm = 0x8E8D;
 constexpr GLenum kCompressedRgbaAstc4x4 = 0x93B0;
+constexpr GLenum kCompressedSrgb8Alpha8Astc4x4 = 0x93D0;
 constexpr GLuint kInvalidIndex = 0xFFFFFFFF;
 }
 
@@ -688,10 +691,10 @@ public:
             const auto width = static_cast<GLsizei>(w);
             const auto height = static_cast<GLsizei>(h);
             if (is_compressed(it->second.stored)) {
-                gl_.compressed_tex_sub_image_2d(gl::kTexture2D, static_cast<GLint>(level), 0, 0,
-                                                width, height, gl_format(it->second.stored),
-                                                static_cast<GLsizei>(level_bytes),
-                                                texels.data() + offset);
+                gl_.compressed_tex_sub_image_2d(
+                    gl::kTexture2D, static_cast<GLint>(level), 0, 0, width, height,
+                    gl_format(it->second.stored, desc.srgb), static_cast<GLsizei>(level_bytes),
+                    texels.data() + offset);
             } else {
                 gl_.tex_sub_image_2d(gl::kTexture2D, static_cast<GLint>(level), 0, 0, width, height,
                                      gl::kRgba, texel_type(it->second.stored),
@@ -1390,9 +1393,19 @@ private:
         return format == TextureFormat::Rgba16F ? gl::kHalfFloat : gl::kUnsignedByte;
     }
 
-    static GLenum gl_format(TextureFormat format) {
-        return format == TextureFormat::Bc7 ? gl::kCompressedRgbaBptcUnorm
-                                            : gl::kCompressedRgbaAstc4x4;
+    static GLenum gl_format(TextureFormat format, bool srgb = false) {
+        if (format == TextureFormat::Bc7) {
+            return srgb ? gl::kCompressedSrgbAlphaBptcUnorm : gl::kCompressedRgbaBptcUnorm;
+        }
+        return srgb ? gl::kCompressedSrgb8Alpha8Astc4x4 : gl::kCompressedRgbaAstc4x4;
+    }
+
+    [[nodiscard]] bool texture_is_srgb(TextureId id) const {
+        if (id == TextureId::None) {
+            return false;
+        }
+        const auto it = textures_.find(id);
+        return it != textures_.end() && it->second.desc.srgb;
     }
 
     void find_compressed_formats() {
@@ -1621,7 +1634,8 @@ private:
         for (std::uint32_t level = 0; level < levels; ++level) {
             const auto [w, h] = mip_size(desc.width, desc.height, level);
             const std::size_t level_bytes = texture_mip_bytes(desc.format, w, h);
-            auto pixels = decode_mip_texels(desc.format, w, h, texels.subspan(offset, level_bytes));
+            auto pixels = decode_mip_texels(desc.format, w, h, texels.subspan(offset, level_bytes),
+                                            desc.srgb);
             if (!pixels) {
                 return pixels.error();
             }
@@ -1660,7 +1674,10 @@ private:
             gl_.tex_parameteri(gl::kTexture2D, gl::kTextureMaxLevel,
                                static_cast<GLint>(levels - 1));
         }
-        const GLenum internal = desc.format == TextureFormat::Rgba16F ? gl::kRgba16F : gl::kRgba8;
+        GLenum internal = desc.srgb ? gl::kSrgb8Alpha8 : gl::kRgba8;
+        if (desc.format == TextureFormat::Rgba16F) {
+            internal = gl::kRgba16F;
+        }
         std::size_t offset = 0;
         for (std::uint32_t level = 0; level < levels; ++level) {
             const auto [w, h] = mip_size(desc.width, desc.height, level);
@@ -1669,8 +1686,8 @@ private:
             const auto height = static_cast<GLsizei>(h);
             if (is_compressed(desc.format)) {
                 gl_.compressed_tex_image_2d(
-                    gl::kTexture2D, static_cast<GLint>(level), gl_format(desc.format), width,
-                    height, 0, static_cast<GLsizei>(level_bytes), texels.data() + offset);
+                    gl::kTexture2D, static_cast<GLint>(level), gl_format(desc.format, desc.srgb),
+                    width, height, 0, static_cast<GLsizei>(level_bytes), texels.data() + offset);
             } else {
                 gl_.tex_image_2d(gl::kTexture2D, static_cast<GLint>(level),
                                  static_cast<GLint>(internal), width, height, 0, gl::kRgba,
@@ -2238,8 +2255,10 @@ private:
         for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
             const MeshInstanceUniforms instance =
                 mesh_instance_uniforms(mesh_draws_[i].transform, mesh_draws_[i].material);
-            const MeshSurfaceUniforms surface =
+            MeshSurfaceUniforms surface =
                 mesh_surface_uniforms(mesh_draws_[i].material, mesh_draws_[i].layers);
+            apply_mesh_srgb_flags(surface, mesh_draws_[i].material,
+                                  [this](TextureId id) { return texture_is_srgb(id); });
             placed[i] = {place_uniforms(&instance, sizeof(instance)),
                          place_uniforms(&surface, sizeof(surface))};
             if (mesh_draws_[i].material.shader != ShaderId::None) {

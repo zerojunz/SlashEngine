@@ -771,3 +771,110 @@ TEST_CASE("KTX2 round-trips multi-level and sRGB RGBA8, BC7 and ASTC textures") 
     bad_rgba.mip_pixels.pop_back();
     CHECK_FALSE(render::encode_ktx2(bad_rgba).ok());
 }
+
+TEST_CASE("is_srgb_compatible and create_texture validate sRGB textures") {
+    CHECK(render::is_srgb_compatible(TextureFormat::Rgba8));
+    CHECK(render::is_srgb_compatible(TextureFormat::Bc7));
+    CHECK(render::is_srgb_compatible(TextureFormat::Astc4x4));
+    CHECK_FALSE(render::is_srgb_compatible(TextureFormat::Rgba16F));
+
+    auto null = render::create_null_device();
+    CHECK(null->create_texture(
+                  {.width = 4, .height = 4, .format = TextureFormat::Rgba8, .srgb = true})
+              .ok());
+    CHECK(error_of(null->create_texture(
+              {.width = 4, .height = 4, .format = TextureFormat::Rgba16F, .srgb = true})) ==
+          "sRGB sampling is only supported on sampled RGBA8, BC7 and ASTC 4x4 2D textures");
+    CHECK(error_of(null->create_texture({.width = 4,
+                                         .height = 4,
+                                         .render_target = true,
+                                         .format = TextureFormat::Rgba8,
+                                         .srgb = true})) ==
+          "sRGB sampling is only supported on sampled RGBA8, BC7 and ASTC 4x4 2D textures");
+    CHECK(error_of(null->create_texture({.width = 32,
+                                         .height = 32,
+                                         .format = TextureFormat::Rgba8,
+                                         .cubes = 1,
+                                         .srgb = true})) ==
+          "sRGB sampling is only supported on sampled RGBA8, BC7 and ASTC 4x4 2D textures");
+}
+
+TEST_CASE("prepare_image_texture packs every upload branch") {
+    auto soft = render::create_software_device();
+    auto null = render::create_null_device();
+
+    Image checker{.width = 2,
+                  .height = 2,
+                  .pixels = {0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 255}};
+
+    auto gen_srgb = render::prepare_image_texture(checker, *soft, Filter::Linear, true, 8, true,
+                                                  render::MipMode::Srgb);
+    REQUIRE_MESSAGE(gen_srgb.ok(), error_of(gen_srgb));
+    CHECK(gen_srgb.value().desc.format == TextureFormat::Rgba8);
+    CHECK(gen_srgb.value().desc.mip_levels == 2);
+    CHECK(gen_srgb.value().desc.max_anisotropy == 8);
+    CHECK(gen_srgb.value().desc.srgb);
+    CHECK(gen_srgb.value().texels.size() == 20U);
+    CHECK(std::abs(int{gen_srgb.value().texels[16]} - 188) <= 2);
+
+    auto gen_linear = render::prepare_image_texture(checker, *soft, Filter::Linear, true, 8, false,
+                                                    render::MipMode::Linear);
+    REQUIRE_MESSAGE(gen_linear.ok(), error_of(gen_linear));
+    CHECK_FALSE(gen_linear.value().desc.srgb);
+    CHECK(std::abs(int{gen_linear.value().texels[16]} - 128) <= 2);
+
+    Image with_mips{.width = 4, .height = 4, .pixels = std::vector<std::uint8_t>(64, 10)};
+    with_mips.mip_levels = 3;
+    with_mips.mip_pixels = std::vector<std::uint8_t>((4U + 1U) * 4U, 200);
+    auto packed_rgba = render::prepare_image_texture(with_mips, *soft, Filter::Linear, true, 4,
+                                                     false, render::MipMode::Linear);
+    REQUIRE_MESSAGE(packed_rgba.ok(), error_of(packed_rgba));
+    CHECK(packed_rgba.value().desc.mip_levels == 3);
+    CHECK(packed_rgba.value().desc.max_anisotropy == 4);
+    CHECK(packed_rgba.value().texels.size() == 84U);
+    CHECK(packed_rgba.value().texels[0] == 10);
+    CHECK(packed_rgba.value().texels[64] == 200);
+
+    const std::array<Rgba, 4> mips_color{
+        {{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}, {255, 255, 0, 255}}};
+    Image compressed{.width = 8, .height = 8, .pixels = {}};
+    compressed.block_format = TextureFormat::Bc7;
+    compressed.mip_levels = 4;
+    compressed.blocks = packed_block_mips(TextureFormat::Bc7, 8, mips_color);
+    compressed.srgb = true;
+
+    auto native_multi = render::prepare_image_texture(compressed, *null, Filter::Linear, true, 8,
+                                                      true, render::MipMode::Srgb);
+    REQUIRE_MESSAGE(native_multi.ok(), error_of(native_multi));
+    CHECK(native_multi.value().desc.format == TextureFormat::Bc7);
+    CHECK(native_multi.value().desc.mip_levels == 4);
+    CHECK(native_multi.value().desc.max_anisotropy == 8);
+    CHECK(native_multi.value().desc.srgb);
+    CHECK(native_multi.value().texels.size() == compressed.blocks.size());
+
+    auto native_single = render::prepare_image_texture(compressed, *null, Filter::Linear, false, 8,
+                                                       true, render::MipMode::Srgb);
+    REQUIRE_MESSAGE(native_single.ok(), error_of(native_single));
+    CHECK(native_single.value().desc.format == TextureFormat::Bc7);
+    CHECK(native_single.value().desc.mip_levels == 1);
+    CHECK(native_single.value().desc.max_anisotropy == 1);
+    CHECK(native_single.value().texels.size() == 64U);
+
+    auto soft_multi = render::prepare_image_texture(compressed, *soft, Filter::Linear, true, 8,
+                                                    true, render::MipMode::Srgb);
+    REQUIRE_MESSAGE(soft_multi.ok(), error_of(soft_multi));
+    CHECK(soft_multi.value().desc.format == TextureFormat::Rgba8);
+    CHECK(soft_multi.value().desc.mip_levels == 4);
+    CHECK(soft_multi.value().desc.max_anisotropy == 8);
+    CHECK(soft_multi.value().desc.srgb);
+    CHECK(soft_multi.value().texels.size() == 340U);
+    CHECK(std::abs(int{soft_multi.value().texels[0]} - 255) <= 2);
+    CHECK(std::abs(int{soft_multi.value().texels[256 + 1]} - 255) <= 2);
+
+    auto soft_single = render::prepare_image_texture(compressed, *soft, Filter::Linear, false, 8,
+                                                     true, render::MipMode::Srgb);
+    REQUIRE_MESSAGE(soft_single.ok(), error_of(soft_single));
+    CHECK(soft_single.value().desc.format == TextureFormat::Rgba8);
+    CHECK(soft_single.value().desc.mip_levels == 1);
+    CHECK(soft_single.value().texels.size() == 256U);
+}

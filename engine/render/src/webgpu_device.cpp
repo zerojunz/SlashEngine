@@ -272,16 +272,16 @@ Fsr2PassCode fsr3_pass_code(Fsr3Pass pass) {
             .targets = kFsr3AccumulateTargets};
 }
 
-constexpr WGPUTextureFormat gpu_format(TextureFormat format) {
+constexpr WGPUTextureFormat gpu_format(TextureFormat format, bool srgb = false) {
     switch (format) {
     case TextureFormat::Bc7:
-        return WGPUTextureFormat_BC7RGBAUnorm;
+        return srgb ? WGPUTextureFormat_BC7RGBAUnormSrgb : WGPUTextureFormat_BC7RGBAUnorm;
     case TextureFormat::Astc4x4:
-        return WGPUTextureFormat_ASTC4x4Unorm;
+        return srgb ? WGPUTextureFormat_ASTC4x4UnormSrgb : WGPUTextureFormat_ASTC4x4Unorm;
     case TextureFormat::Rgba16F:
         return WGPUTextureFormat_RGBA16Float;
     case TextureFormat::Rgba8:
-        break;
+        return srgb ? WGPUTextureFormat_RGBA8UnormSrgb : kTextureFormat;
     }
     return kTextureFormat;
 }
@@ -5056,8 +5056,7 @@ private:
             instance.model = transposed(instance.model);
             instance.normal_model = transposed(instance.normal_model);
             instance.previous_model = transposed(instance.previous_model);
-            at.draws.emplace_back(uniforms_.add(instance),
-                                  uniforms_.add(mesh_surface_uniforms(draw.material, draw.layers)));
+            at.draws.emplace_back(uniforms_.add(instance), uniforms_.add(surface_uniforms(draw)));
             std::uint32_t game = 0;
             if (draw.material.shader != ShaderId::None) {
                 SpatialUniforms uniforms =
@@ -5879,7 +5878,7 @@ private:
         std::vector<MeshSurfaceUniforms> surfaces;
         surfaces.reserve(mesh_draws_.size());
         for (const MeshDraw& draw : mesh_draws_) {
-            surfaces.push_back(mesh_surface_uniforms(draw.material, draw.layers));
+            surfaces.push_back(surface_uniforms(draw));
         }
         prepare_mesh_blend(at, surfaces);
         at.runs = cull_runs(std::span<const std::size_t>(at.order),
@@ -6959,7 +6958,7 @@ private:
         for (std::size_t i = 0; i < mesh_draws_.size(); ++i) {
             const MeshDraw& draw = mesh_draws_[i];
             const MeshBatch& batch = mesh_batches_[i];
-            surfaces.push_back(traced_surface(mesh_surface_uniforms(draw.material, draw.layers)));
+            surfaces.push_back(traced_surface(surface_uniforms(draw)));
             instances.push_back(mesh_instance_uniforms(draw.transform, draw.material));
             hash(draw.mesh);
             hash(batch.version);
@@ -8465,7 +8464,7 @@ private:
         }
         info.size = {.width = desc.width, .height = desc.height, .depthOrArrayLayers = 1};
         info.mipLevelCount = effective_mip_levels(desc);
-        info.format = gpu_format(stored);
+        info.format = gpu_format(stored, desc.srgb);
         WGPUTexture texture = wgpuDeviceCreateTexture(device_, &info);
         return {.texture = texture,
                 .view = wgpuTextureCreateView(texture, nullptr),
@@ -8496,7 +8495,8 @@ private:
         for (std::uint32_t level = 0; level < levels; ++level) {
             const auto [w, h] = mip_size(desc.width, desc.height, level);
             const std::size_t level_bytes = texture_mip_bytes(desc.format, w, h);
-            auto pixels = decode_mip_texels(desc.format, w, h, texels.subspan(offset, level_bytes));
+            auto pixels = decode_mip_texels(desc.format, w, h, texels.subspan(offset, level_bytes),
+                                            desc.srgb);
             if (!pixels) {
                 return pixels.error();
             }
@@ -8779,6 +8779,21 @@ private:
     std::uint32_t surface_width_ = 0;
     std::uint32_t surface_height_ = 0;
     bool can_wait_ = false;
+    [[nodiscard]] bool texture_is_srgb(TextureId id) const {
+        if (id == TextureId::None) {
+            return false;
+        }
+        const auto it = textures_.find(id);
+        return it != textures_.end() && it->second.desc.srgb;
+    }
+
+    [[nodiscard]] MeshSurfaceUniforms surface_uniforms(const MeshDraw& draw) const {
+        MeshSurfaceUniforms surface = mesh_surface_uniforms(draw.material, draw.layers);
+        apply_mesh_srgb_flags(surface, draw.material,
+                              [this](TextureId id) { return texture_is_srgb(id); });
+        return surface;
+    }
+
     std::array<bool, 4> sampled_{true, false, false, true};
     std::array<WGPUShaderModule, kMeshBlendFragmentModule + 1> modules_{};
     std::vector<Pipeline> pipelines_;

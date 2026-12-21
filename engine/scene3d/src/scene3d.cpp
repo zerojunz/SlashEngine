@@ -263,16 +263,16 @@ std::optional<render::ShadowCasting> casting_for(const std::string& name, std::u
 template <class Texture>
 void fill_model_textures(render::Material3D& out, const ModelMaterial& from,
                          const Texture& texture) {
-    out.albedo_texture = texture(from.albedo_image);
-    out.metallic_texture = texture(from.metallic_image);
+    out.albedo_texture = texture(from.albedo_image, true, render::MipMode::Srgb);
+    out.metallic_texture = texture(from.metallic_image, false, render::MipMode::Linear);
     out.roughness_texture = from.roughness_image == from.metallic_image
                                 ? out.metallic_texture
-                                : texture(from.roughness_image);
+                                : texture(from.roughness_image, false, render::MipMode::Linear);
     if (from.standard.normal_enabled) {
-        out.normal_texture = texture(from.normal_image);
+        out.normal_texture = texture(from.normal_image, false, render::MipMode::Normal);
     }
     if (from.standard.emission_enabled) {
-        out.emission_texture = texture(from.emission_image);
+        out.emission_texture = texture(from.emission_image, true, render::MipMode::Srgb);
     }
 }
 
@@ -310,116 +310,14 @@ std::vector<std::uint32_t> repeated_indices(std::size_t corners,
 
 Result<render::TextureId> upload_image(render::RenderDevice& device, const render::Image& image,
                                        render::Filter filter, bool mipmaps = false,
-                                       std::uint8_t max_anisotropy = 1) {
-    const std::uint8_t aniso = render::effective_anisotropy(
-        {.filter = filter, .mipmaps = mipmaps, .max_anisotropy = max_anisotropy});
-    const bool blocks = !image.blocks.empty() && device.supports(image.block_format);
-    const render::TextureFormat format = blocks ? image.block_format : render::TextureFormat::Rgba8;
-    std::vector<std::uint8_t> packed;
-    std::span<const std::uint8_t> texels = image.pixels;
-    std::uint32_t mip_levels = 1;
-    std::uint8_t desc_aniso = 1;
-    if (blocks) {
-        const std::span<const std::uint8_t> all_blocks(image.blocks);
-        if (mipmaps && image.mip_levels > 1) {
-            const render::TextureDesc full_desc{.width = image.width,
-                                                .height = image.height,
-                                                .filter = filter,
-                                                .format = image.block_format,
-                                                .mip_levels = image.mip_levels};
-            if (all_blocks.size() == render::texture_bytes(full_desc)) {
-                texels = all_blocks;
-                mip_levels = image.mip_levels;
-                desc_aniso = aniso;
-            }
-        }
-        if (mip_levels == 1) {
-            const std::size_t level0 =
-                render::texture_mip_bytes(image.block_format, image.width, image.height);
-            texels = image.mip_levels > 1 && all_blocks.size() >= level0 ? all_blocks.first(level0)
-                                                                         : all_blocks;
-        }
-    } else if (mipmaps) {
-        if (image.mip_levels > 1 && !image.pixels.empty() && !image.mip_pixels.empty()) {
-            const render::TextureDesc full_desc{.width = image.width,
-                                                .height = image.height,
-                                                .filter = filter,
-                                                .format = render::TextureFormat::Rgba8,
-                                                .mip_levels = image.mip_levels};
-            if (image.pixels.size() + image.mip_pixels.size() == render::texture_bytes(full_desc)) {
-                packed.reserve(image.pixels.size() + image.mip_pixels.size());
-                packed.insert(packed.end(), image.pixels.begin(), image.pixels.end());
-                packed.insert(packed.end(), image.mip_pixels.begin(), image.mip_pixels.end());
-                texels = packed;
-                mip_levels = image.mip_levels;
-                desc_aniso = aniso;
-            }
-        }
-        if (mip_levels == 1 && image.mip_levels > 1 && !image.blocks.empty() &&
-            render::is_compressed(image.block_format)) {
-            const render::TextureDesc block_desc{.width = image.width,
-                                                 .height = image.height,
-                                                 .format = image.block_format,
-                                                 .mip_levels = image.mip_levels};
-            if (image.blocks.size() == render::texture_bytes(block_desc)) {
-                const render::TextureDesc rgba_desc{.width = image.width,
-                                                    .height = image.height,
-                                                    .format = render::TextureFormat::Rgba8,
-                                                    .mip_levels = image.mip_levels};
-                packed.reserve(static_cast<std::size_t>(render::texture_bytes(rgba_desc)));
-                const std::span<const std::uint8_t> all_blocks(image.blocks);
-                std::size_t offset = 0;
-                bool ok = true;
-                for (std::uint32_t level = 0; level < image.mip_levels; ++level) {
-                    const auto [w, h] = render::mip_size(image.width, image.height, level);
-                    const std::size_t level_bytes =
-                        render::texture_mip_bytes(image.block_format, w, h);
-                    auto decoded_mip = render::decode_mip_texels(
-                        image.block_format, w, h, all_blocks.subspan(offset, level_bytes),
-                        image.srgb);
-                    if (!decoded_mip) {
-                        ok = false;
-                        break;
-                    }
-                    packed.insert(packed.end(), decoded_mip.value().begin(),
-                                  decoded_mip.value().end());
-                    offset += level_bytes;
-                }
-                if (ok) {
-                    texels = packed;
-                    mip_levels = image.mip_levels;
-                    desc_aniso = aniso;
-                } else {
-                    packed.clear();
-                }
-            }
-        }
-        if (mip_levels == 1) {
-            auto chain = render::generate_mip_chain(image);
-            if (!chain) {
-                return chain.error();
-            }
-            packed = std::move(chain).value();
-            texels = packed;
-            mip_levels = render::full_mip_count(image.width, image.height);
-            desc_aniso = aniso;
-        }
-    } else if (image.pixels.empty() && !image.blocks.empty()) {
-        auto pixels = render::decode_image_pixels(image);
-        if (!pixels) {
-            return pixels.error();
-        }
-        packed = std::move(pixels).value();
-        texels = packed;
+                                       std::uint8_t max_anisotropy = 1, bool srgb = false,
+                                       render::MipMode mip_mode = render::MipMode::Srgb) {
+    auto prepared = render::prepare_image_texture(image, device, filter, mipmaps, max_anisotropy,
+                                                  srgb, mip_mode);
+    if (!prepared) {
+        return prepared.error();
     }
-    return device.create_texture({.width = image.width,
-                                  .height = image.height,
-                                  .filter = filter,
-                                  .render_target = false,
-                                  .format = format,
-                                  .mip_levels = mip_levels,
-                                  .max_anisotropy = desc_aniso},
-                                 texels);
+    return device.create_texture(prepared.value().desc, prepared.value().texels);
 }
 
 struct Shone {
@@ -1383,12 +1281,12 @@ render::Material3D material(const world::Surface3D& standard, const TextureSourc
     const render::Filter filter = nearest ? render::Filter::Nearest : render::Filter::Linear;
     const std::uint8_t aniso = render::effective_anisotropy(
         {.filter = filter, .mipmaps = mipmaps, .max_anisotropy = max_anisotropy});
-    const auto texture = [&](const std::string& path,
-                             const char* field) -> render::MaterialTexture {
+    const auto texture = [&](const std::string& path, const char* field, bool srgb,
+                             render::MipMode mip_mode) -> render::MaterialTexture {
         if (path.empty()) {
             return {};
         }
-        auto made = textures(path, filter, mipmaps, aniso);
+        auto made = textures(path, filter, mipmaps, aniso, srgb, mip_mode);
         if (!made) {
             problems.push_back(
                 {entity, std::string("/components/Surface3D/") + field, made.error().message});
@@ -1398,23 +1296,28 @@ render::Material3D material(const world::Surface3D& standard, const TextureSourc
     };
     out.albedo = {standard.albedo_color.x, standard.albedo_color.y, standard.albedo_color.z,
                   standard.albedo_color.w};
-    out.albedo_texture = texture(standard.albedo_texture, "albedo_texture");
+    out.albedo_texture =
+        texture(standard.albedo_texture, "albedo_texture", true, render::MipMode::Srgb);
     out.vertex_color_use_as_albedo = standard.vertex_color_use_as_albedo;
     out.metallic = standard.metallic;
-    out.metallic_texture = texture(standard.metallic_texture, "metallic_texture");
+    out.metallic_texture =
+        texture(standard.metallic_texture, "metallic_texture", false, render::MipMode::Linear);
     out.metallic_channel = channel_of(standard.metallic_texture_channel);
     out.roughness = standard.roughness;
-    out.roughness_texture = texture(standard.roughness_texture, "roughness_texture");
+    out.roughness_texture =
+        texture(standard.roughness_texture, "roughness_texture", false, render::MipMode::Linear);
     out.roughness_channel = channel_of(standard.roughness_texture_channel);
     out.specular = standard.metallic_specular;
     if (standard.emission_enabled) {
         out.emission = rgb(standard.emission);
         out.emission_energy = standard.emission_energy_multiplier;
         out.emission_intensity = standard.emission_intensity;
-        out.emission_texture = texture(standard.emission_texture, "emission_texture");
+        out.emission_texture =
+            texture(standard.emission_texture, "emission_texture", true, render::MipMode::Srgb);
     }
     if (standard.normal_enabled) {
-        out.normal_texture = texture(standard.normal_texture, "normal_texture");
+        out.normal_texture =
+            texture(standard.normal_texture, "normal_texture", false, render::MipMode::Normal);
         out.normal_scale = standard.normal_scale;
     }
     out.unshaded = standard.shading == "unshaded";
@@ -1514,7 +1417,7 @@ std::optional<render::Material3D> Renderer::override_material(const world::World
         }
         const render::Filter filter =
             texture.filter == "nearest" ? render::Filter::Nearest : render::Filter::Linear;
-        auto made = textures_(texture.path, filter, false, 1);
+        auto made = textures_(texture.path, filter, false, 1, false, render::MipMode::Linear);
         if (!made) {
             problems_.push_back(
                 {entity, field,
@@ -1640,7 +1543,7 @@ void Renderer::add_effects(const world::World& world, entt::entity camera,
             }
             const render::Filter filter =
                 texture.filter == "nearest" ? render::Filter::Nearest : render::Filter::Linear;
-            auto made = textures_(texture.path, filter, false, 1);
+            auto made = textures_(texture.path, filter, false, 1, false, render::MipMode::Linear);
             if (!made) {
                 problem(named + "\"" + effect.material + "\"'s texture: " + made.error().message);
                 continue;
@@ -2349,7 +2252,8 @@ Result<render::MeshId> Renderer::skin_on_device(const std::string& key, Skinned&
 
 render::MaterialTexture Renderer::model_texture(const std::string& path, const SourceModel& source,
                                                 int image, const world::Surface3D& standard,
-                                                entt::entity entity, const std::string& field) {
+                                                entt::entity entity, const std::string& field,
+                                                bool srgb, render::MipMode mip_mode) {
     if (image < 0 || static_cast<std::size_t>(image) >= source.model->images.size()) {
         return {};
     }
@@ -2362,7 +2266,7 @@ render::MaterialTexture Renderer::model_texture(const std::string& path, const S
          .max_anisotropy = static_cast<std::uint8_t>(max_anisotropy_)});
     const ModelImage& found = source.model->images[static_cast<std::size_t>(image)];
     if (!found.path.empty()) {
-        auto made = textures_(found.path, filter, mipmaps, aniso);
+        auto made = textures_(found.path, filter, mipmaps, aniso, srgb, mip_mode);
         if (!made) {
             problems_.push_back(
                 {entity, field, "\"" + path + "\"'s texture: " + made.error().message});
@@ -2370,12 +2274,17 @@ render::MaterialTexture Renderer::model_texture(const std::string& path, const S
         }
         return {.texture = made.value().id, .repeat = standard.repeat};
     }
+    std::string mode_tag;
+    if (mipmaps && !srgb) {
+        mode_tag = mip_mode == render::MipMode::Normal ? "N" : "L";
+    }
     const std::string key = path + "@" + std::to_string(source.version) + "#" +
                             std::to_string(image) + (nearest ? "n" : "l") +
-                            (mipmaps ? "m" + std::to_string(aniso) : "");
+                            (mipmaps ? "m" + std::to_string(aniso) : "") + (srgb ? "s" : "u") +
+                            mode_tag;
     Embedded& embedded = embedded_[key];
     if (embedded.id == render::TextureId::None) {
-        auto made = upload_image(*device_, found.image, filter, mipmaps, aniso);
+        auto made = upload_image(*device_, found.image, filter, mipmaps, aniso, srgb, mip_mode);
         if (!made) {
             embedded_.erase(key);
             problems_.push_back({entity, field,
@@ -2585,10 +2494,12 @@ void Renderer::add_model(const world::World& world, entt::entity entity,
                     const ModelMaterial& from = model.materials[index];
                     render::Material3D out = material(from.standard, textures_, problems_, entity,
                                                       static_cast<std::uint8_t>(max_anisotropy_));
-                    fill_model_textures(out, from, [&](int image) {
-                        return model_texture(instance.mesh, source.value(), image, from.standard,
-                                             entity, std::string(kMeshField));
-                    });
+                    fill_model_textures(
+                        out, from, [&](int image, bool srgb, render::MipMode mip_mode) {
+                            return model_texture(instance.mesh, source.value(), image,
+                                                 from.standard, entity, std::string(kMeshField),
+                                                 srgb, mip_mode);
+                        });
                     made_material = out;
                 }
                 draw.material = *made_material;
@@ -2657,9 +2568,9 @@ render::Material3D Renderer::surface_material(const SurfaceMaterial& from, entt:
             source.version = loaded.value().version;
         }
     }
-    fill_model_textures(out, model_material, [&](int image) {
+    fill_model_textures(out, model_material, [&](int image, bool srgb, render::MipMode mip_mode) {
         return model_texture(from.model_path, source, image, model_material.standard, from.entity,
-                             model_field);
+                             model_field, srgb, mip_mode);
     });
     return out;
 }
@@ -3578,9 +3489,9 @@ void Renderer::add_grains(const world::World& world, entt::entity entity, std::u
                     }
                     const ModelMaterial& from =
                         source.value().model->materials[static_cast<std::size_t>(with->material)];
-                    made.albedo_texture =
-                        model_texture(body.model, source.value(), from.albedo_image, from.standard,
-                                      entity, "/components/Grains3D/model");
+                    made.albedo_texture = model_texture(
+                        body.model, source.value(), from.albedo_image, from.standard, entity,
+                        "/components/Grains3D/model", true, render::MipMode::Srgb);
                     break;
                 }
             }
@@ -4062,7 +3973,8 @@ void Renderer::add_terrain(const world::World& world, entt::entity entity,
     const auto map = [&](const std::string& path, bool present, const char* field,
                          const char* fallback, std::array<std::uint8_t, 4> rgba) {
         if (present && textures_) {
-            auto made = textures_(path, render::Filter::Linear, false, 1);
+            auto made =
+                textures_(path, render::Filter::Linear, false, 1, false, render::MipMode::Linear);
             if (made) {
                 return render::MaterialTexture{.texture = made.value().id, .repeat = false};
             }
@@ -4093,19 +4005,20 @@ void Renderer::add_terrain(const world::World& world, entt::entity entity,
         const world::TerrainTexture& ground = terrain.textures[i];
         render::TerrainLayer& layer = shading.layers.at(i);
         const std::string at = "/components/Terrain3D/textures/" + std::to_string(i) + "/";
-        const auto texture = [&](const std::string& path, const char* field) {
+        const auto texture = [&](const std::string& path, const char* field, bool srgb) {
             if (path.empty() || !textures_) {
                 return render::MaterialTexture{};
             }
-            auto made = textures_(path, render::Filter::Linear, false, 1);
+            auto made = textures_(path, render::Filter::Linear, false, 1, srgb,
+                                  srgb ? render::MipMode::Srgb : render::MipMode::Linear);
             if (!made) {
                 problems_.push_back({entity, at + field, made.error().message});
                 return render::MaterialTexture{};
             }
             return render::MaterialTexture{.texture = made.value().id, .repeat = true};
         };
-        layer.albedo_bump = texture(ground.albedo_bump, "albedo_bump");
-        layer.normal_roughness = texture(ground.normal_roughness, "normal_roughness");
+        layer.albedo_bump = texture(ground.albedo_bump, "albedo_bump", true);
+        layer.normal_roughness = texture(ground.normal_roughness, "normal_roughness", false);
         layer.uv_scale = ground.uv_scale;
         layer.colormap_opacity = ground.colormap_opacity;
     }
@@ -4930,7 +4843,8 @@ std::optional<Frame3D> Renderer::prepare(
         frame.scene.post.dof_jitter_seed = static_cast<float>(time - std::floor(time)) * 1000.0F;
     }
     if (env.post.adjustments && !env.color_correction.empty()) {
-        auto lut = textures_(env.color_correction, render::Filter::Linear, false, 1);
+        auto lut = textures_(env.color_correction, render::Filter::Linear, false, 1, false,
+                             render::MipMode::Linear);
         const char* const field = "/components/Environment3D/adjustment_color_correction";
         if (!lut) {
             problems_.push_back({env.entity, field, lut.error().message});
@@ -4964,7 +4878,8 @@ std::optional<Frame3D> Renderer::prepare(
         }
     }
     if (!env.sky_texture.empty()) {
-        auto texture = textures_(env.sky_texture, env.sky_filter, false, 1);
+        auto texture =
+            textures_(env.sky_texture, env.sky_filter, false, 1, false, render::MipMode::Linear);
         if (!texture) {
             problems_.push_back({env.entity, env.sky_texture_field, texture.error().message});
         } else if (env.sky_material == render::SkyKind::Procedural) {

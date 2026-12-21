@@ -387,8 +387,9 @@ CanvasRenderer::CanvasRenderer(render::RenderDevice& device, asset::Assets& asse
       scene3d_(
           device,
           [this](const std::string& path, render::Filter filter, bool mipmaps,
-                 std::uint8_t max_anisotropy) -> Result<scene3d::SourceTexture> {
-              auto made = texture(path, filter, mipmaps, max_anisotropy);
+                 std::uint8_t max_anisotropy, bool srgb,
+                 render::MipMode mip_mode) -> Result<scene3d::SourceTexture> {
+              auto made = texture(path, filter, mipmaps, max_anisotropy, srgb, mip_mode);
               if (!made) {
                   return made.error();
               }
@@ -1072,9 +1073,9 @@ void CanvasRenderer::set_target(std::string_view name, render::TextureId texture
     entry.format = render::TextureFormat::Rgba8;
 }
 
-Result<const CanvasRenderer::Texture*> CanvasRenderer::texture(const std::string& path,
-                                                               render::Filter filter, bool mipmaps,
-                                                               std::uint8_t max_anisotropy) {
+Result<const CanvasRenderer::Texture*>
+CanvasRenderer::texture(const std::string& path, render::Filter filter, bool mipmaps,
+                        std::uint8_t max_anisotropy, bool srgb, render::MipMode mip_mode) {
     if (path.starts_with(ui::kTargetPrefix)) {
         const auto found = targets_.find(std::string_view(path).substr(ui::kTargetPrefix.size()));
         if (found == targets_.end()) {
@@ -1084,8 +1085,13 @@ Result<const CanvasRenderer::Texture*> CanvasRenderer::texture(const std::string
     }
     const std::uint8_t aniso = render::effective_anisotropy(
         {.filter = filter, .mipmaps = mipmaps, .max_anisotropy = max_anisotropy});
-    const TextureKey key{
-        .path = path, .filter = filter, .mipmaps = mipmaps, .max_anisotropy = aniso};
+    const render::MipMode key_mode = mipmaps ? mip_mode : render::MipMode::Linear;
+    const TextureKey key{.path = path,
+                         .filter = filter,
+                         .mipmaps = mipmaps,
+                         .max_anisotropy = aniso,
+                         .srgb = srgb,
+                         .mip_mode = key_mode};
     auto it = textures_.find(key);
     if (path.starts_with(video::kTexturePrefix)) {
         const video::Shown shown =
@@ -1125,119 +1131,22 @@ Result<const CanvasRenderer::Texture*> CanvasRenderer::texture(const std::string
         return &entry;
     }
     const render::Image& image = entry.pixels();
-    const bool blocks = !image.blocks.empty() && device_->supports(image.block_format);
-    const render::TextureFormat format = blocks ? image.block_format : render::TextureFormat::Rgba8;
-    std::vector<std::uint8_t> packed;
-    std::span<const std::uint8_t> texels = image.pixels;
-    std::uint32_t mip_levels = 1;
-    std::uint8_t desc_aniso = 1;
-    if (blocks) {
-        const std::span<const std::uint8_t> all_blocks(image.blocks);
-        if (mipmaps && image.mip_levels > 1) {
-            const render::TextureDesc full_desc{.width = image.width,
-                                                .height = image.height,
-                                                .filter = filter,
-                                                .format = image.block_format,
-                                                .mip_levels = image.mip_levels};
-            if (all_blocks.size() == render::texture_bytes(full_desc)) {
-                texels = all_blocks;
-                mip_levels = image.mip_levels;
-                desc_aniso = aniso;
-            }
-        }
-        if (mip_levels == 1) {
-            const std::size_t level0 =
-                render::texture_mip_bytes(image.block_format, image.width, image.height);
-            texels = image.mip_levels > 1 && all_blocks.size() >= level0 ? all_blocks.first(level0)
-                                                                         : all_blocks;
-        }
-    } else if (mipmaps) {
-        if (image.mip_levels > 1 && !image.pixels.empty() && !image.mip_pixels.empty()) {
-            const render::TextureDesc full_desc{.width = image.width,
-                                                .height = image.height,
-                                                .filter = filter,
-                                                .format = render::TextureFormat::Rgba8,
-                                                .mip_levels = image.mip_levels};
-            if (image.pixels.size() + image.mip_pixels.size() == render::texture_bytes(full_desc)) {
-                packed.reserve(image.pixels.size() + image.mip_pixels.size());
-                packed.insert(packed.end(), image.pixels.begin(), image.pixels.end());
-                packed.insert(packed.end(), image.mip_pixels.begin(), image.mip_pixels.end());
-                texels = packed;
-                mip_levels = image.mip_levels;
-                desc_aniso = aniso;
-            }
-        }
-        if (mip_levels == 1 && image.mip_levels > 1 && !image.blocks.empty() &&
-            render::is_compressed(image.block_format)) {
-            const render::TextureDesc block_desc{.width = image.width,
-                                                 .height = image.height,
-                                                 .format = image.block_format,
-                                                 .mip_levels = image.mip_levels};
-            if (image.blocks.size() == render::texture_bytes(block_desc)) {
-                const render::TextureDesc rgba_desc{.width = image.width,
-                                                    .height = image.height,
-                                                    .format = render::TextureFormat::Rgba8,
-                                                    .mip_levels = image.mip_levels};
-                packed.reserve(static_cast<std::size_t>(render::texture_bytes(rgba_desc)));
-                const std::span<const std::uint8_t> all_blocks(image.blocks);
-                std::size_t offset = 0;
-                bool ok = true;
-                for (std::uint32_t level = 0; level < image.mip_levels; ++level) {
-                    const auto [w, h] = render::mip_size(image.width, image.height, level);
-                    const std::size_t level_bytes =
-                        render::texture_mip_bytes(image.block_format, w, h);
-                    auto decoded_mip = render::decode_mip_texels(
-                        image.block_format, w, h, all_blocks.subspan(offset, level_bytes),
-                        image.srgb);
-                    if (!decoded_mip) {
-                        ok = false;
-                        break;
-                    }
-                    packed.insert(packed.end(), decoded_mip.value().begin(),
-                                  decoded_mip.value().end());
-                    offset += level_bytes;
-                }
-                if (ok) {
-                    texels = packed;
-                    mip_levels = image.mip_levels;
-                    desc_aniso = aniso;
-                } else {
-                    packed.clear();
-                }
-            }
-        }
-        if (mip_levels == 1) {
-            auto chain = render::generate_mip_chain(image);
-            if (!chain) {
-                return chain.error();
-            }
-            packed = std::move(chain).value();
-            texels = packed;
-            mip_levels = render::full_mip_count(image.width, image.height);
-            desc_aniso = aniso;
-        }
-    } else if (image.pixels.empty() && !image.blocks.empty()) {
-        auto pixels = render::decode_image_pixels(image);
-        if (!pixels) {
-            return pixels.error();
-        }
-        packed = std::move(pixels).value();
-        texels = packed;
+    auto prepared = render::prepare_image_texture(image, *device_, filter, mipmaps, max_anisotropy,
+                                                  srgb, mip_mode);
+    if (!prepared) {
+        return prepared.error();
     }
+    const render::TextureDesc& desc = prepared.value().desc;
+    const std::span<const std::uint8_t> texels = prepared.value().texels;
     if (entry.id != render::TextureId::None &&
-        (entry.width != image.width || entry.height != image.height || entry.format != format)) {
+        (entry.width != image.width || entry.height != image.height ||
+         entry.format != desc.format || entry.mip_levels != desc.mip_levels ||
+         entry.srgb != desc.srgb)) {
         device_->destroy_texture(entry.id);
         entry.id = render::TextureId::None;
     }
     if (entry.id == render::TextureId::None) {
-        auto made = device_->create_texture({.width = image.width,
-                                             .height = image.height,
-                                             .filter = filter,
-                                             .render_target = false,
-                                             .format = format,
-                                             .mip_levels = mip_levels,
-                                             .max_anisotropy = desc_aniso},
-                                            texels);
+        auto made = device_->create_texture(desc, texels);
         if (!made) {
             return made.error();
         }
@@ -1248,7 +1157,9 @@ Result<const CanvasRenderer::Texture*> CanvasRenderer::texture(const std::string
     entry.version = entry.image_version();
     entry.width = image.width;
     entry.height = image.height;
-    entry.format = format;
+    entry.format = desc.format;
+    entry.mip_levels = desc.mip_levels;
+    entry.srgb = desc.srgb;
     return &entry;
 }
 

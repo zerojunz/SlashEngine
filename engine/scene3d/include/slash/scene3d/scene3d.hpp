@@ -115,7 +115,8 @@ struct SourceTexture {
     std::uint32_t height = 0;
 };
 using TextureSource = std::function<Result<SourceTexture>(
-    const std::string& path, render::Filter filter, bool mipmaps, std::uint8_t max_anisotropy)>;
+    const std::string& path, render::Filter filter, bool mipmaps, std::uint8_t max_anisotropy,
+    bool srgb, render::MipMode mip_mode)>;
 
 struct LightmapData;
 struct SoftBodyPose;
@@ -407,7 +408,9 @@ private:
                                      const std::vector<SurfaceLod>& lods = {});
     render::MaterialTexture model_texture(const std::string& path, const SourceModel& source,
                                           int image, const world::Surface3D& standard,
-                                          entt::entity entity, const std::string& field);
+                                          entt::entity entity, const std::string& field,
+                                          bool srgb = false,
+                                          render::MipMode mip_mode = render::MipMode::Linear);
     void add_model(const world::World& world, entt::entity entity, const world::Model3D& instance,
                    const world::Affine3D& place,
                    const std::function<world::Affine3D(entt::entity)>& global,

@@ -196,10 +196,13 @@ static const uint kDisableFog = 128u;
 static const uint kLightmap = 256u;
 static const uint kLightmapCapture = 512u;
 static const uint kAlphaHash = 1024u;
+static const uint kAlbedoTextureSrgb = 2048u;
+static const uint kEmissionTextureSrgb = 4096u;
 static const uint kTerrain = 1u;
 static const uint kTerrainDepthBlending = 2u;
 static const uint kTerrainVirtual = 4u;
 static const uint kTerrainNormals = 16u;
+static const uint kTerrainAlbedoSrgb = 256u;
 
 #ifndef NO_ALPHA_HASH
 float alpha_hash_value(float3 cell) {
@@ -1791,7 +1794,10 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     float3 shape = (float3)0.0;
     float3 ground = (float3)0.0;
     if (terrain && virtual_ground) {
-        base = srgb_to_linear(albedo.rgb) * srgb_to_linear(emission_texel.rgb);
+        float3 ground_rgb = (options.w & kTerrainAlbedoSrgb) != 0u
+                                ? emission_texel.rgb
+                                : srgb_to_linear(emission_texel.rgb);
+        base = srgb_to_linear(albedo.rgb) * ground_rgb;
         metallic = surface.x;
         roughness = surface.y * emission_texel.a;
         ground = unpack_ground_normal(normal_0);
@@ -1813,8 +1819,10 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
                             ? normal_roughness[i]
                             : float4(0.5, 0.5, 1.0, 1.0);
             float share = weights[i] / sum;
-            blended += srgb_to_linear(albedo_bump[i].rgb) *
-                       lerp((float3)1.0, texel.rgb, terrain_opacity[i]) * share;
+            float3 layer_rgb = (terrain_flags & (kTerrainAlbedoSrgb << i)) != 0u
+                                   ? albedo_bump[i].rgb
+                                   : srgb_to_linear(albedo_bump[i].rgb);
+            blended += layer_rgb * lerp((float3)1.0, texel.rgb, terrain_opacity[i]) * share;
             rough += nr.a * share;
             ground += unpack_ground_normal(nr) * share;
         }
@@ -1823,7 +1831,14 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
         roughness = surface.y * rough;
         shape = normalize(roughness_texel.xyz * 2.0 - 1.0);
     } else {
-        base = srgb_to_linear(color.rgb);
+        if ((flags & kAlbedoTextureSrgb) != 0u) {
+            base = srgb_to_linear(albedo.rgb) * texel.rgb;
+            if ((flags & kVertexColorAlbedo) != 0u) {
+                base *= srgb_to_linear(input.color.rgb);
+            }
+        } else {
+            base = srgb_to_linear(color.rgb);
+        }
         metallic = surface.x * dot(metallic_texel, metallic_channel);
         roughness = surface.y * dot(roughness_texel, roughness_channel);
     }
@@ -1868,11 +1883,19 @@ float4 fs_main(VertexOutput input, bool front : SV_IsFrontFace) : SV_Target0 {
     }
 #else
     if ((flags & kUnshaded) == 0u) {
-        emitted = emission.rgb;
-        if ((flags & kEmissionTexture) != 0u) {
-            emitted += emission_texel.rgb;
+        if ((flags & kEmissionTextureSrgb) != 0u) {
+            emitted = srgb_to_linear(emission.rgb);
+            if ((flags & kEmissionTexture) != 0u) {
+                emitted += emission_texel.rgb;
+            }
+            emitted *= emission.w;
+        } else {
+            emitted = emission.rgb;
+            if ((flags & kEmissionTexture) != 0u) {
+                emitted += emission_texel.rgb;
+            }
+            emitted = srgb_to_linear(emitted) * emission.w;
         }
-        emitted = srgb_to_linear(emitted) * emission.w;
     }
 #endif
     float3 geometry = terrain ? frame_direction(input, shape) : normalize(input.normal);

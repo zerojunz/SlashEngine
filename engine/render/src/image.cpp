@@ -414,20 +414,30 @@ Result<std::string> encode_hdr(const HdrImage& image) {
     return bytes;
 }
 
-std::array<float, 4> sample_image(const Image& image, Filter filter, bool repeat, float u,
-                                  float v) {
+std::array<float, 4> sample_image(const Image& image, Filter filter, bool repeat, float u, float v,
+                                  bool srgb) {
     if (image.width == 0 || image.height == 0 ||
         image.pixels.size() != std::size_t{image.width} * image.height * 4) {
         return {1.0F, 1.0F, 1.0F, 1.0F};
     }
+    static const std::array<float, 256> kSrgbToLinear = [] {
+        std::array<float, 256> table{};
+        for (std::size_t i = 0; i < 256; ++i) {
+            const float s = static_cast<float>(i) / 255.0F;
+            table.at(i) = s <= 0.04045F ? s / 12.92F : std::pow((s + 0.055F) / 1.055F, 2.4F);
+        }
+        return table;
+    }();
     const auto texel = [&](float x, float y) {
         const std::size_t at = ((std::size_t{texel_index(y, image.height, repeat)} * image.width) +
                                 texel_index(x, image.width, repeat)) *
                                4;
         std::array<float, 4> color{};
-        for (std::size_t channel = 0; channel < 4; ++channel) {
-            color.at(channel) = static_cast<float>(image.pixels[at + channel]) / 255.0F;
+        for (std::size_t channel = 0; channel < 3; ++channel) {
+            const std::uint8_t byte = image.pixels[at + channel];
+            color.at(channel) = srgb ? kSrgbToLinear.at(byte) : static_cast<float>(byte) / 255.0F;
         }
+        color[3] = static_cast<float>(image.pixels[at + 3]) / 255.0F;
         return color;
     };
     const float x = (u * static_cast<float>(image.width)) - 0.5F;

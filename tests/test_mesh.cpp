@@ -5,6 +5,7 @@
 #include "slash/render/device.hpp"
 #include "slash/render/image.hpp"
 #include "slash/render/mesh.hpp"
+#include "slash/render/texture_encoder.hpp"
 
 #include <doctest/doctest.h>
 
@@ -885,7 +886,6 @@ TEST_CASE("GPUs draw rims, clearcoats and anisotropy as the software device does
         }
         CAPTURE(worst);
         CHECK(differing <= 20);
-        CHECK(worst >= 0);
     }
 }
 
@@ -976,6 +976,144 @@ TEST_CASE("anisotropic filtering preserves stripe contrast on a grazing plane") 
             CHECK(aniso_at_best > iso_at_best + 20);
         } else {
             CHECK(aniso_at_best >= iso_at_best);
+        }
+    }
+}
+
+TEST_CASE("sRGB textures filter in linear light without double-gamma on 3D meshes") {
+    constexpr std::uint32_t kSize = 8;
+    std::vector<std::uint8_t> checker;
+    checker.reserve(std::size_t{kSize} * kSize * 4U);
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            const std::uint8_t v = ((x + y) % 2U) == 0U ? 255 : 0;
+            checker.insert(checker.end(), {v, v, v, 255});
+        }
+    }
+    std::vector<std::uint8_t> solid_mid;
+    solid_mid.reserve(std::size_t{kSize} * kSize * 4U);
+    for (std::size_t i = 0; i < std::size_t{kSize} * kSize; ++i) {
+        solid_mid.insert(solid_mid.end(), {188, 188, 188, 255});
+    }
+
+    const auto render_quad = [&](RenderDevice& device, render::TextureFormat format,
+                                 const std::vector<std::uint8_t>& texels, bool srgb,
+                                 bool as_emission) -> Image {
+        auto target = device.create_texture(
+            {.width = 8, .height = 8, .filter = render::Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        auto mesh = device.create_mesh(quad({0.0F, 0.0F, 0.0F}, {1.0F, 0.0F, 0.0F},
+                                            {0.0F, 1.0F, 0.0F}, {0.0F, 0.0F, 1.0F}, 2.0F),
+                                       {});
+        REQUIRE(mesh.ok());
+        std::vector<std::uint8_t> upload = texels;
+        if (render::is_compressed(format)) {
+            auto encoded = render::encode_mip_texels(format, kSize, kSize, texels, srgb);
+            REQUIRE_MESSAGE(encoded.ok(), error_of(encoded));
+            upload = std::move(encoded).value();
+        }
+        auto tex = device.create_texture({.width = kSize,
+                                          .height = kSize,
+                                          .filter = render::Filter::Linear,
+                                          .render_target = false,
+                                          .format = format,
+                                          .mip_levels = 1,
+                                          .srgb = srgb},
+                                         upload);
+        REQUIRE_MESSAGE(tex.ok(), error_of(tex));
+        render::Scene3D scene;
+        scene.camera = render::look_at({0.0F, 0.0F, 2.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(50.0F, 1.0F, 0.1F, 10.0F);
+        scene.ambient = {0.0F, 0.0F, 0.0F};
+        scene.ambient_energy = 0.0F;
+        Material3D mat;
+        if (as_emission) {
+            mat.albedo = {0.0F, 0.0F, 0.0F, 1.0F};
+            mat.emission = {0.0F, 0.0F, 0.0F};
+            mat.emission_energy = 1.0F;
+            mat.emission_texture = {.texture = tex.value(), .repeat = true};
+            mat.unshaded = false;
+        } else {
+            mat.albedo = {1.0F, 1.0F, 1.0F, 1.0F};
+            mat.albedo_texture = {.texture = tex.value(), .repeat = true};
+            mat.unshaded = true;
+        }
+        REQUIRE(device.begin_frame({.target = target.value(), .clear = {}, .scene = scene}).ok());
+        REQUIRE(device.draw_mesh(mesh.value(), placed(0.0F, 0.0F, 0.0F, 0.0F), mat).ok());
+        REQUIRE(device.end_frame().ok());
+        auto image = device.read_texture(target.value());
+        REQUIRE(image.ok());
+        device.destroy_mesh(mesh.value());
+        device.destroy_texture(tex.value());
+        device.destroy_texture(target.value());
+        return std::move(image).value();
+    };
+
+    const auto draw_checker_half = [&](RenderDevice& device, bool srgb) -> Image {
+        auto target = device.create_texture(
+            {.width = 8, .height = 8, .filter = render::Filter::Nearest, .render_target = true});
+        REQUIRE(target.ok());
+        std::vector<Vertex3D> verts = quad({0.0F, 0.0F, 0.0F}, {1.0F, 0.0F, 0.0F},
+                                           {0.0F, 1.0F, 0.0F}, {0.0F, 0.0F, 1.0F}, 2.0F);
+        for (Vertex3D& v : verts) {
+            v.uv = {1.0F / static_cast<float>(kSize), 1.0F / static_cast<float>(kSize)};
+        }
+        auto mesh = device.create_mesh(verts, {});
+        REQUIRE(mesh.ok());
+        auto tex = device.create_texture({.width = kSize,
+                                          .height = kSize,
+                                          .filter = render::Filter::Linear,
+                                          .render_target = false,
+                                          .format = render::TextureFormat::Rgba8,
+                                          .mip_levels = 1,
+                                          .srgb = srgb},
+                                         checker);
+        REQUIRE_MESSAGE(tex.ok(), error_of(tex));
+        render::Scene3D scene;
+        scene.camera = render::look_at({0.0F, 0.0F, 2.0F}, {0.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(50.0F, 1.0F, 0.1F, 10.0F);
+        Material3D mat;
+        mat.albedo = {1.0F, 1.0F, 1.0F, 1.0F};
+        mat.albedo_texture = {.texture = tex.value(), .repeat = true};
+        mat.unshaded = true;
+        REQUIRE(device.begin_frame({.target = target.value(), .clear = {}, .scene = scene}).ok());
+        REQUIRE(device.draw_mesh(mesh.value(), placed(0.0F, 0.0F, 0.0F, 0.0F), mat).ok());
+        REQUIRE(device.end_frame().ok());
+        auto image = device.read_texture(target.value());
+        REQUIRE(image.ok());
+        device.destroy_mesh(mesh.value());
+        device.destroy_texture(tex.value());
+        device.destroy_texture(target.value());
+        return std::move(image).value();
+    };
+
+    std::vector<std::unique_ptr<RenderDevice>> devices = slash::test::hardware_devices();
+    devices.push_back(render::create_software_device());
+    for (const auto& device : devices) {
+        CAPTURE(render::backend_name(device->backend()));
+        const Image lin_filtered = draw_checker_half(*device, true);
+        const int mid_srgb = pixel(lin_filtered, 4, 4)[0];
+        CAPTURE(mid_srgb);
+        CHECK(std::abs(mid_srgb - 188) <= 3);
+
+        const Image unorm_filtered = draw_checker_half(*device, false);
+        const int mid_unorm = pixel(unorm_filtered, 4, 4)[0];
+        CAPTURE(mid_unorm);
+        CHECK(std::abs(mid_unorm - 128) <= 3);
+
+        const Image albedo_out =
+            render_quad(*device, render::TextureFormat::Rgba8, solid_mid, true, false);
+        CHECK(std::abs(pixel(albedo_out, 4, 4)[0] - 188) <= 3);
+
+        const Image emission_out =
+            render_quad(*device, render::TextureFormat::Rgba8, solid_mid, true, true);
+        CHECK(std::abs(pixel(emission_out, 4, 4)[0] - 188) <= 3);
+
+        for (const render::TextureFormat format :
+             {render::TextureFormat::Bc7, render::TextureFormat::Astc4x4}) {
+            CAPTURE(render::texture_format_name(format));
+            const Image compressed_out = render_quad(*device, format, solid_mid, true, false);
+            CHECK(std::abs(pixel(compressed_out, 4, 4)[0] - 188) <= 3);
         }
     }
 }

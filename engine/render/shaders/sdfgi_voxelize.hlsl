@@ -46,6 +46,8 @@ static const uint kMeshAlphaScissor = 4u;
 static const uint kMeshEmissionTexture = 8u;
 static const uint kMeshHasAlpha = 64u;
 static const uint kMeshAlphaHash = 1024u;
+static const uint kMeshAlbedoTextureSrgb = 2048u;
+static const uint kMeshEmissionTextureSrgb = 4096u;
 static const uint kMeshTerrain = 1u;
 
 float3 vertex_float3(uint v, uint word) {
@@ -202,7 +204,8 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
             float w = 1.0 - s.x - s.y;
             float2 at_uv = uv[0] * w + uv[1] * s.x + uv[2] * s.y;
             float4 tint = color[0] * w + color[1] * s.x + color[2] * s.y;
-            float4 c = albedo * albedo_map.SampleLevel(albedo_sampler, at_uv, 0.0);
+            float4 albedo_texel = albedo_map.SampleLevel(albedo_sampler, at_uv, 0.0);
+            float4 c = albedo * albedo_texel;
             if ((flags & kMeshVertexColorAlbedo) != 0u) {
                 c *= tint;
             }
@@ -213,13 +216,31 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
                     continue;
                 }
             }
-            float3 base = (options.w & kMeshTerrain) != 0u ? srgb_to_linear(albedo.rgb)
-                                                            : srgb_to_linear(c.rgb);
-            float3 emitted = emission.rgb;
-            if ((flags & kMeshEmissionTexture) != 0u) {
-                emitted += emission_map.SampleLevel(emission_sampler, at_uv, 0.0).rgb;
+            float3 base;
+            if ((options.w & kMeshTerrain) != 0u) {
+                base = srgb_to_linear(albedo.rgb);
+            } else if ((flags & kMeshAlbedoTextureSrgb) != 0u) {
+                base = srgb_to_linear(albedo.rgb) * albedo_texel.rgb;
+                if ((flags & kMeshVertexColorAlbedo) != 0u) {
+                    base *= srgb_to_linear(tint.rgb);
+                }
+            } else {
+                base = srgb_to_linear(c.rgb);
             }
-            emitted = srgb_to_linear(emitted) * emission.w;
+            float3 emitted;
+            if ((flags & kMeshEmissionTextureSrgb) != 0u) {
+                emitted = srgb_to_linear(emission.rgb);
+                if ((flags & kMeshEmissionTexture) != 0u) {
+                    emitted += emission_map.SampleLevel(emission_sampler, at_uv, 0.0).rgb;
+                }
+                emitted *= emission.w;
+            } else {
+                emitted = emission.rgb;
+                if ((flags & kMeshEmissionTexture) != 0u) {
+                    emitted += emission_map.SampleLevel(emission_sampler, at_uv, 0.0).rgb;
+                }
+                emitted = srgb_to_linear(emitted) * emission.w;
+            }
             bool unshaded = (flags & kMeshUnshaded) != 0u;
             float3 cell_albedo = unshaded ? float3(0.0, 0.0, 0.0) : base;
             float3 cell_emission = unshaded ? base : emitted;
