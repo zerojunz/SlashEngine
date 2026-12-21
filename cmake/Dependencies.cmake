@@ -93,6 +93,11 @@ else()
        AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|x86|i386)$")
         set(_slash_jolt_x86_simd ON)
         set(_slash_jolt_fmadd ON)
+    elseif(NOT EMSCRIPTEN
+           AND (CMAKE_OSX_ARCHITECTURES MATCHES "arm64"
+                OR CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64|ARM64)$"))
+        set(_slash_jolt_x86_simd OFF)
+        set(_slash_jolt_fmadd ON)
     else()
         set(_slash_jolt_x86_simd OFF)
         set(_slash_jolt_fmadd OFF)

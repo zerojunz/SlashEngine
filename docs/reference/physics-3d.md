@@ -19,8 +19,12 @@ after it. `project.json`'s `physics_3d` sets gravity, damping and `areas_detect_
 `physics3d::raycast`, `overlap_point`, `overlap_shape`, `contacts` and `gravity` answer queries, and
 the `physics.*` commands ask 3D physics when given three-number points, a 3D shape or a 3D body.
 Jolt is built with `CROSS_PLATFORM_DETERMINISTIC` by default (`SLASH_PHYSICS_DETERMINISTIC=ON`;
-`OFF` enables FMA and x86-64-v2 SIMD plus LZCNT/TZCNT on x86/x86_64 targets and NEON FMA on ARM64,
-and keeps AVX/AVX2/AVX-512/F16C off; `physics3d::deterministic_build()` reports the setting), and
+`OFF` enables NEON FMA on non-Emscripten ARM64 via `USE_FMADD ON` and enables SSE4.1, SSE4.2,
+LZCNT, TZCNT and FMA on x86/x86_64 targets—targeting x86-64-v3-class CPUs since `-mfma` implies
+AVX on GCC/Clang—while keeping `JPH_USE_AVX`, `JPH_USE_AVX2`, `JPH_USE_AVX512` and `JPH_USE_F16C`
+off; MSVC x64 SIMD definitions apply to Visual Studio generators only, not Ninja, and
+determinism-sensitive golden tests expect the default `ON` build; `physics3d::deterministic_build()`
+reports the setting), and
 the space adds and changes bodies in entity order, so results are the same on every platform when
 built deterministically. `examples/physics-3d` has every kind of body.
 

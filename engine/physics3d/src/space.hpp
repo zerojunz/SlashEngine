@@ -49,6 +49,7 @@
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -236,6 +237,24 @@ struct AreaForces {
     std::vector<entt::entity> areas{}; // NOLINT(readability-redundant-member-init): in order
 };
 
+struct CachedTransform {
+    Vec3 position;
+    Vec3 rotation;
+    Vec3 scale{1.0F, 1.0F, 1.0F};
+    bool visible = true;
+    bool top_level = false;
+    std::size_t child_count = 0;
+
+    friend bool operator==(const CachedTransform&, const CachedTransform&) = default;
+};
+
+struct TransformWatch {
+    entt::entity entity = entt::null;
+    bool has_transform = false;
+    bool affects_shape = false;
+    CachedTransform cached;
+};
+
 struct Body {
     entt::entity entity = entt::null;
     std::string name;
@@ -259,6 +278,10 @@ struct Body {
     Vec3 constant_linear_velocity;
     Vec3 constant_angular_velocity;
     world::Affine3D placed;
+    bool has_transform = false;
+    bool has_parent = false;
+    CachedTransform cached_transform;
+    std::vector<TransformWatch> watches;
     std::optional<world::Affine3D> target;
     Vec3 linear_velocity;
     Vec3 angular_velocity;
@@ -497,12 +520,14 @@ public:
 
     void set_settings(const Settings& settings);
     void reset();
+    void detach_observers();
 
     void sync(world::World& world);
     void step(world::World& world, float seconds);
 
     [[nodiscard]] JPH::PhysicsSystem* system() const noexcept { return system_.get(); }
     [[nodiscard]] int job_concurrency() const noexcept;
+    [[nodiscard]] SyncStats sync_stats() const noexcept { return sync_stats_; }
     [[nodiscard]] const Layers& layers() const noexcept { return layers_; }
     [[nodiscard]] const Body* body(entt::entity entity) const;
     [[nodiscard]] Body* body(entt::entity entity);
@@ -578,6 +603,34 @@ private:
         std::shared_ptr<const std::vector<world::Collider3D>> model;
     };
 
+    void observe(entt::registry& registry);
+    void mark_structure_dirty() noexcept { structure_dirty_ = true; }
+    void mark_generated_dirty() noexcept { generated_dirty_ = true; }
+    void mark_soft_dirty() noexcept { soft_dirty_ = true; }
+    void mark_cloth_dirty() noexcept { cloth_dirty_ = true; }
+    void mark_joints_dirty() noexcept { joints_dirty_ = true; }
+    void mark_transform_constructed() noexcept {
+        if (!suppress_transform_dirty_) {
+            structure_dirty_ = true;
+        }
+    }
+    void mark_transform_updated() noexcept {
+        if (!suppress_transform_dirty_) {
+            transforms_dirty_ = true;
+        }
+    }
+    void mark_transform_destroyed() noexcept {
+        if (!suppress_transform_dirty_) {
+            structure_dirty_ = true;
+        }
+    }
+    void refresh_body_tracking(const world::World& world, const world::Tree3D& tree, Body& body);
+    void refresh_generated_tracking(const world::World& world, const world::Tree3D& tree,
+                                    const std::vector<entt::entity>& made,
+                                    const std::vector<entt::entity>& terrains);
+    bool try_query_fast_path(world::World& world);
+    void apply_body_transform(Body& body, const world::Affine3D& global,
+                              const entt::registry& registry);
     void create_system(jobs::Pool& pool);
     void ensure_job_system(jobs::Pool& pool);
     void prepare_contact_scratch(const jobs::Pool& pool);
@@ -671,6 +724,22 @@ private:
     bool warned_full_ = false;
     std::set<std::tuple<std::string, std::string, bool>> touching_;
     std::set<std::string, std::less<>> removed_;
+    entt::registry* observed_ = nullptr;
+    std::vector<entt::scoped_connection> connections_;
+    bool initialized_ = false;
+    bool structure_dirty_ = true;
+    bool generated_dirty_ = true;
+    bool soft_dirty_ = true;
+    bool cloth_dirty_ = true;
+    bool joints_dirty_ = true;
+    bool transforms_dirty_ = true;
+    bool suppress_transform_dirty_ = false;
+    std::vector<TransformWatch> tracked_generated_;
+    std::vector<std::pair<entt::entity, std::shared_ptr<const scene3d::TerrainData>>>
+        tracked_terrains_;
+    std::vector<Body*> root_dirty_scratch_;
+    std::vector<Body*> tree_dirty_scratch_;
+    SyncStats sync_stats_;
 };
 
 [[nodiscard]] Space* find_space(world::World& world);

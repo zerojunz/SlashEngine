@@ -208,6 +208,54 @@ bool overrides_space(const Zone3D& area) {
            area.angular_damp_mode != "disabled";
 }
 
+CachedTransform snapshot(const Transform3D& transform) {
+    return {.position = transform.position,
+            .rotation = transform.rotation,
+            .scale = transform.scale,
+            .visible = transform.visible,
+            .top_level = transform.top_level,
+            .child_count = transform.children.size()};
+}
+
+bool same_transform_snapshot(const Transform3D& transform, const CachedTransform& cached) noexcept {
+    return transform.position == cached.position && transform.rotation == cached.rotation &&
+           transform.scale == cached.scale && transform.visible == cached.visible &&
+           transform.top_level == cached.top_level &&
+           transform.children.size() == cached.child_count;
+}
+
+bool same_collider(const Collider3D& a, const Collider3D& b) noexcept {
+    return a.size == b.size && a.radius == b.radius && a.height == b.height &&
+           a.disabled == b.disabled && a.position == b.position && a.rotation == b.rotation &&
+           a.margin == b.margin && a.backface_collision == b.backface_collision &&
+           a.plane == b.plane && a.shape == b.shape && a.points == b.points && a.faces == b.faces;
+}
+
+class SuppressTransformDirty {
+public:
+    explicit SuppressTransformDirty(bool& flag) : flag_(flag), previous_(flag) { flag_ = true; }
+    ~SuppressTransformDirty() { flag_ = previous_; }
+    SuppressTransformDirty(const SuppressTransformDirty&) = delete;
+    SuppressTransformDirty& operator=(const SuppressTransformDirty&) = delete;
+    SuppressTransformDirty(SuppressTransformDirty&&) = delete;
+    SuppressTransformDirty& operator=(SuppressTransformDirty&&) = delete;
+
+private:
+    bool& flag_;
+    bool previous_;
+};
+
+template <typename... Components>
+bool has_any_csg(const entt::registry& registry) {
+    return has_any<Components...>(registry);
+}
+
+bool has_csg_components(const entt::registry& registry) {
+    return has_any_csg<world::SolidGroup3D, world::SolidBox3D, world::SolidSphere3D,
+                       world::SolidCylinder3D, world::SolidTorus3D, world::SolidExtrusion3D,
+                       world::SolidMesh3D>(registry);
+}
+
 Vec3 scale_of(const entt::registry& registry, const world::Tree3D& tree, entt::entity entity) {
     Vec3 scale{1.0F, 1.0F, 1.0F};
     for (std::size_t steps = 0; entity != entt::null && steps < 4096; ++steps) {
@@ -900,6 +948,7 @@ Space::Space(const Settings& settings) : settings_(settings) {
 }
 
 Space::~Space() {
+    detach_observers();
     for (auto& [entity, joint] : joints_) {
         remove_joint(joint);
     }
@@ -916,6 +965,66 @@ Space::~Space() {
     }
     bodies_.clear();
     system_.reset();
+}
+
+void Space::detach_observers() {
+    connections_.clear();
+    observed_ = nullptr;
+    tracked_generated_.clear();
+    tracked_terrains_.clear();
+    initialized_ = false;
+    structure_dirty_ = true;
+    generated_dirty_ = true;
+    soft_dirty_ = true;
+    cloth_dirty_ = true;
+    joints_dirty_ = true;
+    transforms_dirty_ = true;
+}
+
+void Space::observe(entt::registry& registry) {
+    if (observed_ == &registry) {
+        return;
+    }
+    connections_.clear();
+    observed_ = &registry;
+    const auto connect_all = [&]<typename T, auto Member>() {
+        connections_.emplace_back(registry.on_construct<T>().template connect<Member>(*this));
+        connections_.emplace_back(registry.on_update<T>().template connect<Member>(*this));
+        connections_.emplace_back(registry.on_destroy<T>().template connect<Member>(*this));
+    };
+    connect_all.template operator()<RigidBody3D, &Space::mark_structure_dirty>();
+    connect_all.template operator()<CharacterMover3D, &Space::mark_structure_dirty>();
+    connect_all.template operator()<MovingBody3D, &Space::mark_structure_dirty>();
+    connect_all.template operator()<StaticBody3D, &Space::mark_structure_dirty>();
+    connect_all.template operator()<Zone3D, &Space::mark_structure_dirty>();
+    connect_all.template operator()<SimulatedBone3D, &Space::mark_structure_dirty>();
+    connect_all.template operator()<Collider3D, &Space::mark_structure_dirty>();
+    connect_all.template operator()<world::Model3D, &Space::mark_structure_dirty>();
+    connect_all.template operator()<world::FracturePiece3D, &Space::mark_structure_dirty>();
+    connect_all.template operator()<world::SolidGroup3D, &Space::mark_generated_dirty>();
+    connect_all.template operator()<world::SolidBox3D, &Space::mark_generated_dirty>();
+    connect_all.template operator()<world::SolidSphere3D, &Space::mark_generated_dirty>();
+    connect_all.template operator()<world::SolidCylinder3D, &Space::mark_generated_dirty>();
+    connect_all.template operator()<world::SolidTorus3D, &Space::mark_generated_dirty>();
+    connect_all.template operator()<world::SolidExtrusion3D, &Space::mark_generated_dirty>();
+    connect_all.template operator()<world::SolidMesh3D, &Space::mark_generated_dirty>();
+    connect_all.template operator()<world::BlockMap3D, &Space::mark_generated_dirty>();
+    connect_all.template operator()<world::Foliage3D, &Space::mark_generated_dirty>();
+    connect_all.template operator()<world::Terrain3D, &Space::mark_generated_dirty>();
+    connect_all.template operator()<world::SoftBody3D, &Space::mark_soft_dirty>();
+    connect_all.template operator()<world::Cloth3D, &Space::mark_cloth_dirty>();
+    connect_all.template operator()<world::PinJoint3D, &Space::mark_joints_dirty>();
+    connect_all.template operator()<world::HingeJoint3D, &Space::mark_joints_dirty>();
+    connect_all.template operator()<world::SlideJoint3D, &Space::mark_joints_dirty>();
+    connect_all.template operator()<world::ConeJoint3D, &Space::mark_joints_dirty>();
+    connect_all.template operator()<world::SixAxisJoint3D, &Space::mark_joints_dirty>();
+    connect_all.template operator()<world::Ragdoll3D, &Space::mark_joints_dirty>();
+    connections_.emplace_back(
+        registry.on_construct<Transform3D>().connect<&Space::mark_transform_constructed>(*this));
+    connections_.emplace_back(
+        registry.on_update<Transform3D>().connect<&Space::mark_transform_updated>(*this));
+    connections_.emplace_back(
+        registry.on_destroy<Transform3D>().connect<&Space::mark_transform_destroyed>(*this));
 }
 
 void Space::reset() {
@@ -951,6 +1060,15 @@ void Space::reset() {
     touching_.clear();
     removed_.clear();
     added_ = 0;
+    tracked_generated_.clear();
+    tracked_terrains_.clear();
+    initialized_ = false;
+    structure_dirty_ = true;
+    generated_dirty_ = true;
+    soft_dirty_ = true;
+    cloth_dirty_ = true;
+    joints_dirty_ = true;
+    transforms_dirty_ = true;
 }
 
 namespace {
@@ -1014,11 +1132,15 @@ bool same_bodies(const Settings& a, const Settings& b) {
 }
 
 void Space::set_settings(const Settings& settings) {
+    const bool changed = settings != settings_;
     const bool gravity_changed = settings.gravity != settings_.gravity ||
                                  settings.gravity_vector != settings_.gravity_vector;
     const bool remake = !same_bodies(settings, settings_);
     const bool solver_changed = !remake && !same_solver(settings, settings_);
     settings_ = settings;
+    if (changed) {
+        structure_dirty_ = true;
+    }
     if (system_ == nullptr) {
         return;
     }
@@ -1110,8 +1232,13 @@ void Space::destroy(Body& body) {
 
 void Space::remove_stale(world::World& world, const std::vector<entt::entity>& made) {
     const entt::registry& registry = world.ecs();
+    std::unordered_set<entt::entity> made_set;
+    if (!made.empty()) {
+        made_set.reserve(made.size());
+        made_set.insert(made.begin(), made.end());
+    }
     bodies_.erase_if([&](entt::entity entity, const std::unique_ptr<Body>& body) {
-        if (body->generated ? std::ranges::find(made, entity) != made.end()
+        if (body->generated ? made_set.contains(entity)
                             : world.valid(entity) && kind_of(registry, entity) == body->kind) {
             return false;
         }
@@ -1553,23 +1680,319 @@ void Space::sync_body(world::World& world, const world::Tree3D& tree, entt::enti
     }
 }
 
+void Space::refresh_body_tracking(const world::World& world, const world::Tree3D& tree,
+                                  Body& body) {
+    const entt::registry& registry = world.ecs();
+    const auto* own = registry.try_get<Transform3D>(body.entity);
+    body.has_transform = own != nullptr;
+    body.cached_transform = own != nullptr ? snapshot(*own) : CachedTransform{};
+    body.watches.clear();
+    const entt::entity first_parent = tree.transform_parent(body.entity);
+    body.has_parent = first_parent != entt::null;
+    for (entt::entity up = first_parent, steps = entt::entity{0};
+         up != entt::null && entt::to_integral(steps) < 4096;
+         up = tree.transform_parent(up), steps = entt::entity{entt::to_integral(steps) + 1}) {
+        const auto* transform = registry.try_get<Transform3D>(up);
+        body.watches.push_back(
+            {.entity = up,
+             .has_transform = transform != nullptr,
+             .affects_shape = false,
+             .cached = transform != nullptr ? snapshot(*transform) : CachedTransform{}});
+    }
+    if (!body.generated) {
+        for (const Part& part : body.shape_key.parts) {
+            if (part.entity == body.entity) {
+                continue;
+            }
+            const auto* transform = registry.try_get<Transform3D>(part.entity);
+            body.watches.push_back(
+                {.entity = part.entity,
+                 .has_transform = transform != nullptr,
+                 .affects_shape = true,
+                 .cached = transform != nullptr ? snapshot(*transform) : CachedTransform{}});
+        }
+        if (own != nullptr && !body.shape_key.models.empty()) {
+            for (const entt::entity child : own->children) {
+                if (!registry.valid(child) || tree.transform_parent(child) != body.entity ||
+                    kind_of(registry, child).has_value() ||
+                    !registry.all_of<world::Model3D>(child)) {
+                    continue;
+                }
+                const auto* transform = registry.try_get<Transform3D>(child);
+                body.watches.push_back(
+                    {.entity = child,
+                     .has_transform = transform != nullptr,
+                     .affects_shape = true,
+                     .cached = transform != nullptr ? snapshot(*transform) : CachedTransform{}});
+            }
+        }
+    }
+}
+
+void Space::refresh_generated_tracking(const world::World& world, const world::Tree3D& tree,
+                                       const std::vector<entt::entity>& made,
+                                       const std::vector<entt::entity>& terrains) {
+    tracked_generated_.clear();
+    tracked_terrains_.clear();
+    const entt::registry& registry = world.ecs();
+    std::unordered_set<entt::entity> seen;
+    const auto add_chain = [&](entt::entity entity) {
+        for (entt::entity current = entity, steps = entt::entity{0};
+             current != entt::null && entt::to_integral(steps) < 4096;
+             current = tree.transform_parent(current),
+                          steps = entt::entity{entt::to_integral(steps) + 1}) {
+            if (!seen.insert(current).second) {
+                break;
+            }
+            const auto* transform = registry.try_get<Transform3D>(current);
+            tracked_generated_.push_back(
+                {.entity = current,
+                 .has_transform = transform != nullptr,
+                 .affects_shape = true,
+                 .cached = transform != nullptr ? snapshot(*transform) : CachedTransform{}});
+        }
+    };
+    for (const entt::entity entity : made) {
+        add_chain(entity);
+    }
+    for (const entt::entity entity : terrains) {
+        if (const Body* found = body(entity); found != nullptr && found->shape_key.terrain) {
+            tracked_terrains_.emplace_back(entity, found->shape_key.terrain);
+        }
+    }
+    if (has_csg_components(registry)) {
+        const auto track_view = [&]<typename T>() {
+            for (const entt::entity entity : registry.view<const T>()) {
+                add_chain(entity);
+            }
+        };
+        track_view.template operator()<world::SolidGroup3D>();
+        track_view.template operator()<world::SolidBox3D>();
+        track_view.template operator()<world::SolidSphere3D>();
+        track_view.template operator()<world::SolidCylinder3D>();
+        track_view.template operator()<world::SolidTorus3D>();
+        track_view.template operator()<world::SolidExtrusion3D>();
+        track_view.template operator()<world::SolidMesh3D>();
+    }
+}
+
+void Space::apply_body_transform(Body& body, const world::Affine3D& global,
+                                 const entt::registry& registry) {
+    if (global == body.placed || body.id.IsInvalid() || system_ == nullptr) {
+        return;
+    }
+    JPH::Body* jolt = system_->GetBodyLockInterfaceNoLock().TryGetBody(body.id);
+    if (jolt == nullptr) {
+        return;
+    }
+    const Unscaled placed = unscale(global);
+    body.placed = global;
+    if ((body.kind == Kind::Animatable &&
+         registry.get<MovingBody3D>(body.entity).sync_to_physics) ||
+        (body.kind == Kind::Bone && body.bone_mode == world::PhysicalBoneMode::Follow)) {
+        body.target = placed.transform;
+        return;
+    }
+    JPH::BodyInterface& interface = system_->GetBodyInterfaceNoLock();
+    const JPH::AABox before = jolt->GetWorldSpaceBounds();
+    const bool dynamic = jolt->IsDynamic();
+    interface.SetPositionAndRotation(
+        body.id, to_jolt_place(placed.transform.origin), rotation_of(placed.transform),
+        dynamic ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
+    body.target.reset();
+    ++sync_stats_.transform_updates;
+    if (!dynamic && body.kind != Kind::Area) {
+        JPH::AABox box = before;
+        box.Encapsulate(jolt->GetWorldSpaceBounds());
+        wake_in(box);
+    }
+}
+
+bool Space::try_query_fast_path(world::World& world) {
+    if (!initialized_ || structure_dirty_ || generated_dirty_ || soft_dirty_ || cloth_dirty_ ||
+        joints_dirty_) {
+        return false;
+    }
+    const entt::registry& registry = world.ecs();
+    const auto* transforms = registry.storage<Transform3D>();
+    for (const TransformWatch& watch : tracked_generated_) {
+        if (!world.valid(watch.entity)) {
+            generated_dirty_ = true;
+            return false;
+        }
+        const bool present = transforms != nullptr && transforms->contains(watch.entity);
+        if (present != watch.has_transform ||
+            (present && !same_transform_snapshot(transforms->get(watch.entity), watch.cached))) {
+            generated_dirty_ = true;
+            return false;
+        }
+    }
+    if (!tracked_terrains_.empty()) {
+        const auto* terrain_pool = registry.storage<world::Terrain3D>();
+        for (const auto& [entity, cached_data] : tracked_terrains_) {
+            if (!world.valid(entity) || terrain_pool == nullptr ||
+                !terrain_pool->contains(entity) ||
+                scene3d::terrain_data(world, entity) != cached_data) {
+                generated_dirty_ = true;
+                return false;
+            }
+        }
+    }
+    const auto* colliders = registry.storage<Collider3D>();
+    const auto* rigids = registry.storage<RigidBody3D>();
+    const auto* characters = registry.storage<CharacterMover3D>();
+    const auto* movings = registry.storage<MovingBody3D>();
+    const auto* statics = registry.storage<StaticBody3D>();
+    const auto* zones = registry.storage<Zone3D>();
+    const auto check_layer_mask = [&](entt::entity entity, Kind kind, std::uint32_t layer,
+                                      std::uint32_t mask) noexcept {
+        switch (kind) {
+        case Kind::Rigid:
+            return rigids != nullptr && rigids->contains(entity) &&
+                   rigids->get(entity).collision_layer == layer &&
+                   rigids->get(entity).collision_mask == mask;
+        case Kind::Character:
+            return characters != nullptr && characters->contains(entity) &&
+                   characters->get(entity).collision_layer == layer &&
+                   characters->get(entity).collision_mask == mask;
+        case Kind::Animatable:
+            return movings != nullptr && movings->contains(entity) &&
+                   movings->get(entity).collision_layer == layer &&
+                   movings->get(entity).collision_mask == mask;
+        case Kind::Static:
+            return statics != nullptr && statics->contains(entity) &&
+                   statics->get(entity).collision_layer == layer &&
+                   statics->get(entity).collision_mask == mask;
+        case Kind::Area:
+            return zones != nullptr && zones->contains(entity) &&
+                   zones->get(entity).collision_layer == layer &&
+                   zones->get(entity).collision_mask == mask;
+        case Kind::Bone:
+            return true;
+        }
+        return false;
+    };
+    root_dirty_scratch_.clear();
+    tree_dirty_scratch_.clear();
+    for (auto& [entity, body_ptr] : bodies_) {
+        Body& body = *body_ptr;
+        const bool has_t = transforms != nullptr && transforms->contains(entity);
+        if (has_t != body.has_transform) {
+            structure_dirty_ = true;
+            return false;
+        }
+        bool own_moved = false;
+        if (has_t) {
+            const Transform3D& transform = transforms->get(entity);
+            const CachedTransform& cached = body.cached_transform;
+            if (!same_transform_snapshot(transform, cached)) {
+                if (transform.scale != cached.scale || transform.visible != cached.visible ||
+                    transform.top_level != cached.top_level ||
+                    transform.children.size() != cached.child_count) {
+                    structure_dirty_ = true;
+                    return false;
+                }
+                own_moved = true;
+            }
+        }
+        bool watch_moved = false;
+        if (!body.watches.empty()) {
+            for (const TransformWatch& watch : body.watches) {
+                if (!world.valid(watch.entity)) {
+                    structure_dirty_ = true;
+                    return false;
+                }
+                const bool present = transforms != nullptr && transforms->contains(watch.entity);
+                if (present != watch.has_transform) {
+                    structure_dirty_ = true;
+                    return false;
+                }
+                if (present) {
+                    const Transform3D& watched = transforms->get(watch.entity);
+                    const CachedTransform& cached = watch.cached;
+                    if (!same_transform_snapshot(watched, cached)) {
+                        if (watch.affects_shape || watched.scale != cached.scale ||
+                            watched.visible != cached.visible ||
+                            watched.top_level != cached.top_level ||
+                            watched.children.size() != cached.child_count) {
+                            structure_dirty_ = true;
+                            return false;
+                        }
+                        watch_moved = true;
+                    }
+                }
+            }
+        }
+        if (!body.generated) {
+            if (!body.shape_key.parts.empty()) {
+                for (const Part& part : body.shape_key.parts) {
+                    if (colliders == nullptr || !colliders->contains(part.entity) ||
+                        !same_collider(colliders->get(part.entity), part.shape)) {
+                        structure_dirty_ = true;
+                        return false;
+                    }
+                }
+            }
+            if (!check_layer_mask(entity, body.kind, body.layer, body.mask)) {
+                structure_dirty_ = true;
+                return false;
+            }
+        }
+        if (own_moved || watch_moved) {
+            if (body.has_parent || watch_moved) {
+                tree_dirty_scratch_.push_back(&body);
+            } else {
+                root_dirty_scratch_.push_back(&body);
+            }
+        }
+    }
+    for (Body* body : root_dirty_scratch_) {
+        const auto& transform = transforms->get(body->entity);
+        body->cached_transform = snapshot(transform);
+        apply_body_transform(*body, world::affine(transform), registry);
+    }
+    if (!tree_dirty_scratch_.empty()) {
+        const world::Tree3D tree(world);
+        for (Body* body : tree_dirty_scratch_) {
+            apply_body_transform(*body, tree.global(body->entity), registry);
+            refresh_body_tracking(world, tree, *body);
+        }
+    }
+    transforms_dirty_ = false;
+    ++sync_stats_.query_fast_paths;
+    return true;
+}
+
 void Space::sync(world::World& world) {
+    observe(world.ecs());
+    if (try_query_fast_path(world)) {
+        return;
+    }
     const world::Tree3D tree(world);
     sync(world, tree);
 }
 
 void Space::sync(world::World& world, const world::Tree3D& tree) {
+    observe(world.ecs());
+    ++sync_stats_.full_syncs;
     entt::registry& registry = world.ecs();
-    std::vector<scene3d::CsgBody> csg = scene3d::csg_bodies(world, tree);
-    std::erase_if(csg, [&](const scene3d::CsgBody& body) {
-        return kind_of(registry, body.entity).has_value();
-    });
-    std::vector<scene3d::GridBody> grids = scene3d::grid_bodies(world);
-    std::erase_if(grids, [&](const scene3d::GridBody& body) {
-        return kind_of(registry, body.entity).has_value() ||
-               std::ranges::any_of(
-                   csg, [&](const scene3d::CsgBody& root) { return root.entity == body.entity; });
-    });
+    std::vector<scene3d::CsgBody> csg;
+    if (has_csg_components(registry)) {
+        csg = scene3d::csg_bodies(world, tree);
+        std::erase_if(csg, [&](const scene3d::CsgBody& body) {
+            return kind_of(registry, body.entity).has_value();
+        });
+    }
+    std::vector<scene3d::GridBody> grids;
+    if (!registry.view<const world::BlockMap3D>().empty()) {
+        grids = scene3d::grid_bodies(world);
+        std::erase_if(grids, [&](const scene3d::GridBody& body) {
+            return kind_of(registry, body.entity).has_value() ||
+                   std::ranges::any_of(csg, [&](const scene3d::CsgBody& root) {
+                       return root.entity == body.entity;
+                   });
+        });
+    }
     for (scene3d::GridBody& body : scene3d::foliage_bodies(world)) {
         if (!kind_of(registry, body.entity).has_value() &&
             std::ranges::none_of(
@@ -1577,28 +2000,44 @@ void Space::sync(world::World& world, const world::Tree3D& tree) {
             grids.push_back(std::move(body));
         }
     }
-    std::vector<scene3d::TerrainBody> terrains = scene3d::terrain_bodies(world);
-    std::erase_if(terrains, [&](const scene3d::TerrainBody& body) {
-        return kind_of(registry, body.entity).has_value() ||
-               std::ranges::any_of(
-                   csg, [&](const scene3d::CsgBody& root) { return root.entity == body.entity; }) ||
-               std::ranges::any_of(grids, [&](const scene3d::GridBody& grid) {
-                   return grid.entity == body.entity;
-               });
-    });
-    std::vector<scene3d::ModelBody> models = scene3d::model_bodies(world);
-    std::erase_if(models, [&](const scene3d::ModelBody& body) {
-        const entt::entity parent = tree.transform_parent(body.entity);
-        const auto same = [&](const auto& made) { return made.entity == body.entity; };
-        return kind_of(registry, body.entity).has_value() ||
-               (parent != entt::null && kind_of(registry, parent).has_value()) ||
-               std::ranges::any_of(csg, same) || std::ranges::any_of(grids, same) ||
-               std::ranges::any_of(terrains, same);
-    });
+    std::vector<scene3d::TerrainBody> terrains;
+    if (!registry.view<const world::Terrain3D>().empty()) {
+        terrains = scene3d::terrain_bodies(world);
+        std::erase_if(terrains, [&](const scene3d::TerrainBody& body) {
+            return kind_of(registry, body.entity).has_value() ||
+                   std::ranges::any_of(
+                       csg,
+                       [&](const scene3d::CsgBody& root) { return root.entity == body.entity; }) ||
+                   std::ranges::any_of(grids, [&](const scene3d::GridBody& grid) {
+                       return grid.entity == body.entity;
+                   });
+        });
+    }
+    std::vector<scene3d::ModelBody> models;
+    if (!registry.view<const world::Model3D>().empty()) {
+        models = scene3d::model_bodies(world);
+        std::erase_if(models, [&](const scene3d::ModelBody& body) {
+            const entt::entity parent = tree.transform_parent(body.entity);
+            const auto same = [&](const auto& made) { return made.entity == body.entity; };
+            return kind_of(registry, body.entity).has_value() ||
+                   (parent != entt::null && kind_of(registry, parent).has_value()) ||
+                   std::ranges::any_of(csg, same) || std::ranges::any_of(grids, same) ||
+                   std::ranges::any_of(terrains, same);
+        });
+    }
     if (system_ == nullptr) {
         if (csg.empty() && grids.empty() && terrains.empty() && models.empty() &&
             !has_any<RigidBody3D, CharacterMover3D, MovingBody3D, StaticBody3D, Zone3D,
                      SimulatedBone3D, world::SoftBody3D, world::Cloth3D>(registry)) {
+            tracked_generated_.clear();
+            tracked_terrains_.clear();
+            initialized_ = true;
+            structure_dirty_ = false;
+            generated_dirty_ = false;
+            soft_dirty_ = false;
+            cloth_dirty_ = false;
+            joints_dirty_ = false;
+            transforms_dirty_ = false;
             return;
         }
         create_system(world.pool());
@@ -1610,7 +2049,9 @@ void Space::sync(world::World& world, const world::Tree3D& tree) {
         }
     }
     std::vector<entt::entity> made;
+    std::vector<entt::entity> terrain_entities;
     made.reserve(csg.size() + grids.size() + terrains.size() + models.size());
+    terrain_entities.reserve(terrains.size());
     for (const scene3d::CsgBody& body : csg) {
         made.push_back(body.entity);
     }
@@ -1619,6 +2060,7 @@ void Space::sync(world::World& world, const world::Tree3D& tree) {
     }
     for (const scene3d::TerrainBody& body : terrains) {
         made.push_back(body.entity);
+        terrain_entities.push_back(body.entity);
     }
     for (const scene3d::ModelBody& body : models) {
         made.push_back(body.entity);
@@ -1692,6 +2134,17 @@ void Space::sync(world::World& world, const world::Tree3D& tree) {
     sync_soft_bodies(world, tree);
     sync_cloths(world, tree);
     sync_joints(world, tree);
+    for (auto& [entity, body] : bodies_) {
+        refresh_body_tracking(world, tree, *body);
+    }
+    refresh_generated_tracking(world, tree, made, terrain_entities);
+    initialized_ = true;
+    structure_dirty_ = false;
+    generated_dirty_ = false;
+    soft_dirty_ = false;
+    cloth_dirty_ = false;
+    joints_dirty_ = false;
+    transforms_dirty_ = false;
     if (added_ >= kOptimizeAfter) {
         system_->OptimizeBroadPhase();
         added_ = 0;
@@ -1876,62 +2329,88 @@ void Space::read_back(world::World& world, const world::Tree3D& tree) {
         return count;
     };
     std::ranges::stable_sort(moved, {}, depth);
-    for (Body* body : moved) {
-        const JPH::Body& jolt = *locks.TryGetBody(body->id);
-        const world::Affine3D global = affine_of(jolt.GetPosition(), jolt.GetRotation());
-        auto& transform = registry.get_or_emplace<Transform3D>(body->entity);
-        const entt::entity parent = tree.transform_parent(body->entity);
-        if (parent == entt::null) {
-            transform.position = global.origin;
-            transform.rotation = world::euler(global);
-        } else {
-            const Vec3 scale = body->shape_key.scale;
-            world::Affine3D scaled_global = global;
-            scaled_global.x = global.x * scale.x;
-            scaled_global.y = global.y * scale.y;
-            scaled_global.z = global.z * scale.z;
-            const world::Affine3D local = tree.global(parent).inverse() * scaled_global;
-            transform.position = local.origin;
-            transform.rotation = world::euler(unscale(local).transform);
+    {
+        const SuppressTransformDirty guard(suppress_transform_dirty_);
+        for (Body* body : moved) {
+            const JPH::Body& jolt = *locks.TryGetBody(body->id);
+            const world::Affine3D global = affine_of(jolt.GetPosition(), jolt.GetRotation());
+            auto& transform = registry.get_or_emplace<Transform3D>(body->entity);
+            const entt::entity parent = tree.transform_parent(body->entity);
+            if (parent == entt::null) {
+                transform.position = global.origin;
+                transform.rotation = world::euler(global);
+            } else {
+                const Vec3 scale = body->shape_key.scale;
+                world::Affine3D scaled_global = global;
+                scaled_global.x = global.x * scale.x;
+                scaled_global.y = global.y * scale.y;
+                scaled_global.z = global.z * scale.z;
+                const world::Affine3D local = tree.global(parent).inverse() * scaled_global;
+                transform.position = local.origin;
+                transform.rotation = world::euler(unscale(local).transform);
+            }
+            body->linear_velocity = from_jolt(jolt.GetLinearVelocity());
+            body->angular_velocity = from_jolt(jolt.GetAngularVelocity());
+            body->sleeping = !jolt.IsActive();
+            if (body->kind == Kind::Rigid) {
+                auto& rigid = registry.get<RigidBody3D>(body->entity);
+                rigid.linear_velocity = body->linear_velocity;
+                rigid.angular_velocity = body->angular_velocity;
+                rigid.sleeping = body->sleeping;
+            } else {
+                auto& bone = registry.get<SimulatedBone3D>(body->entity);
+                bone.linear_velocity = body->linear_velocity;
+                bone.angular_velocity = body->angular_velocity;
+            }
+            body->has_transform = true;
+            body->cached_transform = snapshot(transform);
+            body->placed = tree.global(body->entity);
         }
-        body->linear_velocity = from_jolt(jolt.GetLinearVelocity());
-        body->angular_velocity = from_jolt(jolt.GetAngularVelocity());
-        body->sleeping = !jolt.IsActive();
-        if (body->kind == Kind::Rigid) {
-            auto& rigid = registry.get<RigidBody3D>(body->entity);
-            rigid.linear_velocity = body->linear_velocity;
-            rigid.angular_velocity = body->angular_velocity;
-            rigid.sleeping = body->sleeping;
-        } else {
-            auto& bone = registry.get<SimulatedBone3D>(body->entity);
-            bone.linear_velocity = body->linear_velocity;
-            bone.angular_velocity = body->angular_velocity;
+    }
+    if (!moved.empty()) {
+        for (auto& [entity, body] : bodies_) {
+            if (!body->watches.empty()) {
+                refresh_body_tracking(world, tree, *body);
+            }
         }
-        body->placed = tree.global(body->entity);
     }
 }
 
 void Space::move_characters(world::World& world, const world::Tree3D& tree, float seconds) {
     entt::registry& registry = world.ecs();
-    for (const entt::entity entity : registry.view<CharacterMover3D>()) {
-        Body* found = body(entity);
-        if (found == nullptr || found->kind != Kind::Character || found->id.IsInvalid()) {
-            continue;
+    bool any_moved = false;
+    {
+        const SuppressTransformDirty guard(suppress_transform_dirty_);
+        for (const entt::entity entity : registry.view<CharacterMover3D>()) {
+            Body* found = body(entity);
+            if (found == nullptr || found->kind != Kind::Character || found->id.IsInvalid()) {
+                continue;
+            }
+            Body& character_body = *found;
+            world::Affine3D global = tree.global(entity);
+            const Vec3 before = global.origin;
+            auto& character = registry.get<CharacterMover3D>(entity);
+            move_character(*this, character_body, global, character, seconds);
+            if (global.origin != before) {
+                auto& transform = registry.get_or_emplace<Transform3D>(entity);
+                const entt::entity parent = tree.transform_parent(entity);
+                transform.position = parent == entt::null
+                                         ? global.origin
+                                         : tree.global(parent).inverse().apply(global.origin);
+                character_body.has_transform = true;
+                character_body.cached_transform = snapshot(transform);
+                character_body.placed = tree.global(entity);
+                any_moved = true;
+            }
+            character_body.target = unscale(character_body.placed).transform;
         }
-        Body& character_body = *found;
-        world::Affine3D global = tree.global(entity);
-        const Vec3 before = global.origin;
-        auto& character = registry.get<CharacterMover3D>(entity);
-        move_character(*this, character_body, global, character, seconds);
-        if (global.origin != before) {
-            auto& transform = registry.get_or_emplace<Transform3D>(entity);
-            const entt::entity parent = tree.transform_parent(entity);
-            transform.position = parent == entt::null
-                                     ? global.origin
-                                     : tree.global(parent).inverse().apply(global.origin);
-            character_body.placed = tree.global(entity);
+    }
+    if (any_moved) {
+        for (auto& [entity, body] : bodies_) {
+            if (!body->watches.empty()) {
+                refresh_body_tracking(world, tree, *body);
+            }
         }
-        character_body.target = unscale(character_body.placed).transform;
     }
 }
 

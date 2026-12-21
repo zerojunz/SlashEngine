@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -1434,10 +1435,13 @@ Snapshot run_multi_body_scene(slash::jobs::Pool& pool) {
         }
     }
     const entt::entity sheet = cloth(physics, "sheet", {0.0F, 0.6F, 0.0F}, 3.0F, 4);
+    const auto rest_soft = physics3d::soft_body_points(physics.world, sheet);
+    REQUIRE(rest_soft.has_value());
     physics.step(60);
 
     Snapshot snap;
     snap.concurrency = physics3d::detail::space_job_concurrency(physics.world);
+    bool soft_moved = false;
     for (int i = 0; i < 64; ++i) {
         const std::string id = "body" + std::to_string(i);
         const entt::entity entity = physics.world.find(id);
@@ -1460,12 +1464,18 @@ Snapshot run_multi_body_scene(slash::jobs::Pool& pool) {
         snap.contacts.emplace_back(id, std::move(touching));
     }
     if (const auto points = physics3d::soft_body_points(physics.world, sheet); points.has_value()) {
-        for (const Vec3 p : points->points) {
+        REQUIRE(points->points.size() == rest_soft->points.size());
+        for (std::size_t i = 0; i < points->points.size(); ++i) {
+            const Vec3 p = points->points[i];
+            if (distance(p, rest_soft->points[i]) > 0.01F) {
+                soft_moved = true;
+            }
             std::vector<std::uint64_t> values;
             push_vec3_bits(values, p);
             snap.soft_points.push_back(std::move(values));
         }
     }
+    CHECK(soft_moved);
     if (const world::PhysicsDebug* debug = world::physics_debug(physics.world); debug != nullptr) {
         for (const world::PhysicsDebugStep& step : debug->steps()) {
             for (const world::DebugContact& contact : step.contacts) {
@@ -1552,7 +1562,19 @@ TEST_CASE("physics_3d capacities apply to the Jolt space and memory report") {
         physics.crate("b", {0.0F, 2.5F, 0.0F});
         physics.step();
         CHECK(warnings.saw("too many 3D physics bodies"));
-        CHECK(physics3d::has_body(physics.world, physics.world.find("a")));
+        const entt::entity floor = physics.world.find("floor");
+        const entt::entity a = physics.world.find("a");
+        const entt::entity b = physics.world.find("b");
+        const int live = static_cast<int>(physics3d::detail::has_jolt_body(physics.world, floor)) +
+                         static_cast<int>(physics3d::detail::has_jolt_body(physics.world, a)) +
+                         static_cast<int>(physics3d::detail::has_jolt_body(physics.world, b));
+        CHECK(live == 2);
+        CHECK(physics3d::has_body(physics.world, a));
+        CHECK(physics3d::detail::has_jolt_body(physics.world, a));
+        CHECK(physics3d::detail::has_jolt_body(physics.world, b));
+        CHECK_FALSE(physics3d::detail::has_jolt_body(physics.world, floor));
+        CHECK_FALSE(
+            physics3d::raycast(physics.world, {5.0F, 1.0F, 5.0F}, {5.0F, -2.0F, 5.0F}).has_value());
     }
 
     SUBCASE("max_body_pairs and max_contact_constraints scale Jolt memory and step cleanly") {
@@ -1684,4 +1706,139 @@ TEST_CASE("physics switches pools across steps and tears down cleanly with worke
         physics.step(10);
         CHECK(physics3d::detail::space_job_concurrency(physics.world) == 5);
     }
+}
+
+TEST_CASE("1000 consecutive raycasts on 1000 bodies perform only one full sync") {
+    Physics physics;
+    physics.floor();
+    std::vector<entt::entity> boxes;
+    boxes.reserve(1000);
+    for (int i = 0; i < 1000; ++i) {
+        const int x = i % 25;
+        const int z = i / 25;
+        const entt::entity entity =
+            physics.add("b" + std::to_string(i),
+                        {static_cast<float>(x) * 2.0F, 0.5F, static_cast<float>(z) * 2.0F});
+        auto& rigid = physics.world.ecs().emplace<world::RigidBody3D>(entity);
+        rigid.frozen = true;
+        physics.world.ecs().emplace<world::Collider3D>(entity, box_shape({1.0F, 1.0F, 1.0F}));
+        boxes.push_back(entity);
+    }
+
+    const auto start = std::chrono::steady_clock::now();
+    int hits = 0;
+    for (int i = 0; i < 1000; ++i) {
+        const int x = i % 25;
+        const int z = i / 25;
+        const Vec3 origin{static_cast<float>(x) * 2.0F, 5.0F, static_cast<float>(z) * 2.0F};
+        const Vec3 target{origin.x, -1.0F, origin.z};
+        const auto hit = physics3d::raycast(physics.world, origin, target);
+        if (hit.has_value() && hit->entity == boxes[static_cast<std::size_t>(i)] &&
+            std::abs(hit->point.y - 1.0F) < 0.01F) {
+            ++hits;
+        }
+    }
+    const double ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    MESSAGE("1000 bodies x 1000 raycasts: " << ms << " ms");
+    CHECK(hits == 1000);
+    const physics3d::detail::SyncStats stats = physics3d::detail::sync_stats(physics.world);
+    MESSAGE("full_syncs=" << stats.full_syncs << " query_fast_paths=" << stats.query_fast_paths
+                          << " transform_updates=" << stats.transform_updates);
+    CHECK(stats.full_syncs == 1);
+    CHECK(stats.query_fast_paths == 999);
+}
+
+TEST_CASE("queries immediately see structural, shape, and in-place transform edits without step") {
+    Physics physics;
+    const entt::entity floor = physics.floor();
+    REQUIRE(physics3d::raycast(physics.world, {0.0F, 5.0F, 0.0F}, {0.0F, -5.0F, 0.0F}).has_value());
+    CHECK(physics3d::detail::sync_stats(physics.world).full_syncs == 1);
+
+    const entt::entity crate = physics.crate("crate", {0.0F, 2.0F, 0.0F}, 1.0F);
+    auto hit = physics3d::raycast(physics.world, {0.0F, 5.0F, 0.0F}, {0.0F, -5.0F, 0.0F});
+    REQUIRE(hit.has_value());
+    CHECK(hit->entity == crate);
+    CHECK(hit->point.y == doctest::Approx(2.5F).epsilon(0.01));
+
+    physics.world.destroy(crate);
+    hit = physics3d::raycast(physics.world, {0.0F, 5.0F, 0.0F}, {0.0F, -5.0F, 0.0F});
+    REQUIRE(hit.has_value());
+    CHECK(hit->entity == floor);
+
+    const entt::entity box = physics.crate("box", {0.0F, 2.0F, 0.0F}, 1.0F);
+    REQUIRE(physics3d::raycast(physics.world, {0.0F, 5.0F, 0.0F}, {0.0F, -5.0F, 0.0F}).has_value());
+    physics.world.ecs().patch<world::Collider3D>(
+        box, [](world::Collider3D& shape) { shape.size = {1.0F, 2.0F, 1.0F}; });
+    hit = physics3d::raycast(physics.world, {0.0F, 5.0F, 0.0F}, {0.0F, -5.0F, 0.0F});
+    REQUIRE(hit.has_value());
+    CHECK(hit->entity == box);
+    CHECK(hit->point.y == doctest::Approx(3.0F).epsilon(0.01));
+
+    physics.world.ecs().get<world::Collider3D>(box).size = {1.0F, 4.0F, 1.0F};
+    hit = physics3d::raycast(physics.world, {0.0F, 6.0F, 0.0F}, {0.0F, -5.0F, 0.0F});
+    REQUIRE(hit.has_value());
+    CHECK(hit->entity == box);
+    CHECK(hit->point.y == doctest::Approx(4.0F).epsilon(0.01));
+
+    physics.world.ecs().get<world::Transform3D>(box).position = {5.0F, 2.0F, 0.0F};
+    CHECK_FALSE(
+        physics3d::raycast(physics.world, {0.0F, 6.0F, 0.0F}, {0.0F, 0.5F, 0.0F}).has_value());
+    hit = physics3d::raycast(physics.world, {5.0F, 6.0F, 0.0F}, {5.0F, -5.0F, 0.0F});
+    REQUIRE(hit.has_value());
+    CHECK(hit->entity == box);
+    CHECK(hit->point.y == doctest::Approx(4.0F).epsilon(0.01));
+
+    physics.world.ecs().get<world::Transform3D>(box).rotation = {0.0F, 0.0F,
+                                                                 std::numbers::pi_v<float> * 0.5F};
+    hit = physics3d::raycast(physics.world, {5.0F, 6.0F, 0.0F}, {5.0F, -5.0F, 0.0F});
+    REQUIRE(hit.has_value());
+    CHECK(hit->entity == box);
+    CHECK(hit->point.y == doctest::Approx(2.5F).epsilon(0.01));
+
+    physics.world.ecs().get<world::Transform3D>(box).scale = {2.0F, 1.0F, 1.0F};
+    hit = physics3d::raycast(physics.world, {5.0F, 6.0F, 0.0F}, {5.0F, -5.0F, 0.0F});
+    REQUIRE(hit.has_value());
+    CHECK(hit->entity == box);
+    CHECK(hit->point.y == doctest::Approx(3.0F).epsilon(0.01));
+
+    const entt::entity parent = physics.add("parent", {10.0F, 0.0F, 0.0F});
+    const entt::entity child = physics.crate("child", {0.0F, 1.0F, 0.0F}, 1.0F);
+    physics.world.ecs().get<world::Transform3D>(parent).children.push_back(child);
+    hit = physics3d::raycast(physics.world, {10.0F, 5.0F, 0.0F}, {10.0F, -5.0F, 0.0F});
+    REQUIRE(hit.has_value());
+    CHECK(hit->entity == child);
+
+    physics.world.ecs().get<world::Transform3D>(parent).position = {14.0F, 0.0F, 0.0F};
+    CHECK_FALSE(
+        physics3d::raycast(physics.world, {10.0F, 5.0F, 0.0F}, {10.0F, 0.2F, 0.0F}).has_value());
+    hit = physics3d::raycast(physics.world, {14.0F, 5.0F, 0.0F}, {14.0F, -5.0F, 0.0F});
+    REQUIRE(hit.has_value());
+    CHECK(hit->entity == child);
+
+    const entt::entity solid = physics.add("solid", {20.0F, 1.0F, 0.0F});
+    auto& solid_box = physics.world.ecs().emplace<world::SolidBox3D>(solid);
+    solid_box.size = {2.0F, 2.0F, 2.0F};
+    solid_box.use_collision = true;
+    hit = physics3d::raycast(physics.world, {20.0F, 5.0F, 0.0F}, {20.0F, -5.0F, 0.0F});
+    REQUIRE(hit.has_value());
+    CHECK(hit->entity == solid);
+
+    physics.world.ecs().get<world::Transform3D>(solid).position = {25.0F, 1.0F, 0.0F};
+    CHECK_FALSE(
+        physics3d::raycast(physics.world, {20.0F, 5.0F, 0.0F}, {20.0F, 0.2F, 0.0F}).has_value());
+    hit = physics3d::raycast(physics.world, {25.0F, 5.0F, 0.0F}, {25.0F, -5.0F, 0.0F});
+    REQUIRE(hit.has_value());
+    CHECK(hit->entity == solid);
+
+    physics.step(2);
+    const std::uint64_t syncs_after_step = physics3d::detail::sync_stats(physics.world).full_syncs;
+    const std::uint64_t fast_after_step =
+        physics3d::detail::sync_stats(physics.world).query_fast_paths;
+    CHECK(physics3d::raycast(physics.world, {25.0F, 5.0F, 0.0F}, {25.0F, -5.0F, 0.0F}).has_value());
+    CHECK(physics3d::raycast(physics.world, {14.0F, 5.0F, 0.0F}, {14.0F, -5.0F, 0.0F}).has_value());
+    CHECK(physics3d::raycast(physics.world, {5.0F, 6.0F, 0.0F}, {5.0F, -5.0F, 0.0F}).has_value());
+    const physics3d::detail::SyncStats after_queries = physics3d::detail::sync_stats(physics.world);
+    CHECK(after_queries.full_syncs == syncs_after_step);
+    CHECK(after_queries.query_fast_paths == fast_after_step + 3);
 }

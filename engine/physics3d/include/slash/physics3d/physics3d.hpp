@@ -163,7 +163,15 @@ std::vector<std::string> settle_group(world::World& world, std::string_view grou
 
 namespace detail {
 
+struct SyncStats {
+    std::uint64_t full_syncs = 0;
+    std::uint64_t query_fast_paths = 0;
+    std::uint64_t transform_updates = 0;
+};
+
 [[nodiscard]] int space_job_concurrency(const world::World& world);
+[[nodiscard]] SyncStats sync_stats(const world::World& world);
+[[nodiscard]] bool has_jolt_body(const world::World& world, entt::entity entity);
 
 }
 
