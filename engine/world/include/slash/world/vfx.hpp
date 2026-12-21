@@ -17,9 +17,11 @@ namespace slash::world {
 
 namespace detail {
 [[nodiscard]] std::uint64_t vfx_expression_parse_count() noexcept;
+[[nodiscard]] std::uint64_t vfx_json_reflection_count() noexcept;
 }
 
 struct CompiledVfxValue;
+struct CompiledCurveTarget;
 
 inline constexpr std::string_view kVfxSuffix = ".vfx.json";
 [[nodiscard]] bool is_vfx_path(std::string_view path);
@@ -34,6 +36,7 @@ struct VfxCurve {
     std::string path;
     std::vector<VfxKey> keys;
     std::string ease = "linear";
+    std::shared_ptr<const CompiledCurveTarget> compiled_target;
 };
 
 struct VfxLayer {

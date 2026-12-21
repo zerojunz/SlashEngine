@@ -26,6 +26,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -47,12 +48,59 @@ struct CompiledVfxValue {
     std::vector<CompiledVfxValue> object_values;
 };
 
+struct CurveValue {
+    enum class Kind : std::uint8_t { Number, Integer, Bool, Vec2, Vec3, Vec4, Json };
+    Kind kind = Kind::Json;
+    double scalar = 0.0;
+    std::int64_t integer = 0;
+    bool flag = false;
+    std::array<double, 4> vec{};
+    json::Value json;
+
+    [[nodiscard]] bool is_numeric() const noexcept {
+        return kind == Kind::Number || kind == Kind::Integer;
+    }
+
+    [[nodiscard]] double as_double() const noexcept {
+        return kind == Kind::Integer ? static_cast<double>(integer) : scalar;
+    }
+
+    [[nodiscard]] std::size_t vec_arity() const noexcept {
+        switch (kind) {
+        case Kind::Vec2:
+            return 2;
+        case Kind::Vec3:
+            return 3;
+        case Kind::Vec4:
+            return 4;
+        default:
+            return 0;
+        }
+    }
+};
+
+using DirectCurveSetter = Result<void> (*)(World&, entt::entity, const CurveValue&,
+                                           std::string_view field, int channel);
+
+struct CompiledCurveTarget {
+    enum class Kind : std::uint8_t { Direct, Fallback, Invalid };
+    Kind kind = Kind::Fallback;
+    DirectCurveSetter setter = nullptr;
+    int channel = -1;
+    std::string component;
+    std::string field;
+    std::vector<std::string> sub_path;
+    bool marks_tree3_dirty = false;
+    bool marks_tree2_dirty = false;
+};
+
 namespace {
 
 using detail::lattice;
 using detail::number;
 
 std::atomic<std::uint64_t> g_vfx_expression_parse_count{0};
+std::atomic<std::uint64_t> g_vfx_json_reflection_count{0};
 
 Result<Expression> parse_vfx_expression(std::string_view text) {
     g_vfx_expression_parse_count.fetch_add(1, std::memory_order_relaxed);
@@ -377,6 +425,772 @@ std::vector<std::string_view> split(std::string_view path) {
     return parts;
 }
 
+json::Type curve_json_type(const CurveValue& value) noexcept {
+    switch (value.kind) {
+    case CurveValue::Kind::Number:
+        return json::Type::Double;
+    case CurveValue::Kind::Integer:
+        return json::Type::Int;
+    case CurveValue::Kind::Bool:
+        return json::Type::Bool;
+    case CurveValue::Kind::Vec2:
+    case CurveValue::Kind::Vec3:
+    case CurveValue::Kind::Vec4:
+        return json::Type::Array;
+    case CurveValue::Kind::Json:
+        return value.json.type();
+    }
+    return json::Type::Null;
+}
+
+std::string curve_type_error(std::string_view field, std::string_view expected,
+                             json::Type actual_type, int sub_index = -1) {
+    std::string path = "/" + std::string(json::pointer_escape(field));
+    if (sub_index >= 0) {
+        path += "/" + std::to_string(sub_index);
+    }
+    return path + ": expected " + std::string(expected) + ", got " +
+           std::string(json::to_string(actual_type));
+}
+
+template <typename T>
+T& ensure_component(World& world, entt::entity entity) {
+    if (T* existing = world.ecs().try_get<T>(entity); existing != nullptr) {
+        return *existing;
+    }
+    return world.ecs().emplace<T>(entity);
+}
+
+template <typename Comp, auto Member>
+Result<void> set_float_member(World& world, entt::entity entity, const CurveValue& value,
+                              std::string_view field, int /*channel*/) {
+    double num = 0.0;
+    if (value.is_numeric()) {
+        num = value.as_double();
+    } else if (value.kind == CurveValue::Kind::Json && value.json.is_number()) {
+        num = value.json.as_double();
+    } else {
+        return make_error(ErrorCode::InvalidArgument,
+                          curve_type_error(field, "number", curve_json_type(value)));
+    }
+    if (!world.valid(entity)) {
+        return make_error(ErrorCode::NotFound, "the entity does not exist");
+    }
+    ensure_component<Comp>(world, entity).*Member = static_cast<float>(num);
+    return {};
+}
+
+template <typename Comp, auto Member>
+Result<void> set_int_member(World& world, entt::entity entity, const CurveValue& value,
+                            std::string_view field, int /*channel*/) {
+    std::int64_t num = 0;
+    if (value.kind == CurveValue::Kind::Integer) {
+        num = value.integer;
+    } else if (value.kind == CurveValue::Kind::Json && value.json.is_integral()) {
+        if (value.json.is_int()) {
+            num = value.json.as_int();
+        } else {
+            constexpr double kLimit = 9.0e18;
+            const double raw = value.json.as_double();
+            if (raw <= -kLimit || raw >= kLimit) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "/" + std::string(json::pointer_escape(field)) + ": integer " +
+                                      json::write(value.json) + " is out of range " +
+                                      std::to_string(std::numeric_limits<int>::min()) + " to " +
+                                      std::to_string(std::numeric_limits<int>::max()));
+            }
+            num = static_cast<std::int64_t>(raw);
+        }
+    } else {
+        return make_error(ErrorCode::InvalidArgument,
+                          curve_type_error(field, "integer", curve_json_type(value)));
+    }
+    if (!std::in_range<int>(num)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "/" + std::string(json::pointer_escape(field)) + ": integer " +
+                              std::to_string(num) + " is out of range " +
+                              std::to_string(std::numeric_limits<int>::min()) + " to " +
+                              std::to_string(std::numeric_limits<int>::max()));
+    }
+    if (!world.valid(entity)) {
+        return make_error(ErrorCode::NotFound, "the entity does not exist");
+    }
+    ensure_component<Comp>(world, entity).*Member = static_cast<int>(num);
+    return {};
+}
+
+template <typename Comp, auto Member>
+Result<void> set_bool_member(World& world, entt::entity entity, const CurveValue& value,
+                             std::string_view field, int /*channel*/) {
+    bool flag = false;
+    if (value.kind == CurveValue::Kind::Bool) {
+        flag = value.flag;
+    } else if (value.kind == CurveValue::Kind::Json && value.json.is_bool()) {
+        flag = value.json.as_bool();
+    } else {
+        return make_error(ErrorCode::InvalidArgument,
+                          curve_type_error(field, "boolean", curve_json_type(value)));
+    }
+    if (!world.valid(entity)) {
+        return make_error(ErrorCode::NotFound, "the entity does not exist");
+    }
+    ensure_component<Comp>(world, entity).*Member = flag;
+    return {};
+}
+
+template <typename Vec>
+constexpr std::size_t vec_arity_of() noexcept {
+    if constexpr (std::is_same_v<Vec, Vec2>) {
+        return 2;
+    } else if constexpr (std::is_same_v<Vec, Vec3>) {
+        return 3;
+    } else {
+        return 4;
+    }
+}
+
+template <typename Vec>
+auto& vec_slot(Vec& v, int index) noexcept {
+    if constexpr (std::is_same_v<Vec, Vec2>) {
+        return index == 0 ? v.x : v.y;
+    } else if constexpr (std::is_same_v<Vec, Vec3>) {
+        if (index == 0) {
+            return v.x;
+        }
+        return index == 1 ? v.y : v.z;
+    } else {
+        if (index == 0) {
+            return v.x;
+        }
+        if (index == 1) {
+            return v.y;
+        }
+        return index == 2 ? v.z : v.w;
+    }
+}
+
+template <typename Comp, typename Vec, auto Member>
+Result<void> set_vec_member(World& world, entt::entity entity, const CurveValue& value,
+                            std::string_view field, int channel) {
+    constexpr std::size_t kArity = vec_arity_of<Vec>();
+    using Elem = std::remove_reference_t<decltype(std::declval<Vec&>().x)>;
+    if (channel >= 0) {
+        double num = 0.0;
+        if (value.is_numeric()) {
+            num = value.as_double();
+        } else if (value.kind == CurveValue::Kind::Json && value.json.is_number()) {
+            num = value.json.as_double();
+        } else {
+            return make_error(ErrorCode::InvalidArgument,
+                              curve_type_error(field, "number", curve_json_type(value), channel));
+        }
+        if (!world.valid(entity)) {
+            return make_error(ErrorCode::NotFound, "the entity does not exist");
+        }
+        vec_slot(ensure_component<Comp>(world, entity).*Member, channel) = static_cast<Elem>(num);
+        return {};
+    }
+    std::array<double, kArity> out{};
+    if (value.vec_arity() == kArity) {
+        for (std::size_t i = 0; i < kArity; ++i) {
+            out[i] = value.vec[i];
+        }
+    } else if (value.kind == CurveValue::Kind::Json && value.json.is_array() &&
+               value.json.size() == kArity) {
+        const json::Array& items = value.json.as_array();
+        for (std::size_t i = 0; i < kArity; ++i) {
+            if (!items[i].is_number()) {
+                return make_error(
+                    ErrorCode::InvalidArgument,
+                    curve_type_error(field, "number", items[i].type(), static_cast<int>(i)));
+            }
+            out[i] = items[i].as_double();
+        }
+    } else {
+        return make_error(ErrorCode::InvalidArgument,
+                          curve_type_error(field, "array of " + std::to_string(kArity) + " numbers",
+                                           curve_json_type(value)));
+    }
+    if (!world.valid(entity)) {
+        return make_error(ErrorCode::NotFound, "the entity does not exist");
+    }
+    Vec& target = ensure_component<Comp>(world, entity).*Member;
+    for (std::size_t i = 0; i < kArity; ++i) {
+        vec_slot(target, static_cast<int>(i)) = static_cast<Elem>(out[i]);
+    }
+    return {};
+}
+
+std::optional<int> parse_channel(std::string_view part, std::size_t arity) {
+    std::size_t index = 0;
+    static constexpr std::string_view kXyzw = "xyzw";
+    static constexpr std::string_view kRgba = "rgba";
+    if (part.size() == 1 && kXyzw.find(part[0]) != std::string_view::npos) {
+        index = kXyzw.find(part[0]);
+    } else if (part.size() == 1 && kRgba.find(part[0]) != std::string_view::npos) {
+        index = kRgba.find(part[0]);
+    } else {
+        const auto parsed = std::from_chars(part.data(), part.data() + part.size(), index);
+        if (parsed.ec != std::errc{} || parsed.ptr != part.data() + part.size()) {
+            return std::nullopt;
+        }
+    }
+    return index < arity ? std::optional<int>(static_cast<int>(index)) : std::nullopt;
+}
+
+struct DirectBinding {
+    DirectCurveSetter setter = nullptr;
+    std::size_t vec_arity = 0;
+};
+
+#define SLASH_VFX_FLOAT(Comp, Field)                                                               \
+    if (field == #Field) {                                                                         \
+        return DirectBinding{.setter = &set_float_member<Comp, &Comp::Field>, .vec_arity = 0};     \
+    }
+#define SLASH_VFX_INT(Comp, Field)                                                                 \
+    if (field == #Field) {                                                                         \
+        return DirectBinding{.setter = &set_int_member<Comp, &Comp::Field>, .vec_arity = 0};       \
+    }
+#define SLASH_VFX_BOOL(Comp, Field)                                                                \
+    if (field == #Field) {                                                                         \
+        return DirectBinding{.setter = &set_bool_member<Comp, &Comp::Field>, .vec_arity = 0};      \
+    }
+#define SLASH_VFX_VEC(Comp, VecT, Field)                                                           \
+    if (field == #Field) {                                                                         \
+        return DirectBinding{.setter = &set_vec_member<Comp, VecT, &Comp::Field>,                  \
+                             .vec_arity = vec_arity_of<VecT>()};                                   \
+    }
+
+DirectBinding lookup_direct_binding(std::string_view component, std::string_view field) {
+    if (component == "PointLight3D") {
+        SLASH_VFX_VEC(PointLight3D, Vec4, light_color)
+        SLASH_VFX_FLOAT(PointLight3D, light_energy)
+        SLASH_VFX_FLOAT(PointLight3D, light_specular)
+        SLASH_VFX_BOOL(PointLight3D, light_negative)
+        SLASH_VFX_FLOAT(PointLight3D, omni_range)
+        SLASH_VFX_FLOAT(PointLight3D, omni_attenuation)
+        SLASH_VFX_BOOL(PointLight3D, shadow_enabled)
+        SLASH_VFX_FLOAT(PointLight3D, shadow_opacity)
+        SLASH_VFX_FLOAT(PointLight3D, light_indirect_energy)
+        SLASH_VFX_FLOAT(PointLight3D, light_size)
+        SLASH_VFX_FLOAT(PointLight3D, light_volumetric_fog_energy)
+        SLASH_VFX_FLOAT(PointLight3D, light_temperature)
+        SLASH_VFX_FLOAT(PointLight3D, light_intensity_lumens)
+        SLASH_VFX_VEC(PointLight3D, Vec2, light_projector_scroll)
+        return {};
+    }
+    if (component == "SpotLight3D") {
+        SLASH_VFX_VEC(SpotLight3D, Vec4, light_color)
+        SLASH_VFX_FLOAT(SpotLight3D, light_energy)
+        SLASH_VFX_FLOAT(SpotLight3D, light_specular)
+        SLASH_VFX_BOOL(SpotLight3D, light_negative)
+        SLASH_VFX_FLOAT(SpotLight3D, spot_range)
+        SLASH_VFX_FLOAT(SpotLight3D, spot_attenuation)
+        SLASH_VFX_FLOAT(SpotLight3D, spot_angle)
+        SLASH_VFX_FLOAT(SpotLight3D, spot_angle_attenuation)
+        SLASH_VFX_BOOL(SpotLight3D, shadow_enabled)
+        SLASH_VFX_FLOAT(SpotLight3D, shadow_opacity)
+        SLASH_VFX_FLOAT(SpotLight3D, light_indirect_energy)
+        SLASH_VFX_FLOAT(SpotLight3D, light_size)
+        SLASH_VFX_FLOAT(SpotLight3D, light_volumetric_fog_energy)
+        SLASH_VFX_FLOAT(SpotLight3D, light_temperature)
+        SLASH_VFX_FLOAT(SpotLight3D, light_intensity_lumens)
+        SLASH_VFX_VEC(SpotLight3D, Vec2, light_projector_scroll)
+        return {};
+    }
+    if (component == "SunLight3D") {
+        SLASH_VFX_VEC(SunLight3D, Vec4, light_color)
+        SLASH_VFX_FLOAT(SunLight3D, light_energy)
+        SLASH_VFX_FLOAT(SunLight3D, light_specular)
+        SLASH_VFX_BOOL(SunLight3D, light_negative)
+        SLASH_VFX_BOOL(SunLight3D, shadow_enabled)
+        SLASH_VFX_FLOAT(SunLight3D, shadow_opacity)
+        SLASH_VFX_FLOAT(SunLight3D, light_indirect_energy)
+        SLASH_VFX_FLOAT(SunLight3D, light_volumetric_fog_energy)
+        SLASH_VFX_FLOAT(SunLight3D, light_temperature)
+        SLASH_VFX_FLOAT(SunLight3D, light_intensity_lux)
+        return {};
+    }
+    if (component == "PointLight2D") {
+        SLASH_VFX_BOOL(PointLight2D, enabled)
+        SLASH_VFX_FLOAT(PointLight2D, texture_scale)
+        SLASH_VFX_VEC(PointLight2D, Vec2, offset)
+        SLASH_VFX_VEC(PointLight2D, Vec2, texture_scroll)
+        SLASH_VFX_VEC(PointLight2D, Vec4, color)
+        SLASH_VFX_FLOAT(PointLight2D, energy)
+        SLASH_VFX_FLOAT(PointLight2D, height)
+        SLASH_VFX_BOOL(PointLight2D, shadow_enabled)
+        SLASH_VFX_VEC(PointLight2D, Vec4, shadow_color)
+        SLASH_VFX_FLOAT(PointLight2D, temperature)
+        return {};
+    }
+    if (component == "SunLight2D") {
+        SLASH_VFX_BOOL(SunLight2D, enabled)
+        SLASH_VFX_VEC(SunLight2D, Vec4, color)
+        SLASH_VFX_FLOAT(SunLight2D, energy)
+        SLASH_VFX_FLOAT(SunLight2D, height)
+        SLASH_VFX_FLOAT(SunLight2D, max_distance)
+        SLASH_VFX_BOOL(SunLight2D, shadow_enabled)
+        SLASH_VFX_VEC(SunLight2D, Vec4, shadow_color)
+        SLASH_VFX_FLOAT(SunLight2D, temperature)
+        return {};
+    }
+    if (component == "ColorFill") {
+        SLASH_VFX_VEC(ColorFill, Vec4, color)
+        return {};
+    }
+    if (component == "CameraShake") {
+        SLASH_VFX_FLOAT(CameraShake, strength)
+        SLASH_VFX_FLOAT(CameraShake, frequency)
+        SLASH_VFX_FLOAT(CameraShake, radius)
+        SLASH_VFX_BOOL(CameraShake, enabled)
+        return {};
+    }
+    if (component == "ScreenDistortion3D") {
+        SLASH_VFX_FLOAT(ScreenDistortion3D, radius)
+        SLASH_VFX_FLOAT(ScreenDistortion3D, strength)
+        SLASH_VFX_FLOAT(ScreenDistortion3D, progress)
+        SLASH_VFX_FLOAT(ScreenDistortion3D, width)
+        SLASH_VFX_FLOAT(ScreenDistortion3D, frequency)
+        SLASH_VFX_FLOAT(ScreenDistortion3D, speed)
+        SLASH_VFX_BOOL(ScreenDistortion3D, enabled)
+        return {};
+    }
+    if (component == "ScreenDistortion2D") {
+        SLASH_VFX_FLOAT(ScreenDistortion2D, radius)
+        SLASH_VFX_FLOAT(ScreenDistortion2D, strength)
+        SLASH_VFX_FLOAT(ScreenDistortion2D, progress)
+        SLASH_VFX_FLOAT(ScreenDistortion2D, width)
+        SLASH_VFX_FLOAT(ScreenDistortion2D, frequency)
+        SLASH_VFX_FLOAT(ScreenDistortion2D, speed)
+        SLASH_VFX_BOOL(ScreenDistortion2D, enabled)
+        return {};
+    }
+    if (component == "Transform3D") {
+        SLASH_VFX_VEC(Transform3D, Vec3, position)
+        SLASH_VFX_VEC(Transform3D, Vec3, rotation)
+        SLASH_VFX_VEC(Transform3D, Vec3, scale)
+        SLASH_VFX_BOOL(Transform3D, visible)
+        SLASH_VFX_BOOL(Transform3D, top_level)
+        return {};
+    }
+    if (component == "Transform2D") {
+        SLASH_VFX_VEC(Transform2D, Vec2, position)
+        SLASH_VFX_FLOAT(Transform2D, rotation)
+        SLASH_VFX_VEC(Transform2D, Vec2, scale)
+        SLASH_VFX_FLOAT(Transform2D, skew)
+        SLASH_VFX_BOOL(Transform2D, top_level)
+        return {};
+    }
+    if (component == "Decal") {
+        SLASH_VFX_VEC(Decal, Vec3, size)
+        SLASH_VFX_FLOAT(Decal, emission_energy)
+        SLASH_VFX_VEC(Decal, Vec4, tint)
+        SLASH_VFX_FLOAT(Decal, albedo_mix)
+        SLASH_VFX_FLOAT(Decal, normal_fade)
+        SLASH_VFX_FLOAT(Decal, upper_fade)
+        SLASH_VFX_FLOAT(Decal, lower_fade)
+        SLASH_VFX_FLOAT(Decal, sorting_offset)
+        return {};
+    }
+    if (component == "Emitter3D") {
+        SLASH_VFX_BOOL(Emitter3D, emitting)
+        SLASH_VFX_INT(Emitter3D, amount)
+        SLASH_VFX_FLOAT(Emitter3D, lifetime)
+        SLASH_VFX_FLOAT(Emitter3D, speed_scale)
+        SLASH_VFX_FLOAT(Emitter3D, burst)
+        SLASH_VFX_FLOAT(Emitter3D, randomness)
+        SLASH_VFX_FLOAT(Emitter3D, scale_amount_min)
+        SLASH_VFX_FLOAT(Emitter3D, scale_amount_max)
+        SLASH_VFX_FLOAT(Emitter3D, wind_influence)
+        SLASH_VFX_VEC(Emitter3D, Vec3, direction)
+        SLASH_VFX_VEC(Emitter3D, Vec3, gravity)
+        SLASH_VFX_VEC(Emitter3D, Vec4, color)
+        SLASH_VFX_FLOAT(Emitter3D, spread)
+        return {};
+    }
+    if (component == "Emitter2D") {
+        SLASH_VFX_BOOL(Emitter2D, emitting)
+        SLASH_VFX_INT(Emitter2D, amount)
+        SLASH_VFX_FLOAT(Emitter2D, lifetime)
+        SLASH_VFX_FLOAT(Emitter2D, speed_scale)
+        SLASH_VFX_FLOAT(Emitter2D, burst)
+        SLASH_VFX_FLOAT(Emitter2D, randomness)
+        SLASH_VFX_FLOAT(Emitter2D, scale_amount_min)
+        SLASH_VFX_FLOAT(Emitter2D, scale_amount_max)
+        SLASH_VFX_FLOAT(Emitter2D, wind_influence)
+        SLASH_VFX_VEC(Emitter2D, Vec2, direction)
+        SLASH_VFX_VEC(Emitter2D, Vec2, gravity)
+        SLASH_VFX_VEC(Emitter2D, Vec4, color)
+        SLASH_VFX_FLOAT(Emitter2D, spread)
+        SLASH_VFX_BOOL(Emitter2D, visible)
+        return {};
+    }
+    if (component == "GpuEmitter3D") {
+        SLASH_VFX_BOOL(GpuEmitter3D, emitting)
+        SLASH_VFX_INT(GpuEmitter3D, amount)
+        SLASH_VFX_FLOAT(GpuEmitter3D, amount_ratio)
+        SLASH_VFX_FLOAT(GpuEmitter3D, lifetime)
+        SLASH_VFX_FLOAT(GpuEmitter3D, speed_scale)
+        SLASH_VFX_FLOAT(GpuEmitter3D, burst)
+        SLASH_VFX_FLOAT(GpuEmitter3D, randomness)
+        SLASH_VFX_FLOAT(GpuEmitter3D, wind_influence)
+        return {};
+    }
+    if (component == "GpuEmitter2D") {
+        SLASH_VFX_BOOL(GpuEmitter2D, emitting)
+        SLASH_VFX_INT(GpuEmitter2D, amount)
+        SLASH_VFX_FLOAT(GpuEmitter2D, amount_ratio)
+        SLASH_VFX_FLOAT(GpuEmitter2D, lifetime)
+        SLASH_VFX_FLOAT(GpuEmitter2D, speed_scale)
+        SLASH_VFX_FLOAT(GpuEmitter2D, burst)
+        SLASH_VFX_FLOAT(GpuEmitter2D, randomness)
+        SLASH_VFX_BOOL(GpuEmitter2D, visible)
+        return {};
+    }
+    if (component == "SoundPlayer") {
+        SLASH_VFX_FLOAT(SoundPlayer, volume_db)
+        SLASH_VFX_FLOAT(SoundPlayer, pitch)
+        SLASH_VFX_BOOL(SoundPlayer, playing)
+        SLASH_VFX_BOOL(SoundPlayer, stream_paused)
+        return {};
+    }
+    if (component == "SoundPlayer2D") {
+        SLASH_VFX_FLOAT(SoundPlayer2D, volume_db)
+        SLASH_VFX_FLOAT(SoundPlayer2D, pitch)
+        SLASH_VFX_BOOL(SoundPlayer2D, playing)
+        SLASH_VFX_BOOL(SoundPlayer2D, stream_paused)
+        SLASH_VFX_FLOAT(SoundPlayer2D, max_distance)
+        SLASH_VFX_FLOAT(SoundPlayer2D, attenuation)
+        SLASH_VFX_FLOAT(SoundPlayer2D, panning_strength)
+        return {};
+    }
+    if (component == "SoundPlayer3D") {
+        SLASH_VFX_FLOAT(SoundPlayer3D, volume_db)
+        SLASH_VFX_FLOAT(SoundPlayer3D, pitch)
+        SLASH_VFX_BOOL(SoundPlayer3D, playing)
+        SLASH_VFX_BOOL(SoundPlayer3D, stream_paused)
+        SLASH_VFX_FLOAT(SoundPlayer3D, reference_distance)
+        SLASH_VFX_FLOAT(SoundPlayer3D, max_volume_db)
+        SLASH_VFX_FLOAT(SoundPlayer3D, max_distance)
+        SLASH_VFX_FLOAT(SoundPlayer3D, panning_strength)
+        return {};
+    }
+    return {};
+}
+
+#undef SLASH_VFX_FLOAT
+#undef SLASH_VFX_INT
+#undef SLASH_VFX_BOOL
+#undef SLASH_VFX_VEC
+
+CompiledCurveTarget compile_curve_target(std::string_view path) {
+    CompiledCurveTarget target;
+    const std::vector<std::string_view> parts = split(path);
+    if (parts.size() < 2) {
+        target.kind = CompiledCurveTarget::Kind::Invalid;
+        return target;
+    }
+    target.component = std::string(parts[0]);
+    target.field = std::string(parts[1]);
+    target.marks_tree3_dirty =
+        (target.component == "Transform3D" || target.component == "Camera3D");
+    target.marks_tree2_dirty =
+        (target.component == "Transform2D" || target.component == "Camera2D");
+    target.sub_path.reserve(parts.size() - 2);
+    for (std::size_t i = 2; i < parts.size(); ++i) {
+        target.sub_path.emplace_back(parts[i]);
+    }
+    const DirectBinding binding = lookup_direct_binding(target.component, target.field);
+    if (binding.setter != nullptr) {
+        if (target.sub_path.empty()) {
+            target.kind = CompiledCurveTarget::Kind::Direct;
+            target.setter = binding.setter;
+            target.channel = -1;
+            return target;
+        }
+        if (target.sub_path.size() == 1 && binding.vec_arity > 0) {
+            if (const std::optional<int> ch = parse_channel(target.sub_path[0], binding.vec_arity);
+                ch.has_value()) {
+                target.kind = CompiledCurveTarget::Kind::Direct;
+                target.setter = binding.setter;
+                target.channel = *ch;
+                return target;
+            }
+        }
+    }
+    target.kind = CompiledCurveTarget::Kind::Fallback;
+    return target;
+}
+
+CurveValue::Kind vec_kind_for_size(std::size_t size) noexcept {
+    if (size == 2) {
+        return CurveValue::Kind::Vec2;
+    }
+    if (size == 3) {
+        return CurveValue::Kind::Vec3;
+    }
+    return CurveValue::Kind::Vec4;
+}
+
+void curve_value_from_json(const json::Value& v, CurveValue& out) {
+    if (v.is_integral()) {
+        if (v.is_int()) {
+            out.kind = CurveValue::Kind::Integer;
+            out.integer = v.as_int();
+        } else {
+            out.kind = CurveValue::Kind::Number;
+            out.scalar = v.as_double();
+        }
+        return;
+    }
+    if (v.is_number()) {
+        out.kind = CurveValue::Kind::Number;
+        out.scalar = v.as_double();
+        return;
+    }
+    if (v.is_bool()) {
+        out.kind = CurveValue::Kind::Bool;
+        out.flag = v.as_bool();
+        return;
+    }
+    if (v.is_array()) {
+        const json::Array& items = v.as_array();
+        if (items.size() >= 2 && items.size() <= 4) {
+            bool all_numbers = true;
+            std::array<double, 4> buf{};
+            for (std::size_t i = 0; i < items.size(); ++i) {
+                if (!items[i].is_number()) {
+                    all_numbers = false;
+                    break;
+                }
+                buf[i] = items[i].as_double();
+            }
+            if (all_numbers) {
+                out.vec = buf;
+                out.kind = vec_kind_for_size(items.size());
+                return;
+            }
+        }
+    }
+    out.kind = CurveValue::Kind::Json;
+    out.json = v;
+}
+
+json::Value curve_value_to_json(const CurveValue& value) {
+    switch (value.kind) {
+    case CurveValue::Kind::Number:
+        return {value.scalar};
+    case CurveValue::Kind::Integer:
+        return {value.integer};
+    case CurveValue::Kind::Bool:
+        return {value.flag};
+    case CurveValue::Kind::Vec2:
+    case CurveValue::Kind::Vec3:
+    case CurveValue::Kind::Vec4: {
+        const std::size_t n = value.vec_arity();
+        json::Array arr;
+        arr.reserve(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            arr.emplace_back(value.vec[i]);
+        }
+        return {std::move(arr)};
+    }
+    case CurveValue::Kind::Json:
+        return value.json;
+    }
+    return {};
+}
+
+Result<CurveValue> eval_key_fast(const VfxKey& key, const CurveVars& vars,
+                                 const json::Value& parameters, float detail) {
+    CurveValue out;
+    if (key.compiled != nullptr) {
+        const CompiledVfxValue& compiled = *key.compiled;
+        if (!compiled.has_expression) {
+            curve_value_from_json(compiled.constant, out);
+            return out;
+        }
+        if (compiled.kind == CompiledVfxValue::Kind::Array && compiled.array.size() >= 2 &&
+            compiled.array.size() <= 4) {
+            bool all_numbers = true;
+            std::array<double, 4> buf{};
+            json::Array fallback;
+            for (std::size_t i = 0; i < compiled.array.size(); ++i) {
+                const CompiledVfxValue& item = compiled.array[i];
+                if (!item.has_expression) {
+                    if (item.constant.is_number()) {
+                        buf[i] = item.constant.as_double();
+                        continue;
+                    }
+                    all_numbers = false;
+                } else {
+                    auto worked = eval_compiled(item, parameters, detail, nullptr, &vars);
+                    if (!worked) {
+                        return worked.error();
+                    }
+                    if (worked.value().is_number()) {
+                        buf[i] = worked.value().as_double();
+                        continue;
+                    }
+                    fallback.reserve(compiled.array.size());
+                    for (std::size_t j = 0; j < i; ++j) {
+                        fallback.emplace_back(buf[j]);
+                    }
+                    fallback.push_back(std::move(worked).value());
+                    for (std::size_t j = i + 1; j < compiled.array.size(); ++j) {
+                        auto rest =
+                            eval_compiled(compiled.array[j], parameters, detail, nullptr, &vars);
+                        if (!rest) {
+                            return rest.error();
+                        }
+                        fallback.push_back(std::move(rest).value());
+                    }
+                    out.kind = CurveValue::Kind::Json;
+                    out.json = json::Value(std::move(fallback));
+                    return out;
+                }
+                if (!all_numbers) {
+                    break;
+                }
+            }
+            if (all_numbers) {
+                out.vec = buf;
+                out.kind = vec_kind_for_size(compiled.array.size());
+                return out;
+            }
+        }
+        auto worked = eval_compiled(compiled, parameters, detail, nullptr, &vars);
+        if (!worked) {
+            return worked.error();
+        }
+        curve_value_from_json(worked.value(), out);
+        return out;
+    }
+    json::Value fallback_extra = json::Object{};
+    fallback_extra["t"] = vars.t;
+    fallback_extra["life"] = vars.life;
+    auto worked = vfx_value(key.value, parameters, detail, fallback_extra);
+    if (!worked) {
+        return worked.error();
+    }
+    curve_value_from_json(worked.value(), out);
+    return out;
+}
+
+Result<CurveValue> eval_curve_fast(const VfxCurve& curve, float t, float length,
+                                   const json::Value& parameters, float detail) {
+    if (curve.keys.empty()) {
+        return CurveValue{};
+    }
+    const CurveVars vars{
+        .t = static_cast<double>(t),
+        .life = static_cast<double>(length > 0.0F ? std::clamp(t / length, 0.0F, 1.0F) : 0.0F)};
+    if (t <= curve.keys.front().time || curve.keys.size() == 1) {
+        return eval_key_fast(curve.keys[0], vars, parameters, detail);
+    }
+    if (t >= curve.keys.back().time) {
+        return eval_key_fast(curve.keys[curve.keys.size() - 1], vars, parameters, detail);
+    }
+    std::size_t next = 1;
+    while (next < curve.keys.size() && curve.keys[next].time <= t) {
+        ++next;
+    }
+    const std::size_t prev = next - 1;
+    auto a = eval_key_fast(curve.keys[prev], vars, parameters, detail);
+    if (!a) {
+        return a.error();
+    }
+    if (curve.ease == "step") {
+        return a;
+    }
+    auto b = eval_key_fast(curve.keys[next], vars, parameters, detail);
+    if (!b) {
+        return b.error();
+    }
+    const float span = curve.keys[next].time - curve.keys[prev].time;
+    float w = span > 0.0F ? (t - curve.keys[prev].time) / span : 1.0F;
+    if (curve.ease == "smooth") {
+        w = w * w * (3.0F - (2.0F * w));
+    }
+    const auto weight = static_cast<double>(w);
+    if (a.value().is_numeric() && b.value().is_numeric()) {
+        CurveValue out;
+        out.kind = CurveValue::Kind::Number;
+        const double from = a.value().as_double();
+        const double to = b.value().as_double();
+        out.scalar = from + ((to - from) * weight);
+        return out;
+    }
+    const std::size_t arity = a.value().vec_arity();
+    if (arity > 0 && b.value().vec_arity() == arity) {
+        CurveValue out;
+        out.kind = a.value().kind;
+        for (std::size_t i = 0; i < arity; ++i) {
+            const double from = a.value().vec[i];
+            const double to = b.value().vec[i];
+            out.vec[i] = from + ((to - from) * weight);
+        }
+        return out;
+    }
+    if (a.value().kind == CurveValue::Kind::Json && b.value().kind == CurveValue::Kind::Json &&
+        a.value().json.is_array() && b.value().json.is_array() &&
+        a.value().json.size() == b.value().json.size()) {
+        json::Array arr;
+        arr.reserve(a.value().json.size());
+        for (std::size_t i = 0; i < a.value().json.size(); ++i) {
+            const json::Value& x = a.value().json.as_array()[i];
+            const json::Value& y = b.value().json.as_array()[i];
+            if (!x.is_number() || !y.is_number()) {
+                return a;
+            }
+            const double from = x.as_double();
+            const double to = y.as_double();
+            arr.emplace_back(from + ((to - from) * weight));
+        }
+        CurveValue out;
+        out.kind = CurveValue::Kind::Json;
+        out.json = json::Value(std::move(arr));
+        return out;
+    }
+    return a;
+}
+
+Result<void> set_path_fallback(World& world, entt::entity entity, std::string_view path,
+                               const ComponentType* type, std::string_view field,
+                               const std::vector<std::string>& sub_path, const json::Value& value) {
+    if (type == nullptr) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "no component named \"" + std::string(split(path)[0]) + "\"");
+    }
+    json::Value set = value;
+    if (!sub_path.empty()) {
+        g_vfx_json_reflection_count.fetch_add(1, std::memory_order_relaxed);
+        const json::Value current =
+            type->has(world, entity) ? type->get(world, entity) : type->defaults();
+        const json::Value* found = current.find(field);
+        set = found != nullptr ? *found : json::Value{};
+        json::Value* node = &set;
+        for (std::size_t i = 0; i < sub_path.size() && node != nullptr; ++i) {
+            node = part_of(*node, sub_path[i]);
+        }
+        if (node == nullptr) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "\"" + std::string(path) + "\" names no part of the field");
+        }
+        *node = value;
+    }
+    json::Value fields = json::Object{};
+    fields[field] = std::move(set);
+    std::string at;
+    g_vfx_json_reflection_count.fetch_add(1, std::memory_order_relaxed);
+    if (auto assigned = type->assign(world, entity, fields, at); !assigned) {
+        return make_error(assigned.error().code,
+                          (at.empty() ? std::string() : at + ": ") + assigned.error().message);
+    }
+    return {};
+}
+
 Result<void> set_path(World& world, entt::entity entity, std::string_view path,
                       const json::Value& value) {
     const std::vector<std::string_view> parts = split(path);
@@ -390,30 +1204,12 @@ Result<void> set_path(World& world, entt::entity entity, std::string_view path,
         return make_error(ErrorCode::InvalidArgument,
                           "no component named \"" + std::string(parts[0]) + "\"");
     }
-    json::Value set = value;
-    if (parts.size() > 2) {
-        const json::Value current =
-            type->has(world, entity) ? type->get(world, entity) : type->defaults();
-        const json::Value* found = current.find(parts[1]);
-        set = found != nullptr ? *found : json::Value{};
-        json::Value* node = &set;
-        for (std::size_t i = 2; i < parts.size() && node != nullptr; ++i) {
-            node = part_of(*node, parts[i]);
-        }
-        if (node == nullptr) {
-            return make_error(ErrorCode::InvalidArgument,
-                              "\"" + std::string(path) + "\" names no part of the field");
-        }
-        *node = value;
+    std::vector<std::string> sub_path;
+    sub_path.reserve(parts.size() - 2);
+    for (std::size_t i = 2; i < parts.size(); ++i) {
+        sub_path.emplace_back(parts[i]);
     }
-    json::Value fields = json::Object{};
-    fields[parts[1]] = std::move(set);
-    std::string at;
-    if (auto assigned = type->assign(world, entity, fields, at); !assigned) {
-        return make_error(assigned.error().code,
-                          (at.empty() ? std::string() : at + ": ") + assigned.error().message);
-    }
-    return {};
+    return set_path_fallback(world, entity, path, type, parts[1], sub_path, value);
 }
 
 float shake_noise(double x, std::uint32_t seed) {
@@ -435,8 +1231,76 @@ struct VfxState {
     Vec2 applied_2d;
     double seconds = 0.0;
     std::set<std::string> failed;
+    std::uint64_t component_cache_revision = std::numeric_limits<std::uint64_t>::max();
+    std::map<std::string, const ComponentType*, std::less<>> component_cache;
 };
 using VfxStateHolder = std::shared_ptr<VfxState>;
+
+const ComponentType* cached_component_type(const World& world, VfxState& state,
+                                           std::string_view name) {
+    const std::uint64_t rev = world.components().revision();
+    if (state.component_cache_revision != rev) {
+        state.component_cache.clear();
+        state.component_cache_revision = rev;
+    }
+    if (const auto found = state.component_cache.find(name); found != state.component_cache.end()) {
+        return found->second;
+    }
+    const ComponentType* type = world.components().find(name);
+    state.component_cache.emplace(std::string(name), type);
+    return type;
+}
+
+Result<void> set_curve_target(World& world, VfxState& state, entt::entity entity,
+                              const VfxCurve& curve, const CurveValue& value, bool& dirty3,
+                              bool& dirty2) {
+    if (curve.compiled_target != nullptr) {
+        const CompiledCurveTarget& target = *curve.compiled_target;
+        if (target.kind == CompiledCurveTarget::Kind::Invalid) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "a curve's path names a component and a field: \"" + curve.path +
+                                  "\"");
+        }
+        if (target.kind == CompiledCurveTarget::Kind::Direct) {
+            const Result<void> set =
+                target.setter(world, entity, value, target.field, target.channel);
+            if (set) {
+                if (target.marks_tree3_dirty) {
+                    dirty3 = true;
+                } else if (target.marks_tree2_dirty) {
+                    dirty2 = true;
+                }
+            }
+            return set;
+        }
+        const ComponentType* type = cached_component_type(world, state, target.component);
+        if (type == nullptr) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "no component named \"" + target.component + "\"");
+        }
+        const json::Value json_val = curve_value_to_json(value);
+        const Result<void> set = set_path_fallback(world, entity, curve.path, type, target.field,
+                                                   target.sub_path, json_val);
+        if (set) {
+            if (target.marks_tree3_dirty) {
+                dirty3 = true;
+            } else if (target.marks_tree2_dirty) {
+                dirty2 = true;
+            }
+        }
+        return set;
+    }
+    const json::Value json_val = curve_value_to_json(value);
+    const Result<void> set = set_path(world, entity, curve.path, json_val);
+    if (set) {
+        if (curve.path.starts_with("Transform3D/") || curve.path.starts_with("Camera3D/")) {
+            dirty3 = true;
+        } else if (curve.path.starts_with("Transform2D/") || curve.path.starts_with("Camera2D/")) {
+            dirty2 = true;
+        }
+    }
+    return set;
+}
 
 VfxState& state_of(World& world) {
     auto& ctx = world.ecs().ctx();
@@ -481,22 +1345,22 @@ struct TickTrees {
 using RecipeCache = std::map<std::string, Result<std::shared_ptr<const VfxRecipe>>, std::less<>>;
 
 struct EffectParamsView {
+    const json::Value* borrowed = nullptr;
     json::Value owned;
-    const json::Value* ref = nullptr;
 
-    [[nodiscard]] const json::Value& get() const { return *ref; }
+    [[nodiscard]] const json::Value& value() const noexcept {
+        return borrowed != nullptr ? *borrowed : owned;
+    }
 };
 
 EffectParamsView resolve_parameters(const VfxRecipe& recipe, const json::Value& own) {
     EffectParamsView out;
     if (own.is_object() && !own.as_object().empty()) {
         out.owned = vfx_parameters(recipe, own);
-        out.ref = &out.owned;
     } else if (recipe.parameters.is_object()) {
-        out.ref = &recipe.parameters;
+        out.borrowed = &recipe.parameters;
     } else {
         out.owned = json::Object{};
-        out.ref = &out.owned;
     }
     return out;
 }
@@ -786,7 +1650,7 @@ void run_effect(World& world, EffectRef ref, PartMap& parts_by_effect, RecipeCac
     const std::string stable_recipe(recipe_path);
     const VfxRecipe& recipe = *loaded.value();
     const EffectParamsView params_view = resolve_parameters(recipe, *initial.parameters);
-    const json::Value& parameters = params_view.get();
+    const json::Value& parameters = params_view.value();
     const float detail = recipe.lod.empty()
                              ? 1.0F
                              : vfx_detail(recipe, camera_distance(world, ref, trees) /
@@ -863,20 +1727,13 @@ void run_effect(World& world, EffectRef ref, PartMap& parts_by_effect, RecipeCac
         if (current_part != nullptr) {
             const float t = local - layer.start;
             for (const VfxCurve& curve : layer.curves) {
-                auto value = vfx_curve_value(curve, t, length, parameters, detail);
+                auto value = eval_curve_fast(curve, t, length, parameters, detail);
                 const Result<void> set =
-                    value ? set_path(world, current_part->entity, curve.path, value.value())
+                    value ? set_curve_target(world, state, current_part->entity, curve,
+                                             value.value(), trees.dirty3, trees.dirty2)
                           : Result<void>(value.error());
-                if (set) {
-                    if (curve.path.starts_with("Transform3D/") ||
-                        curve.path.starts_with("Camera3D/")) {
-                        trees.dirty3 = true;
-                    } else if (curve.path.starts_with("Transform2D/") ||
-                               curve.path.starts_with("Camera2D/")) {
-                        trees.dirty2 = true;
-                    }
-                } else if (state.failed.insert(id_str() + "|" + layer.name + "|" + curve.path)
-                               .second) {
+                if (!set &&
+                    state.failed.insert(id_str() + "|" + layer.name + "|" + curve.path).second) {
                     log::warn(
                         "a visual effect's curve can't be set",
                         {{"id", id_str()}, {"path", curve.path}, {"error", set.error().message}});
@@ -1358,6 +2215,8 @@ Result<VfxRecipe> parse_vfx(const json::Value& doc) {
                         out.ease = ease->as_string();
                     }
                 }
+                out.compiled_target =
+                    std::make_shared<const CompiledCurveTarget>(compile_curve_target(out.path));
                 layer.curves.push_back(std::move(out));
             }
         }
@@ -1834,6 +2693,9 @@ CameraShakeOffsets camera_shake_offsets(const World& world) {
 namespace detail {
 std::uint64_t vfx_expression_parse_count() noexcept {
     return g_vfx_expression_parse_count.load(std::memory_order_relaxed);
+}
+std::uint64_t vfx_json_reflection_count() noexcept {
+    return g_vfx_json_reflection_count.load(std::memory_order_relaxed);
 }
 }
 
