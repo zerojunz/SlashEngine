@@ -3359,6 +3359,7 @@ void Renderer::add_hair(const world::World& world, const world::Tree3D& tree, en
         point = point - render_origin_;
     }
     look.albedo_texture = std::string(kHairShells);
+    look.filter = "linear";
     look.transparency = "alpha_scissor";
     const int count = std::clamp(groom.shell_count, 1, 64);
     std::vector<render::Vertex3D> vertices;
@@ -3436,6 +3437,7 @@ void Renderer::add_fluid(const world::World& world, entt::entity entity, std::ui
     world::Surface3D look;
     look.vertex_color_use_as_albedo = true;
     look.albedo_texture = std::string(kFluidDisc);
+    look.filter = "linear";
     look.cull_mode = "disabled";
     render::ShadowCasting casting = render::ShadowCasting::Off;
     if (recipe.gas) {
@@ -3506,6 +3508,7 @@ void Renderer::add_grains(const world::World& world, entt::entity entity, std::u
     world::Surface3D look;
     look.vertex_color_use_as_albedo = true;
     look.albedo_texture = std::string(kFluidDisc);
+    look.filter = "linear";
     look.cull_mode = "disabled";
     look.transparency = "alpha_scissor";
     look.alpha_scissor_threshold = 0.5F;
