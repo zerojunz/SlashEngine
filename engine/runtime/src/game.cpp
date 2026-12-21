@@ -420,6 +420,7 @@ bool Game::frame() {
         input_reader_.update(world_);
         if (!platform_.headless()) {
             input_reader_.set_text_input(platform_.window(), ui::text_input(world_));
+            input_reader_.set_mouse_mode(platform_.window(), input::mouse_mode(world_));
         }
         if (screen_reader_ != nullptr) {
             screen_reader_->update(world_);

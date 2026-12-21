@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <functional>
+#include <iterator>
 #include <utility>
 
 namespace slash::world {
@@ -163,6 +164,81 @@ Result<entt::entity> World::acquire_pooled(std::string_view id) {
     return entity;
 }
 
+Result<entt::entity> World::acquire_pooled_slot(std::string_view base, std::uint32_t max_attempts) {
+    if (!is_valid_id(base)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "invalid entity id \"" + std::string(base) +
+                              "\": use 1 to 64 letters, digits, '_' or '-'");
+    }
+    check_structural();
+    const std::string base_str(base);
+    SlotPool& pool = slot_pools_[base_str];
+    std::vector<std::uint32_t> skipped;
+    const auto restore_skipped = [&] {
+        for (const std::uint32_t slot : skipped) {
+            pool.free_slots.insert(slot);
+        }
+        while (!pool.free_slots.empty() && *pool.free_slots.rbegin() + 1 == pool.next) {
+            pool.free_slots.erase(std::prev(pool.free_slots.end()));
+            --pool.next;
+        }
+        if (pool.next == 1 && pool.free_slots.empty()) {
+            slot_pools_.erase(base_str);
+        }
+    };
+    for (std::uint32_t attempt = 0; attempt < max_attempts; ++attempt) {
+        std::uint32_t slot = 0;
+        if (!pool.free_slots.empty()) {
+            const auto first = pool.free_slots.begin();
+            slot = *first;
+            pool.free_slots.erase(first);
+        } else {
+            slot = pool.next++;
+        }
+        const std::string id = slot == 1 ? base_str : base_str + "_" + std::to_string(slot);
+        if (by_id_.contains(id)) {
+            skipped.push_back(slot);
+            continue;
+        }
+        auto made = acquire_pooled(id);
+        if (!made) {
+            if (slot + 1 == pool.next) {
+                --pool.next;
+            }
+            restore_skipped();
+            return made.error();
+        }
+        active_slots_.emplace(made.value(), SlotRef{.base = base_str, .slot = slot});
+        restore_skipped();
+        return made;
+    }
+    restore_skipped();
+    return make_error(ErrorCode::InvalidArgument, "no free pooled slot for \"" + base_str + "\"");
+}
+
+void World::return_slot(entt::entity entity) {
+    const auto found = active_slots_.find(entity);
+    if (found == active_slots_.end()) {
+        return;
+    }
+    const std::string base = std::move(found->second.base);
+    const std::uint32_t slot = found->second.slot;
+    active_slots_.erase(found);
+    const auto pool_it = slot_pools_.find(base);
+    if (pool_it == slot_pools_.end()) {
+        return;
+    }
+    SlotPool& pool = pool_it->second;
+    pool.free_slots.insert(slot);
+    while (!pool.free_slots.empty() && *pool.free_slots.rbegin() + 1 == pool.next) {
+        pool.free_slots.erase(std::prev(pool.free_slots.end()));
+        --pool.next;
+    }
+    if (pool.next == 1 && pool.free_slots.empty()) {
+        slot_pools_.erase(pool_it);
+    }
+}
+
 void World::release_pooled(entt::entity entity, std::size_t max_idle) {
     check_structural();
     if (!valid(entity)) {
@@ -219,6 +295,8 @@ void World::clear() {
     check_structural();
     registry_.clear();
     pooled_.clear();
+    slot_pools_.clear();
+    active_slots_.clear();
     pooled_reused_ = 0;
     by_id_.clear();
     scene_root_.clear();
@@ -455,6 +533,9 @@ void World::reset_state() {
         }
     }
     pooled_.clear();
+    slot_pools_.clear();
+    active_slots_.clear();
+    pooled_reused_ = 0;
     events_.clear();
     next_events_.clear();
 }
@@ -556,6 +637,7 @@ bool World::is_valid_part_id(std::string_view id) {
 }
 
 void World::on_id_destroyed(entt::registry& registry, entt::entity entity) {
+    return_slot(entity);
     const std::string& id = registry.get<EntityId>(entity).value;
     const auto it = by_id_.find(id);
     if (it != by_id_.end() && it->second == entity) {

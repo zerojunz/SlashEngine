@@ -206,6 +206,16 @@ enum class MouseButton : std::uint8_t {
     Xbutton2,
 };
 
+enum class MouseMode : std::uint8_t {
+    Normal,
+    Hidden,
+    Confined,
+    Relative,
+};
+
+[[nodiscard]] std::string_view mouse_mode_name(MouseMode mode);
+[[nodiscard]] std::optional<MouseMode> parse_mouse_mode(std::string_view name);
+
 enum class JoyButton : std::uint8_t {
     A,
     B,
@@ -296,6 +306,7 @@ struct Event {
 
     GamepadType gamepad = GamepadType::Standard;
     bool can_rumble = false;
+    bool can_trigger_rumble = false;
     bool has_motion = false;
     Vec3f gyro;
     Vec3f accel;
@@ -416,6 +427,8 @@ void release_pressed(world::World& world);
 [[nodiscard]] bool is_physical_key_pressed(const world::World& world, Key key);
 [[nodiscard]] bool is_mouse_button_pressed(const world::World& world, MouseButton button);
 [[nodiscard]] Vec2 mouse_position(const world::World& world);
+void set_mouse_mode(world::World& world, MouseMode mode);
+[[nodiscard]] MouseMode mouse_mode(const world::World& world);
 [[nodiscard]] bool is_joy_button_pressed(const world::World& world, int device, JoyButton button);
 [[nodiscard]] float get_joy_axis(const world::World& world, int device, JoyAxis axis);
 
@@ -430,6 +443,7 @@ struct Gamepad {
     std::string name;
     GamepadType type = GamepadType::Standard;
     bool can_rumble = false;
+    bool can_trigger_rumble = false;
     bool has_motion = false;
     Vec3f gyro;
     Vec3f accel;

@@ -1197,6 +1197,11 @@ int cmd_run(const std::vector<std::string>& args) {
                 const bool editing = editor && slash::ui::text_input(editor->ui()).active;
                 input_reader.set_text_input(platform.value().window(),
                                             slash::ui::text_input(editing ? editor->ui() : game));
+                const bool overlay_or_editor_active = editor != nullptr || overlay.visible();
+                input_reader.set_mouse_mode(platform.value().window(),
+                                            overlay_or_editor_active
+                                                ? slash::input::MouseMode::Normal
+                                                : slash::input::mouse_mode(game));
             }
             if (screen_reader != nullptr) {
                 screen_reader->update(game);

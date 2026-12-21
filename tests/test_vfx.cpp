@@ -1549,3 +1549,118 @@ TEST_CASE("vfx: freeing a parented effect removes it from parent children cleanl
     CHECK(scene.world.ecs().get<const world::Transform2D>(parent2).children.empty());
     CHECK(scene.world.pooled_idle_count() >= 2);
 }
+
+TEST_CASE("vfx: concurrent spawns released out of order reuse the lowest free slot id") {
+    Scene scene;
+    scene.files["fx/short.vfx.json"] = R"({"format": 1, "duration": 0.1,
+        "layers": [{"name": "flash", "components": {"PointLight3D": {"light_energy": 1.0}}}]})";
+    scene.files["fx/medium.vfx.json"] = R"({"format": 1, "duration": 0.25,
+        "layers": [{"name": "flash", "components": {"PointLight3D": {"light_energy": 2.0}}}]})";
+    scene.files["fx/long.vfx.json"] = R"({"format": 1, "duration": 1.0,
+        "layers": [{"name": "flash", "components": {"PointLight3D": {"light_energy": 3.0}}}]})";
+
+    const entt::entity first =
+        world::play_vfx(scene.world, "fx/short.vfx.json", "boom", "hit", {0, 0, 0}, false);
+    const entt::entity second =
+        world::play_vfx(scene.world, "fx/medium.vfx.json", "boom", "hit", {1, 0, 0}, false);
+    const entt::entity third =
+        world::play_vfx(scene.world, "fx/long.vfx.json", "boom", "hit", {2, 0, 0}, false);
+    REQUIRE((first != entt::null));
+    REQUIRE((second != entt::null));
+    REQUIRE((third != entt::null));
+    CHECK(scene.world.id_of(first) == "boom_hit");
+    CHECK(scene.world.id_of(second) == "boom_hit_2");
+    CHECK(scene.world.id_of(third) == "boom_hit_3");
+
+    scene.world.step(0.15);
+    scene.world.step(0.15);
+    scene.world.step(0.05);
+    CHECK_FALSE(scene.world.valid(first));
+    CHECK_FALSE(scene.world.valid(second));
+    CHECK(scene.world.valid(third));
+
+    const entt::entity fourth =
+        world::play_vfx(scene.world, "fx/short.vfx.json", "boom", "hit", {3, 0, 0}, false);
+    REQUIRE((fourth != entt::null));
+    CHECK(scene.world.id_of(fourth) == "boom_hit");
+}
+
+TEST_CASE("vfx: recycled VfxPart entities have zero stale components across different recipes") {
+    Scene scene;
+    scene.files["fx/emitter.vfx.json"] = R"({"format": 1, "duration": 0.1,
+        "layers": [{"name": "p", "components": {
+            "Emitter3D": {"amount": 8, "lifetime": 0.05, "one_shot": true}}}]})";
+    scene.files["fx/light.vfx.json"] = R"({"format": 1, "duration": 0.1,
+        "layers": [{"name": "p", "components": {
+            "PointLight3D": {"light_energy": 3.0}}}]})";
+    scene.files["fx/decal.vfx.json"] = R"({"format": 1, "duration": 0.1,
+        "layers": [{"name": "p", "components": {
+            "Decal": {"size": [1, 1, 1]}}}]})";
+
+    const entt::entity fx1 =
+        world::play_vfx(scene.world, "fx/emitter.vfx.json", "fx", "part", {0, 0, 0}, false);
+    scene.world.step(0.05);
+    const entt::entity p1 = world::vfx_layer_entity(scene.world, fx1, "p");
+    REQUIRE((p1 != entt::null));
+    CHECK(scene.world.ecs().all_of<world::Emitter3D>(p1));
+    scene.world.step(0.2);
+    scene.world.step(0.2);
+    CHECK_FALSE(scene.world.valid(fx1));
+
+    const entt::entity fx2 =
+        world::play_vfx(scene.world, "fx/light.vfx.json", "fx", "part", {0, 0, 0}, false);
+    scene.world.step(0.05);
+    const entt::entity p2 = world::vfx_layer_entity(scene.world, fx2, "p");
+    REQUIRE((p2 != entt::null));
+    CHECK(scene.world.ecs().all_of<world::PointLight3D>(p2));
+    CHECK_FALSE(scene.world.ecs().all_of<world::Emitter3D>(p2));
+    CHECK_FALSE(scene.world.ecs().all_of<world::Decal>(p2));
+    scene.world.step(0.2);
+    scene.world.step(0.2);
+    CHECK_FALSE(scene.world.valid(fx2));
+
+    const entt::entity fx3 =
+        world::play_vfx(scene.world, "fx/decal.vfx.json", "fx", "part", {0, 0, 0}, false);
+    scene.world.step(0.05);
+    const entt::entity p3 = world::vfx_layer_entity(scene.world, fx3, "p");
+    REQUIRE((p3 != entt::null));
+    CHECK(scene.world.ecs().all_of<world::Decal>(p3));
+    CHECK_FALSE(scene.world.ecs().all_of<world::PointLight3D>(p3));
+    CHECK_FALSE(scene.world.ecs().all_of<world::Emitter3D>(p3));
+}
+
+TEST_CASE("vfx: keep_running and pooled spawns reset cleanly to slot 1 after World::clear()") {
+    Scene scene;
+    scene.files["car.vehicle.json"] = R"({"format": 1, "vfx": {"running": "fx/run.vfx.json"}})";
+    scene.files["fx/run.vfx.json"] = R"({"format": 1, "dimension": "2d", "duration": 0.2,
+        "loop": true,
+        "layers": [{"name": "glow", "components": {"PointLight2D": {"energy": 1.0}}}]})";
+    scene.files["fx/hit.vfx.json"] = R"({"format": 1, "duration": 0.1,
+        "layers": [{"name": "flash", "components": {"PointLight3D": {"light_energy": 2.0}}}]})";
+
+    const auto spawn_car = [&] {
+        return scene.create("car", R"({
+            "Transform2D": {},
+            "Vehicle2D": {"recipe": "car.vehicle.json", "controls": {"throttle": 1}}
+        })");
+    };
+    spawn_car();
+    const entt::entity hit1 =
+        world::play_vfx(scene.world, "fx/hit.vfx.json", "boom", "hit", {0, 0, 0}, false);
+    REQUIRE((hit1 != entt::null));
+    CHECK(scene.world.id_of(hit1) == "boom_hit");
+    scene.world.step(0.05);
+    REQUIRE((scene.world.find("car_running") != entt::null));
+    REQUIRE((scene.world.find("car_running_glow") != entt::null));
+
+    scene.world.clear();
+    spawn_car();
+    const entt::entity hit2 =
+        world::play_vfx(scene.world, "fx/hit.vfx.json", "boom", "hit", {0, 0, 0}, false);
+    REQUIRE((hit2 != entt::null));
+    CHECK(scene.world.id_of(hit2) == "boom_hit");
+    scene.world.step(0.05);
+    CHECK((scene.world.find("car_running") != entt::null));
+    CHECK((scene.world.find("car_running_glow") != entt::null));
+    CHECK((scene.world.find("car_running_glow_2") == entt::null));
+}

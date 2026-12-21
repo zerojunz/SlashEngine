@@ -605,6 +605,7 @@ TEST_CASE("world: acquire_pooled and release_pooled recycle entities safely and 
 
     world.reset_state();
     CHECK(world.pooled_idle_count() == 0);
+    CHECK(world.pooled_reused_count() == 0);
 
     const entt::entity e4 = world.acquire_pooled("c4").value();
     world.release_pooled(e4, 2);
@@ -613,4 +614,48 @@ TEST_CASE("world: acquire_pooled and release_pooled recycle entities safely and 
     CHECK(world.pooled_idle_count() == 0);
     CHECK(world.pooled_reused_count() == 0);
     CHECK(world.size() == 0);
+}
+
+TEST_CASE("world: acquire_pooled_slot hands out lowest free slot and releases on destroy") {
+    const ComponentRegistry registry;
+    World world(registry);
+
+    CHECK_FALSE(world.acquire_pooled_slot("").ok());
+    CHECK_FALSE(world.acquire_pooled_slot("bad id").ok());
+
+    const entt::entity a = world.acquire_pooled_slot("fx").value();
+    const entt::entity b = world.acquire_pooled_slot("fx").value();
+    const entt::entity c = world.acquire_pooled_slot("fx").value();
+    CHECK(world.id_of(a) == "fx");
+    CHECK(world.id_of(b) == "fx_2");
+    CHECK(world.id_of(c) == "fx_3");
+
+    world.release_pooled(a);
+    world.destroy(b);
+    const entt::entity d = world.acquire_pooled_slot("fx").value();
+    CHECK(world.id_of(d) == "fx");
+    const entt::entity e = world.acquire_pooled_slot("fx").value();
+    CHECK(world.id_of(e) == "fx_2");
+
+    world.clear();
+    const entt::entity ext = world.create("fx").value();
+    const entt::entity next = world.acquire_pooled_slot("fx").value();
+    CHECK(world.id_of(next) == "fx_2");
+    world.destroy(ext);
+    const entt::entity reclaimed = world.acquire_pooled_slot("fx").value();
+    CHECK(world.id_of(reclaimed) == "fx");
+
+    world.reset_state();
+    CHECK(world.pooled_reused_count() == 0);
+    const entt::entity after_reset = world.acquire_pooled_slot("fx").value();
+    CHECK(world.id_of(after_reset) == "fx_3");
+
+    world.clear();
+    const entt::entity after_clear = world.acquire_pooled_slot("fx").value();
+    CHECK(world.id_of(after_clear) == "fx");
+
+    const std::string max_base(64, 'k');
+    const entt::entity full = world.acquire_pooled_slot(max_base).value();
+    CHECK(world.id_of(full) == max_base);
+    CHECK_FALSE(world.acquire_pooled_slot(max_base, 2).ok());
 }

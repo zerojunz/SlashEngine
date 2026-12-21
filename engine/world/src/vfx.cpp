@@ -1240,16 +1240,6 @@ float shake_noise(double x, std::uint32_t seed) {
     return ((a + ((b - a) * eased)) * 2.0F) - 1.0F;
 }
 
-struct SlotPool {
-    std::size_t next = 1;
-    std::vector<std::size_t> free_slots;
-};
-
-struct SlotRef {
-    std::string base;
-    std::size_t slot = 0;
-};
-
 struct VfxState {
     entt::entity camera_3d = entt::null;
     Vec2 written_3d;
@@ -1261,66 +1251,8 @@ struct VfxState {
     std::set<std::string> failed;
     std::uint64_t component_cache_revision = std::numeric_limits<std::uint64_t>::max();
     std::map<std::string, const ComponentType*, std::less<>> component_cache;
-    std::unordered_map<std::string, SlotPool> effect_slots;
-    std::unordered_map<std::string, SlotPool> part_slots;
-    std::unordered_map<entt::entity, SlotRef> owned_effect_slots;
-    std::unordered_map<entt::entity, SlotRef> owned_part_slots;
 };
 using VfxStateHolder = std::shared_ptr<VfxState>;
-
-Result<entt::entity> acquire_pooled_slot(World& world,
-                                         std::unordered_map<std::string, SlotPool>& pools,
-                                         std::unordered_map<entt::entity, SlotRef>& owned,
-                                         const std::string& base, std::size_t max_attempts = 0) {
-    SlotPool& pool = pools[base];
-    std::size_t attempts = 0;
-    while (max_attempts == 0 || attempts < max_attempts) {
-        ++attempts;
-        std::size_t n = 0;
-        if (!pool.free_slots.empty()) {
-            n = pool.free_slots.back();
-            pool.free_slots.pop_back();
-        } else {
-            n = pool.next++;
-        }
-        const std::string id = n == 1 ? base : base + "_" + std::to_string(n);
-        if (world.find(id) != entt::null) {
-            continue;
-        }
-        auto made = world.acquire_pooled(id);
-        if (!made) {
-            if (pool.free_slots.size() < 256) {
-                pool.free_slots.push_back(n);
-            }
-            if (pool.free_slots.size() + 1 == pool.next) {
-                pools.erase(base);
-            }
-            return made.error();
-        }
-        owned.insert_or_assign(made.value(), SlotRef{.base = base, .slot = n});
-        return made;
-    }
-    return make_error(ErrorCode::InvalidArgument, "no free pooled slot for \"" + base + "\"");
-}
-
-void release_pooled_slot(World& world, std::unordered_map<std::string, SlotPool>& pools,
-                         std::unordered_map<entt::entity, SlotRef>& owned, entt::entity entity) {
-    if (const auto found = owned.find(entity); found != owned.end()) {
-        const std::string base = found->second.base;
-        const std::size_t slot = found->second.slot;
-        owned.erase(found);
-        if (const auto pool_it = pools.find(base); pool_it != pools.end()) {
-            SlotPool& pool = pool_it->second;
-            if (pool.free_slots.size() < 256) {
-                pool.free_slots.push_back(slot);
-            }
-            if (pool.free_slots.size() + 1 == pool.next) {
-                pools.erase(pool_it);
-            }
-        }
-    }
-    world.release_pooled(entity);
-}
 
 const ComponentType* cached_component_type(const World& world, VfxState& state,
                                            std::string_view name) {
@@ -1506,9 +1438,8 @@ void end_part(World& world, entt::entity entity, std::vector<entt::entity>& gone
 
 Result<entt::entity> make_part_entity(World& world, std::string_view effect,
                                       std::string_view layer) {
-    VfxState& state = state_of(world);
     const std::string base = std::string(effect) + "_" + std::string(layer);
-    return acquire_pooled_slot(world, state.part_slots, state.owned_part_slots, base);
+    return world.acquire_pooled_slot(base);
 }
 
 Vec3 vec3_of(const json::Value& value) {
@@ -1561,15 +1492,13 @@ Result<entt::entity> spawn_part(World& world, entt::entity effect_entity, bool f
     for (const auto& [name, values] : fields.as_object()) {
         const ComponentType* type = world.components().find(name);
         if (type == nullptr) {
-            VfxState& state = state_of(world);
-            release_pooled_slot(world, state.part_slots, state.owned_part_slots, entity);
+            world.release_pooled(entity);
             return make_error(ErrorCode::InvalidArgument,
                               "layer " + layer.name + ": no component named \"" + name + "\"");
         }
         std::string at;
         if (auto assigned = type->assign(world, entity, values, at); !assigned) {
-            VfxState& state = state_of(world);
-            release_pooled_slot(world, state.part_slots, state.owned_part_slots, entity);
+            world.release_pooled(entity);
             return make_error(assigned.error().code, "layer " + layer.name + ": " + name +
                                                          (at.empty() ? "" : at) + ": " +
                                                          assigned.error().message);
@@ -2101,7 +2030,6 @@ void run(World& world, double tick_seconds) {
         }
         run_effect(world, ref, parts_by_effect, recipe_cache, trees, gone, freed, tick_seconds);
     }
-    VfxState& state = state_of(world);
     std::ranges::sort(gone);
     gone.erase(std::ranges::unique(gone).begin(), gone.end());
     for (const entt::entity entity : gone) {
@@ -2117,7 +2045,7 @@ void run(World& world, double tick_seconds) {
                 std::erase(place->children, entity);
             }
         }
-        release_pooled_slot(world, state.part_slots, state.owned_part_slots, entity);
+        world.release_pooled(entity);
     }
     if (!freed.empty()) {
         std::erase_if(freed, [&](entt::entity entity) { return !world.valid(entity); });
@@ -2138,7 +2066,7 @@ void run(World& world, double tick_seconds) {
                 }
             }
             for (const entt::entity entity : freed) {
-                release_pooled_slot(world, state.effect_slots, state.owned_effect_slots, entity);
+                world.release_pooled(entity);
             }
         }
     }
@@ -2741,11 +2669,9 @@ entt::entity play_vfx(World& world, std::string_view recipe, std::string_view ne
     if (recipe.empty()) {
         return entt::null;
     }
-    VfxState& state = state_of(world);
     const std::string base =
         std::string(near.empty() ? "vfx" : near) + "_" + std::string(what.empty() ? "vfx" : what);
-    const Result<entt::entity> created =
-        acquire_pooled_slot(world, state.effect_slots, state.owned_effect_slots, base, 9999);
+    const Result<entt::entity> created = world.acquire_pooled_slot(base, 9999);
     if (!created) {
         return entt::null;
     }
