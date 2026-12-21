@@ -1,5 +1,6 @@
 #include "space.hpp"
 
+#include "slash/core/assert.hpp"
 #include "slash/core/log.hpp"
 #include "slash/core/math.hpp"
 #include "slash/core/profile.hpp"
@@ -579,6 +580,9 @@ JPH::JobHandle PoolJobSystem::CreateJob(const char* name, JPH::ColorArg color,
 
 void PoolJobSystem::QueueJob(Job* job) {
     if (pool_->thread_count() == 0) {
+        job->AddRef();
+        job->Execute();
+        job->Release();
         return;
     }
     job->AddRef();
@@ -595,17 +599,24 @@ void PoolJobSystem::QueueJob(Job* job) {
     pending_tasks_.push_back(id);
 }
 
-void PoolJobSystem::QueueJobs(Job** jobs, JPH::uint num_jobs) {
+void PoolJobSystem::QueueJobs(Job** queued, JPH::uint num_jobs) {
     JPH_ASSERT(num_jobs > 0);
-    if (num_jobs == 0 || pool_->thread_count() == 0) {
+    if (num_jobs == 0) {
+        return;
+    }
+    const std::span<Job* const> list(queued, num_jobs);
+    if (pool_->thread_count() == 0) {
+        for (Job* job : list) {
+            job->AddRef();
+            job->Execute();
+            job->Release();
+        }
         return;
     }
     if (num_jobs == 1) {
-        const std::span<Job* const> list(jobs, num_jobs);
         QueueJob(list.front());
         return;
     }
-    const std::span<Job* const> list(jobs, num_jobs);
     auto batch = std::make_shared<std::vector<Job*>>(list.begin(), list.end());
     for (Job* job : *batch) {
         job->AddRef();
@@ -654,6 +665,7 @@ void PoolJobSystem::drain() {
 }
 
 ContactScratch& Space::scratch_slot() {
+    SLASH_ASSERT(!scratch_.empty(), "contact scratch must be prepared before Jolt callbacks");
     const int index = jobs_pool_ != nullptr ? jobs_pool_->thread_index() : 0;
     const std::size_t clamped =
         std::min(static_cast<std::size_t>(std::max(index, 0)), scratch_.size() - 1);
@@ -703,7 +715,11 @@ void Space::merge_contacts(const world::World& world) {
         }
     }
     for (const auto& [entity, record] : best_impacts) {
-        impacts_.insert_or_assign(entity, Impact{.impulse = record.impulse, .point = record.point});
+        const auto found = impacts_.find(entity);
+        if (found == impacts_.end() || record.impulse > found->second.impulse) {
+            impacts_.insert_or_assign(entity,
+                                      Impact{.impulse = record.impulse, .point = record.point});
+        }
     }
     if (debug_contacts_enabled_) {
         const auto better_debug = [](const world::DebugContact& candidate,

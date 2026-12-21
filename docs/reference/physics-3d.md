@@ -18,8 +18,11 @@ collide when either mask matches. Areas take no part in Jolt's step: the space c
 after it. `project.json`'s `physics_3d` sets gravity, damping and `areas_detect_static_bodies`;
 `physics3d::raycast`, `overlap_point`, `overlap_shape`, `contacts` and `gravity` answer queries, and
 the `physics.*` commands ask 3D physics when given three-number points, a 3D shape or a 3D body.
-Jolt is built with `CROSS_PLATFORM_DETERMINISTIC` and the space adds and changes bodies in entity
-order, so results are the same on every platform. `examples/physics-3d` has every kind of body.
+Jolt is built with `CROSS_PLATFORM_DETERMINISTIC` by default (`SLASH_PHYSICS_DETERMINISTIC=ON`;
+`OFF` enables FMA and x86-64-v2 SIMD plus LZCNT/TZCNT on x86/x86_64 targets and NEON FMA on ARM64,
+and keeps AVX/AVX2/AVX-512/F16C off; `physics3d::deterministic_build()` reports the setting), and
+the space adds and changes bodies in entity order, so results are the same on every platform when
+built deterministically. `examples/physics-3d` has every kind of body.
 
 Joints are `PinJoint3D`, `HingeJoint3D`, `SlideJoint3D`, `ConeJoint3D` and
 `SixAxisJoint3D` as components on an entity of their own, built into Jolt constraints

@@ -1,6 +1,7 @@
 #include "slash/core/jobs.hpp"
 #include "slash/core/json.hpp"
 #include "slash/core/json_schema.hpp"
+#include "slash/core/log.hpp"
 #include "slash/core/math.hpp"
 #include "slash/physics3d/physics3d.hpp"
 #include "slash/scene3d/primitive.hpp"
@@ -1393,8 +1394,11 @@ void push_float_bits(std::vector<std::uint64_t>& out, float v) {
 
 struct Snapshot {
     int concurrency = 0;
+    int broken_bodies = 0;
+    int bodies_with_contacts = 0;
     std::vector<BodyBits> bodies;
     std::vector<std::pair<std::string, Ids>> contacts;
+    std::vector<std::vector<std::uint64_t>> soft_points;
     std::vector<DebugContactBits> debug_contacts;
     std::vector<std::tuple<std::string, std::string, std::string>> events;
 };
@@ -1423,10 +1427,13 @@ Snapshot run_multi_body_scene(slash::jobs::Pool& pool) {
             physics.world.ecs().emplace<world::Collider3D>(entity, sphere_shape(0.45F));
         }
         if (i % 4 == 0) {
+            physics.world.ecs().emplace<world::BoxGeometry>(entity).size = {0.8F, 0.8F, 0.8F};
+            physics.world.ecs().emplace<world::Model3D>(entity);
             auto& destructible = physics.world.ecs().emplace<world::Destructible3D>(entity);
-            destructible.damage_threshold = 5.0F;
+            destructible.damage_threshold = 2.0F;
         }
     }
+    const entt::entity sheet = cloth(physics, "sheet", {0.0F, 0.6F, 0.0F}, 3.0F, 4);
     physics.step(60);
 
     Snapshot snap;
@@ -1435,6 +1442,7 @@ Snapshot run_multi_body_scene(slash::jobs::Pool& pool) {
         const std::string id = "body" + std::to_string(i);
         const entt::entity entity = physics.world.find(id);
         if (entity == entt::null) {
+            ++snap.broken_bodies;
             continue;
         }
         const auto& transform = physics.world.ecs().get<world::Transform3D>(entity);
@@ -1445,8 +1453,18 @@ Snapshot run_multi_body_scene(slash::jobs::Pool& pool) {
         push_vec3_bits(bits.values, rigid.linear_velocity);
         push_vec3_bits(bits.values, rigid.angular_velocity);
         snap.bodies.push_back(std::move(bits));
-        snap.contacts.emplace_back(id,
-                                   physics.ids(physics3d::contacts(physics.world, entity).bodies));
+        Ids touching = physics.ids(physics3d::contacts(physics.world, entity).bodies);
+        if (!touching.empty()) {
+            ++snap.bodies_with_contacts;
+        }
+        snap.contacts.emplace_back(id, std::move(touching));
+    }
+    if (const auto points = physics3d::soft_body_points(physics.world, sheet); points.has_value()) {
+        for (const Vec3 p : points->points) {
+            std::vector<std::uint64_t> values;
+            push_vec3_bits(values, p);
+            snap.soft_points.push_back(std::move(values));
+        }
     }
     if (const world::PhysicsDebug* debug = world::physics_debug(physics.world); debug != nullptr) {
         for (const world::PhysicsDebugStep& step : debug->steps()) {
@@ -1476,12 +1494,154 @@ TEST_CASE("multi-threaded physics matches single-threaded simulation bit-for-bit
     const Snapshot mt = run_multi_body_scene(mt_pool);
     CHECK(st.concurrency == 1);
     CHECK(mt.concurrency == 5);
+    CHECK(st.broken_bodies > 0);
+    CHECK(st.bodies_with_contacts > 0);
+    CHECK_FALSE(st.soft_points.empty());
     CHECK_FALSE(st.debug_contacts.empty());
     CHECK_FALSE(st.events.empty());
+    CHECK(st.broken_bodies == mt.broken_bodies);
+    CHECK(st.bodies_with_contacts == mt.bodies_with_contacts);
     CHECK(st.bodies == mt.bodies);
     CHECK(st.contacts == mt.contacts);
+    CHECK(st.soft_points == mt.soft_points);
     CHECK(st.debug_contacts == mt.debug_contacts);
     CHECK(st.events == mt.events);
+}
+
+TEST_CASE("physics_3d capacities apply to the Jolt space and memory report") {
+    struct WarningCapture {
+        std::vector<std::string> lines;
+        slash::log::Sink previous = slash::log::sink();
+        WarningCapture() {
+            slash::log::set_sink([this](slash::log::Level level, std::string_view line) {
+                if (level == slash::log::Level::Warn) {
+                    lines.emplace_back(line);
+                }
+            });
+        }
+        ~WarningCapture() { slash::log::set_sink(previous); }
+        WarningCapture(const WarningCapture&) = delete;
+        WarningCapture& operator=(const WarningCapture&) = delete;
+        WarningCapture(WarningCapture&&) = delete;
+        WarningCapture& operator=(WarningCapture&&) = delete;
+        [[nodiscard]] bool saw(std::string_view needle) const {
+            return std::ranges::any_of(lines, [&](const std::string& line) {
+                return line.find(needle) != std::string::npos;
+            });
+        }
+    };
+    const auto reported_bytes = [](const world::World& w) -> std::uint64_t {
+        for (const world::MemoryPart& part : w.memory()) {
+            if (part.name == "physics3d") {
+                return part.bytes;
+            }
+        }
+        return 0;
+    };
+
+    SUBCASE("max_bodies drops excess bodies with a warning") {
+        const WarningCapture warnings;
+        physics3d::Settings tiny;
+        tiny.max_bodies = 2;
+        tiny.max_body_pairs = 8;
+        tiny.max_contact_constraints = 8;
+        tiny.temporary_memory_buffer_size = 1;
+        Physics physics(tiny);
+        physics.floor();
+        physics.crate("a", {0.0F, 1.0F, 0.0F});
+        physics.crate("b", {0.0F, 2.5F, 0.0F});
+        physics.step();
+        CHECK(warnings.saw("too many 3D physics bodies"));
+        CHECK(physics3d::has_body(physics.world, physics.world.find("a")));
+    }
+
+    SUBCASE("max_body_pairs and max_contact_constraints scale Jolt memory and step cleanly") {
+        const WarningCapture warnings;
+        physics3d::Settings small_contacts;
+        small_contacts.max_bodies = 64;
+        small_contacts.max_body_pairs = 128;
+        small_contacts.max_contact_constraints = 128;
+        small_contacts.temporary_memory_buffer_size = 1;
+        std::uint64_t small_bytes = 0;
+        {
+            Physics small(small_contacts);
+            small.floor();
+            small.crate("a", {0.0F, 0.5F, 0.0F});
+            small.crate("b", {0.0F, 1.5F, 0.0F});
+            small.step(4);
+            small_bytes = reported_bytes(small.world);
+        }
+
+        physics3d::Settings large_contacts = small_contacts;
+        large_contacts.max_body_pairs = 65536;
+        large_contacts.max_contact_constraints = 128;
+        std::uint64_t pair_bytes = 0;
+        {
+            Physics large_pairs(large_contacts);
+            large_pairs.floor();
+            large_pairs.crate("a", {0.0F, 0.5F, 0.0F});
+            large_pairs.crate("b", {0.0F, 1.5F, 0.0F});
+            large_pairs.step(4);
+            pair_bytes = reported_bytes(large_pairs.world);
+        }
+
+        large_contacts.max_body_pairs = 128;
+        large_contacts.max_contact_constraints = 32768;
+        std::uint64_t constraint_bytes = 0;
+        {
+            Physics large_constraints(large_contacts);
+            large_constraints.floor();
+            large_constraints.crate("a", {0.0F, 0.5F, 0.0F});
+            large_constraints.crate("b", {0.0F, 1.5F, 0.0F});
+            large_constraints.step(4);
+            constraint_bytes = reported_bytes(large_constraints.world);
+        }
+
+        CHECK_FALSE(warnings.saw("too many 3D physics bodies"));
+        CHECK_FALSE(warnings.saw("ran out of room for contacts"));
+        CHECK(pair_bytes > small_bytes + (1024ULL * 1024ULL));
+        CHECK(constraint_bytes > small_bytes + (1024ULL * 1024ULL));
+    }
+
+    SUBCASE("temporary_memory_buffer_size scales reported memory") {
+        const WarningCapture warnings;
+        physics3d::Settings small_temp;
+        small_temp.max_bodies = 64;
+        small_temp.max_body_pairs = 256;
+        small_temp.max_contact_constraints = 256;
+        small_temp.temporary_memory_buffer_size = 1;
+        std::uint64_t small_bytes = 0;
+        {
+            Physics small(small_temp);
+            small.floor();
+            small.crate("crate", {0.0F, 1.0F, 0.0F});
+            small.step();
+            small_bytes = reported_bytes(small.world);
+        }
+
+        physics3d::Settings large_temp = small_temp;
+        large_temp.temporary_memory_buffer_size = 8;
+        std::uint64_t large_bytes = 0;
+        {
+            Physics large(large_temp);
+            large.floor();
+            large.crate("crate", {0.0F, 1.0F, 0.0F});
+            large.step();
+            large_bytes = reported_bytes(large.world);
+        }
+
+        CHECK_FALSE(warnings.saw("too many 3D physics bodies"));
+        CHECK_FALSE(warnings.saw("ran out of room for contacts"));
+        CHECK(large_bytes > small_bytes + (6ULL * 1024ULL * 1024ULL));
+    }
+}
+
+TEST_CASE("deterministic build flag matches Jolt determinism configuration") {
+#if defined(SLASH_PHYSICS_DETERMINISTIC)
+    CHECK(physics3d::deterministic_build() == (SLASH_PHYSICS_DETERMINISTIC != 0));
+#else
+    CHECK(physics3d::deterministic_build());
+#endif
 }
 
 TEST_CASE("physics switches pools across steps and tears down cleanly with workers") {

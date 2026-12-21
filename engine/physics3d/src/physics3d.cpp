@@ -552,6 +552,14 @@ void apply_torque_impulse(world::World& world, entt::entity entity, Vec3 impulse
     }
 }
 
+bool deterministic_build() noexcept {
+#ifdef JPH_CROSS_PLATFORM_DETERMINISTIC
+    return true;
+#else
+    return false;
+#endif
+}
+
 namespace detail {
 
 int space_job_concurrency(const world::World& world) {

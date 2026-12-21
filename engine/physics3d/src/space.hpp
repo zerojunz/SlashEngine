@@ -408,7 +408,7 @@ public:
 
 protected:
     void QueueJob(Job* job) override;
-    void QueueJobs(Job** jobs, JPH::uint num_jobs) override;
+    void QueueJobs(Job** queued, JPH::uint num_jobs) override;
     void FreeJob(Job* job) override;
 
 private:

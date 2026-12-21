@@ -79,6 +79,25 @@ slash_add_dependency(box2d
         "BOX2D_AVX2 OFF"
         ${_slash_box2d_simd})
 
+option(SLASH_PHYSICS_DETERMINISTIC
+    "Keep Jolt 3D physics cross-platform deterministic (disable FMA and non-baseline x86 SIMD)"
+    ON)
+if(SLASH_PHYSICS_DETERMINISTIC)
+    set(_slash_jolt_deterministic ON)
+    set(_slash_jolt_x86_simd OFF)
+    set(_slash_jolt_fmadd OFF)
+else()
+    set(_slash_jolt_deterministic OFF)
+    if(NOT EMSCRIPTEN
+       AND NOT CMAKE_OSX_ARCHITECTURES MATCHES "arm64"
+       AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|x86|i386)$")
+        set(_slash_jolt_x86_simd ON)
+        set(_slash_jolt_fmadd ON)
+    else()
+        set(_slash_jolt_x86_simd OFF)
+        set(_slash_jolt_fmadd OFF)
+    endif()
+endif()
 if(SLASH_PRECISION STREQUAL "double")
     set(_slash_jolt_double ON)
 else()
@@ -88,7 +107,7 @@ slash_add_dependency(JoltPhysics
     SYSTEM TRUE
     SOURCE_SUBDIR Build
     OPTIONS
-        "CROSS_PLATFORM_DETERMINISTIC ON"
+        "CROSS_PLATFORM_DETERMINISTIC ${_slash_jolt_deterministic}"
         "DOUBLE_PRECISION ${_slash_jolt_double}"
         "OVERRIDE_CXX_FLAGS OFF"
         "USE_STATIC_MSVC_RUNTIME_LIBRARY OFF"
@@ -102,15 +121,15 @@ slash_add_dependency(JoltPhysics
         "PROFILER_IN_DEBUG_AND_RELEASE OFF"
         "CPP_EXCEPTIONS_ENABLED OFF"
         "CPP_RTTI_ENABLED OFF"
-        "USE_SSE4_1 OFF"
-        "USE_SSE4_2 OFF"
+        "USE_SSE4_1 ${_slash_jolt_x86_simd}"
+        "USE_SSE4_2 ${_slash_jolt_x86_simd}"
         "USE_AVX OFF"
         "USE_AVX2 OFF"
         "USE_AVX512 OFF"
-        "USE_LZCNT OFF"
-        "USE_TZCNT OFF"
+        "USE_LZCNT ${_slash_jolt_x86_simd}"
+        "USE_TZCNT ${_slash_jolt_x86_simd}"
         "USE_F16C OFF"
-        "USE_FMADD OFF"
+        "USE_FMADD ${_slash_jolt_fmadd}"
         "JPH_USE_DX12 OFF"
         "JPH_USE_VK OFF"
         "JPH_USE_MTL OFF"

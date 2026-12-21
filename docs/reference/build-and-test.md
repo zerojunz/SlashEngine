@@ -11,6 +11,11 @@ ctest --preset dev               # run unit and smoke tests
 ```
 
 The `ci` preset is what CI runs: warnings as errors and no debug info. Use it before you push.
+`-DSLASH_PHYSICS_DETERMINISTIC=OFF` opts out of Jolt's cross-platform determinism (default `ON`):
+it turns off `CROSS_PLATFORM_DETERMINISTIC` and `-ffp-contract=off` on `slash_physics3d`, allowing
+NEON FMA on ARM64 and enabling SSE4.1, SSE4.2, LZCNT, TZCNT and FMA on x86/x86_64 targets (requiring
+CPUs with those extensions; AVX, AVX2, AVX-512 and F16C stay off). It works with both
+`SLASH_PRECISION=single` and `SLASH_PRECISION=double`.
 `-DSLASH_DEBUG_INFO=OFF` leaves debug info out of any build: compiles take about half as long,
 objects a twentieth of the space (so ccache keeps a whole build) and links far less memory; CI
 and cloud sessions build that way, and a debugger still has function names.
