@@ -19,6 +19,7 @@
 #include <SDL3/SDL_stdinc.h>
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -933,6 +934,7 @@ struct TarEntrySpec {
     std::string linkname;
     std::string data;
     std::uint32_t mode = 0644;
+    std::string uname;
 };
 
 void write_octal(std::array<char, 512>& header, std::size_t offset, std::size_t width,
@@ -976,6 +978,7 @@ void write_minimal_tar(const fs::path& path, const std::vector<TarEntrySpec>& en
         write_field(header, 157, 100, entry.linkname);
         write_field(header, 257, 6, "ustar");
         write_field(header, 263, 2, "00");
+        write_field(header, 265, 32, entry.uname);
         std::uint32_t sum = 0;
         for (const char ch : header) {
             sum += static_cast<std::uint8_t>(ch);
@@ -1030,7 +1033,7 @@ TEST_CASE("archive entry validation rejects traversal, absolute, drive, and cont
     const std::vector<std::string> accepted = {
         "./",        "./classes.jar",   "res/values/strings.xml",
         "META-INF/", "a/b..c/file.txt", "dir/file with spaces.txt",
-        "a/.../b",
+        "a/.../b",   "caf\xC3\xA9.txt",
     };
     CHECK(exporter::detail::validate_archive_entries(accepted, "good.aar").ok());
     const std::vector<std::string> empty;
@@ -1083,7 +1086,8 @@ TEST_CASE("safe archive extraction unpacks valid zip and tar archives cleanly") 
     CHECK(read(zip_dest / "a" / "b..c" / "note.txt") == "dots");
 
     const fs::path tar = folder / "valid.tar";
-    write_minimal_tar(tar, {{"dir/", '5', "", "", 0755}, {"dir/hello.txt", '0', "", "world"}});
+    write_minimal_tar(
+        tar, {{"dir/", '5', "", "", 0755, ""}, {"dir/hello.txt", '0', "", "world", 0644, ""}});
     const fs::path tar_dest = folder / "tar_out";
     const auto tar_ok = exporter::detail::safe_unpack_archive(tar, tar_dest);
     REQUIRE_MESSAGE(tar_ok.ok(), (tar_ok.ok() ? std::string() : tar_ok.error().message));
@@ -1114,10 +1118,10 @@ TEST_CASE("safe archive extraction allows internal symlinks and rejects escaping
     fs::create_directories(outside);
 
     const fs::path internal_tar = folder / "internal.tar";
-    write_minimal_tar(internal_tar, {{"inner/", '5', "", "", 0755},
-                                     {"inner/target.txt", '0', "", "safe"},
-                                     {"bin/", '5', "", "", 0755},
-                                     {"bin/link.txt", '2', "../inner/target.txt", "", 0777}});
+    write_minimal_tar(internal_tar, {{"inner/", '5', "", "", 0755, ""},
+                                     {"inner/target.txt", '0', "", "safe", 0644, ""},
+                                     {"bin/", '5', "", "", 0755, ""},
+                                     {"bin/link.txt", '2', "../inner/target.txt", "", 0777, ""}});
     const fs::path internal_dest = folder / "internal_out";
     const auto ok = exporter::detail::safe_unpack_archive(internal_tar, internal_dest);
     REQUIRE_MESSAGE(ok.ok(), (ok.ok() ? std::string() : ok.error().message));
@@ -1125,8 +1129,8 @@ TEST_CASE("safe archive extraction allows internal symlinks and rejects escaping
     CHECK(read(internal_dest / "bin" / "link.txt") == "safe");
 
     const fs::path rel_esc_tar = folder / "rel_escape.tar";
-    write_minimal_tar(rel_esc_tar, {{"sub/", '5', "", "", 0755},
-                                    {"sub/link", '2', "../../outside.txt", "", 0777}});
+    write_minimal_tar(rel_esc_tar, {{"sub/", '5', "", "", 0755, ""},
+                                    {"sub/link", '2', "../../outside.txt", "", 0777, ""}});
     const fs::path rel_dest = folder / "rel_out";
     const auto rel_res = exporter::detail::safe_unpack_archive(rel_esc_tar, rel_dest);
     REQUIRE_FALSE(rel_res.ok());
@@ -1134,7 +1138,7 @@ TEST_CASE("safe archive extraction allows internal symlinks and rejects escaping
     CHECK_FALSE(fs::exists(rel_dest));
 
     const fs::path abs_esc_tar = folder / "abs_escape.tar";
-    write_minimal_tar(abs_esc_tar, {{"abs_link", '2', "/etc/passwd", "", 0777}});
+    write_minimal_tar(abs_esc_tar, {{"abs_link", '2', "/etc/passwd", "", 0777, ""}});
     const fs::path abs_dest = folder / "abs_out";
     const auto abs_res = exporter::detail::safe_unpack_archive(abs_esc_tar, abs_dest);
     REQUIRE_FALSE(abs_res.ok());
@@ -1142,8 +1146,8 @@ TEST_CASE("safe archive extraction allows internal symlinks and rejects escaping
     CHECK_FALSE(fs::exists(abs_dest));
 
     const fs::path write_through_tar = folder / "write_through.tar";
-    write_minimal_tar(write_through_tar, {{"esc_dir", '2', "../outside", "", 0777},
-                                          {"esc_dir/pwned.txt", '0', "", "pwned"}});
+    write_minimal_tar(write_through_tar, {{"esc_dir", '2', "../outside", "", 0777, ""},
+                                          {"esc_dir/pwned.txt", '0', "", "pwned", 0644, ""}});
     const fs::path wt_dest = folder / "wt_out";
     const auto wt_res = exporter::detail::safe_unpack_archive(write_through_tar, wt_dest);
     REQUIRE_FALSE(wt_res.ok());
@@ -1152,13 +1156,201 @@ TEST_CASE("safe archive extraction allows internal symlinks and rejects escaping
     CHECK_FALSE(fs::exists(wt_dest));
 
     const fs::path hardlink_tar = folder / "hardlink.tar";
-    write_minimal_tar(hardlink_tar, {{"hl", '1', "../../outside.txt", "", 0644}});
+    write_minimal_tar(hardlink_tar, {{"hl", '1', "../../outside.txt", "", 0644, ""}});
     const fs::path hl_dest = folder / "hl_out";
     const auto hl_res = exporter::detail::safe_unpack_archive(hardlink_tar, hl_dest);
     REQUIRE_FALSE(hl_res.ok());
     CHECK(hl_res.error().code == slash::ErrorCode::InvalidArgument);
     CHECK_FALSE(fs::exists(hl_dest));
 
+    const fs::path spoof_tar = folder / "spoof_uname.tar";
+    write_minimal_tar(spoof_tar, {{"e", '2', "../../outside", "", 0777, "e -> ok"},
+                                  {"e/pwned.txt", '0', "", "pwned", 0644, ""}});
+    const fs::path spoof_dest = folder / "spoof_out";
+    const auto spoof_res = exporter::detail::safe_unpack_archive(spoof_tar, spoof_dest);
+    REQUIRE_FALSE(spoof_res.ok());
+    CHECK(spoof_res.error().code == slash::ErrorCode::InvalidArgument);
+    CHECK_FALSE(fs::exists(outside / "pwned.txt"));
+    CHECK_FALSE(fs::exists(spoof_dest));
+
+    const fs::path chain_tar = folder / "chain_escape.tar";
+    write_minimal_tar(chain_tar, {{"d/", '5', "", "", 0755, ""},
+                                  {"d/l", '2', "..", "", 0777, ""},
+                                  {"e", '2', "d/l/..", "", 0777, ""},
+                                  {"e/pwned.txt", '0', "", "pwned", 0644, ""}});
+    const fs::path chain_dest = folder / "chain_out";
+    const auto chain_res = exporter::detail::safe_unpack_archive(chain_tar, chain_dest);
+    REQUIRE_FALSE(chain_res.ok());
+    CHECK(chain_res.error().code == slash::ErrorCode::InvalidArgument);
+    CHECK_FALSE(fs::exists(outside / "pwned.txt"));
+    CHECK_FALSE(fs::exists(chain_dest));
+
+    const fs::path sys_zipslip_tar = folder / "sys_zipslip.tar";
+    write_minimal_tar(sys_zipslip_tar, {{"../escaped_sys.txt", '0', "", "boom", 0644, ""}});
+    const fs::path sys_zs_dest = folder / "sys_zs_out";
+    const auto sys_zs_res =
+        exporter::detail::safe_unpack_archive(sys_zipslip_tar, sys_zs_dest, {}, true);
+    REQUIRE_FALSE(sys_zs_res.ok());
+    CHECK(sys_zs_res.error().code == slash::ErrorCode::InvalidArgument);
+    CHECK_FALSE(fs::exists(folder / "escaped_sys.txt"));
+    CHECK_FALSE(fs::exists(sys_zs_dest));
+
+    const fs::path sys_symlink_dest = folder / "sys_sym_out";
+    const auto sys_sym_res =
+        exporter::detail::safe_unpack_archive(rel_esc_tar, sys_symlink_dest, {}, true);
+    REQUIRE_FALSE(sys_sym_res.ok());
+    CHECK(sys_sym_res.error().code == slash::ErrorCode::InvalidArgument);
+    CHECK_FALSE(fs::exists(sys_symlink_dest));
+
+    fs::remove_all(folder);
+}
+
+TEST_CASE("post-extract symlink audit validates containment and rejects escapes and loops") {
+    const fs::path folder = fs::absolute("archive_audit_direct");
+    fs::remove_all(folder);
+    const fs::path root = folder / "root";
+    const fs::path outside = folder / "outside.txt";
+    write(outside, "secret");
+
+    write(root / "inner" / "target.txt", "ok");
+    fs::create_directories(root / "bin");
+    fs::create_symlink("../inner/target.txt", root / "bin" / "internal_link");
+    CHECK(exporter::detail::audit_extracted_symlinks(root, "internal.tar").ok());
+
+    fs::create_symlink("../../outside.txt", root / "bin" / "rel_escape");
+    const auto rel_err = exporter::detail::audit_extracted_symlinks(root, "rel.tar");
+    REQUIRE_FALSE(rel_err.ok());
+    CHECK(rel_err.error().code == slash::ErrorCode::InvalidArgument);
+    fs::remove(root / "bin" / "rel_escape");
+
+    fs::create_symlink(outside, root / "bin" / "abs_escape");
+    const auto abs_err = exporter::detail::audit_extracted_symlinks(root, "abs.tar");
+    REQUIRE_FALSE(abs_err.ok());
+    CHECK(abs_err.error().code == slash::ErrorCode::InvalidArgument);
+    fs::remove(root / "bin" / "abs_escape");
+
+    fs::create_symlink("../../missing_outside", root / "bin" / "dangling_escape");
+    const auto dangling_err = exporter::detail::audit_extracted_symlinks(root, "dangling.tar");
+    REQUIRE_FALSE(dangling_err.ok());
+    CHECK(dangling_err.error().code == slash::ErrorCode::InvalidArgument);
+    fs::remove(root / "bin" / "dangling_escape");
+
+    fs::create_symlink("loop_b", root / "bin" / "loop_a");
+    fs::create_symlink("loop_a", root / "bin" / "loop_b");
+    const auto loop_err = exporter::detail::audit_extracted_symlinks(root, "loop.tar");
+    REQUIRE_FALSE(loop_err.ok());
+    CHECK(loop_err.error().code == slash::ErrorCode::InvalidArgument);
+
+    fs::remove_all(folder);
+}
+#endif
+
+TEST_CASE("manifest merging supports tools:replace, tools:remove, and custom placeholders") {
+    const exporter::XmlElement app = xml(R"(<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+          xmlns:tools="http://schemas.android.com/tools"
+          package="com.example.game">
+    <application android:label="Game" android:allowBackup="true"
+                 android:usesCleartextTraffic="true">
+        <activity android:name="com.example.game.Main">
+            <intent-filter>
+                <data android:scheme="${scheme}" android:host="${hostName}" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>)");
+    const exporter::XmlElement overlay = xml(R"(<manifest
+        xmlns:android="http://schemas.android.com/apk/res/android"
+        xmlns:tools="http://schemas.android.com/tools"
+        package="com.vendor.sdk">
+    <application android:label="MergedGame" android:allowBackup="false"
+                 tools:replace="android:label, allowBackup"
+                 tools:remove="android:usesCleartextTraffic">
+        <activity android:name="com.vendor.sdk.DeepLink" android:exported="true">
+            <intent-filter>
+                <data android:scheme="${scheme}" android:host="${hostName}"
+                      android:pathPrefix="/${applicationId}" />
+            </intent-filter>
+        </activity>
+        <meta-data android:name="com.vendor.sdk.TEMP" android:value="1"
+                   tools:remove="android:value" />
+    </application>
+</manifest>)");
+
+    const exporter::ManifestPlaceholders placeholders{{"scheme", "mygame"},
+                                                      {"hostName", "play.example.com"}};
+    auto merged = exporter::merge_android_manifests(app, {{"com.vendor:sdk:1.0", overlay}},
+                                                    "com.example.game", 30, placeholders);
+    REQUIRE_MESSAGE(merged.ok(), (merged.ok() ? std::string() : merged.error().message));
+    const exporter::XmlElement& manifest = merged.value();
+    const std::string output = exporter::write_xml(manifest);
+    CHECK(manifest.attribute("xmlns:tools") == nullptr);
+    CHECK_FALSE(contains(output, "tools:"));
+    CHECK_FALSE(contains(output, "${"));
+
+    const exporter::XmlElement* application = manifest.child("application");
+    REQUIRE(application != nullptr);
+    CHECK(*application->attribute("android:label") == "MergedGame");
+    CHECK(*application->attribute("android:allowBackup") == "false");
+    CHECK(application->attribute("android:usesCleartextTraffic") == nullptr);
+
+    const exporter::XmlElement* main_act = named(*application, "activity", "com.example.game.Main");
+    REQUIRE(main_act != nullptr);
+    const exporter::XmlElement* main_data = main_act->child("intent-filter")->child("data");
+    REQUIRE(main_data != nullptr);
+    CHECK(*main_data->attribute("android:scheme") == "mygame");
+    CHECK(*main_data->attribute("android:host") == "play.example.com");
+
+    const exporter::XmlElement* dl_act = named(*application, "activity", "com.vendor.sdk.DeepLink");
+    REQUIRE(dl_act != nullptr);
+    const exporter::XmlElement* dl_data = dl_act->child("intent-filter")->child("data");
+    REQUIRE(dl_data != nullptr);
+    CHECK(*dl_data->attribute("android:scheme") == "mygame");
+    CHECK(*dl_data->attribute("android:host") == "play.example.com");
+    CHECK(*dl_data->attribute("android:pathPrefix") == "/com.example.game");
+
+    const exporter::XmlElement* temp_meta = named(*application, "meta-data", "com.vendor.sdk.TEMP");
+    REQUIRE(temp_meta != nullptr);
+    CHECK(temp_meta->attribute("android:value") == nullptr);
+
+    const exporter::XmlElement bad_overlay = xml(R"(<manifest><application>
+        <meta-data android:name="k" android:value="${missing}" />
+    </application></manifest>)");
+    auto err = exporter::merge_android_manifests(app, {{"bad", bad_overlay}}, "com.example.game",
+                                                 30, placeholders);
+    REQUIRE_FALSE(err.ok());
+    CHECK(contains(err.error().message, "${missing}"));
+}
+
+#ifndef _WIN32
+TEST_CASE("unpacked AAR proguard.txt files are collected in AndroidResources") {
+    const fs::path folder = fs::absolute("android_proguard_collect");
+    fs::remove_all(folder);
+    const fs::path tree = folder / "tree";
+    write(tree / "AndroidManifest.xml", kAppManifest);
+
+    const fs::path aar_src = folder / "src" / "sdk";
+    write(aar_src / "AndroidManifest.xml",
+          R"(<manifest package="com.vendor.sdk"><application /></manifest>)");
+    write(aar_src / "classes.jar", "classes");
+    write(aar_src / "proguard.txt", "-keep class com.vendor.sdk.** { *; }\n");
+
+    const fs::path aar = folder / "src" / "sdk-1.0.aar";
+    slash::platform::ProcessOptions process;
+    process.working_directory = aar_src.string();
+    auto zipped =
+        slash::platform::run_process({"cmake", "-E", "tar", "cf", aar.string(), "--format=zip",
+                                      "AndroidManifest.xml", "classes.jar", "proguard.txt"},
+                                     process);
+    REQUIRE(zipped.ok());
+    REQUIRE(zipped.value().exit_code == 0);
+
+    auto added = exporter::add_android_libraries({{"sdk", aar}}, tree, folder / "work",
+                                                 {"arm64-v8a"}, "com.example.game", 30);
+    REQUIRE_MESSAGE(added.ok(), (added.ok() ? std::string() : added.error().message));
+    REQUIRE(added.value().proguard_files.size() == 1);
+    CHECK(fs::path(added.value().proguard_files[0]).filename() == "proguard.txt");
+    CHECK(read(added.value().proguard_files[0]) == "-keep class com.vendor.sdk.** { *; }\n");
     fs::remove_all(folder);
 }
 #endif

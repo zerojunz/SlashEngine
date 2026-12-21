@@ -65,6 +65,9 @@ struct AndroidOptions {
     std::int64_t version_code = 0;
     std::string icon_foreground;
     std::string icon_background = "#ffffff";
+    std::map<std::string, std::string> manifest_placeholders;
+    bool minify = false;
+    std::string proguard_rules;
 };
 
 struct IosOptions {

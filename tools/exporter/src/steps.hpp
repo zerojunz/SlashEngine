@@ -73,6 +73,9 @@ void add_summary(json::Value& test, const json::Value& summary);
 [[nodiscard]] Result<void> validate_archive_entries(std::span<const std::string> entries,
                                                     std::string_view archive_label);
 
+[[nodiscard]] Result<void> audit_extracted_symlinks(const std::filesystem::path& destination,
+                                                    std::string_view archive_label);
+
 [[nodiscard]] Result<void> safe_unpack_archive(const std::filesystem::path& archive,
                                                const std::filesystem::path& destination,
                                                const std::string& log_path = {},

@@ -7,7 +7,9 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <deque>
 #include <system_error>
+#include <unordered_map>
 #include <utility>
 
 namespace slash::exporter::detail {
@@ -125,29 +127,95 @@ std::vector<std::string> parse_listing_lines(std::string_view text) {
     return lines;
 }
 
+std::string join_parts(const std::vector<std::string>& parts) {
+    std::string out;
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        if (i > 0) {
+            out += '/';
+        }
+        out += parts[i];
+    }
+    return out;
+}
+
+bool resolve_virtual_path(const std::unordered_map<std::string, std::string>& symlinks,
+                          const std::vector<std::string_view>& base_parts, std::string_view target,
+                          bool follow_final, std::vector<std::string>& resolved_out) {
+    constexpr int kMaxSymlinkHops = 16;
+    std::deque<std::string> pending;
+    for (const std::string_view part : base_parts) {
+        pending.emplace_back(part);
+    }
+    for (const std::string_view part : split_path_parts(target)) {
+        pending.emplace_back(part);
+    }
+    std::vector<std::string> current;
+    int hops = 0;
+    while (!pending.empty()) {
+        std::string part = std::move(pending.front());
+        pending.pop_front();
+        if (part.empty() || part == ".") {
+            continue;
+        }
+        if (part == "..") {
+            if (current.empty()) {
+                return false;
+            }
+            current.pop_back();
+            continue;
+        }
+        current.push_back(std::move(part));
+        if (follow_final || !pending.empty()) {
+            const std::string key = join_parts(current);
+            const auto found = symlinks.find(key);
+            if (found != symlinks.end()) {
+                ++hops;
+                if (hops > kMaxSymlinkHops) {
+                    return false;
+                }
+                const std::string& link_target = found->second;
+                if (link_target.empty() || is_control_or_nul(link_target) ||
+                    is_absolute_archive_path(link_target)) {
+                    return false;
+                }
+                current.pop_back();
+                const std::vector<std::string_view> link_parts = split_path_parts(link_target);
+                for (std::size_t i = link_parts.size(); i-- > 0;) {
+                    pending.emplace_front(link_parts[i]);
+                }
+            }
+        }
+    }
+    resolved_out = std::move(current);
+    return true;
+}
+
 std::optional<std::string_view> extract_link_target(std::string_view line, std::string_view entry,
                                                     std::string_view separator) {
+    const std::size_t first_sep = line.find(separator);
+    if (first_sep == std::string_view::npos) {
+        return std::nullopt;
+    }
+    const std::size_t last_sep = line.rfind(separator);
+    if (first_sep != last_sep) {
+        return std::nullopt;
+    }
     if (!entry.empty()) {
-        const std::string marker = std::string(entry) + std::string(separator);
-        std::size_t pos = line.find(marker);
-        while (pos != std::string_view::npos) {
-            if (pos == 0 || line[pos - 1] == ' ') {
-                return line.substr(pos + marker.size());
-            }
-            pos = line.find(marker, pos + 1);
+        const std::string marker = " " + std::string(entry) + std::string(separator);
+        const std::size_t pos = line.rfind(marker);
+        if (pos == std::string_view::npos || pos + 1 + entry.size() != last_sep) {
+            return std::nullopt;
         }
-        return std::nullopt;
+        return line.substr(pos + marker.size());
     }
-    const std::size_t pos = line.rfind(separator);
-    if (pos == std::string_view::npos) {
-        return std::nullopt;
-    }
-    return line.substr(pos + separator.size());
+    return line.substr(last_sep + separator.size());
 }
 
 Result<void> validate_verbose_listing(std::span<const std::string> verbose_lines,
                                       std::span<const std::string> entries,
                                       std::string_view archive_label) {
+    std::unordered_map<std::string, std::string> symlinks;
+    const std::vector<std::string_view> empty_base;
     for (std::size_t i = 0; i < verbose_lines.size(); ++i) {
         const std::string_view line = verbose_lines[i];
         if (line.empty()) {
@@ -155,17 +223,56 @@ Result<void> validate_verbose_listing(std::span<const std::string> verbose_lines
         }
         const std::string_view entry =
             i < entries.size() ? std::string_view(entries[i]) : std::string_view();
+        std::vector<std::string> parent_resolved;
+        std::string leaf;
+        if (!entry.empty()) {
+            std::string_view trimmed_entry = entry;
+            while (!trimmed_entry.empty() &&
+                   (trimmed_entry.back() == '/' || trimmed_entry.back() == '\\')) {
+                trimmed_entry.remove_suffix(1);
+            }
+            std::vector<std::string_view> parts;
+            for (const std::string_view part : split_path_parts(trimmed_entry)) {
+                if (part != ".") {
+                    parts.push_back(part);
+                }
+            }
+            if (!parts.empty()) {
+                leaf = std::string(parts.back());
+                parts.pop_back();
+            }
+            if (!resolve_virtual_path(
+                    symlinks, empty_base,
+                    join_parts(std::vector<std::string>(parts.begin(), parts.end())), true,
+                    parent_resolved)) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  std::string(archive_label) +
+                                      ": archive entry traverses an escaping or looping symlink");
+            }
+        }
+        const std::vector<std::string_view> parent_views(parent_resolved.begin(),
+                                                         parent_resolved.end());
         if (line[0] == 'l') {
             const std::optional<std::string_view> target = extract_link_target(line, entry, " -> ");
             if (!target) {
                 return make_error(ErrorCode::InvalidArgument,
                                   std::string(archive_label) + ": could not verify symlink entry");
             }
-            const std::ptrdiff_t start_depth = entry.empty() ? 0 : entry_parent_depth(entry);
-            if (!relative_target_stays_within_root(start_depth, *target)) {
+            if (target->empty() || is_control_or_nul(*target) ||
+                is_absolute_archive_path(*target)) {
                 return make_error(ErrorCode::InvalidArgument,
                                   std::string(archive_label) +
                                       ": archive symlink escapes extraction root");
+            }
+            std::vector<std::string> target_resolved;
+            if (!resolve_virtual_path(symlinks, parent_views, *target, true, target_resolved)) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  std::string(archive_label) +
+                                      ": archive symlink escapes extraction root");
+            }
+            if (!leaf.empty()) {
+                parent_resolved.push_back(leaf);
+                symlinks[join_parts(parent_resolved)] = std::string(*target);
             }
         } else if (line[0] == 'h') {
             const std::optional<std::string_view> target =
@@ -178,9 +285,48 @@ Result<void> validate_verbose_listing(std::span<const std::string> verbose_lines
             if (auto checked = validate_archive_entries(one, archive_label); !checked) {
                 return checked.error();
             }
+            std::vector<std::string> target_resolved;
+            if (!resolve_virtual_path(symlinks, empty_base, *target, true, target_resolved)) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  std::string(archive_label) +
+                                      ": archive hardlink escapes extraction root");
+            }
+        } else if (line[0] == '-' && line.find(" link to ") != std::string_view::npos) {
+            const bool has_marker =
+                entry.empty() ||
+                line.find(" " + std::string(entry) + " link to ") != std::string_view::npos;
+            if (has_marker) {
+                const std::optional<std::string_view> target =
+                    extract_link_target(line, entry, " link to ");
+                if (!target) {
+                    return make_error(ErrorCode::InvalidArgument,
+                                      std::string(archive_label) +
+                                          ": could not verify hardlink entry");
+                }
+                const std::vector<std::string> one = {std::string(*target)};
+                if (auto checked = validate_archive_entries(one, archive_label); !checked) {
+                    return checked.error();
+                }
+                std::vector<std::string> target_resolved;
+                if (!resolve_virtual_path(symlinks, empty_base, *target, true, target_resolved)) {
+                    return make_error(ErrorCode::InvalidArgument,
+                                      std::string(archive_label) +
+                                          ": archive hardlink escapes extraction root");
+                }
+            }
         }
     }
     return {};
+}
+
+struct RemoveOnExit {
+    fs::path path;
+    ~RemoveOnExit() {
+        std::error_code ignored;
+        fs::remove(path, ignored);
+    }
+};
+
 }
 
 Result<void> audit_extracted_symlinks(const fs::path& destination, std::string_view archive_label) {
@@ -243,16 +389,6 @@ Result<void> audit_extracted_symlinks(const fs::path& destination, std::string_v
                               ": could not audit extracted files: " + error.message());
     }
     return {};
-}
-
-struct RemoveOnExit {
-    fs::path path;
-    ~RemoveOnExit() {
-        std::error_code ignored;
-        fs::remove(path, ignored);
-    }
-};
-
 }
 
 std::string display(const fs::path& path) {
@@ -471,7 +607,9 @@ Result<void> safe_unpack_archive(const fs::path& archive, const fs::path& destin
         }
         auto contents = platform::read_file(list_file.string());
         if (!contents) {
-            return std::string();
+            return make_error(ErrorCode::PlatformFailure,
+                              label +
+                                  ": could not read archive listing: " + contents.error().message);
         }
         return std::move(contents).value();
     };

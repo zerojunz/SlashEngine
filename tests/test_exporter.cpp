@@ -1,3 +1,4 @@
+#include "../tools/exporter/src/android.hpp"
 #include "../tools/exporter/src/steps.hpp"
 #include "gltf.hpp"
 #include "jpeg.hpp"
@@ -194,6 +195,108 @@ TEST_CASE("android presets choose ABIs, a package and a version code") {
                                 "android": {"keystore_password": "x"}}}})",
                             "/presets/a/android/keystore_password"),
                    "environment variables"));
+
+    auto extended = exporter::parse_presets(parse(R"({
+        "format": 1,
+        "presets": {
+            "store": {"platform": "android", "android": {
+                "manifest_placeholders": {"hostName": "play.example.com", "scheme": "mygame"},
+                "minify": true,
+                "proguard_rules": "android/keep.pro"
+            }}
+        }
+    })"));
+    REQUIRE_MESSAGE(extended.ok(), (extended.ok() ? std::string() : extended.error().message));
+    const exporter::AndroidOptions& opts = extended.value().at("store").android;
+    CHECK(opts.minify);
+    CHECK(opts.proguard_rules == "android/keep.pro");
+    REQUIRE(opts.manifest_placeholders.size() == 2);
+    CHECK(opts.manifest_placeholders.at("hostName") == "play.example.com");
+    CHECK(opts.manifest_placeholders.at("scheme") == "mygame");
+
+    CHECK(defaults.android.manifest_placeholders.empty());
+    CHECK_FALSE(defaults.android.minify);
+    CHECK(defaults.android.proguard_rules.empty());
+
+    CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "android",
+                                "android": {"manifest_placeholders": {"123bad": "v"}}}}})",
+                            "/presets/a/android/manifest_placeholders/123bad"),
+                   "identifier"));
+    CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "android",
+                                "android": {"manifest_placeholders": {"apiToken": "abc"}}}}})",
+                            "/presets/a/android/manifest_placeholders/apiToken"),
+                   "environment variables"));
+    CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "android",
+                                "android": {"manifest_placeholders": {"applicationId": "a.b"}}}}})",
+                            "/presets/a/android/manifest_placeholders/applicationId"),
+                   "android.package"));
+    CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "android",
+                                "android": {"manifest_placeholders": {"bad": 42}}}}})",
+                            "/presets/a/android/manifest_placeholders/bad"),
+                   "string"));
+    CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "android",
+                                "android": {"minify": "yes"}}}})",
+                            "/presets/a/android/minify"),
+                   "boolean"));
+    CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "android",
+                                "android": {"proguard_rules": "../escape.pro"}}}})",
+                            "/presets/a/android/proguard_rules"),
+                   "inside the project"));
+}
+
+TEST_CASE("android dex command plan switches cleanly between d8 and R8") {
+    exporter::AndroidTools tools;
+    tools.build_tools = "/sdk/build-tools/36.0.0";
+    tools.java_home = "/jdk";
+    exporter::detail::ApkInfo info;
+    info.package = "com.example.game";
+    info.debug = false;
+    info.minify = false;
+    const std::string android_jar = "/sdk/platforms/android-36/android.jar";
+    const std::filesystem::path dex_dir = "/work/dex";
+    const std::string classes_jar = "/work/classes.jar";
+    const std::vector<std::string> jars{"/work/lib.jar"};
+    const std::vector<std::string> rules{"/work/engine-keep.pro", "/aar/proguard.txt",
+                                         "/proj/custom.pro"};
+
+    const auto d8_args = exporter::detail::android_dex_args(tools, info, android_jar, dex_dir,
+                                                            classes_jar, jars, rules);
+    REQUIRE(d8_args.size() >= 9);
+    CHECK(contains(d8_args[0], "d8"));
+    CHECK(std::ranges::find(d8_args, "--release") != d8_args.end());
+    CHECK(std::ranges::find(d8_args, "com.android.tools.r8.R8") == d8_args.end());
+    CHECK(std::ranges::find(d8_args, "--pg-conf") == d8_args.end());
+
+    info.minify = true;
+    const auto r8_args = exporter::detail::android_dex_args(tools, info, android_jar, dex_dir,
+                                                            classes_jar, jars, rules);
+    REQUIRE(r8_args.size() >= 15);
+    CHECK(contains(r8_args[0], "java"));
+    CHECK(std::ranges::find(r8_args, "-cp") != r8_args.end());
+    CHECK(std::ranges::find(
+              r8_args, (std::filesystem::path(tools.build_tools) / "lib" / "d8.jar").string()) !=
+          r8_args.end());
+    CHECK(std::ranges::find(r8_args, "com.android.tools.r8.R8") != r8_args.end());
+    CHECK(std::ranges::find(r8_args, "--release") != r8_args.end());
+    CHECK(std::ranges::find(r8_args, "--min-api") != r8_args.end());
+    CHECK(std::ranges::find(r8_args, "--lib") != r8_args.end());
+    CHECK(std::ranges::find(r8_args, "--output") != r8_args.end());
+    int pg_conf_count = 0;
+    for (std::size_t i = 0; i + 1 < r8_args.size(); ++i) {
+        if (r8_args[i] == "--pg-conf") {
+            CHECK(r8_args[i + 1] == rules[static_cast<std::size_t>(pg_conf_count)]);
+            ++pg_conf_count;
+        }
+    }
+    CHECK(pg_conf_count == 3);
+    CHECK(r8_args[r8_args.size() - 2] == classes_jar);
+    CHECK(r8_args[r8_args.size() - 1] == jars[0]);
+
+    const std::string baseline = exporter::detail::android_baseline_keep_rules();
+    CHECK(contains(baseline, "native <methods>"));
+    CHECK(contains(baseline, "org.libsdl.app.**"));
+    CHECK(contains(baseline, "org.slashengine.**"));
+    CHECK(contains(baseline, "com.slashengine.**"));
 }
 
 TEST_CASE("android package names follow Java's rules") {

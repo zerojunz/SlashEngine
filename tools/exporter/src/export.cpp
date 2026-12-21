@@ -1594,6 +1594,19 @@ ExportResult export_game(const ExportOptions& options) {
         }
         apk_info.version_name = project.value().version;
         apk_info.debug = debug;
+        apk_info.minify = preset.android.minify;
+        if (!preset.android.proguard_rules.empty()) {
+            const fs::path rules = project_dir / preset.android.proguard_rules;
+            std::error_code rules_error;
+            if (!fs::is_regular_file(rules, rules_error)) {
+                return fail({"options",
+                             "android.proguard_rules names " + preset.android.proguard_rules +
+                                 ", which does not exist",
+                             {}},
+                            {});
+            }
+            apk_info.proguard_rules = fs::absolute(rules, rules_error).string();
+        }
         if (!detail::prepare_android_key(debug, android_key, failure)) {
             return fail(failure, {});
         }
@@ -2031,13 +2044,35 @@ ExportResult export_game(const ExportOptions& options) {
         }
         AndroidResources resources;
         if (!android_libraries.empty()) {
-            auto added =
-                add_android_libraries(android_libraries, tree, work / "aars", preset.android.abis,
-                                      apk_info.package, kAndroidMinSdk, log_path.string());
+            auto added = add_android_libraries(
+                android_libraries, tree, work / "aars", preset.android.abis, apk_info.package,
+                kAndroidMinSdk, log_path.string(), preset.android.manifest_placeholders);
             if (!added) {
                 return fail({"sdks", added.error().message, {}}, log_path);
             }
             resources = std::move(added).value();
+        } else if (!preset.android.manifest_placeholders.empty()) {
+            const fs::path manifest_path = tree / "AndroidManifest.xml";
+            auto app_text = platform::read_file(manifest_path.string());
+            if (!app_text) {
+                return fail({"sdks", app_text.error().message, {}}, log_path);
+            }
+            auto app = parse_xml(app_text.value());
+            if (!app) {
+                return fail({"sdks", "the game's AndroidManifest.xml: " + app.error().message, {}},
+                            log_path);
+            }
+            auto merged =
+                merge_android_manifests(std::move(app).value(), {}, apk_info.package,
+                                        kAndroidMinSdk, preset.android.manifest_placeholders);
+            if (!merged) {
+                return fail({"sdks", merged.error().message, {}}, log_path);
+            }
+            if (auto written =
+                    platform::write_file(manifest_path.string(), write_xml(merged.value()));
+                !written) {
+                return fail({"sdks", written.error().message, {}}, log_path);
+            }
         }
         if (!detail::package_apk(*android, android_key, apk_info, tree, resources, work,
                                  package / (binary + ".apk"),

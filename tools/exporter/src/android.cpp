@@ -485,6 +485,60 @@ std::vector<std::string> android_configure_args(const AndroidTools& tools, const
     };
 }
 
+std::string android_baseline_keep_rules() {
+    return "-keepclasseswithmembernames class * {\n"
+           "    native <methods>;\n"
+           "}\n"
+           "-keep class org.libsdl.app.** { *; }\n"
+           "-keep class org.slashengine.** { *; }\n"
+           "-keep class com.slashengine.** { *; }\n"
+           "-keepclassmembers enum * {\n"
+           "    public static **[] values();\n"
+           "    public static ** valueOf(java.lang.String);\n"
+           "}\n"
+           "-dontwarn android.os.**\n";
+}
+
+std::vector<std::string> android_dex_args(const AndroidTools& tools, const ApkInfo& info,
+                                          const std::string& android_jar, const fs::path& dex_dir,
+                                          const std::string& classes_jar,
+                                          const std::vector<std::string>& jars,
+                                          const std::vector<std::string>& proguard_files) {
+    if (!info.minify) {
+        std::vector<std::string> d8{tool(tools, "d8", kScript),
+                                    info.debug ? "--debug" : "--release",
+                                    "--min-api",
+                                    std::to_string(kAndroidMinSdk),
+                                    "--lib",
+                                    android_jar,
+                                    "--output",
+                                    dex_dir.string(),
+                                    classes_jar};
+        d8.insert(d8.end(), jars.begin(), jars.end());
+        return d8;
+    }
+    const std::string d8_jar = (fs::path(tools.build_tools) / "lib" / "d8.jar").string();
+    std::vector<std::string> r8{java_tool(tools, "java"),
+                                "-cp",
+                                d8_jar,
+                                "com.android.tools.r8.R8",
+                                "--release",
+                                "--min-api",
+                                std::to_string(kAndroidMinSdk),
+                                "--lib",
+                                android_jar,
+                                "--output",
+                                dex_dir.string()};
+    for (const std::string& rules_file : proguard_files) {
+        if (!rules_file.empty()) {
+            r8.insert(r8.end(), {"--pg-conf", rules_file});
+        }
+    }
+    r8.push_back(classes_jar);
+    r8.insert(r8.end(), jars.begin(), jars.end());
+    return r8;
+}
+
 bool package_apk(const AndroidTools& tools, const AndroidKey& key, const ApkInfo& info,
                  const fs::path& tree, const AndroidResources& resources, const fs::path& work,
                  const fs::path& apk, const platform::ProcessOptions& process, Failure& failure) {
@@ -524,16 +578,23 @@ bool package_apk(const AndroidTools& tools, const AndroidKey& key, const ApkInfo
     const std::string unaligned = (apk_work / "unaligned.apk").string();
     const std::string aligned = (apk_work / "aligned.apk").string();
     const std::string signed_apk = (apk_work / "signed.apk").string();
-    std::vector<std::string> d8{tool(tools, "d8", kScript),
-                                info.debug ? "--debug" : "--release",
-                                "--min-api",
-                                std::to_string(kAndroidMinSdk),
-                                "--lib",
-                                android_jar,
-                                "--output",
-                                dex.string(),
-                                classes_jar};
-    d8.insert(d8.end(), jars.begin(), jars.end());
+    std::vector<std::string> proguard_files;
+    if (info.minify) {
+        const fs::path keep_file = apk_work / "engine-keep.pro";
+        if (!platform::write_file(keep_file.string(), android_baseline_keep_rules())) {
+            failure = {"package", "could not write " + display(keep_file), {}};
+            return false;
+        }
+        proguard_files.push_back(keep_file.string());
+        for (const std::string& file : resources.proguard_files) {
+            proguard_files.push_back(file);
+        }
+        if (!info.proguard_rules.empty()) {
+            proguard_files.push_back(info.proguard_rules);
+        }
+    }
+    const std::vector<std::string> dex_cmd =
+        android_dex_args(tools, info, android_jar, dex, classes_jar, jars, proguard_files);
 
     std::vector<std::string> link{tool(tools, "aapt2", kExe),
                                   "link",
@@ -603,7 +664,7 @@ bool package_apk(const AndroidTools& tools, const AndroidKey& key, const ApkInfo
                       {java_tool(tools, "jar"), "--create", "--file", classes_jar, "-C",
                        classes.string(), "."},
                       process, failure) ||
-        !detail::step("package", d8, process, failure) ||
+        !detail::step("package", dex_cmd, process, failure) ||
         !detail::step("package",
                       {java_tool(tools, "jar"), "--update", "--no-compress", "--no-manifest",
                        "--file", unaligned, "-C", fs::absolute(tree, error).string(), "lib", "-C",

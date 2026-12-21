@@ -65,8 +65,26 @@ const json::Value* resolve(const json::Value& root, std::string_view pointer) {
 
 bool looks_secret(std::string_view key) {
     constexpr std::array<std::string_view, 4> kWords{"password", "secret", "token", "private"};
+    std::string lower;
+    lower.reserve(key.size());
+    for (const char c : key) {
+        lower += (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    }
     return std::ranges::any_of(
-        kWords, [&](std::string_view word) { return key.find(word) != std::string_view::npos; });
+        kWords, [&](std::string_view word) { return lower.find(word) != std::string_view::npos; });
+}
+
+bool valid_manifest_placeholder_key(std::string_view key) {
+    if (key.empty()) {
+        return false;
+    }
+    const auto is_start = [](char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+    };
+    const auto is_rest = [&](char c) {
+        return is_start(c) || (c >= '0' && c <= '9') || c == '.' || c == '-';
+    };
+    return is_start(key.front()) && std::ranges::all_of(key.substr(1), is_rest);
 }
 
 constexpr std::int64_t kMaxVersionCode = 2100000000;
@@ -211,6 +229,32 @@ void check_preset(const std::string& name, const json::Value& preset,
             errors.push_back({path + "/android/icon_background",
                               R"(expected a color as "#rrggbb", e.g. "#1d2b53")"});
         }
+        if (const json::Value* placeholders = android->find("manifest_placeholders");
+            placeholders != nullptr) {
+            for (const auto& [key, value] : placeholders->as_object()) {
+                const std::string key_path =
+                    path + "/android/manifest_placeholders/" + json::pointer_escape(key);
+                if (looks_secret(key)) {
+                    errors.push_back(
+                        {key_path, "secrets are read from environment variables, never from " +
+                                       std::string(kPresetsFile) +
+                                       "; \"slash-cli schema presets\" lists the variables"});
+                } else if (key == "applicationId") {
+                    errors.push_back({key_path, "applicationId is set from android.package or "
+                                                "project.json's id"});
+                } else if (!valid_manifest_placeholder_key(key)) {
+                    errors.push_back({key_path,
+                                      "expected a manifest placeholder identifier matching "
+                                      "[A-Za-z_][A-Za-z0-9_.-]*"});
+                }
+                if (value.is_string() && value.as_string().find("${") != std::string::npos) {
+                    errors.push_back(
+                        {key_path, "manifest placeholder values cannot contain \"${\""});
+                }
+            }
+        }
+        check_project_path(*android, "proguard_rules", path + "/android/proguard_rules", "file",
+                           errors);
     }
     if (const json::Value* ios = preset.find("ios"); ios != nullptr) {
         if (const json::Value* team = ios->find("team_id");
@@ -299,6 +343,18 @@ json::Value presets_schema() {
                             "version.");
     version_code["minimum"] = 1;
     version_code["maximum"] = kMaxVersionCode;
+    json::Value manifest_placeholders =
+        property("object", "Custom Gradle manifest placeholders (key to string value) substituted "
+                           "into AndroidManifest.xml as ${key}.");
+    manifest_placeholders["additionalProperties"] = property("string", "Placeholder value.");
+    json::Value placeholder_names;
+    placeholder_names["type"] = "string";
+    placeholder_names["minLength"] = 1;
+    placeholder_names["pattern"] = "^[A-Za-z_][A-Za-z0-9_.-]*$";
+    manifest_placeholders["propertyNames"] = std::move(placeholder_names);
+    json::Value minify =
+        property("boolean", "Shrink and optimize Android Java bytecode with R8 instead of d8.");
+    minify["default"] = false;
     json::Value android = object_schema(
         {
             {"abis", std::move(abis)},
@@ -313,6 +369,11 @@ json::Value presets_schema() {
             {"icon_background",
              property("string", "The adaptive icon's background: a color as \"#rrggbb\" or a "
                                 "square image relative to the project. Default: \"#ffffff\".")},
+            {"manifest_placeholders", std::move(manifest_placeholders)},
+            {"minify", std::move(minify)},
+            {"proguard_rules",
+             property("string", "Optional custom ProGuard/R8 keep-rules file relative to the "
+                                "project, used when minify is true.")},
         },
         "How to build the APK. Release builds are signed with the keystore in " +
             std::string(kAndroidKeystorePath) + " (password in " +
@@ -523,6 +584,18 @@ Result<Presets> parse_presets(const json::Value& presets) {
             if (const json::Value* background = android->find("icon_background");
                 background != nullptr) {
                 preset.android.icon_background = background->as_string();
+            }
+            if (const json::Value* placeholders = android->find("manifest_placeholders");
+                placeholders != nullptr) {
+                for (const auto& [key, val] : placeholders->as_object()) {
+                    preset.android.manifest_placeholders.emplace(key, val.as_string());
+                }
+            }
+            if (const json::Value* minify = android->find("minify"); minify != nullptr) {
+                preset.android.minify = minify->as_bool();
+            }
+            if (const json::Value* rules = android->find("proguard_rules"); rules != nullptr) {
+                preset.android.proguard_rules = rules->as_string();
             }
         }
         if (const json::Value* linux_section = value.find("linux"); linux_section != nullptr) {

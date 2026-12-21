@@ -1077,6 +1077,9 @@ that platform's defaults, so `slash-cli export windows` above signs.
 | `android.version_code` | from `version` | versionCode; by default major × 1000000 + minor × 1000 + patch, so `1.2.3` is `1002003` |
 | `android.icon_foreground` | the icon, filling the middle 72 dp | The adaptive icon's foreground: a square image inside the project, full bleed at 432x432 pixels (108 dp), of which launchers show the middle 288 through their mask |
 | `android.icon_background` | `"#ffffff"` | The adaptive icon's background: a color as `"#rrggbb"`, or a square image inside the project |
+| `android.manifest_placeholders` | `{}` | Custom Gradle manifest placeholders (`key` to string value) substituted into `AndroidManifest.xml` as `${key}` |
+| `android.minify` | `false` | Shrink and optimize Android Java bytecode with R8 instead of `d8` |
+| `android.proguard_rules` | none | Optional custom ProGuard/R8 keep-rules file inside the project, used when `minify` is `true` |
 | `ios.team_id` | none | Apple Developer team ID, 10 capital letters and digits (developer.apple.com shows it under Membership) |
 | `ios.destination` | `device` with a `team_id`, else `simulator` | `device` builds an `.ipa` for iPhones and iPads; `simulator` builds an `.app` for the iOS Simulator |
 | `ios.bundle_id` | the project's `id` | Bundle ID; parts use letters, digits and `-` |
