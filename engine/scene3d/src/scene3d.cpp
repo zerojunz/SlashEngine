@@ -309,31 +309,116 @@ std::vector<std::uint32_t> repeated_indices(std::size_t corners,
 }
 
 Result<render::TextureId> upload_image(render::RenderDevice& device, const render::Image& image,
-                                       render::Filter filter) {
+                                       render::Filter filter, bool mipmaps = false,
+                                       std::uint8_t max_anisotropy = 1) {
+    const std::uint8_t aniso = render::effective_anisotropy(
+        {.filter = filter, .mipmaps = mipmaps, .max_anisotropy = max_anisotropy});
     const bool blocks = !image.blocks.empty() && device.supports(image.block_format);
     const render::TextureFormat format = blocks ? image.block_format : render::TextureFormat::Rgba8;
-    std::vector<std::uint8_t> decoded;
+    std::vector<std::uint8_t> packed;
     std::span<const std::uint8_t> texels = image.pixels;
+    std::uint32_t mip_levels = 1;
+    std::uint8_t desc_aniso = 1;
     if (blocks) {
-        const std::size_t level0 =
-            render::texture_mip_bytes(image.block_format, image.width, image.height);
         const std::span<const std::uint8_t> all_blocks(image.blocks);
-        texels = image.mip_levels > 1 && all_blocks.size() >= level0 ? all_blocks.first(level0)
-                                                                     : all_blocks;
-    }
-    if (!blocks && image.pixels.empty() && !image.blocks.empty()) {
+        if (mipmaps && image.mip_levels > 1) {
+            const render::TextureDesc full_desc{.width = image.width,
+                                                .height = image.height,
+                                                .filter = filter,
+                                                .format = image.block_format,
+                                                .mip_levels = image.mip_levels};
+            if (all_blocks.size() == render::texture_bytes(full_desc)) {
+                texels = all_blocks;
+                mip_levels = image.mip_levels;
+                desc_aniso = aniso;
+            }
+        }
+        if (mip_levels == 1) {
+            const std::size_t level0 =
+                render::texture_mip_bytes(image.block_format, image.width, image.height);
+            texels = image.mip_levels > 1 && all_blocks.size() >= level0 ? all_blocks.first(level0)
+                                                                         : all_blocks;
+        }
+    } else if (mipmaps) {
+        if (image.mip_levels > 1 && !image.pixels.empty() && !image.mip_pixels.empty()) {
+            const render::TextureDesc full_desc{.width = image.width,
+                                                .height = image.height,
+                                                .filter = filter,
+                                                .format = render::TextureFormat::Rgba8,
+                                                .mip_levels = image.mip_levels};
+            if (image.pixels.size() + image.mip_pixels.size() == render::texture_bytes(full_desc)) {
+                packed.reserve(image.pixels.size() + image.mip_pixels.size());
+                packed.insert(packed.end(), image.pixels.begin(), image.pixels.end());
+                packed.insert(packed.end(), image.mip_pixels.begin(), image.mip_pixels.end());
+                texels = packed;
+                mip_levels = image.mip_levels;
+                desc_aniso = aniso;
+            }
+        }
+        if (mip_levels == 1 && image.mip_levels > 1 && !image.blocks.empty() &&
+            render::is_compressed(image.block_format)) {
+            const render::TextureDesc block_desc{.width = image.width,
+                                                 .height = image.height,
+                                                 .format = image.block_format,
+                                                 .mip_levels = image.mip_levels};
+            if (image.blocks.size() == render::texture_bytes(block_desc)) {
+                const render::TextureDesc rgba_desc{.width = image.width,
+                                                    .height = image.height,
+                                                    .format = render::TextureFormat::Rgba8,
+                                                    .mip_levels = image.mip_levels};
+                packed.reserve(static_cast<std::size_t>(render::texture_bytes(rgba_desc)));
+                const std::span<const std::uint8_t> all_blocks(image.blocks);
+                std::size_t offset = 0;
+                bool ok = true;
+                for (std::uint32_t level = 0; level < image.mip_levels; ++level) {
+                    const auto [w, h] = render::mip_size(image.width, image.height, level);
+                    const std::size_t level_bytes =
+                        render::texture_mip_bytes(image.block_format, w, h);
+                    auto decoded_mip = render::decode_mip_texels(
+                        image.block_format, w, h, all_blocks.subspan(offset, level_bytes),
+                        image.srgb);
+                    if (!decoded_mip) {
+                        ok = false;
+                        break;
+                    }
+                    packed.insert(packed.end(), decoded_mip.value().begin(),
+                                  decoded_mip.value().end());
+                    offset += level_bytes;
+                }
+                if (ok) {
+                    texels = packed;
+                    mip_levels = image.mip_levels;
+                    desc_aniso = aniso;
+                } else {
+                    packed.clear();
+                }
+            }
+        }
+        if (mip_levels == 1) {
+            auto chain = render::generate_mip_chain(image);
+            if (!chain) {
+                return chain.error();
+            }
+            packed = std::move(chain).value();
+            texels = packed;
+            mip_levels = render::full_mip_count(image.width, image.height);
+            desc_aniso = aniso;
+        }
+    } else if (image.pixels.empty() && !image.blocks.empty()) {
         auto pixels = render::decode_image_pixels(image);
         if (!pixels) {
             return pixels.error();
         }
-        decoded = std::move(pixels).value();
-        texels = decoded;
+        packed = std::move(pixels).value();
+        texels = packed;
     }
     return device.create_texture({.width = image.width,
                                   .height = image.height,
                                   .filter = filter,
                                   .render_target = false,
-                                  .format = format},
+                                  .format = format,
+                                  .mip_levels = mip_levels,
+                                  .max_anisotropy = desc_aniso},
                                  texels);
 }
 
@@ -1290,16 +1375,20 @@ std::vector<json::ValidationError> check_meshes(const world::ComponentRegistry& 
 }
 
 render::Material3D material(const world::Surface3D& standard, const TextureSource& textures,
-                            std::vector<Problem>& problems, entt::entity entity) {
+                            std::vector<Problem>& problems, entt::entity entity,
+                            std::uint8_t max_anisotropy) {
     render::Material3D out;
     const bool nearest = standard.filter.starts_with("nearest");
+    const bool mipmaps = standard.filter.ends_with("_with_mipmaps");
     const render::Filter filter = nearest ? render::Filter::Nearest : render::Filter::Linear;
+    const std::uint8_t aniso = render::effective_anisotropy(
+        {.filter = filter, .mipmaps = mipmaps, .max_anisotropy = max_anisotropy});
     const auto texture = [&](const std::string& path,
                              const char* field) -> render::MaterialTexture {
         if (path.empty()) {
             return {};
         }
-        auto made = textures(path, filter);
+        auto made = textures(path, filter, mipmaps, aniso);
         if (!made) {
             problems.push_back(
                 {entity, std::string("/components/Surface3D/") + field, made.error().message});
@@ -1383,7 +1472,8 @@ std::optional<render::Material3D> Renderer::override_material(const world::World
         if (standard == nullptr) {
             return std::nullopt;
         }
-        return material(*standard, textures_, problems_, entity);
+        return material(*standard, textures_, problems_, entity,
+                        static_cast<std::uint8_t>(max_anisotropy_));
     }
     const std::string field = "/components/Model3D/material";
     if (!override_materials_) {
@@ -1404,7 +1494,8 @@ std::optional<render::Material3D> Renderer::override_material(const world::World
     }
     const OverrideMaterial& found = loaded.value();
     if (found.standard) {
-        return material(*found.standard, textures_, problems_, entity);
+        return material(*found.standard, textures_, problems_, entity,
+                        static_cast<std::uint8_t>(max_anisotropy_));
     }
     if (found.type != render::ShaderType::Spatial) {
         problems_.push_back({entity, field,
@@ -1423,7 +1514,7 @@ std::optional<render::Material3D> Renderer::override_material(const world::World
         }
         const render::Filter filter =
             texture.filter == "nearest" ? render::Filter::Nearest : render::Filter::Linear;
-        auto made = textures_(texture.path, filter);
+        auto made = textures_(texture.path, filter, false, 1);
         if (!made) {
             problems_.push_back(
                 {entity, field,
@@ -1549,7 +1640,7 @@ void Renderer::add_effects(const world::World& world, entt::entity camera,
             }
             const render::Filter filter =
                 texture.filter == "nearest" ? render::Filter::Nearest : render::Filter::Linear;
-            auto made = textures_(texture.path, filter);
+            auto made = textures_(texture.path, filter, false, 1);
             if (!made) {
                 problem(named + "\"" + effect.material + "\"'s texture: " + made.error().message);
                 continue;
@@ -2263,10 +2354,15 @@ render::MaterialTexture Renderer::model_texture(const std::string& path, const S
         return {};
     }
     const bool nearest = standard.filter.starts_with("nearest");
+    const bool mipmaps = standard.filter.ends_with("_with_mipmaps");
     const render::Filter filter = nearest ? render::Filter::Nearest : render::Filter::Linear;
+    const std::uint8_t aniso = render::effective_anisotropy(
+        {.filter = filter,
+         .mipmaps = mipmaps,
+         .max_anisotropy = static_cast<std::uint8_t>(max_anisotropy_)});
     const ModelImage& found = source.model->images[static_cast<std::size_t>(image)];
     if (!found.path.empty()) {
-        auto made = textures_(found.path, filter);
+        auto made = textures_(found.path, filter, mipmaps, aniso);
         if (!made) {
             problems_.push_back(
                 {entity, field, "\"" + path + "\"'s texture: " + made.error().message});
@@ -2275,10 +2371,11 @@ render::MaterialTexture Renderer::model_texture(const std::string& path, const S
         return {.texture = made.value().id, .repeat = standard.repeat};
     }
     const std::string key = path + "@" + std::to_string(source.version) + "#" +
-                            std::to_string(image) + (nearest ? "n" : "l");
+                            std::to_string(image) + (nearest ? "n" : "l") +
+                            (mipmaps ? "m" + std::to_string(aniso) : "");
     Embedded& embedded = embedded_[key];
     if (embedded.id == render::TextureId::None) {
-        auto made = upload_image(*device_, found.image, filter);
+        auto made = upload_image(*device_, found.image, filter, mipmaps, aniso);
         if (!made) {
             embedded_.erase(key);
             problems_.push_back({entity, field,
@@ -2486,7 +2583,8 @@ void Renderer::add_model(const world::World& world, entt::entity entity,
                 std::optional<render::Material3D>& made_material = materials[index];
                 if (!made_material) {
                     const ModelMaterial& from = model.materials[index];
-                    render::Material3D out = material(from.standard, textures_, problems_, entity);
+                    render::Material3D out = material(from.standard, textures_, problems_, entity,
+                                                      static_cast<std::uint8_t>(max_anisotropy_));
                     fill_model_textures(out, from, [&](int image) {
                         return model_texture(instance.mesh, source.value(), image, from.standard,
                                              entity, std::string(kMeshField));
@@ -2542,7 +2640,8 @@ void Renderer::add_model(const world::World& world, entt::entity entity,
 render::Material3D Renderer::surface_material(const SurfaceMaterial& from, entt::entity entity,
                                               const std::string& model_field) {
     if (from.standard) {
-        return material(*from.standard, textures_, problems_, entity);
+        return material(*from.standard, textures_, problems_, entity,
+                        static_cast<std::uint8_t>(max_anisotropy_));
     }
     if (from.model == nullptr || from.model_material < 0 ||
         static_cast<std::size_t>(from.model_material) >= from.model->materials.size()) {
@@ -2550,7 +2649,8 @@ render::Material3D Renderer::surface_material(const SurfaceMaterial& from, entt:
     }
     const ModelMaterial& model_material =
         from.model->materials[static_cast<std::size_t>(from.model_material)];
-    render::Material3D out = material(model_material.standard, textures_, problems_, from.entity);
+    render::Material3D out = material(model_material.standard, textures_, problems_, from.entity,
+                                      static_cast<std::uint8_t>(max_anisotropy_));
     SourceModel source{.model = from.model, .version = 0};
     if (models_) {
         if (auto loaded = models_(from.model_path); loaded && loaded.value().model == from.model) {
@@ -2767,7 +2867,8 @@ void Renderer::add_spline_mesh(const world::World& world, entt::entity entity,
         draw.mesh = made.value();
         draw.transform = transform;
         draw.entity = entity;
-        draw.material = standard != nullptr ? material(*standard, textures_, problems_, entity)
+        draw.material = standard != nullptr ? material(*standard, textures_, problems_, entity,
+                                                       static_cast<std::uint8_t>(max_anisotropy_))
                                             : surface_material(surface.material, entity, field);
         draw.layers = spline.layers;
         draw.shadows = casting;
@@ -2948,7 +3049,8 @@ void Renderer::add_impostor(entt::entity entity, const world::FoliageType& type,
     draw.mesh = made.value();
     draw.transform = quad.matrix();
     draw.entity = entity;
-    draw.material = material(standard, textures_, problems_, entity);
+    draw.material = material(standard, textures_, problems_, entity,
+                             static_cast<std::uint8_t>(max_anisotropy_));
     draw.layers = layers;
     draw.shadows = casting;
     draws_.push_back(draw);
@@ -3324,7 +3426,8 @@ void Renderer::add_hair(const world::World& world, const world::Tree3D& tree, en
             look.albedo_texture = groom.texture;
             look.transparency = "alpha_scissor";
         }
-        const render::Material3D made = material(look, textures_, problems_, entity);
+        const render::Material3D made = material(look, textures_, problems_, entity,
+                                                 static_cast<std::uint8_t>(max_anisotropy_));
         std::vector<render::Vertex3D> vertices;
         std::vector<std::uint32_t> indices;
         hair_ribbons(growth, guides, frames, camera_place_.origin, vertices, indices);
@@ -3351,7 +3454,8 @@ void Renderer::add_hair(const world::World& world, const world::Tree3D& tree, en
     for (int layer = 0; layer < count; ++layer) {
         look.alpha_scissor_threshold =
             static_cast<float>(layer + 1) / static_cast<float>(count + 1);
-        const render::Material3D made = material(look, textures_, problems_, entity);
+        const render::Material3D made = material(look, textures_, problems_, entity,
+                                                 static_cast<std::uint8_t>(max_anisotropy_));
         hair_shell(growth, positions, normals, guides, targets, layer, vertices);
         hair_mesh(prefix + std::to_string(layer), entity, vertices, growth.section->indices, made,
                   layers, casting);
@@ -3390,7 +3494,8 @@ void Renderer::add_fluid(const world::World& world, entt::entity entity, std::ui
         look.transparency = "alpha";
         look.roughness = 0.06F;
         look.metallic_specular = 0.8F;
-        const render::Material3D made = material(look, textures_, problems_, entity);
+        const render::Material3D made = material(look, textures_, problems_, entity,
+                                                 static_cast<std::uint8_t>(max_anisotropy_));
         hair_mesh(key + ":surface", entity, vertices, indices, made, fluid.layers,
                   render::ShadowCasting::Off, "/components/Fluid3D");
         fluid_quads(recipe, *particles, unit_vector(right), unit_vector(up), shift, vertices,
@@ -3432,7 +3537,8 @@ void Renderer::add_fluid(const world::World& world, entt::entity entity, std::ui
         look.metallic_specular = 0.6F;
         casting = casting_of(fluid.cast_shadow);
     }
-    const render::Material3D made = material(look, textures_, problems_, entity);
+    const render::Material3D made =
+        material(look, textures_, problems_, entity, static_cast<std::uint8_t>(max_anisotropy_));
     hair_mesh(key, entity, vertices, indices, made, fluid.layers, casting, "/components/Fluid3D");
 }
 
@@ -3460,7 +3566,8 @@ void Renderer::add_grains(const world::World& world, entt::entity entity, std::u
         look.vertex_color_use_as_albedo = true;
         look.cull_mode = "disabled";
         look.roughness = 0.7F;
-        render::Material3D made = material(look, textures_, problems_, entity);
+        render::Material3D made = material(look, textures_, problems_, entity,
+                                           static_cast<std::uint8_t>(max_anisotropy_));
         if (body.shape == "model" && !body.model.empty()) {
             if (auto source = models_(body.model)) {
                 for (const ModelMesh& mesh : source.value().model->meshes) {
@@ -3493,7 +3600,8 @@ void Renderer::add_grains(const world::World& world, entt::entity entity, std::u
     look.alpha_scissor_threshold = 0.5F;
     look.roughness = 0.85F;
     look.metallic_specular = 0.3F;
-    const render::Material3D made = material(look, textures_, problems_, entity);
+    const render::Material3D made =
+        material(look, textures_, problems_, entity, static_cast<std::uint8_t>(max_anisotropy_));
     hair_mesh(key, entity, vertices, indices, made, body.layers, casting_of(body.cast_shadow),
               "/components/Grains3D");
 }
@@ -3592,7 +3700,8 @@ void Renderer::add_water(const world::WaterBody& body, std::uint32_t cull_mask, 
     look.transparency = "alpha";
     look.roughness = recipe.roughness;
     look.metallic_specular = 0.7F;
-    const render::Material3D made = material(look, textures_, problems_, body.entity);
+    const render::Material3D made = material(look, textures_, problems_, body.entity,
+                                             static_cast<std::uint8_t>(max_anisotropy_));
     hair_mesh("water:" + std::to_string(entt::to_integral(body.entity)), body.entity, vertices,
               indices, made, body.layers, render::ShadowCasting::Off, "/components/Water3D");
 }
@@ -3953,7 +4062,7 @@ void Renderer::add_terrain(const world::World& world, entt::entity entity,
     const auto map = [&](const std::string& path, bool present, const char* field,
                          const char* fallback, std::array<std::uint8_t, 4> rgba) {
         if (present && textures_) {
-            auto made = textures_(path, render::Filter::Linear);
+            auto made = textures_(path, render::Filter::Linear, false, 1);
             if (made) {
                 return render::MaterialTexture{.texture = made.value().id, .repeat = false};
             }
@@ -3988,7 +4097,7 @@ void Renderer::add_terrain(const world::World& world, entt::entity entity,
             if (path.empty() || !textures_) {
                 return render::MaterialTexture{};
             }
-            auto made = textures_(path, render::Filter::Linear);
+            auto made = textures_(path, render::Filter::Linear, false, 1);
             if (!made) {
                 problems_.push_back({entity, at + field, made.error().message});
                 return render::MaterialTexture{};
@@ -4821,7 +4930,7 @@ std::optional<Frame3D> Renderer::prepare(
         frame.scene.post.dof_jitter_seed = static_cast<float>(time - std::floor(time)) * 1000.0F;
     }
     if (env.post.adjustments && !env.color_correction.empty()) {
-        auto lut = textures_(env.color_correction, render::Filter::Linear);
+        auto lut = textures_(env.color_correction, render::Filter::Linear, false, 1);
         const char* const field = "/components/Environment3D/adjustment_color_correction";
         if (!lut) {
             problems_.push_back({env.entity, field, lut.error().message});
@@ -4855,7 +4964,7 @@ std::optional<Frame3D> Renderer::prepare(
         }
     }
     if (!env.sky_texture.empty()) {
-        auto texture = textures_(env.sky_texture, env.sky_filter);
+        auto texture = textures_(env.sky_texture, env.sky_filter, false, 1);
         if (!texture) {
             problems_.push_back({env.entity, env.sky_texture_field, texture.error().message});
         } else if (env.sky_material == render::SkyKind::Procedural) {

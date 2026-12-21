@@ -229,6 +229,10 @@ canvas::Settings canvas_settings(const json::Value& project) {
         if (filter != nullptr && filter->is_string() && filter->as_string() == "nearest") {
             settings.texture_filter = render::Filter::Nearest;
         }
+        if (const json::Value* max_anisotropy = rendering->find("max_anisotropy");
+            max_anisotropy != nullptr && max_anisotropy->is_int()) {
+            settings.max_anisotropy = std::clamp(static_cast<int>(max_anisotropy->as_int()), 1, 16);
+        }
         if (const json::Value* scaling = rendering->find("scaling"); scaling != nullptr) {
             settings.scaling = render::scaling_from_json(*scaling);
         }

@@ -39,6 +39,7 @@ Status: current · Updated: 2026-12-20
 | `rendering.fallback_to_opengl` | No | `true` | Draw with `opengl` where the driver's GPU backend (`auto`'s, or the one `vulkan`, `metal` or `d3d12` names) doesn't work: an old GPU or driver, a virtual machine, a remote desktop. The game asks before it makes the window, logs a warning when it falls back, and reports `opengl` (or `opengl_es`) as its `renderer` |
 | `rendering.renderer` | No | `clustered` | How 3D meshes are lit and their colors finished (`forward_plus` and `gl_compatibility`, the old names, still load): see [Rendering methods](#rendering-methods) |
 | `rendering.texture_filter` | No | `linear` | How sprites whose `texture_filter` is `inherit` are sampled when scaled: `linear` is smooth, `nearest` keeps pixel art sharp |
+| `rendering.max_anisotropy` | No | `8` | Maximum anisotropic filtering level (1 to 16) for mipmapped linear 3D textures; `1` disables anisotropic filtering |
 | `rendering.scaling` | No | no scaling | Draw the world at another size and scale it to the window, under controls drawn at full size: see [Render scale](#render-scale) |
 | `rendering.shadows` | No | 4096-texel atlases, `soft_low` | The 3D shadow atlases' sizes and edge filters: see [Shadows](#shadows) |
 | `rendering.physical_light_units` | No | `false` | Lights shine by their lux or lumens and temperature, skies and emission by their nits, and cameras' exposure is normalized by their sensitivity: see [physical light units](scene-format.md#physical-light-units) |

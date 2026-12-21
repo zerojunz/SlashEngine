@@ -103,6 +103,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -582,7 +583,7 @@ public:
         if (white_ != nullptr) {
             SDL_ReleaseGPUTexture(device_, white_);
         }
-        for (SDL_GPUSampler* sampler : samplers_) {
+        for (const auto& [key, sampler] : samplers_) {
             if (sampler != nullptr) {
                 SDL_ReleaseGPUSampler(device_, sampler);
             }
@@ -949,20 +950,12 @@ public:
         }
         for (const Filter filter : {Filter::Linear, Filter::Nearest}) {
             for (const bool repeat : {false, true}) {
-                SDL_GPUSamplerCreateInfo info{};
-                info.min_filter =
-                    filter == Filter::Linear ? SDL_GPU_FILTER_LINEAR : SDL_GPU_FILTER_NEAREST;
-                info.mag_filter = info.min_filter;
-                info.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
-                info.address_mode_u = repeat ? SDL_GPU_SAMPLERADDRESSMODE_REPEAT
-                                             : SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
-                info.address_mode_v = info.address_mode_u;
-                info.address_mode_w = info.address_mode_u;
-                SDL_GPUSampler* sampler = SDL_CreateGPUSampler(device_, &info);
+                const SamplerKey key{.filter = filter, .repeat = repeat};
+                SDL_GPUSampler* sampler = make_sampler(key);
                 if (sampler == nullptr) {
                     return sdl_error("creating a sampler failed");
                 }
-                samplers_.at(sampler_index(filter, repeat)) = sampler;
+                samplers_.emplace(key, sampler);
             }
         }
         const TextureDesc white_desc{
@@ -3517,8 +3510,36 @@ private:
         return (static_cast<std::size_t>(kind) * 2) + (stage == SDL_GPU_SHADERSTAGE_VERTEX ? 0 : 1);
     }
 
-    static std::size_t sampler_index(Filter filter, bool repeat) {
-        return (static_cast<std::size_t>(filter) * 2) + (repeat ? 1 : 0);
+    SDL_GPUSampler* make_sampler(const SamplerKey& key) const {
+        SDL_GPUSamplerCreateInfo info{};
+        info.min_filter =
+            key.filter == Filter::Linear ? SDL_GPU_FILTER_LINEAR : SDL_GPU_FILTER_NEAREST;
+        info.mag_filter = info.min_filter;
+        info.mipmap_mode = (key.mipmaps && key.filter == Filter::Linear)
+                               ? SDL_GPU_SAMPLERMIPMAPMODE_LINEAR
+                               : SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
+        info.address_mode_u = key.repeat ? SDL_GPU_SAMPLERADDRESSMODE_REPEAT
+                                         : SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+        info.address_mode_v = info.address_mode_u;
+        info.address_mode_w = info.address_mode_u;
+        info.min_lod = 0.0F;
+        info.max_lod = key.mipmaps ? 1000.0F : 0.0F;
+        info.enable_anisotropy = key.max_anisotropy > 1;
+        info.max_anisotropy = static_cast<float>(key.max_anisotropy);
+        return SDL_CreateGPUSampler(device_, &info);
+    }
+
+    SDL_GPUSampler* sampler_for(SamplerKey key) const {
+        const SamplerKey normalized = normalize_sampler_key(key);
+        if (const auto it = samplers_.find(normalized); it != samplers_.end()) {
+            return it->second;
+        }
+        SDL_GPUSampler* sampler = make_sampler(normalized);
+        if (sampler == nullptr) {
+            return samplers_.at({.filter = normalized.filter, .repeat = normalized.repeat});
+        }
+        samplers_.emplace(normalized, sampler);
+        return sampler;
     }
 
     [[nodiscard]] bool usable(TextureId id) const {
@@ -3529,11 +3550,14 @@ private:
     SDL_GPUTextureSamplerBinding binding(TextureId texture, bool repeat) const {
         if (texture == TextureId::None) {
             return {.texture = white_,
-                    .sampler = samplers_.at(sampler_index(Filter::Linear, repeat))};
+                    .sampler = sampler_for({.filter = Filter::Linear, .repeat = repeat})};
         }
         const Texture& found = textures_.at(texture);
         return {.texture = found.gpu,
-                .sampler = samplers_.at(sampler_index(found.desc.filter, repeat))};
+                .sampler = sampler_for({.filter = found.desc.filter,
+                                        .mipmaps = effective_mip_levels(found.desc) > 1,
+                                        .repeat = repeat,
+                                        .max_anisotropy = found.desc.max_anisotropy})};
     }
 
     static void push_program(SDL_GPUCommandBuffer* commands, const Batch& batch) {
@@ -4906,7 +4930,7 @@ private:
                                               .sampler = radiance_sampler_};
             samplers.at(kMeshTextures + 3) = {
                 .texture = ssao || ssr || traced || sdfgi ? screen_.texture : no_screen_,
-                .sampler = samplers_.at(sampler_index(Filter::Nearest, false))};
+                .sampler = sampler_for({.filter = Filter::Nearest, .repeat = false})};
             samplers.at(kMeshTextures + 4) = {
                 .texture = lights->reflections[0] > 0.0F ? textures_.at(scene.reflections.atlas).gpu
                                                          : no_probes_,
@@ -6207,7 +6231,7 @@ private:
     void draw_ssao(SDL_GPUCommandBuffer* commands, const Scene3D& scene) {
         using detail::GraphPassKind;
         using detail::GraphResource;
-        SDL_GPUSampler* nearest = samplers_.at(sampler_index(Filter::Nearest, false));
+        SDL_GPUSampler* nearest = sampler_for({.filter = Filter::Nearest, .repeat = false});
         const SsaoPlan plan = ssao_plan(scene.ssao.settings, scene_width_, scene_height_);
         detail::FrameGraph graph;
         constexpr GraphResource kNone = std::numeric_limits<GraphResource>::max();
@@ -6534,7 +6558,7 @@ private:
         const bool normals = prepass_.normals != nullptr && prepass_.width == scene_width_ &&
                              prepass_.height == scene_height_ && !mesh_draws_.empty() &&
                              effects_need_normals(scene);
-        SDL_GPUSampler* nearest = samplers_.at(sampler_index(Filter::Nearest, false));
+        SDL_GPUSampler* nearest = sampler_for({.filter = Filter::Nearest, .repeat = false});
         for (std::size_t i = 0; i < effects.size(); ++i) {
             const CompositorEffect3D& effect = *effects[i];
             const GraphResource screen = screens[i];
@@ -6631,7 +6655,7 @@ private:
                         .reads = {},
                         .writes = {light}},
                        [&](const detail::GraphContext&) { draw_light(bound.at(light)); });
-        SDL_GPUSampler* nearest = samplers_.at(sampler_index(Filter::Nearest, false));
+        SDL_GPUSampler* nearest = sampler_for({.filter = Filter::Nearest, .repeat = false});
         for (const bool second : {false, true}) {
             graph.add_pass(
                 {.name = second ? "subsurface down" : "subsurface across",
@@ -6822,7 +6846,7 @@ private:
                                             false);
                 SDL_EndGPUCopyPass(copy);
             });
-        SDL_GPUSampler* nearest = samplers_.at(sampler_index(Filter::Nearest, false));
+        SDL_GPUSampler* nearest = sampler_for({.filter = Filter::Nearest, .repeat = false});
         graph.add_pass(
             {.name = "mesh blend",
              .kind = GraphPassKind::Render,
@@ -6955,7 +6979,7 @@ private:
             const TaaUniforms uniforms = taa_uniforms(scene_width_, scene_height_);
             SDL_PushGPUFragmentUniformData(commands, 0, &uniforms,
                                            static_cast<std::uint32_t>(sizeof(uniforms)));
-            SDL_GPUSampler* nearest = samplers_.at(sampler_index(Filter::Nearest, false));
+            SDL_GPUSampler* nearest = sampler_for({.filter = Filter::Nearest, .repeat = false});
             const std::array<SDL_GPUTextureSamplerBinding, 5> bindings{{
                 {.texture = world, .sampler = nearest},
                 {.texture = prepass_.depth, .sampler = nearest},
@@ -7495,7 +7519,7 @@ private:
     void run_generation(SDL_GPUCommandBuffer* commands, GenerationFrames& frames,
                         const std::vector<FrameGenerationDispatch>& plan, SDL_GPUTexture* source,
                         SDL_GPUTexture* motion) {
-        SDL_GPUSampler* nearest = samplers_.at(sampler_index(Filter::Nearest, false));
+        SDL_GPUSampler* nearest = sampler_for({.filter = Filter::Nearest, .repeat = false});
         const std::array<SDL_GPUTextureSamplerBinding, 2> textures{{
             {.texture = source, .sampler = nearest},
             {.texture = motion != nullptr ? motion : source, .sampler = nearest},
@@ -7937,8 +7961,9 @@ private:
                         const RayTexture& made = draw.textures.at(slot);
                         return SDL_GPUTextureSamplerBinding{
                             .texture = made.texture != nullptr ? made.texture : white_,
-                            .sampler = samplers_.at(sampler_index(
-                                made.nearest ? Filter::Nearest : Filter::Linear, made.repeat))};
+                            .sampler = sampler_for(
+                                {.filter = made.nearest ? Filter::Nearest : Filter::Linear,
+                                 .repeat = made.repeat})};
                     };
                     const std::array<SDL_GPUTextureSamplerBinding, 2> textures{texture(0),
                                                                                texture(3)};
@@ -7983,7 +8008,7 @@ private:
         }
         SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(commands, targets.data(), 2, nullptr);
         SDL_BindGPUGraphicsPipeline(pass, sdfgi_gather_pipeline_);
-        SDL_GPUSampler* nearest = samplers_.at(sampler_index(Filter::Nearest, false));
+        SDL_GPUSampler* nearest = sampler_for({.filter = Filter::Nearest, .repeat = false});
         const std::array<SDL_GPUTextureSamplerBinding, 2> prepass{
             SDL_GPUTextureSamplerBinding{.texture = prepass_.depth, .sampler = nearest},
             SDL_GPUTextureSamplerBinding{.texture = prepass_.normals, .sampler = nearest}};
@@ -8003,7 +8028,7 @@ private:
                              FogFrames& frames) {
         FogUniforms uniforms =
             volumetric_fog_uniforms(scene, lights, scene_width_, scene_height_, frames.clock);
-        SDL_GPUSampler* nearest = samplers_.at(sampler_index(Filter::Nearest, false));
+        SDL_GPUSampler* nearest = sampler_for({.filter = Filter::Nearest, .repeat = false});
         const bool voxel_gi = uniforms.items[1] > 0;
         const std::array<SDL_GPUTextureSamplerBinding, 4> textures{{
             {.texture = plan.directional_size != 0 ? shadow_atlases_[0].texture : no_shadows_,
@@ -8146,7 +8171,7 @@ private:
             }
         }
         const Fsr2Textures& t = fsr2_textures_;
-        SDL_GPUSampler* nearest = samplers_.at(sampler_index(Filter::Nearest, false));
+        SDL_GPUSampler* nearest = sampler_for({.filter = Filter::Nearest, .repeat = false});
         const auto pass = [&](Fsr2Pass which, std::initializer_list<SDL_GPUTexture*> targets,
                               std::initializer_list<SDL_GPUTexture*> sources) {
             std::array<SDL_GPUColorTargetInfo, 3> colors{};
@@ -8231,7 +8256,7 @@ private:
              .frame_index = frames.clock.frames,
              .phases = frames.clock.phases});
         const Fsr2Textures& t = fsr2_textures_;
-        SDL_GPUSampler* nearest = samplers_.at(sampler_index(Filter::Nearest, false));
+        SDL_GPUSampler* nearest = sampler_for({.filter = Filter::Nearest, .repeat = false});
         const std::array dilated{t.dilated_depth, frames.dilated_motion.at(next), t.lock_luma};
         std::array<SDL_GPUColorTargetInfo, 3> targets{};
         for (std::size_t i = 0; i < targets.size(); ++i) {
@@ -8327,7 +8352,7 @@ private:
             }
         }
         const Fsr2Textures& t = fsr2_textures_;
-        SDL_GPUSampler* nearest = samplers_.at(sampler_index(Filter::Nearest, false));
+        SDL_GPUSampler* nearest = sampler_for({.filter = Filter::Nearest, .repeat = false});
         const auto draw = [&](SDL_GPUGraphicsPipeline* pipeline, const void* data,
                               std::uint32_t size, std::initializer_list<SDL_GPUTexture*> targets,
                               std::initializer_list<SDL_GPUTexture*> sources,
@@ -8546,7 +8571,7 @@ private:
         SDL_BindGPUGraphicsPipeline(render, pipeline);
         SDL_PushGPUFragmentUniformData(commands, 0, &uniforms,
                                        static_cast<std::uint32_t>(sizeof(uniforms)));
-        SDL_GPUSampler* nearest = samplers_.at(sampler_index(Filter::Nearest, false));
+        SDL_GPUSampler* nearest = sampler_for({.filter = Filter::Nearest, .repeat = false});
         std::array<SDL_GPUTextureSamplerBinding, kSsrSlots> bindings{};
         for (std::size_t slot = 0; slot < kSsrSlots; ++slot) {
             const std::uint32_t index = step.slots.at(slot);
@@ -8650,8 +8675,8 @@ private:
             color.store_op = SDL_GPU_STOREOP_STORE;
             SDL_EndGPURenderPass(SDL_BeginGPURenderPass(commands, &color, 1, nullptr));
         }
-        SDL_GPUSampler* sampler = samplers_.at(sampler_index(Filter::Linear, false));
-        SDL_GPUSampler* nearest = samplers_.at(sampler_index(Filter::Nearest, false));
+        SDL_GPUSampler* sampler = sampler_for({.filter = Filter::Linear, .repeat = false});
+        SDL_GPUSampler* nearest = sampler_for({.filter = Filter::Nearest, .repeat = false});
         detail::FrameGraph graph;
         std::vector<SDL_GPUTexture*> bound;
         const auto imported = [&](std::string_view name, SDL_GPUTexture* texture) {
@@ -9032,7 +9057,7 @@ private:
             color.store_op = SDL_GPU_STOREOP_STORE;
             SDL_EndGPURenderPass(SDL_BeginGPURenderPass(commands, &color, 1, nullptr));
         }
-        SDL_GPUSampler* sampler = samplers_.at(sampler_index(Filter::Linear, false));
+        SDL_GPUSampler* sampler = sampler_for({.filter = Filter::Linear, .repeat = false});
         const auto pass = [&](SDL_GPUTexture* target, SDL_GPUTextureFormat format,
                               const PostUniforms& uniforms, SDL_GPUTexture* source,
                               SDL_GPUTexture* glow, SDL_GPUTexture* lut) {
@@ -9720,7 +9745,7 @@ private:
     Backend backend_;
     std::array<SDL_GPUShader*, 4> shaders_{};
     std::vector<Pipeline> pipelines_;
-    std::array<SDL_GPUSampler*, 4> samplers_{};
+    mutable std::map<SamplerKey, SDL_GPUSampler*> samplers_;
     SDL_GPUTexture* white_ = nullptr;
     std::array<bool, 4> sampled_{true, false, false, true};
     SDL_GPUBuffer* vertex_buffer_ = nullptr;

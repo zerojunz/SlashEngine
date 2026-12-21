@@ -294,6 +294,14 @@ TEST_CASE("KTX2 files hold RGBA8, BC7 and ASTC textures, and other KTX2 files ar
     put32(other, 20, 6);
     CHECK(error_of(render::decode_image(other)) ==
           "a bc7 texture is whole 4x4 blocks, so its sides are multiples of 4, not 6x8");
+    other = file;
+    put32(other, 40, 0);
+    auto zero_levels = render::decode_image(other);
+    REQUIRE(zero_levels.ok());
+    CHECK(zero_levels.value().mip_levels == 1);
+    other = file;
+    put32(other, 40, 1000000U);
+    CHECK(error_of(render::decode_image(other)) == refused + "its header is cut short");
 
     bc7.blocks.pop_back();
     CHECK(error_of(render::encode_ktx2(bc7)) ==

@@ -62,6 +62,7 @@ struct Project {
     std::array<float, 4> clear_color{0.3F, 0.3F, 0.3F, 1.0F};
     int max_threads = -1;
     std::string texture_filter = "linear";
+    int max_anisotropy = 8;
     std::string rendering_driver = "auto";
     bool interpolation = true;
     bool fallback_to_opengl = true;

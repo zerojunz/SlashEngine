@@ -102,6 +102,7 @@
 #include <functional>
 #include <initializer_list>
 #include <limits>
+#include <map>
 #include <memory>
 #include <numeric>
 #include <optional>
@@ -524,7 +525,7 @@ public:
             destroy_gpu_texture(texture.gpu);
         }
         destroy_gpu_texture(white_);
-        for (WGPUSampler sampler : samplers_) {
+        for (const auto& [key, sampler] : samplers_) {
             if (sampler != nullptr) {
                 wgpuSamplerRelease(sampler);
             }
@@ -882,16 +883,8 @@ public:
         make_layouts();
         for (const Filter filter : {Filter::Linear, Filter::Nearest}) {
             for (const bool repeat : {false, true}) {
-                WGPUSamplerDescriptor info = WGPU_SAMPLER_DESCRIPTOR_INIT;
-                info.minFilter =
-                    filter == Filter::Linear ? WGPUFilterMode_Linear : WGPUFilterMode_Nearest;
-                info.magFilter = info.minFilter;
-                info.mipmapFilter = WGPUMipmapFilterMode_Nearest;
-                info.addressModeU = repeat ? WGPUAddressMode_Repeat : WGPUAddressMode_ClampToEdge;
-                info.addressModeV = info.addressModeU;
-                info.addressModeW = info.addressModeU;
-                samplers_.at(sampler_index(filter, repeat)) =
-                    wgpuDeviceCreateSampler(device_, &info);
+                const SamplerKey key{.filter = filter, .repeat = repeat};
+                samplers_.emplace(key, make_sampler(key));
             }
         }
         const TextureDesc white_desc{
@@ -3012,13 +3005,45 @@ private:
         particle_jobs_.push_back(run);
     }
 
-    static std::size_t sampler_index(Filter filter, bool repeat) {
-        return (static_cast<std::size_t>(filter) * 2) + (repeat ? 1 : 0);
+    WGPUSampler make_sampler(const SamplerKey& key) const {
+        WGPUSamplerDescriptor info = WGPU_SAMPLER_DESCRIPTOR_INIT;
+        info.minFilter =
+            key.filter == Filter::Linear ? WGPUFilterMode_Linear : WGPUFilterMode_Nearest;
+        info.magFilter = info.minFilter;
+        info.mipmapFilter = (key.mipmaps && key.filter == Filter::Linear)
+                                ? WGPUMipmapFilterMode_Linear
+                                : WGPUMipmapFilterMode_Nearest;
+        info.addressModeU = key.repeat ? WGPUAddressMode_Repeat : WGPUAddressMode_ClampToEdge;
+        info.addressModeV = info.addressModeU;
+        info.addressModeW = info.addressModeU;
+        info.lodMinClamp = 0.0F;
+        info.lodMaxClamp = key.mipmaps ? 32.0F : 0.0F;
+        info.maxAnisotropy = static_cast<std::uint16_t>(key.max_anisotropy);
+        return wgpuDeviceCreateSampler(device_, &info);
+    }
+
+    WGPUSampler sampler_for(SamplerKey key) const {
+        const SamplerKey normalized = normalize_sampler_key(key);
+        if (const auto it = samplers_.find(normalized); it != samplers_.end()) {
+            return it->second;
+        }
+        WGPUSampler sampler = make_sampler(normalized);
+        if (sampler == nullptr) {
+            return samplers_.at({.filter = normalized.filter, .repeat = normalized.repeat});
+        }
+        samplers_.emplace(normalized, sampler);
+        return sampler;
     }
 
     std::pair<WGPUTextureView, WGPUSampler> binding(TextureId texture, bool repeat) const {
-        const GpuTexture& gpu = texture == TextureId::None ? white_ : textures_.at(texture).gpu;
-        return {gpu.view, samplers_.at(sampler_index(gpu.filter, repeat))};
+        if (texture == TextureId::None) {
+            return {white_.view, sampler_for({.filter = Filter::Linear, .repeat = repeat})};
+        }
+        const Texture& found = textures_.at(texture);
+        return {found.gpu.view, sampler_for({.filter = found.desc.filter,
+                                             .mipmaps = effective_mip_levels(found.desc) > 1,
+                                             .repeat = repeat,
+                                             .max_anisotropy = found.desc.max_anisotropy})};
     }
 
     Result<void> check_draw(TextureId texture, const Material& material) const {
@@ -5785,7 +5810,7 @@ private:
             bindings.at(kMeshTextures + 3) = {
                 (ssao || ssr || sdfgi_work_.has_value()) && !prepass && !slots ? screen_.view
                                                                                : no_screen_.view,
-                samplers_.at(sampler_index(Filter::Nearest, false))};
+                sampler_for({.filter = Filter::Nearest, .repeat = false})};
             const Reflections3D& reflections = frame_.scene->reflections;
             bindings.at(kMeshTextures + 4) = {!reflections.probes.empty() && !prepass && !slots
                                                   ? atlases_.at(reflections.atlas).view
@@ -8401,7 +8426,7 @@ private:
             wgpuRenderPassEncoderEnd(pass);
             wgpuRenderPassEncoderRelease(pass);
         }
-        WGPUSampler sampler = samplers_.at(sampler_index(Filter::Linear, false));
+        WGPUSampler sampler = sampler_for({.filter = Filter::Linear, .repeat = false});
         for (const PostDraw& draw : draws) {
             const bool forward = draw.textures.size() == kForwardPostTextures;
             const auto count = static_cast<std::uint32_t>(draw.textures.size());
@@ -8841,7 +8866,7 @@ private:
     WGPUBindGroupLayout compositor_textures_layout_ = nullptr;
     WGPUBindGroupLayout compositor_uniforms_layout_ = nullptr;
     std::array<WGPUPipelineLayout, kMeshBlendIdLayout + 1> pipeline_layouts_{};
-    std::array<WGPUSampler, 4> samplers_{};
+    mutable std::map<SamplerKey, WGPUSampler> samplers_;
     GpuTexture white_;
     std::unordered_map<TextureId, Texture> textures_;
     std::uint32_t next_texture_ = 1;

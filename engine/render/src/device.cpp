@@ -32,6 +32,10 @@ namespace slash::render {
 namespace detail {
 
 Result<void> check_texture_desc(const TextureDesc& desc) {
+    if (desc.max_anisotropy < 1 || desc.max_anisotropy > 16) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "max_anisotropy is 1 to 16, not " + std::to_string(desc.max_anisotropy));
+    }
     if (desc.cubes > 0) {
         if (desc.cubes > kMaxReflectionCubes) {
             return make_error(ErrorCode::InvalidArgument, "a reflection atlas holds 1 to " +

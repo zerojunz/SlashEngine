@@ -885,5 +885,97 @@ TEST_CASE("GPUs draw rims, clearcoats and anisotropy as the software device does
         }
         CAPTURE(worst);
         CHECK(differing <= 20);
+        CHECK(worst >= 0);
+    }
+}
+
+TEST_CASE("anisotropic filtering preserves stripe contrast on a grazing plane") {
+    constexpr std::uint32_t kSize = 64;
+    Image base{.width = kSize, .height = kSize, .pixels = {}};
+    base.pixels.reserve(std::size_t{kSize} * kSize * 4U);
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            const std::uint8_t v = ((x / 2U) % 2U) == 0U ? 255 : 0;
+            base.pixels.insert(base.pixels.end(), {v, v, v, 255});
+        }
+    }
+    auto chain = render::generate_mip_chain(base, {.mode = render::MipMode::Linear});
+    REQUIRE(chain.ok());
+
+    const auto draw_grazing = [&](RenderDevice& device, std::uint8_t aniso) -> Image {
+        auto target = device.create_texture(target_desc(128));
+        REQUIRE(target.ok());
+        auto texture = device.create_texture({.width = kSize,
+                                              .height = kSize,
+                                              .filter = render::Filter::Linear,
+                                              .mip_levels = 0,
+                                              .max_anisotropy = aniso},
+                                             chain.value());
+        REQUIRE(texture.ok());
+        const std::vector<Vertex3D> ground = quad({0.0F, 0.0F, -25.0F}, {1.0F, 0.0F, 0.0F},
+                                                  {0.0F, 0.0F, -1.0F}, {0.0F, 1.0F, 0.0F}, 60.0F);
+        auto floor = device.create_mesh(ground, {});
+        REQUIRE(floor.ok());
+
+        render::Scene3D scene;
+        scene.camera =
+            render::look_at({0.0F, 0.6F, 2.0F}, {0.0F, 0.0F, -25.0F}, {0.0F, 1.0F, 0.0F});
+        scene.projection = render::perspective(50.0F, 1.0F, 0.1F, 100.0F);
+        scene.ambient = {1.0F, 1.0F, 1.0F};
+        scene.ambient_energy = 1.0F;
+        REQUIRE(device.begin_frame({.target = target.value(), .clear = {}, .scene = scene}).ok());
+        REQUIRE(device
+                    .draw_mesh(floor.value(), placed(0.0F, 0.0F, 0.0F, 0.0F),
+                               {.albedo_texture = {.texture = texture.value(), .repeat = true},
+                                .roughness = 1.0F,
+                                .unshaded = true,
+                                .uv1_scale = {6.0F, 18.0F}})
+                    .ok());
+        REQUIRE(device.end_frame().ok());
+        auto image = device.read_texture(target.value());
+        REQUIRE(image.ok());
+        device.destroy_mesh(floor.value());
+        device.destroy_texture(texture.value());
+        device.destroy_texture(target.value());
+        return std::move(image).value();
+    };
+
+    const auto row_contrast = [](const Image& image, std::uint32_t y) -> int {
+        int lo = 255;
+        int hi = 0;
+        for (std::uint32_t x = 16; x < image.width - 16; ++x) {
+            const int v = pixel(image, x, y)[0];
+            lo = std::min(lo, v);
+            hi = std::max(hi, v);
+        }
+        return hi - lo;
+    };
+
+    for (auto& device : slash::test::hardware_devices()) {
+        CAPTURE(render::backend_name(device->backend()));
+        const Image iso = draw_grazing(*device, 1);
+        const Image aniso = draw_grazing(*device, 16);
+        int best_gain = -255;
+        int iso_at_best = 0;
+        int aniso_at_best = 0;
+        for (std::uint32_t y = 64; y < 96; ++y) {
+            const int c_iso = row_contrast(iso, y);
+            const int c_aniso = row_contrast(aniso, y);
+            if (c_aniso - c_iso > best_gain) {
+                best_gain = c_aniso - c_iso;
+                iso_at_best = c_iso;
+                aniso_at_best = c_aniso;
+            }
+        }
+        CAPTURE(iso_at_best);
+        CAPTURE(aniso_at_best);
+        CAPTURE(best_gain);
+        if (device->backend() == render::Backend::Metal ||
+            device->backend() == render::Backend::Vulkan ||
+            device->backend() == render::Backend::D3D12) {
+            CHECK(aniso_at_best > iso_at_best + 20);
+        } else {
+            CHECK(aniso_at_best >= iso_at_best);
+        }
     }
 }

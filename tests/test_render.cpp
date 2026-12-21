@@ -159,6 +159,10 @@ void check_refusals(RenderDevice& device) {
     TextureDesc mip_cube{.width = 32, .height = 32, .cubes = 1, .mip_levels = 2};
     CHECK(error_of(device.create_texture(mip_cube)) ==
           "a reflection atlas sets its own mip levels");
+    TextureDesc aniso_zero{.width = 4, .height = 4, .max_anisotropy = 0};
+    CHECK(error_of(device.create_texture(aniso_zero)) == "max_anisotropy is 1 to 16, not 0");
+    TextureDesc aniso_high{.width = 4, .height = 4, .max_anisotropy = 17};
+    CHECK(error_of(device.create_texture(aniso_high)) == "max_anisotropy is 1 to 16, not 17");
 
     auto plain = device.create_texture(
         {.width = 2, .height = 2, .filter = Filter::Nearest, .render_target = false});
@@ -205,6 +209,12 @@ void check_refusals(RenderDevice& device) {
           "a 2x2 texture takes 16 bytes of RGBA, not 15");
     device.destroy_texture(plain.value());
     CHECK(error_of(device.update_texture(plain.value(), {})) == "no texture 1");
+    auto aniso_one = device.create_texture({.width = 4, .height = 4, .max_anisotropy = 1});
+    REQUIRE(aniso_one.ok());
+    device.destroy_texture(aniso_one.value());
+    auto aniso_max = device.create_texture({.width = 4, .height = 4, .max_anisotropy = 16});
+    REQUIRE(aniso_max.ok());
+    device.destroy_texture(aniso_max.value());
     CHECK(device.stats().textures == 1);
     CHECK(device.stats().texture_bytes == slash::render::texture_bytes(target_desc(4)));
 }
@@ -1064,3 +1074,111 @@ TEST_CASE("the OpenGL device needs a window made for OpenGL") {
           "the window wasn't made for OpenGL; create it with SDL_WINDOW_OPENGL");
 }
 #endif
+
+TEST_CASE("sampler key normalizes anisotropy for nearest, non-mipped and clamped keys") {
+    using slash::render::effective_anisotropy;
+    using slash::render::normalize_sampler_key;
+    using slash::render::SamplerKey;
+
+    CHECK(effective_anisotropy({.filter = Filter::Linear, .mipmaps = true, .max_anisotropy = 8}) ==
+          8);
+    CHECK(effective_anisotropy({.filter = Filter::Linear, .mipmaps = true, .max_anisotropy = 32}) ==
+          16);
+    CHECK(effective_anisotropy({.filter = Filter::Linear, .mipmaps = true, .max_anisotropy = 0}) ==
+          1);
+    CHECK(effective_anisotropy({.filter = Filter::Linear, .mipmaps = false, .max_anisotropy = 8}) ==
+          1);
+    CHECK(effective_anisotropy({.filter = Filter::Nearest, .mipmaps = true, .max_anisotropy = 8}) ==
+          1);
+
+    const SamplerKey raw{
+        .filter = Filter::Nearest, .mipmaps = true, .repeat = true, .max_anisotropy = 8};
+    const SamplerKey normalized = normalize_sampler_key(raw);
+    CHECK(normalized.filter == Filter::Nearest);
+    CHECK(normalized.mipmaps);
+    CHECK(normalized.repeat);
+    CHECK(normalized.max_anisotropy == 1);
+    CHECK(normalized ==
+          SamplerKey{
+              .filter = Filter::Nearest, .mipmaps = true, .repeat = true, .max_anisotropy = 1});
+}
+
+TEST_CASE("GPU devices sample lower mip levels on multi-level textures") {
+    const auto fill_level = [](std::vector<std::uint8_t>& out, std::uint32_t w, std::uint32_t h,
+                               Rgba color) {
+        for (std::uint32_t i = 0; i < w * h; ++i) {
+            out.insert(out.end(), color.begin(), color.end());
+        }
+    };
+    std::vector<std::uint8_t> mipped_bytes;
+    fill_level(mipped_bytes, 8, 8, {255, 0, 0, 255});
+    fill_level(mipped_bytes, 4, 4, {0, 255, 0, 255});
+    fill_level(mipped_bytes, 2, 2, {0, 0, 255, 255});
+    fill_level(mipped_bytes, 1, 1, {255, 255, 0, 255});
+    std::vector<std::uint8_t> level0_bytes;
+    fill_level(level0_bytes, 8, 8, {255, 0, 0, 255});
+
+    for (const bool try_gl : {false, true}) {
+        auto device = try_gl ? gl_device() : gpu_device();
+        if (device == nullptr) {
+            continue;
+        }
+        CAPTURE(slash::render::backend_name(device->backend()));
+
+        auto target2 = device->create_texture(target_desc(2));
+        REQUIRE(target2.ok());
+        auto target4 = device->create_texture(target_desc(4));
+        REQUIRE(target4.ok());
+        auto single = device->create_texture(
+            {.width = 8, .height = 8, .filter = Filter::Linear, .mip_levels = 1}, level0_bytes);
+        REQUIRE(single.ok());
+        auto mipped_linear = device->create_texture({.width = 8,
+                                                     .height = 8,
+                                                     .filter = Filter::Linear,
+                                                     .mip_levels = 4,
+                                                     .max_anisotropy = 8},
+                                                    mipped_bytes);
+        REQUIRE(mipped_linear.ok());
+        auto mipped_nearest = device->create_texture(
+            {.width = 8, .height = 8, .filter = Filter::Nearest, .mip_levels = 4}, mipped_bytes);
+        REQUIRE(mipped_nearest.ok());
+
+        const Frame frame2{.clear = {}, .view = pixel_projection(2.0F, 2.0F)};
+        const Image single_drawn =
+            render(*device, target2.value(), frame2, {{single.value(), rect(0, 0, 2, 2)}});
+        CHECK(single_drawn.pixels[0] >= 250);
+        CHECK(single_drawn.pixels[1] <= 5);
+        CHECK(single_drawn.pixels[2] <= 5);
+
+        const Image linear2 =
+            render(*device, target2.value(), frame2, {{mipped_linear.value(), rect(0, 0, 2, 2)}});
+        CAPTURE(static_cast<int>(linear2.pixels[0]));
+        CAPTURE(static_cast<int>(linear2.pixels[1]));
+        CAPTURE(static_cast<int>(linear2.pixels[2]));
+        CHECK(linear2.pixels[0] < 80);
+        CHECK(linear2.pixels[2] > 150);
+
+        const Image nearest2 =
+            render(*device, target2.value(), frame2, {{mipped_nearest.value(), rect(0, 0, 2, 2)}});
+        CAPTURE(static_cast<int>(nearest2.pixels[0]));
+        CAPTURE(static_cast<int>(nearest2.pixels[1]));
+        CAPTURE(static_cast<int>(nearest2.pixels[2]));
+        CHECK(nearest2.pixels[0] < 80);
+        CHECK(nearest2.pixels[2] > 150);
+
+        const Frame frame4{.clear = {}, .view = pixel_projection(4.0F, 4.0F)};
+        const Image linear4 =
+            render(*device, target4.value(), frame4, {{mipped_linear.value(), rect(0, 0, 4, 4)}});
+        CAPTURE(static_cast<int>(linear4.pixels[0]));
+        CAPTURE(static_cast<int>(linear4.pixels[1]));
+        CAPTURE(static_cast<int>(linear4.pixels[2]));
+        CHECK(linear4.pixels[1] > 150);
+        CHECK(linear4.pixels[0] < 80);
+
+        device->destroy_texture(mipped_nearest.value());
+        device->destroy_texture(mipped_linear.value());
+        device->destroy_texture(single.value());
+        device->destroy_texture(target4.value());
+        device->destroy_texture(target2.value());
+    }
+}

@@ -22,6 +22,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -98,7 +99,33 @@ struct TextureDesc {
     std::uint32_t cubes = 0;
     bool scaled_into = false;
     std::uint32_t mip_levels = 1;
+    std::uint8_t max_anisotropy = 1;
 };
+
+struct SamplerKey {
+    Filter filter = Filter::Linear;
+    bool mipmaps = false;
+    bool repeat = false;
+    std::uint8_t max_anisotropy = 1;
+
+    friend constexpr bool operator==(const SamplerKey&, const SamplerKey&) noexcept = default;
+    friend constexpr bool operator<(const SamplerKey& lhs, const SamplerKey& rhs) noexcept {
+        return std::tie(lhs.filter, lhs.mipmaps, lhs.repeat, lhs.max_anisotropy) <
+               std::tie(rhs.filter, rhs.mipmaps, rhs.repeat, rhs.max_anisotropy);
+    }
+};
+
+[[nodiscard]] constexpr std::uint8_t effective_anisotropy(const SamplerKey& key) noexcept {
+    if (key.filter != Filter::Linear || !key.mipmaps || key.max_anisotropy <= 1) {
+        return 1;
+    }
+    return key.max_anisotropy > 16 ? std::uint8_t{16} : key.max_anisotropy;
+}
+
+[[nodiscard]] constexpr SamplerKey normalize_sampler_key(SamplerKey key) noexcept {
+    key.max_anisotropy = effective_anisotropy(key);
+    return key;
+}
 
 [[nodiscard]] constexpr std::uint32_t full_mip_count(std::uint32_t width,
                                                      std::uint32_t height) noexcept {

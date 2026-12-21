@@ -754,6 +754,40 @@ TEST_CASE("the Environment3D's sky and fog, and the suns its sky shows") {
     clear_of_fog.disable_fog = true;
     CHECK(scene3d::material(clear_of_fog, nullptr, problems).disable_fog);
 
+    struct SeenRequest {
+        std::string path;
+        render::Filter filter = render::Filter::Linear;
+        bool mipmaps = false;
+        std::uint8_t max_anisotropy = 1;
+    };
+    std::vector<SeenRequest> requests;
+    const scene3d::TextureSource recorder =
+        [&](const std::string& path, render::Filter filter, bool mipmaps,
+            std::uint8_t max_anisotropy) -> slash::Result<scene3d::SourceTexture> {
+        requests.push_back({path, filter, mipmaps, max_anisotropy});
+        return scene3d::SourceTexture{
+            .id = static_cast<render::TextureId>(requests.size()), .width = 4, .height = 4};
+    };
+    for (const char* mode : {"linear_with_mipmaps", "linear", "nearest_with_mipmaps", "nearest"}) {
+        world::Surface3D surface;
+        surface.albedo_texture = "tex.png";
+        surface.filter = mode;
+        (void)scene3d::material(surface, recorder, problems, entt::null, 8);
+    }
+    REQUIRE(requests.size() == 4);
+    CHECK(requests[0].filter == render::Filter::Linear);
+    CHECK(requests[0].mipmaps);
+    CHECK(requests[0].max_anisotropy == 8);
+    CHECK(requests[1].filter == render::Filter::Linear);
+    CHECK_FALSE(requests[1].mipmaps);
+    CHECK(requests[1].max_anisotropy == 1);
+    CHECK(requests[2].filter == render::Filter::Nearest);
+    CHECK(requests[2].mipmaps);
+    CHECK(requests[2].max_anisotropy == 1);
+    CHECK(requests[3].filter == render::Filter::Nearest);
+    CHECK_FALSE(requests[3].mipmaps);
+    CHECK(requests[3].max_anisotropy == 1);
+
     Scene suns;
     suns.create("sun", R"({"Transform3D": {"rotation": [-1.5707964, 0, 0]},
         "SunLight3D": {"light_color": [1, 0.5, 0, 1], "light_energy": 3,

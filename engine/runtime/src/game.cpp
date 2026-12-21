@@ -306,6 +306,7 @@ Game::Game(Project project, platform::Platform platform, const std::string& data
                                   .texture_filter = project_.texture_filter == "nearest"
                                                         ? render::Filter::Nearest
                                                         : render::Filter::Linear,
+                                  .max_anisotropy = project_.max_anisotropy,
                                   .tick_seconds = 1.0 / project_.tick_hz,
                                   .scaling = project_.scaling,
                                   .rendering_method = project_.rendering_method,
