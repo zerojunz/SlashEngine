@@ -1257,12 +1257,11 @@ Result<fs::path> fetch_download(const SdkDownload& download, const fs::path& sdk
                               " sdk.json pins; it was deleted");
     }
     if (download.unpack) {
-        process.working_directory = unpacked.string();
-        auto unpack = platform::run_process({"cmake", "-E", "tar", "xf", file.string()}, process);
-        if (!unpack || unpack.value().exit_code != 0) {
+        auto unpack = detail::safe_unpack_archive(file, unpacked, log_path);
+        if (!unpack) {
             clean_up();
-            return make_error(ErrorCode::PlatformFailure,
-                              "could not unpack \"" + download.id + "\": " + tail_of(unpack));
+            return make_error(unpack.error().code, "could not unpack \"" + download.id +
+                                                       "\": " + unpack.error().message);
         }
     }
     json::Value marker;
@@ -1980,13 +1979,11 @@ Result<json::Value> add_sdk(const AddSdkOptions& options) {
                                       ", not " + options.sha256);
             }
         }
-        process.working_directory = unpacked.string();
-        auto unpack =
-            platform::run_process({"cmake", "-E", "tar", "xf", archive.string()}, process);
-        if (!unpack || unpack.value().exit_code != 0) {
+        auto unpack = detail::safe_unpack_archive(archive, unpacked);
+        if (!unpack) {
             clean_up();
-            return make_error(ErrorCode::PlatformFailure,
-                              "could not unpack " + options.source + ": " + tail_of(unpack));
+            return make_error(unpack.error().code,
+                              "could not unpack " + options.source + ": " + unpack.error().message);
         }
         const std::optional<fs::path> found = package_root(unpacked);
         if (!found) {

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -68,6 +69,14 @@ void add_summary(json::Value& test, const json::Value& summary);
 [[nodiscard]] std::uint64_t folder_bytes(const std::filesystem::path& folder);
 
 [[nodiscard]] bool skipped_folder(const std::filesystem::path& name);
+
+[[nodiscard]] Result<void> validate_archive_entries(std::span<const std::string> entries,
+                                                    std::string_view archive_label);
+
+[[nodiscard]] Result<void> safe_unpack_archive(const std::filesystem::path& archive,
+                                               const std::filesystem::path& destination,
+                                               const std::string& log_path = {},
+                                               bool use_system_tar = false);
 
 [[nodiscard]] inline std::string tail_of(const Result<platform::ProcessResult>& result) {
     if (!result) {

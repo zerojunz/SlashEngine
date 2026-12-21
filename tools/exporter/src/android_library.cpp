@@ -306,15 +306,11 @@ Result<AndroidResources> add_android_libraries(const std::vector<AndroidLibrary>
         } else if (source.extension() == ".aar") {
             root = fs::absolute(work / (std::to_string(i) + "-" + stem), error);
             fs::remove_all(root, error);
-            fs::create_directories(root, error);
-            platform::ProcessOptions process;
-            process.working_directory = root.string();
-            process.log_path = log_path;
-            const auto unpacked =
-                platform::run_process({"cmake", "-E", "tar", "xf", source.string()}, process);
-            if (!unpacked || unpacked.value().exit_code != 0) {
-                return make_error(ErrorCode::PlatformFailure,
-                                  library.name + ": could not unpack " + display(source));
+            const auto unpacked = detail::safe_unpack_archive(source, root, log_path);
+            if (!unpacked) {
+                return make_error(unpacked.error().code, library.name + ": could not unpack " +
+                                                             display(source) + ": " +
+                                                             unpacked.error().message);
             }
         } else {
             return make_error(ErrorCode::InvalidArgument,

@@ -533,18 +533,11 @@ Result<fs::path> install_toolchain(const Toolchain& toolchain, const fs::path& d
 #else
     const bool zip = false;
 #endif
-    platform::ProcessOptions unpack_process = process;
-    if (zip) {
-        unpack_process.working_directory = unpacked.string();
-    }
-    auto unpack =
-        zip ? platform::run_process({"cmake", "-E", "tar", "xf", archive.string()}, unpack_process)
-            : platform::run_process({"tar", "-xf", archive.string(), "-C", unpacked.string()},
-                                    process);
-    if (!unpack || unpack.value().exit_code != 0) {
+    auto unpack = detail::safe_unpack_archive(archive, unpacked, log_path, !zip);
+    if (!unpack) {
         clean_up();
-        return make_error(ErrorCode::PlatformFailure,
-                          "could not unpack " + toolchain.name + ": " + tail_of(unpack));
+        return make_error(unpack.error().code,
+                          "could not unpack " + toolchain.name + ": " + unpack.error().message);
     }
     const fs::path root = toolchain.folder.empty() ? unpacked : unpacked / toolchain.folder;
     if (!fs::is_directory(root, error)) {

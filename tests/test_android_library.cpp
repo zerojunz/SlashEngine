@@ -1,3 +1,5 @@
+#include "../tools/exporter/src/steps.hpp"
+
 #include "slash/command/builtin.hpp"
 #include "slash/command/command.hpp"
 #include "slash/command/session.hpp"
@@ -17,7 +19,10 @@
 #include <SDL3/SDL_stdinc.h>
 #include <doctest/doctest.h>
 
+#include <array>
+#include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -826,6 +831,334 @@ TEST_CASE("a dependency's classifier cannot name a file outside the Maven cache"
     REQUIRE_FALSE(lock.ok());
     CHECK(contains(lock.error().message, "is not a Maven coordinate"));
     CHECK_FALSE(fs::exists(folder / "outside"));
+    fs::remove_all(folder);
+}
+#endif
+
+namespace {
+
+std::uint32_t zip_crc32(std::string_view data) {
+    std::uint32_t crc = 0xFFFFFFFFU;
+    for (const char ch : data) {
+        crc ^= static_cast<std::uint8_t>(ch);
+        for (int bit = 0; bit < 8; ++bit) {
+            const std::uint32_t mask = 0U - (crc & 1U);
+            crc = (crc >> 1U) ^ (0xEDB88320U & mask);
+        }
+    }
+    return ~crc;
+}
+
+void append_le16(std::string& out, std::uint16_t value) {
+    out.push_back(static_cast<char>(value & 0xFFU));
+    out.push_back(static_cast<char>((value >> 8U) & 0xFFU));
+}
+
+void append_le32(std::string& out, std::uint32_t value) {
+    for (int i = 0; i < 4; ++i) {
+        out.push_back(static_cast<char>((value >> (8 * i)) & 0xFFU));
+    }
+}
+
+struct ZipEntrySpec {
+    std::string name;
+    std::string data;
+};
+
+void write_minimal_zip(const fs::path& path, const std::vector<ZipEntrySpec>& entries) {
+    std::string file;
+    std::string central;
+    for (const ZipEntrySpec& entry : entries) {
+        const auto offset = static_cast<std::uint32_t>(file.size());
+        const std::uint32_t crc = zip_crc32(entry.data);
+        const auto size = static_cast<std::uint32_t>(entry.data.size());
+        const auto name_len = static_cast<std::uint16_t>(entry.name.size());
+
+        append_le32(file, 0x04034B50U);
+        append_le16(file, 20);
+        append_le16(file, 0);
+        append_le16(file, 0);
+        append_le16(file, 0);
+        append_le16(file, 0);
+        append_le32(file, crc);
+        append_le32(file, size);
+        append_le32(file, size);
+        append_le16(file, name_len);
+        append_le16(file, 0);
+        file.append(entry.name);
+        file.append(entry.data);
+
+        append_le32(central, 0x02014B50U);
+        append_le16(central, 20);
+        append_le16(central, 20);
+        append_le16(central, 0);
+        append_le16(central, 0);
+        append_le16(central, 0);
+        append_le16(central, 0);
+        append_le32(central, crc);
+        append_le32(central, size);
+        append_le32(central, size);
+        append_le16(central, name_len);
+        append_le16(central, 0);
+        append_le16(central, 0);
+        append_le16(central, 0);
+        append_le16(central, 0);
+        append_le32(central, 0);
+        append_le32(central, offset);
+        central.append(entry.name);
+    }
+    const auto cd_offset = static_cast<std::uint32_t>(file.size());
+    const auto cd_size = static_cast<std::uint32_t>(central.size());
+    const auto count = static_cast<std::uint16_t>(entries.size());
+    file.append(central);
+    append_le32(file, 0x06054B50U);
+    append_le16(file, 0);
+    append_le16(file, 0);
+    append_le16(file, count);
+    append_le16(file, count);
+    append_le32(file, cd_size);
+    append_le32(file, cd_offset);
+    append_le16(file, 0);
+
+    fs::create_directories(path.parent_path());
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    REQUIRE(out.good());
+    out.write(file.data(), static_cast<std::streamsize>(file.size()));
+    REQUIRE(out.good());
+}
+
+struct TarEntrySpec {
+    std::string name;
+    char type = '0';
+    std::string linkname;
+    std::string data;
+    std::uint32_t mode = 0644;
+};
+
+void write_octal(std::array<char, 512>& header, std::size_t offset, std::size_t width,
+                 std::uint64_t value) {
+    for (std::size_t i = 0; i < width; ++i) {
+        header[offset + i] = '0';
+    }
+    header[offset + width - 1] = '\0';
+    std::size_t pos = width - 1;
+    while (pos > 0) {
+        --pos;
+        header[offset + pos] = static_cast<char>('0' + (value & 7U));
+        value >>= 3U;
+    }
+}
+
+void write_field(std::array<char, 512>& header, std::size_t offset, std::size_t width,
+                 std::string_view text) {
+    const std::size_t count = std::min(width, text.size());
+    for (std::size_t i = 0; i < count; ++i) {
+        header[offset + i] = text[i];
+    }
+}
+
+void write_minimal_tar(const fs::path& path, const std::vector<TarEntrySpec>& entries) {
+    std::string file;
+    for (const TarEntrySpec& entry : entries) {
+        std::array<char, 512> header{};
+        REQUIRE(entry.name.size() <= 100);
+        REQUIRE(entry.linkname.size() <= 100);
+        write_field(header, 0, 100, entry.name);
+        write_octal(header, 100, 8, entry.mode);
+        write_octal(header, 108, 8, 0);
+        write_octal(header, 116, 8, 0);
+        write_octal(header, 124, 12, entry.type == '0' ? entry.data.size() : 0);
+        write_octal(header, 136, 12, 0);
+        for (std::size_t i = 148; i < 156; ++i) {
+            header[i] = ' ';
+        }
+        header[156] = entry.type;
+        write_field(header, 157, 100, entry.linkname);
+        write_field(header, 257, 6, "ustar");
+        write_field(header, 263, 2, "00");
+        std::uint32_t sum = 0;
+        for (const char ch : header) {
+            sum += static_cast<std::uint8_t>(ch);
+        }
+        write_octal(header, 148, 7, sum);
+        header[155] = ' ';
+        file.append(header.data(), header.size());
+        if (entry.type == '0' && !entry.data.empty()) {
+            file.append(entry.data);
+            const std::size_t rem = entry.data.size() % 512;
+            if (rem != 0) {
+                file.append(512 - rem, '\0');
+            }
+        }
+    }
+    file.append(1024, '\0');
+
+    fs::create_directories(path.parent_path());
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    REQUIRE(out.good());
+    out.write(file.data(), static_cast<std::streamsize>(file.size()));
+    REQUIRE(out.good());
+}
+
+}
+
+TEST_CASE("archive entry validation rejects traversal, absolute, drive, and control paths") {
+    const std::vector<std::string> rejected = {
+        "",
+        "..",
+        "../evil",
+        "a/../../evil",
+        "a/..",
+        "a/./b/..",
+        R"(sub\..\..\evil)",
+        "/etc/passwd",
+        R"(\windows\win.ini)",
+        R"(\\server\share\file)",
+        R"(C:\evil)",
+        "C:evil",
+        "c:/evil",
+        std::string("a\0b", 3),
+        "a\nb",
+        "\x1b",
+    };
+    for (const std::string& entry : rejected) {
+        const std::vector<std::string> single = {entry};
+        const auto result = exporter::detail::validate_archive_entries(single, "bad.zip");
+        CHECK_MESSAGE(!result.ok(), "should reject entry of length ", entry.size());
+    }
+
+    const std::vector<std::string> accepted = {
+        "./",        "./classes.jar",   "res/values/strings.xml",
+        "META-INF/", "a/b..c/file.txt", "dir/file with spaces.txt",
+        "a/.../b",
+    };
+    CHECK(exporter::detail::validate_archive_entries(accepted, "good.aar").ok());
+    const std::vector<std::string> empty;
+    CHECK(exporter::detail::validate_archive_entries(empty, "empty.zip").ok());
+}
+
+TEST_CASE("safe archive extraction rejects zip-slip archives without creating escaped files") {
+    const fs::path folder = fs::absolute("archive_zip_slip");
+    fs::remove_all(folder);
+    const fs::path archive = folder / "evil.aar";
+    const fs::path dest = folder / "unpacked";
+    write_minimal_zip(archive,
+                      {{"../escaped.txt", "boom"}, {"AndroidManifest.xml", "<manifest/>"}});
+
+    const auto direct = exporter::detail::safe_unpack_archive(archive, dest);
+    REQUIRE_FALSE(direct.ok());
+    CHECK(direct.error().code == slash::ErrorCode::InvalidArgument);
+    CHECK_FALSE(fs::exists(folder / "escaped.txt"));
+    CHECK_FALSE(fs::exists(dest / "AndroidManifest.xml"));
+
+    exporter::AndroidLibrary lib;
+    lib.name = "evil";
+    lib.path = archive;
+    const auto added = exporter::add_android_libraries({lib}, folder / "tree", folder / "work",
+                                                       {"arm64-v8a"}, "com.example.game", 30);
+    REQUIRE_FALSE(added.ok());
+    CHECK(added.error().code == slash::ErrorCode::InvalidArgument);
+    CHECK_FALSE(fs::exists(folder / "escaped.txt"));
+    CHECK_FALSE(fs::exists(folder / "work" / "escaped.txt"));
+    fs::remove_all(folder);
+}
+
+TEST_CASE("safe archive extraction unpacks valid zip and tar archives cleanly") {
+    const fs::path folder = fs::absolute("archive_valid");
+    fs::remove_all(folder);
+
+    const fs::path aar = folder / "valid.aar";
+    write_minimal_zip(
+        aar,
+        {{"./AndroidManifest.xml",
+          R"(<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.lib" />)"},
+         {"META-INF/", ""},
+         {"a/b..c/note.txt", "dots"},
+         {"classes.jar", "jar"}});
+    const fs::path zip_dest = folder / "zip_out";
+    const auto zip_ok = exporter::detail::safe_unpack_archive(aar, zip_dest);
+    REQUIRE_MESSAGE(zip_ok.ok(), (zip_ok.ok() ? std::string() : zip_ok.error().message));
+    CHECK(fs::is_regular_file(zip_dest / "AndroidManifest.xml"));
+    CHECK(fs::is_regular_file(zip_dest / "a" / "b..c" / "note.txt"));
+    CHECK(read(zip_dest / "a" / "b..c" / "note.txt") == "dots");
+
+    const fs::path tar = folder / "valid.tar";
+    write_minimal_tar(tar, {{"dir/", '5', "", "", 0755}, {"dir/hello.txt", '0', "", "world"}});
+    const fs::path tar_dest = folder / "tar_out";
+    const auto tar_ok = exporter::detail::safe_unpack_archive(tar, tar_dest);
+    REQUIRE_MESSAGE(tar_ok.ok(), (tar_ok.ok() ? std::string() : tar_ok.error().message));
+    CHECK(read(tar_dest / "dir" / "hello.txt") == "world");
+
+    const fs::path sys_tar_dest = folder / "sys_tar_out";
+    const auto sys_tar_ok = exporter::detail::safe_unpack_archive(tar, sys_tar_dest, {}, true);
+    REQUIRE_MESSAGE(sys_tar_ok.ok(),
+                    (sys_tar_ok.ok() ? std::string() : sys_tar_ok.error().message));
+    CHECK(read(sys_tar_dest / "dir" / "hello.txt") == "world");
+
+    write(folder / "tree" / "AndroidManifest.xml", kAppManifest);
+    exporter::AndroidLibrary lib;
+    lib.name = "valid";
+    lib.path = aar;
+    const auto added = exporter::add_android_libraries({lib}, folder / "tree", folder / "work",
+                                                       {"arm64-v8a"}, "com.example.game", 30);
+    REQUIRE_MESSAGE(added.ok(), (added.ok() ? std::string() : added.error().message));
+    CHECK(fs::is_regular_file(folder / "tree" / "jars" / "valid.jar"));
+    fs::remove_all(folder);
+}
+
+#ifndef _WIN32
+TEST_CASE("safe archive extraction allows internal symlinks and rejects escaping symlinks") {
+    const fs::path folder = fs::absolute("archive_symlinks");
+    fs::remove_all(folder);
+    const fs::path outside = folder / "outside";
+    fs::create_directories(outside);
+
+    const fs::path internal_tar = folder / "internal.tar";
+    write_minimal_tar(internal_tar, {{"inner/", '5', "", "", 0755},
+                                     {"inner/target.txt", '0', "", "safe"},
+                                     {"bin/", '5', "", "", 0755},
+                                     {"bin/link.txt", '2', "../inner/target.txt", "", 0777}});
+    const fs::path internal_dest = folder / "internal_out";
+    const auto ok = exporter::detail::safe_unpack_archive(internal_tar, internal_dest);
+    REQUIRE_MESSAGE(ok.ok(), (ok.ok() ? std::string() : ok.error().message));
+    CHECK(fs::is_symlink(internal_dest / "bin" / "link.txt"));
+    CHECK(read(internal_dest / "bin" / "link.txt") == "safe");
+
+    const fs::path rel_esc_tar = folder / "rel_escape.tar";
+    write_minimal_tar(rel_esc_tar, {{"sub/", '5', "", "", 0755},
+                                    {"sub/link", '2', "../../outside.txt", "", 0777}});
+    const fs::path rel_dest = folder / "rel_out";
+    const auto rel_res = exporter::detail::safe_unpack_archive(rel_esc_tar, rel_dest);
+    REQUIRE_FALSE(rel_res.ok());
+    CHECK(rel_res.error().code == slash::ErrorCode::InvalidArgument);
+    CHECK_FALSE(fs::exists(rel_dest));
+
+    const fs::path abs_esc_tar = folder / "abs_escape.tar";
+    write_minimal_tar(abs_esc_tar, {{"abs_link", '2', "/etc/passwd", "", 0777}});
+    const fs::path abs_dest = folder / "abs_out";
+    const auto abs_res = exporter::detail::safe_unpack_archive(abs_esc_tar, abs_dest);
+    REQUIRE_FALSE(abs_res.ok());
+    CHECK(abs_res.error().code == slash::ErrorCode::InvalidArgument);
+    CHECK_FALSE(fs::exists(abs_dest));
+
+    const fs::path write_through_tar = folder / "write_through.tar";
+    write_minimal_tar(write_through_tar, {{"esc_dir", '2', "../outside", "", 0777},
+                                          {"esc_dir/pwned.txt", '0', "", "pwned"}});
+    const fs::path wt_dest = folder / "wt_out";
+    const auto wt_res = exporter::detail::safe_unpack_archive(write_through_tar, wt_dest);
+    REQUIRE_FALSE(wt_res.ok());
+    CHECK(wt_res.error().code == slash::ErrorCode::InvalidArgument);
+    CHECK_FALSE(fs::exists(outside / "pwned.txt"));
+    CHECK_FALSE(fs::exists(wt_dest));
+
+    const fs::path hardlink_tar = folder / "hardlink.tar";
+    write_minimal_tar(hardlink_tar, {{"hl", '1', "../../outside.txt", "", 0644}});
+    const fs::path hl_dest = folder / "hl_out";
+    const auto hl_res = exporter::detail::safe_unpack_archive(hardlink_tar, hl_dest);
+    REQUIRE_FALSE(hl_res.ok());
+    CHECK(hl_res.error().code == slash::ErrorCode::InvalidArgument);
+    CHECK_FALSE(fs::exists(hl_dest));
+
     fs::remove_all(folder);
 }
 #endif
