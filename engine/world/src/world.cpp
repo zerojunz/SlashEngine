@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <functional>
+#include <iterator>
 #include <utility>
 
 namespace slash::world {
@@ -24,6 +25,8 @@ struct SystemRun {
 }
 
 namespace {
+
+struct PooledIdle {};
 
 std::size_t set_bytes(const entt::sparse_set& set) {
     return (set.entt::sparse_set::capacity() + set.extent()) * sizeof(entt::entity);
@@ -129,9 +132,147 @@ entt::entity World::create() {
     return create(id).value();
 }
 
+Result<entt::entity> World::acquire_pooled(std::string_view id) {
+    if (!is_valid_id(id)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "invalid entity id \"" + std::string(id) +
+                              "\": use 1 to 64 letters, digits, '_' or '-'");
+    }
+    check_structural();
+    if (by_id_.contains(id)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "entity id \"" + std::string(id) + "\" is already in use");
+    }
+    entt::entity entity = entt::null;
+    while (!pooled_.empty()) {
+        const entt::entity candidate = pooled_.back();
+        pooled_.pop_back();
+        if (registry_.valid(candidate)) {
+            entity = candidate;
+            break;
+        }
+    }
+    if (entity != entt::null) {
+        registry_.remove<PooledIdle>(entity);
+        ++pooled_reused_;
+    } else {
+        entity = registry_.create();
+    }
+    registry_.emplace<EntityId>(entity, std::string(id));
+    by_id_.emplace(std::string(id), entity);
+    notify(std::string(kEntityCreated), id, {});
+    return entity;
+}
+
+Result<entt::entity> World::acquire_pooled_slot(std::string_view base, std::uint32_t max_attempts) {
+    if (!is_valid_id(base)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "invalid entity id \"" + std::string(base) +
+                              "\": use 1 to 64 letters, digits, '_' or '-'");
+    }
+    check_structural();
+    const std::string base_str(base);
+    SlotPool& pool = slot_pools_[base_str];
+    std::vector<std::uint32_t> skipped;
+    const auto restore_skipped = [&] {
+        for (const std::uint32_t slot : skipped) {
+            pool.free_slots.insert(slot);
+        }
+        while (!pool.free_slots.empty() && *pool.free_slots.rbegin() + 1 == pool.next) {
+            pool.free_slots.erase(std::prev(pool.free_slots.end()));
+            --pool.next;
+        }
+        if (pool.next == 1 && pool.free_slots.empty()) {
+            slot_pools_.erase(base_str);
+        }
+    };
+    for (std::uint32_t attempt = 0; attempt < max_attempts; ++attempt) {
+        std::uint32_t slot = 0;
+        if (!pool.free_slots.empty()) {
+            const auto first = pool.free_slots.begin();
+            slot = *first;
+            pool.free_slots.erase(first);
+        } else {
+            slot = pool.next++;
+        }
+        const std::string id = slot == 1 ? base_str : base_str + "_" + std::to_string(slot);
+        if (by_id_.contains(id)) {
+            skipped.push_back(slot);
+            continue;
+        }
+        auto made = acquire_pooled(id);
+        if (!made) {
+            if (slot + 1 == pool.next) {
+                --pool.next;
+            }
+            restore_skipped();
+            return made.error();
+        }
+        active_slots_.emplace(made.value(), SlotRef{.base = base_str, .slot = slot});
+        restore_skipped();
+        return made;
+    }
+    restore_skipped();
+    return make_error(ErrorCode::InvalidArgument, "no free pooled slot for \"" + base_str + "\"");
+}
+
+void World::return_slot(entt::entity entity) {
+    const auto found = active_slots_.find(entity);
+    if (found == active_slots_.end()) {
+        return;
+    }
+    const std::string base = std::move(found->second.base);
+    const std::uint32_t slot = found->second.slot;
+    active_slots_.erase(found);
+    const auto pool_it = slot_pools_.find(base);
+    if (pool_it == slot_pools_.end()) {
+        return;
+    }
+    SlotPool& pool = pool_it->second;
+    pool.free_slots.insert(slot);
+    while (!pool.free_slots.empty() && *pool.free_slots.rbegin() + 1 == pool.next) {
+        pool.free_slots.erase(std::prev(pool.free_slots.end()));
+        --pool.next;
+    }
+    if (pool.next == 1 && pool.free_slots.empty()) {
+        slot_pools_.erase(pool_it);
+    }
+}
+
+void World::release_pooled(entt::entity entity, std::size_t max_idle) {
+    check_structural();
+    if (!valid(entity)) {
+        return;
+    }
+    std::vector<entt::entity> parts;
+    if (const auto* id = registry_.try_get<EntityId>(entity); id != nullptr) {
+        const std::string prefix = id->value + "/";
+        for (auto it = by_id_.lower_bound(prefix);
+             it != by_id_.end() && it->first.starts_with(prefix); ++it) {
+            parts.push_back(it->second);
+        }
+    }
+    const auto slot = entt::to_entity(entity);
+    registry_.destroy(entity);
+    if (pooled_.size() < max_idle) {
+        const entt::entity next_hint =
+            entt::entt_traits<entt::entity>::construct(slot, registry_.current(entity));
+        if (next_hint != entt::null && next_hint != entt::tombstone) {
+            const entt::entity parked = registry_.create(next_hint);
+            registry_.emplace<PooledIdle>(parked);
+            pooled_.push_back(parked);
+        }
+    }
+    for (const entt::entity part : parts) {
+        if (registry_.valid(part)) {
+            registry_.destroy(part);
+        }
+    }
+}
+
 void World::destroy(entt::entity entity) {
     check_structural();
-    if (!registry_.valid(entity)) {
+    if (!valid(entity)) {
         return;
     }
     std::vector<entt::entity> parts;
@@ -153,12 +294,16 @@ void World::destroy(entt::entity entity) {
 void World::clear() {
     check_structural();
     registry_.clear();
+    pooled_.clear();
+    slot_pools_.clear();
+    active_slots_.clear();
+    pooled_reused_ = 0;
     by_id_.clear();
     scene_root_.clear();
 }
 
 bool World::valid(entt::entity entity) const {
-    return registry_.valid(entity);
+    return registry_.valid(entity) && !registry_.all_of<PooledIdle>(entity);
 }
 
 entt::entity World::find(std::string_view id) const {
@@ -167,7 +312,7 @@ entt::entity World::find(std::string_view id) const {
 }
 
 std::string_view World::id_of(entt::entity entity) const {
-    if (!registry_.valid(entity)) {
+    if (!valid(entity)) {
         return {};
     }
     const auto* id = registry_.try_get<EntityId>(entity);
@@ -382,6 +527,15 @@ void World::reset_state() {
     for (const auto& reset : resets_) {
         reset(*this);
     }
+    for (const entt::entity entity : pooled_) {
+        if (registry_.valid(entity)) {
+            registry_.destroy(entity);
+        }
+    }
+    pooled_.clear();
+    slot_pools_.clear();
+    active_slots_.clear();
+    pooled_reused_ = 0;
     events_.clear();
     next_events_.clear();
 }
@@ -483,6 +637,7 @@ bool World::is_valid_part_id(std::string_view id) {
 }
 
 void World::on_id_destroyed(entt::registry& registry, entt::entity entity) {
+    return_slot(entity);
     const std::string& id = registry.get<EntityId>(entity).value;
     const auto it = by_id_.find(id);
     if (it != by_id_.end() && it->second == entity) {

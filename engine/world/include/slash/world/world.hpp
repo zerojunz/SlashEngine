@@ -10,6 +10,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -119,6 +120,17 @@ public:
 
     entt::entity create();
 
+    [[nodiscard]] Result<entt::entity> acquire_pooled(std::string_view id);
+
+    [[nodiscard]] Result<entt::entity> acquire_pooled_slot(std::string_view base,
+                                                           std::uint32_t max_attempts = 10000);
+
+    void release_pooled(entt::entity entity, std::size_t max_idle = 256);
+
+    [[nodiscard]] std::size_t pooled_idle_count() const noexcept { return pooled_.size(); }
+
+    [[nodiscard]] std::size_t pooled_reused_count() const noexcept { return pooled_reused_; }
+
     void destroy(entt::entity entity);
 
     void clear();
@@ -207,8 +219,17 @@ private:
         std::size_t begin = 0;
         std::size_t end = 0;
     };
+    struct SlotPool {
+        std::uint32_t next = 1;
+        std::set<std::uint32_t> free_slots;
+    };
+    struct SlotRef {
+        std::string base;
+        std::uint32_t slot = 0;
+    };
 
     Result<entt::entity> add(std::string_view id);
+    void return_slot(entt::entity entity);
     void on_id_destroyed(entt::registry& registry, entt::entity entity);
     void notify(std::string kind, std::string_view id, json::Value data);
     void deliver(Event event);
@@ -223,6 +244,10 @@ private:
     std::vector<Event> events_;
     std::vector<Event> next_events_;
     entt::registry registry_;
+    std::vector<entt::entity> pooled_;
+    std::map<std::string, SlotPool, std::less<>> slot_pools_;
+    std::map<entt::entity, SlotRef> active_slots_;
+    std::size_t pooled_reused_ = 0;
     std::vector<NamedSystem> systems_;
     std::vector<Stage> stages_;
     Samples tick_samples_;

@@ -6,12 +6,15 @@
 #include "slash/command/command.hpp"
 #include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
+#include "slash/core/log.hpp"
 #include "slash/core/math.hpp"
 #include "slash/physics2d/physics2d.hpp"
 #include "slash/physics3d/physics3d.hpp"
 #include "slash/platform/file.hpp"
 #include "slash/world/component_registry.hpp"
 #include "slash/world/components.hpp"
+#include "slash/world/serialize.hpp"
+#include "slash/world/tree2d.hpp"
 #include "slash/world/tree3d.hpp"
 #include "slash/world/vfx.hpp"
 #include "slash/world/world.hpp"
@@ -21,6 +24,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -785,4 +789,878 @@ TEST_CASE("vfx.preview refuses a capture time past 600 seconds") {
         "vfx.preview", R"({"recipe": "fx/boom.vfx.json", "capture": {"at": 601, "size": [8, 8]}})");
     REQUIRE_FALSE(late.ok);
     CHECK(late.message.find("/capture/at") != std::string::npos);
+}
+
+TEST_CASE("vfx: 100 expression-driven instances evaluate curves with zero per-tick parsing") {
+    constexpr std::string_view kExprFx = R"({"format": 1, "duration": 2.0,
+        "parameters": {"base": 4.0, "color": [1.0, 0.5, 0.25, 1.0]},
+        "layers": [
+            {"name": "flash", "duration": 2.0,
+             "components": {"PointLight3D": {"light_color": "=color", "omni_range": 6}},
+             "curves": {
+                 "PointLight3D/light_energy": [
+                     [0.0, "=base * (1.0 + detail) + t * 2.0"],
+                     [2.0, "=base * life"]]}}]})";
+    Scene scene;
+    scene.files["fx/expr.vfx.json"] = std::string(kExprFx);
+    scene.create("camera", R"({"Transform3D": {"position": [0, 0, 10]},
+                               "Camera3D": {"current": true}})");
+    constexpr int kCount = 100;
+    std::vector<entt::entity> effects;
+    effects.reserve(kCount);
+    for (int i = 0; i < kCount; ++i) {
+        const std::string id = "fx_" + std::to_string(i);
+        const std::string json = R"({"Transform3D": {"position": [)" + std::to_string(i) +
+                                 R"(, 0, 0]},
+                "VisualEffect3D": {"recipe": "fx/expr.vfx.json",
+                                   "parameters": {"base": )" +
+                                 std::to_string(2.0 + static_cast<double>(i % 5)) + R"(}}})";
+        effects.push_back(scene.create(id, json));
+    }
+
+    scene.step(1);
+    const std::uint64_t parses_before = world::detail::vfx_expression_parse_count();
+    scene.step(10);
+    const std::uint64_t parses_after = world::detail::vfx_expression_parse_count();
+    CHECK(parses_after == parses_before);
+
+    const float t = 11.0F / 60.0F;
+    const float life = t / 2.0F;
+    const float w = life;
+    const auto& ecs = scene.world.ecs();
+    for (std::size_t i = 0; i < static_cast<std::size_t>(kCount); ++i) {
+        const entt::entity flash = world::vfx_layer_entity(scene.world, effects[i], "flash");
+        REQUIRE((flash != entt::null));
+        const double base = 2.0 + static_cast<double>(i % 5);
+        const double a = (base * 2.0) + (static_cast<double>(t) * 2.0);
+        const double b = base * static_cast<double>(life);
+        const double expected = a + ((b - a) * static_cast<double>(w));
+        CHECK(ecs.get<const world::PointLight3D>(flash).light_energy ==
+              doctest::Approx(expected).epsilon(0.001));
+    }
+}
+
+TEST_CASE("vfx: recipe lookup deduplicates 100 instances per tick and hot-reloads on edit") {
+    constexpr std::string_view kFirst = R"({"format": 1, "duration": 2.0,
+        "parameters": {"energy": 5.0},
+        "layers": [
+            {"name": "flash", "duration": 2.0,
+             "components": {"PointLight3D": {"light_energy": 5.0}},
+             "curves": {"PointLight3D/light_energy": [[0.0, "=energy"], [2.0, "=energy"]]}}]})";
+    constexpr std::string_view kSecond = R"({"format": 1, "duration": 2.0,
+        "parameters": {"energy": 12.0},
+        "layers": [
+            {"name": "flash", "duration": 2.0,
+             "components": {"PointLight3D": {"light_energy": 12.0}},
+             "curves": {"PointLight3D/light_energy": [[0.0, "=energy"], [2.0, "=energy"]]}}]})";
+
+    struct CountingScene {
+        std::map<std::string, std::string, std::less<>> files;
+        std::map<std::string, std::int64_t, std::less<>> modified;
+        int reads = 0;
+        asset::Assets assets{asset::FileSource{
+            .read = [this](std::string_view path) -> slash::Result<std::string> {
+                ++reads;
+                const auto it = files.find(path);
+                if (it == files.end()) {
+                    return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+                }
+                return it->second;
+            },
+            .stamp = [this](std::string_view path) -> std::optional<asset::FileStamp> {
+                const auto it = files.find(path);
+                if (it == files.end()) {
+                    return std::nullopt;
+                }
+                const auto mod = modified.find(path);
+                return asset::FileStamp{
+                    .modified = mod != modified.end() ? mod->second : 1,
+                    .size = it->second.size(),
+                };
+            }}};
+        world::ComponentRegistry components;
+        world::World world{components};
+
+        CountingScene() {
+            world::register_builtin_components(components);
+            canvas::install(world, assets);
+        }
+
+        entt::entity create(std::string_view id, std::string_view components_json) {
+            const entt::entity entity = world.create(id).value();
+            const json::Value values = parse(components_json);
+            for (const auto& [name, fields] : values.as_object()) {
+                std::string path;
+                const auto assigned = components.find(name)->assign(world, entity, fields, path);
+                REQUIRE_MESSAGE(assigned.ok(), (assigned.ok() ? "" : assigned.error().message));
+            }
+            return entity;
+        }
+    };
+
+    CountingScene scene;
+    scene.files["fx/shared.vfx.json"] = std::string(kFirst);
+    scene.modified["fx/shared.vfx.json"] = 1;
+    constexpr int kCount = 100;
+    std::vector<entt::entity> effects;
+    effects.reserve(kCount);
+    for (int i = 0; i < kCount; ++i) {
+        effects.push_back(scene.create(
+            "shared_" + std::to_string(i),
+            R"({"Transform3D": {}, "VisualEffect3D": {"recipe": "fx/shared.vfx.json"}})"));
+    }
+
+    scene.world.step(1.0 / 60.0);
+    CHECK(scene.reads == 1);
+    const auto& ecs = scene.world.ecs();
+    for (std::size_t i = 0; i < static_cast<std::size_t>(kCount); ++i) {
+        const entt::entity flash = world::vfx_layer_entity(scene.world, effects[i], "flash");
+        REQUIRE((flash != entt::null));
+        CHECK(ecs.get<const world::PointLight3D>(flash).light_energy == doctest::Approx(5.0));
+    }
+
+    scene.reads = 0;
+    scene.world.step(1.0 / 60.0);
+    CHECK(scene.reads == 0);
+
+    scene.files["fx/shared.vfx.json"] = std::string(kSecond);
+    scene.modified["fx/shared.vfx.json"] = 2;
+    scene.reads = 0;
+    scene.world.step(1.0 / 60.0);
+    CHECK(scene.reads == 1);
+    for (std::size_t i = 0; i < static_cast<std::size_t>(kCount); ++i) {
+        const entt::entity flash = world::vfx_layer_entity(scene.world, effects[i], "flash");
+        REQUIRE((flash != entt::null));
+        CHECK(ecs.get<const world::PointLight3D>(flash).light_energy == doctest::Approx(12.0));
+    }
+}
+
+TEST_CASE("vfx: directly constructed VfxKey, VfxCurve and VfxLayer still evaluate") {
+    world::VfxKey key;
+    key.time = 0.0F;
+    key.value = json::Value("=2 * intensity");
+    world::VfxKey end;
+    end.time = 1.0F;
+    end.value = json::Value(0.0);
+    world::VfxCurve curve;
+    curve.path = "PointLight3D/light_energy";
+    curve.keys = {key, end};
+    const json::Value params = parse(R"({"intensity": 5})");
+    auto mid = world::vfx_curve_value(curve, 0.5F, 1.0F, params, 1.0F);
+    REQUIRE(mid.ok());
+    CHECK(mid.value().as_double() == doctest::Approx(5.0));
+
+    world::VfxLayer layer;
+    layer.name = "direct";
+    layer.components = parse(R"({"Emitter3D": {"amount": "=10 * intensity"}})");
+    auto comps = world::vfx_components(layer, params, 0.5F);
+    REQUIRE(comps.ok());
+    CHECK(comps.value().find("Emitter3D")->find("amount")->as_int() == 25);
+}
+
+namespace vfx_test {
+
+struct CustomTarget {
+    float intensity = 0.0F;
+    slash::Vec4 tint{0.0F, 0.0F, 0.0F, 1.0F};
+};
+SLASH_COMPONENT(CustomTarget, intensity, tint)
+
+}
+
+TEST_CASE("vfx: in-memory recipe with modified == 0 hot-reloads on same-size edit") {
+    constexpr std::string_view kFirst = R"({"format": 1, "duration": 2.0,
+        "layers": [{"name": "flash", "duration": 2.0,
+                    "components": {"PointLight3D": {"light_energy": 1.0}},
+                    "curves": {"PointLight3D/light_energy": [[0.0, 2.0], [2.0, 2.0]]}}]})";
+    constexpr std::string_view kSecond = R"({"format": 1, "duration": 2.0,
+        "layers": [{"name": "flash", "duration": 2.0,
+                    "components": {"PointLight3D": {"light_energy": 1.0}},
+                    "curves": {"PointLight3D/light_energy": [[0.0, 9.0], [2.0, 9.0]]}}]})";
+    REQUIRE(kFirst.size() == kSecond.size());
+
+    struct MemoryScene {
+        std::string text;
+        int reads = 0;
+        asset::Assets assets{
+            asset::FileSource{.read = [this](std::string_view) -> slash::Result<std::string> {
+                                  ++reads;
+                                  return text;
+                              },
+                              .stamp = [this](std::string_view) -> std::optional<asset::FileStamp> {
+                                  return asset::FileStamp{.modified = 0, .size = text.size()};
+                              }}};
+        world::ComponentRegistry components;
+        world::World world{components};
+
+        MemoryScene() {
+            world::register_builtin_components(components);
+            canvas::install(world, assets);
+        }
+    };
+
+    MemoryScene scene;
+    scene.text = std::string(kFirst);
+    const entt::entity fx = scene.world.create("mem_fx").value();
+    scene.world.ecs().emplace<world::Transform3D>(fx);
+    world::VisualEffect3D comp;
+    comp.recipe = "fx/mem.vfx.json";
+    scene.world.ecs().emplace<world::VisualEffect3D>(fx, comp);
+
+    scene.world.step(1.0 / 60.0);
+    const entt::entity flash = world::vfx_layer_entity(scene.world, fx, "flash");
+    REQUIRE((flash != entt::null));
+    CHECK(scene.world.ecs().get<const world::PointLight3D>(flash).light_energy ==
+          doctest::Approx(2.0));
+
+    scene.text = std::string(kSecond);
+    scene.reads = 0;
+    scene.world.step(1.0 / 60.0);
+    CHECK(scene.reads == 1);
+    CHECK(scene.world.ecs().get<const world::PointLight3D>(flash).light_energy ==
+          doctest::Approx(9.0));
+}
+
+TEST_CASE("vfx: built-in hot curve targets and vector channels update with zero reflection") {
+    Scene scene;
+    scene.files["fx/targets3d.vfx.json"] = R"({"format": 1, "duration": 1.0,
+        "layers": [{
+            "name": "all",
+            "components": {
+                "PointLight3D": {"light_energy": 0},
+                "SpotLight3D": {"light_energy": 0},
+                "SunLight3D": {"light_energy": 0},
+                "ColorFill": {"color": [0, 0, 0, 0]},
+                "CameraShake": {"strength": 0},
+                "ScreenDistortion3D": {"strength": 0},
+                "Transform3D": {"position": [0, 0, 0], "scale": [1, 1, 1], "rotation": [0, 0, 0]},
+                "Decal": {"albedo_mix": 0},
+                "Emitter3D": {"emitting": true},
+                "GpuEmitter3D": {"amount_ratio": 1, "emitting": true},
+                "SoundPlayer": {"volume_db": 0},
+                "SoundPlayer3D": {"volume_db": 0}
+            },
+            "curves": {
+                "PointLight3D/light_energy": [[0, 4.0], [1, 4.0]],
+                "SpotLight3D/light_energy": [[0, 5.0], [1, 5.0]],
+                "SunLight3D/light_energy": [[0, 6.0], [1, 6.0]],
+                "ColorFill/color/r": [[0, 0.25], [1, 0.25]],
+                "ColorFill/color/g": [[0, 0.5], [1, 0.5]],
+                "ColorFill/color/b": [[0, 0.75], [1, 0.75]],
+                "ColorFill/color/a": [[0, 0.8], [1, 0.8]],
+                "CameraShake/strength": [[0, 0.3], [1, 0.3]],
+                "ScreenDistortion3D/strength": [[0, 0.4], [1, 0.4]],
+                "Transform3D/position/x": [[0, 3.0], [1, 3.0]],
+                "Transform3D/scale": [[0, [2.0, 3.0, 4.0]], [1, [2.0, 3.0, 4.0]]],
+                "Transform3D/rotation": [[0, [0.1, 0.2, 0.3]], [1, [0.1, 0.2, 0.3]]],
+                "Decal/albedo_mix": [[0, 0.6], [1, 0.6]],
+                "Emitter3D/emitting": [[0, false], [1, false]],
+                "GpuEmitter3D/amount_ratio": [[0, 0.35], [1, 0.35]],
+                "GpuEmitter3D/emitting": [[0, false], [1, false]],
+                "SoundPlayer/volume_db": [[0, -6.0], [1, -6.0]],
+                "SoundPlayer3D/volume_db": [[0, -9.0], [1, -9.0]]
+            }
+        }]})";
+    scene.files["fx/targets2d.vfx.json"] = R"({"format": 1, "dimension": "2d", "duration": 1.0,
+        "layers": [{
+            "name": "all",
+            "components": {
+                "PointLight2D": {"energy": 0},
+                "SunLight2D": {"energy": 0},
+                "ColorFill": {"color": [0, 0, 0, 0]},
+                "ScreenDistortion2D": {"progress": 0, "strength": 0},
+                "Transform2D": {"position": [0, 0], "scale": [1, 1], "rotation": 0},
+                "Emitter2D": {"emitting": true},
+                "GpuEmitter2D": {"amount_ratio": 1, "emitting": true},
+                "SoundPlayer2D": {"volume_db": 0}
+            },
+            "curves": {
+                "PointLight2D/energy": [[0, 2.5], [1, 2.5]],
+                "SunLight2D/energy": [[0, 3.5], [1, 3.5]],
+                "ColorFill/color/0": [[0, 0.1], [1, 0.1]],
+                "ColorFill/color/1": [[0, 0.2], [1, 0.2]],
+                "ColorFill/color/2": [[0, 0.3], [1, 0.3]],
+                "ColorFill/color/3": [[0, 0.4], [1, 0.4]],
+                "ScreenDistortion2D/progress": [[0, 0.55], [1, 0.55]],
+                "ScreenDistortion2D/strength": [[0, 12.0], [1, 12.0]],
+                "Transform2D/position/x": [[0, 42.0], [1, 42.0]],
+                "Transform2D/scale": [[0, [2.0, 5.0]], [1, [2.0, 5.0]]],
+                "Transform2D/rotation": [[0, 0.75], [1, 0.75]],
+                "Emitter2D/emitting": [[0, false], [1, false]],
+                "GpuEmitter2D/amount_ratio": [[0, 0.65], [1, 0.65]],
+                "GpuEmitter2D/emitting": [[0, false], [1, false]],
+                "SoundPlayer2D/volume_db": [[0, -12.0], [1, -12.0]]
+            }
+        }]})";
+    scene.files["fx/fullvec.vfx.json"] = R"({"format": 1, "duration": 1.0,
+        "layers": [{
+            "name": "vec",
+            "components": {"ColorFill": {"color": [0, 0, 0, 0]}},
+            "curves": {"ColorFill/color": [[0, [0.2, 0.4, 0.6, 0.8]], [1, [1.0, 0.8, 0.6, 0.4]]]}
+        }]})";
+
+    const entt::entity fx3 = scene.create(
+        "fx3", R"({"Transform3D": {}, "VisualEffect3D": {"recipe": "fx/targets3d.vfx.json"}})");
+    const entt::entity fx2 = scene.create(
+        "fx2", R"({"Transform2D": {}, "VisualEffect2D": {"recipe": "fx/targets2d.vfx.json"}})");
+    const entt::entity fv = scene.create(
+        "fv", R"({"Transform3D": {}, "VisualEffect3D": {"recipe": "fx/fullvec.vfx.json"}})");
+
+    scene.step(1);
+    const std::uint64_t refl_before = world::detail::vfx_json_reflection_count();
+    scene.step(5);
+    const std::uint64_t refl_after = world::detail::vfx_json_reflection_count();
+    CHECK(refl_after == refl_before);
+
+    const auto& ecs = scene.world.ecs();
+    const entt::entity p3 = world::vfx_layer_entity(scene.world, fx3, "all");
+    REQUIRE((p3 != entt::null));
+    CHECK(ecs.get<const world::PointLight3D>(p3).light_energy == doctest::Approx(4.0));
+    CHECK(ecs.get<const world::SpotLight3D>(p3).light_energy == doctest::Approx(5.0));
+    CHECK(ecs.get<const world::SunLight3D>(p3).light_energy == doctest::Approx(6.0));
+    CHECK(ecs.get<const world::ColorFill>(p3).color.x == doctest::Approx(0.25));
+    CHECK(ecs.get<const world::ColorFill>(p3).color.y == doctest::Approx(0.5));
+    CHECK(ecs.get<const world::ColorFill>(p3).color.z == doctest::Approx(0.75));
+    CHECK(ecs.get<const world::ColorFill>(p3).color.w == doctest::Approx(0.8));
+    CHECK(ecs.get<const world::CameraShake>(p3).strength == doctest::Approx(0.3));
+    CHECK(ecs.get<const world::ScreenDistortion3D>(p3).strength == doctest::Approx(0.4));
+    CHECK(ecs.get<const world::Transform3D>(p3).position.x == doctest::Approx(3.0));
+    CHECK(ecs.get<const world::Transform3D>(p3).scale.y == doctest::Approx(3.0));
+    CHECK(ecs.get<const world::Transform3D>(p3).rotation.z == doctest::Approx(0.3));
+    CHECK(ecs.get<const world::Decal>(p3).albedo_mix == doctest::Approx(0.6));
+    CHECK_FALSE(ecs.get<const world::Emitter3D>(p3).emitting);
+    CHECK(ecs.get<const world::GpuEmitter3D>(p3).amount_ratio == doctest::Approx(0.35));
+    CHECK_FALSE(ecs.get<const world::GpuEmitter3D>(p3).emitting);
+    CHECK(ecs.get<const world::SoundPlayer>(p3).volume_db == doctest::Approx(-6.0));
+    CHECK(ecs.get<const world::SoundPlayer3D>(p3).volume_db == doctest::Approx(-9.0));
+
+    const entt::entity p2 = world::vfx_layer_entity(scene.world, fx2, "all");
+    REQUIRE((p2 != entt::null));
+    CHECK(ecs.get<const world::PointLight2D>(p2).energy == doctest::Approx(2.5));
+    CHECK(ecs.get<const world::SunLight2D>(p2).energy == doctest::Approx(3.5));
+    CHECK(ecs.get<const world::ColorFill>(p2).color.x == doctest::Approx(0.1));
+    CHECK(ecs.get<const world::ColorFill>(p2).color.y == doctest::Approx(0.2));
+    CHECK(ecs.get<const world::ColorFill>(p2).color.z == doctest::Approx(0.3));
+    CHECK(ecs.get<const world::ColorFill>(p2).color.w == doctest::Approx(0.4));
+    CHECK(ecs.get<const world::ScreenDistortion2D>(p2).progress == doctest::Approx(0.55));
+    CHECK(ecs.get<const world::ScreenDistortion2D>(p2).strength == doctest::Approx(12.0));
+    CHECK(ecs.get<const world::Transform2D>(p2).position.x == doctest::Approx(42.0));
+    CHECK(ecs.get<const world::Transform2D>(p2).scale.y == doctest::Approx(5.0));
+    CHECK(ecs.get<const world::Transform2D>(p2).rotation == doctest::Approx(0.75));
+    CHECK_FALSE(ecs.get<const world::Emitter2D>(p2).emitting);
+    CHECK(ecs.get<const world::GpuEmitter2D>(p2).amount_ratio == doctest::Approx(0.65));
+    CHECK_FALSE(ecs.get<const world::GpuEmitter2D>(p2).emitting);
+    CHECK(ecs.get<const world::SoundPlayer2D>(p2).volume_db == doctest::Approx(-12.0));
+
+    const entt::entity pv = world::vfx_layer_entity(scene.world, fv, "vec");
+    REQUIRE((pv != entt::null));
+    const float w = 6.0F / 60.0F;
+    CHECK(ecs.get<const world::ColorFill>(pv).color.x == doctest::Approx(0.2 + (0.8 * w)));
+    CHECK(ecs.get<const world::ColorFill>(pv).color.w == doctest::Approx(0.8 - (0.4 * w)));
+}
+
+TEST_CASE("vfx: 100 concurrent instances step built-in curves with zero JSON reflection") {
+    Scene scene;
+    scene.files["fx/hot100.vfx.json"] = R"({"format": 1, "duration": 2.0,
+        "parameters": {"peak": 10.0},
+        "layers": [{
+            "name": "flash", "duration": 2.0,
+            "components": {
+                "PointLight3D": {"light_energy": 0},
+                "ColorFill": {"color": [1, 1, 1, 1]},
+                "CameraShake": {"strength": 0}
+            },
+            "curves": {
+                "PointLight3D/light_energy": [[0, "=peak"], [2, 0]],
+                "ColorFill/color/a": [[0, 1.0], [2, 0.0]],
+                "CameraShake/strength": [[0, 0.5], [2, 0.0]]
+            }
+        }]})";
+    constexpr int kCount = 100;
+    std::vector<entt::entity> effects;
+    effects.reserve(kCount);
+    for (int i = 0; i < kCount; ++i) {
+        effects.push_back(
+            scene.create("hot_" + std::to_string(i),
+                         R"({"Transform3D": {}, "VisualEffect3D": {"recipe": "fx/hot100.vfx.json",
+                "parameters": {"peak": )" +
+                             std::to_string(4.0 + static_cast<double>(i % 5)) + R"(}}})"));
+    }
+
+    scene.step(1);
+    const std::uint64_t refl_before = world::detail::vfx_json_reflection_count();
+    scene.step(10);
+    const std::uint64_t refl_after = world::detail::vfx_json_reflection_count();
+    CHECK(refl_after == refl_before);
+
+    const float frac = (11.0F / 60.0F) / 2.0F;
+    const auto& ecs = scene.world.ecs();
+    for (std::size_t i = 0; i < static_cast<std::size_t>(kCount); ++i) {
+        const entt::entity flash = world::vfx_layer_entity(scene.world, effects[i], "flash");
+        REQUIRE((flash != entt::null));
+        const double peak = 4.0 + static_cast<double>(i % 5);
+        CHECK(ecs.get<const world::PointLight3D>(flash).light_energy ==
+              doctest::Approx(peak * (1.0 - static_cast<double>(frac))).epsilon(0.001));
+        CHECK(ecs.get<const world::ColorFill>(flash).color.w ==
+              doctest::Approx(1.0 - static_cast<double>(frac)).epsilon(0.001));
+        CHECK(ecs.get<const world::CameraShake>(flash).strength ==
+              doctest::Approx(0.5 * (1.0 - static_cast<double>(frac))).epsilon(0.001));
+    }
+}
+
+TEST_CASE("vfx: custom component and uncommon field fall back with error parity") {
+    Scene scene;
+    scene.components.add<vfx_test::CustomTarget>();
+    scene.files["fx/custom.vfx.json"] = R"({"format": 1, "duration": 1.0,
+        "layers": [{
+            "name": "custom",
+            "components": {
+                "CustomTarget": {"intensity": 0, "tint": [0, 0, 0, 1]},
+                "PointLight3D": {"shadow_bias": 0.1}
+            },
+            "curves": {
+                "CustomTarget/intensity": [[0, 7.0], [1, 7.0]],
+                "CustomTarget/tint/g": [[0, 0.75], [1, 0.75]],
+                "PointLight3D/shadow_bias": [[0, 0.25], [1, 0.25]]
+            }
+        }]})";
+    scene.files["fx/errors.vfx.json"] = R"({"format": 1, "duration": 1.0,
+        "layers": [{
+            "name": "bad",
+            "components": {
+                "PointLight3D": {"light_energy": 1.0},
+                "ColorFill": {"color": [1, 1, 1, 1]}
+            },
+            "curves": {
+                "NoSuchComponent/value": [[0, 1.0]],
+                "PointLight3D/no_such_field": [[0, 1.0]],
+                "ColorFill/color/q": [[0, 1.0]],
+                "PointLight3D/light_energy": [[0, "not_a_number"]]
+            }
+        }]})";
+
+    const entt::entity ok_fx = scene.create(
+        "ok_fx", R"({"Transform3D": {}, "VisualEffect3D": {"recipe": "fx/custom.vfx.json"}})");
+    const std::uint64_t refl_before = world::detail::vfx_json_reflection_count();
+    scene.step(1);
+    const std::uint64_t refl_after = world::detail::vfx_json_reflection_count();
+    CHECK(refl_after > refl_before);
+
+    const entt::entity part = world::vfx_layer_entity(scene.world, ok_fx, "custom");
+    REQUIRE((part != entt::null));
+    const auto& ecs = scene.world.ecs();
+    CHECK(ecs.get<const vfx_test::CustomTarget>(part).intensity == doctest::Approx(7.0));
+    CHECK(ecs.get<const vfx_test::CustomTarget>(part).tint.y == doctest::Approx(0.75));
+    CHECK(ecs.get<const world::PointLight3D>(part).shadow_bias == doctest::Approx(0.25));
+
+    scene.create("bad_fx",
+                 R"({"Transform3D": {}, "VisualEffect3D": {"recipe": "fx/errors.vfx.json"}})");
+    std::vector<std::string> warnings;
+    const slash::log::Sink prev_sink = slash::log::sink();
+    slash::log::set_sink([&](slash::log::Level level, std::string_view line) {
+        if (level == slash::log::Level::Warn) {
+            warnings.emplace_back(line);
+        }
+    });
+    scene.step(1);
+    slash::log::set_sink(prev_sink);
+
+    const entt::entity bad_part =
+        world::vfx_layer_entity(scene.world, scene.world.find("bad_fx"), "bad");
+    REQUIRE((bad_part != entt::null));
+    CHECK(ecs.get<const world::PointLight3D>(bad_part).light_energy == doctest::Approx(1.0));
+
+    const auto find_warning = [&](std::string_view path) -> std::string {
+        const std::string needle = R"("path":")" + std::string(path) + '"';
+        for (const std::string& line : warnings) {
+            if (line.find(needle) != std::string::npos) {
+                return line;
+            }
+        }
+        return {};
+    };
+    CHECK(find_warning("NoSuchComponent/value").find(R"(no component named \"NoSuchComponent\")") !=
+          std::string::npos);
+    CHECK(find_warning("ColorFill/color/q")
+              .find(R"(\"ColorFill/color/q\" names no part of the field)") != std::string::npos);
+    CHECK(find_warning("PointLight3D/light_energy")
+              .find("/light_energy: expected number, got string") != std::string::npos);
+    CHECK(find_warning("PointLight3D/no_such_field").find("no_such_field") != std::string::npos);
+    CHECK_FALSE(world::parse_vfx(parse(R"({"format": 1, "duration": 1.0,
+        "layers": [{"name": "badpath", "components": {"PointLight3D": {}},
+                    "curves": {"OnlyComponent": [[0, 1.0]]}}]})"))
+                    .ok());
+}
+
+TEST_CASE("vfx: eval_curve_fast matches vfx_curve_value across eases and shapes") {
+    constexpr std::string_view kDoc = R"({"format": 1, "duration": 1.0,
+        "parameters": {"scale": 2.0, "label": "hi"},
+        "layers": [{
+            "name": "all",
+            "components": {"PointLight3D": {}},
+            "curves": {
+                "PointLight3D/light_energy": {"ease": "step", "keys": [[0.0, 1.0], [1.0, 9.0]]},
+                "SpotLight3D/light_energy": {"ease": "smooth", "keys": [[0.0, 0.0], [1.0, 10.0]]},
+                "SunLight3D/light_energy": {"ease": "linear", "keys": [[0.0, 2], [1.0, 6.0]]},
+                "ColorFill/color": {"ease": "linear",
+                    "keys": [[0.0, ["=t", "=life * scale", 0.25, 1.0]], [1.0, [2.0, 4.0, 0.75, 0.0]]]},
+                "Transform3D/position": {"ease": "linear",
+                    "keys": [[0.0, [1.0, 2.0, 3.0]], [1.0, [1.0, 2.0]]]},
+                "Decal/tint": {"ease": "linear",
+                    "keys": [[0.0, [1.0, "x", 3.0, 4.0]], [1.0, [2.0, 3.0, 4.0, 5.0]]]},
+                "Custom/five": {"ease": "smooth",
+                    "keys": [[0.0, [1, 2, 3, 4, 5]], [1.0, [2, 4, 6, 8, 10]]]},
+                "Custom/expr_nonnum": {"ease": "linear",
+                    "keys": [[0.0, ["=t", "=label", 3.0]], [1.0, [1.0, "bye", 5.0]]]},
+                "Custom/mixed_types": {"ease": "linear",
+                    "keys": [[0.0, 4.0], [1.0, [1.0, 2.0]]]},
+                "Emitter3D/amount": {"ease": "linear",
+                    "keys": [[0.0, "=4 * scale"], [1.0, "=8 * scale"]]}
+            }
+        }]})";
+    auto parsed = world::parse_vfx(parse(kDoc));
+    REQUIRE(parsed.ok());
+    const json::Value params = parsed.value().parameters;
+    for (const world::VfxCurve& curve : parsed.value().layers[0].curves) {
+        for (const float t : {0.0F, 0.25F, 0.5F, 0.75F, 1.0F}) {
+            auto fast = world::detail::vfx_eval_curve_fast_json(curve, t, 1.0F, params, 1.0F);
+            auto ref = world::vfx_curve_value(curve, t, 1.0F, params, 1.0F);
+            CAPTURE(curve.path);
+            CAPTURE(t);
+            REQUIRE(fast.ok() == ref.ok());
+            if (fast.ok()) {
+                CHECK(json::write(fast.value()) == json::write(ref.value()));
+            }
+        }
+    }
+}
+
+TEST_CASE("vfx: int curve targets accept integral doubles and interpolated integral frames") {
+    Scene scene;
+    scene.files["fx/amount_double.vfx.json"] = R"({"format": 1, "duration": 1.0,
+        "layers": [{
+            "name": "emit",
+            "components": {"Emitter3D": {"amount": 1}},
+            "curves": {"Emitter3D/amount": [[0.0, 10.0], [1.0, 30.0]]}
+        }]})";
+    scene.files["fx/amount_int.vfx.json"] = R"({"format": 1, "duration": 1.0,
+        "layers": [{
+            "name": "emit",
+            "components": {"Emitter3D": {"amount": 1}},
+            "curves": {"Emitter3D/amount": [[0.0, 8], [1.0, 16]]}
+        }]})";
+
+    const entt::entity d_fx = scene.create(
+        "d_fx",
+        R"({"Transform3D": {}, "VisualEffect3D": {"recipe": "fx/amount_double.vfx.json"}})");
+    const entt::entity i_fx = scene.create(
+        "i_fx", R"({"Transform3D": {}, "VisualEffect3D": {"recipe": "fx/amount_int.vfx.json"}})");
+
+    scene.world.step(0.5);
+    const entt::entity d_part = world::vfx_layer_entity(scene.world, d_fx, "emit");
+    const entt::entity i_part = world::vfx_layer_entity(scene.world, i_fx, "emit");
+    REQUIRE((d_part != entt::null));
+    REQUIRE((i_part != entt::null));
+    CHECK(scene.world.ecs().get<const world::Emitter3D>(d_part).amount == 20);
+    CHECK(scene.world.ecs().get<const world::Emitter3D>(i_part).amount == 12);
+
+    scene.world.step(0.25);
+    CHECK(scene.world.ecs().get<const world::Emitter3D>(d_part).amount == 25);
+    CHECK(scene.world.ecs().get<const world::Emitter3D>(i_part).amount == 14);
+}
+
+TEST_CASE("vfx: missing component default creation, out-of-range channels, revision invalidation, "
+          "and TickTrees dirty marking") {
+    Scene scene;
+    scene.files["fx/missing_and_oob.vfx.json"] =
+        R"({"format": 1, "dimension": "2d", "duration": 1.0,
+        "layers": [{
+            "name": "layer",
+            "components": {
+                "Transform2D": {"position": [0, 0]},
+                "ColorFill": {"color": [1, 1, 1, 1]}
+            },
+            "curves": {
+                "CameraShake/strength": [[0.0, 0.75], [1.0, 0.75]],
+                "Transform2D/position/z": [[0.0, 5.0]],
+                "ColorFill/color/4": [[0.0, 0.5]]
+            }
+        }]})";
+    scene.files["fx/late_comp.vfx.json"] = R"({"format": 1, "duration": 1.0,
+        "layers": [{
+            "name": "late",
+            "components": {"PointLight3D": {"light_energy": 1.0}},
+            "curves": {"CustomTarget/intensity": [[0.0, 11.0], [1.0, 11.0]]}
+        }]})";
+    scene.files["fx/cam_move3.vfx.json"] = R"({"format": 1, "duration": 2.0,
+        "lod": [{"distance": 0, "detail": 1.0}],
+        "layers": [{
+            "name": "cam",
+            "components": {"Camera3D": {"current": true}},
+            "curves": {"Transform3D/position/x": [[0.0, 0.0], [0.5, 50.0], [2.0, 50.0]]}
+        }]})";
+    scene.files["fx/lod_probe3.vfx.json"] = R"({"format": 1, "duration": 2.0,
+        "lod": [{"distance": 0, "detail": 1.0}, {"distance": 20, "detail": 0.25}],
+        "layers": [{
+            "name": "detail_only",
+            "start": 0.5,
+            "detail": 0.5,
+            "components": {"PointLight3D": {"light_energy": 3.0}}
+        }]})";
+    scene.files["fx/cam_move2.vfx.json"] = R"({"format": 1, "dimension": "2d", "duration": 2.0,
+        "lod": [{"distance": 0, "detail": 1.0}],
+        "layers": [{
+            "name": "cam",
+            "components": {"Camera2D": {"enabled": true}},
+            "curves": {"Transform2D/position/x": [[0.0, 0.0], [0.5, 100.0], [2.0, 100.0]]}
+        }]})";
+    scene.files["fx/lod_probe2.vfx.json"] = R"({"format": 1, "dimension": "2d", "duration": 2.0,
+        "lod": [{"distance": 0, "detail": 1.0}, {"distance": 50, "detail": 0.25}],
+        "layers": [{
+            "name": "detail_only",
+            "start": 0.5,
+            "detail": 0.5,
+            "components": {"PointLight2D": {"energy": 3.0}}
+        }]})";
+
+    std::vector<std::string> warnings;
+    const slash::log::Sink prev_sink = slash::log::sink();
+    slash::log::set_sink([&](slash::log::Level level, std::string_view line) {
+        if (level == slash::log::Level::Warn) {
+            warnings.emplace_back(line);
+        }
+    });
+
+    const entt::entity missing_fx = scene.create(
+        "missing_fx",
+        R"({"Transform2D": {}, "VisualEffect2D": {"recipe": "fx/missing_and_oob.vfx.json"}})");
+    const entt::entity late_fx = scene.create(
+        "late_fx", R"({"Transform3D": {}, "VisualEffect3D": {"recipe": "fx/late_comp.vfx.json"}})");
+    scene.step(1);
+    slash::log::set_sink(prev_sink);
+
+    const auto& ecs = scene.world.ecs();
+    const entt::entity missing_part = world::vfx_layer_entity(scene.world, missing_fx, "layer");
+    REQUIRE((missing_part != entt::null));
+    REQUIRE(ecs.all_of<world::CameraShake>(missing_part));
+    CHECK(ecs.get<const world::CameraShake>(missing_part).strength == doctest::Approx(0.75));
+    const auto has_warn = [&](std::string_view needle) {
+        return std::ranges::any_of(warnings, [&](const std::string& line) {
+            return line.find(needle) != std::string::npos;
+        });
+    };
+    CHECK(has_warn(R"(\"Transform2D/position/z\" names no part of the field)"));
+    CHECK(has_warn(R"(\"ColorFill/color/4\" names no part of the field)"));
+    CHECK(has_warn(R"(no component named \"CustomTarget\")"));
+
+    scene.components.add<vfx_test::CustomTarget>();
+    const entt::entity late_fx_2 = scene.create(
+        "late_fx_2",
+        R"({"Transform3D": {}, "VisualEffect3D": {"recipe": "fx/late_comp.vfx.json"}})");
+    scene.step(1);
+    const entt::entity late_part_2 = world::vfx_layer_entity(scene.world, late_fx_2, "late");
+    REQUIRE((late_part_2 != entt::null));
+    REQUIRE(ecs.all_of<vfx_test::CustomTarget>(late_part_2));
+    CHECK(ecs.get<const vfx_test::CustomTarget>(late_part_2).intensity == doctest::Approx(11.0));
+    CHECK((world::vfx_layer_entity(scene.world, late_fx, "late") != entt::null));
+
+    Scene tree_scene;
+    tree_scene.files = scene.files;
+    const entt::entity probe3 =
+        tree_scene.create("b_probe3", R"({"Transform3D": {"position": [0, 0, 0]},
+                        "VisualEffect3D": {"recipe": "fx/lod_probe3.vfx.json"}})");
+    tree_scene.create("a_cam3",
+                      R"({"Transform3D": {"position": [0, 0, 0]},
+                          "VisualEffect3D": {"recipe": "fx/cam_move3.vfx.json"}})");
+    const entt::entity probe2 =
+        tree_scene.create("b_probe2", R"({"Transform2D": {"position": [0, 0]},
+                        "VisualEffect2D": {"recipe": "fx/lod_probe2.vfx.json"}})");
+    tree_scene.create("a_cam2",
+                      R"({"Transform2D": {"position": [0, 0]},
+                          "VisualEffect2D": {"recipe": "fx/cam_move2.vfx.json"}})");
+    tree_scene.world.step(0.125);
+    CHECK((world::vfx_layer_entity(tree_scene.world, probe3, "detail_only") == entt::null));
+    CHECK((world::vfx_layer_entity(tree_scene.world, probe2, "detail_only") == entt::null));
+    tree_scene.world.step(0.375);
+    CHECK((world::vfx_layer_entity(tree_scene.world, probe3, "detail_only") == entt::null));
+    CHECK((world::vfx_layer_entity(tree_scene.world, probe2, "detail_only") == entt::null));
+}
+
+TEST_CASE("vfx: repeated play_vfx bursts recycle pooled entities and leave clean saves") {
+    Scene scene;
+    scene.files["fx/burst.vfx.json"] = R"({"format": 1, "duration": 0.1,
+        "layers": [{
+            "name": "flash",
+            "components": {"PointLight3D": {"light_energy": 2.0}},
+            "curves": {"PointLight3D/light_energy": [[0.0, 2.0], [0.1, 0.0]]}
+        }]})";
+    const std::size_t baseline = scene.world.size();
+    for (int burst = 0; burst < 120; ++burst) {
+        const entt::entity fx =
+            world::play_vfx(scene.world, "fx/burst.vfx.json", "boom", "hit", {0, 1, 0}, false);
+        REQUIRE((fx != entt::null));
+        CHECK(scene.world.id_of(fx) == "boom_hit");
+        scene.world.step(0.05);
+        CHECK((world::vfx_layer_entity(scene.world, fx, "flash") != entt::null));
+        scene.world.step(0.1);
+        scene.world.step(0.05);
+        CHECK_FALSE(scene.world.valid(fx));
+        CHECK(scene.world.size() == baseline);
+    }
+    CHECK(scene.world.pooled_reused_count() > 100);
+    CHECK(scene.world.pooled_idle_count() <= 256);
+    CHECK(scene.world.ecs().view<const world::VfxPart>().empty());
+    CHECK(scene.world.ecs().view<const world::VisualEffect3D>().empty());
+    const json::Value saved = world::save_scene(scene.world);
+    CHECK(saved.find("entities")->size() == baseline);
+
+    scene.world.reset_state();
+    CHECK(scene.world.pooled_idle_count() == 0);
+}
+
+TEST_CASE("vfx: freeing a parented effect removes it from parent children cleanly") {
+    Scene scene;
+    scene.files["fx/child3.vfx.json"] = R"({"format": 1, "duration": 0.1,
+        "layers": [{"name": "spark", "components": {"PointLight3D": {"light_energy": 1.0}}}]})";
+    scene.files["fx/child2.vfx.json"] = R"({"format": 1, "dimension": "2d", "duration": 0.1,
+        "layers": [{"name": "spark", "components": {"PointLight2D": {"energy": 1.0}}}]})";
+
+    const entt::entity parent3 = scene.create("parent3", R"({"Transform3D": {}})");
+    const entt::entity fx3 =
+        scene.create("fx3",
+                     R"({"Transform3D": {}, "VisualEffect3D": {"recipe": "fx/child3.vfx.json",
+                                                    "free_on_finish": true}})");
+    scene.world.ecs().get<world::Transform3D>(parent3).children.push_back(fx3);
+
+    const entt::entity parent2 = scene.create("parent2", R"({"Transform2D": {}})");
+    const entt::entity fx2 =
+        scene.create("fx2",
+                     R"({"Transform2D": {}, "VisualEffect2D": {"recipe": "fx/child2.vfx.json",
+                                                    "free_on_finish": true}})");
+    scene.world.ecs().get<world::Transform2D>(parent2).children.push_back(fx2);
+
+    scene.world.step(0.05);
+    scene.world.step(0.1);
+    scene.world.step(0.05);
+
+    CHECK_FALSE(scene.world.valid(fx3));
+    CHECK_FALSE(scene.world.valid(fx2));
+    CHECK(scene.world.ecs().get<const world::Transform3D>(parent3).children.empty());
+    CHECK(scene.world.ecs().get<const world::Transform2D>(parent2).children.empty());
+    CHECK(scene.world.pooled_idle_count() >= 2);
+}
+
+TEST_CASE("vfx: concurrent spawns released out of order reuse the lowest free slot id") {
+    Scene scene;
+    scene.files["fx/short.vfx.json"] = R"({"format": 1, "duration": 0.1,
+        "layers": [{"name": "flash", "components": {"PointLight3D": {"light_energy": 1.0}}}]})";
+    scene.files["fx/medium.vfx.json"] = R"({"format": 1, "duration": 0.25,
+        "layers": [{"name": "flash", "components": {"PointLight3D": {"light_energy": 2.0}}}]})";
+    scene.files["fx/long.vfx.json"] = R"({"format": 1, "duration": 1.0,
+        "layers": [{"name": "flash", "components": {"PointLight3D": {"light_energy": 3.0}}}]})";
+
+    const entt::entity first =
+        world::play_vfx(scene.world, "fx/short.vfx.json", "boom", "hit", {0, 0, 0}, false);
+    const entt::entity second =
+        world::play_vfx(scene.world, "fx/medium.vfx.json", "boom", "hit", {1, 0, 0}, false);
+    const entt::entity third =
+        world::play_vfx(scene.world, "fx/long.vfx.json", "boom", "hit", {2, 0, 0}, false);
+    REQUIRE((first != entt::null));
+    REQUIRE((second != entt::null));
+    REQUIRE((third != entt::null));
+    CHECK(scene.world.id_of(first) == "boom_hit");
+    CHECK(scene.world.id_of(second) == "boom_hit_2");
+    CHECK(scene.world.id_of(third) == "boom_hit_3");
+
+    scene.world.step(0.15);
+    scene.world.step(0.15);
+    scene.world.step(0.05);
+    CHECK_FALSE(scene.world.valid(first));
+    CHECK_FALSE(scene.world.valid(second));
+    CHECK(scene.world.valid(third));
+
+    const entt::entity fourth =
+        world::play_vfx(scene.world, "fx/short.vfx.json", "boom", "hit", {3, 0, 0}, false);
+    REQUIRE((fourth != entt::null));
+    CHECK(scene.world.id_of(fourth) == "boom_hit");
+}
+
+TEST_CASE("vfx: recycled VfxPart entities have zero stale components across different recipes") {
+    Scene scene;
+    scene.files["fx/emitter.vfx.json"] = R"({"format": 1, "duration": 0.1,
+        "layers": [{"name": "p", "components": {
+            "Emitter3D": {"amount": 8, "lifetime": 0.05, "one_shot": true}}}]})";
+    scene.files["fx/light.vfx.json"] = R"({"format": 1, "duration": 0.1,
+        "layers": [{"name": "p", "components": {
+            "PointLight3D": {"light_energy": 3.0}}}]})";
+    scene.files["fx/decal.vfx.json"] = R"({"format": 1, "duration": 0.1,
+        "layers": [{"name": "p", "components": {
+            "Decal": {"size": [1, 1, 1]}}}]})";
+
+    const entt::entity fx1 =
+        world::play_vfx(scene.world, "fx/emitter.vfx.json", "fx", "part", {0, 0, 0}, false);
+    scene.world.step(0.05);
+    const entt::entity p1 = world::vfx_layer_entity(scene.world, fx1, "p");
+    REQUIRE((p1 != entt::null));
+    CHECK(scene.world.ecs().all_of<world::Emitter3D>(p1));
+    scene.world.step(0.2);
+    scene.world.step(0.2);
+    CHECK_FALSE(scene.world.valid(fx1));
+
+    const entt::entity fx2 =
+        world::play_vfx(scene.world, "fx/light.vfx.json", "fx", "part", {0, 0, 0}, false);
+    scene.world.step(0.05);
+    const entt::entity p2 = world::vfx_layer_entity(scene.world, fx2, "p");
+    REQUIRE((p2 != entt::null));
+    CHECK(scene.world.ecs().all_of<world::PointLight3D>(p2));
+    CHECK_FALSE(scene.world.ecs().all_of<world::Emitter3D>(p2));
+    CHECK_FALSE(scene.world.ecs().all_of<world::Decal>(p2));
+    scene.world.step(0.2);
+    scene.world.step(0.2);
+    CHECK_FALSE(scene.world.valid(fx2));
+
+    const entt::entity fx3 =
+        world::play_vfx(scene.world, "fx/decal.vfx.json", "fx", "part", {0, 0, 0}, false);
+    scene.world.step(0.05);
+    const entt::entity p3 = world::vfx_layer_entity(scene.world, fx3, "p");
+    REQUIRE((p3 != entt::null));
+    CHECK(scene.world.ecs().all_of<world::Decal>(p3));
+    CHECK_FALSE(scene.world.ecs().all_of<world::PointLight3D>(p3));
+    CHECK_FALSE(scene.world.ecs().all_of<world::Emitter3D>(p3));
+}
+
+TEST_CASE("vfx: keep_running and pooled spawns reset cleanly to slot 1 after World::clear()") {
+    Scene scene;
+    scene.files["car.vehicle.json"] = R"({"format": 1, "vfx": {"running": "fx/run.vfx.json"}})";
+    scene.files["fx/run.vfx.json"] = R"({"format": 1, "dimension": "2d", "duration": 0.2,
+        "loop": true,
+        "layers": [{"name": "glow", "components": {"PointLight2D": {"energy": 1.0}}}]})";
+    scene.files["fx/hit.vfx.json"] = R"({"format": 1, "duration": 0.1,
+        "layers": [{"name": "flash", "components": {"PointLight3D": {"light_energy": 2.0}}}]})";
+
+    const auto spawn_car = [&] {
+        return scene.create("car", R"({
+            "Transform2D": {},
+            "Vehicle2D": {"recipe": "car.vehicle.json", "controls": {"throttle": 1}}
+        })");
+    };
+    spawn_car();
+    const entt::entity hit1 =
+        world::play_vfx(scene.world, "fx/hit.vfx.json", "boom", "hit", {0, 0, 0}, false);
+    REQUIRE((hit1 != entt::null));
+    CHECK(scene.world.id_of(hit1) == "boom_hit");
+    scene.world.step(0.05);
+    REQUIRE((scene.world.find("car_running") != entt::null));
+    REQUIRE((scene.world.find("car_running_glow") != entt::null));
+
+    scene.world.clear();
+    spawn_car();
+    const entt::entity hit2 =
+        world::play_vfx(scene.world, "fx/hit.vfx.json", "boom", "hit", {0, 0, 0}, false);
+    REQUIRE((hit2 != entt::null));
+    CHECK(scene.world.id_of(hit2) == "boom_hit");
+    scene.world.step(0.05);
+    CHECK((scene.world.find("car_running") != entt::null));
+    CHECK((scene.world.find("car_running_glow") != entt::null));
+    CHECK((scene.world.find("car_running_glow_2") == entt::null));
 }

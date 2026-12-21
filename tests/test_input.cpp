@@ -784,3 +784,75 @@ TEST_CASE("A key a layout has no keycode for reads back from its recorded form a
     CHECK(back.value().physical_key == more[0].physical_key);
     CHECK(more[0].physical_key == input::Key::B);
 }
+
+TEST_CASE("mouse mode tracks state, snapshots, suppresses touch emulation and preserves deltas") {
+    const world::ComponentRegistry components;
+    world::World world(components);
+    input::Settings settings;
+    settings.emulate_touch_from_mouse = true;
+    input::install(world, input::Map::with_defaults(), settings);
+
+    CHECK(input::mouse_mode(world) == input::MouseMode::Normal);
+    CHECK(input::mouse_mode_name(input::MouseMode::Normal) == "normal");
+    CHECK(input::mouse_mode_name(input::MouseMode::Hidden) == "hidden");
+    CHECK(input::mouse_mode_name(input::MouseMode::Confined) == "confined");
+    CHECK(input::mouse_mode_name(input::MouseMode::Relative) == "relative");
+    CHECK(input::parse_mouse_mode("relative") == input::MouseMode::Relative);
+    CHECK(input::parse_mouse_mode("confined") == input::MouseMode::Confined);
+    CHECK(input::parse_mouse_mode("hidden") == input::MouseMode::Hidden);
+    CHECK(input::parse_mouse_mode("normal") == input::MouseMode::Normal);
+    CHECK_FALSE(input::parse_mouse_mode("locked").has_value());
+    CHECK(input::state_json(world).find("mouse")->find("mode") == nullptr);
+
+    input::set_mouse_mode(world, input::MouseMode::Hidden);
+    CHECK(input::mouse_mode(world) == input::MouseMode::Hidden);
+    CHECK(input::state_json(world).find("mouse")->find("mode")->as_string() == "hidden");
+
+    const input::Snapshot snap = input::save(world);
+    input::set_mouse_mode(world, input::MouseMode::Relative);
+    CHECK(input::mouse_mode(world) == input::MouseMode::Relative);
+    CHECK(input::state_json(world).find("mouse")->find("mode")->as_string() == "relative");
+
+    input::Event click;
+    click.type = input::EventType::MouseButton;
+    click.button = input::MouseButton::Left;
+    click.pressed = true;
+    click.position = {100.0F, 100.0F};
+    input::push(world, click);
+
+    input::Event m1;
+    m1.type = input::EventType::MouseMotion;
+    m1.position = {100.0F, 100.0F};
+    m1.relative = Vec2{5.0F, -2.0F};
+    input::push(world, m1);
+
+    input::Event m2;
+    m2.type = input::EventType::MouseMotion;
+    m2.position = {100.0F, 100.0F};
+    m2.relative = Vec2{3.0F, 7.0F};
+    input::push(world, m2);
+
+    world.step(1.0 / 60.0);
+    const auto applied = input::events(world);
+    REQUIRE(applied.size() == 2);
+    CHECK(applied[0].type == input::EventType::MouseButton);
+    CHECK(applied[1].type == input::EventType::MouseMotion);
+    REQUIRE(applied[1].relative.has_value());
+    CHECK(applied[1].relative.value_or(Vec2{}) == Vec2{8.0F, 5.0F});
+
+    input::restore(world, snap);
+    CHECK(input::mouse_mode(world) == input::MouseMode::Hidden);
+
+    world.reset_state();
+    CHECK(input::mouse_mode(world) == input::MouseMode::Normal);
+    CHECK(input::state_json(world).find("mouse")->find("mode") == nullptr);
+
+    input::SdlReader reader;
+    reader.set_mouse_mode(nullptr, input::MouseMode::Relative);
+    SDL_Event lost{};
+    lost.type = SDL_EVENT_WINDOW_FOCUS_LOST;
+    reader.read(lost, world);
+    SDL_Event gained{};
+    gained.type = SDL_EVENT_WINDOW_FOCUS_GAINED;
+    reader.read(gained, world);
+}

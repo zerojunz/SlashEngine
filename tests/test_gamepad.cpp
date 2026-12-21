@@ -68,17 +68,18 @@ struct Pads {
 TEST_CASE("gamepad connection and sensor events read and write as JSON") {
     const input::Event connected = event(R"({"type": "joypad_connection", "device": 1,
         "connected": true, "name": "DualSense", "gamepad": "ps5", "can_rumble": true,
-        "has_motion": true})");
+        "can_trigger_rumble": true, "has_motion": true})");
     CHECK(connected.type == input::EventType::JoypadConnection);
     CHECK(connected.pressed);
     CHECK(connected.text == "DualSense");
     CHECK(connected.gamepad == input::GamepadType::Ps5);
     CHECK(connected.can_rumble);
+    CHECK(connected.can_trigger_rumble);
     CHECK(connected.has_motion);
     CHECK(input::event_json(connected, input::Use::Event) ==
           parse(R"({"type": "joypad_connection", "device": 1, "connected": true,
                     "name": "DualSense", "gamepad": "ps5", "can_rumble": true,
-                    "has_motion": true})"));
+                    "can_trigger_rumble": true, "has_motion": true})"));
 
     const input::Event tilted =
         event(R"({"type": "joypad_sensor", "gyro": [0.5, 0, 0], "accel": [0, 9.81, 0]})");
@@ -279,7 +280,10 @@ TEST_CASE("SdlReader reads a virtual gamepad's type and sensors and plays rumble
     struct Felt {
         Uint16 low = 0;
         Uint16 high = 0;
+        Uint16 left_trigger = 0;
+        Uint16 right_trigger = 0;
         int calls = 0;
+        int trigger_calls = 0;
     } felt;
     std::array<SDL_VirtualJoystickSensorDesc, 2> sensors{
         {{SDL_SENSOR_GYRO, 200.0F}, {SDL_SENSOR_ACCEL, 200.0F}}};
@@ -301,6 +305,13 @@ TEST_CASE("SdlReader reads a virtual gamepad's type and sensors and plays rumble
         ++into->calls;
         return true;
     };
+    desc.RumbleTriggers = [](void* userdata, Uint16 left, Uint16 right) {
+        auto* into = static_cast<Felt*>(userdata);
+        into->left_trigger = left;
+        into->right_trigger = right;
+        ++into->trigger_calls;
+        return true;
+    };
     desc.SetSensorsEnabled = [](void* /*userdata*/, bool /*enabled*/) { return true; };
     const SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
     REQUIRE_MESSAGE(id != 0, SDL_GetError());
@@ -320,24 +331,85 @@ TEST_CASE("SdlReader reads a virtual gamepad's type and sensors and plays rumble
         pads.step();
         const auto pad = input::gamepad(pads.world, 0);
         REQUIRE(pad.has_value());
-        CHECK(pad->name == "Virtual DualSense");
-        CHECK(pad->type == input::GamepadType::Ps5);
-        CHECK(pad->can_rumble);
-        CHECK(pad->has_motion);
+        if (pad.has_value()) {
+            CHECK(pad->name == "Virtual DualSense");
+            CHECK(pad->type == input::GamepadType::Ps5);
+            CHECK(pad->can_rumble);
+            CHECK(pad->can_trigger_rumble);
+            CHECK(pad->has_motion);
+        }
 
         SDL_Joystick* joystick = SDL_GetJoystickFromID(id);
         REQUIRE(joystick != nullptr);
         const std::array<float, 3> gyro{0.0F, 1.5F, 0.0F};
+        const std::array<float, 3> accel{0.25F, 9.81F, -0.5F};
         CHECK(SDL_SendJoystickVirtualSensorData(joystick, SDL_SENSOR_GYRO, 1, gyro.data(), 3));
+        CHECK(SDL_SendJoystickVirtualSensorData(joystick, SDL_SENSOR_ACCEL, 2, accel.data(), 3));
         pump();
         pads.step();
         CHECK(input::gamepad_gyro(pads.world, 0) == Vec3f{0.0F, 1.5F, 0.0F});
+        CHECK(input::gamepad_accelerometer(pads.world, 0) == Vec3f{0.25F, 9.81F, -0.5F});
 
-        input::rumble(pads.world, 0, {.low = 1.0F, .high = 0.5F, .seconds = 0.5F});
+        input::rumble(pads.world, 0,
+                      {.low = 1.0F,
+                       .high = 0.5F,
+                       .left_trigger = 0.75F,
+                       .right_trigger = 0.25F,
+                       .seconds = 0.5F});
         reader.update(pads.world);
         CHECK(felt.calls >= 1);
         CHECK(felt.low == 65535);
         CHECK(felt.high == 32768);
+        CHECK(felt.trigger_calls >= 1);
+        CHECK(felt.left_trigger == 49151);
+        CHECK(felt.right_trigger == 16384);
+    }
+    CHECK(SDL_DetachVirtualJoystick(id));
+    SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+}
+
+TEST_CASE("SdlReader enables a single motion sensor independently") {
+    if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
+        MESSAGE("no gamepad subsystem: " << SDL_GetError());
+        return;
+    }
+    std::array<SDL_VirtualJoystickSensorDesc, 1> sensors{{{SDL_SENSOR_ACCEL, 200.0F}}};
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    desc.nsensors = static_cast<Uint16>(sensors.size());
+    desc.sensors = sensors.data();
+    desc.name = "Accel Only Pad";
+    desc.SetSensorsEnabled = [](void* /*userdata*/, bool /*enabled*/) { return true; };
+    const SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
+    REQUIRE_MESSAGE(id != 0, SDL_GetError());
+    {
+        Pads pads;
+        input::SdlReader reader;
+        const auto pump = [&] {
+            SDL_UpdateJoysticks();
+            SDL_PumpEvents();
+            SDL_Event sdl{};
+            while (SDL_PollEvent(&sdl)) {
+                reader.read(sdl, pads.world);
+            }
+        };
+        pump();
+        REQUIRE(reader.gamepads() == 1);
+        pads.step();
+        const auto pad = input::gamepad(pads.world, 0);
+        REQUIRE(pad.has_value());
+        CHECK((pad.has_value() && pad->has_motion));
+
+        SDL_Joystick* joystick = SDL_GetJoystickFromID(id);
+        REQUIRE(joystick != nullptr);
+        const std::array<float, 3> accel{1.0F, 9.8F, 0.0F};
+        CHECK(SDL_SendJoystickVirtualSensorData(joystick, SDL_SENSOR_ACCEL, 1, accel.data(), 3));
+        pump();
+        pads.step();
+        CHECK(input::gamepad_accelerometer(pads.world, 0) == Vec3f{1.0F, 9.8F, 0.0F});
     }
     CHECK(SDL_DetachVirtualJoystick(id));
     SDL_QuitSubSystem(SDL_INIT_GAMEPAD);

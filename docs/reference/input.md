@@ -2,7 +2,7 @@
 
 Input events, action maps and input state.
 
-Status: current · Updated: 2026-11-26
+Status: current · Updated: 2026-12-21
 
 Parts of this area are ported from [Godot Engine](https://godotengine.org) (MIT); see [THIRD_PARTY.md](../../THIRD_PARTY.md).
 
@@ -52,3 +52,34 @@ label. Glyphs name the picture to draw, `<family>_<label>` (`playstation_cross`,
 `input.actions` with `prompt` returns them for an agent. `src/gamepad.cpp` holds the labels;
 `tests/test_gamepad.cpp` drives a virtual SDL gamepad; `examples/gamepad-feedback` rumbles, aims
 by gyro and switches its prompts.
+
+Gamepads also report `can_trigger_rumble` (from `SDL_PROP_GAMEPAD_CAP_TRIGGER_RUMBLE_BOOLEAN`) on
+`joypad_connection` events, `input::Gamepad` and `input.state` when supported. Gyroscope and
+accelerometer sensors are enabled independently, so a controller with only one of the two still
+reports `has_motion: true` and delivers updates for the sensor it has.
+
+## Mouse Mode and Cursor Capture
+
+`input::set_mouse_mode(world, mode)` and `input::mouse_mode(world)` store the requested cursor mode
+(`input::MouseMode`: `normal`, `hidden`, `confined`, `relative`; helpers `mouse_mode_name` and
+`parse_mouse_mode`). The mode is part of input state, so `input::save` / `restore` snapshot it,
+`World::reset_state` resets it to `normal`, and `input.state` reports `"mode"` under `"mouse"` when
+it is not `normal`. While `relative` is active, `emulate_touch_from_mouse` is suppressed and
+supplied `MouseMotion` `relative` deltas are preserved and coalesced across each tick.
+
+`SdlReader::set_mouse_mode(window, mode)`, called after each tick by `runtime::Game` and
+`slash-cli run`, applies transitions only when the requested mode or window changes:
+
+- `normal`: default cursor visibility and freedom.
+- `hidden`: hides the cursor (`SDL_HideCursor` / `SDL_ShowCursor`).
+- `confined`: grabs the pointer to the window (`SDL_SetWindowMouseGrab`).
+- `relative`: captures the pointer and hides the cursor for relative deltas
+  (`SDL_SetWindowRelativeMouseMode`).
+
+`Platform::set_relative_mouse_mode(enabled)` and `Platform::relative_mouse_mode()` wrap the same
+SDL window API directly. Capture is suspended automatically on `SDL_EVENT_WINDOW_FOCUS_LOST` and
+restored on `SDL_EVENT_WINDOW_FOCUS_GAINED`, and `slash-cli run` forces `normal` while the debug
+overlay or editor is open. When headless or `window == nullptr`, platform and reader calls safely
+no-op (returning `false` on `Platform`); if SDL refuses relative mode (for example Emscripten
+pointer lock without a user gesture, or mobile platforms), a warning is logged without spamming
+every frame.

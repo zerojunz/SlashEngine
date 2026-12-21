@@ -229,6 +229,25 @@ void Platform::set_clipboard_text(const std::string& text) const {
     }
 }
 
+bool Platform::set_relative_mouse_mode(bool enabled) const {
+    if (headless_ || window_ == nullptr) {
+        return false;
+    }
+    if (!SDL_SetWindowRelativeMouseMode(window_, enabled)) {
+        log::warn("relative mouse mode was not set",
+                  {{"enabled", enabled}, {"error", SDL_GetError()}});
+        return false;
+    }
+    return true;
+}
+
+bool Platform::relative_mouse_mode() const {
+    if (headless_ || window_ == nullptr) {
+        return false;
+    }
+    return SDL_GetWindowRelativeMouseMode(window_);
+}
+
 void Platform::show_window() const {
     if (window_ != nullptr) {
         SDL_ShowWindow(window_);

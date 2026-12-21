@@ -6,6 +6,7 @@
 #include "slash/core/result.hpp"
 #include "slash/world/world.hpp"
 
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <string>
@@ -14,18 +15,34 @@
 
 namespace slash::world {
 
+struct VfxCurve;
+
+namespace detail {
+[[nodiscard]] std::uint64_t vfx_expression_parse_count() noexcept;
+[[nodiscard]] std::uint64_t vfx_json_reflection_count() noexcept;
+[[nodiscard]] Result<json::Value> vfx_eval_curve_fast_json(const VfxCurve& curve, float t,
+                                                           float length,
+                                                           const json::Value& parameters,
+                                                           float detail);
+}
+
+struct CompiledVfxValue;
+struct CompiledCurveTarget;
+
 inline constexpr std::string_view kVfxSuffix = ".vfx.json";
 [[nodiscard]] bool is_vfx_path(std::string_view path);
 
 struct VfxKey {
     float time = 0.0F;
     json::Value value;
+    std::shared_ptr<const CompiledVfxValue> compiled;
 };
 
 struct VfxCurve {
     std::string path;
     std::vector<VfxKey> keys;
     std::string ease = "linear";
+    std::shared_ptr<const CompiledCurveTarget> compiled_target;
 };
 
 struct VfxLayer {
@@ -35,6 +52,9 @@ struct VfxLayer {
     json::Value offset;
     json::Value rotation;
     json::Value components;
+    std::shared_ptr<const CompiledVfxValue> compiled_offset;
+    std::shared_ptr<const CompiledVfxValue> compiled_rotation;
+    std::shared_ptr<const CompiledVfxValue> compiled_components;
     std::vector<VfxCurve> curves;
     float detail = 0.0F;
     bool world = false;
