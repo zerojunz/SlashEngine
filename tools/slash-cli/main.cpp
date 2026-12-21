@@ -138,7 +138,7 @@ constexpr int kExitUsage = 2;
 constexpr std::uint64_t kAssetPollTicks = 15;
 constexpr slash::Vec2 kEditorHeadlessWindow{1280.0F, 720.0F};
 
-constexpr std::string_view kUsage =
+constexpr std::array<std::string_view, 2> kUsageParts = {
     R"(slash-cli: the SlashEngine command-line tool
 
 Usage:
@@ -295,7 +295,8 @@ Usage:
   slash-cli work resume              Let it edit again
   slash-cli work note "<text>"       Leave it a note, which its next reply carries
   slash-cli work plan                Print its plan (--json: as JSON)
-  slash-cli history log              The project's history, newest change first, as JSON
+)",
+    R"(  slash-cli history log              The project's history, newest change first, as JSON
       --client <c> --path <p> --entity <id> --since <time> --limit <n> --before <id>   Narrow it
       --snapshots                    List snapshots instead of changes
   slash-cli history show <id>        One change or entry: its commands, world changes and file
@@ -442,7 +443,14 @@ slash-cli call engine.describe lists every command. Agents with MCP should use s
 A server writes its URL and token to .slash/server.json in the project for other tools.
 
 Results are JSON on stdout. Exit codes: 0 success, 1 failure, 2 usage error.
-)";
+)",
+};
+
+void write_usage(std::FILE* stream) {
+    for (const std::string_view part : kUsageParts) {
+        std::fwrite(part.data(), 1, part.size(), stream);
+    }
+}
 
 void print(const json::Value& result) {
     const std::string text = json::write(result, json::Style::Compact) + "\n";
@@ -451,7 +459,7 @@ void print(const json::Value& result) {
 
 int usage_error(std::string_view message) {
     slash::log::error("usage error", {{"detail", message}});
-    std::fwrite(kUsage.data(), 1, kUsage.size(), stderr);
+    write_usage(stderr);
     return kExitUsage;
 }
 
@@ -4168,7 +4176,7 @@ int main(int argc, char** argv) {
     slash::shader_compiler::install();
     std::vector<std::string> args(argv + 1, argv + argc);
     if (args.empty() || args[0] == "help" || args[0] == "--help" || args[0] == "-h") {
-        std::fwrite(kUsage.data(), 1, kUsage.size(), stdout);
+        write_usage(stdout);
         return args.empty() ? kExitUsage : kExitOk;
     }
 
