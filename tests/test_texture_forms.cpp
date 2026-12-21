@@ -137,6 +137,7 @@ TEST_CASE("texture forms are made once and then read from the library's cache") 
         CHECK(decoded.value().width == 16);
         CHECK(decoded.value().height == 8);
         CHECK(decoded.value().block_format == format);
+        CHECK(decoded.value().mip_levels == render::full_mip_count(16, 8));
         CHECK(decoded.value().pixels.empty() == render::is_compressed(format));
 
         auto again = exporter::texture_form(png, image, format, library.string());
@@ -321,7 +322,7 @@ TEST_CASE("texture.forms makes each texture's forms and reports their sizes and 
     const json::Array& hero_forms = hero.find("forms")->as_array();
     REQUIRE(hero_forms.size() == 2);
     CHECK(hero_forms[0].find("format")->as_string() == "bc7");
-    CHECK(hero_forms[0].find("gpu_bytes")->as_int() == 256);
+    CHECK(hero_forms[0].find("gpu_bytes")->as_int() == 368);
     CHECK(hero_forms[0].find("psnr")->as_int() >= 35);
     CHECK_FALSE(hero_forms[0].find("cached")->as_bool());
     CHECK(hero_forms[1].find("format")->as_string() == "astc_4x4");
@@ -331,7 +332,7 @@ TEST_CASE("texture.forms makes each texture's forms and reports their sizes and 
     CHECK(textures[3].find("mode")->as_string() == "lossless");
     CHECK(textures[3].find("forms")->as_array().empty());
     const json::Value& linux_total = *reply.value.find("platforms")->find("linux");
-    CHECK(linux_total.find("gpu_bytes")->as_int() == 256 + (6 * 6 * 4) + (8 * 8 * 4));
+    CHECK(linux_total.find("gpu_bytes")->as_int() == 368 + (6 * 6 * 4) + (8 * 8 * 4));
     CHECK(reply.value.find("platforms")->find("macos") == nullptr);
 
     reply = engine.session->call("texture.forms", parse(R"({"paths": ["hero.png"]})"));
@@ -396,7 +397,7 @@ TEST_CASE("texture.forms reports the maps that exports ship as they are with no 
         }
     }
     CHECK(reply.value.find("platforms")->find("linux")->find("gpu_bytes")->as_int() ==
-          256 + (3 * 16 * 16 * 4));
+          368 + (3 * 16 * 16 * 4));
     std::filesystem::remove_all(folder);
     std::filesystem::remove_all(library);
 }

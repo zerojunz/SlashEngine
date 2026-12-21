@@ -26,15 +26,30 @@ inline constexpr std::array<std::string_view, 5> kImageSuffixes{".png", ".bmp", 
 
 [[nodiscard]] std::string texture_form_path(std::string_view texture, TextureFormat format);
 
-[[nodiscard]] Result<std::vector<std::uint8_t>> decode_texels(TextureFormat format,
-                                                              std::uint32_t width,
-                                                              std::uint32_t height,
-                                                              std::span<const std::uint8_t> texels);
+[[nodiscard]] Result<std::vector<std::uint8_t>>
+decode_texels(TextureFormat format, std::uint32_t width, std::uint32_t height,
+              std::span<const std::uint8_t> texels, bool srgb = false);
 [[nodiscard]] Result<std::vector<std::uint8_t>>
 decode_mip_texels(TextureFormat format, std::uint32_t width, std::uint32_t height,
-                  std::span<const std::uint8_t> texels);
+                  std::span<const std::uint8_t> texels, bool srgb = false);
 [[nodiscard]] Result<std::vector<std::uint8_t>> decode_image_pixels(const Image& image);
 [[nodiscard]] Result<void> ensure_pixels(Image& image);
+
+enum class MipMode : std::uint8_t {
+    Linear,
+    Srgb,
+    Normal,
+};
+
+struct MipOptions {
+    MipMode mode = MipMode::Srgb;
+    bool premultiply_alpha = true;
+    std::uint32_t max_levels = 0;
+};
+
+[[nodiscard]] Result<std::vector<std::uint8_t>> generate_mip_chain(const Image& image,
+                                                                   MipOptions options = {});
+[[nodiscard]] Result<Image> with_mipmaps(const Image& image, MipOptions options = {});
 
 [[nodiscard]] Image resize_image(const Image& image, std::uint32_t width, std::uint32_t height);
 

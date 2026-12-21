@@ -9426,7 +9426,7 @@ private:
 
     Result<void> upload(SDL_GPUTexture* texture, const TextureDesc& desc,
                         std::span<const std::uint8_t> texels) {
-        constexpr std::size_t kOffsetAlign = 16;
+        constexpr std::size_t kOffsetAlign = 512;
         const std::uint32_t levels = effective_mip_levels(desc);
         std::vector<std::size_t> staging_offsets;
         staging_offsets.reserve(levels);

@@ -358,6 +358,10 @@ struct Image {
     TextureFormat block_format = TextureFormat::Rgba8;
     std::vector<std::uint8_t>
         blocks{}; // NOLINT(readability-redundant-member-init): may be left out
+    std::uint32_t mip_levels = 1;
+    std::vector<std::uint8_t>
+        mip_pixels{}; // NOLINT(readability-redundant-member-init): may be left out
+    bool srgb = false;
 };
 
 struct ParticleRun {

@@ -313,7 +313,14 @@ Result<render::TextureId> upload_image(render::RenderDevice& device, const rende
     const bool blocks = !image.blocks.empty() && device.supports(image.block_format);
     const render::TextureFormat format = blocks ? image.block_format : render::TextureFormat::Rgba8;
     std::vector<std::uint8_t> decoded;
-    std::span<const std::uint8_t> texels = blocks ? image.blocks : image.pixels;
+    std::span<const std::uint8_t> texels = image.pixels;
+    if (blocks) {
+        const std::size_t level0 =
+            render::texture_mip_bytes(image.block_format, image.width, image.height);
+        const std::span<const std::uint8_t> all_blocks(image.blocks);
+        texels = image.mip_levels > 1 && all_blocks.size() >= level0 ? all_blocks.first(level0)
+                                                                     : all_blocks;
+    }
     if (!blocks && image.pixels.empty() && !image.blocks.empty()) {
         auto pixels = render::decode_image_pixels(image);
         if (!pixels) {

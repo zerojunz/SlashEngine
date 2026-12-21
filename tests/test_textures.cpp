@@ -522,3 +522,244 @@ TEST_CASE("every device uploads and draws multi-level RGBA8, BC7 and ASTC textur
     CHECK(null->stats().texture_bytes - null_before == 112U);
     null->destroy_texture(null_tex.value());
 }
+
+TEST_CASE("generate_mip_chain handles sRGB, linear, alpha, NPOT and normal maps") {
+    {
+        Image checker{
+            .width = 2,
+            .height = 2,
+            .pixels = {0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 255}};
+        auto srgb_chain = render::generate_mip_chain(checker, {.mode = render::MipMode::Srgb});
+        REQUIRE_MESSAGE(srgb_chain.ok(), error_of(srgb_chain));
+        REQUIRE(srgb_chain.value().size() == 20U);
+        CHECK(srgb_chain.value()[16] == 188);
+        CHECK(srgb_chain.value()[17] == 188);
+        CHECK(srgb_chain.value()[18] == 188);
+        CHECK(srgb_chain.value()[19] == 255);
+
+        auto linear_chain = render::generate_mip_chain(checker, {.mode = render::MipMode::Linear});
+        REQUIRE_MESSAGE(linear_chain.ok(), error_of(linear_chain));
+        REQUIRE(linear_chain.value().size() == 20U);
+        CHECK(linear_chain.value()[16] == 128);
+        CHECK(linear_chain.value()[17] == 128);
+        CHECK(linear_chain.value()[18] == 128);
+        CHECK(linear_chain.value()[19] == 255);
+
+        auto mipped = render::with_mipmaps(checker, {.mode = render::MipMode::Srgb});
+        REQUIRE_MESSAGE(mipped.ok(), error_of(mipped));
+        CHECK(mipped.value().mip_levels == 2);
+        CHECK(mipped.value().srgb);
+        CHECK(mipped.value().pixels == checker.pixels);
+        CHECK(mipped.value().mip_pixels.size() == 4U);
+        CHECK(mipped.value().mip_pixels[0] == 188);
+        CHECK(mipped.value().mip_pixels[3] == 255);
+
+        auto capped = render::generate_mip_chain(checker, {.max_levels = 1});
+        REQUIRE(capped.ok());
+        CHECK(capped.value() == checker.pixels);
+    }
+
+    {
+        const Image alpha_edge{.width = 2, .height = 1, .pixels = {0, 0, 0, 0, 255, 0, 0, 255}};
+        auto chain = render::generate_mip_chain(
+            alpha_edge, {.mode = render::MipMode::Srgb, .premultiply_alpha = true});
+        REQUIRE_MESSAGE(chain.ok(), error_of(chain));
+        REQUIRE(chain.value().size() == 12U);
+        CHECK(chain.value()[8] == 255);
+        CHECK(chain.value()[9] == 0);
+        CHECK(chain.value()[10] == 0);
+        CHECK(chain.value()[11] == 128);
+
+        const Image clear{.width = 2, .height = 2, .pixels = std::vector<std::uint8_t>(16, 0)};
+        auto clear_chain = render::generate_mip_chain(clear, {.mode = render::MipMode::Srgb});
+        REQUIRE(clear_chain.ok());
+        CHECK(clear_chain.value() == std::vector<std::uint8_t>(20, 0));
+    }
+
+    for (const auto& [w, h] : {std::pair{5U, 5U}, std::pair{7U, 3U}, std::pair{9U, 5U}}) {
+        CAPTURE(w);
+        CAPTURE(h);
+        Image solid{.width = w, .height = h, .pixels = {}};
+        Image stripes{.width = w, .height = h, .pixels = {}};
+        double src_energy = 0.0;
+        for (std::uint32_t y = 0; y < h; ++y) {
+            for (std::uint32_t x = 0; x < w; ++x) {
+                solid.pixels.insert(solid.pixels.end(), {123, 64, 211, 255});
+                const auto val = static_cast<std::uint8_t>(((x + y) % 2U == 0U) ? 20 : 230);
+                stripes.pixels.insert(stripes.pixels.end(), {val, val, val, 255});
+                src_energy += static_cast<double>(val) / 255.0;
+            }
+        }
+        src_energy /= static_cast<double>(std::size_t{w} * h);
+
+        auto solid_chain = render::generate_mip_chain(solid, {.mode = render::MipMode::Linear});
+        REQUIRE(solid_chain.ok());
+        const auto [mw, mh] = render::mip_size(w, h, 1);
+        const std::size_t off1 = std::size_t{w} * h * 4;
+        for (std::size_t i = 0; i < std::size_t{mw} * mh; ++i) {
+            CHECK(std::abs(int{solid_chain.value()[off1 + (i * 4) + 0]} - 123) <= 1);
+            CHECK(std::abs(int{solid_chain.value()[off1 + (i * 4) + 1]} - 64) <= 1);
+            CHECK(std::abs(int{solid_chain.value()[off1 + (i * 4) + 2]} - 211) <= 1);
+            CHECK(solid_chain.value()[off1 + (i * 4) + 3] == 255);
+        }
+
+        auto stripe_chain = render::generate_mip_chain(stripes, {.mode = render::MipMode::Linear});
+        REQUIRE(stripe_chain.ok());
+        double dst_energy = 0.0;
+        for (std::size_t i = 0; i < std::size_t{mw} * mh; ++i) {
+            dst_energy += static_cast<double>(stripe_chain.value()[off1 + (i * 4)]) / 255.0;
+        }
+        dst_energy /= static_cast<double>(std::size_t{mw} * mh);
+        CHECK(std::abs(dst_energy - src_energy) <= 0.01);
+    }
+
+    {
+        const Image normals{
+            .width = 2, .height = 1, .pixels = {255, 128, 255, 0, 255, 128, 255, 255}};
+        auto nchain = render::generate_mip_chain(normals, {.mode = render::MipMode::Normal});
+        REQUIRE_MESSAGE(nchain.ok(), error_of(nchain));
+        REQUIRE(nchain.value().size() == 12U);
+        const float nx = (static_cast<float>(nchain.value()[8]) / 255.0F) * 2.0F - 1.0F;
+        const float ny = (static_cast<float>(nchain.value()[9]) / 255.0F) * 2.0F - 1.0F;
+        const float nz = (static_cast<float>(nchain.value()[10]) / 255.0F) * 2.0F - 1.0F;
+        const float len = std::sqrt((nx * nx) + (ny * ny) + (nz * nz));
+        CHECK(std::abs(len - 1.0F) <= 0.02F);
+        CHECK(nchain.value()[11] == 128);
+
+        const Image canceling{
+            .width = 2, .height = 1, .pixels = {0, 128, 128, 255, 255, 127, 127, 255}};
+        auto cchain = render::generate_mip_chain(canceling, {.mode = render::MipMode::Normal});
+        REQUIRE(cchain.ok());
+        CHECK(std::abs(int{cchain.value()[8]} - 128) <= 1);
+        CHECK(std::abs(int{cchain.value()[9]} - 128) <= 1);
+        CHECK(cchain.value()[10] == 255);
+    }
+
+    {
+        Image compressed{.width = 8, .height = 8, .pixels = {}};
+        compressed.block_format = TextureFormat::Bc7;
+        compressed.blocks = quadrant_blocks(TextureFormat::Bc7, kQuadrants);
+        auto chain = render::generate_mip_chain(compressed, {.mode = render::MipMode::Srgb});
+        REQUIRE_MESSAGE(chain.ok(), error_of(chain));
+        CHECK(chain.value().size() == 340U);
+    }
+}
+
+TEST_CASE("encode_mip_texels handles sub-4x4 BC7 and ASTC blocks and sRGB profiles") {
+    constexpr Rgba kCoral{220, 120, 80, 255};
+    for (const TextureFormat format : {TextureFormat::Bc7, TextureFormat::Astc4x4}) {
+        CAPTURE(render::texture_format_name(format));
+        for (const bool srgb : {false, true}) {
+            CAPTURE(srgb);
+            for (const auto& [w, h] : {std::pair{2U, 2U}, std::pair{1U, 1U}, std::pair{3U, 1U}}) {
+                CAPTURE(w);
+                CAPTURE(h);
+                std::vector<std::uint8_t> rgba;
+                for (std::uint32_t i = 0; i < w * h; ++i) {
+                    rgba.insert(rgba.end(), kCoral.begin(), kCoral.end());
+                }
+                auto encoded = render::encode_mip_texels(format, w, h, rgba, srgb);
+                REQUIRE_MESSAGE(encoded.ok(), error_of(encoded));
+                CHECK(encoded.value().size() == 16U);
+                auto decoded = render::decode_mip_texels(format, w, h, encoded.value(), srgb);
+                REQUIRE_MESSAGE(decoded.ok(), error_of(decoded));
+                CHECK(largest_difference(decoded.value(), rgba) <= 2);
+            }
+        }
+        CHECK_FALSE(render::encode_mip_texels(format, 2, 2, std::vector<std::uint8_t>(12)).ok());
+    }
+}
+
+TEST_CASE("KTX2 round-trips multi-level and sRGB RGBA8, BC7 and ASTC textures") {
+    const Image base{.width = 8, .height = 8, .pixels = quadrant_pixels(kQuadrants)};
+    const std::uint32_t levels = render::full_mip_count(8, 8);
+    CHECK(levels == 4);
+
+    for (const TextureFormat format :
+         {TextureFormat::Rgba8, TextureFormat::Bc7, TextureFormat::Astc4x4}) {
+        CAPTURE(render::texture_format_name(format));
+        for (const bool srgb : {false, true}) {
+            CAPTURE(srgb);
+            const render::MipMode mode = srgb ? render::MipMode::Srgb : render::MipMode::Linear;
+            auto mipped = render::with_mipmaps(base, {.mode = mode});
+            REQUIRE(mipped.ok());
+            Image src = std::move(mipped).value();
+            src.block_format = format;
+            if (render::is_compressed(format)) {
+                auto chain = render::generate_mip_chain(base, {.mode = mode});
+                REQUIRE(chain.ok());
+                std::size_t off = 0;
+                for (std::uint32_t level = 0; level < levels; ++level) {
+                    const auto [mw, mh] = render::mip_size(8, 8, level);
+                    const std::size_t bytes =
+                        render::texture_mip_bytes(TextureFormat::Rgba8, mw, mh);
+                    auto blocks = render::encode_mip_texels(
+                        format, mw, mh, std::span(chain.value()).subspan(off, bytes), srgb);
+                    REQUIRE_MESSAGE(blocks.ok(), error_of(blocks));
+                    src.blocks.insert(src.blocks.end(), blocks.value().begin(),
+                                      blocks.value().end());
+                    off += bytes;
+                }
+                src.pixels.clear();
+                src.mip_pixels.clear();
+            }
+
+            const std::string file = ktx2_of(src);
+            const auto vk = static_cast<std::uint8_t>(file.at(12));
+            if (format == TextureFormat::Rgba8) {
+                CHECK(vk == (srgb ? 43 : 37));
+            } else if (format == TextureFormat::Bc7) {
+                CHECK(vk == (srgb ? 146 : 145));
+            } else {
+                CHECK(vk == (srgb ? 158 : 157));
+            }
+            CHECK(static_cast<std::uint8_t>(file.at(40)) == levels);
+
+            auto read = render::decode_ktx2(file);
+            REQUIRE_MESSAGE(read.ok(), error_of(read));
+            CHECK(read.value().width == 8);
+            CHECK(read.value().height == 8);
+            CHECK(read.value().block_format == format);
+            CHECK(read.value().mip_levels == levels);
+            CHECK(read.value().srgb == srgb);
+            if (render::is_compressed(format)) {
+                CHECK(read.value().pixels.empty());
+                CHECK(read.value().mip_pixels.empty());
+                CHECK(read.value().blocks == src.blocks);
+                auto level0 = render::decode_image_pixels(read.value());
+                REQUIRE_MESSAGE(level0.ok(), error_of(level0));
+                CHECK(level0.value().size() == 256U);
+                CHECK(largest_difference(level0.value(), base.pixels) <= 2);
+                Image copy = read.value();
+                REQUIRE_MESSAGE(render::ensure_pixels(copy).ok(), "ensure_pixels failed");
+                CHECK(copy.pixels == level0.value());
+                Image bad_blocks = read.value();
+                bad_blocks.blocks.pop_back();
+                CHECK_FALSE(render::decode_image_pixels(bad_blocks).ok());
+                CHECK_FALSE(render::ensure_pixels(bad_blocks).ok());
+            } else {
+                CHECK(read.value().blocks.empty());
+                CHECK(read.value().pixels == src.pixels);
+                CHECK(read.value().mip_pixels == src.mip_pixels);
+            }
+        }
+    }
+
+    auto mipped_rgba = render::with_mipmaps(base, {.mode = render::MipMode::Srgb});
+    REQUIRE(mipped_rgba.ok());
+    const std::string valid_multi = ktx2_of(mipped_rgba.value());
+    std::string bad = valid_multi;
+    put32(bad, 40, 5);
+    CHECK_FALSE(render::decode_ktx2(bad).ok());
+    CHECK_FALSE(render::decode_ktx2(valid_multi.substr(0, 110)).ok());
+    bad = valid_multi;
+    put32(bad, 80 + 24 + 8, 12);
+    CHECK_FALSE(render::decode_ktx2(bad).ok());
+    bad = valid_multi;
+    put32(bad, 80 + 24, static_cast<std::uint32_t>(valid_multi.size() + 16));
+    CHECK_FALSE(render::decode_ktx2(bad).ok());
+
+    Image bad_rgba = mipped_rgba.value();
+    bad_rgba.mip_pixels.pop_back();
+    CHECK_FALSE(render::encode_ktx2(bad_rgba).ok());
+}
