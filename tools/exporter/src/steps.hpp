@@ -88,7 +88,7 @@ void add_summary(json::Value& test, const json::Value& summary);
                                                const std::string& log_path = {},
                                                bool use_system_tar = false);
 
-[[nodiscard]] std::vector<std::filesystem::path>
+[[nodiscard]] Result<std::vector<std::filesystem::path>>
 windows_sign_targets(const std::filesystem::path& package_dir, std::string_view binary_name,
                      bool sign_dlls);
 
@@ -101,10 +101,23 @@ windows_signtool_args(std::string_view signtool, std::string_view thumbprint,
 
 [[nodiscard]] std::vector<std::string> windows_pfx_import_command(bool has_password);
 
-[[nodiscard]] std::vector<std::string> windows_pfx_cleanup_command(std::string_view thumbprint);
+struct WindowsPfxImportResult {
+    std::string signing_thumbprint;
+    std::vector<std::string> imported_with_key;
+    std::vector<std::string> imported_without_key;
+};
+
+[[nodiscard]] Result<WindowsPfxImportResult>
+parse_windows_pfx_import_output(std::string_view output);
+
+[[nodiscard]] std::vector<std::string> windows_pfx_cleanup_command(std::string_view thumbprint,
+                                                                   bool delete_key);
 
 [[nodiscard]] std::vector<std::string>
 windows_authenticode_check_args(std::string_view signtool, const std::filesystem::path& file);
+
+[[nodiscard]] std::vector<std::string> osslsigncode_verify_args(std::string_view tool,
+                                                                const std::filesystem::path& file);
 
 [[nodiscard]] std::vector<std::string>
 osslsigncode_args(std::string_view tool, const std::filesystem::path& cert_path,
@@ -152,9 +165,9 @@ windows_makeappx_args(const std::filesystem::path& staging_dir,
 linux_appimagetool_args(std::string_view tool, const std::filesystem::path& appdir,
                         const std::filesystem::path& output_appimage);
 
-[[nodiscard]] std::string find_appimagetool();
+[[nodiscard]] Result<void> check_linux_appimage_host(std::string_view host);
 
-[[nodiscard]] std::string extract_hex_thumbprint(std::string_view text);
+[[nodiscard]] std::string find_appimagetool();
 
 [[nodiscard]] inline std::string tail_of(const Result<platform::ProcessResult>& result) {
     if (!result) {

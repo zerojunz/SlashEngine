@@ -1070,14 +1070,14 @@ that platform's defaults, so `slash-cli export windows` above signs.
 | `macos.entitlements` | none | Entitlements `.plist` to sign with, inside the project |
 | `macos.notarize` | `false` | Notarize with Apple and staple the ticket; needs a Developer ID identity |
 | `macos.package` | `"app"` | Output format: `"app"`, `"dmg"` (disk image via `hdiutil`) or `"pkg"` (installer via `productbuild`) |
-| `macos.installer_identity` | none | Optional `Developer ID Installer:` keychain identity used to sign `.pkg` outputs |
+| `macos.installer_identity` | none | Optional `Developer ID Installer:` keychain identity used to sign `.pkg` outputs (required when `macos.package` is `"pkg"` and `macos.notarize` is `true`) |
 | `windows.sign` | `false` | Sign the executable (and shipped DLLs when `sign_dlls` is `true`) with `signtool` on Windows or `osslsigncode` on non-Windows hosts; passwords are never passed on command-line arguments |
 | `windows.sign_dlls` | `true` | Also sign unsigned shipped `*.dll` files alongside the executable (skipping `data/` and DLLs with an already-valid Authenticode signature) |
 | `windows.timestamp_url` | `http://timestamp.digicert.com` | RFC 3161 timestamp server, or `""` for none |
 | `windows.package` | `"folder"` | Output format: `"folder"` or `"msix"` (requires `makeappx.exe` on Windows and `windows.publisher`) |
 | `windows.publisher` | none | Publisher distinguished name starting with `CN=`, required when `windows.package` is `"msix"` |
 | `linux.arch` | `x86_64` | CPU architecture: `x86_64` or `arm64` |
-| `linux.package` | `"folder"` | Output format: `"folder"` or `"appimage"` (stages `AppDir/` and runs `appimagetool` as an external program) |
+| `linux.package` | `"folder"` | Output format: `"folder"` or `"appimage"` (Linux host only; stages `AppDir/` and runs `appimagetool` as an external program; an AppImage-packaged `appimagetool` needs FUSE or `--appimage-extract-and-run` in containers) |
 | `android.abis` | `["arm64-v8a", "x86_64"]` | CPU architectures to build: `arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86` |
 | `android.format` | `"apk"` | Output format: `"apk"`, `"aab"` (Android App Bundle for Google Play, built with `bundletool` and signed with `jarsigner`) or `"both"` |
 | `android.package` | the project's `id` | Application ID; parts start with a letter and use letters, digits and `_` |

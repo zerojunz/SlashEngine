@@ -1317,20 +1317,44 @@ TEST_CASE("ios export options plist prefers profile UUID, installs profile, and 
     REQUIRE_MESSAGE(installed.ok(), (installed.ok() ? std::string() : installed.error().message));
     const fs::path expected_mobile = home / "Library" / "MobileDevice" / "Provisioning Profiles" /
                                      "11111111-2222-3333-4444-555555555555.mobileprovision";
-    CHECK(installed.value() == expected_mobile);
+    const fs::path expected_xcode = home / "Library" / "Developer" / "Xcode" / "UserData" /
+                                    "Provisioning Profiles" /
+                                    "11111111-2222-3333-4444-555555555555.mobileprovision";
+    CHECK(installed.value() == expected_xcode);
     CHECK(fs::is_regular_file(expected_mobile));
+    CHECK(fs::is_regular_file(expected_xcode));
+    CHECK(slash::platform::read_file(expected_mobile.string()).value() == "profile-bytes");
+    CHECK(slash::platform::read_file(expected_xcode.string()).value() == "profile-bytes");
 
     const fs::path home2 = root / "home2";
     const fs::path xcode_profile = home2 / "Library" / "Developer" / "Xcode" / "UserData" /
                                    "Provisioning Profiles" /
                                    "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.mobileprovision";
+    const fs::path mobile_profile2 = home2 / "Library" / "MobileDevice" / "Provisioning Profiles" /
+                                     "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.mobileprovision";
     touch(xcode_profile, "xcode-profile");
     const auto existing = exporter::detail::ensure_ios_profile_installed(
         src_profile, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", home2);
     REQUIRE(existing.ok());
     CHECK(existing.value() == xcode_profile);
-    CHECK_FALSE(fs::exists(home2 / "Library" / "MobileDevice" / "Provisioning Profiles" /
-                           "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.mobileprovision"));
+    CHECK(fs::is_regular_file(mobile_profile2));
+    CHECK(slash::platform::read_file(xcode_profile.string()).value() == "xcode-profile");
+    CHECK(slash::platform::read_file(mobile_profile2.string()).value() == "xcode-profile");
+
+    const fs::path home3 = root / "home3";
+    const fs::path legacy_profile = home3 / "Library" / "MobileDevice" / "Provisioning Profiles" /
+                                    "bbbbbbbb-cccc-dddd-eeee-ffffffffffff.mobileprovision";
+    const fs::path xcode_profile3 = home3 / "Library" / "Developer" / "Xcode" / "UserData" /
+                                    "Provisioning Profiles" /
+                                    "bbbbbbbb-cccc-dddd-eeee-ffffffffffff.mobileprovision";
+    touch(legacy_profile, "legacy-profile");
+    const auto migrated = exporter::detail::ensure_ios_profile_installed(
+        src_profile, "bbbbbbbb-cccc-dddd-eeee-ffffffffffff", home3);
+    REQUIRE(migrated.ok());
+    CHECK(migrated.value() == xcode_profile3);
+    CHECK(fs::is_regular_file(xcode_profile3));
+    CHECK(slash::platform::read_file(legacy_profile.string()).value() == "legacy-profile");
+    CHECK(slash::platform::read_file(xcode_profile3.string()).value() == "legacy-profile");
 
     CHECK_FALSE(exporter::detail::ensure_ios_profile_installed(src_profile, "../bad", home).ok());
 
@@ -1416,6 +1440,16 @@ TEST_CASE("desktop packaging presets validate macOS, Windows, and Linux package 
                              "macos": {"package": "exe"}}}})",
                          "/presets/m/macos/package")
                     .empty());
+    CHECK_FALSE(error_at(R"json({"format": 1, "presets": {"m": {"platform": "macos",
+                             "macos": {"package": "pkg", "notarize": true,
+                                       "codesign_identity": "Developer ID Application: Example (ABCDE12345)"}}}})json",
+                         "/presets/m/macos/installer_identity")
+                    .empty());
+    CHECK(exporter::parse_presets(parse(R"json({"format": 1, "presets": {"m": {"platform": "macos",
+                             "macos": {"package": "pkg", "notarize": true,
+                                       "codesign_identity": "Developer ID Application: Example (ABCDE12345)",
+                                       "installer_identity": "Developer ID Installer: Example (ABCDE12345)"}}}})json"))
+              .ok());
     CHECK_FALSE(error_at(R"({"format": 1, "presets": {"w": {"platform": "windows",
                              "windows": {"package": "msix"}}}})",
                          "/presets/w/windows/publisher")
@@ -1449,18 +1483,23 @@ TEST_CASE("windows signing targets and commands avoid passwords on argv") {
 #endif
 
     const auto with_dlls = exporter::detail::windows_sign_targets(root, "MyGame", true);
-    REQUIRE(with_dlls.size() == 3);
-    CHECK(with_dlls[0] == root / "MyGame.exe");
-    CHECK(with_dlls[1] == root / "hello.dll");
-    CHECK(with_dlls[2] == root / "sub" / "plugin.DLL");
+    REQUIRE_MESSAGE(with_dlls.ok(), (with_dlls.ok() ? std::string() : with_dlls.error().message));
+    REQUIRE(with_dlls.value().size() == 3);
+    CHECK(with_dlls.value()[0] == root / "MyGame.exe");
+    CHECK(with_dlls.value()[1] == root / "hello.dll");
+    CHECK(with_dlls.value()[2] == root / "sub" / "plugin.DLL");
 
     const auto exe_only = exporter::detail::windows_sign_targets(root, "MyGame", false);
-    REQUIRE(exe_only.size() == 1);
-    CHECK(exe_only[0] == root / "MyGame.exe");
+    REQUIRE_MESSAGE(exe_only.ok(), (exe_only.ok() ? std::string() : exe_only.error().message));
+    REQUIRE(exe_only.value().size() == 1);
+    CHECK(exe_only.value()[0] == root / "MyGame.exe");
+
+    const auto missing_exe = exporter::detail::windows_sign_targets(root, "Missing", true);
+    CHECK_FALSE(missing_exe.ok());
 
     const auto signtool = exporter::detail::windows_signtool_args(
         "signtool.exe", "0123456789ABCDEF0123456789ABCDEF01234567", "http://timestamp.digicert.com",
-        with_dlls);
+        with_dlls.value());
     CHECK(std::ranges::find(signtool, "/p") == signtool.end());
     CHECK(std::ranges::find(signtool, "/sha1") != signtool.end());
     CHECK(std::ranges::find(signtool, "/tr") != signtool.end());
@@ -1468,38 +1507,127 @@ TEST_CASE("windows signing targets and commands avoid passwords on argv") {
     CHECK(signtool.back() == (root / "sub" / "plugin.DLL").string());
 
     const auto no_ts = exporter::detail::windows_signtool_args(
-        "signtool.exe", "0123456789ABCDEF0123456789ABCDEF01234567", "", exe_only);
+        "signtool.exe", "0123456789ABCDEF0123456789ABCDEF01234567", "", exe_only.value());
     CHECK(std::ranges::find(no_ts, "/tr") == no_ts.end());
     CHECK(std::ranges::find(no_ts, "/p") == no_ts.end());
 
     const std::string import_pw = exporter::detail::windows_pfx_import_powershell_script(true);
     CHECK(contains(import_pw, "$env:SLASH_WINDOWS_CERTIFICATE_PATH"));
     CHECK(contains(import_pw, "$env:SLASH_WINDOWS_CERTIFICATE_PASSWORD"));
+    CHECK(contains(import_pw, "$before"));
+    CHECK(contains(import_pw, "Get-ChildItem"));
     CHECK(contains(import_pw, "Import-PfxCertificate"));
     CHECK(contains(import_pw, "ConvertTo-SecureString"));
-    CHECK(contains(import_pw, "Thumbprint"));
+    CHECK(contains(import_pw, "HasPrivateKey"));
+    CHECK(contains(import_pw, "SIGN "));
+    CHECK(contains(import_pw, "IMPORTED_KEY "));
+    CHECK(contains(import_pw, "IMPORTED_CERT "));
+    CHECK(import_pw.find('"') == std::string::npos);
 
     const std::string import_nopw = exporter::detail::windows_pfx_import_powershell_script(false);
     CHECK(contains(import_nopw, "$env:SLASH_WINDOWS_CERTIFICATE_PATH"));
     CHECK_FALSE(contains(import_nopw, "SLASH_WINDOWS_CERTIFICATE_PASSWORD"));
+    CHECK(import_nopw.find('"') == std::string::npos);
 
     const auto import_cmd = exporter::detail::windows_pfx_import_command(true);
     CHECK(import_cmd.front() == "powershell");
     CHECK(import_cmd.back() == import_pw);
 
-    const auto cleanup_cmd =
-        exporter::detail::windows_pfx_cleanup_command("0123456789ABCDEF0123456789ABCDEF01234567");
-    CHECK(cleanup_cmd.front() == "powershell");
-    CHECK(contains(cleanup_cmd.back(), "Remove-Item"));
-    CHECK(contains(cleanup_cmd.back(), "0123456789ABCDEF0123456789ABCDEF01234567"));
+    constexpr std::string_view kLeaf = "0123456789ABCDEF0123456789ABCDEF01234567";
+    constexpr std::string_view kLeafLower = "0123456789abcdef0123456789abcdef01234567";
+    constexpr std::string_view kCa = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    constexpr std::string_view kRootCa = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
 
-    const auto bad_cleanup = exporter::detail::windows_pfx_cleanup_command("bad; Remove-Item C:\\");
+    const auto preexisting =
+        exporter::detail::parse_windows_pfx_import_output("SIGN " + std::string(kLeaf) + "\r\n");
+    REQUIRE(preexisting.ok());
+    CHECK(preexisting.value().signing_thumbprint == kLeaf);
+    CHECK(preexisting.value().imported_with_key.empty());
+    CHECK(preexisting.value().imported_without_key.empty());
+
+    const auto single_new =
+        exporter::detail::parse_windows_pfx_import_output("WARNING: noisy line\r\n"
+                                                          "SIGN " +
+                                                          std::string(kLeafLower) +
+                                                          "\r\n"
+                                                          "IMPORTED_KEY " +
+                                                          std::string(kLeafLower) + "\r\n");
+    REQUIRE(single_new.ok());
+    CHECK(single_new.value().signing_thumbprint == kLeaf);
+    CHECK(single_new.value().imported_with_key == std::vector<std::string>{std::string(kLeaf)});
+    CHECK(single_new.value().imported_without_key.empty());
+
+    const auto chain = exporter::detail::parse_windows_pfx_import_output("noise before\n"
+                                                                         "SIGN " +
+                                                                         std::string(kLeaf) +
+                                                                         "\n"
+                                                                         "IMPORTED_CERT " +
+                                                                         std::string(kCa) +
+                                                                         "\n"
+                                                                         "IMPORTED_CERT " +
+                                                                         std::string(kCa) +
+                                                                         "\n"
+                                                                         "IMPORTED_CERT " +
+                                                                         std::string(kRootCa) +
+                                                                         "\n"
+                                                                         "IMPORTED_KEY " +
+                                                                         std::string(kLeaf) +
+                                                                         "\n"
+                                                                         "IMPORTED_CERT " +
+                                                                         std::string(kLeaf) +
+                                                                         "\n"
+                                                                         "noise after\n");
+    REQUIRE(chain.ok());
+    CHECK(chain.value().signing_thumbprint == kLeaf);
+    CHECK(chain.value().imported_with_key == std::vector<std::string>{std::string(kLeaf)});
+    CHECK(chain.value().imported_without_key ==
+          std::vector<std::string>{std::string(kCa), std::string(kRootCa)});
+
+    const auto promote = exporter::detail::parse_windows_pfx_import_output(
+        "SIGN " + std::string(kLeaf) + "\nIMPORTED_CERT " + std::string(kLeaf) + "\nIMPORTED_KEY " +
+        std::string(kLeaf) + "\n");
+    REQUIRE(promote.ok());
+    CHECK(promote.value().imported_with_key == std::vector<std::string>{std::string(kLeaf)});
+    CHECK(promote.value().imported_without_key.empty());
+
+    CHECK_FALSE(exporter::detail::parse_windows_pfx_import_output("no markers here\n").ok());
+    CHECK_FALSE(exporter::detail::parse_windows_pfx_import_output("SIGN ABC\n").ok());
+    CHECK_FALSE(exporter::detail::parse_windows_pfx_import_output("SIGN " + std::string(kLeaf) +
+                                                                  "\nIMPORTED_KEY bad;rm\n")
+                    .ok());
+    CHECK_FALSE(exporter::detail::parse_windows_pfx_import_output("SIGN " + std::string(kLeaf) +
+                                                                  "\nIMPORTED_CERT ZZZZ\n")
+                    .ok());
+    CHECK_FALSE(exporter::detail::parse_windows_pfx_import_output(
+                    "SIGN " + std::string(kLeaf) + "\nSIGN " + std::string(kCa) + "\n")
+                    .ok());
+
+    const auto cleanup_key = exporter::detail::windows_pfx_cleanup_command(kLeaf, true);
+    CHECK(cleanup_key.front() == "powershell");
+    CHECK(contains(cleanup_key.back(), "Remove-Item"));
+    CHECK(contains(cleanup_key.back(), kLeaf));
+    CHECK(contains(cleanup_key.back(), "-DeleteKey"));
+
+    const auto cleanup_cert = exporter::detail::windows_pfx_cleanup_command(kCa, false);
+    CHECK(cleanup_cert.front() == "powershell");
+    CHECK(contains(cleanup_cert.back(), "Remove-Item"));
+    CHECK(contains(cleanup_cert.back(), kCa));
+    CHECK_FALSE(contains(cleanup_cert.back(), "-DeleteKey"));
+
+    const auto bad_cleanup =
+        exporter::detail::windows_pfx_cleanup_command("bad; Remove-Item C:\\", true);
     CHECK(bad_cleanup.empty());
+    CHECK(exporter::detail::windows_pfx_cleanup_command("ABCDEF", true).empty());
 
     const auto verify =
         exporter::detail::windows_authenticode_check_args("signtool.exe", root / "hello.dll");
     CHECK(verify == std::vector<std::string>{"signtool.exe", "verify", "/pa", "/q",
                                              (root / "hello.dll").string()});
+
+    const auto ossl_verify =
+        exporter::detail::osslsigncode_verify_args("osslsigncode", root / "hello.dll");
+    CHECK(ossl_verify ==
+          std::vector<std::string>{"osslsigncode", "verify", "-in", (root / "hello.dll").string()});
 
     const auto ossl = exporter::detail::osslsigncode_args(
         "osslsigncode", "/tmp/cert.pfx", "/tmp/pass.tmp", "https://timestamp.digicert.com",
@@ -1591,6 +1719,13 @@ TEST_CASE("desktop packaging helpers generate valid commands, XML, and AppDir") 
                                                     root / "mygame-x86_64.AppImage") ==
           std::vector<std::string>{"/usr/bin/appimagetool", appdir.string(),
                                    (root / "mygame-x86_64.AppImage").string()});
+    CHECK(exporter::detail::check_linux_appimage_host("linux").ok());
+    const auto mac_host = exporter::detail::check_linux_appimage_host("macos");
+    CHECK_FALSE(mac_host.ok());
+    CHECK(contains(mac_host.error().message, "Linux"));
+    const auto win_host = exporter::detail::check_linux_appimage_host("windows");
+    CHECK_FALSE(win_host.ok());
+    CHECK(contains(win_host.error().message, "Linux"));
 }
 
 TEST_CASE("ios bundle IDs use letters, digits and '-'") {

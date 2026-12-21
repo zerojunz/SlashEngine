@@ -1263,10 +1263,17 @@ struct PassfileGuard {
 };
 
 struct ImportedCertGuard {
-    std::string thumbprint;
+    std::vector<std::string> with_key;
+    std::vector<std::string> without_key;
     ~ImportedCertGuard() {
-        if (!thumbprint.empty()) {
-            const auto cmd = detail::windows_pfx_cleanup_command(thumbprint);
+        for (const std::string& thumbprint : with_key) {
+            const auto cmd = detail::windows_pfx_cleanup_command(thumbprint, true);
+            if (!cmd.empty()) {
+                (void)platform::run_process(cmd);
+            }
+        }
+        for (const std::string& thumbprint : without_key) {
+            const auto cmd = detail::windows_pfx_cleanup_command(thumbprint, false);
             if (!cmd.empty()) {
                 (void)platform::run_process(cmd);
             }
@@ -1322,6 +1329,14 @@ bool prepare_signing(const Preset& preset, const fs::path& project_dir, Signing&
                            {}};
                 return false;
             }
+        }
+        if (macos.notarize && macos.package == kMacosPackagePkg &&
+            macos.installer_identity.empty()) {
+            failure = {"options",
+                       "notarizing a macOS .pkg requires macos.installer_identity "
+                       "(a Developer ID Installer identity)",
+                       {}};
+            return false;
         }
         if (macos.notarize) {
             signing.api_key = environment(kAppleApiKeyPath);
@@ -1411,6 +1426,10 @@ bool prepare_signing(const Preset& preset, const fs::path& project_dir, Signing&
         }
     } else if (preset.platform == "linux" &&
                preset.linux_options.package == kLinuxPackageAppImage) {
+        if (auto host_ok = detail::check_linux_appimage_host(host_name()); !host_ok) {
+            failure = {"options", host_ok.error().message, {}};
+            return false;
+        }
         signing.appimagetool = detail::find_appimagetool();
         if (signing.appimagetool.empty()) {
             failure = {"options",
@@ -1507,17 +1526,18 @@ bool merge_entitlements(const fs::path& existing, const json::Value& entries, bo
 bool sign_windows_files(const Preset& preset, const Signing& signing,
                         const std::vector<fs::path>& targets, const fs::path& work,
                         const platform::ProcessOptions& process, json::Value& signed_with,
-                        Failure& failure) {
+                        Failure& failure, bool is_msix = false) {
     if (targets.empty()) {
         return true;
     }
+    const std::string count_key = is_msix ? "msix" : "files";
     std::error_code error;
     if (!signing.signtool.empty()) {
         std::string thumbprint = signing.thumbprint;
         ImportedCertGuard imported_guard;
         if (thumbprint.empty()) {
             platform::ProcessOptions import_opts;
-            import_opts.tail_lines = 20;
+            import_opts.tail_lines = 100;
             import_opts.environment.emplace_back(std::string(kWindowsCertificatePath),
                                                  signing.certificate);
             if (!signing.password.empty()) {
@@ -1531,14 +1551,14 @@ bool sign_windows_files(const Preset& preset, const Signing& signing,
                     "sign", "could not import Windows PFX certificate into CurrentUser\\My", {}};
                 return false;
             }
-            thumbprint = detail::extract_hex_thumbprint(imported.value().tail);
-            if (thumbprint.empty()) {
-                failure = {"sign",
-                           "imported Windows PFX certificate did not return a SHA-1 thumbprint",
-                           {}};
+            auto parsed = detail::parse_windows_pfx_import_output(imported.value().tail);
+            if (!parsed) {
+                failure = {"sign", parsed.error().message, {}};
                 return false;
             }
-            imported_guard.thumbprint = thumbprint;
+            imported_guard.with_key = std::move(parsed.value().imported_with_key);
+            imported_guard.without_key = std::move(parsed.value().imported_without_key);
+            thumbprint = std::move(parsed.value().signing_thumbprint);
         }
         std::vector<fs::path> to_sign;
         for (const fs::path& target : targets) {
@@ -1570,7 +1590,7 @@ bool sign_windows_files(const Preset& preset, const Signing& signing,
             signed_with["certificate"] = fs::path(signing.certificate).filename().string();
         }
         signed_with["timestamped"] = !preset.windows.timestamp_url.empty();
-        signed_with["files"] = static_cast<std::int64_t>(to_sign.size());
+        signed_with[count_key] = static_cast<std::int64_t>(to_sign.size());
         return true;
     }
 
@@ -1587,7 +1607,21 @@ bool sign_windows_files(const Preset& preset, const Signing& signing,
         }
         pass_guard.path = passfile;
     }
+    std::int64_t signed_count = 0;
     for (const fs::path& target : targets) {
+        std::string ext = target.extension().string();
+        std::ranges::transform(ext, ext.begin(), [](char c) {
+            return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+        });
+        if (ext == ".dll") {
+            platform::ProcessOptions verify_opts;
+            verify_opts.tail_lines = 5;
+            auto verified = platform::run_process(
+                detail::osslsigncode_verify_args(signing.osslsigncode, target), verify_opts);
+            if (verified && verified.value().exit_code == 0) {
+                continue;
+            }
+        }
         const fs::path temp_out = target.string() + ".signed.tmp";
         fs::remove(temp_out, error);
         const auto args =
@@ -1606,10 +1640,11 @@ bool sign_windows_files(const Preset& preset, const Signing& signing,
                        {}};
             return false;
         }
+        ++signed_count;
     }
     signed_with["certificate"] = fs::path(signing.certificate).filename().string();
     signed_with["timestamped"] = !preset.windows.timestamp_url.empty();
-    signed_with["files"] = static_cast<std::int64_t>(targets.size());
+    signed_with[count_key] = signed_count;
     return true;
 }
 
@@ -1718,8 +1753,8 @@ bool package_desktop(const Preset& preset, const runtime::Project& project, cons
                   failure)) {
             return false;
         }
-        if (preset.windows.sign &&
-            !sign_windows_files(preset, signing, {msix_out}, work, process, signed_with, failure)) {
+        if (preset.windows.sign && !sign_windows_files(preset, signing, {msix_out}, work, process,
+                                                       signed_with, failure, true)) {
             return false;
         }
         for (auto it = fs::directory_iterator(package, error);
@@ -1802,9 +1837,13 @@ bool sign(const Preset& preset, const Signing& signing, const fs::path& package,
         signed_with["notarized"] = macos.notarize;
     } else if (preset.platform == "windows" && preset.windows.sign) {
         const fs::path abs_package = fs::absolute(package, error);
-        const std::vector<fs::path> targets =
-            detail::windows_sign_targets(abs_package, binary, preset.windows.sign_dlls);
-        if (!sign_windows_files(preset, signing, targets, work, process, signed_with, failure)) {
+        auto targets = detail::windows_sign_targets(abs_package, binary, preset.windows.sign_dlls);
+        if (!targets) {
+            failure = {"sign", targets.error().message, {}};
+            return false;
+        }
+        if (!sign_windows_files(preset, signing, targets.value(), work, process, signed_with,
+                                failure)) {
             return false;
         }
     }
@@ -2522,11 +2561,17 @@ ExportResult export_game(const ExportOptions& options) {
                     return fail(failure, log_path);
                 }
                 if (target == main_binary) {
+                    const fs::path dwarf_file =
+                        dsym_out / "Contents" / "Resources" / "DWARF" / binary;
                     std::error_code dsym_error;
-                    if (!fs::is_directory(dsym_out, dsym_error)) {
+                    const bool has_dwarf =
+                        fs::is_regular_file(dwarf_file, dsym_error) && !dsym_error;
+                    const std::uintmax_t dwarf_size =
+                        has_dwarf ? fs::file_size(dwarf_file, dsym_error) : 0;
+                    if (!has_dwarf || dsym_error || dwarf_size == 0) {
                         return fail({"dsym",
-                                     "dsymutil did not produce a .dSYM bundle for " + binary +
-                                         " at " + display(dsym_out),
+                                     "dsymutil did not produce DWARF debug info for " + binary +
+                                         " at " + display(dwarf_file),
                                      {}},
                                     log_path);
                     }

@@ -862,40 +862,108 @@ bool safe_single_filename(std::string_view name) {
            name.find_first_of("/\\") == std::string_view::npos && !is_control_or_nul(name);
 }
 
-}
-
-std::string extract_hex_thumbprint(std::string_view text) {
+std::string ascii_uppercase(std::string_view text) {
     std::string out;
-    std::string current;
-    for (std::size_t i = 0; i <= text.size(); ++i) {
-        const char ch = i < text.size() ? text[i] : '\n';
-        if (is_hex_digit(ch)) {
-            current.push_back(ch);
-            continue;
-        }
-        if (ch == ' ' || ch == '\t' || ch == ':') {
-            continue;
-        }
-        if (current.size() == 40) {
-            out = current;
-            break;
-        }
-        current.clear();
+    out.reserve(text.size());
+    for (const char ch : text) {
+        out += (ch >= 'a' && ch <= 'z') ? static_cast<char>(ch - 'a' + 'A') : ch;
     }
     return out;
 }
 
-std::vector<fs::path> windows_sign_targets(const fs::path& package_dir,
-                                           std::string_view binary_name, bool sign_dlls) {
+std::string_view trim_ascii_whitespace(std::string_view text) {
+    while (!text.empty() && (text.front() == ' ' || text.front() == '\t' || text.front() == '\r')) {
+        text.remove_prefix(1);
+    }
+    while (!text.empty() && (text.back() == ' ' || text.back() == '\t' || text.back() == '\r')) {
+        text.remove_suffix(1);
+    }
+    return text;
+}
+
+bool is_valid_thumbprint(std::string_view text) {
+    return text.size() == 40 && std::ranges::all_of(text, is_hex_digit);
+}
+
+void push_unique(std::vector<std::string>& items, const std::string& value) {
+    if (std::ranges::find(items, value) == items.end()) {
+        items.push_back(value);
+    }
+}
+
+}
+
+Result<WindowsPfxImportResult> parse_windows_pfx_import_output(std::string_view output) {
+    WindowsPfxImportResult result;
+    std::size_t start = 0;
+    while (start <= output.size()) {
+        const std::size_t end = output.find('\n', start);
+        const std::string_view raw_line = end == std::string_view::npos
+                                              ? output.substr(start)
+                                              : output.substr(start, end - start);
+        const std::string_view line = trim_ascii_whitespace(raw_line);
+        if (line.starts_with("SIGN ")) {
+            const std::string_view token = trim_ascii_whitespace(line.substr(5));
+            if (!is_valid_thumbprint(token)) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "imported Windows PFX certificate returned an invalid SIGN "
+                                  "thumbprint");
+            }
+            std::string thumb = ascii_uppercase(token);
+            if (!result.signing_thumbprint.empty() && result.signing_thumbprint != thumb) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "imported Windows PFX certificate returned conflicting SIGN "
+                                  "thumbprints");
+            }
+            result.signing_thumbprint = std::move(thumb);
+        } else if (line.starts_with("IMPORTED_KEY ")) {
+            const std::string_view token = trim_ascii_whitespace(line.substr(13));
+            if (!is_valid_thumbprint(token)) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "imported Windows PFX certificate returned an invalid "
+                                  "IMPORTED_KEY thumbprint");
+            }
+            const std::string thumb = ascii_uppercase(token);
+            std::erase(result.imported_without_key, thumb);
+            push_unique(result.imported_with_key, thumb);
+        } else if (line.starts_with("IMPORTED_CERT ")) {
+            const std::string_view token = trim_ascii_whitespace(line.substr(14));
+            if (!is_valid_thumbprint(token)) {
+                return make_error(ErrorCode::InvalidArgument,
+                                  "imported Windows PFX certificate returned an invalid "
+                                  "IMPORTED_CERT thumbprint");
+            }
+            const std::string thumb = ascii_uppercase(token);
+            if (std::ranges::find(result.imported_with_key, thumb) ==
+                result.imported_with_key.end()) {
+                push_unique(result.imported_without_key, thumb);
+            }
+        }
+        if (end == std::string_view::npos) {
+            break;
+        }
+        start = end + 1;
+    }
+    if (result.signing_thumbprint.empty()) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "imported Windows PFX certificate did not return a valid SHA-1 "
+                          "thumbprint");
+    }
+    return result;
+}
+
+Result<std::vector<fs::path>> windows_sign_targets(const fs::path& package_dir,
+                                                   std::string_view binary_name, bool sign_dlls) {
     std::vector<fs::path> targets;
     std::error_code error;
     if (!binary_name.empty()) {
         const fs::path exe = package_dir / (std::string(binary_name) + ".exe");
         const fs::file_status exe_status = fs::symlink_status(exe, error);
-        if (!error && !fs::is_symlink(exe_status) && fs::is_regular_file(exe_status)) {
-            targets.push_back(exe);
+        if (error || fs::is_symlink(exe_status) || !fs::is_regular_file(exe_status)) {
+            return make_error(ErrorCode::NotFound,
+                              "windows executable to sign does not exist: " + display(exe));
         }
-        error.clear();
+        targets.push_back(exe);
     }
     if (!sign_dlls) {
         return targets;
@@ -916,6 +984,10 @@ std::vector<fs::path> windows_sign_targets(const fs::path& package_dir,
         if (ascii_lowercase(it->path().extension().string()) == ".dll") {
             dlls.push_back(it->path());
         }
+    }
+    if (error) {
+        return make_error(ErrorCode::PlatformFailure, "could not scan " + display(package_dir) +
+                                                          " for DLLs to sign: " + error.message());
     }
     std::ranges::sort(dlls, [](const fs::path& a, const fs::path& b) {
         return a.generic_string() < b.generic_string();
@@ -940,20 +1012,29 @@ std::vector<std::string> windows_signtool_args(std::string_view signtool,
 }
 
 std::string windows_pfx_import_powershell_script(bool has_password) {
-    std::string script = "$ErrorActionPreference = 'Stop'; ";
+    std::string script = "$ErrorActionPreference = 'Stop'; "
+                         "$before = @(Get-ChildItem Cert:\\CurrentUser\\My | ForEach-Object { "
+                         "$_.Thumbprint.ToUpperInvariant() }); ";
     if (has_password) {
         script += "$sec = ConvertTo-SecureString -String $env:" +
                   std::string(kWindowsCertificatePassword) +
                   " -AsPlainText -Force; "
-                  "$cert = Import-PfxCertificate -FilePath $env:" +
+                  "$certs = @(Import-PfxCertificate -FilePath $env:" +
                   std::string(kWindowsCertificatePath) +
-                  " -CertStoreLocation Cert:\\CurrentUser\\My -Password $sec; ";
+                  " -CertStoreLocation Cert:\\CurrentUser\\My -Password $sec); ";
     } else {
-        script +=
-            "$cert = Import-PfxCertificate -FilePath $env:" + std::string(kWindowsCertificatePath) +
-            " -CertStoreLocation Cert:\\CurrentUser\\My; ";
+        script += "$certs = @(Import-PfxCertificate -FilePath $env:" +
+                  std::string(kWindowsCertificatePath) +
+                  " -CertStoreLocation Cert:\\CurrentUser\\My); ";
     }
-    script += "Write-Output $cert.Thumbprint";
+    script += "if ($certs.Count -eq 0) { throw 'Import-PfxCertificate returned no certificates' }; "
+              "$leaf = $certs | Where-Object { $_.HasPrivateKey } | Select-Object -First 1; "
+              "if ($null -eq $leaf) { $leaf = $certs | Select-Object -First 1 }; "
+              "Write-Output ('SIGN ' + $leaf.Thumbprint.ToUpperInvariant()); "
+              "foreach ($c in $certs) { $t = $c.Thumbprint.ToUpperInvariant(); "
+              "if ($before -notcontains $t) { "
+              "if ($c.HasPrivateKey) { Write-Output ('IMPORTED_KEY ' + $t) } "
+              "else { Write-Output ('IMPORTED_CERT ' + $t) } } }";
     return script;
 }
 
@@ -962,18 +1043,26 @@ std::vector<std::string> windows_pfx_import_command(bool has_password) {
             windows_pfx_import_powershell_script(has_password)};
 }
 
-std::vector<std::string> windows_pfx_cleanup_command(std::string_view thumbprint) {
-    if (thumbprint.empty() || !std::ranges::all_of(thumbprint, is_hex_digit)) {
+std::vector<std::string> windows_pfx_cleanup_command(std::string_view thumbprint, bool delete_key) {
+    if (!is_valid_thumbprint(thumbprint)) {
         return {};
     }
-    return {"powershell", "-NoProfile", "-NonInteractive", "-Command",
-            R"(Remove-Item -Path 'Cert:\CurrentUser\My\)" + std::string(thumbprint) +
-                "' -Force -ErrorAction SilentlyContinue"};
+    std::string script =
+        R"(Remove-Item -Path 'Cert:\CurrentUser\My\)" + std::string(thumbprint) + "'";
+    if (delete_key) {
+        script += " -DeleteKey";
+    }
+    script += " -Force -ErrorAction SilentlyContinue";
+    return {"powershell", "-NoProfile", "-NonInteractive", "-Command", std::move(script)};
 }
 
 std::vector<std::string> windows_authenticode_check_args(std::string_view signtool,
                                                          const fs::path& file) {
     return {std::string(signtool), "verify", "/pa", "/q", file.string()};
+}
+
+std::vector<std::string> osslsigncode_verify_args(std::string_view tool, const fs::path& file) {
+    return {std::string(tool), "verify", "-in", file.string()};
 }
 
 std::vector<std::string> osslsigncode_args(std::string_view tool, const fs::path& cert_path,
@@ -1170,6 +1259,14 @@ Result<void> stage_linux_appdir(const fs::path& folder, std::string_view binary,
 std::vector<std::string> linux_appimagetool_args(std::string_view tool, const fs::path& appdir,
                                                  const fs::path& output_appimage) {
     return {std::string(tool), appdir.string(), output_appimage.string()};
+}
+
+Result<void> check_linux_appimage_host(std::string_view host) {
+    if (host != "linux") {
+        return make_error(ErrorCode::InvalidArgument,
+                          "packaging AppImage requires appimagetool, which runs only on Linux");
+    }
+    return {};
 }
 
 std::string find_appimagetool() {

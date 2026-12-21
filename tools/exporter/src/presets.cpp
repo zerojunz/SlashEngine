@@ -182,11 +182,21 @@ void check_preset(const std::string& name, const json::Value& preset,
     if (const json::Value* macos = preset.find("macos"); macos != nullptr) {
         const json::Value* identity = macos->find("codesign_identity");
         const bool ad_hoc = identity == nullptr || identity->as_string() == kAdHocIdentity;
+        const json::Value* package = macos->find("package");
+        const json::Value* installer = macos->find("installer_identity");
         if (const json::Value* notarize = macos->find("notarize");
-            notarize != nullptr && notarize->as_bool() && ad_hoc) {
-            errors.push_back({path + "/macos/notarize",
-                              "notarizing needs a Developer ID codesign_identity, not ad hoc "
-                              "signing"});
+            notarize != nullptr && notarize->as_bool()) {
+            if (ad_hoc) {
+                errors.push_back({path + "/macos/notarize",
+                                  "notarizing needs a Developer ID codesign_identity, not ad hoc "
+                                  "signing"});
+            }
+            if (package != nullptr && package->as_string() == kMacosPackagePkg &&
+                (installer == nullptr || installer->as_string().empty())) {
+                errors.push_back({path + "/macos/installer_identity",
+                                  "notarizing a macOS .pkg requires macos.installer_identity "
+                                  "(a Developer ID Installer identity)"});
+            }
         }
         check_project_path(*macos, "entitlements", path + "/macos/entitlements", "file", errors);
     }
@@ -340,7 +350,8 @@ json::Value presets_schema() {
                     std::string(kMacosPackagePkg)};
     macos_package["default"] = std::string(kMacosPackageApp);
     json::Value installer_identity =
-        property("string", "Optional Developer ID Installer identity used to sign .pkg outputs.");
+        property("string", "Optional Developer ID Installer identity used to sign .pkg outputs "
+                           "(required when macos.package is \"pkg\" and macos.notarize is true).");
     installer_identity["minLength"] = 1;
     json::Value macos = object_schema(
         {
@@ -513,8 +524,9 @@ json::Value presets_schema() {
     json::Value arch = property("string", "CPU architecture: x86_64 for PCs, or arm64. Default: "
                                           "x86_64.");
     arch["enum"] = json::Array{std::string(kLinuxX86_64), std::string(kLinuxArm64)};
-    json::Value linux_package =
-        property("string", R"(Linux package format: "folder" (default) or "appimage".)");
+    json::Value linux_package = property(
+        "string",
+        R"(Linux package format: "folder" (default) or "appimage" (Linux host only; AppImage appimagetool needs FUSE or --appimage-extract-and-run in containers).)");
     linux_package["enum"] =
         json::Array{std::string(kLinuxPackageFolder), std::string(kLinuxPackageAppImage)};
     linux_package["default"] = std::string(kLinuxPackageFolder);

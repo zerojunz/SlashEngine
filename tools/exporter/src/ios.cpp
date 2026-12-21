@@ -596,30 +596,48 @@ Result<fs::path> ensure_ios_profile_installed(const fs::path& source_profile,
     std::error_code error;
     const std::string filename = std::string(profile_uuid) + ".mobileprovision";
     const std::vector<fs::path> dirs = ios_profile_search_dirs(home);
+    fs::path first_existing;
+    std::vector<fs::path> missing_dirs;
     for (const fs::path& dir : dirs) {
         const fs::path candidate = dir / filename;
         if (fs::is_regular_file(candidate, error)) {
-            return candidate;
+            if (first_existing.empty()) {
+                first_existing = candidate;
+            }
+        } else {
+            missing_dirs.push_back(dir);
         }
         error.clear();
     }
-    if (!fs::is_regular_file(source_profile, error)) {
+    const fs::path preferred = dirs.back() / filename;
+    if (missing_dirs.empty()) {
+        return preferred;
+    }
+    const fs::path copy_source = !first_existing.empty() ? first_existing : source_profile;
+    if (!fs::is_regular_file(copy_source, error)) {
         return make_error(ErrorCode::NotFound,
-                          "provisioning profile does not exist: " + display(source_profile));
+                          "provisioning profile does not exist: " + display(copy_source));
     }
-    const fs::path& target_dir = dirs.front();
-    fs::create_directories(target_dir, error);
-    if (error) {
-        return make_error(ErrorCode::PlatformFailure,
-                          "could not create " + display(target_dir) + ": " + error.message());
+    for (const fs::path& target_dir : missing_dirs) {
+        fs::create_directories(target_dir, error);
+        if (error) {
+            return make_error(ErrorCode::PlatformFailure,
+                              "could not create " + display(target_dir) + ": " + error.message());
+        }
+        const fs::path target = target_dir / filename;
+        std::error_code status_error;
+        const fs::file_status existing_status = fs::symlink_status(target, status_error);
+        if (!status_error && fs::exists(existing_status)) {
+            continue;
+        }
+        fs::copy_file(copy_source, target, fs::copy_options::skip_existing, error);
+        if (error) {
+            return make_error(ErrorCode::PlatformFailure,
+                              "could not install provisioning profile at " + display(target) +
+                                  ": " + error.message());
+        }
     }
-    const fs::path target = target_dir / filename;
-    fs::copy_file(source_profile, target, fs::copy_options::overwrite_existing, error);
-    if (error) {
-        return make_error(ErrorCode::PlatformFailure, "could not install provisioning profile at " +
-                                                          display(target) + ": " + error.message());
-    }
-    return target;
+    return preferred;
 }
 
 Result<fs::path> locate_exported_ipa(const fs::path& export_dir, std::string_view binary_name) {
