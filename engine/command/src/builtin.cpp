@@ -3767,8 +3767,9 @@ Reply blockmap_set(Session& session, const json::Value& params) {
         }
     }
     if (changed > 0) {
-        auto& map = session.world().ecs().get<world::BlockMap3D>(target.entity);
-        scene3d::encode_grid_cells(target.cells, map);
+        session.world().ecs().patch<world::BlockMap3D>(target.entity, [&](world::BlockMap3D& map) {
+            scene3d::encode_grid_cells(target.cells, map);
+        });
     }
     return Reply::success(changed_json(id, changed));
 }

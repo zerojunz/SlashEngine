@@ -224,13 +224,6 @@ bool same_transform_snapshot(const Transform3D& transform, const CachedTransform
            transform.children.size() == cached.child_count;
 }
 
-bool same_collider(const Collider3D& a, const Collider3D& b) noexcept {
-    return a.size == b.size && a.radius == b.radius && a.height == b.height &&
-           a.disabled == b.disabled && a.position == b.position && a.rotation == b.rotation &&
-           a.margin == b.margin && a.backface_collision == b.backface_collision &&
-           a.plane == b.plane && a.shape == b.shape && a.points == b.points && a.faces == b.faces;
-}
-
 class SuppressTransformDirty {
 public:
     explicit SuppressTransformDirty(bool& flag) : flag_(flag), previous_(flag) { flag_ = true; }
@@ -245,15 +238,10 @@ private:
     bool previous_;
 };
 
-template <typename... Components>
-bool has_any_csg(const entt::registry& registry) {
-    return has_any<Components...>(registry);
-}
-
 bool has_csg_components(const entt::registry& registry) {
-    return has_any_csg<world::SolidGroup3D, world::SolidBox3D, world::SolidSphere3D,
-                       world::SolidCylinder3D, world::SolidTorus3D, world::SolidExtrusion3D,
-                       world::SolidMesh3D>(registry);
+    return has_any<world::SolidGroup3D, world::SolidBox3D, world::SolidSphere3D,
+                   world::SolidCylinder3D, world::SolidTorus3D, world::SolidExtrusion3D,
+                   world::SolidMesh3D>(registry);
 }
 
 Vec3 scale_of(const entt::registry& registry, const world::Tree3D& tree, entt::entity entity) {
@@ -429,14 +417,15 @@ bool integrate(T& value, const std::string& mode, Get get) {
 
 class AreaBroadFilter final : public JPH::BroadPhaseLayerFilter {
 public:
-    explicit AreaBroadFilter(bool statics) : statics_(statics) {}
+    AreaBroadFilter(bool statics, bool areas) : statics_(statics), areas_(areas) {}
     [[nodiscard]] bool ShouldCollide(JPH::BroadPhaseLayer layer) const override {
-        return layer == broad::kMoving || layer == broad::kArea ||
+        return layer == broad::kMoving || (areas_ && layer == broad::kArea) ||
                (statics_ && layer == broad::kStatic);
     }
 
 private:
     bool statics_;
+    bool areas_;
 };
 
 class MaskFilter final : public JPH::ObjectLayerFilter {
@@ -970,6 +959,7 @@ Space::~Space() {
 void Space::detach_observers() {
     connections_.clear();
     observed_ = nullptr;
+    hierarchy_stamp_ = {};
     tracked_generated_.clear();
     tracked_terrains_.clear();
     initialized_ = false;
@@ -978,7 +968,53 @@ void Space::detach_observers() {
     soft_dirty_ = true;
     cloth_dirty_ = true;
     joints_dirty_ = true;
-    transforms_dirty_ = true;
+}
+
+Space::HierarchyStamp Space::hierarchy_stamp(const entt::registry& registry) noexcept {
+    HierarchyStamp out;
+    const auto* transforms = registry.storage<Transform3D>();
+    if (transforms == nullptr) {
+        return out;
+    }
+    constexpr std::size_t kPage = entt::component_traits<Transform3D>::page_size;
+    const std::size_t count = transforms->size();
+    if (count == 0) {
+        return out;
+    }
+    const auto* const* pages = transforms->raw();
+    const entt::entity* entities = transforms->data();
+    const std::size_t page_count = (count + kPage - 1) / kPage;
+    for (std::size_t page_index = 0; page_index < page_count; ++page_index) {
+        const std::size_t base = page_index * kPage;
+        const std::size_t len = std::min(kPage, count - base);
+        const Transform3D* page =
+            pages[page_index]; // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+        for (std::size_t i = 0; i < len; ++i) {
+            const auto& children =
+                page[i].children; // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+            if (children.empty()) {
+                continue;
+            }
+            const entt::entity parent =
+                entities[base + i]; // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+            if (parent == entt::tombstone) {
+                continue;
+            }
+            const std::uint64_t p = entt::to_integral(parent);
+            out.links += children.size();
+            for (std::size_t j = 0; j < children.size(); ++j) {
+                const std::uint64_t c = entt::to_integral(children[j]);
+                std::uint64_t x = (p * 0x9E3779B97F4A7C15ULL) ^
+                                  ((static_cast<std::uint64_t>(j) + 1ULL) * 0xBF58476D1CE4E5B9ULL) ^
+                                  (c + 0x517CC1B727220A95ULL);
+                x = (x ^ (x >> 30U)) * 0xBF58476D1CE4E5B9ULL;
+                x = (x ^ (x >> 27U)) * 0x94D049BB133111EBULL;
+                x ^= x >> 31U;
+                out.hash += x;
+            }
+        }
+    }
+    return out;
 }
 
 void Space::observe(entt::registry& registry) {
@@ -1008,6 +1044,16 @@ void Space::observe(entt::registry& registry) {
     connect_all.template operator()<world::SolidTorus3D, &Space::mark_generated_dirty>();
     connect_all.template operator()<world::SolidExtrusion3D, &Space::mark_generated_dirty>();
     connect_all.template operator()<world::SolidMesh3D, &Space::mark_generated_dirty>();
+    connect_all.template operator()<world::Spline3D, &Space::mark_generated_dirty>();
+    connect_all.template operator()<world::Surface3D, &Space::mark_generated_dirty>();
+    connect_all.template operator()<world::BoxGeometry, &Space::mark_soft_dirty>();
+    connect_all.template operator()<world::SphereGeometry, &Space::mark_soft_dirty>();
+    connect_all.template operator()<world::CylinderGeometry, &Space::mark_soft_dirty>();
+    connect_all.template operator()<world::CapsuleGeometry, &Space::mark_soft_dirty>();
+    connect_all.template operator()<world::PlaneGeometry, &Space::mark_soft_dirty>();
+    connect_all.template operator()<world::QuadGeometry, &Space::mark_soft_dirty>();
+    connect_all.template operator()<world::PrismGeometry, &Space::mark_soft_dirty>();
+    connect_all.template operator()<world::TorusGeometry, &Space::mark_soft_dirty>();
     connect_all.template operator()<world::BlockMap3D, &Space::mark_generated_dirty>();
     connect_all.template operator()<world::Foliage3D, &Space::mark_generated_dirty>();
     connect_all.template operator()<world::Terrain3D, &Space::mark_generated_dirty>();
@@ -1021,8 +1067,6 @@ void Space::observe(entt::registry& registry) {
     connect_all.template operator()<world::Ragdoll3D, &Space::mark_joints_dirty>();
     connections_.emplace_back(
         registry.on_construct<Transform3D>().connect<&Space::mark_transform_constructed>(*this));
-    connections_.emplace_back(
-        registry.on_update<Transform3D>().connect<&Space::mark_transform_updated>(*this));
     connections_.emplace_back(
         registry.on_destroy<Transform3D>().connect<&Space::mark_transform_destroyed>(*this));
 }
@@ -1060,15 +1104,19 @@ void Space::reset() {
     touching_.clear();
     removed_.clear();
     added_ = 0;
+    hierarchy_stamp_ = {};
     tracked_generated_.clear();
     tracked_terrains_.clear();
+    areas_.clear();
+    area_touched_bodies_.clear();
+    overlap_ids_scratch_.clear();
+    has_override_areas_ = false;
     initialized_ = false;
     structure_dirty_ = true;
     generated_dirty_ = true;
     soft_dirty_ = true;
     cloth_dirty_ = true;
     joints_dirty_ = true;
-    transforms_dirty_ = true;
 }
 
 namespace {
@@ -1699,6 +1747,11 @@ void Space::refresh_body_tracking(const world::World& world, const world::Tree3D
              .affects_shape = false,
              .cached = transform != nullptr ? snapshot(*transform) : CachedTransform{}});
     }
+    body.tracked_models.clear();
+    const auto* model_pool = registry.storage<world::Model3D>();
+    if (model_pool != nullptr && model_pool->contains(body.entity)) {
+        body.tracked_models.emplace_back(body.entity, model_pool->get(body.entity).mesh);
+    }
     if (!body.generated) {
         for (const Part& part : body.shape_key.parts) {
             if (part.entity == body.entity) {
@@ -1711,13 +1764,13 @@ void Space::refresh_body_tracking(const world::World& world, const world::Tree3D
                  .affects_shape = true,
                  .cached = transform != nullptr ? snapshot(*transform) : CachedTransform{}});
         }
-        if (own != nullptr && !body.shape_key.models.empty()) {
+        if (own != nullptr && model_pool != nullptr && !model_pool->empty()) {
             for (const entt::entity child : own->children) {
                 if (!registry.valid(child) || tree.transform_parent(child) != body.entity ||
-                    kind_of(registry, child).has_value() ||
-                    !registry.all_of<world::Model3D>(child)) {
+                    kind_of(registry, child).has_value() || !model_pool->contains(child)) {
                     continue;
                 }
+                body.tracked_models.emplace_back(child, model_pool->get(child).mesh);
                 const auto* transform = registry.try_get<Transform3D>(child);
                 body.watches.push_back(
                     {.entity = child,
@@ -1814,6 +1867,10 @@ bool Space::try_query_fast_path(world::World& world) {
         return false;
     }
     const entt::registry& registry = world.ecs();
+    if (hierarchy_stamp(registry) != hierarchy_stamp_) {
+        structure_dirty_ = true;
+        return false;
+    }
     const auto* transforms = registry.storage<Transform3D>();
     for (const TransformWatch& watch : tracked_generated_) {
         if (!world.valid(watch.entity)) {
@@ -1839,6 +1896,7 @@ bool Space::try_query_fast_path(world::World& world) {
         }
     }
     const auto* colliders = registry.storage<Collider3D>();
+    const auto* models = registry.storage<world::Model3D>();
     const auto* rigids = registry.storage<RigidBody3D>();
     const auto* characters = registry.storage<CharacterMover3D>();
     const auto* movings = registry.storage<MovingBody3D>();
@@ -1923,11 +1981,20 @@ bool Space::try_query_fast_path(world::World& world) {
                 }
             }
         }
+        if (!body.tracked_models.empty()) {
+            for (const auto& [model_entity, mesh] : body.tracked_models) {
+                if (models == nullptr || !models->contains(model_entity) ||
+                    models->get(model_entity).mesh != mesh) {
+                    structure_dirty_ = true;
+                    return false;
+                }
+            }
+        }
         if (!body.generated) {
             if (!body.shape_key.parts.empty()) {
                 for (const Part& part : body.shape_key.parts) {
                     if (colliders == nullptr || !colliders->contains(part.entity) ||
-                        !same_collider(colliders->get(part.entity), part.shape)) {
+                        colliders->get(part.entity) != part.shape) {
                         structure_dirty_ = true;
                         return false;
                     }
@@ -1958,7 +2025,6 @@ bool Space::try_query_fast_path(world::World& world) {
             refresh_body_tracking(world, tree, *body);
         }
     }
-    transforms_dirty_ = false;
     ++sync_stats_.query_fast_paths;
     return true;
 }
@@ -2031,13 +2097,16 @@ void Space::sync(world::World& world, const world::Tree3D& tree) {
                      SimulatedBone3D, world::SoftBody3D, world::Cloth3D>(registry)) {
             tracked_generated_.clear();
             tracked_terrains_.clear();
+            areas_.clear();
+            area_touched_bodies_.clear();
+            has_override_areas_ = false;
+            hierarchy_stamp_ = hierarchy_stamp(registry);
             initialized_ = true;
             structure_dirty_ = false;
             generated_dirty_ = false;
             soft_dirty_ = false;
             cloth_dirty_ = false;
             joints_dirty_ = false;
-            transforms_dirty_ = false;
             return;
         }
         create_system(world.pool());
@@ -2134,17 +2203,26 @@ void Space::sync(world::World& world, const world::Tree3D& tree) {
     sync_soft_bodies(world, tree);
     sync_cloths(world, tree);
     sync_joints(world, tree);
+    areas_.clear();
+    has_override_areas_ = false;
     for (auto& [entity, body] : bodies_) {
+        if (body->kind == Kind::Area) {
+            areas_.push_back(entity);
+            if (const auto* zone = registry.try_get<Zone3D>(entity);
+                zone != nullptr && overrides_space(*zone)) {
+                has_override_areas_ = true;
+            }
+        }
         refresh_body_tracking(world, tree, *body);
     }
     refresh_generated_tracking(world, tree, made, terrain_entities);
+    hierarchy_stamp_ = hierarchy_stamp(registry);
     initialized_ = true;
     structure_dirty_ = false;
     generated_dirty_ = false;
     soft_dirty_ = false;
     cloth_dirty_ = false;
     joints_dirty_ = false;
-    transforms_dirty_ = false;
     if (added_ >= kOptimizeAfter) {
         system_->OptimizeBroadPhase();
         added_ = 0;
@@ -2152,60 +2230,63 @@ void Space::sync(world::World& world, const world::Tree3D& tree) {
 }
 
 std::vector<const Body*> Space::override_areas(const world::World& world, const Body& body) const {
+    if (!has_override_areas_ || body.overlapping_areas.empty()) {
+        return {};
+    }
+    const entt::registry& registry = world.ecs();
     std::vector<const Body*> areas;
-    for (const auto& [entity, area] : bodies_) {
-        if (area->kind != Kind::Area) {
+    areas.reserve(body.overlapping_areas.size());
+    for (const entt::entity entity : body.overlapping_areas) {
+        const Body* area = this->body(entity);
+        if (area == nullptr || area->kind != Kind::Area) {
             continue;
         }
-        const auto* component = world.ecs().try_get<Zone3D>(entity);
-        if (component == nullptr || !overrides_space(*component)) {
-            continue;
-        }
-        if (std::ranges::any_of(area->overlaps, [&](const auto& overlap) {
-                return overlap.first == body.entity;
-            })) {
-            areas.push_back(area.get());
+        const auto* component = registry.try_get<Zone3D>(entity);
+        if (component != nullptr && overrides_space(*component)) {
+            areas.push_back(area);
         }
     }
     std::ranges::stable_sort(areas, std::greater<>(), [&](const Body* area) {
-        return world.ecs().get<Zone3D>(area->entity).priority;
+        return registry.get<Zone3D>(area->entity).priority;
     });
     return areas;
 }
 
 AreaForces Space::forces(const world::World& world, const Body& body, Vec3 position) const {
     AreaForces out;
-    const std::vector<const Body*> areas = override_areas(world, body);
     bool gravity_done = false;
     bool linear_done = false;
     bool angular_done = false;
-    for (const Body* area : areas) {
-        const auto& component = world.ecs().get<Zone3D>(area->entity);
-        out.areas.push_back(area->entity);
-        if (!gravity_done) {
-            gravity_done = integrate(out.gravity, component.gravity_mode, [&] {
-                if (!component.gravity_point) {
-                    return component.gravity_direction * component.gravity;
-                }
-                const Vec3 point = area->placed.apply(component.gravity_point_center);
-                const Vec3 to_point = point - position;
-                const float distance_squared = std::max(dot(to_point, to_point), kEpsilon);
-                const Vec3 direction = to_point * (1.0F / std::sqrt(distance_squared));
-                if (component.gravity_point_unit_distance == 0.0F) {
-                    return direction * component.gravity;
-                }
-                const float unit_squared =
-                    component.gravity_point_unit_distance * component.gravity_point_unit_distance;
-                return direction * (component.gravity * unit_squared / distance_squared);
-            });
-        }
-        if (!linear_done) {
-            linear_done = integrate(out.linear_damp, component.linear_damp_mode,
-                                    [&] { return component.linear_damp; });
-        }
-        if (!angular_done) {
-            angular_done = integrate(out.angular_damp, component.angular_damp_mode,
-                                     [&] { return component.angular_damp; });
+    if (has_override_areas_ && !body.overlapping_areas.empty()) {
+        const std::vector<const Body*> areas = override_areas(world, body);
+        for (const Body* area : areas) {
+            const auto& component = world.ecs().get<Zone3D>(area->entity);
+            out.areas.push_back(area->entity);
+            if (!gravity_done) {
+                gravity_done = integrate(out.gravity, component.gravity_mode, [&] {
+                    if (!component.gravity_point) {
+                        return component.gravity_direction * component.gravity;
+                    }
+                    const Vec3 point = area->placed.apply(component.gravity_point_center);
+                    const Vec3 to_point = point - position;
+                    const float distance_squared = std::max(dot(to_point, to_point), kEpsilon);
+                    const Vec3 direction = to_point * (1.0F / std::sqrt(distance_squared));
+                    if (component.gravity_point_unit_distance == 0.0F) {
+                        return direction * component.gravity;
+                    }
+                    const float unit_squared = component.gravity_point_unit_distance *
+                                               component.gravity_point_unit_distance;
+                    return direction * (component.gravity * unit_squared / distance_squared);
+                });
+            }
+            if (!linear_done) {
+                linear_done = integrate(out.linear_damp, component.linear_damp_mode,
+                                        [&] { return component.linear_damp; });
+            }
+            if (!angular_done) {
+                angular_done = integrate(out.angular_damp, component.angular_damp_mode,
+                                         [&] { return component.angular_damp; });
+            }
         }
     }
     if (!gravity_done) {
@@ -2368,7 +2449,7 @@ void Space::read_back(world::World& world, const world::Tree3D& tree) {
         }
     }
     if (!moved.empty()) {
-        for (auto& [entity, body] : bodies_) {
+        for (Body* body : moved) {
             if (!body->watches.empty()) {
                 refresh_body_tracking(world, tree, *body);
             }
@@ -2378,7 +2459,7 @@ void Space::read_back(world::World& world, const world::Tree3D& tree) {
 
 void Space::move_characters(world::World& world, const world::Tree3D& tree, float seconds) {
     entt::registry& registry = world.ecs();
-    bool any_moved = false;
+    std::vector<Body*> moved;
     {
         const SuppressTransformDirty guard(suppress_transform_dirty_);
         for (const entt::entity entity : registry.view<CharacterMover3D>()) {
@@ -2400,39 +2481,65 @@ void Space::move_characters(world::World& world, const world::Tree3D& tree, floa
                 character_body.has_transform = true;
                 character_body.cached_transform = snapshot(transform);
                 character_body.placed = tree.global(entity);
-                any_moved = true;
+                moved.push_back(&character_body);
             }
             character_body.target = unscale(character_body.placed).transform;
         }
     }
-    if (any_moved) {
-        for (auto& [entity, body] : bodies_) {
-            if (!body->watches.empty()) {
-                refresh_body_tracking(world, tree, *body);
+    if (!moved.empty()) {
+        for (Body* character_body : moved) {
+            if (!character_body->watches.empty()) {
+                refresh_body_tracking(world, tree, *character_body);
             }
         }
     }
 }
 
 void Space::find_overlaps(const world::World& world) {
+    for (const entt::entity touched : area_touched_bodies_) {
+        if (Body* found = body(touched); found != nullptr) {
+            found->overlapping_areas.clear();
+        }
+    }
+    area_touched_bodies_.clear();
+    if (areas_.empty()) {
+        has_override_areas_ = false;
+        return;
+    }
     const entt::registry& registry = world.ecs();
+    has_override_areas_ = false;
+    std::size_t detectable_areas = 0;
+    for (const entt::entity entity : areas_) {
+        const auto* component = registry.try_get<Zone3D>(entity);
+        if (component == nullptr) {
+            continue;
+        }
+        if (overrides_space(*component)) {
+            has_override_areas_ = true;
+        }
+        if (component->detectable) {
+            ++detectable_areas;
+        }
+    }
     const JPH::NarrowPhaseQuery& query = system_->GetNarrowPhaseQueryNoLock();
     const JPH::BodyLockInterfaceNoLock& locks = system_->GetBodyLockInterfaceNoLock();
-    const AreaBroadFilter broad_filter(settings_.areas_detect_static_bodies);
-    for (auto& [entity, area] : bodies_) {
-        if (area->kind != Kind::Area) {
+    for (const entt::entity entity : areas_) {
+        Body* area = body(entity);
+        if (area == nullptr || area->kind != Kind::Area) {
             continue;
         }
         area->overlaps.clear();
         const auto& component = registry.get<Zone3D>(entity);
-        if ((!component.detects && !overrides_space(component)) || area->id.IsInvalid() ||
-            area->parts.empty()) {
+        if ((!component.detects && !overrides_space(component)) || area->mask == 0 ||
+            area->id.IsInvalid() || area->parts.empty()) {
             continue;
         }
         const JPH::Body* jolt = locks.TryGetBody(area->id);
         if (jolt == nullptr) {
             continue;
         }
+        const bool check_areas = detectable_areas > (component.detectable ? 1U : 0U);
+        const AreaBroadFilter broad_filter(settings_.areas_detect_static_bodies, check_areas);
         const MaskFilter object_filter(layers_, area->mask);
         const AreaBodyFilter body_filter(world, area->id);
         JPH::CollideShapeSettings settings;
@@ -2441,18 +2548,24 @@ void Space::find_overlaps(const world::World& world) {
         query.CollideShape(jolt->GetShape(), JPH::Vec3::sOne(), jolt->GetCenterOfMassTransform(),
                            settings, JPH::RVec3::sZero(), hits, broad_filter, object_filter,
                            body_filter);
-        std::vector<JPH::BodyID> ids;
-        ids.reserve(hits.mHits.size());
+        overlap_ids_scratch_.clear();
+        overlap_ids_scratch_.reserve(hits.mHits.size());
         for (const JPH::CollideShapeResult& hit : hits.mHits) {
-            ids.push_back(hit.mBodyID2);
+            overlap_ids_scratch_.push_back(hit.mBodyID2);
         }
-        std::sort(ids.begin(), ids.end());
-        ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
-        for (const JPH::BodyID id : ids) {
+        std::sort(overlap_ids_scratch_.begin(), overlap_ids_scratch_.end());
+        overlap_ids_scratch_.erase(
+            std::unique(overlap_ids_scratch_.begin(), overlap_ids_scratch_.end()),
+            overlap_ids_scratch_.end());
+        for (const JPH::BodyID id : overlap_ids_scratch_) {
             const JPH::Body* other = locks.TryGetBody(id);
-            const Body* found = other != nullptr ? body_of(*other) : nullptr;
+            Body* found = other != nullptr ? body_of(*other) : nullptr;
             if (found != nullptr) {
                 area->overlaps.emplace_back(found->entity, found->kind == Kind::Area);
+                if (found->overlapping_areas.empty()) {
+                    area_touched_bodies_.push_back(found->entity);
+                }
+                found->overlapping_areas.push_back(entity);
             }
         }
     }
@@ -2653,12 +2766,8 @@ Contacts Space::contacts(const world::World& world, entt::entity entity) const {
             if (body->kind == Kind::Rigid && body->contacts.contains(entity)) {
                 out.bodies.push_back(other);
             }
-            if (body->kind == Kind::Area &&
-                std::ranges::any_of(body->overlaps,
-                                    [&](const auto& overlap) { return overlap.first == entity; })) {
-                out.areas.push_back(other);
-            }
         }
+        out.areas = target->overlapping_areas;
     }
     const auto tidy = [&](std::vector<entt::entity>& list) {
         std::erase_if(list, [&](entt::entity other) { return body(other) == nullptr; });

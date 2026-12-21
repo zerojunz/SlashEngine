@@ -282,6 +282,7 @@ struct Body {
     bool has_parent = false;
     CachedTransform cached_transform;
     std::vector<TransformWatch> watches;
+    std::vector<std::pair<entt::entity, std::string>> tracked_models;
     std::optional<world::Affine3D> target;
     Vec3 linear_velocity;
     Vec3 angular_velocity;
@@ -294,6 +295,7 @@ struct Body {
     entt::entity platform = entt::null;
     std::uint32_t platform_layer = 0;
     std::vector<std::pair<entt::entity, bool>> overlaps;
+    std::vector<entt::entity> overlapping_areas;
 };
 
 struct Impulse {
@@ -603,6 +605,14 @@ private:
         std::shared_ptr<const std::vector<world::Collider3D>> model;
     };
 
+    struct HierarchyStamp {
+        std::size_t links = 0;
+        std::uint64_t hash = 0;
+
+        friend bool operator==(const HierarchyStamp&, const HierarchyStamp&) = default;
+    };
+    [[nodiscard]] static HierarchyStamp hierarchy_stamp(const entt::registry& registry) noexcept;
+
     void observe(entt::registry& registry);
     void mark_structure_dirty() noexcept { structure_dirty_ = true; }
     void mark_generated_dirty() noexcept { generated_dirty_ = true; }
@@ -612,11 +622,6 @@ private:
     void mark_transform_constructed() noexcept {
         if (!suppress_transform_dirty_) {
             structure_dirty_ = true;
-        }
-    }
-    void mark_transform_updated() noexcept {
-        if (!suppress_transform_dirty_) {
-            transforms_dirty_ = true;
         }
     }
     void mark_transform_destroyed() noexcept {
@@ -732,11 +737,15 @@ private:
     bool soft_dirty_ = true;
     bool cloth_dirty_ = true;
     bool joints_dirty_ = true;
-    bool transforms_dirty_ = true;
     bool suppress_transform_dirty_ = false;
+    HierarchyStamp hierarchy_stamp_;
     std::vector<TransformWatch> tracked_generated_;
     std::vector<std::pair<entt::entity, std::shared_ptr<const scene3d::TerrainData>>>
         tracked_terrains_;
+    std::vector<entt::entity> areas_;
+    bool has_override_areas_ = false;
+    std::vector<entt::entity> area_touched_bodies_;
+    std::vector<JPH::BodyID> overlap_ids_scratch_;
     std::vector<Body*> root_dirty_scratch_;
     std::vector<Body*> tree_dirty_scratch_;
     SyncStats sync_stats_;

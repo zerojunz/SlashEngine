@@ -295,7 +295,7 @@ void reshape(world::World& world, entt::entity entity) {
             }
         }
     }
-    ecs.replace<world::Collider3D>(entity, std::move(out));
+    *shape = std::move(out);
 }
 
 }

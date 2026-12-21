@@ -2175,6 +2175,19 @@ TEST_CASE("gridmap commands set and read a BlockMap3D's cells, and rays name the
     engine.ok("blockmap.set", R"({"id": "grid", "box": [-1, 0, 0, 3, 2, 2], "item": null,
                                  "dry_run": true})");
     CHECK(*engine.ok("blockmap.get", R"({"id": "grid"})").find("cells") == parse("7"));
+    const json::Value miss_after_undo =
+        engine.ok("physics.raycast", R"({"from": [1, 10, 5], "to": [1, -10, 5]})");
+    CHECK(miss_after_undo.find("hit")->is_null());
+    CHECK(engine.ok("blockmap.set", R"({"id": "grid", "cells": [[0, 0, 2]],
+                                       "item": "block"})") ==
+          parse(R"({"id": "grid", "changed": 1})"));
+    const json::Value immediate_hit =
+        engine.ok("physics.raycast", R"({"from": [1, 10, 5], "to": [1, -10, 5]})");
+    REQUIRE(immediate_hit.find("hit") != nullptr);
+    REQUIRE(!immediate_hit.find("hit")->is_null());
+    CHECK(*immediate_hit.find("hit")->find("id") == parse(R"("grid")"));
+    CHECK(*immediate_hit.find("hit")->find("cell") == parse("[0, 0, 2]"));
+    engine.ok("undo");
     CHECK(engine.ok("schema.get", R"({"kind": "meshlib"})").find("$defs") != nullptr);
 
     auto reply = engine.fails("blockmap.set", R"({"id": "empty", "cells": [[0, 0, 0]],
