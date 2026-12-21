@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -785,4 +786,171 @@ TEST_CASE("vfx.preview refuses a capture time past 600 seconds") {
         "vfx.preview", R"({"recipe": "fx/boom.vfx.json", "capture": {"at": 601, "size": [8, 8]}})");
     REQUIRE_FALSE(late.ok);
     CHECK(late.message.find("/capture/at") != std::string::npos);
+}
+
+TEST_CASE("vfx: 100 expression-driven instances evaluate curves with zero per-tick parsing") {
+    constexpr std::string_view kExprFx = R"({"format": 1, "duration": 2.0,
+        "parameters": {"base": 4.0, "color": [1.0, 0.5, 0.25, 1.0]},
+        "layers": [
+            {"name": "flash", "duration": 2.0,
+             "components": {"PointLight3D": {"light_color": "=color", "omni_range": 6}},
+             "curves": {
+                 "PointLight3D/light_energy": [
+                     [0.0, "=base * (1.0 + detail) + t * 2.0"],
+                     [2.0, "=base * life"]]}}]})";
+    Scene scene;
+    scene.files["fx/expr.vfx.json"] = std::string(kExprFx);
+    scene.create("camera", R"({"Transform3D": {"position": [0, 0, 10]},
+                               "Camera3D": {"current": true}})");
+    constexpr int kCount = 100;
+    std::vector<entt::entity> effects;
+    effects.reserve(kCount);
+    for (int i = 0; i < kCount; ++i) {
+        const std::string id = "fx_" + std::to_string(i);
+        const std::string json = R"({"Transform3D": {"position": [)" + std::to_string(i) +
+                                 R"(, 0, 0]},
+                "VisualEffect3D": {"recipe": "fx/expr.vfx.json",
+                                   "parameters": {"base": )" +
+                                 std::to_string(2.0 + static_cast<double>(i % 5)) + R"(}}})";
+        effects.push_back(scene.create(id, json));
+    }
+
+    scene.step(1);
+    const std::uint64_t parses_before = world::detail::vfx_expression_parse_count();
+    scene.step(10);
+    const std::uint64_t parses_after = world::detail::vfx_expression_parse_count();
+    CHECK(parses_after == parses_before);
+
+    const float t = 11.0F / 60.0F;
+    const float life = t / 2.0F;
+    const float w = life;
+    const auto& ecs = scene.world.ecs();
+    for (std::size_t i = 0; i < static_cast<std::size_t>(kCount); ++i) {
+        const entt::entity flash = world::vfx_layer_entity(scene.world, effects[i], "flash");
+        REQUIRE((flash != entt::null));
+        const double base = 2.0 + static_cast<double>(i % 5);
+        const double a = (base * 2.0) + (static_cast<double>(t) * 2.0);
+        const double b = base * static_cast<double>(life);
+        const double expected = a + ((b - a) * static_cast<double>(w));
+        CHECK(ecs.get<const world::PointLight3D>(flash).light_energy ==
+              doctest::Approx(expected).epsilon(0.001));
+    }
+}
+
+TEST_CASE("vfx: recipe lookup deduplicates 100 instances per tick and hot-reloads on edit") {
+    constexpr std::string_view kFirst = R"({"format": 1, "duration": 2.0,
+        "parameters": {"energy": 5.0},
+        "layers": [
+            {"name": "flash", "duration": 2.0,
+             "components": {"PointLight3D": {"light_energy": 5.0}},
+             "curves": {"PointLight3D/light_energy": [[0.0, "=energy"], [2.0, "=energy"]]}}]})";
+    constexpr std::string_view kSecond = R"({"format": 1, "duration": 2.0,
+        "parameters": {"energy": 12.0},
+        "layers": [
+            {"name": "flash", "duration": 2.0,
+             "components": {"PointLight3D": {"light_energy": 12.0}},
+             "curves": {"PointLight3D/light_energy": [[0.0, "=energy"], [2.0, "=energy"]]}}]})";
+
+    struct CountingScene {
+        std::map<std::string, std::string, std::less<>> files;
+        std::map<std::string, std::int64_t, std::less<>> modified;
+        int reads = 0;
+        asset::Assets assets{asset::FileSource{
+            .read = [this](std::string_view path) -> slash::Result<std::string> {
+                ++reads;
+                const auto it = files.find(path);
+                if (it == files.end()) {
+                    return slash::make_error(slash::ErrorCode::NotFound, "no such file");
+                }
+                return it->second;
+            },
+            .stamp = [this](std::string_view path) -> std::optional<asset::FileStamp> {
+                const auto it = files.find(path);
+                if (it == files.end()) {
+                    return std::nullopt;
+                }
+                const auto mod = modified.find(path);
+                return asset::FileStamp{
+                    .modified = mod != modified.end() ? mod->second : 1,
+                    .size = it->second.size(),
+                };
+            }}};
+        world::ComponentRegistry components;
+        world::World world{components};
+
+        CountingScene() {
+            world::register_builtin_components(components);
+            canvas::install(world, assets);
+        }
+
+        entt::entity create(std::string_view id, std::string_view components_json) {
+            const entt::entity entity = world.create(id).value();
+            const json::Value values = parse(components_json);
+            for (const auto& [name, fields] : values.as_object()) {
+                std::string path;
+                const auto assigned = components.find(name)->assign(world, entity, fields, path);
+                REQUIRE_MESSAGE(assigned.ok(), (assigned.ok() ? "" : assigned.error().message));
+            }
+            return entity;
+        }
+    };
+
+    CountingScene scene;
+    scene.files["fx/shared.vfx.json"] = std::string(kFirst);
+    scene.modified["fx/shared.vfx.json"] = 1;
+    constexpr int kCount = 100;
+    std::vector<entt::entity> effects;
+    effects.reserve(kCount);
+    for (int i = 0; i < kCount; ++i) {
+        effects.push_back(scene.create(
+            "shared_" + std::to_string(i),
+            R"({"Transform3D": {}, "VisualEffect3D": {"recipe": "fx/shared.vfx.json"}})"));
+    }
+
+    scene.world.step(1.0 / 60.0);
+    CHECK(scene.reads == 1);
+    const auto& ecs = scene.world.ecs();
+    for (std::size_t i = 0; i < static_cast<std::size_t>(kCount); ++i) {
+        const entt::entity flash = world::vfx_layer_entity(scene.world, effects[i], "flash");
+        REQUIRE((flash != entt::null));
+        CHECK(ecs.get<const world::PointLight3D>(flash).light_energy == doctest::Approx(5.0));
+    }
+
+    scene.reads = 0;
+    scene.world.step(1.0 / 60.0);
+    CHECK(scene.reads == 0);
+
+    scene.files["fx/shared.vfx.json"] = std::string(kSecond);
+    scene.modified["fx/shared.vfx.json"] = 2;
+    scene.reads = 0;
+    scene.world.step(1.0 / 60.0);
+    CHECK(scene.reads == 1);
+    for (std::size_t i = 0; i < static_cast<std::size_t>(kCount); ++i) {
+        const entt::entity flash = world::vfx_layer_entity(scene.world, effects[i], "flash");
+        REQUIRE((flash != entt::null));
+        CHECK(ecs.get<const world::PointLight3D>(flash).light_energy == doctest::Approx(12.0));
+    }
+}
+
+TEST_CASE("vfx: directly constructed VfxKey, VfxCurve and VfxLayer still evaluate") {
+    world::VfxKey key;
+    key.time = 0.0F;
+    key.value = json::Value("=2 * intensity");
+    world::VfxKey end;
+    end.time = 1.0F;
+    end.value = json::Value(0.0);
+    world::VfxCurve curve;
+    curve.path = "PointLight3D/light_energy";
+    curve.keys = {key, end};
+    const json::Value params = parse(R"({"intensity": 5})");
+    auto mid = world::vfx_curve_value(curve, 0.5F, 1.0F, params, 1.0F);
+    REQUIRE(mid.ok());
+    CHECK(mid.value().as_double() == doctest::Approx(5.0));
+
+    world::VfxLayer layer;
+    layer.name = "direct";
+    layer.components = parse(R"({"Emitter3D": {"amount": "=10 * intensity"}})");
+    auto comps = world::vfx_components(layer, params, 0.5F);
+    REQUIRE(comps.ok());
+    CHECK(comps.value().find("Emitter3D")->find("amount")->as_int() == 25);
 }

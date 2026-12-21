@@ -218,6 +218,13 @@ Result<std::shared_ptr<detail::Record>> Assets::load_record(std::string_view pat
     return record;
 }
 
+std::optional<FileStamp> Assets::stamp(std::string_view path) const {
+    if (!source_.stamp || !is_project_path(path)) {
+        return std::nullopt;
+    }
+    return source_.stamp(path);
+}
+
 Result<std::string> Assets::read(std::string_view path, std::string_view type) {
     if (!is_project_path(path)) {
         return make_error(ErrorCode::InvalidArgument,

@@ -6,6 +6,7 @@
 #include "slash/core/result.hpp"
 #include "slash/world/world.hpp"
 
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <string>
@@ -14,12 +15,19 @@
 
 namespace slash::world {
 
+namespace detail {
+[[nodiscard]] std::uint64_t vfx_expression_parse_count() noexcept;
+}
+
+struct CompiledVfxValue;
+
 inline constexpr std::string_view kVfxSuffix = ".vfx.json";
 [[nodiscard]] bool is_vfx_path(std::string_view path);
 
 struct VfxKey {
     float time = 0.0F;
     json::Value value;
+    std::shared_ptr<const CompiledVfxValue> compiled;
 };
 
 struct VfxCurve {
@@ -35,6 +43,9 @@ struct VfxLayer {
     json::Value offset;
     json::Value rotation;
     json::Value components;
+    std::shared_ptr<const CompiledVfxValue> compiled_offset;
+    std::shared_ptr<const CompiledVfxValue> compiled_rotation;
+    std::shared_ptr<const CompiledVfxValue> compiled_components;
     std::vector<VfxCurve> curves;
     float detail = 0.0F;
     bool world = false;

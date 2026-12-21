@@ -135,6 +135,7 @@ public:
     }
     bool drop(std::string_view path);
 
+    [[nodiscard]] std::optional<FileStamp> stamp(std::string_view path) const;
     [[nodiscard]] Result<std::string> read(std::string_view path, std::string_view type);
 
     struct Change {
