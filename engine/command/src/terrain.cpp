@@ -300,7 +300,8 @@ std::optional<Reply> write_heights(Session& session, Target& target, json::Value
     if (low < range.x || high > range.y) {
         range = {std::min<real_t>(range.x, std::floor(low)),
                  std::max<real_t>(range.y, std::ceil(high))};
-        session.world().ecs().get<world::Terrain3D>(target.entity).height_range = range;
+        session.world().ecs().patch<world::Terrain3D>(
+            target.entity, [&](world::Terrain3D& terrain) { terrain.height_range = range; });
         target.terrain.height_range = range;
         result["height_range"] = point_value(range);
     }
@@ -766,7 +767,6 @@ Reply terrain_import(Session& session, const json::Value& params) {
     json::Value result;
     result["id"] = target.id;
     json::Array written;
-    world::Terrain3D& terrain = session.world().ecs().get<world::Terrain3D>(target.entity);
     if (heightmap != nullptr) {
         if (auto failed = need_heightmap(target)) {
             return std::move(*failed);
@@ -808,11 +808,15 @@ Reply terrain_import(Session& session, const json::Value& params) {
                 range.y = range.x + 1.0F;
             }
         }
-        terrain.height_range = range;
+        session.world().ecs().patch<world::Terrain3D>(target.entity, [&](world::Terrain3D& t) {
+            t.height_range = range;
+            if (r != from) {
+                t.resolution = r;
+            }
+        });
         target.terrain.height_range = range;
         result["height_range"] = point_value(range);
         if (r != from) {
-            terrain.resolution = r;
             target.terrain.resolution = r;
             target.maps.resolution = r;
             result["resolution"] = r;
