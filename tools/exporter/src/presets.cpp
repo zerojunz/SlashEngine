@@ -265,12 +265,31 @@ void check_preset(const std::string& name, const json::Value& preset,
         }
         const json::Value* destination = ios->find("destination");
         const json::Value* identity = ios->find("codesign_identity");
+        const json::Value* package = ios->find("package");
+        std::string effective_destination =
+            ios->find("team_id") != nullptr ? std::string(kIosDevice) : std::string(kIosSimulator);
+        if (destination != nullptr) {
+            effective_destination = destination->as_string();
+        }
+        const std::string effective_package =
+            package != nullptr ? package->as_string() : std::string(kIosPackageIpa);
         if (destination != nullptr && destination->as_string() == kIosDevice &&
             ios->find("team_id") == nullptr &&
             (identity == nullptr || identity->as_string() != kAdHocIdentity)) {
             errors.push_back({path + "/ios/destination",
                               "device builds are signed for an Apple Developer team; set team_id, "
                               "or codesign_identity \"-\" for an ad hoc .ipa to re-sign later"});
+        }
+        if ((effective_package == kIosPackageXcarchive ||
+             effective_package == kIosPackageAppStore) &&
+            effective_destination != kIosDevice) {
+            errors.push_back({path + "/ios/package", "ios.package \"" + effective_package +
+                                                         R"(" requires destination "device")"});
+        } else if (effective_package == kIosPackageAppStore &&
+                   (identity != nullptr && identity->as_string() == kAdHocIdentity)) {
+            errors.push_back({path + "/ios/package",
+                              R"(ios.package "app-store" requires a real Apple Distribution )"
+                              R"(signing identity and provisioning profile, not ad hoc "-")"});
         }
         if (const json::Value* bundle_id = ios->find("bundle_id"); bundle_id != nullptr) {
             if (std::string problem = ios_bundle_id_problem(bundle_id->as_string());
@@ -402,6 +421,13 @@ json::Value presets_schema() {
                            "\"simulator\" for an .app that runs in the iOS Simulator. Default: "
                            "device if team_id is set, else simulator.");
     destination["enum"] = json::Array{std::string(kIosDevice), std::string(kIosSimulator)};
+    json::Value ios_package = property(
+        "string", "iOS package format for device builds: \"ipa\" (default), \"xcarchive\" (with "
+                  "dSYMs), or \"app-store\" (.xcarchive exported via xcodebuild -exportArchive).");
+    ios_package["enum"] =
+        json::Array{std::string(kIosPackageIpa), std::string(kIosPackageXcarchive),
+                    std::string(kIosPackageAppStore)};
+    ios_package["default"] = std::string(kIosPackageIpa);
     json::Value ios_identity = property(
         "string", "codesign identity from the keychain. Default: the team's \"Apple "
                   "Development\" identity for debug builds, \"Apple Distribution\" for release. "
@@ -421,6 +447,7 @@ json::Value presets_schema() {
         {
             {"team_id", std::move(team)},
             {"destination", std::move(destination)},
+            {"package", std::move(ios_package)},
             {"bundle_id", property("string", "Bundle ID, e.g. \"com.example.pong\". Default: the "
                                              "project's id.")},
             {"codesign_identity", std::move(ios_identity)},
@@ -635,6 +662,9 @@ Result<Presets> parse_presets(const json::Value& presets) {
             }
             if (const json::Value* destination = ios->find("destination"); destination != nullptr) {
                 preset.ios.destination = destination->as_string();
+            }
+            if (const json::Value* package = ios->find("package"); package != nullptr) {
+                preset.ios.package = package->as_string();
             }
             if (const json::Value* bundle_id = ios->find("bundle_id"); bundle_id != nullptr) {
                 preset.ios.bundle_id = bundle_id->as_string();

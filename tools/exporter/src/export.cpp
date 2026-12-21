@@ -1927,9 +1927,6 @@ ExportResult export_game(const ExportOptions& options) {
             if (!project.value().services.tracking_usage.empty()) {
                 reserved.emplace("NSUserTrackingUsageDescription");
             }
-            if (platform == "ios") {
-                reserved.emplace("ITSAppUsesNonExemptEncryption");
-            }
             for (const ResolvedSdk& sdk : resolved) {
                 if (!sdk.plist.is_object()) {
                     continue;
@@ -2119,9 +2116,11 @@ ExportResult export_game(const ExportOptions& options) {
         signed_with["keystore"] = fs::path(android_key.keystore).filename().string();
     } else if (platform == "ios") {
         const fs::path app = package / (binary + ".app");
+        const bool archive_ios =
+            preset.ios.package == kIosPackageXcarchive || preset.ios.package == kIosPackageAppStore;
         if (!build_into(work / ("build-" + preset.ios.destination),
                         detail::ios_configure_args(preset.ios, debug, ios_bundle_id), package,
-                        !debug, preset.ios.destination)) {
+                        !debug && !archive_ios, preset.ios.destination)) {
             return fail(failure, log_path);
         }
         if (!detail::compile_ios_icons(icons / "Assets.xcassets", app, preset.ios.destination, work,
@@ -2140,10 +2139,73 @@ ExportResult export_game(const ExportOptions& options) {
             !merge_entitlements(ios_signing.entitlements, sdk_entitlements, true, {}, failure)) {
             return fail(failure, log_path);
         }
+        const fs::path dsyms_dir = work / "dSYMs";
+        if (archive_ios) {
+            fs::remove_all(dsyms_dir, error);
+            fs::create_directories(dsyms_dir, error);
+            if (error) {
+                return fail({"package",
+                             "could not create " + display(dsyms_dir) + ": " + error.message(),
+                             {}},
+                            log_path);
+            }
+            const std::vector<fs::path> dsym_targets = detail::ios_dsym_targets(app, binary);
+            for (const fs::path& target : dsym_targets) {
+                const fs::path dsym_out =
+                    dsyms_dir / detail::ios_dsym_bundle_name(target, app, binary);
+                if (!step("dsym", detail::ios_dsymutil_args(target, dsym_out), process, failure)) {
+                    return fail(failure, log_path);
+                }
+            }
+            if (!debug) {
+                for (const fs::path& target : dsym_targets) {
+                    if (!step("strip", detail::ios_strip_args(target), process, failure)) {
+                        return fail(failure, log_path);
+                    }
+                }
+            }
+        }
         if (!detail::sign_ios_app(ios_signing, app, process, failure)) {
             return fail(failure, log_path);
         }
-        if (ios_signing.device) {
+        if (archive_ios) {
+            detail::IosArchiveInfo archive_info;
+            archive_info.name = project.value().name;
+            archive_info.scheme_name = binary;
+            archive_info.app_bundle_name = binary + ".app";
+            archive_info.architectures = {"arm64"};
+            archive_info.bundle_id = ios_bundle_id;
+            archive_info.short_version = project.value().version;
+            archive_info.bundle_version = preset.ios.build_number > 0
+                                              ? std::to_string(preset.ios.build_number)
+                                              : project.value().version;
+            if (!ios_signing.identity_name.empty()) {
+                archive_info.signing_identity = ios_signing.identity_name;
+            } else if (ios_signing.identity != kAdHocIdentity) {
+                archive_info.signing_identity = ios_signing.identity;
+            }
+            archive_info.team_id = preset.ios.team_id;
+            archive_info.creation_date_utc = detail::ios_now_utc();
+            const fs::path archive_path = package / (binary + ".xcarchive");
+            if (auto staged = detail::stage_ios_xcarchive(app, dsyms_dir, archive_path,
+                                                          archive_info, log_path.string());
+                !staged) {
+                return fail({"package", staged.error().message, {}}, log_path);
+            }
+            if (preset.ios.package == kIosPackageAppStore) {
+                detail::IosExportOptions export_options;
+                export_options.team_id = preset.ios.team_id;
+                export_options.signing_certificate = archive_info.signing_identity;
+                export_options.bundle_id = ios_bundle_id;
+                export_options.profile_name = ios_signing.profile_name;
+                if (!detail::export_ios_archive(archive_path, export_options, binary,
+                                                package / (binary + ".ipa"), work, process,
+                                                failure)) {
+                    return fail(failure, log_path);
+                }
+            }
+            fs::remove_all(app, error);
+        } else if (ios_signing.device) {
             if (!detail::package_ipa(app, package / (binary + ".ipa"), work, process, failure)) {
                 return fail(failure, log_path);
             }
@@ -2196,7 +2258,11 @@ ExportResult export_game(const ExportOptions& options) {
         executable = output / (binary + (build_android_apk ? ".apk" : ".aab"));
         program = executable;
     } else if (platform == "ios") {
-        executable = output / (binary + (ios_signing.device ? ".ipa" : ".app"));
+        if (preset.ios.package == kIosPackageXcarchive) {
+            executable = output / (binary + ".xcarchive");
+        } else {
+            executable = output / (binary + (ios_signing.device ? ".ipa" : ".app"));
+        }
         program = executable;
     } else {
         executable = output / "index.html";
@@ -2259,6 +2325,13 @@ ExportResult export_game(const ExportOptions& options) {
         json::Value& info = out["ios"];
         info["bundle_id"] = ios_bundle_id;
         info["destination"] = preset.ios.destination;
+        if (preset.ios.package != kIosPackageIpa) {
+            info["package"] = preset.ios.package;
+            info["xcarchive"] = display(output / (binary + ".xcarchive"));
+        }
+        if (preset.ios.package == kIosPackageAppStore) {
+            info["ipa"] = display(output / (binary + ".ipa"));
+        }
     }
     if (options.test) {
         json::Value test;

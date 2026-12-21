@@ -104,6 +104,7 @@ struct Profile {
     fs::path file;
     fs::path plist;
     std::string name;
+    std::string uuid;
     std::string team;
     std::string app_id;
     std::string expires;
@@ -123,6 +124,7 @@ std::optional<Profile> read_profile(const fs::path& file, const fs::path& plist)
     profile.file = file;
     profile.plist = plist;
     profile.name = extract("Name");
+    profile.uuid = extract("UUID");
     profile.team = extract("TeamIdentifier.0");
     profile.app_id = extract("Entitlements.application-identifier");
     profile.expires = extract("ExpirationDate");
@@ -208,6 +210,11 @@ Result<PlistDict> validate_plist_dict_element(const XmlElement& dict, std::strin
 }
 
 Result<PlistDict> parse_plist_dict(std::string_view xml_text, std::string_view context) {
+    if (xml_text.starts_with("bplist00")) {
+        return make_error(ErrorCode::InvalidArgument,
+                          std::string(context) +
+                              ": binary plists are not supported (XML plists only)");
+    }
     auto parsed = parse_xml(xml_text);
     if (!parsed) {
         return make_error(ErrorCode::InvalidArgument,
@@ -464,6 +471,99 @@ bool profile_covers(std::string_view app_id, std::string_view team, std::string_
 
 namespace detail {
 
+namespace {
+
+bool is_digit(char c) {
+    return c >= '0' && c <= '9';
+}
+
+int parse_digits(std::string_view text, std::size_t pos, std::size_t count) {
+    int value = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        value = value * 10 + (text[pos + i] - '0');
+    }
+    return value;
+}
+
+bool valid_iso8601_utc(std::string_view text) {
+    if (text.size() != 20 || text[4] != '-' || text[7] != '-' || text[10] != 'T' ||
+        text[13] != ':' || text[16] != ':' || text[19] != 'Z') {
+        return false;
+    }
+    for (const std::size_t i :
+         {std::size_t{0}, std::size_t{1}, std::size_t{2}, std::size_t{3}, std::size_t{5},
+          std::size_t{6}, std::size_t{8}, std::size_t{9}, std::size_t{11}, std::size_t{12},
+          std::size_t{14}, std::size_t{15}, std::size_t{17}, std::size_t{18}}) {
+        if (!is_digit(text[i])) {
+            return false;
+        }
+    }
+    const int year = parse_digits(text, 0, 4);
+    const int month = parse_digits(text, 5, 2);
+    const int day = parse_digits(text, 8, 2);
+    const int hour = parse_digits(text, 11, 2);
+    const int minute = parse_digits(text, 14, 2);
+    const int second = parse_digits(text, 17, 2);
+    if (year < 1970 || month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 ||
+        second > 59) {
+        return false;
+    }
+    static constexpr std::array<int, 12> kDaysInMonth{31, 28, 31, 30, 31, 30,
+                                                      31, 31, 30, 31, 30, 31};
+    int max_day = kDaysInMonth[static_cast<std::size_t>(month - 1)];
+    const bool leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+    if (month == 2 && leap) {
+        max_day = 29;
+    }
+    return day <= max_day;
+}
+
+bool safe_bundle_filename(std::string_view name) {
+    return !name.empty() && name != "." && name != ".." &&
+           name.find_first_of("/\\") == std::string_view::npos;
+}
+
+Result<void> copy_bundle_preserving_links(const fs::path& src, const fs::path& dst,
+                                          const std::string& log_path) {
+#if defined(__APPLE__)
+    std::error_code error;
+    platform::ProcessOptions process;
+    process.log_path = log_path;
+    process.tail_lines = 10;
+    auto copied = platform::run_process(
+        {"ditto", fs::absolute(src, error).string(), fs::absolute(dst, error).string()}, process);
+    if (!copied || copied.value().exit_code != 0) {
+        return make_error(ErrorCode::PlatformFailure, "could not copy " + display(src) + " to " +
+                                                          display(dst) + ": " + tail_of(copied));
+    }
+    return {};
+#else
+    (void)log_path;
+    std::error_code error;
+    fs::create_directories(dst.parent_path(), error);
+    if (error) {
+        return make_error(ErrorCode::PlatformFailure, "could not create " +
+                                                          display(dst.parent_path()) + ": " +
+                                                          error.message());
+    }
+    fs::copy(src, dst,
+             fs::copy_options::recursive | fs::copy_options::copy_symlinks |
+                 fs::copy_options::overwrite_existing,
+             error);
+    if (error) {
+        return make_error(ErrorCode::PlatformFailure, "could not copy " + display(src) + " to " +
+                                                          display(dst) + ": " + error.message());
+    }
+    return {};
+#endif
+}
+
+}
+
+std::string ios_now_utc() {
+    return now_utc();
+}
+
 std::vector<std::string> ios_codesign_args(std::string_view identity, const fs::path& target_path,
                                            const fs::path& entitlements_path,
                                            bool generate_entitlement_der) {
@@ -481,6 +581,218 @@ std::vector<std::string> ios_codesign_args(std::string_view identity, const fs::
     }
     args.push_back(target_path.string());
     return args;
+}
+
+std::vector<fs::path> ios_dsym_targets(const fs::path& app_dir, std::string_view binary_name) {
+    std::vector<fs::path> targets;
+    std::error_code error;
+    if (!binary_name.empty()) {
+        const fs::path main_binary = app_dir / binary_name;
+        const fs::file_status main_status = fs::symlink_status(main_binary, error);
+        if (!error && !fs::is_symlink(main_status) && fs::is_regular_file(main_status)) {
+            targets.push_back(main_binary);
+        }
+        error.clear();
+    }
+    std::vector<fs::path> framework_targets;
+    const fs::path frameworks = app_dir / "Frameworks";
+    const fs::file_status fw_dir_status = fs::symlink_status(frameworks, error);
+    if (!error && !fs::is_symlink(fw_dir_status) && fs::is_directory(fw_dir_status)) {
+        for (auto it = fs::directory_iterator(frameworks, error);
+             !error && it != fs::directory_iterator(); it.increment(error)) {
+            const fs::file_status status = it->symlink_status(error);
+            if (error || fs::is_symlink(status)) {
+                error.clear();
+                continue;
+            }
+            const fs::path& entry = it->path();
+            if (entry.extension() == ".dylib" && fs::is_regular_file(status)) {
+                framework_targets.push_back(entry);
+            } else if (entry.extension() == ".framework" && fs::is_directory(status)) {
+                const fs::path inner = entry / entry.stem();
+                const fs::file_status inner_status = fs::symlink_status(inner, error);
+                if (!error && !fs::is_symlink(inner_status) && fs::is_regular_file(inner_status)) {
+                    framework_targets.push_back(inner);
+                }
+                error.clear();
+            }
+        }
+    }
+    std::ranges::sort(framework_targets);
+    targets.insert(targets.end(), framework_targets.begin(), framework_targets.end());
+    return targets;
+}
+
+std::string ios_dsym_bundle_name(const fs::path& binary_path, const fs::path& app_dir,
+                                 std::string_view main_binary_name) {
+    if (!main_binary_name.empty() && binary_path == app_dir / main_binary_name) {
+        return std::string(main_binary_name) + ".app.dSYM";
+    }
+    return binary_path.filename().string() + ".dSYM";
+}
+
+std::vector<std::string> ios_dsymutil_args(const fs::path& binary_path,
+                                           const fs::path& dsym_output_path) {
+    return {"xcrun", "dsymutil", binary_path.string(), "-o", dsym_output_path.string()};
+}
+
+std::vector<std::string> ios_strip_args(const fs::path& binary_path) {
+    return {"xcrun", "strip", "-S", "-x", binary_path.string()};
+}
+
+Result<std::string> ios_archive_info_plist(const IosArchiveInfo& info) {
+    if (info.name.empty() || info.scheme_name.empty() || info.bundle_id.empty() ||
+        info.short_version.empty() || info.bundle_version.empty()) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "xcarchive Info.plist is missing required metadata");
+    }
+    if (!safe_bundle_filename(info.app_bundle_name)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "xcarchive Info.plist app_bundle_name must be a single filename");
+    }
+    if (info.architectures.empty() ||
+        std::ranges::any_of(info.architectures,
+                            [](const std::string& arch) { return arch.empty(); })) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "xcarchive Info.plist requires at least one architecture");
+    }
+    if (!valid_iso8601_utc(info.creation_date_utc)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "xcarchive Info.plist creation_date_utc must be YYYY-MM-DDTHH:MM:SSZ");
+    }
+    XmlElement archs;
+    archs.name = "array";
+    for (const std::string& arch : info.architectures) {
+        archs.children.push_back(make_plist_leaf("string", arch));
+    }
+    PlistDict app_props;
+    app_props.emplace_back("ApplicationPath",
+                           make_plist_leaf("string", "Applications/" + info.app_bundle_name));
+    app_props.emplace_back("Architectures", std::move(archs));
+    app_props.emplace_back("CFBundleIdentifier", make_plist_leaf("string", info.bundle_id));
+    app_props.emplace_back("CFBundleShortVersionString",
+                           make_plist_leaf("string", info.short_version));
+    app_props.emplace_back("CFBundleVersion", make_plist_leaf("string", info.bundle_version));
+    if (!info.signing_identity.empty()) {
+        app_props.emplace_back("SigningIdentity", make_plist_leaf("string", info.signing_identity));
+    }
+    if (!info.team_id.empty()) {
+        app_props.emplace_back("Team", make_plist_leaf("string", info.team_id));
+    }
+
+    PlistDict root;
+    root.emplace_back("ArchiveVersion", make_plist_leaf("integer", "2"));
+    root.emplace_back("CreationDate", make_plist_leaf("date", info.creation_date_utc));
+    root.emplace_back("Name", make_plist_leaf("string", info.name));
+    root.emplace_back("SchemeName", make_plist_leaf("string", info.scheme_name));
+    root.emplace_back("ApplicationProperties", make_plist_dict(app_props));
+    return serialize_plist_dict(root);
+}
+
+Result<void> stage_ios_xcarchive(const fs::path& app_dir, const fs::path& dsyms_dir,
+                                 const fs::path& archive_dir, const IosArchiveInfo& info,
+                                 const std::string& log_path) {
+    auto plist = ios_archive_info_plist(info);
+    if (!plist) {
+        return plist.error();
+    }
+    std::error_code error;
+    const fs::file_status app_status = fs::symlink_status(app_dir, error);
+    if (error || fs::is_symlink(app_status) || !fs::is_directory(app_status)) {
+        return make_error(ErrorCode::NotFound,
+                          "xcarchive app bundle does not exist: " + display(app_dir));
+    }
+    fs::remove_all(archive_dir, error);
+    const fs::path products_apps = archive_dir / "Products" / "Applications";
+    const fs::path out_dsyms = archive_dir / "dSYMs";
+    fs::create_directories(products_apps, error);
+    if (error) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not create " + display(products_apps) + ": " + error.message());
+    }
+    fs::create_directories(out_dsyms, error);
+    if (error) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not create " + display(out_dsyms) + ": " + error.message());
+    }
+    if (auto copied =
+            copy_bundle_preserving_links(app_dir, products_apps / info.app_bundle_name, log_path);
+        !copied) {
+        return copied.error();
+    }
+    if (!dsyms_dir.empty()) {
+        const fs::file_status dsyms_status = fs::symlink_status(dsyms_dir, error);
+        if (!error && !fs::is_symlink(dsyms_status) && fs::is_directory(dsyms_status)) {
+            std::vector<fs::path> bundles;
+            for (auto it = fs::directory_iterator(dsyms_dir, error);
+                 !error && it != fs::directory_iterator(); it.increment(error)) {
+                const fs::file_status status = it->symlink_status(error);
+                if (!error && !fs::is_symlink(status) && fs::is_directory(status) &&
+                    it->path().extension() == ".dSYM") {
+                    bundles.push_back(it->path());
+                }
+                error.clear();
+            }
+            std::ranges::sort(bundles);
+            for (const fs::path& bundle : bundles) {
+                if (auto copied = copy_bundle_preserving_links(
+                        bundle, out_dsyms / bundle.filename(), log_path);
+                    !copied) {
+                    return copied.error();
+                }
+            }
+        }
+    }
+    const fs::path info_path = archive_dir / "Info.plist";
+    if (auto written = platform::write_file(info_path.string(), plist.value()); !written) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not write " + display(info_path) + ": " + written.error().message);
+    }
+    return {};
+}
+
+Result<std::string> ios_export_options_plist(const IosExportOptions& options) {
+    if (options.method.empty() || options.team_id.empty() || options.signing_style.empty() ||
+        options.bundle_id.empty()) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "ExportOptions.plist is missing required fields");
+    }
+    if (options.signing_style == "manual" && options.profile_name.empty()) {
+        return make_error(ErrorCode::InvalidArgument,
+                          "ExportOptions.plist with manual signing requires a provisioning profile "
+                          "name");
+    }
+    PlistDict root;
+    root.emplace_back("method", make_plist_leaf("string", options.method));
+    root.emplace_back("teamID", make_plist_leaf("string", options.team_id));
+    root.emplace_back("signingStyle", make_plist_leaf("string", options.signing_style));
+    if (!options.signing_certificate.empty()) {
+        root.emplace_back("signingCertificate",
+                          make_plist_leaf("string", options.signing_certificate));
+    }
+    if (!options.profile_name.empty()) {
+        PlistDict profiles;
+        profiles.emplace_back(options.bundle_id, make_plist_leaf("string", options.profile_name));
+        root.emplace_back("provisioningProfiles", make_plist_dict(profiles));
+    }
+    root.emplace_back("uploadSymbols", make_plist_leaf(options.upload_symbols ? "true" : "false"));
+    root.emplace_back("stripSwiftSymbols",
+                      make_plist_leaf(options.strip_swift_symbols ? "true" : "false"));
+    return serialize_plist_dict(root);
+}
+
+std::vector<std::string> ios_xcodebuild_export_args(const fs::path& archive_path,
+                                                    const fs::path& export_dir,
+                                                    const fs::path& export_options_plist) {
+    return {"xcrun",
+            "xcodebuild",
+            "-exportArchive",
+            "-archivePath",
+            archive_path.string(),
+            "-exportPath",
+            export_dir.string(),
+            "-exportOptionsPlist",
+            export_options_plist.string()};
 }
 
 Result<std::string> ios_privacy_manifest_plist(std::string_view custom_xml) {
@@ -635,6 +947,21 @@ bool prepare_ios(const IosOptions& ios, const std::string& bundle_id, bool debug
         }
     }
 
+    if ((ios.package == kIosPackageXcarchive || ios.package == kIosPackageAppStore) &&
+        ios.destination != kIosDevice) {
+        failure = {
+            "options", "ios.package \"" + ios.package + R"(" requires destination "device")", {}};
+        return false;
+    }
+    if (ios.package == kIosPackageAppStore &&
+        (ios.codesign_identity == kAdHocIdentity || ios.team_id.empty())) {
+        failure = {"options",
+                   "ios.package \"app-store\" requires a real Apple Distribution signing identity, "
+                   "team_id, and provisioning profile",
+                   {}};
+        return false;
+    }
+
     const std::string sdk = ios.destination == kIosDevice ? "iphoneos" : "iphonesimulator";
     if (!run_tool({"xcrun", "--sdk", sdk, "--show-sdk-path"})) {
         failure = {"options",
@@ -740,6 +1067,7 @@ bool prepare_ios(const IosOptions& ios, const std::string& bundle_id, bool debug
     }
     signing.profile = chosen->file;
     signing.profile_name = chosen->name;
+    signing.profile_uuid = chosen->uuid;
     signing.entitlements = profiles / "entitlements.plist";
     if (!run_tool({"plutil", "-extract", "Entitlements", "xml1", "-o",
                    signing.entitlements.string(), chosen->plist.string()}) ||
@@ -833,7 +1161,7 @@ bool sign_ios_app(const IosSigning& signing, const fs::path& app,
             return false;
         }
     }
-    for (const fs::path& target : nested_code_sign_targets(bundle_path)) {
+    for (const fs::path& target : nested_code_sign_targets(bundle_path, true)) {
         if (!step("sign", ios_codesign_args(signing.identity, target), process, failure)) {
             return false;
         }
@@ -861,6 +1189,69 @@ bool package_ipa(const fs::path& app, const fs::path& ipa, const fs::path& work,
                 {"ditto", "-c", "-k", "--norsrc", "--keepParent", payload.string(),
                  fs::absolute(ipa, error).string()},
                 process, failure);
+}
+
+bool export_ios_archive(const fs::path& archive, const IosExportOptions& options,
+                        const std::string& binary_name, const fs::path& ipa_out,
+                        const fs::path& work, const platform::ProcessOptions& process,
+                        Failure& failure) {
+    auto plist = ios_export_options_plist(options);
+    if (!plist) {
+        failure = {"package", plist.error().message, {}};
+        return false;
+    }
+    std::error_code error;
+    const fs::path export_dir = fs::absolute(work / "export-archive", error);
+    fs::remove_all(export_dir, error);
+    fs::create_directories(export_dir, error);
+    if (error) {
+        failure = {
+            "package", "could not create " + display(export_dir) + ": " + error.message(), {}};
+        return false;
+    }
+    const fs::path options_path = fs::absolute(work / "ExportOptions.plist", error);
+    if (auto written = platform::write_file(options_path.string(), plist.value()); !written) {
+        failure = {"package",
+                   "could not write " + display(options_path) + ": " + written.error().message,
+                   {}};
+        return false;
+    }
+    const std::vector<std::string> args =
+        ios_xcodebuild_export_args(fs::absolute(archive, error), export_dir, options_path);
+    if (!step("package", args, process, failure)) {
+        return false;
+    }
+    const fs::path expected = export_dir / (binary_name + ".ipa");
+    fs::path produced;
+    if (fs::is_regular_file(expected, error)) {
+        produced = expected;
+    } else {
+        std::vector<fs::path> ipas;
+        for (auto it = fs::directory_iterator(export_dir, error);
+             !error && it != fs::directory_iterator(); it.increment(error)) {
+            if (it->path().extension() == ".ipa" && it->is_regular_file(error)) {
+                ipas.push_back(it->path());
+            }
+            error.clear();
+        }
+        if (ipas.size() == 1) {
+            produced = ipas.front();
+        }
+    }
+    if (produced.empty()) {
+        failure = {"package",
+                   "xcodebuild -exportArchive did not produce an .ipa in " + display(export_dir),
+                   {}};
+        return false;
+    }
+    fs::copy_file(produced, ipa_out, fs::copy_options::overwrite_existing, error);
+    if (error) {
+        failure = {"package",
+                   "could not copy exported .ipa to " + display(ipa_out) + ": " + error.message(),
+                   {}};
+        return false;
+    }
+    return true;
 }
 
 json::Value test_ios(const fs::path& app, const std::string& bundle_id, const fs::path& work,

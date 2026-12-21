@@ -42,6 +42,9 @@ inline constexpr std::string_view kAndroidFormatBoth = "both";
 
 inline constexpr std::string_view kIosDevice = "device";
 inline constexpr std::string_view kIosSimulator = "simulator";
+inline constexpr std::string_view kIosPackageIpa = "ipa";
+inline constexpr std::string_view kIosPackageXcarchive = "xcarchive";
+inline constexpr std::string_view kIosPackageAppStore = "app-store";
 
 inline constexpr std::string_view kAdHocIdentity = "-";
 inline constexpr std::string_view kDefaultTimestampUrl = "http://timestamp.digicert.com";
@@ -79,6 +82,7 @@ struct AndroidOptions {
 struct IosOptions {
     std::string team_id;
     std::string destination = std::string(kIosSimulator);
+    std::string package = std::string(kIosPackageIpa);
     std::string bundle_id;
     std::string codesign_identity;
     std::string entitlements;

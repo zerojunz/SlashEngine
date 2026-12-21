@@ -109,7 +109,7 @@ instead.
 | `system_frameworks` | macOS, iOS | Apple's frameworks by name: `StoreKit`, `GameKit` |
 | `link_options` | All | Linker options, such as `-ObjC` |
 | `files` | All | Files and folders shipped beside the game: next to the executable on Windows and Linux, in `Contents/Resources` on macOS (a `.dylib` goes in `Frameworks`), in the app on iOS, in `assets` on Android (a `.so` goes in `lib/<abi>`) and next to `index.html` on the web |
-| `plist` | macOS, iOS | Info.plist entries; strings may use `${KEY}`. Keys the engine sets itself, such as `CFBundleIdentifier`, are errors, and two packages that set one key differently are an error |
+| `plist` | macOS, iOS | Info.plist entries; strings may use `${KEY}`. Keys the engine sets itself, such as `CFBundleIdentifier` and `ITSAppUsesNonExemptEncryption` on iOS, are errors, and two packages that set one key differently are an error |
 | `entitlements` | macOS, iOS | Code signing entitlements. A Mac app is signed with them added to the preset's `macos.entitlements`; an iOS device build's provisioning profile must grant each one, or the export says which capability to turn on |
 | `permissions` | Android | `<uses-permission>` names, listed once however many packages ask |
 | `manifest` | Android | XML elements added to `<manifest>`, such as `<queries>`; may use `${KEY}` (escaped for XML) |

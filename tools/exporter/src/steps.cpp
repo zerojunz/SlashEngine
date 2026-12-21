@@ -492,7 +492,8 @@ bool is_signable_bundle(const fs::path& path, std::error_code& error) {
 void collect_sign_targets_in_dir(const fs::path& container, int depth,
                                  std::vector<SignTarget>& out) {
     std::error_code error;
-    if (!fs::is_directory(container, error)) {
+    const fs::file_status container_status = fs::symlink_status(container, error);
+    if (error || fs::is_symlink(container_status) || !fs::is_directory(container_status)) {
         return;
     }
     std::vector<fs::path> entries;
@@ -522,7 +523,9 @@ void collect_sign_targets_in_dir(const fs::path& container, int depth,
                 collect_sign_targets_in_dir(entry / sub, depth + 1, out);
             }
             const fs::path versions = entry / "Versions";
-            if (entry.extension() == ".framework" && fs::is_directory(versions, entry_error)) {
+            const fs::file_status versions_status = fs::symlink_status(versions, entry_error);
+            if (entry.extension() == ".framework" && !entry_error &&
+                !fs::is_symlink(versions_status) && fs::is_directory(versions_status)) {
                 std::vector<fs::path> version_dirs;
                 for (auto vit = fs::directory_iterator(versions, entry_error);
                      !entry_error && vit != fs::directory_iterator(); vit.increment(entry_error)) {
@@ -560,33 +563,62 @@ std::vector<fs::path> sort_sign_targets(std::vector<SignTarget> collected) {
     return result;
 }
 
-}
-
-std::vector<fs::path> nested_code_sign_targets(const fs::path& bundle_root) {
-    std::vector<SignTarget> collected;
-    for (const std::string_view sub : {"PlugIns", "Extensions", "XPCServices", "Frameworks"}) {
-        collect_sign_targets_in_dir(bundle_root / sub, 1, collected);
-    }
-    return sort_sign_targets(std::move(collected));
-}
-
-bool sign_nested(const fs::path& frameworks, const std::vector<std::string>& args,
-                 const platform::ProcessOptions& process, Failure& failure) {
+void append_direct_framework_entries(const fs::path& frameworks, bool skip_symlinks,
+                                     std::vector<SignTarget>& collected) {
     std::error_code error;
-    if (!fs::is_directory(frameworks, error)) {
-        return true;
+    const fs::file_status container_status = fs::symlink_status(frameworks, error);
+    if (error || fs::is_symlink(container_status) || !fs::is_directory(container_status)) {
+        return;
     }
-    std::vector<SignTarget> collected;
-    collect_sign_targets_in_dir(frameworks, 1, collected);
-    for (const fs::directory_entry& entry : fs::directory_iterator(frameworks, error)) {
-        const fs::path& item = entry.path();
+    for (auto it = fs::directory_iterator(frameworks, error);
+         !error && it != fs::directory_iterator(); it.increment(error)) {
+        const fs::file_status status = it->symlink_status(error);
+        if (error) {
+            error.clear();
+            continue;
+        }
+        if (skip_symlinks && (fs::is_symlink(status) ||
+                              (!fs::is_regular_file(status) && !fs::is_directory(status)))) {
+            continue;
+        }
+        const fs::path& item = it->path();
         const bool present = std::ranges::any_of(
             collected, [&](const SignTarget& target) { return target.path == item; });
         if (!present) {
             collected.push_back({1, item.generic_string(), item});
         }
     }
-    for (const fs::path& item : sort_sign_targets(std::move(collected))) {
+}
+
+}
+
+std::vector<fs::path> nested_code_sign_targets(const fs::path& bundle_root,
+                                               bool include_direct_framework_entries) {
+    std::vector<SignTarget> collected;
+    for (const std::string_view sub : {"PlugIns", "Extensions", "XPCServices", "Frameworks"}) {
+        collect_sign_targets_in_dir(bundle_root / sub, 1, collected);
+    }
+    if (include_direct_framework_entries) {
+        append_direct_framework_entries(bundle_root / "Frameworks", true, collected);
+    }
+    return sort_sign_targets(std::move(collected));
+}
+
+std::vector<fs::path> nested_framework_sign_targets(const fs::path& frameworks) {
+    std::error_code error;
+    const fs::file_status container_status = fs::symlink_status(frameworks, error);
+    if (error || fs::is_symlink(container_status) || !fs::is_directory(container_status)) {
+        return {};
+    }
+    std::vector<SignTarget> collected;
+    collect_sign_targets_in_dir(frameworks, 1, collected);
+    append_direct_framework_entries(frameworks, false, collected);
+    return sort_sign_targets(std::move(collected));
+}
+
+bool sign_nested(const fs::path& frameworks, const std::vector<std::string>& args,
+                 const platform::ProcessOptions& process, Failure& failure) {
+    for (const fs::path& item : nested_framework_sign_targets(frameworks)) {
         std::vector<std::string> sign = args;
         sign.push_back(item.string());
         if (!step("sign", sign, process, failure)) {

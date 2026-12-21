@@ -737,6 +737,46 @@ TEST_CASE("ios presets build for the Simulator unless they name a team") {
                              "ios": {"uses_non_exempt_encryption": "yes"}}}})",
                          "/presets/a/ios/uses_non_exempt_encryption")
                     .empty());
+
+    CHECK(defaults.ios.package == exporter::kIosPackageIpa);
+    auto archive_presets = exporter::parse_presets(parse(R"({
+        "format": 1,
+        "presets": {
+            "archive": {"platform": "ios", "ios": {
+                "team_id": "ABCDE12345",
+                "package": "xcarchive"
+            }},
+            "store": {"platform": "ios", "ios": {
+                "team_id": "ABCDE12345",
+                "package": "app-store"
+            }}
+        }
+    })"));
+    REQUIRE(archive_presets.ok());
+    CHECK(archive_presets.value().at("archive").ios.package == exporter::kIosPackageXcarchive);
+    CHECK(archive_presets.value().at("store").ios.package == exporter::kIosPackageAppStore);
+
+    CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "ios",
+                                "ios": {"package": "dmg"}}}})",
+                            "/presets/a/ios/package"),
+                   "\"ipa\", \"xcarchive\", \"app-store\""));
+    CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "ios",
+                                "ios": {"destination": "simulator", "package": "xcarchive"}}}})",
+                            "/presets/a/ios/package"),
+                   "device"));
+    CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "ios",
+                                "ios": {"destination": "simulator", "package": "app-store"}}}})",
+                            "/presets/a/ios/package"),
+                   "device"));
+    CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "ios",
+                                "ios": {"destination": "device", "codesign_identity": "-",
+                                        "package": "app-store"}}}})",
+                            "/presets/a/ios/package"),
+                   "ad hoc"));
+    CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "ios",
+                                "ios": {"package": "app-store"}}}})",
+                            "/presets/a/ios/package"),
+                   "device"));
 }
 
 TEST_CASE("ios codesign args gate --timestamp on signing identity") {
@@ -775,33 +815,89 @@ TEST_CASE("nested_code_sign_targets orders PlugIns and Frameworks inside-out") {
     const fs::path app = root / "MyGame.app";
     const fs::path ext_dylib = app / "PlugIns" / "Share.appex" / "Frameworks" / "libext.dylib";
     const fs::path share_appex = app / "PlugIns" / "Share.appex";
+    const fs::path xpc_service = app / "XPCServices" / "Helper.xpc";
     const fs::path nested_bar = app / "Frameworks" / "Foo.framework" / "Frameworks" / "Bar.dylib";
+    const fs::path versioned_fw = app / "Frameworks" / "Ver.framework";
+    const fs::path versioned_inner =
+        versioned_fw / "Versions" / "A" / "Frameworks" / "libver.dylib";
     const fs::path foo_fw = app / "Frameworks" / "Foo.framework";
     const fs::path root_dylib = app / "Frameworks" / "libroot.dylib";
+    const fs::path raw_so = app / "Frameworks" / "libextra.so";
+    const fs::path raw_bin = app / "Frameworks" / "helpertool";
+    const fs::path raw_bundle = app / "Frameworks" / "Assets.bundle";
     const fs::path notes = app / "Frameworks" / "notes.txt";
 
     touch(ext_dylib, "dylib");
+    touch(xpc_service / "Contents" / "MacOS" / "Helper", "bin");
     touch(nested_bar, "dylib");
+    touch(versioned_inner, "dylib");
     touch(root_dylib, "dylib");
+    touch(raw_so, "so");
+    touch(raw_bin, "bin");
+    touch(raw_bundle / "Info.plist", "plist");
     touch(notes, "ignore");
 #ifndef _WIN32
     fs::create_symlink(root_dylib, app / "Frameworks" / "link.dylib");
+    fs::create_symlink(versioned_fw / "Versions" / "A", versioned_fw / "Versions" / "Current");
+    const fs::path outside_dir = root / "outside";
+    touch(outside_dir / "escape.dylib", "bad");
+    fs::create_symlink(outside_dir, app / "Extensions");
+    const fs::path outside_versions = root / "outside_versions";
+    touch(outside_versions / "A" / "Frameworks" / "escape_ver.dylib", "bad");
+    const fs::path bad_ver_fw = app / "Frameworks" / "BadVer.framework";
+    fs::create_directories(bad_ver_fw);
+    fs::create_symlink(outside_versions, bad_ver_fw / "Versions");
 #endif
 
     const std::vector<fs::path> targets = exporter::detail::nested_code_sign_targets(app);
-    const auto index_of = [&](const fs::path& path) -> std::size_t {
-        const auto found = std::ranges::find(targets, path);
-        REQUIRE_MESSAGE(found != targets.end(), "missing target: " << path.string());
-        return static_cast<std::size_t>(found - targets.begin());
+    const auto index_of = [&](const std::vector<fs::path>& list,
+                              const fs::path& path) -> std::size_t {
+        const auto found = std::ranges::find(list, path);
+        REQUIRE_MESSAGE(found != list.end(), "missing target: " << path.string());
+        return static_cast<std::size_t>(found - list.begin());
     };
 
-    CHECK(targets.size() == 5);
-    CHECK(index_of(ext_dylib) < index_of(share_appex));
-    CHECK(index_of(nested_bar) < index_of(foo_fw));
-    CHECK(index_of(nested_bar) < index_of(ext_dylib));
-    CHECK(index_of(foo_fw) < index_of(root_dylib));
-    CHECK(index_of(root_dylib) < index_of(share_appex));
+#ifndef _WIN32
+    CHECK(targets.size() == 9);
+    CHECK(std::ranges::find(targets, app / "Extensions" / "escape.dylib") == targets.end());
+    CHECK(std::ranges::find(targets, bad_ver_fw / "Versions" / "A" / "Frameworks" /
+                                         "escape_ver.dylib") == targets.end());
+    CHECK(std::ranges::find(targets, app / "Frameworks" / "link.dylib") == targets.end());
+#else
+    CHECK(targets.size() == 8);
+#endif
+    CHECK(index_of(targets, ext_dylib) < index_of(targets, share_appex));
+    CHECK(index_of(targets, nested_bar) < index_of(targets, foo_fw));
+    CHECK(index_of(targets, versioned_inner) < index_of(targets, versioned_fw));
+    CHECK(index_of(targets, nested_bar) < index_of(targets, ext_dylib));
+    CHECK(index_of(targets, foo_fw) < index_of(targets, root_dylib));
+    CHECK(index_of(targets, root_dylib) < index_of(targets, share_appex));
+    CHECK(std::ranges::find(targets, xpc_service) != targets.end());
+    CHECK(std::ranges::find(targets, raw_so) == targets.end());
     CHECK(std::ranges::find(targets, app) == targets.end());
+
+    const std::vector<fs::path> ios_targets = exporter::detail::nested_code_sign_targets(app, true);
+    CHECK(index_of(ios_targets, nested_bar) < index_of(ios_targets, raw_so));
+    CHECK(index_of(ios_targets, ext_dylib) < index_of(ios_targets, raw_so));
+    CHECK(index_of(ios_targets, versioned_inner) < index_of(ios_targets, raw_bin));
+    CHECK(std::ranges::find(ios_targets, raw_bundle) != ios_targets.end());
+    CHECK(std::ranges::find(ios_targets, raw_so) != ios_targets.end());
+    CHECK(std::ranges::find(ios_targets, raw_bin) != ios_targets.end());
+#ifndef _WIN32
+    CHECK(std::ranges::find(ios_targets, app / "Frameworks" / "link.dylib") == ios_targets.end());
+#endif
+
+    const std::vector<fs::path> macos_fw_targets =
+        exporter::detail::nested_framework_sign_targets(app / "Frameworks");
+    CHECK(index_of(macos_fw_targets, nested_bar) < index_of(macos_fw_targets, foo_fw));
+    CHECK(index_of(macos_fw_targets, versioned_inner) < index_of(macos_fw_targets, versioned_fw));
+    CHECK(std::ranges::find(macos_fw_targets, raw_so) != macos_fw_targets.end());
+    CHECK(std::ranges::find(macos_fw_targets, raw_bin) != macos_fw_targets.end());
+    CHECK(std::ranges::find(macos_fw_targets, raw_bundle) != macos_fw_targets.end());
+    CHECK(std::ranges::find(macos_fw_targets, notes) != macos_fw_targets.end());
+#ifndef _WIN32
+    CHECK(exporter::detail::nested_framework_sign_targets(app / "Extensions").empty());
+#endif
 }
 
 TEST_CASE("ios privacy manifest generates default and merges custom entries") {
@@ -941,6 +1037,56 @@ TEST_CASE("merge_ios_entitlements merges capabilities and protects profile ident
     const auto custom_only = exporter::detail::merge_ios_entitlements("", kCustom);
     REQUIRE(custom_only.ok());
     CHECK(contains(custom_only.value(), "aps-environment"));
+
+    constexpr std::string_view kRich = R"(<plist version="1.0">
+<dict>
+    <key>issued-at</key>
+    <date>2026-12-21T00:00:00Z</date>
+    <key>cert-blob</key>
+    <data>YWJjZA==</data>
+    <key>escaped</key>
+    <string>A &amp; B &lt; C</string>
+    <key>cdata-note</key>
+    <string><![CDATA[x < y & z]]></string>
+    <key>nested</key>
+    <dict>
+        <key>flag</key>
+        <true/>
+        <key>empty-list</key>
+        <array/>
+        <key>empty-dict</key>
+        <dict/>
+    </dict>
+</dict>
+</plist>)";
+    const auto rich = exporter::detail::merge_ios_entitlements(kRich, "");
+    REQUIRE_MESSAGE(rich.ok(), (rich.ok() ? std::string() : rich.error().message));
+    CHECK(contains(rich.value(), "<date>2026-12-21T00:00:00Z</date>"));
+    CHECK(contains(rich.value(), "<data>YWJjZA==</data>"));
+    CHECK(contains(rich.value(), "A &amp; B &lt; C"));
+    CHECK(contains(rich.value(), "x &lt; y &amp; z"));
+    CHECK(contains(rich.value(), "<array/>"));
+    CHECK(contains(rich.value(), "<dict/>"));
+    CHECK(exporter::parse_xml(rich.value()).ok());
+
+    const auto dup = exporter::detail::merge_ios_entitlements(
+        R"(<plist><dict><key>a</key><true/><key>a</key><false/></dict></plist>)", "");
+    REQUIRE_FALSE(dup.ok());
+    CHECK(contains(dup.error().message, "duplicate"));
+
+    const auto unsupported = exporter::detail::merge_ios_entitlements(
+        R"(<plist><dict><key>a</key><bogus>1</bogus></dict></plist>)", "");
+    REQUIRE_FALSE(unsupported.ok());
+    CHECK(contains(unsupported.error().message, "unsupported"));
+
+    const auto odd = exporter::detail::merge_ios_entitlements(
+        R"(<plist><dict><key>orphan</key></dict></plist>)", "");
+    REQUIRE_FALSE(odd.ok());
+    CHECK(contains(odd.error().message, "without a value"));
+
+    const auto binary_plist = exporter::detail::merge_ios_entitlements("bplist00\x00\x01\x02", "");
+    REQUIRE_FALSE(binary_plist.ok());
+    CHECK(contains(binary_plist.error().message, "XML plists only"));
 }
 
 TEST_CASE("ios configures and declares ITSAppUsesNonExemptEncryption") {
@@ -952,6 +1098,7 @@ TEST_CASE("ios configures and declares ITSAppUsesNonExemptEncryption") {
     const auto on_args = exporter::detail::ios_configure_args(ios, false, "com.example.game");
     CHECK(std::ranges::find(on_args, "-DSLASH_IOS_USES_NON_EXEMPT_ENCRYPTION=ON") != on_args.end());
 
+#if defined(SLASH_TEST_ENGINE_SOURCE_DIR)
     const std::filesystem::path root = SLASH_TEST_ENGINE_SOURCE_DIR;
     const auto plist_in =
         slash::platform::read_file((root / "export" / "ios" / "Info.plist.in").string());
@@ -963,6 +1110,151 @@ TEST_CASE("ios configures and declares ITSAppUsesNonExemptEncryption") {
     REQUIRE(export_cmake.ok());
     CHECK(contains(export_cmake.value(), "SLASH_ENCRYPTION_PLIST"));
     CHECK(contains(export_cmake.value(), "SLASH_IOS_USES_NON_EXEMPT_ENCRYPTION"));
+#endif
+}
+
+TEST_CASE("ios dsym targets, dsymutil and strip args preserve symbols before signing") {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::absolute("exporter_ios_dsym_test");
+    fs::remove_all(root);
+    const struct Cleanup {
+        fs::path path;
+        ~Cleanup() { fs::remove_all(path); }
+    } cleanup{root};
+
+    const fs::path app = root / "MyGame.app";
+    const fs::path main_bin = app / "MyGame";
+    const fs::path fw_bin = app / "Frameworks" / "Foo.framework" / "Foo";
+    const fs::path dylib = app / "Frameworks" / "libbar.dylib";
+    touch(main_bin, "macho");
+    touch(fw_bin, "macho");
+    touch(dylib, "macho");
+    touch(app / "Frameworks" / "notes.txt", "ignore");
+    touch(app / "Frameworks" / "Empty.framework" / "Info.plist", "plist");
+#ifndef _WIN32
+    fs::create_symlink(dylib, app / "Frameworks" / "link.dylib");
+#endif
+
+    const auto targets = exporter::detail::ios_dsym_targets(app, "MyGame");
+    REQUIRE(targets.size() == 3);
+    CHECK(targets[0] == main_bin);
+    CHECK(targets[1] == fw_bin);
+    CHECK(targets[2] == dylib);
+
+    CHECK(exporter::detail::ios_dsym_bundle_name(main_bin, app, "MyGame") == "MyGame.app.dSYM");
+    CHECK(exporter::detail::ios_dsym_bundle_name(fw_bin, app, "MyGame") == "Foo.dSYM");
+    CHECK(exporter::detail::ios_dsym_bundle_name(dylib, app, "MyGame") == "libbar.dylib.dSYM");
+
+    CHECK(exporter::detail::ios_dsymutil_args(main_bin, root / "dSYMs" / "MyGame.app.dSYM") ==
+          std::vector<std::string>{"xcrun", "dsymutil", main_bin.string(), "-o",
+                                   (root / "dSYMs" / "MyGame.app.dSYM").string()});
+    CHECK(exporter::detail::ios_strip_args(main_bin) ==
+          std::vector<std::string>{"xcrun", "strip", "-S", "-x", main_bin.string()});
+}
+
+TEST_CASE("ios xcarchive Info.plist and layout stage Products, dSYMs, and metadata") {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::absolute("exporter_ios_xcarchive_test");
+    fs::remove_all(root);
+    const struct Cleanup {
+        fs::path path;
+        ~Cleanup() { fs::remove_all(path); }
+    } cleanup{root};
+
+    exporter::detail::IosArchiveInfo info;
+    info.name = "My & Game";
+    info.scheme_name = "MyGame";
+    info.app_bundle_name = "MyGame.app";
+    info.architectures = {"arm64"};
+    info.bundle_id = "com.example.mygame";
+    info.short_version = "1.2.3";
+    info.bundle_version = "42";
+    info.signing_identity = "Apple Distribution: Example Inc (ABCDE12345)";
+    info.team_id = "ABCDE12345";
+    info.creation_date_utc = "2026-12-21T08:30:00Z";
+
+    const auto plist = exporter::detail::ios_archive_info_plist(info);
+    REQUIRE_MESSAGE(plist.ok(), (plist.ok() ? std::string() : plist.error().message));
+    CHECK(contains(plist.value(), "<key>ArchiveVersion</key>\n    <integer>2</integer>"));
+    CHECK(
+        contains(plist.value(), "<key>CreationDate</key>\n    <date>2026-12-21T08:30:00Z</date>"));
+    CHECK(contains(plist.value(), "<key>Name</key>\n    <string>My &amp; Game</string>"));
+    CHECK(contains(plist.value(), "<key>SchemeName</key>\n    <string>MyGame</string>"));
+    CHECK(contains(plist.value(),
+                   "<key>ApplicationPath</key>\n        <string>Applications/MyGame.app</string>"));
+    CHECK(contains(plist.value(), "<key>Architectures</key>\n        <array>\n            "
+                                  "<string>arm64</string>\n        </array>"));
+    CHECK(contains(plist.value(),
+                   "<key>CFBundleIdentifier</key>\n        <string>com.example.mygame</string>"));
+    CHECK(contains(plist.value(),
+                   "<key>CFBundleShortVersionString</key>\n        <string>1.2.3</string>"));
+    CHECK(contains(plist.value(), "<key>CFBundleVersion</key>\n        <string>42</string>"));
+    CHECK(contains(plist.value(), "<key>SigningIdentity</key>\n        <string>Apple Distribution: "
+                                  "Example Inc (ABCDE12345)</string>"));
+    CHECK(contains(plist.value(), "<key>Team</key>\n        <string>ABCDE12345</string>"));
+    CHECK(exporter::parse_xml(plist.value()).ok());
+
+    auto bad_date = info;
+    bad_date.creation_date_utc = "not-a-date";
+    CHECK_FALSE(exporter::detail::ios_archive_info_plist(bad_date).ok());
+
+    auto bad_bundle = info;
+    bad_bundle.app_bundle_name = "../Escape.app";
+    CHECK_FALSE(exporter::detail::ios_archive_info_plist(bad_bundle).ok());
+
+    const fs::path app = root / "MyGame.app";
+    const fs::path dsyms = root / "dSYMs";
+    const fs::path archive = root / "MyGame.xcarchive";
+    touch(app / "MyGame", "macho");
+    touch(app / "Info.plist", "<plist><dict/></plist>");
+    touch(dsyms / "MyGame.app.dSYM" / "Contents" / "Info.plist", "<plist><dict/></plist>");
+    touch(dsyms / "Foo.dSYM" / "Contents" / "Info.plist", "<plist><dict/></plist>");
+    touch(dsyms / "ignore.txt", "ignore");
+
+    const auto staged = exporter::detail::stage_ios_xcarchive(app, dsyms, archive, info,
+                                                              (root / "log.txt").string());
+    REQUIRE_MESSAGE(staged.ok(), (staged.ok() ? std::string() : staged.error().message));
+    CHECK(fs::is_regular_file(archive / "Products" / "Applications" / "MyGame.app" / "MyGame"));
+    CHECK(fs::is_regular_file(archive / "Products" / "Applications" / "MyGame.app" / "Info.plist"));
+    CHECK(fs::is_regular_file(archive / "dSYMs" / "MyGame.app.dSYM" / "Contents" / "Info.plist"));
+    CHECK(fs::is_regular_file(archive / "dSYMs" / "Foo.dSYM" / "Contents" / "Info.plist"));
+    CHECK_FALSE(fs::exists(archive / "dSYMs" / "ignore.txt"));
+    const auto written_plist = slash::platform::read_file((archive / "Info.plist").string());
+    REQUIRE(written_plist.ok());
+    CHECK(written_plist.value() == plist.value());
+}
+
+TEST_CASE("ios export options plist and xcodebuild -exportArchive args") {
+    exporter::detail::IosExportOptions options;
+    options.team_id = "ABCDE12345";
+    options.signing_certificate = "Apple Distribution: Example & Co (ABCDE12345)";
+    options.bundle_id = "com.example.mygame";
+    options.profile_name = "MyGame App Store";
+
+    const auto plist = exporter::detail::ios_export_options_plist(options);
+    REQUIRE_MESSAGE(plist.ok(), (plist.ok() ? std::string() : plist.error().message));
+    CHECK(contains(plist.value(), "<key>method</key>\n    <string>app-store-connect</string>"));
+    CHECK(contains(plist.value(), "<key>teamID</key>\n    <string>ABCDE12345</string>"));
+    CHECK(contains(plist.value(), "<key>signingStyle</key>\n    <string>manual</string>"));
+    CHECK(contains(plist.value(), "<key>signingCertificate</key>\n    <string>Apple Distribution: "
+                                  "Example &amp; Co (ABCDE12345)</string>"));
+    CHECK(contains(
+        plist.value(),
+        "<key>provisioningProfiles</key>\n    <dict>\n        <key>com.example.mygame</key>\n      "
+        "  <string>MyGame App Store</string>\n    </dict>"));
+    CHECK(contains(plist.value(), "<key>uploadSymbols</key>\n    <true/>"));
+    CHECK(contains(plist.value(), "<key>stripSwiftSymbols</key>\n    <true/>"));
+    CHECK(exporter::parse_xml(plist.value()).ok());
+
+    auto missing_profile = options;
+    missing_profile.profile_name.clear();
+    CHECK_FALSE(exporter::detail::ios_export_options_plist(missing_profile).ok());
+
+    CHECK(exporter::detail::ios_xcodebuild_export_args("/work/MyGame.xcarchive", "/work/export",
+                                                       "/work/ExportOptions.plist") ==
+          std::vector<std::string>{"xcrun", "xcodebuild", "-exportArchive", "-archivePath",
+                                   "/work/MyGame.xcarchive", "-exportPath", "/work/export",
+                                   "-exportOptionsPlist", "/work/ExportOptions.plist"});
 }
 
 TEST_CASE("ios bundle IDs use letters, digits and '-'") {

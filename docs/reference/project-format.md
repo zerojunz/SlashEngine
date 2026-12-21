@@ -1082,11 +1082,12 @@ that platform's defaults, so `slash-cli export windows` above signs.
 | `android.minify` | `false` | Shrink and optimize Android Java bytecode with R8 instead of `d8` |
 | `android.proguard_rules` | none | Optional custom ProGuard/R8 keep-rules file inside the project, used when `minify` is `true` |
 | `ios.team_id` | none | Apple Developer team ID, 10 capital letters and digits (developer.apple.com shows it under Membership) |
-| `ios.destination` | `device` with a `team_id`, else `simulator` | `device` builds an `.ipa` for iPhones and iPads; `simulator` builds an `.app` for the iOS Simulator |
+| `ios.destination` | `device` with a `team_id`, else `simulator` | `device` builds an `.ipa` (or `.xcarchive`) for iPhones and iPads; `simulator` builds an `.app` for the iOS Simulator |
+| `ios.package` | `"ipa"` | Package format for device builds: `"ipa"` (default), `"xcarchive"` (captures dSYMs before stripping release binaries) or `"app-store"` (stages `.xcarchive` and runs `xcodebuild -exportArchive`; requires a real `Apple Distribution` identity, `team_id` and provisioning profile) |
 | `ios.bundle_id` | the project's `id` | Bundle ID; parts use letters, digits and `-` |
-| `ios.codesign_identity` | the team's `Apple Development` identity (debug) or `Apple Distribution` (release) | Keychain identity for device builds, by name or SHA-1; `"-"` signs ad hoc with no profile, so it needs no team but the `.ipa` installs nowhere until re-signed |
-| `ios.entitlements` | none | Entitlements `.plist` inside the project, merged with the provisioning profile's entitlements before signing |
-| `ios.privacy_manifest` | engine default | Custom `PrivacyInfo.xcprivacy` XML plist inside the project, merged with the engine's default privacy manifest (preserving `NSPrivacyAccessedAPICategoryFileTimestamp` reason `C617.1`) |
+| `ios.codesign_identity` | the team's `Apple Development` identity (debug) or `Apple Distribution` (release) | Keychain identity for device builds, by name or SHA-1; `"-"` signs ad hoc with no profile, so it needs no team but the `.ipa` installs nowhere until re-signed. All non-ad-hoc identities (including `Apple Development` debug builds) are signed with `--timestamp`, which needs network access to Apple's timestamp server |
+| `ios.entitlements` | none | Entitlements `.plist` (XML plists only) inside the project, merged with the provisioning profile's entitlements before signing |
+| `ios.privacy_manifest` | engine default | Custom `PrivacyInfo.xcprivacy` plist (XML plists only) inside the project, merged with the engine's default privacy manifest (preserving `NSPrivacyAccessedAPICategoryFileTimestamp` reason `C617.1`) |
 | `ios.uses_non_exempt_encryption` | `false` | Whether the app uses non-exempt encryption (`ITSAppUsesNonExemptEncryption` in `Info.plist`) |
 | `ios.build_number` | from `version` | CFBundleVersion, which must grow with each upload of the same version to App Store Connect |
 | `ios.icon_background` | `"#ffffff"` | The color behind the icon's transparent pixels, as `"#rrggbb"`, since iOS icons are opaque |
@@ -1109,7 +1110,8 @@ iOS device builds embed the provisioning
 profile in `SLASH_IOS_PROVISIONING_PROFILE`, or else the installed profile (Xcode keeps them in
 `~/Library/MobileDevice/Provisioning Profiles`) that covers the team and bundle ID and lasts
 longest, preferring an exact bundle ID to a wildcard: a development profile for debug builds and
-a distribution one (App Store or Ad Hoc) for release.
+a distribution one (App Store or Ad Hoc) for release. Nested `.appex` bundles are signed inside-out
+without their own provisioning profile or entitlements.
 
 ### Stores
 
