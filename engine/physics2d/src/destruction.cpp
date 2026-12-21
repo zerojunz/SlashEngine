@@ -282,6 +282,16 @@ std::vector<Piece2D> cut_outline(const Polygon& outline, const world::FractureCu
     return out;
 }
 
+struct SlotPool {
+    std::size_t next = 1;
+    std::vector<std::size_t> free_slots;
+};
+
+struct SlotRef {
+    std::string base;
+    std::size_t slot = 0;
+};
+
 struct DestructionState2D {
     std::set<std::string> unsettled;
     bool started = false;
@@ -292,6 +302,8 @@ struct DestructionState2D {
     };
     std::vector<Pending> pending;
     int budget = -1;
+    std::unordered_map<std::string, SlotPool> effect_slots;
+    std::unordered_map<entt::entity, SlotRef> owned_effect_slots;
 };
 
 DestructionState2D& state_of(world::World& world) {
@@ -1111,15 +1123,66 @@ BodyKind kind_of(const entt::registry& ecs, entt::entity entity) {
     return BodyKind::Thing;
 }
 
-entt::entity create_effect(world::World& world, std::string_view body, std::string_view what) {
+entt::entity create_effect(world::World& world, std::string_view body, std::string_view what,
+                           bool track_slot = true) {
+    DestructionState2D& state = state_of(world);
     const std::string base = std::string(body.empty() ? "damage" : body) + "_" + std::string(what);
-    for (std::size_t n = 1;; ++n) {
+    SlotPool& pool = state.effect_slots[base];
+    while (true) {
+        std::size_t n = 0;
+        if (!pool.free_slots.empty()) {
+            n = pool.free_slots.back();
+            pool.free_slots.pop_back();
+        } else {
+            n = pool.next++;
+        }
         const std::string id = n == 1 ? base : base + "_" + std::to_string(n);
-        if (world.find(id) == entt::null) {
-            auto made = world.create(id);
-            return made ? made.value() : entt::null;
+        if (world.find(id) != entt::null) {
+            continue;
+        }
+        auto made = world.acquire_pooled(id);
+        if (!made) {
+            if (pool.free_slots.size() < 256) {
+                pool.free_slots.push_back(n);
+            }
+            if (pool.free_slots.size() + 1 == pool.next) {
+                state.effect_slots.erase(base);
+            }
+            return entt::null;
+        }
+        if (track_slot) {
+            state.owned_effect_slots.insert_or_assign(made.value(),
+                                                      SlotRef{.base = base, .slot = n});
+        } else {
+            if (pool.free_slots.size() < 256) {
+                pool.free_slots.push_back(n);
+            }
+            if (pool.free_slots.size() + 1 == pool.next) {
+                state.effect_slots.erase(base);
+            }
+        }
+        return made.value();
+    }
+}
+
+void release_effect(world::World& world, DestructionState2D& state, entt::entity entity) {
+    if (const auto found = state.owned_effect_slots.find(entity);
+        found != state.owned_effect_slots.end()) {
+        const std::string base = found->second.base;
+        const std::size_t slot = found->second.slot;
+        state.owned_effect_slots.erase(found);
+        if (const auto pool_it = state.effect_slots.find(base);
+            pool_it != state.effect_slots.end()) {
+            SlotPool& pool = pool_it->second;
+            if (pool.free_slots.size() < 256) {
+                pool.free_slots.push_back(slot);
+            }
+            if (pool.free_slots.size() + 1 == pool.next) {
+                state.effect_slots.erase(pool_it);
+            }
         }
     }
+    world.release_pooled(entity);
 }
 
 Vec2 normalized_or(Vec2 v, Vec2 fallback) {
@@ -1238,7 +1301,7 @@ std::vector<std::string> leave_effects(world::World& world, std::string_view bod
         }
     }
     if (!set.vfx.empty()) {
-        if (const entt::entity vfx = create_effect(world, body, "vfx"); vfx != entt::null) {
+        if (const entt::entity vfx = create_effect(world, body, "vfx", false); vfx != entt::null) {
             ecs.emplace<Transform2D>(vfx, placed_at(at, slash::atan2(out.y, out.x)));
             world::VisualEffect2D effect;
             effect.recipe = set.vfx;
@@ -1710,14 +1773,15 @@ void break_and_age_2d(world::World& world, Space& space, float seconds) {
         (void)settle_group_2d(world, group);
     }
     state.budget = -1;
-    std::vector<entt::entity> gone;
+    std::vector<entt::entity> gone_pieces;
+    std::vector<entt::entity> gone_effects;
     for (const auto [entity, piece] : ecs.view<FracturePiece2D>().each()) {
         if (piece.lifetime <= 0.0F) {
             continue;
         }
         piece.lifetime -= seconds;
         if (piece.lifetime <= 0.0F) {
-            gone.push_back(entity);
+            gone_pieces.push_back(entity);
         }
     }
     for (const auto [entity, effect, placed] :
@@ -1727,11 +1791,14 @@ void break_and_age_2d(world::World& world, Space& space, float seconds) {
         }
         effect.lifetime -= seconds;
         if (effect.lifetime <= 0.0F) {
-            gone.push_back(entity);
+            gone_effects.push_back(entity);
         }
     }
-    for (const entt::entity entity : gone) {
+    for (const entt::entity entity : gone_pieces) {
         world.destroy(entity);
+    }
+    for (const entt::entity entity : gone_effects) {
+        release_effect(world, state, entity);
     }
 }
 

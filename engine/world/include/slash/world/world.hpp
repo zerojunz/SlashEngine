@@ -119,6 +119,14 @@ public:
 
     entt::entity create();
 
+    [[nodiscard]] Result<entt::entity> acquire_pooled(std::string_view id);
+
+    void release_pooled(entt::entity entity, std::size_t max_idle = 256);
+
+    [[nodiscard]] std::size_t pooled_idle_count() const noexcept { return pooled_.size(); }
+
+    [[nodiscard]] std::size_t pooled_reused_count() const noexcept { return pooled_reused_; }
+
     void destroy(entt::entity entity);
 
     void clear();
@@ -223,6 +231,8 @@ private:
     std::vector<Event> events_;
     std::vector<Event> next_events_;
     entt::registry registry_;
+    std::vector<entt::entity> pooled_;
+    std::size_t pooled_reused_ = 0;
     std::vector<NamedSystem> systems_;
     std::vector<Stage> stages_;
     Samples tick_samples_;

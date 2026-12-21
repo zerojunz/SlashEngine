@@ -464,6 +464,8 @@ T& ensure_component(World& world, entt::entity entity) {
 template <typename Comp, auto Member>
 Result<void> set_float_member(World& world, entt::entity entity, const CurveValue& value,
                               std::string_view field, int /*channel*/) {
+    static_assert(
+        std::is_same_v<std::remove_cvref_t<decltype(std::declval<Comp&>().*Member)>, float>);
     double num = 0.0;
     if (value.is_numeric()) {
         num = value.as_double();
@@ -484,22 +486,38 @@ template <typename Comp, auto Member>
 Result<void> set_int_member(World& world, entt::entity entity, const CurveValue& value,
                             std::string_view field, int /*channel*/) {
     std::int64_t num = 0;
+    constexpr double kLimit = 9.0e18;
+    const auto from_double = [&](double raw) -> Result<std::int64_t> {
+        if (!std::isfinite(raw) || std::trunc(raw) != raw) {
+            return make_error(ErrorCode::InvalidArgument,
+                              curve_type_error(field, "integer", json::Type::Double));
+        }
+        if (raw <= -kLimit || raw >= kLimit) {
+            return make_error(ErrorCode::InvalidArgument,
+                              "/" + std::string(json::pointer_escape(field)) + ": integer " +
+                                  json::write(json::Value(raw)) + " is out of range " +
+                                  std::to_string(std::numeric_limits<int>::min()) + " to " +
+                                  std::to_string(std::numeric_limits<int>::max()));
+        }
+        return static_cast<std::int64_t>(raw);
+    };
     if (value.kind == CurveValue::Kind::Integer) {
         num = value.integer;
+    } else if (value.kind == CurveValue::Kind::Number) {
+        const Result<std::int64_t> parsed = from_double(value.scalar);
+        if (!parsed) {
+            return parsed.error();
+        }
+        num = parsed.value();
     } else if (value.kind == CurveValue::Kind::Json && value.json.is_integral()) {
         if (value.json.is_int()) {
             num = value.json.as_int();
         } else {
-            constexpr double kLimit = 9.0e18;
-            const double raw = value.json.as_double();
-            if (raw <= -kLimit || raw >= kLimit) {
-                return make_error(ErrorCode::InvalidArgument,
-                                  "/" + std::string(json::pointer_escape(field)) + ": integer " +
-                                      json::write(value.json) + " is out of range " +
-                                      std::to_string(std::numeric_limits<int>::min()) + " to " +
-                                      std::to_string(std::numeric_limits<int>::max()));
+            const Result<std::int64_t> parsed = from_double(value.json.as_double());
+            if (!parsed) {
+                return parsed.error();
             }
-            num = static_cast<std::int64_t>(raw);
+            num = parsed.value();
         }
     } else {
         return make_error(ErrorCode::InvalidArgument,
@@ -1222,6 +1240,16 @@ float shake_noise(double x, std::uint32_t seed) {
     return ((a + ((b - a) * eased)) * 2.0F) - 1.0F;
 }
 
+struct SlotPool {
+    std::size_t next = 1;
+    std::vector<std::size_t> free_slots;
+};
+
+struct SlotRef {
+    std::string base;
+    std::size_t slot = 0;
+};
+
 struct VfxState {
     entt::entity camera_3d = entt::null;
     Vec2 written_3d;
@@ -1233,8 +1261,66 @@ struct VfxState {
     std::set<std::string> failed;
     std::uint64_t component_cache_revision = std::numeric_limits<std::uint64_t>::max();
     std::map<std::string, const ComponentType*, std::less<>> component_cache;
+    std::unordered_map<std::string, SlotPool> effect_slots;
+    std::unordered_map<std::string, SlotPool> part_slots;
+    std::unordered_map<entt::entity, SlotRef> owned_effect_slots;
+    std::unordered_map<entt::entity, SlotRef> owned_part_slots;
 };
 using VfxStateHolder = std::shared_ptr<VfxState>;
+
+Result<entt::entity> acquire_pooled_slot(World& world,
+                                         std::unordered_map<std::string, SlotPool>& pools,
+                                         std::unordered_map<entt::entity, SlotRef>& owned,
+                                         const std::string& base, std::size_t max_attempts = 0) {
+    SlotPool& pool = pools[base];
+    std::size_t attempts = 0;
+    while (max_attempts == 0 || attempts < max_attempts) {
+        ++attempts;
+        std::size_t n = 0;
+        if (!pool.free_slots.empty()) {
+            n = pool.free_slots.back();
+            pool.free_slots.pop_back();
+        } else {
+            n = pool.next++;
+        }
+        const std::string id = n == 1 ? base : base + "_" + std::to_string(n);
+        if (world.find(id) != entt::null) {
+            continue;
+        }
+        auto made = world.acquire_pooled(id);
+        if (!made) {
+            if (pool.free_slots.size() < 256) {
+                pool.free_slots.push_back(n);
+            }
+            if (pool.free_slots.size() + 1 == pool.next) {
+                pools.erase(base);
+            }
+            return made.error();
+        }
+        owned.insert_or_assign(made.value(), SlotRef{.base = base, .slot = n});
+        return made;
+    }
+    return make_error(ErrorCode::InvalidArgument, "no free pooled slot for \"" + base + "\"");
+}
+
+void release_pooled_slot(World& world, std::unordered_map<std::string, SlotPool>& pools,
+                         std::unordered_map<entt::entity, SlotRef>& owned, entt::entity entity) {
+    if (const auto found = owned.find(entity); found != owned.end()) {
+        const std::string base = found->second.base;
+        const std::size_t slot = found->second.slot;
+        owned.erase(found);
+        if (const auto pool_it = pools.find(base); pool_it != pools.end()) {
+            SlotPool& pool = pool_it->second;
+            if (pool.free_slots.size() < 256) {
+                pool.free_slots.push_back(slot);
+            }
+            if (pool.free_slots.size() + 1 == pool.next) {
+                pools.erase(pool_it);
+            }
+        }
+    }
+    world.release_pooled(entity);
+}
 
 const ComponentType* cached_component_type(const World& world, VfxState& state,
                                            std::string_view name) {
@@ -1420,13 +1506,9 @@ void end_part(World& world, entt::entity entity, std::vector<entt::entity>& gone
 
 Result<entt::entity> make_part_entity(World& world, std::string_view effect,
                                       std::string_view layer) {
+    VfxState& state = state_of(world);
     const std::string base = std::string(effect) + "_" + std::string(layer);
-    for (std::size_t n = 1;; ++n) {
-        const std::string id = n == 1 ? base : base + "_" + std::to_string(n);
-        if (world.find(id) == entt::null) {
-            return world.create(id);
-        }
-    }
+    return acquire_pooled_slot(world, state.part_slots, state.owned_part_slots, base);
 }
 
 Vec3 vec3_of(const json::Value& value) {
@@ -1479,13 +1561,15 @@ Result<entt::entity> spawn_part(World& world, entt::entity effect_entity, bool f
     for (const auto& [name, values] : fields.as_object()) {
         const ComponentType* type = world.components().find(name);
         if (type == nullptr) {
-            world.destroy(entity);
+            VfxState& state = state_of(world);
+            release_pooled_slot(world, state.part_slots, state.owned_part_slots, entity);
             return make_error(ErrorCode::InvalidArgument,
                               "layer " + layer.name + ": no component named \"" + name + "\"");
         }
         std::string at;
         if (auto assigned = type->assign(world, entity, values, at); !assigned) {
-            world.destroy(entity);
+            VfxState& state = state_of(world);
+            release_pooled_slot(world, state.part_slots, state.owned_part_slots, entity);
             return make_error(assigned.error().code, "layer " + layer.name + ": " + name +
                                                          (at.empty() ? "" : at) + ": " +
                                                          assigned.error().message);
@@ -1935,7 +2019,7 @@ void play_hooks(World& world) {
             }
             const Vec3 at = place_of(entity, flat);
             if (effect == entt::null) {
-                auto made = world.create(id);
+                auto made = world.acquire_pooled(id);
                 if (!made) {
                     continue;
                 }
@@ -2017,6 +2101,7 @@ void run(World& world, double tick_seconds) {
         }
         run_effect(world, ref, parts_by_effect, recipe_cache, trees, gone, freed, tick_seconds);
     }
+    VfxState& state = state_of(world);
     std::ranges::sort(gone);
     gone.erase(std::ranges::unique(gone).begin(), gone.end());
     for (const entt::entity entity : gone) {
@@ -2032,19 +2117,30 @@ void run(World& world, double tick_seconds) {
                 std::erase(place->children, entity);
             }
         }
-        world.destroy(entity);
+        release_pooled_slot(world, state.part_slots, state.owned_part_slots, entity);
     }
-    for (const entt::entity entity : freed) {
-        if (!world.valid(entity)) {
-            continue;
+    if (!freed.empty()) {
+        std::erase_if(freed, [&](entt::entity entity) { return !world.valid(entity); });
+        if (!freed.empty()) {
+            std::ranges::sort(freed);
+            freed.erase(std::ranges::unique(freed).begin(), freed.end());
+            const auto is_freed = [&](entt::entity child) {
+                return std::ranges::binary_search(freed, child);
+            };
+            for (auto [parent, place] : ecs.view<Transform3D>().each()) {
+                if (!place.children.empty()) {
+                    std::erase_if(place.children, is_freed);
+                }
+            }
+            for (auto [parent, place] : ecs.view<Transform2D>().each()) {
+                if (!place.children.empty()) {
+                    std::erase_if(place.children, is_freed);
+                }
+            }
+            for (const entt::entity entity : freed) {
+                release_pooled_slot(world, state.effect_slots, state.owned_effect_slots, entity);
+            }
         }
-        for (auto [parent, place] : ecs.view<Transform3D>().each()) {
-            std::erase(place.children, entity);
-        }
-        for (auto [parent, place] : ecs.view<Transform2D>().each()) {
-            std::erase(place.children, entity);
-        }
-        world.destroy(entity);
     }
     shake_cameras(world, tick_seconds);
 }
@@ -2645,22 +2741,15 @@ entt::entity play_vfx(World& world, std::string_view recipe, std::string_view ne
     if (recipe.empty()) {
         return entt::null;
     }
+    VfxState& state = state_of(world);
     const std::string base =
         std::string(near.empty() ? "vfx" : near) + "_" + std::string(what.empty() ? "vfx" : what);
-    entt::entity made = entt::null;
-    for (std::size_t n = 1; n < 10000 && made == entt::null; ++n) {
-        const std::string id = n == 1 ? base : base + "_" + std::to_string(n);
-        if (world.find(id) == entt::null) {
-            auto created = world.create(id);
-            if (!created) {
-                return entt::null;
-            }
-            made = created.value();
-        }
-    }
-    if (made == entt::null) {
+    const Result<entt::entity> created =
+        acquire_pooled_slot(world, state.effect_slots, state.owned_effect_slots, base, 9999);
+    if (!created) {
         return entt::null;
     }
+    const entt::entity made = created.value();
     auto& ecs = world.ecs();
     if (flat) {
         Transform2D placed;
@@ -2696,6 +2785,14 @@ std::uint64_t vfx_expression_parse_count() noexcept {
 }
 std::uint64_t vfx_json_reflection_count() noexcept {
     return g_vfx_json_reflection_count.load(std::memory_order_relaxed);
+}
+Result<json::Value> vfx_eval_curve_fast_json(const VfxCurve& curve, float t, float length,
+                                             const json::Value& parameters, float detail) {
+    auto evaluated = eval_curve_fast(curve, t, length, parameters, detail);
+    if (!evaluated) {
+        return evaluated.error();
+    }
+    return curve_value_to_json(evaluated.value());
 }
 }
 

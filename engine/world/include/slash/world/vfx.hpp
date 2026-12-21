@@ -15,9 +15,15 @@
 
 namespace slash::world {
 
+struct VfxCurve;
+
 namespace detail {
 [[nodiscard]] std::uint64_t vfx_expression_parse_count() noexcept;
 [[nodiscard]] std::uint64_t vfx_json_reflection_count() noexcept;
+[[nodiscard]] Result<json::Value> vfx_eval_curve_fast_json(const VfxCurve& curve, float t,
+                                                           float length,
+                                                           const json::Value& parameters,
+                                                           float detail);
 }
 
 struct CompiledVfxValue;

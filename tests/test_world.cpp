@@ -1,6 +1,7 @@
 #include "slash/core/jobs.hpp"
 #include "slash/core/json.hpp"
 #include "slash/world/component_registry.hpp"
+#include "slash/world/scene.hpp"
 #include "slash/world/serialize.hpp"
 #include "slash/world/tree3d.hpp"
 #include "slash/world/world.hpp"
@@ -547,3 +548,69 @@ TEST_CASE("Tree3D keeps real_t precision in double builds") {
     CHECK(std::abs(dot3(basis.y, basis.z)) < 1e-12);
 }
 #endif
+
+TEST_CASE("world: acquire_pooled and release_pooled recycle entities safely and stay bounded") {
+    ComponentRegistry registry;
+    registry.add<stage_test::Heat>();
+    World world(registry);
+
+    CHECK_FALSE(world.acquire_pooled("").ok());
+    CHECK_FALSE(world.acquire_pooled("has space").ok());
+
+    const auto first = world.acquire_pooled("fx_a");
+    REQUIRE(first.ok());
+    const entt::entity handle = first.value();
+    CHECK(world.size() == 1);
+    CHECK(world.valid(handle));
+    CHECK(world.find("fx_a") == handle);
+    CHECK_FALSE(world.acquire_pooled("fx_a").ok());
+    world.ecs().emplace<stage_test::Heat>(handle, stage_test::Heat{.value = 42.0F});
+
+    REQUIRE(world.create_part("fx_a/sub").ok());
+    CHECK(world.size() == 2);
+
+    world.release_pooled(handle, 2);
+    CHECK(world.size() == 0);
+    CHECK_FALSE(world.valid(handle));
+    CHECK(world.find("fx_a") == entt::entity{entt::null});
+    CHECK(world.find("fx_a/sub") == entt::entity{entt::null});
+    CHECK(world.pooled_idle_count() == 1);
+    CHECK(world.ecs().view<stage_test::Heat>().empty());
+    CHECK(world.ids().empty());
+    const slash::json::Value saved = slash::world::save_scene(world);
+    CHECK(saved.find("entities")->size() == 0);
+
+    world.release_pooled(handle, 2);
+    world.destroy(handle);
+    CHECK(world.pooled_idle_count() == 1);
+
+    const auto second = world.acquire_pooled("fx_b");
+    REQUIRE(second.ok());
+    CHECK(entt::to_entity(second.value()) == entt::to_entity(handle));
+    CHECK(second.value() != handle);
+    CHECK(world.pooled_reused_count() == 1);
+    CHECK(world.pooled_idle_count() == 0);
+    CHECK_FALSE(world.valid(handle));
+    CHECK(world.valid(second.value()));
+    CHECK(world.find("fx_b") == second.value());
+    CHECK_FALSE(world.ecs().all_of<stage_test::Heat>(second.value()));
+
+    const entt::entity e1 = world.acquire_pooled("c1").value();
+    const entt::entity e2 = world.acquire_pooled("c2").value();
+    const entt::entity e3 = world.acquire_pooled("c3").value();
+    world.release_pooled(e1, 2);
+    world.release_pooled(e2, 2);
+    world.release_pooled(e3, 2);
+    CHECK(world.pooled_idle_count() == 2);
+
+    world.reset_state();
+    CHECK(world.pooled_idle_count() == 0);
+
+    const entt::entity e4 = world.acquire_pooled("c4").value();
+    world.release_pooled(e4, 2);
+    CHECK(world.pooled_idle_count() == 1);
+    world.clear();
+    CHECK(world.pooled_idle_count() == 0);
+    CHECK(world.pooled_reused_count() == 0);
+    CHECK(world.size() == 0);
+}
