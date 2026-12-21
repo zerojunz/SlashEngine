@@ -127,6 +127,15 @@ std::vector<std::string> parse_listing_lines(std::string_view text) {
     return lines;
 }
 
+std::string ascii_lowercase(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    for (const char ch : text) {
+        out += (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch;
+    }
+    return out;
+}
+
 std::string join_parts(const std::vector<std::string>& parts) {
     std::string out;
     for (std::size_t i = 0; i < parts.size(); ++i) {
@@ -166,7 +175,7 @@ bool resolve_virtual_path(const std::unordered_map<std::string, std::string>& sy
         }
         current.push_back(std::move(part));
         if (follow_final || !pending.empty()) {
-            const std::string key = join_parts(current);
+            const std::string key = ascii_lowercase(join_parts(current));
             const auto found = symlinks.find(key);
             if (found != symlinks.end()) {
                 ++hops;
@@ -272,7 +281,7 @@ Result<void> validate_verbose_listing(std::span<const std::string> verbose_lines
             }
             if (!leaf.empty()) {
                 parent_resolved.push_back(leaf);
-                symlinks[join_parts(parent_resolved)] = std::string(*target);
+                symlinks[ascii_lowercase(join_parts(parent_resolved))] = std::string(*target);
             }
         } else if (line[0] == 'h') {
             const std::optional<std::string_view> target =

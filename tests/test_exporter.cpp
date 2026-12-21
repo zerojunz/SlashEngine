@@ -200,23 +200,33 @@ TEST_CASE("android presets choose ABIs, a package and a version code") {
         "format": 1,
         "presets": {
             "store": {"platform": "android", "android": {
+                "format": "aab",
                 "manifest_placeholders": {"hostName": "play.example.com", "scheme": "mygame"},
                 "minify": true,
                 "proguard_rules": "android/keep.pro"
-            }}
+            }},
+            "dual": {"platform": "android", "android": {"format": "both"}}
         }
     })"));
     REQUIRE_MESSAGE(extended.ok(), (extended.ok() ? std::string() : extended.error().message));
     const exporter::AndroidOptions& opts = extended.value().at("store").android;
+    CHECK(opts.format == "aab");
+    CHECK(extended.value().at("dual").android.format == "both");
     CHECK(opts.minify);
     CHECK(opts.proguard_rules == "android/keep.pro");
     REQUIRE(opts.manifest_placeholders.size() == 2);
     CHECK(opts.manifest_placeholders.at("hostName") == "play.example.com");
     CHECK(opts.manifest_placeholders.at("scheme") == "mygame");
 
+    CHECK(defaults.android.format == "apk");
     CHECK(defaults.android.manifest_placeholders.empty());
     CHECK_FALSE(defaults.android.minify);
     CHECK(defaults.android.proguard_rules.empty());
+
+    CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "android",
+                                "android": {"format": "tar"}}}})",
+                            "/presets/a/android/format"),
+                   "expected one of"));
 
     CHECK(contains(error_at(R"({"format": 1, "presets": {"a": {"platform": "android",
                                 "android": {"manifest_placeholders": {"123bad": "v"}}}}})",
@@ -261,16 +271,28 @@ TEST_CASE("android dex command plan switches cleanly between d8 and R8") {
 
     const auto d8_args = exporter::detail::android_dex_args(tools, info, android_jar, dex_dir,
                                                             classes_jar, jars, rules);
-    REQUIRE(d8_args.size() >= 9);
-    CHECK(contains(d8_args[0], "d8"));
-    CHECK(std::ranges::find(d8_args, "--release") != d8_args.end());
-    CHECK(std::ranges::find(d8_args, "com.android.tools.r8.R8") == d8_args.end());
-    CHECK(std::ranges::find(d8_args, "--pg-conf") == d8_args.end());
+#ifdef _WIN32
+    const std::string expected_d8 = (std::filesystem::path(tools.build_tools) / "d8.bat").string();
+#else
+    const std::string expected_d8 = (std::filesystem::path(tools.build_tools) / "d8").string();
+#endif
+    CHECK(d8_args == std::vector<std::string>{expected_d8, "--release", "--min-api", "30", "--lib",
+                                              android_jar, "--output", dex_dir.string(),
+                                              classes_jar, jars[0]});
+
+    info.debug = true;
+    const auto d8_debug_args = exporter::detail::android_dex_args(tools, info, android_jar, dex_dir,
+                                                                  classes_jar, jars, rules);
+    CHECK(d8_debug_args == std::vector<std::string>{expected_d8, "--debug", "--min-api", "30",
+                                                    "--lib", android_jar, "--output",
+                                                    dex_dir.string(), classes_jar, jars[0]});
+    info.debug = false;
 
     info.minify = true;
+    const std::string mapping_path = "/work/mapping.txt";
     const auto r8_args = exporter::detail::android_dex_args(tools, info, android_jar, dex_dir,
-                                                            classes_jar, jars, rules);
-    REQUIRE(r8_args.size() >= 15);
+                                                            classes_jar, jars, rules, mapping_path);
+    REQUIRE(r8_args.size() >= 17);
     CHECK(contains(r8_args[0], "java"));
     CHECK(std::ranges::find(r8_args, "-cp") != r8_args.end());
     CHECK(std::ranges::find(
@@ -282,21 +304,201 @@ TEST_CASE("android dex command plan switches cleanly between d8 and R8") {
     CHECK(std::ranges::find(r8_args, "--lib") != r8_args.end());
     CHECK(std::ranges::find(r8_args, "--output") != r8_args.end());
     int pg_conf_count = 0;
+    bool saw_map_output = false;
     for (std::size_t i = 0; i + 1 < r8_args.size(); ++i) {
         if (r8_args[i] == "--pg-conf") {
             CHECK(r8_args[i + 1] == rules[static_cast<std::size_t>(pg_conf_count)]);
             ++pg_conf_count;
         }
+        if (r8_args[i] == "--pg-map-output") {
+            CHECK(r8_args[i + 1] == mapping_path);
+            saw_map_output = true;
+        }
     }
     CHECK(pg_conf_count == 3);
+    CHECK(saw_map_output);
     CHECK(r8_args[r8_args.size() - 2] == classes_jar);
     CHECK(r8_args[r8_args.size() - 1] == jars[0]);
 
     const std::string baseline = exporter::detail::android_baseline_keep_rules();
+    CHECK(contains(baseline, "-keepattributes"));
     CHECK(contains(baseline, "native <methods>"));
     CHECK(contains(baseline, "org.libsdl.app.**"));
     CHECK(contains(baseline, "org.slashengine.**"));
     CHECK(contains(baseline, "com.slashengine.**"));
+}
+
+TEST_CASE("android aab command plans use proto format, bundletool, and env-based jarsigner") {
+    exporter::AndroidTools tools;
+    tools.build_tools = "/sdk/build-tools/36.0.0";
+    tools.java_home = "/jdk";
+    exporter::detail::ApkInfo info;
+    info.package = "com.example.game";
+    info.version_code = 42;
+    info.version_name = "1.2.3";
+    info.debug = false;
+    const std::filesystem::path tree = "/work/android";
+    const std::string android_jar = "/sdk/platforms/android-36/android.jar";
+    const std::string aapt_proguard = "/work/aab/aapt_rules.pro";
+
+    const auto apk_link = exporter::detail::android_aapt2_link_args(
+        tools, info, "/work/apk/unaligned.apk", tree, android_jar, false, aapt_proguard);
+    CHECK(std::ranges::find(apk_link, "--proto-format") == apk_link.end());
+    const auto pg_it = std::ranges::find(apk_link, "--proguard");
+    REQUIRE(pg_it != apk_link.end());
+    REQUIRE(pg_it + 1 != apk_link.end());
+    CHECK(*(pg_it + 1) == aapt_proguard);
+
+    const auto proto_link = exporter::detail::android_aapt2_link_args(
+        tools, info, "/work/aab/base-proto.apk", tree, android_jar, true, aapt_proguard);
+    CHECK(std::ranges::find(proto_link, "--proto-format") != proto_link.end());
+    const auto proto_pg_it = std::ranges::find(proto_link, "--proguard");
+    REQUIRE(proto_pg_it != proto_link.end());
+    REQUIRE(proto_pg_it + 1 != proto_link.end());
+    CHECK(*(proto_pg_it + 1) == aapt_proguard);
+
+    const auto build_jar = exporter::detail::android_bundletool_build_args(
+        "/jdk/bin/java", "/tc/bundletool-all-1.18.3.jar", "/work/base.zip", "/work/out.aab");
+    CHECK(build_jar == std::vector<std::string>{
+                           "/jdk/bin/java", "-jar", "/tc/bundletool-all-1.18.3.jar", "build-bundle",
+                           "--modules=/work/base.zip", "--output=/work/out.aab"});
+
+    const auto build_bin = exporter::detail::android_bundletool_build_args(
+        "/jdk/bin/java", "/usr/local/bin/bundletool", "/work/base.zip", "/work/out.aab");
+    CHECK(build_bin == std::vector<std::string>{"/usr/local/bin/bundletool", "build-bundle",
+                                                "--modules=/work/base.zip",
+                                                "--output=/work/out.aab"});
+
+    const auto validate_jar = exporter::detail::android_bundletool_validate_args(
+        "/jdk/bin/java", "/tc/bundletool-all-1.18.3.jar", "/work/out.aab");
+    CHECK(validate_jar == std::vector<std::string>{"/jdk/bin/java", "-jar",
+                                                   "/tc/bundletool-all-1.18.3.jar", "validate",
+                                                   "--bundle=/work/out.aab"});
+
+    const auto validate_bin = exporter::detail::android_bundletool_validate_args(
+        "/jdk/bin/java", "/usr/local/bin/bundletool", "/work/out.aab");
+    CHECK(validate_bin == std::vector<std::string>{"/usr/local/bin/bundletool", "validate",
+                                                   "--bundle=/work/out.aab"});
+
+    const auto sign_args = exporter::detail::android_jarsigner_args(
+        "/jdk/bin/jarsigner", "/keys/upload.jks", "upload", "SLASH_ANDROID_KEYSTORE_PASSWORD",
+        "SLASH_ANDROID_KEY_PASSWORD", "/work/signed.aab");
+    CHECK(sign_args == std::vector<std::string>{
+                           "/jdk/bin/jarsigner", "-keystore", "/keys/upload.jks", "-storepass:env",
+                           "SLASH_ANDROID_KEYSTORE_PASSWORD", "-keypass:env",
+                           "SLASH_ANDROID_KEY_PASSWORD", "-sigalg", "SHA256withRSA", "-digestalg",
+                           "SHA-256", "/work/signed.aab", "upload"});
+    CHECK(std::ranges::find(sign_args, "-storepass") == sign_args.end());
+    CHECK(std::ranges::find(sign_args, "-keypass") == sign_args.end());
+    CHECK(std::ranges::find(sign_args, "android") == sign_args.end());
+
+    const exporter::Toolchain bt = exporter::bundletool();
+    CHECK(bt.name == "bundletool");
+    CHECK(bt.url.starts_with("https://github.com/google/bundletool/releases/download/"));
+    CHECK(bt.url.ends_with(std::string(exporter::bundletool_jar())));
+    CHECK(bt.sha256.size() == 64);
+    CHECK(bt.sha256.find_first_not_of("0123456789abcdef") == std::string::npos);
+}
+
+TEST_CASE("android aab base module staging produces exact App Bundle layout") {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::absolute("exporter_aab_stage_test");
+    fs::remove_all(root);
+    const struct Cleanup {
+        fs::path path;
+        ~Cleanup() { fs::remove_all(path); }
+    } cleanup{root};
+
+    const fs::path proto_src = root / "proto_src";
+    fs::create_directories(proto_src / "res" / "values");
+    fs::create_directories(proto_src / "assets");
+    REQUIRE(
+        slash::platform::write_file((proto_src / "AndroidManifest.xml").string(), "manifest").ok());
+    REQUIRE(slash::platform::write_file((proto_src / "resources.pb").string(), "pb").ok());
+    REQUIRE(
+        slash::platform::write_file((proto_src / "res" / "values" / "strings.xml").string(), "str")
+            .ok());
+    REQUIRE(slash::platform::write_file((proto_src / "assets" / "data.txt").string(), "data").ok());
+
+    const fs::path proto_apk = root / "base-proto.apk";
+    slash::platform::ProcessOptions zip_opts;
+    zip_opts.working_directory = proto_src.string();
+    auto zipped = slash::platform::run_process({"cmake", "-E", "tar", "cf", proto_apk.string(),
+                                                "--format=zip", "--", "AndroidManifest.xml",
+                                                "resources.pb", "res", "assets"},
+                                               zip_opts);
+    REQUIRE(zipped.ok());
+    REQUIRE(zipped.value().exit_code == 0);
+
+    const fs::path dex_dir = root / "dex";
+    fs::create_directories(dex_dir);
+    REQUIRE(slash::platform::write_file((dex_dir / "classes.dex").string(), "dex1").ok());
+    REQUIRE(slash::platform::write_file((dex_dir / "classes2.dex").string(), "dex2").ok());
+    REQUIRE(slash::platform::write_file((dex_dir / "note.txt").string(), "skip").ok());
+
+    const fs::path lib_dir = root / "lib";
+    fs::create_directories(lib_dir / "arm64-v8a");
+    REQUIRE(
+        slash::platform::write_file((lib_dir / "arm64-v8a" / "libmain.so").string(), "so").ok());
+    REQUIRE(
+        slash::platform::write_file((lib_dir / "arm64-v8a" / "debug.txt").string(), "skip").ok());
+
+    const fs::path base_zip = root / "out" / "base.zip";
+    auto staged = exporter::detail::stage_aab_base_module(proto_apk, dex_dir, lib_dir,
+                                                          root / "stage", base_zip);
+    REQUIRE_MESSAGE(staged.ok(), (staged.ok() ? std::string() : staged.error().message));
+    REQUIRE(fs::is_regular_file(base_zip));
+
+    const fs::path check_dir = root / "check";
+    auto unpacked = exporter::detail::safe_unpack_archive(base_zip, check_dir);
+    REQUIRE_MESSAGE(unpacked.ok(), (unpacked.ok() ? std::string() : unpacked.error().message));
+
+    CHECK(fs::is_regular_file(check_dir / "manifest" / "AndroidManifest.xml"));
+    CHECK_FALSE(fs::exists(check_dir / "AndroidManifest.xml"));
+    CHECK(fs::is_regular_file(check_dir / "resources.pb"));
+    CHECK(fs::is_regular_file(check_dir / "res" / "values" / "strings.xml"));
+    CHECK(fs::is_regular_file(check_dir / "assets" / "data.txt"));
+    CHECK(fs::is_regular_file(check_dir / "dex" / "classes.dex"));
+    CHECK(fs::is_regular_file(check_dir / "dex" / "classes2.dex"));
+    CHECK_FALSE(fs::exists(check_dir / "dex" / "note.txt"));
+    CHECK(fs::is_regular_file(check_dir / "lib" / "arm64-v8a" / "libmain.so"));
+    CHECK_FALSE(fs::exists(check_dir / "lib" / "arm64-v8a" / "debug.txt"));
+}
+
+TEST_CASE("android finds jarsigner and bundletool from toolchains folder") {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::absolute("exporter_aab_tools_test");
+    fs::remove_all(root);
+    const struct Cleanup {
+        fs::path path;
+        ~Cleanup() { fs::remove_all(path); }
+    } cleanup{root};
+
+    exporter::AndroidTools tools;
+    tools.java_home = (root / "jdk").string();
+    fs::create_directories(root / "jdk" / "bin");
+    CHECK_FALSE(exporter::detail::find_jarsigner(tools).ok());
+
+#ifdef _WIN32
+    const fs::path js_bin = root / "jdk" / "bin" / "jarsigner.exe";
+#else
+    const fs::path js_bin = root / "jdk" / "bin" / "jarsigner";
+#endif
+    REQUIRE(slash::platform::write_file(js_bin.string(), "stub").ok());
+    const auto found_js = exporter::detail::find_jarsigner(tools);
+    REQUIRE(found_js.ok());
+    CHECK(fs::path(found_js.value()) == js_bin);
+
+    const fs::path tc_dir = root / "toolchains";
+    const fs::path bt_dir = tc_dir / "bundletool";
+    fs::create_directories(bt_dir);
+    const fs::path bt_jar = bt_dir / "bundletool-all-1.18.3.jar";
+    REQUIRE(slash::platform::write_file(bt_jar.string(), "jar").ok());
+    if (slash::platform::environment_variable(std::string(exporter::kBundletoolPath)).empty()) {
+        const auto found_bt = exporter::detail::find_bundletool(tc_dir);
+        REQUIRE_MESSAGE(found_bt.ok(), (found_bt.ok() ? std::string() : found_bt.error().message));
+        CHECK(fs::path(found_bt.value()) == bt_jar);
+    }
 }
 
 TEST_CASE("android package names follow Java's rules") {

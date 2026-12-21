@@ -33,7 +33,12 @@ inline constexpr std::string_view kAndroidKeystorePath = "SLASH_ANDROID_KEYSTORE
 inline constexpr std::string_view kAndroidKeystorePassword = "SLASH_ANDROID_KEYSTORE_PASSWORD";
 inline constexpr std::string_view kAndroidKeyAlias = "SLASH_ANDROID_KEY_ALIAS";
 inline constexpr std::string_view kAndroidKeyPassword = "SLASH_ANDROID_KEY_PASSWORD";
+inline constexpr std::string_view kBundletoolPath = "SLASH_BUNDLETOOL_PATH";
 inline constexpr std::string_view kIosProvisioningProfile = "SLASH_IOS_PROVISIONING_PROFILE";
+
+inline constexpr std::string_view kAndroidFormatApk = "apk";
+inline constexpr std::string_view kAndroidFormatAab = "aab";
+inline constexpr std::string_view kAndroidFormatBoth = "both";
 
 inline constexpr std::string_view kIosDevice = "device";
 inline constexpr std::string_view kIosSimulator = "simulator";
@@ -61,6 +66,7 @@ struct LinuxOptions {
 
 struct AndroidOptions {
     std::vector<std::string> abis = kDefaultAndroidAbis;
+    std::string format = std::string(kAndroidFormatApk);
     std::string package;
     std::int64_t version_code = 0;
     std::string icon_foreground;

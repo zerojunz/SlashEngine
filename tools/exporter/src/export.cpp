@@ -1562,6 +1562,12 @@ ExportResult export_game(const ExportOptions& options) {
     std::optional<AndroidTools> android;
     detail::AndroidKey android_key;
     detail::ApkInfo apk_info;
+    std::string bundletool_path;
+    std::string jarsigner_exe;
+    const bool build_android_apk =
+        preset.android.format == kAndroidFormatApk || preset.android.format == kAndroidFormatBoth;
+    const bool build_android_aab =
+        preset.android.format == kAndroidFormatAab || preset.android.format == kAndroidFormatBoth;
     std::string ninja = program_runs("ninja") ? "ninja" : "";
     if (platform == "android") {
         auto tools = find_android_tools();
@@ -1609,6 +1615,25 @@ ExportResult export_game(const ExportOptions& options) {
         }
         if (!detail::prepare_android_key(debug, android_key, failure)) {
             return fail(failure, {});
+        }
+        if (build_android_aab) {
+            auto found_jarsigner = detail::find_jarsigner(*android);
+            if (!found_jarsigner) {
+                return fail({"options", found_jarsigner.error().message, {}}, {});
+            }
+            jarsigner_exe = std::move(found_jarsigner).value();
+            auto found_bundletool = detail::find_bundletool();
+            if (!found_bundletool) {
+                return fail({"options", found_bundletool.error().message, {}}, {});
+            }
+            bundletool_path = std::move(found_bundletool).value();
+            if (android_key.release && android_key.key_alias.empty()) {
+                return fail({"options",
+                             "signing an Android App Bundle (.aab) with a release keystore needs " +
+                                 std::string(kAndroidKeyAlias),
+                             {}},
+                            {});
+            }
         }
         ninja = detail::android_ninja(*android);
 #ifdef _WIN32
@@ -2074,9 +2099,16 @@ ExportResult export_game(const ExportOptions& options) {
                 return fail({"sdks", written.error().message, {}}, log_path);
             }
         }
-        if (!detail::package_apk(*android, android_key, apk_info, tree, resources, work,
-                                 package / (binary + ".apk"),
-                                 detail::android_process(*android, process), failure)) {
+        const platform::ProcessOptions android_opts = detail::android_process(*android, process);
+        if (build_android_apk &&
+            !detail::package_apk(*android, android_key, apk_info, tree, resources, work,
+                                 package / (binary + ".apk"), android_opts, failure)) {
+            return fail(failure, log_path);
+        }
+        if (build_android_aab &&
+            !detail::package_aab(*android, android_key, apk_info, bundletool_path, jarsigner_exe,
+                                 tree, resources, work, package / (binary + ".aab"), android_opts,
+                                 failure)) {
             return fail(failure, log_path);
         }
         signed_with["release"] = android_key.release;
@@ -2149,7 +2181,7 @@ ExportResult export_game(const ExportOptions& options) {
         executable = output / binary;
         program = executable;
     } else if (platform == "android") {
-        executable = output / (binary + ".apk");
+        executable = output / (binary + (build_android_apk ? ".apk" : ".aab"));
         program = executable;
     } else if (platform == "ios") {
         executable = output / (binary + (ios_signing.device ? ".ipa" : ".app"));
@@ -2193,6 +2225,15 @@ ExportResult export_game(const ExportOptions& options) {
         json::Value& info = out["android"];
         info["package"] = apk_info.package;
         info["version_code"] = apk_info.version_code;
+        if (preset.android.format != kAndroidFormatApk) {
+            info["format"] = preset.android.format;
+        }
+        if (build_android_apk && preset.android.format != kAndroidFormatApk) {
+            info["apk"] = display(output / (binary + ".apk"));
+        }
+        if (build_android_aab) {
+            info["aab"] = display(output / (binary + ".aab"));
+        }
         json::Array abis;
         for (const std::string& abi : preset.android.abis) {
             abis.emplace_back(abi);
@@ -2209,7 +2250,10 @@ ExportResult export_game(const ExportOptions& options) {
     }
     if (options.test) {
         json::Value test;
-        if (android) {
+        if (android && !build_android_apk) {
+            test["skipped"] = "Android App Bundles (.aab) cannot be installed directly with adb; "
+                              "export with \"format\": \"apk\" or \"both\" to test on a device";
+        } else if (android) {
             test = detail::test_apk(*android, fs::absolute(program, error), apk_info.package,
                                     preset.android.abis, log_path);
         } else if (platform == "ios" && ios_signing.device) {

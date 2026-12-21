@@ -404,7 +404,8 @@ Usage:
   slash-cli toolchain install [name] Download the toolchains exports use to build other
                                      platforms (default: all); also takes a platform name
                                      (windows, linux, web, android), linux-arm64, jdk or
-                                     assetripper (imports Unity builds); folder:
+                                     assetripper (imports Unity builds) or bundletool (Android
+                                     App Bundles); folder:
                                      SLASH_TOOLCHAINS_DIR, else ~/.slash/toolchains
       --accept-android-sdk-license   Accept Google's Android SDK License Agreement
                                      (developer.android.com/studio/terms), which installing
@@ -3816,6 +3817,7 @@ std::vector<slash::exporter::Toolchain> installable_tools() {
     if (auto assetripper = slash::exporter::assetripper()) {
         tools.push_back(std::move(*assetripper));
     }
+    tools.push_back(slash::exporter::bundletool());
     if (auto android = slash::exporter::android_install()) {
         tools.push_back(std::move(android->jdk));
         tools.push_back(std::move(android->command_line_tools));

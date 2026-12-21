@@ -1073,6 +1073,7 @@ that platform's defaults, so `slash-cli export windows` above signs.
 | `windows.timestamp_url` | `http://timestamp.digicert.com` | RFC 3161 timestamp server, or `""` for none |
 | `linux.arch` | `x86_64` | CPU architecture: `x86_64` or `arm64` |
 | `android.abis` | `["arm64-v8a", "x86_64"]` | CPU architectures to build: `arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86` |
+| `android.format` | `"apk"` | Output format: `"apk"`, `"aab"` (Android App Bundle for Google Play, built with `bundletool` and signed with `jarsigner`) or `"both"` |
 | `android.package` | the project's `id` | Application ID; parts start with a letter and use letters, digits and `_` |
 | `android.version_code` | from `version` | versionCode; by default major × 1000000 + minor × 1000 + patch, so `1.2.3` is `1002003` |
 | `android.icon_foreground` | the icon, filling the middle 72 dp | The adaptive icon's foreground: a square image inside the project, full bleed at 432x432 pixels (108 dp), of which launchers show the middle 288 through their mask |
@@ -1098,7 +1099,10 @@ Store Connect API key from `SLASH_APPLE_API_KEY_PATH`, `SLASH_APPLE_API_KEY_ID` 
 Release Android exports are signed with the keystore in `SLASH_ANDROID_KEYSTORE_PATH`, its
 password in `SLASH_ANDROID_KEYSTORE_PASSWORD`, the key alias in `SLASH_ANDROID_KEY_ALIAS` and the
 key's password in `SLASH_ANDROID_KEY_PASSWORD` if it differs; without them, and for debug builds,
-the debug keystore signs, which Google Play rejects. iOS device builds embed the provisioning
+the debug keystore signs, which Google Play rejects. Building an `.aab` also needs `jarsigner`
+from the JDK and `bundletool`: set `SLASH_BUNDLETOOL_PATH` to a `bundletool-all-*.jar` or wrapper
+binary, install it with `slash-cli toolchain install bundletool`, or put `bundletool` on `PATH`.
+iOS device builds embed the provisioning
 profile in `SLASH_IOS_PROVISIONING_PROFILE`, or else the installed profile (Xcode keeps them in
 `~/Library/MobileDevice/Provisioning Profiles`) that covers the team and bundle ID and lasts
 longest, preferring an exact bundle ID to a wildcard: a development profile for debug builds and

@@ -355,9 +355,17 @@ json::Value presets_schema() {
     json::Value minify =
         property("boolean", "Shrink and optimize Android Java bytecode with R8 instead of d8.");
     minify["default"] = false;
+    json::Value android_format =
+        property("string", "Android package format: \"apk\" (default), \"aab\" (Android App "
+                           "Bundle for Google Play), or \"both\".");
+    android_format["enum"] =
+        json::Array{std::string(kAndroidFormatApk), std::string(kAndroidFormatAab),
+                    std::string(kAndroidFormatBoth)};
+    android_format["default"] = std::string(kAndroidFormatApk);
     json::Value android = object_schema(
         {
             {"abis", std::move(abis)},
+            {"format", std::move(android_format)},
             {"package", property("string", "Application ID, e.g. \"com.example.pong\". "
                                            "Default: the project's id.")},
             {"version_code", std::move(version_code)},
@@ -570,6 +578,9 @@ Result<Presets> parse_presets(const json::Value& presets) {
                 for (const json::Value& abi : abis->as_array()) {
                     preset.android.abis.push_back(abi.as_string());
                 }
+            }
+            if (const json::Value* format = android->find("format"); format != nullptr) {
+                preset.android.format = format->as_string();
             }
             if (const json::Value* package = android->find("package"); package != nullptr) {
                 preset.android.package = package->as_string();

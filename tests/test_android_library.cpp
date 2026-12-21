@@ -1164,26 +1164,42 @@ TEST_CASE("safe archive extraction allows internal symlinks and rejects escaping
     CHECK_FALSE(fs::exists(hl_dest));
 
     const fs::path spoof_tar = folder / "spoof_uname.tar";
-    write_minimal_tar(spoof_tar, {{"e", '2', "../../outside", "", 0777, "e -> ok"},
+    write_minimal_tar(spoof_tar, {{"e", '2', "../outside", "", 0777, "e -> ok"},
                                   {"e/pwned.txt", '0', "", "pwned", 0644, ""}});
     const fs::path spoof_dest = folder / "spoof_out";
     const auto spoof_res = exporter::detail::safe_unpack_archive(spoof_tar, spoof_dest);
     REQUIRE_FALSE(spoof_res.ok());
     CHECK(spoof_res.error().code == slash::ErrorCode::InvalidArgument);
+    CHECK(contains(spoof_res.error().message, "could not verify symlink entry"));
     CHECK_FALSE(fs::exists(outside / "pwned.txt"));
     CHECK_FALSE(fs::exists(spoof_dest));
 
     const fs::path chain_tar = folder / "chain_escape.tar";
     write_minimal_tar(chain_tar, {{"d/", '5', "", "", 0755, ""},
                                   {"d/l", '2', "..", "", 0777, ""},
-                                  {"e", '2', "d/l/..", "", 0777, ""},
+                                  {"e", '2', "d/l/../outside", "", 0777, ""},
                                   {"e/pwned.txt", '0', "", "pwned", 0644, ""}});
     const fs::path chain_dest = folder / "chain_out";
     const auto chain_res = exporter::detail::safe_unpack_archive(chain_tar, chain_dest);
     REQUIRE_FALSE(chain_res.ok());
     CHECK(chain_res.error().code == slash::ErrorCode::InvalidArgument);
+    CHECK(contains(chain_res.error().message, "escapes extraction root"));
     CHECK_FALSE(fs::exists(outside / "pwned.txt"));
     CHECK_FALSE(fs::exists(chain_dest));
+
+    const fs::path chain_case_tar = folder / "chain_case_escape.tar";
+    write_minimal_tar(chain_case_tar, {{"d/", '5', "", "", 0755, ""},
+                                       {"d/l", '2', "..", "", 0777, ""},
+                                       {"e", '2', "d/L/../outside", "", 0777, ""},
+                                       {"e/pwned.txt", '0', "", "pwned", 0644, ""}});
+    const fs::path chain_case_dest = folder / "chain_case_out";
+    const auto chain_case_res =
+        exporter::detail::safe_unpack_archive(chain_case_tar, chain_case_dest);
+    REQUIRE_FALSE(chain_case_res.ok());
+    CHECK(chain_case_res.error().code == slash::ErrorCode::InvalidArgument);
+    CHECK(contains(chain_case_res.error().message, "escapes extraction root"));
+    CHECK_FALSE(fs::exists(outside / "pwned.txt"));
+    CHECK_FALSE(fs::exists(chain_case_dest));
 
     const fs::path sys_zipslip_tar = folder / "sys_zipslip.tar";
     write_minimal_tar(sys_zipslip_tar, {{"../escaped_sys.txt", '0', "", "boom", 0644, ""}});
@@ -1313,13 +1329,50 @@ TEST_CASE("manifest merging supports tools:replace, tools:remove, and custom pla
     REQUIRE(temp_meta != nullptr);
     CHECK(temp_meta->attribute("android:value") == nullptr);
 
-    const exporter::XmlElement bad_overlay = xml(R"(<manifest><application>
+    const exporter::XmlElement err_overlay = xml(R"(<manifest><application>
         <meta-data android:name="k" android:value="${missing}" />
     </application></manifest>)");
-    auto err = exporter::merge_android_manifests(app, {{"bad", bad_overlay}}, "com.example.game",
+    auto err = exporter::merge_android_manifests(app, {{"bad", err_overlay}}, "com.example.game",
                                                  30, placeholders);
     REQUIRE_FALSE(err.ok());
     CHECK(contains(err.error().message, "${missing}"));
+
+    const exporter::XmlElement activity_base = xml(R"(<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+          package="com.example.game">
+    <application android:label="Game">
+        <activity android:name="com.example.game.Main"
+                  android:exported="false"
+                  android:screenOrientation="portrait"
+                  android:theme="@style/BaseTheme" />
+    </application>
+</manifest>)");
+    const exporter::XmlElement activity_overlay = xml(R"(<manifest
+        xmlns:android="http://schemas.android.com/apk/res/android"
+        xmlns:tools="http://schemas.android.com/tools"
+        package="com.vendor.sdk">
+    <application>
+        <activity android:name="com.example.game.Main"
+                  android:exported="true"
+                  tools:replace="android:exported"
+                  tools:remove="screenOrientation" />
+    </application>
+</manifest>)");
+    auto activity_merged = exporter::merge_android_manifests(
+        activity_base, {{"com.vendor:sdk:1.0", activity_overlay}}, "com.example.game", 30);
+    REQUIRE_MESSAGE(activity_merged.ok(),
+                    (activity_merged.ok() ? std::string() : activity_merged.error().message));
+    const exporter::XmlElement* merged_app = activity_merged.value().child("application");
+    REQUIRE(merged_app != nullptr);
+    const exporter::XmlElement* merged_main =
+        named(*merged_app, "activity", "com.example.game.Main");
+    REQUIRE(merged_main != nullptr);
+    REQUIRE(merged_main->attribute("android:exported") != nullptr);
+    CHECK(*merged_main->attribute("android:exported") == "true");
+    CHECK(merged_main->attribute("android:screenOrientation") == nullptr);
+    REQUIRE(merged_main->attribute("android:theme") != nullptr);
+    CHECK(*merged_main->attribute("android:theme") == "@style/BaseTheme");
+    CHECK_FALSE(contains(exporter::write_xml(activity_merged.value()), "tools:"));
 }
 
 #ifndef _WIN32

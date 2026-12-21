@@ -414,6 +414,26 @@ std::string_view assetripper_program() {
 #endif
 }
 
+Toolchain bundletool() {
+    constexpr std::string_view kVersion = "1.18.3";
+    constexpr std::string_view kUrl =
+        "https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar";
+    constexpr std::string_view kSha256 =
+        "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29";
+    return Toolchain{
+        std::string(kBundletool),
+        std::string(kVersion),
+        "Google's bundletool, which builds and validates Android App Bundles (.aab) (Apache 2.0, "
+        "run as a separate program)",
+        std::string(kUrl),
+        std::string(kSha256),
+        {}};
+}
+
+std::string_view bundletool_jar() {
+    return "bundletool-all-1.18.3.jar";
+}
+
 std::vector<std::string> toolchains_for(std::string_view platform, std::string_view arch) {
     if (platform == "web") {
         std::vector<std::string> names{std::string(kEmscripten), std::string(kNode)};
@@ -528,16 +548,26 @@ Result<fs::path> install_toolchain(const Toolchain& toolchain, const fs::path& d
                                                           sha256.value() + ", not the pinned " +
                                                           toolchain.sha256 + "; it was deleted");
     }
+    if (toolchain.url.ends_with(".jar")) {
+        fs::copy_file(archive, unpacked / fs::path(toolchain.url).filename(),
+                      fs::copy_options::overwrite_existing, error);
+        if (error) {
+            clean_up();
+            return make_error(ErrorCode::PlatformFailure,
+                              "could not install " + toolchain.name + ": " + error.message());
+        }
+    } else {
 #ifdef __linux__
-    const bool zip = toolchain.url.ends_with(".zip");
+        const bool zip = toolchain.url.ends_with(".zip");
 #else
-    const bool zip = false;
+        const bool zip = false;
 #endif
-    auto unpack = detail::safe_unpack_archive(archive, unpacked, log_path, !zip);
-    if (!unpack) {
-        clean_up();
-        return make_error(unpack.error().code,
-                          "could not unpack " + toolchain.name + ": " + unpack.error().message);
+        auto unpack = detail::safe_unpack_archive(archive, unpacked, log_path, !zip);
+        if (!unpack) {
+            clean_up();
+            return make_error(unpack.error().code,
+                              "could not unpack " + toolchain.name + ": " + unpack.error().message);
+        }
     }
     const fs::path root = toolchain.folder.empty() ? unpacked : unpacked / toolchain.folder;
     if (!fs::is_directory(root, error)) {
