@@ -1109,7 +1109,8 @@ private:
             if (mips == nullptr || mips->empty()) {
                 return {1.0F, 1.0F, 1.0F, 1.0F};
             }
-            if (mips->size() == 1U ||
+            if (mips->size() == 1U || !std::isfinite(dudx) || !std::isfinite(dvdx) ||
+                !std::isfinite(dudy) || !std::isfinite(dvdy) ||
                 (dudx == 0.0F && dvdx == 0.0F && dudy == 0.0F && dvdy == 0.0F)) {
                 return sample_image((*mips)[0], filter, repeat, u, v, srgb);
             }
