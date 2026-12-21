@@ -5379,7 +5379,7 @@ runs. Each event has a `type`:
 | `action` | `action`, `pressed`, `strength` | An action pressed or released by name, with a `strength` from 0 to 1 (default 1) |
 | `text` | `text` | Types text into the [text field](scene-format.md#text-fields) being edited: one key press per character, with the character in `unicode` and no key, as an input method or on-screen keyboard sends it |
 | `ime` | `text`, `selection` | What an input method (for Japanese, Chinese or Korean) is composing, shown at the caret: `selection` is `[start, length]` in characters of the part being converted. `""` ends the composition; a `text` event commits the result |
-| `joypad_connection` | `connected`, `name`, `gamepad`, `can_rumble`, `has_motion` | A gamepad connected or disconnected. `gamepad` is its kind, for [button labels](input.md#gamepads): `standard` (the default), `xbox_360`, `xbox_one`, `ps3`, `ps4`, `ps5`, `switch_pro`, `joycon_left`, `joycon_right` or `joycon_pair`. Disconnecting lets go of what it held |
+| `joypad_connection` | `connected`, `name`, `gamepad`, `can_rumble`, `can_trigger_rumble`, `has_motion` | A gamepad connected or disconnected. `gamepad` is its kind, for [button labels](input.md#gamepads): `standard` (the default), `xbox_360`, `xbox_one`, `ps3`, `ps4`, `ps5`, `switch_pro`, `joycon_left`, `joycon_right` or `joycon_pair`. Disconnecting lets go of what it held |
 | `joypad_sensor` | `gyro`, `accel` | What a gamepad's motion sensors read, as `[x, y, z]`: the gyroscope in radians a second, the accelerometer in m/s^2 with gravity (`[0, 9.81, 0]` lying flat); x right, y up, z toward the player |
 
 A `key` event also takes `unicode`, the one character the key types (`{"type": "key", "key":
@@ -5423,9 +5423,11 @@ Needs: `read`. After a tap of Space, half a stick up and letting go of D:
   a `strength`. Past the deadzone (0.25 here), a stick at 0.625 reads 0.5.
 - `just_pressed` and `just_released` are listed when true.
 - `keys` are labels, as `key` names them; `mouse.buttons`, `touches` and `joypads` are listed
-  when something is held. `queued` counts events waiting for the next tick.
-- A connected gamepad's entry in `joypads` has its `name`, `gamepad` kind, `can_rumble` and
-  `has_motion`, and its sensors' last `gyro` and `accel`; one rumbling has `rumble`: `low`,
+  when something is held, and `mouse.mode` (`hidden`, `confined` or `relative`) is listed when the
+  cursor mode is not `normal`. `queued` counts events waiting for the next tick.
+- A connected gamepad's entry in `joypads` has its `name`, `gamepad` kind, `can_rumble`,
+  `can_trigger_rumble` (when supported) and `has_motion`, and its sensors' last `gyro` and `accel`;
+  one rumbling has `rumble`: `low`,
   `high`, the triggers' motors if they run, and the `seconds` left. From
   [examples/gamepad-feedback](../../examples/gamepad-feedback/), after R2 fired:
   `"joypads":[{"axes":{"trigger_right":1.0},"can_rumble":true,"device":0,"gamepad":"ps5","has_motion":true,"name":"DualSense Wireless Controller","rumble":{"high":0.5,"left_trigger":0.0,"low":0.75,"right_trigger":1.0,"seconds":0.2}}]`.
