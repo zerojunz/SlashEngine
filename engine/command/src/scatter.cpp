@@ -697,6 +697,7 @@ Reply foliage_paint(Session& session, const json::Value& params) {
                          .scale = place.scale});
         }
         total = procedural::foliage_count(*group);
+        ecs.patch<world::Foliage2D>(brush.entity);
     } else {
         static_cast<void>(ecs.get_or_emplace<world::Transform3D>(brush.entity));
         auto& foliage = ecs.get_or_emplace<world::Foliage3D>(brush.entity);
@@ -715,6 +716,7 @@ Reply foliage_paint(Session& session, const json::Value& params) {
                                              .scale = static_cast<float>(local.scale.y)});
         }
         total = procedural::foliage_count(*group);
+        ecs.patch<world::Foliage3D>(brush.entity);
     }
     json::Value out;
     out["added"] = static_cast<std::int64_t>(painted.places.size());
@@ -741,6 +743,9 @@ Reply foliage_paint(Session& session, const json::Value& params) {
 }
 
 void remove_found(world::World& world, const Brush& brush, std::vector<Found> found) {
+    if (found.empty()) {
+        return;
+    }
     std::ranges::sort(found, [](const Found& a, const Found& b) {
         return std::tie(a.group, a.index) > std::tie(b.group, b.index);
     });
@@ -752,6 +757,11 @@ void remove_found(world::World& world, const Brush& brush, std::vector<Found> fo
             procedural::remove_foliage(
                 world.ecs().get<world::Foliage3D>(brush.entity).groups[each.group], each.index);
         }
+    }
+    if (brush.flat) {
+        world.ecs().patch<world::Foliage2D>(brush.entity);
+    } else {
+        world.ecs().patch<world::Foliage3D>(brush.entity);
     }
 }
 

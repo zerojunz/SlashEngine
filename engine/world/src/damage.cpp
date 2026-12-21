@@ -284,8 +284,13 @@ std::array<int, 3> axes_by_length(const Point& size) {
 }
 
 struct DamageCache {
+    struct FileEntry {
+        std::string path;
+        std::string text;
+        std::optional<asset::FileStamp> stamp;
+    };
     struct Entry {
-        std::vector<std::pair<std::string, std::string>> files;
+        std::vector<FileEntry> files;
         std::shared_ptr<const DamageProfile> profile;
     };
     std::mutex mutex;
@@ -536,13 +541,14 @@ Result<std::shared_ptr<const DamageProfile>> load_damage(const World& world, std
                           "\"" + std::string(path) + "\" is not a .damage.json file");
     }
     asset::Assets* assets = asset::assets_of(world.ecs());
-    std::vector<std::pair<std::string, std::string>> files;
+    std::vector<DamageCache::FileEntry> files;
     FileReader reader;
     if (assets != nullptr) {
         reader = [assets, &files](std::string_view file) -> Result<std::string> {
+            const std::optional<asset::FileStamp> stamp = assets->stamp(file);
             auto text = assets->read(file, "damage");
             if (text) {
-                files.emplace_back(std::string(file), text.value());
+                files.push_back({.path = std::string(file), .text = text.value(), .stamp = stamp});
             }
             return text;
         };
@@ -554,7 +560,8 @@ Result<std::shared_ptr<const DamageProfile>> load_damage(const World& world, std
     }
     const bool patched = overrides.is_object() && !overrides.as_object().empty();
     const std::string key =
-        std::string(path) + (patched ? "|" + json::write(overrides, json::Style::Compact) : "");
+        patched ? std::string(path) + "|" + json::write(overrides, json::Style::Compact)
+                : std::string(path);
     DamageCache* cache = nullptr;
     if (assets != nullptr) {
         auto& ctx =
@@ -569,8 +576,13 @@ Result<std::shared_ptr<const DamageProfile>> load_damage(const World& world, std
         lock = std::unique_lock<std::mutex>(cache->mutex);
         if (const auto found = cache->entries.find(key); found != cache->entries.end()) {
             const bool same = std::ranges::all_of(found->second.files, [&](const auto& file) {
-                auto text = assets->read(file.first, "damage");
-                return text && text.value() == file.second;
+                const std::optional<asset::FileStamp> current = assets->stamp(file.path);
+                if (file.stamp.has_value() && current.has_value() && current->modified != 0 &&
+                    *current == *file.stamp) {
+                    return true;
+                }
+                auto text = assets->read(file.path, "damage");
+                return text && text.value() == file.text;
             });
             if (same) {
                 return found->second.profile;

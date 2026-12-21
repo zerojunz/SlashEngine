@@ -1428,10 +1428,14 @@ struct Multiplayer::State {
     }
 
     void add_spawn_child(entt::entity parent, entt::entity child) {
-        if (auto* transform = world.ecs().try_get<world::Transform2D>(parent)) {
-            transform->children.push_back(child);
-        } else if (auto* transform3 = world.ecs().try_get<world::Transform3D>(parent)) {
-            transform3->children.push_back(child);
+        if (world.ecs().all_of<world::Transform2D>(parent)) {
+            world.ecs().patch<world::Transform2D>(parent, [child](world::Transform2D& transform) {
+                transform.children.push_back(child);
+            });
+        } else if (world.ecs().all_of<world::Transform3D>(parent)) {
+            world.ecs().patch<world::Transform3D>(parent, [child](world::Transform3D& transform) {
+                transform.children.push_back(child);
+            });
         }
     }
 

@@ -332,7 +332,21 @@ void install(world::World& world, const Settings& settings) {
     }
     auto space = std::make_shared<Space>(settings);
     world.ecs().ctx().emplace<std::shared_ptr<Space>>(space);
-    world.add_reset([space](world::World& /*world*/) { space->reset(); });
+    struct ObserverGuard {
+        std::weak_ptr<Space> space;
+        explicit ObserverGuard(std::weak_ptr<Space> target) : space(std::move(target)) {}
+        ~ObserverGuard() {
+            if (const std::shared_ptr<Space> alive = space.lock()) {
+                alive->detach_observers();
+            }
+        }
+        ObserverGuard(const ObserverGuard&) = delete;
+        ObserverGuard& operator=(const ObserverGuard&) = delete;
+        ObserverGuard(ObserverGuard&&) = delete;
+        ObserverGuard& operator=(ObserverGuard&&) = delete;
+    };
+    auto guard = std::make_shared<ObserverGuard>(space);
+    world.add_reset([space, guard](world::World& /*world*/) { space->reset(); });
     world::add_wind_system(world);
     scene3d::set_soft_body_source(world,
                                   [space](const world::World& /*world*/, entt::entity entity)
@@ -552,7 +566,31 @@ void apply_torque_impulse(world::World& world, entt::entity entity, Vec3 impulse
     }
 }
 
+bool deterministic_build() noexcept {
+#ifdef JPH_CROSS_PLATFORM_DETERMINISTIC
+    return true;
+#else
+    return false;
+#endif
+}
+
 namespace detail {
+
+int space_job_concurrency(const world::World& world) {
+    const Space* space = find_space(world);
+    return space != nullptr ? space->job_concurrency() : 0;
+}
+
+SyncStats sync_stats(const world::World& world) {
+    const Space* space = find_space(world);
+    return space != nullptr ? space->sync_stats() : SyncStats{};
+}
+
+bool has_jolt_body(const world::World& world, entt::entity entity) {
+    const Space* space = find_space(world);
+    const Body* found = space != nullptr ? space->body(entity) : nullptr;
+    return found != nullptr && !found->id.IsInvalid();
+}
 
 std::optional<RayHit> Space::cast_ray(Vec3 from, Vec3 to, const QueryFilter& filter,
                                       bool hit_back_faces) const {

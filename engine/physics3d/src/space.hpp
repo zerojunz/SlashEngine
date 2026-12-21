@@ -1,6 +1,7 @@
 // Parts of this file are ported from Godot Engine (MIT); see THIRD_PARTY.md.
 #pragma once
 
+#include "slash/core/jobs.hpp"
 #include "slash/physics3d/physics3d.hpp"
 #include "slash/scene3d/cloth.hpp"
 #include "slash/scene3d/collision.hpp"
@@ -20,6 +21,8 @@
 
 // clang-format off
 #include <Jolt/Jolt.h>
+#include <Jolt/Core/FixedSizeFreeList.h>
+#include <Jolt/Core/JobSystemWithBarrier.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyFilter.h>
@@ -33,18 +36,27 @@
 // clang-format on
 
 #include <array>
+#include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
+
+namespace slash::world {
+struct DamageProfile;
+}
 
 namespace slash::physics3d::detail {
 
@@ -229,6 +241,24 @@ struct AreaForces {
     std::vector<entt::entity> areas{}; // NOLINT(readability-redundant-member-init): in order
 };
 
+struct CachedTransform {
+    Vec3 position;
+    Vec3 rotation;
+    Vec3 scale{1.0F, 1.0F, 1.0F};
+    bool visible = true;
+    bool top_level = false;
+    std::size_t child_count = 0;
+
+    friend bool operator==(const CachedTransform&, const CachedTransform&) = default;
+};
+
+struct TransformWatch {
+    entt::entity entity = entt::null;
+    bool has_transform = false;
+    bool affects_shape = false;
+    CachedTransform cached;
+};
+
 struct Body {
     entt::entity entity = entt::null;
     std::string name;
@@ -252,6 +282,11 @@ struct Body {
     Vec3 constant_linear_velocity;
     Vec3 constant_angular_velocity;
     world::Affine3D placed;
+    bool has_transform = false;
+    bool has_parent = false;
+    CachedTransform cached_transform;
+    std::vector<TransformWatch> watches;
+    std::vector<std::pair<entt::entity, std::string>> tracked_models;
     std::optional<world::Affine3D> target;
     Vec3 linear_velocity;
     Vec3 angular_velocity;
@@ -264,6 +299,7 @@ struct Body {
     entt::entity platform = entt::null;
     std::uint32_t platform_layer = 0;
     std::vector<std::pair<entt::entity, bool>> overlaps;
+    std::vector<entt::entity> overlapping_areas;
 };
 
 struct Impulse {
@@ -384,6 +420,73 @@ struct AreaWind {
     JPH::RVec3 source;
 };
 
+class PoolJobSystem final : public JPH::JobSystemWithBarrier {
+public:
+    explicit PoolJobSystem(jobs::Pool& pool);
+    ~PoolJobSystem() override;
+
+    PoolJobSystem(const PoolJobSystem&) = delete;
+    PoolJobSystem& operator=(const PoolJobSystem&) = delete;
+    PoolJobSystem(PoolJobSystem&&) = delete;
+    PoolJobSystem& operator=(PoolJobSystem&&) = delete;
+
+    [[nodiscard]] int GetMaxConcurrency() const override;
+    JPH::JobHandle CreateJob(const char* name, JPH::ColorArg color, const JobFunction& job_function,
+                             JPH::uint32 num_dependencies = 0) override;
+    void drain();
+
+protected:
+    void QueueJob(Job* job) override;
+    void QueueJobs(Job** queued, JPH::uint num_jobs) override;
+    void FreeJob(Job* job) override;
+
+private:
+    using AvailableJobs = JPH::FixedSizeFreeList<Job>;
+
+    jobs::Pool* pool_ = nullptr;
+    AvailableJobs jobs_;
+    std::atomic<std::size_t> in_flight_{0};
+    std::mutex pending_mutex_;
+    std::vector<jobs::TaskId> pending_tasks_;
+    std::vector<jobs::GroupId> pending_groups_;
+    std::mutex done_mutex_;
+    std::condition_variable done_cv_;
+};
+
+struct ContactRecord {
+    entt::entity a = entt::null;
+    entt::entity b = entt::null;
+};
+
+struct ImpactRecord {
+    entt::entity entity = entt::null;
+    entt::entity other = entt::null;
+    float impulse = 0.0F;
+    Vec3 point;
+};
+
+struct DebugContactRecord {
+    entt::entity a = entt::null;
+    entt::entity b = entt::null;
+    Vec3 point;
+    Vec3 normal;
+    float depth = 0.0F;
+    float speed = 0.0F;
+};
+
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4324)
+#endif
+struct alignas(64) ContactScratch {
+    std::vector<ContactRecord> contacts;
+    std::vector<ImpactRecord> impacts;
+    std::vector<DebugContactRecord> debug_contacts;
+};
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+
 class Space;
 
 class ContactListener final : public JPH::ContactListener, public JPH::SoftBodyContactListener {
@@ -430,11 +533,14 @@ public:
 
     void set_settings(const Settings& settings);
     void reset();
+    void detach_observers();
 
     void sync(world::World& world);
     void step(world::World& world, float seconds);
 
     [[nodiscard]] JPH::PhysicsSystem* system() const noexcept { return system_.get(); }
+    [[nodiscard]] int job_concurrency() const noexcept;
+    [[nodiscard]] SyncStats sync_stats() const noexcept { return sync_stats_; }
     [[nodiscard]] const Layers& layers() const noexcept { return layers_; }
     [[nodiscard]] const Body* body(entt::entity entity) const;
     [[nodiscard]] Body* body(entt::entity entity);
@@ -468,10 +574,11 @@ public:
     [[nodiscard]] const SoftBody* soft_body(const JPH::BodyID& id) const;
     [[nodiscard]] bool sleeping(const SoftBody& soft) const;
 
-    void note_contact(Body& a, Body& b);
+    void note_contact(const Body& a, const Body& b);
     void note_debug_contact(const JPH::Body& a, const JPH::Body& b,
                             const JPH::ContactManifold& manifold);
     bool note_impact(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold& manifold);
+    [[nodiscard]] ContactScratch& scratch_slot();
 
     struct Breakable {
         float threshold = 0.0F;
@@ -509,7 +616,41 @@ private:
         std::shared_ptr<const std::vector<world::Collider3D>> model;
     };
 
-    void create_system();
+    struct HierarchyStamp {
+        std::size_t links = 0;
+        std::uint64_t hash = 0;
+
+        friend bool operator==(const HierarchyStamp&, const HierarchyStamp&) = default;
+    };
+    [[nodiscard]] static HierarchyStamp hierarchy_stamp(const entt::registry& registry) noexcept;
+
+    void observe(entt::registry& registry);
+    void mark_structure_dirty() noexcept { structure_dirty_ = true; }
+    void mark_generated_dirty() noexcept { generated_dirty_ = true; }
+    void mark_soft_dirty() noexcept { soft_dirty_ = true; }
+    void mark_cloth_dirty() noexcept { cloth_dirty_ = true; }
+    void mark_joints_dirty() noexcept { joints_dirty_ = true; }
+    void mark_transform_constructed() noexcept {
+        if (!suppress_transform_dirty_) {
+            structure_dirty_ = true;
+        }
+    }
+    void mark_transform_destroyed() noexcept {
+        if (!suppress_transform_dirty_) {
+            structure_dirty_ = true;
+        }
+    }
+    void refresh_body_tracking(const world::World& world, const world::Tree3D& tree, Body& body);
+    void refresh_generated_tracking(const world::World& world, const world::Tree3D& tree,
+                                    const std::vector<entt::entity>& made,
+                                    const std::vector<entt::entity>& terrains);
+    bool try_query_fast_path(world::World& world);
+    void apply_body_transform(Body& body, const world::Affine3D& global,
+                              const entt::registry& registry);
+    void create_system(jobs::Pool& pool);
+    void ensure_job_system(jobs::Pool& pool);
+    void prepare_contact_scratch(const jobs::Pool& pool);
+    void merge_contacts(const world::World& world);
     void remove_stale(world::World& world, const std::vector<entt::entity>& made);
     void sync(world::World& world, const world::Tree3D& tree);
     void sync_body(world::World& world, const world::Tree3D& tree, entt::entity entity, Kind kind,
@@ -568,6 +709,11 @@ private:
     ContactListener listener_{*this};
     std::unique_ptr<JPH::TempAllocator> temp_;
     std::unique_ptr<JPH::JobSystem> jobs_;
+    jobs::Pool* jobs_pool_ = nullptr;
+    int jobs_threads_ = 0;
+    PoolJobSystem* pool_jobs_ = nullptr;
+    std::vector<ContactScratch> scratch_;
+    bool debug_contacts_enabled_ = false;
     std::unique_ptr<JPH::PhysicsSystem> system_;
     EntityMap<std::unique_ptr<Body>> bodies_;
     EntityMap<std::unique_ptr<SoftBody>> soft_bodies_;
@@ -594,6 +740,27 @@ private:
     bool warned_full_ = false;
     std::set<std::tuple<std::string, std::string, bool>> touching_;
     std::set<std::string, std::less<>> removed_;
+    entt::registry* observed_ = nullptr;
+    std::vector<entt::scoped_connection> connections_;
+    bool initialized_ = false;
+    bool structure_dirty_ = true;
+    bool generated_dirty_ = true;
+    bool soft_dirty_ = true;
+    bool cloth_dirty_ = true;
+    bool joints_dirty_ = true;
+    bool suppress_transform_dirty_ = false;
+    HierarchyStamp hierarchy_stamp_;
+    std::vector<TransformWatch> tracked_generated_;
+    std::vector<std::pair<entt::entity, std::shared_ptr<const scene3d::TerrainData>>>
+        tracked_terrains_;
+    std::vector<entt::entity> areas_;
+    std::vector<entt::entity> area_touched_bodies_;
+    std::vector<JPH::BodyID> overlap_ids_scratch_;
+    std::map<std::string, std::shared_ptr<const world::DamageProfile>, std::less<>>
+        damage_tick_cache_;
+    std::vector<Body*> root_dirty_scratch_;
+    std::vector<Body*> tree_dirty_scratch_;
+    SyncStats sync_stats_;
 };
 
 [[nodiscard]] Space* find_space(world::World& world);

@@ -398,3 +398,27 @@ TEST_CASE("physics settings: substeps") {
               doctest::Approx(0.25).epsilon(0.05));
     }
 }
+
+TEST_CASE("physics fields: stronger strain impact is not overwritten by a weaker contact") {
+    Scene scene = still_scene();
+    scene.files["block.damage.json"] = R"({
+        "format": 1,
+        "health": 20,
+        "impact": {"threshold": 2, "damage": 1},
+        "fracture": {"pattern": "none"}
+    })";
+    scene.create("floor", R"({"Transform3D": {"position": [0, -0.5, 0]}, "StaticBody3D": {},
+        "Collider3D": {"shape": "box", "size": [20, 1, 20]}})");
+    scene.create("block", R"({"Transform3D": {"position": [0, 0.52, 0]},
+        "RigidBody3D": {"mass": 1, "linear_velocity": [0, -5, 0], "report_contacts": true},
+        "Collider3D": {"shape": "box", "size": [1, 1, 1]},
+        "BoxGeometry": {"size": [1, 1, 1]}, "Model3D": {},
+        "Destructible3D": {"profile": "block.damage.json"}})");
+    scene.create("press", R"({"Transform3D": {"position": [0, 0.5, 0]},
+        "PhysicsField3D": {"type": "strain", "magnitude": 12, "radius": 4}})");
+    scene.step(1);
+    const entt::entity block = scene.world.find("block");
+    REQUIRE((block != entt::null));
+    CHECK_FALSE(physics3d::contacts(scene.world, block).bodies.empty());
+    CHECK(scene.get<world::Destructible3D>("block").health == doctest::Approx(10.0F).epsilon(0.01));
+}

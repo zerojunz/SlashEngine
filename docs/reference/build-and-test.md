@@ -11,6 +11,16 @@ ctest --preset dev               # run unit and smoke tests
 ```
 
 The `ci` preset is what CI runs: warnings as errors and no debug info. Use it before you push.
+`-DSLASH_PHYSICS_DETERMINISTIC=OFF` opts out of Jolt's cross-platform determinism (default `ON`):
+it turns off `CROSS_PLATFORM_DETERMINISTIC` and `-ffp-contract=off` on `slash_physics3d`, passing
+`USE_FMADD ON` on non-Emscripten ARM64 so Jolt emits `-ffp-contract=on` (enabling NEON FMA on Clang
+and Apple Clang; GCC treats `-ffp-contract=on` as `off`) and enabling SSE4.1, SSE4.2, LZCNT, TZCNT
+and FMA on x86/x86_64 targets. Because `-mfma` implies AVX on GCC and Clang and `-mlzcnt`/`-mbmi`
+are Haswell-level, `OFF` targets CPUs supporting SSE4.1/4.2, LZCNT, TZCNT and FMA (with AVX implied
+by `-mfma`), even though `JPH_USE_AVX`, `JPH_USE_AVX2`, `JPH_USE_AVX512` and `JPH_USE_F16C` remain
+off. MSVC x64 SIMD definitions apply to Visual Studio generators only (not Ninja). It works with
+both `SLASH_PRECISION=single` and `SLASH_PRECISION=double`; determinism-sensitive golden tests
+expect the default `ON` build.
 `-DSLASH_DEBUG_INFO=OFF` leaves debug info out of any build: compiles take about half as long,
 objects a twentieth of the space (so ccache keeps a whole build) and links far less memory; CI
 and cloud sessions build that way, and a debugger still has function names.
