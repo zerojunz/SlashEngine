@@ -88,7 +88,7 @@ the write and its record.
 | `dir` | `.slash/history` local, `history` shared | Folder the store is kept in, relative to the project |
 | `ignore` | `[".slash/", "build/", ".git/", "node_modules/"]` | Path prefixes never tracked, plus the store itself |
 | `max_mb` | `1024` | Local only: the most the store should hold; not enforced yet (a later phase trims old values) |
-| `server` | | A history server's URL (phase 6) |
+| `server` | | A history server's URL (`http://` or `https://`) or a shared store folder outside the project |
 | `token_env` | `"SLASH_HISTORY_TOKEN"` | The variable holding the server's token |
 
 ## Store
@@ -215,7 +215,7 @@ that don't parse or whose process is gone.
 
 ## Commands
 
-The ten commands are served like every other command; full params and examples are in
+The eleven commands are served like every other command; full params and examples are in
 [commands.md](commands.md#history). Every one calls `maybe_scan()` first and fails with "history is
 off for this session" when the session has no recorder.
 
@@ -224,13 +224,14 @@ off for this session" when the session has no recorder.
 | [`history.log`](commands.md#historylog) | Changes newest first, with ID, time, until, client, `writer`, `machine`, label, entry and entity counts, and up to 20 entities and files. Filters: `client`, `entity`, `path`, `since`; pages with `limit` (20) and `before`. `snapshots: true` lists snapshots and dropped worlds instead | `read` |
 | [`history.show`](commands.md#historyshow) | One change or entry by a unique prefix of 4 or more hex digits: the change summary (including `writer` and `machine`), and each entry's command, params, world change and each file's line diff with its before and after sizes (`full: true` adds the text of a side that is small UTF-8 text). `values: false` leaves `$object` references and lists file paths only. Or a snapshot (`snapshot`): its `history.log` item and first 100 paths, and with `frame: true` its picture as `png` | `read` |
 | [`history.diff`](commands.md#historydiff) | What differs between two snapshots (or a snapshot and now), or sums the entries between two entries or changes; `values` gives each changed pointer's before and after | `read` |
-| [`history.status`](commands.md#historystatus) | Mode, folder, `machine`, `machine_id`, writers, changes, entries, snapshots, bytes, `teammates_waiting`, `open_conflicts` and the open change (`id`, `label`, `entries`) or null | `read` |
+| [`history.status`](commands.md#historystatus) | Mode, folder, `machine`, `machine_id`, writers, changes, entries, snapshots, bytes, `teammates_waiting`, `open_conflicts`, `remote`, `remote_error`, `last_sync` and the open change (`id`, `label`, `entries`) or null | `read` |
 | [`history.label`](commands.md#historylabel) | Names the calling client's latest change in this session (1 to 200 characters); fails when the client has recorded nothing in this session | `edit` |
 | [`history.snapshot`](commands.md#historysnapshot) | Keeps the project (tracked files, the open world even when unsaved, and a frame fitting 480x480 px unless `frame` is false) under a 1 to 200 character `label`; refused inside a batch | `edit` |
 | [`history.restore`](commands.md#historyrestore) | Puts a snapshot (or a dropped world) back, its files and its world, as one entry and one undo step; `paths` limits it to some files; refused while another session has open a scene it would write | `edit`, `filesystem` |
 | [`history.revert`](commands.md#historyrevert) | Reverses a change or entry on the project as it is now, as one undo step; refuses with conflicts and the later entries that block them (`include_later` reverts those first); `dry_run` reports what it would do | `edit`, `filesystem` |
 | [`history.conflicts`](commands.md#historyconflicts) | Lists open shared-history conflicts and superseded resolutions (empty in local mode; fails with `"history is off for this session"` when history is off) | `read` |
 | [`history.resolve`](commands.md#historyresolve) | Resolves an open shared-history conflict with `take` (`"mine"`, `"theirs"`, or replacement value) or explicit literal `value`, recording a resolution entry covering both sides | `edit`, `filesystem` |
+| [`history.sync`](commands.md#historysync) | Pushes local shared-history entries and pulls teammates' entries from `history.server`, applies them to disk and the open scene, bypasses background cooldown, and clears `remote_error` on success | `read`, `filesystem`, `network` |
 
 `history.show`'s `diff` is a unified diff with 3 lines of context over text, else `"binary"`
 (when a side has a NUL byte or isn't UTF-8) or `"too_large"` (a side over 256 KiB). A stored
@@ -554,6 +555,57 @@ as the file index.
   `history.show` and `history.status` (alongside `machine_id`). Note that OS hostnames are written
   to shared logs by default when clean; set `"name"` in `machine.json` to override it.
 
+## History server and remote sync
+
+When `history.mode` is `"shared"` and `history.server` is set, sessions sync through
+`history::Remote` (`slash/history/remote.hpp`), a single interface with two backends chosen by
+`open_remote`:
+
+- **`FolderRemote` (`open_folder_remote`)** operates directly on a store folder outside the project
+  (such as a network share) and refuses self-pointing stores.
+- **`HttpRemote`** talks to `history::HistoryServer` (`slash/history/server.hpp`) over HTTP/HTTPS
+  using `POST /v1/history/<op>` with retries and TLS CA bundle setup (Emscripten builds provide
+  stubs).
+
+The server answers five operations, storing objects before appending lines so readers never see a
+line pointing to a missing object:
+
+| Op | Request body | Reply |
+| --- | --- | --- |
+| `heads` | `{}` | `{"heads": {"<machine>/<session>": <line_count>}}` |
+| `lines` | `{"writer", "after", "limit"}` | `{"writer", "lines": [...], "total", "more"}` |
+| `missing` | `{"objects": ["<64-hex>"]}` | `{"missing": ["<64-hex>"]}` |
+| `put` | `{"writer", "lines": [...], "objects": {"<64-hex>": "<base64>"}}` | `{"appended", "stored", "total"}` |
+| `object` | `{"hash": "<64-hex>"}` | `{"hash", "data": "<base64>"}` |
+
+`heads` counts JSONL lines (not entry `n`) so `label` and `dropped` lines sync accurately. Both
+ends validate writer components (`[A-Za-z0-9._-]`, no `..`, `/` or `\`) and 64-hex lowercase hashes,
+verify `sha256_hex(decoded) == hash` on upload and download, and enforce payload caps (up to
+96 MiB per request, 64 MiB per object, 500 lines and 512 objects per request). `HistoryServer`
+rejects requests carrying an `Origin` header with `403`, compares bearer tokens in constant time
+(`401` with `WWW-Authenticate: Bearer` on mismatch), generates a random 32-hex token if none is
+given, and serializes `put` with a mutex.
+
+`sync_with_remote` pushes unsent lines and missing objects (retrying on `409 Conflict` without
+duplicating lines) and pulls new lines and missing objects (tolerating compacted intermediate
+objects, and aborting before appending lines if an object fails or corrupts). It never holds
+`index.lock` across remote calls.
+
+- **Background sync.** On change close (explicit `close_change()` or rollover inside
+  `record_entry()`), a shared recorder pushes in the background; on poll (`maybe_apply_shared`),
+  it pulls before applying shared entries. Failures are non-fatal, recorded in
+  `history.status["remote_error"]`, and trigger a cooldown ladder (15 s, 30 s, 60 s) so offline
+  work continues without stalling. Background HTTP sync runs only when the session holds the
+  `Network` capability; folder remotes are unaffected.
+- **Explicit sync.** [`history.sync`](commands.md#historysync) pushes, pulls and applies shared
+  entries to disk and the open scene, bypassing the cooldown and clearing `remote_error` on
+  success. It fails with `-32002` when history is off, not `"shared"`, or `history.server` is
+  unset, and returns an error when the remote cannot be reached.
+- **Server CLI.** `slash-cli history serve --dir <folder> [--host <addr>] [--port <n>] [--token-env <var>]`
+  creates the store if missing, reads the bearer token from `--token`, then `--token-env` (default
+  `SLASH_HISTORY_TOKEN`), else generates a random token, and prints one JSON line to stdout until
+  stopped with Ctrl+C or `SIGTERM`. See [cli.md](cli.md#history).
+
 ## From a terminal
 
 `slash-cli history` is the history from a shell, with no agent running ([cli](cli.md#history)).
@@ -595,7 +647,10 @@ a file is changed and `restore_project` puts the snapshot back, keeping what it 
 runs two `mode: "shared"` project copies (`desk-a` and `desk-b`) through non-overlapping merges,
 an overlapping conflict and `history.resolve`, convergence on both machines,
 `resolve_file_from_history` rebuilding a file corrupted with git conflict markers, and
-`compact_store` trimming an older intermediate object.
+`compact_store` trimming an older intermediate object. It finishes with a live `HistoryServer` on
+`127.0.0.1:0`, pushing `desk-a`'s saved edit and pulling it into `desk-b` with `history.sync`, then
+stopping the server to show a local edit succeeding non-fatally while `history.status` reports
+`remote_error` and `history.sync` fails cleanly.
 
 [examples/editor](../../examples/editor/) ends in the editor's History tab: it lists the changes
 the example made, opens the newest and reverts it, keeps a snapshot with Enter in the label field,

@@ -448,22 +448,26 @@ Result<SnapshotResult> Recorder::snapshot(const SnapshotInput& input) {
     }
     SnapshotResult result;
     last_scan_ms_ = now();
-    auto lock = platform::lock_file(join_path(state_dir(), "index.lock"));
-    if (!lock) {
-        return lock.error();
-    }
-    auto loaded = load_index();
-    if (!loaded) {
-        return loaded.error();
-    }
-    FileIndex index = std::move(loaded).value();
-    auto scanned = scan_locked(index, &result.stored);
-    if (!scanned) {
-        return scanned.error();
-    }
-    auto hashes = hashes_from(index, true, &result.stored);
-    if (!hashes) {
-        return hashes.error();
+    std::map<std::string, std::string, std::less<>> hashes_map;
+    {
+        auto lock = platform::lock_file(join_path(state_dir(), "index.lock"));
+        if (!lock) {
+            return lock.error();
+        }
+        auto loaded = load_index();
+        if (!loaded) {
+            return loaded.error();
+        }
+        FileIndex index = std::move(loaded).value();
+        auto scanned = scan_locked(index, &result.stored);
+        if (!scanned) {
+            return scanned.error();
+        }
+        auto hashes = hashes_from(index, true, &result.stored);
+        if (!hashes) {
+            return hashes.error();
+        }
+        hashes_map = std::move(hashes).value();
     }
 
     json::Object manifest;
@@ -472,7 +476,7 @@ Result<SnapshotResult> Recorder::snapshot(const SnapshotInput& input) {
     manifest["writer"] = options_.writer.key();
     manifest["client"] = input.client;
     json::Object files;
-    for (const auto& [path, hash] : hashes.value()) {
+    for (const auto& [path, hash] : hashes_map) {
         files[path] = hash;
     }
     const std::size_t file_count = files.size();

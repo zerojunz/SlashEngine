@@ -422,13 +422,23 @@ Session::Session(const world::ComponentRegistry& component_registry,
         options_.plugins->attach(world_);
     }
     if (options_.history != nullptr) {
+        options_.history->set_allow_network(allowed(Capability::Network));
         if (options_.history->options().settings.mode == history::Settings::Mode::Shared &&
             !options_.history->paused()) {
             if (auto scanned = options_.history->scan_outside(); !scanned) {
                 log::warn("the project history could not look for edits made outside the engine",
                           {{"detail", scanned.error().message}});
             }
-            sync_shared_history(true);
+            if (options_.history->has_remote()) {
+                if (auto applied = options_.history->maybe_apply_shared(
+                        true, true, allowed(Capability::Network));
+                    !applied) {
+                    log::warn("the project history could not apply shared entries",
+                              {{"detail", applied.error().message}});
+                }
+            } else {
+                sync_shared_history(true);
+            }
         }
         unsaved_world_from_ = options_.history->last_number();
     }
@@ -638,7 +648,8 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
 
     if (depth_ == 0) {
         loose_writes_.clear();
-        scan_outside_edits(name.starts_with("history."));
+        const bool is_history_sync = name == "history.sync";
+        scan_outside_edits(name.starts_with("history.") && !is_history_sync, is_history_sync);
         poll_assets();
         world_.forget_prefabs();
         if (command->effect != Effect::Read) {
@@ -880,8 +891,13 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
                 input.draft = next_unsaved;
                 std::optional<HistoryResolution> resolution = std::move(history_resolution_);
                 history_resolution_.reset();
+                bool had_resolution = false;
+                decltype(HistoryResolution::on_recorded) on_recorded;
                 if (resolution.has_value()) {
-                    for (HistoryResolution::FileRecord& forced : resolution->force_files) {
+                    had_resolution = true;
+                    HistoryResolution active = std::move(*resolution);
+                    resolution.reset();
+                    for (HistoryResolution::FileRecord& forced : active.force_files) {
                         const bool already =
                             std::ranges::any_of(input.files, [&](const history::FileEdit& edit) {
                                 return edit.path == forced.path;
@@ -891,8 +907,9 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
                                                    std::move(forced.after)});
                         }
                     }
-                    input.resolves = std::move(resolution->resolves);
-                    input.seen_override = std::move(resolution->seen_override);
+                    input.resolves = std::move(active.resolves);
+                    input.seen_override = std::move(active.seen_override);
+                    on_recorded = std::move(active.on_recorded);
                     input.draft = false;
                 }
                 if (auto recorded = options_.history->record(input); !recorded) {
@@ -901,12 +918,12 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
                                {"detail", recorded.error().message}});
                 } else {
                     history_id = std::move(recorded).value();
-                    if (resolution.has_value()) {
+                    if (had_resolution) {
                         options_.history->invalidate_seen_cache();
                         if (reply.value.is_object() && reply.value.find("entry") != nullptr) {
                             reply.value["entry"] = history_id;
                         }
-                        if (!history_id.empty() && resolution->on_recorded) {
+                        if (!history_id.empty() && on_recorded) {
                             const auto& meta = options_.history->last_recorded();
                             const std::int64_t n =
                                 meta.has_value() ? meta->n : options_.history->last_number();
@@ -914,8 +931,7 @@ Reply Session::call_command(std::string_view name, const json::Value& params) {
                             const std::map<std::string, std::int64_t> view =
                                 meta.has_value() ? meta->view
                                                  : std::map<std::string, std::int64_t>{};
-                            if (auto done = resolution->on_recorded(history_id, n, time, view);
-                                !done) {
+                            if (auto done = on_recorded(history_id, n, time, view); !done) {
                                 log::warn("the project history could not finish a resolution",
                                           {{"detail", done.error().message}});
                             }
@@ -968,7 +984,7 @@ void Session::record_loose_writes(std::string_view command, const json::Value& a
     }
 }
 
-void Session::scan_outside_edits(bool force_shared_sync) {
+void Session::scan_outside_edits(bool force_shared_sync, bool skip_shared_sync) {
     if (options_.history == nullptr || watching_ || depth_ > 0) {
         return;
     }
@@ -976,7 +992,9 @@ void Session::scan_outside_edits(bool force_shared_sync) {
         log::warn("the project history could not look for edits made outside the engine",
                   {{"detail", scanned.error().message}});
     }
-    sync_shared_history(false, force_shared_sync);
+    if (!skip_shared_sync) {
+        sync_shared_history(false, force_shared_sync);
+    }
 }
 
 void Session::sync_shared_history(bool blocking_lock, bool force) {
@@ -984,19 +1002,38 @@ void Session::sync_shared_history(bool blocking_lock, bool force) {
         options_.history->options().settings.mode != history::Settings::Mode::Shared) {
         return;
     }
-    auto applied = blocking_lock ? options_.history->apply_shared(true)
-                                 : options_.history->maybe_apply_shared(false, force);
+    auto applied =
+        blocking_lock
+            ? options_.history->apply_shared(true)
+            : options_.history->maybe_apply_shared(false, force, allowed(Capability::Network));
     if (!applied) {
         log::warn("the project history could not apply shared entries",
                   {{"detail", applied.error().message}});
         return;
     }
-    if (scene_path_.empty() || applied.value().scenes_changed.empty()) {
+    apply_shared_report(applied.value());
+}
+
+Result<std::int64_t> Session::apply_shared_history(bool blocking_lock) {
+    if (options_.history == nullptr || watching_ || options_.history->paused() ||
+        options_.history->options().settings.mode != history::Settings::Mode::Shared) {
+        return std::int64_t{0};
+    }
+    auto applied = options_.history->apply_shared(blocking_lock);
+    if (!applied) {
+        return applied.error();
+    }
+    apply_shared_report(applied.value());
+    return applied.value().applied_entries;
+}
+
+void Session::apply_shared_report(const history::ApplyReport& report) {
+    if (scene_path_.empty() || report.scenes_changed.empty()) {
         return;
     }
     bool found = false;
     history::AppliedSceneEdit folded;
-    for (const history::AppliedSceneEdit& edit : applied.value().scenes_changed) {
+    for (const history::AppliedSceneEdit& edit : report.scenes_changed) {
         if (edit.path != scene_path_) {
             continue;
         }

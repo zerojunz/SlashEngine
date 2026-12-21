@@ -42,6 +42,7 @@
 #include "slash/exporter/toolchains.hpp"
 #include "slash/gameplay/host.hpp"
 #include "slash/history/recorder.hpp"
+#include "slash/history/server.hpp"
 #include "slash/importer/commands.hpp"
 #include "slash/importer/import.hpp"
 #include "slash/input/sdl.hpp"
@@ -137,7 +138,7 @@ constexpr int kExitUsage = 2;
 constexpr std::uint64_t kAssetPollTicks = 15;
 constexpr slash::Vec2 kEditorHeadlessWindow{1280.0F, 720.0F};
 
-constexpr std::string_view kUsage =
+constexpr std::array<std::string_view, 2> kUsageParts = {
     R"(slash-cli: the SlashEngine command-line tool
 
 Usage:
@@ -294,7 +295,8 @@ Usage:
   slash-cli work resume              Let it edit again
   slash-cli work note "<text>"       Leave it a note, which its next reply carries
   slash-cli work plan                Print its plan (--json: as JSON)
-  slash-cli history log              The project's history, newest change first, as JSON
+)",
+    R"(  slash-cli history log              The project's history, newest change first, as JSON
       --client <c> --path <p> --entity <id> --since <time> --limit <n> --before <id>   Narrow it
       --snapshots                    List snapshots instead of changes
   slash-cli history show <id>        One change or entry: its commands, world changes and file
@@ -315,6 +317,14 @@ Usage:
                                      open conflicts, and each file's latest version; refuses while
                                      a session runs
       --dry-run                      Report what would be deleted and delete nothing
+  slash-cli history serve --dir <folder>
+                                     Serve a history store folder over HTTP until stopped
+      --host <address>               Where to listen (default 127.0.0.1)
+      --port <n>                     Port (default: any free port)
+      --token-env <var>              Environment variable holding the bearer token
+                                     (default SLASH_HISTORY_TOKEN)
+      --token <token>                Bearer token teammates send (default: --token-env,
+                                     else random)
   slash-cli init [dir]               Set a project up for Claude Code, Codex, Cursor, opencode,
                                      Antigravity, Hermes Agent and OpenClaw
       --force                        Replace files that already exist
@@ -433,7 +443,14 @@ slash-cli call engine.describe lists every command. Agents with MCP should use s
 A server writes its URL and token to .slash/server.json in the project for other tools.
 
 Results are JSON on stdout. Exit codes: 0 success, 1 failure, 2 usage error.
-)";
+)",
+};
+
+void write_usage(std::FILE* stream) {
+    for (const std::string_view part : kUsageParts) {
+        std::fwrite(part.data(), 1, part.size(), stream);
+    }
+}
 
 void print(const json::Value& result) {
     const std::string text = json::write(result, json::Style::Compact) + "\n";
@@ -442,7 +459,7 @@ void print(const json::Value& result) {
 
 int usage_error(std::string_view message) {
     slash::log::error("usage error", {{"detail", message}});
-    std::fwrite(kUsage.data(), 1, kUsage.size(), stderr);
+    write_usage(stderr);
     return kExitUsage;
 }
 
@@ -3381,11 +3398,75 @@ int print_history_error(const slash::Error& error) {
     return kExitFailure;
 }
 
-int cmd_history(const std::vector<std::string>& args) {
-    if (args.empty() || (args[0] != "log" && args[0] != "show" && args[0] != "snapshot" &&
-                         args[0] != "restore" && args[0] != "resolve" && args[0] != "compact")) {
+int cmd_history_serve(const std::vector<std::string>& args) {
+    std::string token_env = "SLASH_HISTORY_TOKEN";
+    slash::history::HistoryServerOptions options;
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        const std::string& arg = args[i];
+        if (arg != "--dir" && arg != "--host" && arg != "--port" && arg != "--token-env" &&
+            arg != "--token") {
+            return usage_error("unexpected argument for history serve: " + arg);
+        }
+        if (i + 1 >= args.size()) {
+            return usage_error(arg + " needs a value");
+        }
+        const std::string& value = args[++i];
+        if (arg == "--dir") {
+            options.dir = value;
+        } else if (arg == "--host") {
+            options.host = value;
+        } else if (arg == "--token-env") {
+            token_env = value;
+        } else if (arg == "--token") {
+            options.token = value;
+        } else {
+            if (!parse_port(value, options.port)) {
+                return usage_error("--port needs a number from 0 to 65535");
+            }
+        }
+    }
+    if (options.dir.empty()) {
         return usage_error(
-            R"(history needs "log", "show", "snapshot", "restore", "resolve" or "compact")");
+            "history serve needs --dir: the folder that holds the team's history store");
+    }
+    if (token_env.empty()) {
+        return usage_error("--token-env needs a variable name that is not empty");
+    }
+    if (options.token.empty()) {
+        options.token = slash::platform::environment_variable(token_env);
+    }
+    auto server = slash::history::HistoryServer::start(options);
+    if (!server) {
+        return failure("could not start the history server", server.error());
+    }
+    json::Value started;
+    started["url"] = server.value()->url();
+    started["token"] = server.value()->token();
+    started["dir"] = server.value()->dir();
+    started["token_env"] = token_env;
+    print(started);
+    std::fflush(stdout);
+
+    g_stop_requested = 0;
+    std::signal(SIGINT, request_stop);
+    std::signal(SIGTERM, request_stop);
+    while (g_stop_requested == 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    server.value()->stop();
+    slash::log::info("history server stopped");
+    return kExitOk;
+}
+
+int cmd_history(const std::vector<std::string>& args) {
+    if (args.empty() ||
+        (args[0] != "log" && args[0] != "show" && args[0] != "snapshot" && args[0] != "restore" &&
+         args[0] != "resolve" && args[0] != "compact" && args[0] != "serve")) {
+        return usage_error(
+            R"(history needs "log", "show", "snapshot", "restore", "resolve", "compact" or "serve")");
+    }
+    if (args[0] == "serve") {
+        return cmd_history_serve(args);
     }
     const std::string& what = args[0];
     std::string project = ".";
@@ -4100,7 +4181,7 @@ int main(int argc, char** argv) {
     slash::shader_compiler::install();
     std::vector<std::string> args(argv + 1, argv + argc);
     if (args.empty() || args[0] == "help" || args[0] == "--help" || args[0] == "-h") {
-        std::fwrite(kUsage.data(), 1, kUsage.size(), stdout);
+        write_usage(stdout);
         return args.empty() ? kExitUsage : kExitOk;
     }
 

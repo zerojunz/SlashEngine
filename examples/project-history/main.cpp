@@ -5,6 +5,7 @@
 #include "slash/command/session.hpp"
 #include "slash/core/json.hpp"
 #include "slash/history/recorder.hpp"
+#include "slash/history/server.hpp"
 #include "slash/history/settings.hpp"
 #include "slash/history/shared.hpp"
 #include "slash/history/store.hpp"
@@ -458,9 +459,134 @@ int main() {
         std::printf("%s\n", compacted.error().message.c_str());
     }
 
+    const std::string server_dir = root + "/remote_store";
+    const std::string remote_a = root + "/remote_a";
+    const std::string remote_b = root + "/remote_b";
+    auto server_res = history::HistoryServer::start({
+        .dir = server_dir,
+        .host = "127.0.0.1",
+        .port = 0,
+        .token = "example-token",
+    });
+    bool remote_ok = server_res.ok();
+    if (remote_ok) {
+        auto server = std::move(server_res).value();
+        const std::string remote_project = json::write(
+            json::Value(json::Object{
+                {"format", 1},
+                {"history",
+                 json::Object{{"dir", "history"}, {"mode", "shared"}, {"server", server->url()}}},
+                {"main_scene", "main.scene.json"},
+                {"name", "Remote history example"},
+                {"tick_hz", 50},
+                {"version", "0.1.0"},
+            }),
+            json::Style::Compact);
+        write(remote_a, "project.json", remote_project);
+        write(remote_a, "main.scene.json", kSharedScene);
+        write(remote_b, "project.json", remote_project);
+        write(remote_b, "main.scene.json", kSharedScene);
+
+        history::Settings remote_settings;
+        remote_settings.mode = history::Settings::Mode::Shared;
+        remote_settings.dir = "history";
+        remote_settings.server = server->url();
+
+        auto open_remote_shared = [&](const std::string& dir, history::Writer writer,
+                                      std::string machine_name) {
+            history::RecorderOptions opts;
+            opts.project_root = dir;
+            opts.settings = remote_settings;
+            opts.writer = std::move(writer);
+            opts.clock = [&now] { return now; };
+            opts.machine_name = std::move(machine_name);
+            opts.remote_options.token_override = server->token();
+            return history::Recorder::open(std::move(opts)).value();
+        };
+
+        now = kStart + 60000;
+        auto rrec_a = open_remote_shared(remote_a, {"m1", "s1"}, "desk-a");
+        auto rrec_b = open_remote_shared(remote_b, {"m2", "s2"}, "desk-b");
+        auto rsess_a = make_shared_session(remote_a, *rrec_a);
+        auto rsess_b = make_shared_session(remote_b, *rrec_b);
+
+        (void)invoke(*rsess_a, "scene.open", R"({"path": "main.scene.json"})");
+        (void)invoke(*rsess_b, "scene.open", R"({"path": "main.scene.json"})");
+
+        rrec_a->set_allow_network(false);
+        now = kStart + 61000;
+        (void)invoke(*rsess_a, "component.set",
+                     R"({"id": "crate", "components": {"Transform2D": {"position": [30, 20]}}})");
+        (void)invoke(*rsess_a, "scene.save");
+        rrec_a->set_allow_network(true);
+
+        const auto print_sync_summary = [](const char* label, const command::Reply& reply) {
+            std::printf("%s\n", label);
+            if (!reply.ok) {
+                print(json::Value(json::Object{{"ok", false}}));
+                return;
+            }
+            const json::Value* remote_val = reply.value.find("remote");
+            const bool remote_set = remote_val != nullptr && remote_val->is_string() &&
+                                    !remote_val->as_string().empty();
+            print(json::Value(json::Object{
+                {"applied_entries", *reply.value.find("applied_entries")},
+                {"open_conflicts", *reply.value.find("open_conflicts")},
+                {"pulled_lines", *reply.value.find("pulled_lines")},
+                {"pulled_objects", *reply.value.find("pulled_objects")},
+                {"pushed_lines", *reply.value.find("pushed_lines")},
+                {"pushed_objects", *reply.value.find("pushed_objects")},
+                {"remote_set", remote_set},
+            }));
+        };
+
+        now = kStart + 62000;
+        const command::Reply push_reply = invoke(*rsess_a, "history.sync");
+        print_sync_summary("remote desk-a history.sync", push_reply);
+
+        now = kStart + 63000;
+        const command::Reply pull_reply = invoke(*rsess_b, "history.sync");
+        print_sync_summary("remote desk-b history.sync", pull_reply);
+        std::printf("remote desk-b crate\n");
+        print(entity_pos(*rsess_b, "crate"));
+
+        server->stop();
+        now = kStart + 64000;
+        const command::Reply offline_edit =
+            invoke(*rsess_a, "component.set",
+                   R"({"id": "crate", "components": {"Transform2D": {"position": [99, 20]}}})");
+        rrec_a->close_change();
+        const command::Reply offline_status = invoke(*rsess_a, "history.status");
+        const json::Value* remote_err =
+            offline_status.ok ? offline_status.value.find("remote_error") : nullptr;
+        const json::Value* remote_url =
+            offline_status.ok ? offline_status.value.find("remote") : nullptr;
+        const json::Value* last_sync =
+            offline_status.ok ? offline_status.value.find("last_sync") : nullptr;
+        const bool error_present =
+            remote_err != nullptr && remote_err->is_string() && !remote_err->as_string().empty();
+        const bool remote_present =
+            remote_url != nullptr && remote_url->is_string() && !remote_url->as_string().empty();
+        std::printf("remote offline status\n");
+        print(json::Value(json::Object{
+            {"edit_ok", offline_edit.ok},
+            {"last_sync", last_sync != nullptr ? *last_sync : json::Value()},
+            {"remote_error_present", error_present},
+            {"remote_set", remote_present},
+        }));
+
+        const command::Reply offline_sync = invoke(*rsess_a, "history.sync");
+        std::printf("remote offline history.sync\n");
+        print(json::Value(json::Object{{"ok", offline_sync.ok}}));
+
+        remote_ok = push_reply.ok && pull_reply.ok && offline_edit.ok && offline_status.ok &&
+                    error_present && !offline_sync.ok;
+    }
+
     std::filesystem::remove_all(root);
     return local_ok && merged_status_a.ok && merged_status_b.ok && conflicts.ok && !cid.empty() &&
-                   resolved.ok && status_a.ok && status_b.ok && rebuilt.ok() && compacted.ok()
+                   resolved.ok && status_a.ok && status_b.ok && rebuilt.ok() && compacted.ok() &&
+                   remote_ok
                ? 0
                : 1;
 }

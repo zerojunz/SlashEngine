@@ -3,7 +3,7 @@ history.log {}
 history.show {"id":"2bffa3b4"}
 {"change":{"added":0,"changed":0,"client":"outside","entities":[],"entries":1,"files":["notes.txt"],"id":"2bffa3b4","label":"outside","machine":"m1","removed":0,"time":"2026-11-22T13:05:06.000Z","until":"2026-11-22T13:05:06.000Z","writer":"m1/s1"},"entries":[{"command":"outside","files":{"notes.txt":{"after_bytes":30,"before_bytes":23,"diff":"--- before\n+++ after\n@@ -1,2 +1,2 @@\n first line\n-second line\n+second line edited\n"}},"id":"2bffa3b4","n":4,"params":{},"time":"2026-11-22T13:05:06.000Z"}]}
 history.status {}
-{"bytes":2107,"changes":2,"dir":".slash/history","entries":4,"machine":"m1","machine_id":"m1","mode":"local","open_change":{"entries":1,"id":"2bffa3b4","label":"outside"},"open_conflicts":0,"snapshots":1,"teammates_waiting":0,"writers":1}
+{"bytes":2107,"changes":2,"dir":".slash/history","entries":4,"last_sync":null,"machine":"m1","machine_id":"m1","mode":"local","open_change":{"entries":1,"id":"2bffa3b4","label":"outside"},"open_conflicts":0,"remote":null,"remote_error":null,"snapshots":1,"teammates_waiting":0,"writers":1}
 history.revert {"id":"306839a6"}
 1 edit can't be reverted; see conflicts, or pass include_later to revert the later entries first
 {"conflicts":[{"component":"Transform2D","entry":"306839a6","expected":[96.0,180.0],"id":"crate","kind":"field","later":[{"client":"claude-code","id":"619e93b2","label":"component.set"}],"now":[128.0,180.0],"pointer":"/position","scene":"main.scene.json"}]}
@@ -34,7 +34,7 @@ history.log {"snapshots": true, "limit": 2}
 shared merge non-overlapping
 {"desk_a":{"conflicts":0,"crate":[10.0,20.0],"door":[200.0,40.0]},"desk_b":{"conflicts":0,"crate":[10.0,20.0],"door":[200.0,40.0]}}
 shared desk-a history.status {}
-{"bytes":4203,"changes":4,"dir":"history","entries":8,"machine":"desk-a","machine_id":"m1","mode":"shared","open_change":null,"open_conflicts":1,"snapshots":1,"teammates_waiting":0,"writers":2}
+{"bytes":4203,"changes":4,"dir":"history","entries":8,"last_sync":null,"machine":"desk-a","machine_id":"m1","mode":"shared","open_change":null,"open_conflicts":1,"remote":null,"remote_error":null,"snapshots":1,"teammates_waiting":0,"writers":2}
 shared desk-a history.conflicts {}
 {"conflicts":[{"at":"/entities/crate/components/Transform2D/position","base":[10.0,20.0],"component":"Transform2D","entity":"crate","id":"dcafac33a13e29c7b4e6399a0cc1df4f2e9691ad6142b15a2569967ea4c6526f","kind":"field","mine":[50.0,20.0],"mine_client":"agent","mine_entry":"1f1e73704988aadee1e8f1b8e0ac08bd2ad60dcb4bb33167ff608b408962bc9f","mine_machine":"desk-a","path":"main.scene.json","pointer":"/position","scene":"main.scene.json","theirs":[80.0,20.0],"theirs_client":"agent","theirs_entry":"876eb6ab5e8695c1791a4aed7a5b4ba856fc3de153aa7571c726913344ab4cd3","theirs_machine":"desk-b"}],"superseded":[]}
 shared desk-a history.resolve {"conflict":"dcafac33a13e29c7b4e6399a0cc1df4f2e9691ad6142b15a2569967ea4c6526f","take":"theirs"}
@@ -45,3 +45,13 @@ resolve_file_from_history "main.scene.json"
 {"conflicts":0,"crate":[80.0,20.0],"deleted":false,"door":[200.0,40.0]}
 compact_store
 {"dry_run":false,"kept_objects":3,"removed_objects":4}
+remote desk-a history.sync
+{"applied_entries":0,"open_conflicts":0,"pulled_lines":0,"pulled_objects":0,"pushed_lines":2,"pushed_objects":2,"remote_set":true}
+remote desk-b history.sync
+{"applied_entries":2,"open_conflicts":0,"pulled_lines":2,"pulled_objects":1,"pushed_lines":0,"pushed_objects":0,"remote_set":true}
+remote desk-b crate
+[30.0,20.0]
+remote offline status
+{"edit_ok":true,"last_sync":"2026-11-22T13:06:02.000Z","remote_error_present":true,"remote_set":true}
+remote offline history.sync
+{"ok":false}

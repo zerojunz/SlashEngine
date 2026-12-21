@@ -32,6 +32,16 @@ conflict in `history.status` (`open_conflicts: 1`) and `history.conflicts`, reso
 `<<<<<<<` markers and calls `resolve_file_from_history` to rebuild it cleanly, and ends with
 `compact_store` trimming 4 older intermediate objects while keeping the 3 still needed.
 
+**Remote history server.** Finally, the example starts a `history::HistoryServer` on `127.0.0.1:0`
+with a bearer token and points two shared projects (`desk-a` and `desk-b`) at `server->url()`.
+`desk-a` edits `crate` and saves (with background network push briefly paused so the explicit sync
+shows the transfer), then calls `history.sync` to push 2 lines and 2 objects. `desk-b` calls
+`history.sync`, pulling both lines and only the 1 object it didn't already have locally, and sees
+`crate` at `[30.0, 20.0]`. The server is then stopped: a local edit and `close_change()` still
+succeed non-fatally while `history.status` reports `remote_error` present, and an explicit
+`history.sync` fails cleanly. The printed output omits the ephemeral port number and platform
+socket error text so [expected.txt](expected.txt) repeats exactly.
+
 ```text
 history.log {}
 {"changes":[{"client":"outside","entities":[],"entries":1,"files":["notes.txt"],...},...]}
@@ -79,6 +89,16 @@ resolve_file_from_history "main.scene.json"
 {"conflicts":0,"crate":[80.0,20.0],"deleted":false,"door":[200.0,40.0]}
 compact_store
 {"dry_run":false,"kept_objects":3,"removed_objects":4}
+remote desk-a history.sync
+{"applied_entries":0,"open_conflicts":0,"pulled_lines":0,"pulled_objects":0,"pushed_lines":2,"pushed_objects":2,"remote_set":true}
+remote desk-b history.sync
+{"applied_entries":2,"open_conflicts":0,"pulled_lines":2,"pulled_objects":1,"pushed_lines":0,"pushed_objects":0,"remote_set":true}
+remote desk-b crate
+[30.0,20.0]
+remote offline status
+{"edit_ok":true,"last_sync":"2026-11-22T13:06:02.000Z","remote_error_present":true,"remote_set":true}
+remote offline history.sync
+{"ok":false}
 ```
 
 - A session records every command that changed the world or a project file: its client, the

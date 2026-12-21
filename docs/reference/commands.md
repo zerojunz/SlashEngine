@@ -109,7 +109,7 @@ as `entity.get`, reject it as an unknown param.
 | Run | [`step`](#step), [`run.until`](#rununtil), [`play`](#play), [`pause`](#pause) |
 | Replays | [`replay.record`](#replayrecord), [`replay.stop`](#replaystop), [`replay.run`](#replayrun), [`replay.seek`](#replayseek) |
 | Tests | [`test.run`](#testrun), [`playtest.run`](#playtestrun) |
-| History | [`undo`](#undo), [`redo`](#redo), [`history.get`](#historyget), [`history.log`](#historylog), [`history.show`](#historyshow), [`history.diff`](#historydiff), [`history.status`](#historystatus), [`history.label`](#historylabel), [`history.snapshot`](#historysnapshot), [`history.restore`](#historyrestore), [`history.revert`](#historyrevert), [`history.conflicts`](#historyconflicts), [`history.resolve`](#historyresolve) |
+| History | [`undo`](#undo), [`redo`](#redo), [`history.get`](#historyget), [`history.log`](#historylog), [`history.show`](#historyshow), [`history.diff`](#historydiff), [`history.status`](#historystatus), [`history.label`](#historylabel), [`history.snapshot`](#historysnapshot), [`history.restore`](#historyrestore), [`history.revert`](#historyrevert), [`history.conflicts`](#historyconflicts), [`history.resolve`](#historyresolve), [`history.sync`](#historysync) |
 | Work | [`work.feed`](#workfeed), [`work.digest`](#workdigest), [`work.checkpoint`](#workcheckpoint), [`work.checkpoints`](#workcheckpoints), [`work.compare`](#workcompare), [`work.view`](#workview), [`work.timeline`](#worktimeline), [`work.report`](#workreport), [`work.plan`](#workplan), [`work.pause`](#workpause), [`work.resume`](#workresume), [`work.note`](#worknote) |
 | Several at once | [`batch`](#batch) |
 | Observe | [`events.subscribe`](#eventssubscribe), [`events.read`](#eventsread), [`events.unsubscribe`](#eventsunsubscribe), [`log.tail`](#logtail), [`frame.capture`](#framecapture), [`frame.summary`](#framesummary), [`canvas.convert`](#canvasconvert) |
@@ -7932,13 +7932,15 @@ folder `dir`, this machine's name `machine` (from `machine.json` or the short 8-
 machine ID `machine_id`, counts of
 `writers`, `changes`, `entries` and `snapshots`, `bytes` the store holds,
 `teammates_waiting` (teammates' unapplied entries in shared mode, always `0` in local mode),
-`open_conflicts` (unresolved shared conflicts, always `0` in local mode), and `open_change` (`id`,
-`label`, `entries`) or null when the session has no open change. No params. Needs: `read`. In
+`open_conflicts` (unresolved shared conflicts, always `0` in local mode), `remote` (configured
+`history.server` URL or folder path, or null), `remote_error` (last remote sync error message, or
+null), `last_sync` (UTC timestamp of the last successful remote sync, or null), and `open_change`
+(`id`, `label`, `entries`) or null when the session has no open change. No params. Needs: `read`. In
 `slash-cli call`, whose calls share one writer, `open_change` is that writer's change while its
 last entry is under 3 seconds old.
 
 ```json
-{"bytes":2107,"changes":2,"dir":".slash/history","entries":4,"machine":"m1","machine_id":"m1","mode":"local","open_change":{"entries":1,"id":"2bffa3b4","label":"outside"},"open_conflicts":0,"snapshots":1,"teammates_waiting":0,"writers":1}
+{"bytes":2107,"changes":2,"dir":".slash/history","entries":4,"last_sync":null,"machine":"m1","machine_id":"m1","mode":"local","open_change":{"entries":1,"id":"2bffa3b4","label":"outside"},"open_conflicts":0,"remote":null,"remote_error":null,"snapshots":1,"teammates_waiting":0,"writers":1}
 ```
 
 ### history.label
@@ -8092,6 +8094,21 @@ fail with `-32002` (with `matches` on ambiguity). Supports `dry_run`. Needs: `ed
 
 `choice` is `"mine"`, `"theirs"` or `"value"`; `entry` is the recorded resolution entry's ID (or
 `null` when nothing was recorded, such as on a dry run).
+
+### history.sync
+
+Pushes local shared-history entries and pulls teammates' entries from the configured
+`history.server` (an HTTP/HTTPS history server or a shared folder outside the project), then
+applies pulled entries to disk and merges/reloads the open scene without losing unsaved edits.
+Bypasses the background failure cooldown and clears `history.status`'s `remote_error` on success.
+Returns `pushed_lines`, `pushed_objects`, `pulled_lines`, `pulled_objects`, `applied_entries`,
+`open_conflicts`, and `remote` (the configured URL or folder path). Fails with `-32002` when
+history is off, `history.mode` is not `"shared"`, or `history.server` is unset, and fails with an
+error when the remote cannot be reached. No params. Needs: `read`, `filesystem`, `network`.
+
+```json
+{"applied_entries":1,"open_conflicts":0,"pulled_lines":1,"pulled_objects":1,"pushed_lines":0,"pushed_objects":0,"remote":"http://127.0.0.1:49152"}
+```
 
 ## Work
 
