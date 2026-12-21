@@ -29,27 +29,54 @@ inline constexpr std::string_view kAppleApiIssuer = "SLASH_APPLE_API_ISSUER";
 inline constexpr std::string_view kWindowsCertificatePath = "SLASH_WINDOWS_CERTIFICATE_PATH";
 inline constexpr std::string_view kWindowsCertificatePassword =
     "SLASH_WINDOWS_CERTIFICATE_PASSWORD";
+inline constexpr std::string_view kWindowsCertificateThumbprint =
+    "SLASH_WINDOWS_CERTIFICATE_THUMBPRINT";
+inline constexpr std::string_view kOsslsigncodePath = "SLASH_OSSLSIGNCODE_PATH";
+inline constexpr std::string_view kAppimagetoolPath = "SLASH_APPIMAGETOOL_PATH";
 inline constexpr std::string_view kAndroidKeystorePath = "SLASH_ANDROID_KEYSTORE_PATH";
 inline constexpr std::string_view kAndroidKeystorePassword = "SLASH_ANDROID_KEYSTORE_PASSWORD";
 inline constexpr std::string_view kAndroidKeyAlias = "SLASH_ANDROID_KEY_ALIAS";
 inline constexpr std::string_view kAndroidKeyPassword = "SLASH_ANDROID_KEY_PASSWORD";
+inline constexpr std::string_view kBundletoolPath = "SLASH_BUNDLETOOL_PATH";
 inline constexpr std::string_view kIosProvisioningProfile = "SLASH_IOS_PROVISIONING_PROFILE";
+
+inline constexpr std::string_view kAndroidFormatApk = "apk";
+inline constexpr std::string_view kAndroidFormatAab = "aab";
+inline constexpr std::string_view kAndroidFormatBoth = "both";
 
 inline constexpr std::string_view kIosDevice = "device";
 inline constexpr std::string_view kIosSimulator = "simulator";
+inline constexpr std::string_view kIosPackageIpa = "ipa";
+inline constexpr std::string_view kIosPackageXcarchive = "xcarchive";
+inline constexpr std::string_view kIosPackageAppStore = "app-store";
 
 inline constexpr std::string_view kAdHocIdentity = "-";
 inline constexpr std::string_view kDefaultTimestampUrl = "http://timestamp.digicert.com";
+
+inline constexpr std::string_view kMacosPackageApp = "app";
+inline constexpr std::string_view kMacosPackageDmg = "dmg";
+inline constexpr std::string_view kMacosPackagePkg = "pkg";
+
+inline constexpr std::string_view kWindowsPackageFolder = "folder";
+inline constexpr std::string_view kWindowsPackageMsix = "msix";
+
+inline constexpr std::string_view kLinuxPackageFolder = "folder";
+inline constexpr std::string_view kLinuxPackageAppImage = "appimage";
 
 struct MacosOptions {
     std::string codesign_identity = std::string(kAdHocIdentity);
     std::string entitlements;
     bool notarize = false;
+    std::string package = std::string(kMacosPackageApp);
+    std::string installer_identity;
 };
 
 struct WindowsOptions {
     bool sign = false;
+    bool sign_dlls = true;
     std::string timestamp_url = std::string(kDefaultTimestampUrl);
+    std::string package = std::string(kWindowsPackageFolder);
+    std::string publisher;
 };
 
 inline constexpr std::string_view kLinuxX86_64 = "x86_64";
@@ -57,21 +84,30 @@ inline constexpr std::string_view kLinuxArm64 = "arm64";
 
 struct LinuxOptions {
     std::string arch = std::string(kLinuxX86_64);
+    std::string package = std::string(kLinuxPackageFolder);
 };
 
 struct AndroidOptions {
     std::vector<std::string> abis = kDefaultAndroidAbis;
+    std::string format = std::string(kAndroidFormatApk);
     std::string package;
     std::int64_t version_code = 0;
     std::string icon_foreground;
     std::string icon_background = "#ffffff";
+    std::map<std::string, std::string> manifest_placeholders;
+    bool minify = false;
+    std::string proguard_rules;
 };
 
 struct IosOptions {
     std::string team_id;
     std::string destination = std::string(kIosSimulator);
+    std::string package = std::string(kIosPackageIpa);
     std::string bundle_id;
     std::string codesign_identity;
+    std::string entitlements;
+    std::string privacy_manifest;
+    bool uses_non_exempt_encryption = false;
     std::int64_t build_number = 0;
     std::string icon_background = "#ffffff";
 };

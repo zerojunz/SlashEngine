@@ -754,3 +754,63 @@ TEST_CASE("publish uploads exports to GOG through Pipeline Builder") {
     std::filesystem::remove_all(root);
     std::filesystem::remove(log);
 }
+
+TEST_CASE("publish rejects installer and packaged desktop formats for store uploaders") {
+    const std::string root = "publish_package_guards_project";
+    std::filesystem::remove_all(root);
+    REQUIRE(slash::platform::create_directories(root).ok());
+    REQUIRE(slash::platform::write_file(root + "/project.json",
+                                        R"({"format": 1, "name": "Space Game", "version": "1.2.0",
+                    "main_scene": "main.scene.json"})")
+                .ok());
+    REQUIRE(
+        slash::platform::write_file(root + "/main.scene.json", R"({"format": 1, "entities": {}})")
+            .ok());
+    REQUIRE(slash::platform::write_file(root + "/export_presets.json",
+                                        R"({"format": 1,
+                    "presets": {
+                        "mac-dmg": {"platform": "macos", "macos": {"package": "dmg"}},
+                        "mac-pkg": {"platform": "macos", "macos": {"package": "pkg"}},
+                        "win-msix": {"platform": "windows",
+                                     "windows": {"package": "msix", "publisher": "CN=Example"}},
+                        "linux-appimage": {"platform": "linux",
+                                           "linux": {"package": "appimage"}}
+                    },
+                    "stores": {
+                        "itch": {"project": "player/space-game"},
+                        "steam": {"app": "480", "depots": {"mac-dmg": "481", "win-msix": "482",
+                                                           "linux-appimage": "483"}},
+                        "epic": {"organization": "org", "product": "prod",
+                                 "artifacts": {"mac-pkg": "art1", "win-msix": "art2"}},
+                        "gog": {"product": "1207658924", "presets": ["mac-dmg", "win-msix"]}
+                    }})")
+                .ok());
+
+    const auto check_rejected = [&](std::string_view store, std::string_view preset,
+                                    std::string_view pkg) {
+        exporter::PublishOptions options;
+        options.store = std::string(store);
+        options.project = root;
+        options.upload = false;
+        options.build = false;
+        options.targets = {std::string(preset)};
+        const exporter::PublishResult result = exporter::publish_game(options);
+        CHECK_FALSE(result.ok);
+        const std::string text = json::write(result.json);
+        CHECK(contains(text, pkg));
+    };
+
+    check_rejected("itch", "mac-dmg", "dmg");
+    check_rejected("itch", "mac-pkg", "pkg");
+    check_rejected("itch", "win-msix", "msix");
+    check_rejected("itch", "linux-appimage", "appimage");
+    check_rejected("steam", "mac-dmg", "dmg");
+    check_rejected("steam", "win-msix", "msix");
+    check_rejected("steam", "linux-appimage", "appimage");
+    check_rejected("epic", "mac-pkg", "pkg");
+    check_rejected("epic", "win-msix", "msix");
+    check_rejected("gog", "mac-dmg", "dmg");
+    check_rejected("gog", "win-msix", "msix");
+
+    std::filesystem::remove_all(root);
+}

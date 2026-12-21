@@ -84,6 +84,25 @@ json::Value command_json(const std::vector<std::string>& command) {
     return out;
 }
 
+std::string check_desktop_package_compatible(const Preset& preset, std::string_view store) {
+    if (preset.platform == "macos" && preset.macos.package != kMacosPackageApp) {
+        return "\"" + preset.name + "\" uses macos.package \"" + preset.macos.package +
+               "\", which " + std::string(store) +
+               " doesn't accept directly; use a preset with macos.package \"app\"";
+    }
+    if (preset.platform == "windows" && preset.windows.package != kWindowsPackageFolder) {
+        return "\"" + preset.name + "\" uses windows.package \"" + preset.windows.package +
+               "\", which " + std::string(store) +
+               " doesn't accept directly; use a preset with windows.package \"folder\"";
+    }
+    if (preset.platform == "linux" && preset.linux_options.package != kLinuxPackageFolder) {
+        return "\"" + preset.name + "\" uses linux.package \"" + preset.linux_options.package +
+               "\", which " + std::string(store) +
+               " doesn't accept directly; use a preset with linux.package \"folder\"";
+    }
+    return {};
+}
+
 Result<std::vector<Build>> itch_builds(const ItchStore& itch, const Presets& presets,
                                        const std::vector<std::string>& targets) {
     std::vector<std::string> names = targets;
@@ -122,6 +141,10 @@ Result<std::vector<Build>> itch_builds(const ItchStore& itch, const Presets& pre
             return make_error(ErrorCode::InvalidArgument, "\"" + name + "\" builds for " +
                                                               build.preset.platform +
                                                               ", which itch.io doesn't take");
+        }
+        if (std::string incompatible = check_desktop_package_compatible(build.preset, "itch.io");
+            !incompatible.empty()) {
+            return make_error(ErrorCode::InvalidArgument, std::move(incompatible));
         }
         if (!channels.insert(build.channel).second) {
             return make_error(ErrorCode::InvalidArgument,
@@ -380,6 +403,10 @@ Result<std::vector<Build>> steam_builds(const SteamStore& steam, const Presets& 
                                                               build.preset.platform +
                                                               ", which Steam doesn't take");
         }
+        if (std::string incompatible = check_desktop_package_compatible(build.preset, "Steam");
+            !incompatible.empty()) {
+            return make_error(ErrorCode::InvalidArgument, std::move(incompatible));
+        }
         build.depot = by_preset_or_platform(steam.depots, name, build.preset);
         if (build.depot.empty()) {
             return make_error(ErrorCode::InvalidArgument,
@@ -601,6 +628,11 @@ Result<std::vector<Build>> epic_builds(const EpicStore& epic, const Presets& pre
             return make_error(ErrorCode::InvalidArgument,
                               "\"" + name + "\" builds for " + build.preset.platform +
                                   ", which the Epic Games Store doesn't take");
+        }
+        if (std::string incompatible =
+                check_desktop_package_compatible(build.preset, "the Epic Games Store");
+            !incompatible.empty()) {
+            return make_error(ErrorCode::InvalidArgument, std::move(incompatible));
         }
         build.artifact = by_preset_or_platform(epic.artifacts, name, build.preset);
         if (build.artifact.empty()) {
@@ -851,6 +883,10 @@ Result<std::vector<Build>> gog_builds(const GogStore& gog, const Presets& preset
             return make_error(ErrorCode::InvalidArgument, "\"" + name + "\" builds for " +
                                                               build.preset.platform +
                                                               ", which GOG doesn't take");
+        }
+        if (std::string incompatible = check_desktop_package_compatible(build.preset, "GOG");
+            !incompatible.empty()) {
+            return make_error(ErrorCode::InvalidArgument, std::move(incompatible));
         }
         if (!platforms.insert(build.preset.platform).second) {
             return make_error(ErrorCode::InvalidArgument,

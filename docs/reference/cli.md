@@ -1047,16 +1047,20 @@ or newer as `python3` on `PATH`). Android exports need the Android SDK
 any host: those in `ANDROID_HOME` and `JAVA_HOME`, then the ones
 [`toolchain install android`](#toolchain) installed, then Android Studio's. An output folder that a previous export did not make is never replaced. Missing signing
 tools, identities, profiles or secrets are reported before anything is built; signing a Windows
-export needs signtool, so only a Windows machine does it.
+export uses `signtool` on Windows (via `SLASH_WINDOWS_CERTIFICATE_THUMBPRINT` or an ephemeral
+cert-store import of `SLASH_WINDOWS_CERTIFICATE_PATH` reading `$env:SLASH_WINDOWS_CERTIFICATE_PASSWORD`)
+or `osslsigncode` (`SLASH_OSSLSIGNCODE_PATH` or `PATH`) on non-Windows hosts using a temporary
+`0600` `-readpass` file deleted immediately after exit. Passwords are never placed on process
+arguments.
 
 | Platform | Output |
 | --- | --- |
-| `macos` | A universal app bundle (Apple silicon and Intel), always signed: ad hoc unless the preset names a `codesign_identity` |
-| `windows` | An executable plus a `data` folder, with the C++ runtime linked in |
-| `linux` | An executable plus a `data` folder, for x86_64 or arm64 (`linux.arch`). Built against glibc 2.31 and GCC 10's libstdc++, so it runs on Ubuntu 20.04, Debian 11 and newer. It runs on X11 or Wayland: it tries X11 first (XWayland on a Wayland desktop) and then Wayland, unless the project's [`window.linux_display_driver`](project-format.md) asks for Wayland first; `SDL_VIDEO_DRIVER` overrides both. On Wayland the compositor draws the window's title bar, which GNOME doesn't do. Building one needs `pkg-config` (`brew install pkgconf` on a Mac): without it the game has X11 only, with no Wayland, PulseAudio or PipeWire |
+| `macos` | A universal app bundle (Apple silicon and Intel) by default, or `<binary>.dmg` / `<binary>.pkg` per `macos.package`. App bundles and `.dmg` images are always signed: ad hoc unless the preset names a `codesign_identity`. `.pkg` installers are signed when `macos.installer_identity` is set (required when `macos.notarize` is `true`) |
+| `windows` | An executable plus a `data` folder (with the C++ runtime linked in) by default, or `<binary>.msix` per `windows.package` (requires `makeappx.exe` on Windows and `windows.publisher`). When `windows.sign` is `true`, signs the executable and unsigned shipped `*.dll` files (when `windows.sign_dlls` is `true`, skipping `data/` and already-valid Authenticode-signed vendor DLLs) |
+| `linux` | An executable plus a `data` folder by default, or `<binary>-<arch>.AppImage` per `linux.package` (Linux host only, via `SLASH_APPIMAGETOOL_PATH` or `appimagetool` on `PATH`; an AppImage-packaged `appimagetool` needs FUSE or `--appimage-extract-and-run` in containers), for x86_64 or arm64 (`linux.arch`). Built against glibc 2.31 and GCC 10's libstdc++, so it runs on Ubuntu 20.04, Debian 11 and newer. It runs on X11 or Wayland: it tries X11 first (XWayland on a Wayland desktop) and then Wayland, unless the project's [`window.linux_display_driver`](project-format.md) asks for Wayland first; `SDL_VIDEO_DRIVER` overrides both. On Wayland the compositor draws the window's title bar, which GNOME doesn't do. Building one needs `pkg-config` (`brew install pkgconf` on a Mac): without it the game has X11 only, with no Wayland, PulseAudio or PipeWire |
 | `web` | `index.html` plus the script, WebAssembly and data files |
-| `android` | `<binary>.apk` for arm64-v8a and x86_64, signed with the release keystore from the environment or else the debug keystore |
-| `ios` | For the Simulator, `<binary>.app` (Apple silicon and Intel), signed ad hoc. For devices, `<binary>.ipa` (arm64), signed with the team's identity and provisioning profile |
+| `android` | `<binary>.apk` (or `<binary>.aab`, or both, per `android.format`) for arm64-v8a and x86_64, signed with the release keystore from the environment or else the debug keystore |
+| `ios` | For the Simulator, `<binary>.app` (Apple silicon and Intel), signed ad hoc. For devices, `<binary>.ipa` (arm64) by default, `<binary>.xcarchive` (built as `RelWithDebInfo` with pre-strip dSYMs), or both `.xcarchive` and exported `.ipa` via `xcodebuild -exportArchive` (`method: "app-store-connect"`, requiring Xcode 15.3+ and a release build) per `ios.package`. Device builds include `PrivacyInfo.xcprivacy`, `ITSAppUsesNonExemptEncryption`, `--timestamp` for all non-ad-hoc identities (requiring network access to Apple's timestamp server), and inside-out signing of `Frameworks/*` and nested `PlugIns/*.appex` (signature only, without per-extension profiles or entitlements) |
 
 ```bash
 slash-cli export linux --project my-game --test
@@ -1071,17 +1075,17 @@ An export that links [SDK packages](sdk-format.md) lists them in `sdks`, each wi
 `{"certificate", "timestamped"}` on Windows, `{"keystore", "release"}` on Android or
 `{"identity", "profile"}` on iOS. Linux exports also return `linux`: the `arch`; their `--test`
 runs only on a Linux machine of that architecture. Android exports also return `android`: the
-`package`, `version_code` and `abis`. Their `--test` installs the APK on the connected device or emulator
-(`ANDROID_SERIAL` picks one), runs it headless and reads its summary from logcat; with no device
-connected the test is skipped and says so. iOS exports return `ios`: the `bundle_id` and
-`destination`. Their `--test` installs a Simulator build on a booted iPhone Simulator, else boots
+`package`, `version_code`, `abis`, and (for `"aab"` or `"both"`) `format`, `aab` and `apk`. Their
+`--test` installs the APK on the connected device or emulator (`ANDROID_SERIAL` picks one), runs it
+headless and reads its summary from logcat; `.aab` exports and runs with no device connected skip
+the test and say so. iOS exports return `ios`: the `bundle_id`, `destination`, and (for `"xcarchive"` or `"app-store"`) `package`, `xcarchive` and (for `"app-store"`) `ipa`. Their `--test` installs a Simulator build on a booted iPhone Simulator, else boots
 the one with the newest iOS and shuts it down afterwards, runs the game headless and reads its
 summary; device builds and Macs with no Simulator skip the test and say so. A game that enables
 [XR](scene-format.md#openxr) adds `xr` to its `test`: headless it starts no headset, so it says
 whether the OpenXR loader found a `runtime`, with the `error` when it found none.
 
 The full build log is at `log`. A failure names the step that failed (`options`, `validate`,
-`toolchain`, `stage`, `icons`, `sdks`, `configure`, `build`, `install`, `package`, `sign`, `notarize` or `publish`; Android
+`toolchain`, `stage`, `icons`, `sdks`, `configure`, `build`, `install`, `dsym`, `strip`, `package`, `sign`, `notarize` or `publish`; Android
 build failures also name the `abi`) and ends with the last lines of
 the log in `tail`, so the log rarely needs opening. A step of `options` means the request itself
 was wrong, and exits with 2:
@@ -1265,6 +1269,7 @@ exact versions and SHA-256 hashes:
 | `node` | Node.js 22.16.0, which Emscripten runs on and web exports' `--test` runs games on | MIT |
 | `python` | Python 3.13.3, which runs Emscripten's tools; on macOS and Windows (Linux uses its `python3`, 3.10 or newer) | Python Software Foundation License |
 | `assetripper` | [AssetRipper](https://github.com/AssetRipper/AssetRipper) 2.0.0, which [import](#import) runs to turn a Unity build back into a project; on every machine, Windows included | GPL 3.0, run as a program of its own and never linked |
+| `bundletool` | [bundletool](https://github.com/google/bundletool) 1.18.3, which builds and validates Android App Bundles (`.aab`); on every machine | Apache 2.0, run as a program of its own |
 | `jdk` | Eclipse Temurin's JDK 21.0.12, for Android exports; on macOS, x86_64 Linux and x86_64 Windows | GPL 2.0 with the Classpath Exception, run as a program of its own |
 | `android-cmdline-tools` | Google's Android command-line tools (build 15859902), whose `sdkmanager` installs the Android SDK | Google's [Android Software Development Kit License Agreement](https://developer.android.com/studio/terms) |
 | `android-sdk` | The SDK packages Android exports need, which `sdkmanager` installs into `android-sdk`: `platform-tools`, `build-tools;36.0.0`, `platforms;android-36`, `ndk;27.3.13750724` and `cmake;3.31.6` (for Ninja) | Google's Android Software Development Kit License Agreement |
@@ -1470,6 +1475,7 @@ drawn, but the sprites are still checked and counted, so a test can see that the
 | `SLASH_APPLE_API_KEY_PATH`, `SLASH_APPLE_API_KEY_ID`, `SLASH_APPLE_API_ISSUER` | An App Store Connect API key (the `.p8` file, its ID and issuer) for notarizing macOS exports |
 | `SLASH_WINDOWS_CERTIFICATE_PATH`, `SLASH_WINDOWS_CERTIFICATE_PASSWORD` | A `.pfx` code-signing certificate and its password for signing Windows exports |
 | `SLASH_ANDROID_KEYSTORE_PATH`, `SLASH_ANDROID_KEYSTORE_PASSWORD`, `SLASH_ANDROID_KEY_ALIAS`, `SLASH_ANDROID_KEY_PASSWORD` | The keystore, its password, the key's alias and the key's password (default: the keystore's) for signing release Android exports |
+| `SLASH_BUNDLETOOL_PATH` | Path to a `bundletool-all-*.jar` or `bundletool` wrapper used for Android `.aab` exports (default: installed `bundletool` toolchain, then `PATH`) |
 | `SLASH_IOS_PROVISIONING_PROFILE` | The `.mobileprovision` file iOS device exports embed (default: the newest installed one for the team and bundle ID) |
 | `ANDROID_HOME`, `ANDROID_NDK_HOME`, `JAVA_HOME` | Where Android exports find the SDK, the NDK and the JDK, before the ones [`toolchain install android`](#toolchain) installed and Android Studio's |
 | `ANDROID_USER_HOME` | The folder holding `debug.keystore` (default `~/.android`) |

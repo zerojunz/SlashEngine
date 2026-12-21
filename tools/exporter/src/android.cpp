@@ -25,6 +25,7 @@ using detail::find_on_path;
 
 constexpr std::string_view kDebugKeystorePassword = "android";
 constexpr std::string_view kDebugKeyAlias = "androiddebugkey";
+constexpr std::string_view kDebugKeystorePasswordEnv = "SLASH_ANDROID_DEBUG_KEYSTORE_PASSWORD";
 constexpr std::string_view kActivity = "org.slashengine.GameActivity";
 constexpr std::string_view kLogTag = "SlashEngine";
 constexpr auto kTestTimeout = std::chrono::seconds(120);
@@ -282,6 +283,183 @@ std::string adb_path(const AndroidTools& tools) {
     return (fs::path(tools.sdk) / "platform-tools" / ("adb" + std::string(kExe))).string();
 }
 
+bool ends_with_jar(std::string_view path) {
+    if (path.size() < 4) {
+        return false;
+    }
+    const std::string_view tail = path.substr(path.size() - 4);
+    if (tail[0] != '.') {
+        return false;
+    }
+    const auto lower = [](char ch) {
+        return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch;
+    };
+    return lower(tail[1]) == 'j' && lower(tail[2]) == 'a' && lower(tail[3]) == 'r';
+}
+
+std::vector<std::string> bundletool_invocation(const std::string& java_exe,
+                                               const std::string& bundletool_path) {
+    if (ends_with_jar(bundletool_path)) {
+        return {java_exe, "-jar", bundletool_path};
+    }
+    return {bundletool_path};
+}
+
+std::string java_sources(const fs::path& folder);
+
+bool ensure_debug_keystore(const AndroidTools& tools, const detail::AndroidKey& key,
+                           const platform::ProcessOptions& process, Failure& failure) {
+    if (key.release || is_file(key.keystore)) {
+        return true;
+    }
+    std::error_code error;
+    fs::create_directories(fs::path(key.keystore).parent_path(), error);
+    return detail::step("sign",
+                        {java_tool(tools, "keytool"), "-genkeypair", "-noprompt", "-keystore",
+                         key.keystore, "-storepass", std::string(kDebugKeystorePassword), "-alias",
+                         std::string(kDebugKeyAlias), "-keypass",
+                         std::string(kDebugKeystorePassword), "-keyalg", "RSA", "-keysize", "2048",
+                         "-validity", "10000", "-dname", "CN=Android Debug,O=Android,C=US"},
+                        process, failure);
+}
+
+bool compile_android_resources(const AndroidTools& tools, const fs::path& tree,
+                               const AndroidResources& resources, const fs::path& compiled,
+                               const fs::path& gen, std::vector<std::string>& link,
+                               const platform::ProcessOptions& process, Failure& failure) {
+    std::error_code error;
+    if (const fs::path res = tree / "res"; fs::is_directory(res, error)) {
+        const std::string flat = (compiled / "game.zip").string();
+        if (!detail::step("package",
+                          {tool(tools, "aapt2", kExe), "compile", "--dir",
+                           fs::absolute(res, error).string(), "-o", flat},
+                          process, failure)) {
+            return false;
+        }
+        link.push_back(flat);
+    }
+    error.clear();
+    for (std::size_t i = resources.folders.size(); i-- > 0;) {
+        const std::string flat = (compiled / (std::to_string(i) + ".zip")).string();
+        if (!detail::step("package",
+                          {tool(tools, "aapt2", kExe), "compile", "--dir",
+                           fs::absolute(resources.folders[i], error).string(), "-o", flat},
+                          process, failure)) {
+            return false;
+        }
+        link.insert(link.end(), {"-R", flat});
+    }
+    if (!resources.folders.empty()) {
+        link.emplace_back("--auto-add-overlay");
+    }
+    if (!resources.packages.empty()) {
+        std::string packages;
+        for (const std::string& package : resources.packages) {
+            packages += (packages.empty() ? "" : ":") + package;
+        }
+        link.insert(link.end(), {"--java", gen.string(), "--extra-packages", packages});
+    }
+    return true;
+}
+
+bool compile_android_java_and_dex(const AndroidTools& tools, const detail::ApkInfo& info,
+                                  const fs::path& tree, const AndroidResources& resources,
+                                  const std::string& android_jar, const fs::path& stage_work,
+                                  const fs::path& classes, const fs::path& dex, const fs::path& gen,
+                                  const fs::path& aapt_proguard, const fs::path& mapping_file,
+                                  const platform::ProcessOptions& process, Failure& failure) {
+    std::error_code error;
+    std::vector<std::string> jars;
+    for (const fs::directory_entry& entry : fs::directory_iterator(tree / "jars", error)) {
+        if (entry.path().extension() == ".jar") {
+            jars.push_back(fs::absolute(entry.path(), error).string());
+        }
+    }
+    error.clear();
+    std::ranges::sort(jars);
+    std::string classpath = android_jar;
+    for (const std::string& jar : jars) {
+        classpath += kPathSeparator;
+        classpath += jar;
+    }
+
+    const fs::path sources = stage_work / "sources.txt";
+    const std::string classes_jar = (stage_work / "classes.jar").string();
+    std::vector<std::string> proguard_files;
+    std::string mapping_path;
+    if (info.minify) {
+        auto d8_jar = detail::android_r8_jar(tools);
+        if (!d8_jar) {
+            failure = {"package", d8_jar.error().message, {}};
+            return false;
+        }
+        const fs::path keep_file = stage_work / "engine-keep.pro";
+        if (!platform::write_file(keep_file.string(), detail::android_baseline_keep_rules())) {
+            failure = {"package", "could not write " + detail::display(keep_file), {}};
+            return false;
+        }
+        proguard_files.push_back(keep_file.string());
+        if (is_file(aapt_proguard)) {
+            proguard_files.push_back(aapt_proguard.string());
+        }
+        for (const std::string& file : resources.proguard_files) {
+            proguard_files.push_back(file);
+        }
+        if (!info.proguard_rules.empty()) {
+            proguard_files.push_back(info.proguard_rules);
+        }
+        mapping_path = mapping_file.string();
+    }
+    const std::vector<std::string> dex_cmd = detail::android_dex_args(
+        tools, info, android_jar, dex, classes_jar, jars, proguard_files, mapping_path);
+
+    if (!platform::write_file(sources.string(), java_sources(tree / "java") + java_sources(gen))) {
+        failure = {"package", "could not write " + detail::display(sources), {}};
+        return false;
+    }
+    return detail::step("package",
+                        {java_tool(tools, "javac"), "-encoding", "UTF-8", "-source", "11",
+                         "-target", "11", "-Xlint:-options", "-nowarn", "-classpath", classpath,
+                         "-d", classes.string(), "@" + sources.string()},
+                        process, failure) &&
+           detail::step("package",
+                        {java_tool(tools, "jar"), "--create", "--file", classes_jar, "-C",
+                         classes.string(), "."},
+                        process, failure) &&
+           detail::step("package", dex_cmd, process, failure);
+}
+
+void copy_proguard_mapping(const fs::path& mapping_file, const fs::path& artifact_path) {
+    std::error_code error;
+    if (!is_file(mapping_file)) {
+        return;
+    }
+    fs::create_directories(artifact_path.parent_path(), error);
+    fs::copy_file(mapping_file, artifact_path.parent_path() / "mapping.txt",
+                  fs::copy_options::overwrite_existing, error);
+}
+
+std::string find_bundletool_jar_in(const fs::path& folder) {
+    const fs::path plain = folder / "bundletool.jar";
+    if (is_file(plain)) {
+        return plain.string();
+    }
+    std::vector<fs::path> matches;
+    std::error_code error;
+    for (auto it = fs::directory_iterator(folder, error); !error && it != fs::directory_iterator();
+         it.increment(error)) {
+        const std::string name = it->path().filename().string();
+        if (name.starts_with("bundletool-all") && ends_with_jar(name) && is_file(it->path())) {
+            matches.push_back(it->path());
+        }
+    }
+    if (matches.empty()) {
+        return {};
+    }
+    std::ranges::sort(matches);
+    return matches.back().string();
+}
+
 std::string android_user_home() {
     if (std::string home = environment("ANDROID_USER_HOME"); !home.empty()) {
         return home;
@@ -436,25 +614,69 @@ bool prepare_android_key(bool debug, AndroidKey& key, Failure& failure) {
         }
         key.release = true;
         key.keystore = keystore;
-        key.signer_args = {"--ks", keystore, "--ks-pass",
-                           "env:" + std::string(kAndroidKeystorePassword)};
-        if (const std::string alias = environment(kAndroidKeyAlias); !alias.empty()) {
-            key.signer_args.insert(key.signer_args.end(), {"--ks-key-alias", alias});
+        key.key_alias = environment(kAndroidKeyAlias);
+        key.storepass_env = std::string(kAndroidKeystorePassword);
+        key.keypass_env = environment(kAndroidKeyPassword).empty()
+                              ? std::string(kAndroidKeystorePassword)
+                              : std::string(kAndroidKeyPassword);
+        key.signer_args = {"--ks", keystore, "--ks-pass", "env:" + key.storepass_env};
+        if (!key.key_alias.empty()) {
+            key.signer_args.insert(key.signer_args.end(), {"--ks-key-alias", key.key_alias});
         }
-        const std::string_view key_password = environment(kAndroidKeyPassword).empty()
-                                                  ? kAndroidKeystorePassword
-                                                  : kAndroidKeyPassword;
-        key.signer_args.insert(key.signer_args.end(),
-                               {"--key-pass", "env:" + std::string(key_password)});
+        key.signer_args.insert(key.signer_args.end(), {"--key-pass", "env:" + key.keypass_env});
         return true;
     }
     key.release = false;
     key.keystore = (fs::path(android_user_home()) / "debug.keystore").string();
+    key.key_alias = std::string(kDebugKeyAlias);
+    key.storepass_env = std::string(kDebugKeystorePasswordEnv);
+    key.keypass_env = std::string(kDebugKeystorePasswordEnv);
     const std::string password = "pass:" + std::string(kDebugKeystorePassword);
-    key.signer_args = {"--ks",       key.keystore,     "--ks-pass",
-                       password,     "--ks-key-alias", std::string(kDebugKeyAlias),
-                       "--key-pass", password};
+    key.signer_args = {"--ks",           key.keystore,  "--ks-pass",  password,
+                       "--ks-key-alias", key.key_alias, "--key-pass", password};
     return true;
+}
+
+Result<std::string> find_jarsigner(const AndroidTools& tools) {
+    const std::string path = java_tool(tools, "jarsigner");
+    if (is_file(path)) {
+        return path;
+    }
+    return make_error(ErrorCode::NotFound,
+                      "Android App Bundle (.aab) exports need jarsigner from JDK " +
+                          std::to_string(kAndroidMinJava) + " or newer (missing " + path + ")");
+}
+
+Result<std::string> find_bundletool(const fs::path& toolchains) {
+    if (const std::string override_path = environment(kBundletoolPath); !override_path.empty()) {
+        if (is_file(override_path)) {
+            return override_path;
+        }
+        return make_error(ErrorCode::NotFound, std::string(kBundletoolPath) + " names " +
+                                                   override_path + ", which does not exist");
+    }
+    const fs::path dir = toolchains.empty() ? toolchains_dir() : toolchains;
+    const Toolchain pinned = bundletool();
+    if (const auto installed = installed_toolchain(pinned, dir)) {
+        const fs::path jar = *installed / bundletool_jar();
+        if (is_file(jar)) {
+            return jar.string();
+        }
+    }
+    if (const std::string found = find_bundletool_jar_in(dir / "bundletool"); !found.empty()) {
+        return found;
+    }
+    if (const std::string found = find_bundletool_jar_in(dir); !found.empty()) {
+        return found;
+    }
+    if (const std::string on_path = find_on_path("bundletool"); !on_path.empty()) {
+        return on_path;
+    }
+    return make_error(
+        ErrorCode::NotFound,
+        "Android App Bundle (.aab) exports need bundletool; install it with slash-cli toolchain "
+        "install bundletool, set " +
+            std::string(kBundletoolPath) + ", or put bundletool on PATH");
 }
 
 platform::ProcessOptions android_process(const AndroidTools& tools,
@@ -485,6 +707,260 @@ std::vector<std::string> android_configure_args(const AndroidTools& tools, const
     };
 }
 
+std::string android_baseline_keep_rules() {
+    return "-keepattributes Signature,InnerClasses,EnclosingMethod,*Annotation*,SourceFile,"
+           "LineNumberTable\n"
+           "-keepclasseswithmembernames class * {\n"
+           "    native <methods>;\n"
+           "}\n"
+           "-keep class org.libsdl.app.** { *; }\n"
+           "-keep class org.slashengine.** { *; }\n"
+           "-keep class com.slashengine.** { *; }\n"
+           "-keepclassmembers enum * {\n"
+           "    public static **[] values();\n"
+           "    public static ** valueOf(java.lang.String);\n"
+           "}\n"
+           "-dontwarn android.os.**\n";
+}
+
+std::vector<std::string> android_aapt2_link_args(const AndroidTools& tools, const ApkInfo& info,
+                                                 const std::string& output_apk,
+                                                 const fs::path& tree,
+                                                 const std::string& android_jar, bool proto_format,
+                                                 const std::string& aapt_proguard_path) {
+    std::vector<std::string> link{tool(tools, "aapt2", kExe),
+                                  "link",
+                                  "-o",
+                                  output_apk,
+                                  "--manifest",
+                                  (tree / "AndroidManifest.xml").string(),
+                                  "-I",
+                                  android_jar,
+                                  "-A",
+                                  (tree / "assets").string(),
+                                  "--min-sdk-version",
+                                  std::to_string(kAndroidMinSdk),
+                                  "--target-sdk-version",
+                                  std::to_string(kAndroidTargetSdk),
+                                  "--version-code",
+                                  std::to_string(info.version_code),
+                                  "--version-name",
+                                  info.version_name};
+    if (proto_format) {
+        link.emplace_back("--proto-format");
+    }
+    if (info.debug) {
+        link.emplace_back("--debug-mode");
+    }
+    if (!aapt_proguard_path.empty()) {
+        link.insert(link.end(), {"--proguard", aapt_proguard_path});
+    }
+    return link;
+}
+
+Result<std::string> android_r8_jar(const AndroidTools& tools) {
+    const fs::path d8_jar = fs::path(tools.build_tools) / "lib" / "d8.jar";
+    if (!is_file(d8_jar)) {
+        return make_error(ErrorCode::NotFound, "R8 minification needs " + detail::display(d8_jar) +
+                                                   ", which is missing");
+    }
+    return d8_jar.string();
+}
+
+std::vector<std::string> android_dex_args(const AndroidTools& tools, const ApkInfo& info,
+                                          const std::string& android_jar, const fs::path& dex_dir,
+                                          const std::string& classes_jar,
+                                          const std::vector<std::string>& jars,
+                                          const std::vector<std::string>& proguard_files,
+                                          const std::string& mapping_path) {
+    if (!info.minify) {
+        std::vector<std::string> d8{tool(tools, "d8", kScript),
+                                    info.debug ? "--debug" : "--release",
+                                    "--min-api",
+                                    std::to_string(kAndroidMinSdk),
+                                    "--lib",
+                                    android_jar,
+                                    "--output",
+                                    dex_dir.string(),
+                                    classes_jar};
+        d8.insert(d8.end(), jars.begin(), jars.end());
+        return d8;
+    }
+    const std::string d8_jar = (fs::path(tools.build_tools) / "lib" / "d8.jar").string();
+    std::vector<std::string> r8{java_tool(tools, "java"),
+                                "-cp",
+                                d8_jar,
+                                "com.android.tools.r8.R8",
+                                "--release",
+                                "--min-api",
+                                std::to_string(kAndroidMinSdk),
+                                "--lib",
+                                android_jar,
+                                "--output",
+                                dex_dir.string()};
+    for (const std::string& rules_file : proguard_files) {
+        if (!rules_file.empty()) {
+            r8.insert(r8.end(), {"--pg-conf", rules_file});
+        }
+    }
+    if (!mapping_path.empty()) {
+        r8.insert(r8.end(), {"--pg-map-output", mapping_path});
+    }
+    r8.push_back(classes_jar);
+    r8.insert(r8.end(), jars.begin(), jars.end());
+    return r8;
+}
+
+Result<void> stage_aab_base_module(const fs::path& proto_apk, const fs::path& dex_dir,
+                                   const fs::path& lib_dir, const fs::path& work_dir,
+                                   const fs::path& base_zip_out, const std::string& log_path) {
+    std::error_code error;
+    const fs::path abs_work = fs::absolute(work_dir, error);
+    const fs::path unpacked = abs_work / "proto";
+    const fs::path staging = abs_work / "base";
+    fs::remove_all(unpacked, error);
+    fs::remove_all(staging, error);
+    error.clear();
+
+    if (auto ok = detail::safe_unpack_archive(proto_apk, unpacked, log_path); !ok) {
+        return ok.error();
+    }
+    const fs::path manifest_src = unpacked / "AndroidManifest.xml";
+    if (!is_file(manifest_src)) {
+        return make_error(ErrorCode::InvalidArgument,
+                          display(proto_apk) + ": proto APK has no AndroidManifest.xml");
+    }
+    fs::create_directories(staging / "manifest", error);
+    if (error) {
+        return make_error(ErrorCode::PlatformFailure, "could not create " +
+                                                          display(staging / "manifest") + ": " +
+                                                          error.message());
+    }
+    fs::copy_file(manifest_src, staging / "manifest" / "AndroidManifest.xml",
+                  fs::copy_options::overwrite_existing, error);
+    if (error) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not copy AndroidManifest.xml: " + error.message());
+    }
+    if (const fs::path resources_pb = unpacked / "resources.pb"; is_file(resources_pb)) {
+        fs::copy_file(resources_pb, staging / "resources.pb", fs::copy_options::overwrite_existing,
+                      error);
+        if (error) {
+            return make_error(ErrorCode::PlatformFailure,
+                              "could not copy resources.pb: " + error.message());
+        }
+    }
+    for (const char* name : {"res", "assets"}) {
+        const fs::path src = unpacked / name;
+        if (is_folder(src)) {
+            fs::copy(src, staging / name,
+                     fs::copy_options::recursive | fs::copy_options::overwrite_existing, error);
+            if (error) {
+                return make_error(ErrorCode::PlatformFailure,
+                                  "could not copy " + std::string(name) + ": " + error.message());
+            }
+        }
+    }
+    if (is_folder(dex_dir)) {
+        for (auto it = fs::directory_iterator(dex_dir, error);
+             !error && it != fs::directory_iterator(); it.increment(error)) {
+            const std::string name = it->path().filename().string();
+            if (is_file(it->path()) && name.starts_with("classes") &&
+                it->path().extension() == ".dex") {
+                fs::create_directories(staging / "dex", error);
+                fs::copy_file(it->path(), staging / "dex" / name,
+                              fs::copy_options::overwrite_existing, error);
+                if (error) {
+                    return make_error(ErrorCode::PlatformFailure,
+                                      "could not copy " + name + ": " + error.message());
+                }
+            }
+        }
+        error.clear();
+    }
+    if (is_folder(lib_dir)) {
+        for (auto abi_it = fs::directory_iterator(lib_dir, error);
+             !error && abi_it != fs::directory_iterator(); abi_it.increment(error)) {
+            if (!is_folder(abi_it->path())) {
+                continue;
+            }
+            const std::string abi = abi_it->path().filename().string();
+            for (auto file_it = fs::directory_iterator(abi_it->path(), error);
+                 !error && file_it != fs::directory_iterator(); file_it.increment(error)) {
+                if (is_file(file_it->path()) && file_it->path().extension() == ".so") {
+                    fs::create_directories(staging / "lib" / abi, error);
+                    fs::copy_file(file_it->path(),
+                                  staging / "lib" / abi / file_it->path().filename(),
+                                  fs::copy_options::overwrite_existing, error);
+                    if (error) {
+                        return make_error(ErrorCode::PlatformFailure,
+                                          "could not copy native library " +
+                                              file_it->path().filename().string() + ": " +
+                                              error.message());
+                    }
+                }
+            }
+        }
+        error.clear();
+    }
+
+    std::vector<std::string> top_entries;
+    for (auto it = fs::directory_iterator(staging, error); !error && it != fs::directory_iterator();
+         it.increment(error)) {
+        top_entries.push_back(it->path().filename().string());
+    }
+    if (error || top_entries.empty()) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "AAB base module staging folder is empty or unreadable");
+    }
+    std::ranges::sort(top_entries);
+
+    const fs::path abs_zip = fs::absolute(base_zip_out, error);
+    fs::create_directories(abs_zip.parent_path(), error);
+    fs::remove(abs_zip, error);
+    error.clear();
+
+    std::vector<std::string> command{"cmake",          "-E",           "tar", "cf",
+                                     abs_zip.string(), "--format=zip", "--"};
+    command.insert(command.end(), top_entries.begin(), top_entries.end());
+    platform::ProcessOptions zip_process;
+    zip_process.working_directory = staging.string();
+    zip_process.log_path = log_path;
+    zip_process.tail_lines = 10;
+    auto zipped = platform::run_process(command, zip_process);
+    if (!zipped || zipped.value().exit_code != 0) {
+        return make_error(ErrorCode::PlatformFailure,
+                          "could not pack base.zip: " + tail_of(zipped));
+    }
+    return {};
+}
+
+std::vector<std::string> android_bundletool_build_args(const std::string& java_exe,
+                                                       const std::string& bundletool_path,
+                                                       const std::string& base_zip,
+                                                       const std::string& output_aab) {
+    std::vector<std::string> cmd = bundletool_invocation(java_exe, bundletool_path);
+    cmd.insert(cmd.end(), {"build-bundle", "--modules=" + base_zip, "--output=" + output_aab});
+    return cmd;
+}
+
+std::vector<std::string> android_bundletool_validate_args(const std::string& java_exe,
+                                                          const std::string& bundletool_path,
+                                                          const std::string& aab_path) {
+    std::vector<std::string> cmd = bundletool_invocation(java_exe, bundletool_path);
+    cmd.insert(cmd.end(), {"validate", "--bundle=" + aab_path});
+    return cmd;
+}
+
+std::vector<std::string>
+android_jarsigner_args(const std::string& jarsigner_exe, const std::string& keystore_path,
+                       const std::string& key_alias, const std::string& storepass_env,
+                       const std::string& keypass_env, const std::string& aab_path) {
+    return {jarsigner_exe, "-keystore",    keystore_path, "-storepass:env",
+            storepass_env, "-keypass:env", keypass_env,   "-digestalg",
+            "SHA-256",     aab_path,       key_alias};
+}
+
 bool package_apk(const AndroidTools& tools, const AndroidKey& key, const ApkInfo& info,
                  const fs::path& tree, const AndroidResources& resources, const fs::path& work,
                  const fs::path& apk, const platform::ProcessOptions& process, Failure& failure) {
@@ -505,105 +981,19 @@ bool package_apk(const AndroidTools& tools, const AndroidKey& key, const ApkInfo
         return false;
     }
     const std::string android_jar = (fs::path(tools.platform) / "android.jar").string();
-    std::vector<std::string> jars;
-    for (const fs::directory_entry& entry : fs::directory_iterator(tree / "jars", error)) {
-        if (entry.path().extension() == ".jar") {
-            jars.push_back(fs::absolute(entry.path(), error).string());
-        }
-    }
-    error.clear();
-    std::ranges::sort(jars);
-    std::string classpath = android_jar;
-    for (const std::string& jar : jars) {
-        classpath += kPathSeparator;
-        classpath += jar;
-    }
-
-    const fs::path sources = apk_work / "sources.txt";
-    const std::string classes_jar = (apk_work / "classes.jar").string();
     const std::string unaligned = (apk_work / "unaligned.apk").string();
     const std::string aligned = (apk_work / "aligned.apk").string();
     const std::string signed_apk = (apk_work / "signed.apk").string();
-    std::vector<std::string> d8{tool(tools, "d8", kScript),
-                                info.debug ? "--debug" : "--release",
-                                "--min-api",
-                                std::to_string(kAndroidMinSdk),
-                                "--lib",
-                                android_jar,
-                                "--output",
-                                dex.string(),
-                                classes_jar};
-    d8.insert(d8.end(), jars.begin(), jars.end());
+    const fs::path aapt_proguard = apk_work / "aapt_rules.pro";
+    const fs::path mapping_file = apk_work / "mapping.txt";
 
-    std::vector<std::string> link{tool(tools, "aapt2", kExe),
-                                  "link",
-                                  "-o",
-                                  unaligned,
-                                  "--manifest",
-                                  (tree / "AndroidManifest.xml").string(),
-                                  "-I",
-                                  android_jar,
-                                  "-A",
-                                  (tree / "assets").string(),
-                                  "--min-sdk-version",
-                                  std::to_string(kAndroidMinSdk),
-                                  "--target-sdk-version",
-                                  std::to_string(kAndroidTargetSdk),
-                                  "--version-code",
-                                  std::to_string(info.version_code),
-                                  "--version-name",
-                                  info.version_name};
-    if (info.debug) {
-        link.emplace_back("--debug-mode");
-    }
-    if (const fs::path res = tree / "res"; fs::is_directory(res, error)) {
-        const std::string flat = (compiled / "game.zip").string();
-        if (!detail::step("package",
-                          {tool(tools, "aapt2", kExe), "compile", "--dir",
-                           fs::absolute(res, error).string(), "-o", flat},
-                          process, failure)) {
-            return false;
-        }
-        link.push_back(flat);
-    }
-    error.clear();
-    for (std::size_t i = resources.folders.size(); i-- > 0;) {
-        const std::string flat = (compiled / (std::to_string(i) + ".zip")).string();
-        if (!detail::step("package",
-                          {tool(tools, "aapt2", kExe), "compile", "--dir",
-                           fs::absolute(resources.folders[i], error).string(), "-o", flat},
-                          process, failure)) {
-            return false;
-        }
-        link.insert(link.end(), {"-R", flat});
-    }
-    if (!resources.folders.empty()) {
-        link.emplace_back("--auto-add-overlay");
-    }
-    if (!resources.packages.empty()) {
-        std::string packages;
-        for (const std::string& package : resources.packages) {
-            packages += (packages.empty() ? "" : ":") + package;
-        }
-        link.insert(link.end(), {"--java", gen.string(), "--extra-packages", packages});
-    }
-    if (!detail::step("package", link, process, failure)) {
-        return false;
-    }
-    if (!platform::write_file(sources.string(), java_sources(tree / "java") + java_sources(gen))) {
-        failure = {"package", "could not write " + display(sources), {}};
-        return false;
-    }
-    if (!detail::step("package",
-                      {java_tool(tools, "javac"), "-encoding", "UTF-8", "-source", "11", "-target",
-                       "11", "-Xlint:-options", "-nowarn", "-classpath", classpath, "-d",
-                       classes.string(), "@" + sources.string()},
-                      process, failure) ||
-        !detail::step("package",
-                      {java_tool(tools, "jar"), "--create", "--file", classes_jar, "-C",
-                       classes.string(), "."},
-                      process, failure) ||
-        !detail::step("package", d8, process, failure) ||
+    std::vector<std::string> link =
+        android_aapt2_link_args(tools, info, unaligned, tree, android_jar, false,
+                                info.minify ? aapt_proguard.string() : std::string());
+    if (!compile_android_resources(tools, tree, resources, compiled, gen, link, process, failure) ||
+        !detail::step("package", link, process, failure) ||
+        !compile_android_java_and_dex(tools, info, tree, resources, android_jar, apk_work, classes,
+                                      dex, gen, aapt_proguard, mapping_file, process, failure) ||
         !detail::step("package",
                       {java_tool(tools, "jar"), "--update", "--no-compress", "--no-manifest",
                        "--file", unaligned, "-C", fs::absolute(tree, error).string(), "lib", "-C",
@@ -614,19 +1004,8 @@ bool package_apk(const AndroidTools& tools, const AndroidKey& key, const ApkInfo
                       process, failure)) {
         return false;
     }
-
-    if (!key.release && !is_file(key.keystore)) {
-        fs::create_directories(fs::path(key.keystore).parent_path(), error);
-        if (!detail::step("sign",
-                          {java_tool(tools, "keytool"), "-genkeypair", "-noprompt", "-keystore",
-                           key.keystore, "-storepass", std::string(kDebugKeystorePassword),
-                           "-alias", std::string(kDebugKeyAlias), "-keypass",
-                           std::string(kDebugKeystorePassword), "-keyalg", "RSA", "-keysize",
-                           "2048", "-validity", "10000", "-dname",
-                           "CN=Android Debug,O=Android,C=US"},
-                          process, failure)) {
-            return false;
-        }
+    if (!ensure_debug_keystore(tools, key, process, failure)) {
+        return false;
     }
     std::vector<std::string> sign{tool(tools, "apksigner", kScript), "sign",
                                   "--alignment-preserved"};
@@ -640,6 +1019,100 @@ bool package_apk(const AndroidTools& tools, const AndroidKey& key, const ApkInfo
     if (error) {
         failure = {"package", "could not write " + display(apk) + ": " + error.message(), {}};
         return false;
+    }
+    if (info.minify) {
+        copy_proguard_mapping(mapping_file, apk);
+    }
+    return true;
+}
+
+bool package_aab(const AndroidTools& tools, const AndroidKey& key, const ApkInfo& info,
+                 const std::string& bundletool_path, const std::string& jarsigner_exe,
+                 const fs::path& tree, const AndroidResources& resources, const fs::path& work,
+                 const fs::path& aab, const platform::ProcessOptions& process, Failure& failure) {
+    if (key.release && key.key_alias.empty()) {
+        failure = {"sign",
+                   "signing an Android App Bundle (.aab) with a release keystore needs " +
+                       std::string(kAndroidKeyAlias),
+                   {}};
+        return false;
+    }
+    std::error_code error;
+    const fs::path aab_work = fs::absolute(work / "aab", error);
+    fs::remove_all(aab_work, error);
+    const fs::path classes = aab_work / "classes";
+    const fs::path dex = aab_work / "dex";
+    const fs::path compiled = aab_work / "res";
+    const fs::path gen = aab_work / "gen";
+    for (const fs::path& folder : {classes, dex, compiled, gen}) {
+        if (fs::create_directories(folder, error); error) {
+            break;
+        }
+    }
+    if (error) {
+        failure = {"package", "could not create " + display(aab_work) + ": " + error.message(), {}};
+        return false;
+    }
+    const std::string android_jar = (fs::path(tools.platform) / "android.jar").string();
+    const std::string proto_apk = (aab_work / "base-proto.apk").string();
+    const std::string base_zip = (aab_work / "base.zip").string();
+    const std::string unsigned_aab = (aab_work / "unsigned.aab").string();
+    const std::string signed_aab = (aab_work / "signed.aab").string();
+    const fs::path aapt_proguard = aab_work / "aapt_rules.pro";
+    const fs::path mapping_file = aab_work / "mapping.txt";
+
+    std::vector<std::string> link =
+        android_aapt2_link_args(tools, info, proto_apk, tree, android_jar, true,
+                                info.minify ? aapt_proguard.string() : std::string());
+    if (!compile_android_resources(tools, tree, resources, compiled, gen, link, process, failure) ||
+        !detail::step("package", link, process, failure) ||
+        !compile_android_java_and_dex(tools, info, tree, resources, android_jar, aab_work, classes,
+                                      dex, gen, aapt_proguard, mapping_file, process, failure)) {
+        return false;
+    }
+    if (auto staged = stage_aab_base_module(proto_apk, dex, tree / "lib", aab_work / "module",
+                                            base_zip, process.log_path);
+        !staged) {
+        failure = {"package", staged.error().message, {}};
+        return false;
+    }
+    const std::string java_exe = java_tool(tools, "java");
+    if (!detail::step(
+            "package",
+            android_bundletool_build_args(java_exe, bundletool_path, base_zip, unsigned_aab),
+            process, failure)) {
+        return false;
+    }
+    if (!ensure_debug_keystore(tools, key, process, failure)) {
+        return false;
+    }
+    fs::copy_file(unsigned_aab, signed_aab, fs::copy_options::overwrite_existing, error);
+    if (error) {
+        failure = {"sign", "could not prepare " + display(signed_aab) + ": " + error.message(), {}};
+        return false;
+    }
+    platform::ProcessOptions sign_process = process;
+    if (!key.release) {
+        sign_process.environment.emplace_back(std::string(kDebugKeystorePasswordEnv),
+                                              std::string(kDebugKeystorePassword));
+    }
+    if (!detail::step("sign",
+                      android_jarsigner_args(jarsigner_exe, key.keystore, key.key_alias,
+                                             key.storepass_env, key.keypass_env, signed_aab),
+                      sign_process, failure) ||
+        !detail::step("package",
+                      android_bundletool_validate_args(java_exe, bundletool_path, signed_aab),
+                      process, failure)) {
+        return false;
+    }
+    fs::create_directories(aab.parent_path(), error);
+    fs::copy_file(signed_aab, aab, fs::copy_options::overwrite_existing, error);
+    if (error) {
+        failure = {"package", "could not write " + display(aab) + ": " + error.message(), {}};
+        return false;
+    }
+    if (info.minify) {
+        copy_proguard_mapping(mapping_file, aab);
     }
     return true;
 }

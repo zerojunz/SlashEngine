@@ -343,6 +343,10 @@ elseif(IOS)
     if(NOT SLASH_IOS_BUILD)
         set(SLASH_IOS_BUILD ${SLASH_GAME_VERSION})
     endif()
+    set(SLASH_ENCRYPTION_PLIST "<false/>")
+    if(SLASH_IOS_USES_NON_EXEMPT_ENCRYPTION)
+        set(SLASH_ENCRYPTION_PLIST "<true/>")
+    endif()
     set_target_properties(game PROPERTIES
         MACOSX_BUNDLE TRUE
         MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_LIST_DIR}/ios/Info.plist.in

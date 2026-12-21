@@ -1069,18 +1069,32 @@ that platform's defaults, so `slash-cli export windows` above signs.
 | `macos.codesign_identity` | `"-"` | Keychain identity to sign with; `"-"` signs ad hoc |
 | `macos.entitlements` | none | Entitlements `.plist` to sign with, inside the project |
 | `macos.notarize` | `false` | Notarize with Apple and staple the ticket; needs a Developer ID identity |
-| `windows.sign` | `false` | Sign the executable with signtool |
+| `macos.package` | `"app"` | Output format: `"app"`, `"dmg"` (disk image via `hdiutil`) or `"pkg"` (installer via `productbuild`) |
+| `macos.installer_identity` | none | Optional `Developer ID Installer:` keychain identity used to sign `.pkg` outputs (required when `macos.package` is `"pkg"` and `macos.notarize` is `true`) |
+| `windows.sign` | `false` | Sign the executable (and shipped DLLs when `sign_dlls` is `true`) with `signtool` on Windows or `osslsigncode` on non-Windows hosts; passwords are never passed on command-line arguments |
+| `windows.sign_dlls` | `true` | Also sign unsigned shipped `*.dll` files alongside the executable (skipping `data/` and DLLs with an already-valid Authenticode signature) |
 | `windows.timestamp_url` | `http://timestamp.digicert.com` | RFC 3161 timestamp server, or `""` for none |
+| `windows.package` | `"folder"` | Output format: `"folder"` or `"msix"` (requires `makeappx.exe` on Windows and `windows.publisher`) |
+| `windows.publisher` | none | Publisher distinguished name starting with `CN=`, required when `windows.package` is `"msix"` |
 | `linux.arch` | `x86_64` | CPU architecture: `x86_64` or `arm64` |
+| `linux.package` | `"folder"` | Output format: `"folder"` or `"appimage"` (Linux host only; stages `AppDir/` and runs `appimagetool` as an external program; an AppImage-packaged `appimagetool` needs FUSE or `--appimage-extract-and-run` in containers) |
 | `android.abis` | `["arm64-v8a", "x86_64"]` | CPU architectures to build: `arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86` |
+| `android.format` | `"apk"` | Output format: `"apk"`, `"aab"` (Android App Bundle for Google Play, built with `bundletool` and signed with `jarsigner`) or `"both"` |
 | `android.package` | the project's `id` | Application ID; parts start with a letter and use letters, digits and `_` |
 | `android.version_code` | from `version` | versionCode; by default major × 1000000 + minor × 1000 + patch, so `1.2.3` is `1002003` |
 | `android.icon_foreground` | the icon, filling the middle 72 dp | The adaptive icon's foreground: a square image inside the project, full bleed at 432x432 pixels (108 dp), of which launchers show the middle 288 through their mask |
 | `android.icon_background` | `"#ffffff"` | The adaptive icon's background: a color as `"#rrggbb"`, or a square image inside the project |
+| `android.manifest_placeholders` | `{}` | Custom Gradle manifest placeholders (`key` to string value) substituted into `AndroidManifest.xml` as `${key}` |
+| `android.minify` | `false` | Shrink and optimize Android Java bytecode with R8 instead of `d8` |
+| `android.proguard_rules` | none | Optional custom ProGuard/R8 keep-rules file inside the project, used when `minify` is `true` |
 | `ios.team_id` | none | Apple Developer team ID, 10 capital letters and digits (developer.apple.com shows it under Membership) |
-| `ios.destination` | `device` with a `team_id`, else `simulator` | `device` builds an `.ipa` for iPhones and iPads; `simulator` builds an `.app` for the iOS Simulator |
+| `ios.destination` | `device` with a `team_id`, else `simulator` | `device` builds an `.ipa` (or `.xcarchive`) for iPhones and iPads; `simulator` builds an `.app` for the iOS Simulator |
+| `ios.package` | `"ipa"` | Package format for device builds: `"ipa"` (default), `"xcarchive"` (builds `RelWithDebInfo` and captures dSYMs before stripping release binaries) or `"app-store"` (stages `.xcarchive` and runs `xcodebuild -exportArchive` with `method: "app-store-connect"`, requiring Xcode 15.3+, a release build, a real `Apple Distribution` identity, `team_id` and provisioning profile) |
 | `ios.bundle_id` | the project's `id` | Bundle ID; parts use letters, digits and `-` |
-| `ios.codesign_identity` | the team's `Apple Development` identity (debug) or `Apple Distribution` (release) | Keychain identity for device builds, by name or SHA-1; `"-"` signs ad hoc with no profile, so it needs no team but the `.ipa` installs nowhere until re-signed |
+| `ios.codesign_identity` | the team's `Apple Development` identity (debug) or `Apple Distribution` (release) | Keychain identity for device builds, by name or SHA-1; `"-"` signs ad hoc with no profile, so it needs no team but the `.ipa` installs nowhere until re-signed. All non-ad-hoc identities (including `Apple Development` debug builds) are signed with `--timestamp`, which needs network access to Apple's timestamp server |
+| `ios.entitlements` | none | Entitlements `.plist` (XML plists only) inside the project, merged with the provisioning profile's entitlements before signing |
+| `ios.privacy_manifest` | engine default | Custom `PrivacyInfo.xcprivacy` plist (XML plists only) inside the project, merged with the engine's default privacy manifest (preserving `NSPrivacyAccessedAPICategoryFileTimestamp` reason `C617.1`) |
+| `ios.uses_non_exempt_encryption` | `false` | Whether the app uses non-exempt encryption (`ITSAppUsesNonExemptEncryption` in `Info.plist`) |
 | `ios.build_number` | from `version` | CFBundleVersion, which must grow with each upload of the same version to App Store Connect |
 | `ios.icon_background` | `"#ffffff"` | The color behind the icon's transparent pixels, as `"#rrggbb"`, since iOS icons are opaque |
 | `sdks` | every package with a section for the platform | The [SDK packages](sdk-format.md#in-projectjson-and-presets) to link, by name, such as an ad network only in store builds; `[]` links none |
@@ -1090,16 +1104,25 @@ platform.
 Secrets never go in the file, so it can be committed: a key that looks like one (`password`, `secret`, `token`,
 `private`) is an error that points to the environment variables instead. Notarizing reads an App
 Store Connect API key from `SLASH_APPLE_API_KEY_PATH`, `SLASH_APPLE_API_KEY_ID` and
-`SLASH_APPLE_API_ISSUER`; Windows signing reads a `.pfx` certificate from
-`SLASH_WINDOWS_CERTIFICATE_PATH` and its password from `SLASH_WINDOWS_CERTIFICATE_PASSWORD`.
+`SLASH_APPLE_API_ISSUER`. Windows signing reads a certificate thumbprint from
+`SLASH_WINDOWS_CERTIFICATE_THUMBPRINT` (passed to `signtool /sha1`), or a `.pfx` certificate from
+`SLASH_WINDOWS_CERTIFICATE_PATH` and its password from `SLASH_WINDOWS_CERTIFICATE_PASSWORD`
+(imported ephemerally via PowerShell reading the environment variables directly and removed on
+exit on Windows, or passed to `osslsigncode -readpass` via a temporary `0600` file deleted
+immediately after exit on non-Windows hosts). Set `SLASH_OSSLSIGNCODE_PATH` to locate
+`osslsigncode`, and `SLASH_APPIMAGETOOL_PATH` to locate `appimagetool` for Linux AppImage builds.
 Release Android exports are signed with the keystore in `SLASH_ANDROID_KEYSTORE_PATH`, its
 password in `SLASH_ANDROID_KEYSTORE_PASSWORD`, the key alias in `SLASH_ANDROID_KEY_ALIAS` and the
 key's password in `SLASH_ANDROID_KEY_PASSWORD` if it differs; without them, and for debug builds,
-the debug keystore signs, which Google Play rejects. iOS device builds embed the provisioning
+the debug keystore signs, which Google Play rejects. Building an `.aab` also needs `jarsigner`
+from the JDK and `bundletool`: set `SLASH_BUNDLETOOL_PATH` to a `bundletool-all-*.jar` or wrapper
+binary, install it with `slash-cli toolchain install bundletool`, or put `bundletool` on `PATH`.
+iOS device builds embed the provisioning
 profile in `SLASH_IOS_PROVISIONING_PROFILE`, or else the installed profile (Xcode keeps them in
 `~/Library/MobileDevice/Provisioning Profiles`) that covers the team and bundle ID and lasts
 longest, preferring an exact bundle ID to a wildcard: a development profile for debug builds and
-a distribution one (App Store or Ad Hoc) for release.
+a distribution one (App Store or Ad Hoc) for release. Nested `.appex` bundles are signed inside-out
+without their own provisioning profile or entitlements.
 
 ### Stores
 

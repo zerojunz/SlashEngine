@@ -499,6 +499,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           $signature = Get-AuthenticodeSignature $exe
           if ($null -eq $signature.SignerCertificate) { $signature | Format-List; exit 1 }
+          $dllSignature = Get-AuthenticodeSignature build/empty-game/build/export/windows/hello.dll
+          if ($null -eq $dllSignature.SignerCertificate) { $dllSignature | Format-List; exit 1 }
+          if (-not (Test-Path "Cert:\CurrentUser\My\$($cert.Thumbprint)")) { Write-Error 'Pre-existing cert was removed from Cert:\CurrentUser\My'; exit 1 }
+          $exportLog = Get-Content build/empty-game/.slash/export/windows/export.log -Raw
+          if ($exportLog -match 'ci-only') { Write-Error 'PFX password leaked into export.log'; exit 1 }
 
       - name: Check the APK and sign it with a release key
         if: matrix.platform == 'android'

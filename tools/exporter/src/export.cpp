@@ -1211,8 +1211,9 @@ json::Value describe_errors(const fs::path& project_dir, std::string_view file, 
     return details;
 }
 
-std::string find_signtool() {
-    if (std::string found = find_on_path("signtool"); !found.empty()) {
+std::string find_windows_kit_tool(std::string_view exe_name) {
+    const std::string stem = fs::path(exe_name).stem().string();
+    if (std::string found = find_on_path(stem); !found.empty()) {
         return found;
     }
     const fs::path kits =
@@ -1221,7 +1222,7 @@ std::string find_signtool() {
     fs::path best;
     for (auto it = fs::directory_iterator(kits, error); !error && it != fs::directory_iterator();
          it.increment(error)) {
-        const fs::path candidate = it->path() / "x64" / "signtool.exe";
+        const fs::path candidate = it->path() / "x64" / exe_name;
         if (fs::is_regular_file(candidate, error) && (best.empty() || candidate > best)) {
             best = candidate;
         }
@@ -1229,8 +1230,20 @@ std::string find_signtool() {
     return best.string();
 }
 
+std::string find_signtool() {
+    return find_windows_kit_tool("signtool.exe");
+}
+
+std::string find_makeappx() {
+    return find_windows_kit_tool("makeappx.exe");
+}
+
 struct Signing {
     std::string signtool;
+    std::string osslsigncode;
+    std::string makeappx;
+    std::string appimagetool;
+    std::string thumbprint;
     std::string certificate;
     std::string password;
     std::string api_key;
@@ -1238,6 +1251,56 @@ struct Signing {
     std::string api_issuer;
     fs::path entitlements;
 };
+
+struct PassfileGuard {
+    fs::path path;
+    ~PassfileGuard() {
+        if (!path.empty()) {
+            std::error_code ignored;
+            fs::remove(path, ignored);
+        }
+    }
+};
+
+struct ImportedCertGuard {
+    std::vector<std::string> with_key;
+    std::vector<std::string> without_key;
+    ~ImportedCertGuard() {
+        for (const std::string& thumbprint : with_key) {
+            const auto cmd = detail::windows_pfx_cleanup_command(thumbprint, true);
+            if (!cmd.empty()) {
+                (void)platform::run_process(cmd);
+            }
+        }
+        for (const std::string& thumbprint : without_key) {
+            const auto cmd = detail::windows_pfx_cleanup_command(thumbprint, false);
+            if (!cmd.empty()) {
+                (void)platform::run_process(cmd);
+            }
+        }
+    }
+};
+
+bool write_resized_png(const render::Image& source, std::uint32_t size, const fs::path& out,
+                       Failure& failure) {
+    auto encoded = render::encode_png(render::resize_image(source, size, size));
+    if (!encoded) {
+        failure = {"icons", "could not encode PNG icon: " + encoded.error().message, {}};
+        return false;
+    }
+    std::error_code error;
+    fs::create_directories(out.parent_path(), error);
+    if (error) {
+        failure = {
+            "icons", "could not create " + display(out.parent_path()) + ": " + error.message(), {}};
+        return false;
+    }
+    if (auto written = platform::write_file(out.string(), encoded.value()); !written) {
+        failure = {"icons", "could not write " + display(out) + ": " + written.error().message, {}};
+        return false;
+    }
+    return true;
+}
 
 bool prepare_signing(const Preset& preset, const fs::path& project_dir, Signing& signing,
                      Failure& failure) {
@@ -1267,6 +1330,14 @@ bool prepare_signing(const Preset& preset, const fs::path& project_dir, Signing&
                 return false;
             }
         }
+        if (macos.notarize && macos.package == kMacosPackagePkg &&
+            macos.installer_identity.empty()) {
+            failure = {"options",
+                       "notarizing a macOS .pkg requires macos.installer_identity "
+                       "(a Developer ID Installer identity)",
+                       {}};
+            return false;
+        }
         if (macos.notarize) {
             signing.api_key = environment(kAppleApiKeyPath);
             signing.api_key_id = environment(kAppleApiKeyId);
@@ -1281,29 +1352,89 @@ bool prepare_signing(const Preset& preset, const fs::path& project_dir, Signing&
                 return false;
             }
         }
-    } else if (preset.platform == "windows" && preset.windows.sign) {
-        if (host_name() != "windows") {
-            failure = {"options",
-                       "signing Windows executables needs signtool, which runs only on Windows; "
-                       "export on Windows or turn off windows.sign in the preset",
-                       {}};
+    } else if (preset.platform == "windows") {
+        if (preset.windows.package == kWindowsPackageMsix) {
+            if (host_name() != "windows") {
+                failure = {"options",
+                           "packaging MSIX requires makeappx.exe from the Windows SDK, which runs "
+                           "only on Windows",
+                           {}};
+                return false;
+            }
+            signing.makeappx = find_makeappx();
+            if (signing.makeappx.empty()) {
+                failure = {"options",
+                           "packaging MSIX needs makeappx.exe from the Windows SDK; install the "
+                           "SDK with Visual Studio or put makeappx.exe on PATH",
+                           {}};
+                return false;
+            }
+        }
+        if (preset.windows.sign) {
+            signing.thumbprint = environment(kWindowsCertificateThumbprint);
+            signing.certificate = environment(kWindowsCertificatePath);
+            signing.password = environment(kWindowsCertificatePassword);
+            if (host_name() == "windows") {
+                if (signing.thumbprint.empty() &&
+                    (signing.certificate.empty() ||
+                     !fs::is_regular_file(signing.certificate, error))) {
+                    failure = {"options",
+                               "signing needs " + std::string(kWindowsCertificateThumbprint) +
+                                   " or a .pfx code-signing certificate in " +
+                                   std::string(kWindowsCertificatePath) + " (with optional " +
+                                   std::string(kWindowsCertificatePassword) + ")",
+                               {}};
+                    return false;
+                }
+                signing.signtool = find_signtool();
+                if (signing.signtool.empty()) {
+                    failure = {"options",
+                               "signing needs signtool from the Windows SDK; install the SDK with "
+                               "Visual Studio or put signtool.exe on PATH",
+                               {}};
+                    return false;
+                }
+            } else {
+                if (!signing.thumbprint.empty() && signing.certificate.empty()) {
+                    failure = {"options",
+                               std::string(kWindowsCertificateThumbprint) +
+                                   " requires signtool on Windows; on " + host_name() + ", set " +
+                                   std::string(kWindowsCertificatePath) + " with osslsigncode",
+                               {}};
+                    return false;
+                }
+                if (signing.certificate.empty() ||
+                    !fs::is_regular_file(signing.certificate, error)) {
+                    failure = {"options",
+                               "signing needs a .pfx code-signing certificate: set " +
+                                   std::string(kWindowsCertificatePath) + " to its path (and " +
+                                   std::string(kWindowsCertificatePassword) + " if protected)",
+                               {}};
+                    return false;
+                }
+                signing.osslsigncode = detail::find_osslsigncode();
+                if (signing.osslsigncode.empty()) {
+                    failure = {"options",
+                               "signing Windows executables on " + host_name() +
+                                   " needs osslsigncode (set " + std::string(kOsslsigncodePath) +
+                                   " or put osslsigncode on PATH), or export on Windows with "
+                                   "signtool",
+                               {}};
+                    return false;
+                }
+            }
+        }
+    } else if (preset.platform == "linux" &&
+               preset.linux_options.package == kLinuxPackageAppImage) {
+        if (auto host_ok = detail::check_linux_appimage_host(host_name()); !host_ok) {
+            failure = {"options", host_ok.error().message, {}};
             return false;
         }
-        signing.certificate = environment(kWindowsCertificatePath);
-        signing.password = environment(kWindowsCertificatePassword);
-        if (signing.certificate.empty() || !fs::is_regular_file(signing.certificate, error)) {
+        signing.appimagetool = detail::find_appimagetool();
+        if (signing.appimagetool.empty()) {
             failure = {"options",
-                       "signing needs a .pfx code-signing certificate: set " +
-                           std::string(kWindowsCertificatePath) + " to its path and " +
-                           std::string(kWindowsCertificatePassword) + " to its password",
-                       {}};
-            return false;
-        }
-        signing.signtool = find_signtool();
-        if (signing.signtool.empty()) {
-            failure = {"options",
-                       "signing needs signtool from the Windows SDK; install the SDK with Visual "
-                       "Studio or put signtool.exe on PATH",
+                       "linux.package \"appimage\" needs appimagetool; set " +
+                           std::string(kAppimagetoolPath) + " or put appimagetool on PATH",
                        {}};
             return false;
         }
@@ -1392,6 +1523,286 @@ bool merge_entitlements(const fs::path& existing, const json::Value& entries, bo
     return true;
 }
 
+bool sign_windows_files(const Preset& preset, const Signing& signing,
+                        const std::vector<fs::path>& targets, const fs::path& work,
+                        const platform::ProcessOptions& process, json::Value& signed_with,
+                        Failure& failure, bool is_msix = false) {
+    if (targets.empty()) {
+        return true;
+    }
+    const std::string count_key = is_msix ? "msix" : "files";
+    std::error_code error;
+    if (!signing.signtool.empty()) {
+        std::string thumbprint = signing.thumbprint;
+        ImportedCertGuard imported_guard;
+        if (thumbprint.empty()) {
+            platform::ProcessOptions import_opts;
+            import_opts.log_path = process.log_path;
+            import_opts.tail_lines = 100;
+            import_opts.environment.emplace_back(std::string(kWindowsCertificatePath),
+                                                 signing.certificate);
+            if (!signing.password.empty()) {
+                import_opts.environment.emplace_back(std::string(kWindowsCertificatePassword),
+                                                     signing.password);
+            }
+            const auto import_cmd = detail::windows_pfx_import_command(!signing.password.empty());
+            auto imported = platform::run_process(import_cmd, import_opts);
+            if (!imported || imported.value().exit_code != 0) {
+                const std::string detail_msg =
+                    imported ? imported.value().tail : imported.error().message;
+                failure = {"sign",
+                           detail_msg.empty()
+                               ? "could not import Windows PFX certificate into CurrentUser\\My"
+                               : "could not import Windows PFX certificate into CurrentUser\\My: " +
+                                     detail_msg,
+                           {}};
+                return false;
+            }
+            auto parsed = detail::parse_windows_pfx_import_output(imported.value().tail);
+            if (!parsed) {
+                failure = {"sign", parsed.error().message, {}};
+                return false;
+            }
+            imported_guard.with_key = std::move(parsed.value().imported_with_key);
+            imported_guard.without_key = std::move(parsed.value().imported_without_key);
+            thumbprint = std::move(parsed.value().signing_thumbprint);
+        }
+        std::vector<fs::path> to_sign;
+        for (const fs::path& target : targets) {
+            std::string ext = target.extension().string();
+            std::ranges::transform(ext, ext.begin(), [](char c) {
+                return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+            });
+            if (ext == ".dll") {
+                platform::ProcessOptions verify_opts;
+                verify_opts.tail_lines = 5;
+                auto verified = platform::run_process(
+                    detail::windows_authenticode_check_args(signing.signtool, target), verify_opts);
+                if (verified && verified.value().exit_code == 0) {
+                    continue;
+                }
+            }
+            to_sign.push_back(target);
+        }
+        if (!to_sign.empty()) {
+            const auto args = detail::windows_signtool_args(signing.signtool, thumbprint,
+                                                            preset.windows.timestamp_url, to_sign);
+            if (!step("sign", args, process, failure)) {
+                return false;
+            }
+        }
+        if (!signing.thumbprint.empty()) {
+            signed_with["thumbprint"] = signing.thumbprint;
+        } else {
+            signed_with["certificate"] = fs::path(signing.certificate).filename().string();
+        }
+        signed_with["timestamped"] = !preset.windows.timestamp_url.empty();
+        signed_with[count_key] = static_cast<std::int64_t>(to_sign.size());
+        return true;
+    }
+
+    PassfileGuard pass_guard;
+    if (!signing.password.empty()) {
+        fs::create_directories(work, error);
+        const fs::path passfile = fs::absolute(
+            work / (".slash-win-pass-" + std::to_string(platform::process_id()) + ".tmp"), error);
+        if (auto written = platform::write_private_file(passfile.string(), signing.password);
+            !written) {
+            failure = {
+                "sign", "could not create temporary password file: " + written.error().message, {}};
+            return false;
+        }
+        pass_guard.path = passfile;
+    }
+    std::int64_t signed_count = 0;
+    for (const fs::path& target : targets) {
+        std::string ext = target.extension().string();
+        std::ranges::transform(ext, ext.begin(), [](char c) {
+            return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+        });
+        if (ext == ".dll") {
+            platform::ProcessOptions verify_opts;
+            verify_opts.tail_lines = 5;
+            auto verified = platform::run_process(
+                detail::osslsigncode_verify_args(signing.osslsigncode, target), verify_opts);
+            if (verified && verified.value().exit_code == 0) {
+                continue;
+            }
+        }
+        const fs::path temp_out = target.string() + ".signed.tmp";
+        fs::remove(temp_out, error);
+        const auto args =
+            detail::osslsigncode_args(signing.osslsigncode, signing.certificate, pass_guard.path,
+                                      preset.windows.timestamp_url, target, temp_out);
+        if (!step("sign", args, process, failure)) {
+            fs::remove(temp_out, error);
+            return false;
+        }
+        fs::rename(temp_out, target, error);
+        if (error) {
+            fs::remove(temp_out, error);
+            failure = {"sign",
+                       "could not replace " + display(target) +
+                           " with signed output: " + error.message(),
+                       {}};
+            return false;
+        }
+        ++signed_count;
+    }
+    signed_with["certificate"] = fs::path(signing.certificate).filename().string();
+    signed_with["timestamped"] = !preset.windows.timestamp_url.empty();
+    signed_with[count_key] = signed_count;
+    return true;
+}
+
+bool package_desktop(const Preset& preset, const runtime::Project& project, const Signing& signing,
+                     const render::Image& icon, const fs::path& package, const std::string& binary,
+                     const std::string& arch, const fs::path& work,
+                     const platform::ProcessOptions& process, json::Value& signed_with,
+                     Failure& failure) {
+    std::error_code error;
+    const std::string& platform = preset.platform;
+    if (platform == "macos" && preset.macos.package != kMacosPackageApp) {
+        const fs::path app = fs::absolute(package / (binary + ".app"), error);
+        if (preset.macos.package == kMacosPackageDmg) {
+            const fs::path dmg_staging = fs::absolute(work / "dmg", error);
+            const fs::path dmg_out = fs::absolute(package / (binary + ".dmg"), error);
+            fs::remove_all(dmg_staging, error);
+            fs::create_directories(dmg_staging, error);
+            if (error) {
+                failure = {"package",
+                           "could not create " + display(dmg_staging) + ": " + error.message(),
+                           {}};
+                return false;
+            }
+            if (!step("package",
+                      {"ditto", app.string(), (dmg_staging / (binary + ".app")).string()}, process,
+                      failure) ||
+                !step("package", detail::macos_dmg_args(project.name, dmg_staging, dmg_out),
+                      process, failure)) {
+                return false;
+            }
+            if (preset.macos.codesign_identity != kAdHocIdentity &&
+                !step("sign",
+                      {"codesign", "--force", "--sign", preset.macos.codesign_identity,
+                       "--timestamp", dmg_out.string()},
+                      process, failure)) {
+                return false;
+            }
+            if (preset.macos.notarize &&
+                (!step("notarize",
+                       {"xcrun", "notarytool", "submit", dmg_out.string(), "--key", signing.api_key,
+                        "--key-id", signing.api_key_id, "--issuer", signing.api_issuer, "--wait"},
+                       process, failure) ||
+                 !step("notarize", {"xcrun", "stapler", "staple", dmg_out.string()}, process,
+                       failure))) {
+                return false;
+            }
+            fs::remove_all(app, error);
+        } else if (preset.macos.package == kMacosPackagePkg) {
+            const fs::path pkg_out = fs::absolute(package / (binary + ".pkg"), error);
+            if (!step("package",
+                      detail::macos_pkg_args(app, pkg_out, preset.macos.installer_identity),
+                      process, failure)) {
+                return false;
+            }
+            if (preset.macos.notarize &&
+                (!step("notarize",
+                       {"xcrun", "notarytool", "submit", pkg_out.string(), "--key", signing.api_key,
+                        "--key-id", signing.api_key_id, "--issuer", signing.api_issuer, "--wait"},
+                       process, failure) ||
+                 !step("notarize", {"xcrun", "stapler", "staple", pkg_out.string()}, process,
+                       failure))) {
+                return false;
+            }
+            fs::remove_all(app, error);
+        }
+    } else if (platform == "windows" && preset.windows.package == kWindowsPackageMsix) {
+        const fs::path msix_staging = fs::absolute(work / "msix", error);
+        const fs::path msix_out = fs::absolute(package / (binary + ".msix"), error);
+        fs::remove_all(msix_staging, error);
+        fs::create_directories(msix_staging, error);
+        fs::copy(package, msix_staging,
+                 fs::copy_options::recursive | fs::copy_options::copy_symlinks |
+                     fs::copy_options::overwrite_existing,
+                 error);
+        if (error) {
+            failure = {"package", "could not stage MSIX directory: " + error.message(), {}};
+            return false;
+        }
+        detail::WindowsAppxManifestInfo appx;
+        appx.identity_name = project.bundle_id();
+        appx.publisher = preset.windows.publisher;
+        appx.version = project.version;
+        appx.display_name = project.name;
+        appx.executable = binary + ".exe";
+        appx.application_id = binary;
+        auto manifest = detail::windows_appx_manifest_xml(appx);
+        if (!manifest) {
+            failure = {"package", manifest.error().message, {}};
+            return false;
+        }
+        if (auto written = platform::write_file((msix_staging / "AppxManifest.xml").string(),
+                                                manifest.value());
+            !written) {
+            failure = {
+                "package", "could not write AppxManifest.xml: " + written.error().message, {}};
+            return false;
+        }
+        const fs::path assets = msix_staging / "Assets";
+        if (!write_resized_png(icon, 50, assets / "StoreLogo.png", failure) ||
+            !write_resized_png(icon, 150, assets / "Square150x150Logo.png", failure) ||
+            !write_resized_png(icon, 44, assets / "Square44x44Logo.png", failure)) {
+            return false;
+        }
+        if (!step("package",
+                  detail::windows_makeappx_args(msix_staging, msix_out, signing.makeappx), process,
+                  failure)) {
+            return false;
+        }
+        if (preset.windows.sign && !sign_windows_files(preset, signing, {msix_out}, work, process,
+                                                       signed_with, failure, true)) {
+            return false;
+        }
+        for (auto it = fs::directory_iterator(package, error);
+             !error && it != fs::directory_iterator();) {
+            const fs::path entry = it->path();
+            it.increment(error);
+            if (entry != msix_out) {
+                std::error_code rm_error;
+                fs::remove_all(entry, rm_error);
+            }
+        }
+    } else if (platform == "linux" && preset.linux_options.package == kLinuxPackageAppImage) {
+        const fs::path appdir = fs::absolute(work / "AppDir", error);
+        const fs::path appimage_out =
+            fs::absolute(package / (binary + "-" + arch + ".AppImage"), error);
+        if (auto staged = detail::stage_linux_appdir(package, binary, project.name, appdir);
+            !staged) {
+            failure = {"package", staged.error().message, {}};
+            return false;
+        }
+        if (!write_resized_png(icon, 256, appdir / (binary + ".png"), failure)) {
+            return false;
+        }
+        if (!step("package",
+                  detail::linux_appimagetool_args(signing.appimagetool, appdir, appimage_out),
+                  process, failure)) {
+            return false;
+        }
+        for (auto it = fs::directory_iterator(package, error);
+             !error && it != fs::directory_iterator();) {
+            const fs::path entry = it->path();
+            it.increment(error);
+            if (entry != appimage_out) {
+                std::error_code rm_error;
+                fs::remove_all(entry, rm_error);
+            }
+        }
+    }
+    return true;
+}
+
 bool sign(const Preset& preset, const Signing& signing, const fs::path& package,
           const std::string& binary, const fs::path& work, const platform::ProcessOptions& process,
           json::Value& signed_with, Failure& failure) {
@@ -1418,7 +1829,7 @@ bool sign(const Preset& preset, const Signing& signing, const fs::path& package,
             return false;
         }
         signed_with["identity"] = macos.codesign_identity;
-        if (macos.notarize) {
+        if (macos.notarize && macos.package == kMacosPackageApp) {
             const std::string archive = fs::absolute(work / "notarize.zip", error).string();
             if (!step("notarize", {"ditto", "-c", "-k", "--keepParent", app, archive}, process,
                       failure) ||
@@ -1432,21 +1843,16 @@ bool sign(const Preset& preset, const Signing& signing, const fs::path& package,
         }
         signed_with["notarized"] = macos.notarize;
     } else if (preset.platform == "windows" && preset.windows.sign) {
-        const std::string exe = fs::absolute(package / (binary + ".exe"), error).string();
-        std::vector<std::string> args{signing.signtool, "sign", "/fd",
-                                      "SHA256",         "/f",   signing.certificate};
-        if (!signing.password.empty()) {
-            args.insert(args.end(), {"/p", signing.password});
-        }
-        if (!preset.windows.timestamp_url.empty()) {
-            args.insert(args.end(), {"/tr", preset.windows.timestamp_url, "/td", "SHA256"});
-        }
-        args.push_back(exe);
-        if (!step("sign", args, process, failure)) {
+        const fs::path abs_package = fs::absolute(package, error);
+        auto targets = detail::windows_sign_targets(abs_package, binary, preset.windows.sign_dlls);
+        if (!targets) {
+            failure = {"sign", targets.error().message, {}};
             return false;
         }
-        signed_with["certificate"] = fs::path(signing.certificate).filename().string();
-        signed_with["timestamped"] = !preset.windows.timestamp_url.empty();
+        if (!sign_windows_files(preset, signing, targets.value(), work, process, signed_with,
+                                failure)) {
+            return false;
+        }
     }
     return true;
 }
@@ -1562,6 +1968,12 @@ ExportResult export_game(const ExportOptions& options) {
     std::optional<AndroidTools> android;
     detail::AndroidKey android_key;
     detail::ApkInfo apk_info;
+    std::string bundletool_path;
+    std::string jarsigner_exe;
+    const bool build_android_apk =
+        preset.android.format == kAndroidFormatApk || preset.android.format == kAndroidFormatBoth;
+    const bool build_android_aab =
+        preset.android.format == kAndroidFormatAab || preset.android.format == kAndroidFormatBoth;
     std::string ninja = program_runs("ninja") ? "ninja" : "";
     if (platform == "android") {
         auto tools = find_android_tools();
@@ -1594,8 +2006,40 @@ ExportResult export_game(const ExportOptions& options) {
         }
         apk_info.version_name = project.value().version;
         apk_info.debug = debug;
+        apk_info.minify = preset.android.minify;
+        if (!preset.android.proguard_rules.empty()) {
+            const fs::path rules = project_dir / preset.android.proguard_rules;
+            std::error_code rules_error;
+            if (!fs::is_regular_file(rules, rules_error)) {
+                return fail({"options",
+                             "android.proguard_rules names " + preset.android.proguard_rules +
+                                 ", which does not exist",
+                             {}},
+                            {});
+            }
+            apk_info.proguard_rules = fs::absolute(rules, rules_error).string();
+        }
         if (!detail::prepare_android_key(debug, android_key, failure)) {
             return fail(failure, {});
+        }
+        if (build_android_aab) {
+            auto found_jarsigner = detail::find_jarsigner(*android);
+            if (!found_jarsigner) {
+                return fail({"options", found_jarsigner.error().message, {}}, {});
+            }
+            jarsigner_exe = std::move(found_jarsigner).value();
+            auto found_bundletool = detail::find_bundletool();
+            if (!found_bundletool) {
+                return fail({"options", found_bundletool.error().message, {}}, {});
+            }
+            bundletool_path = std::move(found_bundletool).value();
+            if (android_key.release && android_key.key_alias.empty()) {
+                return fail({"options",
+                             "signing an Android App Bundle (.aab) with a release keystore needs " +
+                                 std::string(kAndroidKeyAlias),
+                             {}},
+                            {});
+            }
         }
         ninja = detail::android_ninja(*android);
 #ifdef _WIN32
@@ -1622,7 +2066,8 @@ ExportResult export_game(const ExportOptions& options) {
                          {}},
                         {});
         }
-        if (!detail::prepare_ios(preset.ios, ios_bundle_id, debug, work, ios_signing, failure)) {
+        if (!detail::prepare_ios(preset.ios, ios_bundle_id, debug, work, ios_signing, failure,
+                                 project_dir)) {
             return fail(failure, {});
         }
     }
@@ -1742,7 +2187,10 @@ ExportResult export_game(const ExportOptions& options) {
         }
     }
 
-    const std::string config = debug ? "Debug" : "Release";
+    std::string config = debug ? "Debug" : "Release";
+    if (platform == "ios") {
+        config = detail::ios_build_config(debug, preset.ios.package);
+    }
     const fs::path engine_dir = engine.value();
     std::vector<std::string> configure{"cmake",
                                        "-S",
@@ -2031,40 +2479,168 @@ ExportResult export_game(const ExportOptions& options) {
         }
         AndroidResources resources;
         if (!android_libraries.empty()) {
-            auto added =
-                add_android_libraries(android_libraries, tree, work / "aars", preset.android.abis,
-                                      apk_info.package, kAndroidMinSdk, log_path.string());
+            auto added = add_android_libraries(
+                android_libraries, tree, work / "aars", preset.android.abis, apk_info.package,
+                kAndroidMinSdk, log_path.string(), preset.android.manifest_placeholders);
             if (!added) {
                 return fail({"sdks", added.error().message, {}}, log_path);
             }
             resources = std::move(added).value();
+        } else if (!preset.android.manifest_placeholders.empty()) {
+            const fs::path manifest_path = tree / "AndroidManifest.xml";
+            auto app_text = platform::read_file(manifest_path.string());
+            if (!app_text) {
+                return fail({"sdks", app_text.error().message, {}}, log_path);
+            }
+            auto app = parse_xml(app_text.value());
+            if (!app) {
+                return fail({"sdks", "the game's AndroidManifest.xml: " + app.error().message, {}},
+                            log_path);
+            }
+            auto merged =
+                merge_android_manifests(std::move(app).value(), {}, apk_info.package,
+                                        kAndroidMinSdk, preset.android.manifest_placeholders);
+            if (!merged) {
+                return fail({"sdks", merged.error().message, {}}, log_path);
+            }
+            if (auto written =
+                    platform::write_file(manifest_path.string(), write_xml(merged.value()));
+                !written) {
+                return fail({"sdks", written.error().message, {}}, log_path);
+            }
         }
-        if (!detail::package_apk(*android, android_key, apk_info, tree, resources, work,
-                                 package / (binary + ".apk"),
-                                 detail::android_process(*android, process), failure)) {
+        const platform::ProcessOptions android_opts = detail::android_process(*android, process);
+        if (build_android_apk &&
+            !detail::package_apk(*android, android_key, apk_info, tree, resources, work,
+                                 package / (binary + ".apk"), android_opts, failure)) {
+            return fail(failure, log_path);
+        }
+        if (build_android_aab &&
+            !detail::package_aab(*android, android_key, apk_info, bundletool_path, jarsigner_exe,
+                                 tree, resources, work, package / (binary + ".aab"), android_opts,
+                                 failure)) {
             return fail(failure, log_path);
         }
         signed_with["release"] = android_key.release;
         signed_with["keystore"] = fs::path(android_key.keystore).filename().string();
     } else if (platform == "ios") {
         const fs::path app = package / (binary + ".app");
+        const bool archive_ios =
+            preset.ios.package == kIosPackageXcarchive || preset.ios.package == kIosPackageAppStore;
         if (!build_into(work / ("build-" + preset.ios.destination),
                         detail::ios_configure_args(preset.ios, debug, ios_bundle_id), package,
-                        !debug, preset.ios.destination)) {
+                        detail::ios_should_install_strip(debug, preset.ios.package),
+                        preset.ios.destination)) {
             return fail(failure, log_path);
         }
         if (!detail::compile_ios_icons(icons / "Assets.xcassets", app, preset.ios.destination, work,
                                        process, failure)) {
             return fail(failure, log_path);
         }
+        if (auto written = platform::write_file((app / "PrivacyInfo.xcprivacy").string(),
+                                                ios_signing.privacy_manifest);
+            !written) {
+            return fail({"package",
+                         "could not write PrivacyInfo.xcprivacy: " + written.error().message,
+                         {}},
+                        log_path);
+        }
         if (!sdk_entitlements.as_object().empty() && !ios_signing.profile.empty() &&
             !merge_entitlements(ios_signing.entitlements, sdk_entitlements, true, {}, failure)) {
             return fail(failure, log_path);
         }
+        const fs::path dsyms_dir = work / "dSYMs";
+        if (archive_ios) {
+            fs::remove_all(dsyms_dir, error);
+            fs::create_directories(dsyms_dir, error);
+            if (error) {
+                return fail({"package",
+                             "could not create " + display(dsyms_dir) + ": " + error.message(),
+                             {}},
+                            log_path);
+            }
+            const std::vector<fs::path> dsym_targets = detail::ios_dsym_targets(app, binary);
+            const fs::path main_binary = app / binary;
+            for (const fs::path& target : dsym_targets) {
+                const fs::path dsym_out =
+                    dsyms_dir / detail::ios_dsym_bundle_name(target, app, binary);
+                if (!step("dsym", detail::ios_dsymutil_args(target, dsym_out), process, failure)) {
+                    return fail(failure, log_path);
+                }
+                if (target == main_binary) {
+                    const fs::path dwarf_file =
+                        dsym_out / "Contents" / "Resources" / "DWARF" / binary;
+                    std::error_code dsym_error;
+                    const bool has_dwarf =
+                        fs::is_regular_file(dwarf_file, dsym_error) && !dsym_error;
+                    const std::uintmax_t dwarf_size =
+                        has_dwarf ? fs::file_size(dwarf_file, dsym_error) : 0;
+                    if (!has_dwarf || dsym_error || dwarf_size == 0) {
+                        return fail({"dsym",
+                                     "dsymutil did not produce DWARF debug info for " + binary +
+                                         " at " + display(dwarf_file),
+                                     {}},
+                                    log_path);
+                    }
+                }
+            }
+            if (!debug) {
+                for (const fs::path& target : dsym_targets) {
+                    if (!step("strip", detail::ios_strip_args(target), process, failure)) {
+                        return fail(failure, log_path);
+                    }
+                }
+            }
+        }
         if (!detail::sign_ios_app(ios_signing, app, process, failure)) {
             return fail(failure, log_path);
         }
-        if (ios_signing.device) {
+        if (archive_ios) {
+            detail::IosArchiveInfo archive_info;
+            archive_info.name = project.value().name;
+            archive_info.scheme_name = binary;
+            archive_info.app_bundle_name = binary + ".app";
+            archive_info.architectures = {"arm64"};
+            archive_info.bundle_id = ios_bundle_id;
+            archive_info.short_version = project.value().version;
+            archive_info.bundle_version = preset.ios.build_number > 0
+                                              ? std::to_string(preset.ios.build_number)
+                                              : project.value().version;
+            if (!ios_signing.identity_name.empty()) {
+                archive_info.signing_identity = ios_signing.identity_name;
+            } else if (ios_signing.identity != kAdHocIdentity) {
+                archive_info.signing_identity = ios_signing.identity;
+            }
+            archive_info.team_id = preset.ios.team_id;
+            archive_info.creation_date_utc = detail::ios_now_utc();
+            const fs::path archive_path = package / (binary + ".xcarchive");
+            if (auto staged = detail::stage_ios_xcarchive(app, dsyms_dir, archive_path,
+                                                          archive_info, log_path.string());
+                !staged) {
+                return fail({"package", staged.error().message, {}}, log_path);
+            }
+            if (preset.ios.package == kIosPackageAppStore) {
+                if (!ios_signing.profile.empty() && !ios_signing.profile_uuid.empty()) {
+                    auto installed = detail::ensure_ios_profile_installed(
+                        ios_signing.profile, ios_signing.profile_uuid, environment("HOME"));
+                    if (!installed) {
+                        return fail({"package", installed.error().message, {}}, log_path);
+                    }
+                }
+                detail::IosExportOptions export_options;
+                export_options.team_id = preset.ios.team_id;
+                export_options.signing_certificate = archive_info.signing_identity;
+                export_options.bundle_id = ios_bundle_id;
+                export_options.profile_name = ios_signing.profile_name;
+                export_options.profile_uuid = ios_signing.profile_uuid;
+                if (!detail::export_ios_archive(archive_path, export_options, binary,
+                                                package / (binary + ".ipa"), work, process,
+                                                failure)) {
+                    return fail(failure, log_path);
+                }
+            }
+            fs::remove_all(app, error);
+        } else if (ios_signing.device) {
             if (!detail::package_ipa(app, package / (binary + ".ipa"), work, process, failure)) {
                 return fail(failure, log_path);
             }
@@ -2094,7 +2670,9 @@ ExportResult export_game(const ExportOptions& options) {
             }
             signing.entitlements = merged;
         }
-        if (!sign(preset, signing, package, binary, work, process, signed_with, failure)) {
+        if (!sign(preset, signing, package, binary, work, process, signed_with, failure) ||
+            !package_desktop(preset, project.value(), signing, icon_images.value().settings.icon,
+                             package, binary, arch, work, process, signed_with, failure)) {
             return fail(failure, log_path);
         }
     }
@@ -2105,19 +2683,39 @@ ExportResult export_game(const ExportOptions& options) {
     fs::path executable;
     fs::path program;
     if (platform == "macos") {
-        executable = output / (binary + ".app");
-        program = executable / "Contents" / "MacOS" / binary;
+        if (preset.macos.package == kMacosPackageDmg) {
+            executable = output / (binary + ".dmg");
+            program = executable;
+        } else if (preset.macos.package == kMacosPackagePkg) {
+            executable = output / (binary + ".pkg");
+            program = executable;
+        } else {
+            executable = output / (binary + ".app");
+            program = executable / "Contents" / "MacOS" / binary;
+        }
     } else if (platform == "windows") {
-        executable = output / (binary + ".exe");
+        if (preset.windows.package == kWindowsPackageMsix) {
+            executable = output / (binary + ".msix");
+        } else {
+            executable = output / (binary + ".exe");
+        }
         program = executable;
     } else if (platform == "linux") {
-        executable = output / binary;
+        if (preset.linux_options.package == kLinuxPackageAppImage) {
+            executable = output / (binary + "-" + arch + ".AppImage");
+        } else {
+            executable = output / binary;
+        }
         program = executable;
     } else if (platform == "android") {
-        executable = output / (binary + ".apk");
+        executable = output / (binary + (build_android_apk ? ".apk" : ".aab"));
         program = executable;
     } else if (platform == "ios") {
-        executable = output / (binary + (ios_signing.device ? ".ipa" : ".app"));
+        if (preset.ios.package == kIosPackageXcarchive) {
+            executable = output / (binary + ".xcarchive");
+        } else {
+            executable = output / (binary + (ios_signing.device ? ".ipa" : ".app"));
+        }
         program = executable;
     } else {
         executable = output / "index.html";
@@ -2158,23 +2756,51 @@ ExportResult export_game(const ExportOptions& options) {
         json::Value& info = out["android"];
         info["package"] = apk_info.package;
         info["version_code"] = apk_info.version_code;
+        if (preset.android.format != kAndroidFormatApk) {
+            info["format"] = preset.android.format;
+        }
+        if (build_android_apk && preset.android.format != kAndroidFormatApk) {
+            info["apk"] = display(output / (binary + ".apk"));
+        }
+        if (build_android_aab) {
+            info["aab"] = display(output / (binary + ".aab"));
+        }
         json::Array abis;
         for (const std::string& abi : preset.android.abis) {
             abis.emplace_back(abi);
         }
         info["abis"] = std::move(abis);
     }
+    if (platform == "macos" && preset.macos.package != kMacosPackageApp) {
+        out["macos"]["package"] = preset.macos.package;
+    }
+    if (platform == "windows" && preset.windows.package != kWindowsPackageFolder) {
+        out["windows"]["package"] = preset.windows.package;
+    }
     if (platform == "linux") {
         out["linux"]["arch"] = arch;
+        if (preset.linux_options.package != kLinuxPackageFolder) {
+            out["linux"]["package"] = preset.linux_options.package;
+        }
     }
     if (platform == "ios") {
         json::Value& info = out["ios"];
         info["bundle_id"] = ios_bundle_id;
         info["destination"] = preset.ios.destination;
+        if (preset.ios.package != kIosPackageIpa) {
+            info["package"] = preset.ios.package;
+            info["xcarchive"] = display(output / (binary + ".xcarchive"));
+        }
+        if (preset.ios.package == kIosPackageAppStore) {
+            info["ipa"] = display(output / (binary + ".ipa"));
+        }
     }
     if (options.test) {
         json::Value test;
-        if (android) {
+        if (android && !build_android_apk) {
+            test["skipped"] = "Android App Bundles (.aab) cannot be installed directly with adb; "
+                              "export with \"format\": \"apk\" or \"both\" to test on a device";
+        } else if (android) {
             test = detail::test_apk(*android, fs::absolute(program, error), apk_info.package,
                                     preset.android.abis, log_path);
         } else if (platform == "ios" && ios_signing.device) {
@@ -2183,6 +2809,11 @@ ExportResult export_game(const ExportOptions& options) {
         } else if (platform == "ios") {
             test = detail::test_ios(fs::absolute(program, error), ios_bundle_id,
                                     fs::absolute(work, error), log_path);
+        } else if ((platform == "macos" && preset.macos.package != kMacosPackageApp) ||
+                   (platform == "windows" && preset.windows.package != kWindowsPackageFolder) ||
+                   (platform == "linux" && preset.linux_options.package != kLinuxPackageFolder)) {
+            test["skipped"] = "packaged installer outputs cannot be launched directly; export a "
+                              "folder or .app preset to test";
         } else {
             test = run_test(platform, arch, fs::absolute(output, error),
                             fs::absolute(program, error), log_path, cross.node);
